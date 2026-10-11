@@ -5,6 +5,7 @@ import { PoLineClosure, IncomingInspection, SupplierInvoiceMatch } from '../../s
 import receiving from '../../src/services/procurement/receiving.js';
 import matching from '../../src/services/procurement/invoiceMatch.js';
 import { positionOf, reconcilePurchaseOrder } from '../../src/services/procurement/poPosition.js';
+import { NumberSeries } from '../../src/models/index.js';
 
 /*
  * The whole inward story against in-memory stand-ins for the collections
@@ -99,6 +100,16 @@ before(() => {
   realBacked(IncomingInspection, store.insp);
   realBacked(SupplierInvoiceMatch, store.matches);
   mongoose.connection.db = { collection: () => ({ findOneAndUpdate: async () => ({ seq: ++seq }) }) };
+  /* GRN numbers come from services/numberSeries.js — an in-memory series stands in for the collection. */
+  const series = { _id: new ObjectId(), documentType: 'Grn', prefix: 'GRN', padding: 5, nextNumber: 1, resetPolicy: 'NEVER', lastResetKey: null };
+  NumberSeries.findOne = async () => ({ ...series });
+  NumberSeries.findOneAndUpdate = async (f, u) => {
+    const prev = { ...series };
+    if (u.$set) Object.assign(series, u.$set);
+    if (u.$inc) series.nextNumber += u.$inc.nextNumber;
+    seq += 1;
+    return prev;
+  };
 });
 
 const vehicleIn = async (qty, invoiceNo) => {

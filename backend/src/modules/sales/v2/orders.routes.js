@@ -211,8 +211,15 @@ router.post('/:id/refresh-invoices', can('sales.order.edit'), load('SalesOrder')
  * true because stock arrived somewhere.
  * ========================================================================== */
 
+/* Declared before '/:id/dispatch' — otherwise "queue" is read as an order id and this always fails. */
+/** What the store should be shipping — Sales has cleared these and they have not gone yet. */
+router.get('/queue/dispatch', can('sales.dispatch.view', 'sales.order.view'), asyncRoute(async (req, res) => {
+  const rows = await dd.dispatchQueue({ decision: req.query.decision || 'YES', limit: req.query.limit });
+  ok(res, rows, { count: rows.length });
+}));
+
 /** Can this go? The three gates, answered separately so the screen can say which is missing. */
-router.get('/:id/dispatch', can('sales.dispatch.view', 'sales.order.view'), asyncRoute(async (req, res) =>
+router.get('/:id/dispatch', can('sales.dispatch.view', 'sales.order.view'), load('SalesOrder'), asyncRoute(async (req, res) =>
   ok(res, await dd.dispatchReadiness(req.params.id))));
 
 router.post('/:id/dispatch-decision', can('sales.dispatch.edit', 'sales.order.edit'), load('SalesOrder'), asyncRoute(async (req, res) => {
@@ -228,12 +235,6 @@ router.post('/:id/dispatch-decision', can('sales.dispatch.edit', 'sales.order.ed
     session
   }));
   ok(res, order);
-}));
-
-/** What the store should be shipping — Sales has cleared these and they have not gone yet. */
-router.get('/queue/dispatch', can('sales.dispatch.view', 'sales.order.view'), asyncRoute(async (req, res) => {
-  const rows = await dd.dispatchQueue({ decision: req.query.decision || 'YES', limit: req.query.limit });
-  ok(res, rows, { count: rows.length });
 }));
 
 export default router;

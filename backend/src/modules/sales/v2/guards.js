@@ -28,7 +28,10 @@ export const conflict = (m) => new HttpError(409, m);
 /** Requires any one of the supplied permission keys. */
 export const can = (...keys) => (req, res, next) => {
   if (!req.user) return next(new HttpError(401, 'Sign in to continue.'));
-  if (keys.some((k) => hasSalesPermission(req.user, k))) return next();
+  const matched = keys.find((k) => hasSalesPermission(req.user, k));
+  /* Recorded like guard() does, so the coverage sentinel sees sales writes as checked. */
+  req.authz = { decision: matched ? 'ALLOW' : 'DENY', keys, matched, module: 'sales', at: new Date() };
+  if (matched) return next();
   return next(forbidden(
     `You need ${keys.length > 1 ? 'one of ' : ''}${keys.join(' or ')} to do this. Ask an administrator if you should have it.`
   ));

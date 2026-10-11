@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import dayjs from 'dayjs';
-import { ApprovalPolicy, ApprovalRequest, User } from '../models/index.js';
+import { ApprovalPolicy, ApprovalRequest, User, Department } from '../models/index.js';
 import { recordAudit } from './audit.js';
 import { announceAsync } from './notificationCentre.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
@@ -105,12 +105,23 @@ async function canActOnStep(step, user) {
   if (perms.has('admin.approve')) return true;
   if (step.approverType === 'USER') return String(step.user) === String(user._id);
   if (step.approverType === 'ROLE') return (user.roles || []).some((r) => String(r._id || r) === String(step.role));
-  if (step.approverType === 'DEPARTMENT_HEAD') {
-    if (!step.department) return false;
-    const head = await User.findOne({ _id: user._id, department: step.department }).lean();
-    return Boolean(head);
-  }
+  if (step.approverType === 'DEPARTMENT_HEAD') return isDepartmentHead(step.department, user);
   return false;
+}
+
+/*
+ * A "department head" step used to accept anyone in the department, so a
+ * requester's own colleague — or the requester — could clear it. When the
+ * department names its head, only that person decides. A department with no
+ * head on record keeps the old behaviour (any member), so no queue stalls
+ * while heads are being filled in on the Departments screen.
+ */
+async function isDepartmentHead(departmentId, user) {
+  if (!departmentId) return false;
+  const dept = await Department.findById(departmentId).select('head').lean();
+  if (dept?.head) return String(dept.head) === String(user._id);
+  const member = await User.findOne({ _id: user._id, department: departmentId }).lean();
+  return Boolean(member);
 }
 
 /**
@@ -221,13 +232,21 @@ export async function pendingForUser(user, { module } = {}) {
   if (module) filter.module = module;
   const requests = await ApprovalRequest.find(filter).populate('requestedBy', 'name email').sort({ createdAt: -1 }).lean();
   const isAdmin = user.permissionSet?.has('admin.approve');
+  const deptIds = [...new Set(requests.flatMap((r) => r.steps.filter((s) => s.approverType === 'DEPARTMENT_HEAD' && s.department).map((s) => String(s.department))))];
+  const heads = new Map(deptIds.length
+    ? (await Department.find({ _id: { $in: deptIds } }).select('head').lean()).filter((d) => d.head).map((d) => [String(d._id), d.head])
+    : []);
   return requests.filter((r) => {
     const step = r.steps.find((s) => s.order === r.currentStep);
     if (!step) return false;
     if (isAdmin) return true;
     if (step.approverType === 'USER') return String(step.user) === String(user._id);
     if (step.approverType === 'ROLE') return roleIds.some((id) => String(id) === String(step.role));
-    if (step.approverType === 'DEPARTMENT_HEAD') return String(step.department) === String(user.department);
+    if (step.approverType === 'DEPARTMENT_HEAD') {
+      const head = heads.get(String(step.department));
+      if (head) return String(head) === String(user._id);
+      return String(step.department) === String(user.department?._id || user.department);
+    }
     return false;
   });
 }

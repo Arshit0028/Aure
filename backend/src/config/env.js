@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -48,6 +49,7 @@ export function assertProductionSecrets() {
   if (DEV_DEFAULTS.includes(env.jwt.refreshSecret)) problems.push('JWT_REFRESH_SECRET is unset and using the development default');
   if (env.jwt.accessSecret === env.jwt.refreshSecret) problems.push('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET are the same value — a refresh token would be accepted as an access token');
   if (env.jwt.accessSecret.length < 32) problems.push('JWT_ACCESS_SECRET is shorter than 32 characters');
+  if (env.jwt.refreshSecret.length < 32) problems.push('JWT_REFRESH_SECRET is shorter than 32 characters');
   if (env.seed.adminPassword === 'Admin@12345') problems.push('SEED_ADMIN_PASSWORD is the published default');
 
   if (problems.length) {
@@ -61,3 +63,15 @@ export function assertProductionSecrets() {
 export const isCloudinaryConfigured = () =>
   Boolean(env.cloudinary.cloudName && env.cloudinary.apiKey && env.cloudinary.apiSecret);
 export const isOpenAIConfigured = () => Boolean(env.openai.apiKey);
+
+/**
+ * A per-purpose signing key for features that have their own optional secret
+ * (SALES_EMAIL_SECRET, OTP_SECRET). Their fallback used to be a string committed
+ * to this repository, so customer quotation links could be forged by anyone who
+ * read the source. Without an explicit secret they now derive one from
+ * JWT_ACCESS_SECRET, which production already refuses to run without.
+ */
+export function derivedSecret(purpose, explicit) {
+  if (explicit) return explicit;
+  return crypto.createHmac('sha256', env.jwt.accessSecret).update(`factory-erp:${purpose}`).digest('base64url');
+}

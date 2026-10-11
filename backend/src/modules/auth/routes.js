@@ -2,7 +2,7 @@ import { Router } from 'express';
 import argon2 from 'argon2';
 import { z } from 'zod';
 import { User, LoginHistory, Role } from '../../models/index.js';
-import { signAccessToken, signRefreshToken, verifyRefreshToken, authenticate, loadUserWithPermissions } from '../../middleware/auth.js';
+import { signAccessToken, signRefreshToken, verifyRefreshToken, authenticate, loadUserWithPermissions, issuedBeforePasswordChange } from '../../middleware/auth.js';
 import { authLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, ok } from '../../utils/http.js';
@@ -11,7 +11,27 @@ import { recordAudit } from '../../services/audit.js';
 
 const router = Router();
 
-const loginSchema = z.object({ email: z.string().email(), password: z.string().min(6) });
+const loginSchema = z.object({ email: z.string().email().max(254), password: z.string().min(6).max(256) });
+
+/*
+ * An unknown email used to fail before any hashing, and a known one after an
+ * argon2 verify — a timing difference that tells an attacker which addresses
+ * have accounts. Unknown emails now verify against a throwaway hash too.
+ */
+let dummyHash = null;
+const burnVerify = async (password) => {
+  dummyHash ||= await argon2.hash('timing-equaliser-not-a-password');
+  await argon2.verify(dummyHash, password).catch(() => false);
+};
+
+/** Matches the hint on the change-password screen: 8+ characters, letters and numbers. */
+function passwordProblem(next, current) {
+  if (typeof next !== 'string' || next.length < 8) return 'New password must be at least 8 characters';
+  if (next.length > 256) return 'New password is too long';
+  if (!/[A-Za-z]/.test(next) || !/\d/.test(next)) return 'New password must contain both letters and numbers';
+  if (current && next === current) return 'Choose a password different from the current one';
+  return null;
+}
 
 const publicUser = (user) => ({
   id: user._id, name: user.name, email: user.email,
@@ -29,7 +49,7 @@ router.post('/login', authLimiter, validate({ body: loginSchema }), asyncHandler
     throw unauthorized('Email or password is incorrect');
   };
 
-  if (!user) await fail('unknown email');
+  if (!user) { await burnVerify(password); await fail('unknown email'); }
   if (!user.isActive) await fail('inactive account');
   const valid = await argon2.verify(user.passwordHash, password).catch(() => false);
   if (!valid) await fail('bad password');
@@ -54,6 +74,9 @@ router.post('/refresh', asyncHandler(async (req, res) => {
   try { payload = verifyRefreshToken(refreshToken); } catch { throw unauthorized('Refresh token is invalid or expired'); }
   const user = await User.findById(payload.sub).select('+refreshTokenHash');
   if (!user || !user.refreshTokenHash) throw unauthorized('Session no longer valid');
+  /* A deactivated account, or one whose password changed after this token was issued, cannot mint new sessions. */
+  if (!user.isActive) throw unauthorized('This account is no longer active');
+  if (issuedBeforePasswordChange(payload, user)) throw unauthorized('Your password was changed — sign in again');
   const matches = await argon2.verify(user.refreshTokenHash, refreshToken).catch(() => false);
   if (!matches) throw unauthorized('Session no longer valid');
 
@@ -73,16 +96,22 @@ router.post('/logout', authenticate, asyncHandler(async (req, res) => {
 router.get('/me', authenticate, asyncHandler(async (req, res) => ok(res, publicUser(req.user))));
 
 router.post('/change-password', authenticate, asyncHandler(async (req, res) => {
-  const { currentPassword, newPassword } = req.body;
-  if (!newPassword || newPassword.length < 8) throw badRequest('New password must be at least 8 characters');
+  const { currentPassword, newPassword } = req.body || {};
+  const problem = passwordProblem(newPassword, currentPassword);
+  if (problem) throw badRequest(problem);
   const user = await User.findById(req.user._id).select('+passwordHash');
   const valid = await argon2.verify(user.passwordHash, currentPassword || '').catch(() => false);
   if (!valid) throw unauthorized('Current password is incorrect');
   user.passwordHash = await argon2.hash(newPassword);
   user.mustChangePassword = false;
+  /* Every other session (another browser, a stolen token) ends here; this one gets a fresh pair. */
+  user.passwordChangedAt = new Date();
+  const accessToken = signAccessToken(user);
+  const refreshToken = signRefreshToken(user);
+  user.refreshTokenHash = await argon2.hash(refreshToken);
   await user.save();
   await recordAudit({ action: 'UPDATE', module: 'admin', entityType: 'User', entityId: user._id, actor: req.user, message: 'Password changed' });
-  ok(res, { changed: true });
+  ok(res, { changed: true, accessToken, refreshToken });
 }));
 
 router.get('/roles', authenticate, asyncHandler(async (req, res) => ok(res, await Role.find({ isActive: true }).lean())));

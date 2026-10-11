@@ -5,7 +5,7 @@ import { FileAsset } from '../../models/index.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { upload } from '../../middleware/upload.js';
 import { asyncHandler, ok, created, parseQuery, paginate } from '../../utils/http.js';
-import { badRequest, notFound } from '../../utils/errors.js';
+import { badRequest, notFound, forbidden } from '../../utils/errors.js';
 import { uploadFile, destroyFile, signedUploadParams, LOCAL_UPLOAD_DIR } from '../../services/fileService.js';
 
 
@@ -48,7 +48,18 @@ router.post('/', requirePermission('files.create'), upload.array('files', 10), a
   created(res, assets, { count: assets.length });
 }));
 
+/*
+ * `files.read` is in every role's base grant and file records are not plant
+ * scoped, so an unfiltered list was every uploaded file in the company — vendor
+ * bills, drawings, HR paperwork — to every login. Screens always list one
+ * record's files (entityType + entityId); everyone else needs admin.read.
+ */
 router.get('/', requirePermission('files.read'), asyncHandler(async (req, res) => {
+  const scoped = typeof req.query.entityType === 'string' && req.query.entityType
+    && typeof req.query.entityId === 'string' && req.query.entityId;
+  if (!scoped && !req.user.permissionSet?.has('admin.read')) {
+    throw badRequest('List the files of one record: pass entityType and entityId.');
+  }
   const q = parseQuery(req, { searchable: ['originalName', 'notes'], allowed: ['category', 'entityType', 'entityId', 'uploadedBy'] });
   const result = await paginate(FileAsset, q, [{ path: 'uploadedBy', select: 'name' }]);
   ok(res, result.data, result.meta);
@@ -66,6 +77,10 @@ router.get('/:id', requirePermission('files.read'), asyncHandler(async (req, res
 router.patch('/:id/link', requirePermission('files.create'), asyncHandler(async (req, res) => {
   const asset = await FileAsset.findById(req.params.id);
   if (!asset) throw notFound('File not found');
+  /* Re-filing someone else's upload onto another record is how a document gets planted on a PO. */
+  if (String(asset.uploadedBy || '') !== String(req.user._id) && !req.user.permissionSet?.has('admin.update')) {
+    throw forbidden('Only the person who uploaded this file, or an administrator, can move it to another record.');
+  }
   asset.entityType = req.body.entityType;
   asset.entityId = req.body.entityId;
   await asset.save();

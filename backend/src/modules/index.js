@@ -2,7 +2,6 @@ import { Router } from "express";
 import authRoutes from "./auth/routes.js";
 import adminRoutes from "./admin/routes.js";
 import mastersRoutes from "./masters/routes.js";
-import salesRoutes from "./sales/v2/routes.js";
 import purchaseRoutes from "./purchase/routes.js";
 import inventoryRoutes from "./inventory/routes.js";
 import productionRoutes from "./production/routes.js";
@@ -25,7 +24,12 @@ export const apiRouter = Router();
 apiRouter.use("/auth", authRoutes);
 apiRouter.use("/admin", adminRoutes);
 apiRouter.use("/masters", mastersRoutes);
-apiRouter.use("/sales", salesRoutes);
+/*
+ * ./sales/v2/routes.js (GET/POST /api/sales/check) is no longer mounted: it
+ * answered with hard-coded sample sales ("paid", fixed amounts) to any signed-in
+ * user. Nothing in the client calls it; the real sales API is mounted by
+ * salesV2.install.js.
+ */
 apiRouter.use("/purchase", purchaseRoutes);
 apiRouter.use("/inventory", inventoryRoutes);
 apiRouter.use("/production", productionRoutes);

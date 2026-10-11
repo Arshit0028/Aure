@@ -29,6 +29,9 @@ router.use('/users', crudRouter({
     if (body.password) {
       doc.passwordHash = await argon2.hash(body.password);
       doc.mustChangePassword = true;
+      /* A reset ends the user's existing sessions — the usual reason for one is a compromised account. */
+      doc.passwordChangedAt = new Date();
+      doc.refreshTokenHash = undefined;
       delete body.password;
     }
   }

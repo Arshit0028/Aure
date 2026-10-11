@@ -89,9 +89,10 @@ router.get('/config/company-profile', can('sales.template.view'), asyncRoute(asy
 }));
 
 router.put('/config/company-profile', can('sales.template.edit'), asyncRoute(async (req, res) => {
+  const { _id, key, createdBy, createdAt, updatedAt, __v, ...changes } = req.body || {};
   const profile = await CompanyProfile.findOneAndUpdate(
     { key: 'DEFAULT' },
-    { $set: { ...req.body, updatedBy: req.user._id } },
+    { $set: { ...changes, updatedBy: req.user._id } },
     { new: true, upsert: true, setDefaultsOnInsert: true }
   );
   ok(res, profile);
@@ -101,13 +102,27 @@ router.get('/config/terms-templates', can('sales.template.view'), asyncRoute(asy
   ok(res, await TermsTemplate.find({ isActive: { $ne: false } }).sort('name').lean());
 }));
 
+/*
+ * Approval state is owned by /approve and versioning by /revise. A plain write
+ * that could set `status: "APPROVED"`, or rewrite an approved template in place,
+ * skipped the sign-off this lifecycle exists for.
+ */
+const TEMPLATE_LIFECYCLE = ['_id', 'status', 'approvedBy', 'approvedAt', 'version', 'supersedes', 'isDefault', 'createdBy', 'createdAt', 'updatedAt', '__v'];
+const templateChanges = (body = {}) => Object.fromEntries(Object.entries(body).filter(([k]) => !TEMPLATE_LIFECYCLE.includes(k)));
+
 router.post('/config/terms-templates', can('sales.template.edit'), asyncRoute(async (req, res) => {
-  const doc = await TermsTemplate.create({ ...req.body, createdBy: req.user._id });
+  const doc = await TermsTemplate.create({ ...templateChanges(req.body), createdBy: req.user._id });
   res.status(201).json({ success: true, data: doc });
 }));
 
 router.put('/config/terms-templates/:id', can('sales.template.edit'), asyncRoute(async (req, res) => {
-  ok(res, await TermsTemplate.findByIdAndUpdate(req.params.id, { $set: req.body }, { new: true }));
+  if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, 'That terms template does not exist.');
+  const current = await TermsTemplate.findById(req.params.id).select('status code version').lean();
+  if (!current) throw new HttpError(404, 'That terms template does not exist.');
+  if (current.status === 'APPROVED') {
+    throw new HttpError(409, `${current.code || 'This template'} v${current.version || 1} is approved and cannot be edited directly — revise it instead.`);
+  }
+  ok(res, await TermsTemplate.findByIdAndUpdate(req.params.id, { $set: templateChanges(req.body) }, { new: true, runValidators: true }));
 }));
 
 /* ------------------------- Terms template lifecycle ------------------------ */
@@ -156,28 +171,58 @@ router.get('/config/approval-policies', can('sales.template.view'), asyncRoute(a
   ok(res, await Policy.find({ module: 'sales' }).sort({ documentType: 1, priority: -1 }).lean());
 }));
 
-router.post('/config/approval-policies', can('sales.template.edit'), asyncRoute(async (req, res) => {
+/*
+ * Approval policies decide who must sign off a salesperson's discount. They
+ * were writable with `sales.template.edit` — i.e. `sales.update`, which every
+ * sales executive holds — so the person the gate exists to check could switch
+ * it off. Writes now need the approver tier (sales.approve, or an
+ * administrator), the same gate as approving a terms template, and only ever
+ * touch sales policies: an id from another module is "not found".
+ */
+const POLICY_WRITE = can('sales.template.approve', 'sales.admin');
+const policyChanges = (body = {}) => {
+  const { _id, module, createdBy, createdAt, updatedAt, __v, ...rest } = body;
+  return rest;
+};
+const salesPolicy = async (id) => {
   const Policy = mongoose.models.ApprovalPolicy;
-  const doc = await Policy.create({ ...req.body, module: 'sales', createdBy: req.user._id });
+  if (!mongoose.isValidObjectId(id) || !(await Policy.exists({ _id: id, module: 'sales' }))) {
+    throw new HttpError(404, 'No sales approval policy with that id.');
+  }
+  return Policy;
+};
+
+router.post('/config/approval-policies', POLICY_WRITE, asyncRoute(async (req, res) => {
+  const Policy = mongoose.models.ApprovalPolicy;
+  const doc = await Policy.create({ ...policyChanges(req.body), module: 'sales', createdBy: req.user._id });
   res.status(201).json({ success: true, data: doc });
 }));
 
-router.put('/config/approval-policies/:id', can('sales.template.edit'), asyncRoute(async (req, res) => {
-  const Policy = mongoose.models.ApprovalPolicy;
-  ok(res, await Policy.findByIdAndUpdate(req.params.id, { $set: req.body }, { new: true }));
+router.put('/config/approval-policies/:id', POLICY_WRITE, asyncRoute(async (req, res) => {
+  const Policy = await salesPolicy(req.params.id);
+  ok(res, await Policy.findOneAndUpdate({ _id: req.params.id, module: 'sales' }, { $set: { ...policyChanges(req.body), updatedBy: req.user._id } }, { new: true, runValidators: true }));
 }));
 
-router.delete('/config/approval-policies/:id', can('sales.template.edit'), asyncRoute(async (req, res) => {
-  const Policy = mongoose.models.ApprovalPolicy;
-  await Policy.findByIdAndUpdate(req.params.id, { $set: { isActive: false } });
+router.delete('/config/approval-policies/:id', POLICY_WRITE, asyncRoute(async (req, res) => {
+  const Policy = await salesPolicy(req.params.id);
+  await Policy.updateOne({ _id: req.params.id, module: 'sales' }, { $set: { isActive: false, updatedBy: req.user._id } });
   ok(res, { deactivated: true });
 }));
 
 /* -------------------------------- Audit log ------------------------------- */
 
 /** Read-only audit view for one document, rendered on every detail screen. */
+/*
+ * Sales records only. `sales.report.view` is granted through `reports.read`,
+ * which nearly every desk holds; with any entityType accepted this read the
+ * audit trail of users, roles and HR records too.
+ */
+const SALES_AUDIT_TYPES = new Set(['Lead', 'Customer', 'FollowUp', 'Quotation', 'ProformaInvoice', 'SalesOrder', 'Handoff', 'Job', 'SalesInvoice', 'Shipment']);
+
 router.get('/audit/:entityType/:entityId', can('sales.report.view'), asyncRoute(async (req, res) => {
   const AuditLog = mongoose.models.AuditEvent || mongoose.models.AuditLog || mongoose.models.Audit;
+  if (!SALES_AUDIT_TYPES.has(req.params.entityType)) throw new HttpError(404, 'There is no sales audit trail for that kind of record.');
+  if (!mongoose.isValidObjectId(req.params.entityId)) throw new HttpError(400, 'That is not a valid record id.');
   if (!AuditLog) return ok(res, []);
   const rows = await AuditLog.find({ entityType: req.params.entityType, entityId: req.params.entityId })
     .sort({ at: -1, createdAt: -1 })

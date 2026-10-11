@@ -31,7 +31,8 @@ export function installProcurementControl(app) {
 
   app.use('/api/procurement', createProcurementRouter({ authenticate, requirePermission }));
 
-  app.get('/api/store/gate-entries/open-orders', authenticate, run(async (req, res) => {
+  /* Same guard as the store route this answers in place of — it never falls through to it. */
+  app.get('/api/store/gate-entries/open-orders', authenticate, requirePermission('inventory.read', 'purchase.read'), run(async (req, res) => {
     res.json(envelope(await receiving.openOrdersForGate(req.query)));
   }), fail);
 

@@ -1,6 +1,35 @@
 import { AuditEvent } from '../models/index.js';
 import { logger } from '../config/logger.js';
 
+/*
+ * Secrets never reach the audit trail. Creating a user or resetting a password
+ * through the generic CRUD router used to store the argon2 hash in `after`,
+ * and audit rows are readable from more screens than the users table is.
+ * Matched by key name at any depth, in before/after and in field diffs.
+ */
+const SECRET_KEYS = new Set([
+  'password', 'passwordhash', 'refreshtoken', 'refreshtokenhash', 'accesstoken',
+  'trackingtoken', 'apikey', 'apisecret', 'secret', 'smtppassword', 'otp', 'codehash'
+]);
+const isSecretKey = (k) => SECRET_KEYS.has(String(k).toLowerCase());
+
+export function redact(value, depth = 0) {
+  if (value == null || typeof value !== 'object' || depth > 12) return value;
+  if (value instanceof Date || Buffer.isBuffer(value) || value._bsontype) return value;
+  if (Array.isArray(value)) return value.map((v) => redact(v, depth + 1));
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = isSecretKey(k) ? (v == null ? v : '[redacted]') : redact(v, depth + 1);
+  }
+  return out;
+}
+
+const redactChanges = (changes) => (Array.isArray(changes)
+  ? changes.map((c) => (c && isSecretKey(String(c.field || '').split('.').pop())
+    ? { ...c, from: c.from == null ? c.from : '[redacted]', to: c.to == null ? c.to : '[redacted]' }
+    : redact(c)))
+  : changes);
+
 /**
  * Append-only business event log. Never throws into the caller's transaction —
  * a failed audit write is logged loudly but must not roll back the business event
@@ -17,9 +46,9 @@ export async function recordAudit(payload, session = null) {
       entityNumber: payload.entityNumber,
       actor: payload.actor?._id || payload.actor,
       actorName: payload.actor?.name || payload.actorName,
-      before: payload.before,
-      after: payload.after,
-      changes: payload.changes,
+      before: redact(payload.before),
+      after: redact(payload.after),
+      changes: redactChanges(payload.changes),
       message: payload.message,
       ip: payload.ip,
       requestId: payload.requestId

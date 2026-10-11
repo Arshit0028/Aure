@@ -37,7 +37,11 @@ router.get('/track/:token/click', asyncRoute(async (req, res) => {
 
   // Only ever redirect somewhere we control — an open redirect here would be a phishing gift.
   const base = (process.env.PUBLIC_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
-  const allowed = target.startsWith(base) || target.startsWith(process.env.APP_BASE_URL || base);
+  /* Compared by origin, not by string prefix: "https://erp.example.com.evil.net"
+     starts with "https://erp.example.com" and used to be redirected to. */
+  const originOf = (u) => { try { return new URL(u).origin; } catch { return null; } };
+  const trusted = new Set([originOf(base), originOf(process.env.APP_BASE_URL || base)].filter(Boolean));
+  const allowed = Boolean(originOf(target)) && trusted.has(originOf(target)) && /^https?:$/.test(new URL(target).protocol);
   res.redirect(allowed ? target : base);
 }));
 

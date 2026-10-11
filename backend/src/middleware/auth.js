@@ -45,6 +45,12 @@ export async function loadUserWithPermissions(userId) {
   return user;
 }
 
+/** True when the token predates the user's last password change or reset. */
+export function issuedBeforePasswordChange(payload, user) {
+  if (!user?.passwordChangedAt || !payload?.iat) return false;
+  return payload.iat < Math.floor(new Date(user.passwordChangedAt).getTime() / 1000);
+}
+
 export async function authenticate(req, res, next) {
   try {
     const header = req.headers.authorization || '';
@@ -54,6 +60,7 @@ export async function authenticate(req, res, next) {
     if (payload.typ !== 'access') throw unauthorized('Wrong token type');
     const user = await loadUserWithPermissions(payload.sub);
     if (!user) throw unauthorized('This account is no longer active');
+    if (issuedBeforePasswordChange(payload, user)) throw unauthorized('Your password was changed — sign in again');
     req.user = user;
     next();
   } catch (err) {
