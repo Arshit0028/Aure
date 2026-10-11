@@ -34,7 +34,8 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
   const [edit, setEdit] = useState(null); // { rows:[{item, sku, name, requiredQty}], reason, source }
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
-  const mayPropose = can("production.update") || can("design.update");
+  /* Only production changes what a work order is made from; approval is unchanged. */
+  const mayPropose = can("production.update") || can("production.create");
   const mayApprove = can("production.approve") || can("design.approve");
 
   const call = async (fn, ok) => {
@@ -121,6 +122,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
             <div className="cr-row">
               <button className="btn btn--ghost btn--sm" onClick={startEdit}>Change for this order</button>
               <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/work-orders/${woId}/bom/export`).catch((e) => toast.error(e.message))}>Export this order's BOM (Excel)</button>
+              <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/template?workOrder=${woId}`, "BOM-format.xlsx").catch((e) => toast.error(e.message))}>Download format</button>
               <label className="btn btn--ghost btn--sm" style={{ cursor: "pointer" }}><Upload size={13} /> Upload this order's BOM (Excel)
                 <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} />
               </label>

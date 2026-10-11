@@ -72,6 +72,8 @@ export default function WorkOrderEngineering() {
     "design.update",
     "admin.update",
   );
+  /* Production decides the material: only production attaches the BOM. Drawings stay with design. */
+  const mayAttachBom = can("production.update", "production.create");
 
   if (loading || !wo) return <Skeleton height={340} />;
 
@@ -232,7 +234,10 @@ export default function WorkOrderEngineering() {
               )
             }
           >
-            {mayEdit &&
+            {!mayAttachBom && !bomAttached && !alreadyMoved && (
+              <div className="s-nudge">Production attaches the BOM for this work order.</div>
+            )}
+            {mayAttachBom &&
               !alreadyMoved &&
               (loadingOptions ? (
                 <Skeleton height={64} />

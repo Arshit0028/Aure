@@ -235,9 +235,16 @@ router.get(
   }),
 );
 
+/*
+ * Attaching a BOM is production's call: production decides what material the
+ * order is made from. Drawings stay with design as before, so a request that
+ * carries only drawings keeps the old guard.
+ */
+const attachBomGuard = production();
+const attachDrawingGuard = production("design.update");
 router.patch(
   "/work-orders/:id/engineering",
-  production("design.update"),
+  (req, res, next) => (req.body?.bomId ? attachBomGuard : attachDrawingGuard)(req, res, next),
   asyncHandler(async (req, res) => {
     const out = await ow.attachEngineering({
       workOrderId: req.params.id,

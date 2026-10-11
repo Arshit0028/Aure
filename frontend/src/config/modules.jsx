@@ -279,6 +279,7 @@ export const MODULES = [
         label: "Desk",
         items: [
           { to: "/costing/requests", label: "Costing requests", icon: Calculator, perm: "costing.read" },
+          { to: "/costing/work-orders", label: "Work order costing", icon: Calculator, perm: "costing.read" },
           { to: "/masters/products", label: "Product prices", icon: ShoppingCart, perm: "costing.read" },
         ],
       },
@@ -315,6 +316,12 @@ export const MODULES = [
             label: "Reorder suggestions",
             icon: RefreshCw,
             perm: "purchase.read",
+          },
+          {
+            to: "/purchase/wo-costing",
+            label: "Work order material rates",
+            icon: Calculator,
+            perm: "purchase.update",
           },
         ],
       },

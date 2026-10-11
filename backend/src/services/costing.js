@@ -183,7 +183,7 @@ export function operationCost(bom, { quantity = 1 } = {}) {
  * -------------------------------------------------------------------------- */
 
 /** Resolves one additional cost head against its basis. */
-function applyBasis(head, { material, worksCost }) {
+export function applyBasis(head, { material, worksCost }) {
   switch (head.basis) {
     case "PCT_OF_MATERIAL":
       return round((material * (head.value || 0)) / 100);

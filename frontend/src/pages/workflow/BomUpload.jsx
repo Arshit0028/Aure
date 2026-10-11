@@ -23,6 +23,7 @@ import {
   fmtDate,
 } from "../../components/primitives.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
+import { downloadXlsx } from "../../lib/downloadXlsx.js";
 
 /**
  * Upload a bill of materials, match it against the Store Master, commit.
@@ -263,6 +264,20 @@ export default function BomUpload() {
               "Quantity" and "Qty / Unit". Nothing is saved until you have
               reviewed the match.
             </p>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              style={{ marginTop: 10 }}
+              onClick={(e) => {
+                e.stopPropagation();
+                downloadXlsx(
+                  `/bom-engineering/template${line.item?._id ? `?product=${line.item._id}` : ""}`,
+                  "BOM-format.xlsx",
+                ).catch((err) => toast.error(err.message || "Could not download the format"));
+              }}
+            >
+              Download format (Excel)
+            </button>
             <input
               ref={fileRef}
               type="file"

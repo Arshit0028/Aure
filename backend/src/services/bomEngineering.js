@@ -359,15 +359,17 @@ export async function promoteToStandard({ woId, reason, actor }) {
  * ------------------------------------------------------------------------ */
 
 /** Pure: revenue, cost and profit. Tested. */
-export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct = 0 }) {
+export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct = 0, plannedOverheadAmount = null }) {
   const oh = (x) => r2((x * overheadPct) / 100);
-  const planned = r2(plannedMaterial + plannedLabour + oh(plannedMaterial + plannedLabour));
+  /* A finalised work-order cost states its own overheads, so the flat % is not added on top. */
+  const plannedOh = plannedOverheadAmount != null ? r2(plannedOverheadAmount) : oh(plannedMaterial + plannedLabour);
+  const planned = r2(plannedMaterial + plannedLabour + plannedOh);
   const actual = r2(actualMaterial + actualLabour + oh(actualMaterial + actualLabour));
   const basis = invoiced > 0 ? invoiced : revenue;
   const margin = (cost) => (basis > 0 ? r2(((basis - cost) / basis) * 100) : null);
   return {
     revenue: r2(revenue), invoiced: r2(invoiced), revenueBasis: invoiced > 0 ? 'INVOICED' : 'ORDER',
-    planned: { material: r2(plannedMaterial), labour: r2(plannedLabour), overhead: oh(plannedMaterial + plannedLabour), total: planned, profit: r2(basis - planned), marginPct: margin(planned) },
+    planned: { material: r2(plannedMaterial), labour: r2(plannedLabour), overhead: plannedOh, total: planned, profit: r2(basis - planned), marginPct: margin(planned) },
     actual: { material: r2(actualMaterial), labour: r2(actualLabour), overhead: oh(actualMaterial + actualLabour), total: actual, profit: r2(basis - actual), marginPct: margin(actual) },
   };
 }
@@ -411,12 +413,22 @@ export async function woProfit(woId) {
       actualMaterial = entries.reduce((s, e) => s + (e.direction === 'OUT' ? 1 : -1) * Number(e.value || 0), 0);
     }
   }
+  /* Planned cost from the costing desk when it has finalised this work order's cost. */
+  const { finalCost } = await import('./woCosting.js');
+  const fc = await finalCost(wo._id);
+  const headAmt = (key) => Number(fc?.heads?.find((h) => h.key === key)?.amount || 0);
+  const costed = fc ? {
+    plannedMaterial: fc.material,
+    plannedLabour: r2(headAmt('labour') + headAmt('manufacturing')),
+    plannedOverheadAmount: r2(fc.totalCost - fc.material - headAmt('labour') - headAmt('manufacturing')),
+  } : {};
   return {
     workOrder: { _id: wo._id, number: wo.number, status: wo.status, quantity: wo.quantity, producedQty: wo.producedQty, item: wo.item, salesOrderNumber: wo.salesOrderNumber },
+    plannedSource: fc ? 'WO_COST_SHEET' : 'ITEM_RATES',
     soLine: soLine ? { rate: soLine.rate, discountPct: soLine.discountPct || 0, costingNumber: soLine.costingNumber || null } : null,
     overheadPct,
-    ...profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct }),
-    materialIssuedPct: plannedMaterial > 0 ? r2((actualMaterial / plannedMaterial) * 100) : null,
+    ...profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct, ...costed }),
+    materialIssuedPct: (costed.plannedMaterial ?? plannedMaterial) > 0 ? r2((actualMaterial / (costed.plannedMaterial ?? plannedMaterial)) * 100) : null,
   };
 }
 

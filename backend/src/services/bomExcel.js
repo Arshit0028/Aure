@@ -138,5 +138,50 @@ export async function resolveTemplate(t) {
   });
 }
 
+/*
+ * The blank import format — the "Download format" button on every BOM import
+ * screen. One flat sheet with the headers on row 1, which is what the general
+ * importer (services/bomIngest.js) reads, so the same file works on the order
+ * BOM upload, the work-order BOM panel and the standard BOM editor.
+ */
+export const FORMAT_HEADERS = ['Item code', 'Item name', 'Qty per unit', 'UOM', 'Scrap %', 'Remarks'];
+
+/** Pure: the format workbook (exported for tests). `items` fills the reference sheet. */
+export function buildFormatWorkbook({ product = null, workOrder = null, items = [] } = {}) {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, sheetFrom([FORMAT_HEADERS], [18, 42, 13, 8, 9, 30]), 'BOM');
+  XLSX.utils.book_append_sheet(wb, sheetFrom([
+    ['How to fill this format'],
+    [product ? `Product: ${product.sku} — ${product.name}` : 'Product: the item this BOM makes'],
+    ...(workOrder ? [[`Work order: ${workOrder.number} — quantity ${workOrder.quantity}`]] : []),
+    [''],
+    ['1. One row per material on the BOM sheet. Keep the header row exactly as it is, on row 1.'],
+    ['2. Item code must be a code from the Item master (see the "Item codes" sheet). Item name is for reading only.'],
+    ['3. Qty per unit is the quantity for ONE finished unit — the ERP multiplies it by the order / work-order quantity.'],
+    ['4. Scrap % is optional (e.g. 2 for 2%). UOM and Remarks are optional.'],
+    ['5. Upload it on the order\'s BOM upload, the work order\'s "Upload this order\'s BOM", or Bills of material › Read from Excel.'],
+    ['6. Nothing is saved until you review the preview; an order BOM still goes for approval as before.'],
+    [''],
+    ['Example row:'],
+    FORMAT_HEADERS,
+    ['CRGO-0.27', 'CRGO steel 0.27 mm', 2.5, 'KG', 2, 'Core'],
+  ], [110]), 'Instructions');
+  XLSX.utils.book_append_sheet(wb, sheetFrom([
+    ['Item code', 'Item name', 'UOM', 'Type'],
+    ...items.map((i) => [i.sku, i.name, i.uom?.code || '', i.type || '']),
+  ], [18, 48, 8, 16]), 'Item codes');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
+
+export async function formatTemplate({ productId, workOrderId } = {}) {
+  const valid = (id) => id && mongoose.isValidObjectId(String(id));
+  const wo = valid(workOrderId) ? await M('WorkOrder').findById(workOrderId).select('number quantity item').populate('item', 'sku name').lean() : null;
+  const product = wo?.item || (valid(productId) ? await M('Item').findById(productId).select('sku name').lean() : null);
+  const items = await M('Item').find({ isActive: { $ne: false } }).select('sku name type uom').populate('uom', 'code').sort({ sku: 1 }).limit(5000).lean();
+  const buffer = buildFormatWorkbook({ product, workOrder: wo, items: items.filter((i) => !product || String(i._id) !== String(product._id)) });
+  const tag = wo?.number || product?.sku || 'BOM';
+  return { buffer, filename: `${String(tag).replace(/[^A-Za-z0-9._-]+/g, '-')}-BOM-format.xlsx` };
+}
+
 export { STD_COLUMNS, ORDER_COLUMNS };
-export default { buildWorkbook, exportBom, exportWorkOrderBom, parseTemplate, resolveTemplate };
+export default { buildWorkbook, exportBom, exportWorkOrderBom, parseTemplate, resolveTemplate, buildFormatWorkbook, formatTemplate };

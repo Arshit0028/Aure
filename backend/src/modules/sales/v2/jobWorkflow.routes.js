@@ -6,6 +6,7 @@ import { scopeQuery } from '../../../config/salesPermissions.js';
 import { conflict, notFound } from '../../../utils/errors.js';
 import { audit } from '../../../services/salesAudit.js';
 import { createJobForSalesOrder, getJob, attachEngineering, planMaterials, issueMaterial, createShortfallPR, syncJobFromStock, releaseProduction, syncJobFromWorkOrders } from '../../../services/salesJobWorkflow.js';
+import { guard } from '../../../middleware/authz.js';
 
 const router = Router();
 
@@ -33,7 +34,12 @@ router.post('/orders/:orderId/create-job', can('sales.order.convert'), asyncRout
   created(res, out.job, { created: out.created });
 }));
 
-router.patch('/jobs/:id/engineering', can('sales.order.edit', 'production.update', 'design.update'), asyncRoute(async (req, res) => {
+/* The BOM half of the gate is production's; without a BOM in the request the old guard applies. */
+const productionOnly = guard('production.update', 'production.create', { label: 'job BOM attach' });
+const attachesBom = (body = {}) => Boolean(body.bomId) || (Array.isArray(body.bomAttachments) && body.bomAttachments.length > 0);
+router.patch('/jobs/:id/engineering', (req, res, next) => (attachesBom(req.body)
+  ? productionOnly(req, res, next)
+  : can('sales.order.edit', 'production.update', 'design.update')(req, res, next)), asyncRoute(async (req, res) => {
   const job = await Job.findOne({ _id: req.params.id, ...scopeQuery(req.user, 'owner') });
   if (!job) throw notFound('Job not found');
   const out = await attachEngineering({ job, lineId: req.body.lineId, bomId: req.body.bomId, bomAttachments: req.body.bomAttachments, designPackageId: req.body.designPackageId, designRevisionId: req.body.designRevisionId, designAttachments: req.body.designAttachments, actor: req.user });

@@ -114,3 +114,41 @@ Setup is unchanged (see `README.md`): `docker compose up -d`, `npm run install:a
   - **5/5 department-head engine checks pass**.
 - `permissionDoctor` and `checkIntegrity` run clean. `checkPermissions` reports FAILED on both the original and the patched code, because of proposal 3.1 (`gate.*` held by no role) — this is pre-existing.
 - Not verified: the browser UI was not clicked through (build only); SMTP, Cloudinary and OpenAI integrations (not configured here).
+
+## 8. Follow-up: BOM ownership, Excel format, work-order costing (requested change)
+
+**Who does what now**
+
+| Step | Who | Where |
+|---|---|---|
+| Attach / change the BOM on a work order | **Production only** (`production.update` / `production.create`) | WO engineering screen, WO BOM panel, order BOM upload, job engineering gate |
+| Material rates for that BOM | **Purchase** (`purchase.update`); costing may also fill them | Purchase › Work order material rates |
+| Labour, machine, overhead, transport, packing, testing, other | **Costing** (`costing.update`) | Costing › Work order costing |
+| Finalise the WO cost / reopen it | Costing (`costing.update`) / costing approver (`costing.approve`, with a reason) | same |
+
+**Unchanged**
+- Approval of work-order BOM changes, still `production.approve` / `design.approve`.
+- Standard-BOM authoring.
+- Design attaching drawings.
+- Work-order release.
+- `WorkOrder.materialCost` / `totalCost`, which stay *actual* costs from issues and output.
+
+**What was built**
+- **Excel format download.**
+  - A **Download format** button on all three BOM import screens. `GET /api/bom-engineering/template` returns a BOM sheet (Item code · Item name · Qty per unit · UOM · Scrap % · Remarks), instructions, and an Item codes reference sheet.
+  - Verified: a filled-in format previews correctly on both importers, and quantities are scaled to the WO quantity.
+- **Work-order cost sheet** (`/api/wo-costing`, new collection `wo_cost_sheets`).
+  - Quantities are read live from production's BOM.
+  - Totals use the same rules as the product cost sheet: amount and %-of-material heads, works cost, then %-of-works-cost heads.
+  - Finalising is refused while any material is unpriced. It freezes a snapshot.
+  - A BOM change after finalising shows "stale" instead of silently changing a signed-off figure.
+  - Every change is audited and plant-scoped.
+- **Profit report.** When a WO cost is finalised, *planned* cost comes from it. Otherwise it's calculated as before.
+
+**Verified**
+- 122/122 unit tests.
+- Frontend build.
+- Live MongoDB: 27/27 checks covering roles, the format round-trip, costing totals, locking, staleness, profit and audit.
+- Earlier regression suites re-run clean.
+
+**Migration.** None. The new collection is created on first use; there are no new environment variables.

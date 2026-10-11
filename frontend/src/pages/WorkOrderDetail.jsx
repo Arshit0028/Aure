@@ -34,6 +34,7 @@ import {
 import { ApprovalPanel } from "../components/ApprovalPanel.jsx";
 import WorkOrderBomPanel from "../components/WorkOrderBomPanel.jsx";
 import WorkOrderProfit from "../components/WorkOrderProfit.jsx";
+import WorkOrderCost from "../components/WorkOrderCost.jsx";
 import "../styles/costing.css";
 import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
@@ -529,6 +530,8 @@ export default function WorkOrderDetail() {
         <div className="stack">
           {/* Profit on this order — admin and finance only; renders nothing for others. */}
           <WorkOrderProfit woId={id} />
+          {/* Work order cost — purchase and costing desks; renders nothing for others. */}
+          <WorkOrderCost woId={id} />
           <Panel title="Approval">
             <ApprovalPanel
               requestId={wo.approval?.requestId}

@@ -3,12 +3,16 @@ import { Link, useParams } from 'react-router-dom';
 import { jobsApi } from '../../api/salesApi.js';
 import { FileUpload } from '../../components/FileUpload.jsx';
 import { StatusChip } from '../../components/sales/primitives.jsx';
+import { useAuth } from '../../context/AuthContext.jsx';
 
 export default function JobDetail() {
   const { id } = useParams();
   const [job, setJob] = useState(null);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState(null);
+  /* The engineering gate carries the BOM, and only production attaches a BOM. */
+  const { can } = useAuth();
+  const mayAttachBom = can('production.update', 'production.create');
   const load = async () => { const { data } = await jobsApi.get(id); setJob(data); };
   useEffect(() => { load(); }, [id]);
   if (!job) return <div className="page"><div className="empty">Loading job…</div></div>;
@@ -38,7 +42,7 @@ export default function JobDetail() {
               <div><label className="label">BOM / engineering files</label><FileUpload category="engineering-bom" entityType="Job" entityId={id} existing={[]} canDelete={false} onUploaded={(files) => setSelected({ ...(selected||{}), lineId:line._id, bomAttachments:files.map(f=>f._id) })}/></div>
               <div><label className="label">Approved design files</label><FileUpload category="engineering-design" entityType="Job" entityId={id} existing={[]} canDelete={false} onUploaded={(files) => setSelected({ ...(selected||{}), lineId:line._id, designAttachments:files.map(f=>f._id) })}/></div>
             </div>
-            <button className="btn btn--primary" style={{marginTop:12}} disabled={busy || selected?.lineId!==line._id || !selected?.bomId || !selected?.designPackageId} onClick={() => run(() => jobsApi.engineering(id, { lineId:line._id, bomId:selected.bomId, designPackageId:selected.designPackageId, designRevisionId: line.designRevision?._id || undefined, bomAttachments:selected.bomAttachments, designAttachments:selected.designAttachments }))}>Save engineering gate</button>
+            {!mayAttachBom ? <p className="s-muted" style={{marginTop:12}}>Production attaches the BOM and saves this gate.</p> : <button className="btn btn--primary" style={{marginTop:12}} disabled={busy || selected?.lineId!==line._id || !selected?.bomId || !selected?.designPackageId} onClick={() => run(() => jobsApi.engineering(id, { lineId:line._id, bomId:selected.bomId, designPackageId:selected.designPackageId, designRevisionId: line.designRevision?._id || undefined, bomAttachments:selected.bomAttachments, designAttachments:selected.designAttachments }))}>Save engineering gate</button>}
           </div>
         </div>)}
       </div></section>

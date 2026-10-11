@@ -106,6 +106,8 @@ const BomRevisions = lazy(() => import("./pages/production/BomRevisions.jsx"));
 const CostSheet = lazy(() => import("./pages/production/CostSheet.jsx"));
 const ProductMaster = lazy(() => import("./pages/masters/ProductMaster.jsx"));
 const CostingRequests = lazy(() => import("./pages/costing/CostingRequests.jsx"));
+const WoCosting = lazy(() => import("./pages/costing/WoCosting.jsx"));
+const WoCostingDetail = lazy(() => import("./pages/costing/WoCosting.jsx").then((m) => ({ default: m.WoCostingDetail })));
 const CostingRequestDetail = lazy(() => import("./pages/costing/CostingRequestDetail.jsx"));
 const BomEditor = lazy(() => import("./pages/production/BomEditor.jsx"));
 const Profitability = lazy(() => import("./pages/accounts/Profitability.jsx"));
@@ -511,6 +513,10 @@ function AppRoutes() {
               />
               <Route path="masters/products" element={<ProductMaster />} />
               <Route path="costing/requests" element={<CostingRequests />} />
+              <Route path="costing/work-orders" element={<WoCosting />} />
+              <Route path="costing/work-orders/:id" element={<WoCostingDetail />} />
+              <Route path="purchase/wo-costing" element={<WoCosting />} />
+              <Route path="purchase/wo-costing/:id" element={<WoCostingDetail />} />
               <Route path="costing/requests/:id" element={<CostingRequestDetail />} />
               <Route path="accounts/profitability" element={<Profitability />} />
               <Route path="masters/products/:id" element={<ProductDetail />} />
