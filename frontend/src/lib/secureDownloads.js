@@ -1,4 +1,4 @@
-import { api } from "../../api/client.js";
+import { api } from "../api/client.js";
 
 /**
  * Authenticated file links, app-wide.

@@ -37,3 +37,6 @@ Thumbs.db
 # Optional: uploaded files / local data
 uploads/
 public/uploads/
+
+# Local file-driver uploads (customer and vendor documents) — never commit
+.local-uploads/

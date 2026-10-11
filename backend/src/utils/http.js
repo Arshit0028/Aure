@@ -21,13 +21,16 @@ export function parseQuery(req, { searchable = [], allowed = [] } = {}) {
   const from = req.query.from ? new Date(req.query.from) : null;
   const to = req.query.to ? new Date(req.query.to) : null;
   if (from || to) {
-    const field = req.query.dateField || 'createdAt';
+    const field = typeof req.query.dateField === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(req.query.dateField) ? req.query.dateField : 'createdAt';
     filter[field] = {};
     if (from) filter[field].$gte = from;
     if (to) filter[field].$lte = to;
   }
+  /* Plain values only: `?owner[$ne]=x` arrives as an object and would be read as an operator. */
   for (const key of allowed) {
-    if (req.query[key] != null && req.query[key] !== '') filter[key] = req.query[key];
+    const v = req.query[key];
+    if (typeof v === 'string' && v !== '') filter[key] = v;
+    else if (Array.isArray(v) && v.length && v.every((x) => typeof x === 'string')) filter[key] = { $in: v };
   }
   return { page, limit, skip: (page - 1) * limit, sort, filter };
 }

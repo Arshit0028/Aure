@@ -31,5 +31,8 @@ const schema = makeSchema({
 schema.pre('findOneAndUpdate', function (next) { next(new Error('Audit events are immutable')); });
 schema.pre('updateOne', function (next) { next(new Error('Audit events are immutable')); });
 schema.pre('deleteOne', function (next) { next(new Error('Audit events are immutable')); });
+for (const op of ['updateMany', 'replaceOne', 'deleteMany', 'findOneAndDelete', 'findOneAndReplace']) {
+  schema.pre(op, function (next) { next(new Error('Audit events are immutable')); });
+}
 
 export const AuditEvent = model('AuditEvent', schema);

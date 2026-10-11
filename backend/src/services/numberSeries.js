@@ -53,27 +53,45 @@ export async function nextNumber(documentType, { date = new Date() } = {}) {
     DEFAULTS[documentType] || documentType.slice(0, 3).toUpperCase();
   let series = await NumberSeries.findOne({ documentType });
   if (!series) {
-    series = await NumberSeries.create({
-      documentType,
-      prefix,
-      padding: 5,
-      nextNumber: 1,
-      resetPolicy: "YEARLY",
-    });
+    try {
+      series = await NumberSeries.create({
+        documentType,
+        prefix,
+        padding: 5,
+        nextNumber: 1,
+        resetPolicy: "YEARLY",
+      });
+    } catch (err) {
+      /* Two first-ever requests raced to create the series; use the winner's. */
+      if (err?.code !== 11000) throw err;
+      series = await NumberSeries.findOne({ documentType });
+    }
   }
   const key = resetKey(series.resetPolicy, date);
-  if (series.lastResetKey && series.lastResetKey !== key) {
-    await NumberSeries.updateOne(
-      { _id: series._id },
-      { $set: { nextNumber: 1, lastResetKey: key } },
+
+  /*
+   * Reserve atomically. The reset at a period boundary used to be a separate
+   * read-then-write, so two requests arriving together on 1 April could both
+   * reset the counter and both be issued .../00001. Now exactly one request
+   * claims the reset (conditional on the old key) and everyone else increments.
+   * A series with no key yet keeps counting from where it is, as before.
+   */
+  let updated = null;
+  for (let attempt = 0; attempt < 5 && !updated; attempt += 1) {
+    updated = await NumberSeries.findOneAndUpdate(
+      { _id: series._id, $or: [{ lastResetKey: key }, { lastResetKey: null }] },
+      { $inc: { nextNumber: 1 }, $set: { lastResetKey: key } },
+      { new: false },
     );
-    series.nextNumber = 1;
+    if (updated) break;
+    const claimed = await NumberSeries.findOneAndUpdate(
+      { _id: series._id, lastResetKey: { $nin: [key, null] } },
+      { $set: { nextNumber: 2, lastResetKey: key } },
+      { new: false },
+    );
+    if (claimed) updated = Object.assign(claimed.toObject ? claimed.toObject() : claimed, { nextNumber: 1 });
   }
-  const updated = await NumberSeries.findOneAndUpdate(
-    { _id: series._id },
-    { $inc: { nextNumber: 1 }, $set: { lastResetKey: key } },
-    { new: false },
-  );
+  if (!updated) throw new Error(`Could not reserve a number for ${documentType}`);
   const seq = String(updated.nextNumber).padStart(updated.padding, "0");
   const scope = updated.resetPolicy === "NEVER" ? "" : `/${key}`;
   return `${updated.prefix}${scope}/${seq}${updated.suffix || ""}`;

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { MailSetting, EmailOtp } from '../../models/mail.js';
 import { recordAudit } from '../audit.js';
+import { derivedSecret } from '../../config/env.js';
 
 /**
  * Mail centre — one set of rules for every mail the ERP sends.
@@ -221,7 +222,7 @@ export async function historyItem(id, actor, { all = false } = {}) {
  * One-time codes
  * ------------------------------------------------------------------------ */
 
-const pepper = () => process.env.OTP_SECRET || process.env.JWT_SECRET || 'change-me';
+const pepper = () => derivedSecret('email-otp', process.env.OTP_SECRET);
 export const hashCode = (code, userId) => crypto.createHmac('sha256', pepper()).update(`${S(userId)}:${code}`).digest('hex');
 
 export async function sendVerificationCode({ userId, actor }) {

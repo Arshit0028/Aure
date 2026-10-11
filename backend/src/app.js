@@ -79,7 +79,8 @@ export function createApp() {
       origin: corsOriginPolicy(env.clientOrigin.split(",")),
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "X-Request-Id"],
+      /* X-Plant: the working plant the client sends on every request once one is picked. */
+      allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "X-Request-Id", "X-Plant"],
       maxAge: 600,
       /*
         A browser hands JavaScript only a handful of response headers unless the

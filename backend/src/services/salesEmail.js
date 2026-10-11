@@ -4,6 +4,7 @@ import { EmailLog, CompanyProfile } from '../models/salesCrm.js';
 import { timeline } from './leadTimeline.js';
 import { audit } from './salesAudit.js';
 import { nextNumber } from './numberSeries.js';
+import { derivedSecret } from '../config/env.js';
 
 /**
  * Outbound customer email for the sales module.
@@ -14,7 +15,7 @@ import { nextNumber } from './numberSeries.js';
  * accept/reject page. That means the decision page needs no customer login.
  */
 
-const SECRET = () => process.env.SALES_EMAIL_SECRET || process.env.JWT_SECRET || 'change-me-in-env';
+const SECRET = () => derivedSecret('sales-email-links', process.env.SALES_EMAIL_SECRET);
 const BASE = () => (process.env.PUBLIC_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
 
 export function makeToken(payload) {
@@ -27,6 +28,8 @@ export function readToken(token) {
   const [body, sig] = String(token || '').split('.');
   if (!body || !sig) return null;
   const expect = crypto.createHmac('sha256', SECRET()).update(body).digest('base64url').slice(0, 32);
+  /* timingSafeEqual throws on unequal lengths; a mangled link is "invalid", not a 500. */
+  if (Buffer.byteLength(sig) !== Buffer.byteLength(expect)) return null;
   if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return null;
   try {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString());

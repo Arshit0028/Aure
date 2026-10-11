@@ -44,9 +44,18 @@ const userSchema = makeSchema({
   avatar: { type: Schema.Types.ObjectId, ref: 'FileAsset' },
   lastLoginAt: Date,
   refreshTokenHash: { type: String, select: false },
-  mustChangePassword: { type: Boolean, default: false }
+  mustChangePassword: { type: Boolean, default: false },
+  /* Tokens issued before this instant are refused (password change / reset revokes sessions). */
+  passwordChangedAt: Date
 });
 userSchema.index({ name: 'text', email: 'text' });
+/* Credential hashes never leave the server. `select: false` only covers reads —
+   a document that was just created or had its password reset still carries the
+   hash in memory, and the generic CRUD router sends that document back. */
+userSchema.set('toJSON', {
+  virtuals: true,
+  transform: (doc, ret) => { delete ret.passwordHash; delete ret.refreshTokenHash; return ret; }
+});
 export const User = model('User', userSchema);
 
 export const LoginHistory = model('LoginHistory', makeSchema({
