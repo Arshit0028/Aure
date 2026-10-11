@@ -152,3 +152,29 @@ Setup is unchanged (see `README.md`): `docker compose up -d`, `npm run install:a
 - Earlier regression suites re-run clean.
 
 **Migration.** None. The new collection is created on first use; there are no new environment variables.
+
+## 9. Follow-up: work-order cost updates itself from batches and purchases (requested change)
+
+Material on the work-order cost sheet now prices itself and keeps moving with the plant. No rate needs typing. For each material, most concrete source first:
+
+1. **Already issued to this WO**: the ledger cost of the batches the store issued (FIFO), less returns.
+2. **Still to issue, in stock**: the batches on hand, oldest first, at each batch's own cost. This is the same rule the store's issue uses, filtered to the WO's source warehouse when it has one.
+3. **Still to buy**: the open purchase order's rate (net of discount), else the latest posted GRN price, else the item's last-purchase / average / standard rate.
+
+**Overrides and display**
+- A rate purchase types by hand still overrides that material. It's shown as *Manual* next to the automatic price, and **Use auto** clears it.
+- Each line expands to show exactly how it was priced: quantity × rate per batch, PO or GRN.
+- The sheet re-prices on every load and every minute while open, and has a "Refresh now" button.
+
+**Finalised sheets**
+- The signed-off figure stays frozen, and the profit report still uses it.
+- The sheet and the queue also show the live total and the drift since finalising, so price movement is visible without silently changing a signed-off cost.
+
+**Verified**
+- 126/126 unit tests, including the pricing order, a new batch, a new price, an unpriced line and over-issue.
+- Frontend build.
+- Live MongoDB: 13/13 checks covering automatic pricing, a run-out of stock, a new PO at a new price, a new batch, issued material, the manual override and back, and finalise with drift.
+- The earlier suites still pass. The only exceptions are three checks that assumed manual-only pricing, which now behave as intended.
+- Load: 200 WOs × 92 materials priced in about 0.1 s.
+
+**Migration.** None.

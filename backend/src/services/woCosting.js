@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { WoCostSheet } from '../models/woCostSheet.js';
 import { COST_HEADS, applyBasis } from './costing.js';
 import { recordAudit } from './audit.js';
+import { purchasePrices } from './costAnalysis.js';
 
 /**
  * Work-order cost sheet — who does what:
@@ -28,12 +29,145 @@ const CLOSED = ['CANCELLED'];
 
 const name = (u) => u?.name || u?.email || 'Unknown';
 
-/** What the system already knows about a material's rate — shown as a hint, never used silently. */
-function suggestion(item) {
-  if (Number(item?.lastPurchaseRate) > 0) return { rate: Number(item.lastPurchaseRate), source: 'Last purchase rate' };
-  if (Number(item?.movingAverageCost) > 0) return { rate: Number(item.movingAverageCost), source: 'Stock average cost' };
-  if (Number(item?.standardCost) > 0) return { rate: Number(item.standardCost), source: 'Standard cost' };
+/* -------------------------------------------------------------------------- *
+ * Automatic material pricing
+ *
+ * Each material line prices itself from what the plant actually has, most
+ * concrete first, so the cost moves with running batches and new purchases:
+ *
+ *   1. ISSUED     already issued to this work order — the ledger cost of the
+ *                 batches the store issued (FIFO), less returns
+ *   2. IN_STOCK   still to issue, covered by stock — the batches on hand,
+ *                 oldest first, at each batch's own cost (the same rule the
+ *                 store's issue uses)
+ *   3. TO_BUY     still to issue, not in stock — the open purchase order's
+ *                 rate, else the latest posted GRN price, else the item's
+ *                 last purchase / average / standard rate
+ *
+ * A rate purchase types by hand overrides all of this for that material until
+ * it is cleared. A finalised sheet is frozen; the live figure is shown beside it.
+ * -------------------------------------------------------------------------- */
+
+/** Pure: price one material line. Exported for tests. */
+export function priceMaterial({ required = 0, issued = { qty: 0, value: 0 }, batches = [], toBuy = null }) {
+  const parts = [];
+  const iq = Math.max(0, Number(issued.qty) || 0);
+  if (iq > 0) parts.push({ part: 'ISSUED', qty: r4(iq), rate: r4((Number(issued.value) || 0) / iq), value: r2(issued.value), source: 'Issued — batch cost' });
+  let remaining = r4(Math.max(0, Number(required) - iq));
+  for (const b of batches) {
+    if (remaining <= 0) break;
+    const take = r4(Math.min(remaining, Number(b.qty) || 0));
+    if (take <= 0) continue;
+    parts.push({ part: 'IN_STOCK', qty: take, rate: r4(b.cost), value: r2(take * b.cost), source: `In stock — batch ${b.batchNo || '(unnamed)'}`, batchNo: b.batchNo || '' });
+    remaining = r4(remaining - take);
+  }
+  let unpricedQty = 0;
+  if (remaining > 0) {
+    if (toBuy && Number(toBuy.rate) > 0) parts.push({ part: 'TO_BUY', qty: remaining, rate: r4(toBuy.rate), value: r2(remaining * toBuy.rate), source: toBuy.source });
+    else unpricedQty = remaining;
+  }
+  const value = r2(parts.reduce((s2, p) => s2 + p.value, 0));
+  const pricedQty = r4(parts.reduce((s2, p) => s2 + p.qty, 0));
+  return {
+    priced: unpricedQty === 0 && (pricedQty > 0 || Number(required) === 0),
+    value,
+    rate: pricedQty > 0 ? r4(value / pricedQty) : null,
+    unpricedQty,
+    parts,
+  };
+}
+
+/** Everything needed to price these items, in a handful of queries. */
+async function pricingContext(itemIds) {
+  const ids = [...new Set(itemIds.map(S))].filter((i) => mongoose.isValidObjectId(i)).map((i) => new mongoose.Types.ObjectId(i));
+  if (!ids.length) return { items: new Map(), grn: new Map(), po: new Map(), batches: new Map() };
+  const [items, grn, pos, balances, ages] = await Promise.all([
+    M('Item').find({ _id: { $in: ids } }).select('sku name uom lastPurchaseRate movingAverageCost standardCost').populate('uom', 'code').lean(),
+    purchasePrices(ids).catch(() => new Map()),
+    M('PurchaseOrder').find({ status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL'] }, 'lines.item': { $in: ids } })
+      .select('number date lines.item lines.rate lines.discountPct lines.quantity lines.receivedQty').sort({ date: -1, createdAt: -1 }).limit(500).lean(),
+    M('StockBalance').find({ item: { $in: ids }, quantity: { $gt: 0 } }).select('item warehouse batchNo quantity avgCost').lean(),
+    M('StockLedgerEntry').aggregate([
+      { $match: { item: { $in: ids }, direction: 'IN' } },
+      { $group: { _id: { item: '$item', warehouse: '$warehouse', batch: { $ifNull: ['$batchNo', ''] } }, firstAt: { $min: '$postedAt' } } },
+    ]),
+  ]);
+  /* Latest open PO line still expecting quantity, per item — the price the next receipt arrives at. */
+  const po = new Map();
+  for (const o of pos) for (const l of o.lines || []) {
+    const k = S(l.item);
+    if (po.has(k) || !(Number(l.quantity) > Number(l.receivedQty || 0)) || !(Number(l.rate) > 0)) continue;
+    po.set(k, { rate: r4(Number(l.rate) * (1 - Number(l.discountPct || 0) / 100)), number: o.number });
+  }
+  const ageOf = new Map(ages.map((a) => [`${S(a._id.item)}|${S(a._id.warehouse)}|${a._id.batch || ''}`, a.firstAt]));
+  const batches = new Map();
+  for (const b of balances) {
+    const k = S(b.item);
+    const list = batches.get(k) || [];
+    list.push({ warehouse: S(b.warehouse), batchNo: b.batchNo || '', qty: Number(b.quantity), cost: Number(b.avgCost) || 0, receivedAt: ageOf.get(`${k}|${S(b.warehouse)}|${b.batchNo || ''}`) || null });
+    batches.set(k, list);
+  }
+  for (const list of batches.values()) {
+    list.sort((a, b) => (a.receivedAt && b.receivedAt ? new Date(a.receivedAt) - new Date(b.receivedAt) : a.receivedAt ? -1 : b.receivedAt ? 1 : a.batchNo.localeCompare(b.batchNo)));
+  }
+  return { items: new Map(items.map((i) => [S(i._id), i])), grn, po, batches };
+}
+
+/** The price for quantity not yet in stock. */
+function toBuyRate(itemId, ctx) {
+  const k = S(itemId);
+  const po = ctx.po.get(k);
+  if (po) return { rate: po.rate, source: `Open PO ${po.number}` };
+  const g = ctx.grn.get(k)?.latest;
+  if (g?.rate > 0) return { rate: g.rate, source: `Last purchase ${g.grn}${g.supplier ? ` · ${g.supplier}` : ''}` };
+  const it = ctx.items.get(k);
+  if (Number(it?.lastPurchaseRate) > 0) return { rate: Number(it.lastPurchaseRate), source: 'Item last purchase rate' };
+  if (Number(it?.movingAverageCost) > 0) return { rate: Number(it.movingAverageCost), source: 'Item average cost' };
+  if (Number(it?.standardCost) > 0) return { rate: Number(it.standardCost), source: 'Item standard cost' };
   return null;
+}
+
+/** What has actually been issued to each work order, per item, at ledger (batch) cost. */
+async function issuedTo(woIds) {
+  const out = new Map(woIds.map((w) => [S(w), new Map()]));
+  if (!woIds.length || !M('MaterialIssue')) return out;
+  const issues = await M('MaterialIssue').find({ workOrder: { $in: woIds } }).select('workOrder').lean();
+  if (!issues.length) return out;
+  const woOf = new Map(issues.map((i) => [S(i._id), S(i.workOrder)]));
+  const entries = await M('StockLedgerEntry').find({ referenceType: 'MaterialIssue', referenceId: { $in: issues.map((i) => i._id) } })
+    .select('item direction quantity value unitCost referenceId').lean();
+  for (const e of entries) {
+    const per = out.get(woOf.get(S(e.referenceId)));
+    if (!per) continue;
+    const sign = e.direction === 'OUT' ? 1 : -1;
+    const cur = per.get(S(e.item)) || { qty: 0, value: 0 };
+    cur.qty += sign * Number(e.quantity || 0);
+    cur.value += sign * Number(e.value ?? Number(e.quantity || 0) * Number(e.unitCost || 0));
+    per.set(S(e.item), cur);
+  }
+  return out;
+}
+
+/** Live-priced material lines for one work order. Batches are filtered to its source warehouse when it has one. */
+function priceLines(wo, ctx, issued, manualRates) {
+  const manual = new Map((manualRates || []).map((r) => [S(r.item), r]));
+  return liveMaterial(wo).map((r) => {
+    const it = ctx.items.get(r.item);
+    const src = S(wo.warehouseSource);
+    const batches = (ctx.batches.get(r.item) || []).filter((b) => !src || b.warehouse === src);
+    const auto = priceMaterial({ required: r.qty, issued: issued?.get(r.item) || { qty: 0, value: 0 }, batches, toBuy: toBuyRate(r.item, ctx) });
+    const m = manual.get(r.item);
+    const rate = m ? Number(m.rate) : auto.rate;
+    const amount = m ? r2(r.qty * Number(m.rate)) : auto.priced ? auto.value : null;
+    return {
+      item: r.item, sku: it?.sku || '', name: it?.name || '', uom: it?.uom?.code || '', qty: r.qty,
+      rate: amount == null ? null : rate, amount,
+      source: m ? 'MANUAL' : auto.priced ? 'AUTO' : 'UNPRICED',
+      auto: { rate: auto.rate, amount: auto.priced ? auto.value : null, parts: auto.parts, unpricedQty: auto.unpricedQty },
+      manualRate: m ? Number(m.rate) : null,
+      ratedBy: m?.byName || null, ratedAt: m?.at || null, note: m?.note || '',
+    };
+  });
 }
 
 /**
@@ -41,8 +175,8 @@ function suggestion(item) {
  * lines: [{ qty, rate|null }]   heads: [{ key, basis, value }]
  */
 export function computeTotals({ lines = [], heads = [], quantity = 1 }) {
-  const priced = lines.filter((l) => l.rate != null);
-  const material = r2(priced.reduce((s, l) => s + Number(l.qty || 0) * Number(l.rate || 0), 0));
+  const priced = lines.filter((l) => l.amount != null || l.rate != null);
+  const material = r2(priced.reduce((s, l) => s + (l.amount != null ? Number(l.amount) : Number(l.qty || 0) * Number(l.rate || 0)), 0));
   const primary = heads.filter((h) => h.basis !== 'PCT_OF_WORKS_COST')
     .map((h) => ({ ...h, amount: applyBasis(h, { material, worksCost: 0 }) }));
   const worksCost = r2(material + primary.reduce((s, h) => s + h.amount, 0));
@@ -73,7 +207,7 @@ const fingerprint = (rows) => rows.map((r) => `${r.item}:${r.qty}`).sort().join(
 async function loadWo(woId) {
   if (!mongoose.isValidObjectId(String(woId || ''))) throw E(404, 'Work order not found.', 'NOT_FOUND');
   const wo = await M('WorkOrder').findById(woId)
-    .select('number status quantity item components plant salesOrderNumber productionStage')
+    .select('number status quantity item components plant salesOrderNumber productionStage warehouseSource')
     .populate('item', 'sku name')
     .lean();
   if (!wo) throw E(404, 'Work order not found.', 'NOT_FOUND');
@@ -85,22 +219,8 @@ export async function view(woId) {
   const wo = await loadWo(woId);
   const sheet = await WoCostSheet.findOne({ workOrder: wo._id }).lean();
   const rows = liveMaterial(wo);
-  const items = new Map((await M('Item').find({ _id: { $in: rows.map((r) => r.item) } })
-    .select('sku name uom lastPurchaseRate movingAverageCost standardCost').populate('uom', 'code').lean())
-    .map((i) => [S(i._id), i]));
-  const rateOf = new Map((sheet?.materialRates || []).map((r) => [S(r.item), r]));
-
-  const lines = rows.map((r) => {
-    const it = items.get(r.item);
-    const set = rateOf.get(r.item);
-    const rate = set ? Number(set.rate) : null;
-    return {
-      item: r.item, sku: it?.sku || '', name: it?.name || '', uom: it?.uom?.code || '',
-      qty: r.qty, rate, amount: rate == null ? null : r2(r.qty * rate),
-      ratedBy: set?.byName || null, ratedAt: set?.at || null, note: set?.note || '',
-      suggested: suggestion(it),
-    };
-  });
+  const [ctx, issued] = await Promise.all([pricingContext(rows.map((r) => r.item)), issuedTo([wo._id])]);
+  const lines = priceLines(wo, ctx, issued.get(S(wo._id)), sheet?.materialRates);
   const headOf = new Map((sheet?.heads || []).map((h) => [h.key, h]));
   const heads = WO_HEADS.map((h) => {
     const set = headOf.get(h.key);
@@ -110,6 +230,7 @@ export async function view(woId) {
 
   const isFinal = sheet?.status === 'FINAL';
   const stale = isFinal && sheet.snapshot?.fingerprint !== fingerprint(rows);
+  const drift = isFinal ? r2(live.totalCost - Number(sheet.snapshot?.summary?.totalCost || 0)) : 0;
   return {
     workOrder: { _id: wo._id, number: wo.number, status: wo.status, quantity: wo.quantity, item: wo.item, salesOrderNumber: wo.salesOrderNumber || null },
     status: sheet?.status || 'NOT_STARTED',
@@ -117,7 +238,8 @@ export async function view(woId) {
     heads,
     summary: isFinal ? sheet.snapshot.summary : live,
     live,
-    final: isFinal ? { by: sheet.finalisedByName, at: sheet.finalisedAt, summary: sheet.snapshot.summary } : null,
+    final: isFinal ? { by: sheet.finalisedByName, at: sheet.finalisedAt, summary: sheet.snapshot.summary, liveTotal: live.totalCost, drift } : null,
+    pricedAt: new Date(),
     stale,
     staleNote: stale ? 'Production changed the material on this work order after the cost was finalised. Reopen and re-price it.' : null,
     canFinalise: !isFinal && lines.length > 0 && live.unpricedLines === 0,
@@ -198,7 +320,7 @@ export async function finalise({ woId, actor, note }) {
   const v = await view(wo._id);
   if (!v.lines.length) throw E(409, `${wo.number} has no BOM yet — production attaches it first.`, 'NO_BOM');
   if (v.live.unpricedLines) {
-    throw E(409, `${v.live.unpricedLines} material(s) have no rate yet: ${v.lines.filter((l) => l.rate == null).slice(0, 5).map((l) => l.sku).join(', ')}. Purchase gives the rates first.`, 'UNPRICED');
+    throw E(409, `${v.live.unpricedLines} material(s) have no rate yet: ${v.lines.filter((l) => l.rate == null).slice(0, 5).map((l) => l.sku).join(', ')}. No stock, open PO or purchase history prices them — purchase enters a rate first.`, 'UNPRICED');
   }
   sheet.status = 'FINAL';
   sheet.finalisedBy = actor?._id;
@@ -233,21 +355,33 @@ export async function queue({ status, search, limit = 200 } = {}) {
     f.$or = [{ number: rx }, { salesOrderNumber: rx }];
   }
   const wos = await M('WorkOrder').find(f).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 200, 500))
-    .select('number status quantity item components salesOrderNumber requiredBy').populate('item', 'sku name').lean();
+    .select('number status quantity item components salesOrderNumber requiredBy warehouseSource').populate('item', 'sku name').lean();
   const sheets = new Map((await WoCostSheet.find({ workOrder: { $in: wos.map((w) => w._id) } })
-    .select('workOrder status materialRates finalisedAt snapshot.summary.totalCost snapshot.fingerprint').lean()).map((s) => [S(s.workOrder), s]));
+    .select('workOrder status materialRates heads finalisedAt snapshot.summary.totalCost snapshot.fingerprint').lean()).map((x) => [S(x.workOrder), x]));
+  const [ctx, issued] = await Promise.all([
+    pricingContext(wos.flatMap((w) => liveMaterial(w).map((m) => m.item))),
+    issuedTo(wos.map((w) => w._id)),
+  ]);
+  const headsOf = (sh) => WO_HEADS.map((h) => {
+    const set = (sh?.heads || []).find((x) => x.key === h.key);
+    return { key: h.key, basis: set?.basis || 'AMOUNT', value: Number(set?.value || 0) };
+  });
   const rows = wos.map((wo) => {
-    const s = sheets.get(S(wo._id));
+    const sh = sheets.get(S(wo._id));
     const mat = liveMaterial(wo);
-    const rated = new Set((s?.materialRates || []).map((r) => S(r.item)));
-    const priced = mat.filter((m) => rated.has(m.item)).length;
-    const state = s?.status || 'NOT_STARTED';
+    const lines = priceLines(wo, ctx, issued.get(S(wo._id)), sh?.materialRates);
+    const live = computeTotals({ lines, heads: headsOf(sh), quantity: wo.quantity });
+    const state = sh?.status || 'NOT_STARTED';
+    const finalTotal = state === 'FINAL' ? sh.snapshot?.summary?.totalCost ?? null : null;
     return {
       _id: wo._id, number: wo.number, woStatus: wo.status, item: wo.item, quantity: wo.quantity,
       salesOrderNumber: wo.salesOrderNumber || null, requiredBy: wo.requiredBy || null,
-      costStatus: state, materials: mat.length, priced,
-      totalCost: state === 'FINAL' ? s.snapshot?.summary?.totalCost ?? null : null,
-      stale: state === 'FINAL' && s.snapshot?.fingerprint !== fingerprint(mat),
+      costStatus: state, materials: mat.length, priced: live.pricedLines,
+      manual: lines.filter((l) => l.source === 'MANUAL').length,
+      liveTotal: live.totalCost, finalTotal,
+      totalCost: finalTotal ?? live.totalCost,
+      drift: finalTotal == null ? null : r2(live.totalCost - finalTotal),
+      stale: state === 'FINAL' && sh.snapshot?.fingerprint !== fingerprint(mat),
     };
   });
   return status && status !== 'ALL' ? rows.filter((r) => r.costStatus === status) : rows;
@@ -259,4 +393,4 @@ export async function finalCost(woId) {
   return s?.snapshot?.summary || null;
 }
 
-export default { WO_HEADS, computeTotals, view, setMaterialRates, setHeads, finalise, reopen, queue, finalCost };
+export default { WO_HEADS, computeTotals, priceMaterial, view, setMaterialRates, setHeads, finalise, reopen, queue, finalCost };

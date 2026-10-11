@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Calculator, Lock, Unlock, Save } from "lucide-react";
 import { api } from "../api/client.js";
 import { useResource } from "../api/hooks.js";
@@ -11,9 +11,11 @@ import "../styles/costing.css";
  * The work order's cost, as the costing and purchase desks state it.
  *
  * Production decides the material (the BOM on the work order) — the quantities
- * here are read from it and are not editable. Purchase enters the rate of each
- * material; costing enters every other cost and finalises. Renders nothing for
- * someone who may not see costs.
+ * here are read from it and are not editable. Material prices itself
+ * automatically and keeps moving with the plant: what was issued (batch cost),
+ * batches in stock (oldest first), then the open PO or latest purchase price.
+ * Purchase can override a rate; costing enters every other cost and finalises.
+ * Renders nothing for someone who may not see costs.
  */
 export const COST_STATUS = {
   NOT_STARTED: ["Not started", "cr-pill--new"],
@@ -40,10 +42,19 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
   const [rates, setRates] = useState({});
   const [heads, setHeads] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [openLine, setOpenLine] = useState(null);
+
+  /* Prices follow stock and purchases, so the sheet re-prices itself while it is open. */
+  useEffect(() => {
+    if (!mayRead || !woId) return undefined;
+    const t = setInterval(() => { if (document.visibilityState === "visible") reload(); }, 60000);
+    return () => clearInterval(t);
+  }, [mayRead, woId, reload]);
 
   useEffect(() => {
     if (!v) return;
-    setRates(Object.fromEntries(v.lines.map((l) => [l.item, l.rate == null ? "" : String(l.rate)])));
+    /* The input holds only a manual override; blank means "priced automatically". */
+    setRates(Object.fromEntries(v.lines.map((l) => [l.item, l.manualRate == null ? "" : String(l.manualRate)])));
     setHeads(v.heads.map((h) => ({ ...h, value: String(h.value ?? 0) })));
   }, [v]);
 
@@ -56,10 +67,11 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
     setBusy(true);
     try { await fn(); toast.success(done); await reload(); } catch (e) { toast.error(errOf(e)); } finally { setBusy(false); }
   };
-  const dirtyRates = v.lines.filter((l) => (rates[l.item] ?? "") !== (l.rate == null ? "" : String(l.rate)));
+  const dirtyRates = v.lines.filter((l) => (rates[l.item] ?? "") !== (l.manualRate == null ? "" : String(l.manualRate)));
   const saveRates = () => call(() => api.put(`/wo-costing/work-orders/${woId}/material-rates`, {
     rates: dirtyRates.map((l) => ({ item: l.item, rate: rates[l.item] === "" ? null : Number(rates[l.item]) })),
-  }), "Material rates saved");
+  }), "Rates saved");
+  const useAuto = (item) => call(() => api.put(`/wo-costing/work-orders/${woId}/material-rates`, { rates: [{ item, rate: null }] }), "Back to the automatic price");
   const saveHeads = () => call(() => api.put(`/wo-costing/work-orders/${woId}/heads`, {
     heads: heads.map((h) => ({ key: h.key, basis: h.basis, value: Number(h.value || 0), note: h.note })),
   }), "Costs saved");
@@ -92,47 +104,65 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
         </div>
       )}
       {v.stale && <div className="s-nudge s-nudge--warn" style={{ marginBottom: 10 }}>{v.staleNote}</div>}
-      {v.final && <div className="muted cr-small" style={{ marginBottom: 8 }}>Finalised by {v.final.by} · {fmtDateTime(v.final.at)}</div>}
+      {v.final && (
+        <div className="muted cr-small" style={{ marginBottom: 8 }}>
+          Finalised by {v.final.by} · {fmtDateTime(v.final.at)} at {fmtMoney(v.final.summary.totalCost)}.
+          {" "}Live now {fmtMoney(v.final.liveTotal)}
+          {v.final.drift ? <strong className={v.final.drift > 0 ? "cr-late" : "ok-text"}> ({v.final.drift > 0 ? "+" : ""}{fmtMoney(v.final.drift)} since finalising)</strong> : " (no change)"}
+        </div>
+      )}
+      <div className="muted cr-small" style={{ marginBottom: 8 }}>
+        Priced {fmtDateTime(v.pricedAt)} from issued batches, stock batches, open POs and the latest purchases · updates every minute{" "}
+        <button className="btn btn--ghost btn--sm" disabled={loading} onClick={() => reload()}>Refresh now</button>
+      </div>
 
       {!v.lines.length ? (
         <div className="s-nudge">No BOM on this work order yet. Production attaches it; then purchase can give the material rates.</div>
       ) : (
         <>
-          <h4 className="cr-small" style={{ margin: "4px 0 6px" }}>Material — quantities from production's BOM, rates from purchase</h4>
+          <h4 className="cr-small" style={{ margin: "4px 0 6px" }}>Material — quantities from production's BOM, priced automatically (purchase may override)</h4>
           <div className="table-wrap">
             <table className="grid-table">
-              <thead><tr><th>Material</th><th className="right">Qty</th><th className="right">Rate</th><th className="right">Amount</th><th>Rated by</th></tr></thead>
+              <thead><tr><th>Material</th><th className="right">Qty</th><th className="right">Rate</th><th className="right">Amount</th><th>Priced from</th>{open && mayRate && <th className="right">Override rate</th>}</tr></thead>
               <tbody>
-                {v.lines.map((l) => {
-                  const r = rates[l.item] ?? "";
-                  const amount = r === "" ? null : Number(r) * l.qty;
-                  return (
-                    <tr key={l.item}>
+                {v.lines.map((l) => (
+                  <Fragment key={l.item}>
+                    <tr className="is-clickable" onClick={() => setOpenLine(openLine === l.item ? null : l.item)}>
                       <td><span className="mono-xs">{l.sku}</span> {l.name}</td>
                       <td className="right cell-num">{l.qty} {l.uom}</td>
-                      <td className="right">
-                        {open && mayRate ? (
-                          <input className="input num-input" style={{ width: 110 }} inputMode="decimal" aria-label={`Rate for ${l.sku}`}
-                            value={r} placeholder={l.suggested ? String(l.suggested.rate) : "rate"}
-                            title={l.suggested ? `${l.suggested.source}: ${l.suggested.rate}` : "No rate on record"}
-                            onChange={(e) => setRates((x) => ({ ...x, [l.item]: e.target.value }))} />
-                        ) : (l.rate == null ? <span className="warn-text">not priced</span> : fmtMoney(l.rate))}
+                      <td className="right cell-num">{l.rate == null ? <span className="warn-text">not priced</span> : fmtMoney(l.rate)}</td>
+                      <td className="right cell-num">{l.amount == null ? "—" : fmtMoney(l.amount)}</td>
+                      <td className="cr-small">
+                        {l.source === "MANUAL" ? <><span className="cr-pill cr-pill--warn">Manual</span> {l.ratedBy}{l.auto.rate != null ? <span className="muted"> · auto {fmtMoney(l.auto.rate)}</span> : null}</>
+                          : l.source === "AUTO" ? <><span className="cr-pill cr-pill--done">Auto</span> <span className="muted">{[...new Set(l.auto.parts.map((p) => p.part === "IN_STOCK" ? "stock batches" : p.part === "ISSUED" ? "issued batches" : p.source))].join(" + ")}</span></>
+                          : <span className="warn-text">No stock, open PO or purchase history{l.auto.unpricedQty ? ` for ${l.auto.unpricedQty}` : ""}</span>}
                       </td>
-                      <td className="right cell-num">{amount == null ? "—" : fmtMoney(amount)}</td>
-                      <td className="muted cr-small">{l.ratedBy || (l.suggested ? `hint: ${l.suggested.source}` : "")}</td>
+                      {open && mayRate && (
+                        <td className="right" onClick={(e) => e.stopPropagation()}>
+                          <input className="input num-input" style={{ width: 100 }} inputMode="decimal" aria-label={`Override rate for ${l.sku}`}
+                            value={rates[l.item] ?? ""} placeholder={l.auto.rate != null ? String(l.auto.rate) : "rate"}
+                            onChange={(e) => setRates((x) => ({ ...x, [l.item]: e.target.value }))} />
+                          {l.source === "MANUAL" && <button className="btn btn--ghost btn--sm" disabled={busy} onClick={() => useAuto(l.item)}>Use auto</button>}
+                        </td>
+                      )}
                     </tr>
-                  );
-                })}
+                    {openLine === l.item && l.auto.parts.length > 0 && (
+                      <tr>
+                        <td colSpan={open && mayRate ? 6 : 5} className="muted cr-small">
+                          {l.auto.parts.map((p, i) => <div key={i}>{p.qty} {l.uom} × {fmtMoney(p.rate)} = {fmtMoney(p.value)} — {p.source}</div>)}
+                          {l.auto.unpricedQty > 0 && <div className="warn-text">{l.auto.unpricedQty} {l.uom} has no price anywhere yet</div>}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                ))}
               </tbody>
             </table>
           </div>
           {open && mayRate && (
             <div className="cr-row" style={{ marginTop: 8 }}>
-              <button className="btn btn--ghost btn--sm" disabled={busy || !dirtyRates.length} onClick={saveRates}><Save size={13} /> Save rates{dirtyRates.length ? ` (${dirtyRates.length})` : ""}</button>
-              <button className="btn btn--ghost btn--sm" disabled={busy || !v.lines.some((l) => l.suggested && (rates[l.item] ?? "") === "")}
-                onClick={() => setRates((x) => ({ ...x, ...Object.fromEntries(v.lines.filter((l) => l.suggested && (x[l.item] ?? "") === "").map((l) => [l.item, String(l.suggested.rate)])) }))}>
-                Fill blanks from last known rates
-              </button>
+              <button className="btn btn--ghost btn--sm" disabled={busy || !dirtyRates.length} onClick={saveRates}><Save size={13} /> Save overrides{dirtyRates.length ? ` (${dirtyRates.length})` : ""}</button>
+              <span className="muted cr-small">Leave blank to keep the automatic price. Click a row to see how it was priced.</span>
             </div>
           )}
         </>
@@ -180,7 +210,7 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
           <tr><td>Cost per unit ({v.workOrder.quantity} off)</td><td className="right cell-num">{fmtMoney(s.unitCost)}</td></tr>
         </tbody>
       </table>
-      {open && s.unpricedLines > 0 && <div className="muted cr-small" style={{ marginTop: 6 }}>{s.unpricedLines} material(s) not priced yet — the total is understated until purchase gives every rate.</div>}
+      {open && s.unpricedLines > 0 && <div className="muted cr-small" style={{ marginTop: 6 }}>{s.unpricedLines} material(s) have no stock, open PO or purchase history to price them — the total is understated until purchase enters a rate.</div>}
     </Panel>
   );
 }

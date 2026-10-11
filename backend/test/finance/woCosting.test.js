@@ -43,3 +43,43 @@ test('profit: without a finalised WO cost the planned figures are exactly as bef
   assert.equal(costed.planned.total, 6250);
   assert.equal(costed.actual.overhead, 0, 'actuals are untouched');
 });
+
+/* ---- automatic pricing: issued batches → batches in stock → purchase price ---- */
+import { priceMaterial } from '../../src/services/woCosting.js';
+
+test('auto price: issued at batch cost, then stock oldest-first, then the purchase price for the rest', () => {
+  const p = priceMaterial({
+    required: 100,
+    issued: { qty: 20, value: 1900 },                                   // 20 already issued, ₹95
+    batches: [{ batchNo: 'B1', qty: 30, cost: 98 }, { batchNo: 'B2', qty: 25, cost: 102 }],
+    toBuy: { rate: 110, source: 'Open PO PO/2026/00031' },
+  });
+  assert.deepEqual(p.parts.map((x) => [x.part, x.qty, x.value]), [
+    ['ISSUED', 20, 1900], ['IN_STOCK', 30, 2940], ['IN_STOCK', 25, 2550], ['TO_BUY', 25, 2750],
+  ]);
+  assert.equal(p.value, 10140);
+  assert.equal(p.rate, 101.4);
+  assert.equal(p.priced, true);
+});
+
+test('auto price moves when a new batch arrives or the purchase price changes', () => {
+  const before = priceMaterial({ required: 10, batches: [], toBuy: { rate: 100, source: 'Last purchase' } });
+  const newBatch = priceMaterial({ required: 10, batches: [{ batchNo: 'B9', qty: 10, cost: 92 }], toBuy: { rate: 100, source: 'Last purchase' } });
+  const newPrice = priceMaterial({ required: 10, batches: [], toBuy: { rate: 108, source: 'Last purchase' } });
+  assert.equal(before.value, 1000);
+  assert.equal(newBatch.value, 920);
+  assert.equal(newPrice.value, 1080);
+});
+
+test('auto price: nothing in stock and no price anywhere stays unpriced, never free', () => {
+  const p = priceMaterial({ required: 5, batches: [{ batchNo: 'B1', qty: 2, cost: 10 }], toBuy: null });
+  assert.equal(p.priced, false);
+  assert.equal(p.unpricedQty, 3);
+  assert.equal(p.value, 20);
+});
+
+test('auto price: over-issue is costed at what was actually issued', () => {
+  const p = priceMaterial({ required: 10, issued: { qty: 12, value: 1200 }, batches: [{ qty: 50, cost: 1 }], toBuy: { rate: 1 } });
+  assert.deepEqual(p.parts.map((x) => x.part), ['ISSUED']);
+  assert.equal(p.value, 1200);
+});

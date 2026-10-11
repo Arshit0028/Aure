@@ -34,7 +34,7 @@ export default function WoCosting() {
       <PageHeader
         eyebrow="Costing & pricing"
         title="Work order costing"
-        subtitle="Production decides the material. Purchase gives each material's rate; costing adds labour, overhead, transport and the rest, then finalises the work order's cost."
+        subtitle="Production decides the material. Rates price themselves from issued batches, stock batches, open POs and the latest purchases — purchase can override any of them; costing adds labour, overhead, transport and the rest, then finalises."
       />
       <Panel padded={false}>
         <div className="queue-bar">
@@ -53,7 +53,7 @@ export default function WoCosting() {
         {rows.length > 0 && (
           <div className="table-wrap">
             <table className="grid-table">
-              <thead><tr><th>Work order</th><th>Product</th><th className="right">Qty</th><th>Needed by</th><th className="right">Materials priced</th><th className="right">Total cost</th><th>Status</th></tr></thead>
+              <thead><tr><th>Work order</th><th>Product</th><th className="right">Qty</th><th>Needed by</th><th className="right">Materials priced</th><th className="right">Total cost (live)</th><th>Status</th></tr></thead>
               <tbody>
                 {rows.map((r) => (
                   <tr key={r._id} className="is-clickable" onClick={() => navigate(`${base}/${r._id}`)}>
@@ -62,7 +62,11 @@ export default function WoCosting() {
                     <td className="right cell-num">{r.quantity}</td>
                     <td className="muted">{fmtDate(r.requiredBy)}</td>
                     <td className={`right cell-num${r.priced < r.materials ? " warn-text" : ""}`}>{r.priced} / {r.materials}</td>
-                    <td className="right cell-num">{r.totalCost == null ? "—" : fmtMoney(r.totalCost)}</td>
+                    <td className="right cell-num">
+                      {fmtMoney(r.totalCost)}
+                      {r.finalTotal != null && r.drift ? <div className={`cr-small ${r.drift > 0 ? "cr-late" : "ok-text"}`}>live {fmtMoney(r.liveTotal)}</div> : null}
+                      {r.finalTotal == null && r.priced < r.materials ? <div className="muted cr-small">so far</div> : null}
+                    </td>
                     <td><CostPill status={r.costStatus} />{r.stale && <div className="warn-text cr-small">BOM changed — reprice</div>}</td>
                   </tr>
                 ))}
