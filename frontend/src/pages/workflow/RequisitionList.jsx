@@ -1,0 +1,562 @@
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Plus, Trash2, Send, RefreshCw } from "lucide-react";
+import { useResource } from "../../api/hooks.js";
+import { post } from "../../api/client.js";
+import {
+  PageHeader,
+  Panel,
+  StatusPill,
+  Skeleton,
+  Modal,
+  Field,
+  Select,
+  TextInput,
+  TextArea,
+  EmptyState,
+  fmtDate,
+  fmtMoney,
+} from "../../components/primitives.jsx";
+import { useToast } from "../../context/ToastContext.jsx";
+import { useAuth } from "../../context/AuthContext.jsx";
+
+/**
+ * Purchase requisitions, as a screen in their own right.
+ *
+ * Most of them are born on a work order's material check, and those are better
+ * raised there — the shortfall is already computed and the BOM travels with it.
+ * But a store buys plenty no BOM ever asked for: consumables, tooling, a
+ * replacement hand-drill. Routing that through a fake work order to satisfy the
+ * software is worse than giving it a front door, so this screen has one, and it
+ * takes the same approval path as a BOM-driven requisition.
+ *
+ * Editing stops the moment a requisition is submitted. What was approved has to
+ * stay what was approved, and a line quietly changed afterwards is the reason
+ * approval limits stop meaning anything.
+ */
+
+const FILTERS = [
+  { key: "", label: "All" },
+  { key: "DRAFT", label: "Draft" },
+  { key: "PENDING_APPROVAL", label: "Awaiting approval" },
+  { key: "APPROVED", label: "Approved" },
+  { key: "REJECTED", label: "Rejected" },
+];
+
+const emptyLine = () => ({
+  key: Math.random().toString(36).slice(2),
+  item: "",
+  quantity: "",
+  estimatedRate: "",
+  remarks: "",
+});
+
+export default function RequisitionList() {
+  const [status, setStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [form, setForm] = useState({
+    requiredBy: "",
+    priority: "NORMAL",
+    warehouse: "",
+    remarks: "",
+    lines: [emptyLine()],
+  });
+  const [cancelling, setCancelling] = useState(null);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const {
+    data: rows,
+    loading,
+    reload,
+  } = useResource("/workflow/requisitions", {
+    status: status || undefined,
+    search: search || undefined,
+    limit: 100,
+  });
+  const { data: items } = useResource(
+    "/masters/items",
+    { limit: 200 },
+    { skip: !creating },
+  );
+  const { data: warehouses } = useResource(
+    "/admin/warehouses",
+    { limit: 50 },
+    { skip: !creating },
+  );
+
+  const navigate = useNavigate();
+  const toast = useToast();
+  const { can } = useAuth();
+
+  const mayCreate = can("purchase.create", "inventory.update", "admin.update");
+  const mayCancel = can(
+    "purchase.cancel",
+    "purchase.update",
+    "inventory.update",
+    "admin.update",
+  );
+
+  const setLine = (key, patchObj) =>
+    setForm((f) => ({
+      ...f,
+      lines: f.lines.map((l) => (l.key === key ? { ...l, ...patchObj } : l)),
+    }));
+
+  const addLine = () =>
+    setForm((f) => ({ ...f, lines: [...f.lines, emptyLine()] }));
+  const dropLine = (key) =>
+    setForm((f) => ({ ...f, lines: f.lines.filter((l) => l.key !== key) }));
+
+  const estimate = form.lines.reduce(
+    (s, l) => s + Number(l.quantity || 0) * Number(l.estimatedRate || 0),
+    0,
+  );
+
+  const create = async () => {
+    setBusy(true);
+    try {
+      const lines = form.lines
+        .filter((l) => l.item && Number(l.quantity) > 0)
+        .map((l) => ({
+          item: l.item,
+          quantity: Number(l.quantity),
+          estimatedRate: l.estimatedRate ? Number(l.estimatedRate) : undefined,
+          remarks: l.remarks || undefined,
+        }));
+      if (!lines.length) {
+        toast.error("Add at least one item with a quantity");
+        return;
+      }
+
+      const { data } = await post(
+        "/workflow/requisitions",
+        {
+          requiredBy: form.requiredBy || undefined,
+          priority: form.priority,
+          warehouse: form.warehouse || undefined,
+          remarks: form.remarks || undefined,
+          lines,
+        },
+        { notify: "Requisition raised" },
+      );
+
+      setCreating(false);
+      setForm({
+        requiredBy: "",
+        priority: "NORMAL",
+        warehouse: "",
+        remarks: "",
+        lines: [emptyLine()],
+      });
+      navigate(`/workflow/requisitions/${data._id}`);
+    } catch (err) {
+      toast.error(err.message || "Could not raise the requisition");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitOne = async (mr) => {
+    setBusy(true);
+    try {
+      await post(
+        `/workflow/requisitions/${mr._id}/submit`,
+        {},
+        { notify: `${mr.number} sent for approval` },
+      );
+      reload();
+    } catch (err) {
+      toast.error(err.message || "Could not submit");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doCancel = async () => {
+    setBusy(true);
+    try {
+      await post(
+        `/workflow/requisitions/${cancelling._id}/cancel`,
+        { reason },
+        { notify: "Requisition cancelled" },
+      );
+      setCancelling(null);
+      setReason("");
+      reload();
+    } catch (err) {
+      toast.error(err.message || "Could not cancel");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Store · purchase"
+        title="Purchase requisitions"
+        subtitle="What the plant has asked to buy, and how far each request has got"
+        actions={
+          <>
+            <TextInput
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Requisition or work order number"
+              style={{ width: 240 }}
+            />
+            <button
+              className="btn btn-ghost"
+              onClick={reload}
+              disabled={loading}
+            >
+              <RefreshCw size={14} /> Refresh
+            </button>
+            {mayCreate && (
+              <button
+                className="btn btn-signal"
+                onClick={() => setCreating(true)}
+              >
+                <Plus size={14} /> New requisition
+              </button>
+            )}
+          </>
+        }
+      />
+
+      <div className="tabs" style={{ marginBottom: 14 }}>
+        {FILTERS.map((f) => (
+          <button
+            key={f.key || "all"}
+            className={`tab${status === f.key ? " active" : ""}`}
+            onClick={() => setStatus(f.key)}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {loading && <Skeleton height={280} />}
+
+      {!loading && (
+        <Panel title={`${(rows || []).length} requisition(s)`} padded={false}>
+          {(rows || []).length === 0 ? (
+            <div style={{ padding: 24 }}>
+              <EmptyState
+                title="Nothing here"
+                body="Requisitions arrive from a work order's material check, or you can raise one by hand for anything the BOM never asked for."
+                action={
+                  mayCreate ? (
+                    <button
+                      className="btn btn-signal"
+                      onClick={() => setCreating(true)}
+                    >
+                      New requisition
+                    </button>
+                  ) : null
+                }
+              />
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="grid-table">
+                <thead>
+                  <tr>
+                    <th>Requisition</th>
+                    <th>Against</th>
+                    <th className="right">Lines</th>
+                    <th className="right">Estimated</th>
+                    <th>Approval</th>
+                    <th>Procurement</th>
+                    <th>Needed by</th>
+                    <th className="right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(rows || []).map((mr) => (
+                    <tr key={mr._id}>
+                      <td
+                        className="clickable"
+                        onClick={() =>
+                          navigate(`/workflow/requisitions/${mr._id}`)
+                        }
+                      >
+                        <div className="cell-key mono">{mr.number}</div>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          {fmtDate(mr.date)}
+                        </div>
+                      </td>
+                      <td>
+                        {mr.workOrder ? (
+                          <Link
+                            className="mono"
+                            to={`/workflow/work-orders/${mr.workOrder._id}`}
+                          >
+                            {mr.workOrder.number}
+                          </Link>
+                        ) : (
+                          <span className="muted">
+                            {(mr.source || "MANUAL")
+                              .toLowerCase()
+                              .replace(/_/g, " ")}
+                          </span>
+                        )}
+                        {mr.salesOrder?.number && (
+                          <div className="muted" style={{ fontSize: 12 }}>
+                            for {mr.salesOrder.number}
+                          </div>
+                        )}
+                      </td>
+                      <td className="right cell-num">
+                        {mr.lines?.length || 0}
+                      </td>
+                      <td className="right cell-num">
+                        {fmtMoney(mr.estimatedValue)}
+                      </td>
+                      <td>
+                        <StatusPill value={mr.status} />
+                      </td>
+                      <td>
+                        <span className="s-chip s-chip--neutral">
+                          {(mr.procurementStatus || "NOT_STARTED")
+                            .toLowerCase()
+                            .replace(/_/g, " ")}
+                        </span>
+                      </td>
+                      <td>{fmtDate(mr.requiredBy)}</td>
+                      <td className="right">
+                        <div
+                          className="row"
+                          style={{ gap: 6, justifyContent: "flex-end" }}
+                        >
+                          {["DRAFT", "REJECTED"].includes(mr.status) &&
+                            mayCreate && (
+                              <button
+                                className="btn btn-sm btn-signal"
+                                disabled={busy}
+                                onClick={() => submitOne(mr)}
+                              >
+                                <Send size={12} /> Submit
+                              </button>
+                            )}
+                          {["DRAFT", "REJECTED", "PENDING_APPROVAL"].includes(
+                            mr.status,
+                          ) &&
+                            mayCancel && (
+                              <button
+                                className="btn btn-sm btn-ghost"
+                                onClick={() => {
+                                  setCancelling(mr);
+                                  setReason("");
+                                }}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          <Link
+                            className="btn btn-sm btn-ghost"
+                            to={`/workflow/requisitions/${mr._id}`}
+                          >
+                            Open
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      )}
+
+      {/* ------------------------------- Create ------------------------------- */}
+      <Modal
+        open={creating}
+        onClose={() => setCreating(false)}
+        title="Raise a purchase requisition"
+        footer={
+          <>
+            <button className="btn" onClick={() => setCreating(false)}>
+              Cancel
+            </button>
+            <button className="btn btn-signal" disabled={busy} onClick={create}>
+              Raise requisition
+            </button>
+          </>
+        }
+      >
+        <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
+          For material a BOM asks for, raise the requisition from the work
+          order's material check instead — it carries the shortfall and the
+          specification with it, so the buyer does not have to ask what the
+          parts are for.
+        </div>
+
+        <div className="field-row">
+          <Field label="Needed by">
+            <TextInput
+              type="date"
+              value={form.requiredBy}
+              onChange={(e) => setForm({ ...form, requiredBy: e.target.value })}
+            />
+          </Field>
+          <Field label="Priority">
+            <Select
+              value={form.priority}
+              onChange={(e) => setForm({ ...form, priority: e.target.value })}
+              options={["LOW", "NORMAL", "HIGH", "URGENT"].map((v) => ({
+                value: v,
+                label: v,
+              }))}
+            />
+          </Field>
+          <Field label="Deliver to store">
+            <Select
+              value={form.warehouse}
+              onChange={(e) => setForm({ ...form, warehouse: e.target.value })}
+              options={(warehouses || []).map((w) => ({
+                value: w._id,
+                label: `${w.code} — ${w.name}`,
+              }))}
+            />
+          </Field>
+        </div>
+
+        <div className="eyebrow" style={{ margin: "14px 0 6px" }}>
+          Items
+        </div>
+        <table className="grid-table">
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th className="right">Quantity</th>
+              <th className="right">Est. rate</th>
+              <th>Note</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {form.lines.map((l) => (
+              <tr key={l.key}>
+                <td style={{ minWidth: 200 }}>
+                  <Select
+                    value={l.item}
+                    onChange={(e) => setLine(l.key, { item: e.target.value })}
+                    options={(items || []).map((i) => ({
+                      value: i._id,
+                      label: `${i.sku} — ${i.name}`,
+                    }))}
+                  />
+                </td>
+                <td className="right">
+                  <input
+                    className="input num-input"
+                    style={{ width: 90, height: 28 }}
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={l.quantity}
+                    onChange={(e) =>
+                      setLine(l.key, { quantity: e.target.value })
+                    }
+                  />
+                </td>
+                <td className="right">
+                  <input
+                    className="input num-input"
+                    style={{ width: 90, height: 28 }}
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="auto"
+                    value={l.estimatedRate}
+                    onChange={(e) =>
+                      setLine(l.key, { estimatedRate: e.target.value })
+                    }
+                  />
+                </td>
+                <td>
+                  <input
+                    className="input"
+                    style={{ height: 28 }}
+                    value={l.remarks}
+                    onChange={(e) =>
+                      setLine(l.key, { remarks: e.target.value })
+                    }
+                  />
+                </td>
+                <td className="right">
+                  {form.lines.length > 1 && (
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => dropLine(l.key)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <div className="spread" style={{ marginTop: 8 }}>
+          <button className="btn btn-sm btn-ghost" onClick={addLine}>
+            <Plus size={12} /> Add item
+          </button>
+          <span className="muted">
+            Estimated {fmtMoney(estimate)}
+            {estimate === 0
+              ? " — rates default to the item\u2019s moving average"
+              : ""}
+          </span>
+        </div>
+
+        <Field
+          label="Note for the buyer"
+          hint="Grade, finish, acceptable substitutes — anything that changes what they should ask for."
+        >
+          <TextArea
+            rows={2}
+            value={form.remarks}
+            onChange={(e) => setForm({ ...form, remarks: e.target.value })}
+          />
+        </Field>
+      </Modal>
+
+      {/* ------------------------------- Cancel ------------------------------- */}
+      <Modal
+        open={Boolean(cancelling)}
+        onClose={() => setCancelling(null)}
+        title={`Cancel ${cancelling?.number || ""}`}
+        footer={
+          <>
+            <button className="btn" onClick={() => setCancelling(null)}>
+              Keep it
+            </button>
+            <button
+              className="btn btn-danger"
+              disabled={busy || !reason.trim()}
+              onClick={doCancel}
+            >
+              Cancel requisition
+            </button>
+          </>
+        }
+      >
+        <Field
+          label="Reason"
+          hint="Required. The store raised this and will want to know why it went away."
+        >
+          <TextArea
+            rows={3}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+        </Field>
+      </Modal>
+    </>
+  );
+}

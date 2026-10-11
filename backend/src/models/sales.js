@@ -1,0 +1,199 @@
+import mongoose from 'mongoose';
+import { makeSchema, model, attachmentRef, docStatusField, approvalStateField, money } from './base.js';
+
+const { Schema } = mongoose;
+
+/*
+ * A sales line carries a snapshot of the product, not just a pointer to it.
+ *
+ * A line holding only an ObjectId describes whatever the Product Master says
+ * today. Change a specification six months after the order and the order
+ * silently describes something the customer never agreed to — and the first
+ * anyone hears of it is a dispute about what was sold.
+ *
+ * So the commercial facts are frozen onto the line when it is added. The `item`
+ * reference stays, because it is still how the order reaches production and
+ * stock; the snapshot is what the *document* says, and documents do not change
+ * after they are signed.
+ */
+const salesLine = new Schema({
+  item: { type: Schema.Types.ObjectId, ref: 'Item', required: true },
+  /* --- frozen from the Product Master at add-time --- */
+  productCode: String,
+  productName: String,
+  specifications: String,
+  specSheet: [{ label: String, value: String }],
+  hsnCode: String,
+  productImage: { type: Schema.Types.ObjectId, ref: 'FileAsset' },
+  /** Which revision of the product row this was copied from. */
+  productVersion: Number,
+  productSnapshotAt: Date,
+  description: String,
+  quantity: { type: Number, required: true, min: 0 },
+  deliveredQty: { type: Number, default: 0 },
+  invoicedQty: { type: Number, default: 0 },
+  uom: { type: Schema.Types.ObjectId, ref: 'Uom' },
+  rate: { type: Number, required: true, min: 0 },
+  discountPct: { type: Number, default: 0 },
+  tax: { type: Schema.Types.ObjectId, ref: 'Tax' },
+  taxRate: { type: Number, default: 0 },
+  taxAmount: { type: Number, default: 0 },
+  lineTotal: { type: Number, default: 0 },
+  warehouse: { type: Schema.Types.ObjectId, ref: 'Warehouse' },
+  deliveryDate: Date,
+  remarks: String,
+  /* The costing this line's price came from (Costing & pricing). Copied with
+     the line onto revisions, proformas and the sales order. */
+  costingRequest: { type: Schema.Types.ObjectId, ref: 'CostingRequest' },
+  costingNumber: String,
+  costingVersion: Number
+}, { _id: true });
+
+const totals = {
+  subTotal: money(0),
+  discountTotal: money(0),
+  taxTotal: money(0),
+  roundOff: money(0),
+  grandTotal: money(0)
+};
+
+export const Lead = model('Lead', makeSchema({
+  number: { type: String, unique: true, required: true },
+  title: String,
+  customer: { type: Schema.Types.ObjectId, ref: 'Customer' },
+  companyName: String,
+  contactName: String,
+  email: String,
+  phone: String,
+  source: { type: String, enum: ['WEB', 'REFERRAL', 'EXHIBITION', 'COLD_CALL', 'EXISTING', 'OTHER'], default: 'OTHER' },
+  stage: { type: String, enum: ['NEW', 'QUALIFIED', 'QUOTED', 'WON', 'LOST'], default: 'NEW', index: true },
+  expectedValue: money(0),
+  owner: { type: Schema.Types.ObjectId, ref: 'User' },
+  nextFollowUp: Date,
+  notes: String,
+  attachments: attachmentRef()
+}));
+
+export const Quotation = model('Quotation', makeSchema({
+  number: { type: String, unique: true, required: true },
+  revision: { type: Number, default: 0 },
+  parentQuotation: { type: Schema.Types.ObjectId, ref: 'Quotation' },
+  lead: { type: Schema.Types.ObjectId, ref: 'Lead' },
+  customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true, index: true },
+  date: { type: Date, default: Date.now },
+  validUntil: Date,
+  lines: { type: [salesLine], default: [] },
+  ...totals,
+  paymentTerms: String,
+  deliveryTerms: String,
+  status: docStatusField('DRAFT'),
+  approval: approvalStateField(),
+  attachments: attachmentRef(),
+  remarks: String
+}));
+
+export const SalesOrder = model('SalesOrder', makeSchema({
+  number: { type: String, unique: true, required: true },
+  customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true, index: true },
+  quotation: { type: Schema.Types.ObjectId, ref: 'Quotation' },
+  customerPoNumber: String,
+  customerPoDate: Date,
+  date: { type: Date, default: Date.now },
+  promisedDate: Date,
+  lines: { type: [salesLine], default: [] },
+  ...totals,
+  paymentTermDays: { type: Number, default: 30 },
+  status: docStatusField('DRAFT'),
+  approval: approvalStateField(),
+  deliveryStatus: { type: String, enum: ['NOT_DELIVERED', 'PARTIAL', 'DELIVERED'], default: 'NOT_DELIVERED' },
+  billingStatus: { type: String, enum: ['NOT_BILLED', 'PARTIAL', 'BILLED'], default: 'NOT_BILLED' },
+  attachments: attachmentRef(),
+  remarks: String
+}));
+
+export const DeliveryChallan = model('DeliveryChallan', makeSchema({
+  number: { type: String, unique: true, required: true },
+  salesOrder: { type: Schema.Types.ObjectId, ref: 'SalesOrder', index: true },
+  customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
+  date: { type: Date, default: Date.now },
+  warehouse: { type: Schema.Types.ObjectId, ref: 'Warehouse', required: true },
+  lines: [{
+    item: { type: Schema.Types.ObjectId, ref: 'Item' },
+    salesOrderLine: Schema.Types.ObjectId,
+    quantity: Number,
+    batchNo: String,
+    serialNo: String,
+    rate: Number
+  }],
+  vehicleNumber: String,
+  transporter: String,
+  lrNumber: String,
+  ewayBillNumber: String,
+  packingSlipNo: String,
+  checklist: [{ label: String, done: Boolean, remarks: String }],
+  acknowledgedBy: String,
+  acknowledgedAt: Date,
+  status: docStatusField('DRAFT'),
+  postedAt: Date,
+  attachments: attachmentRef(),
+  remarks: String
+}));
+
+export const SalesInvoice = model('SalesInvoice', makeSchema({
+  number: { type: String, unique: true, required: true },
+  customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true, index: true },
+  salesOrder: { type: Schema.Types.ObjectId, ref: 'SalesOrder' },
+  deliveryChallan: { type: Schema.Types.ObjectId, ref: 'DeliveryChallan' },
+  date: { type: Date, default: Date.now },
+  dueDate: Date,
+  lines: { type: [salesLine], default: [] },
+  ...totals,
+  amountPaid: money(0),
+  outstanding: money(0),
+  placeOfSupply: String,
+  status: docStatusField('DRAFT'),
+  approval: approvalStateField(),
+  journalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
+  attachments: attachmentRef(),
+  remarks: String
+}));
+
+export const CustomerReceipt = model('CustomerReceipt', makeSchema({
+  number: { type: String, unique: true, required: true },
+  customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true, index: true },
+  date: { type: Date, default: Date.now },
+  mode: { type: String, enum: ['CASH', 'BANK', 'UPI', 'CHEQUE', 'NEFT', 'RTGS'], default: 'BANK' },
+  referenceNo: String,
+  amount: money(0),
+  allocations: [{ invoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' }, amount: Number }],
+  bankAccount: { type: Schema.Types.ObjectId, ref: 'Account' },
+  status: docStatusField('DRAFT'),
+  journalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
+  attachments: attachmentRef(),
+  remarks: String
+}));
+
+export const CreditNote = model('CreditNote', makeSchema({
+  number: { type: String, unique: true, required: true },
+  type: { type: String, enum: ['CREDIT', 'DEBIT'], default: 'CREDIT' },
+  customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
+  invoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' },
+  date: { type: Date, default: Date.now },
+  reason: String,
+  lines: { type: [salesLine], default: [] },
+  ...totals,
+  status: docStatusField('DRAFT'),
+  journalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
+  attachments: attachmentRef()
+}));
+
+export const SalesReturn = model('SalesReturn', makeSchema({
+  number: { type: String, unique: true, required: true },
+  customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
+  invoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' },
+  date: { type: Date, default: Date.now },
+  warehouse: { type: Schema.Types.ObjectId, ref: 'Warehouse', required: true },
+  lines: [{ item: { type: Schema.Types.ObjectId, ref: 'Item' }, quantity: Number, rate: Number, batchNo: String, reason: String }],
+  status: docStatusField('DRAFT'),
+  attachments: attachmentRef()
+}));

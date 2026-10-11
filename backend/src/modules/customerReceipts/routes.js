@@ -1,0 +1,37 @@
+import express, { Router } from 'express';
+import { asyncHandler, ok, created, parseQuery, paginate } from '../../utils/http.js';
+import svc from '../../services/customerReceipts.js';
+
+/**
+ * /api/sales/receipts — mounted before sales v2 (which owns /api/sales/* and
+ * has no receipts route — the cause of "No route for GET /api/sales/receipts").
+ *   GET  /                 list (search, status, customer, paging)
+ *   GET  /accounts         bank / cash accounts
+ *   GET  /open-invoices    posted invoices of a customer with money outstanding
+ *   GET  /:id              one receipt with its allocations
+ *   POST /                 draft                         accounts.create
+ *   PATCH /:id             change a draft                accounts.update
+ *   POST /:id/post         post to the ledger            accounts.post
+ *   POST /:id/cancel       cancel / reverse with reason  accounts.approve
+ */
+export function installCustomerReceipts(app, { authenticate, requirePermission }) {
+  const r = Router();
+  const json = express.json({ limit: '64kb' });
+  r.use(authenticate);
+  const READ = requirePermission('accounts.read', 'sales.read');
+  r.get('/', READ, asyncHandler(async (req, res) => {
+    const M = (await import('mongoose')).default.models.CustomerReceipt;
+    const q = parseQuery(req, { searchable: ['number', 'referenceNo'], allowed: ['status', 'customer', 'mode'] });
+    const out = await paginate(M, q, [{ path: 'customer', select: 'name code' }, { path: 'bankAccount', select: 'code name' }]);
+    ok(res, out.data, out.meta);
+  }));
+  r.get('/accounts', READ, asyncHandler(async (req, res) => ok(res, await svc.moneyAccounts())));
+  r.get('/open-invoices', READ, asyncHandler(async (req, res) => ok(res, await svc.openInvoices(req.query.customer))));
+  r.get('/:id', READ, asyncHandler(async (req, res) => ok(res, await svc.getReceipt(req.params.id))));
+  r.post('/', requirePermission('accounts.create'), json, asyncHandler(async (req, res) => created(res, await svc.createReceipt({ body: req.body, actor: req.user }))));
+  r.patch('/:id', requirePermission('accounts.update'), json, asyncHandler(async (req, res) => ok(res, await svc.updateReceipt({ id: req.params.id, body: req.body, actor: req.user }))));
+  r.post('/:id/post', requirePermission('accounts.post'), json, asyncHandler(async (req, res) => ok(res, await svc.postReceipt({ id: req.params.id, actor: req.user }))));
+  r.post('/:id/cancel', requirePermission('accounts.approve'), json, asyncHandler(async (req, res) => ok(res, await svc.cancelReceipt({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));
+  app.use('/api/sales/receipts', r);
+}
+export default installCustomerReceipts;

@@ -1,0 +1,1103 @@
+import {
+  StatusPill,
+  fmtDate,
+  fmtMoney,
+  fmtNum,
+} from "../components/primitives.jsx";
+
+/**
+ * Declarative config for the list screens that follow the standard
+ * list → drawer-create → detail shape. Flow-heavy screens (work orders, GRNs,
+ * design) have their own pages instead.
+ */
+
+const money = (key) => ({
+  key,
+  align: "right",
+  mono: true,
+  render: (r) => fmtMoney(pick(r, key)),
+});
+const qty = (key, d = 2) => ({
+  key,
+  align: "right",
+  mono: true,
+  render: (r) => fmtNum(pick(r, key), d),
+});
+const date = (key) => ({
+  key,
+  mono: true,
+  render: (r) => fmtDate(pick(r, key)),
+});
+const status = (key = "status") => ({
+  key,
+  render: (r) => <StatusPill value={pick(r, key)} />,
+});
+const pick = (obj, path) =>
+  path.split(".").reduce((a, k) => (a == null ? a : a[k]), obj);
+
+export const RESOURCES = {
+  /* ---------------------------------- Sales -------------------------------- */
+  leads: {
+    title: "Leads",
+    eyebrow: "Sales",
+    url: "/sales/leads",
+    module: "sales",
+    subtitle: "Enquiries before they become quotations.",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "title", header: "Title" },
+      { key: "companyName", header: "Company" },
+      { key: "contactName", header: "Contact" },
+      { ...status("stage"), header: "Stage" },
+      { ...money("expectedValue"), header: "Expected value" },
+      { ...date("nextFollowUp"), header: "Follow up" },
+    ],
+    filters: [
+      {
+        key: "stage",
+        label: "Stage",
+        options: ["NEW", "QUALIFIED", "QUOTED", "WON", "LOST"],
+      },
+    ],
+    form: [
+      { name: "title", label: "Title", required: true },
+      { name: "companyName", label: "Company" },
+      { name: "contactName", label: "Contact person" },
+      { name: "email", label: "Email", type: "email" },
+      { name: "phone", label: "Phone" },
+      { name: "expectedValue", label: "Expected value", type: "number" },
+      {
+        name: "source",
+        label: "Source",
+        type: "select",
+        options: [
+          "WEB",
+          "REFERRAL",
+          "EXHIBITION",
+          "COLD_CALL",
+          "EXISTING",
+          "OTHER",
+        ],
+      },
+      { name: "nextFollowUp", label: "Next follow up", type: "date" },
+      { name: "notes", label: "Notes", type: "textarea" },
+    ],
+  },
+
+  customers: {
+    title: "Customers",
+    eyebrow: "Sales",
+    url: "/masters/customers",
+    module: "sales",
+    columns: [
+      { key: "code", header: "Code", mono: true },
+      { key: "name", header: "Name" },
+      { key: "city", header: "City" },
+      { key: "gstin", header: "GSTIN", mono: true },
+      { ...money("creditLimit"), header: "Credit limit" },
+      { ...money("outstanding"), header: "Outstanding" },
+      {
+        key: "creditHold",
+        header: "Hold",
+        render: (r) =>
+          r.creditHold ? (
+            <StatusPill value="ON HOLD" tone="alert" />
+          ) : (
+            <span className="muted">—</span>
+          ),
+      },
+    ],
+    form: [
+      { name: "code", label: "Customer code", required: true },
+      { name: "name", label: "Name", required: true },
+      { name: "gstin", label: "GSTIN" },
+      { name: "email", label: "Email", type: "email" },
+      { name: "phone", label: "Phone" },
+      { name: "city", label: "City" },
+      { name: "state", label: "State" },
+      { name: "creditLimit", label: "Credit limit", type: "number" },
+      {
+        name: "paymentTermDays",
+        label: "Payment terms (days)",
+        type: "number",
+      },
+      { name: "billingAddress", label: "Billing address", type: "textarea" },
+    ],
+  },
+
+  quotations: {
+    title: "Quotations",
+    eyebrow: "Sales",
+    url: "/sales/quotations",
+    module: "sales",
+    detailPath: (r) => `/sales/quotations/${r._id}`,
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "customer.name", header: "Customer" },
+      { key: "revision", header: "Rev", mono: true, align: "right" },
+      { ...date("date"), header: "Date" },
+      { ...date("validUntil"), header: "Valid until" },
+      { ...money("grandTotal"), header: "Total" },
+      status(),
+    ],
+    filters: [
+      {
+        key: "status",
+        label: "Status",
+        options: [
+          "DRAFT",
+          "PENDING_APPROVAL",
+          "APPROVED",
+          "REJECTED",
+          "CANCELLED",
+        ],
+      },
+    ],
+  },
+
+  salesOrders: {
+    title: "Sales orders",
+    eyebrow: "Sales",
+    url: "/sales/orders",
+    module: "sales",
+    subtitle: "Approved orders drive MRP, reservations and work orders.",
+    detailPath: (r) => `/sales/orders/${r._id}`,
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "customer.name", header: "Customer" },
+      { key: "customerPoNumber", header: "Customer PO", mono: true },
+      { ...date("date"), header: "Date" },
+      { ...date("promisedDate"), header: "Promised" },
+      { ...money("grandTotal"), header: "Total" },
+      { ...status("deliveryStatus"), header: "Delivery" },
+      status(),
+    ],
+    filters: [
+      {
+        key: "status",
+        label: "Status",
+        options: [
+          "DRAFT",
+          "PENDING_APPROVAL",
+          "APPROVED",
+          "PARTIAL",
+          "COMPLETED",
+          "REJECTED",
+          "CANCELLED",
+        ],
+      },
+    ],
+  },
+
+  invoices: {
+    title: "Sales invoices",
+    eyebrow: "Sales",
+    url: "/sales/invoices",
+    module: "sales",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "customer.name", header: "Customer" },
+      { ...date("date"), header: "Date" },
+      { ...date("dueDate"), header: "Due" },
+      { ...money("grandTotal"), header: "Total" },
+      { ...money("outstanding"), header: "Outstanding" },
+      status(),
+    ],
+    filters: [
+      {
+        key: "status",
+        label: "Status",
+        options: ["DRAFT", "POSTED", "CLOSED", "CANCELLED"],
+      },
+    ],
+    actions: [
+      {
+        label: "Post to ledger",
+        path: (r) => `/sales/invoices/${r._id}/post`,
+        permission: "accounts.post",
+        when: (r) => r.status === "DRAFT",
+      },
+    ],
+  },
+
+  receipts: {
+    title: "Customer receipts",
+    eyebrow: "Finance",
+    url: "/sales/receipts",
+    module: "accounts",
+    createPath: "/sales/receipts/new",
+    createLabel: "New receipt",
+    detailPath: (r) => `/sales/receipts/${r._id}`,
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "customer.name", header: "Customer" },
+      { ...date("date"), header: "Date" },
+      { key: "mode", header: "Mode" },
+      { key: "referenceNo", header: "Reference", mono: true },
+      { ...money("amount"), header: "Amount" },
+      status(),
+    ],
+    actions: [
+      {
+        label: "Post",
+        path: (r) => `/sales/receipts/${r._id}/post`,
+        permission: "accounts.post",
+        when: (r) => r.status === "DRAFT",
+      },
+    ],
+  },
+
+  /* -------------------------------- Purchase ------------------------------- */
+  suppliers: {
+    title: "Suppliers",
+    eyebrow: "Purchase",
+    url: "/masters/suppliers",
+    module: "purchase",
+    columns: [
+      { key: "code", header: "Code", mono: true },
+      { key: "name", header: "Name" },
+      { key: "city", header: "City" },
+      { key: "gstin", header: "GSTIN", mono: true },
+      { ...qty("rating", 1), header: "Rating" },
+      { ...qty("onTimeDeliveryPct", 0), header: "On time %" },
+      { ...money("outstanding"), header: "Outstanding" },
+    ],
+    form: [
+      { name: "code", label: "Supplier code", required: true },
+      { name: "name", label: "Name", required: true },
+      { name: "gstin", label: "GSTIN" },
+      { name: "email", label: "Email", type: "email" },
+      { name: "phone", label: "Phone" },
+      { name: "city", label: "City" },
+      {
+        name: "paymentTermDays",
+        label: "Payment terms (days)",
+        type: "number",
+      },
+      { name: "billingAddress", label: "Address", type: "textarea" },
+    ],
+  },
+
+  materialRequests: {
+    title: "Material requests",
+    eyebrow: "Purchase",
+    url: "/purchase/material-requests",
+    module: "purchase",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { ...date("date"), header: "Raised" },
+      { ...date("requiredBy"), header: "Required by" },
+      { key: "source", header: "Source" },
+      {
+        key: "lines",
+        header: "Lines",
+        align: "right",
+        mono: true,
+        render: (r) => r.lines?.length || 0,
+      },
+      status(),
+    ],
+  },
+
+  purchaseOrders: {
+    title: "Purchase ",
+    eyebrow: "Purchase",
+    url: "/purchase/orders",
+    module: "purchase",
+    detailPath: (r) => `/purchase/orders/${r._id}`,
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "supplier.name", header: "Supplier" },
+      { ...date("date"), header: "Date" },
+      { ...date("expectedDate"), header: "Expected" },
+      { ...money("grandTotal"), header: "Total" },
+      { ...status("receiptStatus"), header: "Receipt" },
+      status(),
+    ],
+    filters: [
+      {
+        key: "status",
+        label: "Status",
+        options: [
+          "DRAFT",
+          "PENDING_APPROVAL",
+          "APPROVED",
+          "PARTIAL",
+          "COMPLETED",
+          "REJECTED",
+          "CANCELLED",
+        ],
+      },
+    ],
+  },
+
+  grns: {
+    title: "Goods receipts",
+    eyebrow: "Purchase",
+    url: "/purchase/grns",
+    module: "purchase",
+    subtitle:
+      "Posting a GRN is what puts purchased material on the stock ledger.",
+    detailPath: (r) => `/purchase/grns/${r._id}`,
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "supplier.name", header: "Supplier" },
+      { key: "warehouse.code", header: "Warehouse", mono: true },
+      { ...date("date"), header: "Date" },
+      { key: "supplierDcNumber", header: "Supplier DC", mono: true },
+      { ...status("qcStatus"), header: "QC" },
+      status(),
+    ],
+    filters: [
+      {
+        key: "status",
+        label: "Status",
+        options: ["DRAFT", "POSTED", "CANCELLED"],
+      },
+    ],
+  },
+
+  vendorBills: {
+    title: "Vendor bills",
+    eyebrow: "Purchase",
+    url: "/purchase/bills",
+    module: "purchase",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "supplierBillNo", header: "Supplier bill", mono: true },
+      { key: "supplier.name", header: "Supplier" },
+      { ...date("date"), header: "Date" },
+      { ...money("grandTotal"), header: "Total" },
+      { ...money("outstanding"), header: "Outstanding" },
+      status(),
+    ],
+    actions: [
+      {
+        label: "Submit",
+        path: (r) => `/purchase/bills/${r._id}/submit`,
+        permission: "purchase.create",
+        when: (r) => r.status === "DRAFT",
+      },
+      {
+        label: "Post",
+        path: (r) => `/purchase/bills/${r._id}/post`,
+        permission: "accounts.post",
+        when: (r) => r.status === "APPROVED",
+      },
+    ],
+  },
+
+  /* -------------------------------- Inventory ------------------------------ */
+  items: {
+    title: "Item master",
+    eyebrow: "Store",
+    /*
+     * Materials and stock items — the complement of the Product Master.
+     *
+     * One collection, two screens. A storekeeper maintaining reorder levels on
+     * copper strip and a sales engineer writing a transformer specification are
+     * doing unrelated work on unrelated rows, and showing each of them the
+     * other's list was the whole complaint.
+     */
+    defaultQuery: { isProduct: false },
+    url: "/masters/items",
+    module: "inventory",
+    columns: [
+      { key: "sku", header: "SKU", mono: true },
+      { key: "name", header: "Description" },
+      { ...status("type"), header: "Type" },
+      { key: "category", header: "Category" },
+      { key: "uom.code", header: "UOM", mono: true },
+      { ...money("movingAverageCost"), header: "Avg cost" },
+      { ...qty("reorderLevel", 0), header: "Reorder at" },
+    ],
+    filters: [
+      {
+        key: "type",
+        label: "Type",
+        options: [
+          "RAW",
+          "WIP",
+          "FG",
+          "CONSUMABLE",
+          "SPARE",
+          "ASSET",
+          "SERVICE",
+        ],
+      },
+    ],
+    form: [
+      { name: "sku", label: "SKU", required: true },
+      { name: "name", label: "Description", required: true },
+      {
+        name: "type",
+        label: "Type",
+        type: "select",
+        options: [
+          "RAW",
+          "WIP",
+          "FG",
+          "CONSUMABLE",
+          "SPARE",
+          "ASSET",
+          "SERVICE",
+        ],
+        required: true,
+      },
+      {
+        name: "uom",
+        label: "Unit of measure",
+        type: "lookup",
+        source: "/admin/uoms",
+        labelKey: "code",
+        required: true,
+      },
+      { name: "category", label: "Category" },
+      { name: "hsnSac", label: "HSN / SAC" },
+      {
+        name: "tax",
+        label: "Tax",
+        type: "lookup",
+        source: "/admin/taxes",
+        labelKey: "name",
+      },
+      { name: "standardCost", label: "Standard cost", type: "number" },
+      { name: "sellingPrice", label: "Selling price", type: "number" },
+      { name: "reorderLevel", label: "Reorder level", type: "number" },
+      { name: "reorderQty", label: "Reorder quantity", type: "number" },
+      { name: "leadTimeDays", label: "Lead time (days)", type: "number" },
+      { name: "isBatchTracked", label: "Batch tracked", type: "boolean" },
+      { name: "isSerialTracked", label: "Serial tracked", type: "boolean" },
+    ],
+  },
+
+  movements: {
+    title: "Stock movements",
+    eyebrow: "Store",
+    url: "/inventory/movements",
+    module: "inventory",
+    subtitle:
+      "Receipts, issues, transfers and adjustments. Posting writes the ledger.",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { ...status("type"), header: "Type" },
+      { ...date("date"), header: "Date" },
+      { key: "fromWarehouse.code", header: "From", mono: true },
+      { key: "toWarehouse.code", header: "To", mono: true },
+      {
+        key: "lines",
+        header: "Lines",
+        align: "right",
+        mono: true,
+        render: (r) => r.lines?.length || 0,
+      },
+      status(),
+    ],
+    filters: [
+      {
+        key: "type",
+        label: "Type",
+        options: ["RECEIPT", "ISSUE", "TRANSFER", "ADJUSTMENT", "OPENING"],
+      },
+    ],
+    actions: [
+      {
+        label: "Post",
+        path: (r) => `/inventory/movements/${r._id}/post`,
+        permission: "inventory.post",
+        when: (r) => r.status === "DRAFT",
+      },
+    ],
+  },
+
+  /* ------------------------------- Production ------------------------------ */
+  boms: {
+    title: "Bills of material",
+    eyebrow: "Production",
+    url: "/production/boms",
+    module: "production",
+    createPath: "/production/boms/new",
+    createLabel: "New BOM",
+    detailPath: (r) => `/production/boms/${r._id}`,
+    columns: [
+      { key: "number", header: "BOM no.", mono: true },
+      { key: "code", header: "Code", mono: true },
+      { key: "item.sku", header: "Product", mono: true },
+      { key: "item.name", header: "Description" },
+      { key: "version", header: "Ver", align: "right", mono: true },
+      { key: "kind", header: "Kind" },
+      {
+        key: "components",
+        header: "Components",
+        align: "right",
+        mono: true,
+        render: (r) => r.components?.length || 0,
+      },
+      status(),
+    ],
+    filters: [
+      {
+        key: "status",
+        label: "Status",
+        options: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"],
+      },
+    ],
+  },
+
+  workOrders: {
+    title: "Work orders",
+    eyebrow: "Production",
+    url: "/production/work-orders",
+    module: "production",
+    subtitle:
+      "A work order cannot be released until its design and material prerequisites clear.",
+    detailPath: (r) => `/production/work-orders/${r._id}`,
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "item.sku", header: "Product", mono: true },
+      { ...qty("quantity", 0), header: "Qty" },
+      { ...qty("producedQty", 0), header: "Produced" },
+      { ...qty("scrapQty", 0), header: "Scrap" },
+      { ...status("priority"), header: "Priority" },
+      { ...date("plannedEnd"), header: "Planned end" },
+      status(),
+    ],
+    filters: [
+      {
+        key: "status",
+        label: "Status",
+        options: [
+          "DRAFT",
+          "PENDING_APPROVAL",
+          "APPROVED",
+          "RELEASED",
+          "PARTIAL",
+          "COMPLETED",
+          "CLOSED",
+        ],
+      },
+      {
+        key: "priority",
+        label: "Priority",
+        options: ["LOW", "NORMAL", "HIGH", "URGENT"],
+      },
+    ],
+  },
+
+  productionEntries: {
+    title: "Production entries",
+    eyebrow: "Production",
+    url: "/production/entries",
+    module: "production",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "workOrder.number", header: "Work order", mono: true },
+      { ...date("date"), header: "Date" },
+      { key: "operationSeq", header: "Op", align: "right", mono: true },
+      { ...qty("okQty", 0), header: "OK" },
+      { ...qty("scrapQty", 0), header: "Scrap" },
+      { ...qty("downtimeMinutes", 0), header: "Downtime (min)" },
+      status(),
+    ],
+    actions: [
+      {
+        label: "Post",
+        path: (r) => `/production/entries/${r._id}/post`,
+        permission: "production.post",
+        when: (r) => r.status === "DRAFT",
+      },
+    ],
+  },
+
+  /* --------------------------------- Quality ------------------------------- */
+  inspections: {
+    title: "Inspections",
+    eyebrow: "Quality",
+    url: "/quality/inspections",
+    module: "quality",
+    /* Rows open the detail screen — which is where reports are attached, and
+       until now there was nowhere to attach them from. `detailPath` is the
+       key ResourcePage already reads; inventing a second name for it would
+       have failed silently. */
+    detailPath: (row) => `/quality/inspections/${row._id}`,
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { ...status("stage"), header: "Stage" },
+      { key: "item.sku", header: "Item", mono: true },
+      { key: "referenceNumber", header: "Against", mono: true },
+      { ...qty("acceptedQty", 0), header: "Accepted" },
+      { ...qty("rejectedQty", 0), header: "Rejected" },
+      { ...status("verdict"), header: "Verdict" },
+    ],
+    filters: [
+      {
+        key: "stage",
+        label: "Stage",
+        options: ["INCOMING", "IN_PROCESS", "FINAL"],
+      },
+      {
+        key: "verdict",
+        label: "Verdict",
+        options: ["PENDING", "PASS", "FAIL", "PARTIAL"],
+      },
+    ],
+  },
+
+  ncrs: {
+    title: "Non-conformance reports",
+    eyebrow: "Quality",
+    url: "/quality/ncrs",
+    module: "quality",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "item.sku", header: "Item", mono: true },
+      { key: "defect", header: "Defect" },
+      { ...status("severity"), header: "Severity" },
+      { ...status("disposition"), header: "Disposition" },
+      { ...date("dueDate"), header: "Due" },
+      status(),
+    ],
+    form: [
+      {
+        name: "item",
+        label: "Item",
+        type: "lookup",
+        source: "/masters/items",
+        labelKey: "sku",
+      },
+      { name: "quantity", label: "Quantity", type: "number" },
+      {
+        name: "severity",
+        label: "Severity",
+        type: "select",
+        options: ["MINOR", "MAJOR", "CRITICAL"],
+      },
+      { name: "defect", label: "Defect", type: "textarea", required: true },
+      { name: "rootCause", label: "Root cause", type: "textarea" },
+      {
+        name: "correctiveAction",
+        label: "Corrective action",
+        type: "textarea",
+      },
+      {
+        name: "preventiveAction",
+        label: "Preventive action",
+        type: "textarea",
+      },
+      { name: "dueDate", label: "Due date", type: "date" },
+    ],
+  },
+
+  /* ------------------------------- Maintenance ----------------------------- */
+  machines: {
+    title: "Machines",
+    eyebrow: "Maintenance",
+    url: "/production/machines",
+    module: "production",
+    columns: [
+      { key: "code", header: "Code", mono: true },
+      { key: "name", header: "Name" },
+      { key: "workCenter.name", header: "Work centre" },
+      status(),
+      { ...date("lastMaintenanceAt"), header: "Last service" },
+      { ...date("nextMaintenanceAt"), header: "Next due" },
+    ],
+    form: [
+      { name: "code", label: "Machine code", required: true },
+      { name: "name", label: "Name", required: true },
+      {
+        name: "workCenter",
+        label: "Work centre",
+        type: "lookup",
+        source: "/admin/work-centers",
+        labelKey: "name",
+      },
+      { name: "manufacturer", label: "Manufacturer" },
+      { name: "serialNo", label: "Serial number" },
+      { name: "hourlyRate", label: "Hourly rate", type: "number" },
+      {
+        name: "status",
+        label: "Status",
+        type: "select",
+        options: ["RUNNING", "IDLE", "BREAKDOWN", "MAINTENANCE", "OFFLINE"],
+      },
+    ],
+  },
+
+  tickets: {
+    title: "Breakdown tickets",
+    eyebrow: "Maintenance",
+    url: "/maintenance/tickets",
+    module: "maintenance",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "machine.code", header: "Machine", mono: true },
+      { ...status("severity"), header: "Severity" },
+      { key: "symptom", header: "Symptom" },
+      { key: "assignedTo.name", header: "Technician" },
+      { ...qty("downtimeMinutes", 0), header: "Downtime (min)" },
+      status(),
+    ],
+    form: [
+      {
+        name: "machine",
+        label: "Machine",
+        type: "lookup",
+        source: "/production/machines",
+        labelKey: "code",
+        required: true,
+      },
+      {
+        name: "severity",
+        label: "Severity",
+        type: "select",
+        options: ["LOW", "MEDIUM", "HIGH", "LINE_DOWN"],
+      },
+      {
+        name: "symptom",
+        label: "What is wrong",
+        type: "textarea",
+        required: true,
+      },
+      { name: "downtimeReason", label: "Downtime reason" },
+    ],
+  },
+
+  shipments: {
+    title: "Shipments",
+    eyebrow: "Dispatch",
+    url: "/dispatch/shipments",
+    module: "dispatch",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "customer.name", header: "Customer" },
+      { ...date("date"), header: "Date" },
+      { key: "transporter", header: "Transporter" },
+      { key: "vehicleNumber", header: "Vehicle", mono: true },
+      { key: "lrNumber", header: "LR", mono: true },
+      status(),
+    ],
+    form: [
+      {
+        name: "customer",
+        label: "Customer",
+        type: "lookup",
+        source: "/masters/customers",
+        labelKey: "name",
+      },
+      { name: "transporter", label: "Transporter" },
+      { name: "vehicleNumber", label: "Vehicle number" },
+      { name: "driverName", label: "Driver" },
+      { name: "driverPhone", label: "Driver phone" },
+      { name: "lrNumber", label: "LR number" },
+      { name: "freightCost", label: "Freight", type: "number" },
+    ],
+  },
+
+  /* -------------------------------- Finance -------------------------------- */
+  chart: {
+    title: "Chart of accounts",
+    eyebrow: "Finance",
+    url: "/accounts/accounts",
+    module: "accounts",
+    columns: [
+      { key: "code", header: "Code", mono: true },
+      { key: "name", header: "Account" },
+      { ...status("type"), header: "Type" },
+      { key: "parent.name", header: "Parent" },
+      { ...money("currentBalance"), header: "Balance" },
+    ],
+    filters: [
+      {
+        key: "type",
+        label: "Type",
+        options: ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"],
+      },
+    ],
+    form: [
+      { name: "code", label: "Account code", required: true },
+      { name: "name", label: "Account name", required: true },
+      {
+        name: "type",
+        label: "Type",
+        type: "select",
+        options: ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"],
+        required: true,
+      },
+      { name: "isBank", label: "Cash or bank account", type: "boolean" },
+      { name: "openingBalance", label: "Opening balance", type: "number" },
+    ],
+  },
+
+  expenses: {
+    title: "Expenses",
+    eyebrow: "Finance",
+    url: "/accounts/expenses",
+    module: "accounts",
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { ...date("date"), header: "Date" },
+      { key: "category", header: "Category" },
+      { key: "description", header: "Description" },
+      { ...money("amount"), header: "Amount" },
+      status(),
+    ],
+    form: [
+      { name: "date", label: "Date", type: "date" },
+      { name: "category", label: "Category" },
+      {
+        name: "account",
+        label: "Expense account",
+        type: "lookup",
+        source: "/accounts/accounts",
+        labelKey: "name",
+        required: true,
+      },
+      {
+        name: "paidThrough",
+        label: "Paid through",
+        type: "lookup",
+        source: "/accounts/accounts",
+        labelKey: "name",
+      },
+      { name: "amount", label: "Amount", type: "number", required: true },
+      { name: "taxAmount", label: "Tax", type: "number" },
+      { name: "description", label: "Description", type: "textarea" },
+    ],
+    actions: [
+      {
+        label: "Submit",
+        path: (r) => `/accounts/expenses/${r._id}/submit`,
+        permission: "accounts.create",
+        when: (r) => r.status === "DRAFT",
+      },
+      {
+        label: "Post",
+        path: (r) => `/accounts/expenses/${r._id}/post`,
+        permission: "accounts.post",
+        when: (r) => r.status === "APPROVED",
+      },
+    ],
+  },
+
+  /* ---------------------------------- Admin -------------------------------- */
+  users: {
+    title: "Users",
+    eyebrow: "Administration",
+    url: "/admin/users",
+    module: "admin",
+    columns: [
+      { key: "name", header: "Name" },
+      { key: "email", header: "Email", mono: true },
+      {
+        key: "roles",
+        header: "Roles",
+        render: (r) => (r.roles || []).map((x) => x.code).join(", ") || "—",
+      },
+      { key: "department.name", header: "Department" },
+      {
+        key: "isActive",
+        header: "Active",
+        render: (r) => (
+          <StatusPill
+            value={r.isActive ? "ACTIVE" : "DISABLED"}
+            tone={r.isActive ? "ok" : "neutral"}
+          />
+        ),
+      },
+    ],
+    form: [
+      { name: "name", label: "Full name", required: true },
+      { name: "email", label: "Work email", type: "email", required: true },
+      {
+        name: "password",
+        label: "Starting password",
+        type: "password",
+        required: true,
+        hint: "The user is asked to change this at first sign-in.",
+      },
+      {
+        name: "roles",
+        label: "Roles",
+        type: "multilookup",
+        source: "/admin/roles",
+        labelKey: "code",
+      },
+      {
+        name: "department",
+        label: "Department",
+        type: "lookup",
+        source: "/admin/departments",
+        labelKey: "name",
+      },
+      { name: "employeeCode", label: "Employee code" },
+      { name: "phone", label: "Phone" },
+    ],
+  },
+
+  roles: {
+    title: "Roles",
+    eyebrow: "Administration",
+    url: "/admin/roles",
+    module: "admin",
+    columns: [
+      { key: "code", header: "Code", mono: true },
+      { key: "name", header: "Name" },
+      {
+        key: "permissions",
+        header: "Permissions",
+        align: "right",
+        mono: true,
+        render: (r) =>
+          r.permissions?.includes("*") ? "all" : r.permissions?.length || 0,
+      },
+      {
+        key: "isSystem",
+        header: "System",
+        render: (r) =>
+          r.isSystem ? <StatusPill value="SYSTEM" tone="info" /> : "—",
+      },
+    ],
+    form: [
+      { name: "code", label: "Role code", required: true },
+      { name: "name", label: "Display name", required: true },
+      { name: "description", label: "Description", type: "textarea" },
+      { name: "permissions", label: "Permissions", type: "permissions" },
+    ],
+  },
+
+  approvalPolicies: {
+    title: "Approval policies",
+    eyebrow: "Administration",
+    url: "/admin/approval-policies",
+    module: "admin",
+    subtitle: "Which documents need sign-off, from whom, and at what value.",
+    columns: [
+      { key: "name", header: "Policy" },
+      { key: "module", header: "Module", mono: true },
+      { key: "documentType", header: "Document", mono: true },
+      { ...money("minAmount"), header: "From" },
+      {
+        key: "maxAmount",
+        header: "To",
+        align: "right",
+        mono: true,
+        render: (r) =>
+          r.maxAmount >= Number.MAX_SAFE_INTEGER
+            ? "no cap"
+            : fmtMoney(r.maxAmount),
+      },
+      {
+        key: "steps",
+        header: "Steps",
+        align: "right",
+        mono: true,
+        render: (r) => r.steps?.length || 0,
+      },
+      {
+        key: "enabled",
+        header: "State",
+        render: (r) => (
+          <StatusPill
+            value={r.enabled ? "ENABLED" : "DISABLED"}
+            tone={r.enabled ? "ok" : "neutral"}
+          />
+        ),
+      },
+    ],
+    form: [
+      { name: "name", label: "Policy name", required: true },
+      {
+        name: "module",
+        label: "Module",
+        type: "select",
+        options: [
+          "sales",
+          "purchase",
+          "production",
+          "accounts",
+          "design",
+          "quality",
+          "inventory",
+        ],
+        required: true,
+      },
+      {
+        name: "documentType",
+        label: "Document type",
+        required: true,
+        hint: "Model name, e.g. SalesOrder, PurchaseOrder, WorkOrder, DesignRevision",
+      },
+      { name: "minAmount", label: "Applies from", type: "number" },
+      { name: "maxAmount", label: "Applies up to", type: "number" },
+      { name: "enabled", label: "Enabled", type: "boolean" },
+      {
+        name: "allowAdminOverride",
+        label: "Allow admin override",
+        type: "boolean",
+      },
+    ],
+  },
+
+  auditLog: {
+    title: "Audit log",
+    eyebrow: "Administration",
+    url: "/admin/audit-events",
+    module: "admin",
+    subtitle:
+      "Append-only. Entries cannot be edited or deleted, including by an admin.",
+    readOnly: true,
+    columns: [
+      {
+        key: "createdAt",
+        header: "When",
+        mono: true,
+        render: (r) => new Date(r.createdAt).toLocaleString("en-IN"),
+      },
+      { ...status("action"), header: "Action" },
+      { key: "entityType", header: "Entity" },
+      { key: "entityNumber", header: "Number", mono: true },
+      { key: "actor.name", header: "By" },
+      { key: "message", header: "Detail" },
+    ],
+    filters: [
+      {
+        key: "module",
+        label: "Module",
+        options: [
+          "sales",
+          "purchase",
+          "inventory",
+          "production",
+          "accounts",
+          "design",
+          "quality",
+          "maintenance",
+          "dispatch",
+          "admin",
+          "files",
+          "ai",
+        ],
+      },
+      {
+        key: "action",
+        label: "Action",
+        options: [
+          "CREATE",
+          "UPDATE",
+          "DELETE",
+          "SUBMIT",
+          "APPROVE",
+          "REJECT",
+          "POST",
+          "RELEASE",
+          "CANCEL",
+          "OVERRIDE",
+          "LOGIN",
+          "IMPORT",
+          "UPLOAD",
+        ],
+      },
+    ],
+  },
+};

@@ -1,0 +1,284 @@
+import {
+  FONT, createDocument, drawHeader, finalise, toBuffer, contentWidth, bottomLimit,
+  drawKeyValueGrid, drawTerms, fmtMoney, fmtQty, fmtDate, fmtDateTime, amountInWords,
+} from './letterhead.js';
+import { placeholderValues } from './plantPlaceholders.js';
+
+/**
+ * GST tax invoice.
+ *
+ * Pure renderer: it takes an already-computed view (see
+ * workOrderBilling.invoiceView) and draws it. No database access, no tax
+ * arithmetic — the numbers on the PDF are the numbers posted to the ledger,
+ * because they come from the same object. A renderer that recomputes tax is a
+ * renderer that can print a total the books do not hold.
+ *
+ * Contents follow CGST Rule 46: supplier and recipient GSTIN, invoice number
+ * and date, place of supply with state code, HSN, taxable value, rate and
+ * amount of each tax, reverse-charge flag, signature. Transport fields
+ * (LR, vehicle, transporter, e-way bill) and the customer's PO reference sit in
+ * the meta grid.
+ */
+
+const COLS = [
+  { key: 'sno', label: '#', w: 18, align: 'center' },
+  { key: 'description', label: 'Description of goods', w: 150, align: 'left' },
+  { key: 'hsn', label: 'HSN/SAC', w: 46, align: 'center' },
+  { key: 'qty', label: 'Qty', w: 40, align: 'right' },
+  { key: 'uom', label: 'UOM', w: 30, align: 'center' },
+  { key: 'rate', label: 'Rate', w: 56, align: 'right' },
+  { key: 'disc', label: 'Disc%', w: 30, align: 'right' },
+  { key: 'taxable', label: 'Taxable value', w: 64, align: 'right' },
+  { key: 'gst', label: 'GST%', w: 30, align: 'right' },
+  { key: 'total', label: 'Amount', w: null, align: 'right' }, // takes what is left
+];
+
+function layoutColumns(width) {
+  const fixed = COLS.filter((c) => c.w).reduce((s, c) => s + c.w, 0);
+  let x = 0;
+  return COLS.map((c) => {
+    const w = c.w || width - fixed;
+    const col = { ...c, w, x };
+    x += w;
+    return col;
+  });
+}
+
+function partyBlock(doc, lh, x, y, w, heading, p) {
+  doc.font(FONT.BOLD).fontSize(6.5).fillColor(lh.settings.accentColor).text(heading.toUpperCase(), x + 6, y + 5, { width: w - 12, characterSpacing: 0.4 });
+  doc.font(FONT.BOLD).fontSize(8.5).fillColor('#0F172A').text(p?.name || '—', x + 6, doc.y + 2, { width: w - 12 });
+  doc.font(FONT.REG).fontSize(7.5).fillColor('#334155');
+  for (const line of p?.addressLines || []) doc.text(line, { width: w - 12 });
+  const reg = [
+    p?.gstin ? `GSTIN: ${p.gstin}` : 'GSTIN: Unregistered',
+    p?.stateCode && `State: ${p.stateName ? `${p.stateName} ` : ''}(${p.stateCode})`,
+  ].filter(Boolean).join('   ');
+  doc.font(FONT.BOLD).fontSize(7.5).fillColor('#0F172A').text(reg, { width: w - 12 });
+  if (p?.contact) doc.font(FONT.REG).fontSize(7.2).fillColor('#475569').text(p.contact, { width: w - 12 });
+  return doc.y + 5;
+}
+
+function drawTableHeader(doc, lh, cols, x, y) {
+  const h = 18;
+  doc.save().rect(x, y, cols.reduce((s, c) => s + c.w, 0), h).fill(lh.settings.accentColor).restore();
+  doc.font(FONT.BOLD).fontSize(6.8).fillColor('#FFFFFF');
+  for (const c of cols) doc.text(c.label, x + c.x + 3, y + 5.5, { width: c.w - 6, align: c.align, lineBreak: false });
+  return y + h;
+}
+
+function cellValues(line) {
+  return {
+    sno: String(line.sno),
+    description: line.description,
+    hsn: line.hsn || '—',
+    qty: fmtQty(line.qty),
+    uom: line.uom || '',
+    rate: fmtMoney(line.rate, { symbol: false }),
+    disc: line.discountPct ? `${fmtQty(line.discountPct)}` : '—',
+    taxable: fmtMoney(line.taxable, { symbol: false }),
+    gst: `${fmtQty(line.taxRate)}`,
+    total: fmtMoney(line.total, { symbol: false }),
+  };
+}
+
+function renderCopy(doc, lh, v, copyLabel, isFirst) {
+  if (!isFirst) doc.addPage();
+  const x = doc.page.margins.left;
+  const w = contentWidth(doc);
+  const title = lh.settings.titles?.SALES_INVOICE || 'TAX INVOICE';
+  const header = () => drawHeader(doc, lh, { title, copyLabel, subtitle: v.number });
+
+  let y = header();
+
+  /* ---------------------------------------------------------------- meta */
+  y = drawKeyValueGrid(doc, x, y, w, [
+    ['Invoice no.', v.number],
+    ['Invoice date & time', fmtDateTime(v.date)],
+    ['Place of supply', v.placeOfSupply ? `${v.placeOfSupply.name || ''} (${v.placeOfSupply.code})` : '—'],
+    ['Customer PO no.', v.customerPoNumber],
+    ['PO date', v.customerPoDate ? fmtDate(v.customerPoDate) : '—'],
+    ['Reverse charge', v.reverseCharge ? 'Yes' : 'No'],
+    ['Sales order', v.salesOrderNumber],
+    ['Work order', v.workOrderNumber],
+    ['E-way bill no.', v.ewayBillNumber],
+    ['LR no.', v.lrNumber],
+    ['LR date & time', v.lrDate ? fmtDateTime(v.lrDate) : '—'],
+    ['Transporter / vehicle', [v.transporter, v.vehicleNumber].filter(Boolean).join(' / ') || '—'],
+  ], { columns: 3 });
+
+  /* ------------------------------------------------------------- parties */
+  const half = w / 2;
+  const top = y;
+  const leftEnd = partyBlock(doc, lh, x, top, half, 'Billed to', v.billTo);
+  const rightEnd = partyBlock(doc, lh, x + half, top, half, 'Shipped to', v.shipTo || v.billTo);
+  const partyBottom = Math.max(leftEnd, rightEnd);
+  doc.save().rect(x, top, half, partyBottom - top).rect(x + half, top, half, partyBottom - top)
+    .lineWidth(0.5).strokeColor('#E2E8F0').stroke().restore();
+  y = partyBottom + 8;
+
+  /* --------------------------------------------------------------- lines */
+  const cols = layoutColumns(w);
+  y = drawTableHeader(doc, lh, cols, x, y);
+
+  v.lines.forEach((line, idx) => {
+    const cells = cellValues(line);
+    /* Measured in the font it is drawn in — bold runs wider than regular. */
+    const descH = doc.font(FONT.BOLD).fontSize(7.4).heightOfString(cells.description, { width: cols[1].w - 6 });
+    const subH = line.sku ? doc.font(FONT.REG).fontSize(6.4).heightOfString(line.sku, { width: cols[1].w - 6 }) : 0;
+    const rowH = Math.max(16, descH + subH + 7);
+
+    if (y + rowH > bottomLimit(doc) - 10) {
+      doc.addPage();
+      y = header();
+      doc.font(FONT.REG).fontSize(7).fillColor('#64748B').text(`${v.number} — continued`, x, y, { width: w });
+      y = drawTableHeader(doc, lh, cols, x, doc.y + 3);
+    }
+
+    if (idx % 2) doc.save().rect(x, y, w, rowH).fill('#F8FAFC').restore();
+    doc.fillColor('#0F172A').font(FONT.REG).fontSize(7.4);
+    for (const c of cols) {
+      if (c.key === 'description') {
+        doc.font(FONT.BOLD).text(cells.description, x + c.x + 3, y + 4, { width: c.w - 6 });
+        if (line.sku) doc.font(FONT.REG).fontSize(6.4).fillColor('#64748B').text(line.sku, { width: c.w - 6 });
+        doc.font(FONT.REG).fontSize(7.4).fillColor('#0F172A');
+      } else {
+        doc.text(cells[c.key], x + c.x + 3, y + 4, { width: c.w - 6, align: c.align, lineBreak: false });
+      }
+    }
+    doc.save().moveTo(x, y + rowH).lineTo(x + w, y + rowH).lineWidth(0.4).strokeColor('#E2E8F0').stroke().restore();
+    y += rowH;
+  });
+
+  /* -------------------------------------------------------------- totals */
+  const t = v.totals;
+  const totalRows = [
+    ['Taxable value', t.taxable],
+    ...(v.supplyType === 'INTER'
+      ? [['IGST', t.igst]]
+      : [['CGST', t.cgst], ['SGST / UTGST', t.sgst]]),
+    ...(t.roundOff ? [['Round off', t.roundOff]] : []),
+  ];
+  const blockH = totalRows.length * 13 + 24 + 30;
+  if (y + blockH > bottomLimit(doc)) { doc.addPage(); y = header(); }
+
+  const tw = 210;
+  const tx = x + w - tw;
+  y += 6;
+  const wordsTop = y;
+  for (const [label, amount] of totalRows) {
+    doc.font(FONT.REG).fontSize(7.8).fillColor('#334155').text(label, tx, y, { width: 110 });
+    doc.text(fmtMoney(amount), tx + 110, y, { width: tw - 110, align: 'right' });
+    y += 13;
+  }
+  doc.save().rect(tx, y, tw, 20).fill(lh.settings.accentColor).restore();
+  doc.font(FONT.BOLD).fontSize(9).fillColor('#FFFFFF').text('Grand total', tx + 6, y + 5.5, { width: 100 });
+  doc.text(fmtMoney(t.grandTotal), tx + 100, y + 5.5, { width: tw - 106, align: 'right' });
+  y += 26;
+
+  /* Words and totals share a band: words on the left. */
+  doc.font(FONT.REG).fontSize(6.5).fillColor('#64748B').text('AMOUNT IN WORDS', x, wordsTop, { width: w - tw - 16 });
+  doc.font(FONT.BOLD).fontSize(8).fillColor('#0F172A').text(amountInWords(t.grandTotal), x, doc.y + 1, { width: w - tw - 16 });
+  doc.font(FONT.REG).fontSize(6.5).fillColor('#64748B').text('TAX AMOUNT IN WORDS', x, doc.y + 5, { width: w - tw - 16 });
+  doc.font(FONT.REG).fontSize(7.5).fillColor('#0F172A').text(amountInWords(t.taxTotal), x, doc.y + 1, { width: w - tw - 16 });
+  y = Math.max(y, doc.y + 8);
+
+  /* --------------------------------------------------------- HSN summary */
+  if (lh.settings.showHsnSummary !== false && v.hsnSummary?.length) {
+    const inter = v.supplyType === 'INTER';
+    const hc = inter
+      ? [['HSN/SAC', 110, 'left'], ['Taxable value', 110, 'right'], ['IGST rate', 70, 'right'], ['IGST amount', 110, 'right'], ['Total tax', null, 'right']]
+      : [['HSN/SAC', 90, 'left'], ['Taxable value', 90, 'right'], ['CGST rate', 55, 'right'], ['CGST amount', 80, 'right'], ['SGST rate', 55, 'right'], ['SGST amount', 80, 'right'], ['Total tax', null, 'right']];
+    const fixed = hc.filter((c) => c[1]).reduce((s, c) => s + c[1], 0);
+    const need = 16 + (v.hsnSummary.length + 1) * 13 + 8;
+    if (y + need > bottomLimit(doc)) { doc.addPage(); y = header(); }
+
+    let cx = x;
+    doc.save().rect(x, y, w, 14).fill('#F1F5F9').restore();
+    doc.font(FONT.BOLD).fontSize(6.8).fillColor('#334155');
+    for (const [label, cw, al] of hc) { const ww = cw || w - fixed; doc.text(label, cx + 3, y + 4, { width: ww - 6, align: al }); cx += ww; }
+    y += 14;
+    const rows = [...v.hsnSummary, { hsn: 'Total', ...v.totals, taxable: v.totals.taxable, tax: v.totals.taxTotal, bold: true }];
+    for (const r of rows) {
+      cx = x;
+      const vals = inter
+        ? [r.hsn, fmtMoney(r.taxable, { symbol: false }), r.bold ? '' : `${fmtQty(r.rate)}%`, fmtMoney(r.igst, { symbol: false }), fmtMoney(r.tax, { symbol: false })]
+        : [r.hsn, fmtMoney(r.taxable, { symbol: false }), r.bold ? '' : `${fmtQty(r.rate / 2)}%`, fmtMoney(r.cgst, { symbol: false }),
+          r.bold ? '' : `${fmtQty(r.rate / 2)}%`, fmtMoney(r.sgst, { symbol: false }), fmtMoney(r.tax, { symbol: false })];
+      doc.font(r.bold ? FONT.BOLD : FONT.REG).fontSize(7.2).fillColor('#0F172A');
+      hc.forEach(([, cw, al], i) => { const ww = cw || w - fixed; doc.text(vals[i] ?? '', cx + 3, y + 3, { width: ww - 6, align: al, lineBreak: false }); cx += ww; });
+      doc.save().moveTo(x, y + 13).lineTo(x + w, y + 13).lineWidth(0.4).strokeColor('#E2E8F0').stroke().restore();
+      y += 13;
+    }
+    y += 8;
+  }
+
+  /* ------------------------------------------------ bank + signature band */
+  const bank = lh.company.bank;
+  const bandH = 86;
+  if (y + bandH > bottomLimit(doc)) { doc.addPage(); y = header(); }
+  const bandTop = y;
+  const bw = w * 0.55;
+
+  if (lh.settings.showBankOnInvoice !== false && bank) {
+    doc.font(FONT.BOLD).fontSize(6.8).fillColor(lh.settings.accentColor).text('BANK DETAILS', x + 6, y + 5, { width: bw - 12, characterSpacing: 0.4 });
+    doc.font(FONT.REG).fontSize(7.4).fillColor('#0F172A');
+    [
+      ['Account name', bank.accountName || lh.company.legalName],
+      ['Bank / branch', [bank.bankName, bank.branch].filter(Boolean).join(', ')],
+      ['Account no.', bank.accountNumber],
+      ['IFSC', bank.ifsc],
+    ].forEach(([k, val]) => {
+      if (!val) return;
+      doc.font(FONT.REG).fillColor('#64748B').text(`${k}: `, x + 6, doc.y + 1, { continued: true, width: bw - 12 });
+      doc.font(FONT.BOLD).fillColor('#0F172A').text(val);
+    });
+  }
+  if (lh.settings.invoiceDeclaration) {
+    doc.font(FONT.REG).fontSize(6.6).fillColor('#475569').text(`Declaration: ${lh.settings.invoiceDeclaration}`, x + 6, doc.y + 4, { width: bw - 12 });
+  }
+  const leftBottom = doc.y + 5;
+
+  const sx = x + bw;
+  const sw = w - bw;
+  doc.font(FONT.BOLD).fontSize(7.8).fillColor('#0F172A').text(`For ${lh.company.legalName}`, sx + 6, bandTop + 5, { width: sw - 12, align: 'right' });
+  if (lh.settings.showSignature !== false && (lh.signature || lh.stamp)) {
+    try {
+      if (lh.stamp) doc.image(lh.stamp, sx + 10, bandTop + 18, { fit: [54, 54] });
+      if (lh.signature) doc.image(lh.signature, sx + sw - 116, bandTop + 22, { fit: [110, 38], align: 'right' });
+    } catch { /* image failures never cost the document */ }
+  }
+  const sigLineY = bandTop + bandH - 22;
+  doc.font(FONT.BOLD).fontSize(7.4).fillColor('#0F172A')
+    .text(lh.company.signatoryName || 'Authorised signatory', sx + 6, sigLineY, { width: sw - 12, align: 'right' });
+  doc.font(FONT.REG).fontSize(6.8).fillColor('#64748B')
+    .text(lh.company.signatoryDesignation || 'Authorised signatory', sx + 6, doc.y, { width: sw - 12, align: 'right' });
+
+  const bandBottom = Math.max(leftBottom, bandTop + bandH);
+  doc.save().rect(x, bandTop, bw, bandBottom - bandTop).rect(sx, bandTop, sw, bandBottom - bandTop)
+    .lineWidth(0.5).strokeColor('#E2E8F0').stroke().restore();
+  y = bandBottom + 10;
+
+  /* --------------------------------------------------------------- terms */
+  y = drawTerms(doc, lh, v.terms, y, { onNewPage: header, values: placeholderValues(lh, { number: v.number, date: v.date }) });
+
+  if (v.remarks) {
+    if (y + 24 > bottomLimit(doc)) { doc.addPage(); y = header(); }
+    doc.font(FONT.REG).fontSize(7).fillColor('#475569').text(`Remarks: ${v.remarks}`, x, y, { width: w });
+  }
+}
+
+/**
+ * @param {object} lh    from companySettings.loadLetterhead()
+ * @param {object} view  from workOrderBilling.invoiceView()
+ * @param {object} opts  { copies: number } — 1..3, labels from settings.invoiceCopies
+ */
+export async function renderTaxInvoice(lh, view, { copies = 1 } = {}) {
+  const labels = lh.settings.invoiceCopies?.length ? lh.settings.invoiceCopies : ['ORIGINAL FOR RECIPIENT'];
+  const n = Math.min(Math.max(Number(copies) || 1, 1), labels.length);
+  const doc = await createDocument(lh, { title: `Tax invoice ${view.number}` });
+  for (let i = 0; i < n; i += 1) renderCopy(doc, lh, view, labels[i], i === 0);
+  finalise(doc, lh, { documentNumber: view.number });
+  return toBuffer(doc);
+}
+
+export default { renderTaxInvoice };

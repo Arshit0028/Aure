@@ -1,0 +1,437 @@
+import { WorkOrder, Inspection, SalesOrder } from "../models/index.js";
+import { recordAudit } from "./audit.js";
+import { announceAsync } from "./notificationCentre.js";
+import fgs from "./finishedGoods.js";
+import { ensureReleased, explainFgBlock } from "./fgAutoRelease.js"; /* fg-auto-release */
+import { openFinalInspection } from "./inspectionService.js";
+import { conflict, notFound, badRequest } from "../utils/errors.js";
+
+/**
+ * Where a work order goes after the floor has finished with it.
+ *
+ * `COMPLETED` used to be terminal, which meant the work order vanished from
+ * every screen at exactly the point four more departments still had something
+ * to do with it. Quality has to inspect it, accounts has to invoice it, sales
+ * has to release it and the store has to ship it — and none of that was
+ * tracked anywhere the next desk could see.
+ *
+ * ── Each step is a gate, not a status ─────────────────────────────────────
+ *
+ * Every function here refuses to run when its precondition is unmet, and says
+ * which one. The alternative — a stage dropdown anyone can set — is how a work
+ * order gets invoiced before it has been inspected, and the first anyone knows
+ * is a customer complaint about a transformer that was never tested.
+ *
+ * ── What this deliberately does not own ───────────────────────────────────
+ *
+ * The goods. Where the transformer physically is — quarantine, finished goods,
+ * on a lorry — is stock, tracked in the ledger by finishedGoods.js. This tracks
+ * the paperwork. Conflating the two is how an ERP ends up claiming stock it has
+ * already shipped: the work order says CLOSED and the ledger still holds it.
+ */
+
+/**
+ * The floor picks the work order up.
+ *
+ * Production already began implicitly the moment material was fully issued,
+ * which is right as a default — a work order sitting in MATERIAL_READY with
+ * everything issued is not waiting on anything. But implicit means there is
+ * no button, no timestamp anyone chose, and no way to start a job the store
+ * has only part-issued because the rest is on order and the first operation
+ * does not need it.
+ *
+ * So it is also an action. Idempotent: starting something already started
+ * returns it unchanged rather than resetting the clock.
+ */
+export async function startProduction({ workOrder, notes, actor, session }) {
+  const wo = await WorkOrder.findById(workOrder);
+  if (!wo) throw notFound("Work order not found");
+
+  if (wo.productionStage === "IN_PRODUCTION") return { workOrder: wo, alreadyStarted: true };
+
+  if (!["MATERIAL_READY", "MATERIAL_CHECK", "MATERIAL_SHORTAGE"].includes(wo.productionStage)) {
+    throw conflict(
+      `${wo.number} is ${wo.productionStage.toLowerCase().replace(/_/g, " ")}. ` +
+      "Only a work order waiting on material can be started.",
+    );
+  }
+
+  /*
+   * Nothing issued at all is refused. Part-issued is allowed, because a long
+   * job legitimately starts on the material it has — but a work order with an
+   * empty floor has nothing to build with, and starting it only makes the
+   * board lie about where the work is.
+   */
+  const anyIssued = (wo.components || []).some(
+    (c) => Number(c.issuedQty || 0) - Number(c.returnedQty || 0) > 0,
+  );
+  if (!anyIssued) {
+    throw conflict(
+      `No material has been issued against ${wo.number} yet. The store issues first — ` +
+      "starting a work order with an empty floor only makes the board say work is happening when it is not.",
+    );
+  }
+
+  wo.productionStage = "IN_PRODUCTION";
+  wo.actualStart = wo.actualStart || new Date();
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "RELEASE", module: "production", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `Production started${notes ? ` — ${notes}` : ""}`,
+  });
+
+  announceAsync("WorkOrder.productionStarted", wo, { actor });
+  return { workOrder: wo, alreadyStarted: false };
+}
+
+/**
+ * The floor says it has finished building.
+ *
+ * There was no such action. A work order reached COMPLETED only implicitly,
+ * which meant the supervisor had no way to say "this is done" and the screen
+ * had nothing to show between IN_PRODUCTION and inspection.
+ *
+ * Deliberately separate from the last production entry. A work order can book
+ * its final operation and still be waiting for a cover, a nameplate, or a
+ * second shift to finish the wiring — and the person who knows that is the
+ * supervisor, not the entry.
+ */
+export async function completeProduction({ workOrder, producedQty, notes, actor, session }) {
+  const wo = await WorkOrder.findById(workOrder);
+  if (!wo) throw notFound("Work order not found");
+
+  if (wo.productionStage !== "IN_PRODUCTION") {
+    throw conflict(
+      `${wo.number} is ${wo.productionStage.toLowerCase().replace(/_/g, " ")}, not on the floor. ` +
+      "Only a work order in production can be completed.",
+    );
+  }
+
+  const built = producedQty != null ? Number(producedQty) : Number(wo.producedQty || 0);
+  if (!(built > 0)) {
+    throw conflict(
+      `Nothing has been booked against ${wo.number}. Record the production entries first — ` +
+      "completing a work order that built nothing leaves quality with no quantity to inspect.",
+    );
+  }
+
+  /*
+   * Short of the order is allowed and recorded, not refused. A run that yields
+   * nine of ten is a real outcome, and forcing the supervisor to either lie or
+   * leave the work order open helps nobody — but the shortfall should be on
+   * the record rather than discovered at dispatch.
+   */
+  const short = Math.max(0, Number(wo.quantity || 0) - built);
+
+  wo.producedQty = built;
+  wo.productionStage = "COMPLETED";
+  wo.actualEnd = new Date();
+  wo.completionNotes = notes;
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "UPDATE", module: "production", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message:
+      `Production complete — ${built} of ${wo.quantity} built` +
+      (short > 0 ? `, ${short} short` : "") +
+      (notes ? `. ${notes}` : ""),
+  });
+
+  announceAsync("WorkOrder.productionComplete", wo, { actor, producedQty: built, short });
+  return { workOrder: wo, producedQty: built, short };
+}
+
+/**
+ * Production says it is built; it goes to quality.
+ *
+ * Deliberately not automatic on the last production entry. A work order can
+ * book its final operation and still be waiting for a cover, a nameplate or a
+ * second shift to finish the wiring, and the person who knows that is the
+ * supervisor, not the entry.
+ */
+export async function sendToInspection({ workOrder, notes, actor, session }) {
+  const wo = await WorkOrder.findById(workOrder);
+  if (!wo) throw notFound("Work order not found");
+
+  if (!["IN_PRODUCTION", "COMPLETED"].includes(wo.productionStage)) {
+    throw conflict(
+      `${wo.number} is ${wo.productionStage.toLowerCase().replace(/_/g, " ")}. ` +
+      "Only a work order the floor has been building can go to inspection.",
+    );
+  }
+  if (!(wo.producedQty > 0)) {
+    throw conflict(
+      `Nothing has been booked against ${wo.number} yet. Record the production entries first — ` +
+      "quality needs to know what quantity it is inspecting.",
+    );
+  }
+
+  wo.productionStage = "INSPECTION";
+  wo.status = "COMPLETED";
+  wo.sentToInspectionAt = new Date();
+  await wo.save({ session });
+
+  /*
+   * Raise the inspection now, not later.
+   *
+   * Sending to quality used to move the stage and stop — no inspection was
+   * created, so the Quality module had nothing to show, the inspector had
+   * nothing to open, and QC approval refused because nothing had been
+   * recorded. The work order was waiting in a queue that could not be seen
+   * from the desk it was waiting on.
+   */
+  const { inspection, usedPlan } = await openFinalInspection({ workOrder: wo, actor, session });
+
+  await recordAudit({
+    action: "RELEASE", module: "production", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `Sent to inspection — ${wo.producedQty} produced${notes ? `. ${notes}` : ""}`,
+  });
+
+  announceAsync("WorkOrder.sentToInspection", wo, { actor, inspection: inspection.number });
+  return { workOrder: wo, inspection: { _id: inspection._id, number: inspection.number, usedPlan } };
+}
+
+/**
+ * Quality accepted it.
+ *
+ * Reads the inspection rather than trusting a click: the accepted quantity has
+ * to come from a recorded FINAL inspection, because that is the document an
+ * auditor asks for and a button press is not one.
+ */
+export async function recordQcApproval({ workOrder, actor, session }) {
+  const wo = await WorkOrder.findById(workOrder);
+  if (!wo) throw notFound("Work order not found");
+
+  if (wo.productionStage !== "INSPECTION") {
+    throw conflict(
+      `${wo.number} is ${wo.productionStage.toLowerCase().replace(/_/g, " ")}, not with quality. ` +
+      "Send it to inspection first.",
+    );
+  }
+
+  /*
+   * `verdict`, and POSTED.
+   *
+   * This filtered on `result` — a field Inspection does not have. A query on a
+   * missing field matches nothing, so approval refused every work order,
+   * including ones with a signed passing inspection. PARTIAL counts: some of
+   * the lot accepted is still a quantity that can move on.
+   */
+  const inspections = await Inspection.find({
+    stage: "FINAL",
+    referenceId: wo._id,
+    status: "POSTED",
+    verdict: { $in: ["PASS", "PARTIAL"] },
+  }).select("number acceptedQty rejectedQty date").sort({ date: -1 }).lean();
+
+  if (!inspections.length) {
+    const open = await Inspection.findOne({ referenceId: wo._id, stage: "FINAL", status: { $ne: "POSTED" } })
+      .select("number").lean();
+    throw conflict(
+      open
+        ? `${open.number} is open for ${wo.number} but not recorded yet. Enter the test results on it in Quality, ` +
+          "then approve — the inspection is the document, the approval is only the acknowledgement of it."
+        : `No passed final inspection exists for ${wo.number}. Record the inspection before approving — ` +
+          "the inspection is the document, the approval is only the acknowledgement of it.",
+    );
+  }
+
+  const accepted = inspections.reduce((s, i) => s + (i.acceptedQty || 0), 0);
+  if (!(accepted > 0)) {
+    throw conflict(`The final inspection for ${wo.number} accepted nothing. There is no quantity to pass on.`);
+  }
+
+  wo.productionStage = "QC_PASSED";
+  wo.qcApprovedAt = new Date();
+  wo.qcApprovedBy = actor?._id;
+  await wo.save({ session });
+
+  /* fg-auto-release */
+  /* What quality accepted goes into the FG store now, so the next desk is not
+     stopped by a quarantine gate nobody was shown. A failure here (no FG
+     warehouse, output never posted to quarantine) must not undo the QC
+     approval — it is reported again, with the reason, at "Send to accounts". */
+  try {
+    await ensureReleased(wo._id, { actor, reason: `Released on QC approval of ${wo.number}` });
+  } catch (err) {
+    console.warn(`[fg-auto-release] ${wo.number}: ${err.message}`);
+  }
+
+  await recordAudit({
+    action: "APPROVE", module: "quality", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `QC passed — ${accepted} accepted across ${inspections.length} inspection(s)`,
+  });
+
+  announceAsync("WorkOrder.qcPassed", wo, { actor, acceptedQty: accepted });
+  return { workOrder: wo, acceptedQty: accepted, inspections: inspections.map((i) => i.number) };
+}
+
+/**
+ * Over to accounts.
+ *
+ * Gated on QC, and on the goods actually being in the finished goods store.
+ * Invoicing something still sitting in quarantine is invoicing something that
+ * may yet be rejected, and a credit note is a worse outcome than a wait.
+ */
+export async function sendToAccounts({ workOrder, actor, session }) {
+  const wo = await WorkOrder.findById(workOrder);
+  if (!wo) throw notFound("Work order not found");
+
+  if (wo.productionStage !== "QC_PASSED") {
+    throw conflict(
+      `${wo.number} has not passed quality yet — it is ${wo.productionStage.toLowerCase().replace(/_/g, " ")}. ` +
+      "Accounts should not be invoicing something that might still be rejected.",
+    );
+  }
+
+  /* fg-auto-release */
+  /* Release anything inspection accepted that is still in quarantine, then
+     check. The gate is the same — accounts never invoices goods that are not
+     in the FG store — but the release that satisfies it now happens here
+     instead of on a screen nobody was pointed to. */
+  await ensureReleased(wo._id, { actor, reason: `Released on sending ${wo.number} to accounts` });
+  const fgState = await fgs.quarantineStatus(wo._id);
+  if (fgState.configured && !(fgState.releasedQty > 0)) {
+    throw conflict(explainFgBlock(wo.number, fgState));
+  }
+
+  wo.productionStage = "INVOICING";
+  wo.sentToAccountsAt = new Date();
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "RELEASE", module: "accounts", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: "Sent to accounts for invoicing",
+  });
+
+  announceAsync("WorkOrder.sentToAccounts", wo, { actor });
+  return wo;
+}
+
+/** Links the invoice accounts raised back to the work order it was raised for. */
+export async function attachInvoice({ workOrder, invoice, invoiceNumber, actor, session }) {
+  const wo = await WorkOrder.findById(workOrder);
+  if (!wo) throw notFound("Work order not found");
+  if (!invoice && !invoiceNumber) throw badRequest("Name the invoice, by id or number.");
+
+  wo.invoice = invoice || wo.invoice;
+  wo.invoiceNumber = invoiceNumber || wo.invoiceNumber;
+  wo.invoicedAt = new Date();
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "UPDATE", module: "accounts", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `Invoice ${wo.invoiceNumber || invoice} attached`,
+  });
+
+  announceAsync("WorkOrder.invoiced", wo, { actor });
+  return wo;
+}
+
+/**
+ * Everything standing between this work order and a lorry.
+ *
+ * Four departments have to have finished, and this asks all four rather than
+ * checking one and hoping. Sales release lives on the sales order — Sales
+ * negotiates orders, not work orders — so it is read from there rather than
+ * duplicated here, because two copies of one decision is how they come to
+ * disagree.
+ */
+export async function dispatchReadiness(workOrderId) {
+  const wo = await WorkOrder.findById(workOrderId)
+    .select("number productionStage qcApprovedAt invoice invoiceNumber salesOrder releasedToFgQty")
+    .populate("salesOrder", "number dispatchDecision dispatchDecisionReason dispatchInvoiceNumber")
+    .lean();
+  if (!wo) throw notFound("Work order not found");
+
+  const so = wo.salesOrder;
+  const salesDecision = so?.dispatchDecision || "PENDING";
+
+  /*
+   * The PDI. On a transformer it is the document the customer's inspector
+   * signs, and shipping without it means the goods arrive and cannot be
+   * handed over — which is worse than a day's delay at this end.
+   */
+  /* `Inspection` is the module import. This line used to re-fetch it through
+     `mongoose.model()` — in a file that never imported mongoose, so every call
+     threw ReferenceError and dispatch-readiness returned 500. */
+  const finals = await Inspection.find({ referenceId: wo._id, stage: "FINAL" })
+    .select("number reports")
+    .lean();
+  const hasPdi = finals.some((i) => (i.reports || []).some((r) => r.type === "PDI"));
+
+  const blockers = [
+    !wo.qcApprovedAt && "Quality has not passed it.",
+    wo.qcApprovedAt && !hasPdi &&
+      "Quality passed it but no PDI report is attached. Dispatch carries that document — " +
+      "upload it against the final inspection first.",
+    !(wo.releasedToFgQty > 0) && "Nothing has been released into the finished goods store.",
+    !wo.invoice && !wo.invoiceNumber && "No invoice has been raised against it.",
+    /* The sales gate, read from the order rather than mirrored here. */
+    !so && "This work order is not against a sales order, so there is no sales release to check.",
+    so && salesDecision === "PENDING" && `Sales has not decided whether ${so.number} dispatches.`,
+    so && salesDecision === "HOLD" && `Sales has ${so.number} on hold — ${so.dispatchDecisionReason || "no reason given"}.`,
+    so && salesDecision === "NO" && `Sales has declined dispatch for ${so.number} — ${so.dispatchDecisionReason || "no reason given"}.`,
+  ].filter(Boolean);
+
+  return {
+    workOrder: { _id: wo._id, number: wo.number, stage: wo.productionStage },
+    quality: {
+      passedAt: wo.qcApprovedAt,
+      inspections: finals.map((i) => i.number),
+      hasPdi,
+      /* What travels with the goods, so dispatch can assemble the pack. */
+      customerReports: finals.flatMap((i) =>
+        (i.reports || []).filter((r) => r.shareWithCustomer).map((r) => ({ type: r.type, name: r.name, number: r.number })),
+      ),
+    },
+    stock: { releasedToFg: wo.releasedToFgQty || 0 },
+    accounts: { invoiceNumber: wo.invoiceNumber, invoice: wo.invoice },
+    sales: so
+      ? { order: so.number, decision: salesDecision, reason: so.dispatchDecisionReason }
+      : null,
+    canDispatch: blockers.length === 0,
+    blockers,
+  };
+}
+
+/** Closes the work order once it has been invoiced and shipped. */
+export async function closeWorkOrder({ workOrder, actor, session }) {
+  const readiness = await dispatchReadiness(workOrder);
+  if (!readiness.canDispatch) {
+    throw conflict(
+      `${readiness.workOrder.number} cannot be closed yet:\n  · ${readiness.blockers.join("\n  · ")}`,
+    );
+  }
+
+  const wo = await WorkOrder.findById(workOrder);
+  wo.productionStage = "CLOSED";
+  wo.closedAt = new Date();
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "UPDATE", module: "production", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `Closed — invoiced as ${wo.invoiceNumber || "(no number)"} and released by sales`,
+  });
+
+  return wo;
+}
+
+export default {
+  startProduction,
+  completeProduction,
+  sendToInspection,
+  recordQcApproval,
+  sendToAccounts,
+  attachInvoice,
+  dispatchReadiness,
+  closeWorkOrder,
+};

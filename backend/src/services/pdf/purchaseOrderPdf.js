@@ -1,0 +1,152 @@
+import { loadLetterhead } from '../companySettings.js';
+import { pickPlant } from '../plantDocuments.js';
+import { snapshot as termsSnapshot } from '../termsLibrary.js';
+import { renderCommercialDocument } from './commercialDocument.js';
+
+/**
+ * Purchase order PDF.
+ *
+ * REBUILT on 29 Sep 2026 after the original was deleted by a folder replace.
+ * Same exports as before, so modules/workflow/routes.js and
+ * services/notifications/attachments.js work unchanged:
+ *
+ *   renderPurchaseOrderPdf(po, { draft }) → Promise<Buffer>
+ *   default export { renderPurchaseOrderPdf }
+ *
+ * `po` is the populated purchase order (supplier, lines.item, lines.uom,
+ * materialRequest, workOrder, salesOrder, rfq, supplierQuotation, warehouse,
+ * approvedBy). Anything missing prints as "—" rather than failing.
+ *
+ * `draft` watermarks every page NOT APPROVED. An unapproved order still
+ * prints — a buyer needs to walk a paper copy to an approver — but in a form
+ * no supplier would mistake for a commitment.
+ *
+ * Terms: the PO's own terms if it has any; otherwise the Purchase Order
+ * default from Admin › Terms and conditions.
+ */
+
+const hasText = (v) => v != null && String(v).trim() !== '' && String(v).trim() !== '0';
+const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : null);
+const obj = (v) => (v && typeof v === 'object' ? v : {});
+
+function supplierParty(s) {
+  const addr = s.billingAddress || s.address;
+  const lines = typeof addr === 'string'
+    ? [addr, [s.city, s.state, s.pincode].filter(Boolean).join(', ')]
+    : [
+      [addr?.line1, addr?.line2].filter(Boolean).join(', '),
+      [addr?.city || s.city, addr?.state || s.state, addr?.pincode || s.pincode].filter(Boolean).join(', '),
+    ];
+  return {
+    heading: 'Supplier',
+    name: [s.name, s.code && `(${s.code})`].filter(Boolean).join(' ') || '—',
+    lines: lines.filter(Boolean),
+    gstin: s.gstin,
+    stateCode: s.stateCode || (s.gstin ? String(s.gstin).slice(0, 2) : null),
+    contact: [s.contactPerson, s.phone, s.email].filter(Boolean).join('  |  '),
+  };
+}
+
+function deliverTo(lh, warehouse) {
+  const a = lh.company.address || {};
+  return {
+    heading: 'Deliver to',
+    name: lh.company.legalName,
+    lines: [
+      warehouse?.name ? `${warehouse.name}${warehouse.code ? ` (${warehouse.code})` : ''}` : null,
+      [a.line1, a.line2].filter(Boolean).join(', '),
+      [a.city, a.state, a.pincode].filter(Boolean).join(', '),
+    ].filter(Boolean),
+    gstin: lh.company.gstin,
+    stateCode: a.stateCode,
+  };
+}
+
+async function termsOf(po) {
+  const own = (po.terms || [])
+    .map((t) => (typeof t === 'string' ? { text: t } : { heading: t.heading || t.title, text: t.text ?? t.body }))
+    .filter((c) => hasText(c.text));
+  const clauses = [];
+  if (Number(po.paymentTermDays)) clauses.push({ heading: 'Payment', text: `${po.paymentTermDays} days from the date of accepted receipt.` });
+  if (hasText(po.deliveryTerms)) clauses.push({ heading: 'Delivery', text: String(po.deliveryTerms) });
+  if (own.length) return { title: 'Terms and conditions', clauses: [...clauses, ...own] };
+
+  const lib = await termsSnapshot('PURCHASE_ORDER', po.termsTemplate || null).catch(() => null);
+  if (lib) return { title: lib.title, clauses: [...clauses, ...lib.clauses] };
+  return clauses.length ? { title: 'Terms and conditions', clauses } : null;
+}
+
+export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
+  if (!po) throw new Error('renderPurchaseOrderPdf needs a purchase order.');
+  /* The buying plant heads the PO and is where goods are delivered. */
+  const lh = await loadLetterhead({
+    plant: pickPlant(po.plant, po.warehouse?.plant, po.workOrder?.plant, po.materialRequest?.plant),
+    documentLabel: po.number,
+  });
+
+  const supplier = obj(po.supplier);
+  const so = obj(po.salesOrder);
+  const sq = obj(po.supplierQuotation);
+
+  const meta = [
+    ['PO no.', po.number],
+    ['PO date', fmtDate(po.date || po.createdAt)],
+    ['Delivery by', fmtDate(po.expectedDate || po.deliveryDate)],
+    ['Requisition', obj(po.materialRequest).number],
+    ['Work order', obj(po.workOrder).number],
+    ['Sales order', so.number ? `${so.number}${so.customerPoNumber ? ` (cust. PO ${so.customerPoNumber})` : ''}` : null],
+    ['RFQ', obj(po.rfq).number],
+    ['Supplier quotation', sq.number ? `${sq.number}${sq.leadTimeDays ? ` · ${sq.leadTimeDays} days lead` : ''}` : null],
+    ['Payment terms', Number(po.paymentTermDays) ? `${po.paymentTermDays} days` : null],
+    ['Approved', po.approvedAt ? `${fmtDate(po.approvedAt)}${obj(po.approvedBy).name ? ` · ${po.approvedBy.name}` : ''}` : (draft ? 'Pending approval' : null)],
+  ].filter(([, v]) => v);
+
+  const lines = (po.lines || []).map((l) => {
+    const item = obj(l.item);
+    const qty = Number(l.quantity) || 0;
+    const rate = Number(l.rate) || 0;
+    const discountPct = Number(l.discountPercent ?? l.discountPct) || 0;
+    return {
+      description: (hasText(l.description) && l.description) || item.name || '—',
+      sku: item.sku,
+      detail: hasText(l.remarks) ? l.remarks : null,
+      hsn: l.hsnSac || l.hsnCode || item.hsnSac || item.hsnCode,
+      qty,
+      uom: obj(l.uom).code || (typeof l.uom === 'string' ? l.uom : '') || item.uom || '',
+      rate,
+      discountPct,
+      taxRate: Number(l.taxRate) || 0,
+      amount: Number(l.lineTotal ?? l.amount ?? qty * rate * (1 - discountPct / 100)) || 0,
+    };
+  });
+
+  const notes = [
+    hasText(obj(po.rfq).selectionReason) ? `Selection: ${po.rfq.selectionReason}` : null,
+    hasText(po.remarks) ? po.remarks : null,
+  ].filter(Boolean).join('\n');
+
+  return renderCommercialDocument(lh, {
+    title: lh.settings.titles?.PURCHASE_ORDER || 'PURCHASE ORDER',
+    number: po.number,
+    meta,
+    parties: [supplierParty(supplier), deliverTo(lh, obj(po.warehouse))],
+    lines,
+    totals: [
+      ['Sub-total', po.subTotal],
+      ['Discount', po.discountTotal ? -Math.abs(po.discountTotal) : 0],
+      ['Tax', po.taxTotal],
+      ['Freight', po.freight],
+      ['Other charges', po.otherCharges],
+      ['Round off', po.roundOff],
+    ],
+    grandTotal: po.grandTotal,
+    currency: po.currency || 'INR',
+    notes,
+    terms: await termsOf(po),
+    bank: null,
+    signatory: { designation: 'Authorised signatory — Purchase' },
+    watermark: draft ? 'NOT APPROVED' : null,
+  });
+}
+
+export default { renderPurchaseOrderPdf };

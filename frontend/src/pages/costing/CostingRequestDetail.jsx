@@ -1,0 +1,260 @@
+import { useMemo, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { AlertTriangle, ArrowLeft, Calculator, CheckCircle2, MessageSquare, Send } from "lucide-react";
+import { useResource } from "../../api/hooks.js";
+import { api } from "../../api/client.js";
+import { useAuth } from "../../context/AuthContext.jsx";
+import { useToast } from "../../context/ToastContext.jsx";
+import { PageHeader, Panel, Skeleton, fmtMoney } from "../../components/primitives.jsx";
+import BusinessDocuments from "../../components/BusinessDocuments.jsx";
+import PriceSummary from "../../components/PriceSummary.jsx";
+import { CostingPill } from "./CostingRequests.jsx";
+import "../../styles/costing.css";
+
+const HEADS = [
+  ["material", "Raw material"], ["labour", "Labour"], ["manufacturing", "Manufacturing / machine"], ["overhead", "Factory overhead"],
+  ["transport", "Transport / freight"], ["packing", "Packing"], ["testing", "Testing & certification"], ["other", "Other"],
+];
+const DERIVED = ["material", "labour", "manufacturing"];
+const day = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—");
+const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+export default function CostingRequestDetail() {
+  const { id } = useParams();
+  const { can } = useAuth();
+  const toast = useToast();
+  const { data: r, loading, reload } = useResource(`/costing/requests/${id}`);
+  const [busy, setBusy] = useState(null);
+  const [ask, setAsk] = useState(null); // { kind, text }
+
+  const act = async (kind, path, body, okText) => {
+    setBusy(kind);
+    try { await api.post(`/costing/requests/${id}/${path}`, body || {}); toast.success(okText); setAsk(null); reload(); }
+    catch (err) { toast.error(err.response?.data?.error?.message || err.message); }
+    finally { setBusy(null); }
+  };
+
+  if (loading && !r) return <div className="stack" style={{ padding: 16 }}><Skeleton height={60} /><Skeleton height={240} /></div>;
+  if (!r) return null;
+  const versions = r.versions || [];
+  const last = versions[versions.length - 1];
+  const sent = versions.find((v) => v.version === r.sentVersion);
+  const open = ["SUBMITTED", "IN_PROGRESS", "REVISION_REQUESTED"].includes(r.status);
+  const desk = can("costing.update");
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Costing & pricing"
+        title={`${r.number} · ${r.productName}`}
+        subtitle={`${r.quantity} ${r.uom || ""}${r.customerName ? ` for ${r.customerName}` : ""} · asked by ${r.requestedByName} on ${day(r.createdAt)}${r.requiredBy ? ` · needed by ${day(r.requiredBy)}` : ""}`}
+        actions={
+          <>
+            <Link className="btn btn--ghost" to="/costing/requests"><ArrowLeft size={14} /> All requests</Link>
+            {desk && open && String(r.assignedTo || "") === "" && <button className="btn btn--primary" disabled={busy} onClick={() => act("take", "take", null, "It's yours")}>Take it</button>}
+            {desk && open && <button className="btn btn--ghost" onClick={() => setAsk({ kind: "reject", text: "" })}>Reject</button>}
+            {can("costing.create") && ["COSTED", "ACCEPTED"].includes(r.status) && <button className="btn btn--ghost" onClick={() => setAsk({ kind: "revise", text: "" })}>Ask for a revision</button>}
+            {can("costing.create") && !["CANCELLED", "REJECTED"].includes(r.status) && <button className="btn btn--ghost" onClick={() => setAsk({ kind: "cancel", text: "" })}>Cancel request</button>}
+          </>
+        }
+      />
+
+      <div className="cr-status-row"><CostingPill status={r.status} />{r.assignedToName && <span className="muted">Costing by {r.assignedToName}</span>}{r.priority === "URGENT" && <strong className="cr-urgent">Urgent</strong>}</div>
+
+      {ask && (
+        <div className="cr-ask">
+          <label className="cr-field cr-field--wide"><span>{{ reject: "Why can it not be costed?", revise: "What should change in the costing?", cancel: "Why cancel? (optional)" }[ask.kind]}</span>
+            <textarea className="input" rows={2} maxLength={2000} value={ask.text} onChange={(e) => setAsk({ ...ask, text: e.target.value })} autoFocus />
+          </label>
+          <div className="cr-row">
+            <button className="btn btn--primary btn--sm" disabled={busy || (ask.kind !== "cancel" && ask.text.trim().length < 5)}
+              onClick={() => act(ask.kind, ask.kind === "revise" ? "revise" : ask.kind, { reason: ask.text }, { reject: "Rejected", revise: "Sent back to costing", cancel: "Cancelled" }[ask.kind])}>
+              {{ reject: "Reject", revise: "Send back to costing", cancel: "Cancel request" }[ask.kind]}
+            </button>
+            <button className="btn btn--ghost btn--sm" onClick={() => setAsk(null)}>Close</button>
+          </div>
+        </div>
+      )}
+
+      {sent && (
+        <div className="cr-answer">
+          <CheckCircle2 size={18} aria-hidden="true" />
+          <div>
+            <div><strong>Recommended {fmtMoney(sent.unitPrice)}</strong> per unit · floor {fmtMoney(sent.minimumPrice)}{sent.validUntil ? ` · valid until ${day(sent.validUntil)}` : ""}{sent.unitCost != null && ` · cost ${fmtMoney(sent.unitCost)} (markup ${sent.markupPct}%)`}</div>
+            <div className="muted cr-small">Version {sent.version}, approved by {sent.approvedByName} on {day(sent.sentAt)}.{sent.appliedToProduct ? " Also set as the Product Master price." : ""} To quote it: on the quotation line choose this product, then <strong>Costing</strong> → use {r.number}.</div>
+          </div>
+        </div>
+      )}
+      {r.status === "REJECTED" && <div className="banner banner--warn">Rejected: {r.closedReason}</div>}
+
+      <div className="cr-layout">
+        <div className="cr-main">
+          <Panel title="Request">
+            <dl className="cr-facts">
+              <div><dt>Product</dt><dd>{r.productCode ? <Link to={`/masters/products/${r.product}`}>{r.productCode}</Link> : "Not in the Product Master"} · {r.productName}</dd></div>
+              <div><dt>Quantity</dt><dd>{r.quantity} {r.uom}</dd></div>
+              <div><dt>Customer</dt><dd>{r.customerName || "—"}</dd></div>
+              <div><dt>Target price</dt><dd>{r.targetPrice ? `${fmtMoney(r.targetPrice)} per unit` : "—"}</dd></div>
+              {r.specifications && <div className="cr-wide"><dt>Specification</dt><dd className="cr-pre">{r.specifications}</dd></div>}
+              {r.notes && <div className="cr-wide"><dt>Notes</dt><dd className="cr-pre">{r.notes}</dd></div>}
+            </dl>
+          </Panel>
+
+          {desk && (open || (last && !last.sent)) && <CostEditor request={r} last={last} onSaved={reload} />}
+
+          {last && !last.sent && can("costing.approve") && r.status === "IN_PROGRESS" && (
+            <SendBox request={r} version={last} busy={busy} onSend={(applyToProduct) => act("send", "send", { applyToProduct }, `${r.number} sent to sales`)} />
+          )}
+
+          {versions.length > 0 && (can("costing.update") || can("costing.approve")) && (
+            <Panel title="Costing versions" padded={false}>
+              <div className="table-wrap">
+                <table className="grid-table">
+                  <thead><tr><th>Version</th><th>Basis</th><th className="right">Cost</th><th className="right">Markup</th><th className="right">Price</th><th className="right">Floor</th><th>Valid until</th><th>Prepared</th><th>Sent</th></tr></thead>
+                  <tbody>
+                    {[...versions].reverse().map((v) => (
+                      <tr key={v.version}>
+                        <td>v{v.version}</td>
+                        <td className="muted">{v.basis === "BOM" ? `BOM ${v.bomCode || ""}` : "By hand"}</td>
+                        <td className="right cell-num">{fmtMoney(v.unitCost)}</td>
+                        <td className="right">{v.markupPct}%</td>
+                        <td className="right cell-num">{fmtMoney(v.unitPrice)}</td>
+                        <td className="right cell-num">{fmtMoney(v.minimumPrice)}</td>
+                        <td className="muted">{day(v.validUntil)}</td>
+                        <td className="muted cr-small">{v.preparedByName}<br />{when(v.preparedAt)}</td>
+                        <td className="muted cr-small">{v.sent ? <>{v.approvedByName}<br />{when(v.sentAt)}</> : "draft"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {last?.confidenceNote && <div className="cr-note"><AlertTriangle size={13} /> {last.confidenceNote}</div>}
+            </Panel>
+          )}
+
+          <BusinessDocuments entityType="CostingRequest" entityId={id} title="Documents — from the customer and the costing working" />
+
+          {r.usedOn?.length > 0 && (
+            <Panel title="Quoted and sold from this costing" padded={false}>
+              <table className="grid-table">
+                <thead><tr><th>Document</th><th>Date</th><th>Status</th><th className="right">Qty</th><th className="right">Net rate</th><th className="right">vs floor</th></tr></thead>
+                <tbody>
+                  {r.usedOn.map((u) => (
+                    <tr key={`${u.docType}${u._id}${u.qty}`}>
+                      <td>{u.docLabel} <span className="mono-xs">{u.number}</span></td>
+                      <td className="muted">{day(u.date)}</td><td className="muted">{u.status}</td>
+                      <td className="right">{u.qty}</td><td className="right cell-num">{fmtMoney(u.net)}</td>
+                      <td className={`right cell-num ${sent && u.net < sent.minimumPrice ? "cr-late" : "muted"}`}>{sent ? `${u.net >= sent.minimumPrice ? "+" : ""}${fmtMoney(r2(u.net - sent.minimumPrice))}` : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Panel>
+          )}
+        </div>
+
+        <aside className="cr-side">
+          {r.product && <PriceSummary itemId={r.product} compact />}
+          <History request={r} onAdded={reload} />
+        </aside>
+      </div>
+    </>
+  );
+}
+
+/** The costing desk's working: from the BOM, or every head by hand. */
+function CostEditor({ request, last, onSaved }) {
+  const toast = useToast();
+  const draft = last && !last.sent ? last : null;
+  const [basis, setBasis] = useState(draft?.basis || (request.product ? "BOM" : "MANUAL"));
+  const [heads, setHeads] = useState(() => Object.fromEntries(HEADS.map(([k]) => [k, String((draft || last)?.heads?.find((h) => h.key === k)?.amount ?? "")])));
+  const [markup, setMarkup] = useState(String((draft || last)?.markupPct ?? 15));
+  const [floor, setFloor] = useState(draft ? String(draft.minimumPrice) : "");
+  const [valid, setValid] = useState(draft?.validUntil ? String(draft.validUntil).slice(0, 10) : "");
+  const [notes, setNotes] = useState(draft?.notes || "");
+  const [busy, setBusy] = useState(false);
+
+  const preview = useMemo(() => {
+    const cost = HEADS.reduce((s, [k]) => s + (basis === "BOM" && DERIVED.includes(k) ? 0 : Number(heads[k] || 0)), 0);
+    const price = cost * (1 + Number(markup || 0) / 100);
+    return { cost: r2(cost), price: r2(price) };
+  }, [heads, markup, basis]);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/costing/requests/${request._id}/versions`, {
+        basis, heads: HEADS.map(([key]) => ({ key, amount: Number(heads[key] || 0) })),
+        markupPct: Number(markup || 0), minimumPrice: floor === "" ? undefined : Number(floor), validUntil: valid || undefined, notes,
+      });
+      toast.success("Costing saved. Check it, then send it to sales.");
+      onSaved();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || err.message);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <Panel title={<><Calculator size={15} /> Cost sheet — per unit{draft ? ` (draft v${draft.version})` : ""}</>}>
+      <div className="cr-row">
+        <button className={`chip${basis === "BOM" ? " is-on" : ""}`} disabled={!request.product} onClick={() => setBasis("BOM")} title={request.product ? "" : "Only for products in the Product Master"}>From the approved BOM</button>
+        <button className={`chip${basis === "MANUAL" ? " is-on" : ""}`} onClick={() => setBasis("MANUAL")}>Enter by hand</button>
+      </div>
+      {basis === "BOM" && <p className="muted cr-small">Material, labour and machine cost come from the product's approved BOM and routing when you save. Add the other heads below.</p>}
+      <div className="cr-heads">
+        {HEADS.map(([k, label]) => (
+          <label key={k} className="cr-field"><span>{label}</span>
+            {basis === "BOM" && DERIVED.includes(k)
+              ? <input className="input" disabled value="from BOM" />
+              : <input className="input num-input" inputMode="decimal" value={heads[k]} onChange={(e) => setHeads({ ...heads, [k]: e.target.value })} placeholder="0" />}
+          </label>
+        ))}
+      </div>
+      <div className="cr-heads">
+        <label className="cr-field"><span>Markup on cost %</span><input className="input num-input" inputMode="decimal" value={markup} onChange={(e) => setMarkup(e.target.value)} /></label>
+        <label className="cr-field"><span>Floor price (lowest sales may quote)</span><input className="input num-input" inputMode="decimal" value={floor} onChange={(e) => setFloor(e.target.value)} placeholder="defaults to cost" /></label>
+        <label className="cr-field"><span>Valid until</span><input className="input" type="date" value={valid} onChange={(e) => setValid(e.target.value)} /></label>
+      </div>
+      <label className="cr-field cr-field--wide"><span>Notes (assumptions, rates used)</span><textarea className="input" rows={2} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} /></label>
+      {basis === "MANUAL" && <div className="cr-preview">Cost {fmtMoney(preview.cost)} → recommended price {fmtMoney(preview.price)} per unit{request.targetPrice ? ` · customer target ${fmtMoney(request.targetPrice)}` : ""}</div>}
+      <div className="cr-row"><button className="btn btn--primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save costing"}</button></div>
+    </Panel>
+  );
+}
+
+function SendBox({ request, version, busy, onSend }) {
+  const [apply, setApply] = useState(false);
+  return (
+    <div className="cr-send">
+      <div><strong>v{version.version} ready:</strong> cost {fmtMoney(version.unitCost)} · price {fmtMoney(version.unitPrice)} · floor {fmtMoney(version.minimumPrice)}</div>
+      {request.product && (
+        <label className="cr-check"><input type="checkbox" checked={apply} onChange={(e) => setApply(e.target.checked)} /> Also make {fmtMoney(version.unitPrice)} the Product Master selling price (and {fmtMoney(version.unitCost)} its standard cost)</label>
+      )}
+      <button className="btn btn--primary" disabled={busy} onClick={() => onSend(apply)}><Send size={14} /> Approve and send to sales</button>
+    </div>
+  );
+}
+
+function History({ request, onAdded }) {
+  const toast = useToast();
+  const [text, setText] = useState("");
+  const add = async () => {
+    try { await api.post(`/costing/requests/${request._id}/comments`, { text }); setText(""); onAdded(); }
+    catch (err) { toast.error(err.response?.data?.error?.message || err.message); }
+  };
+  const LABEL = { SUBMITTED: "Requested", TAKEN: "Taken", COSTED_DRAFT: "Costing saved", SENT: "Sent to sales", REVISION_REQUESTED: "Revision asked", REJECTED: "Rejected", CANCELLED: "Cancelled", COMMENT: "Comment" };
+  return (
+    <Panel title={<><MessageSquare size={15} /> History and messages</>}>
+      <ul className="cr-history">
+        {[...(request.history || [])].reverse().map((h, i) => (
+          <li key={i}><div className="cr-small"><strong>{LABEL[h.action] || h.action}</strong> · {h.byName} · {when(h.at)}</div>{h.text && <div className="cr-pre">{h.text}</div>}</li>
+        ))}
+      </ul>
+      <div className="cr-row">
+        <input className="input" style={{ flex: 1 }} value={text} maxLength={2000} onChange={(e) => setText(e.target.value)} placeholder="Message to sales / costing" />
+        <button className="btn btn--ghost btn--sm" disabled={!text.trim()} onClick={add}>Post</button>
+      </div>
+    </Panel>
+  );
+}

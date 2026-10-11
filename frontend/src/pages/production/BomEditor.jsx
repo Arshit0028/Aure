@@ -1,0 +1,169 @@
+import { useEffect, useState } from "react";
+import { useNavigate, useParams, Link } from "react-router-dom";
+import { Plus, Trash2, Upload, Save } from "lucide-react";
+import { api } from "../../api/client.js";
+import { useToast } from "../../context/ToastContext.jsx";
+import { PageHeader, Panel, Skeleton } from "../../components/primitives.jsx";
+import ItemSearch from "../../components/ItemSearch.jsx";
+import ProductPicker from "../../components/ProductPicker.jsx";
+import { downloadXlsx } from "../../lib/downloadXlsx.js";
+import "../../styles/costing.css";
+
+/**
+ * Create or edit a STANDARD bill of material (DRAFT or REJECTED only). Start
+ * blank, copy another BOM, or read an Excel BOM through the store-master
+ * matcher. Saving keeps it as a draft; submit and approve it on the BOM page,
+ * then activate it under Revisions — the existing approval, unchanged.
+ * Order-specific changes do not belong here: change the work order's BOM.
+ */
+const unwrap = (res) => res.data?.data ?? res.data;
+
+export default function BomEditor() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [loading, setLoading] = useState(Boolean(id));
+  const [busy, setBusy] = useState(false);
+  const [product, setProduct] = useState(null);
+  const [copyFrom, setCopyFrom] = useState("");
+  const [boms, setBoms] = useState([]);
+  const [f, setF] = useState({ code: "", quantity: "1", notes: "", components: [], operations: [] });
+  const [number, setNumber] = useState(null);
+
+  useEffect(() => {
+    api.get("/production/boms", { params: { limit: 200, status: "APPROVED" } }).then((r) => setBoms(unwrap(r) || [])).catch(() => {});
+    if (!id) return;
+    api.get(`/production/boms/${id}`).then((r) => {
+      const b = unwrap(r);
+      setProduct(b.item);
+      setNumber(b.number || null);
+      setF({
+        code: b.code, quantity: String(b.quantity || 1), notes: b.notes || "",
+        components: (b.components || []).map((c) => ({ item: c.item?._id || c.item, sku: c.item?.sku, name: c.item?.name, quantity: String(c.quantity), scrapPct: String(c.scrapPct || 0), isCritical: Boolean(c.isCritical) })),
+        operations: (b.operations || []).map((o) => ({ ...o })),
+      });
+    }).catch((e) => toast.error(e.message)).finally(() => setLoading(false));
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setRow = (i, k, v) => setF((x) => ({ ...x, components: x.components.map((c, j) => (j === i ? { ...c, [k]: v } : c)) }));
+  const setOp = (i, k, v) => setF((x) => ({ ...x, operations: x.operations.map((o, j) => (j === i ? { ...o, [k]: v } : o)) }));
+  const fromExcel = async (file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("quantity", "1");
+    setBusy(true);
+    try {
+      const p = unwrap(await api.post("/bom-engineering/upload-preview", fd));
+      if (p.template?.productSku && product?.sku && p.template.productSku !== String(product.sku).toUpperCase()) {
+        toast.error(`This file is for ${p.template.productSku}, not ${product.sku}. Nothing was loaded.`);
+        return;
+      }
+      if (p.template?.kind === "ORDER") toast.error("This file is one work order's BOM. Import it on that work order, not as the product's standard BOM.");
+      setF((x) => ({
+        ...x,
+        components: p.lines.filter((l) => l.resolved).map((l) => ({ item: l.item._id, sku: l.item.sku, name: l.item.name, quantity: String(l.quantity), scrapPct: String(l.scrapPct || 0), isCritical: Boolean(l.isCritical) })),
+        operations: p.routing?.length ? p.routing : x.operations,
+      }));
+      const bad = p.lines.filter((l) => !l.resolved);
+      toast[bad.length ? "error" : "success"](bad.length ? `${p.lines.length - bad.length} rows matched; ${bad.length} not found on the Item master (${bad.slice(0, 5).map((l) => `row ${l.row} ${l.rawSku || l.rawName}${l.problems?.length ? ` (${l.problems.join(", ")})` : ""}`).join("; ")}) — fix the file or add them by hand.` : `${p.lines.length} components${p.routing?.length ? ` and ${p.routing.length} operations` : ""} read from the workbook`);
+    } catch (e) { toast.error(e.response?.data?.error?.message || e.message); }
+    finally { setBusy(false); }
+  };
+  const save = async () => {
+    setBusy(true);
+    try {
+      const body = {
+        item: product?._id, code: f.code || undefined, quantity: Number(f.quantity) || 1, notes: f.notes,
+        copyFrom: !id && copyFrom && !f.components.length ? copyFrom : undefined,
+        components: f.components.map((c) => ({ item: c.item, quantity: Number(c.quantity), scrapPct: Number(c.scrapPct || 0), isCritical: c.isCritical })),
+        operations: f.operations.map((o) => ({ ...o, seq: Number(o.seq), setupMinutes: Number(o.setupMinutes || 0), runMinutesPerUnit: Number(o.runMinutesPerUnit || 0), costPerHour: Number(o.costPerHour || 0) })),
+      };
+      const doc = id ? unwrap(await api.put(`/bom-engineering/boms/${id}`, body)) : unwrap(await api.post("/bom-engineering/boms", body));
+      toast.success(`${doc.code} v${doc.version} saved as draft — submit it for approval on the BOM page`);
+      navigate(`/production/boms/${doc._id}`);
+    } catch (e) {
+      const er = e.response?.data?.error;
+      toast.error(er?.message || e.message);
+      /* An open draft or an identical BOM already exists: open it instead of making another. */
+      if (["OPEN_DRAFT", "DUPLICATE_BOM"].includes(er?.code) && er?.details?.bomId) navigate(`/production/boms/${er.details.bomId}`);
+    }
+    finally { setBusy(false); }
+  };
+
+  if (loading) return <Skeleton height={300} />;
+  return (
+    <>
+      <PageHeader eyebrow="Production · Engineering" title={id ? `Edit ${number || "BOM"}` : "New bill of material"}
+        subtitle="The product's standard BOM. A change for one customer's order is made on that work order instead."
+        actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || !product || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
+      <Panel title="Product">
+        {/* Group → product → rating → voltage → winding → construction, as on a quotation. */}
+        {id ? (
+          <div><span className="mono-xs">{product?.sku}</span> {product?.name}</div>
+        ) : (
+          <>
+            <ProductPicker
+              scope="bom"
+              heading="Choose the product this BOM makes"
+              label="Choose the product this BOM makes…"
+              value={product ? `${product.sku} — ${product.name}` : ""}
+              onPick={(p) => {
+                setProduct(p);
+                /* A product that already has an approved BOM gets its next version, started from that one. */
+                if (p.bom?.approved && !f.components.length) setCopyFrom(p.bom.approved._id);
+              }}
+            />
+            {product?.bom?.latest && (
+              <div className="muted cr-small" style={{ marginTop: 6 }}>
+                {product.sku} already has {product.bom.approved ? `an approved BOM (v${product.bom.approved.version})` : `a BOM (v${product.bom.latest.version}, ${String(product.bom.latest.status).toLowerCase().replace("_", " ")})`}.
+                Saving creates v{product.bom.latest.version + 1} as a draft{copyFrom ? ", starting from the BOM chosen below" : ""}; the current one stays in use until the new one is approved and activated.
+              </div>
+            )}
+          </>
+        )}
+        <div className="cr-heads">
+          <label className="cr-field"><span>BOM number</span><input className="input" readOnly value={number || product?.bom?.latest?.number || (product ? "next in this plant's sequence — given on save" : "")} title="Given by the ERP: one number per product, kept by every version" /></label>
+          <label className="cr-field"><span>Internal code (optional)</span><input className="input" value={f.code} onChange={(e) => setF({ ...f, code: e.target.value })} placeholder={product ? `BOM-${product.sku}` : ""} /></label>
+          <label className="cr-field"><span>Makes quantity</span><input className="input num-input" inputMode="decimal" value={f.quantity} onChange={(e) => setF({ ...f, quantity: e.target.value })} /></label>
+          {!id && <label className="cr-field"><span>Start from an approved BOM</span>
+            <select className="input" value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)}><option value="">— blank —</option>{[...boms].sort((a, b) => Number(String(b.item?._id || b.item) === String(product?._id)) - Number(String(a.item?._id || a.item) === String(product?._id))).map((b) => <option key={b._id} value={b._id}>{b.code} v{b.version} · {b.item?.name}{String(b.item?._id || b.item) === String(product?._id) ? " (this product)" : ""}</option>)}</select></label>}
+        </div>
+        {copyFrom && !f.components.length && <div className="muted cr-small">Its components and routing are copied when you save; edit them afterwards.</div>}
+      </Panel>
+      <Panel title={`Components (${f.components.length})`} padded={false}>
+        <div className="cr-row" style={{ padding: "8px 16px" }}>
+          <div style={{ flex: 1 }}><ItemSearch onPick={(it) => !f.components.some((c) => c.item === it._id) && setF({ ...f, components: [...f.components, { item: it._id, sku: it.sku, name: it.name, quantity: "1", scrapPct: "0", isCritical: false }] })} /></div>
+          <label className="btn btn--ghost btn--sm" style={{ cursor: "pointer" }}><Upload size={13} /> Read from Excel
+            <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) fromExcel(x); }} /></label>
+        </div>
+        <table className="grid-table">
+          <thead><tr><th>Item</th><th className="right">Qty per unit</th><th className="right">Scrap %</th><th>Critical</th><th /></tr></thead>
+          <tbody>{f.components.map((c, i) => (
+            <tr key={c.item}>
+              <td><span className="mono-xs">{c.sku}</span> {c.name}</td>
+              <td className="right"><input className="input num-input" style={{ width: 100 }} inputMode="decimal" value={c.quantity} onChange={(e) => setRow(i, "quantity", e.target.value)} /></td>
+              <td className="right"><input className="input num-input" style={{ width: 70 }} inputMode="decimal" value={c.scrapPct} onChange={(e) => setRow(i, "scrapPct", e.target.value)} /></td>
+              <td><input type="checkbox" checked={c.isCritical} onChange={(e) => setRow(i, "isCritical", e.target.checked)} /></td>
+              <td><button className="btn btn--ghost btn--sm" aria-label={`Remove ${c.sku}`} onClick={() => setF({ ...f, components: f.components.filter((_, j) => j !== i) })}><Trash2 size={13} /></button></td>
+            </tr>))}</tbody>
+        </table>
+      </Panel>
+      <Panel title="Routing (operations)" padded={false}>
+        <table className="grid-table">
+          <thead><tr><th>Seq</th><th>Operation</th><th className="right">Setup min</th><th className="right">Run min / unit</th><th className="right">Cost / hour</th><th /></tr></thead>
+          <tbody>{f.operations.map((o, i) => (
+            <tr key={i}>
+              <td><input className="input num-input" style={{ width: 60 }} value={o.seq} onChange={(e) => setOp(i, "seq", e.target.value)} /></td>
+              <td><input className="input" value={o.name} onChange={(e) => setOp(i, "name", e.target.value)} /></td>
+              <td className="right"><input className="input num-input" style={{ width: 80 }} value={o.setupMinutes} onChange={(e) => setOp(i, "setupMinutes", e.target.value)} /></td>
+              <td className="right"><input className="input num-input" style={{ width: 80 }} value={o.runMinutesPerUnit} onChange={(e) => setOp(i, "runMinutesPerUnit", e.target.value)} /></td>
+              <td className="right"><input className="input num-input" style={{ width: 90 }} value={o.costPerHour} onChange={(e) => setOp(i, "costPerHour", e.target.value)} /></td>
+              <td><button className="btn btn--ghost btn--sm" onClick={() => setF({ ...f, operations: f.operations.filter((_, j) => j !== i) })}><Trash2 size={13} /></button></td>
+            </tr>))}</tbody>
+        </table>
+        <div style={{ padding: "8px 16px" }}><button className="btn btn--ghost btn--sm" onClick={() => setF({ ...f, operations: [...f.operations, { seq: (f.operations.length + 1) * 10, name: "", setupMinutes: 0, runMinutesPerUnit: 0, costPerHour: 0 }] })}><Plus size={13} /> Add operation</button></div>
+      </Panel>
+      <Panel title="Notes"><textarea className="input" rows={2} style={{ width: "100%" }} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} /></Panel>
+    </>
+  );
+}

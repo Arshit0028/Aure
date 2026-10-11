@@ -1,0 +1,114 @@
+import jwt from 'jsonwebtoken';
+import { env } from '../config/env.js';
+import { User } from '../models/index.js';
+import { expand, ALL_PERMISSIONS } from '../utils/permissions.js';
+import { unauthorized, forbidden } from '../utils/errors.js';
+import { logger } from '../config/logger.js';
+import { guard, guardAll, tierOf } from './authz.js';
+
+/**
+ * Authentication, and the compatibility surface for authorization.
+ *
+ * `guard()` in authz.js is the real thing — it validates keys at import time,
+ * refuses to mix permission tiers, records every decision and audits denials.
+ * `requirePermission` below is kept because sixteen routers call it, and it now
+ * delegates to `guard()` so those routers get decision recording and denial
+ * auditing without being rewritten.
+ *
+ * The one difference: `requirePermission` warns where `guard` throws. A typo or
+ * a mixed-tier guard in an existing router prints a loud, actionable warning at
+ * boot instead of refusing to start, so the migration can be done a router at a
+ * time rather than all at once. New routes should call `guard` directly and get
+ * the hard failure.
+ */
+
+export function signAccessToken(user) {
+  return jwt.sign({ sub: String(user._id), typ: 'access' }, env.jwt.accessSecret, { expiresIn: env.jwt.accessTtl });
+}
+export function signRefreshToken(user) {
+  return jwt.sign({ sub: String(user._id), typ: 'refresh' }, env.jwt.refreshSecret, { expiresIn: env.jwt.refreshTtl });
+}
+export function verifyRefreshToken(token) {
+  return jwt.verify(token, env.jwt.refreshSecret);
+}
+
+/** Loads the user, resolves role + user-level permissions, denies take precedence. */
+export async function loadUserWithPermissions(userId) {
+  const user = await User.findById(userId).populate('roles').populate('department', 'name code').lean();
+  if (!user || !user.isActive) return null;
+  const rolePerms = (user.roles || []).flatMap((r) => r.permissions || []);
+  const set = expand([...rolePerms, ...(user.extraPermissions || [])]);
+  for (const denied of user.deniedPermissions || []) set.delete(denied);
+  user.permissionSet = set;
+  user.permissions = Array.from(set);
+  user.roleCodes = (user.roles || []).map((r) => r.code);
+  return user;
+}
+
+export async function authenticate(req, res, next) {
+  try {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : req.cookies?.accessToken;
+    if (!token) throw unauthorized();
+    const payload = jwt.verify(token, env.jwt.accessSecret);
+    if (payload.typ !== 'access') throw unauthorized('Wrong token type');
+    const user = await loadUserWithPermissions(payload.sub);
+    if (!user) throw unauthorized('This account is no longer active');
+    req.user = user;
+    next();
+  } catch (err) {
+    if (err.name === 'TokenExpiredError') return next(unauthorized('Session expired — sign in again'));
+    next(err.status ? err : unauthorized());
+  }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Legacy surface
+ * -------------------------------------------------------------------------- */
+
+const warned = new Set();
+const warnOnce = (key, message) => {
+  if (warned.has(key)) return;
+  warned.add(key);
+  logger.warn(message);
+  if (process.env.NODE_ENV !== 'production') console.warn(`\n  ⚠  ${message}\n`);
+};
+
+/**
+ * Every mutating route declares the permission it needs. No implicit access.
+ *
+ * Delegates to `guard()`. Where `guard` would throw — an unknown key, or read
+ * and write keys in the same any-of list — this warns and carries on, so an
+ * existing router keeps working while the problem is visible.
+ */
+export const requirePermission = (...needed) => {
+  const unknown = needed.filter((k) => !ALL_PERMISSIONS.includes(k));
+  if (unknown.length) {
+    warnOnce(`unknown:${unknown.join(',')}`,
+      `[authz] requirePermission was given a key that is not in the catalogue: ${unknown.join(', ')}. ` +
+      'It will never match, so this route denies everyone. Fix the spelling or add the key to utils/permissions.js.');
+  }
+
+  const tiers = new Set(needed.filter((k) => ALL_PERMISSIONS.includes(k)).map(tierOf));
+  if (tiers.size > 1 && tiers.has('read')) {
+    warnOnce(`mixed:${needed.join(',')}`,
+      `[authz] requirePermission(${needed.join(', ')}) mixes a read key with a write key. ` +
+      'Any-of means the read key decides, so everyone who can read can also perform this action. ' +
+      'Use guard() from middleware/authz.js and split the route.');
+  }
+
+  const known = needed.filter((k) => ALL_PERMISSIONS.includes(k));
+  if (!known.length) {
+    return (req, res, next) => next(forbidden(`Missing permission: ${needed.join(' or ')}`));
+  }
+
+  return guard(...known, { allowMixedTiers: true, label: 'requirePermission (legacy)' });
+};
+
+export const requireAnyRole = (...codes) => (req, res, next) => {
+  if (!req.user) return next(unauthorized());
+  if (!req.user.roleCodes.some((c) => codes.includes(c))) return next(forbidden(`Requires role: ${codes.join(', ')}`));
+  next();
+};
+
+export { guard, guardAll };

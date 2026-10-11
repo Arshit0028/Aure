@@ -1,0 +1,484 @@
+import { useState } from "react";
+import { useParams, useNavigate, Link } from "react-router-dom";
+import { Send, PackagePlus, Download, ExternalLink, Mail } from "lucide-react";
+import EmailComposer from "../components/EmailComposer.jsx";
+import { api } from "../api/client.js";
+import { useResource } from "../api/hooks.js";
+import { post } from "../api/client.js";
+import { downloadPurchaseOrderPdf } from "../api/workflowApi.js";
+import {
+  PageHeader,
+  Panel,
+  StatusPill,
+  Skeleton,
+  Modal,
+  Field,
+  Select,
+  TextInput,
+  fmtDate,
+  fmtMoney,
+  fmtNum,
+} from "../components/primitives.jsx";
+import { ApprovalPanel } from "../components/ApprovalPanel.jsx";
+import { FileUpload } from "../components/FileUpload.jsx";
+import { useToast } from "../context/ToastContext.jsx";
+import { useAuth } from "../context/AuthContext.jsx";
+import { PoReceiptPosition, PoInvoiceMatching } from "../components/ProcurementPanels.jsx";
+
+export default function PurchaseOrderDetail() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  /* Read through the workflow endpoint rather than the CRUD one: it populates
+     the requisition, work order and quotation this order came from, which is
+     what makes the trail at the bottom of the rail resolvable. Writes still go
+     to /purchase/orders/*, which owns the lifecycle. */
+  const {
+    data: po,
+    loading,
+    reload,
+  } = useResource(`/workflow/purchase-orders/${id}`);
+  const { data: files, reload: reloadFiles } = useResource("/files", {
+    entityType: "PurchaseOrder",
+    entityId: id,
+  });
+  const { data: warehouses } = useResource("/admin/warehouses", { limit: 50 });
+  const [receiving, setReceiving] = useState(false);
+  const [receipt, setReceipt] = useState({
+    warehouse: "",
+    supplierDcNumber: "",
+    lines: {},
+  });
+  const [busy, setBusy] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  /* Hooks stay above the loading return below. */
+  const [mail, setMail] = useState(null);
+  const [mailBusy, setMailBusy] = useState(false);
+  const toast = useToast();
+  const { can } = useAuth();
+
+  if (loading || !po) return <Skeleton height={300} />;
+
+  /* An unapproved order still prints, watermarked. A buyer walking a paper copy
+     to an approver is a real thing, and blocking it only moves the work into
+     email — but it will not print clean until the approval has landed. */
+  const isApproved =
+    ["APPROVED", "PARTIAL", "COMPLETED"].includes(po.status) ||
+    Boolean(po.approvedAt);
+
+  const printPdf = async (inline) => {
+    setPrinting(true);
+    try {
+      await downloadPurchaseOrderPdf(id, { inline });
+    } catch (err) {
+      toast.error(err.message || "Could not produce the PDF");
+    } finally {
+      setPrinting(false);
+    }
+  };
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await post(`/purchase/orders/${id}/submit`);
+      toast.success("Sent for approval");
+      reload();
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createGrn = async () => {
+    setBusy(true);
+    try {
+      const lines = po.lines
+        .map((l) => ({
+          item: l.item?._id || l.item,
+          purchaseOrderLine: l._id,
+          orderedQty: l.quantity,
+          receivedQty: Number(
+            receipt.lines[l._id] ??
+              Math.max(0, l.quantity - (l.receivedQty || 0)),
+          ),
+          rate: l.rate,
+        }))
+        .filter((l) => l.receivedQty > 0);
+      if (!lines.length) {
+        toast.error("Enter a received quantity on at least one line");
+        return;
+      }
+      const { data } = await post("/purchase/grns", {
+        purchaseOrder: po._id,
+        warehouse: receipt.warehouse,
+        supplierDcNumber: receipt.supplierDcNumber,
+        lines,
+      });
+      toast.success(`Goods receipt ${data.number} created`);
+      setReceiving(false);
+      navigate(`/purchase/grns/${data._id}`);
+    } catch (err) {
+      toast.error(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openMail = async () => {
+    try { const r = await api.get(`/mail/purchase-orders/${po._id}/compose`); setMail(r.data?.data ?? r.data); }
+    catch (e) { toast.error(e?.response?.data?.error?.message || e.message); }
+  };
+  const sendMail = async (payload) => {
+    setMailBusy(true);
+    try {
+      const r = await api.post(`/mail/purchase-orders/${po._id}/send`, payload);
+      const out = r.data?.data ?? r.data;
+      toast.success(`${po.number} e-mailed to ${out.to.join(", ")}`);
+      setMail(null);
+    } finally { setMailBusy(false); }
+  };
+
+  return (
+    <>
+      {mail && (
+        <EmailComposer
+          title={`Email ${mail.number} to ${mail.supplierName || "the supplier"}`}
+          initial={{ to: mail.to, subject: mail.subject, body: mail.body }}
+          attachments={mail.attachments}
+          busy={mailBusy}
+          onClose={() => setMail(null)}
+          onSend={sendMail}
+        />
+      )}
+      <PageHeader
+        eyebrow="Purchase order"
+        title={po.number}
+        subtitle={`${po.supplier?.name || ""} · expected ${fmtDate(po.expectedDate)}`}
+        actions={
+          <>
+            <StatusPill value={po.status} />
+            {po.status === "DRAFT" && can("purchase.create") && (
+              <button
+                className="btn btn-signal"
+                disabled={busy}
+                onClick={submit}
+              >
+                <Send size={14} /> Submit for approval
+              </button>
+            )}
+            {["APPROVED", "PARTIAL"].includes(po.status) &&
+              can("purchase.create", "inventory.post") && (
+                <button
+                  className="btn btn-signal"
+                  onClick={() => navigate("/inventory/gate-entries")}
+                  title="Purchase-order material is received at the gate: counted, inspected, then posted"
+                >
+                  <PackagePlus size={14} /> Receive at the gate
+                </button>
+              )}
+            {["APPROVED", "PARTIAL", "COMPLETED"].includes(po.status) && can("purchase.update", "purchase.approve") && (
+              <button className="btn btn-ghost" onClick={openMail} title="E-mail the approved order to the supplier, with the PDF attached">
+                <Mail size={14} /> Email to supplier
+              </button>
+            )}
+            {can("purchase.read") && (
+              <>
+                <button
+                  className="btn btn-ghost"
+                  disabled={printing}
+                  onClick={() => printPdf(true)}
+                  title="Open in a new tab"
+                >
+                  <ExternalLink size={14} /> Preview
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  disabled={printing}
+                  onClick={() => printPdf(false)}
+                  title={
+                    isApproved
+                      ? "Download the approved order"
+                      : "Downloads watermarked until approved"
+                  }
+                >
+                  <Download size={14} />{" "}
+                  {isApproved ? "Download PDF" : "Draft PDF"}
+                </button>
+              </>
+            )}
+          </>
+        }
+      />
+
+      <div
+        className="grid"
+        style={{
+          gridTemplateColumns: "minmax(0, 2fr) minmax(300px, 1fr)",
+          alignItems: "start",
+        }}
+      >
+        <div className="stack">
+          <Panel title="Order lines" padded={false}>
+            <div className="table-wrap">
+              <table className="grid-table">
+                <thead>
+                  <tr>
+                    <th>Item</th>
+                    <th className="right">Ordered</th>
+                    <th className="right">Received</th>
+                    <th className="right">Rate</th>
+                    <th className="right">Tax</th>
+                    <th className="right">Line total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {po.lines?.map((l) => (
+                    <tr key={l._id}>
+                      <td>
+                        <div className="cell-key">{l.item?.sku}</div>
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          {l.item?.name || l.description}
+                        </div>
+                      </td>
+                      <td className="right cell-num">{fmtNum(l.quantity)}</td>
+                      <td className="right cell-num">
+                        {fmtNum(l.receivedQty || 0)}
+                      </td>
+                      <td className="right cell-num">{fmtMoney(l.rate)}</td>
+                      <td className="right cell-num">
+                        {fmtMoney(l.taxAmount)}
+                      </td>
+                      <td className="right cell-num">
+                        {fmtMoney(l.lineTotal)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="panel-foot" style={{ justifyContent: "flex-end" }}>
+              <dl
+                className="kv"
+                style={{
+                  gridTemplateColumns: "140px 120px",
+                  textAlign: "right",
+                }}
+              >
+                <dt>Subtotal</dt>
+                <dd className="cell-num">{fmtMoney(po.subTotal)}</dd>
+                <dt>Tax</dt>
+                <dd className="cell-num">{fmtMoney(po.taxTotal)}</dd>
+                <dt>
+                  <strong>Grand total</strong>
+                </dt>
+                <dd className="cell-num">
+                  <strong>{fmtMoney(po.grandTotal)}</strong>
+                </dd>
+              </dl>
+            </div>
+          </Panel>
+
+          {/* Where every unit is (gate, QC, received, short-closed) and the money check. */}
+          <PoReceiptPosition poId={id} onChanged={reload} />
+          {/* Supplier invoice matched against this PO and its posted GRNs. */}
+          <PoInvoiceMatching poId={id} onChanged={reload} />
+
+          <Panel title="Attachments">
+            <FileUpload
+              category="vendor-bills"
+              entityType="PurchaseOrder"
+              entityId={id}
+              existing={files || []}
+              onUploaded={reloadFiles}
+            />
+          </Panel>
+        </div>
+
+        <div className="stack">
+          <Panel title="Approval">
+            <ApprovalPanel
+              requestId={po.approval?.requestId}
+              decisionUrl={`/purchase/orders/${id}/decision`}
+              onDecided={reload}
+            />
+          </Panel>
+          <Panel title="Order detail">
+            <dl className="kv">
+              <dt>Supplier</dt>
+              <dd>{po.supplier?.name}</dd>
+              <dt>Ordered</dt>
+              <dd>{fmtDate(po.date)}</dd>
+              <dt>Expected</dt>
+              <dd>{fmtDate(po.expectedDate)}</dd>
+              <dt>Payment terms</dt>
+              <dd>{po.paymentTermDays} days</dd>
+              <dt>Receipt</dt>
+              <dd>
+                <StatusPill value={po.receiptStatus} />
+              </dd>
+              <dt>Billing</dt>
+              <dd>
+                <StatusPill value={po.billingStatus} />
+              </dd>
+              {po.approvedAt && (
+                <>
+                  <dt>Approved</dt>
+                  <dd>{fmtDate(po.approvedAt)}</dd>
+                </>
+              )}
+            </dl>
+          </Panel>
+
+          {(po.materialRequest ||
+            po.workOrder ||
+            po.salesOrder ||
+            po.supplierQuotation) && (
+            <Panel title="Where this came from">
+              <dl className="kv">
+                {po.materialRequest && (
+                  <>
+                    <dt>Requisition</dt>
+                    <dd>
+                      <Link
+                        className="mono"
+                        to={`/workflow/requisitions/${po.materialRequest._id || po.materialRequest}`}
+                      >
+                        {po.materialRequest.number || "open"}
+                      </Link>
+                    </dd>
+                  </>
+                )}
+                {po.workOrder && (
+                  <>
+                    <dt>Work order</dt>
+                    <dd>
+                      <Link
+                        className="mono"
+                        to={`/workflow/work-orders/${po.workOrder._id || po.workOrder}`}
+                      >
+                        {po.workOrder.number || "open"}
+                      </Link>
+                    </dd>
+                  </>
+                )}
+                {po.salesOrder && (
+                  <>
+                    <dt>Sales order</dt>
+                    <dd>
+                      <Link
+                        className="mono"
+                        to={`/sales/orders/${po.salesOrder._id || po.salesOrder}`}
+                      >
+                        {po.salesOrder.number || "open"}
+                      </Link>
+                    </dd>
+                  </>
+                )}
+                {po.supplierQuotation && (
+                  <>
+                    <dt>Quotation</dt>
+                    <dd className="mono">
+                      {po.supplierQuotation.number || "—"}
+                    </dd>
+                  </>
+                )}
+                {po.rfq?.selectionReason && (
+                  <>
+                    <dt>Award basis</dt>
+                    <dd>{po.rfq.selectionReason}</dd>
+                  </>
+                )}
+              </dl>
+            </Panel>
+          )}
+        </div>
+      </div>
+
+      <Modal
+        open={receiving}
+        onClose={() => setReceiving(false)}
+        title="Receive against this order"
+        footer={
+          <>
+            <button className="btn" onClick={() => setReceiving(false)}>
+              Cancel
+            </button>
+            <button
+              className="btn btn-signal"
+              disabled={busy || !receipt.warehouse}
+              onClick={createGrn}
+            >
+              Create goods receipt
+            </button>
+          </>
+        }
+      >
+        <Field
+          label="Receiving warehouse"
+          hint="Stock lands here once the receipt is posted."
+        >
+          <Select
+            value={receipt.warehouse}
+            onChange={(e) =>
+              setReceipt({ ...receipt, warehouse: e.target.value })
+            }
+            options={(warehouses || []).map((w) => ({
+              value: w._id,
+              label: `${w.code} — ${w.name}`,
+            }))}
+          />
+        </Field>
+        <Field label="Supplier delivery note">
+          <TextInput
+            value={receipt.supplierDcNumber}
+            onChange={(e) =>
+              setReceipt({ ...receipt, supplierDcNumber: e.target.value })
+            }
+            placeholder="DC number on the paperwork"
+          />
+        </Field>
+
+        <div className="eyebrow" style={{ margin: "14px 0 6px" }}>
+          Quantities received
+        </div>
+        <table className="grid-table">
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th className="right">Outstanding</th>
+              <th className="right">Receiving</th>
+            </tr>
+          </thead>
+          <tbody>
+            {po.lines?.map((l) => {
+              const outstanding = Math.max(
+                0,
+                l.quantity - (l.receivedQty || 0),
+              );
+              return (
+                <tr key={l._id}>
+                  <td className="cell-key">{l.item?.sku}</td>
+                  <td className="right cell-num">{fmtNum(outstanding)}</td>
+                  <td className="right">
+                    <input
+                      className="input num-input"
+                      style={{ width: 110, height: 28 }}
+                      type="number"
+                      defaultValue={outstanding}
+                      onChange={(e) =>
+                        setReceipt((r) => ({
+                          ...r,
+                          lines: { ...r.lines, [l._id]: e.target.value },
+                        }))
+                      }
+                    />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </Modal>
+    </>
+  );
+}

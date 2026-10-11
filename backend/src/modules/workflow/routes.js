@@ -1,0 +1,805 @@
+import { Router } from "express";
+import mongoose from "mongoose";
+import { authenticate, requirePermission } from "../../middleware/auth.js";
+import { guard, withPolicy, notRequester } from "../../middleware/authz.js";
+import { idempotent } from "../../middleware/idempotency.js";
+import { upload } from "../../middleware/upload.js";
+import { asyncHandler, ok, created } from "../../utils/http.js";
+import { badRequest, notFound } from "../../utils/errors.js";
+import {
+  PurchaseOrder,
+  MaterialRequest,
+  Supplier,
+  SupplierQuotation,
+  WorkOrder,
+} from "../../models/index.js";
+import ow from "../../services/orderWorkflow.js";
+import bi from "../../services/bomIngest.js";
+import pw from "../../services/procurementWorkflow.js";
+import { renderPurchaseOrderPdf } from "../../services/pdf/purchaseOrderPdf.js";
+import { recordAudit } from "../../services/audit.js";
+
+/**
+ * The order → production → store → purchase chain, as one router.
+ *
+ * Why a module of its own rather than endpoints spread across production,
+ * inventory and purchase: this chain crosses four desks, and every one of them
+ * needs to see the whole thing to do their part. A storekeeper opening a
+ * shortage needs the work order, the BOM and the sales order in one response; a
+ * buyer holding a requisition needs to know which job is waiting on it. Splitting
+ * those reads across three modules means three round trips and three chances for
+ * the pieces to disagree.
+ *
+ * The existing module routers are untouched. Nothing here replaces
+ * `/api/production/work-orders/:id/release` — that gate still owns the stock
+ * reservation and remains the only way material gets committed.
+ *
+ * Permissions are the plant's existing `<module>.<action>` keys. Where a step is
+ * genuinely worked by two desks the route accepts either, because a small plant
+ * runs stores and purchasing from one chair, and refusing the storekeeper the
+ * ability to raise the requisition they just discovered helps nobody.
+ */
+
+const router = Router();
+router.use(authenticate);
+
+/*
+ * Desk guards.
+ *
+ * `store` used to read `requirePermission("inventory.update", "inventory.read", ...)`.
+ * `requirePermission` is any-of, so the weakest key in the list decides — and
+ * `inventory.read` is granted to purchase, production, sales, quality, dispatch
+ * and design on purpose, because every one of those desks needs to see stock.
+ * The result was that `POST /work-orders/:id/material-check`, which persists,
+ * was open to nine of the nineteen roles. `guard` refuses to mix a read key with
+ * a write key at all now, which is what turns that class of mistake from a
+ * silent grant into a boot failure.
+ *
+ * `reader` keeps its read-only list: these are genuinely shared screens, and
+ * every one of them is a GET.
+ */
+const production = (...extra) =>
+  guard("production.update", "production.create", ...extra);
+const store = (...extra) => guard("inventory.update", ...extra);
+const buyer = (...extra) => guard("purchase.create", "purchase.update", ...extra);
+const reader = guard(
+  "production.read",
+  "inventory.read",
+  "purchase.read",
+  "sales.read",
+  "admin.read",
+);
+
+/* ========================================================================== *
+ * 1. The shared queue — what production and store both see
+ * ========================================================================== */
+
+router.get(
+  "/orders",
+  reader,
+  asyncHandler(async (req, res) => {
+    const rows = await ow.listOrderQueue({
+      status: req.query.status,
+      customer: req.query.customer,
+      search: req.query.search || req.query.q,
+      limit: req.query.limit,
+    });
+    ok(res, rows, { count: rows.length });
+  }),
+);
+
+/* ========================================================================== *
+ * 1b. Accept the order, and get a BOM onto it
+ *
+ * The gap this fills: an order arrives confirmed from sales with no BOM in the
+ * system, and somebody has the bill of materials in a spreadsheet. Before this,
+ * the only route was to leave the chain, build a BOM by hand on the production
+ * screens, get it approved, and come back — at which point most people give up
+ * and phone the store instead.
+ * ========================================================================== */
+
+/**
+ * Production accepts the order.
+ *
+ * Explicit rather than implied by opening a work order, because "we have seen
+ * this and we are taking it" is a real event that the sales desk wants
+ * answered, and it happens before anyone knows how the thing will be made.
+ */
+router.post(
+  "/orders/:id/accept",
+  production(),
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await ow.acceptOrder({
+        orderId: req.params.id,
+        note: req.body?.note,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
+/**
+ * Reads a BOM spreadsheet and matches it against the Store Master. Writes
+ * nothing — this is the preview a planner reviews before committing.
+ *
+ * `quantity` scales the requirement to the order line, so the shortage shown is
+ * for the job in hand rather than for one unit.
+ */
+router.post(
+  "/bom/extract",
+  production("production.import"),
+  upload.single("file"),
+  asyncHandler(async (req, res) => {
+    if (!req.file) throw badRequest("Attach the BOM as a .csv or .xlsx file.");
+    ok(
+      res,
+      await bi.previewBom({
+        buffer: req.file.buffer,
+        filename: req.file.originalname,
+        sheet: req.body?.sheet,
+        quantity: Number(req.body?.quantity || 1),
+        warehouse: req.body?.warehouse,
+        overrides: req.body?.overrides ? JSON.parse(req.body.overrides) : {},
+      }),
+    );
+  }),
+);
+
+/**
+ * Writes the BOM, and optionally opens the work order against the order line in
+ * the same call.
+ *
+ * One call because they are one decision. Splitting them leaves a plant with
+ * orphan BOMs from planners who were interrupted between the two steps.
+ */
+router.post(
+  "/orders/:orderId/bom",
+  production("production.import"),
+  upload.single("file"),
+  asyncHandler(async (req, res) => {
+    created(
+      res,
+      await ow.attachBomFromFile({
+        orderId: req.params.orderId,
+        lineId: req.body?.lineId,
+        file: req.file,
+        body: req.body,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
+/* ========================================================================== *
+ * 2. Production — open the work order, attach BOM and drawing
+ * ========================================================================== */
+
+router.post(
+  "/orders/:orderId/work-orders",
+  production(),
+  asyncHandler(async (req, res) => {
+    const wo = await ow.openWorkOrder({
+      orderId: req.params.orderId,
+      lineId: req.body.lineId,
+      payload: req.body,
+      actor: req.user,
+    });
+    created(res, wo);
+  }),
+);
+
+router.get(
+  "/work-orders",
+  reader,
+  asyncHandler(async (req, res) => {
+    const rows = await ow.listWorkOrders({
+      stage: req.query.stage,
+      materialStatus: req.query.materialStatus,
+      engineeringStatus: req.query.engineeringStatus,
+      salesOrder: req.query.salesOrder,
+      search: req.query.search || req.query.q,
+      limit: req.query.limit,
+    });
+    ok(res, rows, { count: rows.length });
+  }),
+);
+
+router.get(
+  "/work-orders/:id",
+  reader,
+  asyncHandler(async (req, res) => {
+    ok(res, await ow.getWorkOrder(req.params.id));
+  }),
+);
+
+/** What engineering is allowed to attach — approved BOMs and approved drawings only. */
+router.get(
+  "/work-orders/:id/engineering-options",
+  requirePermission("production.read", "design.read"),
+  asyncHandler(async (req, res) => {
+    const [boms, designs] = await Promise.all([
+      ow.eligibleBoms(req.params.id),
+      ow.eligibleDesigns(req.params.id),
+    ]);
+    ok(
+      res,
+      { boms, designs },
+      {
+        hint: boms.length
+          ? undefined
+          : "No approved BOM exists for this item. Create and approve one before the work order can move on.",
+      },
+    );
+  }),
+);
+
+router.patch(
+  "/work-orders/:id/engineering",
+  production("design.update"),
+  asyncHandler(async (req, res) => {
+    const out = await ow.attachEngineering({
+      workOrderId: req.params.id,
+      bomId: req.body.bomId,
+      designPackageId: req.body.designPackageId,
+      designRevisionId: req.body.designRevisionId,
+      drawings: req.body.drawings,
+      actor: req.user,
+    });
+    ok(res, out);
+  }),
+);
+
+router.post(
+  "/work-orders/:id/move-to-production",
+  production("production.post"),
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await ow.moveToProduction({
+        workOrderId: req.params.id,
+        actor: req.user,
+        note: req.body?.note,
+      }),
+    );
+  }),
+);
+
+/* ========================================================================== *
+ * 3. Store — check the BOM against stock, raise the requisition
+ * ========================================================================== */
+
+/** Read-only by default; `?refresh=true` writes the snapshot back onto the work order. */
+router.get(
+  "/work-orders/:id/material-check",
+  reader,
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await ow.materialCheck({
+        workOrderId: req.params.id,
+        actor: req.user,
+        persist: req.query.refresh === "true",
+      }),
+    );
+  }),
+);
+
+router.post(
+  "/work-orders/:id/material-check",
+  store("inventory.post"),
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await ow.materialCheck({
+        workOrderId: req.params.id,
+        actor: req.user,
+        persist: true,
+      }),
+    );
+  }),
+);
+
+/**
+ * Issue material against the BOM.
+ *
+ * Needs `inventory.post` on its own — this writes to the stock ledger, and the
+ * looser store permissions elsewhere on this router deliberately do not carry
+ * that. Production keeps its own issue screen; both end in the same ledger.
+ */
+/**
+ * Sets the store a work order draws from.
+ *
+ * The field existed and nothing could write it. `openWorkOrder` takes it at
+ * creation, so a work order raised without one — which is every work order
+ * raised from the order screen, because that form does not ask — had no way to
+ * acquire it, and the issue screen refused with "set a source warehouse on it
+ * first" pointing at a field no screen exposed.
+ */
+router.patch(
+  "/work-orders/:id/source-warehouse",
+  store("production.update"),
+  asyncHandler(async (req, res) => {
+    if (!req.body.warehouse) throw badRequest("Name the warehouse.");
+
+    const wh = await mongoose.model("Warehouse")
+      .findById(req.body.warehouse)
+      .select("code name type isActive")
+      .lean();
+    if (!wh) throw badRequest("That warehouse does not exist.");
+    if (!wh.isActive) throw badRequest(`${wh.code} is deactivated.`);
+
+    /* A work order cannot issue out of finished goods or quarantine — those
+       hold output, not the material that goes into it. Saying so beats letting
+       someone pick it and fail at the first issue. */
+    if (["FG", "QUARANTINE"].includes(wh.type)) {
+      throw badRequest(
+        `${wh.code} is a ${wh.type.toLowerCase()} store. Material is issued from a raw-material or general store.`,
+      );
+    }
+
+    const wo = await WorkOrder.findByIdAndUpdate(
+      req.params.id,
+      { $set: { warehouseSource: wh._id, updatedBy: req.user._id } },
+      { new: true },
+    ).select("number warehouseSource");
+    if (!wo) throw notFound("Work order not found");
+
+    ok(res, { workOrder: wo.number, warehouse: { _id: wh._id, code: wh.code, name: wh.name } });
+  }),
+);
+
+router.post(
+  "/work-orders/:id/issue-material",
+  requirePermission("inventory.post", "production.post"),
+  idempotent,
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await ow.issueMaterial({
+        workOrderId: req.params.id,
+        lines: req.body?.lines,
+        direction: req.body?.direction || "ISSUE",
+        overrideReason: req.body?.overrideReason,
+        warehouse: req.body?.warehouse,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
+router.get(
+  "/work-orders/:id/material-issues",
+  reader,
+  asyncHandler(async (req, res) => {
+    const rows = await ow.listMaterialIssues(req.params.id);
+    ok(res, rows, { count: rows.length });
+  }),
+);
+
+router.post(
+  "/work-orders/:id/requisition",
+  requirePermission("purchase.create", "inventory.update"),
+  asyncHandler(async (req, res) => {
+    const doc = await ow.raiseRequisition({
+      workOrderId: req.params.id,
+      lines: req.body?.lines,
+      requiredBy: req.body?.requiredBy,
+      priority: req.body?.priority,
+      remarks: req.body?.remarks,
+      actor: req.user,
+    });
+    created(res, doc);
+  }),
+);
+
+/* ========================================================================== *
+ * 4. Purchase — approve the requisition, then RFQ or straight to order
+ * ========================================================================== */
+
+router.get(
+  "/requisitions",
+  requirePermission("purchase.read", "inventory.read"),
+  asyncHandler(async (req, res) => {
+    const rows = await pw.listRequisitions({
+      status: req.query.status,
+      procurementStatus: req.query.procurementStatus,
+      workOrder: req.query.workOrder,
+      source: req.query.source,
+      search: req.query.search || req.query.q,
+      limit: req.query.limit,
+    });
+    ok(res, rows, { count: rows.length });
+  }),
+);
+
+router.get(
+  "/requisitions/:id",
+  requirePermission("purchase.read", "inventory.read"),
+  asyncHandler(async (req, res) => {
+    ok(res, await pw.getRequisition(req.params.id));
+  }),
+);
+
+/** A requisition with no work order behind it — consumables, tooling, a spare. */
+router.post(
+  "/requisitions",
+  requirePermission("purchase.create", "inventory.update"),
+  asyncHandler(async (req, res) => {
+    created(
+      res,
+      await pw.createRequisition({ payload: req.body, actor: req.user }),
+    );
+  }),
+);
+
+router.patch(
+  "/requisitions/:id",
+  requirePermission("purchase.update", "inventory.update"),
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await pw.updateRequisition({
+        id: req.params.id,
+        payload: req.body,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
+router.post(
+  "/requisitions/:id/cancel",
+  requirePermission("purchase.cancel", "purchase.update", "inventory.update"),
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await pw.cancelRequisition({
+        id: req.params.id,
+        reason: req.body?.reason,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
+router.post(
+  "/requisitions/:id/submit",
+  requirePermission("purchase.create", "inventory.update"),
+  asyncHandler(async (req, res) => {
+    const out = await pw.submitRequisition({
+      id: req.params.id,
+      actor: req.user,
+    });
+    ok(res, out.requisition, { approvalRequired: out.approvalRequired });
+  }),
+);
+
+/*
+ * Approving a requisition needs `purchase.approve`, and you may not approve one
+ * you raised yourself.
+ *
+ * The role split was doing this job on its own: PURCHASE holds `create` without
+ * `approve`, PURCHASE_MANAGER holds `approve` without `create`. That works right
+ * up until a plant small enough to need it assigns both roles to one person —
+ * which is a legitimate thing for them to do, and the moment they do it the gate
+ * becomes decorative with nothing to say so. `notRequester` moves the rule from
+ * the role to the document, where it holds either way.
+ *
+ * `purchase.approve` and nothing else.
+ *
+ * `approvals.approve` used to be accepted here as an alternative. Because
+ * `requirePermission` is any-of, that quietly let every desk manager who held it
+ * sign off purchase documents — a sales manager approving a requisition for bar
+ * stock. Module approvals belong to the module.
+ */
+router.post(
+  "/requisitions/:id/decision",
+  ...withPolicy(
+    guard("purchase.approve"),
+    [notRequester("createdBy"), notRequester("raisedBy")],
+    { load: (req) => MaterialRequest.findById(req.params.id).lean() },
+  ),
+  asyncHandler(async (req, res) => {
+    if (!req.body?.action)
+      throw badRequest(
+        "Say what you are doing: approve, reject or request-changes.",
+      );
+    const out = await pw.decideRequisition({
+      id: req.params.id,
+      action: req.body.action,
+      comment: req.body.comment,
+      actor: req.user,
+    });
+    ok(res, out.requisition, { approvalStatus: out.approvalStatus });
+  }),
+);
+
+/* ------------------------------ RFQ round ------------------------------- */
+
+/** Suppliers worth asking, ranked by what the plant already knows about them. */
+router.get(
+  "/requisitions/:id/suppliers",
+  requirePermission("purchase.read"),
+  asyncHandler(async (req, res) => {
+    const mr = await pw.getRequisition(req.params.id);
+    const preferred = new Set(
+      (mr.lines || [])
+        .map((l) => String(l.item?.preferredSupplier || ""))
+        .filter(Boolean),
+    );
+    const suppliers = await Supplier.find({ isActive: { $ne: false } })
+      .select(
+        "code name email phone rating onTimeDeliveryPct qualityRejectPct paymentTermDays",
+      )
+      .sort({ rating: -1, name: 1 })
+      .limit(200)
+      .lean();
+
+    ok(
+      res,
+      suppliers.map((s) => ({
+        ...s,
+        isPreferred: preferred.has(String(s._id)),
+      })),
+    );
+  }),
+);
+
+router.post(
+  "/requisitions/:id/rfq",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    const rfq = await pw.createRfq({
+      requisitionId: req.params.id,
+      supplierIds: req.body?.supplierIds,
+      lineIds: req.body?.lineIds,
+      dueDate: req.body?.dueDate,
+      remarks: req.body?.remarks,
+      actor: req.user,
+    });
+    created(res, rfq);
+  }),
+);
+
+router.get(
+  "/rfqs",
+  requirePermission("purchase.read"),
+  asyncHandler(async (req, res) => {
+    const rows = await pw.listRfqs({
+      status: req.query.status,
+      materialRequest: req.query.materialRequest,
+      workOrder: req.query.workOrder,
+      search: req.query.search || req.query.q,
+      limit: req.query.limit,
+    });
+    ok(res, rows, { count: rows.length });
+  }),
+);
+
+router.patch(
+  "/rfqs/:id",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await pw.updateRfq({
+        id: req.params.id,
+        payload: req.body,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
+router.post(
+  "/rfqs/:id/cancel",
+  requirePermission("purchase.cancel", "purchase.update"),
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await pw.cancelRfq({
+        id: req.params.id,
+        reason: req.body?.reason,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
+router.get(
+  "/rfqs/:id",
+  requirePermission("purchase.read"),
+  asyncHandler(async (req, res) => {
+    ok(res, await pw.getRfq(req.params.id));
+  }),
+);
+
+router.post(
+  "/rfqs/:id/quotations",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    const quote = await pw.recordSupplierQuotation({
+      rfqId: req.params.id,
+      supplierId: req.body?.supplier,
+      lines: req.body?.lines,
+      leadTimeDays: req.body?.leadTimeDays,
+      validUntil: req.body?.validUntil,
+      paymentTermDays: req.body?.paymentTermDays,
+      supplierRefNo: req.body?.supplierRefNo,
+      freight: req.body?.freight,
+      otherCharges: req.body?.otherCharges,
+      remarks: req.body?.remarks,
+      actor: req.user,
+    });
+    created(res, quote);
+  }),
+);
+
+/** The comparison sheet. */
+router.get(
+  "/rfqs/:id/comparison",
+  requirePermission("purchase.read"),
+  asyncHandler(async (req, res) => {
+    ok(res, await pw.buildComparison(req.params.id));
+  }),
+);
+
+router.post(
+  "/quotations/:id/qualify",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await pw.qualifyQuotation({
+        quotationId: req.params.id,
+        qualified: req.body?.qualified,
+        reason: req.body?.reason,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
+router.post(
+  "/quotations/:id/select",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await pw.selectQuotation({
+        quotationId: req.params.id,
+        reason: req.body?.reason,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
+router.get(
+  "/quotations/:id",
+  requirePermission("purchase.read"),
+  asyncHandler(async (req, res) => {
+    const doc = await SupplierQuotation.findById(req.params.id)
+      .populate("supplier", "code name email phone rating")
+      .populate("lines.item", "sku name")
+      .populate("rfq", "number dueDate")
+      .lean();
+    if (!doc) throw notFound("Supplier quotation not found");
+    ok(res, doc);
+  }),
+);
+
+/* ========================================================================== *
+ * 5. Purchase order — raise, send to admin, print
+ * ========================================================================== */
+
+router.post(
+  "/requisitions/:id/purchase-order",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    const po = await pw.createPurchaseOrder({
+      requisitionId: req.params.id,
+      supplierQuotationId: req.body?.supplierQuotation,
+      supplierId: req.body?.supplier,
+      lines: req.body?.lines,
+      expectedDate: req.body?.expectedDate,
+      remarks: req.body?.remarks,
+      actor: req.user,
+    });
+    created(res, po);
+  }),
+);
+
+router.get(
+  "/purchase-orders/:id",
+  requirePermission("purchase.read"),
+  asyncHandler(async (req, res) => {
+    ok(res, await pw.getPurchaseOrder(req.params.id));
+  }),
+);
+
+router.post(
+  "/purchase-orders/:id/submit",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    const out = await pw.submitPurchaseOrder({
+      id: req.params.id,
+      actor: req.user,
+    });
+    ok(res, out.purchaseOrder, { approvalRequired: out.approvalRequired });
+  }),
+);
+
+/** Admin's final approval. `admin.update` is kept: this is the gate the flow
+ *  explicitly routes to Admin, and ADMIN's wildcard covers it either way. */
+router.post(
+  "/purchase-orders/:id/decision",
+  requirePermission("purchase.approve", "admin.update"),
+  asyncHandler(async (req, res) => {
+    if (!req.body?.action)
+      throw badRequest(
+        "Say what you are doing: approve, reject or request-changes.",
+      );
+    const out = await pw.decidePurchaseOrder({
+      id: req.params.id,
+      action: req.body.action,
+      comment: req.body.comment,
+      actor: req.user,
+    });
+    ok(res, out.purchaseOrder, { approvalStatus: out.approvalStatus });
+  }),
+);
+
+/**
+ * The printed order.
+ *
+ * An unapproved order still downloads, watermarked — a buyer walking a paper
+ * copy to an approver is a real thing and blocking it just moves the work into
+ * email. What it will not do is print clean before the approval lands.
+ */
+router.get(
+  "/purchase-orders/:id/pdf",
+  requirePermission("purchase.read"),
+  asyncHandler(async (req, res) => {
+    const po = await pw.getPurchaseOrder(req.params.id);
+    const isApproved =
+      po.status === "APPROVED" ||
+      po.status === "PARTIAL" ||
+      po.status === "COMPLETED" ||
+      Boolean(po.approvedAt);
+
+    const buffer = await renderPurchaseOrderPdf(po, { draft: !isApproved });
+
+    if (isApproved) {
+      await PurchaseOrder.updateOne(
+        { _id: po._id },
+        {
+          $set: { pdfGeneratedAt: new Date(), pdfGeneratedBy: req.user._id },
+          $inc: { pdfDownloadCount: 1 },
+        },
+      );
+      await recordAudit({
+        action: "EXPORT",
+        module: "purchase",
+        entityType: "PurchaseOrder",
+        entityId: po._id,
+        entityNumber: po.number,
+        actor: req.user,
+        message: "Purchase order PDF downloaded",
+      });
+    }
+
+    const filename = `${String(po.number).replace(/[^A-Za-z0-9._-]/g, "-")}${isApproved ? "" : "-DRAFT"}.pdf`;
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Length", buffer.length);
+    res.setHeader(
+      "Content-Disposition",
+      `${req.query.inline === "true" ? "inline" : "attachment"}; filename="${filename}"`,
+    );
+    res.end(buffer);
+  }),
+);
+
+export default router;

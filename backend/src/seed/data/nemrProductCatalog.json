@@ -1,0 +1,686 @@
+{
+ "source": "NEMR_Product_List.xlsx",
+ "groups": {
+  "A": "Transformer",
+  "B": "Compact Sub-Station",
+  "C": "MV (HT) Panel",
+  "D": "LV (LT) Panel",
+  "E": "Bus Duct"
+ },
+ "overview": [
+  {
+   "group": "A",
+   "groupName": "Transformer",
+   "sno": 1,
+   "product": "Power Transformer",
+   "remarks": "33/11 kV, 3.15 MVA to 50 MVA - see sheet 'A1 Power Transformer'"
+  },
+  {
+   "group": "A",
+   "groupName": "Transformer",
+   "sno": 2,
+   "product": "Distribution Transformer",
+   "remarks": "Oil Type / Dry Type; 25 KVA to 2500 KVA - see sheet 'A2 Distribution Transformer'"
+  },
+  {
+   "group": "A",
+   "groupName": "Transformer",
+   "sno": 3,
+   "product": "Inverter Duty Transformer",
+   "remarks": ""
+  },
+  {
+   "group": "A",
+   "groupName": "Transformer",
+   "sno": 4,
+   "product": "Furnace Duty Transformer",
+   "remarks": ""
+  },
+  {
+   "group": "A",
+   "groupName": "Transformer",
+   "sno": 5,
+   "product": "Servo Stabalizer",
+   "remarks": "Unbalanced Type / Balanced Type"
+  },
+  {
+   "group": "B",
+   "groupName": "Compact Sub-Station",
+   "sno": 1,
+   "product": "Compact Sub-Station",
+   "remarks": "See sheet 'B Compact Sub-Station'"
+  },
+  {
+   "group": "B",
+   "groupName": "Compact Sub-Station",
+   "sno": 2,
+   "product": "Portable Sub-Station",
+   "remarks": "See sheet 'B Compact Sub-Station'"
+  },
+  {
+   "group": "C",
+   "groupName": "MV (HT) Panel",
+   "sno": 1,
+   "product": "C&R Panels for Substation upto 220kV",
+   "remarks": "See sheet 'C MV (HT) Panel'"
+  },
+  {
+   "group": "C",
+   "groupName": "MV (HT) Panel",
+   "sno": 2,
+   "product": "33kV MV Panel",
+   "remarks": ""
+  },
+  {
+   "group": "C",
+   "groupName": "MV (HT) Panel",
+   "sno": 3,
+   "product": "11kV MV Panel",
+   "remarks": ""
+  },
+  {
+   "group": "C",
+   "groupName": "MV (HT) Panel",
+   "sno": 4,
+   "product": "33kV Kiosk",
+   "remarks": ""
+  },
+  {
+   "group": "C",
+   "groupName": "MV (HT) Panel",
+   "sno": 5,
+   "product": "11kV Kiosk",
+   "remarks": "Written as 'Kiosb' on source sheet - confirm spelling"
+  },
+  {
+   "group": "C",
+   "groupName": "MV (HT) Panel",
+   "sno": 6,
+   "product": "11kV LBS Panel",
+   "remarks": ""
+  },
+  {
+   "group": "C",
+   "groupName": "MV (HT) Panel",
+   "sno": 7,
+   "product": "Metering Cubicle",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 1,
+   "product": "Main LT Panel",
+   "remarks": "See sheet 'D LV (LT) Panel'"
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 2,
+   "product": "DG Sync. Panel",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 3,
+   "product": "DG AMF Panel",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 4,
+   "product": "PCC Panel",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 5,
+   "product": "MCC Panel",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 6,
+   "product": "Lighting Control Panel",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 7,
+   "product": "Fire Protection Panel",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 8,
+   "product": "Distribution Panel",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 9,
+   "product": "Bay Marshalling Kiosk",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 10,
+   "product": "Junction Boxes",
+   "remarks": ""
+  },
+  {
+   "group": "D",
+   "groupName": "LV (LT) Panel",
+   "sno": 11,
+   "product": "800V Solar DB Panels",
+   "remarks": ""
+  },
+  {
+   "group": "E",
+   "groupName": "Bus Duct",
+   "sno": 1,
+   "product": "Air Insulated Busduct",
+   "remarks": "See sheet 'E Bus Duct'"
+  },
+  {
+   "group": "E",
+   "groupName": "Bus Duct",
+   "sno": 2,
+   "product": "Sandwich Type Busduct",
+   "remarks": ""
+  }
+ ],
+ "powerTransformers": [
+  {
+   "sno": 1,
+   "rating": "3.15 MVA",
+   "voltageRatio": "33/11 kV",
+   "winding": "Copper wound",
+   "family": "Power Transformer"
+  },
+  {
+   "sno": 2,
+   "rating": "6.3 MVA",
+   "voltageRatio": "33/11 kV",
+   "winding": "Copper wound",
+   "family": "Power Transformer"
+  },
+  {
+   "sno": 3,
+   "rating": "10 MVA",
+   "voltageRatio": "33/11 kV",
+   "winding": "Copper wound",
+   "family": "Power Transformer"
+  },
+  {
+   "sno": 4,
+   "rating": "15 MVA",
+   "voltageRatio": "33/11 kV",
+   "winding": "Copper wound",
+   "family": "Power Transformer"
+  },
+  {
+   "sno": 5,
+   "rating": "20 MVA",
+   "voltageRatio": "33/11 kV",
+   "winding": "Copper wound",
+   "family": "Power Transformer"
+  },
+  {
+   "sno": 6,
+   "rating": "31.5 MVA",
+   "voltageRatio": "33/11 kV",
+   "winding": "Copper wound",
+   "family": "Power Transformer"
+  },
+  {
+   "sno": 7,
+   "rating": "50 MVA",
+   "voltageRatio": "33/11 kV",
+   "winding": "Copper wound",
+   "family": "Power Transformer"
+  }
+ ],
+ "distributionTransformers": [
+  {
+   "sno": 1,
+   "rating": "25 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Aluminium wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 2,
+   "rating": "63 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Aluminium wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 3,
+   "rating": "100 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Aluminium wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 4,
+   "rating": "160 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Aluminium wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 5,
+   "rating": "200 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Aluminium wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 6,
+   "rating": "250 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Aluminium wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 7,
+   "rating": "25 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 8,
+   "rating": "63 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 9,
+   "rating": "100 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 10,
+   "rating": "160 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 11,
+   "rating": "200 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 12,
+   "rating": "250 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 13,
+   "rating": "315 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 14,
+   "rating": "400 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 15,
+   "rating": "500 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 16,
+   "rating": "630 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 17,
+   "rating": "750 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 18,
+   "rating": "800 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 19,
+   "rating": "1000 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 20,
+   "rating": "1250 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 21,
+   "rating": "1600 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 22,
+   "rating": "2000 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 23,
+   "rating": "2500 KVA",
+   "voltageRatio": "11/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 24,
+   "rating": "25 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 25,
+   "rating": "63 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 26,
+   "rating": "100 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 27,
+   "rating": "160 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 28,
+   "rating": "200 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 29,
+   "rating": "250 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 30,
+   "rating": "315 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 31,
+   "rating": "400 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 32,
+   "rating": "500 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 33,
+   "rating": "630 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 34,
+   "rating": "750 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 35,
+   "rating": "800 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 36,
+   "rating": "1000 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 37,
+   "rating": "1250 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 38,
+   "rating": "1600 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 39,
+   "rating": "2000 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 40,
+   "rating": "2500 KVA",
+   "voltageRatio": "22/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 41,
+   "rating": "25 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 42,
+   "rating": "63 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 43,
+   "rating": "100 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 44,
+   "rating": "160 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 45,
+   "rating": "200 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 46,
+   "rating": "250 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 47,
+   "rating": "315 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 48,
+   "rating": "400 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 49,
+   "rating": "500 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 50,
+   "rating": "630 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 51,
+   "rating": "750 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 52,
+   "rating": "800 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 53,
+   "rating": "1000 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 54,
+   "rating": "1250 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 55,
+   "rating": "1600 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 56,
+   "rating": "2000 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  },
+  {
+   "sno": 57,
+   "rating": "2500 KVA",
+   "voltageRatio": "33/0.433 kV",
+   "winding": "Copper wound",
+   "family": "Distribution Transformer"
+  }
+ ],
+ "distributionNote": "Oil Type / Dry Type applies to all.",
+ "sheetRemarks": {
+  "B Compact Sub-Station": {
+   "Compact Sub-Station": "",
+   "Portable Sub-Station": ""
+  },
+  "C MV (HT) Panel": {
+   "C&R Panels for Substation upto 220kV": "Control & Relay panels, upto 220kV",
+   "33kV MV Panel": "",
+   "11kV MV Panel": "",
+   "33kV Kiosk": "",
+   "11kV Kiosk": "Written as 'Kiosb' on source sheet - confirm spelling",
+   "11kV LBS Panel": "Load Break Switch panel",
+   "Metering Cubicle": ""
+  },
+  "D LV (LT) Panel": {
+   "Main LT Panel": "",
+   "DG Sync. Panel": "Diesel Generator synchronising panel",
+   "DG AMF Panel": "Auto Mains Failure panel",
+   "PCC Panel": "Power Control Centre",
+   "MCC Panel": "Motor Control Centre",
+   "Lighting Control Panel": "",
+   "Fire Protection Panel": "",
+   "Distribution Panel": "",
+   "Bay Marshalling Kiosk": "",
+   "Junction Boxes": "",
+   "800V Solar DB Panels": "Solar distribution board, 800V"
+  },
+  "E Bus Duct": {
+   "Air Insulated Busduct": "",
+   "Sandwich Type Busduct": ""
+  }
+ }
+}

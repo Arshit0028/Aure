@@ -1,0 +1,576 @@
+import mongoose from "mongoose";
+import { DesignPackage, DesignRevision } from "../models/design.js";
+import { WorkOrder, Bom, Item } from "../models/index.js";
+import { recordAudit } from "./audit.js";
+import { announceAsync } from "./notificationCentre.js";
+import { badRequest, conflict, notFound } from "../utils/errors.js";
+
+/**
+ * Design control, from the work order's point of view.
+ *
+ * ── The shape of the compromise ───────────────────────────────────────────
+ *
+ * The brief said "no separate Design Package creation is required" and, two
+ * paragraphs later, "maintain complete revision history and approval records
+ * for all designs". Those pull in opposite directions: revision history is
+ * exactly what a package is for.
+ *
+ * So the package still exists and nobody has to know. Engineering uploads a
+ * drawing to a work order; this creates or finds the package behind it, files
+ * the upload as a revision, and links it. The word "package" never appears on
+ * the work order screen. What does appear is the thing a package buys you and
+ * a pile of per-WO attachments cannot: **where else this drawing is used**.
+ *
+ * That matters on a floor building the same 63 kVA transformer for four
+ * customers. When a drawing is revised, the question is not "which work order
+ * is this attached to" but "which work orders am I about to invalidate", and a
+ * design attached loosely to each WO in turn cannot answer it. One package,
+ * many work orders, one revision history — asked from whichever end you happen
+ * to be standing at.
+ *
+ * ── Why approval lives on the work order, not only the package ────────────
+ *
+ * A revision is approved once, globally. But "is this work order cleared to
+ * start" is a per-WO question: WO-1 may be running on rev B quite legitimately
+ * while WO-2 waits for rev C. So the work order records which revision it was
+ * cleared against, and a package revision moving on does not silently re-open
+ * a work order that was already released.
+ */
+
+const nowish = () => new Date();
+
+/** Which of the revision's three buckets a file belongs in. */
+const bucketFor = (f) => {
+  const name = String(f.name || f.filename || "").toLowerCase();
+  const mime = String(f.mimeType || "").toLowerCase();
+  if (/\.(dwg|dxf|step|stp|iges|igs|sldprt|sldasm|ipt|iam|catpart)$/.test(name)) return "cadFiles";
+  if (mime.startsWith("image/")) return "photos";
+  return "drawings";
+};
+
+/** Every file on a revision, whichever bucket it landed in. */
+const allFiles = (rev) =>
+  [...(rev?.drawings || []), ...(rev?.photos || []), ...(rev?.cadFiles || [])];
+
+/**
+ * One scannable list out of the three buckets.
+ *
+ * `url` is read from the populated FileAsset rather than the entry, because the
+ * entry records what was uploaded and the asset records where it ended up —
+ * and after a move between the local driver and Cloudinary those differ.
+ */
+const flattenFiles = (rev) =>
+  [
+    ...(rev?.drawings || []).map((f) => ({ ...f, kind: "DRAWING" })),
+    ...(rev?.cadFiles || []).map((f) => ({ ...f, kind: "CAD" })),
+    ...(rev?.photos || []).map((f) => ({ ...f, kind: "PHOTO" })),
+  ].map((f) => ({
+    _id: f._id,
+    kind: f.kind,
+    name: f.name || f.file?.originalName || "file",
+    mimeType: f.mimeType || f.file?.mimeType,
+    size: f.size || f.file?.bytes,
+    url: f.file?.secureUrl || null,
+    fileId: f.file?._id || f.file,
+    uploadedBy: f.uploadedBy?.name,
+    uploadedAt: f.uploadedAt,
+    /* Cloudinary serves images over a URL the browser can render inline; a CAD
+       file or a raw PDF cannot be thumbnailed and gets an icon instead. */
+    previewable: /^image\//i.test(f.mimeType || f.file?.mimeType || ""),
+  }));
+
+/* -------------------------------------------------------------------------- *
+ * Finding or making the package
+ * -------------------------------------------------------------------------- */
+
+/**
+ * The package a work order's designs belong to.
+ *
+ * Keyed on the product, not the work order. Two work orders for the same item
+ * share one package and therefore one revision history, which is the entire
+ * point — keying it on the work order would give each its own island and
+ * reproduce the loose-attachment problem with extra steps.
+ *
+ * A work order with no item on it (a one-off, a rework) gets its own package
+ * keyed to itself, because there is nothing to share with.
+ */
+export async function packageFor(workOrder, { actor, session } = {}) {
+  const wo = typeof workOrder === "string"
+    ? await WorkOrder.findById(workOrder).populate("item", "sku name")
+    : workOrder;
+  if (!wo) throw notFound("Work order not found");
+
+  if (wo.designPackage) {
+    const existing = await DesignPackage.findById(wo.designPackage);
+    if (existing) return existing;
+    /* The link points at something deleted. Fall through and make a new one
+       rather than failing — a dangling reference should not stop engineering
+       attaching a drawing. */
+  }
+
+  const itemId = wo.item?._id || wo.item;
+
+  /*
+   * A package pinned to this work order specifically — a one-off, or one
+   * someone linked by hand on the Design Packages screen before the work order
+   * pointed back at it. Checked first, because an explicit link is a decision
+   * somebody made and should beat a lookup by product.
+   */
+  const pinned = await DesignPackage.findOne({ workOrder: wo._id });
+  if (pinned) {
+    wo.designPackage = pinned._id;
+    await wo.save({ session });
+    return pinned;
+  }
+
+  if (itemId) {
+    const shared = await DesignPackage.findOne({ item: itemId, status: { $ne: "SUPERSEDED" } }).sort({ createdAt: -1 });
+    if (shared) {
+      wo.designPackage = shared._id;
+      await wo.save({ session });
+      return shared;
+    }
+  }
+
+  const sku = wo.item?.sku || wo.itemName || wo.number;
+  const pkg = await DesignPackage.create(
+    [{
+      code: itemId ? `DSG/${sku}` : `DSG/${wo.number}`,
+      title: itemId ? `${wo.item?.name || sku} — design` : `${wo.number} — one-off design`,
+      item: itemId || undefined,
+      workOrder: itemId ? undefined : wo._id,
+      customer: wo.customer,
+      owner: actor?._id,
+      status: "DRAFT",
+      notes: itemId
+        ? "Created automatically when engineering attached a drawing to a work order."
+        : "One-off — this work order has no catalogue item, so the design is not shared.",
+    }],
+    session ? { session } : {},
+  ).then(([d]) => d);
+
+  wo.designPackage = pkg._id;
+  await wo.save({ session });
+  /* Register number in the plant's sequence (DES/NEMR001/0001); revisions keep it. */
+  try { pkg.number = await (await import("./bomNumbering.js")).designNumberFor({ _id: pkg._id, workOrder: wo._id, plant: wo.plant }); } catch { /* numbered later by the backfill */ }
+  return pkg;
+}
+
+/**
+ * Adopts an existing design onto a work order.
+ *
+ * The missing half of the flow. Engineering could upload a new drawing from the
+ * work order, but a design that already existed — created on the Design
+ * Packages screen, or belonging to another work order for the same product —
+ * could only be linked from the other end. So people went to Design Packages,
+ * which is the screen this whole feature was meant to make unnecessary.
+ */
+export async function linkPackage({ workOrder, packageId, actor, session }) {
+  const wo = await WorkOrder.findById(workOrder);
+  if (!wo) throw notFound("Work order not found");
+  if (["COMPLETED", "CLOSED", "CANCELLED"].includes(wo.productionStage)) {
+    throw conflict(`${wo.number} is ${wo.productionStage.toLowerCase()} — its design is history now.`);
+  }
+
+  const pkg = await DesignPackage.findById(packageId).populate("currentRevision", "revisionNo status");
+  if (!pkg) throw notFound("That design does not exist.");
+
+  /* Stamp the product if the package has none, so the next work order for the
+     same item finds it by itself instead of starting a rival package. */
+  const itemId = wo.item?._id || wo.item;
+  if (!pkg.item && itemId) {
+    pkg.item = itemId;
+    await pkg.save({ session });
+  }
+
+  wo.designPackage = pkg._id;
+  if (pkg.currentRevision) {
+    wo.designRevision = pkg.currentRevision._id;
+    wo.designRevisionNo = pkg.currentRevision.revisionNo;
+  }
+  wo.designAttachedAt = new Date();
+  wo.designAttachedBy = actor?._id;
+  /*
+   * Adopting a design is not approving it for this work order. The revision may
+   * be approved globally and still need a look against what this work order is
+   * actually building, so the per-WO approval is cleared and has to be given
+   * again.
+   */
+  wo.designApprovedAt = undefined;
+  wo.designApprovedBy = undefined;
+  wo.designApprovedRevisionNo = undefined;
+  if (wo.engineeringStatus === "PENDING") wo.engineeringStatus = "IN_PROGRESS";
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "UPDATE", module: "design", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `Design ${pkg.code}${pkg.currentRevision ? ` ${pkg.currentRevision.revisionNo}` : ""} linked`,
+  });
+
+  return { workOrder: wo, package: pkg };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Attaching
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Files a set of uploads against the work order's design.
+ *
+ * Every upload lands on a revision, never loose on the work order. A drawing
+ * with no revision behind it cannot be superseded, cannot be compared, and
+ * cannot answer "what changed" six months later — which is the whole of what
+ * design control is for.
+ *
+ * Uploading to an already-approved revision opens a new one rather than
+ * editing it. Same rule as the BOM, same reason: an approved revision is what
+ * somebody signed off, and work orders are running against it.
+ */
+export async function attachDesign({ workOrder, files = [], changeReason, actor, session }) {
+  if (!files.length) throw badRequest("Nothing was uploaded.");
+
+  const wo = await WorkOrder.findById(workOrder).populate("item", "sku name");
+  if (!wo) throw notFound("Work order not found");
+  if (["COMPLETED", "CANCELLED"].includes(wo.productionStage)) {
+    throw conflict(`${wo.number} is ${wo.productionStage.toLowerCase()} — its design is history now.`);
+  }
+
+  const pkg = await packageFor(wo, { actor, session });
+
+  let revision = pkg.currentRevision ? await DesignRevision.findById(pkg.currentRevision) : null;
+
+  if (!revision || revision.status === "APPROVED") {
+    const previous = revision;
+    if (previous && !changeReason?.trim()) {
+      throw badRequest(
+        `${previous.revisionNo} is approved and work orders are running against it. ` +
+        "A new revision needs a reason — it is what the approver reads and what explains the change later.",
+      );
+    }
+
+    const sequence = (previous?.sequence ?? 0) + 1;
+    revision = await DesignRevision.create(
+      [{
+        package: pkg._id,
+        revisionNo: `R${sequence}`,
+        sequence,
+        changeReason: changeReason?.trim(),
+        supersedes: previous?._id,
+        status: "DRAFT",
+        createdBy: actor?._id,
+        attachments: [],
+      }],
+      session ? { session } : {},
+    ).then(([r]) => r);
+
+    if (previous) {
+      previous.supersededBy = revision._id;
+      await previous.save({ session });
+    }
+
+    pkg.currentRevision = revision._id;
+    pkg.status = "DRAFT";
+    await pkg.save({ session });
+  }
+
+  /*
+   * The revision keeps three buckets — drawings, photos, cadFiles — rather than
+   * one list. Routing by mime type rather than asking the uploader means a
+   * PDF filed as a photo by a tired storekeeper still lands where a reviewer
+   * looks for it.
+   */
+  for (const f of files) {
+    const entry = {
+      file: f.file || f._id,
+      name: f.name || f.filename,
+      mimeType: f.mimeType,
+      size: f.size,
+      uploadedBy: actor?._id,
+      uploadedAt: nowish(),
+    };
+    const bucket = bucketFor(f);
+    revision[bucket] = [...(revision[bucket] || []), entry];
+  }
+  await revision.save({ session });
+
+  wo.designRevision = revision._id;
+  wo.designRevisionNo = revision.revisionNo;
+  wo.designAttachedAt = nowish();
+  wo.designAttachedBy = actor?._id;
+  if (wo.engineeringStatus === "PENDING") wo.engineeringStatus = "IN_PROGRESS";
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "UPLOAD", module: "design", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `${files.length} design file(s) attached to ${revision.revisionNo}${changeReason ? ` — ${changeReason}` : ""}`,
+  });
+
+  return { workOrder: wo, package: pkg, revision };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Where a design is used
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Every work order running on this design, and which revision each is on.
+ *
+ * The question engineering actually asks before revising a drawing. A list of
+ * work orders is not enough on its own — WO-1 on rev B and WO-2 on rev C are in
+ * different positions, and only one of them is affected by what happens to rev
+ * C. So each row carries its revision and whether it is the current one.
+ */
+export async function designUsage(packageId) {
+  const pkg = await DesignPackage.findById(packageId)
+    .populate("item", "sku name")
+    .populate("currentRevision", "revisionNo status sequence")
+    .lean();
+  if (!pkg) throw notFound("Design not found");
+
+  /*
+   * The files come back with their URLs, not just a count.
+   *
+   * This used to return `fileCount` and strip the buckets, which was right when
+   * nothing could actually store a file — the adapter between the modules and
+   * Cloudinary was broken, so there was never a URL to return. Now there is,
+   * and a design panel that says "3 files" without showing them is asking an
+   * engineer to take the system's word for what the drawing is.
+   */
+  const revisions = await DesignRevision.find({ package: pkg._id })
+    .select("revisionNo sequence status changeReason approval drawings photos cadFiles createdAt")
+    .populate("approval.approvedBy", "name")
+    .populate("drawings.file photos.file cadFiles.file", "originalName secureUrl mimeType bytes provider")
+    .populate("drawings.uploadedBy photos.uploadedBy cadFiles.uploadedBy", "name")
+    .sort({ sequence: -1 })
+    .lean();
+
+  const workOrders = await WorkOrder.find({ designPackage: pkg._id })
+    .select("number productionStage designRevisionNo designApprovedAt customerName quantity requiredBy")
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .lean();
+
+  const currentNo = pkg.currentRevision?.revisionNo;
+
+  return {
+    package: { _id: pkg._id, code: pkg.code, title: pkg.title, status: pkg.status, item: pkg.item },
+    currentRevision: pkg.currentRevision,
+    revisions: revisions.map((r) => ({
+      ...r,
+      fileCount: (r.drawings?.length || 0) + (r.photos?.length || 0) + (r.cadFiles?.length || 0),
+      /* Flattened, with the bucket kept as `kind`. The three buckets are a
+         storage detail; what a reader wants is one list they can scan, with
+         enough on each row to tell a general arrangement from a photo of the
+         nameplate. */
+      files: flattenFiles(r),
+      drawings: undefined, photos: undefined, cadFiles: undefined,
+      /* Which work orders sit on this specific revision — the number that
+         decides whether superseding it is a small change or a large one. */
+      usedBy: workOrders.filter((w) => w.designRevisionNo === r.revisionNo).map((w) => w.number),
+    })),
+    usedIn: workOrders.map((w) => ({
+      _id: w._id,
+      number: w.number,
+      stage: w.productionStage,
+      revisionNo: w.designRevisionNo,
+      onCurrentRevision: w.designRevisionNo === currentNo,
+      approved: Boolean(w.designApprovedAt),
+      customerName: w.customerName,
+      quantity: w.quantity,
+      requiredBy: w.requiredBy,
+    })),
+    /* Live work orders on an older revision. Superseding a drawing while these
+       are running is the thing that quietly builds the wrong product. */
+    stale: workOrders.filter(
+      (w) => w.designRevisionNo && w.designRevisionNo !== currentNo &&
+        !["COMPLETED", "CANCELLED"].includes(w.productionStage),
+    ).map((w) => ({ number: w.number, revisionNo: w.designRevisionNo, stage: w.productionStage })),
+  };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Approving, and releasing
+ * -------------------------------------------------------------------------- */
+
+/** Approves the design revision this work order is running against. */
+export async function approveDesign({ workOrder, comments, actor, session }) {
+  const wo = await WorkOrder.findById(workOrder);
+  if (!wo) throw notFound("Work order not found");
+  if (!wo.designRevision) {
+    throw conflict(`${wo.number} has no design attached yet — there is nothing to approve.`);
+  }
+
+  const revision = await DesignRevision.findById(wo.designRevision);
+  if (!revision) throw notFound("The design revision this work order points at no longer exists.");
+  if (!allFiles(revision).length) {
+    throw conflict(`${revision.revisionNo} has no files on it. Attach the drawing before approving it.`);
+  }
+
+  if (revision.status !== "APPROVED") {
+    revision.status = "APPROVED";
+    revision.approval = {
+      ...(revision.approval || {}),
+      status: "APPROVED",
+      approvedBy: actor?._id,
+      approvedAt: nowish(),
+    };
+    /* frozenAt is what the model's own pre-save guard reads. Setting the status
+       without it leaves an "approved" revision that can still be edited. */
+    revision.frozenAt = nowish();
+    if (comments) {
+      revision.comments = [...(revision.comments || []), {
+        by: actor?._id, byName: actor?.name, type: "APPROVAL", text: comments, at: nowish(),
+      }];
+    }
+    await revision.save({ session });
+
+    await DesignPackage.updateOne(
+      { _id: revision.package },
+      { $set: { status: "APPROVED" } },
+      session ? { session } : {},
+    );
+  }
+
+  /*
+   * Per work order as well as per revision. A revision is approved once
+   * globally, but "is this work order cleared" is its own question — WO-1 may
+   * legitimately run on rev B while WO-2 waits for rev C.
+   */
+  wo.designApprovedAt = nowish();
+  wo.designApprovedBy = actor?._id;
+  wo.designApprovedRevisionNo = revision.revisionNo;
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "APPROVE", module: "design", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `Design ${revision.revisionNo} approved for ${wo.number}${comments ? ` — ${comments}` : ""}`,
+  });
+
+  announceAsync("WorkOrder.designApproved", wo, { actor, revision: revision.revisionNo });
+  return { workOrder: wo, revision };
+}
+
+/** Approves the BOM attached to this work order, for this work order. */
+export async function approveBom({ workOrder, comments, actor, session }) {
+  const wo = await WorkOrder.findById(workOrder);
+  if (!wo) throw notFound("Work order not found");
+  if (!(wo.components || []).length) {
+    throw conflict(`${wo.number} has no BOM attached — there is nothing to approve.`);
+  }
+
+  wo.bomApprovedAt = nowish();
+  wo.bomApprovedBy = actor?._id;
+  wo.bomApprovalComments = comments;
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "APPROVE", module: "production", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `BOM approved for ${wo.number} — ${(wo.components || []).length} components${comments ? `, ${comments}` : ""}`,
+  });
+
+  return wo;
+}
+
+/**
+ * What is standing between this work order and the floor.
+ *
+ * Returned as sentences rather than a boolean, for the same reason everywhere
+ * else in this system: a greyed-out button teaches nobody anything, and
+ * "the design is attached but nobody has approved it" sends someone to the
+ * right desk.
+ */
+export async function releaseReadiness(workOrderId) {
+  const wo = await WorkOrder.findById(workOrderId)
+    .select("number productionStage engineeringStatus components designPackage designRevision designRevisionNo designApprovedAt designApprovedRevisionNo bomApprovedAt designApprovalRequired")
+    .populate("designRevision", "revisionNo status drawings photos cadFiles")
+    .lean();
+  if (!wo) throw notFound("Work order not found");
+
+  const designNeeded = wo.designApprovalRequired !== false;
+  const revision = wo.designRevision;
+
+  /* Same rule as the material check: a revision approved on the Design
+     Packages screen counts. Requiring the per-work-order stamp meant a work
+     order showing an APPROVED drawing was still refused. */
+  const designApproved = Boolean(wo.designApprovedAt) || revision?.status === "APPROVED";
+
+  const blockers = [
+    !(wo.components || []).length && "No BOM is attached to this work order.",
+    (wo.components || []).length && !wo.bomApprovedAt && "The BOM is attached but has not been approved.",
+    designNeeded && !revision && "No design has been attached.",
+    designNeeded && revision && !allFiles(revision).length && `${revision.revisionNo} has no files on it.`,
+    designNeeded && revision && !designApproved &&
+      `${revision.revisionNo} is ${String(revision.status || "draft").toLowerCase().replace(/_/g, " ")} — it has to be approved before release.`,
+    /* Approved against an older revision. The work order is not wrong, but
+       somebody should say out loud that it is running on a superseded drawing. */
+    designNeeded && wo.designApprovedAt && wo.designApprovedRevisionNo &&
+      wo.designApprovedRevisionNo !== wo.designRevisionNo &&
+      `Approved against ${wo.designApprovedRevisionNo}, but the work order now points at ${wo.designRevisionNo}. Re-approve before releasing.`,
+    ["IN_PRODUCTION", "COMPLETED", "CANCELLED"].includes(wo.productionStage) &&
+      `Already ${wo.productionStage.toLowerCase().replace(/_/g, " ")}.`,
+  ].filter(Boolean);
+
+  return {
+    workOrder: { _id: wo._id, number: wo.number, stage: wo.productionStage },
+    bom: { attached: (wo.components || []).length, approvedAt: wo.bomApprovedAt },
+    design: {
+      required: designNeeded,
+      revisionNo: wo.designRevisionNo,
+      files: allFiles(revision).length,
+      approvedAt: wo.designApprovedAt,
+      revisionStatus: revision?.status,
+      approved: designApproved,
+      approvedRevisionNo: wo.designApprovedRevisionNo,
+    },
+    canRelease: blockers.length === 0,
+    blockers,
+  };
+}
+
+/**
+ * Releases the work order to the floor.
+ *
+ * One action with one gate, rather than a stage that drifts forward because
+ * somebody edited a dropdown. Everything it checks is re-checked here rather
+ * than trusted from the screen — a button can be disabled, a POST cannot.
+ */
+export async function releaseToProduction({ workOrder, notes, actor, session }) {
+  const readiness = await releaseReadiness(workOrder);
+  if (!readiness.canRelease) {
+    throw conflict(
+      `${readiness.workOrder.number} is not ready for the floor:\n  · ${readiness.blockers.join("\n  · ")}`,
+    );
+  }
+
+  const wo = await WorkOrder.findById(workOrder);
+  wo.engineeringStatus = "READY";
+  wo.productionStage = "READY_FOR_PRODUCTION";
+  wo.releasedToProductionAt = nowish();
+  wo.releasedToProductionBy = actor?._id;
+  wo.releaseNotes = notes;
+  await wo.save({ session });
+
+  await recordAudit({
+    action: "RELEASE", module: "production", entityType: "WorkOrder",
+    entityId: wo._id, entityNumber: wo.number, actor,
+    message: `Released to production — BOM and design ${wo.designApprovedRevisionNo || ""} approved${notes ? `. ${notes}` : ""}`,
+  });
+
+  announceAsync("WorkOrder.releasedToProduction", wo, { actor });
+  return wo;
+}
+
+export default {
+  packageFor,
+  linkPackage,
+  attachDesign,
+  designUsage,
+  approveDesign,
+  approveBom,
+  releaseReadiness,
+  releaseToProduction,
+};

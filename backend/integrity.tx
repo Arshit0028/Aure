@@ -1,0 +1,76 @@
+
+MongoDB deployment: standalone — multi-document transactions are NOT available (section 8)
+Server 7.0.17 · connections 54 open, 150 available  ← low: raise the open-files limit (scripts/mongo-start.sh)
+Database factory_erp · 106 collections · checked 11/10/2026, 1:32:14 pm IST
+
+1. Plant access — one collection, the one the runtime reads
+   · runtime reads "user_plant_access": 26 row(s) · strict plant isolation ON
+   ✘ stray "userplantaccesses": 24 row(s) the runtime never reads
+   ✘ 11 user(s) whose plants differ between the two
+   ✘ 1 active user(s) with no plant at runtime — with strict ON they see NO plant data: lal@nemr.in
+
+2. Unique indexes
+   ✔ journalentries {idempotencyKey} where {"idempotencyKey":{"$type":"string"}} — not unique yet; no duplicates, can be added as is (one journal per business event — an invoice or receipt can never post twice)
+   ✔ approvalrequests {entityType, entityId} where {"status":"PENDING"} — not unique yet; no duplicates, can be added as is (one live approval per document — a double submit cannot open two)
+   ✔ boms {item} where {"isDefault":true} — not unique yet; no duplicates, can be added as is (one standard BOM per product)
+   ✔ warehouses {code} — not unique yet; no duplicates, can be added as is (store codes identify stores in imports, stock counts and the gate)
+   ✔ shipments {workOrder} where {"workOrder":{"$type":"objectId"}} — not unique yet; no duplicates, can be added as is (a work order is dispatched once (dispatchFlow must then write workOrder in the insert, not after it))
+
+3. GST — plant GSTINs and the CGST/SGST vs IGST split
+   ✘ NEMR001: Plant setup GSTIN "02ABCDE1234F1Z5" check digit wrong
+   ✘ NILS002: Plant setup GSTIN "GST0002123" not a GSTIN (format)
+   ✘ 02AAGCN9428C1ZP prints on 2 plants: NEMR001 (NEMR), NILS002 (National Industries) — one GSTIN for different legal names is wrong (same legal entity in one state is allowed)
+   · quotations, proformas and sales orders take the supplier state from the one company profile (none set); invoices take it from the plant's GSTIN
+   ✘ quotations: 11 · place of supply not a state code 0 · split wrong 2 · unresolvable 2
+   ·   QT/2026/00014 (NEMR001: INTER stored, INTRA expected), QT/2026/00019 (NEMR001: INTER stored, INTRA expected)
+   ✘ proformas: 2 · place of supply not a state code 0 · split wrong 1 · unresolvable 1
+   ·   PRO/2026/00003 (NEMR001: INTER stored, INTRA expected)
+   ✔ sales orders: 8 · place of supply not a state code 0 · split wrong 0 · unresolvable 8
+   ✔ invoices: 4 · place of supply not a state code 0 · split wrong 0 · unresolvable 0
+
+4. Numbering — per plant (GSTIN), per financial year
+   · plant series counters in use: none — every number comes from the global calendar-year series
+   ✔ salesinvoices: 4 · 1 series · year token ≠ financial year: 0
+   ✔ customerreceipts: 1 · 1 series · year token ≠ financial year: 0
+   ✔ salesorders: 8 · 1 series · year token ≠ financial year: 0
+   ✔ quotations: 11 · 1 series · shared across plants (allowed, not a tax document): QT/2026/… NEMR001 10 + NILS002 1 · year token ≠ financial year: 0
+   ✔ purchaseorders: 5 · 1 series · year token ≠ financial year: 0
+   ✔ grns: 7 · 1 series · year token ≠ financial year: 0
+   ✔ workorders: 6 · 1 series · year token ≠ financial year: 0
+   ✔ journalentries: 10 · 2 series · year token ≠ financial year: 0
+
+5. Stock ledger — production output and dispatch
+   · production entries: 9 (7 posted, 2 draft)
+   ✔ 0 draft entr(ies) with good output on work orders already completed — that output never went into stock
+   ✘ 7 posted final-operation / scrap entr(ies) with no ledger row (the ledger rebuild folded them into opening rows): PE/2026/00003, PE/2026/00010, PE/2026/00011, PE/2026/00012, PE/2026/00013, PE/2026/00014 … +1
+   ✘ 4 work order(s) released quarantine → FG with no transfer rows in the ledger (folded into opening rows by the rebuild): WO/2026/00007 1, WO/2026/00008 1, WO/2026/00009 1, WO/2026/00011 1
+   ✔ 0 work order(s) dispatched / closed (0 units); stock-out rows from dispatch or invoicing: 0
+   · rebuilt ledger rows (10 Oct): 5 adjustment, 2061 opening, 103 receipt, 554 production_consume
+
+6. Status drift — stored status against the facts
+   ✔ work orders: 6 · contradictions 0
+   ✘ sales orders: 8 · contradictions 4: SO/2026/00015: billing NOT_BILLED → BILLED, SO/2026/00011: billing NOT_BILLED → BILLED, SO/2026/00012: billing NOT_BILLED → BILLED, SO/2026/00014: billing NOT_BILLED → BILLED
+   ✘ 4 sales-order line(s) whose stored invoiced quantity ≠ what posted invoices bill
+   ✘ sales jobs: 14 · behind / ahead of their work orders 6: JOB/2026/00007: ENGINEERING_PENDING while its work orders are at dispatch, JOB/2026/00008: ENGINEERING_PENDING while its work orders are at dispatch, JOB/2026/00009: ENGINEERING_PENDING while its work orders are at dispatch, JOB/2026/00010: ENGINEERING_PENDING while its work orders are at production, JOB/2026/00011: ENGINEERING_PENDING while its work orders are at dispatch … +1
+
+7. Collections no model reads
+   ✘ 1: userplantaccesses (24) — written by hand-typed names, read by nothing
+
+8. Crash atomicity — standalone: a crash or dropped connection mid-operation leaves half a write
+   ✔ 0 stock balance(s) that no longer equal the ledger
+   ✔ 0 receipt(s) half-posted (still draft, but money already applied)
+   ✔ 0 invoice(s) in the books (journal posted) but draft / cancelled on screen
+   ✔ 0 invoice(s) left with a posting error
+   ✔ 0 material issue(s) written twice
+   · Not fixable in code while the server is standalone: run MongoDB as a single-node replica set (mongod --replSet rs0; rs.initiate(); ?replicaSet=rs0 in MONGO_URI).
+
+Rows touched by each fix
+   1  plant-access collections                         25
+   2  unique indexes (blocking duplicates)             0
+   3  GSTIN + GST split                                6
+   4  numbered the old way (history kept as issued)    0
+   5  production / dispatch to the ledger              11
+   6  status drift                                     14
+   7  stray collections (rows)                         24
+   8  half-finished writes                             0
+

@@ -1,0 +1,315 @@
+import { loadLetterhead } from '../companySettings.js';
+import { pickPlant } from '../plantDocuments.js';
+import mongoose from 'mongoose';
+import { renderCommercialDocument, wordsFor } from './commercialDocument.js';
+import { renderNemrQuotation } from './nemrQuotation.js';
+import { quotationContent } from './quotationContent.js';
+import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
+import { readWorkbook, mergePdfAnnexures } from './annexureMerge.js';
+
+/**
+ * Sales documents — quotation, proforma, sales order, invoice.
+ *
+ * REBUILT on 29 Sep 2026 after the original was deleted by a folder replace.
+ * Exports are identical to the file it replaces, so every importer works
+ * unchanged:
+ *
+ *   renderSalesPdf({ kind, doc, watermark, ... }) → Promise<Buffer>
+ *       (the buffer also carries a non-enumerable `pageCount`)
+ *   amountInWords(amount, currency = 'INR') → string
+ *
+ * If the NEMR cover page / Annexure A–C layout you built after 28 Aug is
+ * recovered (VS Code local history, Time Machine), put that file back over
+ * this one — it is the more complete renderer. This one draws on the shared
+ * letterhead, so Company Settings (logo, header, footer, accent) applies here.
+ *
+ * ── The "0" leak is fixed at the source ───────────────────────────────────
+ * Every free-text field goes through hasText(), so a field holding the number
+ * zero prints nothing rather than "0" (the Special Notes / Technical
+ * Specifications bug on the earlier quotation).
+ */
+
+const hasText = (v) => v != null && String(v).trim() !== '' && String(v).trim() !== '0';
+const text = (v) => (hasText(v) ? String(v).trim() : '');
+
+const TITLES = {
+  QUOTATION: 'QUOTATION',
+  PROFORMA: 'PROFORMA INVOICE',
+  PROFORMA_INVOICE: 'PROFORMA INVOICE',
+  ORDER: 'SALES ORDER',
+  SALES_ORDER: 'SALES ORDER',
+  INVOICE: 'INVOICE',
+  SALES_INVOICE: 'INVOICE',
+};
+
+const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : null);
+
+function addressLines(a) {
+  if (!a) return [];
+  if (typeof a === 'string') return a.split(/\n/).map((s) => s.trim()).filter(Boolean);
+  return [
+    [a.line1 || a.street, a.line2].filter(Boolean).join(', '),
+    [a.city, a.district, a.state, a.pincode || a.pin].filter(Boolean).join(', '),
+  ].filter(Boolean);
+}
+
+function customerParty(c = {}, heading, which = 'billing') {
+  const addr = which === 'shipping' ? c.shippingAddress || c.billingAddress || c.address : c.billingAddress || c.address;
+  return {
+    heading,
+    name: c.name || c.companyName,
+    lines: addressLines(addr),
+    gstin: c.gstin,
+    stateCode: c.stateCode || (c.gstin ? String(c.gstin).slice(0, 2) : null),
+    contact: [c.contactPerson, c.phone, c.email].filter(Boolean).join('  |  '),
+  };
+}
+
+/** Terms from whatever shape the document carries them in. */
+function termsOf(doc) {
+  const clauses = [];
+  const push = (heading, body) => { if (hasText(body)) clauses.push({ heading, text: String(body).trim() }); };
+
+  push('Price basis', doc.priceBasis);
+  push('Payment', doc.paymentTerms);
+  push('Delivery', doc.deliveryTerms || doc.deliveryPeriod);
+  push('Freight', doc.freightTerms);
+  push('Warranty', doc.warrantyTerms || doc.warranty);
+  push('Validity', doc.validityTerms);
+
+  const src = doc.termsSnapshot?.clauses || doc.terms?.clauses || (Array.isArray(doc.terms) ? doc.terms : null);
+  for (const t of src || []) {
+    if (typeof t === 'string') push(undefined, t);
+    else push(t.heading || t.title, t.text ?? t.body ?? t.content);
+  }
+  if (!clauses.length && hasText(doc.terms) && typeof doc.terms === 'string') push(undefined, doc.terms);
+
+  return clauses.length ? { title: doc.termsSnapshot?.title || doc.terms?.title || 'Terms and conditions', clauses } : null;
+}
+
+function linesOf(doc) {
+  return (doc.lines || doc.items || []).map((l) => {
+    const item = l.item && typeof l.item === 'object' ? l.item : {};
+    const qty = Number(l.quantity ?? l.qty) || 0;
+    const rate = Number(l.rate ?? l.unitPrice) || 0;
+    const discountPct = Number(l.discountPercent ?? l.discountPct) || 0;
+    const taxable = l.taxableValue ?? l.amount ?? qty * rate * (1 - discountPct / 100);
+    return {
+      description: text(l.description) || item.name || '—',
+      sku: item.sku,
+      detail: text(l.specifications) || text(l.remarks),
+      hsn: l.hsnCode || l.hsnSac || item.hsnCode || item.hsnSac,
+      qty,
+      uom: (l.uom && typeof l.uom === 'object' ? l.uom.code : l.uom) || item.uom || '',
+      rate,
+      discountPct,
+      taxRate: Number(l.taxRate) || 0,
+      amount: Number(l.lineTotal ?? l.total ?? taxable) || 0,
+    };
+  });
+}
+
+/* -------------------------------------------------------------------------- *
+ * Quotation — the NEMR layout, with attached annexures merged in
+ * -------------------------------------------------------------------------- */
+
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const oneLine = (a) => (a ? addressLines(a).join(', ') : '');
+
+/** Attached PDFs / workbooks for a quotation, in order. Raw read: rendering is a system action. */
+async function attachedAnnexures(quotationId) {
+  const M = mongoose.models.QuotationAnnexure;
+  if (!M || !quotationId) return [];
+  return M.find({ quotation: quotationId, detachedAt: null }).sort({ order: 1, createdAt: 1 })
+    .setOptions({ skipPlantScope: true }).lean();
+}
+
+async function quotationView(doc, lh) {
+  const c = doc.customer && typeof doc.customer === 'object' ? doc.customer : {};
+  const owner = (doc.owner && typeof doc.owner === 'object' && doc.owner) || (doc.salesRep && typeof doc.salesRep === 'object' && doc.salesRep)
+    || (doc.createdBy && typeof doc.createdBy === 'object' && doc.createdBy) || {};
+  const lines = linesOf(doc);
+
+  /* Annexure C: the document's own specification text, then each line's
+     specification and spec sheet — whatever exists. Nothing → no page. */
+  const technical = [];
+  if (hasText(doc.technicalSpecifications || doc.technicalSpecs || doc.specifications)) {
+    technical.push({ text: text(doc.technicalSpecifications || doc.technicalSpecs || doc.specifications) });
+  }
+  for (const l of doc.lines || doc.items || []) {
+    const rows = (l.specSheet || []).filter((r) => hasText(r?.label) && hasText(r?.value)).map((r) => [r.label, r.value]);
+    const t = text(l.specifications);
+    if (rows.length || t) technical.push({ title: text(l.productName) || l.item?.name || text(l.description), text: t, rows });
+  }
+
+  const files = await attachedAnnexures(doc._id);
+  const annexures = [{ key: 'commercials', title: 'Commercial offer' }];
+  const termsList = termsOf(doc)?.clauses || [];
+  if (termsList.length || hasText(doc.specialNotes) || hasText(doc.notes)) annexures.push({ key: 'terms', title: 'Terms & conditions' });
+  if (technical.length) annexures.push({ key: 'technical', title: 'Technical / product specifications' });
+  const sheetAnnexures = [];
+  const pdfAnnexures = [];
+  for (const f of files) {
+    const entry = { key: String(f._id), title: f.title };
+    annexures.push(entry);
+    if (f.kind === 'xlsx') sheetAnnexures.push({ entry, sheets: await readWorkbook(f.data.buffer ? Buffer.from(f.data.buffer) : f.data) });
+    else pdfAnnexures.push({ entry, data: f.data.buffer ? Buffer.from(f.data.buffer) : f.data });
+  }
+  annexures.forEach((a, i) => { a.letter = LETTERS[i] || String(i + 1); });
+  for (const s of sheetAnnexures) Object.assign(s.entry, { kind: 'sheet', sheets: s.sheets });
+
+  const intraTax = Number(doc.cgstTotal) > 0 || Number(doc.sgstTotal) > 0;
+  const fmtD = (d) => (d ? new Date(d).toISOString().slice(0, 10) : null);
+  const view = {
+    title: 'QUOTATION',
+    refLabel: 'QUOTATION',
+    number: doc.number,
+    date: fmtD(doc.date || doc.createdAt),
+    validUntil: fmtD(doc.validUntil),
+    currency: doc.currency && doc.currency !== 'INR' ? doc.currency : 'INR',
+    logo: lh.logo,
+    signature: lh.settings.showSignature !== false ? lh.signature : null,
+    company: {
+      name: lh.company.legalName,
+      tagline: lh.company.tagline || lh.company.tradeName || '',
+      gstin: lh.settings.showGstin !== false ? lh.company.gstin : null,
+      address: [oneLine(lh.company.address), lh.company.address?.country].filter(Boolean).join(', '),
+      signatory: lh.company.signatoryName,
+      signatoryDesignation: lh.company.signatoryDesignation,
+    },
+    customer: {
+      name: c.name ? `M/s. ${c.name}` : '',
+      address: oneLine(c.billingAddress || c.address),
+      attention: doc.kindAttention || doc.attention || doc.contactPerson || doc.contactName || c.contactPerson,
+      email: doc.contactEmail || c.email,
+      phone: doc.contactPhone || c.phone || c.mobile,
+      gstin: c.gstin,
+    },
+    rep: { name: owner.name, email: owner.email, phone: owner.phone || owner.mobile },
+    lines: lines.map((l, i) => {
+      const src = (doc.lines || doc.items || [])[i] || {};
+      return {
+        title: text(src.productName) || l.description,
+        description: [text(src.productName) && l.description !== text(src.productName) ? l.description : null, l.detail].filter(Boolean).join('\n'),
+        qtyText: `${l.qty} ${String(l.uom || 'Nos').replace(/^NOS$/i, 'Nos')}`,
+        rate: l.rate,
+        amount: Number(src.taxableValue ?? (l.qty * l.rate * (1 - (l.discountPct || 0) / 100))) || 0,
+      };
+    }),
+    totals: {
+      taxable: Number(doc.taxableValue ?? doc.subTotal) || 0,
+      cgst: intraTax ? Number(doc.cgstTotal) || 0 : 0,
+      sgst: intraTax ? Number(doc.sgstTotal) || 0 : 0,
+      igst: Number(doc.igstTotal) || 0,
+      freight: Number(doc.freight ?? doc.freightCharges) || 0,
+      roundOff: Number(doc.roundOff) || 0,
+      grand: Number(doc.grandTotal) || 0,
+      amountInWords: wordsFor(doc.grandTotal, doc.currency || 'INR'),
+    },
+    terms: termsList.map((t) => ({ heading: t.heading || '', text: t.text })),
+    notes: [text(doc.specialNotes), text(doc.notes)].filter(Boolean).join('\n\n'),
+    technical,
+    annexures,
+    content: quotationContent(lh.quotationContent),
+  };
+  /* Every text that reaches the page is filled from this quotation's plant. */
+  const vals = placeholderValues(lh, doc);
+  const fill = (t) => fillPlaceholders(t, vals);
+  const fillAll = (x) => (Array.isArray(x) ? x.map(fill) : typeof x === 'string' ? fill(x) : x);
+  view.content = Object.fromEntries(Object.entries(view.content).map(([k, v]) => [k, fillAll(v)]));
+  view.terms = view.terms.map((t) => ({ heading: fill(t.heading), text: fill(t.text) }));
+  view.notes = fill(view.notes);
+  view.technical = view.technical.map((b) => ({ ...b, text: fill(b.text) }));
+  return { view, pdfAnnexures };
+}
+
+export async function renderQuotationPdf(doc, lh) {
+  const { view, pdfAnnexures } = await quotationView(doc, lh);
+  /* Attached PDF pages are numbered with the rest, so count them first. */
+  const { inspectPdf } = await import('./annexureMerge.js');
+  let extra = 0;
+  for (const p of pdfAnnexures) extra += await inspectPdf(p.data);
+  const { buffer, closingIndex } = await renderNemrQuotation(view, { insertPages: extra });
+  const merged = await mergePdfAnnexures(buffer, closingIndex, pdfAnnexures.map((p) => ({ letter: p.entry.letter, title: p.entry.title, data: p.data })), { ref: `QUOTATION ${view.number}` });
+  /* Callers that store a page count read it off the buffer, as before. */
+  const { inspectPdf: count } = await import('./annexureMerge.js');
+  Object.defineProperty(merged, 'pageCount', { value: await count(merged), enumerable: false });
+  return merged;
+}
+
+export function amountInWords(amount, currency = 'INR') {
+  return wordsFor(amount, currency);
+}
+
+export async function renderSalesPdf({ kind = 'QUOTATION', doc, watermark, profile: _ignoredProfile } = {}) {
+  if (!doc) throw new Error('renderSalesPdf needs a document.');
+  /* Only the document's own plant may head it. */
+  const lh = await loadLetterhead({
+    plant: pickPlant(doc.plant, doc.salesOrder?.plant, doc.quotation?.plant, doc.owner?.plant),
+    documentLabel: doc.number,
+  });
+  const k = String(kind).toUpperCase();
+  /* Quotations: the NEMR layout with attached annexures merged in. A draft
+     watermark is not applied to this layout — drafts are not sent. */
+  if (k === 'QUOTATION' && process.env.QUOTATION_LAYOUT !== 'classic') {
+    const buf = await renderQuotationPdf(doc, lh);
+    return buf;
+  }
+  const title = lh.settings.titles?.[k] || TITLES[k] || k.replace(/_/g, ' ');
+  const customer = doc.customer && typeof doc.customer === 'object' ? doc.customer : {};
+
+  const revision = doc.revisionNo ?? doc.revision;
+  const meta = [
+    [`${title.toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase())} no.`, doc.number],
+    ['Date', fmtDate(doc.date || doc.createdAt)],
+    k === 'QUOTATION' ? ['Valid until', fmtDate(doc.validUntil)] : ['Due date', fmtDate(doc.dueDate || doc.validUntil)],
+    revision ? ['Revision', `R${revision}`] : null,
+    doc.customerPoNumber ? ['Customer PO no.', doc.customerPoNumber] : null,
+    doc.customerPoDate ? ['PO date', fmtDate(doc.customerPoDate)] : null,
+    doc.enquiryRef || doc.reference ? ['Your reference', doc.enquiryRef || doc.reference] : null,
+    doc.placeOfSupply ? ['Place of supply', doc.placeOfSupply] : null,
+    doc.owner?.name ? ['Contact', [doc.owner.name, doc.owner.phone].filter(Boolean).join(' · ')] : null,
+    k.startsWith('PROFORMA') && Number(doc.advancePercent) ? ['Advance', `${doc.advancePercent}%${doc.advanceAmount ? ` (${Number(doc.advanceAmount).toLocaleString('en-IN')})` : ''}`] : null,
+  ].filter(Boolean);
+
+  const intra = Number(doc.cgstTotal) > 0 || Number(doc.sgstTotal) > 0;
+  const totals = [
+    ['Sub-total', doc.subTotal],
+    ['Discount', doc.discountTotal ? -Math.abs(doc.discountTotal) : 0],
+    ['Taxable value', doc.taxableValue],
+    ...(intra ? [['CGST', doc.cgstTotal], ['SGST', doc.sgstTotal]] : [['IGST', doc.igstTotal]]),
+    ...(!doc.cgstTotal && !doc.sgstTotal && !doc.igstTotal ? [['Tax', doc.taxTotal]] : []),
+    ['Freight', doc.freight ?? doc.freightCharges],
+    ['Packing', doc.packing ?? doc.packingCharges],
+    ['Other charges', doc.otherCharges],
+    ['Round off', doc.roundOff],
+  ];
+
+  const bank = doc.bankAccount && typeof doc.bankAccount === 'object' ? doc.bankAccount : lh.company.bank;
+  const showBank = k.startsWith('PROFORMA') || k.includes('INVOICE');
+
+  const notes = [text(doc.notes), text(doc.specialNotes)].filter(Boolean).join('\n\n');
+
+  const wm = watermark === true ? 'DRAFT' : (typeof watermark === 'string' && watermark.trim()) || null;
+
+  return renderCommercialDocument(lh, {
+    title,
+    number: doc.number,
+    meta,
+    parties: [
+      customerParty(customer, k === 'QUOTATION' ? 'Quoted to' : 'Billed to'),
+      customer.shippingAddress ? customerParty(customer, 'Ship to', 'shipping') : null,
+    ],
+    lines: linesOf(doc),
+    totals,
+    grandTotal: doc.grandTotal,
+    currency: doc.currency || 'INR',
+    notes,
+    terms: termsOf(doc),
+    bank: showBank ? bank : null,
+    signatory: {},
+    watermark: wm,
+  });
+}
+
+export default { renderSalesPdf, renderQuotationPdf, amountInWords };

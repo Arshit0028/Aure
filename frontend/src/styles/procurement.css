@@ -1,0 +1,52 @@
+/* Procure-to-pay panels (components/ProcurementPanels.jsx). Amber = material, rose = rejected/hold, emerald = done. */
+.p2p-card { margin-top: 16px; }
+.p2p-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.p2p-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.p2p-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.p2p-grow { flex: 1; min-width: 180px; }
+.p2p-scroll { overflow-x: auto; }
+.p2p-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.p2p-table th, .p2p-table td { padding: 6px 8px; border-bottom: 1px solid var(--line, #e2e8f0); text-align: left; vertical-align: top; }
+.p2p-table th { font-weight: 600; color: var(--muted, #475569); white-space: nowrap; }
+.p2p-table .r { text-align: right; }
+.p2p-mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.p2p-muted { color: var(--muted, #64748b); font-size: 12px; }
+.p2p-bad { color: var(--rose-600, #e11d48); }
+.p2p-warn { color: var(--amber-700, #b45309); }
+.p2p-num { width: 90px; text-align: right; font: inherit; padding: 4px 6px; border: 1px solid var(--line, #cbd5e1); border-radius: 6px; }
+.p2p-table input:not(.p2p-num), .p2p-row input, .p2p-field input, .p2p-field select, .p2p-field textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--line, #cbd5e1); border-radius: 8px; background: var(--surface, #fff); }
+.p2p-money { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin: 14px 0 6px; }
+.p2p-money div { padding: 8px 10px; border-radius: 8px; background: var(--surface-2, #f8fafc); }
+.p2p-money dt { font-size: 12px; color: var(--muted, #64748b); }
+.p2p-money dd { margin: 2px 0 0; font-family: "IBM Plex Mono", ui-monospace, monospace; font-weight: 600; }
+.p2p-check { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--emerald-700, #047857); }
+.p2p-check.p2p-bad { color: var(--rose-600, #e11d48); }
+.p2p-box { margin-top: 12px; padding: 12px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; background: var(--surface-2, #f8fafc); }
+.p2p-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin-top: 8px; }
+.p2p-field > span { color: var(--muted, #475569); }
+.p2p-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 0 12px; margin-bottom: 8px; }
+.p2p-check-row { display: flex; gap: 8px; align-items: center; font-size: 13px; margin-top: 6px; }
+.p2p-chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--surface-2, #f1f5f9); white-space: nowrap; }
+.p2p-chip--ok { background: var(--emerald-100, #d1fae5); color: var(--emerald-800, #065f46); }
+.p2p-chip--warn { background: var(--amber-100, #fef3c7); color: var(--amber-800, #92400e); }
+.p2p-chip--bad { background: var(--rose-100, #ffe4e6); color: var(--rose-800, #9f1239); }
+.p2p-chip--info { background: var(--cyan-100, #cffafe); color: var(--cyan-800, #155e75); }
+.p2p-chip--muted { color: var(--muted, #64748b); }
+.p2p-msg { margin-top: 10px; padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+.p2p-msg--ok { background: var(--emerald-50, #ecfdf5); color: var(--emerald-800, #065f46); }
+.p2p-msg--bad { background: var(--rose-50, #fff1f2); color: var(--rose-800, #9f1239); }
+.p2p-result { margin-top: 10px; padding: 10px 12px; border-radius: 8px; font-size: 13px; }
+.p2p-result--ok { background: var(--emerald-50, #ecfdf5); }
+.p2p-result--hold { background: var(--amber-50, #fffbeb); }
+.p2p-result ul, .p2p-ex { margin: 6px 0; padding-left: 18px; font-size: 12px; }
+.p2p-journal { margin-top: 8px; }
+.p2p-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.p2p-item { padding: 10px 12px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; margin-top: 8px; }
+.p2p-item__head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.p2p-sub { font-size: 13px; margin: 16px 0 4px; color: var(--muted, #475569); }
+.p2p-trail { margin-top: 12px; font-size: 12px; }
+.p2p-trail summary { cursor: pointer; color: var(--muted, #475569); }
+
+.p2p-list { margin: 6px 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13px; }
+.p2p-bad { color: #b91c1c; font-weight: 600; }
+.p2p-row { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-left: 6px; }

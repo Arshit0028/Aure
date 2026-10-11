@@ -1,0 +1,701 @@
+import { useEffect, useMemo, useState } from "react";
+import NotificationBell from "./NotificationBell.jsx";
+import PlantSwitcher from "./PlantSwitcher.jsx";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  Search,
+  Menu,
+  X,
+  LogOut,
+  Sun,
+  Moon,
+  ChevronLeft,
+  Lock,
+} from "lucide-react";
+import { useAuth } from "../context/AuthContext.jsx";
+import { cn } from "../lib/cn.js";
+import { Button, Kbd, springLayout, springSnappy } from "./ui.jsx";
+import {
+  MODULES,
+  HUE,
+  flatNav,
+  moduleFor,
+  visibleModules,
+} from "../config/modules.jsx";
+
+/**
+ * The shell: a module rail, a module sidebar, and the page.
+ *
+ * Replaces AppShell, which put all forty-three links in one scrolling column.
+ * That worked as an index and failed as a workspace — a storekeeper scrolled
+ * past leads, journals and approval policies to reach stock on hand, every
+ * single time.
+ *
+ * Two levels now. The far-left rail is modules only: always visible, so
+ * switching desks is one click and your position is never ambiguous. Beside it,
+ * the screens for the module you are in — six or eight, never scrolling.
+ *
+ * Switching modules navigates to that module's home screen rather than opening
+ * a submenu in place. A rail that only reveals things is a rail you have to
+ * click twice, and the first click tells you nothing.
+ */
+
+/* --- Theme (unchanged behaviour, kept here so the shell owns its own chrome) -- */
+export function useTheme() {
+  const [theme, setTheme] = useState(() => {
+    if (typeof window === "undefined") return "light";
+    return (
+      window.localStorage?.getItem("erp-theme") ||
+      (window.matchMedia?.("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light")
+    );
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage?.setItem("erp-theme", theme);
+    } catch {
+      /* storage blocked */
+    }
+  }, [theme]);
+
+  return {
+    theme,
+    setTheme,
+    toggle: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
+  };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Module rail
+ * -------------------------------------------------------------------------- */
+
+function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose }) {
+  const navigate = useNavigate();
+
+  const initials = (user?.name || "User")
+    .split(" ")
+    .map((w) => w[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+
+  /* One number per module so the rail can say "something needs you in Purchase"
+     without the user opening it. Only counts that already exist are wired —
+     inventing a badge that never populates trains people to ignore all of them. */
+  const badgeFor = (m) => {
+    if (m.id === "overview") return counts?.approvals;
+    if (m.id === "store") return counts?.lowStock;
+    if (m.id === "production") return counts?.workOrders;
+    return undefined;
+  };
+
+  return (
+    <div className="flex h-full w-16 shrink-0 flex-col items-center gap-1 bg-rail py-3">
+      <button
+        onClick={() => navigate("/")}
+        aria-label="Factory ERP home"
+        className="mb-2 grid size-9 shrink-0 place-items-center rounded-[11px] bg-hero font-display text-[13px] font-extrabold text-white shadow-iris"
+      >
+        FE
+      </button>
+
+      <nav className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto [scrollbar-width:none]">
+        {modules.map((m) => {
+          const Icon = m.icon;
+          const active = m.id === activeId;
+          const hue = HUE[m.hue] || HUE.iris;
+          const badge = badgeFor(m);
+
+          return (
+            <button
+              key={m.id}
+              onClick={() => {
+                navigate(m.home);
+                onClose?.();
+              }}
+              title={`${m.label} — ${m.caption}`}
+              aria-current={active ? "page" : undefined}
+              className={cn(
+                "group relative grid size-11 shrink-0 place-items-center rounded-xl transition-colors",
+                active
+                  ? "text-white"
+                  : "text-white/58 hover:bg-white/8 hover:text-white",
+              )}
+            >
+              {active && (
+                <motion.span
+                  layoutId="module-active"
+                  transition={springLayout}
+                  className={cn(
+                    "absolute inset-0 rounded-xl bg-gradient-to-br to-transparent",
+                    hue.from,
+                    hue.ring,
+                  )}
+                />
+              )}
+              <Icon className="relative size-[18px]" />
+
+              {badge > 0 && (
+                <span
+                  className={cn(
+                    "absolute right-1 top-1 grid size-4 place-items-center rounded-full font-mono text-[9px] font-bold",
+                    m.id === "store"
+                      ? "bg-rose-500 text-white"
+                      : "bg-amber-500 text-ink-900",
+                  )}
+                >
+                  {badge > 9 ? "9+" : badge}
+                </span>
+              )}
+
+              {/* Label on hover — the rail is icon-only, and an unlabelled icon
+                  grid is a memory test. */}
+              <span className="pointer-events-none absolute left-full z-50 ml-2 hidden whitespace-nowrap rounded-md bg-ink-900 px-2 py-1 text-[11px] font-medium text-white shadow-md group-hover:block">
+                {m.label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="mt-1 flex shrink-0 flex-col items-center gap-1 border-t border-white/8 pt-3">
+        <span
+          title={user?.name}
+          className="grid size-8 place-items-center rounded-full bg-hero text-[11px] font-bold text-white"
+        >
+          {initials}
+        </span>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={onSignOut}
+          aria-label="Sign out"
+          className="text-white/55 hover:bg-white/10 hover:text-white"
+        >
+          <LogOut />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- *
+ * Module sidebar
+ * -------------------------------------------------------------------------- */
+
+function SideLink({ item, counts, hue, onNavigate }) {
+  const Icon = item.icon;
+  const count = item.badge ? counts?.[item.badge] : undefined;
+
+  return (
+    <NavLink
+      to={item.to}
+      end={item.end}
+      onClick={onNavigate}
+      className={({ isActive }) =>
+        cn(
+          "group relative flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors",
+          isActive
+            ? cn("font-semibold", hue.soft, hue.text)
+            : "font-medium text-secondary hover:bg-ink-50 hover:text-primary",
+        )
+      }
+    >
+      <Icon className="size-4 shrink-0 opacity-80" />
+      <span className="truncate">{item.label}</span>
+      {count > 0 && (
+        <span
+          className={cn(
+            "ml-auto grid h-4.5 min-w-5 place-items-center rounded-full px-1.5 font-mono text-[10.5px] font-semibold",
+            item.tone === "risk"
+              ? "bg-rose-500 text-white"
+              : item.tone === "warn"
+                ? "bg-amber-500 text-ink-900"
+                : "bg-ink-100 text-secondary",
+          )}
+        >
+          {count}
+        </span>
+      )}
+    </NavLink>
+  );
+}
+
+function ModuleSidebar({ module, counts, onNavigate }) {
+  const hue = HUE[module.hue] || HUE.iris;
+
+  return (
+    <div className="flex h-full w-56 shrink-0 flex-col border-r border-line surface">
+      <div className="px-3.5 pb-3 pt-4">
+        <div className="flex items-center gap-2">
+          <span className={cn("size-2 rounded-full", hue.dot)} />
+          <span className="font-display text-[15px] font-bold text-primary">
+            {module.label}
+          </span>
+        </div>
+        <p className="mt-0.5 pl-4 text-[11.5px] leading-snug text-tertiary">
+          {module.caption}
+        </p>
+      </div>
+
+      <nav className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-2.5 pb-4 [scrollbar-width:thin]">
+        {module.sections.map((section, i) => (
+          <div key={section.label || i}>
+            {section.label && (
+              <div className="px-2.5 pb-1 font-display text-[10px] font-bold uppercase tracking-[0.13em] text-tertiary">
+                {section.label}
+              </div>
+            )}
+            <div className="space-y-0.5">
+              {section.items.map((item) => (
+                <SideLink
+                  key={item.to}
+                  item={item}
+                  counts={counts}
+                  hue={hue}
+                  onNavigate={onNavigate}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- *
+ * Topbar
+ * -------------------------------------------------------------------------- */
+
+function Topbar({
+  crumbs,
+  onMenu,
+  onCommand,
+  theme,
+  onToggleTheme,
+  canGoBack,
+}) {
+  const navigate = useNavigate();
+
+  return (
+    <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-line bg-[color-mix(in_srgb,var(--canvas)_76%,transparent)] px-4 backdrop-blur-xl lg:px-6">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onClick={onMenu}
+        aria-label="Open navigation"
+        className="lg:hidden"
+      >
+        <Menu />
+      </Button>
+
+      {canGoBack && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => navigate(-1)}
+          aria-label="Back"
+          className="hidden sm:inline-flex"
+        >
+          <ChevronLeft />
+        </Button>
+      )}
+
+      <nav className="hidden items-center gap-1.5 text-xs text-secondary sm:flex">
+        {crumbs.map((c, i) => (
+          <span key={c} className="flex items-center gap-1.5">
+            {i > 0 && <span className="text-tertiary">/</span>}
+            <span
+              className={
+                i === crumbs.length - 1
+                  ? "font-semibold text-primary"
+                  : undefined
+              }
+            >
+              {c}
+            </span>
+          </span>
+        ))}
+      </nav>
+
+      <div className="flex-1" />
+
+      {/* The working plant: every screen below shows only this plant's records. */}
+      <PlantSwitcher />
+
+      <button
+        onClick={onCommand}
+        className={cn(
+          "group flex h-9 items-center gap-2 rounded-lg border border-line-strong surface px-3 text-[13px] text-secondary",
+          "transition-colors hover:border-iris-200 hover:bg-iris-50 hover:text-iris-700",
+        )}
+      >
+        <Search className="size-3.5" />
+        <span className="hidden sm:inline">Jump to…</span>
+        <Kbd className="ml-2 hidden sm:inline-flex">⌘K</Kbd>
+      </button>
+
+      {/* One bell for every module. In-app notifications used to be a Sales
+          feature; now every desk writes here and each person reads only their
+          own rows. */}
+      <NotificationBell />
+
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={onToggleTheme}
+        aria-label="Toggle theme"
+      >
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.span
+            key={theme}
+            initial={{ opacity: 0, rotate: -40, scale: 0.7 }}
+            animate={{ opacity: 1, rotate: 0, scale: 1 }}
+            exit={{ opacity: 0, rotate: 40, scale: 0.7 }}
+            transition={springSnappy}
+            className="grid place-items-center"
+          >
+            {theme === "dark" ? (
+              <Sun className="size-4" />
+            ) : (
+              <Moon className="size-4" />
+            )}
+          </motion.span>
+        </AnimatePresence>
+      </Button>
+    </header>
+  );
+}
+
+/* -------------------------------------------------------------------------- *
+ * Command palette
+ * -------------------------------------------------------------------------- */
+
+function CommandPalette({ open, onClose, items }) {
+  const navigate = useNavigate();
+  const [q, setQ] = useState("");
+  const [active, setActive] = useState(0);
+
+  const results = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    if (!needle) return items.slice(0, 8);
+    return items
+      .filter((i) => `${i.label} ${i.module}`.toLowerCase().includes(needle))
+      .slice(0, 10);
+  }, [q, items]);
+
+  useEffect(() => {
+    setActive(0);
+  }, [q]);
+  useEffect(() => {
+    if (!open) setQ("");
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActive((a) => Math.min(a + 1, results.length - 1));
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActive((a) => Math.max(a - 1, 0));
+      }
+      if (e.key === "Enter" && results[active]) {
+        navigate(results[active].to);
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, results, active, navigate, onClose]);
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <>
+          <motion.div
+            onClick={onClose}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            className="fixed inset-0 z-60 bg-ink-950/45 backdrop-blur-[3px]"
+          />
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            initial={{ opacity: 0, scale: 0.98, y: -6, x: "-50%" }}
+            animate={{ opacity: 1, scale: 1, y: 0, x: "-50%" }}
+            exit={{ opacity: 0, scale: 0.99, y: -4, x: "-50%" }}
+            transition={springSnappy}
+            className="fixed left-1/2 top-[14vh] z-61 w-[min(640px,92vw)] overflow-hidden rounded-2xl border border-line surface shadow-lg"
+          >
+            <input
+              autoFocus
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Jump to a screen…"
+              className="h-13 w-full border-b border-line bg-transparent px-4.5 text-[15px] text-primary placeholder:text-tertiary focus:outline-none"
+            />
+            <div className="max-h-[46vh] overflow-y-auto p-1.5">
+              {results.length === 0 && (
+                <div className="px-3.5 py-8 text-center text-[13px] text-secondary">
+                  Nothing matches “{q}”.
+                </div>
+              )}
+              {results.map((r, i) => {
+                const Icon = r.icon;
+                return (
+                  <button
+                    key={r.to}
+                    onMouseEnter={() => setActive(i)}
+                    onClick={() => {
+                      navigate(r.to);
+                      onClose();
+                    }}
+                    className={cn(
+                      "flex h-10 w-full items-center gap-2.5 rounded-lg px-3 text-left text-[13px] transition-colors",
+                      i === active
+                        ? "bg-iris-50 font-medium text-iris-700"
+                        : "text-primary",
+                    )}
+                  >
+                    <Icon className="size-4 shrink-0 opacity-70" />
+                    <span>{r.label}</span>
+                    <span className="ml-auto font-mono text-[10.5px] uppercase tracking-wide text-tertiary">
+                      {r.module}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </motion.div>
+        </>
+      )}
+    </AnimatePresence>
+  );
+}
+
+/* -------------------------------------------------------------------------- *
+ * Shell
+ * -------------------------------------------------------------------------- */
+
+/*
+ * Re-exported so `import { MODULES, HUE } from '.../ModuleShell.jsx'` resolves.
+ *
+ * The config lives in `config/modules.jsx` and that is the import to write. But
+ * an editor offering to auto-import `HUE` finds it here first — this file uses
+ * it, `config/modules.jsx` only declares it — and silently rewrites the path.
+ * The result builds in the IDE and dies in Vite with "does not provide an
+ * export named 'HUE'", which reads like a bundler fault rather than a bad
+ * import. One line here makes the wrong guess correct instead of fatal.
+ */
+export {
+  MODULES,
+  HUE,
+  flatNav,
+  moduleFor,
+  visibleModules,
+} from "../config/modules.jsx";
+
+function NotYours({ module, home }) {
+  return (
+    <div className="mx-auto max-w-lg px-6 py-20 text-center">
+      <div className="mb-3 inline-grid size-11 place-items-center rounded-xl bg-ink-100 text-secondary">
+        <Lock className="size-5" />
+      </div>
+      <h1 className="font-display text-lg font-bold text-primary">
+        {module.label} is not part of your access
+      </h1>
+      <p className="mt-2 text-[13.5px] leading-relaxed text-secondary">
+        Your role does not cover this area of the plant, so it is not on your
+        sidebar. If you need it, an administrator can grant the permission on
+        the Roles screen — nothing here is hidden permanently.
+      </p>
+      <NavLink
+        to={home}
+        className="mt-5 inline-flex h-9 items-center rounded-lg bg-hero px-4 text-[13px] font-semibold text-white"
+      >
+        Back to where you work
+      </NavLink>
+    </div>
+  );
+}
+
+export default function ModuleShell({ counts, modules = MODULES, children }) {
+  const auth = useAuth();
+  const user = auth?.user;
+  const onSignOut = auth?.signOut ?? auth?.logout ?? auth?.signout;
+
+  const [navOpen, setNavOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const { theme, toggle } = useTheme();
+  const location = useLocation();
+
+  /**
+   * Permission filter.
+   *
+   * `perm` is a list, and holding any one entry is enough — several screens are
+   * legitimately reachable from two desks, and requiring all of them would hide
+   * the requisition list from both purchasing and the store.
+   *
+   * A module with nothing left disappears from the rail rather than opening to
+   * an empty sidebar. That is the whole point: a storekeeper's rail should show
+   * Store, not Finance greyed out.
+   *
+   * The server checks the same keys on every request, so this is presentation
+   * only. If `user.permissions` has not loaded yet the full set is shown rather
+   * than an empty rail, because a rail that flickers from blank to populated
+   * looks like a fault.
+   */
+  const visible = useMemo(() => {
+    if (!user?.permissions?.length) return modules;
+    const allowed = new Set(user.permissions);
+    const may = (item) =>
+      !item.perm || [].concat(item.perm).some((p) => allowed.has(p));
+
+    return modules
+      .filter(may) // do you work at this desk at all?
+      .map((m) => ({
+        ...m,
+        sections: m.sections
+          .map((s) => ({ ...s, items: s.items.filter(may) }))
+          .filter((s) => s.items.length > 0),
+      }))
+      .filter((m) => m.sections.length > 0);
+  }, [modules, user]);
+
+  /* Landing on a module you cannot see — a stale bookmark, a link from an email
+     sent to a wider group — should not leave the rail highlighting nothing. */
+  const homeOf = visible[0]?.home;
+
+  const owner = moduleFor(location.pathname);
+
+  /* Hiding a link does not stop anyone typing the URL. The server refuses the
+     data either way, so nothing leaks — but what the user sees is a screen that
+     loads its chrome and then fails to fill in, which reads as a broken app
+     rather than a closed door. Say so plainly instead. */
+  const outOfReach =
+    Boolean(user?.permissions) && !visible.some((m) => m.id === owner.id);
+
+  const active = useMemo(
+    () => visible.find((m) => m.id === owner.id) || visible[0] || owner,
+    [owner, visible],
+  );
+
+  const crumbs = useMemo(() => {
+    const item = active.sections
+      .flatMap((s) => s.items)
+      .filter((i) =>
+        i.end ? location.pathname === i.to : location.pathname.startsWith(i.to),
+      )
+      .sort((a, b) => b.to.length - a.to.length)[0];
+    return item ? [active.label, item.label] : [active.label];
+  }, [active, location.pathname]);
+
+  /* The palette can only offer what the rail offers. A search result that 403s
+     is worse than no result — it implies the screen exists for you. */
+  const paletteItems = useMemo(() => {
+    const reachable = new Set(
+      visible.flatMap((m) =>
+        m.sections.flatMap((s) => s.items.map((i) => i.to)),
+      ),
+    );
+    return flatNav().filter((i) => reachable.has(i.to));
+  }, [visible]);
+
+  useEffect(() => {
+    setNavOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((o) => !o);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  return (
+    <div className="flex min-h-dvh">
+      {/* Navigation — fixed drawer below lg, sticky pair above it. */}
+      <div
+        className={cn(
+          "fixed inset-y-0 left-0 z-62 flex transition-transform duration-300",
+          "lg:sticky lg:top-0 lg:h-dvh lg:translate-x-0",
+          navOpen ? "translate-x-0 shadow-lg" : "-translate-x-full",
+        )}
+      >
+        <ModuleRail
+          modules={visible}
+          activeId={active.id}
+          counts={counts}
+          user={user}
+          onSignOut={onSignOut}
+          onClose={() => setNavOpen(false)}
+        />
+        <ModuleSidebar
+          module={active}
+          counts={counts}
+          onNavigate={() => setNavOpen(false)}
+        />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => setNavOpen(false)}
+          className="absolute right-2 top-3 text-secondary lg:hidden"
+          aria-label="Close navigation"
+        >
+          <X />
+        </Button>
+      </div>
+
+      {navOpen && (
+        <div
+          onClick={() => setNavOpen(false)}
+          className="fixed inset-0 z-61 bg-ink-950/40 backdrop-blur-[2px] lg:hidden"
+        />
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Topbar
+          crumbs={crumbs}
+          onMenu={() => setNavOpen(true)}
+          onCommand={() => setCmdOpen(true)}
+          theme={theme}
+          onToggleTheme={toggle}
+          canGoBack={location.pathname !== "/"}
+        />
+        <main className="min-w-0 flex-1">
+          {outOfReach ? (
+            <NotYours
+              module={moduleFor(location.pathname)}
+              home={visible[0]?.home || "/"}
+            />
+          ) : (
+            (children ?? <Outlet />)
+          )}
+        </main>
+      </div>
+
+      <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        items={paletteItems}
+      />
+    </div>
+  );
+}
+
+export { ModuleShell };

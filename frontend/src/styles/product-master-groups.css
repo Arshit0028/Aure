@@ -1,0 +1,21 @@
+/* Product Master: groups as in the NEMR product list (sheets A–E), product chips, attribute filters. */
+.pm-groups { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--line, #e2e8f0); overflow-x: auto; }
+.pm-group { display: inline-flex; gap: 6px; align-items: center; padding: 10px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; font: inherit; font-size: 13px; color: var(--muted, #475569); cursor: pointer; white-space: nowrap; }
+.pm-group b { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; background: var(--surface-2, #f1f5f9); font-size: 11px; color: var(--text, #0f172a); }
+.pm-group span { font-size: 11px; color: var(--muted, #94a3b8); }
+.pm-group.is-on { color: var(--color-iris-700, #5b21b6); border-bottom-color: var(--color-iris-600, #7c3aed); font-weight: 600; }
+.pm-group.is-on b { background: var(--color-iris-100, #ede9fe); color: var(--color-iris-700, #5b21b6); }
+.pm-products { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px 0; }
+.pm-count { font-size: 11px; opacity: .7; margin-left: 2px; }
+.pm-facets { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 10px 16px; }
+.pm-facet { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted, #475569); }
+.pm-facet select, .pm-facet input { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line, #cbd5e1); border-radius: 8px; min-width: 150px; background: var(--surface, #fff); color: var(--text, #0f172a); }
+.pm-total { margin-left: auto; font-size: 12px; }
+.pm-specs { font-size: 12px; }
+.pm-modal { position: fixed; inset: 0; z-index: 1000; background: rgba(15, 23, 42, .35); display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px; }
+.pm-modal__box { width: min(760px, 100%); max-height: 84vh; overflow: auto; background: var(--surface, #fff); border-radius: 14px; padding: 16px 18px; box-shadow: 0 20px 60px rgba(15, 23, 42, .25); }
+.pm-modal__head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.pm-modal__row { display: flex; gap: 14px; flex-wrap: wrap; margin: 10px 0; }
+.pm-modal__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.pm-preview { margin-top: 8px; font-size: 13px; }
+.pm-bulk { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 16px 10px; padding: 10px 12px; border-radius: 10px; background: var(--amber-50, #fffbeb); border: 1px solid var(--amber-200, #fde68a); color: var(--amber-900, #78350f); font-size: 13px; }

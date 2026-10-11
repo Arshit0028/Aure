@@ -1,0 +1,63 @@
+import dotenv from 'dotenv';
+dotenv.config();
+
+const bool = (v, d = false) => (v == null ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
+
+export const env = {
+  nodeEnv: process.env.NODE_ENV || 'development',
+  port: Number(process.env.PORT || 4000),
+  clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
+  mongoUri: process.env.MONGO_URI || 'mongodb://localhost:27017/factory_erp',
+  jwt: {
+    accessSecret: process.env.JWT_ACCESS_SECRET || 'dev-access-secret',
+    refreshSecret: process.env.JWT_REFRESH_SECRET || 'dev-refresh-secret',
+    accessTtl: process.env.JWT_ACCESS_TTL || '15m',
+    refreshTtl: process.env.JWT_REFRESH_TTL || '7d'
+  },
+  cloudinary: {
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME || '',
+    apiKey: process.env.CLOUDINARY_API_KEY || '',
+    apiSecret: process.env.CLOUDINARY_API_SECRET || ''
+  },
+  openai: {
+    apiKey: process.env.OPENAI_API_KEY || '',
+    model: process.env.OPENAI_MODEL || 'gpt-4.1-mini'
+  },
+  allowNegativeStock: bool(process.env.ALLOW_NEGATIVE_STOCK, false),
+  seed: {
+    adminEmail: process.env.SEED_ADMIN_EMAIL || 'admin@factory.local',
+    adminPassword: process.env.SEED_ADMIN_PASSWORD || 'Admin@12345'
+  }
+};
+
+/*
+ * The JWT fallbacks above are a development convenience and a production
+ * catastrophe: a deployment that forgets to set JWT_ACCESS_SECRET signs tokens
+ * with a string that is committed to this repository, and anyone holding it can
+ * mint an access token for any user id. It fails open and it fails silently,
+ * which is the worst pair of properties a default can have. So in production it
+ * is not a default, it is a startup error.
+ */
+const DEV_DEFAULTS = ['dev-access-secret', 'dev-refresh-secret'];
+
+export function assertProductionSecrets() {
+  if (env.nodeEnv !== 'production') return;
+
+  const problems = [];
+  if (DEV_DEFAULTS.includes(env.jwt.accessSecret)) problems.push('JWT_ACCESS_SECRET is unset and using the development default');
+  if (DEV_DEFAULTS.includes(env.jwt.refreshSecret)) problems.push('JWT_REFRESH_SECRET is unset and using the development default');
+  if (env.jwt.accessSecret === env.jwt.refreshSecret) problems.push('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET are the same value — a refresh token would be accepted as an access token');
+  if (env.jwt.accessSecret.length < 32) problems.push('JWT_ACCESS_SECRET is shorter than 32 characters');
+  if (env.seed.adminPassword === 'Admin@12345') problems.push('SEED_ADMIN_PASSWORD is the published default');
+
+  if (problems.length) {
+    throw new Error(
+      'Refusing to start in production with these settings:\n  - ' + problems.join('\n  - ') +
+      '\n\nGenerate secrets with:  node -e "console.log(require(\'crypto\').randomBytes(48).toString(\'base64url\'))"'
+    );
+  }
+}
+
+export const isCloudinaryConfigured = () =>
+  Boolean(env.cloudinary.cloudName && env.cloudinary.apiKey && env.cloudinary.apiSecret);
+export const isOpenAIConfigured = () => Boolean(env.openai.apiKey);

@@ -1,0 +1,131 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { get, post, setTokens, clearTokens, hasSession } from '../api/client.js';
+
+/**
+ * Session, and the single source of truth for what this user may do.
+ *
+ * ── Why `can` grew ────────────────────────────────────────────────────────
+ *
+ * There were two permission vocabularies in the browser and two functions
+ * checking them. `useAuth().can` matched against `user.permissions`, which holds
+ * the native two-part keys — `sales.read`, `purchase.approve`. `useCan` in
+ * components/sales/primitives.jsx matched against the granular three-part keys
+ * the sales module uses — `sales.quotation.revise` — which it fetches from
+ * /api/sales/whoami because only the server can resolve them.
+ *
+ * A screen that reached for the wrong one failed silently and in the worse
+ * direction: `can('sales.quotation.send')` through the auth context is a lookup
+ * for a key that is never in that set, so it returns false for every user
+ * including an administrator, and the button is gone. Nothing logs. The report
+ * is "the send button disappeared", months later.
+ *
+ * So `can` now answers both vocabularies. Native keys come from the session;
+ * granular sales keys come from whoami and are merged in when it resolves. A
+ * screen no longer has to know which kind of key it is holding, because that
+ * distinction was never one a screen should have had to care about.
+ *
+ * ── What this is not ──────────────────────────────────────────────────────
+ *
+ * It is not enforcement. Every check here has a server-side twin, and the server
+ * is the one that decides. This exists so people are not shown doors that will
+ * not open for them.
+ */
+
+const AuthContext = createContext(null);
+
+export function AuthProvider({ children }) {
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(hasSession());
+  /** Granular sales keys, resolved server-side. Empty until whoami answers. */
+  const [salesKeys, setSalesKeys] = useState(null);
+
+  const loadMe = useCallback(async () => {
+    if (!hasSession()) { setLoading(false); return; }
+    try {
+      const { data } = await get('/auth/me');
+      setUser(data);
+    } catch {
+      clearTokens();
+      setUser(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { loadMe(); }, [loadMe]);
+
+  /*
+   * The granular keys, fetched once per signed-in session.
+   *
+   * A failure is deliberately not fatal and deliberately not silent-deny: if the
+   * endpoint is unreachable the module falls back to showing the action and
+   * letting the API refuse it. A user who clicks and gets a clear 403 is in a
+   * better position than one staring at a screen with no buttons on it.
+   */
+  useEffect(() => {
+    if (!user) { setSalesKeys(null); return; }
+    let cancelled = false;
+
+    get('/sales/whoami')
+      .then(({ data }) => { if (!cancelled) setSalesKeys(new Set(data?.salesPermissions || [])); })
+      .catch(() => { if (!cancelled) setSalesKeys('unavailable'); });
+
+    return () => { cancelled = true; };
+  }, [user]);
+
+  useEffect(() => {
+    const onSignedOut = () => { setUser(null); setSalesKeys(null); };
+    window.addEventListener('ferp:signed-out', onSignedOut);
+    return () => window.removeEventListener('ferp:signed-out', onSignedOut);
+  }, []);
+
+  const signIn = useCallback(async (email, password) => {
+    const { data } = await post('/auth/login', { email, password });
+    setTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
+    setUser(data.user);
+    return data.user;
+  }, []);
+
+  const signOut = useCallback(async () => {
+    try { await post('/auth/logout'); } catch { /* the token may already be gone */ }
+    clearTokens();
+    setUser(null);
+    setSalesKeys(null);
+  }, []);
+
+  const value = useMemo(() => {
+    const native = new Set(user?.permissions || []);
+    const granular = salesKeys instanceof Set ? salesKeys : null;
+    const whoamiFailed = salesKeys === 'unavailable';
+
+    /** Three parts means a granular sales key; two means a native one. */
+    const isGranular = (key) => String(key).split('.').length > 2;
+
+    const holds = (key) => {
+      if (native.has(key)) return true;
+      if (!isGranular(key)) return false;
+      if (granular) return granular.has(key) || granular.has('sales.admin');
+      // whoami has not answered yet, or could not. Show it; the API decides.
+      return whoamiFailed || salesKeys === null ? true : false;
+    };
+
+    return {
+      user,
+      loading,
+      signIn,
+      signOut,
+      /** Any-of, matching the server's `guard()`. */
+      can: (...needed) => needed.some(holds),
+      /** All-of, matching the server's `guardAll()`. */
+      canAll: (...needed) => needed.length > 0 && needed.every(holds),
+      /** True once every permission source has answered. Route guards wait for it. */
+      ready: Boolean(user) && salesKeys !== null,
+      roleCodes: user?.roleCodes || [],
+      permissions: native
+    };
+  }, [user, loading, salesKeys, signIn, signOut]);
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export const useAuth = () => useContext(AuthContext);

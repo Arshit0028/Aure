@@ -1,0 +1,118 @@
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { ordersApi } from '../../api/salesApi.js';
+import useList from '../../components/sales/useList.js';
+import { Pager } from './LeadList.jsx';
+import {
+  StatusChip, Can, money, day, Skeleton, Empty, ErrorNote
+} from '../../components/sales/primitives.jsx';
+
+const STATUSES = ['DRAFT', 'CONFIRMED', 'IN_PRODUCTION', 'DISPATCHED', 'COMPLETED', 'CANCELLED'];
+
+export default function SalesOrderList() {
+  const navigate = useNavigate();
+  const [search] = useSearchParams();
+  const { data, meta, loading, error, params, setFilter, setPage, reload } = useList(ordersApi.list, {
+    awaitingHandoff: search.get('awaitingHandoff') || undefined
+  });
+
+  return (
+    <div className="page s-list">
+      <header className="s-dash__head">
+        <div>
+          <h1>Sales orders</h1>
+          <p className="s-muted">{meta.total ?? 0} in view</p>
+        </div>
+        <Can any="sales.order.create">
+          <button className="btn btn--primary" onClick={() => navigate('/sales/orders/new')}>
+            Punch an order
+          </button>
+        </Can>
+      </header>
+
+      <div className="s-filters">
+        <input
+          className="s-input"
+          placeholder="Search by order number or customer PO…"
+          defaultValue={params.search || ''}
+          onChange={(e) => setFilter('search', e.target.value)}
+        />
+        <select value={params.status || ''} onChange={(e) => setFilter('status', e.target.value)}>
+          <option value="">All states</option>
+          {STATUSES.map((s) => <option key={s} value={s}>{s.toLowerCase().replace(/_/g, ' ')}</option>)}
+        </select>
+        <select value={params.handoffStatus || ''} onChange={(e) => setFilter('handoffStatus', e.target.value)}>
+          <option value="">Any handoff state</option>
+          <option value="PENDING">Handoff pending</option>
+          <option value="PARTIAL">Handoff partial</option>
+          <option value="DONE">Handoff done</option>
+          <option value="FAILED">Handoff failed</option>
+        </select>
+        <select value={params.dispatchStatus || ''} onChange={(e) => setFilter('dispatchStatus', e.target.value)}>
+          <option value="">Any dispatch state</option>
+          <option value="NOT_DISPATCHED">Not dispatched</option>
+          <option value="PARTIALLY_DISPATCHED">Partly dispatched</option>
+          <option value="DISPATCHED">Dispatched</option>
+        </select>
+        <select value={params.invoiceStatus || ''} onChange={(e) => setFilter('invoiceStatus', e.target.value)}>
+          <option value="">Any invoice state</option>
+          <option value="NOT_INVOICED">Not invoiced</option>
+          <option value="PARTIALLY_INVOICED">Partly invoiced</option>
+          <option value="INVOICED">Invoiced</option>
+        </select>
+      </div>
+
+      <ErrorNote error={error} onRetry={reload} />
+      {loading && !data.length ? <Skeleton rows={6} /> : null}
+
+      {!loading && !data.length ? (
+        <Empty title="No orders match" hint="Orders arrive here when a quotation is accepted, or punch one directly." />
+      ) : (
+        <div className="card">
+          <div className="card__body card__body--flush">
+            <table className="s-table">
+              <thead>
+                <tr>
+                  <th>Number</th><th>Customer</th><th>State</th>
+                  <th>Handoff</th><th>Dispatch</th><th>Invoicing</th>
+                  <th className="right">Value</th><th>Delivery</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.map((o) => {
+                  const late = o.deliveryDate
+                    && new Date(o.deliveryDate) < new Date()
+                    && !['COMPLETED', 'DISPATCHED', 'CANCELLED'].includes(o.status);
+                  return (
+                    <tr key={o._id} className="s-table__link" onClick={() => navigate(`/sales/orders/${o._id}`)}>
+                      <td>
+                        <Link className="mono" to={`/sales/orders/${o._id}`}>{o.number}</Link>
+                        {o.customerPoNumber && <div className="mono s-muted">PO {o.customerPoNumber}</div>}
+                      </td>
+                      <td>{o.customer?.name || '—'}</td>
+                      <td><StatusChip status={o.status} size="sm" /></td>
+                      <td>
+                        {o.handoffStatus === 'FAILED'
+                          ? <span className="s-chip s-chip--bad s-chip--sm">failed</span>
+                          : <StatusChip status={o.handoffStatus} size="sm" />}
+                      </td>
+                      <td><StatusChip status={o.dispatchStatus} size="sm" /></td>
+                      <td><StatusChip status={o.invoiceStatus} size="sm" /></td>
+                      <td className="right num">{money(o.grandTotal, o.currency)}</td>
+                      <td className={late ? 's-late' : ''}>
+                        {o.deliveryDate ? day(o.deliveryDate) : '—'}
+                        {late && <span className="s-chip s-chip--bad s-chip--sm">overdue</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <Pager meta={meta} onPage={setPage} />
+    </div>
+  );
+}

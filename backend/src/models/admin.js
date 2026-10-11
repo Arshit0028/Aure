@@ -1,0 +1,135 @@
+import mongoose from 'mongoose';
+import { makeSchema, model } from './base.js';
+
+const { Schema } = mongoose;
+
+export const Plant = model('Plant', makeSchema({
+  code: { type: String, required: true, unique: true, uppercase: true, trim: true },
+  name: { type: String, required: true },
+  legalName: String,
+  gstin: String,
+  address: String,
+  city: String,
+  state: String,
+  country: { type: String, default: 'IN' },
+  currency: { type: String, default: 'INR' },
+  isDefault: { type: Boolean, default: false }
+}));
+
+export const Department = model('Department', makeSchema({
+  code: { type: String, required: true, uppercase: true, trim: true },
+  name: { type: String, required: true },
+  head: { type: Schema.Types.ObjectId, ref: 'User' }
+}));
+
+export const Role = model('Role', makeSchema({
+  code: { type: String, required: true, unique: true, uppercase: true, trim: true },
+  name: { type: String, required: true },
+  description: String,
+  permissions: { type: [String], default: [] },
+  isSystem: { type: Boolean, default: false }
+}));
+
+const userSchema = makeSchema({
+  name: { type: String, required: true },
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  passwordHash: { type: String, required: true, select: false },
+  phone: String,
+  employeeCode: String,
+  roles: [{ type: Schema.Types.ObjectId, ref: 'Role' }],
+  extraPermissions: { type: [String], default: [] },
+  deniedPermissions: { type: [String], default: [] },
+  department: { type: Schema.Types.ObjectId, ref: 'Department' },
+  plants: [{ type: Schema.Types.ObjectId, ref: 'Plant' }],
+  avatar: { type: Schema.Types.ObjectId, ref: 'FileAsset' },
+  lastLoginAt: Date,
+  refreshTokenHash: { type: String, select: false },
+  mustChangePassword: { type: Boolean, default: false }
+});
+userSchema.index({ name: 'text', email: 'text' });
+export const User = model('User', userSchema);
+
+export const LoginHistory = model('LoginHistory', makeSchema({
+  user: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+  email: String,
+  success: Boolean,
+  ip: String,
+  userAgent: String,
+  reason: String
+}));
+
+export const Warehouse = model('Warehouse', makeSchema({
+  code: { type: String, required: true, uppercase: true, trim: true },
+  name: { type: String, required: true },
+  plant: { type: Schema.Types.ObjectId, ref: 'Plant' },
+  type: { type: String, enum: ['RAW', 'WIP', 'FG', 'SCRAP', 'QUARANTINE', 'GENERAL'], default: 'GENERAL' },
+  address: String,
+  isDefault: { type: Boolean, default: false }
+}));
+
+export const Bin = model('Bin', makeSchema({
+  code: { type: String, required: true, uppercase: true, trim: true },
+  warehouse: { type: Schema.Types.ObjectId, ref: 'Warehouse', required: true, index: true },
+  aisle: String, rack: String, level: String,
+  capacity: Number
+}));
+
+export const WorkCenter = model('WorkCenter', makeSchema({
+  code: { type: String, required: true, uppercase: true, trim: true },
+  name: { type: String, required: true },
+  plant: { type: Schema.Types.ObjectId, ref: 'Plant' },
+  department: { type: Schema.Types.ObjectId, ref: 'Department' },
+  capacityHoursPerDay: { type: Number, default: 8 },
+  costPerHour: { type: Number, default: 0 }
+}));
+
+export const Uom = model('Uom', makeSchema({
+  code: { type: String, required: true, unique: true, uppercase: true, trim: true },
+  name: String,
+  decimals: { type: Number, default: 3 },
+  baseUom: { type: Schema.Types.ObjectId, ref: 'Uom' },
+  conversionToBase: { type: Number, default: 1 }
+}));
+
+export const Tax = model('Tax', makeSchema({
+  code: { type: String, required: true, unique: true, uppercase: true },
+  name: String,
+  rate: { type: Number, required: true },
+  type: { type: String, enum: ['GST', 'IGST', 'VAT', 'NONE'], default: 'GST' },
+  components: [{ name: String, rate: Number, account: { type: Schema.Types.ObjectId, ref: 'Account' } }]
+}));
+
+export const NumberSeries = model('NumberSeries', makeSchema({
+  documentType: { type: String, required: true, unique: true },
+  prefix: { type: String, default: '' },
+  suffix: { type: String, default: '' },
+  padding: { type: Number, default: 5 },
+  nextNumber: { type: Number, default: 1 },
+  resetPolicy: { type: String, enum: ['NEVER', 'YEARLY', 'MONTHLY'], default: 'YEARLY' },
+  lastResetKey: String
+}));
+
+export const FiscalPeriod = model('FiscalPeriod', makeSchema({
+  name: { type: String, required: true },
+  startDate: { type: Date, required: true },
+  endDate: { type: Date, required: true },
+  isLocked: { type: Boolean, default: false },
+  lockedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  lockedAt: Date
+}));
+
+export const DocumentType = model('DocumentType', makeSchema({
+  code: { type: String, required: true, unique: true },
+  module: String,
+  label: String,
+  approvalRequired: { type: Boolean, default: false },
+  numberSeries: { type: Schema.Types.ObjectId, ref: 'NumberSeries' }
+}));
+
+export const ApiKey = model('ApiKey', makeSchema({
+  label: String,
+  keyHash: { type: String, select: false },
+  scopes: [String],
+  lastUsedAt: Date,
+  expiresAt: Date
+}));

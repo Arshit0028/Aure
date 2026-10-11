@@ -1,0 +1,656 @@
+import { useState } from "react";
+import { useParams, Link } from "react-router-dom";
+import {
+  Layers,
+  PencilRuler,
+  PlayCircle,
+  AlertTriangle,
+  PackageSearch,
+  CheckCircle2,
+} from "lucide-react";
+import { useResource } from "../../api/hooks.js";
+import WorkOrderTail from "../../components/WorkOrderTail.jsx";
+import { attachEngineering, moveToProduction } from "../../api/workflowApi.js";
+import {
+  PageHeader,
+  Panel,
+  StatusPill,
+  Skeleton,
+  Field,
+  Select,
+  fmtDate,
+  fmtNum,
+  fmtMoney,
+} from "../../components/primitives.jsx";
+import { FileUpload } from "../../components/FileUpload.jsx";
+import { useToast } from "../../context/ToastContext.jsx";
+import { useAuth } from "../../context/AuthContext.jsx";
+
+/**
+ * Production's screen.
+ *
+ * Two things happen here and nothing else: the approved BOM goes on, and the
+ * approved drawing goes on. Then the work order moves, which is the act that
+ * puts the BOM in front of the store.
+ *
+ * The pickers only ever offer approved documents — the server refuses anything
+ * else, and offering an unapproved BOM in the list only to reject it on save
+ * teaches people that the buttons lie. When there is nothing approved to pick,
+ * the empty state says what to go and do instead.
+ */
+
+const stageLabel = (s) => (s || "").toLowerCase().replace(/_/g, " ");
+
+export default function WorkOrderEngineering() {
+  const { id } = useParams();
+  /* BOM and design register numbers (BOM/NEMR001/0003 v1 · DES/NEMR001/0002). */
+  const { data: bomView } = useResource(`/bom-engineering/work-orders/${id}/bom`);
+  const {
+    data: wo,
+    loading,
+    reload,
+  } = useResource(`/workflow/work-orders/${id}`);
+  const { data: options, loading: loadingOptions } = useResource(
+    `/workflow/work-orders/${id}/engineering-options`,
+  );
+  const { data: files, reload: reloadFiles } = useResource("/files", {
+    entityType: "WorkOrder",
+    entityId: id,
+  });
+
+  const [bomId, setBomId] = useState("");
+  const [packageId, setPackageId] = useState("");
+  const [revisionId, setRevisionId] = useState("");
+  const [blockers, setBlockers] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const toast = useToast();
+  const { can } = useAuth();
+  const mayEdit = can(
+    "production.update",
+    "production.create",
+    "design.update",
+    "admin.update",
+  );
+
+  if (loading || !wo) return <Skeleton height={340} />;
+
+  const boms = options?.boms || [];
+  const designs = options?.designs || [];
+  const selectedPackage = designs.find(
+    (d) => String(d._id) === String(packageId),
+  );
+
+  const bomAttached = Boolean(wo.bom && wo.components?.length);
+  const designAttached = Boolean(wo.designRevision);
+  const designNeeded = wo.designApprovalRequired !== false;
+  const ready = bomAttached && (designAttached || !designNeeded);
+  /* Issue progress across every BOM line, net of returns. */
+  const issue = (() => {
+    const lines = wo?.components || [];
+    const net = (c) => Number(c.issuedQty || 0) - Number(c.returnedQty || 0);
+    return {
+      total: lines.length,
+      complete: lines.filter((c) => net(c) >= Number(c.requiredQty || 0) && Number(c.requiredQty || 0) > 0).length,
+      started: lines.filter((c) => net(c) > 0).length,
+    };
+  })();
+
+  /*
+   * Has this work order left engineering?
+   *
+   * This was a hand-written list of the five stages that existed when it was
+   * written. Four more were added downstream — INSPECTION, QC_PASSED,
+   * INVOICING, CLOSED — and none was added here, so a work order sitting with
+   * quality read as "not yet moved" and offered "Move to production" again.
+   *
+   * Inverted, so it cannot go stale the same way: everything except the two
+   * stages that are still engineering's counts as moved. A stage added later
+   * is downstream by default, which is the safe direction for this answer to
+   * be wrong in.
+   */
+  const alreadyMoved = !["ORDER_RECEIVED", "ENGINEERING"].includes(
+    wo.productionStage,
+  );
+
+  const save = async (body, message) => {
+    setBusy(true);
+    setBlockers(null);
+    try {
+      await attachEngineering(id, body);
+      toast.success(message);
+      reload();
+    } catch (err) {
+      toast.error(err.message || "Could not update the engineering package");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const move = async () => {
+    setBusy(true);
+    setBlockers(null);
+    try {
+      await moveToProduction(id, {});
+      reload();
+    } catch (err) {
+      if (err.details?.blockers) setBlockers(err.details.blockers);
+      else toast.error(err.message || "Could not move this work order");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Production"
+        title={wo.number}
+        subtitle={
+          `${wo.item?.sku || ""} · ${fmtNum(wo.quantity)} off` +
+          (wo.salesOrder?.number ? ` · for ${wo.salesOrder.number}` : "") +
+          (wo.customer?.name ? ` · ${wo.customer.name}` : "")
+        }
+        actions={
+          <>
+            <StatusPill value={wo.status} />
+            <span className="s-chip s-chip--info">
+              {stageLabel(wo.productionStage)}
+            </span>
+            {alreadyMoved && (
+              <Link
+                className="btn btn-ghost"
+                to={`/workflow/work-orders/${id}/material`}
+              >
+                <PackageSearch size={14} /> Material check
+              </Link>
+            )}
+            {!alreadyMoved && mayEdit && (
+              <button
+                className="btn btn-signal"
+                disabled={busy || !ready}
+                onClick={move}
+                title={
+                  ready ? "" : "Attach the BOM and the approved drawing first"
+                }
+              >
+                <PlayCircle size={14} /> Move to production
+              </button>
+            )}
+          </>
+        }
+      />
+
+      {blockers && (
+        <div className="banner tone-risk" style={{ marginBottom: 14 }}>
+          <AlertTriangle size={16} />
+          <div>
+            <strong>This work order cannot move yet.</strong>
+            <ul style={{ margin: "6px 0 0 18px" }}>
+              {blockers.map((b, i) => (
+                <li key={i}>{b}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {ready && !alreadyMoved && (
+        <div className="banner tone-ok" style={{ marginBottom: 14 }}>
+          <CheckCircle2 size={16} />
+          <div>
+            Engineering is complete. Moving this to production sends the BOM to
+            the store for a material check — that is what starts the purchase
+            chain if anything is short.
+          </div>
+        </div>
+      )}
+
+      <div
+        className="grid"
+        style={{
+          gridTemplateColumns: "minmax(0, 2fr) minmax(320px, 1fr)",
+          alignItems: "start",
+        }}
+      >
+        <div className="stack">
+          {/* ------------------------------- BOM ------------------------------- */}
+          <Panel
+            title={
+              <>
+                <Layers size={15} style={{ verticalAlign: "-2px" }} /> Bill of
+                materials
+              </>
+            }
+            actions={
+              bomAttached ? (
+                <span className="s-chip s-chip--good">
+                  v{wo.bomVersion} attached
+                </span>
+              ) : (
+                <span className="s-chip s-chip--warn">Not attached</span>
+              )
+            }
+          >
+            {mayEdit &&
+              !alreadyMoved &&
+              (loadingOptions ? (
+                <Skeleton height={64} />
+              ) : boms.length === 0 ? (
+                <div className="s-nudge s-nudge--warn">
+                  No approved BOM exists for {wo.item?.sku}. Create one under{" "}
+                  <Link to="/production/boms">Bills of material</Link> and get
+                  it approved — an unapproved BOM cannot drive a work order.
+                </div>
+              ) : (
+                <div className="field-row">
+                  <Field
+                    label="Attach an approved BOM"
+                    hint="Components are exploded and scaled to the work-order quantity."
+                  >
+                    <Select
+                      value={bomId}
+                      onChange={(e) => setBomId(e.target.value)}
+                      options={boms.map((b) => ({
+                        value: b._id,
+                        label: `${b.code} v${b.version} — ${b.componentCount} component(s)${b.isDefault ? " · default" : ""}`,
+                      }))}
+                    />
+                  </Field>
+                  <button
+                    className="btn btn-signal"
+                    style={{ alignSelf: "end" }}
+                    disabled={busy || !bomId}
+                    onClick={() => save({ bomId }, "BOM attached")}
+                  >
+                    Attach
+                  </button>
+                </div>
+              ))}
+
+            {bomAttached && (
+              <div className="table-wrap" style={{ marginTop: 10 }}>
+                <table className="grid-table">
+                  <thead>
+                    <tr>
+                      <th>Component</th>
+                      <th className="right">Required</th>
+                      <th className="right">Issued</th>
+                      <th className="right">Short</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {wo.components.map((c) => (
+                      <tr key={c._id || c.item?._id}>
+                        <td>
+                          <div className="cell-key">
+                            {c.item?.sku || "—"}
+                            {c.isCritical && (
+                              <span
+                                className="s-chip s-chip--sm s-chip--warn"
+                                style={{ marginLeft: 6 }}
+                              >
+                                critical
+                              </span>
+                            )}
+                          </div>
+                          <div className="muted" style={{ fontSize: 12 }}>
+                            {c.item?.name}
+                          </div>
+                        </td>
+                        <td className="right cell-num">
+                          {fmtNum(c.requiredQty)} {c.uom?.code || ""}
+                        </td>
+                        <td className="right cell-num">
+                          {fmtNum(c.issuedQty || 0)}
+                        </td>
+                        <td className="right cell-num">
+                          {c.shortageQty > 0 ? (
+                            <strong className="tone-risk">
+                              {fmtNum(c.shortageQty)}
+                            </strong>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
+
+          {/* ----------------------------- Drawing ----------------------------- */}
+          <Panel
+            title={
+              <>
+                <PencilRuler size={15} style={{ verticalAlign: "-2px" }} />{" "}
+                Approved drawing
+              </>
+            }
+            actions={
+              designAttached ? (
+                <span className="s-chip s-chip--good">
+                  Rev {wo.designRevisionNo}
+                </span>
+              ) : designNeeded ? (
+                <span className="s-chip s-chip--warn">Not attached</span>
+              ) : (
+                <span className="s-chip s-chip--neutral">Not required</span>
+              )
+            }
+          >
+            {mayEdit &&
+              !alreadyMoved &&
+              designNeeded &&
+              (loadingOptions ? (
+                <Skeleton height={64} />
+              ) : designs.length === 0 ? (
+                <div className="s-nudge s-nudge--warn">
+                  No approved design package covers {wo.item?.sku}. Approve a
+                  revision under{" "}
+                  <Link to="/design/packages">Design packages</Link> first — the
+                  floor works from the drawing, and an unapproved one is how the
+                  wrong revision gets cut.
+                </div>
+              ) : (
+                <>
+                  <div className="field-row">
+                    <Field label="Design package">
+                      <Select
+                        value={packageId}
+                        onChange={(e) => {
+                          setPackageId(e.target.value);
+                          setRevisionId("");
+                        }}
+                        options={designs.map((d) => ({
+                          value: d._id,
+                          label: `${d.code} — ${d.title}`,
+                        }))}
+                      />
+                    </Field>
+                    <Field
+                      label="Revision"
+                      hint="Only approved revisions are listed."
+                    >
+                      <Select
+                        value={revisionId}
+                        onChange={(e) => setRevisionId(e.target.value)}
+                        disabled={!selectedPackage}
+                        options={(selectedPackage?.revisions || []).map(
+                          (r) => ({
+                            value: r._id,
+                            label: `Rev ${r.revisionNo}${r.effectiveDate ? ` · ${fmtDate(r.effectiveDate)}` : ""}`,
+                          }),
+                        )}
+                      />
+                    </Field>
+                    <button
+                      className="btn btn-signal"
+                      style={{ alignSelf: "end" }}
+                      disabled={busy || !revisionId}
+                      onClick={() =>
+                        save(
+                          {
+                            designPackageId: packageId,
+                            designRevisionId: revisionId,
+                          },
+                          "Drawing attached",
+                        )
+                      }
+                    >
+                      Attach
+                    </button>
+                  </div>
+                </>
+              ))}
+
+            {designAttached && (
+              <dl className="kv" style={{ marginTop: 8 }}>
+                <dt>Package</dt>
+                <dd>
+                  <Link to={`/design/packages/${wo.designPackage?._id}`}>
+                    {wo.designPackage?.code} — {wo.designPackage?.title}
+                  </Link>
+                </dd>
+                <dt>Revision</dt>
+                <dd>
+                  {wo.designRevisionNo}{" "}
+                  <StatusPill value={wo.designRevision?.status} />
+                </dd>
+                <dt>Attached</dt>
+                <dd>{fmtDate(wo.designAttachedAt)}</dd>
+              </dl>
+            )}
+          </Panel>
+
+          <Panel title="Drawings and specifications on this work order">
+            <FileUpload
+              category="design"
+              entityType="WorkOrder"
+              entityId={id}
+              existing={files || []}
+              onUploaded={reloadFiles}
+            />
+          </Panel>
+        </div>
+
+        {/* ------------------------------- Rail -------------------------------- */}
+        <div className="stack">
+          <Panel title="Where this stands">
+            <ol className="s-steps">
+              <StepRow
+                done
+                label="Order confirmed"
+                meta={wo.salesOrder?.number}
+              />
+              <StepRow
+                done
+                label="Work order opened"
+                meta={fmtDate(wo.createdAt)}
+              />
+              <StepRow
+                done={bomAttached}
+                label="BOM attached"
+                meta={
+                  bomAttached
+                    ? `${bomView?.bom?.label || `v${wo.bomVersion}`} · ${wo.components.length} components`
+                    : "pending"
+                }
+              />
+              <StepRow
+                done={designAttached || !designNeeded}
+                label="Drawing attached"
+                meta={
+                  designAttached
+                    ? `${bomView?.design?.number ? `${bomView.design.number} · ` : ""}Rev ${wo.designRevisionNo}`
+                    : designNeeded
+                      ? "pending"
+                      : "not required"
+                }
+              />
+              {/*
+                The chain, in the order the plant actually works it.
+
+                "Moved to production" used to sit here, between the drawing and
+                the store's check — which read as though the work order reached
+                the floor before anyone had looked at stock. It is a paperwork
+                step, not a physical one, so it has moved down to where it
+                belongs: production starts when material has been issued.
+              */}
+              <StepRow
+                done={Boolean(wo.materialCheckedAt)}
+                label="Store material check"
+                meta={
+                  wo.materialCheckedAt
+                    ? `${fmtDate(wo.materialCheckedAt)} · ${stageLabel(wo.materialStatus)}`
+                    : "pending"
+                }
+              />
+              {/*
+                Counted from the components, not read from materialStatus.
+
+                This said "pending" on a work order with most of its material
+                already on the floor, because it waited for materialStatus to
+                reach ISSUED — which needs every one of 93 lines to owe nothing.
+                One line short of that and the step read as though nothing had
+                happened. The count says what actually happened.
+              */}
+              <StepRow
+                done={issue.total > 0 && issue.complete === issue.total}
+                label="Store issued material"
+                meta={
+                  issue.total === 0
+                    ? "no BOM lines"
+                    : issue.complete === issue.total
+                      ? `all ${issue.total} lines`
+                      : issue.started > 0
+                        ? `${issue.complete} of ${issue.total} lines · ${issue.total - issue.complete} still owed`
+                        : "pending"
+                }
+              />
+              <StepRow
+                done={Boolean(wo.actualStart)}
+                label="Production started"
+                meta={
+                  wo.actualStart
+                    ? `${fmtDate(wo.actualStart)} · ${wo.producedQty || 0} of ${wo.quantity} built`
+                    : "pending"
+                }
+              />
+              <StepRow
+                done={Boolean(wo.actualEnd)}
+                label="Production complete"
+                meta={
+                  wo.actualEnd
+                    ? `${fmtDate(wo.actualEnd)} · ${wo.producedQty || 0} built`
+                    : wo.actualStart
+                      ? "on the floor"
+                      : "pending"
+                }
+              />
+              <StepRow
+                done={Boolean(wo.qcApprovedAt)}
+                label="Quality and PDI"
+                meta={
+                  wo.qcApprovedAt
+                    ? fmtDate(wo.qcApprovedAt)
+                    : wo.sentToInspectionAt
+                      ? "with quality"
+                      : "pending"
+                }
+              />
+              <StepRow
+                done={wo.productionStage === "CLOSED"}
+                label="Dispatch"
+                meta={
+                  wo.productionStage === "CLOSED"
+                    ? "closed"
+                    : wo.invoiceNumber
+                      ? (wo.salesOrder?.dispatchDecision === "YES" || wo.salesRelease === "YES" ? "released — dispatch on the right" : "awaiting the sales release")
+                      : "pending"
+                }
+                last
+              />
+            </ol>
+          </Panel>
+
+          {/*
+            Start, complete, and on to quality — on this screen as well as the
+            Production module's. It lived only there, so a planner working
+            the chain from Plant flow had no way to move a work order past
+            "material issued" without switching modules to find the button.
+          */}
+          <WorkOrderTail
+            workOrderId={id}
+            stage={wo.productionStage}
+            onChanged={reload}
+          />
+
+          <Panel title="Work order">
+            <dl className="kv">
+              <dt>Item</dt>
+              <dd>
+                {wo.item?.sku} — {wo.item?.name}
+              </dd>
+              <dt>Quantity</dt>
+              <dd className="cell-num">{fmtNum(wo.quantity)}</dd>
+              <dt>Priority</dt>
+              <dd>{wo.priority}</dd>
+              <dt>Needed by</dt>
+              <dd>{fmtDate(wo.requiredBy)}</dd>
+              <dt>Issue store</dt>
+              <dd>
+                {wo.warehouseSource
+                  ? `${wo.warehouseSource.code} — ${wo.warehouseSource.name}`
+                  : "—"}
+              </dd>
+              <dt>Customer PO</dt>
+              <dd>{wo.customerPoNumber || "—"}</dd>
+              <dt>Cost so far</dt>
+              <dd className="cell-num">{fmtMoney(wo.totalCost)}</dd>
+            </dl>
+          </Panel>
+
+          {(wo.materialRequests || []).length > 0 && (
+            <Panel title="Requisitions raised" padded={false}>
+              <table className="grid-table">
+                <tbody>
+                  {wo.materialRequests.map((mr) => (
+                    <tr key={mr._id}>
+                      <td>
+                        <Link
+                          className="mono"
+                          to={`/workflow/requisitions/${mr._id}`}
+                        >
+                          {mr.number}
+                        </Link>
+                      </td>
+                      <td>
+                        <StatusPill value={mr.status} />
+                      </td>
+                      <td className="right cell-num">
+                        {fmtMoney(mr.estimatedValue)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Panel>
+          )}
+
+          {(wo.stageHistory || []).length > 0 && (
+            <Panel title="History">
+              <ul className="timeline">
+                {[...wo.stageHistory].reverse().map((h, i) => (
+                  <li className="timeline__node" key={i}>
+                    <span className="timeline__dot timeline__dot--ok" />
+                    <div className="timeline__title">{stageLabel(h.to)}</div>
+                    <div className="timeline__meta">
+                      {fmtDate(h.at)}
+                      {h.note ? ` · ${h.note}` : ""}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function StepRow({ done, label, meta, last }) {
+  return (
+    <li className={`s-step ${done ? "s-step--approved" : "s-step--pending"}`}>
+      <span className="s-step__marker" />
+      <div className="s-step__head">
+        <strong>{label}</strong>
+        <span className="s-step__meta">{meta}</span>
+      </div>
+      {!last && <span aria-hidden />}
+    </li>
+  );
+}

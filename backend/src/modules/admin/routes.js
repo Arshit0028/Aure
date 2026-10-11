@@ -1,0 +1,173 @@
+import { Router } from 'express';
+import argon2 from 'argon2';
+import { crudRouter } from '../crudFactory.js';
+import {
+  User, Role, Department, Plant, Warehouse, Bin, WorkCenter, Uom, Tax,
+  NumberSeries, FiscalPeriod, DocumentType, AuditEvent, LoginHistory, ApprovalPolicy
+} from '../../models/index.js';
+import { authenticate, requirePermission } from '../../middleware/auth.js';
+import { asyncHandler, ok, parseQuery, paginate } from '../../utils/http.js';
+import { ALL_PERMISSIONS, ROLE_TEMPLATES, MODULES, ACTIONS, MODULE_META, ACTION_META, ROLE_META } from '../../utils/permissions.js';
+import { TIERS } from '../../middleware/authz.js';
+import { recordAudit } from '../../services/audit.js';
+import { badRequest, forbidden } from '../../utils/errors.js';
+
+const router = Router();
+
+router.use('/users', crudRouter({
+  model: User, module: 'admin', entityType: 'User',
+  searchable: ['name', 'email', 'employeeCode'],
+  filters: ['department', 'isActive'],
+  populate: [{ path: 'roles', select: 'code name' }, { path: 'department', select: 'code name' }],
+  beforeCreate: async (payload) => {
+    if (!payload.password) throw badRequest('A starting password is required');
+    payload.passwordHash = await argon2.hash(payload.password);
+    payload.mustChangePassword = true;
+    delete payload.password;
+  },
+  beforeUpdate: async (doc, body) => {
+    if (body.password) {
+      doc.passwordHash = await argon2.hash(body.password);
+      doc.mustChangePassword = true;
+      delete body.password;
+    }
+  }
+}));
+
+router.use('/roles', crudRouter({ model: Role, module: 'admin', entityType: 'Role', searchable: ['code', 'name'] }));
+router.use('/departments', crudRouter({ model: Department, module: 'admin', entityType: 'Department', searchable: ['code', 'name'] }));
+router.use('/plants', crudRouter({ model: Plant, module: 'admin', entityType: 'Plant', searchable: ['code', 'name'] }));
+router.use('/warehouses', crudRouter({ model: Warehouse, module: 'admin', entityType: 'Warehouse', searchable: ['code', 'name'], filters: ['type', 'plant'], populate: [{ path: 'plant', select: 'code name' }] }));
+router.use('/bins', crudRouter({ model: Bin, module: 'admin', entityType: 'Bin', searchable: ['code'], filters: ['warehouse'] }));
+router.use('/work-centers', crudRouter({ model: WorkCenter, module: 'admin', entityType: 'WorkCenter', searchable: ['code', 'name'] }));
+router.use('/uoms', crudRouter({ model: Uom, module: 'admin', entityType: 'Uom', searchable: ['code', 'name'] }));
+router.use('/taxes', crudRouter({ model: Tax, module: 'admin', entityType: 'Tax', searchable: ['code', 'name'] }));
+router.use('/number-series', crudRouter({ model: NumberSeries, module: 'admin', entityType: 'NumberSeries', searchable: ['documentType', 'prefix'] }));
+router.use('/fiscal-periods', crudRouter({ model: FiscalPeriod, module: 'admin', entityType: 'FiscalPeriod', searchable: ['name'] }));
+router.use('/document-types', crudRouter({ model: DocumentType, module: 'admin', entityType: 'DocumentType', searchable: ['code', 'label'] }));
+router.use('/approval-policies', crudRouter({
+  model: ApprovalPolicy, module: 'admin', entityType: 'ApprovalPolicy',
+  searchable: ['module', 'documentType', 'name'], filters: ['module', 'documentType', 'enabled'],
+  populate: [{ path: 'steps.role', select: 'code name' }, { path: 'steps.user', select: 'name email' }]
+}));
+
+/*
+ * The catalogue, with the human half attached.
+ *
+ * This used to return bare key strings, which meant any screen built on it had
+ * to carry its own copy of the labels — and a second copy of a label is a second
+ * thing to update when "Post" becomes "Commit to ledger". MODULE_META,
+ * ACTION_META and ROLE_META already exist server-side; sending them is free and
+ * makes the access screen's vocabulary the same vocabulary as the guards.
+ *
+ * Tiers come along too. The access screen greys nothing, but it does need to
+ * know that `read` is a different kind of grant from `approve`, so that handing
+ * someone a read permission and handing them an approval look different at the
+ * moment of the click rather than after the audit.
+ */
+router.get('/permissions', authenticate, requirePermission('admin.read'), asyncHandler(async (req, res) =>
+  ok(res, {
+    permissions: ALL_PERMISSIONS,
+    roleTemplates: ROLE_TEMPLATES,
+    modules: MODULES,
+    actions: ACTIONS,
+    moduleMeta: MODULE_META,
+    actionMeta: ACTION_META,
+    roleMeta: ROLE_META,
+    tiers: TIERS
+  })));
+
+router.get('/audit-events', authenticate, requirePermission('admin.read'), asyncHandler(async (req, res) => {
+  const q = parseQuery(req, { searchable: ['entityNumber', 'message'], allowed: ['module', 'entityType', 'entityId', 'action', 'actor'] });
+  const result = await paginate(AuditEvent, q, [{ path: 'actor', select: 'name email' }]);
+  ok(res, result.data, result.meta);
+}));
+
+router.get('/login-history', authenticate, requirePermission('admin.read'), asyncHandler(async (req, res) => {
+  const q = parseQuery(req, { searchable: ['email'], allowed: ['user', 'success'] });
+  const result = await paginate(LoginHistory, q, [{ path: 'user', select: 'name email' }]);
+  ok(res, result.data, result.meta);
+}));
+
+/**
+ * Changing what a user may do.
+ *
+ * This used to happen through `PATCH /admin/users/:id` like any other field,
+ * which meant three things were true at once: an unvalidated key could be
+ * written and would silently never match, an administrator could raise their own
+ * access with no second pair of eyes, and the change landed in the audit trail as
+ * an ordinary UPDATE indistinguishable from a phone-number edit. All three are
+ * the kind of thing an auditor asks about.
+ *
+ * So access changes get their own endpoint: keys validated against the
+ * catalogue, self-edits refused, and the event recorded with before and after so
+ * "who gave them that" is answerable.
+ */
+router.post('/users/:id/access', authenticate, requirePermission('admin.update'), asyncHandler(async (req, res) => {
+  const { roles, extraPermissions, deniedPermissions, reason } = req.body;
+
+  if (String(req.params.id) === String(req.user._id)) {
+    throw forbidden(
+      'You cannot change your own access. Ask another administrator — that is the ' +
+      'whole point of the rule, and it is the first thing an audit looks for.'
+    );
+  }
+
+  const invalid = [...(extraPermissions || []), ...(deniedPermissions || [])]
+    .filter((p) => p !== '*' && !p.endsWith('.*') && !ALL_PERMISSIONS.includes(p));
+  if (invalid.length) {
+    throw badRequest(
+      `These are not permissions this system recognises: ${invalid.join(', ')}. ` +
+      'A key that does not exist never matches, so granting it looks like it worked and changes nothing.'
+    );
+  }
+
+  const user = await User.findById(req.params.id).populate('roles', 'code name');
+  if (!user) throw badRequest('User not found');
+
+  const before = {
+    roles: (user.roles || []).map((r) => r.code || String(r)),
+    extraPermissions: [...(user.extraPermissions || [])],
+    deniedPermissions: [...(user.deniedPermissions || [])]
+  };
+
+  if (roles) {
+    const found = await Role.find({ _id: { $in: roles }, isActive: true }).select('_id code').lean();
+    if (found.length !== roles.length) throw badRequest('One or more of those roles does not exist or is inactive');
+    user.roles = found.map((r) => r._id);
+  }
+  if (extraPermissions) user.extraPermissions = [...new Set(extraPermissions)];
+  if (deniedPermissions) user.deniedPermissions = [...new Set(deniedPermissions)];
+  user.updatedBy = req.user._id;
+  await user.save();
+
+  const after = await User.findById(user._id).populate('roles', 'code name').lean();
+  await recordAudit({
+    action: 'UPDATE', module: 'admin', entityType: 'User', entityId: user._id,
+    entityNumber: user.email, actor: req.user, ip: req.ip, requestId: req.id,
+    before, after: {
+      roles: (after.roles || []).map((r) => r.code),
+      extraPermissions: after.extraPermissions,
+      deniedPermissions: after.deniedPermissions
+    },
+    message: `Access changed${reason ? ` — ${reason}` : ''}`
+  });
+
+  ok(res, { id: user._id, roles: (after.roles || []).map((r) => r.code), extraPermissions: after.extraPermissions, deniedPermissions: after.deniedPermissions });
+}));
+
+router.post('/fiscal-periods/:id/lock', authenticate, requirePermission('admin.update', 'accounts.post'), asyncHandler(async (req, res) => {
+  const period = await FiscalPeriod.findById(req.params.id);
+  if (!period) throw badRequest('Period not found');
+  period.isLocked = req.body.locked !== false;
+  period.lockedBy = req.user._id;
+  period.lockedAt = new Date();
+  await period.save();
+  await recordAudit({
+    action: 'UPDATE', module: 'admin', entityType: 'FiscalPeriod', entityId: period._id,
+    entityNumber: period.name, actor: req.user, message: period.isLocked ? 'Period locked' : 'Period unlocked'
+  });
+  ok(res, period);
+}));
+
+export default router;

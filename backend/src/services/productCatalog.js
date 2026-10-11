@@ -1,0 +1,411 @@
+import mongoose from 'mongoose';
+import XLSX from 'xlsx';
+
+/**
+ * NEMR's product catalogue, as the Product Master holds it.
+ *
+ * The Product Master IS the Item master (one master, two readers): a product
+ * is an Item with isSaleable / isManufactured set. So every product imported
+ * here is automatically in the store's Item master too — same row, same SKU,
+ * same unit — and BOMs, stock and work orders reach it the usual way.
+ *
+ * How the workbook maps onto an Item:
+ *
+ *   category      group name      Transformer · Compact Sub-Station · MV (HT) Panel · LV (LT) Panel · Bus Duct
+ *   subCategory   product family  Distribution Transformer · Power Transformer · 33kV MV Panel …
+ *   specSheet     the filters     Group · Product · Rating · Voltage ratio · Winding · Construction · Type
+ *
+ * The quotation picker filters on exactly those: Group → Product → Rating →
+ * Voltage ratio → Winding → Construction, each list narrowed by the choices
+ * before it.
+ *
+ * Distribution transformers: the sheet says "Oil Type / Dry Type applies to
+ * all", so each listed rating exists twice — oil-immersed and dry type. They
+ * are separate products because they have different BOMs, prices and HSN
+ * headings. Power transformers (33/11 kV, MVA class) are taken as oil-immersed.
+ */
+
+/* ------------------------------------------------------------------------ *
+ * Building rows (pure — tested)
+ * ------------------------------------------------------------------------ */
+
+/** "3.15 MVA" → 3150, "63 KVA" → 63 (kVA). */
+export function ratingKva(text) {
+  const m = /([\d.]+)\s*(MVA|KVA)/i.exec(String(text || ''));
+  if (!m) return null;
+  return Math.round(Number(m[1]) * (m[2].toUpperCase() === 'MVA' ? 1000 : 1) * 100) / 100;
+}
+/* Ratings keep the sheet's own unit: power transformers in MVA, distribution in kVA. */
+const ratingLabel = (kva, unit = 'kVA') => (unit === 'MVA' ? `${Math.round((kva / 1000) * 1000) / 1000} MVA` : `${kva} kVA`);
+const hvKv = (ratio) => Number(/^([\d.]+)\s*\//.exec(String(ratio || ''))?.[1] || 0);
+
+/**
+ * HS headings for transformers (Customs Tariff 8504): liquid dielectric by kVA
+ * (8504 21 / 22 / 23), dry type by kVA (8504 31 / 32 / 33 / 34). Panels, bus
+ * ducts, sub-stations and stabilisers are left blank for accounts to set.
+ */
+export function transformerHsn(kva, construction) {
+  if (!kva) return undefined;
+  if (construction === 'Oil immersed') return kva <= 650 ? '85042100' : kva <= 10000 ? '85042200' : '85042300';
+  return kva <= 1 ? '85043100' : kva <= 16 ? '85043200' : kva <= 500 ? '85043300' : '85043400';
+}
+
+const spec = (pairs) => pairs.filter(([, v]) => v != null && String(v).trim() !== '').map(([label, value], i) => ({ label, value: String(value), sortOrder: i + 1 }));
+
+/** Product Master rows for the whole workbook. */
+export function buildCatalog(data) {
+  const out = [];
+  const group = (g) => `${g} – ${data.groups[g]}`;
+
+  for (const r of data.powerTransformers) {
+    const kva = ratingKva(r.rating);
+    const construction = 'Oil immersed';
+    const winding = /alum/i.test(r.winding) ? 'Aluminium' : 'Copper';
+    out.push({
+      sku: `PT-${String(kva).replace('.', '_')}-${hvKv(r.voltageRatio)}KV-${winding === 'Copper' ? 'CU' : 'AL'}`,
+      name: `${ratingLabel(kva, 'MVA')} Power Transformer, ${r.voltageRatio}`,
+      category: data.groups.A, subCategory: 'Power Transformer',
+      hsnSac: transformerHsn(kva, construction), kva,
+      specSheet: spec([['Group', group('A')], ['Product', 'Power Transformer'], ['Rating', ratingLabel(kva, 'MVA')], ['Voltage ratio', r.voltageRatio], ['Winding', `${winding} wound`], ['Construction', construction]]),
+      specifications: `${ratingLabel(kva, 'MVA')}, ${r.voltageRatio}, ${winding.toLowerCase()}-wound, oil-immersed power transformer.`,
+    });
+  }
+
+  for (const r of data.distributionTransformers) {
+    const kva = ratingKva(r.rating);
+    const winding = /alum/i.test(r.winding) ? 'Aluminium' : 'Copper';
+    for (const construction of ['Oil immersed', 'Dry type']) {
+      out.push({
+        sku: `DT-${String(kva).padStart(4, '0')}-${hvKv(r.voltageRatio)}KV-${winding === 'Copper' ? 'CU' : 'AL'}-${construction === 'Dry type' ? 'DRY' : 'OIL'}`,
+        name: `${ratingLabel(kva)} Distribution Transformer, ${r.voltageRatio}, ${winding} wound, ${construction === 'Dry type' ? 'Dry type' : 'Oil type'}`,
+        category: data.groups.A, subCategory: 'Distribution Transformer',
+        hsnSac: transformerHsn(kva, construction), kva,
+        specSheet: spec([['Group', group('A')], ['Product', 'Distribution Transformer'], ['Rating', ratingLabel(kva)], ['Voltage ratio', r.voltageRatio], ['Winding', `${winding} wound`], ['Construction', construction]]),
+        specifications: `${ratingLabel(kva)}, ${r.voltageRatio}, ${winding.toLowerCase()}-wound, ${construction === 'Dry type' ? 'dry type (cast resin / VPI)' : 'oil-immersed'} distribution transformer.`,
+      });
+    }
+  }
+
+  /* Everything else: one product per row of the overview, servo stabilisers split by type. */
+  const CODES = {
+    'Inverter Duty Transformer': 'TRF-INVERTER-DUTY', 'Furnace Duty Transformer': 'TRF-FURNACE-DUTY',
+    'Compact Sub-Station': 'CSS-COMPACT', 'Portable Sub-Station': 'CSS-PORTABLE',
+    'C&R Panels for Substation upto 220kV': 'MVP-CRP-220KV', '33kV MV Panel': 'MVP-33KV', '11kV MV Panel': 'MVP-11KV',
+    '33kV Kiosk': 'MVP-KIOSK-33KV', '11kV Kiosk': 'MVP-KIOSK-11KV', '11kV LBS Panel': 'MVP-LBS-11KV', 'Metering Cubicle': 'MVP-METERING',
+    'Main LT Panel': 'LTP-MAIN', 'DG Sync. Panel': 'LTP-DG-SYNC', 'DG AMF Panel': 'LTP-DG-AMF', 'PCC Panel': 'LTP-PCC', 'MCC Panel': 'LTP-MCC',
+    'Lighting Control Panel': 'LTP-LIGHTING', 'Fire Protection Panel': 'LTP-FIRE', 'Distribution Panel': 'LTP-DISTRIBUTION',
+    'Bay Marshalling Kiosk': 'LTP-BMK', 'Junction Boxes': 'LTP-JUNCTION-BOX', '800V Solar DB Panels': 'LTP-SOLAR-DB-800V',
+    'Air Insulated Busduct': 'BD-AIR-INSULATED', 'Sandwich Type Busduct': 'BD-SANDWICH',
+  };
+  const sheetFor = { B: 'B Compact Sub-Station', C: 'C MV (HT) Panel', D: 'D LV (LT) Panel', E: 'E Bus Duct' };
+  for (const r of data.overview) {
+    if (['Power Transformer', 'Distribution Transformer'].includes(r.product)) continue;
+    const detail = (data.sheetRemarks?.[sheetFor[r.group]] || {})[r.product] || '';
+    const note = /confirm spelling|see sheet/i.test(detail) ? '' : detail;
+    if (r.product === 'Servo Stabalizer') { // spelled so on the sheet
+      for (const t of ['Unbalanced', 'Balanced']) {
+        out.push({
+          sku: `SERVO-${t === 'Balanced' ? 'BAL' : 'UNBAL'}`, name: `Servo Stabiliser, ${t} type`,
+          category: data.groups.A, subCategory: 'Servo Stabiliser',
+          specSheet: spec([['Group', group('A')], ['Product', 'Servo Stabiliser'], ['Type', `${t} type`]]),
+          specifications: `Servo-controlled voltage stabiliser, ${t.toLowerCase()} type.`,
+        });
+      }
+      continue;
+    }
+    const sku = CODES[r.product];
+    if (!sku) throw new Error(`No product code for "${r.product}" — add it to CODES in productCatalog.js.`);
+    out.push({
+      sku, name: r.product, category: r.groupName, subCategory: r.product,
+      specSheet: spec([['Group', group(r.group)], ['Product', r.product], ['Description', note]]),
+      specifications: note ? `${r.product} — ${note}.` : r.product,
+    });
+  }
+
+  const seen = new Set();
+  for (const p of out) {
+    if (seen.has(p.sku)) throw new Error(`Duplicate product code ${p.sku}`);
+    seen.add(p.sku);
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------------ *
+ * Cascading filters for the quotation picker (pure — tested)
+ * ------------------------------------------------------------------------ */
+
+export const FACETS = [
+  { key: 'group', label: 'Group', of: (p) => p.category },
+  { key: 'product', label: 'Product', of: (p) => p.subCategory },
+  { key: 'rating', label: 'Rating', of: (p) => specOf(p, 'Rating') },
+  { key: 'voltage', label: 'Voltage ratio', of: (p) => specOf(p, 'Voltage ratio') },
+  { key: 'winding', label: 'Winding', of: (p) => specOf(p, 'Winding') },
+  { key: 'construction', label: 'Construction', of: (p) => specOf(p, 'Construction') },
+  { key: 'type', label: 'Type', of: (p) => specOf(p, 'Type') },
+];
+export function specOf(p, label) {
+  return (p.specSheet || []).find((s) => String(s.label).toLowerCase() === label.toLowerCase())?.value || null;
+}
+const ratingSort = (a, b) => (ratingKva(a) ?? Infinity) - (ratingKva(b) ?? Infinity) || String(a).localeCompare(String(b), 'en', { numeric: true });
+
+/**
+ * Each facet's choices given everything selected BEFORE it (so picking
+ * "Distribution Transformer" narrows Rating, and Rating narrows Voltage), plus
+ * the products matching every selection.
+ */
+export function narrow(products, selected = {}, q = '') {
+  const text = String(q || '').trim().toLowerCase();
+  const pool = text ? products.filter((p) => `${p.sku} ${p.name} ${p.category} ${p.subCategory}`.toLowerCase().includes(text)) : products;
+  const facets = [];
+  let upstream = pool;
+  for (const f of FACETS) {
+    const counts = new Map();
+    for (const p of upstream) { const v = f.of(p); if (v) counts.set(v, (counts.get(v) || 0) + 1); }
+    if (counts.size) {
+      facets.push({ key: f.key, label: f.label, selected: selected[f.key] || null,
+        values: [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => (f.key === 'rating' ? ratingSort(a.value, b.value) : String(a.value).localeCompare(String(b.value), 'en', { numeric: true }))) });
+    }
+    if (selected[f.key]) upstream = upstream.filter((p) => f.of(p) === selected[f.key]);
+  }
+  return { facets, products: upstream };
+}
+
+/* ------------------------------------------------------------------------ *
+ * Reading
+ * ------------------------------------------------------------------------ */
+
+/** Saleable, active products with what the picker shows. */
+/**
+ * Products a BOM can be written for: manufactured products of the Product
+ * Master, draft or active (a BOM usually exists before the product is quotable),
+ * each with its BOM state — latest version and the approved default.
+ */
+export async function buildableProducts() {
+  const { Item, Bom } = mongoose.models;
+  const rows = await Item.find({ isProduct: true, isManufactured: true, productStatus: { $in: ['DRAFT', 'ACTIVE'] }, isActive: { $ne: false } })
+    .select('sku name description category subCategory specSheet specifications sellingPrice hsnSac uom tax primaryImage images productStatus')
+    .populate('uom', 'code name').populate('tax', 'code rate').sort({ category: 1, subCategory: 1, sku: 1 }).lean();
+  if (!Bom || !rows.length) return rows;
+  const boms = await Bom.find({ item: { $in: rows.map((r) => r._id) } }).select('item version status isDefault code number').sort({ version: -1 }).lean();
+  const by = new Map();
+  for (const b of boms) {
+    const k = String(b.item);
+    const e = by.get(k) || { latest: null, approved: null };
+    if (!e.latest) e.latest = { _id: b._id, version: b.version, status: b.status, code: b.code, number: b.number };
+    if (!e.approved && b.status === 'APPROVED' && (b.isDefault || !e.approved)) e.approved = { _id: b._id, version: b.version, code: b.code, number: b.number };
+    by.set(k, e);
+  }
+  return rows.map((r) => ({ ...r, bomState: by.get(String(r._id)) || null }));
+}
+
+export async function quotableProducts() {
+  const Item = mongoose.models.Item;
+  if (!Item) throw Object.assign(new Error('Item model not loaded.'), { status: 503, expose: true });
+  /* Same rule as GET /masters/products: products only, saleable, ACTIVE. */
+  return Item.find({ isProduct: true, isSaleable: true, productStatus: 'ACTIVE', isActive: true })
+    .select('sku name description category subCategory specSheet specifications sellingPrice hsnSac uom tax primaryImage images')
+    .populate('uom', 'code name').populate('tax', 'code rate').sort({ category: 1, subCategory: 1, sku: 1 }).lean();
+}
+
+/** The /masters/products row shape (so a quotation line fills exactly as before), plus filter values. */
+export function toPickerRow(p) {
+  return {
+    _id: p._id, sku: p.sku, name: p.name, description: p.description, category: p.category, subCategory: p.subCategory,
+    group: groupOf(p).label,
+    specs: Object.fromEntries(FACETS.slice(2).map((f) => [f.key, f.of(p)]).filter(([, v]) => v)),
+    specifications: p.specifications, specSheet: p.specSheet || [], sellingPrice: p.sellingPrice || 0, hsnSac: p.hsnSac || '',
+    uom: p.uom && typeof p.uom === 'object' ? { _id: p.uom._id, code: p.uom.code } : p.uom || null,
+    tax: p.tax && typeof p.tax === 'object' ? { _id: p.tax._id, code: p.tax.code, rate: p.tax.rate } : null,
+    taxRate: p.tax?.rate ?? null,
+    hasImage: Boolean(p.primaryImage || p.images?.length),
+    ...(p.bomState !== undefined ? { bom: p.bomState, productStatus: p.productStatus } : {}),
+  };
+}
+
+/* ------------------------------------------------------------------------ *
+ * Groups — the sheets of the NEMR list
+ * ------------------------------------------------------------------------ */
+
+export const GROUPS = [
+  { letter: 'A', name: 'Transformer' },
+  { letter: 'B', name: 'Compact Sub-Station' },
+  { letter: 'C', name: 'MV (HT) Panel' },
+  { letter: 'D', name: 'LV (LT) Panel' },
+  { letter: 'E', name: 'Bus Duct' },
+];
+const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** A product's group: from its "Group" spec, else its category; anything else is "Other". */
+export function groupOf(p) {
+  const tag = specOf(p, 'Group');
+  const letter = /^([A-Z])\b/.exec(String(tag || ''))?.[1];
+  const byLetter = GROUPS.find((g) => g.letter === letter);
+  const byName = GROUPS.find((g) => norm(g.name) === norm(p.category) || norm(`${g.name}s`) === norm(p.category));
+  const g = byLetter || byName;
+  return g ? { letter: g.letter, name: g.name, label: `${g.letter} – ${g.name}` } : { letter: 'Z', name: 'Other', label: 'Other' };
+}
+
+/** Every product (any status) for the Product Master screen — not capped at one page. */
+export async function masterList() {
+  const Item = mongoose.models.Item;
+  const rows = await Item.find({ isProduct: true })
+    .select('sku name category subCategory specSheet isSaleable isManufactured sellingPrice productStatus isActive images datasheets drawings primaryImage hsnSac')
+    .populate('primaryImage', 'filename url mimeType').sort({ sku: 1 }).limit(5000).lean();
+  const sold = await soldRates();
+  return rows.map((r) => ({ ...r, group: groupOf(r), sold: sold.get(String(r._id)) || null, specs: Object.fromEntries(FACETS.slice(2).map((f) => [f.key, f.of(r)]).filter(([, v]) => v)) }));
+}
+
+/** Per product, from live sales orders: deals, quantity, average and last net rate. */
+async function soldRates() {
+  const SO = mongoose.models.SalesOrder;
+  const out = new Map();
+  if (!SO) return out;
+  const rows = await SO.aggregate([
+    { $match: { status: { $ne: 'CANCELLED' } } },
+    { $unwind: '$lines' },
+    { $project: { item: '$lines.item', qty: '$lines.quantity', date: { $ifNull: ['$date', '$createdAt'] },
+      net: { $multiply: ['$lines.rate', { $subtract: [1, { $divide: [{ $ifNull: ['$lines.discountPct', 0] }, 100] }] }] } } },
+    { $sort: { date: -1 } },
+    { $group: { _id: '$item', deals: { $sum: 1 }, qty: { $sum: '$qty' }, value: { $sum: { $multiply: ['$qty', '$net'] } }, last: { $first: '$net' }, lastDate: { $first: '$date' }, min: { $min: '$net' }, max: { $max: '$net' } } },
+  ]).catch(() => []);
+  for (const r of rows) out.set(String(r._id), { deals: r.deals, qty: r.qty, avg: r.qty ? Math.round((r.value / r.qty) * 100) / 100 : null, last: Math.round(r.last * 100) / 100, lastDate: r.lastDate, min: r.min, max: r.max });
+  return out;
+}
+
+/* ------------------------------------------------------------------------ *
+ * Reading the NEMR workbook (the same layout as NEMR_Product_List.xlsx)
+ * ------------------------------------------------------------------------ */
+
+export function workbookToData(buffer) {
+  let wb;
+  try { wb = XLSX.read(buffer, { type: 'buffer' }); } catch { throw badFile('That file could not be read as an Excel workbook.'); }
+  const rowsOf = (name) => XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null, raw: true });
+  const isNum = (v) => typeof v === 'number' || (/^\d+$/.test(String(v ?? '').trim()));
+  const str = (v) => (v == null ? '' : String(v).trim());
+
+  const overviewName = wb.SheetNames.find((n) => /product master/i.test(n)) || wb.SheetNames[0];
+  const groups = {};
+  const overview = [];
+  for (const r of rowsOf(overviewName)) {
+    if (!/^[A-Z]$/.test(str(r[0])) || !isNum(r[2]) || !str(r[3])) continue;
+    groups[str(r[0])] = str(r[1]);
+    overview.push({ group: str(r[0]), groupName: str(r[1]), sno: Number(r[2]), product: str(r[3]), remarks: str(r[4]) });
+  }
+  if (!overview.length) throw badFile('This workbook is not in the NEMR product list layout (sheet "Product Master" with Group, Group Name, S.No, Product Name).');
+
+  const rated = (pattern) => {
+    const name = wb.SheetNames.find((n) => pattern.test(n));
+    if (!name) return [];
+    return rowsOf(name).filter((r) => isNum(r[0]) && str(r[1]) && /VA/i.test(str(r[1])))
+      .map((r) => ({ sno: Number(r[0]), rating: str(r[1]), voltageRatio: str(r[2]), winding: str(r[3]), family: str(r[4]) }));
+  };
+  const sheetRemarks = {};
+  for (const [letter, label] of [['B', 'B Compact Sub-Station'], ['C', 'C MV (HT) Panel'], ['D', 'D LV (LT) Panel'], ['E', 'E Bus Duct']]) {
+    const name = wb.SheetNames.find((n) => n.trim().startsWith(`${letter} `));
+    if (!name) continue;
+    sheetRemarks[label] = Object.fromEntries(rowsOf(name).filter((r) => isNum(r[0]) && str(r[1])).map((r) => [str(r[1]), str(r[2])]));
+  }
+  return {
+    source: 'uploaded workbook', groups, overview,
+    powerTransformers: rated(/power transformer/i),
+    distributionTransformers: rated(/distribution transformer/i),
+    sheetRemarks,
+  };
+}
+const badFile = (m) => Object.assign(new Error(m), { status: 400, statusCode: 400, expose: true, code: 'BAD_WORKBOOK' });
+
+/* ------------------------------------------------------------------------ *
+ * Import — preview or apply (used by the screen and by the seed script)
+ * ------------------------------------------------------------------------ */
+
+export async function importCatalog({ data, apply = false, status = 'ACTIVE', update = false, actor } = {}) {
+  const catalog = buildCatalog(data);
+  const { Item, Uom, Tax } = mongoose.models;
+  const unscoped = { skipPlantScope: true };
+  const units = await Uom.find().select('code').lean();
+  const nos = ['NOS', 'NO', 'NOS.', 'NUMBER', 'NUMBERS', 'EA', 'PCS', 'SET'].map((c) => units.find((u) => String(u.code).toUpperCase() === c)).find(Boolean);
+  if (!nos) throw Object.assign(new Error(`There is no unit "NOS" in the unit master (found: ${units.map((u) => u.code).join(', ') || 'none'}). Add it first.`), { status: 409, expose: true, code: 'NO_UNIT' });
+  const gst18 = Tax ? await Tax.findOne({ rate: 18 }).select('code rate').lean() : null;
+
+  const skus = catalog.map((p) => p.sku);
+  const existingRows = await Item.find({ sku: { $in: skus } }).select('sku isProduct').setOptions(unscoped).lean();
+  const existing = new Map(existingRows.map((i) => [i.sku, i]));
+  const others = await Item.find({ isProduct: true, sku: { $nin: skus } }).select('sku name category productStatus').setOptions(unscoped).lean();
+
+  const groups = {};
+  for (const p of catalog) {
+    const k = `${p.category} › ${p.subCategory}`;
+    groups[k] = groups[k] || { group: p.category, product: p.subCategory, count: 0, new: 0 };
+    groups[k].count += 1;
+    if (!existing.has(p.sku)) groups[k].new += 1;
+  }
+  const summary = {
+    total: catalog.length, toCreate: catalog.length - existing.size, existing: existing.size,
+    notProduct: existingRows.filter((i) => !i.isProduct).length,
+    status, unit: nos.code, gst: gst18 ? gst18.rate : null,
+    groups: Object.values(groups), others: others.map((o) => ({ sku: o.sku, name: o.name, category: o.category, status: o.productStatus })),
+    created: 0, updated: 0, failed: [],
+  };
+  if (!apply) return summary;
+
+  for (const p of catalog) {
+    try {
+      const had = existing.get(p.sku);
+      if (had) {
+        const $set = {};
+        if (!had.isProduct) $set.isProduct = true; // earlier imports missed the Product Master flag
+        if (update) Object.assign($set, { category: p.category, subCategory: p.subCategory, specSheet: p.specSheet, specifications: p.specifications });
+        if (Object.keys($set).length) { await Item.updateOne({ sku: p.sku }, { $set }).setOptions(unscoped); summary.updated += 1; }
+        continue;
+      }
+      await Item.create({
+        sku: p.sku, name: p.name, description: p.specifications, category: p.category, subCategory: p.subCategory,
+        type: 'FG', uom: nos._id, tax: gst18?._id, hsnSac: p.hsnSac, sellingPrice: 0,
+        isProduct: true, isSaleable: true, isManufactured: true, productStatus: status, isActive: true,
+        specifications: p.specifications, specSheet: p.specSheet,
+      });
+      summary.created += 1;
+    } catch (err) {
+      summary.failed.push({ sku: p.sku, message: err.message });
+    }
+  }
+  try {
+    const { recordAudit } = await import('./audit.js');
+    await recordAudit({ action: 'CREATE', module: 'inventory', entityType: 'Item', entityNumber: 'NEMR product list', actor, message: `Product list import: ${summary.created} created, ${summary.updated} updated, ${summary.failed.length} failed` });
+  } catch { /* audit is best effort */ }
+  return summary;
+}
+
+/* ------------------------------------------------------------------------ *
+ * Status in bulk — e.g. activating an imported group so Sales can quote it
+ * ------------------------------------------------------------------------ */
+
+export const PRODUCT_STATUSES = ['DRAFT', 'ACTIVE', 'DISCONTINUED', 'OBSOLETE'];
+
+/** Saleable products still in DRAFT — the picker says how many it is not showing. */
+export async function draftCount() {
+  return mongoose.models.Item.countDocuments({ isProduct: true, isSaleable: true, productStatus: 'DRAFT', isActive: true });
+}
+
+export async function setProductStatus({ ids, status, actor }) {
+  const bad = (m) => Object.assign(new Error(m), { status: 400, statusCode: 400, expose: true, code: 'BAD_REQUEST' });
+  if (!PRODUCT_STATUSES.includes(status)) throw bad(`Status must be one of ${PRODUCT_STATUSES.join(', ')}.`);
+  const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter((id) => /^[a-f0-9]{24}$/i.test(id));
+  if (!list.length) throw bad('Choose at least one product.');
+  if (list.length > 2000) throw bad('At most 2000 products at a time.');
+  const Item = mongoose.models.Item;
+  const filter = { _id: { $in: list }, isProduct: true, productStatus: { $ne: status } };
+  const affected = await Item.find(filter).select('sku').lean();
+  if (!affected.length) return { updated: 0, status };
+  const $set = { productStatus: status };
+  if (status === 'ACTIVE') $set.isActive = true;
+  const res = await Item.updateMany({ _id: { $in: affected.map((a) => a._id) } }, { $set });
+  try {
+    const { recordAudit } = await import('./audit.js');
+    await recordAudit({ action: 'UPDATE', module: 'inventory', entityType: 'Item', entityNumber: `${affected.length} products`, actor,
+      message: `Product status → ${status} for ${affected.length}: ${affected.slice(0, 15).map((a) => a.sku).join(', ')}${affected.length > 15 ? ' …' : ''}` });
+  } catch { /* audit is best effort */ }
+  return { updated: res.modifiedCount ?? affected.length, status };
+}
+
+export default { buildableProducts, setProductStatus, draftCount, buildCatalog, narrow, quotableProducts, toPickerRow, ratingKva, transformerHsn, FACETS, specOf, GROUPS, groupOf, masterList, workbookToData, importCatalog };

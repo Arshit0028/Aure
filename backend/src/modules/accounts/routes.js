@@ -1,0 +1,233 @@
+import { Router } from 'express';
+import dayjs from 'dayjs';
+import { crudRouter } from '../crudFactory.js';
+import { Account, CostCenter, JournalEntry, Expense, SalesInvoice, VendorBill, Customer, Supplier } from '../../models/index.js';
+import { authenticate, requirePermission } from '../../middleware/auth.js';
+import { idempotent } from '../../middleware/idempotency.js';
+import { asyncHandler, ok, created, parseQuery, paginate } from '../../utils/http.js';
+import { badRequest, conflict, notFound } from '../../utils/errors.js';
+import { round2 } from '../../utils/totals.js';
+import { withTransaction } from '../../config/db.js';
+import { postJournal, reverseJournal, assertBalanced, trialBalance } from '../../services/ledgerService.js';
+import { submitDocument, decideDocument } from '../../services/documentFlow.js';
+import { nextNumber } from '../../services/numberSeries.js';
+import { recordAudit } from '../../services/audit.js';
+
+const router = Router();
+
+router.use('/accounts', crudRouter({
+  model: Account, module: 'accounts', entityType: 'Account',
+  searchable: ['code', 'name'], filters: ['type', 'isGroup', 'isBank', 'parent'],
+  populate: [{ path: 'parent', select: 'code name' }]
+}));
+
+router.use('/cost-centers', crudRouter({
+  model: CostCenter, module: 'accounts', entityType: 'CostCenter', searchable: ['code', 'name']
+}));
+
+router.use('/expenses', crudRouter({
+  model: Expense, module: 'accounts', entityType: 'Expense',
+  searchable: ['number', 'description', 'category'], filters: ['status', 'account', 'costCenter'],
+  numberField: 'number',
+  extend: (r) => {
+    r.post('/:id/submit', requirePermission('accounts.create'), asyncHandler(async (req, res) => {
+      const doc = await Expense.findById(req.params.id);
+      if (!doc) throw notFound('Expense not found');
+      const out = await submitDocument({ doc, module: 'accounts', entityType: 'Expense', amountField: 'amount', user: req.user });
+      ok(res, out.doc, { approvalRequired: out.required });
+    }));
+
+    r.post('/:id/decision', requirePermission('accounts.approve', 'approvals.approve'), asyncHandler(async (req, res) => {
+      const doc = await Expense.findById(req.params.id);
+      if (!doc) throw notFound('Expense not found');
+      const out = await decideDocument({ doc, module: 'accounts', entityType: 'Expense', action: req.body.action, comment: req.body.comment, user: req.user });
+      ok(res, out.doc, { approvalStatus: out.request.status });
+    }));
+
+    r.post('/:id/post', requirePermission('accounts.post'), idempotent, asyncHandler(async (req, res) => {
+      const out = await withTransaction(async (session) => {
+        const exp = await Expense.findById(req.params.id).session(session);
+        if (!exp) throw notFound('Expense not found');
+        if (exp.status === 'POSTED') throw conflict('This expense is already posted');
+        if (exp.status === 'PENDING_APPROVAL') throw conflict('This expense is still awaiting approval');
+        const paidThrough = exp.paidThrough ? await Account.findById(exp.paidThrough).session(session).lean() : await Account.findOne({ code: '1000' }).session(session).lean();
+        if (!paidThrough) throw badRequest('No cash/bank account configured');
+
+        const je = await postJournal({
+          date: exp.date, type: 'PAYMENT',
+          lines: [
+            { account: exp.account, debit: round2(exp.amount + exp.taxAmount), credit: 0, costCenter: exp.costCenter, narration: exp.description },
+            { account: paidThrough._id, debit: 0, credit: round2(exp.amount + exp.taxAmount), narration: `Expense ${exp.number}` }
+          ],
+          narration: `Expense ${exp.number} — ${exp.category || ''}`,
+          referenceType: 'Expense', referenceId: exp._id, referenceNumber: exp.number,
+          user: req.user, idempotencyKey: req.idempotencyKey
+        }, session);
+
+        exp.journalEntry = je._id;
+        exp.status = 'POSTED';
+        await exp.save({ session });
+        return { expense: exp, journalEntry: je };
+      });
+      ok(res, out);
+    }));
+  }
+}));
+
+/* ------------------------------- Journal entries -------------------------------- */
+
+router.get('/journals', authenticate, requirePermission('accounts.read'), asyncHandler(async (req, res) => {
+  const q = parseQuery(req, { searchable: ['number', 'narration', 'referenceNumber'], allowed: ['type', 'status', 'referenceType', 'referenceId'] });
+  if (req.query.from || req.query.to) {
+    q.filter.date = {};
+    if (req.query.from) q.filter.date.$gte = new Date(req.query.from);
+    if (req.query.to) q.filter.date.$lte = new Date(req.query.to);
+    delete q.filter.createdAt;
+  }
+  const result = await paginate(JournalEntry, q, [{ path: 'lines.account', select: 'code name type' }, { path: 'postedBy', select: 'name' }]);
+  ok(res, result.data, result.meta);
+}));
+
+router.get('/journals/:id', authenticate, requirePermission('accounts.read'), asyncHandler(async (req, res) => {
+  const je = await JournalEntry.findById(req.params.id).populate('lines.account', 'code name type').populate('postedBy', 'name').lean();
+  if (!je) throw notFound('Journal entry not found');
+  ok(res, je);
+}));
+
+/** Draft journal. Balance is validated here as well as at posting time. */
+router.post('/journals', authenticate, requirePermission('accounts.create'), asyncHandler(async (req, res) => {
+  const { lines = [] } = req.body;
+  const { debit, credit } = assertBalanced(lines);
+  const je = await JournalEntry.create({
+    ...req.body,
+    number: req.body.number || await nextNumber('JournalEntry'),
+    totalDebit: debit, totalCredit: credit,
+    status: 'DRAFT',
+    createdBy: req.user._id
+  });
+  await recordAudit({ action: 'CREATE', module: 'accounts', entityType: 'JournalEntry', entityId: je._id, entityNumber: je.number, actor: req.user });
+  created(res, je);
+}));
+
+router.post('/journals/:id/submit', authenticate, requirePermission('accounts.create'), asyncHandler(async (req, res) => {
+  const je = await JournalEntry.findById(req.params.id);
+  if (!je) throw notFound('Journal entry not found');
+  const out = await submitDocument({ doc: je, module: 'accounts', entityType: 'JournalEntry', amountField: 'totalDebit', user: req.user });
+  ok(res, out.doc, { approvalRequired: out.required });
+}));
+
+router.post('/journals/:id/decision', authenticate, requirePermission('accounts.approve', 'approvals.approve'), asyncHandler(async (req, res) => {
+  const je = await JournalEntry.findById(req.params.id);
+  if (!je) throw notFound('Journal entry not found');
+  const out = await decideDocument({ doc: je, module: 'accounts', entityType: 'JournalEntry', action: req.body.action, comment: req.body.comment, user: req.user });
+  ok(res, out.doc, { approvalStatus: out.request.status });
+}));
+
+router.post('/journals/:id/post', authenticate, requirePermission('accounts.post'), idempotent, asyncHandler(async (req, res) => {
+  const out = await withTransaction(async (session) => {
+    const draft = await JournalEntry.findById(req.params.id).session(session);
+    if (!draft) throw notFound('Journal entry not found');
+    if (draft.status === 'POSTED') throw conflict('This entry is already posted');
+    if (draft.status === 'PENDING_APPROVAL') throw conflict('This entry is still awaiting approval');
+    assertBalanced(draft.lines);
+
+    const posted = await postJournal({
+      date: draft.date, type: draft.type, lines: draft.lines,
+      narration: draft.narration, referenceType: draft.referenceType,
+      referenceId: draft.referenceId, referenceNumber: draft.referenceNumber,
+      user: req.user, idempotencyKey: req.idempotencyKey, number: draft.number
+    }, session);
+
+    // postJournal created the authoritative posted entry; drop the draft shell.
+    if (String(posted._id) !== String(draft._id)) await JournalEntry.deleteOne({ _id: draft._id }, { session });
+    return posted;
+  });
+  ok(res, out);
+}));
+
+router.post('/journals/:id/reverse', authenticate, requirePermission('accounts.post'), asyncHandler(async (req, res) => {
+  const out = await withTransaction(async (session) =>
+    reverseJournal({ journalId: req.params.id, user: req.user, date: req.body.date ? new Date(req.body.date) : new Date(), reason: req.body.reason }, session));
+  ok(res, out);
+}));
+
+/* ---------------------------------- Reports ------------------------------------ */
+
+router.get('/reports/trial-balance', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) =>
+  ok(res, await trialBalance({ from: req.query.from, to: req.query.to }))));
+
+router.get('/reports/profit-and-loss', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {
+  const tb = await trialBalance({ from: req.query.from, to: req.query.to });
+  const income = tb.rows.filter((r) => r.type === 'INCOME').map((r) => ({ ...r, amount: round2(r.credit - r.debit) }));
+  const expense = tb.rows.filter((r) => r.type === 'EXPENSE').map((r) => ({ ...r, amount: round2(r.debit - r.credit) }));
+  const totalIncome = round2(income.reduce((s, r) => s + r.amount, 0));
+  const totalExpense = round2(expense.reduce((s, r) => s + r.amount, 0));
+  ok(res, { income, expense, totalIncome, totalExpense, netProfit: round2(totalIncome - totalExpense) });
+}));
+
+router.get('/reports/balance-sheet', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {
+  const tb = await trialBalance({ to: req.query.to });
+  const assets = tb.rows.filter((r) => r.type === 'ASSET').map((r) => ({ ...r, amount: round2(r.debit - r.credit) }));
+  const liabilities = tb.rows.filter((r) => r.type === 'LIABILITY').map((r) => ({ ...r, amount: round2(r.credit - r.debit) }));
+  const equity = tb.rows.filter((r) => r.type === 'EQUITY').map((r) => ({ ...r, amount: round2(r.credit - r.debit) }));
+  const income = round2(tb.rows.filter((r) => r.type === 'INCOME').reduce((s, r) => s + (r.credit - r.debit), 0));
+  const expense = round2(tb.rows.filter((r) => r.type === 'EXPENSE').reduce((s, r) => s + (r.debit - r.credit), 0));
+  const retained = round2(income - expense);
+  const totalAssets = round2(assets.reduce((s, r) => s + r.amount, 0));
+  const totalLiabEq = round2(liabilities.reduce((s, r) => s + r.amount, 0) + equity.reduce((s, r) => s + r.amount, 0) + retained);
+  ok(res, { assets, liabilities, equity, retainedEarnings: retained, totalAssets, totalLiabilitiesAndEquity: totalLiabEq, balanced: totalAssets === totalLiabEq });
+}));
+
+const agingBuckets = (docs, dateField) => {
+  const buckets = { current: 0, d30: 0, d60: 0, d90: 0, d90plus: 0 };
+  const rows = docs.map((d) => {
+    const days = dayjs().diff(dayjs(d.dueDate || d[dateField]), 'day');
+    const bucket = days <= 0 ? 'current' : days <= 30 ? 'd30' : days <= 60 ? 'd60' : days <= 90 ? 'd90' : 'd90plus';
+    buckets[bucket] = round2(buckets[bucket] + d.outstanding);
+    return { number: d.number, party: d.party, date: d[dateField], dueDate: d.dueDate, outstanding: d.outstanding, daysOverdue: Math.max(0, days), bucket };
+  });
+  return { rows, buckets, total: round2(Object.values(buckets).reduce((s, v) => s + v, 0)) };
+};
+
+router.get('/reports/receivable-aging', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {
+  const invoices = await SalesInvoice.find({ status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0 } }).populate('customer', 'code name').lean();
+  ok(res, agingBuckets(invoices.map((i) => ({ ...i, party: i.customer })), 'date'));
+}));
+
+router.get('/reports/payable-aging', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {
+  const bills = await VendorBill.find({ status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0 } }).populate('supplier', 'code name').lean();
+  ok(res, agingBuckets(bills.map((b) => ({ ...b, party: b.supplier })), 'date'));
+}));
+
+router.get('/reports/day-book', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {
+  const date = req.query.date ? dayjs(req.query.date) : dayjs();
+  const rows = await JournalEntry.find({
+    status: 'POSTED',
+    date: { $gte: date.startOf('day').toDate(), $lte: date.endOf('day').toDate() }
+  }).populate('lines.account', 'code name').lean();
+  ok(res, rows, { date: date.format('YYYY-MM-DD'), count: rows.length });
+}));
+
+router.get('/reports/ledger/:accountId', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {
+  const account = await Account.findById(req.params.accountId).lean();
+  if (!account) throw notFound('Account not found');
+  const entries = await JournalEntry.find({ status: 'POSTED', 'lines.account': account._id }).sort({ date: 1 }).lean();
+  let running = account.openingBalance || 0;
+  const rows = [];
+  for (const je of entries) {
+    for (const l of je.lines.filter((x) => String(x.account) === String(account._id))) {
+      const natural = ['ASSET', 'EXPENSE'].includes(account.type) ? 1 : -1;
+      running = round2(running + natural * ((l.debit || 0) - (l.credit || 0)));
+      rows.push({ date: je.date, number: je.number, type: je.type, narration: l.narration || je.narration, debit: l.debit, credit: l.credit, balance: running });
+    }
+  }
+  ok(res, { account: { id: account._id, code: account.code, name: account.name, type: account.type }, rows, closingBalance: running });
+}));
+
+router.get('/outstanding/customers', authenticate, requirePermission('accounts.read', 'sales.read'), asyncHandler(async (req, res) =>
+  ok(res, await Customer.find({ outstanding: { $ne: 0 } }).select('code name outstanding creditLimit creditHold').sort({ outstanding: -1 }).lean())));
+
+router.get('/outstanding/suppliers', authenticate, requirePermission('accounts.read', 'purchase.read'), asyncHandler(async (req, res) =>
+  ok(res, await Supplier.find({ outstanding: { $ne: 0 } }).select('code name outstanding').sort({ outstanding: -1 }).lean())));
+
+export default router;

@@ -1,0 +1,235 @@
+import { Router } from 'express';
+import { crudRouter } from '../crudFactory.js';
+import { Item, Customer, Supplier, Bom, Uom, Tax, Warehouse } from '../../models/index.js';
+import { authenticate, requirePermission } from '../../middleware/auth.js';
+import { asyncHandler, ok } from '../../utils/http.js';
+import { badRequest } from '../../utils/errors.js';
+import costing from '../../services/costing.js';
+import pm from '../../services/productMaster.js';
+import { availableQty } from '../../services/stockService.js';
+
+const router = Router();
+
+/*
+ * The item master is also the Product Master.
+ *
+ * One master with two readers: Sales quotes from it, Production builds from it
+ * through an approved BOM. A separate Product collection was considered and
+ * rejected — every BOM component, stock balance, quotation line and ledger row
+ * already points at Item, so a parallel master would be two records that have
+ * to agree, and they drift within a quarter.
+ *
+ * `isSaleable` and `isManufactured` are the two filters that make it behave as
+ * two masters without being two masters.
+ */
+/* ========================================================================== *
+ * Reference lists
+ *
+ * Units and tax rates live under /admin because that is who maintains them.
+ * But every form that touches an item needs to *read* them — the Add Product
+ * form, a BOM line, a quotation line — and the people filling those in are not
+ * administrators. Pointing those forms at /admin/uoms would swap a 404 for a
+ * 403, which is not an improvement.
+ *
+ * So: read-only, here, behind `inventory.read`. Anyone who can see the item
+ * master can see what units exist, which is the weakest possible claim about a
+ * list of unit codes. Writing them stays where it was.
+ * ========================================================================== */
+
+router.get('/uoms', authenticate, requirePermission('inventory.read', 'sales.read', 'production.read'), asyncHandler(async (req, res) =>
+  ok(res, await Uom.find({ isActive: true }).select('code name decimals').sort({ code: 1 }).limit(200).lean())));
+
+router.get('/taxes', authenticate, requirePermission('inventory.read', 'sales.read', 'production.read'), asyncHandler(async (req, res) =>
+  ok(res, await Tax.find({ isActive: true }).select('code name rate type').sort({ rate: 1 }).limit(200).lean())));
+
+/*
+ * Warehouses, same argument. A storekeeper choosing where to post opening stock
+ * needs the list; they are not an administrator and should not need admin.read
+ * to see which stores exist. `type` is included because the finished-goods gate
+ * depends on it and a picker that hides it makes the wrong choice easy.
+ */
+router.get('/warehouses', authenticate, requirePermission('inventory.read', 'production.read', 'purchase.read'), asyncHandler(async (req, res) =>
+  ok(res, await Warehouse.find({ isActive: true, ...(req.query.type ? { type: { $in: String(req.query.type).split(',') } } : {}) })
+    .select('code name type plant isDefault')
+    .populate('plant', 'code name')
+    .sort({ code: 1 })
+    .limit(200)
+    .lean())));
+
+router.use('/items', crudRouter({
+  model: Item, module: 'inventory', entityType: 'Item',
+  searchable: ['sku', 'name', 'category'],
+  filters: ['type', 'category', 'isActive', 'isProduct', 'isSaleable', 'isManufactured', 'productStatus'],
+  populate: [{ path: 'uom', select: 'code' }, { path: 'tax', select: 'code rate' }],
+  detailPopulate: [
+    { path: 'images', select: 'filename url mimeType size' },
+    { path: 'primaryImage', select: 'filename url mimeType' },
+    { path: 'datasheets', select: 'filename url mimeType size' },
+    { path: 'drawings', select: 'filename url mimeType size' }
+  ],
+  extend: (r) => {
+    r.get('/:id/availability', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) =>
+      ok(res, await availableQty(req.params.id, req.query.warehouse))));
+
+    /*
+     * Whether production could build this, answered for the sales side.
+     *
+     * Telling a salesperson at order-entry time that engineering has not
+     * approved a BOM yet is worth far more than telling production a week
+     * later, when the delivery date is already promised.
+     */
+    r.get('/:id/production-readiness', authenticate, requirePermission('sales.read', 'production.read'), asyncHandler(async (req, res) =>
+      ok(res, await pm.canRaiseWorkOrder(req.params.id))));
+  }
+}));
+
+/**
+ * Moving a row between the two catalogues.
+ *
+ * Needed because the edges are real and they move. A copper lug carried as a
+ * raw material for two years starts being sold as a spare, and the answer is
+ * not to create a duplicate row — that would split its stock, its history and
+ * its cost. It is the same physical thing; it has simply joined the catalogue.
+ *
+ * Demoting is deliberately narrower: a product with a BOM, stock movement or a
+ * quotation behind it is refused, because removing it from the Product Master
+ * would hide a row other documents still refer to.
+ */
+router.post('/items/:id/catalogue', authenticate, requirePermission('inventory.update'), asyncHandler(async (req, res) => {
+  const item = await Item.findById(req.params.id);
+  if (!item) throw badRequest('No such item.');
+
+  const wantsProduct = req.body.isProduct !== false;
+
+  if (!wantsProduct) {
+    const boms = await Bom.countDocuments({ item: item._id });
+    if (boms > 0) {
+      throw badRequest(
+        `${item.sku} has ${boms} bill${boms === 1 ? '' : 's'} of materials behind it. ` +
+        'Removing it from the Product Master would hide a row production still builds against.'
+      );
+    }
+    if (item.isSaleable) {
+      throw badRequest(
+        `${item.sku} is still marked saleable. Turn that off first — a quotable row that is not in ` +
+        'the Product Master is a row Sales can put on a document but nobody can find.'
+      );
+    }
+  }
+
+  item.isProduct = wantsProduct;
+  if (wantsProduct && !item.productStatus) item.productStatus = 'DRAFT';
+  item.updatedBy = req.user._id;
+  await item.save();
+
+  ok(res, { _id: item._id, sku: item.sku, isProduct: item.isProduct });
+}));
+
+/* ========================================================================== *
+ * A product, in full
+ *
+ * The list answers "which products"; this answers "what is this one". One call
+ * rather than four, because the detail screen needs the item, its BOMs, its
+ * documents and its production readiness together — and four sequential
+ * round-trips is four chances to render half a page.
+ * ========================================================================== */
+router.get('/products/:id', authenticate, requirePermission('inventory.read', 'sales.read'), asyncHandler(async (req, res) => {
+  const product = await Item.findById(req.params.id)
+    .populate('uom', 'code name')
+    .populate('tax', 'code rate')
+    .populate('primaryImage', 'filename url mimeType')
+    .populate('images', 'filename url mimeType size')
+    .populate('datasheets', 'filename url mimeType size createdAt')
+    .populate('drawings', 'filename url mimeType size createdAt')
+    .lean();
+  if (!product) throw badRequest('No such product on the master.');
+
+  /* Every BOM, not just the active one. An engineer opening this page wants to
+     see the chain — what is live, what is in draft, what was superseded — and
+     hiding the history makes the page look like the product has only ever had
+     one bill of materials. */
+  const boms = await Bom.find({ item: product._id })
+    .select('code version status isDefault effectiveFrom changeReason components operations estimatedMaterialCost estimatedOperationCost supersedesVersion activatedAt createdAt')
+    .populate('activatedBy', 'name')
+    .sort({ version: -1 })
+    .lean();
+
+  const active = boms.find((b) => b.status === 'APPROVED' && b.isDefault) || null;
+
+  ok(res, {
+    product,
+    boms: boms.map((b) => ({ ...b, componentCount: b.components?.length || 0, components: undefined, operations: undefined })),
+    activeBom: active ? { ...active, componentCount: active.components?.length || 0 } : null,
+    readiness: await pm.canRaiseWorkOrder(product._id)
+  });
+}));
+
+/* ---------------------------- Costing & pricing ---------------------------- *
+ * Addressed by product rather than by BOM, because that is how the person
+ * asking thinks about it: they want to know what this transformer costs, not
+ * what BOM-114 v3 costs. The service resolves the active BOM itself.
+ * -------------------------------------------------------------------------- */
+
+router.post('/products/:id/cost-sheet', authenticate, requirePermission('production.read', 'sales.read'), asyncHandler(async (req, res) =>
+  ok(res, await costing.buildCostSheet({
+    item: req.params.id,
+    quantity: Number(req.body.quantity) || 1,
+    additional: req.body.additional || [],
+    marginPct: req.body.marginPct
+  }))));
+
+/*
+ * The one write, and the moment a cost becomes a price. `production.approve`:
+ * what a product sells for is a management decision, not a calculation anyone
+ * who can open the screen should be able to save.
+ */
+router.post('/products/:id/cost-sheet/apply', authenticate, requirePermission('production.approve'), asyncHandler(async (req, res) => {
+  const sheet = await costing.buildCostSheet({
+    item: req.params.id,
+    quantity: Number(req.body.quantity) || 1,
+    additional: req.body.additional || [],
+    marginPct: req.body.marginPct
+  });
+  ok(res, await costing.applyCostSheet({ sheet, actor: req.user, reason: req.body.reason }));
+}));
+
+/**
+ * The Product Master as Sales sees it: saleable, active, nothing else.
+ *
+ * A dedicated endpoint rather than a filter the client remembers to apply,
+ * because the one time it is forgotten a raw material appears in a quotation
+ * picker, and a picker that shows something the server will refuse is worse
+ * than one that shows nothing.
+ */
+router.get('/products', authenticate, requirePermission('sales.read', 'inventory.read'), asyncHandler(async (req, res) => {
+  /* The quotation picker: products only, and only the ones that may be quoted. */
+  const filter = { isActive: true, isProduct: true, isSaleable: true, productStatus: { $in: ['ACTIVE'] } };
+  if (req.query.category) filter.category = req.query.category;
+  if (req.query.search || req.query.q) {
+    const rx = new RegExp(String(req.query.search || req.query.q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    filter.$or = [{ sku: rx }, { name: rx }, { category: rx }];
+  }
+
+  const rows = await Item.find(filter)
+    .select('sku name description specifications specSheet category subCategory uom tax hsnSac sellingPrice primaryImage images isManufactured updatedAt')
+    .populate('uom', 'code name')
+    .populate('tax', 'code rate')
+    .populate('primaryImage', 'filename url mimeType')
+    .sort({ name: 1 })
+    .limit(Math.min(Number(req.query.limit) || 100, 300))
+    .lean();
+
+  ok(res, rows, { count: rows.length });
+}));
+
+router.use('/customers', crudRouter({
+  model: Customer, module: 'sales', entityType: 'Customer',
+  searchable: ['code', 'name', 'gstin', 'email'], filters: ['isActive', 'creditHold']
+}));
+
+router.use('/suppliers', crudRouter({
+  model: Supplier, module: 'purchase', entityType: 'Supplier',
+  searchable: ['code', 'name', 'gstin', 'email'], filters: ['isActive']
+}));
+
+export default router;

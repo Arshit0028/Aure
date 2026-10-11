@@ -1,0 +1,241 @@
+import mongoose from 'mongoose';
+import dayjs from 'dayjs';
+import { ApprovalPolicy, ApprovalRequest, User } from '../models/index.js';
+import { recordAudit } from './audit.js';
+import { announceAsync } from './notificationCentre.js';
+import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
+
+const TERMINAL = ['APPROVED', 'REJECTED', 'CANCELLED'];
+
+/**
+ * Picks the most specific enabled policy for a document.
+ * Specificity order: user match > department match > role match > amount band > priority.
+ */
+export async function resolvePolicy({ module, documentType, amount = 0, departmentId, roleIds = [], userId }) {
+  const candidates = await ApprovalPolicy.find({
+    module, documentType, enabled: true, isActive: true,
+    minAmount: { $lte: amount },
+    maxAmount: { $gte: amount }
+  }).lean();
+
+  if (!candidates.length) return null;
+
+  const score = (p) => {
+    let s = p.priority || 0;
+    if (p.appliesToUsers?.length && userId && p.appliesToUsers.some((u) => String(u) === String(userId))) s += 100;
+    else if (p.appliesToUsers?.length) return -1;
+    if (p.department) {
+      if (departmentId && String(p.department) === String(departmentId)) s += 50;
+      else return -1;
+    }
+    if (p.role) {
+      if (roleIds.some((r) => String(r) === String(p.role))) s += 25;
+      else return -1;
+    }
+    return s;
+  };
+
+  const ranked = candidates.map((p) => ({ p, s: score(p) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s);
+  return ranked.length ? ranked[0].p : null;
+}
+
+export async function isApprovalRequired(args) {
+  const policy = await resolvePolicy(args);
+  return Boolean(policy && policy.steps?.length);
+}
+
+/**
+ * Creates the approval request and returns the state the caller should persist
+ * on its own document. Caller is responsible for writing that state — this keeps
+ * the engine free of any per-module knowledge.
+ */
+export async function submitForApproval({ module, entityType, entityId, entityNumber, amount = 0, requester, attachments = [] }, session = null) {
+  const existing = await ApprovalRequest.findOne({ entityType, entityId, status: 'PENDING' }).session(session);
+  if (existing) throw conflict(`${entityNumber || entityType} is already awaiting approval`);
+
+  const policy = await resolvePolicy({
+    module, documentType: entityType, amount,
+    departmentId: requester?.department, roleIds: (requester?.roles || []).map((r) => r._id || r), userId: requester?._id
+  });
+
+  if (!policy || !policy.steps?.length) {
+    return { required: false, state: { status: 'NOT_REQUIRED' }, request: null };
+  }
+
+  const steps = [...policy.steps].sort((a, b) => a.order - b.order).map((s, idx) => ({
+    order: s.order ?? idx + 1,
+    name: s.name || `Level ${idx + 1}`,
+    approverType: s.approverType,
+    role: s.role, user: s.user, department: s.department,
+    slaHours: s.slaHours,
+    dueAt: idx === 0 ? dayjs().add(s.slaHours || 24, 'hour').toDate() : undefined,
+    status: 'PENDING'
+  }));
+
+  const payload = {
+    module, entityType, entityId, entityNumber, amount,
+    policy: policy._id,
+    requestedBy: requester?._id,
+    currentStep: steps[0].order,
+    status: 'PENDING',
+    steps,
+    attachments,
+    history: [{ action: 'SUBMIT', step: steps[0].order, by: requester?._id, byName: requester?.name, comment: 'Submitted for approval' }]
+  };
+
+  const [request] = await ApprovalRequest.create([payload], session ? { session } : {});
+  await recordAudit({
+    action: 'SUBMIT', module, entityType, entityId, entityNumber,
+    actor: requester, message: `Submitted for approval under policy ${policy.name || policy._id}`
+  }, session);
+
+  /* The approver has to know it is waiting on them. */
+  announceAsync('Approval.requested', request, { actor: requester });
+
+  return {
+    required: true,
+    request,
+    state: { status: 'PENDING', requestId: request._id }
+  };
+}
+
+async function canActOnStep(step, user) {
+  if (!step) return false;
+  const perms = user.permissionSet || new Set();
+  if (perms.has('admin.approve')) return true;
+  if (step.approverType === 'USER') return String(step.user) === String(user._id);
+  if (step.approverType === 'ROLE') return (user.roles || []).some((r) => String(r._id || r) === String(step.role));
+  if (step.approverType === 'DEPARTMENT_HEAD') {
+    if (!step.department) return false;
+    const head = await User.findOne({ _id: user._id, department: step.department }).lean();
+    return Boolean(head);
+  }
+  return false;
+}
+
+/**
+ * Applies APPROVE / REJECT / REQUEST_CHANGES / CANCEL / ADMIN_OVERRIDE.
+ * Returns { request, decided, state } — `state` is what the business document
+ * should store in its `approval` sub-document.
+ */
+export async function actOnRequest({ requestId, action, user, comment, isAdminOverride = false }, session = null) {
+  const request = await ApprovalRequest.findById(requestId).session(session);
+  if (!request) throw notFound('Approval request not found');
+  if (TERMINAL.includes(request.status)) throw conflict(`This request is already ${request.status.toLowerCase()}`);
+
+  const step = request.steps.find((s) => s.order === request.currentStep);
+
+  if (action === 'CANCEL') {
+    if (String(request.requestedBy) !== String(user._id) && !user.permissionSet?.has('admin.approve')) {
+      throw forbidden('Only the requester or an admin can cancel this request');
+    }
+    request.status = 'CANCELLED';
+    request.closedAt = new Date();
+  } else if (action === 'ADMIN_OVERRIDE' || isAdminOverride) {
+    if (!user.permissionSet?.has('admin.approve')) throw forbidden('Admin override requires admin.approve');
+    const policy = await ApprovalPolicy.findById(request.policy).lean();
+    if (policy && policy.allowAdminOverride === false) throw forbidden('This policy forbids admin override');
+    request.steps.forEach((s) => { if (s.status === 'PENDING') { s.status = 'APPROVED'; s.actedBy = user._id; s.actedAt = new Date(); s.comment = comment || 'Admin override'; } });
+    request.status = 'APPROVED';
+    request.closedAt = new Date();
+  } else {
+    if (!(await canActOnStep(step, user))) throw forbidden('You are not an approver for the current step');
+    step.actedBy = user._id;
+    step.actedAt = new Date();
+    step.comment = comment;
+
+    if (action === 'APPROVE') {
+      step.status = 'APPROVED';
+      const next = request.steps.find((s) => s.order > step.order && s.status === 'PENDING');
+      if (next) {
+        request.currentStep = next.order;
+        next.dueAt = dayjs().add(next.slaHours || 24, 'hour').toDate();
+      } else {
+        request.status = 'APPROVED';
+        request.closedAt = new Date();
+      }
+    } else if (action === 'REJECT') {
+      step.status = 'REJECTED';
+      request.status = 'REJECTED';
+      request.closedAt = new Date();
+    } else if (action === 'REQUEST_CHANGES') {
+      step.status = 'CHANGES_REQUESTED';
+      request.status = 'CHANGES_REQUESTED';
+      request.closedAt = new Date();
+    } else {
+      throw badRequest(`Unknown approval action: ${action}`);
+    }
+  }
+
+  request.history.push({ action, step: request.currentStep, by: user._id, byName: user.name, comment, at: new Date() });
+  await request.save({ session });
+
+  await recordAudit({
+    action: action === 'ADMIN_OVERRIDE' ? 'OVERRIDE' : action,
+    module: request.module, entityType: request.entityType, entityId: request.entityId,
+    entityNumber: request.entityNumber, actor: user, message: comment || `${action} on step ${request.currentStep}`
+  }, session);
+
+  const state = {
+    status: request.status === 'PENDING' ? 'PENDING' : request.status === 'APPROVED' ? 'APPROVED' : request.status === 'REJECTED' ? 'REJECTED' : request.status === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'NOT_REQUIRED',
+    requestId: request._id,
+    ...(request.status === 'APPROVED' ? { approvedBy: user._id, approvedAt: new Date() } : {}),
+    ...(request.status === 'REJECTED' ? { rejectedBy: user._id, rejectedAt: new Date() } : {})
+  };
+
+  /*
+   * Tell somebody.
+   *
+   * The engine recorded every decision in the audit trail and notified nobody
+   * — so an approver acted and the person waiting on it found out by opening
+   * the screen again. Approvals are the one place in this system where work
+   * stops until a named person does something, which makes them the place
+   * silence costs most.
+   *
+   * A decision goes to the requester, because they are the one held up.
+   * Management is copied on the outcome, not on every step of a multi-step
+   * chain — the first of three sign-offs is not news to a plant head.
+   */
+  announceAsync(
+    TERMINAL.includes(request.status) ? 'Approval.decided' : 'Approval.stepPassed',
+    request,
+    { actor: user, comment, action },
+  );
+
+  return { request, decided: TERMINAL.includes(request.status), state };
+}
+
+/** Server-side gate. Business services call this before any state transition that needs sign-off. */
+export async function assertApproved({ entityType, entityId }, session = null) {
+  const request = await ApprovalRequest.findOne({ entityType, entityId }).sort({ createdAt: -1 }).session(session).lean();
+  if (!request) return { ok: true, reason: 'no approval requested' };
+  if (request.status !== 'APPROVED') {
+    throw conflict(`${entityType} ${request.entityNumber || ''} is ${request.status.toLowerCase()} — approval is not complete`);
+  }
+  return { ok: true, request };
+}
+
+export async function pendingForUser(user, { module } = {}) {
+  const roleIds = (user.roles || []).map((r) => new mongoose.Types.ObjectId(String(r._id || r)));
+  const filter = { status: 'PENDING' };
+  if (module) filter.module = module;
+  const requests = await ApprovalRequest.find(filter).populate('requestedBy', 'name email').sort({ createdAt: -1 }).lean();
+  const isAdmin = user.permissionSet?.has('admin.approve');
+  return requests.filter((r) => {
+    const step = r.steps.find((s) => s.order === r.currentStep);
+    if (!step) return false;
+    if (isAdmin) return true;
+    if (step.approverType === 'USER') return String(step.user) === String(user._id);
+    if (step.approverType === 'ROLE') return roleIds.some((id) => String(id) === String(step.role));
+    if (step.approverType === 'DEPARTMENT_HEAD') return String(step.department) === String(user.department);
+    return false;
+  });
+}
+
+export async function overdueRequests() {
+  return ApprovalRequest.find({ status: 'PENDING' }).lean().then((rows) =>
+    rows.filter((r) => {
+      const step = r.steps.find((s) => s.order === r.currentStep);
+      return step?.dueAt && step.dueAt < new Date();
+    }));
+}

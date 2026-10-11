@@ -1,0 +1,492 @@
+import mongoose from "mongoose";
+import {
+  makeSchema,
+  model,
+  attachmentRef,
+  docStatusField,
+  approvalStateField,
+  money,
+  DOC_STATUS,
+} from "./base.js";
+
+const { Schema } = mongoose;
+
+export const Machine = model(
+  "Machine",
+  makeSchema({
+    code: { type: String, required: true, unique: true, uppercase: true },
+    name: { type: String, required: true },
+    workCenter: { type: Schema.Types.ObjectId, ref: "WorkCenter" },
+    plant: { type: Schema.Types.ObjectId, ref: "Plant" },
+    manufacturer: String,
+    model: String,
+    serialNo: String,
+    installedOn: Date,
+    status: {
+      type: String,
+      enum: ["RUNNING", "IDLE", "BREAKDOWN", "MAINTENANCE", "OFFLINE"],
+      default: "IDLE",
+      index: true,
+    },
+    capacityPerHour: Number,
+    hourlyRate: money(0),
+    lastMaintenanceAt: Date,
+    nextMaintenanceAt: Date,
+    attachments: attachmentRef(),
+  }),
+);
+
+export const Shift = model(
+  "Shift",
+  makeSchema({
+    code: { type: String, required: true, unique: true, uppercase: true },
+    name: String,
+    startTime: String,
+    endTime: String,
+    breakMinutes: { type: Number, default: 30 },
+  }),
+);
+
+const bomComponent = new Schema(
+  {
+    item: { type: Schema.Types.ObjectId, ref: "Item", required: true },
+    quantity: { type: Number, required: true, min: 0 },
+    uom: { type: Schema.Types.ObjectId, ref: "Uom" },
+    scrapPct: { type: Number, default: 0 },
+    alternatives: [{ type: Schema.Types.ObjectId, ref: "Item" }],
+    operationSeq: Number,
+    isCritical: { type: Boolean, default: false },
+    remarks: String,
+  },
+  { _id: false },
+);
+
+const bomOperation = new Schema(
+  {
+    seq: { type: Number, required: true },
+    name: { type: String, required: true },
+    workCenter: { type: Schema.Types.ObjectId, ref: "WorkCenter" },
+    machine: { type: Schema.Types.ObjectId, ref: "Machine" },
+    setupMinutes: { type: Number, default: 0 },
+    runMinutesPerUnit: { type: Number, default: 0 },
+    costPerHour: { type: Number, default: 0 },
+    inspectionRequired: { type: Boolean, default: false },
+    instructions: String,
+  },
+  { _id: false },
+);
+
+export const Bom = model(
+  "Bom",
+  makeSchema({
+    /* Register number of the product's BOM family (BOM/NEMR001/0001); versions keep it. */
+    number: { type: String, index: true },
+    /* Sorted component · quantity · scrap hash — an identical BOM is reused, not duplicated. */
+    fingerprint: { type: String, index: true },
+
+    /* ------------------------- Revision control -------------------------- *
+     * An approved BOM is never edited; it is superseded. These fields are the
+     * chain that makes the history readable — which revision replaced which,
+     * why, and who signed it off. Without `changeReason` a revision list is
+     * "v4, v5, v6" and nobody can audit it; without `supersedes` the rows are
+     * a set that happens to share an item rather than a sequence.
+     * -------------------------------------------------------------------- */
+    supersedes: { type: Schema.Types.ObjectId, ref: "Bom" },
+    supersedesVersion: Number,
+    supersededBy: { type: Schema.Types.ObjectId, ref: "Bom" },
+    supersededAt: Date,
+    changeReason: String,
+    /** The spreadsheet this BOM was extracted from, so "from what" is answerable. */
+    sourceFile: { type: Schema.Types.ObjectId, ref: "FileAsset" },
+    activatedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    activatedAt: Date,
+    code: { type: String, required: true },
+    item: {
+      type: Schema.Types.ObjectId,
+      ref: "Item",
+      required: true,
+      index: true,
+    },
+    version: { type: Number, default: 1 },
+    kind: {
+      type: String,
+      enum: ["ENGINEERING", "MANUFACTURING"],
+      default: "MANUFACTURING",
+    },
+    quantity: { type: Number, default: 1 },
+    uom: { type: Schema.Types.ObjectId, ref: "Uom" },
+    components: { type: [bomComponent], default: [] },
+    operations: { type: [bomOperation], default: [] },
+    isDefault: { type: Boolean, default: false },
+    effectiveFrom: Date,
+    status: docStatusField("DRAFT"),
+    approval: approvalStateField(),
+    estimatedMaterialCost: money(0),
+    estimatedOperationCost: money(0),
+    importSource: String,
+    attachments: attachmentRef(),
+    notes: String,
+  }),
+);
+Bom.schema.index({ item: 1, version: 1 }, { unique: true });
+
+/* -------------------------------------------------------------------------- *
+ * Work order
+ *
+ * The work order is the spine of the order → production → store → purchase
+ * chain. Everything the shop floor, the warehouse and the buyer need to agree
+ * on hangs off this one document, so the links are declared here rather than
+ * bolted on at runtime.
+ *
+ * Two status fields, deliberately:
+ *
+ *   status         the approval lifecycle (DRAFT → PENDING_APPROVAL → APPROVED
+ *                  → RELEASED → …). Written only by the approval engine and the
+ *                  release gate.
+ *   productionStage where the paperwork has got to in the cross-department
+ *                  handoff. A work order can be APPROVED and still be sitting
+ *                  in ENGINEERING because nobody has attached the drawing yet.
+ *
+ * Collapsing them into one enum was tried and produces a status list nobody can
+ * reason about: "is APPROVED before or after MATERIAL_SHORTAGE?" has no answer,
+ * because they measure different things.
+ * -------------------------------------------------------------------------- */
+
+export const PRODUCTION_STAGES = [
+  "ORDER_RECEIVED", // raised from a confirmed sales order, nothing attached yet
+  "ENGINEERING", // production is attaching the BOM and the approved drawing
+  "READY_FOR_PRODUCTION", // BOM + approved design both attached
+  "MATERIAL_CHECK", // moved to production; store is checking the BOM against stock
+  "MATERIAL_SHORTAGE", // store found a shortfall — a requisition is due or open
+  "MATERIAL_READY", // everything the BOM asks for is free in the warehouse
+  "IN_PRODUCTION", // released to the floor, material reserved
+  "COMPLETED", // the floor has finished building it
+  /*
+   * COMPLETED used to be terminal, which made the work order disappear from
+   * everyone's screen at exactly the point four more departments still had
+   * something to do with it. These are where it goes next.
+   *
+   * INSPECTION and INVOICING are stages of the work order, not of the goods —
+   * the goods are in quarantine and then the finished goods store, tracked
+   * separately, because "where is the paperwork" and "where is the transformer"
+   * are different questions and conflating them is how an ERP ends up claiming
+   * stock it has already shipped.
+   */
+  "INSPECTION", // with quality, awaiting final inspection
+  "QC_PASSED", // inspection accepted it; released into finished goods
+  "INVOICING", // with accounts, awaiting an invoice against it
+  "CLOSED", // invoiced and dispatched — nothing further owed
+  "CANCELLED",
+];
+
+export const WorkOrder = model(
+  "WorkOrder",
+  makeSchema({
+    number: { type: String, unique: true, required: true },
+    item: {
+      type: Schema.Types.ObjectId,
+      ref: "Item",
+      required: true,
+      index: true,
+    },
+    bom: { type: Schema.Types.ObjectId, ref: "Bom" },
+    bomVersion: Number,
+    salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder", index: true },
+    /** The specific order line this work order was opened against. */
+    salesOrderLine: { type: Schema.Types.ObjectId, index: true },
+    salesOrderNumber: String,
+    customer: { type: Schema.Types.ObjectId, ref: "Customer", index: true },
+    customerPoNumber: String,
+    /** The production handoff that made this order visible to the shop floor. */
+    handoff: { type: Schema.Types.ObjectId, ref: "Handoff", index: true },
+    job: { type: Schema.Types.ObjectId, ref: "Job", index: true },
+    quantity: { type: Number, required: true, min: 0 },
+    producedQty: { type: Number, default: 0 },
+    scrapQty: { type: Number, default: 0 },
+    reworkQty: { type: Number, default: 0 },
+    priority: {
+      type: String,
+      enum: ["LOW", "NORMAL", "HIGH", "URGENT"],
+      default: "NORMAL",
+      index: true,
+    },
+    requiredBy: Date,
+    plannedStart: Date,
+    plannedEnd: Date,
+    actualStart: Date,
+    actualEnd: Date,
+    warehouseSource: { type: Schema.Types.ObjectId, ref: "Warehouse" },
+    warehouseTarget: { type: Schema.Types.ObjectId, ref: "Warehouse" },
+    wipWarehouse: { type: Schema.Types.ObjectId, ref: "Warehouse" },
+    components: [
+      {
+        item: { type: Schema.Types.ObjectId, ref: "Item" },
+        uom: { type: Schema.Types.ObjectId, ref: "Uom" },
+        requiredQty: Number,
+        issuedQty: { type: Number, default: 0 },
+        consumedQty: { type: Number, default: 0 },
+        returnedQty: { type: Number, default: 0 },
+        /** Filled by the store's material check — a snapshot, not a live figure. */
+        availableQty: { type: Number, default: 0 },
+        shortageQty: { type: Number, default: 0 },
+        orderedQty: { type: Number, default: 0 },
+        scrapPct: Number,
+        isCritical: { type: Boolean, default: false },
+      },
+    ],
+    operations: [
+      {
+        seq: Number,
+        name: String,
+        workCenter: { type: Schema.Types.ObjectId, ref: "WorkCenter" },
+        machine: { type: Schema.Types.ObjectId, ref: "Machine" },
+        plannedMinutes: Number,
+        actualMinutes: { type: Number, default: 0 },
+        status: {
+          type: String,
+          enum: ["PENDING", "IN_PROGRESS", "DONE", "SKIPPED"],
+          default: "PENDING",
+        },
+        completedQty: { type: Number, default: 0 },
+        operator: { type: Schema.Types.ObjectId, ref: "User" },
+        startedAt: Date,
+        completedAt: Date,
+        inspectionRequired: Boolean,
+        remarks: String,
+      },
+    ],
+
+    /* ------------------------------ Engineering ----------------------------- */
+
+    designPackage: { type: Schema.Types.ObjectId, ref: "DesignPackage" },
+    designRevision: { type: Schema.Types.ObjectId, ref: "DesignRevision" },
+    designRevisionNo: String,
+    designApprovalRequired: { type: Boolean, default: true },
+    /** Drawings and specifications carried onto the work order itself. */
+    drawings: attachmentRef(),
+    engineeringStatus: {
+      type: String,
+      enum: ["PENDING", "IN_PROGRESS", "READY"],
+      default: "PENDING",
+      index: true,
+    },
+    bomAttachedAt: Date,
+    bomAttachedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    designAttachedAt: Date,
+    designAttachedBy: { type: Schema.Types.ObjectId, ref: "User" },
+
+    /* --------------------- Approval, per work order ---------------------- *
+     * A design revision is approved once, globally. Whether *this* work order
+     * is cleared to start is a different question: WO-1 may legitimately be
+     * running on rev B while WO-2 waits for rev C, and a package-level flag
+     * cannot express that.
+     *
+     * `designApprovedRevisionNo` is what makes the difference visible. If the
+     * work order later points at a newer revision than the one it was cleared
+     * against, that is not an error — it is a drawing that moved on, and
+     * somebody should re-approve before the floor builds to it.
+     * -------------------------------------------------------------------- */
+    bomApprovedAt: Date,
+    bomApprovedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    bomApprovalComments: String,
+    designApprovedAt: Date,
+    designApprovedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    designApprovedRevisionNo: String,
+    releasedToProductionAt: Date,
+    releasedToProductionBy: { type: Schema.Types.ObjectId, ref: "User" },
+    releaseNotes: String,
+
+    /* ------------------- Downstream handoffs ----------------------------- *
+     * Completed is not the end of the work order's life — it is the point at
+     * which it becomes somebody else's problem. These record where it went.
+     * -------------------------------------------------------------------- */
+    completionNotes: String,
+    sentToInspectionAt: Date,
+    qcApprovedAt: Date,
+    qcApprovedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    sentToAccountsAt: Date,
+    invoice: { type: Schema.Types.ObjectId, ref: "SalesInvoice" },
+    invoiceNumber: String,
+    invoicedAt: Date,
+
+    /* -------------------------- Cross-desk workflow ------------------------- */
+
+    productionStage: {
+      type: String,
+      enum: PRODUCTION_STAGES,
+      default: "ORDER_RECEIVED",
+      index: true,
+    },
+    movedToProductionAt: Date,
+    movedToProductionBy: { type: Schema.Types.ObjectId, ref: "User" },
+    materialStatus: {
+      type: String,
+      enum: ["NOT_CHECKED", "SHORTAGE", "PARTIAL", "AVAILABLE", "ISSUED"],
+      default: "NOT_CHECKED",
+      index: true,
+    },
+    materialCheckedAt: Date,
+    materialCheckedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    /** Purchase requisitions raised by the store against this work order. */
+    materialRequests: [{ type: Schema.Types.ObjectId, ref: "MaterialRequest" }],
+
+    /* ------------------------- Finished goods release ---------------------- *
+     * Output posts into quarantine, not into the finished goods store. Final
+     * inspection is what releases it. These three record how much of this work
+     * order's output has actually made that crossing, so a partial release —
+     * forty accepted, thirty released, ten still being decided — is expressible
+     * rather than being a flag that is either on or off.
+     * ---------------------------------------------------------------------- */
+    releasedToFgQty: { type: Number, default: 0 },
+    lastFgReleaseAt: Date,
+    lastFgReleaseBy: { type: Schema.Types.ObjectId, ref: "User" },
+    stageHistory: [
+      {
+        from: String,
+        to: String,
+        at: { type: Date, default: Date.now },
+        by: { type: Schema.Types.ObjectId, ref: "User" },
+        note: String,
+      },
+    ],
+
+    /*
+     * Widened for the work order only.
+     *
+     * DOC_STATUS is shared by every document in the system and has no
+     * IN_PROGRESS — nothing else needs one. A work order does: it spends most
+     * of its life on the floor, and before this the badge had to choose
+     * between RELEASED, which is where it was before it started, and
+     * COMPLETED, which is where it goes after. It showed RELEASED, so a work
+     * order being built looked identical to one waiting to be.
+     */
+    status: {
+      type: String,
+      enum: [...DOC_STATUS, "IN_PROGRESS"],
+      default: "DRAFT",
+      index: true,
+    },
+    approval: approvalStateField(),
+    releasedAt: Date,
+    releasedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    materialCost: money(0),
+    operationCost: money(0),
+    totalCost: money(0),
+    attachments: attachmentRef(),
+    remarks: String,
+  }),
+);
+
+WorkOrder.schema.index({ productionStage: 1, priority: -1, requiredBy: 1 });
+WorkOrder.schema.index({ salesOrder: 1, salesOrderLine: 1 });
+
+export const MaterialIssue = model(
+  "MaterialIssue",
+  makeSchema({
+    number: { type: String, unique: true, required: true },
+    workOrder: {
+      type: Schema.Types.ObjectId,
+      ref: "WorkOrder",
+      required: true,
+      index: true,
+    },
+    direction: { type: String, enum: ["ISSUE", "RETURN"], default: "ISSUE" },
+    date: { type: Date, default: Date.now },
+    warehouse: {
+      type: Schema.Types.ObjectId,
+      ref: "Warehouse",
+      required: true,
+    },
+    lines: [
+      {
+        item: { type: Schema.Types.ObjectId, ref: "Item" },
+        quantity: Number,
+        batchNo: String,
+        unitCost: Number,
+        remarks: String,
+      },
+    ],
+    overrideReason: String,
+    status: docStatusField("DRAFT"),
+    postedAt: Date,
+    postedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    attachments: attachmentRef(),
+  }),
+);
+
+export const ProductionEntry = model(
+  "ProductionEntry",
+  makeSchema({
+    number: { type: String, unique: true, required: true },
+    workOrder: {
+      type: Schema.Types.ObjectId,
+      ref: "WorkOrder",
+      required: true,
+      index: true,
+    },
+    operationSeq: Number,
+    date: { type: Date, default: Date.now },
+    shift: { type: Schema.Types.ObjectId, ref: "Shift" },
+    machine: { type: Schema.Types.ObjectId, ref: "Machine" },
+    operator: { type: Schema.Types.ObjectId, ref: "User" },
+    okQty: { type: Number, default: 0 },
+    scrapQty: { type: Number, default: 0 },
+    reworkQty: { type: Number, default: 0 },
+    downtimeMinutes: { type: Number, default: 0 },
+    downtimeReason: String,
+    runMinutes: { type: Number, default: 0 },
+    batchNo: String,
+    targetWarehouse: { type: Schema.Types.ObjectId, ref: "Warehouse" },
+    isFinalOperation: { type: Boolean, default: false },
+    status: docStatusField("DRAFT"),
+    postedAt: Date,
+    operatorComments: String,
+    attachments: attachmentRef(),
+  }),
+);
+
+export const JobCard = model(
+  "JobCard",
+  makeSchema({
+    number: { type: String, unique: true, required: true },
+    workOrder: {
+      type: Schema.Types.ObjectId,
+      ref: "WorkOrder",
+      required: true,
+      index: true,
+    },
+    operationSeq: Number,
+    operator: { type: Schema.Types.ObjectId, ref: "User" },
+    machine: { type: Schema.Types.ObjectId, ref: "Machine" },
+    shift: { type: Schema.Types.ObjectId, ref: "Shift" },
+    plannedQty: Number,
+    completedQty: { type: Number, default: 0 },
+    startedAt: Date,
+    endedAt: Date,
+    status: {
+      type: String,
+      enum: ["OPEN", "IN_PROGRESS", "COMPLETED", "CANCELLED"],
+      default: "OPEN",
+    },
+    comments: [
+      {
+        by: { type: Schema.Types.ObjectId, ref: "User" },
+        at: Date,
+        text: String,
+      },
+    ],
+  }),
+);
+
+export const DowntimeReason = model(
+  "DowntimeReason",
+  makeSchema({
+    code: { type: String, required: true, unique: true, uppercase: true },
+    label: String,
+    category: {
+      type: String,
+      enum: ["MACHINE", "MATERIAL", "MANPOWER", "METHOD", "QUALITY", "OTHER"],
+      default: "OTHER",
+    },
+  }),
+);

@@ -1,0 +1,207 @@
+import mongoose from "mongoose";
+import { resolveRecipients } from "./notifications/recipients.js";
+import { EVENTS } from "./notifications/events.js";
+import { notifyAsync } from "./notifications/notify.js";
+import { logger } from "../config/logger.js";
+
+/**
+ * The notification centre — one bell for every module.
+ *
+ * ── What was already here, and what was not ───────────────────────────────
+ *
+ * `services/notifications/` is good and stays. It resolves recipients by
+ * permission key rather than by name — "everyone who can approve a purchase",
+ * not a hardcoded list that goes stale when somebody leaves — renders an email
+ * and attaches the printed document. That is the right design and nothing below
+ * replaces it.
+ *
+ * Two gaps. It covered seven events, all in purchase, store and production; and
+ * it sent email only. In-app notifications existed but were a Sales feature:
+ * `SalesNotification` rows written by the sales module, read by one sales
+ * screen. So a storekeeper got an email about a shortage and had nothing in the
+ * app, while a salesperson got a bell that knew nothing about production.
+ *
+ * ── What this adds ────────────────────────────────────────────────────────
+ *
+ * Every notification now lands in both places, from one call. Email for the
+ * things worth interrupting someone over; an in-app row always, because email is
+ * where notifications go to be ignored and the bell is where someone looks when
+ * they sit down.
+ *
+ * The same recipient resolution serves both, so the two can never disagree about
+ * who should have been told — which is the failure that makes people stop
+ * trusting either.
+ *
+ * ── Why in-app is never fire-and-forget the way email is ──────────────────
+ *
+ * An email that fails to send is a nuisance. An in-app row that fails to write
+ * is a person who never finds out, with nothing anywhere to say so. Email is
+ * dispatched async and unawaited; the in-app write is awaited and its failure is
+ * logged loudly.
+ */
+
+/** Severity per event family. Drives the bell's colour and the sort order. */
+const SEVERITY = {
+  shortage: "WARNING",
+  rejected: "WARNING",
+  overdue: "WARNING",
+  failed: "CRITICAL",
+  breach: "CRITICAL",
+  approved: "SUCCESS",
+  released: "SUCCESS",
+  completed: "SUCCESS",
+  accepted: "SUCCESS",
+};
+
+function severityFor(eventKey) {
+  const tail = String(eventKey).split(".")[1] || "";
+  for (const [needle, level] of Object.entries(SEVERITY)) {
+    if (tail.toLowerCase().includes(needle)) return level;
+  }
+  return "INFO";
+}
+
+/** Module inferred from the event's entity, so the bell can group by desk. */
+const MODULE_OF = {
+  MaterialRequest: "purchase",
+  PurchaseOrder: "purchase",
+  Rfq: "purchase",
+  Grn: "purchase",
+  WorkOrder: "production",
+  ProductionEntry: "production",
+  Bom: "production",
+  Inspection: "quality",
+  NonConformance: "quality",
+  DeliveryChallan: "dispatch",
+  Shipment: "dispatch",
+  Quotation: "sales",
+  SalesOrder: "sales",
+  ProformaInvoice: "sales",
+  SalesInvoice: "sales",
+  Lead: "sales",
+  JournalEntry: "accounts",
+  VendorBill: "accounts",
+  StockLedgerEntry: "inventory",
+  Item: "inventory",
+  User: "admin",
+};
+
+/**
+ * Fires one notification: email where the event defines one, an in-app row
+ * always.
+ *
+ * `doc` is the document the event is about; `ctx.actor` is whoever caused it.
+ * The actor is excluded from their own notification by default — telling someone
+ * they did the thing they just did is how a bell becomes noise.
+ */
+export async function announce(eventKey, doc, ctx = {}) {
+  const event = EVENTS[eventKey];
+  if (!event) {
+    logger.warn({ eventKey }, "[announce] unknown event — nothing sent");
+    return null;
+  }
+
+  const Notification = mongoose.models.SalesNotification || mongoose.models.Notification;
+  if (!Notification) return null;
+
+  let recipients = [];
+  try {
+    recipients = await resolveRecipients(event.recipients?.(doc, ctx) || {});
+  } catch (err) {
+    logger.error({ err, eventKey }, "[announce] could not resolve recipients");
+    return null;
+  }
+
+  /* Email keeps the existing path, unawaited — a slow SMTP server must never
+     hold up the request that triggered it. */
+  notifyAsync(eventKey, doc, ctx);
+
+  const action = event.action?.(doc) || {};
+  const entityType = event.entityType || doc?.constructor?.modelName || "Document";
+  const severity = ctx.severity || severityFor(eventKey);
+
+  const rows = recipients
+    .filter((r) => r?._id)
+    .filter((r) => String(r._id) !== String(ctx.actor?._id))
+    .map((r) => ({
+      recipient: r._id,
+      module: ctx.module || MODULE_OF[entityType] || "admin",
+      type: eventKey,
+      title: typeof event.subject === "function" ? event.subject(doc) : eventKey,
+      body: typeof event.intro === "function" ? event.intro(doc, ctx) : "",
+      severity,
+      entityType,
+      entityId: doc?._id,
+      entityNumber: doc?.number || doc?.code || "",
+      link: action.path || "",
+      createdBy: ctx.actor?._id,
+    }));
+
+  if (!rows.length) return { recipients: 0 };
+
+  try {
+    await Notification.insertMany(rows, { ordered: false });
+  } catch (err) {
+    /* Loud, because a dropped in-app row is somebody who never finds out. */
+    logger.error({ err, eventKey, count: rows.length }, "[announce] in-app notification write failed");
+  }
+
+  return { recipients: rows.length, severity };
+}
+
+/** Announce without making the caller wait or handle failure. */
+export function announceAsync(eventKey, doc, ctx = {}) {
+  announce(eventKey, doc, ctx).catch((err) =>
+    logger.error({ err, eventKey }, "[announce] failed"),
+  );
+}
+
+/* -------------------------------------------------------------------------- *
+ * Reading
+ * -------------------------------------------------------------------------- */
+
+/**
+ * One person's notifications.
+ *
+ * Scoped to `recipient: user._id` and nothing else — the row scope is the
+ * permission, which is why these endpoints need no separate guard.
+ */
+export async function inbox(userId, { unreadOnly = false, module, limit = 30 } = {}) {
+  const Notification = mongoose.models.SalesNotification || mongoose.models.Notification;
+  if (!Notification) return { rows: [], unread: 0, byModule: {} };
+
+  const filter = { recipient: userId };
+  if (unreadOnly) filter.isRead = false;
+  if (module) filter.module = { $in: String(module).split(",") };
+
+  const [rows, unread, byModule] = await Promise.all([
+    Notification.find(filter).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 30, 100)).lean(),
+    Notification.countDocuments({ recipient: userId, isRead: false }),
+    Notification.aggregate([
+      { $match: { recipient: new mongoose.Types.ObjectId(String(userId)), isRead: false } },
+      { $group: { _id: "$module", count: { $sum: 1 } } },
+    ]),
+  ]);
+
+  return {
+    rows,
+    unread,
+    byModule: Object.fromEntries(byModule.map((m) => [m._id || "other", m.count])),
+  };
+}
+
+/** Marks some or all of a person's notifications read. Never touches anyone else's. */
+export async function markRead(userId, ids = []) {
+  const Notification = mongoose.models.SalesNotification || mongoose.models.Notification;
+  if (!Notification) return { updated: 0 };
+
+  const filter = { recipient: userId, isRead: false };
+  if (ids.length) filter._id = { $in: ids };
+
+  const result = await Notification.updateMany(filter, {
+    $set: { isRead: true, readAt: new Date() },
+  });
+  return { updated: result.modifiedCount || 0 };
+}
+
+export default { announce, announceAsync, inbox, markRead };

@@ -1,0 +1,131 @@
+import axios from 'axios';
+import { notify, VERB_MESSAGES } from '../lib/notify.js';
+
+const baseURL = import.meta.env.VITE_API_BASE_URL || '/api';
+
+export const api = axios.create({ baseURL, timeout: 45000 });
+
+const store = {
+  accessToken: localStorage.getItem('ferp.access') || null,
+  refreshToken: localStorage.getItem('ferp.refresh') || null
+};
+
+export function setTokens({ accessToken, refreshToken }) {
+  store.accessToken = accessToken || null;
+  store.refreshToken = refreshToken || store.refreshToken;
+  if (accessToken) localStorage.setItem('ferp.access', accessToken);
+  else localStorage.removeItem('ferp.access');
+  if (refreshToken) localStorage.setItem('ferp.refresh', refreshToken);
+}
+
+export function clearTokens() {
+  store.accessToken = null;
+  store.refreshToken = null;
+  localStorage.removeItem('ferp.access');
+  localStorage.removeItem('ferp.refresh');
+  /* The next person on this browser starts in their own plants, not this person's pick. */
+  setWorkingPlant(null);
+}
+
+/*
+ * The working plant: one of the plants this person is assigned, picked in the
+ * plant switcher. Sent on every request as X-Plant; the server narrows to it
+ * and ignores a plant the person is not assigned (it can never widen access).
+ */
+const PLANT_KEY = 'ferp.plant';
+const readPlant = () => { try { return localStorage.getItem(PLANT_KEY) || null; } catch { return null; } };
+export const getWorkingPlant = () => readPlant();
+export function setWorkingPlant(id) {
+  try {
+    if (id) localStorage.setItem(PLANT_KEY, String(id));
+    else localStorage.removeItem(PLANT_KEY);
+  } catch { /* storage blocked: the switcher simply shows all plants */ }
+}
+
+export const hasSession = () => Boolean(store.accessToken);
+
+api.interceptors.request.use((config) => {
+  if (store.accessToken) config.headers.Authorization = `Bearer ${store.accessToken}`;
+  const plant = readPlant();
+  if (plant) config.headers['X-Plant'] = plant;
+  return config;
+});
+
+/** Refreshes once on a 401, then replays the original request. */
+let refreshing = null;
+api.interceptors.response.use(
+  (res) => res,
+  async (error) => {
+    const original = error.config || {};
+    const status = error.response?.status;
+
+    if (status === 401 && store.refreshToken && !original._retried && !original.url?.includes('/auth/refresh')) {
+      original._retried = true;
+      try {
+        refreshing = refreshing || axios.post(`${baseURL}/auth/refresh`, { refreshToken: store.refreshToken });
+        const { data } = await refreshing;
+        refreshing = null;
+        setTokens(data.data);
+        original.headers = { ...original.headers, Authorization: `Bearer ${data.data.accessToken}` };
+        return api(original);
+      } catch {
+        refreshing = null;
+        clearTokens();
+        notify.warn('Signed out', 'Your session expired. Sign in again to continue.');
+        window.dispatchEvent(new CustomEvent('ferp:signed-out'));
+      }
+    }
+
+    const payload = error.response?.data?.error;
+    const err = Object.assign(new Error(payload?.message || error.message || 'Request failed'), {
+      code: payload?.code,
+      details: payload?.details,
+      status
+    });
+
+    /* Global error notifications. The 401 handled by the refresh flow above
+       never reaches here on success; a failed refresh dispatches
+       ferp:signed-out, which gets its own message below. Callers that show
+       errors themselves can opt out with { silent: true }. */
+    if (!axios.isCancel(error) && !original.silent && status !== 401) {
+      notify.error(
+        status >= 500 ? 'The server had a problem' : err.message,
+        status >= 500 ? err.message : undefined
+      );
+    }
+
+    return Promise.reject(err);
+  }
+);
+
+/** Unwraps the {data, meta, error} envelope.
+ *
+ *  Mutations raise a success toast automatically. Control it per call:
+ *    post(url, body, { notify: 'Work order released' })  — custom message
+ *    post(url, body, { silent: true })                   — no toast at all
+ */
+export async function request(method, url, body, config = {}) {
+  const { notify: notifyMsg, silent, ...axiosConfig } = config;
+  const res = await api.request({ method, url, data: body, silent, ...axiosConfig });
+
+  const verb = String(method).toLowerCase();
+  if (!silent && VERB_MESSAGES[verb]) {
+    notify.success(typeof notifyMsg === 'string' ? notifyMsg : VERB_MESSAGES[verb]);
+  }
+
+  return { data: res.data?.data, meta: res.data?.meta };
+}
+
+export const get = (url, params) => request('get', url, undefined, { params });
+export const post = (url, body, config) => request('post', url, body, config);
+export const patch = (url, body) => request('patch', url, body);
+export const del = (url) => request('delete', url);
+
+export async function upload(url, formData, onProgress) {
+  const res = await api.post(url, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    onUploadProgress: (e) => onProgress?.(e.total ? Math.round((e.loaded / e.total) * 100) : 0)
+  });
+  notify.success('File uploaded');
+  return { data: res.data?.data, meta: res.data?.meta };
+}

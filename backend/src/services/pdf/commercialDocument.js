@@ -1,0 +1,240 @@
+import {
+  FONT, PALETTE, createDocument, drawHeader, finalise, toBuffer, contentWidth, bottomLimit,
+  drawKeyValueGrid, drawTerms, fmtMoney, fmtQty, amountInWords,
+} from './letterhead.js';
+import { placeholderValues } from './plantPlaceholders.js';
+
+/**
+ * One layout for every commercial document that is "parties, lines, totals,
+ * terms, signature": quotation, proforma, sales order, purchase order, RFQ.
+ *
+ * Each renderer (documentPdf.js, purchaseOrderPdf.js) maps its own document
+ * onto a `spec` and calls renderCommercialDocument. The header, footer, logo,
+ * accent and page numbers come from Company Settings via the letterhead kit —
+ * so a change there reaches every one of these at once.
+ *
+ * The renderer never computes money. Totals are passed in exactly as the
+ * document stored them, so the PDF cannot disagree with the record.
+ *
+ * spec = {
+ *   title, number, subtitle, copyLabel,
+ *   meta:    [[label, value], ...]                    — key/value grid
+ *   parties: [{ heading, name, lines[], gstin, stateCode, contact }]  — 1 or 2
+ *   lines:   [{ description, sku, hsn, qty, uom, rate, discountPct, taxRate, amount }]
+ *   totals:  [[label, amount], ...]                   — above the grand total
+ *   grandTotal, currency,
+ *   terms:   { title, clauses: [{ heading, text }] }
+ *   notes:   string
+ *   bank:    { accountName, bankName, branch, accountNumber, ifsc, swift }
+ *   signatory: { forName, name, designation }
+ *   watermark: string | null                          — e.g. 'DRAFT', 'NOT APPROVED'
+ * }
+ */
+
+const COLS = [
+  { key: 'sno', label: '#', w: 20, align: 'center' },
+  { key: 'description', label: 'Description', w: null, align: 'left' },
+  { key: 'hsn', label: 'HSN/SAC', w: 50, align: 'center' },
+  { key: 'qty', label: 'Qty', w: 44, align: 'right' },
+  { key: 'uom', label: 'UOM', w: 34, align: 'center' },
+  { key: 'rate', label: 'Rate', w: 66, align: 'right' },
+  { key: 'disc', label: 'Disc%', w: 34, align: 'right' },
+  { key: 'gst', label: 'GST%', w: 34, align: 'right' },
+  { key: 'amount', label: 'Amount', w: 76, align: 'right' },
+];
+
+function layout(width) {
+  const fixed = COLS.filter((c) => c.w).reduce((s, c) => s + c.w, 0);
+  let x = 0;
+  return COLS.map((c) => {
+    const w = c.w || width - fixed;
+    const col = { ...c, w, x };
+    x += w;
+    return col;
+  });
+}
+
+function tableHead(doc, lh, cols, x, y) {
+  const w = cols.reduce((s, c) => s + c.w, 0);
+  doc.save().rect(x, y, w, 18).fill(lh.settings.accentColor).restore();
+  doc.font(FONT.BOLD).fontSize(6.8).fillColor('#FFFFFF');
+  for (const c of cols) doc.text(c.label, x + c.x + 3, y + 5.5, { width: c.w - 6, align: c.align, lineBreak: false });
+  return y + 18;
+}
+
+function party(doc, lh, x, y, w, p) {
+  doc.font(FONT.BOLD).fontSize(6.5).fillColor(lh.settings.accentColor)
+    .text(String(p.heading || '').toUpperCase(), x + 6, y + 5, { width: w - 12, characterSpacing: 0.4 });
+  doc.font(FONT.BOLD).fontSize(8.5).fillColor('#0F172A').text(p.name || '—', x + 6, doc.y + 2, { width: w - 12 });
+  doc.font(FONT.REG).fontSize(7.5).fillColor('#334155');
+  for (const l of p.lines || []) if (l) doc.text(l, { width: w - 12 });
+  const reg = [p.gstin && `GSTIN: ${p.gstin}`, p.stateCode && `State code: ${p.stateCode}`].filter(Boolean).join('   ');
+  if (reg) doc.font(FONT.BOLD).fontSize(7.5).fillColor('#0F172A').text(reg, { width: w - 12 });
+  if (p.contact) doc.font(FONT.REG).fontSize(7.2).fillColor('#475569').text(p.contact, { width: w - 12 });
+  return doc.y + 5;
+}
+
+function watermark(doc, text) {
+  const range = doc.bufferedPageRange();
+  for (let i = range.start; i < range.start + range.count; i += 1) {
+    doc.switchToPage(i);
+    const { width, height } = doc.page;
+    const savedBottom = doc.page.margins.bottom;
+    doc.page.margins.bottom = 0;
+    doc.save()
+      .rotate(-35, { origin: [width / 2, height / 2] })
+      .font(FONT.BOLD).fontSize(68).fillColor('#DC2626').opacity(0.08)
+      .text(text, 0, height / 2 - 40, { width, align: 'center', lineBreak: false })
+      .restore();
+    doc.opacity(1);
+    doc.page.margins.bottom = savedBottom;
+  }
+}
+
+export function wordsFor(amount, currency = 'INR') {
+  if (!currency || currency === 'INR') return amountInWords(amount);
+  const n = Math.round((Number(amount) || 0) * 100) / 100;
+  return `${currency} ${n.toLocaleString('en-US', { minimumFractionDigits: 2 })} only`;
+}
+
+export async function renderCommercialDocument(lh, spec) {
+  const doc = await createDocument(lh, { title: `${spec.title} ${spec.number || ''}`.trim() });
+  const x = doc.page.margins.left;
+  const w = contentWidth(doc);
+  const money = (n) => (spec.currency && spec.currency !== 'INR'
+    ? `${spec.currency} ${fmtMoney(n, { symbol: false })}`
+    : fmtMoney(n));
+  const header = () => drawHeader(doc, lh, { title: spec.title, subtitle: spec.number, copyLabel: spec.copyLabel });
+
+  let y = header();
+
+  /* Meta */
+  if (spec.meta?.length) y = drawKeyValueGrid(doc, x, y, w, spec.meta, { columns: 3 }) + 6;
+
+  /* Parties */
+  const parties = (spec.parties || []).filter(Boolean);
+  if (parties.length) {
+    const pw = w / parties.length;
+    const top = y;
+    const bottoms = parties.map((p, i) => party(doc, lh, x + i * pw, top, pw, p));
+    const bottom = Math.max(...bottoms);
+    parties.forEach((_, i) => doc.save().rect(x + i * pw, top, pw, bottom - top).lineWidth(0.5).strokeColor('#E2E8F0').stroke().restore());
+    y = bottom + 8;
+  }
+
+  /* Lines */
+  const cols = layout(w);
+  y = tableHead(doc, lh, cols, x, y);
+  (spec.lines || []).forEach((l, idx) => {
+    const descW = cols[1].w - 6;
+    const descH = doc.font(FONT.BOLD).fontSize(7.4).heightOfString(l.description || '—', { width: descW });
+    const extra = [l.sku, l.detail].filter(Boolean).join(' · ');
+    const extraH = extra ? doc.font(FONT.REG).fontSize(6.4).heightOfString(extra, { width: descW }) : 0;
+    const rowH = Math.max(16, descH + extraH + 7);
+
+    if (y + rowH > bottomLimit(doc) - 10) {
+      doc.addPage();
+      y = header();
+      doc.font(FONT.REG).fontSize(7).fillColor('#64748B').text(`${spec.number || ''} — continued`, x, y, { width: w });
+      y = tableHead(doc, lh, cols, x, doc.y + 3);
+    }
+    if (idx % 2) doc.save().rect(x, y, w, rowH).fill(PALETTE.light).restore();
+
+    const cells = {
+      sno: String(idx + 1),
+      hsn: l.hsn || '—',
+      qty: fmtQty(l.qty),
+      uom: l.uom || '',
+      rate: fmtMoney(l.rate, { symbol: false }),
+      disc: l.discountPct ? fmtQty(l.discountPct) : '—',
+      gst: l.taxRate || l.taxRate === 0 ? fmtQty(l.taxRate) : '—',
+      amount: fmtMoney(l.amount, { symbol: false }),
+    };
+    for (const c of cols) {
+      if (c.key === 'description') {
+        doc.font(FONT.BOLD).fontSize(7.4).fillColor('#0F172A').text(l.description || '—', x + c.x + 3, y + 4, { width: descW });
+        if (extra) doc.font(FONT.REG).fontSize(6.4).fillColor('#64748B').text(extra, { width: descW });
+      } else {
+        doc.font(FONT.REG).fontSize(7.4).fillColor('#0F172A').text(cells[c.key], x + c.x + 3, y + 4, { width: c.w - 6, align: c.align, lineBreak: false });
+      }
+    }
+    doc.save().moveTo(x, y + rowH).lineTo(x + w, y + rowH).lineWidth(0.4).strokeColor('#E2E8F0').stroke().restore();
+    y += rowH;
+  });
+
+  /* Totals + words */
+  const rows = (spec.totals || []).filter(([, v]) => Number(v));
+  if (y + rows.length * 13 + 60 > bottomLimit(doc)) { doc.addPage(); y = header(); }
+  const tw = 210;
+  const tx = x + w - tw;
+  y += 6;
+  const wordsTop = y;
+  for (const [label, amount] of rows) {
+    doc.font(FONT.REG).fontSize(7.8).fillColor('#334155').text(label, tx, y, { width: 110 });
+    doc.text(money(amount), tx + 110, y, { width: tw - 110, align: 'right' });
+    y += 13;
+  }
+  doc.save().rect(tx, y, tw, 20).fill(lh.settings.accentColor).restore();
+  doc.save().rect(tx, y, 3, 20).fill(PALETTE.orange).restore();
+  doc.font(FONT.BOLD).fontSize(9).fillColor('#FFFFFF').text('Grand total', tx + 6, y + 5.5, { width: 100 });
+  doc.text(money(spec.grandTotal), tx + 100, y + 5.5, { width: tw - 106, align: 'right' });
+  y += 26;
+  doc.font(FONT.REG).fontSize(6.5).fillColor('#64748B').text('AMOUNT IN WORDS', x, wordsTop, { width: w - tw - 16 });
+  doc.font(FONT.BOLD).fontSize(8).fillColor('#0F172A').text(wordsFor(spec.grandTotal, spec.currency), x, doc.y + 1, { width: w - tw - 16 });
+  y = Math.max(y, doc.y + 8);
+
+  /* Notes */
+  if (spec.notes) {
+    const h = doc.font(FONT.REG).fontSize(7.4).heightOfString(spec.notes, { width: w });
+    if (y + h + 14 > bottomLimit(doc)) { doc.addPage(); y = header(); }
+    doc.font(FONT.BOLD).fontSize(8).fillColor(lh.settings.accentColor).text('Notes', x, y, { width: w });
+    doc.font(FONT.REG).fontSize(7.4).fillColor('#334155').text(spec.notes, x, doc.y + 2, { width: w });
+    y = doc.y + 8;
+  }
+
+  /* Terms */
+  y = drawTerms(doc, lh, spec.terms, y, { onNewPage: header, values: placeholderValues(lh, { number: spec.number, date: spec.date, validUntil: spec.validUntil }) });
+
+  /* Bank + signature band */
+  const bandH = 80;
+  if (y + bandH > bottomLimit(doc)) { doc.addPage(); y = header(); }
+  const top = y;
+  const bw = w * 0.55;
+  const b = spec.bank;
+  if (b && (b.accountNumber || b.bankName)) {
+    doc.font(FONT.BOLD).fontSize(6.8).fillColor(lh.settings.accentColor).text('BANK DETAILS', x + 6, y + 5, { width: bw - 12, characterSpacing: 0.4 });
+    [
+      ['Account name', b.accountName], ['Bank / branch', [b.bankName, b.branch].filter(Boolean).join(', ')],
+      ['Account no.', b.accountNumber], ['IFSC', b.ifsc], ['SWIFT', b.swift],
+    ].forEach(([k, v]) => {
+      if (!v) return;
+      doc.font(FONT.REG).fontSize(7.4).fillColor('#64748B').text(`${k}: `, x + 6, doc.y + 1, { continued: true, width: bw - 12 });
+      doc.font(FONT.BOLD).fillColor('#0F172A').text(v);
+    });
+  }
+  const sx = x + bw;
+  const sw = w - bw;
+  const sig = spec.signatory || {};
+  doc.font(FONT.BOLD).fontSize(7.8).fillColor('#0F172A').text(`For ${sig.forName || lh.company.legalName}`, sx + 6, top + 5, { width: sw - 12, align: 'right' });
+  if (lh.settings.showSignature !== false && lh.signature) {
+    try { doc.image(lh.signature, sx + sw - 116, top + 20, { fit: [110, 36] }); } catch { /* never cost the document */ }
+  }
+  doc.font(FONT.BOLD).fontSize(7.4).fillColor('#0F172A')
+    .text(sig.name || lh.company.signatoryName || 'Authorised signatory', sx + 6, top + bandH - 22, { width: sw - 12, align: 'right' });
+  doc.font(FONT.REG).fontSize(6.8).fillColor('#64748B')
+    .text(sig.designation || lh.company.signatoryDesignation || 'Authorised signatory', sx + 6, doc.y, { width: sw - 12, align: 'right' });
+  const bottom = Math.max(doc.y + 5, top + bandH);
+  doc.save().rect(x, top, bw, bottom - top).rect(sx, top, sw, bottom - top).lineWidth(0.5).strokeColor('#E2E8F0').stroke().restore();
+
+  if (spec.watermark) watermark(doc, spec.watermark);
+  finalise(doc, lh, { documentNumber: spec.number });
+
+  const pages = doc.bufferedPageRange().count; // read before end() flushes the page buffer
+  const buf = await toBuffer(doc);
+  /* Callers that store a page count read it off the buffer; callers that
+     only want bytes never notice it is there. */
+  Object.defineProperty(buf, 'pageCount', { value: pages, enumerable: false });
+  return buf;
+}
+
+export default { renderCommercialDocument, wordsFor };

@@ -1,0 +1,657 @@
+import {
+  fmtMoneyPlain,
+  fmtDatePlain,
+} from "../../services/notifications/format.js";
+
+/**
+ * The event catalogue.
+ *
+ * One entry per thing that happens to a document, and each entry answers four
+ * questions: who needs to know, what does the subject line say, what does the
+ * body say, and does a PDF go with it.
+ *
+ * Keeping this as data rather than scattering `sendMail` calls through the
+ * services has one practical payoff. When somebody asks "what does the system
+ * email, and to whom?" — and in an audited plant somebody eventually does —
+ * the answer is this file, not a grep.
+ *
+ * Subject lines lead with the document number because that is what people search
+ * their inbox for six weeks later. They do not lead with the module name, which
+ * is the same on every mail and so carries no information.
+ *
+ * `attach` names a PDF the notification layer generates. Where no meaningful
+ * printed form exists — a rejection, say — it is omitted rather than attaching
+ * a document the recipient has no use for.
+ */
+
+const line = (label, value) => (value ? `${label}: ${value}` : null);
+
+/*
+ * Management's copy.
+ *
+ * `admin.read` resolves to exactly ADMIN, PLANT_HEAD and MANAGEMENT — nobody
+ * else holds it — so it is the audience this plant means by "management", and
+ * it stays correct if those roles change without anyone editing this file.
+ *
+ * On the cc line, never the to line. The desk that has to act is the
+ * addressee; management is being kept informed. Put them in `to` and the
+ * person who actually has to do something is one of six names in a header.
+ *
+ * Used only on the milestones that matter to the business — a work order
+ * reaching the floor, leaving it, passing quality, being invoiced, and
+ * shipping. Not on every stage nudge: a management inbox that gets everything
+ * is a management inbox nobody reads.
+ */
+const MANAGEMENT = ["admin.read"];
+
+export const EVENTS = {
+  /* ----------------------------- Requisition ----------------------------- */
+
+  "MaterialRequest.submitted": {
+    entityType: "MaterialRequest",
+    subject: (d) => `${d.number} — purchase requisition awaiting your approval`,
+    recipients: (d, ctx) => ({
+      to: ["purchase.approve"],
+      cc: [d.createdBy, ctx.actor?._id],
+      exclude: [],
+    }),
+    attach: "MaterialRequest",
+    intro: (d) =>
+      `A purchase requisition has been sent for approval. Nothing can be ordered against it until it clears.`,
+    facts: (d) => [
+      line("Requisition", d.number),
+      line("Raised against", d.workOrderNumber),
+      line("For sales order", d.salesOrder?.number),
+      line("Lines", String(d.lines?.length || 0)),
+      line("Estimated value", fmtMoneyPlain(d.estimatedValue)),
+      line("Needed by", fmtDatePlain(d.requiredBy)),
+      line("Priority", d.priority),
+    ],
+    action: (d) => ({
+      label: "Review the requisition",
+      path: `/workflow/requisitions/${d._id}`,
+    }),
+  },
+
+  "MaterialRequest.approved": {
+    entityType: "MaterialRequest",
+    subject: (d) => `${d.number} approved — ready to purchase`,
+    recipients: (d) => ({ to: ["purchase.create"], cc: [d.createdBy] }),
+    attach: "MaterialRequest",
+    intro: () =>
+      "The requisition below has been approved. An enquiry or a purchase order can now be raised against it.",
+    facts: (d) => [
+      line("Requisition", d.number),
+      line("Raised against", d.workOrderNumber),
+      line("Estimated value", fmtMoneyPlain(d.estimatedValue)),
+      line("Needed by", fmtDatePlain(d.requiredBy)),
+    ],
+    action: (d) => ({
+      label: "Open the requisition",
+      path: `/workflow/requisitions/${d._id}`,
+    }),
+  },
+
+  "MaterialRequest.rejected": {
+    entityType: "MaterialRequest",
+    subject: (d) => `${d.number} was not approved`,
+    recipients: (d) => ({ to: [d.createdBy], cc: ["inventory.update"] }),
+    intro: (d, ctx) =>
+      `The requisition was rejected${ctx.comment ? `: ${ctx.comment}` : "."} Revise it and resubmit rather than raising a new one, so the history stays in one place.`,
+    facts: (d) => [
+      line("Requisition", d.number),
+      line("Raised against", d.workOrderNumber),
+    ],
+    action: (d) => ({
+      label: "Open the requisition",
+      path: `/workflow/requisitions/${d._id}`,
+    }),
+  },
+
+  /* -------------------------------- Enquiry ------------------------------- */
+
+  "Rfq.raised": {
+    entityType: "Rfq",
+    subject: (d) =>
+      `${d.number} — enquiry raised to ${d.suppliers?.length || 0} supplier(s)`,
+    recipients: (d) => ({ to: ["purchase.read"], cc: [d.createdBy] }),
+    intro: () =>
+      "An enquiry has gone out. Record each quotation as it arrives; the comparison sheet builds itself as they come in.",
+    facts: (d) => [
+      line("Enquiry", d.number),
+      line("Suppliers invited", String(d.suppliers?.length || 0)),
+      line("Replies due", fmtDatePlain(d.dueDate)),
+    ],
+    action: (d) => ({
+      label: "Open the comparison sheet",
+      path: `/workflow/rfqs/${d._id}/comparison`,
+    }),
+  },
+
+  /* ---------------------------- Purchase order ---------------------------- */
+
+  "PurchaseOrder.submitted": {
+    entityType: "PurchaseOrder",
+    subject: (d) =>
+      `${d.number} — purchase order awaiting approval (${fmtMoneyPlain(d.grandTotal)})`,
+    recipients: (d, ctx) => ({
+      to: ["purchase.approve"],
+      cc: [d.createdBy],
+      exclude: [ctx.actor?._id],
+    }),
+    attach: "PurchaseOrder",
+    intro: () =>
+      "A purchase order is waiting on final approval. The attached copy is watermarked until it clears.",
+    facts: (d) => [
+      line("Order", d.number),
+      line("Supplier", d.supplier?.name),
+      line("Value", fmtMoneyPlain(d.grandTotal)),
+      line("Against requisition", d.materialRequest?.number),
+      line("Expected delivery", fmtDatePlain(d.expectedDate)),
+    ],
+    action: (d) => ({
+      label: "Review the order",
+      path: `/purchase/orders/${d._id}`,
+    }),
+  },
+
+  "PurchaseOrder.approved": {
+    entityType: "PurchaseOrder",
+    subject: (d) =>
+      `${d.number} approved — ready to send to ${d.supplier?.name || "the supplier"}`,
+    recipients: (d) => ({
+      to: ["purchase.create"],
+      cc: [d.createdBy, "inventory.read"],
+    }),
+    attach: "PurchaseOrder",
+    intro: () =>
+      "The purchase order is approved. The attached PDF is the clean copy — it can go to the supplier as it stands.",
+    facts: (d) => [
+      line("Order", d.number),
+      line("Supplier", d.supplier?.name),
+      line("Value", fmtMoneyPlain(d.grandTotal)),
+      line("Expected delivery", fmtDatePlain(d.expectedDate)),
+      line("Deliver to", d.warehouse?.name),
+    ],
+    action: (d) => ({
+      label: "Open the order",
+      path: `/purchase/orders/${d._id}`,
+    }),
+  },
+
+  /* ------------------------------ Work order ------------------------------ */
+
+  "WorkOrder.movedToProduction": {
+    entityType: "WorkOrder",
+    subject: (d) => `${d.number} moved to production — material check due`,
+    recipients: (d) => ({ to: ["inventory.update"], cc: ["production.read"] }),
+    attach: "WorkOrder",
+    intro: () =>
+      "Engineering has finished with this work order. The store needs to check the BOM against free stock and raise a requisition for anything short.",
+    facts: (d) => [
+      line("Work order", d.number),
+      line("Product", d.item?.sku),
+      line("Quantity", String(d.quantity ?? "")),
+      line("BOM", d.bomVersion ? `v${d.bomVersion}` : null),
+      line("Drawing", d.designRevisionNo),
+      line("For sales order", d.salesOrderNumber),
+      line("Needed by", fmtDatePlain(d.requiredBy)),
+    ],
+    action: (d) => ({
+      label: "Run the material check",
+      path: `/workflow/work-orders/${d._id}/material`,
+    }),
+  },
+
+  /* ---------------------------------------------------------------------- *
+   * Production milestones
+   *
+   * Five of these were already being announced by the services and had no
+   * entry here, so notify() logged "unknown event" and sent nothing. The
+   * calls looked right in the code and produced silence in the plant, which
+   * is the worst combination — nobody reports a notification they never knew
+   * to expect.
+   *
+   * Each one names the desk that has to act next rather than broadcasting:
+   * a work order reaching quality is quality's business, and copying the
+   * whole plant on it is how people learn to ignore the bell.
+   * ---------------------------------------------------------------------- */
+
+  /* ---------------------------------------------------------------------- *
+   * Approvals
+   *
+   * The engine recorded every decision in the audit trail and told nobody, so
+   * an approver acted and the person held up found out by refreshing. This is
+   * the one place in the system where work stops until a named person does
+   * something, which makes it where silence costs most.
+   * ---------------------------------------------------------------------- */
+
+  "Approval.requested": {
+    entityType: "ApprovalRequest",
+    subject: (d) => `${d.entityNumber || d.entityType} needs your approval`,
+    /*
+     * The step's own approver, resolved by the module's approve permission.
+     * Management is NOT copied here: a request being raised is routine, and a
+     * plant head copied on every one stops reading any of them.
+     */
+    recipients: (d, ctx) => ({
+      to: [`${d.module}.approve`, "admin.approve"],
+      cc: [ctx.actor?._id],
+      exclude: [],
+    }),
+    intro: (d) =>
+      `This is waiting on a decision at step ${d.currentStep || 1} of ${d.steps?.length || 1}. ` +
+      `Nothing moves on it until somebody approves or rejects it.`,
+    facts: (d, ctx) => [
+      line("Document", d.entityNumber),
+      line("Type", d.entityType),
+      line("Raised by", ctx.actor?.name),
+      line("Amount", d.amount),
+    ],
+  },
+
+  "Approval.stepPassed": {
+    entityType: "ApprovalRequest",
+    subject: (d) => `${d.entityNumber} — step ${d.currentStep} approved, more to go`,
+    /* The next approver, and whoever raised it. Not management: a middle step
+       of a three-step chain is not an outcome. */
+    recipients: (d, ctx) => ({
+      to: [`${d.module}.approve`],
+      cc: [d.requestedBy, ctx.actor?._id],
+      exclude: [],
+    }),
+    intro: (d) => `One step is through. It now sits at step ${d.currentStep} of ${d.steps?.length || 1}.`,
+    facts: (d, ctx) => [
+      line("Document", d.entityNumber),
+      line("Approved by", ctx.actor?.name),
+      line("Comment", ctx.comment),
+    ],
+  },
+
+  "Approval.decided": {
+    entityType: "ApprovalRequest",
+    subject: (d) => `${d.entityNumber} — ${String(d.status || "").toLowerCase().replace(/_/g, " ")}`,
+    /* The outcome. The requester is the addressee — they are the one held up —
+       and management is copied, because this is the point at which something
+       was actually decided. */
+    recipients: (d, ctx) => ({
+      to: [d.requestedBy].filter(Boolean),
+      cc: [...MANAGEMENT, ctx.actor?._id],
+      exclude: [],
+    }),
+    intro: (d) =>
+      d.status === "APPROVED"
+        ? "Approved. Whatever was waiting on this can go ahead."
+        : d.status === "REJECTED"
+          ? "Rejected. It will not proceed as it stands."
+          : "A change has been asked for before this can proceed.",
+    facts: (d, ctx) => [
+      line("Document", d.entityNumber),
+      line("Decision", d.status),
+      line("By", ctx.actor?.name),
+      line("Comment", ctx.comment),
+    ],
+  },
+
+  "WorkOrder.productionStarted": {
+    entityType: "WorkOrder",
+    subject: (d) => `${d.number} — production started`,
+    recipients: (d, ctx) => ({ to: ["production.read"], cc: [...MANAGEMENT, ctx.actor?._id], exclude: [] }),
+    intro: () => "The floor has started building this work order. Material is issued and reserved.",
+    facts: (d) => [
+      line("Work order", d.number),
+      line("Product", d.itemName),
+      line("Quantity", d.quantity),
+      line("Needed by", d.requiredBy),
+    ],
+  },
+
+  "WorkOrder.productionComplete": {
+    entityType: "WorkOrder",
+    subject: (d, ctx) =>
+      `${d.number} — built${ctx?.short > 0 ? `, ${ctx.short} short` : ""}`,
+    recipients: () => ({ to: ["quality.update", "production.approve"], cc: MANAGEMENT, exclude: [] }),
+    intro: (d, ctx) =>
+      ctx?.short > 0
+        ? `The floor has finished this work order ${ctx.short} short of the order. Quality can inspect what was built.`
+        : "The floor has finished this work order. It is ready for inspection.",
+    facts: (d, ctx) => [
+      line("Work order", d.number),
+      line("Product", d.itemName),
+      line("Built", `${ctx?.producedQty ?? d.producedQty} of ${d.quantity}`),
+      line("Customer", d.customerName),
+    ],
+  },
+
+  "WorkOrder.sentToInspection": {
+    entityType: "WorkOrder",
+    subject: (d) => `${d.number} — with quality`,
+    recipients: () => ({ to: ["quality.update", "quality.approve"], cc: [], exclude: [] }),
+    intro: () =>
+      "This work order is waiting on a final inspection. Nothing can be released into finished goods until it passes.",
+    facts: (d) => [
+      line("Work order", d.number),
+      line("Product", d.itemName),
+      line("Built", d.producedQty),
+      line("Customer", d.customerName),
+    ],
+  },
+
+  "WorkOrder.qcPassed": {
+    entityType: "WorkOrder",
+    subject: (d) => `${d.number} — quality passed`,
+    recipients: () => ({ to: ["inventory.post", "accounts.create"], cc: MANAGEMENT, exclude: [] }),
+    intro: () =>
+      "Quality has accepted this work order. The store can release it into finished goods, and accounts can raise the invoice.",
+    facts: (d, ctx) => [
+      line("Work order", d.number),
+      line("Accepted", ctx?.acceptedQty),
+      line("Product", d.itemName),
+      line("Customer", d.customerName),
+    ],
+  },
+
+  "WorkOrder.sentToAccounts": {
+    entityType: "WorkOrder",
+    subject: (d) => `${d.number} — ready to invoice`,
+    recipients: () => ({ to: ["accounts.create", "accounts.update"], cc: [], exclude: [] }),
+    intro: () =>
+      "Quality has passed this and the goods are in the finished goods store. It is waiting on an invoice before it can be dispatched.",
+    facts: (d) => [
+      line("Work order", d.number),
+      line("Sales order", d.salesOrderNumber),
+      line("Customer", d.customerName),
+      line("Quantity", d.producedQty),
+    ],
+  },
+
+  "WorkOrder.invoiced": {
+    entityType: "WorkOrder",
+    subject: (d) => `${d.number} — invoiced as ${d.invoiceNumber || "(no number)"}`,
+    recipients: () => ({ to: ["sales.update", "dispatch.update"], cc: MANAGEMENT, exclude: [] }),
+    intro: () =>
+      "The invoice is raised. Dispatch is waiting on the sales release before anything leaves the plant.",
+    facts: (d) => [
+      line("Work order", d.number),
+      line("Invoice", d.invoiceNumber),
+      line("Sales order", d.salesOrderNumber),
+      line("Customer", d.customerName),
+    ],
+  },
+
+  "WorkOrder.designApproved": {
+    entityType: "WorkOrder",
+    subject: (d, ctx) => `${d.number} — design ${ctx?.revision || ""} approved`,
+    recipients: () => ({ to: ["production.update", "inventory.read"], cc: [], exclude: [] }),
+    intro: () =>
+      "The drawing is approved. The store can now check material against the BOM — until this point the bill could still have changed.",
+    facts: (d, ctx) => [
+      line("Work order", d.number),
+      line("Revision", ctx?.revision),
+      line("Product", d.itemName),
+    ],
+  },
+
+  "WorkOrder.releasedToProduction": {
+    entityType: "WorkOrder",
+    subject: (d) => `${d.number} — released to the floor`,
+    recipients: () => ({ to: ["production.read", "inventory.read"], cc: MANAGEMENT, exclude: [] }),
+    intro: () => "BOM and design are both approved and this work order is cleared to start.",
+    facts: (d) => [
+      line("Work order", d.number),
+      line("Product", d.itemName),
+      line("Quantity", d.quantity),
+      line("Needed by", d.requiredBy),
+    ],
+  },
+
+  "WorkOrder.materialShortage": {
+    entityType: "WorkOrder",
+    subject: (d) => `${d.number} is short of material`,
+    recipients: (d) => ({
+      to: ["purchase.create", "inventory.update"],
+      cc: ["production.read"],
+    }),
+    intro: () =>
+      "The store has checked this work order against stock and cannot cover it. A requisition is due.",
+    facts: (d) => [
+      line("Work order", d.number),
+      line("Product", d.item?.sku),
+      line("Short components", String(d.shortageCount ?? "")),
+      line("Needed by", fmtDatePlain(d.requiredBy)),
+    ],
+    action: (d) => ({
+      label: "Open the material check",
+      path: `/workflow/work-orders/${d._id}/material`,
+    }),
+  },
+};
+
+
+/* ==========================================================================
+ * The rest of the plant
+ *
+ * The seven events above covered purchase, store and production — the chain
+ * that was built first. Everything else ran silently: a quotation could be
+ * approved, a batch could fail inspection, a delivery could go out and an
+ * opening balance could be posted with nobody told.
+ *
+ * Recipients are permission keys, never names. "Everyone who can approve a
+ * quotation" survives somebody leaving; a list of user ids does not, and the
+ * way it fails is that the notification quietly goes to nobody.
+ * ========================================================================== */
+
+Object.assign(EVENTS, {
+  /* -------------------------------- Sales -------------------------------- */
+
+  "Quotation.submitted": {
+    entityType: "Quotation",
+    subject: (d) => `${d.number} — quotation awaiting your approval`,
+    recipients: (d, ctx) => ({ to: ["sales.approve"], cc: [d.createdBy, ctx.actor?._id] }),
+    attach: "Quotation",
+    intro: () => "A quotation is waiting for approval. It cannot be sent to the customer until it clears.",
+    facts: (d) => [
+      line("Quotation", d.number),
+      line("Customer", d.customer?.name || d.customerName),
+      line("Value", fmtMoneyPlain(d.grandTotal)),
+      line("Valid till", fmtDatePlain(d.validUntil)),
+    ],
+    action: (d) => ({ label: "Review the quotation", path: `/sales/quotations/${d._id}` }),
+  },
+
+  "Quotation.approved": {
+    entityType: "Quotation",
+    subject: (d) => `${d.number} approved — ready to send`,
+    recipients: (d) => ({ to: [d.createdBy, d.owner], cc: ["sales.read"] }),
+    intro: () => "The quotation has been approved and can go to the customer.",
+    facts: (d) => [line("Quotation", d.number), line("Value", fmtMoneyPlain(d.grandTotal))],
+    action: (d) => ({ label: "Open the quotation", path: `/sales/quotations/${d._id}` }),
+  },
+
+  "Quotation.accepted": {
+    entityType: "Quotation",
+    subject: (d) => `${d.number} accepted by ${d.customer?.name || "the customer"}`,
+    recipients: (d) => ({ to: [d.owner, d.createdBy], cc: ["sales.approve", "production.read"] }),
+    intro: () => "The customer has accepted. An order can be raised, and production should know what is coming.",
+    facts: (d) => [
+      line("Quotation", d.number),
+      line("Customer", d.customer?.name),
+      line("Value", fmtMoneyPlain(d.grandTotal)),
+    ],
+    action: (d) => ({ label: "Open the quotation", path: `/sales/quotations/${d._id}` }),
+  },
+
+  "SalesOrder.confirmed": {
+    entityType: "SalesOrder",
+    subject: (d) => `${d.number} confirmed — production to plan`,
+    recipients: () => ({ to: ["production.create", "inventory.read"], cc: ["sales.read"] }),
+    attach: "SalesOrder",
+    intro: () => "An order has been confirmed. Work orders can be raised against any line whose product has an approved BOM.",
+    facts: (d) => [
+      line("Order", d.number),
+      line("Customer", d.customer?.name || d.customerName),
+      line("Value", fmtMoneyPlain(d.grandTotal)),
+      line("Delivery by", fmtDatePlain(d.deliveryDate)),
+    ],
+    action: (d) => ({ label: "Open the order", path: `/sales/orders/${d._id}` }),
+  },
+
+  /* ------------------------------ Engineering ----------------------------- */
+
+  "Bom.submitted": {
+    entityType: "Bom",
+    subject: (d) => `${d.code} v${d.version} — BOM revision awaiting management approval`,
+    recipients: (d, ctx) => ({ to: ["production.approve", "design.update"], cc: [d.createdBy, ctx.actor?._id] }),
+    intro: (d) =>
+      `A BOM revision is waiting for approval. Until it clears, the previous version stays active and work orders keep using it.`,
+    facts: (d) => [
+      line("BOM", `${d.code} v${d.version}`),
+      line("Supersedes", d.supersedesVersion ? `v${d.supersedesVersion}` : null),
+      line("Reason", d.changeReason),
+      line("Components", String(d.components?.length || 0)),
+    ],
+    action: (d) => ({ label: "Review the revision", path: `/production/boms/${d._id}` }),
+  },
+
+  "Bom.downloadRequested": {
+    entityType: "Bom",
+    subject: (d) => `${d.code} — BOM export requested, awaiting release`,
+    recipients: (d, ctx) => ({
+      to: ["production.approve", "admin.approve"],
+      cc: [ctx.actor?._id],
+      exclude: [],
+    }),
+    intro: () =>
+      `Somebody has asked to export a bill of materials. A BOM is the complete recipe for a product, ` +
+      `so the export is held until management releases it.`,
+    facts: (d, ctx) => [
+      line("BOM", `${d.code} v${d.version}`),
+      line("Product", d.item?.sku || d.item?.name),
+      line("Components", d.components?.length),
+      line("Requested by", ctx.actor?.name),
+      line("Reason given", ctx.reason),
+    ],
+  },
+
+  "Bom.activated": {
+    entityType: "Bom",
+    subject: (d) => `${d.code} v${d.version} is now the active standard BOM`,
+    recipients: () => ({ to: ["production.create", "inventory.read", "purchase.read"] }),
+    intro: () =>
+      "A new standard BOM is active. New work orders will copy this version; existing ones keep the version they were raised against.",
+    facts: (d) => [
+      line("BOM", `${d.code} v${d.version}`),
+      line("Replaces", d.supersedesVersion ? `v${d.supersedesVersion}` : null),
+      line("Reason", d.changeReason),
+      line("Effective", fmtDatePlain(d.effectiveFrom)),
+    ],
+    action: (d) => ({ label: "Open the BOM", path: `/production/boms/${d._id}` }),
+  },
+
+  /* -------------------------------- Quality ------------------------------- */
+
+  "Inspection.failed": {
+    entityType: "Inspection",
+    subject: (d) => `${d.number} — inspection rejected ${d.rejectedQty} of ${d.inspectedQty}`,
+    recipients: () => ({ to: ["quality.approve", "production.update"], cc: ["inventory.read"] }),
+    intro: () => "An inspection has rejected material. Nothing is released to the finished goods store until this is resolved.",
+    facts: (d) => [
+      line("Inspection", d.number),
+      line("Stage", d.stage),
+      line("Against", d.referenceNumber),
+      line("Rejected", String(d.rejectedQty)),
+      line("For rework", String(d.reworkQty)),
+    ],
+    action: (d) => ({ label: "Open the inspection", path: `/quality/inspections/${d._id}` }),
+  },
+
+  "Inspection.passed": {
+    entityType: "Inspection",
+    subject: (d) => `${d.number} passed — ${d.acceptedQty} ready to release`,
+    recipients: () => ({ to: ["inventory.post"], cc: ["production.read", "dispatch.read"] }),
+    intro: () =>
+      "Final inspection has accepted this output. It can now be released from quarantine into the finished goods store.",
+    facts: (d) => [
+      line("Inspection", d.number),
+      line("Against", d.referenceNumber),
+      line("Accepted", String(d.acceptedQty)),
+    ],
+    action: () => ({ label: "Release to finished goods", path: `/inventory/finished-goods` }),
+  },
+
+  /* ------------------------------- Inventory ------------------------------ */
+
+  "WorkOrder.releasedToFg": {
+    entityType: "WorkOrder",
+    subject: (d) => `${d.number} — output released to finished goods`,
+    recipients: () => ({ to: ["dispatch.create", "sales.read"], cc: ["production.read"] }),
+    intro: () => "Inspected output has entered the finished goods store and can be dispatched and invoiced.",
+    facts: (d) => [
+      line("Work order", d.number),
+      line("For order", d.salesOrderNumber),
+      line("Released", String(d.releasedToFgQty)),
+    ],
+    action: (d) => ({ label: "Open the work order", path: `/production/work-orders/${d._id}` }),
+  },
+
+  "Item.belowReorder": {
+    entityType: "Item",
+    subject: (d) => `${d.sku} is at or below its reorder level`,
+    recipients: () => ({ to: ["purchase.create"], cc: ["inventory.read"] }),
+    intro: () => "Stock has fallen to the reorder level. A requisition may be needed before it affects a work order.",
+    facts: (d) => [
+      line("Item", `${d.sku} — ${d.name}`),
+      line("On hand", String(d.onHand)),
+      line("Reorder at", String(d.reorderLevel)),
+    ],
+    action: () => ({ label: "Open low stock", path: "/inventory/low-stock" }),
+  },
+
+  /* ------------------------------- Dispatch ------------------------------- */
+
+  "DeliveryChallan.posted": {
+    entityType: "DeliveryChallan",
+    subject: (d) => `${d.number} dispatched to ${d.customer?.name || "customer"}`,
+    recipients: (d) => ({ to: ["accounts.create", "sales.read"], cc: [d.createdBy] }),
+    attach: "DeliveryChallan",
+    intro: () => "Goods have left the plant. The invoice can be raised against this challan.",
+    facts: (d) => [
+      line("Challan", d.number),
+      line("Customer", d.customer?.name),
+      line("Against order", d.salesOrderNumber),
+      line("Vehicle", d.vehicleNumber),
+    ],
+    action: (d) => ({ label: "Open the challan", path: `/dispatch/challans/${d._id}` }),
+  },
+
+  /* ------------------------------- Accounts ------------------------------- */
+
+  "SalesInvoice.overdue": {
+    entityType: "SalesInvoice",
+    subject: (d) => `${d.number} is overdue — ${fmtMoneyPlain(d.balanceDue)} outstanding`,
+    recipients: (d) => ({ to: ["accounts.read", "sales.read"], cc: [d.owner] }),
+    intro: () => "This invoice has passed its due date. Payment has not been recorded against it.",
+    facts: (d) => [
+      line("Invoice", d.number),
+      line("Customer", d.customer?.name),
+      line("Due", fmtDatePlain(d.dueDate)),
+      line("Outstanding", fmtMoneyPlain(d.balanceDue)),
+    ],
+    action: (d) => ({ label: "Open the invoice", path: `/accounts/invoices/${d._id}` }),
+  },
+
+  /* ----------------------------- Administration --------------------------- */
+
+  "User.accessChanged": {
+    entityType: "User",
+    subject: (d) => `Access changed for ${d.name}`,
+    recipients: (d, ctx) => ({ to: ["admin.read"], exclude: [ctx.actor?._id] }),
+    intro: () => "Somebody's permissions were changed. Access changes are worth a second pair of eyes.",
+    facts: (d) => [line("User", d.name), line("Roles", (d.roles || []).join(", "))],
+    action: () => ({ label: "Open access control", path: "/admin/access" }),
+  },
+});
+
+export const eventKeys = () => Object.keys(EVENTS);
+
+export default EVENTS;

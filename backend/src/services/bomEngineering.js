@@ -1,0 +1,437 @@
+import mongoose from 'mongoose';
+import { WoBomChange } from '../models/workOrderBom.js';
+import { recordAudit } from './audit.js';
+import { fingerprint, bomNumberFor, ensureBomNumber, findIdenticalBom, designNumberFor } from './bomNumbering.js';
+
+/**
+ * Bills of material, the way an engineered-to-order plant needs them.
+ *
+ * ── Two kinds of BOM, two owners ──────────────────────────────────────────
+ *
+ *   STANDARD BOM   per product, versioned, approved, one default.
+ *                  What a 630 kVA DT is normally made of. Engineering owns it.
+ *                  Created here (blank, copied, or from Excel), approved and
+ *                  activated through the existing BOM approval / revisions.
+ *
+ *   WORK-ORDER BOM the components on one work order. Copied from the standard
+ *                  BOM when the work order is raised, then changed for that
+ *                  customer's order only: proposed (by hand or from Excel),
+ *                  applied by an approver, logged. The standard BOM does not
+ *                  move. "Promote" makes a work order's BOM the next DRAFT
+ *                  standard version when the change should stick.
+ *
+ * Why not upload a new product BOM version per order (what the workflow screen
+ * did): every order then became a "version" of the product — the list fills
+ * with near-duplicates (25 KVA v1, v2 …), nobody can tell the real standard,
+ * and costing a product means picking one of them at random.
+ */
+
+const S = (v) => String(v?._id || v || '');
+const isId = (v) => /^[a-f0-9]{24}$/i.test(String(v || ''));
+const oid = (v) => new mongoose.Types.ObjectId(S(v));
+const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const name = (a) => a?.name || a?.email || 'system';
+const E = (status, message, code) => Object.assign(new Error(message), { status, statusCode: status, expose: true, code });
+const bad = (m) => E(400, m, 'BAD_REQUEST');
+const conflict = (m) => E(409, m, 'CONFLICT');
+const notFound = (m) => E(404, m, 'NOT_FOUND');
+const M = (n) => mongoose.models[n];
+const audit = (e) => recordAudit({ module: 'production', ...e }).catch(() => {});
+const EDITABLE = ['DRAFT', 'REJECTED'];
+const CLOSED_WO = ['COMPLETED', 'CLOSED', 'CANCELLED'];
+
+/* ------------------------------------------------------------------------ *
+ * Standard BOMs
+ * ------------------------------------------------------------------------ */
+
+/** Pure: validates and normalises components. Tested. */
+export function cleanComponents(list = [], { productId } = {}) {
+  if (!Array.isArray(list) || !list.length) throw bad('Add at least one component.');
+  const seen = new Set();
+  return list.map((c, i) => {
+    const item = S(c.item);
+    if (!isId(item)) throw bad(`Row ${i + 1}: choose the component item.`);
+    if (productId && item === S(productId)) throw bad(`Row ${i + 1}: a product cannot be a component of itself.`);
+    if (seen.has(item)) throw bad(`Row ${i + 1}: that item is already on the BOM — combine the quantities.`);
+    seen.add(item);
+    const quantity = Number(c.quantity);
+    if (!(quantity > 0) || !Number.isFinite(quantity)) throw bad(`Row ${i + 1}: quantity must be more than zero.`);
+    const scrapPct = Number(c.scrapPct || 0);
+    if (!(scrapPct >= 0 && scrapPct < 100)) throw bad(`Row ${i + 1}: scrap % must be between 0 and 99.`);
+    return {
+      item: oid(item), quantity: r3(quantity), uom: isId(c.uom) ? oid(c.uom) : undefined, scrapPct,
+      isCritical: Boolean(c.isCritical), remarks: c.remarks ? String(c.remarks).slice(0, 200) : undefined,
+      operationSeq: Number.isFinite(Number(c.operationSeq)) && c.operationSeq !== '' && c.operationSeq != null ? Number(c.operationSeq) : undefined,
+    };
+  });
+}
+
+export function cleanOperations(list = []) {
+  return (Array.isArray(list) ? list : []).filter((o) => String(o.name || '').trim()).map((o, i) => ({
+    seq: Number(o.seq) || (i + 1) * 10,
+    name: String(o.name).trim().slice(0, 120),
+    setupMinutes: Math.max(0, Number(o.setupMinutes) || 0),
+    runMinutesPerUnit: Math.max(0, Number(o.runMinutesPerUnit) || 0),
+    costPerHour: Math.max(0, Number(o.costPerHour) || 0),
+    inspectionRequired: Boolean(o.inspectionRequired),
+    instructions: o.instructions ? String(o.instructions).slice(0, 1000) : undefined,
+  }));
+}
+
+async function itemsExist(ids) {
+  const found = await M('Item').find({ _id: { $in: ids } }).select('_id uom').lean();
+  const map = new Map(found.map((i) => [S(i._id), i]));
+  const missing = ids.filter((id) => !map.has(S(id)));
+  if (missing.length) throw bad(`${missing.length} component(s) are not on the Item master.`);
+  return map;
+}
+
+export async function createBom({ body = {}, actor }) {
+  const Bom = M('Bom');
+  if (!isId(body.item)) throw bad('Choose the product this BOM makes.');
+  const product = await M('Item').findById(body.item).select('sku name uom').lean();
+  if (!product) throw bad('That product is not on the Item master.');
+  let components = body.components;
+  let operations = body.operations;
+  let copied = null;
+  if (isId(body.copyFrom)) {
+    copied = await Bom.findById(body.copyFrom).lean();
+    if (!copied) throw bad('The BOM to copy from was not found.');
+    components = components?.length ? components : copied.components;
+    operations = operations?.length ? operations : copied.operations;
+  }
+  const clean = cleanComponents(components, { productId: product._id });
+  const units = await itemsExist(clean.map((c) => c.item));
+  clean.forEach((c) => { c.uom ||= units.get(S(c.item))?.uom; });
+  /* No duplicates: one open draft per product, and never a copy of an existing version. */
+  const open = await Bom.findOne({ item: product._id, status: { $in: ['DRAFT', 'PENDING_APPROVAL'] } }).select('number code version status').lean();
+  if (open) {
+    throw Object.assign(E(409, `${open.number || open.code} v${open.version} is still ${open.status === 'DRAFT' ? 'a draft' : 'waiting for approval'} for ${product.sku}. Edit that one instead of starting another.`, 'OPEN_DRAFT'), { details: { bomId: open._id } });
+  }
+  const same = await findIdenticalBom({ item: product._id, components: clean });
+  if (same) {
+    throw Object.assign(E(409, `These components are identical to ${same.number || same.code} v${same.version} (${String(same.status).toLowerCase().replace('_', ' ')}). Nothing new to save.`, 'DUPLICATE_BOM'), { details: { bomId: same._id } });
+  }
+  const last = await Bom.findOne({ item: product._id }).sort({ version: -1 }).select('version code number').lean();
+  const doc = await Bom.create({
+    code: String(body.code || last?.code || `BOM-${product.sku}`).toUpperCase().slice(0, 60),
+    item: product._id, version: (last?.version || 0) + 1, kind: body.kind === 'ENGINEERING' ? 'ENGINEERING' : 'MANUFACTURING',
+    quantity: Number(body.quantity) > 0 ? Number(body.quantity) : 1, uom: product.uom,
+    components: clean, operations: cleanOperations(operations), isDefault: false, status: 'DRAFT',
+    notes: body.notes ? String(body.notes).slice(0, 2000) : undefined,
+    changeReason: body.changeReason || (copied ? `Copied from ${copied.code} v${copied.version}` : 'New BOM'),
+    importSource: body.importSource || (copied ? 'COPY' : 'MANUAL'),
+    fingerprint: fingerprint(clean),
+    createdBy: actor?._id,
+  });
+  /* The family number: the product's existing BOM number, or the next of the plant. */
+  const number = last?.number || await bomNumberFor({ item: product._id, plant: doc.plant });
+  await Bom.collection.updateOne({ _id: doc._id }, { $set: { number } });
+  doc.number = number;
+  await audit({ action: 'CREATE', entityType: 'Bom', entityId: doc._id, entityNumber: `${number} v${doc.version}`, actor, message: `BOM created for ${product.sku} with ${clean.length} component(s)` });
+  return { ...doc.toObject(), number };
+}
+
+export async function updateBom({ id, body = {}, actor }) {
+  const Bom = M('Bom');
+  if (!isId(id)) throw notFound('BOM not found.');
+  const bom = await Bom.findById(id);
+  if (!bom) throw notFound('BOM not found.');
+  if (!EDITABLE.includes(bom.status)) throw conflict(`${bom.code} v${bom.version} is ${bom.status.toLowerCase().replace('_', ' ')}. An approved BOM is changed by making a new revision.`);
+  if (body.components) {
+    const clean = cleanComponents(body.components, { productId: bom.item });
+    const units = await itemsExist(clean.map((c) => c.item));
+    clean.forEach((c) => { c.uom ||= units.get(S(c.item))?.uom; });
+    const same = await findIdenticalBom({ item: bom.item, components: clean, excludeId: bom._id });
+    if (same) throw Object.assign(E(409, `These components are now identical to ${same.number || same.code} v${same.version}. Use that BOM instead of keeping two copies.`, 'DUPLICATE_BOM'), { details: { bomId: same._id } });
+    bom.components = clean;
+    bom.set('fingerprint', fingerprint(clean), { strict: false });
+  }
+  if (body.operations) bom.operations = cleanOperations(body.operations);
+  if (body.quantity !== undefined) bom.quantity = Number(body.quantity) > 0 ? Number(body.quantity) : 1;
+  if (body.notes !== undefined) bom.notes = String(body.notes || '').slice(0, 2000);
+  if (body.code) bom.code = String(body.code).toUpperCase().slice(0, 60);
+  if (bom.status === 'REJECTED') bom.status = 'DRAFT';
+  bom.updatedBy = actor?._id;
+  await bom.save();
+  await ensureBomNumber(bom.toObject());
+  await audit({ action: 'UPDATE', entityType: 'Bom', entityId: bom._id, entityNumber: `${bom.code} v${bom.version}`, actor, message: `BOM edited (${bom.components.length} components)` });
+  return bom.toObject();
+}
+
+/** Reads an Excel BOM through the existing matcher (bomIngest) — nothing is saved. */
+export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
+  const { parseTemplate, resolveTemplate } = await import('./bomExcel.js');
+  const t = parseTemplate(buffer);
+  if (t) {
+    const lines = await resolveTemplate(t);
+    /* A standard-BOM file used for an order: required = per-unit × order quantity. */
+    if (t.kind === 'STANDARD') lines.forEach((l) => { l.requiredQty = r3(Number(l.quantity) * (1 + Number(l.scrapPct || 0) / 100) * Number(quantity || 1) / (t.makes || 1)); });
+    return {
+      template: { kind: t.kind, number: t.number, version: t.version, productSku: t.productSku, workOrder: t.workOrder },
+      routing: t.routing,
+      summary: { rows: lines.length, resolved: lines.filter((l) => l.resolved).length, unresolved: lines.filter((l) => !l.resolved).length },
+      lines,
+    };
+  }
+  const bi = (await import('./bomIngest.js')).default;
+  const p = await bi.previewBom({ buffer, filename, sheet, quantity });
+  return {
+    summary: p.summary, sheetNames: p.sheetNames,
+    lines: p.lines.map((l) => ({
+      row: l.row, rawSku: l.rawSku, rawName: l.rawName, match: l.match, resolved: l.resolved,
+      item: l.item ? { _id: l.item._id, sku: l.item.sku, name: l.item.name, uom: l.item.uom } : null,
+      quantity: l.quantity, scrapPct: l.scrapPct || 0, requiredQty: l.requiredQty,
+    })),
+  };
+}
+
+/* ------------------------------------------------------------------------ *
+ * Work-order BOM
+ * ------------------------------------------------------------------------ */
+
+async function loadWo(id) {
+  if (!isId(id)) throw notFound('Work order not found.');
+  const wo = await M('WorkOrder').findById(id).populate('item', 'sku name').populate('components.item', 'sku name').lean();
+  if (!wo) throw notFound('Work order not found.');
+  return wo;
+}
+
+async function standardBomFor(itemId) {
+  const byDefault = await M('Bom').findOne({ item: itemId, status: 'APPROVED', isDefault: true }).sort({ version: -1 }).populate('components.item', 'sku name').lean();
+  if (byDefault) return byDefault;
+  return M('Bom').findOne({ item: itemId, status: 'APPROVED' }).sort({ version: -1 }).populate('components.item', 'sku name').lean();
+}
+
+/** Pure: per item, the standard requirement for this WO vs what the WO carries. Tested. */
+export function compareToStandard({ woComponents = [], standard, woQty = 1 }) {
+  const rows = new Map();
+  const bomQty = Number(standard?.quantity) || 1;
+  for (const c of standard?.components || []) {
+    const need = r3((Number(c.quantity) * (1 + Number(c.scrapPct || 0) / 100) * Number(woQty)) / bomQty);
+    rows.set(S(c.item), { item: S(c.item), sku: c.item?.sku, name: c.item?.name, standardQty: need, woQty: 0 });
+  }
+  for (const c of woComponents) {
+    const e = rows.get(S(c.item)) || { item: S(c.item), sku: c.item?.sku, name: c.item?.name, standardQty: 0 };
+    e.woQty = r3(c.requiredQty);
+    e.issuedQty = r3(Number(c.issuedQty || 0) - Number(c.returnedQty || 0));
+    rows.set(S(c.item), e);
+  }
+  return [...rows.values()].map((r) => ({
+    ...r,
+    change: !r.standardQty ? 'ADDED' : !r.woQty ? 'REMOVED' : Math.abs(r.standardQty - r.woQty) > 0.0005 ? 'CHANGED' : 'SAME',
+  })).sort((a, b) => ['ADDED', 'CHANGED', 'REMOVED', 'SAME'].indexOf(a.change) - ['ADDED', 'CHANGED', 'REMOVED', 'SAME'].indexOf(b.change));
+}
+
+export async function woBomView(woId) {
+  const wo = await loadWo(woId);
+  const standard = await standardBomFor(wo.item?._id || wo.item);
+  const changes = await WoBomChange.find({ workOrder: wo._id }).sort({ createdAt: -1 }).lean();
+  const own = wo.bom ? await ensureBomNumber({ _id: wo.bom }) : null;
+  const ownDoc = wo.bom ? await M('Bom').findById(wo.bom).select('version status code').lean() : null;
+  const std = standard ? await ensureBomNumber(standard) : null;
+  const applied = changes.filter((c) => c.status === 'APPLIED').length;
+  /* The design the order is built to, by register number. */
+  let design = null;
+  if (wo.designPackage && M('DesignPackage')) {
+    const pkg = await M('DesignPackage').findById(wo.designPackage).select('code number title').lean();
+    if (pkg) design = { _id: pkg._id, number: pkg.number || await designNumberFor({ ...pkg, workOrder: wo._id, plant: wo.plant }).catch(() => null), code: pkg.code, revisionNo: wo.designRevisionNo || null };
+  }
+  return {
+    design,
+    workOrder: { _id: wo._id, number: wo.number, status: wo.status, quantity: wo.quantity, item: wo.item, bomVersion: wo.bomVersion, customised: Boolean(wo.bomCustomised) },
+    /* What this order is built to: the BOM by register number and version, plus order revisions. */
+    bom: ownDoc ? { _id: wo.bom, number: own?.number, version: ownDoc.version, status: ownDoc.status, orderRevision: applied, label: `${own?.number || ownDoc.code} v${ownDoc.version}${applied ? ` · order rev ${applied}` : ''}` } : null,
+    standard: standard ? { _id: standard._id, code: standard.code, number: std?.number, version: standard.version } : null,
+    lines: compareToStandard({ woComponents: wo.components, standard, woQty: wo.quantity }),
+    changes,
+    pending: changes.find((c) => c.status === 'PROPOSED') || null,
+  };
+}
+
+export async function proposeWoBom({ woId, components = [], reason, source = 'MANUAL', actor }) {
+  const wo = await loadWo(woId);
+  if (CLOSED_WO.includes(wo.status)) throw conflict(`${wo.number} is ${wo.status.toLowerCase()}; its BOM can no longer change.`);
+  const why = String(reason || '').trim();
+  if (why.length < 5) throw bad('Say why this work order needs a different BOM (at least 5 characters).');
+  if (await WoBomChange.exists({ workOrder: wo._id, status: 'PROPOSED' })) throw conflict('A change to this work order\'s BOM is already waiting for approval. Approve or reject it first.');
+
+  const seen = new Set();
+  const after = components.map((c, i) => {
+    const item = S(c.item?._id || c.item);
+    if (!isId(item)) throw bad(`Row ${i + 1}: choose the item.`);
+    if (seen.has(item)) throw bad(`Row ${i + 1}: that item is listed twice — combine the quantities.`);
+    seen.add(item);
+    const qty = Number(c.requiredQty);
+    if (!(qty >= 0) || !Number.isFinite(qty)) throw bad(`Row ${i + 1}: quantity must be zero or more.`);
+    return { item, requiredQty: r3(qty) };
+  }).filter((c) => c.requiredQty > 0);
+  if (!after.length) throw bad('A work order needs at least one component.');
+  const items = await itemsExist(after.map((c) => oid(c.item)));
+
+  /* Material already issued cannot be un-required. */
+  const issued = new Map((wo.components || []).map((c) => [S(c.item), r3(Number(c.issuedQty || 0) - Number(c.returnedQty || 0))]));
+  for (const [item, qty] of issued) {
+    if (qty <= 0) continue;
+    const a = after.find((x) => x.item === item);
+    if (!a || a.requiredQty < qty) {
+      const c = wo.components.find((x) => S(x.item) === item);
+      throw conflict(`${c?.item?.sku || 'An item'}: ${qty} has already been issued to this work order. Return it to store first, or keep at least ${qty}.`);
+    }
+  }
+  const meta = new Map((await M('Item').find({ _id: { $in: after.map((c) => oid(c.item)) } }).select('sku name').lean()).map((i) => [S(i._id), i]));
+  const before = (wo.components || []).map((c) => ({ item: c.item?._id || c.item, sku: c.item?.sku, name: c.item?.name, requiredQty: r3(c.requiredQty) }));
+  const afterLines = after.map((c) => ({ item: oid(c.item), sku: meta.get(c.item)?.sku, name: meta.get(c.item)?.name, requiredQty: c.requiredQty }));
+  const diff = [];
+  for (const a of afterLines) {
+    const b = before.find((x) => S(x.item) === S(a.item));
+    if (!b) diff.push({ sku: a.sku, name: a.name, change: 'ADDED', from: 0, to: a.requiredQty });
+    else if (Math.abs(b.requiredQty - a.requiredQty) > 0.0005) diff.push({ sku: a.sku, name: a.name, change: 'CHANGED', from: b.requiredQty, to: a.requiredQty });
+  }
+  for (const b of before) if (!afterLines.some((a) => S(a.item) === S(b.item))) diff.push({ sku: b.sku, name: b.name, change: 'REMOVED', from: b.requiredQty, to: 0 });
+  if (!diff.length) throw conflict('That is the same as the work order\'s current BOM.');
+  void items;
+
+  const doc = await WoBomChange.create({
+    workOrder: wo._id, woNumber: wo.number, plant: wo.plant || undefined, status: 'PROPOSED', source: source === 'UPLOAD' ? 'UPLOAD' : 'MANUAL',
+    reason: why.slice(0, 1000), before, after: afterLines, diff, proposedBy: actor?._id, proposedByName: name(actor),
+  });
+  await audit({ action: 'CREATE', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `BOM change proposed (${diff.length} line(s)): ${why}` });
+  return doc.toObject();
+}
+
+export async function decideWoBom({ changeId, approve, note, actor }) {
+  if (!isId(changeId)) throw notFound('Change not found.');
+  const ch = await WoBomChange.findById(changeId).lean();
+  if (!ch) throw notFound('Change not found.');
+  if (ch.status !== 'PROPOSED') throw conflict(`This change was already ${ch.status.toLowerCase()}.`);
+  if (process.env.WO_BOM_SELF_APPROVAL !== 'allow' && S(ch.proposedBy) === S(actor?._id)) {
+    throw E(403, 'The person who proposed a BOM change cannot approve it. Ask the production manager or design approver.', 'MAKER_CHECKER');
+  }
+  if (!approve) {
+    const why = String(note || '').trim();
+    if (why.length < 5) throw bad('Say why the change is rejected.');
+    await WoBomChange.updateOne({ _id: ch._id, status: 'PROPOSED' }, { $set: { status: 'REJECTED', decidedBy: actor?._id, decidedByName: name(actor), decidedAt: new Date(), decisionNote: why } });
+    return { status: 'REJECTED' };
+  }
+
+  const WO = M('WorkOrder');
+  const wo = await WO.findById(ch.workOrder).lean();
+  if (!wo) throw notFound('Work order not found.');
+  if (CLOSED_WO.includes(wo.status)) throw conflict(`${wo.number} is ${wo.status.toLowerCase()}.`);
+  const old = new Map((wo.components || []).map((c) => [S(c.item), c]));
+  const units = await itemsExist(ch.after.map((a) => a.item));
+  const components = ch.after.map((a) => {
+    const prev = old.get(S(a.item));
+    const issuedNet = r3(Number(prev?.issuedQty || 0) - Number(prev?.returnedQty || 0));
+    if (issuedNet > a.requiredQty) throw conflict(`${a.sku}: ${issuedNet} was issued since the change was proposed. Propose it again.`);
+    const base = prev ? { ...prev } : { item: a.item, uom: units.get(S(a.item))?.uom, issuedQty: 0, consumedQty: 0, returnedQty: 0, availableQty: 0, orderedQty: 0, isCritical: false };
+    return { ...base, requiredQty: a.requiredQty, shortageQty: r3(Math.max(0, a.requiredQty - issuedNet - Number(base.availableQty || 0))) };
+  });
+  await WO.collection.updateOne({ _id: wo._id }, { $set: { components, bomCustomised: true, bomChangedAt: new Date(), updatedAt: new Date() }, $inc: { bomChangeCount: 1 } });
+  await WoBomChange.updateOne({ _id: ch._id, status: 'PROPOSED' }, { $set: { status: 'APPLIED', decidedBy: actor?._id, decidedByName: name(actor), decidedAt: new Date(), decisionNote: note ? String(note).slice(0, 500) : undefined } });
+  await audit({ action: 'UPDATE', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `BOM change applied: ${ch.diff.map((d) => `${d.sku} ${d.change.toLowerCase()} ${d.from}→${d.to}`).join('; ')}` });
+  return { status: 'APPLIED', components: components.length };
+}
+
+/** The work order's BOM becomes the next DRAFT standard version of the product. */
+export async function promoteToStandard({ woId, reason, actor }) {
+  const wo = await loadWo(woId);
+  if (!wo.components?.length) throw conflict('This work order has no components.');
+  const standard = await standardBomFor(wo.item?._id || wo.item);
+  const qty = Number(wo.quantity) || 1;
+  return createBom({
+    body: {
+      item: wo.item?._id || wo.item, code: standard?.code,
+      quantity: 1,
+      components: wo.components.map((c) => ({ item: c.item?._id || c.item, quantity: r3(Number(c.requiredQty) / qty), uom: c.uom, scrapPct: 0, isCritical: c.isCritical })),
+      operations: standard?.operations || [],
+      changeReason: `From work order ${wo.number}${reason ? `: ${String(reason).slice(0, 300)}` : ''}`,
+      importSource: 'WORK_ORDER',
+    },
+    actor,
+  });
+}
+
+/* ------------------------------------------------------------------------ *
+ * Profit — admin and finance only (permission profit.read)
+ * ------------------------------------------------------------------------ */
+
+/** Pure: revenue, cost and profit. Tested. */
+export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct = 0 }) {
+  const oh = (x) => r2((x * overheadPct) / 100);
+  const planned = r2(plannedMaterial + plannedLabour + oh(plannedMaterial + plannedLabour));
+  const actual = r2(actualMaterial + actualLabour + oh(actualMaterial + actualLabour));
+  const basis = invoiced > 0 ? invoiced : revenue;
+  const margin = (cost) => (basis > 0 ? r2(((basis - cost) / basis) * 100) : null);
+  return {
+    revenue: r2(revenue), invoiced: r2(invoiced), revenueBasis: invoiced > 0 ? 'INVOICED' : 'ORDER',
+    planned: { material: r2(plannedMaterial), labour: r2(plannedLabour), overhead: oh(plannedMaterial + plannedLabour), total: planned, profit: r2(basis - planned), marginPct: margin(planned) },
+    actual: { material: r2(actualMaterial), labour: r2(actualLabour), overhead: oh(actualMaterial + actualLabour), total: actual, profit: r2(basis - actual), marginPct: margin(actual) },
+  };
+}
+
+const rateOf = (item) => Number(item?.movingAverageCost) || Number(item?.standardCost) || Number(item?.lastPurchaseRate) || 0;
+
+export async function woProfit(woId) {
+  const wo = await M('WorkOrder').findById(woId).populate('item', 'sku name').lean();
+  if (!wo) throw notFound('Work order not found.');
+  const overheadPct = Math.max(0, Number(process.env.PROFIT_OVERHEAD_PCT) || 0);
+
+  /* Revenue: the sales-order line this work order makes, net of discount, before GST. */
+  let revenue = 0;
+  let soLine = null;
+  if (wo.salesOrder && M('SalesOrder')) {
+    const so = await M('SalesOrder').findById(wo.salesOrder).select('number lines customer').lean();
+    soLine = so?.lines?.find((l) => S(l._id) === S(wo.salesOrderLine)) || so?.lines?.find((l) => S(l.item) === S(wo.item?._id || wo.item));
+    if (soLine) revenue = Number(soLine.rate) * (1 - Number(soLine.discountPct || 0) / 100) * Number(wo.quantity);
+  }
+  /* Invoiced: tax invoices raised against this work order, before GST. */
+  let invoiced = 0;
+  if (M('SalesInvoice')) {
+    const inv = await M('SalesInvoice').find({ 'woBilling.workOrder': wo._id, status: { $nin: ['CANCELLED', 'VOID'] } }).select('subTotal taxableValue').lean();
+    invoiced = inv.reduce((s, i) => s + Number(i.taxableValue || i.subTotal || 0), 0);
+  }
+
+  /* Planned: the work order's own BOM at today's rates + routing. */
+  const items = new Map((await M('Item').find({ _id: { $in: (wo.components || []).map((c) => c.item) } }).select('movingAverageCost standardCost lastPurchaseRate').lean()).map((i) => [S(i._id), i]));
+  const plannedMaterial = (wo.components || []).reduce((s, c) => s + Number(c.requiredQty || 0) * rateOf(items.get(S(c.item))), 0);
+  const bom = wo.bom ? await M('Bom').findById(wo.bom).select('operations').lean() : null;
+  const opRate = (seq) => Number(bom?.operations?.find((o) => o.seq === seq)?.costPerHour || 0);
+  const plannedLabour = (wo.operations || []).reduce((s, o) => s + (Number(o.plannedMinutes || 0) / 60) * opRate(o.seq), 0);
+  const actualLabour = (wo.operations || []).reduce((s, o) => s + (Number(o.actualMinutes || 0) / 60) * opRate(o.seq), 0);
+
+  /* Actual material: what the store issued to it at the cost of the batches issued, less returns. */
+  let actualMaterial = 0;
+  if (M('MaterialIssue') && M('StockLedgerEntry')) {
+    const issues = await M('MaterialIssue').find({ workOrder: wo._id }).select('_id').lean();
+    if (issues.length) {
+      const entries = await M('StockLedgerEntry').find({ referenceType: 'MaterialIssue', referenceId: { $in: issues.map((i) => i._id) } }).select('direction value').lean();
+      actualMaterial = entries.reduce((s, e) => s + (e.direction === 'OUT' ? 1 : -1) * Number(e.value || 0), 0);
+    }
+  }
+  return {
+    workOrder: { _id: wo._id, number: wo.number, status: wo.status, quantity: wo.quantity, producedQty: wo.producedQty, item: wo.item, salesOrderNumber: wo.salesOrderNumber },
+    soLine: soLine ? { rate: soLine.rate, discountPct: soLine.discountPct || 0, costingNumber: soLine.costingNumber || null } : null,
+    overheadPct,
+    ...profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct }),
+    materialIssuedPct: plannedMaterial > 0 ? r2((actualMaterial / plannedMaterial) * 100) : null,
+  };
+}
+
+export async function profitReport({ status, limit = 200 } = {}) {
+  const f = {};
+  if (status === 'OPEN') f.status = { $nin: CLOSED_WO };
+  else if (status === 'DONE') f.status = { $in: ['COMPLETED', 'CLOSED'] };
+  else f.status = { $ne: 'CANCELLED' };
+  const wos = await M('WorkOrder').find(f).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 200, 500)).select('_id').lean();
+  const rows = [];
+  for (const w of wos) rows.push(await woProfit(w._id));
+  const sum = (k) => r2(rows.reduce((s, r) => s + (k(r) || 0), 0));
+  const basis = sum((r) => (r.invoiced > 0 ? r.invoiced : r.revenue));
+  const actual = sum((r) => r.actual.total);
+  return { rows, totals: { revenue: basis, actualCost: actual, profit: r2(basis - actual), marginPct: basis > 0 ? r2(((basis - actual) / basis) * 100) : null, plannedProfit: sum((r) => r.planned.profit) } };
+}
+
+export default { cleanComponents, cleanOperations, createBom, updateBom, previewUpload, compareToStandard, woBomView, proposeWoBom, decideWoBom, promoteToStandard, profitFigures, woProfit, profitReport };

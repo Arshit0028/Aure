@@ -1,0 +1,554 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { get, post } from '../../api/client.js';
+import { useAuth } from '../../context/AuthContext.jsx';
+import { PageHeader, Panel, EmptyState, Skeleton, Field, TextArea } from '../../components/primitives.jsx';
+import PermissionMatrix from '../../components/PermissionMatrix.jsx';
+import { ShieldCheck, Search, Undo2, UserCog, TriangleAlert, Factory, Globe } from 'lucide-react';
+
+/**
+ * Who can do what, and where that came from.
+ *
+ * The server grew a dedicated endpoint for access changes — `POST
+ * /admin/users/:id/access` — because editing `extraPermissions` through generic
+ * CRUD had three problems at once: an invalid key could be written and would
+ * silently never match, an administrator could raise their own access with
+ * nobody else involved, and the change landed in the audit trail as an ordinary
+ * UPDATE indistinguishable from a phone-number edit.
+ *
+ * This is the screen for it. Two panes, not tabs: an administrator working out
+ * why one person can do something a colleague cannot needs the roster to stay
+ * put while they move between people.
+ *
+ * ── The thing this screen does that a permissions screen usually doesn't ──
+ *
+ * It shows the change before it happens. Editing access is the one admin action
+ * where "save and see" is a bad offer — the feedback loop runs through a person
+ * discovering tomorrow that they cannot do their job. So the pending diff sits
+ * between the matrix and the save button, in plain words, and the button counts
+ * what it is about to do.
+ *
+ * ── Plants ────────────────────────────────────────────────────────────────
+ *
+ * Below roles: which plants this person may see. The server enforces it on
+ * every query (tenancy/plantScope.js) — a Plant 1 user cannot list, open,
+ * edit or report on Plant 2 records, whatever screen or URL they use. Saved
+ * separately from roles because it is a separate decision with its own audit
+ * line, and it shares the same rule: nobody changes their own.
+ */
+
+const TIER_OF_ACTION = {
+  read: 'read', export: 'read',
+  create: 'write', update: 'write', import: 'write',
+  post: 'commit',
+  approve: 'govern', delete: 'govern', cancel: 'govern'
+};
+
+/** Expands `*` and `module.*` the way the server's `expand()` does. */
+function expand(keys, all) {
+  const out = new Set();
+  for (const key of keys || []) {
+    if (key === '*') { all.forEach((p) => out.add(p)); continue; }
+    if (key.endsWith('.*')) {
+      const mod = key.slice(0, -2);
+      all.filter((p) => p.startsWith(`${mod}.`)).forEach((p) => out.add(p));
+      continue;
+    }
+    out.add(key);
+  }
+  return out;
+}
+
+export default function AccessControl() {
+  const { user: me, can } = useAuth();
+  const mayEdit = can('admin.update');
+
+  const [catalogue, setCatalogue] = useState(null);
+  const [roles, setRoles] = useState([]);
+  const [people, setPeople] = useState(null);
+  const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState(null);
+
+  const [draftRoles, setDraftRoles] = useState([]);
+  const [draftExtra, setDraftExtra] = useState(new Set());
+  const [draftDenied, setDraftDenied] = useState(new Set());
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [flash, setFlash] = useState(null);
+
+  /* Plant access */
+  const [plants, setPlants] = useState([]);
+  const [plantAccess, setPlantAccess] = useState({});
+  const [draftAll, setDraftAll] = useState(false);
+  const [draftPlants, setDraftPlants] = useState(new Set());
+  const [draftDefault, setDraftDefault] = useState('');
+  const [savingPlants, setSavingPlants] = useState(false);
+
+  useEffect(() => {
+    Promise.all([
+      get('/admin/permissions'),
+      get('/admin/roles', { limit: 100 }),
+      get('/admin/users', { limit: 200 })
+    ])
+      .then(([cat, r, u]) => {
+        setCatalogue(cat.data);
+        setRoles(r.data || []);
+        setPeople(u.data || []);
+      })
+      .catch((err) => setFlash({ tone: 'alert', text: err.message || 'Could not load the access catalogue' }));
+
+    Promise.all([get('/plant-access/plants'), get('/plant-access/users')])
+      .then(([p, a]) => { setPlants(p.data || []); setPlantAccess(a.data || {}); })
+      .catch(() => { /* plant access is additive; the rest of the screen still works */ });
+  }, []);
+
+  const selected = useMemo(
+    () => (people || []).find((p) => String(p._id) === String(selectedId)) || null,
+    [people, selectedId]
+  );
+
+  /** Reset the draft whenever the selected person changes. */
+  useEffect(() => {
+    if (!selected) return;
+    setDraftRoles((selected.roles || []).map((r) => String(r._id || r)));
+    setDraftExtra(new Set(selected.extraPermissions || []));
+    setDraftDenied(new Set(selected.deniedPermissions || []));
+    setReason('');
+    setFlash(null);
+  }, [selected]);
+
+  const currentPlantAccess = selected ? plantAccess[String(selected._id)] || null : null;
+  useEffect(() => {
+    if (!selected) return;
+    const a = plantAccess[String(selected._id)];
+    setDraftAll(Boolean(a?.allPlants));
+    setDraftPlants(new Set((a?.plants || []).map(String)));
+    setDraftDefault(a?.defaultPlant ? String(a.defaultPlant) : '');
+  }, [selected, plantAccess]);
+
+  const plantCode = (id) => plants.find((p) => String(p._id) === String(id))?.code || '—';
+  const plantSummary = (a) => (!a ? 'All plants (not assigned)' : a.allPlants ? 'All plants'
+    : (a.plants || []).map(plantCode).join(', ') || 'No plant');
+
+  const plantsChanged = useMemo(() => {
+    if (!selected) return false;
+    const a = currentPlantAccess;
+    if (!a) return draftAll || draftPlants.size > 0;
+    if (Boolean(a.allPlants) !== draftAll) return true;
+    if (draftAll) return String(a.defaultPlant || '') !== String(draftDefault || '');
+    const was = new Set((a.plants || []).map(String));
+    if (was.size !== draftPlants.size || [...draftPlants].some((p) => !was.has(p))) return true;
+    return String(a.defaultPlant || '') !== String(draftDefault || '');
+  }, [selected, currentPlantAccess, draftAll, draftPlants, draftDefault]);
+
+  const togglePlant = (id) => {
+    if (!mayEdit) return;
+    const next = new Set(draftPlants);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setDraftPlants(next);
+    if (!next.has(draftDefault)) setDraftDefault(next.size ? [...next][0] : '');
+  };
+
+  const savePlants = async () => {
+    setSavingPlants(true);
+    setFlash(null);
+    try {
+      const { data } = await post(`/plant-access/users/${selected._id}`, {
+        allPlants: draftAll,
+        plants: draftAll ? [] : [...draftPlants],
+        defaultPlant: draftAll ? (draftDefault || undefined) : (draftDefault || [...draftPlants][0]),
+        reason: reason.trim() || undefined,
+      });
+      setPlantAccess((prev) => ({ ...prev, [String(selected._id)]: data }));
+      setFlash({ tone: 'ok', text: `Plant access updated for ${selected.name}: ${plantSummary(data)}.` });
+    } catch (err) {
+      setFlash({ tone: 'alert', text: err.message || 'Plant access was not saved.' });
+    } finally {
+      setSavingPlants(false);
+    }
+  };
+
+  /** What the chosen roles grant, before individual grants and denials. */
+  const rolePermissions = useMemo(() => {
+    if (!catalogue) return new Set();
+    const keys = draftRoles.flatMap((id) => {
+      const role = roles.find((r) => String(r._id) === String(id));
+      return role?.permissions || [];
+    });
+    return expand(keys, catalogue.permissions || []);
+  }, [draftRoles, roles, catalogue]);
+
+  /*
+   * One click cycles a cell through the three states that mean something:
+   * whatever the role says → granted individually → taken away individually →
+   * back to whatever the role says. There is no fourth state, because "granted
+   * individually, and also the role grants it" is not a distinction anyone acts
+   * on, and offering it would only produce redundant entries for the next
+   * administrator to puzzle over.
+   */
+  const cycle = useCallback((key, state) => {
+    if (!mayEdit) return;
+    setDraftExtra((prev) => {
+      const next = new Set(prev);
+      if (state === 'none') next.add(key); else next.delete(key);
+      return next;
+    });
+    setDraftDenied((prev) => {
+      const next = new Set(prev);
+      if (state === 'role' || state === 'extra') next.add(key); else next.delete(key);
+      return next;
+    });
+  }, [mayEdit]);
+
+  const toggleRole = (id) => {
+    if (!mayEdit) return;
+    setDraftRoles((prev) =>
+      prev.includes(id) ? prev.filter((r) => r !== id) : [...prev, id]
+    );
+  };
+
+  /** The pending change, in the words it will be announced in. */
+  const pending = useMemo(() => {
+    if (!selected) return [];
+    const was = {
+      roles: (selected.roles || []).map((r) => String(r._id || r)),
+      extra: new Set(selected.extraPermissions || []),
+      denied: new Set(selected.deniedPermissions || [])
+    };
+    const roleName = (id) => roles.find((r) => String(r._id) === String(id))?.name || 'a role';
+    const out = [];
+
+    draftRoles.filter((r) => !was.roles.includes(r)).forEach((r) => out.push({ kind: 'add', text: `Add the ${roleName(r)} role` }));
+    was.roles.filter((r) => !draftRoles.includes(r)).forEach((r) => out.push({ kind: 'remove', text: `Remove the ${roleName(r)} role` }));
+    [...draftExtra].filter((k) => !was.extra.has(k)).forEach((k) => out.push({ kind: 'add', key: k, text: `Grant ${k} individually` }));
+    [...was.extra].filter((k) => !draftExtra.has(k)).forEach((k) => out.push({ kind: 'remove', key: k, text: `Stop granting ${k} individually` }));
+    [...draftDenied].filter((k) => !was.denied.has(k)).forEach((k) => out.push({ kind: 'remove', key: k, text: `Take ${k} away` }));
+    [...was.denied].filter((k) => !draftDenied.has(k)).forEach((k) => out.push({ kind: 'add', key: k, text: `Stop taking ${k} away` }));
+
+    return out;
+  }, [selected, draftRoles, draftExtra, draftDenied, roles]);
+
+  /*
+   * Grants that deserve a second look before the click, not an explanation
+   * after it. Approving, posting and deleting are the three that move money or
+   * material, and handing one to somebody individually rather than through a
+   * role is exactly the pattern that accumulates unnoticed.
+   */
+  const weighty = useMemo(
+    () => pending.filter((p) => p.kind === 'add' && p.key && ['govern', 'commit'].includes(TIER_OF_ACTION[p.key.split('.')[1]])),
+    [pending]
+  );
+
+  const editingSelf = selected && String(selected._id) === String(me?._id);
+
+  const save = async () => {
+    setSaving(true);
+    setFlash(null);
+    try {
+      const { data } = await post(`/admin/users/${selected._id}/access`, {
+        roles: draftRoles,
+        extraPermissions: [...draftExtra],
+        deniedPermissions: [...draftDenied],
+        reason: reason.trim() || undefined
+      });
+      setPeople((prev) => prev.map((p) =>
+        String(p._id) === String(selected._id)
+          ? { ...p, roles: roles.filter((r) => draftRoles.includes(String(r._id))), extraPermissions: data.extraPermissions, deniedPermissions: data.deniedPermissions }
+          : p));
+      setFlash({ tone: 'ok', text: `Access updated for ${selected.name}.` });
+      setReason('');
+    } catch (err) {
+      setFlash({ tone: 'alert', text: err.message || 'The change was not saved.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const revert = () => {
+    setDraftRoles((selected.roles || []).map((r) => String(r._id || r)));
+    setDraftExtra(new Set(selected.extraPermissions || []));
+    setDraftDenied(new Set(selected.deniedPermissions || []));
+    setReason('');
+    setFlash(null);
+  };
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return people || [];
+    return (people || []).filter((p) =>
+      [p.name, p.email, ...(p.roles || []).map((r) => r.name || r.code)]
+        .filter(Boolean).join(' ').toLowerCase().includes(q));
+  }, [people, query]);
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Administration"
+        title="Access"
+        subtitle="What each person can do, and where that permission came from."
+      />
+
+      <div className="access-layout">
+        {/* ── Roster ────────────────────────────────────────────────── */}
+        <Panel title="People" padded={false}>
+          <div className="access-search">
+            <Search size={14} aria-hidden="true" />
+            <input
+              className="input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Find someone by name, email or role"
+              aria-label="Find someone"
+            />
+          </div>
+
+          {people === null && (
+            <div className="stack" style={{ padding: 16 }}>
+              {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} height={34} />)}
+            </div>
+          )}
+
+          {people && filtered.length === 0 && (
+            <EmptyState
+              title="Nobody matches that"
+              body="Try a shorter search, or part of an email address."
+            />
+          )}
+
+          <ul className="access-roster">
+            {filtered.map((p) => (
+              <li key={p._id}>
+                <button
+                  type="button"
+                  className={`access-person${String(p._id) === String(selectedId) ? ' is-selected' : ''}`}
+                  onClick={() => setSelectedId(p._id)}
+                >
+                  <span className="access-person__name">{p.name}</span>
+                  <span className="access-person__meta">
+                    {(p.roles || []).map((r) => r.name || r.code).join(', ') || 'No role'}
+                    {plants.length > 0 && <> · {plantSummary(plantAccess[String(p._id)])}</>}
+                  </span>
+                  {(p.extraPermissions?.length > 0 || p.deniedPermissions?.length > 0) && (
+                    <span className="pill pill--warn pill--tiny">
+                      {(p.extraPermissions?.length || 0) + (p.deniedPermissions?.length || 0)} exception
+                      {(p.extraPermissions?.length || 0) + (p.deniedPermissions?.length || 0) === 1 ? '' : 's'}
+                    </span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+
+        {/* ── Capability ────────────────────────────────────────────── */}
+        {!selected ? (
+          <Panel title="Capability">
+            <EmptyState
+              title="Pick someone to see what they can do"
+              body="The grid shows every module against every action, and marks which of their permissions come with the job and which were granted to them personally."
+            />
+          </Panel>
+        ) : (
+          <Panel
+            title={selected.name}
+            actions={
+              <span className="muted mono-xs">{selected.email}</span>
+            }
+            footer={
+              mayEdit && (
+                <div className="access-commit">
+                  <div className="access-commit__diff">
+                    {pending.length === 0 ? (
+                      <span className="muted">No changes yet.</span>
+                    ) : (
+                      <ul className="access-diff">
+                        {pending.map((p, i) => (
+                          <li key={i} className={p.kind === 'add' ? 'is-add' : 'is-remove'}>{p.text}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="access-commit__actions">
+                    <button className="btn btn--ghost" onClick={revert} disabled={!pending.length || saving}>
+                      <Undo2 size={14} aria-hidden="true" /> Revert
+                    </button>
+                    <button
+                      className="btn btn--primary"
+                      onClick={save}
+                      disabled={!pending.length || saving || editingSelf}
+                    >
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      {saving ? 'Saving…' : `Save ${pending.length} change${pending.length === 1 ? '' : 's'}`}
+                    </button>
+                  </div>
+                </div>
+              )
+            }
+          >
+            {flash && (
+              <div className={`banner banner--${flash.tone === 'ok' ? 'ok' : 'alert'}`} role="status">
+                {flash.text}
+              </div>
+            )}
+
+            {editingSelf && (
+              <div className="banner banner--warn" role="note">
+                <TriangleAlert size={15} aria-hidden="true" />
+                <span>
+                  This is your own account. Access changes have to be made by a different
+                  administrator — that separation is the first thing an audit looks for.
+                </span>
+              </div>
+            )}
+
+            {!mayEdit && (
+              <div className="banner banner--info" role="note">
+                You can see access here but not change it. That needs <code className="mono-xs">admin.update</code>.
+              </div>
+            )}
+
+            <section className="access-roles">
+              <h3 className="access-roles__title">Roles</h3>
+              <p className="muted access-roles__lede">
+                A role is the job. Most people should get everything they need from one, and
+                a person carrying several individual grants usually means the role is wrong
+                rather than the person unusual.
+              </p>
+              <div className="access-roles__list">
+                {roles.map((r) => {
+                  const on = draftRoles.includes(String(r._id));
+                  return (
+                    <button
+                      key={r._id}
+                      type="button"
+                      className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`}
+                      onClick={() => toggleRole(String(r._id))}
+                      disabled={!mayEdit}
+                      aria-pressed={on}
+                    >
+                      <UserCog size={12} aria-hidden="true" />
+                      {r.name || r.code}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {plants.length > 0 && (
+              <section className="access-roles">
+                <h3 className="access-roles__title">Plants</h3>
+                <p className="muted access-roles__lede">
+                  What this person can see and act in. Enforced on the server for every screen,
+                  report and export — records from other plants do not exist for them.
+                  {!currentPlantAccess && ' Not assigned yet: until strict mode is on they still see every plant.'}
+                </p>
+                <div className="access-roles__list">
+                  <button
+                    type="button"
+                    className={`pill ${draftAll ? 'pill--info' : 'pill--neutral'} access-role`}
+                    onClick={() => {
+                      if (!mayEdit) return;
+                      setDraftAll((v) => !v);
+                      if (draftAll && !draftPlants.has(draftDefault)) setDraftDefault(draftPlants.size ? [...draftPlants][0] : '');
+                    }}
+                    disabled={!mayEdit}
+                    aria-pressed={draftAll}
+                  >
+                    <Globe size={12} aria-hidden="true" /> All plants
+                  </button>
+                  {!draftAll && plants.map((pl) => {
+                    const on = draftPlants.has(String(pl._id));
+                    return (
+                      <button
+                        key={pl._id}
+                        type="button"
+                        className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`}
+                        onClick={() => togglePlant(String(pl._id))}
+                        disabled={!mayEdit}
+                        aria-pressed={on}
+                        title={pl.name}
+                      >
+                        <Factory size={12} aria-hidden="true" />
+                        {pl.code} — {pl.name}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(draftAll || draftPlants.size > 1) && (
+                  <div style={{ marginTop: 10, maxWidth: 320 }}>
+                    <Field
+                      label={draftAll ? 'Home plant' : 'Default plant'}
+                      hint={draftAll
+                        ? 'Records this person creates that cannot take a plant from what they reference (a new sales order, say) land here. Leave empty and those records belong to no plant.'
+                        : 'New records this person creates are stamped with it.'}
+                    >
+                      <select className="input" value={draftDefault} disabled={!mayEdit}
+                        onChange={(e) => setDraftDefault(e.target.value)}>
+                        {draftAll && <option value="">— none —</option>}
+                        {(draftAll ? plants.map((p) => String(p._id)) : [...draftPlants]).map((id) => (
+                          <option key={id} value={id}>{plantCode(id)}</option>
+                        ))}
+                      </select>
+                    </Field>
+                  </div>
+                )}
+
+                {mayEdit && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10 }}>
+                    <button
+                      className="btn btn--primary"
+                      onClick={savePlants}
+                      disabled={!plantsChanged || savingPlants || editingSelf || (!draftAll && draftPlants.size === 0)}
+                    >
+                      <Factory size={14} aria-hidden="true" />
+                      {savingPlants ? 'Saving…' : 'Save plant access'}
+                    </button>
+                    {!draftAll && draftPlants.size === 0 && <span className="muted">Pick at least one plant, or All plants.</span>}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {weighty.length > 0 && (
+              <div className="banner banner--warn" role="note">
+                <TriangleAlert size={15} aria-hidden="true" />
+                <span>
+                  {weighty.length === 1 ? 'One of these grants lets' : `${weighty.length} of these grants let`} this
+                  person approve, post or delete — actions that move money or material. Worth
+                  checking the role is not the better place for it.
+                </span>
+              </div>
+            )}
+
+            {catalogue ? (
+              <PermissionMatrix
+                catalogue={catalogue}
+                rolePermissions={rolePermissions}
+                extra={draftExtra}
+                denied={draftDenied}
+                readOnly={!mayEdit}
+                onToggle={cycle}
+              />
+            ) : (
+              <Skeleton height={320} />
+            )}
+
+            {mayEdit && pending.length > 0 && (
+              <Field
+                label="Why (optional)"
+                hint="Recorded with the change, so the next person to look at this knows what it was for."
+              >
+                <TextArea
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Covering the purchase desk while Anil is on leave"
+                  rows={2}
+                />
+              </Field>
+            )}
+          </Panel>
+        )}
+      </div>
+    </>
+  );
+}

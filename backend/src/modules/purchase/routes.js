@@ -1,0 +1,372 @@
+import { Router } from 'express';
+import { crudRouter } from '../crudFactory.js';
+import {
+  MaterialRequest, Rfq, SupplierQuotation, PurchaseOrder, Grn, VendorBill,
+  SupplierPayment, PurchaseReturn, Supplier, Account, Item, StockBalance
+} from '../../models/index.js';
+import { authenticate, requirePermission } from '../../middleware/auth.js';
+import { idempotent } from '../../middleware/idempotency.js';
+import { asyncHandler, ok, created } from '../../utils/http.js';
+import { badRequest, conflict, notFound } from '../../utils/errors.js';
+import { computeTotals, round2 } from '../../utils/totals.js';
+import { nextNumber } from '../../services/numberSeries.js';
+import { withTransaction } from '../../config/db.js';
+import { postMovementLine } from '../../services/stockService.js';
+import fifo from '../../services/fifo.js';
+import { postJournal } from '../../services/ledgerService.js';
+import { submitDocument, decideDocument, assertReadyToPost } from '../../services/documentFlow.js';
+import { recordAudit } from '../../services/audit.js';
+import { refreshMaterialAvailability } from '../../services/salesJobWorkflow.js';
+
+const router = Router();
+
+router.use('/material-requests', crudRouter({
+  model: MaterialRequest, module: 'purchase', entityType: 'MaterialRequest',
+  searchable: ['number'], filters: ['status', 'source', 'workOrder'], numberField: 'number',
+  extend: (r) => {
+    r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
+      const doc = await MaterialRequest.findById(req.params.id);
+      if (!doc) throw notFound('Material request not found');
+      const out = await submitDocument({ doc, module: 'purchase', entityType: 'MaterialRequest', amountField: 'grandTotal', user: req.user });
+      ok(res, out.doc, { approvalRequired: out.required });
+    }));
+  }
+}));
+
+router.use('/rfqs', crudRouter({
+  model: Rfq, module: 'purchase', entityType: 'Rfq',
+  searchable: ['number'], filters: ['status'], numberField: 'number',
+  populate: [{ path: 'suppliers', select: 'code name' }]
+}));
+
+router.use('/supplier-quotations', crudRouter({
+  model: SupplierQuotation, module: 'purchase', entityType: 'SupplierQuotation',
+  searchable: ['number'], filters: ['supplier', 'rfq', 'status'], numberField: 'number',
+  populate: [{ path: 'supplier', select: 'code name rating onTimeDeliveryPct qualityRejectPct' }],
+  beforeCreate: async (payload) => computeTotals(payload),
+  extend: (r) => {
+    r.post('/:id/select', requirePermission('purchase.update'), asyncHandler(async (req, res) => {
+      const quote = await SupplierQuotation.findById(req.params.id);
+      if (!quote) throw notFound('Supplier quotation not found');
+      if (quote.rfq) await SupplierQuotation.updateMany({ rfq: quote.rfq, _id: { $ne: quote._id } }, { $set: { selected: false } });
+      quote.selected = true;
+      await quote.save();
+      await recordAudit({ action: 'UPDATE', module: 'purchase', entityType: 'SupplierQuotation', entityId: quote._id, entityNumber: quote.number, actor: req.user, message: 'Selected as winning quote' });
+      ok(res, quote);
+    }));
+  }
+}));
+
+/* ------------------------------- Purchase orders ------------------------------- */
+
+router.use('/orders', crudRouter({
+  model: PurchaseOrder, module: 'purchase', entityType: 'PurchaseOrder',
+  searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus'],
+  populate: [{ path: 'supplier', select: 'code name' }],
+  detailPopulate: [{ path: 'lines.item', select: 'sku name uom' }],
+  numberField: 'number',
+  beforeCreate: async (payload) => {
+    if (payload.materialRequest) {
+      const mr = await MaterialRequest.findById(payload.materialRequest).lean();
+      if (!mr) throw badRequest('Material request not found');
+      if (!['APPROVED', 'PARTIAL', 'DRAFT'].includes(mr.status)) throw conflict(`Material request is ${mr.status.toLowerCase()} and cannot drive a purchase order.`);
+      if (mr.job) { payload.job = mr.job; payload.salesOrder = mr.salesOrder; }
+      if (!payload.lines?.length) payload.lines = mr.lines.map(l => ({ item:l.item, quantity:l.shortageQty || l.quantity, requiredBy:l.requiredBy }));
+    }
+    computeTotals(payload);
+  },
+  beforeUpdate: async (doc, body) => {
+    if (!['DRAFT', 'REJECTED'].includes(doc.status)) throw conflict(`A ${doc.status.toLowerCase()} purchase order cannot be edited`);
+    if (body.lines) {
+      const merged = { ...doc.toObject(), ...body };
+      computeTotals(merged);
+      Object.assign(body, { lines: merged.lines, subTotal: merged.subTotal, taxTotal: merged.taxTotal, grandTotal: merged.grandTotal, roundOff: merged.roundOff });
+    }
+  },
+  extend: (r) => {
+    r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
+      const doc = await PurchaseOrder.findById(req.params.id);
+      if (!doc) throw notFound('Purchase order not found');
+      const out = await submitDocument({ doc, module: 'purchase', entityType: 'PurchaseOrder', user: req.user });
+      ok(res, out.doc, { approvalRequired: out.required });
+    }));
+
+    /*
+     * `approvals.approve` was accepted here as an alternative. These guards are
+     * any-of, so it let every cross-desk approver — a sales manager, a plant head
+     * acting outside their lane — sign off a purchase order. Module approvals
+     * belong to the module, and the plant head already holds `purchase.approve`
+     * in their own right.
+     */
+    r.post('/:id/decision', requirePermission('purchase.approve'), asyncHandler(async (req, res) => {
+      const doc = await PurchaseOrder.findById(req.params.id);
+      if (!doc) throw notFound('Purchase order not found');
+      const out = await decideDocument({ doc, module: 'purchase', entityType: 'PurchaseOrder', action: req.body.action, comment: req.body.comment, user: req.user });
+      ok(res, out.doc, { approvalStatus: out.request.status });
+    }));
+
+    r.post('/:id/cancel', requirePermission('purchase.cancel'), asyncHandler(async (req, res) => {
+      const doc = await PurchaseOrder.findById(req.params.id);
+      if (!doc) throw notFound('Purchase order not found');
+      if (doc.receiptStatus !== 'NOT_RECEIVED') throw conflict('Material already received — raise a purchase return instead');
+      doc.status = 'CANCELLED';
+      await doc.save();
+      await recordAudit({ action: 'CANCEL', module: 'purchase', entityType: 'PurchaseOrder', entityId: doc._id, entityNumber: doc.number, actor: req.user, message: req.body.reason });
+      ok(res, doc);
+    }));
+  }
+}));
+
+/* ------------------------------------ GRN -------------------------------------- */
+
+router.use('/grns', crudRouter({
+  model: Grn, module: 'purchase', entityType: 'Grn',
+  searchable: ['number', 'supplierDcNumber'], filters: ['supplier', 'purchaseOrder', 'status', 'qcStatus'],
+  populate: [{ path: 'supplier', select: 'code name' }, { path: 'warehouse', select: 'code name' }],
+  detailPopulate: [{ path: 'lines.item', select: 'sku name isBatchTracked isSerialTracked' }],
+  numberField: 'number',
+  beforeCreate: async (payload) => {
+    if (payload.purchaseOrder) {
+      const po = await PurchaseOrder.findById(payload.purchaseOrder).lean();
+      if (!po) throw badRequest('Purchase order not found');
+      if (po.status !== 'APPROVED' && po.status !== 'PARTIAL') throw conflict('Receive only against an approved purchase order');
+      payload.supplier = po.supplier;
+      payload.job = po.job;
+      payload.salesOrder = po.salesOrder;
+      payload.materialRequest = po.materialRequest;
+      // Default accepted = received so a GRN without QC still posts cleanly.
+      payload.lines = (payload.lines || []).map((l) => ({ ...l, acceptedQty: l.acceptedQty ?? l.receivedQty }));
+    }
+  },
+  extend: (r) => {
+    /** The GRN post is the single point where purchased stock enters the ledger. */
+    r.post('/:id/post', requirePermission('inventory.post', 'purchase.create'), idempotent, asyncHandler(async (req, res) => {
+      const out = await withTransaction(async (session) => {
+        const grn = await Grn.findById(req.params.id).session(session);
+        if (!grn) throw notFound('GRN not found');
+        assertReadyToPost(grn, 'GRN');
+        if (grn.qcStatus === 'PENDING') throw conflict('Inspection is still pending on this GRN');
+
+        const entries = [];
+        for (const line of grn.lines) {
+          const acceptedQty = line.acceptedQty ?? line.receivedQty;
+          if (!(acceptedQty > 0)) continue;
+          /*
+           * Receiving is the moment the item learns what it now costs to buy.
+           * The moving average already moved here; this records the actual
+           * price paid and who supplied it, which is the figure a quotation
+           * should be priced from.
+           */
+          await fifo.recordPurchaseRate({
+            item: line.item,
+            rate: line.rate,
+            supplier: grn.supplier,
+            reference: grn.number,
+            session
+          });
+
+          entries.push(await postMovementLine({
+            item: line.item, warehouse: grn.warehouse, bin: line.bin, batchNo: line.batchNo,
+            direction: 'IN', quantity: acceptedQty, unitCost: line.rate,
+            movementType: 'RECEIPT',
+            referenceType: 'Grn', referenceId: grn._id, referenceNumber: grn.number,
+            user: req.user, remarks: line.remarks
+          }, session));
+        }
+
+        if (grn.purchaseOrder) {
+          const po = await PurchaseOrder.findById(grn.purchaseOrder).session(session);
+          if (po) {
+            for (const line of grn.lines) {
+              const poLine = po.lines.id(line.purchaseOrderLine) || po.lines.find((l) => String(l.item) === String(line.item));
+              if (poLine) poLine.receivedQty = round2((poLine.receivedQty || 0) + (line.acceptedQty ?? line.receivedQty));
+            }
+            const complete = po.lines.every((l) => (l.receivedQty || 0) >= l.quantity);
+            po.receiptStatus = complete ? 'RECEIVED' : 'PARTIAL';
+            if (complete) po.status = 'COMPLETED';
+            await po.save({ session });
+          }
+        }
+
+        grn.status = 'POSTED';
+        grn.postedAt = new Date();
+        grn.postedBy = req.user._id;
+        await grn.save({ session });
+
+        await recordAudit({
+          action: 'POST', module: 'purchase', entityType: 'Grn', entityId: grn._id, entityNumber: grn.number,
+          actor: req.user, message: `Received ${entries.length} line(s) into stock`
+        }, session);
+
+        return { grn, ledgerEntries: entries.length };
+      });
+      if (out.grn.job) await refreshMaterialAvailability(out.grn.job);
+      ok(res, out);
+    }));
+  }
+}));
+
+/* --------------------------------- Vendor bills -------------------------------- */
+
+router.use('/bills', crudRouter({
+  model: VendorBill, module: 'purchase', entityType: 'VendorBill',
+  searchable: ['number', 'supplierBillNo'], filters: ['supplier', 'status', 'purchaseOrder'],
+  populate: [{ path: 'supplier', select: 'code name gstin' }],
+  numberField: 'number',
+  beforeCreate: async (payload) => {
+    computeTotals(payload);
+    payload.outstanding = payload.grandTotal;
+  },
+  extend: (r) => {
+    r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
+      const doc = await VendorBill.findById(req.params.id);
+      if (!doc) throw notFound('Vendor bill not found');
+      const out = await submitDocument({ doc, module: 'purchase', entityType: 'VendorBill', user: req.user });
+      ok(res, out.doc, { approvalRequired: out.required });
+    }));
+
+    r.post('/:id/post', requirePermission('accounts.post'), idempotent, asyncHandler(async (req, res) => {
+      const out = await withTransaction(async (session) => {
+        const bill = await VendorBill.findById(req.params.id).session(session);
+        if (!bill) throw notFound('Vendor bill not found');
+        assertReadyToPost(bill, 'vendor bill');
+        if (bill.extraction?.source === 'AI' && !bill.extraction?.confirmedBy) {
+          throw conflict('AI-extracted bills must be reviewed and confirmed by a person before posting');
+        }
+
+        const [ap, inventoryAcc, taxIn] = await Promise.all([
+          Account.findOne({ code: '2000' }).session(session).lean(),
+          Account.findOne({ code: '1300' }).session(session).lean(),
+          Account.findOne({ code: '1400' }).session(session).lean()
+        ]);
+        if (!ap || !inventoryAcc) throw badRequest('Chart of accounts is missing payable (2000) or inventory (1300)');
+
+        const lines = [
+          { account: inventoryAcc._id, debit: round2(bill.subTotal), credit: 0, narration: `Bill ${bill.number}` },
+          { account: ap._id, debit: 0, credit: bill.grandTotal, party: bill.supplier, partyType: 'Supplier', narration: 'Trade payable' }
+        ];
+        if (bill.taxTotal > 0 && taxIn) lines.push({ account: taxIn._id, debit: bill.taxTotal, credit: 0, narration: 'Input tax credit' });
+        if (bill.roundOff) lines.push({ account: inventoryAcc._id, debit: bill.roundOff > 0 ? bill.roundOff : 0, credit: bill.roundOff < 0 ? -bill.roundOff : 0, narration: 'Round off' });
+
+        const je = await postJournal({
+          date: bill.date, type: 'PURCHASE', lines,
+          narration: `Vendor bill ${bill.number}`,
+          referenceType: 'VendorBill', referenceId: bill._id, referenceNumber: bill.number,
+          user: req.user, idempotencyKey: req.idempotencyKey
+        }, session);
+
+        bill.journalEntry = je._id;
+        bill.status = 'POSTED';
+        bill.outstanding = round2(bill.grandTotal - bill.amountPaid);
+        await bill.save({ session });
+        await Supplier.updateOne({ _id: bill.supplier }, { $inc: { outstanding: bill.outstanding } }, { session });
+        return { bill, journalEntry: je };
+      });
+      ok(res, out);
+    }));
+
+    /** Human confirmation gate for AI-extracted bill data. */
+    r.post('/:id/confirm-extraction', requirePermission('purchase.update'), asyncHandler(async (req, res) => {
+      const bill = await VendorBill.findById(req.params.id);
+      if (!bill) throw notFound('Vendor bill not found');
+      Object.assign(bill, req.body.corrections || {});
+      computeTotals(bill);
+      bill.extraction = { ...(bill.extraction || {}), source: 'AI', confirmedBy: req.user._id, confirmedAt: new Date() };
+      bill.outstanding = bill.grandTotal;
+      await bill.save();
+      await recordAudit({ action: 'UPDATE', module: 'purchase', entityType: 'VendorBill', entityId: bill._id, entityNumber: bill.number, actor: req.user, message: 'AI extraction reviewed and confirmed' });
+      ok(res, bill);
+    }));
+  }
+}));
+
+router.use('/payments', crudRouter({
+  model: SupplierPayment, module: 'accounts', entityType: 'SupplierPayment',
+  searchable: ['number', 'referenceNo'], filters: ['supplier', 'status'], numberField: 'number',
+  populate: [{ path: 'supplier', select: 'code name' }],
+  extend: (r) => {
+    r.post('/:id/post', requirePermission('accounts.post'), idempotent, asyncHandler(async (req, res) => {
+      const out = await withTransaction(async (session) => {
+        const pay = await SupplierPayment.findById(req.params.id).session(session);
+        if (!pay) throw notFound('Payment not found');
+        assertReadyToPost(pay, 'payment');
+        const ap = await Account.findOne({ code: '2000' }).session(session).lean();
+        const bank = pay.bankAccount ? await Account.findById(pay.bankAccount).session(session).lean() : await Account.findOne({ code: '1000' }).session(session).lean();
+        if (!ap || !bank) throw badRequest('Payable or bank account is not configured');
+
+        const je = await postJournal({
+          date: pay.date, type: 'PAYMENT',
+          lines: [
+            { account: ap._id, debit: pay.amount, credit: 0, party: pay.supplier, partyType: 'Supplier', narration: `Payment ${pay.number}` },
+            { account: bank._id, debit: 0, credit: pay.amount, narration: 'Bank outflow' }
+          ],
+          narration: `Supplier payment ${pay.number}`,
+          referenceType: 'SupplierPayment', referenceId: pay._id, referenceNumber: pay.number,
+          user: req.user, idempotencyKey: req.idempotencyKey
+        }, session);
+
+        for (const alloc of pay.allocations || []) {
+          const bill = await VendorBill.findById(alloc.bill).session(session);
+          if (!bill) continue;
+          bill.amountPaid = round2(bill.amountPaid + alloc.amount);
+          bill.outstanding = round2(bill.grandTotal - bill.amountPaid);
+          if (bill.outstanding <= 0) bill.status = 'CLOSED';
+          await bill.save({ session });
+        }
+
+        pay.journalEntry = je._id;
+        pay.status = 'POSTED';
+        await pay.save({ session });
+        await Supplier.updateOne({ _id: pay.supplier }, { $inc: { outstanding: -pay.amount } }, { session });
+        return { payment: pay, journalEntry: je };
+      });
+      ok(res, out);
+    }));
+  }
+}));
+
+router.use('/returns', crudRouter({
+  model: PurchaseReturn, module: 'purchase', entityType: 'PurchaseReturn',
+  searchable: ['number'], filters: ['supplier', 'status'], numberField: 'number',
+  extend: (r) => {
+    r.post('/:id/post', requirePermission('inventory.post'), idempotent, asyncHandler(async (req, res) => {
+      const out = await withTransaction(async (session) => {
+        const doc = await PurchaseReturn.findById(req.params.id).session(session);
+        if (!doc) throw notFound('Purchase return not found');
+        assertReadyToPost(doc, 'purchase return');
+        for (const line of doc.lines) {
+          await postMovementLine({
+            item: line.item, warehouse: doc.warehouse, batchNo: line.batchNo,
+            direction: 'OUT', quantity: line.quantity, unitCost: line.rate,
+            movementType: 'RETURN_OUT', referenceType: 'PurchaseReturn', referenceId: doc._id,
+            referenceNumber: doc.number, user: req.user, remarks: line.reason
+          }, session);
+        }
+        doc.status = 'POSTED';
+        await doc.save({ session });
+        return doc;
+      });
+      ok(res, out);
+    }));
+  }
+}));
+
+/** Reorder suggestions straight from balances vs item reorder levels. */
+router.get('/reorder-suggestions', authenticate, requirePermission('purchase.read'), asyncHandler(async (req, res) => {
+  const items = await Item.find({ isActive: true, reorderLevel: { $gt: 0 } }).populate('preferredSupplier', 'code name').lean();
+  const balances = await StockBalance.aggregate([{ $group: { _id: '$item', qty: { $sum: '$quantity' } } }]);
+  const map = new Map(balances.map((b) => [String(b._id), b.qty]));
+  const rows = items
+    .map((i) => ({
+      item: { id: i._id, sku: i.sku, name: i.name },
+      onHand: map.get(String(i._id)) || 0,
+      reorderLevel: i.reorderLevel,
+      suggestedQty: i.reorderQty || Math.max(0, (i.maxStock || i.reorderLevel * 2) - (map.get(String(i._id)) || 0)),
+      leadTimeDays: i.leadTimeDays,
+      preferredSupplier: i.preferredSupplier || null
+    }))
+    .filter((r) => r.onHand <= r.reorderLevel);
+  ok(res, rows, { count: rows.length });
+}));
+
+export default router;

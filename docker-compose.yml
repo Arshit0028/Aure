@@ -1,0 +1,27 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: factory-erp-mongo
+    restart: unless-stopped
+    ports: ["27017:27017"]
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD","mongosh","--quiet","--eval","db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Mongo transactions require a replica set. This one-shot service initiates it.
+  mongo-init:
+    image: mongo:7
+    depends_on:
+      mongo: { condition: service_healthy }
+    restart: "no"
+    entrypoint: >
+      mongosh --host mongo:27017 --quiet --eval
+      "try { rs.status() } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}) }"
+
+volumes:
+  mongo_data:

@@ -1,0 +1,884 @@
+import {
+  LayoutDashboard,
+  CheckSquare,
+  Sparkles,
+  Route,
+  ListChecks,
+  ClipboardCheck,
+  Scale,
+  UserPlus,
+  Users,
+  FileText,
+  ShoppingCart,
+  Calculator,
+  Contact,
+  TrendingUp,
+  Receipt,
+  Landmark,
+  Truck,
+  ClipboardList,
+  PackageCheck,
+  FileStack,
+  RefreshCw,
+  Package,
+  Boxes,
+  ScrollText,
+  ArrowLeftRight,
+  TriangleAlert,
+  Layers,
+  Factory,
+  CalendarRange,
+  Gauge,
+  PencilRuler,
+  ShieldCheck,
+  FileWarning,
+  Cog,
+  Wrench,
+  Send,
+  DoorOpen,
+  BookOpen,
+  ListTree,
+  Wallet,
+  ChartNoAxesColumn,
+  ChartPie,
+  UserCog,
+  KeyRound,
+  Workflow,
+  Building2,
+  History,
+  FileSpreadsheet,
+  Settings,
+} from "lucide-react";
+
+/**
+ * The application's modules, what lives inside each, and who sees them.
+ *
+ * Navigation is two levels: a rail of modules on the far left, and beside it
+ * only the screens of the module you are in. Six to eight links instead of
+ * forty-three, and no scrolling.
+ *
+ * ── Visibility ─────────────────────────────────────────────────────────────
+ *
+ * Every item carries a `perm`, so a screen the user cannot open never appears.
+ * `perm` may be one key or a list, in which case holding any one is enough —
+ * the requisition screen is genuinely shared between the store and the buyer,
+ * and forcing a single key would mean choosing which desk to lie to.
+ *
+ * Module visibility is a separate and more interesting question, and the rule
+ * is set by MODULE_VISIBILITY below. It matters because the role templates
+ * grant `read` generously on purpose: the store cannot plan without seeing
+ * inbound purchase orders, and sales cannot promise a date without seeing
+ * production. Under a read-based rule, a sales executive's rail shows Sales,
+ * Store, Production and Dispatch — technically correct, and not what anyone
+ * means by "sales sees the sales sidebar".
+ *
+ * So the default is 'act': a module appears when the user can *do* something in
+ * it — any permission beyond plain `read`. Cross-desk holders (`approvals.approve`,
+ * `admin.read`) still see everything, which is what makes the plant head and the
+ * administrator work. The generous `read` grants are untouched and still do
+ * their job, because a screen resolving a supplier name never consulted the rail.
+ *
+ * Set MODULE_VISIBILITY to 'read' to go back to showing anything readable.
+ */
+
+export const MODULE_VISIBILITY = "act";
+
+/** Permissions meaning "this person works across desks", so they see every module. */
+export const CROSS_DESK = ["approvals.approve", "admin.read"];
+
+export const MODULES = [
+  {
+    id: "overview",
+    domains: [],
+    label: "Overview",
+    caption: "Where the plant stands today",
+    icon: LayoutDashboard,
+    hue: "iris",
+    home: "/",
+    /* Never hidden. Everyone who can sign in has a dashboard, and a rail whose
+       first entry vanishes for some roles looks broken rather than tailored. */
+    always: true,
+    match: (p) =>
+      p === "/" ||
+      p.startsWith("/approvals") ||
+      p.startsWith("/copilot") ||
+      p.startsWith("/reports"),
+    sections: [
+      {
+        items: [
+          { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
+          {
+            to: "/approvals",
+            label: "Approvals",
+            icon: CheckSquare,
+            perm: "approvals.read",
+            badge: "approvals",
+            tone: "warn",
+          },
+          {
+            to: "/reports",
+            label: "Reports",
+            icon: ChartPie,
+            perm: "reports.read",
+          },
+          { to: "/copilot", label: "Copilot", icon: Sparkles, perm: "ai.read" },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "workflow",
+    domains: [],
+    label: "Plant flow",
+    caption: "Order to purchase, end to end",
+    icon: Route,
+    hue: "teal",
+    home: "/workflow",
+    /* The chain belongs to no single desk — production, store and purchase each
+       own a leg of it. Visible to anyone who can act in any of the three. */
+    visibleWith: [
+      "production.update",
+      "production.create",
+      "inventory.update",
+      "purchase.create",
+      "purchase.approve",
+    ],
+    match: (p) => p.startsWith("/workflow"),
+    sections: [
+      {
+        label: "The chain",
+        items: [
+          {
+            to: "/workflow",
+            label: "Confirmed orders",
+            icon: Route,
+            end: true,
+            perm: ["production.read", "inventory.read", "purchase.read"],
+          },
+          {
+            to: "/workflow/work-orders",
+            label: "Work order queue",
+            icon: ListChecks,
+            perm: ["production.read", "inventory.read"],
+          },
+          {
+            to: "/workflow/requisitions",
+            label: "Requisitions",
+            icon: ClipboardCheck,
+            perm: ["purchase.read", "inventory.read"],
+          },
+          {
+            to: "/workflow/rfqs",
+            label: "Enquiries (RFQ)",
+            icon: Scale,
+            perm: "purchase.read",
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "sales",
+    domains: ["sales"],
+    label: "Sales",
+    caption: "Enquiry through to receipt",
+    icon: ShoppingCart,
+    hue: "cyan",
+    home: "/sales/orders",
+    match: (p) => p.startsWith("/sales"),
+    sections: [
+      {
+        label: "Pipeline",
+        items: [
+          {
+            to: "/sales/leads",
+            label: "Leads",
+            icon: UserPlus,
+            perm: "sales.read",
+          },
+          {
+            to: "/sales/quotations",
+            label: "Quotations",
+            icon: FileText,
+            perm: "sales.read",
+          },
+          {
+            to: "/sales/orders",
+            label: "Sales orders",
+            icon: ShoppingCart,
+            perm: "sales.read",
+          },
+          {
+            to: "/costing/requests",
+            label: "Costing requests",
+            icon: Calculator,
+            perm: "costing.create",
+          },
+        ],
+      },
+      {
+        label: "Money",
+        items: [
+          {
+            to: "/sales/invoices",
+            label: "Invoices",
+            icon: Receipt,
+            perm: "sales.read",
+          },
+          {
+            to: "/sales/receipts",
+            label: "Receipts",
+            icon: Landmark,
+            perm: ["sales.read", "accounts.read"],
+          },
+        ],
+      },
+      {
+        label: "Master data",
+        items: [
+          {
+            to: "/sales/customers",
+            label: "Customers",
+            icon: Users,
+            perm: "sales.read",
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "hr",
+    domains: ["hr"],
+    label: "HR",
+    caption: "People of every plant",
+    icon: Contact,
+    hue: "iris",
+    home: "/hr",
+    match: (p) => p.startsWith("/hr"),
+    /* Opens the HR workspace — its own shell. */
+    visibleWith: ["hr.read"],
+    sections: [{ label: "People", items: [{ to: "/hr", label: "HR workspace", icon: Contact, perm: "hr.read" }] }],
+  },
+
+  {
+    id: "costing",
+    domains: ["costing"],
+    label: "Costing & pricing",
+    caption: "Cost sheets and prices for sales",
+    icon: Calculator,
+    hue: "iris",
+    home: "/costing/requests",
+    match: (p) => p.startsWith("/costing"),
+    /* Sales hold costing.create to raise requests; the rail entry is for the desk. */
+    visibleWith: ["costing.update", "costing.approve"],
+    sections: [
+      {
+        label: "Desk",
+        items: [
+          { to: "/costing/requests", label: "Costing requests", icon: Calculator, perm: "costing.read" },
+          { to: "/masters/products", label: "Product prices", icon: ShoppingCart, perm: "costing.read" },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "purchase",
+    domains: ["purchase"],
+    label: "Purchase",
+    caption: "Requisition through to bill",
+    icon: Truck,
+    hue: "amber",
+    home: "/purchase/orders",
+    match: (p) => p.startsWith("/purchase"),
+    sections: [
+      {
+        label: "Buying",
+        items: [
+          {
+            to: "/purchase/requests",
+            label: "Requisitions",
+            icon: ClipboardList,
+            perm: ["purchase.read", "inventory.read"],
+          },
+          {
+            to: "/purchase/orders",
+            label: "Purchase orders",
+            icon: ShoppingCart,
+            perm: "purchase.read",
+          },
+          {
+            to: "/purchase/reorder",
+            label: "Reorder suggestions",
+            icon: RefreshCw,
+            perm: "purchase.read",
+          },
+        ],
+      },
+      {
+        label: "Receiving",
+        items: [
+          {
+            to: "/purchase/grns",
+            label: "Goods receipts",
+            icon: PackageCheck,
+            perm: ["purchase.read", "inventory.read"],
+          },
+          {
+            to: "/purchase/bills",
+            label: "Vendor bills",
+            icon: FileStack,
+            perm: ["purchase.read", "accounts.read"],
+          },
+        ],
+      },
+      {
+        label: "Master data",
+        items: [
+          {
+            to: "/purchase/suppliers",
+            label: "Suppliers",
+            icon: Truck,
+            perm: "purchase.read",
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "store",
+    domains: ["inventory"],
+    label: "Store",
+    caption: "Stock, movements and the ledger",
+    icon: Boxes,
+    hue: "amber",
+    home: "/inventory/balances",
+    match: (p) => p.startsWith("/inventory"),
+    sections: [
+      {
+        label: "Stock",
+        items: [
+          {
+            to: "/inventory/balances",
+            label: "Stock on hand",
+            icon: Boxes,
+            perm: "inventory.read",
+          },
+          {
+            to: "/inventory/low-stock",
+            label: "Low stock",
+            icon: TriangleAlert,
+            perm: "inventory.read",
+            badge: "lowStock",
+            tone: "risk",
+          },
+          {
+            to: "/inventory/movements",
+            label: "Movements",
+            icon: ArrowLeftRight,
+            perm: "inventory.read",
+          },
+          {
+            to: "/inventory/issues",
+            label: "Material issues (WO)",
+            icon: PackageCheck,
+            perm: "inventory.read",
+          },
+          {
+            to: "/inventory/finished-goods",
+            label: "Finished goods",
+            icon: ShieldCheck,
+            perm: "inventory.read",
+          },
+          {
+            to: "/inventory/stock-import",
+            label: "Import / export",
+            icon: FileSpreadsheet,
+            perm: "inventory.read",
+          },
+        ],
+      },
+      {
+        /* Issues the BOM path does not cover. Grouped apart from stock figures
+           because these are things you do, not things you look at. */
+        label: "Gate and issues",
+        items: [
+          {
+            to: "/inventory/gate-entries",
+            label: "Gate entries (inward)",
+            icon: Truck,
+            perm: "inventory.read",
+          },
+          {
+            to: "/inventory/mro-issues",
+            label: "MRO issues",
+            icon: Wrench,
+            perm: "inventory.read",
+          },
+          {
+            to: "/inventory/gate-passes",
+            label: "Gate passes (RGP/NRGP)",
+            icon: DoorOpen,
+            perm: "inventory.read",
+          },
+        ],
+      },
+      {
+        label: "Records",
+        items: [
+          {
+            to: "/inventory/ledger",
+            label: "Stock ledger",
+            icon: ScrollText,
+            perm: "inventory.read",
+          },
+          {
+            to: "/masters/products",
+            label: "Product Master",
+            icon: Boxes,
+            perm: "inventory.read",
+          },
+          {
+            to: "/inventory/items",
+            label: "Item master",
+            icon: Package,
+            perm: "inventory.read",
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "production",
+    domains: ["production", "design"],
+    label: "Production",
+    caption: "What the floor is making",
+    icon: Factory,
+    hue: "teal",
+    home: "/production/work-orders",
+    /* Design sits inside Production in the rail because that is who opens it, so
+       a design engineer — who holds no production permission beyond read — must
+       still reach the module. */
+    visibleWith: [
+      "production.create",
+      "production.update",
+      "production.post",
+      "production.approve",
+      "design.create",
+      "design.update",
+      "design.approve",
+    ],
+    match: (p) => p.startsWith("/production") || p.startsWith("/design"),
+    sections: [
+      {
+        label: "Shop floor",
+        items: [
+          {
+            to: "/production/flow",
+            label: "Plant flow",
+            icon: Workflow,
+            perm: "production.read",
+          },
+          {
+            to: "/production/work-orders",
+            label: "Work orders",
+            icon: Factory,
+            perm: "production.read",
+            badge: "workOrders",
+          },
+          {
+            to: "/production/entries",
+            label: "Production entries",
+            icon: Gauge,
+            perm: "production.read",
+          },
+          {
+            to: "/production/mrp",
+            label: "MRP planner",
+            icon: CalendarRange,
+            perm: "production.read",
+          },
+          {
+            to: "/costing/analysis",
+            label: "Cost analysis",
+            icon: CalendarRange,
+            perm: "costing.read",
+          },
+        ],
+      },
+      {
+        label: "Engineering",
+        items: [
+          {
+            to: "/production/boms",
+            label: "Bills of material",
+            icon: Layers,
+            perm: "production.read",
+          },
+          {
+            to: "/design/packages",
+            label: "Design packages",
+            icon: PencilRuler,
+            perm: "design.read",
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "quality",
+    domains: ["quality"],
+    label: "Quality",
+    caption: "Inspection and non-conformance",
+    icon: ShieldCheck,
+    hue: "rose",
+    home: "/quality/inspections",
+    match: (p) => p.startsWith("/quality"),
+    sections: [
+      {
+        items: [
+          {
+            to: "/quality/queue",
+            label: "Awaiting inspection",
+            icon: ClipboardCheck,
+            perm: "quality.read",
+          },
+          {
+            to: "/quality/inspections",
+            label: "Inspections",
+            icon: ShieldCheck,
+            perm: "quality.read",
+          },
+          {
+            to: "/quality/ncrs",
+            label: "NCRs",
+            icon: FileWarning,
+            perm: "quality.read",
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "upkeep",
+    domains: ["maintenance", "dispatch"],
+    label: "Upkeep",
+    caption: "Machines, breakdowns and dispatch",
+    icon: Wrench,
+    hue: "rose",
+    home: "/maintenance/tickets",
+    visibleWith: [
+      "maintenance.create",
+      "maintenance.update",
+      "dispatch.create",
+      "dispatch.update",
+    ],
+    match: (p) => p.startsWith("/maintenance") || p.startsWith("/dispatch"),
+    sections: [
+      {
+        label: "Maintenance",
+        items: [
+          {
+            to: "/maintenance/machines",
+            label: "Machines",
+            icon: Cog,
+            perm: ["maintenance.read", "production.read"],
+          },
+          {
+            to: "/maintenance/tickets",
+            label: "Breakdowns",
+            icon: Wrench,
+            perm: "maintenance.read",
+          },
+        ],
+      },
+      {
+        label: "Dispatch",
+        items: [
+          {
+            to: "/dispatch/shipments",
+            label: "Shipments",
+            icon: Send,
+            perm: "dispatch.read",
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "finance",
+    domains: ["accounts"],
+    label: "Finance",
+    caption: "Double-entry books",
+    icon: Landmark,
+    hue: "emerald",
+    home: "/accounts/reports",
+    match: (p) => p.startsWith("/accounts"),
+    sections: [
+      {
+        items: [
+          { to: "/accounts/profitability", label: "Profit by work order", icon: TrendingUp, perm: "profit.read" },
+          {
+            to: "/accounts/reports",
+            label: "Financial reports",
+            icon: ChartNoAxesColumn,
+            perm: "accounts.read",
+          },
+          {
+            to: "/accounts/wo-billing",
+            label: "WO billing",
+            icon: FileText,
+            perm: "accounts.read",
+          },
+          {
+            to: "/accounts/journals",
+            label: "Journal entries",
+            icon: BookOpen,
+            perm: "accounts.read",
+          },
+          {
+            to: "/accounts/chart",
+            label: "Chart of accounts",
+            icon: ListTree,
+            perm: "accounts.read",
+          },
+          {
+            to: "/accounts/expenses",
+            label: "Expenses",
+            icon: Wallet,
+            perm: "accounts.read",
+          },
+        ],
+      },
+    ],
+  },
+
+  {
+    id: "admin",
+    domains: ["admin"],
+    label: "Setup",
+    caption: "People, permissions and policy",
+    icon: Building2,
+    hue: "iris",
+    home: "/admin/users",
+    match: (p) => p.startsWith("/admin"),
+    sections: [
+      {
+        label: "People",
+        items: [
+          {
+            to: "/admin/users",
+            label: "Users",
+            icon: UserCog,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/roles",
+            label: "Roles",
+            icon: KeyRound,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/access",
+            label: "Access",
+            icon: ShieldCheck,
+            perm: "admin.read",
+          },
+        ],
+      },
+      {
+        label: "Plant",
+        items: [
+          {
+            to: "/admin/approval-policies",
+            label: "Approval policies",
+            icon: Workflow,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/masters",
+            label: "Plant setup",
+            icon: Building2,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/plant-documents",
+            label: "Plant documents",
+            icon: Factory,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/company-documents",
+            label: "Company documents",
+            icon: Settings,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/mail",
+            label: "Mail",
+            icon: Settings,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/visibility",
+            label: "Record visibility",
+            icon: Settings,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/access-control",
+            label: "Divisions & isolation",
+            icon: Settings,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/terms-templates",
+            label: "Terms & conditions",
+            icon: ScrollText,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/audit",
+            label: "Audit log",
+            icon: History,
+            perm: "admin.read",
+          },
+        ],
+      },
+    ],
+  },
+];
+
+/* -------------------------------------------------------------------------- *
+ * Filtering
+ * -------------------------------------------------------------------------- */
+
+/** True when the user holds any of an item's permissions. No `perm` means open. */
+export const maySee = (item, allowed) => {
+  if (!item.perm) return true;
+  if (!allowed) return true;
+  return [].concat(item.perm).some((p) => allowed.has(p));
+};
+
+/**
+ * Whether a module belongs on this user's rail.
+ *
+ * Under 'act', the test is whether they hold a permission in one of the module's
+ * declared `domains` beyond `read` — or one of `visibleWith`, for the entries
+ * that span desks and belong to no single domain.
+ */
+export function moduleVisible(module, allowed, mode = MODULE_VISIBILITY) {
+  if (!allowed) return true;
+  if (module.always) return true;
+  if (CROSS_DESK.some((p) => allowed.has(p))) return true;
+
+  const readable = module.sections.some((s) =>
+    s.items.some((i) => maySee(i, allowed)),
+  );
+  if (!readable) return false;
+  if (mode === "read") return true;
+
+  if (module.visibleWith?.some((p) => allowed.has(p))) return true;
+
+  /* Domains are declared, not inferred from the module's item permissions.
+     Inferring them looked tidier and was wrong: shared screens list several
+     keys — the requisition list accepts `purchase.read` or `inventory.read`,
+     goods receipts likewise — so `inventory` leaked into Purchase's domain set
+     and every storekeeper got a Purchase rail entry. Same fault put Upkeep on
+     every production rail (the machine list accepts `production.read`) and
+     Sales on the accountant's (receipts accept `accounts.read`). A module owns
+     its domains; a screen it shares does not transfer ownership. */
+  const domains = module.domains || [];
+  if (!domains.length) return false;
+
+  return [...allowed].some((p) => {
+    const [domain, action] = p.split(".");
+    return domains.includes(domain) && action !== "read";
+  });
+}
+
+/** The rail, filtered. Sections and modules that would be empty are dropped. */
+export function visibleModules(permissions, mode = MODULE_VISIBILITY) {
+  const allowed = permissions ? new Set(permissions) : null;
+
+  return MODULES.map((m) => ({
+    ...m,
+    sections: m.sections
+      .map((s) => ({ ...s, items: s.items.filter((i) => maySee(i, allowed)) }))
+      .filter((s) => s.items.length > 0),
+  })).filter((m) => m.sections.length > 0 && moduleVisible(m, allowed, mode));
+}
+
+/** Flat list of every navigable screen, for the command palette. */
+export const flatNav = (modules = MODULES) =>
+  modules.flatMap((m) =>
+    m.sections.flatMap((s) =>
+      s.items.map((i) => ({ ...i, module: m.label, moduleId: m.id })),
+    ),
+  );
+
+/** Which module owns a URL. Falls back to Overview so the rail is never blank. */
+export const moduleFor = (pathname) =>
+  MODULES.find((m) => m.match(pathname)) || MODULES[0];
+
+/**
+ * Rail marker and header tint per module.
+ *
+ * Written as complete class strings rather than assembled from fragments,
+ * because Tailwind scans source text for class names — `bg-${hue}-500` compiles
+ * to nothing and the colour silently disappears.
+ */
+export const HUE = {
+  iris: {
+    dot: "bg-iris-400",
+    text: "text-iris-700",
+    soft: "bg-iris-50",
+    ring: "shadow-[inset_2px_0_0_var(--color-iris-400)]",
+    from: "from-iris-400/34",
+  },
+  teal: {
+    dot: "bg-teal-500",
+    text: "text-teal-700",
+    soft: "bg-teal-50",
+    ring: "shadow-[inset_2px_0_0_var(--color-teal-500)]",
+    from: "from-teal-400/34",
+  },
+  amber: {
+    dot: "bg-amber-500",
+    text: "text-amber-700",
+    soft: "bg-amber-50",
+    ring: "shadow-[inset_2px_0_0_var(--color-amber-500)]",
+    from: "from-amber-400/34",
+  },
+  rose: {
+    dot: "bg-rose-500",
+    text: "text-rose-700",
+    soft: "bg-rose-50",
+    ring: "shadow-[inset_2px_0_0_var(--color-rose-500)]",
+    from: "from-rose-400/34",
+  },
+  cyan: {
+    dot: "bg-cyan-500",
+    text: "text-cyan-700",
+    soft: "bg-cyan-50",
+    ring: "shadow-[inset_2px_0_0_var(--color-cyan-500)]",
+    from: "from-cyan-400/34",
+  },
+  emerald: {
+    dot: "bg-emer-500",
+    text: "text-emer-700",
+    soft: "bg-emer-50",
+    ring: "shadow-[inset_2px_0_0_var(--color-emer-500)]",
+    from: "from-emer-400/34",
+  },
+};
+
+export default MODULES;

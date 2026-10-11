@@ -1,0 +1,203 @@
+import { StockLedgerEntry, StockBalance, Item, StockReservation } from '../models/index.js';
+import { env } from '../config/env.js';
+import { conflict, badRequest } from '../utils/errors.js';
+import { recordAudit } from './audit.js';
+
+const round = (n, d = 4) => Number(Number(n || 0).toFixed(d));
+
+async function loadBalance(item, warehouse, batchNo = '', session) {
+  const key = { item, warehouse, batchNo: batchNo || '' };
+  let bal = await StockBalance.findOne(key).session(session);
+  if (!bal) {
+    const [created] = await StockBalance.create([{ ...key, quantity: 0, valuation: 0, avgCost: 0 }], session ? { session } : {});
+    bal = created;
+  }
+  return bal;
+}
+
+/**
+ * Posts one stock movement line: writes an immutable ledger row and updates the
+ * running balance in the same unit of work. Moving-average valuation is applied
+ * on inbound movements; outbound movements consume at current average cost.
+ */
+/**
+ * Issues a quantity across batches, oldest first.
+ *
+ * An OUT movement that names no batch used to land on the unnamed batch ('')
+ * and cost at that batch's average — which meant careful receiving produced
+ * batch records nothing ever drew from, and two receipts at ₹98 and ₹104
+ * blended into a rate that was never paid for anything.
+ *
+ * This walks the batches in receipt order and posts one ledger entry per batch,
+ * because "37 at ₹98 and 13 at ₹104" is what happened and "50 at ₹99.56" is a
+ * summary of it that cannot be traced back to a receipt.
+ *
+ * `batchNo` still wins when given: a storekeeper looking at the drum in front
+ * of them is a better authority than a date field, and recording their choice
+ * beats insisting the oldest batch was used when it visibly was not.
+ */
+export async function issueFifo({
+  item, warehouse, bin, quantity, batchNo, serialNo,
+  movementType, referenceType, referenceId, referenceNumber, user, remarks, allowNegative
+}, session = null) {
+  const { planIssue } = await import('./fifo.js');
+  const plan = await planIssue({ item, warehouse, quantity, preferBatch: batchNo, session });
+
+  const permitNegative = allowNegative ?? env.allowNegativeStock;
+  if (plan.short > 0 && !permitNegative) {
+    throw conflict(
+      `Not enough stock across all batches. Available ${plan.available}, requested ${plan.requested}.`,
+      { item: String(item), warehouse: String(warehouse), available: plan.available, requested: plan.requested }
+    );
+  }
+
+  const entries = [];
+  for (const alloc of plan.allocations) {
+    entries.push(await postMovementLine({
+      item, warehouse, bin, batchNo: alloc.batchNo, serialNo,
+      direction: 'OUT', quantity: alloc.quantity, unitCost: alloc.unitCost,
+      movementType, referenceType, referenceId, referenceNumber, user,
+      remarks: plan.spansBatches
+        ? `${remarks || ''}${remarks ? ' · ' : ''}FIFO ${alloc.batchNo || 'unbatched'} @ ${alloc.unitCost}`.trim()
+        : remarks,
+      allowNegative
+    }, session));
+  }
+
+  /* Nothing allocated and negatives permitted: the shortfall still has to be
+     posted, against the unnamed batch, or the issue silently does not happen. */
+  if (!entries.length && plan.short > 0 && permitNegative) {
+    entries.push(await postMovementLine({
+      item, warehouse, bin, batchNo: batchNo || '', serialNo,
+      direction: 'OUT', quantity: plan.short,
+      movementType, referenceType, referenceId, referenceNumber, user,
+      remarks: `${remarks || ''}${remarks ? ' · ' : ''}posted against negative stock`.trim(),
+      allowNegative: true
+    }, session));
+  }
+
+  return {
+    entries,
+    plan,
+    /* What the issue actually cost, for the caller that has to write it onto a
+       work order or a job. */
+    totalValue: entries.reduce((s, e) => s + (e.value || 0), 0),
+  };
+}
+
+export async function postMovementLine({
+  item, warehouse, bin, batchNo = '', serialNo, direction, quantity, unitCost,
+  movementType, referenceType, referenceId, referenceNumber, user, remarks,
+  allowNegative
+}, session = null) {
+  if (!item || !warehouse) throw badRequest('Stock movement needs an item and a warehouse');
+  const q = round(quantity);
+  if (!(q > 0)) throw badRequest('Movement quantity must be greater than zero');
+
+  const bal = await loadBalance(item, warehouse, batchNo, session);
+  const permitNegative = allowNegative ?? env.allowNegativeStock;
+
+  let cost = unitCost;
+  if (cost == null) {
+    const itemDoc = await Item.findById(item).select('movingAverageCost standardCost').session(session).lean();
+    cost = bal.avgCost || itemDoc?.movingAverageCost || itemDoc?.standardCost || 0;
+  }
+  cost = round(cost);
+
+  let newQty;
+  let newValuation;
+
+  if (direction === 'IN') {
+    newQty = round(bal.quantity + q);
+    newValuation = round(bal.valuation + q * cost, 2);
+  } else {
+    newQty = round(bal.quantity - q);
+    if (newQty < 0 && !permitNegative) {
+      throw conflict(`Not enough stock. Available ${bal.quantity}, requested ${q}.`, {
+        item: String(item), warehouse: String(warehouse), batchNo, available: bal.quantity, requested: q
+      });
+    }
+    cost = bal.quantity > 0 ? round(bal.valuation / bal.quantity) : cost;
+    newValuation = round(bal.valuation - q * cost, 2);
+  }
+
+  const avgCost = newQty > 0 ? round(newValuation / newQty) : (direction === 'IN' ? cost : bal.avgCost);
+
+  const [entry] = await StockLedgerEntry.create([{
+    item, warehouse, bin, batchNo: batchNo || undefined, serialNo,
+    direction,
+    quantity: q,
+    signedQuantity: direction === 'IN' ? q : -q,
+    unitCost: cost,
+    value: round(q * cost, 2),
+    balanceAfter: newQty,
+    valuationAfter: newValuation,
+    movementType,
+    referenceType, referenceId, referenceNumber,
+    postedBy: user?._id,
+    postedAt: new Date(),
+    remarks
+  }], session ? { session } : {});
+
+  bal.quantity = newQty;
+  bal.valuation = newValuation;
+  bal.avgCost = avgCost;
+  bal.lastMovementAt = new Date();
+  await bal.save({ session });
+
+  // Keep the item's moving average in sync for costing and reporting.
+  if (direction === 'IN') {
+    await Item.updateOne({ _id: item }, { $set: { movingAverageCost: avgCost } }, { session });
+  }
+
+  return entry;
+}
+
+export async function postMovement(lines, context, session = null) {
+  const entries = [];
+  for (const line of lines) {
+    entries.push(await postMovementLine({ ...line, ...context }, session));
+  }
+  await recordAudit({
+    action: 'POST', module: 'inventory',
+    entityType: context.referenceType, entityId: context.referenceId, entityNumber: context.referenceNumber,
+    actor: context.user, message: `Posted ${entries.length} stock movement line(s)`
+  }, session);
+  return entries;
+}
+
+export async function availableQty(item, warehouse, batchNo = '') {
+  const filter = { item, batchNo: batchNo || '' };
+  if (warehouse) filter.warehouse = warehouse;
+  const rows = await StockBalance.find(filter).lean();
+  const quantity = rows.reduce((s, r) => s + r.quantity, 0);
+  const reserved = rows.reduce((s, r) => s + (r.reserved || 0), 0);
+  return { quantity: round(quantity), reserved: round(reserved), free: round(quantity - reserved) };
+}
+
+export async function reserveStock({ item, warehouse, quantity, referenceType, referenceId, referenceNumber }, session = null) {
+  const bal = await loadBalance(item, warehouse, '', session);
+  bal.reserved = round((bal.reserved || 0) + quantity);
+  await bal.save({ session });
+  const [res] = await StockReservation.create([{ item, warehouse, quantity, referenceType, referenceId, referenceNumber }], session ? { session } : {});
+  return res;
+}
+
+export async function releaseReservation(referenceType, referenceId, session = null) {
+  const rows = await StockReservation.find({ referenceType, referenceId, status: 'ACTIVE' }).session(session);
+  for (const r of rows) {
+    const bal = await loadBalance(r.item, r.warehouse, '', session);
+    bal.reserved = round(Math.max(0, (bal.reserved || 0) - (r.quantity - r.consumed)));
+    await bal.save({ session });
+    r.status = 'RELEASED';
+    await r.save({ session });
+  }
+  return rows.length;
+}
+
+export async function stockSnapshot({ warehouse, itemType } = {}) {
+  const match = {};
+  if (warehouse) match.warehouse = warehouse;
+  const rows = await StockBalance.find(match).populate('item', 'sku name type reorderLevel minStock uom').populate('warehouse', 'code name').lean();
+  return rows.filter((r) => r.item && (!itemType || r.item.type === itemType));
+}
