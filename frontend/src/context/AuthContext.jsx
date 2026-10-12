@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { get, post, setTokens, clearTokens, hasSession } from '../api/client.js';
+import { startRealtime } from '../api/realtime.js';
 
 /**
  * Session, and the single source of truth for what this user may do.
@@ -53,6 +54,8 @@ export function AuthProvider({ children }) {
   }, []);
 
   useEffect(() => { loadMe(); }, [loadMe]);
+  /* Live updates for the signed-in person (reconnects itself on token changes). */
+  useEffect(() => { if (user) startRealtime(); }, [user]);
 
   /*
    * The granular keys, fetched once per signed-in session.

@@ -39,6 +39,7 @@ import {
 import { Journals, FinancialReports } from "./pages/FinanceScreens.jsx";
 import Reports from "./pages/Reports.jsx";
 import Copilot from "./pages/Copilot.jsx";
+import Notifications from "./pages/Notifications.jsx";
 import PlantSetup from "./pages/PlantSetup.jsx";
 import AccessControl from "./pages/admin/AccessControl.jsx";
 import DesignPackages from "./pages/DesignPackages.jsx";
@@ -371,6 +372,7 @@ function AppRoutes() {
               <Route index element={<HomeGate />} />
               <Route path="approvals" element={<Approvals />} />
               <Route path="copilot" element={<Copilot />} />
+              <Route path="notifications" element={<Notifications />} />
 
               {/* ---------------------------- Sales v2 ---------------------------- */}
               <Route path="sales" element={<SalesDashboard />} />

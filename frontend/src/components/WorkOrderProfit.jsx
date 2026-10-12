@@ -35,7 +35,7 @@ export default function WorkOrderProfit({ woId }) {
           {row("Labour / machine", fmtMoney(p.planned.labour), fmtMoney(p.actual.labour))}
           {p.overheadPct > 0 && row(`Overhead ${p.overheadPct}%`, fmtMoney(p.planned.overhead), fmtMoney(p.actual.overhead))}
           {row("Total cost", fmtMoney(p.planned.total), fmtMoney(p.actual.total), true)}
-          {row("Profit", <span className={tone(p.planned.marginPct)}>{fmtMoney(p.planned.profit)}</span>, <span className={tone(p.actual.marginPct)}>{fmtMoney(p.actual.profit)}</span>, true)}
+          {row("Profit", <span className={tone(p.planned.marginPct)}>{fmtMoney(p.planned.profit)}</span>, <span className={tone(p.actual.marginPct)}>{p.actual.profit == null ? "no cost booked yet" : fmtMoney(p.actual.profit)}</span>, true)}
           {row("Margin", p.planned.marginPct == null ? "—" : `${p.planned.marginPct}%`, p.actual.marginPct == null ? "—" : `${p.actual.marginPct}%`, true)}
         </tbody>
       </table>

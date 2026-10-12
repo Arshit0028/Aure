@@ -36,7 +36,8 @@ export async function usersWithPermission(permission) {
   if (!permission) return [];
 
   const roles = await Role.find({
-    $or: [{ permissions: permission }, { permissions: "*" }],
+    /* "purchase.*" grants purchase.approve as much as the literal key does. */
+    $or: [{ permissions: permission }, { permissions: "*" }, { permissions: `${String(permission).split(".")[0]}.*` }],
   })
     .select("_id")
     .lean();

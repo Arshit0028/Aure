@@ -12,7 +12,8 @@ import { submitDocument, decideDocument } from "./documentFlow.js";
 import { recordAudit } from "./audit.js";
 import { computeTotals, round2 } from "../utils/totals.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
-import { notifyAsync } from "./notifications/notify.js";
+/* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
+import { announceAsync as notifyAsync } from "./notificationCentre.js";
 
 /**
  * Purchase requisition → RFQ → supplier quotations → comparison → purchase order.

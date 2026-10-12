@@ -1,5 +1,6 @@
 import { AuditEvent } from '../models/index.js';
 import { logger } from '../config/logger.js';
+import { emitEntityChange, afterCommit } from './realtime.js';
 
 /*
  * Secrets never reach the audit trail. Creating a user or resetting a password
@@ -54,6 +55,12 @@ export async function recordAudit(payload, session = null) {
       requestId: payload.requestId
     };
     const [created] = await AuditEvent.create([doc], session ? { session } : {});
+    /* Screens showing this module refresh themselves (no data travels — see realtime.js). */
+    if (!['LOGIN', 'LOGOUT', 'EXPORT', 'VIEW', 'DOWNLOAD'].includes(doc.action)) {
+      emitEntityChange(doc, session);
+      /* Workflow alerts that hang off a committed write (GRN posted, dispatch, NCR …). */
+      afterCommit(session, () => import('./workflowAlerts.js').then((m) => m.alertFromAudit({ ...doc, actor: payload.actor })).catch(() => {}));
+    }
     return created;
   } catch (err) {
     logger.error({ err, payload: { action: payload.action, entityType: payload.entityType } }, 'audit write failed');

@@ -74,7 +74,7 @@ export default function RequisitionList() {
     status: status || undefined,
     search: search || undefined,
     limit: 100,
-  });
+  }, { live: ["MaterialRequest", "PurchaseOrder"] });
   const { data: items } = useResource(
     "/masters/items",
     { limit: 200 },

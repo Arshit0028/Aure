@@ -92,7 +92,7 @@ const SHARED = new Set([
   'CompanyProfile', 'SalesCompanyProfile', 'DocumentSettings', 'BrandAsset',
   'TermsTemplate', 'SalesTermsTemplate', 'DocumentTermsTemplate', 'Setting', 'Settings', 'AppSetting',
   /* addressed to a recipient already; filtering by plant would hide a person's own mail */
-  'Notification', 'EmailLog', 'EmailTemplate',
+  'Notification', 'SalesNotification', 'EmailLog', 'EmailTemplate',
   /* sequencing and infrastructure */
   'NumberSeries', 'Counter', 'IdempotencyKey', 'Migration', 'Lock', 'Job',
 ]);

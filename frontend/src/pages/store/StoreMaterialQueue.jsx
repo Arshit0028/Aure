@@ -84,7 +84,7 @@ export default function StoreMaterialQueue() {
     search: search || undefined,
     live: live || undefined,
     limit: 100,
-  });
+  }, { live: ["inventory", "production", "purchase"] });
 
   const filtered = useMemo(() => {
     if (!rows) return [];

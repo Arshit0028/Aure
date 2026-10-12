@@ -16,13 +16,19 @@ export function setTokens({ accessToken, refreshToken }) {
   if (accessToken) localStorage.setItem('ferp.access', accessToken);
   else localStorage.removeItem('ferp.access');
   if (refreshToken) localStorage.setItem('ferp.refresh', refreshToken);
+  /* The live channel reconnects with the new token (api/realtime.js). */
+  window.dispatchEvent(new CustomEvent('ferp:tokens'));
 }
+
+/** Current access token, for the live channel's handshake. */
+export const accessToken = () => store.accessToken;
 
 export function clearTokens() {
   store.accessToken = null;
   store.refreshToken = null;
   localStorage.removeItem('ferp.access');
   localStorage.removeItem('ferp.refresh');
+  window.dispatchEvent(new CustomEvent('ferp:tokens'));
   /* The next person on this browser starts in their own plants, not this person's pick. */
   setWorkingPlant(null);
 }
@@ -116,7 +122,8 @@ export async function request(method, url, body, config = {}) {
   return { data: res.data?.data, meta: res.data?.meta };
 }
 
-export const get = (url, params) => request('get', url, undefined, { params });
+/* `config.silent` suppresses the error toast (used by background refreshes). */
+export const get = (url, params, config = {}) => request('get', url, undefined, { params, ...(config.silent ? { silent: true } : {}) });
 export const post = (url, body, config) => request('post', url, body, config);
 export const patch = (url, body) => request('patch', url, body);
 export const del = (url) => request('delete', url);

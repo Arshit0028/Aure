@@ -274,8 +274,8 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const { user, can } = useAuth();
 
-  const { data: kpis, loading } = useResource("/dashboard/kpis");
-  const { data: activity } = useResource("/dashboard/activity", { limit: 10 });
+  const { data: kpis, loading } = useResource("/dashboard/kpis", null, { live: true });
+  const { data: activity } = useResource("/dashboard/activity", { limit: 10 }, { live: true });
 
   const seesPlant = can(
     "production.read",
@@ -286,17 +286,17 @@ export default function Dashboard() {
   const { data: workOrders } = useResource(
     "/workflow/work-orders",
     { limit: 100 },
-    { skip: !seesPlant },
+    { skip: !seesPlant, live: true },
   );
   const { data: orders } = useResource(
     "/workflow/orders",
     { limit: 60 },
-    { skip: !seesPlant },
+    { skip: !seesPlant, live: true },
   );
   const { data: requisitions } = useResource(
     "/workflow/requisitions",
     { limit: 60 },
-    { skip: !can("purchase.read", "inventory.read") },
+    { skip: !can("purchase.read", "inventory.read"), live: true },
   );
 
   const seesMachines = can("maintenance.read", "production.read");

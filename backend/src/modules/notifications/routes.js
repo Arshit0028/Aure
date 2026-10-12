@@ -23,6 +23,9 @@ router.get("/", asyncHandler(async (req, res) =>
     unreadOnly: req.query.unread === "true",
     module: req.query.module,
     limit: req.query.limit,
+    before: req.query.before,
+    priority: req.query.priority,
+    q: req.query.q,
   })),
 ));
 
@@ -33,9 +36,13 @@ router.get("/unread-count", asyncHandler(async (req, res) => {
 }));
 
 // authz:exempt — marks the caller's own notifications read; no other rows are reachable
-router.post("/read", asyncHandler(async (req, res) =>
-  ok(res, await nc.markRead(req.user._id, req.body?.ids || [])),
-));
+router.post("/read", asyncHandler(async (req, res) => {
+  const asked = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = asked.filter((id) => /^[a-f\d]{24}$/i.test(String(id))).slice(0, 500);
+  /* An empty list means "all"; a list of nothing valid must not turn into "all". */
+  if (asked.length && !ids.length) return ok(res, { updated: 0 });
+  ok(res, await nc.markRead(req.user._id, ids));
+}));
 
 /*
  * The registry, so an admin screen can show what the system will tell people

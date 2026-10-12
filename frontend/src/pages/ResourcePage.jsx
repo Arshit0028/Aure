@@ -21,7 +21,7 @@ export default function ResourcePage({ resourceKey }) {
    */
   const [query, setQuery] = useState({ page: 1, limit: 25, ...(config.defaultQuery || {}) });
   const [creating, setCreating] = useState(false);
-  const { data, meta, loading, error, reload } = useResource(config.url, query);
+  const { data, meta, loading, error, reload } = useResource(config.url, query, { live: true });
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();

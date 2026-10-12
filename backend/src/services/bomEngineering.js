@@ -370,7 +370,12 @@ export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabou
   return {
     revenue: r2(revenue), invoiced: r2(invoiced), revenueBasis: invoiced > 0 ? 'INVOICED' : 'ORDER',
     planned: { material: r2(plannedMaterial), labour: r2(plannedLabour), overhead: plannedOh, total: planned, profit: r2(basis - planned), marginPct: margin(planned) },
-    actual: { material: r2(actualMaterial), labour: r2(actualLabour), overhead: oh(actualMaterial + actualLabour), total: actual, profit: r2(basis - actual), marginPct: margin(actual) },
+    /*
+     * Until material is issued or labour booked there is no actual cost, and
+     * "profit = revenue, margin 100%" would be read as a real result. Profit
+     * and margin stay empty (started: false) until the first cost lands.
+     */
+    actual: { material: r2(actualMaterial), labour: r2(actualLabour), overhead: oh(actualMaterial + actualLabour), total: actual, started: actual > 0, profit: actual > 0 ? r2(basis - actual) : null, marginPct: actual > 0 ? margin(actual) : null },
   };
 }
 
@@ -443,7 +448,19 @@ export async function profitReport({ status, limit = 200 } = {}) {
   const sum = (k) => r2(rows.reduce((s, r) => s + (k(r) || 0), 0));
   const basis = sum((r) => (r.invoiced > 0 ? r.invoiced : r.revenue));
   const actual = sum((r) => r.actual.total);
-  return { rows, totals: { revenue: basis, actualCost: actual, profit: r2(basis - actual), marginPct: basis > 0 ? r2(((basis - actual) / basis) * 100) : null, plannedProfit: sum((r) => r.planned.profit) } };
+  /* Actual profit and margin cover only work orders that have booked cost; the others would count as 100% profit. */
+  const costed = rows.filter((r) => r.actual.started);
+  const costedBasis = r2(costed.reduce((s, r) => s + (r.invoiced > 0 ? r.invoiced : r.revenue), 0));
+  return {
+    rows,
+    totals: {
+      revenue: basis, actualCost: actual,
+      profit: costed.length ? r2(costedBasis - actual) : null,
+      marginPct: costedBasis > 0 ? r2(((costedBasis - actual) / costedBasis) * 100) : null,
+      costedCount: costed.length, notStartedCount: rows.length - costed.length,
+      plannedProfit: sum((r) => r.planned.profit),
+    },
+  };
 }
 
 export default { cleanComponents, cleanOperations, createBom, updateBom, previewUpload, compareToStandard, woBomView, proposeWoBom, decideWoBom, promoteToStandard, profitFigures, woProfit, profitReport };

@@ -16,7 +16,8 @@ import { recordAudit } from "./audit.js";
 import { round2 } from "../utils/totals.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
 import bi from "./bomIngest.js";
-import { notifyAsync } from "./notifications/notify.js";
+/* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
+import { announceAsync as notifyAsync } from "./notificationCentre.js";
 
 /**
  * Order → Production → Store.

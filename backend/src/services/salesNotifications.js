@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { Notification } from '../models/salesCrm.js';
+import { writeNotifications } from './notificationStore.js';
 
 /**
  * In-app notifications for the sales workflow. Delivery is intentionally best-effort:
@@ -28,7 +29,7 @@ export async function notify({ recipients, type, title, body, severity = 'INFO',
     .map((r) => String(r._id || r)))];
   if (!ids.length) return [];
   try {
-    return await Notification.insertMany(ids.map((recipient) => ({
+    return await writeNotifications(ids.map((recipient) => ({
       recipient, type, title, body, severity, entityType, entityId, entityNumber, link, lead,
       module: module || MODULE_OF(type),
       createdBy: createdBy?._id || createdBy

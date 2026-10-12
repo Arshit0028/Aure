@@ -83,3 +83,14 @@ test('auto price: over-issue is costed at what was actually issued', () => {
   assert.deepEqual(p.parts.map((x) => x.part), ['ISSUED']);
   assert.equal(p.value, 1200);
 });
+
+test('profit: with no cost booked yet, actual profit and margin stay empty instead of 100%', () => {
+  const p = profitFigures({ revenue: 120000, invoiced: 0, plannedMaterial: 176385.79, plannedLabour: 0, actualMaterial: 0, actualLabour: 0 });
+  assert.equal(p.actual.started, false);
+  assert.equal(p.actual.profit, null);
+  assert.equal(p.actual.marginPct, null);
+  assert.equal(p.planned.marginPct, -46.99, 'planned loss still shows');
+  const q = profitFigures({ revenue: 1000, invoiced: 0, plannedMaterial: 0, plannedLabour: 0, actualMaterial: 400, actualLabour: 0 });
+  assert.equal(q.actual.profit, 600);
+  assert.equal(q.actual.marginPct, 60);
+});
