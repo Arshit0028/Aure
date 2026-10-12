@@ -1,8 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Send, Sparkles, TriangleAlert, FileSearch, Boxes, Wallet } from 'lucide-react';
+import { Send, Sparkles, TriangleAlert, FileSearch, Boxes, Wallet, UserSearch, Users, FileBarChart } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.jsx';
 import { get, post } from '../api/client.js';
 import { Banner, useToast, fmt } from '../components/ui.jsx';
+
+/* For admins and HR: people and reports. Everyone else sees the plant prompts. */
+const PEOPLE_PROMPTS = [
+  { icon: UserSearch, text: 'What did <name> do today? Show their DPR.' },
+  { icon: Users, text: 'Team activity yesterday — who recorded nothing?' },
+  { icon: FileBarChart, text: 'Sales register this month — totals only.' },
+];
+const LOOKUP_LABEL = {
+  person_activity: 'DPR', team_activity: 'Team activity', find_people: 'People', run_report: 'Report',
+  list_reports: 'Report list', find_document: 'Document', business_snapshot: 'Plant snapshot',
+};
 
 const PROMPTS = [
   { icon: Boxes, text: 'Which items are below reorder level and who supplies them?' },
@@ -18,6 +30,8 @@ export default function Copilot() {
   const [busy, setBusy] = useState(false);
   const endRef = useRef();
   const toast = useToast();
+  const { can } = useAuth();
+  const prompts = can('admin.read', 'hr.read') ? [...PEOPLE_PROMPTS, ...PROMPTS.slice(0, 2)] : PROMPTS;
 
   useEffect(() => { get('/ai/status').then((r) => setStatus(r.data)).catch(() => {}); }, []);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, busy]);
@@ -29,8 +43,11 @@ export default function Copilot() {
     setMessages((m) => [...m, { role: 'user', text: q, at: new Date() }]);
     setBusy(true);
     try {
-      const r = await post('/ai/ask', { question: q });
-      setMessages((m) => [...m, { role: 'assistant', text: r.data.answer, sources: r.data.sources, mode: r.data.mode, at: new Date() }]);
+      /* The last few turns go along, so "and yesterday?" follows on from the previous answer. */
+      const history = messages.filter((m) => !m.error).slice(-6).map(({ role, text }) => ({ role, text }));
+      const r = await post('/ai/ask', { question: q, history }, { silent: true });
+      const tools = r.data?.tools || r.meta?.tools || [];
+      setMessages((m) => [...m, { role: 'assistant', text: r.data.answer, tools, note: r.data.note, mode: r.data.offline ? 'offline' : 'live', at: new Date() }]);
     } catch (e) {
       toast.error(e);
       setMessages((m) => [...m, { role: 'assistant', text: `I could not answer that: ${e.message}`, error: true, at: new Date() }]);
@@ -46,12 +63,12 @@ export default function Copilot() {
         </div>
       </div>
 
-      {status && !status.configured && (
+      {status && !status.enabled && (
         <div style={{ marginBottom: 14 }}>
           <Banner tone="warn">
             <strong>Offline mode.</strong> No <span className="mono">OPENAI_API_KEY</span> is set, so answers are assembled
             from your live plant data by deterministic local summarisers rather than a language model. Set the key in
-            <span className="mono"> server/.env</span> to switch on the model-backed path.
+            <span className="mono"> backend/.env</span> to switch on the model-backed path. People, DPR, report and document questions still answer from live data.
           </Banner>
         </div>
       )}
@@ -63,12 +80,12 @@ export default function Copilot() {
               <Sparkles size={24} color="var(--accent)" />
               <h3 style={{ margin: '10px 0 4px', fontSize: 16 }}>Ask about your plant</h3>
               <p style={{ color: 'var(--text-2)', fontSize: 13, margin: '0 0 18px' }}>
-                Stock positions, work-order risk, supplier spend, receivables — it reads the same records the screens do.
+                Stock, orders, work orders, reports, documents — and for admins and HR, what each person did (their DPR). It reads only what you are allowed to see.
               </p>
               <div style={{ display: 'grid', gap: 8 }}>
-                {PROMPTS.map((p) => (
+                {prompts.map((p) => (
                   <button key={p.text} className="btn" style={{ height: 'auto', padding: '10px 12px', justifyContent: 'flex-start', textAlign: 'left' }}
-                    onClick={() => ask(p.text)}>
+                    onClick={() => (p.text.includes('<name>') ? setInput(p.text.replace('<name>', '')) : ask(p.text))}>
                     <p.icon size={15} color="var(--text-2)" /> {p.text}
                   </button>
                 ))}
@@ -89,9 +106,9 @@ export default function Copilot() {
                   whiteSpace: 'pre-wrap'
                 }}>
                   {m.text}
-                  {m.sources?.length > 0 && (
+                  {m.tools?.length > 0 && (
                     <div className="mono" style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 8, borderTop: '1px solid var(--line)', paddingTop: 6 }}>
-                      Read from: {m.sources.join(', ')}
+                      Looked up: {m.tools.map((t) => `${LOOKUP_LABEL[t.tool] || t.tool}${Object.values(t.args || {}).length ? ` (${Object.values(t.args).join(', ')})` : ''}${t.ok ? '' : ' — refused'}`).join(' · ')}
                     </div>
                   )}
                   {m.mode === 'offline' && (
@@ -111,7 +128,7 @@ export default function Copilot() {
         </div>
 
         <div style={{ borderTop: '1px solid var(--line)', padding: 12, display: 'flex', gap: 8 }}>
-          <input className="input" placeholder="Ask about stock, orders, production or money" value={input}
+          <input className="input" placeholder="e.g. Ramesh ne aaj kya kaam kiya? · Sales register this month · Status of SO/2026/00015" value={input}
             onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ask()} />
           <button className="btn btn--primary" disabled={busy || !input.trim()} onClick={() => ask()}>
             <Send size={14} /> Ask

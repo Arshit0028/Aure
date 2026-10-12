@@ -178,3 +178,48 @@ Material on the work-order cost sheet now prices itself and keeps moving with th
 - Load: 200 WOs × 92 materials priced in about 0.1 s.
 
 **Migration.** None.
+
+## 10. Follow-up: Copilot answers from company data: people's DPR, reports, documents (requested change)
+
+Copilot (`POST /api/ai/ask`, the Copilot screen) now answers questions such as *"Suresh ne aaj kya kaam kiya?"*, *"Team activity yesterday"*, *"Sales register this month"* and *"Status of SO/2026/00015"* from live company data.
+
+**How it works**
+- The AI never writes database queries. It can only call fixed, **read-only** tools (`services/copilotTools.js`).
+- The server runs each tool under the asker's own permissions and plant scope, then trims the result and hands it back.
+- Up to 6 lookups per question, then an answer in the language asked (English / Hindi / Hinglish).
+
+**Tools**
+
+| Tool | What it returns | Who may use it |
+|---|---|---|
+| `person_activity` | DPR for a day or period: attendance, sign-in times, every document created / updated / approved / posted (from the audit trail), production booked | Admin / HR for anyone; everyone for themselves |
+| `team_activity` | Everyone's activity by module; who signed in but recorded nothing; who didn't sign in | Admin / HR (`admin.read` / `hr.read`) |
+| `find_people` | Name, email or employee code → person | Admin / HR |
+| `list_reports` / `run_report` | Any Report Centre report for a period (first 50 rows + totals) | `reports.read`, same as Report Centre |
+| `find_document` | A document by number, with status and recent history | Per module read permission |
+| `business_snapshot` | Open orders, stock, approvals, receivables, machines, QC (the previous Copilot context) | Per module read permission |
+
+**Safeguards**
+- People tools aren't offered to desk users. If a model asks anyway, the tool refuses. This was verified in live mode.
+- Tool output is marked as data, not instructions.
+- Every question is audited with the lookups it made.
+
+**Offline**
+- Without `OPENAI_API_KEY`, a keyword router drives the same tools: person names, "team", report names and document numbers.
+- Admins get real figures without a model.
+
+**Data sent to OpenAI.** With a key set, the asked-about records are sent to OpenAI to write the answer. Credential fields are already redacted from audit data.
+
+**Also fixed**
+- Report CSV exports were never audited. The `EXPORT` action was missing from the audit model, so those rows were silently rejected.
+- The Copilot "offline mode" banner never showed. The page read `status.configured`, but the server sends `status.enabled`.
+
+**Verified**
+- 132/132 unit tests, including Hinglish periods, the IST day boundary and permission gating.
+- Frontend build.
+- Live MongoDB, offline mode: 9/9 checks covering a real DPR, team view, report, document, a salesperson refused while their own DPR works, and audit.
+- Live AI path, tested against a local stand-in for the OpenAI Responses API, since OpenAI isn't reachable from the test sandbox: the tool loop runs, the tools offered match permissions, and a refused tool call is reported back.
+
+**Not verified.** Answers from the real OpenAI model; that needs your key.
+
+**Setup.** Set `OPENAI_API_KEY` (and optionally `OPENAI_MODEL`) in `backend/.env`. There's no migration.
