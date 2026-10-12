@@ -119,7 +119,8 @@ export default function NotificationBell() {
   useEffect(() => {
     if (!user) return undefined;
     const offNew = onRealtime("notification:new", (row) => {
-      if (!row?._id || String(row.recipient) !== String(user._id)) return;
+      /* /auth/me returns `id` (not `_id`). The server only sends a person their own rows; this is a second check. */
+      if (!row?._id || String(row.recipient) !== String(user.id || user._id)) return;
       setData((d) => {
         const known = d.rows.find((r) => r._id === row._id);
         const unread = known ? d.unread : d.unread + (row.isRead ? 0 : 1);

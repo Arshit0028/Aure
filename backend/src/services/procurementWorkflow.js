@@ -10,6 +10,7 @@ import {
 import { nextNumber } from "./numberSeries.js";
 import { submitDocument, decideDocument } from "./documentFlow.js";
 import { recordAudit } from "./audit.js";
+import { withTransaction } from "../config/db.js";
 import { computeTotals, round2 } from "../utils/totals.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
 /* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
@@ -99,7 +100,24 @@ export async function getRequisition(id) {
  * software is worse than letting it in the front door, so this exists and takes
  * the same approval path as a BOM-driven one.
  */
-export async function createRequisition({ payload = {}, actor }) {
+/**
+ * Manual requisition. A double submit (same person, same items and
+ * quantities, within two minutes) returns a clear refusal naming the first
+ * requisition instead of creating a second one.
+ */
+export async function createRequisition(args) {
+  const { withLock } = await import("./locks.js");
+  return withLock(`requisition:manual:${args?.actor?._id}`, () => createRequisitionUnlocked(args), {
+    busyMessage: "Your previous requisition is still being saved — check the list before submitting again.",
+  });
+}
+
+/** Pure: a fingerprint of the lines, order-independent. Tested. */
+export function requisitionFingerprint(lines = []) {
+  return lines.map((l) => `${String(l.item?._id || l.item)}:${Number(l.quantity || 0)}`).sort().join("|");
+}
+
+async function createRequisitionUnlocked({ payload = {}, actor }) {
   const lines = (payload.lines || [])
     .map((l) => ({
       item: l.item,
@@ -117,6 +135,17 @@ export async function createRequisition({ payload = {}, actor }) {
     throw badRequest(
       "A requisition needs at least one line with an item and a quantity.",
     );
+
+  if (actor?._id) {
+    const recent = await MaterialRequest.find({
+      createdBy: actor._id,
+      createdAt: { $gte: new Date(Date.now() - 2 * 60_000) },
+      status: { $nin: ["CANCELLED", "REJECTED"] },
+    }).select("number lines.item lines.quantity").lean();
+    const fp = requisitionFingerprint(lines);
+    const twin = recent.find((r) => requisitionFingerprint(r.lines || []) === fp);
+    if (twin) throw conflict(`This looks like a repeat of ${twin.number}, raised a moment ago with the same items and quantities. Open it instead of raising it again.`);
+  }
 
   const items = await Item.find({ _id: { $in: lines.map((l) => l.item) } })
     .select("sku name uom movingAverageCost standardCost")
@@ -1009,7 +1038,22 @@ export async function selectQuotation({ quotationId, reason, actor }) {
  * Purchase order
  * -------------------------------------------------------------------------- */
 
-export async function createPurchaseOrder({
+/**
+ * Raises a PO against an approved requisition.
+ *
+ * In one transaction: read the requisition, check what is still outstanding,
+ * create the PO and roll the ordered quantity onto the requisition. Two buyers
+ * clicking at once used to both see the same remainder and both order it; now
+ * the second transaction conflicts on the requisition, is retried, re-reads
+ * the remainder and is refused ("already ordered"). The PO number is taken
+ * once, before the transaction, so a retry does not burn a second number.
+ */
+export async function createPurchaseOrder(args) {
+  const number = await nextNumber("PurchaseOrder");
+  return withTransaction((session) => createPurchaseOrderIn({ ...args, number }, session));
+}
+
+async function createPurchaseOrderIn({
   requisitionId,
   supplierQuotationId,
   supplierId,
@@ -1017,8 +1061,9 @@ export async function createPurchaseOrder({
   expectedDate,
   remarks,
   actor,
-}) {
-  const mr = await MaterialRequest.findById(requisitionId);
+  number,
+}, session) {
+  const mr = await MaterialRequest.findById(requisitionId).session(session);
   if (!mr) throw notFound("Purchase requisition not found");
   assertApproved(mr);
 
@@ -1103,7 +1148,7 @@ export async function createPurchaseOrder({
   };
 
   const payload = {
-    number: await nextNumber("PurchaseOrder"),
+    number,
     supplier,
     supplierQuotation: quote?._id,
     rfq: quote?.rfq || (mr.rfqs?.length === 1 ? mr.rfqs[0] : undefined),
@@ -1159,7 +1204,7 @@ export async function createPurchaseOrder({
   }
 
   computeTotals(payload);
-  const po = await PurchaseOrder.create(payload);
+  const [po] = await PurchaseOrder.create([payload], session ? { session } : {});
 
   // Roll the ordered quantity forward onto the requisition.
   for (const { source, quantity } of selected) {
@@ -1176,12 +1221,13 @@ export async function createPurchaseOrder({
   )
     ? "ORDERED"
     : "PARTIALLY_ORDERED";
-  await mr.save();
+  await mr.save({ session });
 
   if (mr.workOrder) {
     await WorkOrder.updateOne(
       { _id: mr.workOrder },
       { $addToSet: { materialRequests: mr._id } },
+      { session },
     );
   }
 
@@ -1193,9 +1239,35 @@ export async function createPurchaseOrder({
     entityNumber: po.number,
     actor,
     message: `Raised against ${mr.number}${quote ? ` from quotation ${quote.number}` : ""}`,
-  });
+  }, session);
 
   return po;
+}
+
+/**
+ * Gives a cancelled PO's quantities back to its requisition, so they can be
+ * ordered again. Without this a cancelled PO left the requisition "ordered"
+ * and re-ordering was refused as a duplicate. Lines are matched by the
+ * requisition line the PO line was raised from (else by item). Tested live.
+ */
+export async function releaseRequisitionQty(po, session = null) {
+  if (!po?.materialRequest) return null;
+  const mr = await MaterialRequest.findById(asId(po.materialRequest)).session(session);
+  if (!mr) return null;
+  for (const pl of po.lines || []) {
+    const line = (pl.materialRequestLine && mr.lines.id(pl.materialRequestLine))
+      || mr.lines.find((l) => String(asId(l.item)) === String(asId(pl.item)) && Number(l.orderedQty || 0) > 0);
+    if (!line) continue;
+    const back = Math.max(0, round2(Number(pl.quantity || 0) - Number(pl.receivedQty || 0)));
+    line.orderedQty = Math.max(0, round2(Number(line.orderedQty || 0) - back));
+    if (line.status !== "CANCELLED") line.status = line.orderedQty <= 0 ? "OPEN" : line.orderedQty >= line.quantity ? "ORDERED" : "PARTIAL";
+  }
+  mr.purchaseOrders = (mr.purchaseOrders || []).filter((id) => String(id) !== String(po._id));
+  const active = mr.lines.filter((l) => l.status !== "CANCELLED");
+  mr.procurementStatus = active.every((l) => l.status === "ORDERED") ? "ORDERED"
+    : active.some((l) => Number(l.orderedQty || 0) > 0) ? "PARTIALLY_ORDERED" : (mr.rfqs?.length ? "RFQ_SENT" : "NOT_STARTED");
+  await mr.save({ session });
+  return mr;
 }
 
 export async function submitPurchaseOrder({ id, actor }) {

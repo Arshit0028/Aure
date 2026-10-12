@@ -125,7 +125,12 @@ export async function plan({ plant, includeRequested = true } = {}) {
   const items = [...demand.keys()];
   const [pos, inspections, mrs] = await Promise.all([
     M('PurchaseOrder').find({ ...pf, status: { $in: ['APPROVED', 'PARTIAL', 'RELEASED'] }, 'lines.item': { $in: items.map((i) => new mongoose.Types.ObjectId(i)) } }).select('number lines expectedDate deliveryDate supplier').populate('supplier', 'name').lean(),
-    M('IncomingInspection') ? M('IncomingInspection').find({ status: { $in: ['PENDING', 'IN_PROGRESS'] }, item: { $in: items } }).select('item quantity number').lean().catch(() => []) : [],
+    /*
+     * Material waiting for incoming QC is a GRN whose QC is still pending (an
+     * IncomingInspection row only exists once QC has decided, and has no
+     * status/item fields — the old query always returned nothing).
+     */
+    M('Grn') ? M('Grn').find({ ...pf, qcStatus: 'PENDING', status: { $nin: ['POSTED', 'CANCELLED'] }, 'lines.item': { $in: items.map((i) => new mongoose.Types.ObjectId(i)) } }).select('number purchaseOrder lines.item lines.receivedQty lines.purchaseOrderLine').lean().catch(() => []) : [],
     includeRequested && M('MaterialRequest') ? M('MaterialRequest').find({ ...pf, status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'PARTIAL'] } }).select('number lines status').lean() : [],
   ]);
   /* Short-closed quantity is not coming: net SHORT_CLOSE − REOPEN per PO line. */
@@ -134,8 +139,15 @@ export async function plan({ plant, includeRequested = true } = {}) {
   for (const c of closures) { const k = `${S(c.purchaseOrder)}|${S(c.purchaseOrderLine)}`; closedOf.set(k, (closedOf.get(k) || 0) + (c.type === 'REOPEN' ? -1 : 1) * Number(c.qty || 0)); }
   const onOrder = new Map(); const inQc = new Map(); const requested = new Map();
   const push = (map, item, qty, peg) => { if (!(qty > 0)) return; const e = map.get(S(item)) || { qty: 0, pegs: [] }; e.qty = r3(e.qty + qty); e.pegs.push({ ...peg, qty: r3(qty) }); map.set(S(item), e); };
-  for (const po of pos) for (const l of po.lines || []) push(onOrder, l.item, Number(l.quantity || 0) - Number(l.receivedQty || 0) - Math.max(0, closedOf.get(`${S(po._id)}|${S(l._id)}`) || 0), { type: 'PO', number: po.number, id: po._id, date: day(po.expectedDate || po.deliveryDate), supplier: po.supplier?.name });
-  for (const i of inspections) push(inQc, i.item, Number(i.quantity || 0), { type: 'QC', number: i.number });
+  /* Quantity in QC against a PO line is still "open" on that PO (receivedQty moves on GRN post),
+     so it is moved from on-order to in-QC — never counted in both. */
+  const inQcByPoLine = new Map();
+  for (const g of inspections) for (const l of g.lines || []) {
+    if (!items.includes(S(l.item))) continue;
+    if (g.purchaseOrder && l.purchaseOrderLine) { const k = `${S(g.purchaseOrder)}|${S(l.purchaseOrderLine)}`; inQcByPoLine.set(k, (inQcByPoLine.get(k) || 0) + Number(l.receivedQty || 0)); }
+    push(inQc, l.item, Number(l.receivedQty || 0), { type: 'QC', number: g.number, id: g._id });
+  }
+  for (const po of pos) for (const l of po.lines || []) push(onOrder, l.item, Number(l.quantity || 0) - Number(l.receivedQty || 0) - Math.max(0, closedOf.get(`${S(po._id)}|${S(l._id)}`) || 0) - (inQcByPoLine.get(`${S(po._id)}|${S(l._id)}`) || 0), { type: 'PO', number: po.number, id: po._id, date: day(po.expectedDate || po.deliveryDate), supplier: po.supplier?.name });
   for (const mr of mrs) for (const l of mr.lines || []) push(requested, l.item, Number(l.quantity || 0) - Number(l.orderedQty || 0), { type: 'MR', number: mr.number, id: mr._id });
 
   const reorderItems = await M('Item').find({ reorderLevel: { $gt: 0 }, isActive: { $ne: false } }).select('_id').lean();

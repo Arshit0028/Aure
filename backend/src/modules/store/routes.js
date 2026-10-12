@@ -11,6 +11,7 @@ import fgs from "../../services/finishedGoods.js";
 import fifo from "../../services/fifo.js";
 import { upload } from "../../middleware/upload.js";
 import ge from "../../services/gateEntryService.js";
+import smr from "../../services/storeRequisition.js";
 
 /**
  * The store's own documents.
@@ -644,5 +645,36 @@ router.post(
     ok(res, await ge.recordVehicleOut({ id: req.params.id, actor: req.user }));
   }),
 );
+
+/* ========================================================================== *
+ * Store Material Requisitions (production → store) and the shortage list
+ * ========================================================================== */
+
+const smrReader = requirePermission("inventory.read", "production.read");
+const smrCreate = requirePermission("production.create", "inventory.create");
+
+router.get("/requisitions", smrReader, asyncHandler(async (req, res) =>
+  ok(res, await smr.listRequisitions({ status: req.query.status, workOrder: req.query.workOrder, search: req.query.search, limit: req.query.limit }))));
+router.get("/requisitions/:id", smrReader, asyncHandler(async (req, res) => ok(res, await smr.getRequisition(req.params.id))));
+router.post("/requisitions", smrCreate, idempotent, asyncHandler(async (req, res) =>
+  created(res, await smr.createRequisition({ ...req.body, workOrderId: req.body?.workOrder, actor: req.user }))));
+router.post("/requisitions/:id/submit", smrCreate, asyncHandler(async (req, res) => {
+  const out = await smr.submitRequisition({ id: req.params.id, actor: req.user });
+  ok(res, out.doc, { approvalRequired: out.required });
+}));
+router.post("/requisitions/:id/decision", requirePermission("inventory.approve"), asyncHandler(async (req, res) => {
+  const out = await smr.decideRequisition({ id: req.params.id, action: req.body?.action, comment: req.body?.comment, actor: req.user });
+  ok(res, out.doc, { approvalStatus: out.request.status });
+}));
+router.post("/requisitions/:id/issue", requirePermission("inventory.post"), idempotent, asyncHandler(async (req, res) =>
+  ok(res, await smr.issueAgainst({ id: req.params.id, lines: req.body?.lines, warehouse: req.body?.warehouse, overrideReason: req.body?.overrideReason, actor: req.user }))));
+router.post("/requisitions/:id/cancel", requirePermission("production.cancel", "inventory.cancel"), asyncHandler(async (req, res) =>
+  ok(res, await smr.cancelRequisition({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));
+
+/* Every open work order's BOM against stock; PRs straight from the shortfalls. */
+router.get("/shortages", requirePermission("inventory.read", "purchase.read", "production.read"), asyncHandler(async (req, res) =>
+  ok(res, await smr.shortageList({ search: req.query.search, onlyShort: req.query.all !== "true", limit: req.query.limit }))));
+router.post("/shortages/requisitions", requirePermission("purchase.create", "inventory.update"), asyncHandler(async (req, res) =>
+  ok(res, await smr.raisePrsFromShortages({ workOrderIds: req.body?.workOrderIds, actor: req.user }))));
 
 export default router;

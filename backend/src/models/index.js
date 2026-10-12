@@ -15,3 +15,4 @@ export * from "./maintenance.js";
 export * from "./dispatch.js";
 export * from "./storeIssues.js";
 export * from "./gateEntry.js";
+export * from "./storeRequisition.js";

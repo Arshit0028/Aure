@@ -340,7 +340,9 @@ router.get(
       await ow.materialCheck({
         workOrderId: req.params.id,
         actor: req.user,
-        persist: req.query.refresh === "true",
+        /* A GET under read permission must not write: ?refresh=true persists only for
+           people who could POST the same check (the store, as on the POST route). */
+        persist: req.query.refresh === "true" && ["inventory.update", "inventory.post"].some((k) => req.user.permissionSet?.has(k)),
       }),
     );
   }),

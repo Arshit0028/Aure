@@ -37,7 +37,12 @@ export async function withTransaction(fn) {
   const session = await mongoose.startSession();
   try {
     let out;
-    await session.withTransaction(async () => { out = await fn(session); });
+    await session.withTransaction(async () => {
+      /* Numbered attempts: after-commit hooks registered by an attempt that was
+         retried (write conflict) must not fire for it (services/realtime.js). */
+      session.$attempt = (session.$attempt || 0) + 1;
+      out = await fn(session);
+    });
     return out;
   } finally {
     await session.endSession();

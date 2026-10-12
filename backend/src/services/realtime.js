@@ -114,8 +114,10 @@ export function emitEntityChange({ module, entityType, entityId, entityNumber, a
 export function afterCommit(session, fn) {
   const run = () => { try { fn(); } catch (err) { logger.warn({ err }, '[realtime] after-commit hook failed'); } };
   if (session?.inTransaction?.()) {
+    const attempt = session.$attempt;
     session.once('ended', () => {
       const state = session.transaction?.state;
+      if (attempt !== session.$attempt) return; // registered by a retried attempt that never committed
       if (!state || /COMMITTED/.test(state)) run();
     });
   } else {

@@ -9,6 +9,7 @@ import { ApprovalPanel } from '../components/ApprovalPanel.jsx';
 const DETAIL_ROUTE = {
   SalesOrder: (id) => `/sales/orders/${id}`,
   PurchaseOrder: (id) => `/purchase/orders/${id}`,
+  StoreRequisition: (id) => `/inventory/requisitions/${id}`,
   WorkOrder: (id) => `/production/work-orders/${id}`,
   Bom: (id) => `/production/boms/${id}`,
   Grn: (id) => `/purchase/grns/${id}`

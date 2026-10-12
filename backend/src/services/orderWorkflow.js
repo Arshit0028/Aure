@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { withLock } from "./locks.js";
 import {
   WorkOrder,
   Bom,
@@ -997,14 +998,33 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
     .select("number status lines")
     .lean();
 
+  /*
+   * "On request" is what has been asked for and has NOT arrived yet. Material
+   * received against a requisition (posted GRN → PO line receivedQty) is
+   * already in free stock, so counting it here as well counted it twice: the
+   * shortage read low and a new requisition could not be raised once that
+   * stock had gone to another job.
+   */
+  const receivedByLine = new Map();
+  if (openRequests.length && mongoose.models.PurchaseOrder) {
+    const pos = await mongoose.models.PurchaseOrder.find({
+      materialRequest: { $in: openRequests.map((r) => r._id) },
+      status: { $nin: ["CANCELLED", "REJECTED"] },
+    }).select("materialRequest lines.item lines.materialRequestLine lines.receivedQty").lean();
+    for (const po of pos) {
+      for (const pl of po.lines || []) {
+        const k = pl.materialRequestLine ? `line:${pl.materialRequestLine}` : `item:${po.materialRequest}:${asId(pl.item)}`;
+        receivedByLine.set(k, round2((receivedByLine.get(k) || 0) + Number(pl.receivedQty || 0)));
+      }
+    }
+  }
   const onRequest = new Map();
   for (const mr of openRequests) {
     for (const line of mr.lines || []) {
       const key = String(asId(line.item));
-      onRequest.set(
-        key,
-        round2((onRequest.get(key) || 0) + Number(line.quantity || 0)),
-      );
+      const received = (receivedByLine.get(`line:${line._id}`) || 0) + (receivedByLine.get(`item:${mr._id}:${key}`) || 0);
+      const pending = Math.max(0, Number(line.quantity || 0) - received);
+      onRequest.set(key, round2((onRequest.get(key) || 0) + pending));
     }
   }
 
@@ -1198,7 +1218,20 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
  * they routinely round a 3.4 m shortfall up to a 6 m bar because that is how the
  * material is sold.
  */
-export async function raiseRequisition({
+/**
+ * One requisition run per work order at a time (services/locks.js). Two
+ * clicks, or two storekeepers, used to both see the same shortfall and both
+ * raise a requisition for it; now the second waits, then finds the first
+ * one's quantities "on request" and either raises only what is still short or
+ * is told there is nothing left to buy.
+ */
+export async function raiseRequisition(args) {
+  return withLock(`requisition:wo:${args.workOrderId}`, () => raiseRequisitionUnlocked(args), {
+    busyMessage: "A requisition is already being raised for this work order — refresh in a moment.",
+  });
+}
+
+async function raiseRequisitionUnlocked({
   workOrderId,
   lines,
   requiredBy,
@@ -1363,7 +1396,19 @@ export async function raiseRequisition({
  * halfway through does not leave the work order claiming material the warehouse
  * still has.
  */
-export async function issueMaterial({
+/**
+ * One issue (or return) per work order at a time. The work order is read
+ * before the stock transaction and saved inside it, so two issues running
+ * together each started from the same issuedQty and the second overwrote the
+ * first's count (stock moved twice, the work order recorded it once).
+ */
+export async function issueMaterial(args) {
+  return withLock(`issue:wo:${args.workOrderId}`, () => issueMaterialUnlocked(args), {
+    busyMessage: "Material is being issued to this work order right now — refresh in a moment.",
+  });
+}
+
+async function issueMaterialUnlocked({
   workOrderId,
   lines,
   direction = "ISSUE",
@@ -1432,7 +1477,9 @@ export async function issueMaterial({
     /* Remembered, so the next issue against this work order does not ask
        again and the material check reads the same store. */
     wo.warehouseSource = chosen._id;
-    await wo.save({ session });
+    /* No transaction is open yet at this point: `session` was an undefined name here and threw
+       a ReferenceError on exactly this path (work order without an issuing store). */
+    await wo.save();
   }
 
   /*

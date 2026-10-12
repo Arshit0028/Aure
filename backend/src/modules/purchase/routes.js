@@ -17,17 +17,44 @@ import { postJournal } from '../../services/ledgerService.js';
 import { submitDocument, decideDocument, assertReadyToPost } from '../../services/documentFlow.js';
 import { recordAudit } from '../../services/audit.js';
 import { refreshMaterialAvailability } from '../../services/salesJobWorkflow.js';
+import { createPurchaseOrder, releaseRequisitionQty } from '../../services/procurementWorkflow.js';
+import { guard } from '../../middleware/authz.js';
+import { tolerancePct } from '../../services/procurement/poPosition.js';
 
 const router = Router();
+
+/*
+ * Edits through the generic PATCH are for drafts. Once a document is approved,
+ * posted or cancelled its figures belong to the ledger and the approval trail;
+ * changes go through the document's own actions (revise, cancel, return).
+ * Before this, an approved requisition's quantities, a posted GRN's lines and a
+ * posted vendor bill's totals and outstanding could be edited directly.
+ */
+const EDITABLE = ['DRAFT', 'REJECTED'];
+const draftsOnly = (label) => async (doc) => {
+  if (doc.status && !EDITABLE.includes(doc.status)) {
+    throw conflict(`${doc.number || label} is ${String(doc.status).toLowerCase().replace(/_/g, ' ')} — only drafts can be edited here.`);
+  }
+};
+const mrValue = (payload) => {
+  if (Array.isArray(payload.lines)) {
+    payload.estimatedValue = round2(payload.lines.reduce((s, l) => s + Number(l.quantity || 0) * Number(l.estimatedRate || 0), 0));
+  }
+};
 
 router.use('/material-requests', crudRouter({
   model: MaterialRequest, module: 'purchase', entityType: 'MaterialRequest',
   searchable: ['number'], filters: ['status', 'source', 'workOrder'], numberField: 'number',
+  beforeCreate: async (payload) => mrValue(payload),
+  beforeUpdate: async (doc, body) => { await draftsOnly('Requisition')(doc); mrValue(body); },
   extend: (r) => {
     r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
       const doc = await MaterialRequest.findById(req.params.id);
       if (!doc) throw notFound('Material request not found');
-      const out = await submitDocument({ doc, module: 'purchase', entityType: 'MaterialRequest', amountField: 'grandTotal', user: req.user });
+      /* A requisition has no grandTotal; its value is estimatedValue. Reading grandTotal made every
+         value-banded approval policy see ₹0 and route by the lowest band. */
+      if (!(doc.estimatedValue > 0)) { mrValue(doc); }
+      const out = await submitDocument({ doc, module: 'purchase', entityType: 'MaterialRequest', amountField: 'estimatedValue', user: req.user });
       ok(res, out.doc, { approvalRequired: out.required });
     }));
   }
@@ -58,6 +85,31 @@ router.use('/supplier-quotations', crudRouter({
 }));
 
 /* ------------------------------- Purchase orders ------------------------------- */
+
+/*
+ * A PO against a requisition goes through the requisition-aware path
+ * (procurementWorkflow.createPurchaseOrder): the requisition must be approved,
+ * quantities are capped at what is still outstanding, and the ordered
+ * quantity is rolled onto the requisition in the same transaction. This
+ * generic create used to accept a DRAFT requisition, order its full shortage
+ * again and leave the requisition untouched — so the same requirement could
+ * be ordered twice. A manual PO (no requisition) still uses the generic create.
+ */
+router.post('/orders', guard('purchase.create', { label: 'PO against requisition' }), asyncHandler(async (req, res, next) => {
+  if (!req.body?.materialRequest) return next();
+  const po = await createPurchaseOrder({
+    requisitionId: req.body.materialRequest,
+    supplierQuotationId: req.body.supplierQuotation,
+    supplierId: req.body.supplier,
+    lines: Array.isArray(req.body.lines) && req.body.lines.length
+      ? req.body.lines.map((l) => ({ requisitionLine: l.materialRequestLine, item: l.item?._id || l.item, quantity: l.quantity, rate: l.rate, taxRate: l.taxRate, discountPct: l.discountPct }))
+      : undefined,
+    expectedDate: req.body.expectedDate,
+    remarks: req.body.remarks,
+    actor: req.user,
+  });
+  created(res, po);
+}));
 
 router.use('/orders', crudRouter({
   model: PurchaseOrder, module: 'purchase', entityType: 'PurchaseOrder',
@@ -106,12 +158,22 @@ router.use('/orders', crudRouter({
     }));
 
     r.post('/:id/cancel', requirePermission('purchase.cancel'), asyncHandler(async (req, res) => {
-      const doc = await PurchaseOrder.findById(req.params.id);
-      if (!doc) throw notFound('Purchase order not found');
-      if (doc.receiptStatus !== 'NOT_RECEIVED') throw conflict('Material already received — raise a purchase return instead');
-      doc.status = 'CANCELLED';
-      await doc.save();
-      await recordAudit({ action: 'CANCEL', module: 'purchase', entityType: 'PurchaseOrder', entityId: doc._id, entityNumber: doc.number, actor: req.user, message: req.body.reason });
+      /*
+       * One transaction: cancel the PO and give its unreceived quantity back to
+       * the requisition (it stayed "ordered" before, so re-ordering was refused).
+       * A second click finds it already cancelled and changes nothing.
+       */
+      const doc = await withTransaction(async (session) => {
+        const po = await PurchaseOrder.findById(req.params.id).session(session);
+        if (!po) throw notFound('Purchase order not found');
+        if (po.status === 'CANCELLED') throw conflict(`${po.number} is already cancelled.`);
+        if (po.receiptStatus && po.receiptStatus !== 'NOT_RECEIVED') throw conflict('Material already received — raise a purchase return instead');
+        po.status = 'CANCELLED';
+        await po.save({ session });
+        await releaseRequisitionQty(po, session);
+        await recordAudit({ action: 'CANCEL', module: 'purchase', entityType: 'PurchaseOrder', entityId: po._id, entityNumber: po.number, actor: req.user, message: req.body.reason }, session);
+        return po;
+      });
       ok(res, doc);
     }));
   }
@@ -125,6 +187,10 @@ router.use('/grns', crudRouter({
   populate: [{ path: 'supplier', select: 'code name' }, { path: 'warehouse', select: 'code name' }],
   detailPopulate: [{ path: 'lines.item', select: 'sku name isBatchTracked isSerialTracked' }],
   numberField: 'number',
+  /* A posted GRN is on the stock ledger; correct it with a return or adjustment, not an edit. */
+  beforeUpdate: async (doc) => {
+    if (['POSTED', 'CANCELLED', 'CLOSED', 'COMPLETED'].includes(doc.status)) throw conflict(`${doc.number} is ${String(doc.status).toLowerCase()} — it can no longer be edited.`);
+  },
   beforeCreate: async (payload) => {
     if (payload.purchaseOrder) {
       const po = await PurchaseOrder.findById(payload.purchaseOrder).lean();
@@ -179,7 +245,18 @@ router.use('/grns', crudRouter({
           if (po) {
             for (const line of grn.lines) {
               const poLine = po.lines.id(line.purchaseOrderLine) || po.lines.find((l) => String(l.item) === String(line.item));
-              if (poLine) poLine.receivedQty = round2((poLine.receivedQty || 0) + (line.acceptedQty ?? line.receivedQty));
+              if (poLine) {
+                poLine.receivedQty = round2((poLine.receivedQty || 0) + (line.acceptedQty ?? line.receivedQty));
+                /*
+                 * Re-checked inside the transaction. The pre-post check runs before it, so
+                 * two GRNs on one PO posted together could each pass it; here the second
+                 * one sees the first's receipt (or conflicts and is retried) and is refused.
+                 */
+                const ceiling = round2(Number(poLine.quantity || 0) * (1 + tolerancePct() / 100));
+                if (poLine.receivedQty > ceiling + 0.0005) {
+                  throw conflict(`${grn.number}: posting would receive ${poLine.receivedQty} against ${poLine.quantity} ordered on ${po.number} (tolerance ${tolerancePct()}%).`);
+                }
+              }
             }
             const complete = po.lines.every((l) => (l.receivedQty || 0) >= l.quantity);
             po.receiptStatus = complete ? 'RECEIVED' : 'PARTIAL';
@@ -214,9 +291,17 @@ router.use('/bills', crudRouter({
   populate: [{ path: 'supplier', select: 'code name gstin' }],
   numberField: 'number',
   beforeCreate: async (payload) => {
+    /* The same supplier invoice booked twice is a double payment waiting to happen. */
+    const billNo = String(payload.supplierBillNo || '').trim();
+    if (billNo && payload.supplier) {
+      const rx = new RegExp(`^\\s*${billNo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+      const dup = await VendorBill.findOne({ supplier: payload.supplier, supplierBillNo: rx, status: { $nin: ['CANCELLED', 'REJECTED'] } }).select('number').lean();
+      if (dup) throw conflict(`Supplier invoice ${billNo} is already booked as ${dup.number}.`);
+    }
     computeTotals(payload);
     payload.outstanding = payload.grandTotal;
   },
+  beforeUpdate: draftsOnly('Vendor bill'),
   extend: (r) => {
     r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
       const doc = await VendorBill.findById(req.params.id);

@@ -65,6 +65,7 @@ function severityFor(eventKey) {
 /** Module inferred from the event's entity, so the bell can group by desk. */
 const MODULE_OF = {
   MaterialRequest: "purchase",
+  StoreRequisition: "inventory",
   PurchaseOrder: "purchase",
   Rfq: "purchase",
   Grn: "purchase",
@@ -73,6 +74,8 @@ const MODULE_OF = {
   Bom: "production",
   Inspection: "quality",
   NonConformance: "quality",
+  Ncr: "quality",
+  IncomingInspection: "quality",
   DeliveryChallan: "dispatch",
   Shipment: "dispatch",
   Quotation: "sales",
@@ -150,7 +153,7 @@ export async function announce(eventKey, doc, ctx = {}) {
   if (!rows.length) return { recipients: 0 };
 
   /* Deduplicated, prioritised and pushed live; logs loudly on failure. */
-  await writeNotifications(rows.map((r) => ({ ...r, priority: event.priority || ctx.priority })));
+  await writeNotifications(rows.map((r) => ({ ...r, priority: ctx.priority || event.priority })));
 
   return { recipients: rows.length, severity };
 }

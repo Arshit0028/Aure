@@ -1,0 +1,249 @@
+import mongoose from 'mongoose';
+import { StoreRequisition } from '../models/storeRequisition.js';
+import { nextNumber } from './numberSeries.js';
+import { submitDocument, decideDocument } from './documentFlow.js';
+import { recordAudit } from './audit.js';
+import { withLock } from './locks.js';
+import { announceAsync } from './notificationCentre.js';
+import { badRequest, conflict, notFound } from '../utils/errors.js';
+
+/**
+ * Store Material Requisitions (SMR) and the work-order shortage list.
+ *
+ * ── SMR ───────────────────────────────────────────────────────────────────
+ *   create   production asks for material against a work order's approved
+ *            BOM. Each line must be a BOM line of that work order; asking for
+ *            more than the BOM still needs (required − issued − already on an
+ *            open SMR) needs a written reason. The free stock at the time is
+ *            recorded on the line.
+ *   submit   through the approval engine (module "inventory"); with no policy
+ *            configured it is approved straight away, as for other documents.
+ *   issue    the store issues against it. Goes through the normal work-order
+ *            issue (FIFO, ledger, issued quantities), one SMR at a time, never
+ *            more than is still open on a line — a second click issues nothing.
+ *
+ * ── Shortage list ─────────────────────────────────────────────────────────
+ *   Every open work order's BOM against stock, from the same material check
+ *   the work-order screen uses: required, issued, free, on request, short.
+ *   "Raise PR" goes through raiseRequisition, which is locked per work order
+ *   and nets what is already on request, so it can never order the same
+ *   shortage twice.
+ */
+
+const M = (n) => mongoose.models[n];
+const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+const S = (v) => String(v?._id || v || '');
+const ACTIVE_STAGES_EXCLUDED = ['ORDER_RECEIVED', 'ENGINEERING', 'COMPLETED', 'CLOSED', 'CANCELLED', 'QC_PASSED', 'INVOICING', 'DISPATCHED'];
+const OPEN_SMR = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'PARTIAL'];
+
+async function ow() { return import('./orderWorkflow.js'); }
+
+/** Pure: what may still be requested on a BOM line. Tested. */
+export function requestable({ required = 0, netIssued = 0, openOnSmr = 0 }) {
+  return Math.max(0, r3(Number(required) - Number(netIssued) - Number(openOnSmr)));
+}
+
+/** Pure: an SMR's status from its lines. Tested. */
+export function smrStatusFromLines(lines = []) {
+  const live = lines.filter((l) => Number(l.requestedQty) > 0);
+  if (!live.length) return 'APPROVED';
+  if (live.every((l) => Number(l.issuedQty || 0) >= Number(l.requestedQty) - 1e-9)) return 'COMPLETED';
+  if (live.some((l) => Number(l.issuedQty || 0) > 0)) return 'PARTIAL';
+  return 'APPROVED';
+}
+
+async function openRequested(woId, excludeId = null) {
+  const open = await StoreRequisition.find({ workOrder: woId, status: { $in: OPEN_SMR }, ...(excludeId ? { _id: { $ne: excludeId } } : {}) }).select('lines').lean();
+  const byComponent = new Map();
+  for (const r of open) for (const l of r.lines || []) {
+    byComponent.set(S(l.component), r3((byComponent.get(S(l.component)) || 0) + Math.max(0, Number(l.requestedQty) - Number(l.issuedQty || 0))));
+  }
+  return byComponent;
+}
+
+export async function listRequisitions({ status, workOrder, search, limit = 100 } = {}) {
+  const f = {};
+  if (status) f.status = { $in: String(status).split(',') };
+  if (workOrder) f.workOrder = workOrder;
+  if (search) {
+    const rx = new RegExp(String(search).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    f.$or = [{ number: rx }, { workOrderNumber: rx }, { salesOrderNumber: rx }, { 'lines.sku': rx }];
+  }
+  return StoreRequisition.find(f).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 100, 300))
+    .populate('createdBy', 'name').populate('warehouse', 'code name').lean();
+}
+
+export async function getRequisition(id) {
+  const doc = await StoreRequisition.findById(id).populate('createdBy', 'name').populate('warehouse', 'code name').lean();
+  if (!doc) throw notFound('Store requisition not found.');
+  /* Live stock beside each line, so the store sees what it can issue now. */
+  if (['APPROVED', 'PARTIAL', 'PENDING_APPROVAL', 'DRAFT'].includes(doc.status) && M('StockBalance')) {
+    const { availableQty } = await import('./stockService.js');
+    for (const l of doc.lines) l.freeNow = (await availableQty(l.item, doc.warehouse?._id || doc.warehouse)).free;
+  }
+  return doc;
+}
+
+export async function createRequisition({ workOrderId, lines = [], purpose, requiredBy, priority, remarks, overrideReason, actor }) {
+  if (!Array.isArray(lines) || !lines.length) throw badRequest('Add at least one line with a quantity.');
+  return withLock(`smr:wo:${workOrderId}`, async () => {
+    const WorkOrder = M('WorkOrder');
+    const wo = await WorkOrder.findById(workOrderId).populate({ path: 'components.item', select: 'sku name uom movingAverageCost standardCost', populate: { path: 'uom', select: 'code' } }).lean();
+    if (!wo) throw notFound('Work order not found.');
+    if (!wo.bom || !wo.components?.length) throw conflict(`${wo.number} has no approved BOM yet — material is requested against the BOM.`);
+    if (ACTIVE_STAGES_EXCLUDED.includes(wo.productionStage) || ['CANCELLED', 'CLOSED', 'COMPLETED'].includes(wo.status)) {
+      throw conflict(`${wo.number} is ${String(wo.productionStage || wo.status).toLowerCase().replace(/_/g, ' ')} — material cannot be requested for it now.`);
+    }
+    const already = await openRequested(wo._id);
+    const { availableQty } = await import('./stockService.js');
+    const out = [];
+    const over = [];
+    for (const input of lines) {
+      const qty = r3(input.quantity);
+      if (!(qty > 0)) continue;
+      const comp = (input.component && wo.components.find((c) => S(c._id) === S(input.component)))
+        || wo.components.find((c) => S(c.item) === S(input.item));
+      if (!comp) throw badRequest('One of the lines is not on this work order\'s BOM.');
+      const netIssued = r3(Number(comp.issuedQty || 0) - Number(comp.returnedQty || 0));
+      const allowed = requestable({ required: comp.requiredQty, netIssued, openOnSmr: already.get(S(comp._id)) || 0 });
+      if (qty > allowed + 1e-9) over.push(`${comp.item?.sku || 'item'}: asked ${qty}, BOM still needs ${allowed}`);
+      /* No issuing store set yet: free stock across the plant's stores. */
+      const free = (await availableQty(comp.item._id, wo.warehouseSource || undefined)).free;
+      out.push({
+        component: comp._id, item: comp.item._id, sku: comp.item.sku, description: comp.item.name,
+        uom: comp.item.uom?.code || (typeof comp.uom === 'string' ? comp.uom : ''), requestedQty: qty, issuedQty: 0,
+        outstandingAtRequest: allowed, freeAtRequest: free,
+        rate: Number(comp.item.movingAverageCost || comp.item.standardCost || 0), remarks: input.remarks,
+      });
+    }
+    if (!out.length) throw badRequest('Enter a quantity on at least one line.');
+    if (over.length && !String(overrideReason || '').trim()) {
+      throw conflict(`More than the BOM still needs — give a reason to request extra. ${over.join('; ')}`);
+    }
+    const so = wo.salesOrder && M('SalesOrder') ? await M('SalesOrder').findById(wo.salesOrder).select('number').lean() : null;
+    const [doc] = await StoreRequisition.create([{
+      number: await nextNumber('StoreRequisition'),
+      workOrder: wo._id, workOrderNumber: wo.number, salesOrderNumber: wo.salesOrderNumber || so?.number,
+      item: wo.item, warehouse: wo.warehouseSource, plant: wo.plant,
+      purpose: purpose || `Material for ${wo.number}`, priority: priority || 'NORMAL', requiredBy: requiredBy || wo.requiredBy,
+      lines: out, estimatedValue: r3(out.reduce((s, l) => s + l.requestedQty * (l.rate || 0), 0)),
+      overrideReason: over.length ? String(overrideReason).trim() : undefined,
+      remarks, status: 'DRAFT', createdBy: actor?._id,
+    }]);
+    await recordAudit({ action: 'CREATE', module: 'inventory', entityType: 'StoreRequisition', entityId: doc._id, entityNumber: doc.number, actor, message: `Requested ${out.length} line(s) for ${wo.number}${over.length ? ` — over BOM: ${doc.overrideReason}` : ''}` });
+    return doc;
+  }, { busyMessage: 'Another requisition for this work order is being saved — try again in a moment.' });
+}
+
+export async function submitRequisition({ id, actor }) {
+  const doc = await StoreRequisition.findById(id);
+  if (!doc) throw notFound('Store requisition not found.');
+  const out = await submitDocument({ doc, module: 'inventory', entityType: 'StoreRequisition', amountField: 'estimatedValue', user: actor });
+  await recordAudit({ action: 'SUBMIT', module: 'inventory', entityType: 'StoreRequisition', entityId: doc._id, entityNumber: doc.number, actor, message: out.required ? 'Sent for approval' : 'Approved (no approval policy applies)' });
+  announceAsync('StoreRequisition.toIssue', doc.toObject(), { actor });
+  return out;
+}
+
+export async function decideRequisition({ id, action, comment, actor }) {
+  const doc = await StoreRequisition.findById(id);
+  if (!doc) throw notFound('Store requisition not found.');
+  if (String(doc.createdBy) === String(actor?._id) && !actor?.permissionSet?.has?.('admin.approve')) {
+    throw conflict('You raised this requisition — someone else has to approve it.');
+  }
+  return decideDocument({ doc, module: 'inventory', entityType: 'StoreRequisition', action, comment, user: actor });
+}
+
+export async function cancelRequisition({ id, reason, actor }) {
+  return withLock(`smr:${id}`, async () => {
+    const doc = await StoreRequisition.findById(id);
+    if (!doc) throw notFound('Store requisition not found.');
+    if (['CANCELLED', 'COMPLETED'].includes(doc.status)) throw conflict(`${doc.number} is already ${doc.status.toLowerCase()}.`);
+    if (!String(reason || '').trim()) throw badRequest('Give a reason for cancelling.');
+    doc.status = 'CANCELLED';
+    doc.cancelReason = String(reason).trim();
+    await doc.save();
+    await recordAudit({ action: 'CANCEL', module: 'inventory', entityType: 'StoreRequisition', entityId: doc._id, entityNumber: doc.number, actor, message: doc.cancelReason });
+    return doc;
+  });
+}
+
+/**
+ * Issues against an approved SMR. `lines` may name quantities per line
+ * (default: everything still open). Never issues more than is open on a line;
+ * stock availability is enforced by the work-order issue itself.
+ */
+export async function issueAgainst({ id, lines, warehouse, overrideReason, actor }) {
+  return withLock(`smr:${id}`, async () => {
+    const doc = await StoreRequisition.findById(id);
+    if (!doc) throw notFound('Store requisition not found.');
+    if (!['APPROVED', 'PARTIAL'].includes(doc.status)) throw conflict(`${doc.number} is ${doc.status.toLowerCase().replace(/_/g, ' ')} — only an approved requisition can be issued.`);
+    const want = new Map((lines || []).map((l) => [S(l.line || l._id), r3(l.quantity)]));
+    const toIssue = [];
+    for (const l of doc.lines) {
+      const open = r3(Number(l.requestedQty) - Number(l.issuedQty || 0));
+      if (open <= 0) continue;
+      const q = want.size ? Math.min(open, want.get(S(l._id)) || 0) : open;
+      if (q > 0) toIssue.push({ line: l, quantity: r3(q) });
+    }
+    if (!toIssue.length) throw conflict(`Nothing is left to issue on ${doc.number}.`);
+
+    const { issueMaterial } = await ow();
+    const result = await issueMaterial({
+      workOrderId: doc.workOrder,
+      lines: toIssue.map(({ line, quantity }) => ({ component: line.component, item: line.item, quantity, remarks: `Against ${doc.number}` })),
+      direction: 'ISSUE', overrideReason, warehouse: warehouse || doc.warehouse, actor,
+    });
+    const issue = result?.materialIssue;
+    for (const { line, quantity } of toIssue) line.issuedQty = r3(Number(line.issuedQty || 0) + quantity);
+    if (issue?._id) { doc.issues.push(issue._id); if (issue.number) doc.issueNumbers.push(issue.number); }
+    doc.status = smrStatusFromLines(doc.lines);
+    await doc.save();
+    await recordAudit({ action: 'POST', module: 'inventory', entityType: 'StoreRequisition', entityId: doc._id, entityNumber: doc.number, actor, message: `Issued ${toIssue.map((t) => `${t.line.sku} ${t.quantity}`).join(', ')}${issue?.number ? ` on ${issue.number}` : ''}` });
+    announceAsync('StoreRequisition.issued', doc.toObject(), { actor });
+    return { requisition: doc, materialIssue: issue ? { _id: issue._id, number: issue.number } : null };
+  }, { busyMessage: 'This requisition is being issued right now — refresh in a moment.' });
+}
+
+/* ------------------------------------------------------------------------ *
+ * Shortage list
+ * ------------------------------------------------------------------------ */
+
+export async function shortageList({ search, onlyShort = true, limit = 60 } = {}) {
+  const f = { productionStage: { $nin: ACTIVE_STAGES_EXCLUDED }, status: { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED'] }, bom: { $exists: true, $ne: null }, 'components.0': { $exists: true } };
+  if (search) {
+    const rx = new RegExp(String(search).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    f.$or = [{ number: rx }, { salesOrderNumber: rx }];
+  }
+  const wos = await M('WorkOrder').find(f).sort({ requiredBy: 1, createdAt: 1 }).limit(Math.min(Number(limit) || 60, 200)).select('_id number salesOrderNumber requiredBy priority productionStage item').populate('item', 'sku name').lean();
+  const { materialCheck } = await ow();
+  const out = [];
+  const skipped = [];
+  for (const wo of wos) {
+    let check;
+    try { check = await materialCheck({ workOrderId: wo._id, persist: false }); } catch (err) { skipped.push({ workOrder: wo.number, reason: err.message }); continue; }
+    const rows = (check.rows || []).map((r) => ({
+      componentId: r.componentId, item: { _id: r.item?._id, sku: r.item?.sku, name: r.item?.name }, uom: r.uom,
+      requiredQty: r.requiredQty, issuedQty: r.netIssuedQty ?? r.issuedQty, freeQty: r.freeQty, onRequestQty: r.onRequestQty, shortageQty: r.shortageQty, leadTimeDays: r.leadTimeDays, preferredSupplier: r.preferredSupplier?.name,
+    })).filter((r) => !onlyShort || r.shortageQty > 0);
+    if (rows.length) out.push({ workOrder: { _id: wo._id, number: wo.number, salesOrderNumber: wo.salesOrderNumber, requiredBy: wo.requiredBy, priority: wo.priority, stage: wo.productionStage, item: wo.item }, rows, shortLines: rows.filter((r) => r.shortageQty > 0).length });
+  }
+  return { workOrders: out, totals: { workOrders: out.length, shortLines: out.reduce((s, w) => s + w.shortLines, 0) }, skipped };
+}
+
+/** Raises a PR for each work order's shortages. Safe to repeat: already-covered shortages raise nothing. */
+export async function raisePrsFromShortages({ workOrderIds = [], actor }) {
+  if (!Array.isArray(workOrderIds) || !workOrderIds.length) throw badRequest('Pick at least one work order.');
+  const { raiseRequisition } = await ow();
+  const results = [];
+  for (const id of [...new Set(workOrderIds.map(String))].slice(0, 50)) {
+    try {
+      const doc = await raiseRequisition({ workOrderId: id, actor });
+      results.push({ workOrder: id, ok: true, requisition: { _id: doc._id, number: doc.number, lines: doc.lines.length } });
+    } catch (err) {
+      results.push({ workOrder: id, ok: false, reason: err.message });
+    }
+  }
+  return { results, raised: results.filter((r) => r.ok).length };
+}
+
+export default { listRequisitions, getRequisition, createRequisition, submitRequisition, decideRequisition, cancelRequisition, issueAgainst, shortageList, raisePrsFromShortages, requestable, smrStatusFromLines };

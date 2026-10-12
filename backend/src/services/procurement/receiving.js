@@ -136,7 +136,15 @@ export async function openOrdersForGate({ supplier, search, limit = 50 } = {}) {
  * 2. Count → GRN (replaces the old gate-entry → GRN handoff)
  * ------------------------------------------------------------------------ */
 
-export async function receiveFromGateEntry({ id, warehouse, lines = [], actor }) {
+/* One receipt per gate entry at a time: two clicks used to create two GRNs for one truck. */
+export async function receiveFromGateEntry(args) {
+  const { withLock } = await import('../locks.js');
+  return withLock(`receive:gate:${args?.id}`, () => receiveFromGateEntryUnlocked(args), {
+    busyMessage: 'This gate entry is already being received — refresh in a moment.',
+  });
+}
+
+async function receiveFromGateEntryUnlocked({ id, warehouse, lines = [], actor }) {
   if (!isId(id)) throw notFound('Gate entry not found.');
   const GateEntry = M('GateEntry');
   const gate = await GateEntry.findById(id).lean();

@@ -111,7 +111,8 @@ export async function listMaterialQueue({
       /* The snapshot from the last check, unless the caller wants the truth. */
       let free = c.availableQty || 0;
       if (live && c.item?._id && wo.warehouseSource?._id) {
-        free = await availableQty(c.item._id, wo.warehouseSource._id);
+        /* availableQty returns { quantity, reserved, free }; comparing the object to a number was always false. */
+        free = (await availableQty(c.item._id, wo.warehouseSource._id)).free;
       }
       if (free < outstanding) shortLines += 1;
     }

@@ -136,6 +136,9 @@ const ProductDetail = lazy(() => import("./pages/masters/ProductDetail.jsx"));
 const FinishedGoodsRelease = lazy(
   () => import("./pages/store/FinishedGoodsRelease.jsx"),
 );
+const StoreRequisitions = lazy(() => import("./pages/store/StoreRequisitions.jsx"));
+const StoreRequisitionDetail = lazy(() => import("./pages/store/StoreRequisitionDetail.jsx"));
+const Shortages = lazy(() => import("./pages/store/Shortages.jsx"));
 const StoreMaterialQueue = lazy(
   () => import("./pages/store/StoreMaterialQueue.jsx"),
 );
@@ -509,6 +512,9 @@ function AppRoutes() {
                   leads to lives under workflow/ and is unchanged — what was
                   missing was a way for a storekeeper to find it. */}
               <Route path="inventory/issues" element={<StoreMaterialQueue />} />
+              <Route path="inventory/requisitions" element={<StoreRequisitions />} />
+              <Route path="inventory/requisitions/:id" element={<StoreRequisitionDetail />} />
+              <Route path="inventory/shortages" element={<Shortages />} />
               <Route
                 path="inventory/finished-goods"
                 element={<FinishedGoodsRelease />}

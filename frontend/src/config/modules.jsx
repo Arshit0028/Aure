@@ -396,6 +396,18 @@ export const MODULES = [
             perm: "inventory.read",
           },
           {
+            to: "/inventory/requisitions",
+            label: "Store requisitions",
+            icon: ClipboardList,
+            perm: ["inventory.read", "production.read"],
+          },
+          {
+            to: "/inventory/shortages",
+            label: "WO shortages",
+            icon: TriangleAlert,
+            perm: ["inventory.read", "purchase.read", "production.read"],
+          },
+          {
             to: "/inventory/finished-goods",
             label: "Finished goods",
             icon: ShieldCheck,

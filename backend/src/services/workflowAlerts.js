@@ -20,7 +20,7 @@ export const RULES = [
   { entityType: 'Grn', action: 'POST', event: 'Grn.posted' },
   { entityType: 'PurchaseOrder', action: 'CANCEL', event: 'PurchaseOrder.cancelled', severity: () => 'WARNING' },
   { entityType: 'Bom', action: 'CREATE', event: 'Bom.revised', doc: (d) => Boolean(d?.supersedes) },
-  { entityType: 'Ncr', action: 'CREATE', event: 'Ncr.raised', severity: () => 'WARNING' },
+  { entityType: 'Ncr', action: 'CREATE', event: 'Ncr.raised', severity: () => 'WARNING', priority: (d) => (d.severity === 'CRITICAL' ? 'URGENT' : 'HIGH') },
   { entityType: 'Shipment', action: 'POST', event: 'Shipment.dispatched', severity: () => 'SUCCESS' },
   { entityType: 'SalesInvoice', action: 'POST', event: 'SalesInvoice.posted', severity: () => 'SUCCESS' },
 ];
@@ -46,6 +46,7 @@ export async function alertFromAudit(audit) {
       actor: audit.actor && typeof audit.actor === 'object' ? audit.actor : { _id: audit.actor },
       message: audit.message,
       severity: rule.severity ? rule.severity(audit.message || '') : undefined,
+      priority: rule.priority ? rule.priority(doc) : undefined,
     });
   } catch (err) {
     logger.warn({ err, event: rule.event }, '[alerts] could not raise workflow alert');

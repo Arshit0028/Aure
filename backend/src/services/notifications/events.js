@@ -664,6 +664,22 @@ Object.assign(EVENTS, {
     action: () => ({ label: "Open invoices", path: `/sales/invoices` }),
   },
 
+  "StoreRequisition.toIssue": {
+    entityType: "StoreRequisition", inAppOnly: true,
+    subject: (d) => `${d.number} — material requested for ${d.workOrderNumber}${d.status === "PENDING_APPROVAL" ? " (awaiting approval)" : ""}`,
+    recipients: (d) => ({ to: d.status === "PENDING_APPROVAL" ? ["inventory.approve"] : ["inventory.post"], cc: [d.createdBy] }),
+    intro: (d) => `${(d.lines || []).length} line(s) requested against ${d.workOrderNumber}.`,
+    action: (d) => ({ label: "Open the requisition", path: `/inventory/requisitions/${d._id}` }),
+  },
+
+  "StoreRequisition.issued": {
+    entityType: "StoreRequisition", inAppOnly: true,
+    subject: (d) => `${d.number} — material issued${d.status === "COMPLETED" ? " in full" : " in part"} for ${d.workOrderNumber}`,
+    recipients: (d) => ({ to: [d.createdBy], cc: ["production.update"] }),
+    intro: (d) => `Issue slip(s): ${(d.issueNumbers || []).join(", ") || "—"}.`,
+    action: (d) => ({ label: "Open the requisition", path: `/inventory/requisitions/${d._id}` }),
+  },
+
   "Item.belowReorder": {
     entityType: "Item",
     subject: (d) => `${d.sku} is at or below its reorder level`,
