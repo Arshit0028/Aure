@@ -610,7 +610,7 @@ Object.assign(EVENTS, {
 
   "Grn.qcDecided": {
     entityType: "Grn", inAppOnly: true,
-    subject: (d, ctx) => `${d.number} — incoming QC done: ${ctx?.message || "decided"}`,
+    subject: (d) => `${d.number} — incoming QC done`,
     recipients: (d) => ({ to: ["inventory.post"], cc: ["purchase.read", d.createdBy] }),
     intro: (d, ctx) => ctx?.message || "Incoming inspection is complete. Accepted material can be posted to stock.",
     action: (d) => ({ label: "Open the GRN", path: `/purchase/grns/${d._id}` }),

@@ -288,3 +288,112 @@ Revising is refused once material has been issued; the existing "Change for this
 **Changing an attached drawing.** Only **Upload a new revision for approval** is offered. It becomes the next revision of the same package and attaches when approved.
 
 **Verified.** 132/132 unit tests and the frontend build. Live MongoDB: 11/11 checks covering manual BOM and design attach refused once attached, revision reason required, revision drafted from the attached BOM (same number, next version, customer tag, linked), one open revision at a time, editable, sent, approved and replacing the old version, and manual attach still allowed when nothing was uploaded. One check's own assertion was too strict about the version number. The system correctly drafted v3, because v1 and v2 already existed for that product.
+
+## 13. Enterprise round: live notifications, store requisitions, shortages → PR, procurement integrity, one PDF design
+
+This round started from the existing repository (no new ZIPs were attached). Everything below is committed on `claude/erp-audit-hardening-fizhkp`.
+
+### 13.1 Bugs found and fixed (each confirmed in code, then re-tested)
+
+| # | Area | What was wrong | Effect | Fix |
+|---|---|---|---|---|
+| 1 | Notifications | `announce()` called `.filter()` on the recipient result, which is `{to, cc, bcc}`. That threw. | **No in-app notification from approvals, BOM, work-order or QC events was ever written. Only the e-mails went out.** The local DB had 0 rows. | Recipients are `to` + `cc` known users, de-duplicated. |
+| 2 | Notifications | The model is registered as `SalesNotification`, but the plant-scope exemption listed only `Notification`. | Notifications were filtered by the selected plant, so a person could miss their own. | Added `SalesNotification` to the exemption. |
+| 3 | UI | `--surface-1` was used in 5 places and never defined. | The bell panel (your screenshot) and four other panels were transparent; page text showed through. | Defined it for light and dark themes. |
+| 4 | Finance | Profit by work order showed revenue as profit and **100% margin** when no cost was booked yet. | A misleading figure. | "No cost booked yet". Totals count only work orders with booked cost. A planned loss shows in red. |
+| 5 | Store | Stock ledger enum lacked `MRO_ISSUE`, `GATE_PASS_OUT`, `GATE_PASS_IN`. | **MRO issues and RGP/NRGP gate passes could never post stock** (validation error). | Added the values. Additive; no existing row changes. Re-tested live: MRO −2, RGP −3 then +3 on return. |
+| 6 | Store | `issueMaterial` used an undefined `session` when auto-picking the issuing store. | A crash on exactly that path. | Fixed. |
+| 7 | Store | Store queue "live" mode compared an object with a number. | Never showed a shortage. | Uses `.free`. |
+| 8 | Material check | Every requisition line counted as "on request" forever, even after receipt. | Received stock counted twice, the shortage read low, and a new PR could not be raised. | On request = requested − received through its POs. |
+| 9 | Purchase | Cancelling a PO never returned its quantity to the requisition. | Re-ordering was refused as "already ordered". | Cancel is one transaction: PO cancelled, quantity released, and a repeat cancel is refused. |
+| 10 | Purchase | Generic `POST /purchase/orders` with a requisition accepted a **DRAFT** PR, ordered its full shortage again and left the PR untouched. | Duplicate POs; ordering without PR approval. | Routed through the requisition-aware path (approved PR, capped at the outstanding quantity, quantity rolled onto the PR). |
+| 11 | Purchase | Requisition → PO was check-then-create without a transaction. | Two buyers could order the same remainder. | One transaction (the second conflicts, retries and is refused). Verified: 2 parallel → 1 PO. |
+| 12 | Purchase | GRN post re-checked over-receipt only outside its transaction. | Two GRNs on one PO could both pass. | Re-checked inside the transaction. Verified: 2 parallel posts → 1 posted. |
+| 13 | Purchase | PR approval used `grandTotal`, which requisitions do not have. | Value-banded approval policies always saw ₹0. | Uses `estimatedValue`, which is now computed on create/edit. |
+| 14 | Purchase | Generic PATCH could edit approved PRs, posted GRNs and posted vendor bills (totals, outstanding). | Ledger and approval trail could be bypassed. | Drafts only. A posted GRN is locked. |
+| 15 | Purchase | The same supplier invoice could be booked twice. | Double payment risk. | Refused, ignoring case and spaces. |
+| 16 | MRP | "In QC" queried fields that don't exist. | Always 0. | Read from GRNs with QC pending and moved out of "on order" (no double count). |
+| 17 | Authz | `GET material-check?refresh=true` wrote data under read permission. | A read-only user could write. | Persists only for store users, like the POST route. |
+| 18 | Concurrency | Raise-requisition, receive-from-gate and material issue had no serialisation. | Duplicate PRs, two GRNs for one truck, lost issued quantities. | Cross-process named locks (`locks` collection with TTL). Verified: 3 parallel "Raise PR" → 1 PR; 2 parallel receives → 1 GRN. |
+| 19 | Purchase | Manual PR double-submit created two PRs. | Duplicates. | Same person, same items and quantities within 2 minutes → refused, naming the first PR. |
+| 20 | Realtime | After-commit hooks could fire for a transaction attempt that was retried. | Possible stale events. | Attempts are numbered; only the committed one fires. |
+
+### 13.2 New features
+
+**Live notifications and updates (Socket.IO)**
+- The handshake uses the same JWT checks as the API: signature, type, active user, password not changed since.
+- Each socket joins its own user room plus one room per module the person can **read**.
+- The socket is closed at token expiry. The client reconnects with backoff and on token refresh, and re-reads once after a reconnect.
+- Change events carry only type, id, number and action. Screens re-read through the API, so permissions and plant scope still apply. Verified: a sales user received nothing from a quality change.
+- Notifications have:
+  - priority: Urgent / High / Normal, from severity, or set by the event (a CRITICAL NCR is Urgent);
+  - **one unread row per person per event and record**, enforced by a unique partial index, with a repeat count shown as "×N". Verified: 8 identical events, 5 of them sent at once → 1 row, ×8;
+  - a new row after the old one is read;
+  - live push and history paging.
+- Bell: live/polling status, priority badges, repeat counts, timestamps, "See all". It polls every 5 minutes as a safety net while live and every minute when not.
+- New **Notifications** page with All/Unread, priority, desk and search filters and paging.
+- New alerts, raised after commit from the audit trail:
+  - GRN received (to QC), QC decided, GRN posted;
+  - PO cancelled;
+  - BOM revision drafted;
+  - NCR raised;
+  - dispatch;
+  - tax invoice posted;
+  - store requisition to issue / issued.
+- Requisition, RFQ, PO and WO-shortage events, which were e-mail only, now also reach the bell.
+- Live refresh on the dashboard, approvals, every generic list page, plant flow, store queue, requisitions, shortages and the store requisition pages. **A refresh waits while the person is typing in a field**, so unsaved input is never overwritten.
+
+**Store Material Requisition (SMR)**: *Store › Store requisitions*
+- Production requests material against a work order's **approved BOM**. Lines must be BOM lines.
+- Asking for more than the BOM still needs (required − issued − already open on other SMRs) needs a written reason.
+- Free stock is recorded at the time of the request.
+- Approval goes through the approval engine (module inventory). With no policy it is approved on submit, as for other documents. Self-approval is refused.
+- Issue goes through the normal work-order issue (FIFO, ledger, issued quantities). The SMR lists its issue slips and each slip names its SMR. A second issue click issues nothing.
+- Cancel requires a reason. There is a print PDF.
+
+**WO shortage list → PR**: *Store › WO shortages*
+- Every open work order with an approved BOM, per line: required, issued, free stock, on request, short, lead time and preferred supplier.
+- Tick work orders, then **Raise PR**. This is safe to repeat: a shortage already on request raises nothing.
+- The PR carries the WO, BOM version, sales order and quantities.
+
+**Manual POs** still work as before through the generic create, with no requisition.
+
+**Documents in one design.** The quotation's palette, Poppins headings, tri-colour rule, navy table band, totals band, signature lines and "page x / y" now cover:
+- the existing gate pass and dispatch note;
+- **new** PDFs for the purchase requisition, work order, GRN, vendor bill and store requisition (`/api/print/...`, read permission of the owning module), with Print buttons on their pages;
+- the tax invoice and PO/proforma, moved from slate greys to the palette (layout unchanged).
+
+E-mailed attachments use the same renderer as the printed copy.
+
+### 13.3 Business-logic proposals (not implemented; need your approval)
+1. **Vendor bill must match the PO/GRN** (three-way match) before posting, and posting should update the PO's billed quantity. Today a bill can post without a match.
+2. **Cap a WO-shortage PR line** at the shortage unless a reason is given. Today the store can type a larger quantity.
+3. **Self-approval block on PO decisions**, as already done for PRs and SMRs.
+4. **Plant documents profile is required to print.** This is existing behaviour: a plant without a profile cannot print any document. Set one up under *Setup › Plant documents* for every plant before go-live.
+5. **SO/WO numbering by financial year.** Same as the earlier note: only tax invoices follow the FY today.
+6. Earlier open items are still open: GATE role, removing committed `.local-uploads` PDFs, running `npm run setup:engineering-approvals -- --apply`.
+
+### 13.4 Verification (what was actually run)
+- **Unit tests:** 141/141 (`npm test`, 9 new). **Frontend build:** passes.
+- **Live API on MongoDB 7 (replica set)** with the local test data:
+  - **Socket:** bad and missing tokens refused; per-module rooms; the bell went 5 → 6 items without a reload (browser test).
+  - **Procure-to-pay:**
+    - manual PR (double submit refused) → submit;
+    - PO via the generic endpoint (duplicate refused) → cancel (PR released, repeat cancel refused) → 2 parallel re-orders → 1 PO → submit/approve;
+    - gate entry → 2 parallel receives → 1 GRN → QC partial → 2 parallel posts → 1 posted (2 ledger rows) → edit after posting refused;
+    - vendor bill → duplicate supplier invoice refused.
+  - **SMR:** engineering-stage WO refused, over-BOM without reason refused → create → submit → issue (MI slip) → second issue refused.
+  - **Shortages:** a 3,800-short line → 3 parallel "Raise PR" → exactly 1 PR.
+  - **Store:** MRO post −2 (repeat post does not move stock); RGP −3, return +3.
+  - **PDFs:** all 5 new documents and the PO rendered and checked visually; a sample tax invoice rendered through the real renderer.
+- **Browser screenshots** at desktop and phone width: bell, notifications page, store requisitions, shortages, requisition detail. No console errors.
+- **Not verified here:** e-mail delivery (no SMTP), and the full sales → production → dispatch → invoice chain re-run in this round. That chain was verified in earlier rounds and its code was not changed here, apart from the notification hooks.
+
+### 13.5 Deployment
+1. `npm install` in `backend/` (adds `socket.io`) and in `frontend/` (adds `socket.io-client`).
+2. No destructive migration. Indexes are created automatically on start:
+   - the unique partial index `one_unread_per_event` on notifications (existing rows have no key and are not indexed);
+   - the `locks` collection with its TTL.
+3. **Behind a reverse proxy, forward WebSockets on `/socket.io`** (nginx: `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`). The Vite dev proxy already does this. `CLIENT_ORIGIN` must list the frontend origin(s).
+4. If the socket cannot connect, everything still works: the bell polls every minute and screens refresh when you act on them.
+5. Optional: give the store team `inventory.approve` to approve SMRs, or add an approval policy for module *inventory*, document *StoreRequisition*.
