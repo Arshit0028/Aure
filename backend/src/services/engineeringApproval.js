@@ -90,6 +90,32 @@ export async function sendBomForWorkOrder({ bomId, workOrderId, actor }) {
   return { bom: { _id: bom._id, number: bom.number, code: bom.code, version: bom.version, status: bom.status }, approvalRequired };
 }
 
+/**
+ * A revision of the BOM attached to this work order: drafted from it (same
+ * number, next version), tagged and linked to the work order, left as a draft
+ * to edit. "Send for approval" then works as for any uploaded BOM.
+ */
+export async function reviseBomForWorkOrder({ workOrderId, changeReason, actor }) {
+  const wo = await M('WorkOrder').findById(workOrderId).select('number bom pendingBom salesOrder components').lean();
+  if (!wo) throw notFound('Work order not found');
+  if (!wo.bom) throw conflict(`${wo.number} has no BOM attached yet — there is nothing to revise.`);
+  if (wo.pendingBom) throw conflict(`${wo.number} already has a BOM revision in progress. Finish or send that one first.`);
+  if ((wo.components || []).some((c) => Number(c.issuedQty || 0) > 0)) {
+    throw conflict(`Material has already been issued against ${wo.number}. Use "Change for this order" on the BOM panel instead — a new version cannot replace a BOM that material was issued against.`);
+  }
+  const { createRevision } = await import('./bomRevision.js');
+  const revision = await createRevision({ bom: wo.bom, changeReason, actor });
+  const source = await M('Bom').findById(wo.bom).select('customer customerName customerCode salesOrder salesOrderNumber').lean();
+  const tag = source?.customerName ? source : await customerTag(wo.salesOrder);
+  await M('Bom').updateOne({ _id: revision._id }, {
+    $set: { customer: tag.customer, customerName: tag.customerName, customerCode: tag.customerCode, salesOrder: tag.salesOrder, salesOrderNumber: tag.salesOrderNumber },
+    $addToSet: { forWorkOrders: wo._id },
+  });
+  await M('WorkOrder').updateOne({ _id: wo._id }, { $set: { pendingBom: revision._id } });
+  await recordAudit({ action: 'CREATE', module: 'production', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `BOM revision v${revision.version} drafted — ${String(changeReason || '').trim()}` });
+  return { _id: revision._id, number: revision.number, code: revision.code, version: revision.version, status: revision.status };
+}
+
 /** "Send for approval" on the work order, for a BOM that is still a draft or was rejected. */
 export async function resendPendingBom({ workOrderId, actor }) {
   const wo = await M('WorkOrder').findById(workOrderId).select('pendingBom').lean();
@@ -203,4 +229,4 @@ export async function afterApproval({ entityType, entityId, actor }) {
   return [];
 }
 
-export default { customerTag, sendBomForWorkOrder, resendPendingBom, afterBomApproved, sendDesignForWorkOrder, afterDesignApproved, afterApproval };
+export default { customerTag, sendBomForWorkOrder, reviseBomForWorkOrder, resendPendingBom, afterBomApproved, sendDesignForWorkOrder, afterDesignApproved, afterApproval };

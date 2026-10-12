@@ -669,9 +669,22 @@ export async function attachEngineering({
   designRevisionId,
   drawings,
   actor,
+  manual = false,
 }) {
   const wo = await WorkOrder.findById(workOrderId);
   if (!wo) throw notFound("Work order not found");
+  /*
+   * Picking an approved BOM / design by hand is only for a work order that has
+   * none: once one was uploaded from the order or attached, changes go through
+   * a revision of it (which is approved and then attaches itself). The
+   * automatic attach after approval calls this without `manual`.
+   */
+  if (manual && bomId && (wo.bom || wo.pendingBom)) {
+    throw conflict(`${wo.number} already has a BOM${wo.pendingBom && !wo.bom ? " waiting for approval" : ""}. Change it by creating a revision, not by attaching another BOM.`);
+  }
+  if (manual && (designPackageId || designRevisionId) && (wo.designRevision || wo.pendingDesignRevision)) {
+    throw conflict(`${wo.number} already has a drawing${wo.pendingDesignRevision && !wo.designRevision ? " waiting for approval" : ""}. Upload a new revision of it instead of attaching another design.`);
+  }
   if (["RELEASED", "COMPLETED", "CLOSED", "CANCELLED"].includes(wo.status)) {
     throw conflict(
       `A ${wo.status.toLowerCase()} work order cannot have its engineering changed. Raise a new one.`,

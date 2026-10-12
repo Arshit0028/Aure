@@ -271,3 +271,20 @@ Copilot (`POST /api/ai/ask`, the Copilot screen) now answers questions such as *
 **Migration**
 - New optional fields only.
 - Run the setup script once if you want the approver change on your existing database.
+
+## 12. Follow-up: after a BOM / drawing is attached, changes go through a revision only (requested change)
+
+**Picking a BOM or design by hand.** "Attach an approved BOM" and the design-package picker show **only when nothing was uploaded or attached** to the work order. The server enforces it too: a manual attach on a work order that already has one (attached or waiting for approval) is refused with 409.
+
+**Changing an attached BOM: Create revision on the BOM card**
+1. You give a reason (8+ characters).
+2. The system drafts the next version of the same BOM number, keeps the customer tag and links it to the work order.
+3. It opens the draft in the BOM editor.
+4. You send it for approval from the work order.
+5. Once approved, it **replaces** the old version on the work order. Until then, the work order keeps running on the old one.
+
+Revising is refused once material has been issued; the existing "Change for this order" path covers that case.
+
+**Changing an attached drawing.** Only **Upload a new revision for approval** is offered. It becomes the next revision of the same package and attaches when approved.
+
+**Verified.** 132/132 unit tests and the frontend build. Live MongoDB: 11/11 checks covering manual BOM and design attach refused once attached, revision reason required, revision drafted from the attached BOM (same number, next version, customer tag, linked), one open revision at a time, editable, sent, approved and replacing the old version, and manual attach still allowed when nothing was uploaded. One check's own assertion was too strict about the version number. The system correctly drafted v3, because v1 and v2 already existed for that product.

@@ -255,6 +255,7 @@ router.patch(
       designRevisionId: req.body.designRevisionId,
       drawings: req.body.drawings,
       actor: req.user,
+      manual: true,
     });
     ok(res, out);
   }),
@@ -269,6 +270,19 @@ router.post(
   attachBomGuard,
   asyncHandler(async (req, res) => {
     ok(res, await ea.resendPendingBom({ workOrderId: req.params.id, actor: req.user }));
+  }),
+);
+
+/*
+ * Change the attached BOM: the next version is drafted from it, linked to this
+ * work order, and opened for editing. Sent for approval like any BOM; once
+ * approved it replaces the current version on the work order.
+ */
+router.post(
+  "/work-orders/:id/bom/revise",
+  attachBomGuard,
+  asyncHandler(async (req, res) => {
+    created(res, await ea.reviseBomForWorkOrder({ workOrderId: req.params.id, changeReason: req.body?.changeReason, actor: req.user }));
   }),
 );
 

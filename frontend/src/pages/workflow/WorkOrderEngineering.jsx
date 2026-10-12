@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   Layers,
   PencilRuler,
@@ -66,6 +66,7 @@ export default function WorkOrderEngineering() {
   const [busy, setBusy] = useState(false);
 
   const toast = useToast();
+  const navigate = useNavigate();
   const { can } = useAuth();
   const mayEdit = can(
     "production.update",
@@ -130,6 +131,25 @@ export default function WorkOrderEngineering() {
       reload();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || err.message || "Could not send the BOM");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /* Changing an attached BOM = drafting its next version, editing it, sending it for approval. */
+  const reviseBom = async () => {
+    const changeReason = window.prompt("What needs to change in this BOM, and why? (at least 8 characters — the approver reads it)");
+    if (changeReason === null) return;
+    if (changeReason.trim().length < 8) return toast.error("Give a reason of at least 8 characters.");
+    setBusy(true);
+    try {
+      const res = await api.post(`/workflow/work-orders/${id}/bom/revise`, { changeReason });
+      const rev = res.data?.data;
+      toast.success(`Revision v${rev?.version} drafted — edit it, then send it for approval`);
+      if (rev?._id) navigate(`/production/boms/${rev._id}/edit`);
+      else reload();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || err.message || "Could not create the revision");
     } finally {
       setBusy(false);
     }
@@ -290,9 +310,18 @@ export default function WorkOrderEngineering() {
             {!mayAttachBom && !bomAttached && !alreadyMoved && !pendingBom && (
               <div className="s-nudge">Production attaches the BOM for this work order.</div>
             )}
+            {mayAttachBom && bomAttached && !pendingBom && issue.started === 0 && (
+              <div className="field-row" style={{ marginBottom: 10 }}>
+                <button className="btn btn-sm" disabled={busy} onClick={reviseBom}>Create revision</button>
+                <span className="hint" style={{ alignSelf: "center" }}>
+                  Drafts v{(wo.bomVersion || wo.bom?.version || 0) + 1} from this BOM for editing; once approved it replaces v{wo.bomVersion || wo.bom?.version} here.
+                </span>
+              </div>
+            )}
             {mayAttachBom &&
               !alreadyMoved &&
               !pendingBom &&
+              !bomAttached &&
               (loadingOptions ? (
                 <Skeleton height={64} />
               ) : boms.length === 0 ? (
@@ -422,6 +451,7 @@ export default function WorkOrderEngineering() {
               !alreadyMoved &&
               designNeeded &&
               !pendingRev &&
+              !designAttached &&
               (loadingOptions ? (
                 <Skeleton height={64} />
               ) : designs.length === 0 ? (
