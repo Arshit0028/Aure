@@ -39,6 +39,7 @@ import "../styles/costing.css";
 import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
+import PrintButton from "../components/PrintButton.jsx";
 
 export default function WorkOrderDetail() {
   const { id } = useParams();
@@ -234,6 +235,7 @@ export default function WorkOrderDetail() {
           <>
             <StatusPill value={wo.priority} />
             <StatusPill value={wo.status} />
+            <PrintButton path={`work-orders/${wo._id}`} />
             {wo.status === "DRAFT" && can("production.create") && (
               <button
                 className="btn btn-signal"

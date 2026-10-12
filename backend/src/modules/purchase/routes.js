@@ -95,7 +95,7 @@ router.use('/supplier-quotations', crudRouter({
  * again and leave the requisition untouched — so the same requirement could
  * be ordered twice. A manual PO (no requisition) still uses the generic create.
  */
-router.post('/orders', guard('purchase.create', { label: 'PO against requisition' }), asyncHandler(async (req, res, next) => {
+router.post('/orders', authenticate, guard('purchase.create', { label: 'PO against requisition' }), asyncHandler(async (req, res, next) => {
   if (!req.body?.materialRequest) return next();
   const po = await createPurchaseOrder({
     requisitionId: req.body.materialRequest,

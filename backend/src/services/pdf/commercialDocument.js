@@ -65,12 +65,12 @@ function tableHead(doc, lh, cols, x, y) {
 function party(doc, lh, x, y, w, p) {
   doc.font(FONT.BOLD).fontSize(6.5).fillColor(lh.settings.accentColor)
     .text(String(p.heading || '').toUpperCase(), x + 6, y + 5, { width: w - 12, characterSpacing: 0.4 });
-  doc.font(FONT.BOLD).fontSize(8.5).fillColor('#0F172A').text(p.name || '—', x + 6, doc.y + 2, { width: w - 12 });
-  doc.font(FONT.REG).fontSize(7.5).fillColor('#334155');
+  doc.font(FONT.BOLD).fontSize(8.5).fillColor('#0E2557').text(p.name || '—', x + 6, doc.y + 2, { width: w - 12 });
+  doc.font(FONT.REG).fontSize(7.5).fillColor('#3A4250');
   for (const l of p.lines || []) if (l) doc.text(l, { width: w - 12 });
   const reg = [p.gstin && `GSTIN: ${p.gstin}`, p.stateCode && `State code: ${p.stateCode}`].filter(Boolean).join('   ');
-  if (reg) doc.font(FONT.BOLD).fontSize(7.5).fillColor('#0F172A').text(reg, { width: w - 12 });
-  if (p.contact) doc.font(FONT.REG).fontSize(7.2).fillColor('#475569').text(p.contact, { width: w - 12 });
+  if (reg) doc.font(FONT.BOLD).fontSize(7.5).fillColor('#0E2557').text(reg, { width: w - 12 });
+  if (p.contact) doc.font(FONT.REG).fontSize(7.2).fillColor('#3A4250').text(p.contact, { width: w - 12 });
   return doc.y + 5;
 }
 
@@ -118,7 +118,7 @@ export async function renderCommercialDocument(lh, spec) {
     const top = y;
     const bottoms = parties.map((p, i) => party(doc, lh, x + i * pw, top, pw, p));
     const bottom = Math.max(...bottoms);
-    parties.forEach((_, i) => doc.save().rect(x + i * pw, top, pw, bottom - top).lineWidth(0.5).strokeColor('#E2E8F0').stroke().restore());
+    parties.forEach((_, i) => doc.save().rect(x + i * pw, top, pw, bottom - top).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore());
     y = bottom + 8;
   }
 
@@ -135,7 +135,7 @@ export async function renderCommercialDocument(lh, spec) {
     if (y + rowH > bottomLimit(doc) - 10) {
       doc.addPage();
       y = header();
-      doc.font(FONT.REG).fontSize(7).fillColor('#64748B').text(`${spec.number || ''} — continued`, x, y, { width: w });
+      doc.font(FONT.REG).fontSize(7).fillColor('#8A93A3').text(`${spec.number || ''} — continued`, x, y, { width: w });
       y = tableHead(doc, lh, cols, x, doc.y + 3);
     }
     if (idx % 2) doc.save().rect(x, y, w, rowH).fill(PALETTE.light).restore();
@@ -152,13 +152,13 @@ export async function renderCommercialDocument(lh, spec) {
     };
     for (const c of cols) {
       if (c.key === 'description') {
-        doc.font(FONT.BOLD).fontSize(7.4).fillColor('#0F172A').text(l.description || '—', x + c.x + 3, y + 4, { width: descW });
-        if (extra) doc.font(FONT.REG).fontSize(6.4).fillColor('#64748B').text(extra, { width: descW });
+        doc.font(FONT.BOLD).fontSize(7.4).fillColor('#0E2557').text(l.description || '—', x + c.x + 3, y + 4, { width: descW });
+        if (extra) doc.font(FONT.REG).fontSize(6.4).fillColor('#8A93A3').text(extra, { width: descW });
       } else {
-        doc.font(FONT.REG).fontSize(7.4).fillColor('#0F172A').text(cells[c.key], x + c.x + 3, y + 4, { width: c.w - 6, align: c.align, lineBreak: false });
+        doc.font(FONT.REG).fontSize(7.4).fillColor('#0E2557').text(cells[c.key], x + c.x + 3, y + 4, { width: c.w - 6, align: c.align, lineBreak: false });
       }
     }
-    doc.save().moveTo(x, y + rowH).lineTo(x + w, y + rowH).lineWidth(0.4).strokeColor('#E2E8F0').stroke().restore();
+    doc.save().moveTo(x, y + rowH).lineTo(x + w, y + rowH).lineWidth(0.4).strokeColor('#E3E8EF').stroke().restore();
     y += rowH;
   });
 
@@ -170,7 +170,7 @@ export async function renderCommercialDocument(lh, spec) {
   y += 6;
   const wordsTop = y;
   for (const [label, amount] of rows) {
-    doc.font(FONT.REG).fontSize(7.8).fillColor('#334155').text(label, tx, y, { width: 110 });
+    doc.font(FONT.REG).fontSize(7.8).fillColor('#3A4250').text(label, tx, y, { width: 110 });
     doc.text(money(amount), tx + 110, y, { width: tw - 110, align: 'right' });
     y += 13;
   }
@@ -179,8 +179,8 @@ export async function renderCommercialDocument(lh, spec) {
   doc.font(FONT.BOLD).fontSize(9).fillColor('#FFFFFF').text('Grand total', tx + 6, y + 5.5, { width: 100 });
   doc.text(money(spec.grandTotal), tx + 100, y + 5.5, { width: tw - 106, align: 'right' });
   y += 26;
-  doc.font(FONT.REG).fontSize(6.5).fillColor('#64748B').text('AMOUNT IN WORDS', x, wordsTop, { width: w - tw - 16 });
-  doc.font(FONT.BOLD).fontSize(8).fillColor('#0F172A').text(wordsFor(spec.grandTotal, spec.currency), x, doc.y + 1, { width: w - tw - 16 });
+  doc.font(FONT.REG).fontSize(6.5).fillColor('#8A93A3').text('AMOUNT IN WORDS', x, wordsTop, { width: w - tw - 16 });
+  doc.font(FONT.BOLD).fontSize(8).fillColor('#0E2557').text(wordsFor(spec.grandTotal, spec.currency), x, doc.y + 1, { width: w - tw - 16 });
   y = Math.max(y, doc.y + 8);
 
   /* Notes */
@@ -188,7 +188,7 @@ export async function renderCommercialDocument(lh, spec) {
     const h = doc.font(FONT.REG).fontSize(7.4).heightOfString(spec.notes, { width: w });
     if (y + h + 14 > bottomLimit(doc)) { doc.addPage(); y = header(); }
     doc.font(FONT.BOLD).fontSize(8).fillColor(lh.settings.accentColor).text('Notes', x, y, { width: w });
-    doc.font(FONT.REG).fontSize(7.4).fillColor('#334155').text(spec.notes, x, doc.y + 2, { width: w });
+    doc.font(FONT.REG).fontSize(7.4).fillColor('#3A4250').text(spec.notes, x, doc.y + 2, { width: w });
     y = doc.y + 8;
   }
 
@@ -208,23 +208,23 @@ export async function renderCommercialDocument(lh, spec) {
       ['Account no.', b.accountNumber], ['IFSC', b.ifsc], ['SWIFT', b.swift],
     ].forEach(([k, v]) => {
       if (!v) return;
-      doc.font(FONT.REG).fontSize(7.4).fillColor('#64748B').text(`${k}: `, x + 6, doc.y + 1, { continued: true, width: bw - 12 });
-      doc.font(FONT.BOLD).fillColor('#0F172A').text(v);
+      doc.font(FONT.REG).fontSize(7.4).fillColor('#8A93A3').text(`${k}: `, x + 6, doc.y + 1, { continued: true, width: bw - 12 });
+      doc.font(FONT.BOLD).fillColor('#0E2557').text(v);
     });
   }
   const sx = x + bw;
   const sw = w - bw;
   const sig = spec.signatory || {};
-  doc.font(FONT.BOLD).fontSize(7.8).fillColor('#0F172A').text(`For ${sig.forName || lh.company.legalName}`, sx + 6, top + 5, { width: sw - 12, align: 'right' });
+  doc.font(FONT.BOLD).fontSize(7.8).fillColor('#0E2557').text(`For ${sig.forName || lh.company.legalName}`, sx + 6, top + 5, { width: sw - 12, align: 'right' });
   if (lh.settings.showSignature !== false && lh.signature) {
     try { doc.image(lh.signature, sx + sw - 116, top + 20, { fit: [110, 36] }); } catch { /* never cost the document */ }
   }
-  doc.font(FONT.BOLD).fontSize(7.4).fillColor('#0F172A')
+  doc.font(FONT.BOLD).fontSize(7.4).fillColor('#0E2557')
     .text(sig.name || lh.company.signatoryName || 'Authorised signatory', sx + 6, top + bandH - 22, { width: sw - 12, align: 'right' });
-  doc.font(FONT.REG).fontSize(6.8).fillColor('#64748B')
+  doc.font(FONT.REG).fontSize(6.8).fillColor('#8A93A3')
     .text(sig.designation || lh.company.signatoryDesignation || 'Authorised signatory', sx + 6, doc.y, { width: sw - 12, align: 'right' });
   const bottom = Math.max(doc.y + 5, top + bandH);
-  doc.save().rect(x, top, bw, bottom - top).rect(sx, top, sw, bottom - top).lineWidth(0.5).strokeColor('#E2E8F0').stroke().restore();
+  doc.save().rect(x, top, bw, bottom - top).rect(sx, top, sw, bottom - top).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
 
   if (spec.watermark) watermark(doc, spec.watermark);
   finalise(doc, lh, { documentNumber: spec.number });

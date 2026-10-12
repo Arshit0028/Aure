@@ -5,6 +5,7 @@ import { useResource } from "../../api/hooks.js";
 import { post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, StatusPill, Skeleton, Modal, Field, TextArea, fmtDate, fmtDateTime } from "../../components/primitives.jsx";
+import PrintButton from "../../components/PrintButton.jsx";
 
 /** One store requisition: lines with requested / issued / free now, and the actions its state allows. */
 export default function StoreRequisitionDetail() {
@@ -30,6 +31,7 @@ export default function StoreRequisitionDetail() {
         subtitle={<>For <Link to={`/workflow/work-orders/${r.workOrder}/material`}>{r.workOrderNumber}</Link>{r.salesOrderNumber ? ` · ${r.salesOrderNumber}` : ""} · raised by {r.createdBy?.name || "—"} on {fmtDate(r.date)}</>}
         actions={<div className="btn-row">
           <StatusPill value={r.status} />
+          <PrintButton path={`store-requisitions/${id}`} />
           {["DRAFT", "REJECTED"].includes(r.status) && can("production.create", "inventory.create") && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => post(`/store/requisitions/${id}/submit`, {}, { notify: "Requisition submitted" }))}><Send size={14} /> Submit</button>}
           {r.status === "PENDING_APPROVAL" && can("inventory.approve") && !mine && <>
             <button className="btn btn-primary" disabled={busy} onClick={() => act(() => post(`/store/requisitions/${id}/decision`, { action: "APPROVE" }, { notify: "Approved" }))}><Check size={14} /> Approve</button>

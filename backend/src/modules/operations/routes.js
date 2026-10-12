@@ -9,6 +9,11 @@ import * as dispatch from '../../services/dispatchFlow.js';
  *   GET  /api/dispatch/work-orders/:id         its shipment, if dispatched
  *   GET  /api/print/shipments/:id              dispatch note PDF
  *   GET  /api/print/gate-passes/:id            RGP / NRGP PDF
+ *   GET  /api/print/requisitions/:id           purchase requisition (PR)
+ *   GET  /api/print/work-orders/:id            work order
+ *   GET  /api/print/grns/:id                   goods receipt note
+ *   GET  /api/print/vendor-bills/:id           vendor bill
+ *   GET  /api/print/store-requisitions/:id     store material requisition
  */
 export function installOperations(app, { authenticate, requirePermission }) {
   const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
@@ -44,6 +49,13 @@ export function installOperations(app, { authenticate, requirePermission }) {
   p.use(authenticate);
   p.get('/shipments/:id', requirePermission('dispatch.read', 'production.read', 'sales.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderDispatchNotePdf(req.params.id), req.query.download !== '1')));
   p.get('/gate-passes/:id', requirePermission('inventory.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderGatePassPdf(req.params.id), req.query.download !== '1')));
+  /* Internal documents in the quotation's layout (pdf/internalDocuments.js). */
+  const internal = (type, ...perms) => [requirePermission(...perms), run(async (req, res) => pdf(res, await (await import('../../services/pdf/internalDocuments.js')).renderInternal(type, req.params.id), req.query.download !== '1'))];
+  p.get('/requisitions/:id', ...internal('MaterialRequest', 'purchase.read', 'inventory.read'));
+  p.get('/work-orders/:id', ...internal('WorkOrder', 'production.read', 'inventory.read'));
+  p.get('/grns/:id', ...internal('Grn', 'purchase.read', 'inventory.read'));
+  p.get('/vendor-bills/:id', ...internal('VendorBill', 'purchase.read', 'accounts.read'));
+  p.get('/store-requisitions/:id', ...internal('StoreRequisition', 'inventory.read', 'production.read'));
   p.use(err('print'));
   app.use('/api/print', p);
 }

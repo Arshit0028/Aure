@@ -26,6 +26,7 @@ import {
 import { ApprovalPanel } from "../../components/ApprovalPanel.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
+import PrintButton from "../../components/PrintButton.jsx";
 
 /**
  * The buyer's screen.
@@ -171,6 +172,7 @@ export default function RequisitionDetail() {
         actions={
           <>
             <StatusPill value={mr.status} />
+            <PrintButton path={`requisitions/${id}`} />
             {isDraft && maySubmit && (
               <button
                 className="btn btn-signal"

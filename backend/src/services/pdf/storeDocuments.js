@@ -8,47 +8,7 @@ import { loadPlantLetterhead } from '../plantDocuments.js';
  */
 const M = (n) => mongoose.models[n];
 
-function kv(doc, x, y, w, pairs, cols = 3) {
-  const cw = w / cols; let row = 0; let maxY = y;
-  pairs.filter(([, v]) => v != null && v !== '').forEach(([k, val], i) => {
-    const cx = x + (i % cols) * cw; const cy = y + Math.floor(i / cols) * 26; row = Math.floor(i / cols);
-    doc.font(FONT.REG).fontSize(6.4).fillColor(PALETTE.muted).text(String(k).toUpperCase(), cx, cy, { width: cw - 8, characterSpacing: 0.8 });
-    doc.font(FONT.BOLD).fontSize(8.4).fillColor(PALETTE.text).text(String(val), cx, cy + 9, { width: cw - 8, lineBreak: false, ellipsis: true });
-    maxY = Math.max(maxY, cy + 24);
-  });
-  void row; return maxY + 4;
-}
-
-function table(doc, x, y, w, columns, rows, { onNewPage } = {}) {
-  const head = () => {
-    doc.save().roundedRect(x, y, w, 20, 3).fill(PALETTE.navy).restore();
-    let cx = x;
-    for (const c of columns) { doc.font(FONT.HEAD).fontSize(7).fillColor('#FFFFFF').text(c.label.toUpperCase(), cx + 6, y + 6.5, { width: c.w - 12, align: c.align || 'left', characterSpacing: 0.6 }); cx += c.w; }
-    y += 20;
-  };
-  head();
-  rows.forEach((r, i) => {
-    const h = Math.max(18, ...columns.map((c) => doc.font(FONT.REG).fontSize(7.6).heightOfString(String(r[c.key] ?? ''), { width: c.w - 12 }) + 9));
-    if (y + h > bottomLimit(doc) - 40) { doc.addPage(); y = onNewPage(); head(); }
-    if (i % 2) doc.save().rect(x, y, w, h).fill(PALETTE.light).restore();
-    let cx = x;
-    for (const c of columns) { doc.font(c.bold ? FONT.BOLD : FONT.REG).fontSize(7.6).fillColor(PALETTE.text).text(String(r[c.key] ?? ''), cx + 6, y + 5, { width: c.w - 12, align: c.align || 'left' }); cx += c.w; }
-    doc.save().moveTo(x, y + h).lineTo(x + w, y + h).lineWidth(0.4).strokeColor(PALETTE.line).stroke().restore();
-    y += h;
-  });
-  return y + 8;
-}
-
-function signatures(doc, x, y, w, labels) {
-  if (y + 70 > bottomLimit(doc)) { doc.addPage(); y = doc.page.margins.top + 10; }
-  const sw = w / labels.length;
-  labels.forEach((l, i) => {
-    const sx = x + i * sw;
-    doc.save().moveTo(sx + 8, y + 46).lineTo(sx + sw - 8, y + 46).lineWidth(0.6).strokeColor(PALETTE.muted).stroke().restore();
-    doc.font(FONT.REG).fontSize(6.8).fillColor(PALETTE.muted).text(l, sx + 8, y + 50, { width: sw - 16, align: 'center' });
-  });
-  return y + 66;
-}
+import { kv, table, signatures } from './blocks.js';
 
 export async function renderGatePassPdf(id) {
   const gp = await M('GatePass').findById(id).populate('warehouse', 'code name plant').populate('lines.item', 'sku name').populate('lines.uom', 'code')
