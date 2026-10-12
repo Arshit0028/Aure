@@ -94,7 +94,7 @@ export default function MroIssueList() {
     { skip: !creating },
   );
   const { data: warehouses } = useResource(
-    "/admin/warehouses",
+    "/masters/warehouses",
     { limit: 50 },
     { skip: !creating },
   );

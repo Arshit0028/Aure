@@ -17,7 +17,7 @@ import { postJournal } from '../../services/ledgerService.js';
 import { submitDocument, decideDocument, assertReadyToPost } from '../../services/documentFlow.js';
 import { recordAudit } from '../../services/audit.js';
 import { refreshMaterialAvailability } from '../../services/salesJobWorkflow.js';
-import { createPurchaseOrder, releaseRequisitionQty } from '../../services/procurementWorkflow.js';
+import { createPurchaseOrder, releaseRequisitionQty, assertItemMasterLines } from '../../services/procurementWorkflow.js';
 import { guard } from '../../middleware/authz.js';
 import { tolerancePct } from '../../services/procurement/poPosition.js';
 
@@ -45,8 +45,8 @@ const mrValue = (payload) => {
 router.use('/material-requests', crudRouter({
   model: MaterialRequest, module: 'purchase', entityType: 'MaterialRequest',
   searchable: ['number'], filters: ['status', 'source', 'workOrder'], numberField: 'number',
-  beforeCreate: async (payload) => mrValue(payload),
-  beforeUpdate: async (doc, body) => { await draftsOnly('Requisition')(doc); mrValue(body); },
+  beforeCreate: async (payload) => { await assertItemMasterLines(payload.lines); mrValue(payload); },
+  beforeUpdate: async (doc, body) => { await draftsOnly('Requisition')(doc); if (body.lines) await assertItemMasterLines(body.lines); mrValue(body); },
   extend: (r) => {
     r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
       const doc = await MaterialRequest.findById(req.params.id);

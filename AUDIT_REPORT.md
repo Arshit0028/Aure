@@ -397,3 +397,34 @@ E-mailed attachments use the same renderer as the printed copy.
 3. **Behind a reverse proxy, forward WebSockets on `/socket.io`** (nginx: `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`). The Vite dev proxy already does this. `CLIENT_ORIGIN` must list the frontend origin(s).
 4. If the socket cannot connect, everything still works: the bell polls every minute and screens refresh when you act on them.
 5. Optional: give the store team `inventory.approve` to approve SMRs, or add an approval policy for module *inventory*, document *StoreRequisition*.
+
+## 14. Follow-up: purchase requisition items come from the Item Master, with search (requested change)
+
+**Searchable item picker** (`components/ItemPicker.jsx`) on the manual purchase requisition.
+- Type part of a SKU or description. The search runs on the server, 20 results at a time, over the **Item Master only**: active items, `isProduct: false`. Product Master rows never appear.
+- Keyboard: ↑/↓, Enter, Esc. Each result shows SKU, description, UOM, average cost and type.
+- Items already on another line are hidden.
+- Picking an item:
+  - fills the estimated rate from its moving average (if you haven't typed one);
+  - shows the unit and the **free stock**.
+
+**An item from the Item Master is mandatory.**
+- In the form, a line with a quantity but no item is outlined red, and *Raise requisition* stays disabled until every line has an item and a quantity.
+- The server enforces the same rule on both the manual route and the generic `POST /purchase/material-requests`. It refuses:
+  - a line without an item ("cannot be free text");
+  - a Product Master item;
+  - an inactive item.
+- Work-order PRs are unchanged: they come from the BOM.
+
+**Manual PR is easy to reach.** There is a *Manual PR* button on *Store › WO shortages*, and `/workflow/requisitions?new=1` opens the form directly. The store requisition form explains when no work order is ready yet and links to the manual PR.
+
+**Fixed while testing.** Nine screens loaded stores from `/admin/warehouses`, which needs admin rights. Purchase, store and production users saw "This needs admin.read" and an empty store list. These include the PR form's *Deliver to store*, PO, MRO, gate entry, gate pass, work order, BOM upload and stock screens. They now use `/masters/warehouses` (inventory/production/purchase read). Plant Setup keeps the admin list.
+
+**Verified.**
+- API, live: search returns item-master items; a product is refused, a free-text line is refused, and the generic route refuses a product; an item-master line is created.
+- Browser, as the purchase user:
+  - Raise is disabled until a line is complete; "bear" → RM-BEARING-6204; Enter picks it; UOM NOS, 260 free, rate 145 filled;
+  - a second line with a quantity but no item is outlined red and blocks Raise;
+  - the store list shows 5 stores with no error toast;
+  - *Manual PR* opens the form.
+- Unit tests and the frontend build pass.

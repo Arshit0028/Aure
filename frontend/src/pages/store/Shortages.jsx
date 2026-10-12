@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ShoppingCart, Search } from "lucide-react";
+import { ShoppingCart, Search, FilePlus2 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -37,7 +37,10 @@ export default function Shortages() {
   return (
     <>
       <PageHeader eyebrow="Store" title="Material shortages" subtitle="Open work orders' BOMs against free stock and what is already on request."
-        actions={mayRaise && <button className="btn btn-primary" disabled={!chosen.length || busy} onClick={raise}><ShoppingCart size={14} /> {busy ? "Raising…" : `Raise PR${chosen.length > 1 ? "s" : ""} for ${chosen.length || ""} selected`}</button>} />
+        actions={mayRaise && <div className="btn-row">
+          <Link className="btn btn--ghost" to="/workflow/requisitions?new=1" title="Material that is not on a work order's BOM"><FilePlus2 size={14} /> Manual PR</Link>
+          <button className="btn btn-primary" disabled={!chosen.length || busy} onClick={raise}><ShoppingCart size={14} /> {busy ? "Raising…" : `Raise PR${chosen.length > 1 ? "s" : ""} for ${chosen.length || ""} selected`}</button>
+        </div>} />
       {result && (
         <div className="notice notice--info" role="status">
           {result.results.map((r) => <div key={r.workOrder}>{r.ok ? <>Raised <Link to={`/workflow/requisitions/${r.requisition._id}`}>{r.requisition.number}</Link> ({r.requisition.lines} line{r.requisition.lines === 1 ? "" : "s"})</> : <>Not raised: {r.reason}</>}</div>)}

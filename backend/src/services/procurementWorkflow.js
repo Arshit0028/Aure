@@ -117,7 +117,30 @@ export function requisitionFingerprint(lines = []) {
   return lines.map((l) => `${String(l.item?._id || l.item)}:${Number(l.quantity || 0)}`).sort().join("|");
 }
 
+/**
+ * A purchase requisition is for materials: every line must name an active
+ * item from the ITEM MASTER (Item with isProduct false). Products — what the
+ * plant sells and builds — are bought through production, not requisitioned
+ * by hand. A line with a quantity but no item is refused rather than silently
+ * dropped. Shared by the manual requisition and the generic create route.
+ */
+export async function assertItemMasterLines(rawLines = []) {
+  const withQty = (rawLines || []).map((l, i) => ({ l, n: i + 1 })).filter(({ l }) => Number(l?.quantity) > 0 || l?.item);
+  const missing = withQty.filter(({ l }) => !l.item).map(({ n }) => n);
+  if (missing.length) throw badRequest(`Line ${missing.join(", ")}: pick the item from the item master — a requisition line cannot be free text.`);
+  const ids = [...new Set(withQty.map(({ l }) => String(l.item?._id || l.item)))];
+  if (!ids.every((id) => /^[a-f\d]{24}$/i.test(id))) throw badRequest("One of the lines does not name a valid item.");
+  const found = await Item.find({ _id: { $in: ids } }).select("sku name isProduct isActive").lean();
+  if (found.length !== ids.length) throw badRequest("One or more of those items is not on the item master.");
+  const products = found.filter((i) => i.isProduct === true).map((i) => i.sku);
+  if (products.length) throw badRequest(`${products.join(", ")} ${products.length > 1 ? "are products" : "is a product"} (Product Master). A purchase requisition takes materials from the Item Master.`);
+  const inactive = found.filter((i) => i.isActive === false).map((i) => i.sku);
+  if (inactive.length) throw badRequest(`${inactive.join(", ")} ${inactive.length > 1 ? "are" : "is"} inactive on the item master.`);
+  return found;
+}
+
 async function createRequisitionUnlocked({ payload = {}, actor }) {
+  await assertItemMasterLines(payload.lines);
   const lines = (payload.lines || [])
     .map((l) => ({
       item: l.item,

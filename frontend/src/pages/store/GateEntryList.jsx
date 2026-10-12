@@ -104,7 +104,7 @@ export default function GateEntryList() {
     { skip: !creating },
   );
   const { data: warehouses } = useResource(
-    "/admin/warehouses",
+    "/masters/warehouses",
     { limit: 50 },
     { skip: !creating && !receiving },
   );

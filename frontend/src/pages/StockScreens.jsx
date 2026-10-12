@@ -8,7 +8,7 @@ import { PageHeader, Panel, StatusPill, fmtDate, fmtDateTime, fmtMoney, fmtNum, 
 export function StockLedger() {
   const [query, setQuery] = useState({ page: 1, limit: 50 });
   const { data, meta, loading, error, reload } = useResource('/inventory/ledger', query);
-  const { data: warehouses } = useResource('/admin/warehouses', { limit: 50 });
+  const { data: warehouses } = useResource('/masters/warehouses', { limit: 50 });
 
   const columns = [
     { key: 'postedAt', header: 'Posted', mono: true, render: (r) => fmtDateTime(r.postedAt) },
@@ -72,7 +72,7 @@ export function StockLedger() {
 export function StockBalances() {
   const [warehouse, setWarehouse] = useState('');
   const { data, loading, reload } = useResource('/inventory/balances', { warehouse: warehouse || undefined });
-  const { data: warehouses } = useResource('/admin/warehouses', { limit: 50 });
+  const { data: warehouses } = useResource('/masters/warehouses', { limit: 50 });
 
   const totalValue = (data || []).reduce((s, r) => s + (r.valuation || 0), 0);
   /* 2,000+ rows at once (each animated) left the table blank: show 100 a page, searchable. */

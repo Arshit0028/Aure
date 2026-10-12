@@ -72,7 +72,7 @@ export default function WorkOrderDetail() {
     "/production/entries",
     { workOrder: id, limit: 50 },
   );
-  const { data: warehouses } = useResource("/admin/warehouses", { limit: 50 });
+  const { data: warehouses } = useResource("/masters/warehouses", { limit: 50 });
   const { data: files, reload: reloadFiles } = useResource("/files", {
     entityType: "WorkOrder",
     entityId: id,

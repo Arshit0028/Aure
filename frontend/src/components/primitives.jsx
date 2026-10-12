@@ -71,7 +71,7 @@ export function Drawer({ open, onClose, title, subtitle, children, footer, width
 
 /* ---------------------------------- Modal --------------------------------- */
 
-export function Modal({ open, onClose, title, children, footer }) {
+export function Modal({ open, onClose, title, children, footer, width }) {
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e) => e.key === 'Escape' && onClose?.();
@@ -88,6 +88,7 @@ export function Modal({ open, onClose, title, children, footer }) {
           <div className="modal-wrap">
             <motion.div
               className="modal"
+              style={width ? { width: `min(${width}px, calc(100vw - 24px))`, maxWidth: 'none' } : undefined}
               role="dialog"
               aria-label={title}
               initial={{ opacity: 0, y: 16, scale: 0.98 }}

@@ -41,7 +41,7 @@ export default function PurchaseOrderDetail() {
     entityType: "PurchaseOrder",
     entityId: id,
   });
-  const { data: warehouses } = useResource("/admin/warehouses", { limit: 50 });
+  const { data: warehouses } = useResource("/masters/warehouses", { limit: 50 });
   const [receiving, setReceiving] = useState(false);
   const [receipt, setReceipt] = useState({
     warehouse: "",

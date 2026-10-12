@@ -110,7 +110,7 @@ export default function BomUpload() {
   const { data: orders, loading } = useResource("/workflow/orders", {
     limit: 100,
   });
-  const { data: warehouses } = useResource("/admin/warehouses", { limit: 50 });
+  const { data: warehouses } = useResource("/masters/warehouses", { limit: 50 });
   const { data: items } = useResource(
     "/masters/items",
     { limit: 300 },

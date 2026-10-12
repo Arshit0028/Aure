@@ -90,6 +90,12 @@ function NewRequisition({ onClose, onCreated }) {
           {open.map((w) => <option key={w._id} value={w._id}>{w.number} — {w.item?.sku || w.item?.name || ""} ({String(w.productionStage || "").toLowerCase().replace(/_/g, " ")})</option>)}
         </select>
       </Field>
+      {wos && !open.length && (
+        <div className="notice notice--info">
+          No work order is ready for material yet — a work order appears here once engineering has released it with an approved BOM.
+          {" "}For material that is not on a BOM, raise a <Link to="/workflow/requisitions?new=1">manual purchase requisition</Link> from the item master.
+        </div>
+      )}
       {wo && loading && <div className="muted">Reading the BOM…</div>}
       {rows.length > 0 && (
         <div className="table-wrap"><table className="grid-table compact">
