@@ -56,7 +56,7 @@ function estimateBomCost(bom, itemCostMap) {
 
 router.use('/boms', crudRouter({
   model: Bom, module: 'production', entityType: 'Bom',
-  searchable: ['code'], filters: ['item', 'status', 'kind', 'isDefault'],
+  searchable: ['code', 'number', 'customerName', 'customerCode', 'salesOrderNumber'], filters: ['item', 'status', 'kind', 'isDefault', 'customer'],
   populate: [{ path: 'item', select: 'sku name' }],
   detailPopulate: [
     { path: 'components.item', select: 'sku name type' },
@@ -97,7 +97,11 @@ router.use('/boms', crudRouter({
       const doc = await Bom.findById(req.params.id);
       if (!doc) throw notFound('BOM not found');
       const out = await decideDocument({ doc, module: 'production', entityType: 'Bom', action: req.body.action, comment: req.body.comment, user: req.user });
-      ok(res, out.doc, { approvalStatus: out.request.status });
+      /* Approved: attach it to the work orders it was uploaded for. */
+      const attachedTo = out.doc.status === 'APPROVED'
+        ? await (await import('../../services/engineeringApproval.js')).afterApproval({ entityType: 'Bom', entityId: out.doc._id, actor: req.user })
+        : [];
+      ok(res, out.doc, { approvalStatus: out.request.status, attachedTo });
     }));
 
     /* ---------------------------- Revisions ---------------------------- *

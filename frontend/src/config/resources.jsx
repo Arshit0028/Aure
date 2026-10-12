@@ -524,6 +524,20 @@ export const RESOURCES = {
       { key: "code", header: "Code", mono: true },
       { key: "item.sku", header: "Product", mono: true },
       { key: "item.name", header: "Description" },
+      {
+        key: "customerName",
+        header: "Customer",
+        render: (r) =>
+          r.customerName ? (
+            <span>
+              {r.customerName}
+              {r.customerCode ? <span className="mono" style={{ opacity: 0.7 }}> · {r.customerCode}</span> : null}
+              {r.salesOrderNumber ? <div className="mono" style={{ fontSize: 11, opacity: 0.7 }}>{r.salesOrderNumber}</div> : null}
+            </span>
+          ) : (
+            <span style={{ opacity: 0.5 }}>Standard</span>
+          ),
+      },
       { key: "version", header: "Ver", align: "right", mono: true },
       { key: "kind", header: "Kind" },
       {

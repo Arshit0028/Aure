@@ -14,7 +14,7 @@ router.use(authenticate);
 /* ------------------------------- Design packages ------------------------------- */
 
 router.get('/packages', requirePermission('design.read'), asyncHandler(async (req, res) => {
-  const q = parseQuery(req, { searchable: ['code', 'title'], allowed: ['item', 'workOrder', 'status'] });
+  const q = parseQuery(req, { searchable: ['code', 'title', 'customerName', 'customerCode', 'salesOrderNumber'], allowed: ['item', 'workOrder', 'status'] });
   const result = await paginate(DesignPackage, q, [
     { path: 'item', select: 'sku name' },
     { path: 'workOrder', select: 'number status' },
@@ -324,6 +324,8 @@ router.post('/revisions/:id/decision', requirePermission('design.approve', 'appr
       { designPackage: rev.package, productionStage: { $nin: ['COMPLETED', 'CLOSED', 'CANCELLED'] } },
       { $set: { designRevision: rev._id, designRevisionNo: rev.revisionNo } }
     );
+    /* Work orders that uploaded this drawing for approval are cleared with it. */
+    await (await import('../../services/engineeringApproval.js')).afterApproval({ entityType: 'DesignRevision', entityId: rev._id, actor: req.user });
   }
   ok(res, rev, { approvalStatus: request.status });
 }));

@@ -466,18 +466,39 @@ export async function attachBomFromFile({
     actor,
   });
 
+  /*
+   * Send it for approval now, tagged with the customer, instead of leaving a
+   * draft in Bills of material that nobody was asked to look at. Once approved
+   * it attaches itself to this work order (services/engineeringApproval.js).
+   * A failure here never undoes the upload: the BOM can be sent from the work
+   * order with "Send for approval".
+   */
+  let sent = null;
+  try {
+    const ea = await import("./engineeringApproval.js");
+    sent = await ea.sendBomForWorkOrder({ bomId: bom._id, workOrderId: wo._id, actor });
+  } catch (err) {
+    console.warn(`[orderWorkflow] BOM ${bom.code} saved but not sent for approval: ${err.message}`);
+  }
+  const fresh = await mongoose.model("Bom").findById(bom._id).select("status number").lean();
+
   return {
     bom: {
       _id: bom._id,
       code: bom.code,
+      number: fresh?.number,
       version: bom.version,
-      status: bom.status,
+      status: fresh?.status || bom.status,
       components: bom.components.length,
     },
     workOrder: await getWorkOrder(wo._id),
     preview: preview.summary,
     /* Said plainly because it is the one thing people assume is done. */
-    next: `BOM ${bom.code} v${bom.version} is a draft. Approve it, then move ${wo.number} to production — the store cannot check material against an unapproved BOM.`,
+    next: fresh?.status === "APPROVED"
+      ? `BOM ${bom.code} v${bom.version} is approved and attached to ${wo.number}.`
+      : sent
+        ? `BOM ${bom.code} v${bom.version} has been sent for approval. It attaches to ${wo.number} automatically once approved.`
+        : `BOM ${bom.code} v${bom.version} is saved as a draft — open ${wo.number} and press "Send for approval".`,
   };
 }
 
@@ -1706,6 +1727,8 @@ export async function getWorkOrder(id) {
     .populate("customer", "code name")
     .populate("salesOrder", "number date customerPoNumber deliveryDate status")
     .populate("bom", "code version status quantity")
+    .populate("pendingBom", "code number version status customerName customerCode salesOrderNumber approval.status components.item updatedAt")
+    .populate({ path: "pendingDesignRevision", select: "revisionNo status package updatedAt", populate: { path: "package", select: "code number title customerName customerCode" } })
     .populate("designPackage", "code title status currentRevision")
     .populate("designRevision", "revisionNo status effectiveDate")
     .populate("components.item", "sku name type")

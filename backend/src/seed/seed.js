@@ -219,11 +219,9 @@ async function seed() {
       { order: 2, name: 'Accounts', approverType: 'ROLE', role: roles.ACCOUNTS._id, slaHours: 24 }
     ] },
     { module: 'production', documentType: 'WorkOrder', name: 'Work order release', steps: [{ order: 1, name: 'Production planner', approverType: 'ROLE', role: roles.PRODUCTION_PLANNER._id, slaHours: 8 }] },
-    { module: 'production', documentType: 'Bom', name: 'BOM approval', steps: [{ order: 1, name: 'Engineering', approverType: 'ROLE', role: roles.DESIGN_ENGINEERING._id, slaHours: 48 }] },
-    { module: 'design', documentType: 'DesignRevision', name: 'Design revision — two stage', steps: [
-      { order: 1, name: 'Engineering review', approverType: 'ROLE', role: roles.DESIGN_ENGINEERING._id, slaHours: 24 },
-      { order: 2, name: 'Quality sign-off', approverType: 'ROLE', role: roles.QUALITY._id, slaHours: 24 }
-    ] },
+    /* BOMs and drawings are approved by management (admins can always act). */
+    { module: 'production', documentType: 'Bom', name: 'BOM approval', steps: [{ order: 1, name: 'Management', approverType: 'ROLE', role: roles.MANAGEMENT._id, slaHours: 24 }] },
+    { module: 'design', documentType: 'DesignRevision', name: 'Design revision — two stage', steps: [{ order: 1, name: 'Management', approverType: 'ROLE', role: roles.MANAGEMENT._id, slaHours: 24 }] },
     { module: 'accounts', documentType: 'JournalEntry', name: 'Journal above 100k', minAmount: 100000, maxAmount: Number.MAX_SAFE_INTEGER, steps: [{ order: 1, name: 'Accounts head', approverType: 'ROLE', role: roles.MANAGEMENT._id, slaHours: 24 }] },
     { module: 'accounts', documentType: 'Expense', name: 'Expense approval', minAmount: 5000, maxAmount: Number.MAX_SAFE_INTEGER, steps: [{ order: 1, name: 'Accounts', approverType: 'ROLE', role: roles.ACCOUNTS._id, slaHours: 48 }] },
     { module: 'purchase', documentType: 'VendorBill', name: 'Vendor bill check', minAmount: 0, maxAmount: Number.MAX_SAFE_INTEGER, steps: [{ order: 1, name: 'Accounts', approverType: 'ROLE', role: roles.ACCOUNTS._id, slaHours: 48 }] }

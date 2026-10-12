@@ -47,6 +47,7 @@ export default function DesignPackages() {
           { key: 'code', header: 'Code', mono: true },
           { key: 'title', header: 'Title' },
           { key: 'item.sku', header: 'Item', mono: true },
+          { key: 'customerName', header: 'Customer', render: (r) => (r.customerName ? <span>{r.customerName}{r.customerCode ? <span className="mono" style={{ opacity: 0.7 }}> · {r.customerCode}</span> : null}{r.salesOrderNumber ? <div className="mono" style={{ fontSize: 11, opacity: 0.7 }}>{r.salesOrderNumber}</div> : null}</span> : '—') },
           { key: 'workOrder.number', header: 'Work order', mono: true },
           { key: 'currentRevision.revisionNo', header: 'Current rev', mono: true },
           { key: 'currentRevision.effectiveDate', header: 'Effective', mono: true, render: (r) => fmtDate(r.currentRevision?.effectiveDate) },

@@ -67,11 +67,13 @@ const flattenFiles = (rev) =>
   ].map((f) => ({
     _id: f._id,
     kind: f.kind,
-    name: f.name || f.file?.originalName || "file",
+    /* An entry is either a populated FileAsset (how revisions store files) or
+       an older { file, name } entry. */
+    name: f.name || f.originalName || f.file?.originalName || "file",
     mimeType: f.mimeType || f.file?.mimeType,
-    size: f.size || f.file?.bytes,
-    url: f.file?.secureUrl || null,
-    fileId: f.file?._id || f.file,
+    size: f.size || f.bytes || f.file?.bytes,
+    url: f.secureUrl || f.file?.secureUrl || null,
+    fileId: f.file?._id || f.file || f._id,
     uploadedBy: f.uploadedBy?.name,
     uploadedAt: f.uploadedAt,
     /* Cloudinary serves images over a URL the browser can render inline; a CAD
@@ -290,7 +292,10 @@ export async function attachDesign({ workOrder, files = [], changeReason, actor,
       uploadedAt: nowish(),
     };
     const bucket = bucketFor(f);
-    revision[bucket] = [...(revision[bucket] || []), entry];
+    /* The revision stores FileAsset references (models/design.js), like the
+       design screens do. Pushing the entry object here failed validation, so
+       every drawing uploaded from a work order was refused. */
+    revision[bucket] = [...(revision[bucket] || []), entry.file];
   }
   await revision.save({ session });
 
@@ -341,8 +346,8 @@ export async function designUsage(packageId) {
   const revisions = await DesignRevision.find({ package: pkg._id })
     .select("revisionNo sequence status changeReason approval drawings photos cadFiles createdAt")
     .populate("approval.approvedBy", "name")
-    .populate("drawings.file photos.file cadFiles.file", "originalName secureUrl mimeType bytes provider")
-    .populate("drawings.uploadedBy photos.uploadedBy cadFiles.uploadedBy", "name")
+    /* Revisions store FileAsset references directly (models/design.js). */
+    .populate("drawings photos cadFiles", "originalName secureUrl mimeType bytes provider uploadedBy createdAt")
     .sort({ sequence: -1 })
     .lean();
 

@@ -18,6 +18,8 @@ import bi from "../../services/bomIngest.js";
 import pw from "../../services/procurementWorkflow.js";
 import { renderPurchaseOrderPdf } from "../../services/pdf/purchaseOrderPdf.js";
 import { recordAudit } from "../../services/audit.js";
+import ea from "../../services/engineeringApproval.js";
+import { store as storeFile } from "../../services/salesFiles.js";
 
 /**
  * The order → production → store → purchase chain, as one router.
@@ -255,6 +257,43 @@ router.patch(
       actor: req.user,
     });
     ok(res, out);
+  }),
+);
+
+/*
+ * A BOM uploaded for this work order that is still a draft (or was rejected):
+ * send it to the approvers. Production's call, like attaching it.
+ */
+router.post(
+  "/work-orders/:id/bom/submit",
+  attachBomGuard,
+  asyncHandler(async (req, res) => {
+    ok(res, await ea.resendPendingBom({ workOrderId: req.params.id, actor: req.user }));
+  }),
+);
+
+/*
+ * Upload the drawing for this work order: it becomes a revision of the
+ * product's design package (tagged with the customer), goes for approval, and
+ * is attached to the work order once approved. Production or design.
+ */
+router.post(
+  "/work-orders/:id/design-upload",
+  attachDrawingGuard,
+  upload.array("files", 10),
+  asyncHandler(async (req, res) => {
+    if (!req.files?.length) throw badRequest("Attach the drawing file(s).");
+    const files = [];
+    for (const f of req.files) {
+      const asset = await storeFile({
+        buffer: f.buffer, filename: f.originalname, mimeType: f.mimetype, size: f.size,
+        uploadedBy: req.user._id, folder: "design", category: "design",
+      });
+      files.push({ file: asset._id, name: f.originalname, mimeType: f.mimetype, size: f.size });
+    }
+    created(res, await ea.sendDesignForWorkOrder({
+      workOrderId: req.params.id, files, changeReason: req.body?.changeReason, actor: req.user,
+    }));
   }),
 );
 

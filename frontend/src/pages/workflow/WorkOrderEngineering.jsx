@@ -24,6 +24,7 @@ import {
 } from "../../components/primitives.jsx";
 import { FileUpload } from "../../components/FileUpload.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
+import { api, upload as uploadFiles } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 
 /**
@@ -114,6 +115,48 @@ export default function WorkOrderEngineering() {
   const alreadyMoved = !["ORDER_RECEIVED", "ENGINEERING"].includes(
     wo.productionStage,
   );
+
+  /* A BOM / drawing uploaded for this work order and sent for approval. */
+  const pendingBom = wo.pendingBom && !bomAttached ? wo.pendingBom : null;
+  const pendingRev = wo.pendingDesignRevision && wo.pendingDesignRevision.status !== "APPROVED" ? wo.pendingDesignRevision : null;
+  const STATUS_TEXT = { DRAFT: "saved as a draft — not yet sent", PENDING_APPROVAL: "waiting for approval by management / admin", REJECTED: "rejected — fix it and send again", CHANGES_REQUESTED: "changes requested — upload the corrected drawing" };
+  const customerOf = (x) => (x?.customerName ? ` · ${x.customerName}${x.customerCode ? ` (${x.customerCode})` : ""}` : "");
+
+  const sendBom = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/workflow/work-orders/${id}/bom/submit`);
+      toast.success("BOM sent for approval — it attaches here once approved");
+      reload();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || err.message || "Could not send the BOM");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendDrawing = async (fileList) => {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    let changeReason;
+    if (wo.designRevision) {
+      changeReason = window.prompt("This replaces the current drawing. What changed? (goes to the approver)") || "";
+      if (changeReason.trim().length < 3) return toast.error("Say what changed — the approver reads it.");
+    }
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    if (changeReason) fd.append("changeReason", changeReason);
+    setBusy(true);
+    try {
+      await uploadFiles(`/workflow/work-orders/${id}/design-upload`, fd);
+      toast.success("Drawing sent for approval — it attaches here once approved");
+      reload();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || err.message || "Could not upload the drawing");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const save = async (body, message) => {
     setBusy(true);
@@ -234,11 +277,22 @@ export default function WorkOrderEngineering() {
               )
             }
           >
-            {!mayAttachBom && !bomAttached && !alreadyMoved && (
+            {pendingBom && (
+              <div className={`s-nudge ${pendingBom.status === "REJECTED" ? "s-nudge--warn" : ""}`} style={{ marginBottom: 10 }}>
+                BOM <Link to={`/production/boms/${pendingBom._id}`}>{pendingBom.number || pendingBom.code} v{pendingBom.version}</Link>
+                {customerOf(pendingBom)} — {STATUS_TEXT[pendingBom.status] || pendingBom.status.toLowerCase()}.
+                {pendingBom.status === "PENDING_APPROVAL" && " It attaches to this work order automatically once approved."}
+                {mayAttachBom && ["DRAFT", "REJECTED"].includes(pendingBom.status) && (
+                  <button className="btn btn-sm" style={{ marginLeft: 8 }} disabled={busy} onClick={sendBom}>Send for approval</button>
+                )}
+              </div>
+            )}
+            {!mayAttachBom && !bomAttached && !alreadyMoved && !pendingBom && (
               <div className="s-nudge">Production attaches the BOM for this work order.</div>
             )}
             {mayAttachBom &&
               !alreadyMoved &&
+              !pendingBom &&
               (loadingOptions ? (
                 <Skeleton height={64} />
               ) : boms.length === 0 ? (
@@ -346,9 +400,28 @@ export default function WorkOrderEngineering() {
               )
             }
           >
+            {pendingRev && (
+              <div className={`s-nudge ${["REJECTED", "CHANGES_REQUESTED"].includes(pendingRev.status) ? "s-nudge--warn" : ""}`} style={{ marginBottom: 10 }}>
+                Drawing {pendingRev.package?.code} {pendingRev.revisionNo}{customerOf(pendingRev.package)} — {STATUS_TEXT[pendingRev.status] || pendingRev.status.toLowerCase()}.
+                {pendingRev.status === "PENDING_APPROVAL" && " It attaches to this work order automatically once approved."}
+              </div>
+            )}
+            {mayEdit && !alreadyMoved && designNeeded && (
+              <div className="field-row" style={{ marginBottom: 10 }}>
+                <label className="btn btn-sm" style={{ cursor: busy ? "default" : "pointer" }}>
+                  {pendingRev ? "Upload corrected drawing" : designAttached ? "Upload a new revision for approval" : "Upload drawing for approval"}
+                  <input type="file" hidden multiple disabled={busy} accept=".pdf,.png,.jpg,.jpeg,.webp,.dwg,.dxf,.step,.stp"
+                    onChange={(e) => { const f = e.target.files; e.target.value = ""; sendDrawing(f); }} />
+                </label>
+                <span className="hint" style={{ alignSelf: "center" }}>
+                  Creates the design package for {wo.item?.sku}{wo.customer?.name ? ` (${wo.customer.name})` : ""} and sends it to management for approval.
+                </span>
+              </div>
+            )}
             {mayEdit &&
               !alreadyMoved &&
               designNeeded &&
+              !pendingRev &&
               (loadingOptions ? (
                 <Skeleton height={64} />
               ) : designs.length === 0 ? (

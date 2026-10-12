@@ -223,3 +223,51 @@ Copilot (`POST /api/ai/ask`, the Copilot screen) now answers questions such as *
 **Not verified.** Answers from the real OpenAI model; that needs your key.
 
 **Setup.** Set `OPENAI_API_KEY` (and optionally `OPENAI_MODEL`) in `backend/.env`. There's no migration.
+
+## 11. Follow-up: BOMs and drawings uploaded for an order go to approval and attach themselves (requested change)
+
+**Before**
+- Uploading a BOM on an accepted order saved it in Bills of material as a **DRAFT** and stopped there.
+- Nobody was asked to approve it, and the work order kept saying "No approved BOM exists".
+- Drawings had no upload-for-approval path on the work order.
+- The existing work-order drawing upload failed validation on every file. It stored `{file, name…}` entries in a field that holds file IDs.
+
+**Now**
+1. **BOM upload on the order**
+   - The BOM is saved tagged with the **customer name + code** and the **sales order**.
+   - It is **sent for approval at once**.
+   - The work order shows "BOM … · Customer (CODE) — waiting for approval by management / admin".
+   - When it's approved, from the Approvals inbox or the BOM screen, it **attaches to the work order automatically**.
+   - A rejected or draft BOM can be re-sent from the work order with **Send for approval** (production only).
+2. **Drawings**
+   - **Upload drawing for approval** on the work order's drawing card (production or design).
+   - It creates or extends the product's design package as a new revision, tagged with the customer and sales order, and sends it for approval.
+   - When approved (design screen or Approvals inbox), it **attaches to the work order automatically**.
+   - Re-uploading creates the next revision and asks for a change reason.
+3. **Lists**
+   - Bills of material and Design packages show a **Customer** column (name · code · SO).
+   - Both lists are searchable by customer name, customer code or SO number.
+   - Standard BOMs show "Standard".
+
+**Approvers: admin and management**
+- `npm run setup:engineering-approvals` shows the change; add `-- --apply` to make it.
+- It sets the BOM and design-revision approval policies to a single **Management** step. Admins can always approve.
+- It also tags BOMs already uploaded from orders with their customer and links them to their waiting work order. You then press **Send for approval** on that work order.
+- New installs get this from the seed.
+
+**Unchanged**
+- The approval engine, the decision screens, BOM revisions, standard-BOM authoring, and only-production-attaches-BOMs.
+- Design release rules.
+
+**Fixed along the way**
+- Work-order drawing upload stored the wrong shape.
+- The work-order design view populated a path that doesn't exist (Mongoose 8 rejects it).
+
+**Verified**
+- 132/132 unit tests and the frontend build.
+- Live MongoDB: 21/21 checks covering upload → tagged → PENDING_APPROVAL → Management → approve (inbox and BOM screen) → attached; reject → re-send → approve; drawing upload → package tagged → approve (design screen and inbox) → attached; list search by customer; salesperson refused.
+- The design view and the legacy-BOM backfill were also checked.
+
+**Migration**
+- New optional fields only.
+- Run the setup script once if you want the approver change on your existing database.

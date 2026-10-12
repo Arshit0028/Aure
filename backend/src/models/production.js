@@ -123,6 +123,17 @@ export const Bom = model(
     approval: approvalStateField(),
     estimatedMaterialCost: money(0),
     estimatedOperationCost: money(0),
+    /*
+     * Where this BOM came from, for recognising it in the list: the customer
+     * (name and code) and sales order of the order it was uploaded for, and the
+     * work orders waiting for it to be approved.
+     */
+    customer: { type: Schema.Types.ObjectId, ref: "Customer", index: true },
+    customerName: String,
+    customerCode: String,
+    salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder" },
+    salesOrderNumber: String,
+    forWorkOrders: [{ type: Schema.Types.ObjectId, ref: "WorkOrder" }],
     importSource: String,
     attachments: attachmentRef(),
     notes: String,
@@ -191,6 +202,9 @@ export const WorkOrder = model(
     },
     bom: { type: Schema.Types.ObjectId, ref: "Bom" },
     bomVersion: Number,
+    /* A BOM / drawing uploaded for this work order and sent for approval; attached automatically once approved. */
+    pendingBom: { type: Schema.Types.ObjectId, ref: "Bom" },
+    pendingDesignRevision: { type: Schema.Types.ObjectId, ref: "DesignRevision" },
     salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder", index: true },
     /** The specific order line this work order was opened against. */
     salesOrderLine: { type: Schema.Types.ObjectId, index: true },

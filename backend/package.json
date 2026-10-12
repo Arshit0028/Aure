@@ -13,7 +13,8 @@
     "doctor:permissions:ci": "node src/seed/permissionDoctor.js --strict",
     "split:catalogues": "node src/seed/splitCatalogues.js",
     "diagnose:accept": "node src/seed/diagnoseAccept.js",
-    "reconcile:workorders": "node src/seed/reconcileWorkOrders.js"
+    "reconcile:workorders": "node src/seed/reconcileWorkOrders.js",
+    "setup:engineering-approvals": "node src/seed/setEngineeringApprovers.js"
   },
   "dependencies": {
     "argon2": "^0.41.1",
@@ -41,5 +42,5 @@
   "devDependencies": {
     "pino-pretty": "^13.0.0"
   },
-  "description": "Factory ERP API — Express, MongoDB, approval engine, stock ledger, double-entry accounting."
+  "description": "Factory ERP API \u2014 Express, MongoDB, approval engine, stock ledger, double-entry accounting."
 }
