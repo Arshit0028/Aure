@@ -655,9 +655,13 @@ const smrCreate = requirePermission("production.create", "inventory.create");
 
 router.get("/requisitions", smrReader, asyncHandler(async (req, res) =>
   ok(res, await smr.listRequisitions({ status: req.query.status, workOrder: req.query.workOrder, search: req.query.search, limit: req.query.limit }))));
+/* Work orders material can be requested for (BOM attached, not finished) — for the picker. */
+router.get("/requisitions/work-orders", smrReader, asyncHandler(async (req, res) =>
+  ok(res, await smr.requestableWorkOrders({ search: req.query.search, limit: req.query.limit }))));
+router.get("/requisitions/work-orders/:id/lines", smrReader, asyncHandler(async (req, res) => ok(res, await smr.workOrderBomLines(req.params.id))));
 router.get("/requisitions/:id", smrReader, asyncHandler(async (req, res) => ok(res, await smr.getRequisition(req.params.id))));
 router.post("/requisitions", smrCreate, idempotent, asyncHandler(async (req, res) =>
-  created(res, await smr.createRequisition({ ...req.body, workOrderId: req.body?.workOrder, actor: req.user }))));
+  created(res, await smr.createRequisition({ ...req.body, workOrderId: req.body?.workOrder || undefined, actor: req.user }))));
 router.post("/requisitions/:id/submit", smrCreate, asyncHandler(async (req, res) => {
   const out = await smr.submitRequisition({ id: req.params.id, actor: req.user });
   ok(res, out.doc, { approvalRequired: out.required });
@@ -668,6 +672,9 @@ router.post("/requisitions/:id/decision", requirePermission("inventory.approve")
 }));
 router.post("/requisitions/:id/issue", requirePermission("inventory.post"), idempotent, asyncHandler(async (req, res) =>
   ok(res, await smr.issueAgainst({ id: req.params.id, lines: req.body?.lines, warehouse: req.body?.warehouse, overrideReason: req.body?.overrideReason, actor: req.user }))));
+/* Short of stock: order what is missing, once (a repeat finds nothing left to order). */
+router.post("/requisitions/:id/purchase-requisition", requirePermission("purchase.create", "inventory.update"), asyncHandler(async (req, res) =>
+  created(res, await smr.raisePrForShortfall({ id: req.params.id, actor: req.user }))));
 router.post("/requisitions/:id/cancel", requirePermission("production.cancel", "inventory.cancel"), asyncHandler(async (req, res) =>
   ok(res, await smr.cancelRequisition({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));
 

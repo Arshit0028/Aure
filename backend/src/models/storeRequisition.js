@@ -15,13 +15,15 @@ const { Schema, model, models } = mongoose;
  * exactly which issue slips fulfilled it, and an issue slip names its SMR.
  */
 const lineSchema = new Schema({
-  component: { type: Schema.Types.ObjectId, required: true }, // the work order's BOM line
+  component: { type: Schema.Types.ObjectId }, // the work order's BOM line (work-order requisitions only)
   item: { type: Schema.Types.ObjectId, ref: 'Item', required: true },
   sku: String,
   description: String,
   uom: String,
   requestedQty: { type: Number, required: true, min: 0 },
   issuedQty: { type: Number, default: 0 },
+  /* Ordered on a purchase requisition because the store was short (Raise PR for shortfall). */
+  onPrQty: { type: Number, default: 0 },
   /* Snapshot when requested: what the BOM still needed, and the free stock. */
   outstandingAtRequest: Number,
   freeAtRequest: Number,
@@ -32,7 +34,14 @@ const lineSchema = new Schema({
 const storeRequisitionSchema = makeSchema({
   number: { type: String, unique: true, required: true },
   date: { type: Date, default: Date.now },
-  workOrder: { type: Schema.Types.ObjectId, ref: 'WorkOrder', required: true, index: true },
+  /* WORK_ORDER: lines are the work order's BOM lines. MANUAL: any Item Master items, charged to a department. */
+  mode: { type: String, enum: ['WORK_ORDER', 'MANUAL'], default: 'WORK_ORDER', index: true },
+  workOrder: { type: Schema.Types.ObjectId, ref: 'WorkOrder', index: true },
+  department: { type: Schema.Types.ObjectId, ref: 'Department' },
+  departmentName: String,
+  chargeTo: { type: String, trim: true, maxlength: 120 },
+  purchaseRequisitions: [{ type: Schema.Types.ObjectId, ref: 'MaterialRequest' }],
+  purchaseRequisitionNumbers: [String],
   workOrderNumber: String,
   salesOrderNumber: String,
   item: { type: Schema.Types.ObjectId, ref: 'Item' },
@@ -52,6 +61,11 @@ const storeRequisitionSchema = makeSchema({
   cancelReason: String,
 });
 storeRequisitionSchema.index({ workOrder: 1, status: 1 });
+storeRequisitionSchema.pre('validate', function needsWorkOrderOrPurpose(next) {
+  if (this.mode !== 'MANUAL' && !this.workOrder) this.invalidate('workOrder', 'A work-order requisition needs its work order.');
+  if (this.mode === 'MANUAL' && !this.department && !this.chargeTo) this.invalidate('department', 'Say which department the material is for.');
+  next();
+});
 
 export const StoreRequisition = models.StoreRequisition || model('StoreRequisition', storeRequisitionSchema);
 export default StoreRequisition;

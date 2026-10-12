@@ -428,3 +428,35 @@ E-mailed attachments use the same renderer as the printed copy.
   - the store list shows 5 stores with no error toast;
   - *Manual PR* opens the form.
 - Unit tests and the frontend build pass.
+
+## 15. Follow-up: store requisition from the attached BOM or by hand, with PR for the shortfall (requested change)
+
+**One form with two modes** (*Store › Store requisitions › New requisition*):
+1. **From work order BOM**
+   - Every work order with a BOM attached is listed, **including ones still in engineering** (marked "in engineering").
+   - Picking one shows its BOM lines: still needed, free stock, already requested. Enter quantities, or press "Request everything the BOM still needs".
+   - Over-BOM requests still need a reason.
+   - This uses its own read-only BOM view, because the store's material check refuses until a drawing is attached.
+2. **Manual (not for a work order)**
+   - Pick the store and the **department**. The purpose is required.
+   - Items come from the **Item Master** search, with UOM and free stock in that store. Products and free text are refused, as for PRs.
+
+**Issuing**
+- Manual requests issue FIFO from the chosen store in one transaction (ledger `ISSUE`, reference = SMR).
+- Work-order requests issue through the normal work-order issue.
+- **Unchanged rule:** material for a work order still in engineering is not *issued* until engineering releases it. You can request it, and order what is short, before then.
+
+**Raise PR for shortfall** (on the requisition)
+- It orders open quantity − free stock − what is already on a PR from this requisition.
+- It creates one PR: source STORE, linked to the work order when there is one, so the shortage list counts it as on request.
+- The quantity is recorded on each line ("On PR"), with links to the PR.
+- A second click orders nothing.
+
+**Also:** a read-only `GET /masters/departments` for pickers. The requisition PDF shows the department for manual requests.
+
+**Verified (live API, browser, tests)**
+- **Work-order mode:** all 11 work orders offered (10 in engineering). Created SMR/2026/00002 against WO/2026/00011 in engineering. Issuing it was refused with the release message.
+- **Manual mode:** refused without a department and with a free-text line. Created SMR/2026/00003 for a department → issued → stock 10,269 → 10,264, ledger `ISSUE OUT 5` → a second issue was refused.
+- **Shortfall:** 12,000 requested with 7,990 free → 2 parallel "Raise PR" calls → exactly one PR (MR/2026/00008, qty 4,010). The other call was refused, naming it.
+- **Browser:** both modes filled and saved with no errors.
+- **Tests:** 142/142 unit tests; the frontend build passes.

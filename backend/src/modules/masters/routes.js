@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
 import { Item, Customer, Supplier, Bom, Uom, Tax, Warehouse } from '../../models/index.js';
@@ -48,6 +49,10 @@ router.get('/taxes', authenticate, requirePermission('inventory.read', 'sales.re
  * to see which stores exist. `type` is included because the finished-goods gate
  * depends on it and a picker that hides it makes the wrong choice easy.
  */
+/* Departments for pickers (store requisitions, MRO). Read-only; the admin screen still owns edits. */
+router.get('/departments', authenticate, requirePermission('inventory.read', 'production.read', 'purchase.read', 'maintenance.read'), asyncHandler(async (req, res) =>
+  ok(res, await mongoose.model('Department').find({ isActive: { $ne: false } }).select('code name').sort({ name: 1 }).limit(300).lean())));
+
 router.get('/warehouses', authenticate, requirePermission('inventory.read', 'production.read', 'purchase.read'), asyncHandler(async (req, res) =>
   ok(res, await Warehouse.find({ isActive: true, ...(req.query.type ? { type: { $in: String(req.query.type).split(',') } } : {}) })
     .select('code name type plant isDefault')

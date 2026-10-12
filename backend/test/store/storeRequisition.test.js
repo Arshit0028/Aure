@@ -21,3 +21,11 @@ test('manual PR double-submit fingerprint ignores line order, not quantities', (
   assert.equal(a, b);
   assert.notEqual(a, c);
 });
+
+import { shortfall } from '../../src/services/storeRequisition.js';
+test('PR for shortfall orders open − free − already on PR, never negative', () => {
+  assert.equal(shortfall({ open: 10, free: 4, onPr: 0 }), 6);
+  assert.equal(shortfall({ open: 10, free: 4, onPr: 6 }), 0, 'a second click orders nothing');
+  assert.equal(shortfall({ open: 10, free: -3, onPr: 0 }), 10, 'negative stock is treated as none');
+  assert.equal(shortfall({ open: 2, free: 50, onPr: 0 }), 0);
+});
