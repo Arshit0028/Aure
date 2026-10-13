@@ -501,6 +501,7 @@ function AppRoutes() {
 
               {/* ------------------------------- Store ----------------------------- */}
               <Route path="inventory/items" element={resource("items")} />
+              <Route path="inventory/material-groups" element={resource("materialGroups")} />
               <Route path="inventory/balances" element={<StockBalances />} />
               <Route path="inventory/ledger" element={<StockLedger />} />
               <Route

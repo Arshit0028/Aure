@@ -467,6 +467,12 @@ export const MODULES = [
             icon: Package,
             perm: "inventory.read",
           },
+          {
+            to: "/inventory/material-groups",
+            label: "Material groups",
+            icon: Layers,
+            perm: "inventory.read",
+          },
         ],
       },
     ],

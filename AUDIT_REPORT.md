@@ -460,3 +460,39 @@ E-mailed attachments use the same renderer as the printed copy.
 - **Shortfall:** 12,000 requested with 7,990 free → 2 parallel "Raise PR" calls → exactly one PR (MR/2026/00008, qty 4,010). The other call was refused, naming it.
 - **Browser:** both modes filled and saved with no errors.
 - **Tests:** 142/142 unit tests; the frontend build passes.
+
+## 16. Follow-up: raw-material groups, auto item codes, group filters, smoother UI (requested change)
+
+**Raw-material groups** (*Store › Material groups*)
+- New master: code (e.g. `TRF`), name (e.g. Transformer), code prefix (normally `RM`), digits (normally 4).
+- An Item Master item can belong to one group (`Item.materialGroup`, a new optional field).
+- **One-time setup on your data:** `npm run setup:material-groups` shows what it would do; `npm run setup:material-groups -- --apply` does it.
+  - It reads your existing codes: `RM-TRF-0549` → group **TRF**, `RM-AST-0001` → **AST**, `RM-CMP-…` → **CMP**.
+  - It creates the groups, naming each after its items' most common category (rename under Material groups), and links the items.
+  - **It renames no code.** Running it twice changes nothing.
+
+**Auto item codes, matching the existing series**
+- New item: pick the group and leave *Item code* blank. The form previews the code ("Auto: RM-TRF-0550") and it is issued on save.
+- The number continues from the highest code already used in that group (RM-TRF-0549 → RM-TRF-0550).
+- It is atomic: three items created at the same moment got 0551, 0552 and 0553, with no duplicates. A code that is already taken is skipped.
+- A typed code is kept as entered.
+
+**Group filters**
+- *Item master*: group tabs with item counts (like the Product Master), a "No group" tab, and a Group column.
+- *Stock on hand*: the same tabs and a Group column. They combine with the warehouse filter and search.
+- *Item search box* (PR and store requisition):
+  - group chips at the top;
+  - shows "X of Y items" and **loads more as you scroll**, 30 at a time — no longer stuck at 20.
+  - Verified: 70 matching items → 30, then all 70 after scrolling.
+
+**Smoother UI (Framer Motion, no workflow change)**
+- Pages fade in gently on navigation.
+- The group-tab underline slides between tabs.
+- The notification panel and the item list open with a short animation.
+- Motion is switched off when the device asks for reduced motion.
+
+**Fixed while testing:** the Item master form loaded units and taxes from admin-only endpoints. Store users now use `/masters/uoms` and `/masters/taxes`.
+
+**Verified:** 144/144 unit tests and the frontend build. Live API: groups and counts, preview, create without a code, 3 in parallel, typed code, filters on items and stock. Browser: Item master tabs and Group column, New item preview, Stock on hand tabs, search chips and scroll loading, no API errors.
+
+**Deploy:** restart the backend and frontend, then run `npm run setup:material-groups -- --apply` once in `backend/` (check the dry run first).

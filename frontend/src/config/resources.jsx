@@ -402,10 +402,13 @@ export const RESOURCES = {
     defaultQuery: { isProduct: false },
     url: "/masters/items",
     module: "inventory",
+    /* Raw-material group tabs (Transformer, Assets …) with item counts. */
+    groupTabs: true,
     columns: [
       { key: "sku", header: "SKU", mono: true },
       { key: "name", header: "Description" },
       { ...status("type"), header: "Type" },
+      { key: "materialGroup.name", header: "Group", render: (r) => r.materialGroup ? <span className="grp-tag"><b>{r.materialGroup.code}</b> {r.materialGroup.name}</span> : <span className="muted">—</span> },
       { key: "category", header: "Category" },
       { key: "uom.code", header: "UOM", mono: true },
       { ...money("movingAverageCost"), header: "Avg cost" },
@@ -427,7 +430,15 @@ export const RESOURCES = {
       },
     ],
     form: [
-      { name: "sku", label: "SKU", required: true },
+      {
+        name: "materialGroup",
+        label: "Material group",
+        type: "lookup",
+        source: "/masters/material-groups",
+        labelFormat: (g) => `${g.code} — ${g.name}`,
+        hint: "Groups the item for searching and filtering, and sets its code series.",
+      },
+      { name: "sku", label: "Item code", type: "itemCode", groupField: "materialGroup" },
       { name: "name", label: "Description", required: true },
       {
         name: "type",
@@ -448,7 +459,7 @@ export const RESOURCES = {
         name: "uom",
         label: "Unit of measure",
         type: "lookup",
-        source: "/admin/uoms",
+        source: "/masters/uoms",
         labelKey: "code",
         required: true,
       },
@@ -458,7 +469,7 @@ export const RESOURCES = {
         name: "tax",
         label: "Tax",
         type: "lookup",
-        source: "/admin/taxes",
+        source: "/masters/taxes",
         labelKey: "name",
       },
       { name: "standardCost", label: "Standard cost", type: "number" },
@@ -468,6 +479,27 @@ export const RESOURCES = {
       { name: "leadTimeDays", label: "Lead time (days)", type: "number" },
       { name: "isBatchTracked", label: "Batch tracked", type: "boolean" },
       { name: "isSerialTracked", label: "Serial tracked", type: "boolean" },
+    ],
+  },
+
+  materialGroups: {
+    title: "Material groups",
+    eyebrow: "Store",
+    subtitle: "Raw-material groups for the Item Master. The group code is the middle of the item code: TRF gives RM-TRF-0001, RM-TRF-0002 …",
+    url: "/masters/material-groups",
+    module: "inventory",
+    columns: [
+      { key: "code", header: "Code", mono: true },
+      { key: "name", header: "Name" },
+      { key: "codePrefix", header: "Code series", mono: true, render: (r) => `${r.codePrefix || "RM"}-${r.code}-${"0".repeat((r.digits || 4) - 1)}1` },
+      { key: "description", header: "Description" },
+    ],
+    form: [
+      { name: "code", label: "Group code", required: true, hint: "2–8 letters or digits, e.g. TRF. Becomes part of every item code in the group." },
+      { name: "name", label: "Name", required: true, hint: "e.g. Transformer" },
+      { name: "codePrefix", label: "Code prefix", hint: "Normally RM (raw material)." },
+      { name: "digits", label: "Digits in the number", type: "number", hint: "4 gives RM-TRF-0001." },
+      { name: "description", label: "Description", type: "textarea" },
     ],
   },
 

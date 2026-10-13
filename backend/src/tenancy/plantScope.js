@@ -80,7 +80,7 @@ const SHARED = new Set([
   /* plant structure */
   'Plant',
   /* masters used by every plant */
-  'Item', 'Product', 'ItemCategory', 'Category', 'ProductCategory', 'Uom', 'UOM', 'UnitOfMeasure',
+  'Item', 'Product', 'ItemCategory', 'Category', 'ProductCategory', 'MaterialGroup', 'Uom', 'UOM', 'UnitOfMeasure',
   'Customer', 'Supplier', 'Vendor', 'Contact', 'Account', 'ChartOfAccount', 'TaxRate', 'TaxCode', 'HsnCode', 'Currency',
   'Bom', 'BOM', 'BillOfMaterial', 'BomRevision', 'DesignPackage', 'DesignRevision', 'Routing',
   'ApprovalPolicy', 'InspectionPlan',

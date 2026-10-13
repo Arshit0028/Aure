@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "framer-motion";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useNavigate } from "react-router-dom";
 import { Bell, Check, CircleAlert, CircleCheck, Info, TriangleAlert } from "lucide-react";
@@ -197,7 +198,8 @@ export default function NotificationBell() {
       </button>
 
       {open && (
-        <div className="bell__panel" role="dialog" aria-label="Notifications">
+        <motion.div className="bell__panel" role="dialog" aria-label="Notifications"
+          initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}>
           <header className="bell__head">
             <strong>Notifications</strong>
             {data.unread > 0 && (
@@ -270,7 +272,7 @@ export default function NotificationBell() {
           <button className="bell__all" onClick={() => { setOpen(false); navigate("/notifications"); }}>
             See all notifications
           </button>
-        </div>
+        </motion.div>
       )}
     </div>
   );

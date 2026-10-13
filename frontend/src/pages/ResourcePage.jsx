@@ -1,5 +1,7 @@
 import { Link } from "react-router-dom";
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { motion } from 'framer-motion';
+import { get } from '../api/client.js';
 import { useNavigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
@@ -80,6 +82,10 @@ export default function ResourcePage({ resourceKey }) {
         ) : null}
       />
 
+      {config.groupTabs && (
+        <GroupTabs value={query.materialGroup} onChange={(g) => setQuery({ ...query, materialGroup: g || undefined, page: 1 })} />
+      )}
+
       <DataTable
         columns={columns}
         rows={data || []}
@@ -115,6 +121,35 @@ export default function ResourcePage({ resourceKey }) {
         />
       )}
     </>
+  );
+}
+
+/* ------------------------------ Group tabs -------------------------------- */
+
+/**
+ * Raw-material groups as tabs (like the Product Master's), with item counts.
+ * "No group" lists items not yet in one. The underline slides between tabs.
+ */
+export function GroupTabs({ value, onChange }) {
+  const { data } = useResource('/masters/material-groups/summary', null, { live: ['MaterialGroup', 'Item'] });
+  const groups = data?.groups || [];
+  if (!groups.length) return null;
+  const total = groups.reduce((s, g) => s + g.items, 0) + (data?.ungrouped || 0);
+  const tabs = [{ _id: '', code: '', name: 'All groups', items: total }, ...groups, ...(data?.ungrouped ? [{ _id: 'none', code: '', name: 'No group', items: data.ungrouped }] : [])];
+  return (
+    <div className="grp-tabs" role="tablist" aria-label="Material groups">
+      {tabs.map((g) => {
+        const on = (value || '') === g._id;
+        return (
+          <button key={g._id || 'all'} role="tab" aria-selected={on} className={`grp-tab${on ? ' is-on' : ''}`} onClick={() => onChange(g._id)}>
+            {g.code && <b>{g.code}</b>}
+            {g.name}
+            <span className="grp-tab__n">{g.items}</span>
+            {on && <motion.span layoutId="grp-tab-line" className="grp-tab__line" transition={{ type: 'spring', stiffness: 500, damping: 38 }} />}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -157,20 +192,24 @@ export function RecordDrawer({ open, onClose, config, record, onSaved }) {
     >
       <div className="field-row">
         {config.form.map((f) => (
-          <FormField key={f.name} field={f} value={values[f.name]} onChange={(v) => set(f.name, v)} />
+          <FormField key={f.name} field={f} value={values[f.name]} values={values} onChange={(v) => set(f.name, v)} />
         ))}
       </div>
     </Drawer>
   );
 }
 
-function FormField({ field, value, onChange }) {
+function FormField({ field, value, values = {}, onChange }) {
   const { data: options } = useResource(
     ['lookup', 'multilookup'].includes(field.type) ? field.source : null,
     { limit: 200 },
     { skip: !['lookup', 'multilookup'].includes(field.type) }
   );
   const { data: permissionData } = useResource(field.type === 'permissions' ? '/admin/permissions' : null, null, { skip: field.type !== 'permissions' });
+
+  if (field.type === 'itemCode') {
+    return <ItemCodeField field={field} value={value} group={values[field.groupField]} onChange={onChange} />;
+  }
 
   if (field.type === 'boolean') {
     return (
@@ -197,7 +236,7 @@ function FormField({ field, value, onChange }) {
         <Select
           value={value || ''}
           onChange={(e) => onChange(e.target.value)}
-          options={(options || []).map((o) => ({ value: o._id, label: o[field.labelKey] || o.name || o.code }))}
+          options={(options || []).map((o) => ({ value: o._id, label: field.labelFormat ? field.labelFormat(o) : (o[field.labelKey] || o.name || o.code) }))}
         />
       </Field>
     );
@@ -273,6 +312,26 @@ function FormField({ field, value, onChange }) {
         onChange={(e) => onChange(field.type === 'number' ? Number(e.target.value) : e.target.value)}
         required={field.required}
       />
+    </Field>
+  );
+}
+
+/**
+ * Item code: leave it blank and the server issues the next code in the chosen
+ * group's series (shown here as a preview), or type one to keep it.
+ */
+function ItemCodeField({ field, value, group, onChange }) {
+  const [preview, setPreview] = useState(null);
+  useEffect(() => {
+    let live = true;
+    setPreview(null);
+    if (!group || value) return undefined;
+    get('/masters/items/next-code', { group }, { silent: true }).then(({ data }) => { if (live) setPreview(data?.code || null); }).catch(() => {});
+    return () => { live = false; };
+  }, [group, value]);
+  return (
+    <Field label={field.label} hint={value ? 'Typed code — kept as entered.' : group ? `Leave blank: the next code in the group${preview ? `, ${preview},` : ''} is issued when you save.` : 'Pick a material group to have the code generated, or type one.'}>
+      <TextInput value={value ?? ''} placeholder={preview ? `Auto: ${preview}` : 'Auto when a group is picked'} onChange={(e) => onChange(e.target.value.toUpperCase())} />
     </Field>
   );
 }

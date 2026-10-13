@@ -1241,6 +1241,18 @@
   .nf-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; font-size: 11.5px; color: var(--text-3); white-space: nowrap; }
   .nf-new { padding: 0 6px; border-radius: 5px; background: var(--color-iris-100, #e0e7ff); color: var(--color-iris-700, #4338ca); font-weight: 700; font-size: 10px; }
   .nf-more { padding: 12px; text-align: center; }
+  /* --- Raw-material group tabs --- */
+  .grp-tabs { display: flex; gap: 2px; margin: 0 0 12px; padding: 0 2px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; }
+  .grp-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 9px 12px 11px; border: 0; background: transparent; font: inherit; font-size: 13px; color: var(--text-2); cursor: pointer; white-space: nowrap; border-radius: 8px 8px 0 0; transition: color .15s, background-color .15s; }
+  .grp-tab:hover { color: var(--text-1); background: var(--surface-2); }
+  .grp-tab b { display: inline-grid; place-items: center; min-width: 22px; height: 18px; padding: 0 5px; border-radius: 5px; background: var(--surface-3); font-size: 10.5px; letter-spacing: .03em; color: var(--text-1); }
+  .grp-tab__n { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .grp-tab.is-on { color: var(--color-iris-700); font-weight: 600; }
+  .grp-tab.is-on b { background: var(--color-iris-100, #ede9fe); color: var(--color-iris-700); }
+  .grp-tab__line { position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--color-iris-600); }
+  .grp-tag { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; }
+  .grp-tag b { padding: 0 5px; border-radius: 4px; background: var(--surface-3); font-size: 10.5px; letter-spacing: .03em; }
+
   /* --- Item picker (item master search) --- */
   .ip { position: relative; display: flex; align-items: center; min-width: 0; }
   .ip__icon { position: absolute; left: 9px; color: var(--text-3); pointer-events: none; }
@@ -1248,7 +1260,11 @@
   .ip.is-invalid .ip__input { border-color: var(--color-rose-400, #fb7185); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-rose-500, #f43f5e) 14%, transparent); }
   .ip__clear { position: absolute; right: 6px; display: grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 6px; background: transparent; color: var(--text-3); cursor: pointer; }
   .ip__clear:hover { background: var(--surface-3); color: var(--text-1); }
-  .ip__list { position: fixed; z-index: 1000; max-height: 300px; overflow-y: auto; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-1); box-shadow: var(--shadow-lg); padding: 4px; }
+  .ip__list { position: fixed; z-index: 1000; max-height: 360px; overflow-y: auto; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-1); box-shadow: var(--shadow-lg); padding: 4px; }
+  .ip__groups { position: sticky; top: -4px; z-index: 1; display: flex; gap: 4px; padding: 6px 6px 6px; margin: -4px -4px 2px; overflow-x: auto; background: var(--surface-1); border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+  .ip__grp { display: inline-flex; gap: 5px; align-items: center; padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-1); font: inherit; font-size: 11.5px; color: var(--text-2); white-space: nowrap; cursor: pointer; transition: background-color .12s, border-color .12s; }
+  .ip__grp b { font-size: 10px; letter-spacing: .03em; color: var(--text-1); }
+  .ip__grp.is-on { border-color: var(--color-iris-400, #a78bfa); background: var(--color-iris-50, #f5f3ff); color: var(--color-iris-700); }
   .ip__hint { padding: 6px 10px 4px; font-size: 11px; color: var(--text-3); }
   .ip__opt { display: grid; grid-template-columns: minmax(96px, auto) 1fr; grid-template-rows: auto auto; column-gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
   .ip__opt.is-active { background: color-mix(in srgb, var(--color-iris-500) 10%, transparent); }

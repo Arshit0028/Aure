@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
 import PlantSwitcher from "./PlantSwitcher.jsx";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Search,
   Menu,
@@ -539,6 +539,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const { theme, toggle } = useTheme();
   const location = useLocation();
+  const reduceMotion = useReducedMotion();
 
   /**
    * Permission filter.
@@ -684,7 +685,15 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
               home={visible[0]?.home || "/"}
             />
           ) : (
-            (children ?? <Outlet />)
+            /* A soft fade-and-rise on every page change (none when the OS asks for reduced motion). */
+            <motion.div
+              key={location.pathname}
+              initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {children ?? <Outlet />}
+            </motion.div>
           )}
         </main>
       </div>

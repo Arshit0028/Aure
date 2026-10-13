@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { StockLedgerEntry, StockBalance, Item, StockReservation } from '../models/index.js';
 import { env } from '../config/env.js';
 import { conflict, badRequest } from '../utils/errors.js';
@@ -195,9 +196,17 @@ export async function releaseReservation(referenceType, referenceId, session = n
   return rows.length;
 }
 
-export async function stockSnapshot({ warehouse, itemType } = {}) {
+export async function stockSnapshot({ warehouse, itemType, materialGroup } = {}) {
   const match = {};
   if (warehouse) match.warehouse = warehouse;
-  const rows = await StockBalance.find(match).populate('item', 'sku name type reorderLevel minStock uom').populate('warehouse', 'code name').lean();
+  /* Group filter: "none" = items with no group yet; otherwise the group's items only. */
+  if (materialGroup) {
+    const Item = mongoose.models.Item;
+    const f = materialGroup === 'none' ? { $or: [{ materialGroup: null }, { materialGroup: { $exists: false } }] } : { materialGroup };
+    match.item = { $in: (await Item.find(f).select('_id').lean()).map((i) => i._id) };
+  }
+  const rows = await StockBalance.find(match)
+    .populate({ path: 'item', select: 'sku name type reorderLevel minStock uom materialGroup', populate: { path: 'materialGroup', select: 'code name' } })
+    .populate('warehouse', 'code name').lean();
   return rows.filter((r) => r.item && (!itemType || r.item.type === itemType));
 }

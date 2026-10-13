@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { motion } from "framer-motion";
 import { Search, X, PackageSearch } from "lucide-react";
 import { get } from "../api/client.js";
 import { fmtMoney } from "./primitives.jsx";
@@ -33,29 +34,53 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder 
 
   const label = value ? `${value.sku} — ${value.name}` : "";
 
-  const search = useCallback(async (text) => {
+  /* Results come 30 at a time; scrolling to the end of the list loads the next 30. */
+  const [group, setGroup] = useState("");
+  const [groups, setGroups] = useState([]);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const PAGE = 30;
+
+  const search = useCallback(async (text, grp, pg = 1) => {
     const id = ++reqId.current;
     setBusy(true);
     try {
-      const { data } = await get("/masters/items", { q: text || undefined, isProduct: "false", isActive: "true", limit: 20, sort: "sku" }, { silent: true });
-      if (id === reqId.current) { setRows(Array.isArray(data) ? data : []); setActive(0); }
+      const { data, meta } = await get("/masters/items", { q: text || undefined, isProduct: "false", isActive: "true", materialGroup: grp && grp !== "none" ? grp : undefined, limit: PAGE, page: pg, sort: "sku" }, { silent: true });
+      if (id !== reqId.current) return;
+      const list = Array.isArray(data) ? data : [];
+      setRows((prev) => (pg === 1 ? list : [...prev, ...list.filter((x) => !prev.some((p) => p._id === x._id))]));
+      setTotal(meta?.total ?? list.length);
+      setPage(pg);
+      if (pg === 1) setActive(0);
     } catch {
-      if (id === reqId.current) setRows([]);
+      if (id === reqId.current && pg === 1) { setRows([]); setTotal(0); }
     } finally {
       if (id === reqId.current) setBusy(false);
     }
   }, []);
 
-  /* Debounced search while open. */
+  /* Debounced search while open; a new search or group starts from the first page. */
   useEffect(() => {
     if (!open) return undefined;
-    const t = setTimeout(() => search(q.trim()), 220);
+    const t = setTimeout(() => search(q.trim(), group, 1), 220);
     return () => clearTimeout(t);
-  }, [q, open, search]);
+  }, [q, group, open, search]);
+
+  /* Group chips, loaded once when the list first opens. */
+  useEffect(() => {
+    if (!open || groups.length) return;
+    get("/masters/material-groups/summary", undefined, { silent: true }).then(({ data }) => setGroups(data?.groups || [])).catch(() => {});
+  }, [open, groups.length]);
+
+  const loadMore = () => { if (!busy && rows.length < total) search(q.trim(), group, page + 1); };
 
   const place = useCallback(() => {
     const r = inputRef.current?.getBoundingClientRect();
-    if (r) setRect({ left: r.left, top: r.bottom + 4, width: Math.max(r.width, 340), up: window.innerHeight - r.bottom < 280 ? r.top : null });
+    if (r) {
+      const width = Math.min(Math.max(r.width, 480), window.innerWidth - 16);
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+      setRect({ left, top: r.bottom + 4, width, up: window.innerHeight - r.bottom < 300 ? r.top : null });
+    }
   }, []);
   useLayoutEffect(() => {
     if (!open) return undefined;
@@ -119,9 +144,21 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder 
         <button type="button" className="ip__clear" aria-label="Clear item" onClick={() => onChange?.(null)}><X size={13} /></button>
       )}
       {open && rect && createPortal(
-        <div ref={listRef} id={listId} role="listbox" className="ip__list"
+        <motion.div ref={listRef} id={listId} role="listbox" className="ip__list"
+          initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.14 }}
+          onScroll={(e) => { const el = e.currentTarget; if (el.scrollTop + el.clientHeight > el.scrollHeight - 60) loadMore(); }}
           style={{ left: rect.left, width: rect.width, ...(rect.up != null ? { bottom: window.innerHeight - rect.up + 4 } : { top: rect.top }) }}>
-          <div className="ip__hint">{busy ? "Searching the item master…" : `${shown.length ? `${shown.length} item${shown.length === 1 ? "" : "s"}` : "No match"} · Item master only`}</div>
+          {groups.length > 0 && (
+            <div className="ip__groups" onMouseDown={(e) => e.preventDefault()}>
+              <button type="button" className={`ip__grp${!group ? " is-on" : ""}`} onClick={() => setGroup("")}>All</button>
+              {groups.map((g) => (
+                <button type="button" key={g._id} className={`ip__grp${group === g._id ? " is-on" : ""}`} title={g.name} onClick={() => setGroup(g._id)}>
+                  <b>{g.code}</b> {g.name}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="ip__hint">{busy && !rows.length ? "Searching the item master…" : `${total ? `${shown.length} of ${total} item${total === 1 ? "" : "s"}` : "No match"} · Item master only${rows.length < total ? " · scroll for more" : ""}`}</div>
           {shown.map((r, i) => (
             <button type="button" key={r._id} data-i={i} role="option" aria-selected={i === active}
               className={`ip__opt${i === active ? " is-active" : ""}`}
@@ -134,7 +171,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder 
           {!busy && !shown.length && (
             <div className="ip__empty"><PackageSearch size={16} /> Nothing on the item master matches “{q}”. Add it under Store › Item master first.</div>
           )}
-        </div>,
+        </motion.div>,
         document.body,
       )}
     </div>
