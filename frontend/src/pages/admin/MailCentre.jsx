@@ -11,7 +11,7 @@ import "../../styles/mail.css";
  * Setup › Mail: how the ERP sends mail, which logins have verified addresses,
  * and every mail that went out (admins see all; others their own).
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
 

@@ -17,7 +17,7 @@ import { Banner, Button, Field, TextInput } from "../components/ui.jsx";
  * After HR verifies, they can still update phone, e-mail, address and the
  * emergency contact; PAN / bank changes go through HR.
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../api/client.js";
 const errOf = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const iso = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
 const day = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "—");

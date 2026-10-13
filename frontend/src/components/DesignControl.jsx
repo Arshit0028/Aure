@@ -355,8 +355,30 @@ export default function DesignControl({ workOrderId, onChanged }) {
           </div>
         )}
 
+        {readiness?.bom?.attached > 0 && (
+          <dl className="kv" style={{ margin: "10px 0 0" }}>
+            <dt>BOM</dt>
+            <dd>
+              {readiness.bom.bomNumber || "attached"}{readiness.bom.version != null ? ` v${readiness.bom.version}` : ""} · {readiness.bom.attached} components ·{" "}
+              {readiness.bom.approved
+                ? <span className="pill pill--ok">Approved{readiness.bom.approvedVia === "BOM_APPROVAL" ? " (BOM approval)" : " (for this work order)"}{readiness.bom.approvedAt ? ` · ${new Date(readiness.bom.approvedAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}` : ""}</span>
+                : <span className="pill pill--warn">{(readiness.bom.bomStatus || "not approved").toLowerCase().replace(/_/g, " ")}</span>}
+              {readiness.bom.revisionPending && <span className="muted" style={{ marginLeft: 6 }}>· a revision is out for approval</span>}
+            </dd>
+            {readiness?.design?.required && (
+              <>
+                <dt>Design</dt>
+                <dd>
+                  {readiness.design.revisionNo || "—"} · {readiness.design.files} file{readiness.design.files === 1 ? "" : "s"} ·{" "}
+                  {readiness.design.approved ? <span className="pill pill--ok">Approved</span> : <span className="pill pill--warn">{(readiness.design.revisionStatus || "not approved").toLowerCase().replace(/_/g, " ")}</span>}
+                </dd>
+              </>
+            )}
+          </dl>
+        )}
+
         <div className="design-actions">
-          {mayApproveBom && !readiness?.bom?.approvedAt && readiness?.bom?.attached > 0 && (
+          {mayApproveBom && !readiness?.bom?.approved && readiness?.bom?.attached > 0 && (
             <button
               className="btn btn--ghost"
               disabled={busy}
@@ -366,7 +388,7 @@ export default function DesignControl({ workOrderId, onChanged }) {
             </button>
           )}
 
-          {mayApproveDesign && readiness?.design?.files > 0 && (
+          {mayApproveDesign && readiness?.design?.files > 0 && !readiness?.design?.approved && (
             <button
               className="btn btn--ghost"
               disabled={busy}

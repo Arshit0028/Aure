@@ -16,7 +16,7 @@ import "../../styles/costing.css";
  * then activate it under Revisions — the existing approval, unchanged.
  * Order-specific changes do not belong here: change the work order's BOM.
  */
-const unwrap = (res) => res.data?.data ?? res.data;
+import { unwrap } from "../../api/client.js";
 
 export default function BomEditor() {
   const { id } = useParams();

@@ -138,6 +138,9 @@ const FinishedGoodsRelease = lazy(
 );
 const StoreRequisitions = lazy(() => import("./pages/store/StoreRequisitions.jsx"));
 const StoreRequisitionDetail = lazy(() => import("./pages/store/StoreRequisitionDetail.jsx"));
+const WoCostingView = lazy(() => import("./pages/production/WoCostingView.jsx"));
+const DispatchDesk = lazy(() => import("./pages/dispatch/DispatchDesk.jsx"));
+const ShipmentDetail = lazy(() => import("./pages/dispatch/ShipmentDetail.jsx"));
 const Shortages = lazy(() => import("./pages/store/Shortages.jsx"));
 const StoreMaterialQueue = lazy(
   () => import("./pages/store/StoreMaterialQueue.jsx"),
@@ -553,6 +556,7 @@ function AppRoutes() {
                 path="production/work-orders/:id"
                 element={<WorkOrderDetail />}
               />
+              <Route path="production/work-orders/:id/costing" element={<WoCostingView />} />
               <Route
                 path="production/entries"
                 element={resource("productionEntries")}
@@ -587,6 +591,8 @@ function AppRoutes() {
                 path="dispatch/shipments"
                 element={resource("shipments")}
               />
+              <Route path="dispatch/desk" element={<DispatchDesk />} />
+              <Route path="dispatch/desk/shipments/:id" element={<ShipmentDetail />} />
 
               {/* ------------------------------ Finance ---------------------------- */}
               <Route path="accounts/journals" element={<Journals />} />

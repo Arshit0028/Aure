@@ -283,7 +283,7 @@ function Topbar({
   const navigate = useNavigate();
 
   return (
-    <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-line bg-[color-mix(in_srgb,var(--canvas)_76%,transparent)] px-4 backdrop-blur-xl lg:px-6">
+    <header className="sticky top-0 z-20 flex h-14 min-w-0 items-center gap-1.5 border-b border-line bg-[color-mix(in_srgb,var(--canvas)_76%,transparent)] px-2 backdrop-blur-xl sm:gap-3 sm:px-4 lg:px-6">
       <Button
         variant="ghost"
         size="icon-sm"

@@ -12,7 +12,7 @@ import { PageHeader, Panel } from "../../components/primitives.jsx";
  *   All   everything in their plants
  * Enforced at the database layer: lists, detail pages, reports, exports, counts.
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const LABEL = { OWN: "Own records", TEAM: "Own + team", ALL: "All records" };
 

@@ -24,7 +24,7 @@ const dateTime = (d) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit
 const isoDate = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const errorText = (err) => err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || "That did not work.";
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 
 async function openPdf(id, { copies = 1, download = false } = {}) {
   const res = await api.get(`/sales/invoices/${id}/pdf`, { params: { copies, ...(download ? { download: 1 } : {}) }, responseType: "blob" });

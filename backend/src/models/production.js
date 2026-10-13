@@ -322,6 +322,8 @@ export const WorkOrder = model(
     invoice: { type: Schema.Types.ObjectId, ref: "SalesInvoice" },
     invoiceNumber: String,
     invoicedAt: Date,
+    /** Quantity of this work order's output on posted shipments (services/soDispatch.js). */
+    dispatchedQty: { type: Number, default: 0 },
 
     /* -------------------------- Cross-desk workflow ------------------------- */
 

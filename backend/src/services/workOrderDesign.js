@@ -53,6 +53,49 @@ const allFiles = (rev) =>
   [...(rev?.drawings || []), ...(rev?.photos || []), ...(rev?.cadFiles || [])];
 
 /**
+ * How many files a revision really has.
+ *
+ * The buckets first; then FileAssets uploaded against the revision
+ * (entityType DesignRevision) that never reached a bucket. Until the Design
+ * Packages "attach to revision" call was fixed, every upload on that screen
+ * landed as such an orphan — the drawing existed, was stamped with the
+ * revision, and the work order still said "R01 has no files on it".
+ */
+async function revisionFileCount(rev) {
+  const inBuckets = allFiles(rev).length;
+  if (inBuckets || !rev?._id) return inBuckets;
+  return mongoose.models.FileAsset
+    ? mongoose.models.FileAsset.countDocuments({ entityType: "DesignRevision", entityId: rev._id })
+    : 0;
+}
+
+/**
+ * Whether the BOM on a work order is approved, and by which record.
+ *
+ * Two records can say so: the per-work-order stamp (the "Approve BOM" button,
+ * `bomApprovedAt`) and the approval of the BOM document itself through the
+ * approval engine (Bom.status APPROVED). A BOM uploaded for an order goes
+ * through the engine and attaches itself once approved — but only the stamp
+ * was read, so the work order said "attached but not approved" about a BOM
+ * the approvers had signed. The BOM counts when it is APPROVED *and* the work
+ * order carries that same version (a later edit of the BOM is a new version).
+ */
+export function bomApprovalOf(wo) {
+  const bom = wo?.bom && typeof wo.bom === "object" && wo.bom.status ? wo.bom : null;
+  const versionMatches = !bom || wo.bomVersion == null || Number(wo.bomVersion) === Number(bom.version);
+  if (wo?.bomApprovedAt) return { approved: true, via: "WORK_ORDER", at: wo.bomApprovedAt };
+  if (bom && bom.status === "APPROVED" && versionMatches) {
+    return { approved: true, via: "BOM_APPROVAL", at: bom.approval?.approvedAt || bom.activatedAt || null, bomStatus: bom.status };
+  }
+  return {
+    approved: false, via: null, at: null, bomStatus: bom?.status || null,
+    reason: bom && bom.status === "APPROVED" && !versionMatches
+      ? `The work order carries v${wo.bomVersion} of the BOM; v${bom.version} is the approved one.`
+      : null,
+  };
+}
+
+/**
  * One scannable list out of the three buckets.
  *
  * `url` is read from the populated FileAsset rather than the entry, because the
@@ -409,7 +452,7 @@ export async function approveDesign({ workOrder, comments, actor, session }) {
 
   const revision = await DesignRevision.findById(wo.designRevision);
   if (!revision) throw notFound("The design revision this work order points at no longer exists.");
-  if (!allFiles(revision).length) {
+  if (!(await revisionFileCount(revision))) {
     throw conflict(`${revision.revisionNo} has no files on it. Attach the drawing before approving it.`);
   }
 
@@ -490,10 +533,13 @@ export async function approveBom({ workOrder, comments, actor, session }) {
  */
 export async function releaseReadiness(workOrderId) {
   const wo = await WorkOrder.findById(workOrderId)
-    .select("number productionStage engineeringStatus components designPackage designRevision designRevisionNo designApprovedAt designApprovedRevisionNo bomApprovedAt designApprovalRequired")
+    .select("number productionStage engineeringStatus components bom bomVersion pendingBom designPackage designRevision designRevisionNo designApprovedAt designApprovedRevisionNo bomApprovedAt designApprovalRequired")
     .populate("designRevision", "revisionNo status drawings photos cadFiles")
+    .populate("bom", "number code version status approval.status approval.approvedAt activatedAt")
     .lean();
   if (!wo) throw notFound("Work order not found");
+  const bomApproval = bomApprovalOf(wo);
+  const fileCount = await revisionFileCount(wo.designRevision);
 
   const designNeeded = wo.designApprovalRequired !== false;
   const revision = wo.designRevision;
@@ -505,9 +551,12 @@ export async function releaseReadiness(workOrderId) {
 
   const blockers = [
     !(wo.components || []).length && "No BOM is attached to this work order.",
-    (wo.components || []).length && !wo.bomApprovedAt && "The BOM is attached but has not been approved.",
+    (wo.components || []).length && !bomApproval.approved &&
+      (bomApproval.reason || (bomApproval.bomStatus && bomApproval.bomStatus !== "APPROVED"
+        ? `The BOM is attached but is ${String(bomApproval.bomStatus).toLowerCase().replace(/_/g, " ")} — it has to be approved.`
+        : "The BOM is attached but has not been approved.")),
     designNeeded && !revision && "No design has been attached.",
-    designNeeded && revision && !allFiles(revision).length && `${revision.revisionNo} has no files on it.`,
+    designNeeded && revision && !fileCount && `${revision.revisionNo} has no files on it.`,
     designNeeded && revision && !designApproved &&
       `${revision.revisionNo} is ${String(revision.status || "draft").toLowerCase().replace(/_/g, " ")} — it has to be approved before release.`,
     /* Approved against an older revision. The work order is not wrong, but
@@ -521,11 +570,20 @@ export async function releaseReadiness(workOrderId) {
 
   return {
     workOrder: { _id: wo._id, number: wo.number, stage: wo.productionStage },
-    bom: { attached: (wo.components || []).length, approvedAt: wo.bomApprovedAt },
+    bom: {
+      attached: (wo.components || []).length,
+      approved: bomApproval.approved,
+      approvedVia: bomApproval.via,
+      approvedAt: bomApproval.at,
+      bomNumber: wo.bom?.number || wo.bom?.code || null,
+      version: wo.bom?.version ?? wo.bomVersion ?? null,
+      bomStatus: bomApproval.bomStatus,
+      revisionPending: Boolean(wo.pendingBom),
+    },
     design: {
       required: designNeeded,
       revisionNo: wo.designRevisionNo,
-      files: allFiles(revision).length,
+      files: fileCount,
       approvedAt: wo.designApprovedAt,
       revisionStatus: revision?.status,
       approved: designApproved,

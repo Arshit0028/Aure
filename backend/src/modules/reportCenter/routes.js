@@ -30,7 +30,7 @@ export function createReportCenterRouter({ authenticate, requirePermission, serv
 
   // eslint-disable-next-line no-unused-vars
   r.use((err, req, res, next) => {
-    const status = Number(err.status || err.statusCode) || 500;
+    const status = Number(err.status || err.statusCode) || (/^(CastError|BSONError)$/.test(err.name) ? 400 : 500);
     if (status >= 500 && !err.expose) console.error('[report-center]', req.originalUrl, err);
     res.status(status).json({ data: null, meta: null, error: { message: status < 500 || err.expose ? err.message : 'The report could not be produced. It has been logged.', code: err.code || 'ERROR' } });
   });

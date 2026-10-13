@@ -12,7 +12,7 @@ import { useToast } from "../../context/ToastContext.jsx";
  * an administrator. Nobody edits their own access. Employee records are not
  * created here.
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const when = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "never");
 

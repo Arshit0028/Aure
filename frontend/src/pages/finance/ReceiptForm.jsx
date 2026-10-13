@@ -12,7 +12,7 @@ import { PageHeader, Panel } from "../../components/primitives.jsx";
  * stays on account as an advance. Post writes Dr bank · Cr receivable; cancel
  * on a posted receipt reverses it.
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const inr = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;

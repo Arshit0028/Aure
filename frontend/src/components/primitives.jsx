@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { X } from 'lucide-react';
-import { useEffect } from 'react';
+import { Children, cloneElement, isValidElement, useEffect, useId } from 'react';
 
 /* -------------------------------- Status pill ------------------------------ */
 
@@ -114,13 +114,30 @@ export function Modal({ open, onClose, title, children, footer, width }) {
 
 /* ---------------------------------- Fields -------------------------------- */
 
+/**
+ * A labelled form field. The label is tied to its control (htmlFor / id) and
+ * the hint or error is announced with it (aria-describedby, aria-invalid), so
+ * a screen reader reads "Vehicle no., required" and a click on the label
+ * focuses the input. A child that already has an id keeps it.
+ */
 export function Field({ label, hint, children, error }) {
+  const auto = useId();
+  const only = Children.count(children) === 1 && isValidElement(children) ? children : null;
+  const id = only?.props?.id || `f${auto.replace(/:/g, '')}`;
+  const noteId = hint || error ? `${id}-note` : undefined;
+  const control = only && typeof only.type !== 'symbol'
+    ? cloneElement(only, {
+      id,
+      ...(noteId ? { 'aria-describedby': [only.props['aria-describedby'], noteId].filter(Boolean).join(' ') } : {}),
+      ...(error ? { 'aria-invalid': true } : {}),
+    })
+    : children;
   return (
     <div className="field">
-      {label && <label>{label}</label>}
-      {children}
-      {hint && !error && <span className="hint">{hint}</span>}
-      {error && <span className="hint" style={{ color: 'var(--alert)' }}>{error}</span>}
+      {label && <label htmlFor={only ? id : undefined}>{label}</label>}
+      {control}
+      {hint && !error && <span className="hint" id={noteId}>{hint}</span>}
+      {error && <span className="hint" id={noteId} role="alert" style={{ color: 'var(--alert)' }}>{error}</span>}
     </div>
   );
 }

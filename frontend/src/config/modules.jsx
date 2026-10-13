@@ -628,8 +628,14 @@ export const MODULES = [
         label: "Dispatch",
         items: [
           {
+            to: "/dispatch/desk",
+            label: "Dispatch desk",
+            icon: Truck,
+            perm: ["dispatch.read", "sales.read"],
+          },
+          {
             to: "/dispatch/shipments",
-            label: "Shipments",
+            label: "Shipment register",
             icon: Send,
             perm: "dispatch.read",
           },

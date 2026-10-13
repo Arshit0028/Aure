@@ -10,7 +10,7 @@ import { useToast } from "../context/ToastContext.jsx";
  * and strict isolation (a person with no plant sees no plant's data).
  * Assigning people to plants stays on Setup › Access.
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 
 export default function PlantIsolationPanel() {

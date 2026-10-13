@@ -50,7 +50,15 @@ export async function renderGatePassPdf(id) {
 export async function renderDispatchNotePdf(id) {
   const s = await M('Shipment').findById(id).populate('customer', 'name address gstin').lean();
   if (!s) throw Object.assign(new Error('Dispatch not found.'), { status: 404, expose: true });
-  const lh = await loadPlantLetterhead({ plant: s.plant, documentLabel: s.number });
+  if (!['POSTED', 'COMPLETED'].includes(s.status) && !s.dispatchedAt) {
+    throw Object.assign(new Error(`${s.number} has not been dispatched yet — the dispatch note prints once the goods leave.`), { status: 409, expose: true });
+  }
+  /* The plant heads the note: the shipment's own, else its work order's, order's or store's. */
+  const plant = s.plant
+    || (s.workOrder && (await M('WorkOrder').findById(s.workOrder).select('plant').lean())?.plant)
+    || (s.salesOrder && (await M('SalesOrder').findById(s.salesOrder).select('plant').lean())?.plant)
+    || (s.warehouse && (await M('Warehouse').findById(s.warehouse).select('plant').lean())?.plant);
+  const lh = await loadPlantLetterhead({ plant, documentLabel: s.number });
   const doc = await createDocument(lh, { title: `Dispatch note ${s.number}` });
   const x = doc.page.margins.left; const w = contentWidth(doc);
   const top = () => drawHeader(doc, lh, { title: 'Dispatch Note', subtitle: s.number });
@@ -63,8 +71,11 @@ export async function renderDispatchNotePdf(id) {
     ['Driver', [s.driverName, s.driverPhone].filter(Boolean).join(' · ')],
   ]);
   if (s.customer?.address) { doc.font(FONT.REG).fontSize(7.4).fillColor(PALETTE.muted).text(`Deliver to: ${s.customer.address}`, x, y, { width: w }); y = doc.y + 10; }
-  y = table(doc, x, y, w, [{ key: 'what', label: 'Goods', w: w - 120, bold: true }, { key: 'qty', label: 'Quantity', w: 120, align: 'right' }],
-    [{ what: `${s.product?.sku || ''} — ${s.product?.name || ''}`, qty: fmtQty(s.product?.quantity || 0) }], { onNewPage: top });
+  const goods = (s.lines || []).length
+    ? s.lines.map((l, i) => ({ n: i + 1, what: `${l.sku || ''} — ${l.name || ''}`, from: (l.allocations || []).map((a) => `${a.workOrderNumber || ''} × ${fmtQty(a.quantity)}`).join(', '), qty: fmtQty(l.quantity) }))
+    : [{ n: 1, what: `${s.product?.sku || ''} — ${s.product?.name || ''}`, from: s.workOrderNumber || '', qty: fmtQty(s.product?.quantity || 0) }];
+  y = table(doc, x, y, w, [{ key: 'n', label: '#', w: 26, align: 'center' }, { key: 'what', label: 'Goods', w: w - 26 - 150 - 90, bold: true }, { key: 'from', label: 'Work order(s)', w: 150 }, { key: 'qty', label: 'Quantity', w: 90, align: 'right' }],
+    goods, { onNewPage: top });
   if ((s.packages || []).length) {
     y = table(doc, x, y, w, [{ key: 'packageNo', label: 'Package', w: 70 }, { key: 'contents', label: 'Contents', w: w - 70 - 80 - 110 }, { key: 'dimensions', label: 'Dimensions', w: 110 }, { key: 'weight', label: 'Weight kg', w: 80, align: 'right' }],
       s.packages.map((p) => ({ ...p, weight: p.weightKg ? fmtQty(p.weightKg) : '' })), { onNewPage: top });

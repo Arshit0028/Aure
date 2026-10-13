@@ -9,7 +9,7 @@ import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import { JoiningPanel, JoinPill } from "./HrJoining.jsx";
 
 /** Employees: list, add / edit, profile with leave, attendance and documents. */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const day = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "—");
 const iso = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");

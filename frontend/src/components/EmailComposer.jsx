@@ -11,7 +11,7 @@ import "../styles/mail.css";
  * a code sent to your mailbox, then sends.
  */
 const RX = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]{2,}$/;
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../api/client.js";
 const errText = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 
 function AddressField({ label, value, onChange, placeholder, autoFocus }) {

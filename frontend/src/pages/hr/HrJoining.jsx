@@ -15,7 +15,7 @@ import { useToast } from "../../context/ToastContext.jsx";
  * is printed and handed over. The person sets their password and fills in their
  * own details at first sign-in; HR verifies them here.
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const day = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "—");
 const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);

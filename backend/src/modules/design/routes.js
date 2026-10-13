@@ -30,24 +30,20 @@ router.get('/packages/:id', requirePermission('design.read'), asyncHandler(async
     .populate({
       path: 'currentRevision',
       populate: [
-        { path: 'drawings.file photos.file cadFiles.file', select: 'originalName secureUrl mimeType bytes createdAt' },
+        { path: 'drawings photos cadFiles', select: 'originalName secureUrl mimeType bytes createdAt uploadedBy' },
       ],
     })
     .lean();
   if (!pkg) throw notFound('Design package not found');
   /*
-   * `.populate('drawings photos cadFiles')` did nothing.
-   *
-   * Those are arrays of sub-documents, not refs — the ref is the `file` field
-   * inside each one. So every attachment came back with `file` as a bare
-   * ObjectId and no secureUrl, which is why the screen listed uploads with
-   * nothing to click: the files were stored correctly and the URL simply never
-   * left the server.
+   * The revision's buckets are arrays of FileAsset ids (models/design.js), so
+   * they are populated directly. An earlier version populated `drawings.file`
+   * — a path that does not exist on a ref array — and every attachment came
+   * back as a bare id with nothing to click.
    */
   const revisions = await DesignRevision.find({ package: pkg._id })
     .sort({ sequence: -1 })
-    .populate('drawings.file photos.file cadFiles.file', 'originalName secureUrl mimeType bytes createdAt')
-    .populate('drawings.uploadedBy photos.uploadedBy cadFiles.uploadedBy', 'name')
+    .populate('drawings photos cadFiles', 'originalName secureUrl mimeType bytes createdAt uploadedBy')
     .populate('comments.by', 'name')
     .lean();
   ok(res, { ...pkg, revisions });
@@ -197,21 +193,18 @@ router.post('/revisions/:id/files', requirePermission('design.create', 'design.u
 
   /* Uploading the same file twice is a double-click, not an intention. */
   const already = new Set(
-    [...(rev.drawings || []), ...(rev.photos || []), ...(rev.cadFiles || [])].map((f) => String(f.file))
+    [...(rev.drawings || []), ...(rev.photos || []), ...(rev.cadFiles || [])].map((f) => String(f?.file ?? f?._id ?? f))
   );
 
   let added = 0;
   for (const a of assets) {
     if (already.has(String(a._id))) continue;
     const bucket = bucketFor(a);
-    rev[bucket] = [...(rev[bucket] || []), {
-      file: a._id,
-      name: a.originalName,
-      mimeType: a.mimeType,
-      size: a.bytes,
-      uploadedBy: req.user._id,
-      uploadedAt: new Date()
-    }];
+    /* The buckets are FileAsset references (attachmentRef). Pushing a
+       { file, name, … } object here failed the cast on every save, so no file
+       uploaded on this screen ever reached the revision — which is why a work
+       order said "R01 has no files on it" after the drawing was uploaded. */
+    rev[bucket] = [...(rev[bucket] || []), a._id];
     added += 1;
   }
 

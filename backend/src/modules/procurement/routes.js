@@ -44,7 +44,7 @@ export const envelope = (data, meta = null) => ({ data, meta, error: null });
 export function errorHandler(tag) {
   // eslint-disable-next-line no-unused-vars
   return (err, req, res, next) => {
-    const status = Number(err.status || err.statusCode) || 500;
+    const status = Number(err.status || err.statusCode) || (/^(CastError|BSONError)$/.test(err.name) ? 400 : 500);
     const known = status < 500 || err.expose;
     if (!known) console.error(`[${tag}]`, req.method, req.originalUrl, err);
     if (res.headersSent) return res.destroy(err);

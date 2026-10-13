@@ -17,7 +17,7 @@ export function installCostGate(app, { authenticate, requirePermission }) {
   const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
   const send = (res, data, status = 200) => res.status(status).json({ data, meta: null, error: null });
   const fail = (tag) => (e, req, res, next) => { // eslint-disable-line no-unused-vars
-    const status = Number(e.status || e.statusCode) || 500;
+    const status = Number(e.status || e.statusCode) || (/^(CastError|BSONError)$/.test(e.name) ? 400 : 500);
     if (status >= 500 && !e.expose) console.error(`[${tag}]`, req.originalUrl, e);
     res.status(status).json({ data: null, meta: null, error: { message: status < 500 || e.expose ? e.message : 'Something went wrong.', code: e.code || 'ERROR' } });
   };

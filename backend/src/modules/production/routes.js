@@ -369,8 +369,32 @@ router.use('/work-orders', crudRouter({
     { path: 'designPackage' }
   ],
   numberField: 'number',
-  beforeUpdate: async (doc) => {
+  beforeUpdate: async (doc, body = {}) => {
     if (['RELEASED', 'COMPLETED', 'CLOSED'].includes(doc.status)) throw conflict(`A ${doc.status.toLowerCase()} work order cannot be edited`);
+    /*
+     * The BOM, its approval and the release / dispatch stamps have their own
+     * endpoints (attach, revise-and-approve, approve, release, dispatch). A
+     * generic edit changing them would put unapproved components under an
+     * approved BOM. A form that saves the record back unchanged is fine.
+     */
+    const compsKey = (list) => JSON.stringify((list || []).map((c) => [String(c.item?._id ?? c.item ?? ''), Number(c.requiredQty || 0)]));
+    const guarded = ['bom', 'bomVersion', 'bomApprovedAt', 'bomApprovedBy', 'designRevision', 'designApprovedAt', 'designApprovedRevisionNo',
+      'releasedToProductionAt', 'productionStage', 'shipment', 'dispatchedAt', 'qcApprovedAt', 'invoice'];
+    for (const f of guarded) {
+      if (!Object.hasOwn(body, f)) continue;
+      const cur = doc[f];
+      const same = cur instanceof Date || body[f] instanceof Date || /At$/.test(f)
+        ? String(cur ? new Date(cur).getTime() : '') === String(body[f] ? new Date(body[f]).getTime() : '')
+        : String(cur?._id ?? cur ?? '') === String(body[f]?._id ?? body[f] ?? '');
+      if (!same) throw conflict(`${f} is set by its own step (attach / approve / release / dispatch), not by editing the work order.`);
+      delete body[f];
+    }
+    if (Object.hasOwn(body, 'components')) {
+      if (compsKey(body.components) !== compsKey(doc.components)) {
+        throw conflict('The BOM lines change through a BOM revision that is approved, not by editing the work order.');
+      }
+      delete body.components;
+    }
   },
   extend: (r) => {
     r.get('/:id/material-availability', requirePermission('production.read'), asyncHandler(async (req, res) => {

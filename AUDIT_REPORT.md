@@ -496,3 +496,161 @@ E-mailed attachments use the same renderer as the printed copy.
 **Verified:** 144/144 unit tests and the frontend build. Live API: groups and counts, preview, create without a code, 3 in parallel, typed code, filters on items and stock. Browser: Item master tabs and Group column, New item preview, Stock on hand tabs, search chips and scroll loading, no API errors.
 
 **Deploy:** restart the backend and frontend, then run `npm run setup:material-groups -- --apply` once in `backend/` (check the dry run first).
+
+## 17. Dispatch, BOM approval status, WO costing, mobile and accessibility (requested change)
+
+### Root causes found and fixed
+
+**Dispatch note HTTP 500 and "Dispatched · Invalid Date"**
+- Reproduced on a work order that had **not** been dispatched.
+- `GET /api/dispatch/work-orders/:id` correctly returns `{ data: null }`.
+- The panel read it with `r.data.data ?? r.data`. With `data` null, this fell back to the whole envelope, which is truthy. The panel then drew a phantom "Dispatched" card with no number and no date ("Invalid Date"). It also hid the real **Dispatch** button.
+- **Dispatch note** then requested `/api/print/shipments/undefined`. The cast error was not mapped, so the server answered 500 "Something went wrong".
+- Fixes:
+  - One shared `unwrap()` in `api/client.js` that keeps `null` as `null`. It replaces 19 local copies with the same bug.
+  - Cast errors are now a 400 that names the problem, in every module error handler.
+  - A 5xx now carries a request reference that matches the server log.
+  - The client reads the JSON error inside a PDF (blob) response, so a print failure shows the server's reason, not "Request failed with status code 500".
+  - The dispatch note prints only once goods have left (409 before that). It finds the plant from the shipment's work order, order or store.
+
+**"The BOM is attached but has not been approved"**
+- Checked the data: all 11 work orders carry a BOM whose own status is **APPROVED**, approved through the approval engine.
+- Release readiness only read a separate per-work-order stamp (`bomApprovedAt`), set by the "Approve BOM" button. The approval engine never sets it.
+- Fix (`bomApprovalOf` in `services/workOrderDesign.js`): the BOM counts as approved when:
+  - the per-work-order stamp is set, **or**
+  - the attached BOM is APPROVED **and** the work order carries that same version.
+- A pending, rejected or different-version BOM is still refused, so approval is not bypassed. The Plant-flow board and the WO journey use the same rule.
+- The release panel now shows the BOM number, version, status and **which record approved it**.
+- Hardening: the generic `PATCH /production/work-orders/:id` can no longer change `components`, `bom`, `bomVersion`, approval, release or dispatch stamps. Unchanged values are accepted. Otherwise unapproved lines could have been put under an approved BOM.
+
+**"R01 has no files on it"**
+- `POST /design/revisions/:id/files` (Design Packages screen) pushed `{file, name, …}` objects into an array of FileAsset ids. **Every save failed validation**, so drawings uploaded there never reached the revision.
+- Fix:
+  - The route now stores the ids.
+  - The package view populates the ids directly.
+  - Readiness and Approve-design also count files already uploaded against the revision, which recovers drawings uploaded before this fix.
+
+### Dedicated Dispatch module (sales-order dispatch, partial and repeated)
+New service `services/soDispatch.js` and screens **Upkeep › Dispatch › Dispatch desk** (`/dispatch/desk`, `/dispatch/desk/shipments/:id`).
+
+**Per sales order line, the desk shows:**
+
+| Column | Meaning |
+|---|---|
+| Ordered | Line quantity on the sales order |
+| Produced | Booked on the line's work orders |
+| QC approved | Accepted on FINAL inspections |
+| In FG (free) | Free stock in the finished-goods store |
+| Dispatched | Already sent |
+| Planned | On shipments not yet sent |
+| **Available** | What can go now |
+| Remaining | Still to send |
+
+**Available** is the smallest of:
+- remaining − planned;
+- released to FG − dispatched − planned, for lines built on work orders;
+- free stock in the plant's FG store.
+
+Released work-order output is held for its own line: a stock line of the same item cannot take it.
+
+**Flow:** plan (any part of what is available) → send for approval (the approval engine; with no policy it is approved at once) → **dispatch** (transport, LR, e-way bill, checklist) → tracking → **confirm delivery** (received by, time, POD). Documents (LR, e-way bill, invoice, packing list, PDI, photos, POD) can be attached at any step. Every step is in the audit trail and on the shipment's timeline.
+
+**Integrity:**
+- Dispatch now issues the goods out of the FG store (`SALES_DELIVERY`, FIFO cost). **Before this, no dispatch path ever reduced FG stock.**
+- One transaction, under a lock on the sales order, covers: the stock issue, the shipment → POSTED, the order's `deliveredQty` / `deliveryStatus` / `dispatchStatus`, and the work orders' dispatched quantity.
+- POSTED is a conditional update (only from APPROVED). Two clerks posting the same shipment post it once.
+- A `requestKey` per opened plan form makes a double click return the same shipment.
+- These existing gates are kept: sales release (`dispatchDecision = YES`), quantity covered by invoices, and a PDI on the final inspection.
+- A work order closes when its full quantity has left, not on its first part shipment.
+- A posted shipment cannot be cancelled (that is a sales return). It also cannot be edited or deleted through the old generic `/dispatch/shipments` CRUD.
+- RBAC:
+  - view: `dispatch.read`, `sales.read` or `production.read`;
+  - plan, post, track, deliver, cancel: `dispatch.create` or `dispatch.update`;
+  - approve: the approval engine's approvers.
+
+**The work-order "Dispatch" button** works as before (same four gates) but now goes through the same service. It issues FG stock and dispatches what is released and not yet shipped. If an approval policy applies, the shipment waits on the desk.
+
+**API added**
+- `GET /api/dispatch/desk/orders?ready=true&q=`
+- `GET /api/dispatch/desk/orders/:id`
+- `POST /api/dispatch/desk/orders/:id/shipments` `{ lines:[{salesOrderLine, quantity}], requestKey, plannedDate, transporter, vehicleNumber, … }`
+- `GET /api/dispatch/desk/shipments?status=&q=&salesOrder=`
+- `GET|PATCH /api/dispatch/desk/shipments/:id`
+- `POST /api/dispatch/desk/shipments/:id/submit | post | tracking | documents | deliver | cancel`
+
+**Schema (additive only; existing shipments read as before)**
+- `Shipment` gains: `salesOrder`, `salesOrderNumber`, `workOrder`, `workOrderNumber`, `plant`, `warehouse`, `lines[{salesOrderLine, item, sku, name, quantity, allocations[{workOrder, quantity}]}]`, `plannedDate`, `mode`, `lrDate`, `ewayBillNumber`, `ewayExemptReason`, `remarks`, `approval`, `requestKey` (unique when set), `postedAt`, `dispatchedBy`, `stockMovements`, `transitStatus`, `tracking[]`, `documents[]`, `cancelledAt`, `cancelReason`.
+- `WorkOrder` gains `dispatchedQty`.
+- `crudFactory` gains an optional `beforeDelete` hook.
+
+### WO costing on its own page
+- The work-order page no longer embeds the cost sheet. Its Costing card shows the estimated total and a **View WO Costing** button.
+- The button opens `/production/work-orders/:id/costing`. Visible to costing, purchase, finance and profit readers.
+- New read-only `GET /api/wo-costing/work-orders/:id/actuals` (`services/woCostActuals.js`):
+
+| | Estimated | Actual |
+|---|---|---|
+| Material | Cost sheet: BOM × rates | Net issued value from the stock ledger (material issues and store requisitions, FIFO cost) |
+| Labour / machine | Cost sheet: labour + manufacturing heads | Run hours on posted production entries × the hourly rate of the machine, else its work centre, else the operation's work centre. Entries with no rate are flagged, not hidden. |
+| Overhead | Cost sheet: other heads | The same heads on the same basis, applied to actual material and works cost |
+
+- The page also shows:
+  - variance per bucket, per unit (actual per unit is over the quantity built) and per material;
+  - attachments (the work order's, plus a costing-documents upload);
+  - the sheet's history merged with the audit trail.
+- The editable estimate sheet (rates, heads, finalise, reopen) is unchanged and sits at the bottom of the page.
+
+### Mobile, accessibility, feedback
+- **Every form in the ERP:** `Field` now ties its label to the control (`htmlFor`/`id`) and announces its hint or error (`aria-describedby`, `aria-invalid`). Before this, no label was linked to its input.
+- **Phones:**
+  - The top bar no longer pushes every page 5px sideways at 390px.
+  - Wide tables scroll inside their panel.
+  - Buttons are at least 40px tall.
+  - Inputs use 16px text, so iOS does not zoom on focus.
+  - Dispatch and costing tables fold into labelled cards.
+- New screens include:
+  - skeleton loading states;
+  - inline error banners with Retry;
+  - `role="alert"` errors;
+  - an animated tab underline, progress bars, an animated step tracker and expandable rows (all off with reduced motion);
+  - keyboard-focusable rows and accessible names on icon buttons.
+
+### Verified
+- **Unit tests:** 154/154 pass, including new tests for BOM approval and dispatch allocation.
+- **Frontend build:** passes.
+- **Live API, on a fixture order:** released 3 of 5, invoiced 5 + 1, sales released. The fixture data is created by `backend/.scratch/` scripts (local DB only, not shipped).
+
+  | Check | Result |
+  |---|---|
+  | 4 asked, 3 released | Refused |
+  | Stock line asking for a work order's held output | Refused |
+  | Store user plans | 403 |
+  | Same `requestKey` twice | One shipment |
+  | Post before approval | Refused |
+  | Post without the checklist | Refused |
+  | **Two simultaneous posts** | One 201, one 409 |
+  | FG stock | 5 → 2, with matching `SALES_DELIVERY` ledger rows |
+  | Quantity beyond invoiced | Refused |
+  | Cancel a plan | Allowed |
+  | Cancel a posted shipment | Refused |
+  | Second partial shipment | Posted |
+  | Tracking, delivery, double delivery | Work; double delivery refused |
+  | Dispatch note | Prints (200, PDF) |
+  | Note for a cancelled plan | 409 |
+  | Old CRUD edit / delete of a desk shipment | Refused |
+
+  - Work-order dispatch path: two simultaneous clicks give one shipment; FG 3 → 1; WO closed; panel and date correct; dispatch note prints.
+  - BOM readiness on WO/2026/00005 now shows the BOM as approved via the BOM approval.
+  - Design-screen file attach works, and a duplicate is skipped.
+  - Costing actuals on WO/2026/00009 and 00005.
+- **Browser (1440px and 390px):**
+  - WO release panel, View WO Costing → costing page → estimate sheet.
+  - Dispatch desk: over-quantity blocks Save; plan → send for approval → dispatch → POSTED.
+  - WO dispatch panel.
+  - No page errors and no 5xx.
+- **Regression scripts:** store requisitions, PR → PO → GRN, item codes.
+
+### Not changed (needs your decision)
+- **Dispatch approval** follows the approval engine. Create a policy for module `dispatch`, document `Shipment`, if every dispatch should be signed off. Until then plans are approved on submit, as work-order dispatch was.
+- **Labour cost** needs hourly rates on machines or work centres. Without them, actual labour shows the hours with "no rate".
+- **Returns** of dispatched goods (a sales return that puts stock back) are not part of this change.

@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import { recordAudit } from './audit.js';
 
 /**
  * Dispatch — the step between "sales released it" and "closed".
@@ -64,34 +63,42 @@ export function validateDispatch(body = {}, { invoiceTotal = 0, checklist = DEFA
   };
 }
 
+/**
+ * Dispatch from the work order screen.
+ *
+ * The work order's own gates (quality + PDI, released to FG, invoice, sales
+ * release) are checked as before; the shipment itself now goes through the
+ * sales-order dispatch (services/soDispatch.js), so the quantity is checked
+ * against what is released and not yet shipped, finished goods are issued out
+ * of the FG store, and a second dispatch of the same output is refused. If a
+ * dispatch approval policy applies, the shipment waits in the Dispatch desk
+ * for its approver instead of leaving at once.
+ */
 export async function dispatchWorkOrder({ workOrderId, body, actor }) {
+  if (!mongoose.isValidObjectId(String(workOrderId))) throw E(400, 'That is not a work order id.', 'BAD_ID');
   const woh = await import('./workOrderHandoff.js');
   const readiness = await woh.dispatchReadiness(workOrderId);
   if (!readiness.canDispatch) throw E(409, `${readiness.workOrder.number} cannot be dispatched yet: ${readiness.blockers.join(' ')}`, 'NOT_READY', { blockers: readiness.blockers });
-  const wo = await M('WorkOrder').findById(workOrderId).select('number item quantity salesOrder customer invoice invoiceNumber plant shipment productionStage').populate('item', 'sku name').lean();
-  if (wo.shipment) throw E(409, `${wo.number} was already dispatched.`, 'ALREADY');
-  const inv = wo.invoice ? await M('SalesInvoice').findById(wo.invoice).select('number grandTotal customer soBilling woBilling').lean()
-    : await M('SalesInvoice').findOne({ number: wo.invoiceNumber }).select('number grandTotal customer soBilling woBilling').lean();
-  const so = wo.salesOrder ? await M('SalesOrder').findById(wo.salesOrder).select('number customer').lean() : null;
-  const v = validateDispatch(body, { invoiceTotal: Number(inv?.grandTotal || 0) });
+  const wo = await M('WorkOrder').findById(workOrderId).select('number item quantity salesOrder invoice invoiceNumber').lean();
+  const sod = await import('./soDispatch.js');
+  const position = await sod.orderPosition(wo.salesOrder);
+  const line = position.lines.find((l) => l.workOrders.some((w) => String(w._id) === String(wo._id)));
+  const open = line?.woOpen.find((w) => String(w._id) === String(wo._id))?.open || 0;
+  if (!line || !(open > 0)) throw E(409, `${wo.number} has nothing released to finished goods that is not already dispatched or planned.`, 'ALREADY');
+  const quantity = Math.min(open, line.available);
+  if (!(quantity > 0)) throw E(409, `${wo.number}: ${open} is released but only ${line.available} can go — the FG store holds ${line.fgFree} free.`, 'NO_STOCK');
 
-  const { nextNumber } = await import('./numberSeries.js');
-  const now = new Date();
-  const shipment = await M('Shipment').create({
-    number: await nextNumber('Shipment'), customer: inv?.customer || so?.customer || wo.customer, date: now,
-    transporter: v.transporter, vehicleNumber: v.vehicleNumber, driverName: v.driverName, driverPhone: v.driverPhone,
-    lrNumber: v.lrNumber, freightCost: v.freightCost, packages: v.packages,
-    checklist: v.checklistLabels.map((label) => ({ label, done: true, by: actor?._id, at: now })),
-    dispatchedAt: now, status: 'POSTED',
-  });
-  /* Links and fields the original schema does not carry. */
-  await M('Shipment').collection.updateOne({ _id: shipment._id }, { $set: {
-    workOrder: wo._id, workOrderNumber: wo.number, salesOrder: so?._id || null, salesOrderNumber: so?.number || null,
-    salesInvoice: inv?._id || null, invoiceNumber: inv?.number || wo.invoiceNumber || null, plant: wo.plant || null,
-    mode: v.mode, lrDate: v.lrDate, ewayBillNumber: v.ewayBillNumber, ewayExemptReason: v.ewayExemptReason, remarks: v.remarks,
-    product: { sku: wo.item?.sku, name: wo.item?.name, quantity: wo.quantity }, dispatchedBy: actor?._id, dispatchedByName: actor?.name,
-  } });
+  const plan = await sod.planShipment({ salesOrder: wo.salesOrder, actor, body: { ...body, preferWorkOrder: wo._id, lines: [{ salesOrderLine: line._id, quantity }] } });
+  const submitted = await sod.submitShipment({ id: plan._id, actor });
+  if (submitted.status !== 'APPROVED') {
+    return { shipment: { _id: plan._id, number: plan.number }, workOrder: wo.number, pendingApproval: true, closed: false };
+  }
+  const posted = await sod.postShipment({ id: plan._id, body, actor });
 
+  /* The invoice's transport block, where it is still blank (dispatch owns the LR). */
+  const inv = wo.invoice ? await M('SalesInvoice').findById(wo.invoice).select('soBilling woBilling').lean()
+    : wo.invoiceNumber ? await M('SalesInvoice').findOne({ number: wo.invoiceNumber }).select('soBilling woBilling').lean() : null;
+  const v = validateDispatch(body, { invoiceTotal: 0, checklist: (body.checklist || []).map((c) => c.label) });
   if (inv) {
     const key = inv.soBilling ? 'soBilling' : inv.woBilling ? 'woBilling' : null;
     if (key) {
@@ -101,20 +108,20 @@ export async function dispatchWorkOrder({ workOrderId, body, actor }) {
       if (!b.vehicleNumber) $set[`${key}.vehicleNumber`] = v.vehicleNumber;
       if (!b.transporter) $set[`${key}.transporter`] = v.transporter;
       if (!b.ewayBillNumber && v.ewayBillNumber) $set[`${key}.ewayBillNumber`] = v.ewayBillNumber;
-      if (Object.keys($set).length) await M('SalesInvoice').collection.updateOne({ _id: inv._id }, { $set: { ...$set, [`${key}.transportUpdatedAt`]: now } });
+      if (Object.keys($set).length) await M('SalesInvoice').collection.updateOne({ _id: inv._id }, { $set: { ...$set, [`${key}.transportUpdatedAt`]: new Date() } });
     }
   }
-  await M('WorkOrder').collection.updateOne({ _id: wo._id }, { $set: { shipment: shipment._id, shipmentNumber: shipment.number, dispatchedAt: now } });
-  await woh.closeWorkOrder({ workOrder: wo._id, actor });
-  await recordAudit({ action: 'POST', module: 'dispatch', entityType: 'Shipment', entityId: shipment._id, entityNumber: shipment.number, actor,
-    message: `${wo.number} dispatched on ${v.vehicleNumber}${v.lrNumber ? `, LR ${v.lrNumber}` : ''}${v.ewayBillNumber ? `, e-way bill ${v.ewayBillNumber}` : ''} — invoice ${inv?.number || wo.invoiceNumber}` }).catch(() => {});
-  return { shipment: { _id: shipment._id, number: shipment.number }, workOrder: wo.number, closed: true };
+  return { shipment: posted.shipment, workOrder: wo.number, quantity, closed: posted.closedWorkOrders.includes(wo.number) };
 }
 
+/** The latest shipment carrying this work order's output (null when none). */
 export async function shipmentFor(workOrderId) {
+  if (!mongoose.isValidObjectId(String(workOrderId))) throw E(400, 'That is not a work order id.', 'BAD_ID');
   const wo = await M('WorkOrder').findById(workOrderId).select('shipment').lean();
-  if (!wo?.shipment) return null;
-  return M('Shipment').findById(wo.shipment).lean();
+  if (!wo) throw E(404, 'Work order not found', 'NOT_FOUND');
+  const id = new mongoose.Types.ObjectId(String(workOrderId));
+  const filter = { status: { $nin: ['CANCELLED', 'REJECTED'] }, $or: [{ workOrder: id }, { 'lines.allocations.workOrder': id }, ...(wo.shipment ? [{ _id: wo.shipment }] : [])] };
+  return M('Shipment').findOne(filter).sort({ createdAt: -1 }).lean();
 }
 
 export default { DEFAULT_CHECKLIST, validateDispatch, dispatchWorkOrder, shipmentFor };

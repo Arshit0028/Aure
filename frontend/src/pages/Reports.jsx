@@ -35,7 +35,7 @@ const LEGACY = [
   { key: "payable-aging", label: "Payable ageing", group: "Accounts", url: "/accounts/payable-aging" },
 ].map((r) => ({ ...r, legacy: true }));
 
-const unwrap = (res) => res?.data?.data ?? res?.data;
+import { unwrap } from "../api/client.js";
 const errText = (e) => e?.response?.data?.error?.message || e?.message || "The report could not be produced.";
 const nf = (d) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d });
 const FMT = {

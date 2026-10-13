@@ -1,6 +1,7 @@
 import { WorkOrder, Bom } from "../models/index.js";
 import { PRODUCTION_STAGES } from "../models/production.js";
 import fgs from "./finishedGoods.js";
+import { bomApprovalOf } from "./workOrderDesign.js";
 
 /**
  * The plant, as one board.
@@ -123,11 +124,12 @@ export async function plantFlow({ plant, search, limit = 400 } = {}) {
     .select(
       "number item itemName quantity producedQty customerName salesOrder requiredBy priority " +
       "productionStage engineeringStatus materialStatus components designRevisionNo " +
-      "designApprovedAt bomApprovedAt releasedToProductionAt materialCheckedAt actualStart " +
+      "designApprovedAt bomApprovedAt bom bomVersion releasedToProductionAt materialCheckedAt actualStart " +
       "actualEnd sentToInspectionAt qcApprovedAt sentToAccountsAt invoiceNumber " +
       "releasedToFgQty materialRequests createdAt updatedAt",
     )
     .populate("item", "sku name")
+    .populate("bom", "version status approval.approvedAt activatedAt")
     .populate("salesOrder", "number dispatchDecision")
     .sort({ requiredBy: 1, priority: -1 })
     .limit(Math.min(Number(limit) || 400, 1000))
@@ -179,7 +181,7 @@ export async function plantFlow({ plant, search, limit = 400 } = {}) {
       overdue: Boolean(isOverdue),
       shortLines,
       designRevisionNo: wo.designRevisionNo,
-      bomApproved: Boolean(wo.bomApprovedAt),
+      bomApproved: bomApprovalOf(wo).approved,
       designApproved: Boolean(wo.designApprovedAt),
       invoiceNumber: wo.invoiceNumber,
       salesRelease: wo.salesOrder?.dispatchDecision || null,
@@ -219,21 +221,23 @@ export async function plantFlow({ plant, search, limit = 400 } = {}) {
 export async function workOrderJourney(workOrderId) {
   const wo = await WorkOrder.findById(workOrderId)
     .select(
-      "number productionStage createdAt bomAttachedAt bomApprovedAt designAttachedAt designApprovedAt " +
+      "number productionStage createdAt bomAttachedAt bomApprovedAt bom bomVersion designAttachedAt designApprovedAt " +
       "designApprovedRevisionNo releasedToProductionAt materialCheckedAt actualStart actualEnd " +
       "sentToInspectionAt qcApprovedAt sentToAccountsAt invoicedAt invoiceNumber closedAt " +
       "releasedToFgQty statusHistory",
     )
     .populate("bomApprovedBy designApprovedBy releasedToProductionBy qcApprovedBy", "name")
+    .populate("bom", "number code version status approval.approvedAt activatedAt")
     .lean();
   if (!wo) return null;
+  const bomApproval = bomApprovalOf(wo);
 
   const fg = await fgs.quarantineStatus(workOrderId).catch(() => null);
 
   const milestones = [
     { key: "raised", label: "Work order raised", at: wo.createdAt },
     { key: "bom", label: "BOM attached", at: wo.bomAttachedAt },
-    { key: "bomApproved", label: "BOM approved", at: wo.bomApprovedAt, by: wo.bomApprovedBy?.name },
+    { key: "bomApproved", label: bomApproval.via === "BOM_APPROVAL" ? `BOM approved (${wo.bom?.number || wo.bom?.code || "BOM"} v${wo.bom?.version})` : "BOM approved", at: bomApproval.approved ? (bomApproval.at || wo.bomAttachedAt) : null, by: wo.bomApprovedBy?.name },
     { key: "design", label: "Design attached", at: wo.designAttachedAt },
     {
       key: "designApproved",
