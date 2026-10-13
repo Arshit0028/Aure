@@ -163,16 +163,17 @@ export const MODULES = [
             perm: ["production.read", "inventory.read"],
           },
           {
+            /* Read-only here: the store raises PRs, purchase works them. */
             to: "/workflow/requisitions",
-            label: "Requisitions",
+            label: "Purchase requisitions (view)",
             icon: ClipboardCheck,
-            perm: ["purchase.read", "inventory.read"],
+            perm: ["purchase.read", "inventory.read", "production.read"],
           },
           {
             to: "/workflow/rfqs",
-            label: "Enquiries (RFQ)",
+            label: "RFQs (view)",
             icon: Scale,
-            perm: "purchase.read",
+            perm: ["purchase.read", "inventory.read", "production.read"],
           },
         ],
       },
@@ -297,9 +298,15 @@ export const MODULES = [
         items: [
           {
             to: "/purchase/requests",
-            label: "Requisitions",
+            label: "Purchase requisitions",
             icon: ClipboardList,
-            perm: ["purchase.read", "inventory.read"],
+            perm: "purchase.read",
+          },
+          {
+            to: "/purchase/rfqs",
+            label: "RFQ & supplier quotations",
+            icon: Scale,
+            perm: "purchase.read",
           },
           {
             to: "/purchase/orders",
@@ -392,10 +399,10 @@ export const MODULES = [
             perm: "inventory.read",
           },
           {
-            to: "/inventory/requisitions",
-            label: "Store requisitions",
+            to: "/inventory/purchase-requisitions",
+            label: "Purchase requisitions",
             icon: ClipboardList,
-            perm: ["inventory.read", "production.read"],
+            perm: "inventory.read",
           },
           {
             to: "/inventory/shortages",

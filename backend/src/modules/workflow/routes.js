@@ -442,7 +442,9 @@ router.get(
 
 router.post(
   "/work-orders/:id/requisition",
-  requirePermission("purchase.create", "inventory.update"),
+  /* Purchase requisitions are raised by the store only (for a work order or by
+     hand). Purchase works on them — approval, RFQ, PO — but never raises one. */
+  requirePermission("inventory.create", "inventory.update"),
   asyncHandler(async (req, res) => {
     const doc = await ow.raiseRequisition({
       workOrderId: req.params.id,
@@ -487,7 +489,7 @@ router.get(
 /** A requisition with no work order behind it — consumables, tooling, a spare. */
 router.post(
   "/requisitions",
-  requirePermission("purchase.create", "inventory.update"),
+  requirePermission("inventory.create", "inventory.update"),
   asyncHandler(async (req, res) => {
     created(
       res,
@@ -498,7 +500,7 @@ router.post(
 
 router.patch(
   "/requisitions/:id",
-  requirePermission("purchase.update", "inventory.update"),
+  requirePermission("inventory.create", "inventory.update"),
   asyncHandler(async (req, res) => {
     ok(
       res,
@@ -513,7 +515,7 @@ router.patch(
 
 router.post(
   "/requisitions/:id/cancel",
-  requirePermission("purchase.cancel", "purchase.update", "inventory.update"),
+  requirePermission("inventory.update", "inventory.cancel"),
   asyncHandler(async (req, res) => {
     ok(
       res,
@@ -528,7 +530,7 @@ router.post(
 
 router.post(
   "/requisitions/:id/submit",
-  requirePermission("purchase.create", "inventory.update"),
+  requirePermission("inventory.create", "inventory.update"),
   asyncHandler(async (req, res) => {
     const out = await pw.submitRequisition({
       id: req.params.id,

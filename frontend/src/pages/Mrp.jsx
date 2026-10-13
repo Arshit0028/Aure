@@ -111,14 +111,14 @@ export default function Mrp() {
             <div className="table-wrap">
               <table className="grid-table mrp-table">
                 <thead><tr>
-                  {tab === "BUY" && can("purchase.create", "production.create") && <th style={{ width: 30 }} />}
+                  {tab === "BUY" && can("inventory.create", "inventory.update") && <th style={{ width: 30 }} />}
                   <th style={{ width: 24 }} /><th>Item</th><th className="right">Needed</th><th className="right">In stock</th><th className="right">On order</th><th className="right">In QC</th><th className="right">Requested</th>
                   <th className="right">Short</th><th className="right">Suggest</th><th>Need by</th><th>Order by</th><th>Supplier</th>
                 </tr></thead>
                 <tbody>{rows.map((r) => (
                   <Fragment key={r.item._id}>
                     <tr className={r.late ? "mrp-late" : ""}>
-                      {tab === "BUY" && can("purchase.create", "production.create") && <td><input type="checkbox" checked={Boolean(picked[r.item._id])} onChange={(e) => setPicked({ ...picked, [r.item._id]: e.target.checked })} aria-label={`Select ${r.item.sku}`} /></td>}
+                      {tab === "BUY" && can("inventory.create", "inventory.update") && <td><input type="checkbox" checked={Boolean(picked[r.item._id])} onChange={(e) => setPicked({ ...picked, [r.item._id]: e.target.checked })} aria-label={`Select ${r.item.sku}`} /></td>}
                       <td><button className="mrp-twisty" onClick={() => setOpen({ ...open, [r.item._id]: !open[r.item._id] })} aria-label="Show the documents behind this line">{open[r.item._id] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button></td>
                       <td><div className="mono-xs">{r.item.sku}</div>{r.item.name}{r.belowReorder && <div className="mrp-warn">below reorder level</div>}</td>
                       <td className="right cell-num">{n(r.demand)} <span className="muted">{r.item.uom}</span></td>
@@ -143,7 +143,7 @@ export default function Mrp() {
               </table>
             </div>
           )}
-          {tab === "BUY" && can("purchase.create", "production.create") && rows.length > 0 && (
+          {tab === "BUY" && can("inventory.create", "inventory.update") && rows.length > 0 && (
             <div className="mrp-actions">
               <span className="muted">{chosen.length} selected</span>
               <label>Required by <input className="input" type="date" value={requiredBy} onChange={(e) => setRequiredBy(e.target.value)} /></label>

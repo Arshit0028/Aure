@@ -10,6 +10,7 @@ const DETAIL_ROUTE = {
   SalesOrder: (id) => `/sales/orders/${id}`,
   PurchaseOrder: (id) => `/purchase/orders/${id}`,
   StoreRequisition: (id) => `/inventory/requisitions/${id}`,
+  MaterialRequest: (id) => `/purchase/requests/${id}`,
   WorkOrder: (id) => `/production/work-orders/${id}`,
   Bom: (id) => `/production/boms/${id}`,
   Grn: (id) => `/purchase/grns/${id}`

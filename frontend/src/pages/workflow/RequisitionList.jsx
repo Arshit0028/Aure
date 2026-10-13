@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useProcurementDesk } from "./procurementDesk.js";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Plus, Trash2, Send, RefreshCw } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
@@ -93,13 +94,10 @@ export default function RequisitionList() {
   const toast = useToast();
   const { can } = useAuth();
 
-  const mayCreate = can("purchase.create", "inventory.update", "admin.update");
-  const mayCancel = can(
-    "purchase.cancel",
-    "purchase.update",
-    "inventory.update",
-    "admin.update",
-  );
+  /* Only the store raises, submits and cancels purchase requisitions. */
+  const { desk, prBase } = useProcurementDesk();
+  const mayCreate = desk === "store" && can("inventory.create", "inventory.update", "admin.update");
+  const mayCancel = desk === "store" && can("inventory.update", "inventory.cancel", "admin.update");
 
   const setLine = (key, patchObj) =>
     setForm((f) => ({
@@ -171,7 +169,7 @@ export default function RequisitionList() {
         remarks: "",
         lines: [emptyLine()],
       });
-      navigate(`/workflow/requisitions/${data._id}`);
+      navigate(`${prBase}/${data._id}`);
     } catch (err) {
       toast.error(err.message || "Could not raise the requisition");
     } finally {
@@ -300,7 +298,7 @@ export default function RequisitionList() {
                       <td
                         className="clickable"
                         onClick={() =>
-                          navigate(`/workflow/requisitions/${mr._id}`)
+                          navigate(`${prBase}/${mr._id}`)
                         }
                       >
                         <div className="cell-key mono">{mr.number}</div>
@@ -377,7 +375,7 @@ export default function RequisitionList() {
                             )}
                           <Link
                             className="btn btn-sm btn-ghost"
-                            to={`/workflow/requisitions/${mr._id}`}
+                            to={`${prBase}/${mr._id}`}
                           >
                             Open
                           </Link>

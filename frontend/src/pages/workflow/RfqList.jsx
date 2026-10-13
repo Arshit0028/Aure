@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useProcurementDesk } from "./procurementDesk.js";
 import { Link, useNavigate } from "react-router-dom";
 import { Scale, RefreshCw, Trash2, Clock } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
@@ -59,7 +60,9 @@ export default function RfqList() {
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();
-  const mayCancel = can("purchase.cancel", "purchase.update", "admin.update");
+  /* The purchase desk works RFQs; Plant flow shows them read-only. */
+  const { desk, prBase, rfqBase } = useProcurementDesk();
+  const mayCancel = desk === "purchase" && can("purchase.cancel", "purchase.update", "admin.update");
 
   const doCancel = async () => {
     setBusy(true);
@@ -132,7 +135,7 @@ export default function RfqList() {
                 title="No enquiries"
                 body="An enquiry is raised from an approved requisition — open one under Requisitions and use Raise enquiry."
                 action={
-                  <Link className="btn btn-signal" to="/workflow/requisitions">
+                  <Link className="btn btn-signal" to={prBase}>
                     Go to requisitions
                   </Link>
                 }
@@ -159,7 +162,7 @@ export default function RfqList() {
                       <td
                         className="clickable"
                         onClick={() =>
-                          navigate(`/workflow/rfqs/${r._id}/comparison`)
+                          navigate(`${rfqBase}/${r._id}/comparison`)
                         }
                       >
                         <div className="cell-key mono">{r.number}</div>
@@ -171,7 +174,7 @@ export default function RfqList() {
                         {r.materialRequest ? (
                           <Link
                             className="mono"
-                            to={`/workflow/requisitions/${r.materialRequest._id}`}
+                            to={`${prBase}/${r.materialRequest._id}`}
                           >
                             {r.materialRequest.number}
                           </Link>
@@ -228,7 +231,7 @@ export default function RfqList() {
                         >
                           <Link
                             className="btn btn-sm btn-signal"
-                            to={`/workflow/rfqs/${r._id}/comparison`}
+                            to={`${rfqBase}/${r._id}/comparison`}
                           >
                             <Scale size={12} /> Compare
                           </Link>

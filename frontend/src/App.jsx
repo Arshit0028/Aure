@@ -136,7 +136,6 @@ const ProductDetail = lazy(() => import("./pages/masters/ProductDetail.jsx"));
 const FinishedGoodsRelease = lazy(
   () => import("./pages/store/FinishedGoodsRelease.jsx"),
 );
-const StoreRequisitions = lazy(() => import("./pages/store/StoreRequisitions.jsx"));
 const StoreRequisitionDetail = lazy(() => import("./pages/store/StoreRequisitionDetail.jsx"));
 const WoCostingView = lazy(() => import("./pages/production/WoCostingView.jsx"));
 const DispatchDesk = lazy(() => import("./pages/dispatch/DispatchDesk.jsx"));
@@ -480,10 +479,11 @@ function AppRoutes() {
                 path="purchase/suppliers"
                 element={resource("suppliers")}
               />
-              <Route
-                path="purchase/requests"
-                element={resource("materialRequests")}
-              />
+              {/* Purchase works on the store's requisitions (approve, RFQ, PO) and runs RFQs. */}
+              <Route path="purchase/requests" element={<RequisitionList />} />
+              <Route path="purchase/requests/:id" element={<RequisitionDetail />} />
+              <Route path="purchase/rfqs" element={<RfqList />} />
+              <Route path="purchase/rfqs/:id/comparison" element={<QuotationComparison />} />
               <Route
                 path="purchase/orders"
                 element={resource("purchaseOrders")}
@@ -515,7 +515,11 @@ function AppRoutes() {
                   leads to lives under workflow/ and is unchanged — what was
                   missing was a way for a storekeeper to find it. */}
               <Route path="inventory/issues" element={<StoreMaterialQueue />} />
-              <Route path="inventory/requisitions" element={<StoreRequisitions />} />
+              {/* The store raises purchase requisitions (for a work order or by hand).
+                  The old store-requisition list now leads there; existing records still open. */}
+              <Route path="inventory/purchase-requisitions" element={<RequisitionList />} />
+              <Route path="inventory/purchase-requisitions/:id" element={<RequisitionDetail />} />
+              <Route path="inventory/requisitions" element={<Navigate to="/inventory/purchase-requisitions" replace />} />
               <Route path="inventory/requisitions/:id" element={<StoreRequisitionDetail />} />
               <Route path="inventory/shortages" element={<Shortages />} />
               <Route

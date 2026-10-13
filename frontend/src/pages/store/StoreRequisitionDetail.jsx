@@ -43,7 +43,7 @@ export default function StoreRequisitionDetail() {
             <button className="btn btn--danger" disabled={busy} onClick={() => act(() => post(`/store/requisitions/${id}/decision`, { action: "REJECT" }, { notify: "Rejected" }))}><X size={14} /> Reject</button>
           </>}
           {canIssue && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => post(`/store/requisitions/${id}/issue`, { lines: Object.keys(issueQty).length ? Object.entries(issueQty).map(([line, quantity]) => ({ line, quantity: Number(quantity) })) : undefined }, { notify: "Material issued" }))}><PackageCheck size={14} /> {Object.keys(issueQty).length ? "Issue entered quantities" : "Issue all open"}</button>}
-          {needsPr && can("purchase.create", "inventory.update") && <button className="btn btn-signal" disabled={busy} onClick={() => act(() => post(`/store/requisitions/${id}/purchase-requisition`, {}, { notify: "Purchase requisition raised for the shortfall" }))}><ShoppingCart size={14} /> Raise PR for shortfall</button>}
+          {needsPr && can("inventory.create", "inventory.update") && <button className="btn btn-signal" disabled={busy} onClick={() => act(() => post(`/store/requisitions/${id}/purchase-requisition`, {}, { notify: "Purchase requisition raised for the shortfall" }))}><ShoppingCart size={14} /> Raise PR for shortfall</button>}
           {!["CANCELLED", "COMPLETED"].includes(r.status) && can("production.cancel", "inventory.cancel") && <button className="btn btn--ghost" disabled={busy} onClick={() => setCancelling(true)}>Cancel</button>}
         </div>} />
       {r.status === "PENDING_APPROVAL" && mine && <div className="notice notice--info">Waiting for approval by someone other than you.</div>}
@@ -66,7 +66,7 @@ export default function StoreRequisitionDetail() {
       <div className="ps-grid" style={{ marginTop: 12 }}>
         <div className="ps-stat"><dt>Purpose</dt><dd className="cr-small">{r.purpose || "—"}</dd></div>
         <div className="ps-stat"><dt>Needed by</dt><dd>{fmtDate(r.requiredBy)}</dd></div>
-        {r.purchaseRequisitionNumbers?.length > 0 && <div className="ps-stat"><dt>Purchase requisitions</dt><dd className="mono-xs">{r.purchaseRequisitions.map((pid, i) => <Link key={pid} to={`/workflow/requisitions/${pid}`} style={{ marginRight: 6 }}>{r.purchaseRequisitionNumbers[i]}</Link>)}</dd></div>}
+        {r.purchaseRequisitionNumbers?.length > 0 && <div className="ps-stat"><dt>Purchase requisitions</dt><dd className="mono-xs">{r.purchaseRequisitions.map((pid, i) => <Link key={pid} to={`/inventory/purchase-requisitions/${pid}`} style={{ marginRight: 6 }}>{r.purchaseRequisitionNumbers[i]}</Link>)}</dd></div>}
         <div className="ps-stat"><dt>Issue slips</dt><dd className="mono-xs">{r.issueNumbers?.length ? r.issueNumbers.join(", ") : "—"}</dd></div>
         {r.overrideReason && <div className="ps-stat"><dt>Over BOM because</dt><dd className="cr-small">{r.overrideReason}</dd></div>}
         {r.cancelReason && <div className="ps-stat"><dt>Cancelled because</dt><dd className="cr-small">{r.cancelReason}</dd></div>}

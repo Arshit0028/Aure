@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useProcurementDesk } from "./procurementDesk.js";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { Send, Check, X, Mail, FileText, Scale } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
@@ -77,16 +78,19 @@ export default function RequisitionDetail() {
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();
+  const { desk, rfqBase, readOnly } = useProcurementDesk();
 
   if (loading || !mr) return <Skeleton height={340} />;
 
-  const maySubmit = can("purchase.create", "inventory.update", "admin.update");
-  const mayDecide = can(
+  /* Store submits its own PR; Purchase approves it and buys against it (RFQ / PO);
+     Plant flow only looks. The server enforces the same split. */
+  const maySubmit = desk === "store" && can("inventory.create", "inventory.update", "admin.update");
+  const mayDecide = desk === "purchase" && can(
     "purchase.approve",
     "approvals.approve",
     "admin.update",
   );
-  const mayBuy = can("purchase.create", "purchase.update", "admin.update");
+  const mayBuy = desk === "purchase" && can("purchase.create", "purchase.update", "admin.update");
 
   const approved = mr.status === "APPROVED";
   const isDraft = ["DRAFT", "REJECTED"].includes(mr.status);
@@ -131,7 +135,7 @@ export default function RequisitionDetail() {
         }),
       ({ data }) => {
         setRfqOpen(false);
-        navigate(`/workflow/rfqs/${data._id}/comparison`);
+        navigate(`${rfqBase}/${data._id}/comparison`);
       },
     );
 
@@ -338,7 +342,7 @@ export default function RequisitionDetail() {
                       <td className="right">
                         <Link
                           className="btn btn-sm btn-ghost"
-                          to={`/workflow/rfqs/${r._id}/comparison`}
+                          to={`${rfqBase}/${r._id}/comparison`}
                         >
                           <Scale size={13} /> Comparison
                         </Link>
@@ -396,6 +400,7 @@ export default function RequisitionDetail() {
             <ApprovalPanel
               requestId={mr.approval?.requestId}
               decisionUrl={`/workflow/requisitions/${id}/decision`}
+              readOnly={readOnly || desk === "store"}
               onDecided={reload}
             />
           </Panel>

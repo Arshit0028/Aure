@@ -1,4 +1,5 @@
 import { Fragment, useState } from "react";
+import { useProcurementDesk } from "./procurementDesk.js";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   Plus,
@@ -78,7 +79,9 @@ export default function QuotationComparison() {
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();
-  const mayBuy = can("purchase.create", "purchase.update", "admin.update");
+  /* Recording quotations, qualifying, selecting and ordering is the purchase desk's work. */
+  const { desk, prBase } = useProcurementDesk();
+  const mayBuy = desk === "purchase" && can("purchase.create", "purchase.update", "admin.update");
 
   if (loading || !data) return <Skeleton height={360} />;
 
@@ -194,7 +197,7 @@ export default function QuotationComparison() {
             {requisition?._id && (
               <Link
                 className="btn btn-ghost"
-                to={`/workflow/requisitions/${requisition._id}`}
+                to={`${prBase}/${requisition._id}`}
               >
                 Requisition
               </Link>

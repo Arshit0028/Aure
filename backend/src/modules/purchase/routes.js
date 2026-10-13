@@ -42,13 +42,22 @@ const mrValue = (payload) => {
   }
 };
 
+/*
+ * Purchase requisitions are raised, edited, submitted and cancelled by the store
+ * only — for a work order or by hand. Purchase reads them and works on them
+ * (approval, RFQ, PO) but cannot write one; the generic CRUD here is gated the
+ * same way as the workflow routes.
+ */
+const storeOnly = requirePermission('inventory.create', 'inventory.update');
+router.use('/material-requests', (req, res, next) => (req.method === 'GET' ? next()
+  : authenticate(req, res, (err) => (err ? next(err) : storeOnly(req, res, next)))));
 router.use('/material-requests', crudRouter({
   model: MaterialRequest, module: 'purchase', entityType: 'MaterialRequest',
   searchable: ['number'], filters: ['status', 'source', 'workOrder'], numberField: 'number',
   beforeCreate: async (payload) => { await assertItemMasterLines(payload.lines); mrValue(payload); },
   beforeUpdate: async (doc, body) => { await draftsOnly('Requisition')(doc); if (body.lines) await assertItemMasterLines(body.lines); mrValue(body); },
   extend: (r) => {
-    r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
+    r.post('/:id/submit', requirePermission('inventory.create', 'inventory.update'), asyncHandler(async (req, res) => {
       const doc = await MaterialRequest.findById(req.params.id);
       if (!doc) throw notFound('Material request not found');
       /* A requisition has no grandTotal; its value is estimatedValue. Reading grandTotal made every

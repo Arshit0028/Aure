@@ -784,7 +784,8 @@ router.get('/mrp/suggestions', authenticate, requirePermission('production.read'
 }));
 
 /** Turns selected MRP shortages into a draft material request for purchasing. */
-router.post('/mrp/create-material-request', authenticate, requirePermission('purchase.create', 'production.create'), asyncHandler(async (req, res) => {
+/* A purchase requisition is the store's to raise (see workflow/routes.js). */
+router.post('/mrp/create-material-request', authenticate, requirePermission('inventory.create', 'inventory.update'), asyncHandler(async (req, res) => {
   const { lines, requiredBy } = req.body;
   if (!lines?.length) throw badRequest('Select at least one line');
   const mr = await MaterialRequest.create({

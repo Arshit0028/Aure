@@ -745,3 +745,43 @@ Released work-order output is held for its own line: a stock line of the same it
 - Open **Store › Finished goods**. The new panel lists each item's FG stock *not from production* and the entries that brought it in (for example the 25 kVA). Correct those with a stock adjustment if they are wrong.
 - Customers with a malformed GSTIN can no longer be invoiced until the GSTIN is corrected on the customer master. This is deliberate.
 - Invoices raised before this change keep their WO / SO billing data and still print.
+
+## 19. Purchase requisitions raised by the Store only; RFQs on the Purchase desk; Store requisitions removed (requested change)
+
+**What a "store requisition" was.** It was a request from production to the store, asking for material out of stock against a work order (or by hand for a department). The store then issued it. It was internal and never reached Purchase. You asked for one requisition process only, so it has been removed from the Store menu.
+
+**The process now**
+
+| Desk | Where | Does |
+|---|---|---|
+| **Store** | Store › Purchase requisitions (`/inventory/purchase-requisitions`) | Raises the PR, for a work order (material check, WO shortages) or by hand from the item master. Edits, submits and cancels it. |
+| **Purchase** | Purchase › Purchase requisitions (`/purchase/requests`) | Approves the PR (purchase approver), buys against it. **Cannot raise, edit, submit or cancel a PR.** |
+| **Purchase** | Purchase › RFQ & supplier quotations (`/purchase/rfqs`) | Sends the RFQ to suppliers, records each supplier's quotation, compares them, selects one and raises the PO. |
+| **Plant flow** | Purchase requisitions (view), RFQs (view) | **Read only**: the chain at a glance, no buttons. |
+
+- The server enforces the same split:
+  - PR create / edit / submit / cancel needs `inventory.create` or `inventory.update`, the Store roles. This applies on `/workflow/requisitions`, `/purchase/material-requests`, `/production/mrp/create-material-request`, and the store shortage / SMR "raise PR" routes.
+  - RFQ, quotation, comparison and PO need `purchase.*`, as before.
+  - PR approval needs `purchase.approve`, as before.
+- Store › Store requisitions is gone from the menu. Its link opens Store › Purchase requisitions. Existing store-requisition records still open by their link and are not deleted.
+- The Approvals inbox now opens a PR on the Purchase desk.
+
+**Verified (live)**
+
+| Check | Result |
+|---|---|
+| Purchase raises a PR (plant-flow route) | 403 |
+| Purchase raises a PR (generic route) | 403 |
+| Planner raises a PR from MRP | 403 |
+| Store raises a PR | Created |
+| Purchase edits / submits / cancels it | 403 |
+| Store submits it | Done |
+| Store approves it | 403 |
+| Store sends an RFQ or records a quotation | 403 |
+| Purchase sends an RFQ to 2 suppliers and records both quotations | Done |
+| Comparison sheet | Readable by Store |
+| PR and RFQ lists | Readable by Store, Purchase and Planner |
+
+- Browser: Store sees Purchase requisitions with "new"; Purchase sees Purchase requisitions and RFQ & supplier quotations with no "new"; Plant flow shows "(view)" items with no buttons.
+- Backend tests: 158/158 pass.
+- Frontend build: passes.
