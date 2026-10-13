@@ -165,12 +165,19 @@ export const CustomerReceipt = model('CustomerReceipt', makeSchema({
   mode: { type: String, enum: ['CASH', 'BANK', 'UPI', 'CHEQUE', 'NEFT', 'RTGS'], default: 'BANK' },
   referenceNo: String,
   amount: money(0),
-  allocations: [{ invoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' }, amount: Number }],
+  allocations: [{ invoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' }, amount: Number, appliedAt: Date, reversedAt: Date, auto: Boolean }],
   bankAccount: { type: Schema.Types.ObjectId, ref: 'Account' },
   status: docStatusField('DRAFT'),
   journalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   attachments: attachmentRef(),
-  remarks: String
+  remarks: String,
+  /* An advance against a sales order (recorded by Sales, posted by Finance).
+     The unallocated part is applied to that order's invoices as they post. */
+  salesOrder: { type: Schema.Types.ObjectId, ref: 'SalesOrder', index: true },
+  salesOrderNumber: String,
+  purpose: { type: String, enum: ['ADVANCE', 'AGAINST_INVOICE', 'ON_ACCOUNT'], default: 'AGAINST_INVOICE' },
+  postedAt: Date,
+  postedBy: { type: Schema.Types.ObjectId, ref: 'User' }
 }));
 
 export const CreditNote = model('CreditNote', makeSchema({

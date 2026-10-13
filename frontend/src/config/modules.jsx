@@ -221,15 +221,11 @@ export const MODULES = [
       {
         label: "Money",
         items: [
-          {
-            to: "/sales/invoices",
-            label: "Invoices",
-            icon: Receipt,
-            perm: "sales.read",
-          },
+          /* Tax invoices are raised in Finance from dispatched shipments. Sales
+             records receipts — advances against an order, or payments. */
           {
             to: "/sales/receipts",
-            label: "Receipts",
+            label: "Receipts & advances",
             icon: Landmark,
             perm: ["sales.read", "accounts.read"],
           },
@@ -664,9 +660,16 @@ export const MODULES = [
             perm: "accounts.read",
           },
           {
-            to: "/accounts/wo-billing",
-            label: "WO billing",
+            to: "/accounts/sales-invoices",
+            label: "Sales invoices",
             icon: FileText,
+            /* Sales may open an invoice from its order (read-only); raising needs accounts.post. */
+            perm: ["accounts.read", "sales.read"],
+          },
+          {
+            to: "/accounts/receipts",
+            label: "Receipts",
+            icon: Receipt,
             perm: "accounts.read",
           },
           {

@@ -295,6 +295,101 @@ export async function releaseToFinishedGoods({
 }
 
 /**
+ * What production actually put into the finished-goods store for each work
+ * order, traced through the stock ledger (the record nobody can edit):
+ *
+ *   TRANSFER_IN to an FG store referencing the work order (QC release from
+ *   quarantine, or the auto-release transfer from its output store)
+ * + PRODUCTION_OUTPUT to an FG store from its own production entries
+ *   (plants with no quarantine store)
+ * − anything moved back out of FG against the work order.
+ *
+ * Opening stock, adjustments, imports and GRNs into FG are not production and
+ * never count. `releasedToFgQty` is a counter; this is the evidence, and
+ * dispatch uses the smaller of the two.
+ */
+export async function fgFromProduction(workOrderIds = []) {
+  const out = new Map(workOrderIds.map((id) => [String(id), 0]));
+  if (!workOrderIds.length) return out;
+  const ids = workOrderIds.map((id) => new mongoose.Types.ObjectId(String(id)));
+  const fgIds = (await Warehouse.find({ type: "FG" }).select("_id").lean()).map((w) => w._id);
+  if (!fgIds.length) return out;
+  const Ledger = mongoose.models.StockLedgerEntry;
+  const PE = mongoose.models.ProductionEntry;
+  const entries = PE ? await PE.find({ workOrder: { $in: ids } }).select("_id workOrder").lean() : [];
+  const woOfEntry = new Map(entries.map((e) => [String(e._id), String(e.workOrder)]));
+  const rows = await Ledger.find({
+    warehouse: { $in: fgIds },
+    $or: [
+      { referenceType: "WorkOrder", referenceId: { $in: ids } },
+      { referenceType: "ProductionEntry", referenceId: { $in: entries.map((e) => e._id) }, movementType: "PRODUCTION_OUTPUT" },
+    ],
+  }).select("referenceType referenceId direction quantity").lean();
+  for (const r of rows) {
+    const wo = r.referenceType === "WorkOrder" ? String(r.referenceId) : woOfEntry.get(String(r.referenceId));
+    if (!out.has(wo)) continue;
+    out.set(wo, round(out.get(wo) + (r.direction === "IN" ? 1 : -1) * Number(r.quantity || 0)));
+  }
+  return out;
+}
+
+/**
+ * The finished-goods store, explained item by item:
+ *
+ *   in store         StockBalance in FG stores
+ *   from production  released by production (fgFromProduction) and not yet
+ *                    dispatched, per work order
+ *   not from production  in store − from production: stock that came in some
+ *                    other way. It is listed with the ledger rows that brought
+ *                    it in (opening stock, adjustments, imports, receipts) so
+ *                    the store can find and correct it. Dispatch never ships it
+ *                    against a sales order.
+ */
+export async function fgReconciliation({ plant } = {}) {
+  const whFilter = { type: "FG" };
+  if (plant) whFilter.plant = plant;
+  const stores = await Warehouse.find(whFilter).select("code name plant").lean();
+  if (!stores.length) return { stores: [], items: [] };
+  const storeIds = stores.map((w) => w._id);
+  const balances = await StockBalance.find({ warehouse: { $in: storeIds }, quantity: { $ne: 0 } }).select("item quantity reserved").lean();
+  const byItem = new Map();
+  for (const b of balances) byItem.set(String(b.item), round((byItem.get(String(b.item)) || 0) + Number(b.quantity || 0)));
+  const itemIds = [...byItem.keys()];
+  const items = await Item.find({ _id: { $in: itemIds } }).select("sku name").lean();
+  const wos = await WorkOrder.find({ item: { $in: itemIds } }).select("number item dispatchedQty").lean();
+  const backed = await fgFromProduction(wos.map((w) => w._id));
+  /* Dispatched per work order: shipment allocations (desk) — the work order counter as a floor for older shipments. */
+  const Shipment = mongoose.models.Shipment;
+  const shipped = new Map();
+  if (Shipment && wos.length) {
+    const ships = await Shipment.find({ status: { $in: ["POSTED", "COMPLETED"] }, "lines.allocations.workOrder": { $in: wos.map((w) => w._id) } }).select("lines").lean();
+    for (const sh of ships) for (const l of sh.lines || []) for (const a of l.allocations || []) shipped.set(String(a.workOrder), round((shipped.get(String(a.workOrder)) || 0) + Number(a.quantity || 0)));
+  }
+  const Ledger = mongoose.models.StockLedgerEntry;
+  const out = [];
+  for (const [itemId, inStore] of byItem) {
+    const item = items.find((i) => String(i._id) === itemId);
+    const fromWos = wos.filter((w) => String(w.item) === itemId).map((w) => {
+      const b = backed.get(String(w._id)) || 0;
+      const d = Math.max(shipped.get(String(w._id)) || 0, Number(w.dispatchedQty || 0));
+      return { _id: w._id, number: w.number, fromProduction: b, dispatched: round(d), inStore: round(Math.max(0, b - d)) };
+    }).filter((w) => w.fromProduction > 0);
+    const fromProduction = round(fromWos.reduce((a, w) => a + w.inStore, 0));
+    const notFromProduction = round(inStore - fromProduction);
+    let sources = [];
+    if (notFromProduction > 0.0005 && Ledger) {
+      sources = await Ledger.find({
+        item: itemId, warehouse: { $in: storeIds }, direction: "IN",
+        $nor: [{ referenceType: "WorkOrder" }, { referenceType: "ProductionEntry", movementType: "PRODUCTION_OUTPUT" }],
+      }).select("movementType referenceType referenceNumber quantity postedAt remarks").sort({ postedAt: -1 }).limit(20).lean();
+    }
+    out.push({ item: { _id: itemId, sku: item?.sku, name: item?.name }, inStore, fromProduction, notFromProduction, workOrders: fromWos, sources });
+  }
+  out.sort((a, b) => Math.abs(b.notFromProduction) - Math.abs(a.notFromProduction));
+  return { stores: stores.map((w) => ({ _id: w._id, code: w.code, name: w.name })), items: out };
+}
+
+/**
  * Refuses a dispatch drawing on anything other than the finished goods store.
  *
  * The other half of the gate. Holding output in quarantine achieves nothing if
@@ -325,6 +420,8 @@ export async function assertDispatchableFrom(warehouseId, lines = []) {
 }
 
 export default {
+  fgFromProduction,
+  fgReconciliation,
   resolveStores,
   gateConfigured,
   outputWarehouseFor,

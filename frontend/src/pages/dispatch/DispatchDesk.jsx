@@ -115,7 +115,7 @@ export function LineTable({ lines }) {
     <div className="table-wrap">
       <table className="grid-table dsk-table">
         <thead><tr>
-          <th>Product</th><th className="num">Ordered</th><th className="num">Produced</th><th className="num">QC approved</th><th className="num">In FG</th>
+          <th>Product</th><th className="num">Ordered</th><th className="num">Produced</th><th className="num">QC approved</th><th className="num">In FG (from production)</th>
           <th className="num">Dispatched</th><th className="num">Planned</th><th className="num">Available</th><th className="num">Remaining</th>
         </tr></thead>
         <tbody>{lines.map((l) => (
@@ -123,12 +123,12 @@ export function LineTable({ lines }) {
             <td data-label="Product"><span className="mono-xs">{l.sku || ""}</span> {l.name}
               {l.workOrders?.length > 0 && <div className="muted cr-small">{l.workOrders.map((w) => w.number).join(", ")}</div>}
               {!l.hasPdi && <div className="dsk-warn cr-small">No PDI on the final inspection</div>}
-              {l.dispatched + l.planned > l.invoiced && <div className="dsk-warn cr-small">Invoiced {q3(l.invoiced)} — invoice the rest before it leaves</div>}
+              {l.note && <div className="dsk-warn cr-small">{l.note}</div>}
             </td>
             <td data-label="Ordered" className="num">{q3(l.ordered)}</td>
             <td data-label="Produced" className="num">{q3(l.produced)}</td>
             <td data-label="QC approved" className="num">{q3(l.qcApproved)}</td>
-            <td data-label="In FG (free)" className="num">{q3(l.fgFree)}</td>
+            <td data-label="In FG (from production)" className="num">{q3(l.inFg ?? 0)}</td>
             <td data-label="Dispatched" className="num">{q3(l.dispatched)}</td>
             <td data-label="Planned" className="num">{q3(l.planned)}</td>
             <td data-label="Available" className="num"><b className={l.available > 0 ? "dsk-ok" : "muted"}>{q3(l.available)}</b></td>

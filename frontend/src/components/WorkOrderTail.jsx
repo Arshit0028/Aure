@@ -110,7 +110,7 @@ const ACTIONS = [
     cta: "Dispatch",
     done: "Dispatched and closed",
     icon: Truck,
-    after: "the invoice is raised and sales releases it",
+    after: "quality releases it to FG and sales releases the order",
     perms: ["dispatch.create", "dispatch.update", "production.approve"],
   },
 ];
@@ -226,7 +226,7 @@ export default function WorkOrderTail({ workOrderId, stage, onChanged }) {
         <div className="banner banner--ok">
           <ShieldCheck size={15} aria-hidden="true" />
           <span>
-            Quality, stock, accounts and sales have all cleared. This can ship.
+            Quality, stock and sales have all cleared. This can ship — Finance raises the tax invoice from the shipment.
           </span>
         </div>
       )}
@@ -264,7 +264,7 @@ export default function WorkOrderTail({ workOrderId, stage, onChanged }) {
           <dt>Invoice</dt>
           <dd>
             {data.accounts?.invoiceNumber || (
-              <span className="muted">not raised</span>
+              <span className="muted">raised by Finance after dispatch</span>
             )}
           </dd>
         </div>

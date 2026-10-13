@@ -74,7 +74,7 @@ export default function ResourcePage({ resourceKey }) {
           <button className="btn btn-signal" onClick={() => setCreating(true)}>
             <Plus size={15} /> New
           </button>
-        ) : config.createPath && can(`${config.module}.create`, 'admin.create') ? (
+        ) : config.createPath && can(...(config.createPermissions || [`${config.module}.create`]), 'admin.create') ? (
           /* Resources with their own editor (e.g. BOMs) open it instead of a form. */
           <Link className="btn btn-signal" to={config.createPath}>
             <Plus size={15} /> {config.createLabel || 'New'}

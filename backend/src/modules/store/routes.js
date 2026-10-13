@@ -164,6 +164,13 @@ router.get(
   }),
 );
 
+/* FG stock explained: what production made vs what came in some other way. */
+router.get(
+  "/finished-goods/reconciliation",
+  reader,
+  asyncHandler(async (req, res) => ok(res, await fgs.fgReconciliation({ plant: req.query.plant || undefined }))),
+);
+
 router.get(
   "/finished-goods/:workOrder",
   reader,

@@ -1,0 +1,332 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { motion, useReducedMotion } from "framer-motion";
+import { Plus, FileText, Download, Search, Truck, CircleAlert, Receipt, X } from "lucide-react";
+import { useResource } from "../../api/hooks.js";
+import { api, get, post, unwrap } from "../../api/client.js";
+import { useAuth } from "../../context/AuthContext.jsx";
+import { PageHeader, Panel, StatusPill, EmptyState, TableSkeleton, Drawer, Field, TextInput, TextArea, fmtDate, fmtDateTime, fmtMoney } from "../../components/primitives.jsx";
+import "../../styles/dispatch.css";
+
+/**
+ * Finance › Sales invoices.
+ *
+ * A tax invoice bills one shipment that Dispatch has sent. The quantities are
+ * the shipment's; the LR number, LR date & time, transporter and vehicle are
+ * the ones Dispatch recorded (read-only here). Rates, discounts, GST and HSN
+ * come from the sales order lines. Each shipment is billed once.
+ *
+ * The list shows what each invoice is for and where its money stands: total,
+ * received (receipts and applied advances), balance, and paid / partly paid /
+ * overdue. Opening an invoice lists the receipts that settled it.
+ */
+const PAY = {
+  PAID: ["ok", "Paid"], PARTIAL: ["warn", "Part paid"], PARTIAL_OVERDUE: ["bad", "Part paid · overdue"],
+  UNPAID: ["info", "Unpaid"], OVERDUE: ["bad", "Overdue"], DRAFT: ["muted", "Draft"], CANCELLED: ["muted", "Cancelled"],
+};
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const isoDate = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
+
+async function openPdf(id, { copies = 1, download = false } = {}) {
+  const res = await api.get(`/sales/invoices/${id}/pdf`, { params: { copies, ...(download ? { download: 1 } : {}) }, responseType: "blob" });
+  const blob = res.data instanceof Blob ? res.data : new Blob([res.data], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  if (download) {
+    const name = /filename="([^"]+)"/.exec(res.headers?.["content-disposition"] || "")?.[1] || "invoice.pdf";
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+  } else window.open(url, "_blank", "noopener");
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function PayPill({ value }) {
+  const [tone, label] = PAY[value] || ["muted", value || "—"];
+  return <span className={`pill pill--${tone}`}>{label}</span>;
+}
+
+/** Display only — the server computes the posted figures with the same formula. */
+function preview(lines, intra) {
+  let taxable = 0; let tax = 0;
+  for (const l of lines) {
+    const t = round2(Number(l.qty || 0) * l.rate * (1 - (l.discountPct || 0) / 100));
+    taxable += t; tax += round2((t * (l.taxRate || 0)) / 100);
+  }
+  taxable = round2(taxable); tax = round2(tax);
+  const exact = round2(taxable + tax); const grand = Math.round(exact);
+  return { taxable, tax, cgst: intra ? round2(tax / 2) : 0, sgst: intra ? round2(tax - round2(tax / 2)) : 0, igst: intra ? 0 : tax, roundOff: round2(grand - exact), grand };
+}
+
+export default function SalesInvoices() {
+  const { can } = useAuth();
+  const mayRaise = can("accounts.post");
+  const [page, setPage] = useState(1);
+  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [params] = useSearchParams();
+  const [openId, setOpenId] = useState(params.get("invoice"));
+  const [notice, setNotice] = useState(null);
+  const { data, loading, error, reload } = useResource("/sales/invoices", { page, limit: 25, q: query || undefined, status: status || undefined }, { live: ["SalesInvoice", "CustomerReceipt"] });
+  const rows = data?.rows || [];
+  const pages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
+  const totals = useMemo(() => rows.reduce((t, r) => ({ total: t.total + (r.grandTotal || 0), received: t.received + (r.received || 0), balance: t.balance + (r.outstanding || 0) }), { total: 0, received: 0, balance: 0 }), [rows]);
+
+  return (
+    <>
+      <PageHeader eyebrow="Finance" title="Sales invoices"
+        subtitle="Tax invoices for dispatched shipments — quantities and LR / vehicle from Dispatch, rates and GST from the sales order — and the money received against each."
+        actions={mayRaise && !creating && <button className="btn btn--primary" onClick={() => { setCreating(true); setNotice(null); }}><Plus size={14} /> New invoice</button>} />
+
+      {creating && (
+        <NewInvoice onClose={() => setCreating(false)} onRaised={(out) => {
+          setCreating(false);
+          const inv = out?.invoice;
+          setNotice(inv ? `${inv.number} raised and posted for ${out.shipment?.number || "the shipment"} — ${fmtMoney(inv.grandTotal)}${out.advancesApplied ? `; advance of ${fmtMoney(out.advancesApplied)} applied` : ""}.${out.advanceWarning ? ` ${out.advanceWarning}` : ""}` : "Invoice raised.");
+          reload();
+          if (inv?._id) setOpenId(inv._id);
+        }} />
+      )}
+      {notice && <div className="banner banner--ok" role="status" style={{ marginBottom: 12 }}>{notice}</div>}
+
+      <div className="wcv-cards">
+        {[["Invoiced (this page)", totals.total], ["Received", totals.received], ["Balance to collect", totals.balance]].map(([l, v]) => (
+          <div key={l} className="wcv-card"><div className="wcv-card__label">{l}</div><b style={{ fontSize: 20 }}>{fmtMoney(v)}</b></div>
+        ))}
+      </div>
+
+      <Panel padded={false}>
+        <div className="queue-bar">
+          <div className="queue-views">
+            {[["", "All"], ["POSTED", "Posted"], ["DRAFT", "Draft"], ["CANCELLED", "Cancelled"]].map(([k, l]) => (
+              <button key={l} className={`chip${status === k ? " is-on" : ""}`} onClick={() => { setPage(1); setStatus(k); }}>{l}</button>
+            ))}
+          </div>
+          <label className="queue-search"><Search size={14} aria-hidden="true" /><span className="sr-only">Search invoice number</span>
+            <input className="input" placeholder="Invoice number — Enter" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { setPage(1); setQuery(q.trim()); } }} /></label>
+        </div>
+        {loading && !data && <TableSkeleton rows={5} cols={8} />}
+        {error && !data && <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message} <button className="btn btn--sm" onClick={reload}>Retry</button></div>}
+        {data && !rows.length && <EmptyState title="No invoices yet" body={mayRaise ? "Raise one with New invoice once Dispatch has sent a shipment." : "Finance raises invoices after dispatch."} />}
+        {rows.length > 0 && (
+          <div className="table-wrap"><table className="grid-table dsk-table">
+            <thead><tr><th>Invoice</th><th>Customer / GSTIN</th><th>Order · shipment</th><th className="num">Total</th><th className="num">Received</th><th className="num">Balance</th><th>Payment</th><th /></tr></thead>
+            <tbody>{rows.map((r) => (
+              <tr key={r._id} className="row-link" tabIndex={0} onClick={() => setOpenId(r._id)} onKeyDown={(e) => { if (e.key === "Enter") setOpenId(r._id); }}>
+                <td data-label="Invoice"><b className="mono-xs">{r.number}</b><div className="muted cr-small">{fmtDate(r.date)}{r.dueDate ? ` · due ${fmtDate(r.dueDate)}` : ""}</div></td>
+                <td data-label="Customer">{r.customer || "—"}<div className="muted cr-small mono-xs">{r.gstin || "unregistered (B2C)"}</div></td>
+                <td data-label="Order · shipment" className="mono-xs">{r.salesOrder?.number || "—"}{r.shipmentNumber && <div className="muted cr-small">{r.shipmentNumber}{r.lrNumber ? ` · LR ${r.lrNumber}` : ""}</div>}</td>
+                <td data-label="Total" className="num">{fmtMoney(r.grandTotal)}</td>
+                <td data-label="Received" className="num">{fmtMoney(r.received)}</td>
+                <td data-label="Balance" className="num"><b>{fmtMoney(r.outstanding)}</b></td>
+                <td data-label="Payment"><PayPill value={r.paymentStatus} /></td>
+                <td data-label="" style={{ whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                  {r.status !== "CANCELLED" && <>
+                    <button className="btn btn--ghost btn--sm" onClick={() => openPdf(r._id).catch(() => {})} aria-label={`View PDF of ${r.number}`}><FileText size={13} /> PDF</button>
+                    <button className="btn btn--ghost btn--sm" onClick={() => openPdf(r._id, { copies: 3, download: true }).catch(() => {})} aria-label={`Download ${r.number}`}><Download size={13} /></button>
+                  </>}
+                </td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+        {data && data.total > data.limit && (
+          <div className="queue-bar" style={{ justifyContent: "space-between" }}>
+            <span className="muted">{data.total} invoices · page {page} of {pages}</span>
+            <span><button className="btn btn--ghost btn--sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</button>
+              <button className="btn btn--ghost btn--sm" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</button></span>
+          </div>
+        )}
+      </Panel>
+      {openId && <InvoiceDrawer id={openId} onClose={() => setOpenId(null)} />}
+    </>
+  );
+}
+
+function InvoiceDrawer({ id, onClose }) {
+  const { data: v, loading, error } = useResource(`/sales/invoices/${id}`, null, { live: ["SalesInvoice", "CustomerReceipt"] });
+  const p = v?.payment;
+  return (
+    <Drawer open onClose={onClose} title={v?.number || "Invoice"} subtitle={v ? `${v.billTo?.name || ""} · ${fmtDate(v.date)}` : ""} width={620}
+      footer={v && <div style={{ display: "flex", gap: 8 }}><button className="btn" onClick={() => openPdf(id).catch(() => {})}><FileText size={14} /> View PDF</button>
+        {v.salesOrder?._id && <Link className="btn btn--ghost" to={`/sales/receipts/new?salesOrder=${v.salesOrder._id}`}><Receipt size={14} /> Record receipt</Link>}</div>}>
+      {loading && !v && <TableSkeleton rows={4} cols={2} />}
+      {error && !v && <div className="dsk-error" role="alert"><CircleAlert size={15} aria-hidden="true" /> {error.message}</div>}
+      {v && (
+        <>
+          <div className="wcv-cards" style={{ marginBottom: 10 }}>
+            <div className="wcv-card"><div className="wcv-card__label">Total</div><b>{fmtMoney(p?.total)}</b></div>
+            <div className="wcv-card"><div className="wcv-card__label">Received</div><b>{fmtMoney(p?.received)}</b></div>
+            <div className="wcv-card is-total"><div className="wcv-card__label">Balance</div><b>{fmtMoney(p?.balance)}</b><PayPill value={p?.status} /></div>
+          </div>
+          <dl className="kv">
+            <dt>Sales order</dt><dd className="mono-xs">{v.salesOrderNumber || "—"}</dd>
+            <dt>Shipment</dt><dd>{v.shipment ? <Link className="mono-xs" to={`/dispatch/desk/shipments/${v.shipment._id}`}>{v.shipment.number}</Link> : "—"}</dd>
+            <dt>Buyer GSTIN</dt><dd className="mono-xs">{v.billTo?.gstin || "unregistered (B2C)"}</dd>
+            <dt>Place of supply</dt><dd>{v.placeOfSupply?.code ? `${v.placeOfSupply.code} — ${v.placeOfSupply.name}` : "—"} · {v.supplyType === "INTRA" ? "CGST + SGST" : "IGST"}</dd>
+            <dt>LR no.</dt><dd>{v.lrNumber || "—"}</dd>
+            <dt>LR date & time</dt><dd>{v.lrDate ? fmtDateTime(v.lrDate) : "—"}</dd>
+            <dt>Transporter / vehicle</dt><dd>{[v.transporter, v.vehicleNumber].filter(Boolean).join(" · ") || "—"}</dd>
+            <dt>E-way bill</dt><dd>{v.ewayBillNumber || "—"}</dd>
+            <dt>Due</dt><dd>{fmtDate(p?.dueDate)}</dd>
+          </dl>
+          <h3 style={{ margin: "14px 0 6px", fontSize: 14 }}>Receipts against this invoice</h3>
+          {!p?.receipts?.length ? <p className="muted">Nothing received yet.</p> : (
+            <div className="table-wrap"><table className="grid-table dsk-table">
+              <thead><tr><th>Receipt</th><th>Mode / ref.</th><th className="num">Amount</th><th>Status</th></tr></thead>
+              <tbody>{p.receipts.map((r) => (
+                <tr key={r._id}>
+                  <td data-label="Receipt"><Link className="mono-xs" to={`/sales/receipts/${r._id}`}>{r.number}</Link><div className="muted cr-small">{fmtDate(r.date)}{r.advance ? " · advance against the order" : ""}</div></td>
+                  <td data-label="Mode / ref.">{r.mode}{r.referenceNo ? ` · ${r.referenceNo}` : ""}</td>
+                  <td data-label="Amount" className="num">{fmtMoney(r.amount)}</td>
+                  <td data-label="Status"><StatusPill value={r.applied ? "POSTED" : r.status} /></td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+          )}
+        </>
+      )}
+    </Drawer>
+  );
+}
+
+function NewInvoice({ onClose, onRaised }) {
+  const reduce = useReducedMotion();
+  const { data: orders, loading: ordersLoading } = useResource("/sales/invoices/orders");
+  const [soId, setSoId] = useState("");
+  const [shipmentId, setShipmentId] = useState("");
+  const [draft, setDraft] = useState(null);
+  const [form, setForm] = useState(null);
+  const [terms, setTerms] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  useEffect(() => { get("/settings/terms", { module: "SALES_INVOICE" }, { silent: true }).then(({ data }) => setTerms(data || [])).catch(() => setTerms([])); }, []);
+  useEffect(() => {
+    if (!soId) { setDraft(null); setForm(null); return; }
+    setError(null);
+    api.get(`/sales/invoices/orders/${soId}/draft`, { params: shipmentId ? { shipment: shipmentId } : {} })
+      .then((r) => {
+        const d = unwrap(r);
+        setDraft(d);
+        if (!shipmentId && d.shipment?._id) setShipmentId(d.shipment._id);
+        setForm((f) => ({
+          customerPoNumber: f?.customerPoNumber ?? d.salesOrder.customerPoNumber ?? "",
+          customerPoDate: f?.customerPoDate ?? isoDate(d.salesOrder.customerPoDate),
+          placeOfSupplyCode: f?.placeOfSupplyCode || d.placeOfSupplyCode || "",
+          termsTemplate: f?.termsTemplate || "", remarks: f?.remarks || "",
+        }));
+      })
+      .catch((err) => setError(err.message));
+  }, [soId, shipmentId]);
+
+  const lines = (draft?.lines || []).filter((l) => l.invoiceNow > 0);
+  const intra = !form?.placeOfSupplyCode || !draft?.companyStateCode || form.placeOfSupplyCode === draft.companyStateCode;
+  const calc = useMemo(() => (draft ? preview(lines.map((l) => ({ ...l, qty: l.invoiceNow })), intra) : null), [draft, lines, intra]);
+  const hsnBlocked = lines.filter((l) => l.hsnError);
+  const t = draft?.transport;
+  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
+
+  const raise = async () => {
+    setBusy(true); setError(null);
+    try {
+      const { data } = await post(`/sales/invoices/orders/${soId}`, {
+        shipment: shipmentId, customerPoNumber: form.customerPoNumber.trim(), customerPoDate: form.customerPoDate,
+        placeOfSupplyCode: form.placeOfSupplyCode, termsTemplate: form.termsTemplate || undefined, remarks: form.remarks || undefined,
+      }, { silent: true });
+      onRaised(data);
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <motion.div initial={reduce ? false : { opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>
+      <Panel title="New tax invoice" actions={<button className="btn btn--ghost btn--sm" onClick={onClose} aria-label="Close"><X size={14} /></button>}>
+        <div className="dsk-form-grid">
+          <Field label="Sales order" hint={ordersLoading ? "Loading…" : `${(orders || []).length} order(s) with dispatched, un-invoiced shipments`}>
+            <select className="input" value={soId} onChange={(e) => { setSoId(e.target.value); setShipmentId(""); setForm(null); }}>
+              <option value="">Choose…</option>
+              {(orders || []).map((o) => <option key={o._id} value={o._id}>{o.number} — {o.customer || "—"} · {o.shipments} shipment{o.shipments === 1 ? "" : "s"}</option>)}
+            </select>
+          </Field>
+          {draft && (
+            <Field label="Shipment (dispatched)">
+              <select className="input" value={shipmentId} onChange={(e) => setShipmentId(e.target.value)}>
+                <option value="">Choose…</option>
+                {draft.shipments.map((s) => <option key={s._id} value={s._id}>{s.number} · {fmtDate(s.dispatchedAt)} · {s.quantity} unit{s.quantity === 1 ? "" : "s"}{s.lrNumber ? ` · LR ${s.lrNumber}` : ""}</option>)}
+              </select>
+            </Field>
+          )}
+          {draft && (
+            <Field label="Customer"><TextInput readOnly value={`${draft.customer?.name || "—"} · ${draft.customer?.gstin || "unregistered (B2C)"}`} /></Field>
+          )}
+        </div>
+        {draft?.customer?.gstinError && <div className="dsk-error" role="alert"><CircleAlert size={15} /> {draft.customer.gstinError} Fix it on the customer master first.</div>}
+
+        {draft && form && shipmentId && (
+          <>
+            <div className="table-wrap"><table className="grid-table dsk-table">
+              <thead><tr><th>Item</th><th>HSN</th><th className="num">Rate</th><th className="num">Disc %</th><th className="num">GST %</th><th className="num">Ordered</th><th className="num">Invoiced before</th><th className="num">This invoice</th></tr></thead>
+              <tbody>{lines.map((l) => (
+                <tr key={l.soLine}>
+                  <td data-label="Item"><b>{l.description}</b><div className="muted cr-small mono-xs">{l.item?.sku}</div></td>
+                  <td data-label="HSN">{l.hsnError ? <span className="dsk-warn" title={l.hsnError}>{l.hsn || "missing"} ✘</span> : l.hsn}</td>
+                  <td data-label="Rate" className="num">{fmtMoney(l.rate)}</td>
+                  <td data-label="Disc %" className="num">{l.discountPct || "—"}</td>
+                  <td data-label="GST %" className="num">{l.taxRate}</td>
+                  <td data-label="Ordered" className="num">{l.ordered} {l.uom}</td>
+                  <td data-label="Invoiced before" className="num">{l.invoiced}</td>
+                  <td data-label="This invoice" className="num"><b>{l.invoiceNow}</b></td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+            <p className="muted cr-small">Quantities are the shipment's. Rates, discounts, GST and HSN come from the sales order — change them by amending the order.</p>
+            {hsnBlocked.length > 0 && <div className="dsk-error" role="alert">{hsnBlocked.map((l) => <div key={l.soLine}>{l.hsnError}</div>)}</div>}
+
+            <h3 style={{ fontSize: 14, margin: "12px 0 4px" }}><Truck size={14} aria-hidden="true" /> Transport — recorded by Dispatch</h3>
+            <dl className="kv">
+              <dt>LR no.</dt><dd>{t?.lrNumber || "—"}</dd>
+              <dt>LR date & time</dt><dd>{t?.lrDate ? fmtDateTime(t.lrDate) : "—"}</dd>
+              <dt>Transporter / vehicle</dt><dd>{[t?.transporter, t?.vehicleNumber].filter(Boolean).join(" · ") || "—"}</dd>
+              <dt>E-way bill</dt><dd>{t?.ewayBillNumber || "—"}</dd>
+            </dl>
+            {!t?.lrNumber && t?.mode === "TRANSPORTER" && <p className="dsk-warn cr-small">Dispatch has not recorded an LR for this shipment.</p>}
+
+            <div className="dsk-form-grid">
+              <Field label="Customer PO no. *"><TextInput value={form.customerPoNumber} onChange={(e) => set({ customerPoNumber: e.target.value })} /></Field>
+              <Field label="PO date *"><TextInput type="date" max={isoDate(new Date())} value={form.customerPoDate} onChange={(e) => set({ customerPoDate: e.target.value })} /></Field>
+              <Field label="Place of supply *" hint={draft.companyStateCode ? (intra ? "Same state — CGST + SGST" : "Other state — IGST") : undefined}>
+                <select className="input" value={form.placeOfSupplyCode} onChange={(e) => set({ placeOfSupplyCode: e.target.value })}>
+                  <option value="">Choose state…</option>
+                  {Object.entries(draft.states || {}).map(([c, n]) => <option key={c} value={c}>{c} — {n}</option>)}
+                </select>
+              </Field>
+              <Field label="Terms and conditions">
+                <select className="input" value={form.termsTemplate} onChange={(e) => set({ termsTemplate: e.target.value })}>
+                  <option value="">Module default</option>
+                  {terms.map((x) => <option key={x._id} value={x._id}>{x.title}{x.isDefault ? " (default)" : ""}</option>)}
+                </select>
+              </Field>
+            </div>
+            <Field label="Remarks"><TextArea rows={2} value={form.remarks} onChange={(e) => set({ remarks: e.target.value })} /></Field>
+
+            {calc && (
+              <dl className="kv" style={{ maxWidth: 360, marginLeft: "auto" }}>
+                <dt>Taxable value</dt><dd className="cell-num">{fmtMoney(calc.taxable)}</dd>
+                {intra ? <><dt>CGST</dt><dd className="cell-num">{fmtMoney(calc.cgst)}</dd><dt>SGST</dt><dd className="cell-num">{fmtMoney(calc.sgst)}</dd></> : <><dt>IGST</dt><dd className="cell-num">{fmtMoney(calc.igst)}</dd></>}
+                {calc.roundOff !== 0 && <><dt>Round off</dt><dd className="cell-num">{fmtMoney(calc.roundOff)}</dd></>}
+                <dt><b>Grand total</b></dt><dd className="cell-num"><b>{fmtMoney(calc.grand)}</b></dd>
+              </dl>
+            )}
+            <div className="dsk-actions" style={{ justifyContent: "flex-end", marginTop: 10 }}>
+              <button className="btn btn--ghost" onClick={onClose}>Cancel</button>
+              <button className="btn btn--primary" disabled={busy || !lines.length || hsnBlocked.length > 0 || Boolean(draft.customer?.gstinError) || !form.placeOfSupplyCode} onClick={raise}>
+                {busy ? "Raising…" : "Raise and post invoice"}
+              </button>
+            </div>
+          </>
+        )}
+        {error && <div className="dsk-error" role="alert"><CircleAlert size={15} aria-hidden="true" /> {error}</div>}
+      </Panel>
+    </motion.div>
+  );
+}

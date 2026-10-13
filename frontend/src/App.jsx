@@ -80,7 +80,7 @@ const SalesOrderDetail = lazy(
 const HandoffBoard = lazy(() => import("./pages/sales/HandoffBoard.jsx"));
 /* Tax invoices against sales orders — a real screen; the generic resource
    table pointed at an /api/sales/invoices route that never existed. */
-const SalesInvoices = lazy(() => import("./pages/sales/SalesInvoices.jsx"));
+const SalesInvoices = lazy(() => import("./pages/finance/SalesInvoices.jsx"));
 const CustomerDecision = lazy(
   () => import("./pages/portal/CustomerDecision.jsx"),
 );
@@ -183,8 +183,6 @@ const MailCentre = lazy(() => import("./pages/admin/MailCentre.jsx"));
 const TermsTemplates = lazy(() => import("./pages/admin/TermsTemplates.jsx"));
 const PlantDocuments = lazy(() => import("./pages/admin/PlantDocuments.jsx"));
 
-/* Finance › WO billing — work orders from the FG store to a posted tax invoice. */
-const WoBilling = lazy(() => import("./pages/accounts/WoBilling.jsx"));
 
 /* -----------------------------------------------------------------------------
    Auth gates. The loading state mirrors the real dashboard's shape — header,
@@ -418,7 +416,8 @@ function AppRoutes() {
 
               {/* Sales screens still served by the generic resource table */}
               <Route path="sales/customers" element={resource("customers")} />
-              <Route path="sales/invoices" element={<SalesInvoices />} />
+              {/* Invoices moved to Finance; old links land there. */}
+              <Route path="sales/invoices" element={<Navigate to="/accounts/sales-invoices" replace />} />
               <Route path="sales/receipts" element={resource("receipts")} />
               <Route path="sales/receipts/new" element={<ReceiptForm />} />
               <Route path="costing/analysis" element={<CostAnalysis />} />
@@ -598,7 +597,9 @@ function AppRoutes() {
               <Route path="accounts/journals" element={<Journals />} />
               <Route path="accounts/chart" element={resource("chart")} />
               <Route path="accounts/expenses" element={resource("expenses")} />
-              <Route path="accounts/wo-billing" element={<WoBilling />} />
+              <Route path="accounts/wo-billing" element={<Navigate to="/accounts/sales-invoices" replace />} />
+              <Route path="accounts/sales-invoices" element={<SalesInvoices />} />
+              <Route path="accounts/receipts" element={resource("receipts")} />
               <Route path="accounts/reports" element={<FinancialReports />} />
               <Route
                 path="accounts/receivable-aging"

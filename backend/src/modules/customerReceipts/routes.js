@@ -21,15 +21,20 @@ export function installCustomerReceipts(app, { authenticate, requirePermission }
   const READ = requirePermission('accounts.read', 'sales.read');
   r.get('/', READ, asyncHandler(async (req, res) => {
     const M = (await import('mongoose')).default.models.CustomerReceipt;
-    const q = parseQuery(req, { searchable: ['number', 'referenceNo'], allowed: ['status', 'customer', 'mode'] });
-    const out = await paginate(M, q, [{ path: 'customer', select: 'name code' }, { path: 'bankAccount', select: 'code name' }]);
+    const q = parseQuery(req, { searchable: ['number', 'referenceNo'], allowed: ['status', 'customer', 'mode', 'salesOrder', 'purpose'] });
+    const out = await paginate(M, q, [{ path: 'customer', select: 'name code' }, { path: 'bankAccount', select: 'code name' }, { path: 'salesOrder', select: 'number' }]);
     ok(res, out.data, out.meta);
   }));
   r.get('/accounts', READ, asyncHandler(async (req, res) => ok(res, await svc.moneyAccounts())));
   r.get('/open-invoices', READ, asyncHandler(async (req, res) => ok(res, await svc.openInvoices(req.query.customer))));
+  /* Advances against an order: the picker, and the order's money position. */
+  r.get('/orders', READ, asyncHandler(async (req, res) => ok(res, await svc.ordersForReceipt({ customer: req.query.customer, q: req.query.q }))));
+  r.get('/orders/:soId/payments', READ, asyncHandler(async (req, res) => ok(res, await svc.orderPayments(req.params.soId))));
   r.get('/:id', READ, asyncHandler(async (req, res) => ok(res, await svc.getReceipt(req.params.id))));
-  r.post('/', requirePermission('accounts.create'), json, asyncHandler(async (req, res) => created(res, await svc.createReceipt({ body: req.body, actor: req.user }))));
-  r.patch('/:id', requirePermission('accounts.update'), json, asyncHandler(async (req, res) => ok(res, await svc.updateReceipt({ id: req.params.id, body: req.body, actor: req.user }))));
+  /* Sales records a receipt (an advance against an order, or a payment against an
+     invoice) as a draft; Finance checks it against the bank and posts it. */
+  r.post('/', requirePermission('accounts.create', 'sales.create'), json, asyncHandler(async (req, res) => created(res, await svc.createReceipt({ body: req.body, actor: req.user }))));
+  r.patch('/:id', requirePermission('accounts.update', 'sales.update'), json, asyncHandler(async (req, res) => ok(res, await svc.updateReceipt({ id: req.params.id, body: req.body, actor: req.user }))));
   r.post('/:id/post', requirePermission('accounts.post'), json, asyncHandler(async (req, res) => ok(res, await svc.postReceipt({ id: req.params.id, actor: req.user }))));
   r.post('/:id/cancel', requirePermission('accounts.approve'), json, asyncHandler(async (req, res) => ok(res, await svc.cancelReceipt({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));
   app.use('/api/sales/receipts', r);

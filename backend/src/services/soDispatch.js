@@ -20,13 +20,19 @@ import { badRequest, conflict, notFound } from '../utils/errors.js';
  *   ordered            the line quantity
  *   produced           output booked on the line's work orders
  *   qcApproved         accepted on their FINAL inspections
- *   releasedToFg       what quality released into the FG store
+ *   releasedToFg       what production put into the FG store after QC — the
+ *                      smaller of the WO counter and the stock ledger
+ *                      (finishedGoods.fgFromProduction)
+ *   inFg               of that, what is still in FG (released − dispatched)
  *   dispatched         on POSTED / COMPLETED shipments
  *   planned            on shipments not yet posted (DRAFT / PENDING_APPROVAL / APPROVED)
  *   available          what a new shipment may take:
  *                        min(remaining − planned,
- *                            released − dispatched − planned   (lines built on work orders),
+ *                            released − dispatched − planned,
  *                            free stock in the plant's FG store)
+ *                      A line with no work order has nothing available: FG
+ *                      stock that production did not make (opening stock,
+ *                      adjustments, imports) is not dispatched against orders.
  *   remaining          ordered − dispatched
  *
  * Only the FG store is ever issued from — quarantine output cannot ship, which
@@ -37,8 +43,9 @@ import { badRequest, conflict, notFound } from '../utils/errors.js';
  * once.
  *
  * The gates that already guarded a work-order dispatch stay: sales must have
- * released the order (dispatchDecision YES), the quantity must be invoiced, and
- * manufactured output needs a PDI on its final inspection.
+ * released the order (dispatchDecision YES) and manufactured output needs a PDI
+ * on its final inspection. The tax invoice is raised afterwards by Finance from
+ * the dispatched shipment (salesInvoicing.js), taking its LR and vehicle.
  */
 
 const M = (n) => mongoose.models[n];
@@ -82,6 +89,10 @@ export async function positions(orderIds, { session, excludeShipment } = {}) {
   const shipments = await M('Shipment').find(shipFilter).select('number status salesOrder lines').session(session || null).lean();
 
   const { invoicedBySoLine } = await import('./workOrderBilling.js');
+  /* Released = the smaller of the counter and what the ledger shows production put into FG. */
+  const { fgFromProduction } = await import('./finishedGoods.js');
+  const backed = await fgFromProduction(wos.map((w) => w._id));
+  for (const w of wos) w.releasedToFgQty = r3(Math.min(Number(w.releasedToFgQty || 0), backed.get(S(w._id)) || 0));
   const fgs = await import('./finishedGoods.js');
 
   const out = [];
@@ -113,17 +124,6 @@ export async function positions(orderIds, { session, excludeShipment } = {}) {
       }
     }
 
-    /* WO output released and not yet shipped/planned is held for its own line:
-       a stock line of the same item may not ship it. */
-    const woHeldByItem = new Map();
-    for (const l of so.lines || []) {
-      const lw = soWos.filter((w) => lineOf(w) === S(l._id));
-      for (const w of lw) {
-        const open = Math.max(0, (w.releasedToFgQty || 0) - (woShipped.get(S(w._id)) || 0) - (woPlanned.get(S(w._id)) || 0));
-        woHeldByItem.set(S(l.item), r3((woHeldByItem.get(S(l.item)) || 0) + open));
-      }
-    }
-
     const lines = (so.lines || []).map((l) => {
       const key = S(l._id);
       const lineWos = soWos.filter((w) => lineOf(w) === key).sort((a, b) => String(a.number).localeCompare(String(b.number)));
@@ -149,15 +149,20 @@ export async function positions(orderIds, { session, excludeShipment } = {}) {
         _id: w._id, number: w.number,
         open: r3(Math.max(0, (w.releasedToFgQty || 0) - (woShipped.get(S(w._id)) || 0) - (woPlanned.get(S(w._id)) || 0))),
       }));
-      const fromWos = lineWos.length
-        ? r3(woOpen.reduce((s, w) => s + w.open, 0))
-        : r3(Math.max(0, fgFreeQty - (woHeldByItem.get(S(l.item)) || 0)));
+      /* Only finished goods that production completed for this line can go.
+         FG stock with no work order behind it (opening stock, adjustments,
+         imports) is never dispatched against an order. */
+      const fromWos = lineWos.length ? r3(woOpen.reduce((s, w) => s + w.open, 0)) : 0;
       const available = r3(Math.max(0, Math.min(remaining - planned, fromWos, fgFreeQty)));
       const invoicedQty = r3(invoiced.get(key) || 0);
+      const inFg = lineWos.length ? r3(lineWos.reduce((a, w) => a + Math.max(0, (w.releasedToFgQty || 0) - (woShipped.get(S(w._id)) || 0)), 0)) : 0;
       return {
         _id: l._id, item: l.item, sku: l.productCode || itemOf.get(S(l.item))?.sku, name: l.productName || l.description || itemOf.get(S(l.item))?.name, uom: l.uom,
         ordered, produced, qcApproved, releasedToFg, dispatched, planned, remaining, available,
-        fgFree: fgFreeQty, invoiced: invoicedQty, hasPdi,
+        fgFree: fgFreeQty, inFg, invoiced: invoicedQty, hasPdi,
+        note: !lineWos.length
+          ? (fgFreeQty > 0 ? `No work order on this line — the ${fgFreeQty} in the FG store were not made by production for this order and cannot be dispatched against it.` : 'No work order on this line yet.')
+          : null,
         workOrders: lineWos.map((w) => ({ _id: w._id, number: w.number, stage: w.productionStage, quantity: w.quantity, produced: w.producedQty || 0, releasedToFg: w.releasedToFgQty || 0, dispatched: woShipped.get(S(w._id)) || 0 })),
         woOpen,
       };
@@ -347,9 +352,6 @@ export async function postShipment({ id, body = {}, actor }) {
       const problems = [];
       for (const l of lines) {
         const pl = position.lines.find((x) => S(x._id) === S(l.salesOrderLine));
-        if (r3(pl.dispatched + l.quantity) > pl.invoiced) {
-          problems.push(`${pl.sku || pl.name}: ${r3(pl.dispatched + l.quantity)} would have left against ${pl.invoiced} invoiced — raise the invoice for the rest first.`);
-        }
         if (!pl.hasPdi) problems.push(`${pl.sku || pl.name}: no PDI report is attached to its final inspection.`);
       }
       if (problems.length) throw conflict(problems.join(' '), { code: 'NOT_READY', blockers: problems });

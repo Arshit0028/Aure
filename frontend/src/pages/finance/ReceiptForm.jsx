@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Banknote, Wand2, Send, XCircle } from "lucide-react";
 import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel } from "../../components/primitives.jsx";
+import "../../styles/dispatch.css";
 
 /**
  * Customer receipt — new or open one. Money received, the account it went into,
- * and which posted invoices it settles (oldest first, or by hand). The rest
- * stays on account as an advance. Post writes Dr bank · Cr receivable; cancel
- * on a posted receipt reverses it.
+ * and which posted invoices it settles (oldest first, or by hand).
+ *
+ * Against a sales order (an advance): Sales records it, the order's invoices are
+ * the only ones it can settle, and whatever is left waits as the order's
+ * advance — applied automatically to the order's invoices as Finance raises
+ * them. Sales saves; Finance checks the bank and posts (Dr bank · Cr
+ * receivable). Cancel on a posted receipt reverses it.
  */
 import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
@@ -27,7 +32,10 @@ export default function ReceiptForm() {
   const [customers, setCustomers] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [invoices, setInvoices] = useState([]);
-  const [f, setF] = useState({ customer: "", date: new Date().toISOString().slice(0, 10), mode: "NEFT", referenceNo: "", amount: "", bankAccount: "", remarks: "" });
+  const [params] = useSearchParams();
+  const [orders, setOrders] = useState([]);
+  const [position, setPosition] = useState(null);
+  const [f, setF] = useState({ salesOrder: params.get("salesOrder") || "", customer: "", date: new Date().toISOString().slice(0, 10), mode: "NEFT", referenceNo: "", amount: "", bankAccount: "", remarks: "" });
   const [alloc, setAlloc] = useState({});
   const [busy, setBusy] = useState(false);
   const draft = !receipt || receipt.status === "DRAFT";
@@ -39,15 +47,30 @@ export default function ReceiptForm() {
       api.get(`/sales/receipts/${id}`).then((r) => {
         const x = unwrap(r);
         setReceipt(x);
-        setF({ customer: x.customer?._id || "", date: String(x.date).slice(0, 10), mode: x.mode, referenceNo: x.referenceNo || "", amount: String(x.amount), bankAccount: x.bankAccount?._id || "", remarks: x.remarks || "" });
+        setF({ salesOrder: x.salesOrder?._id || "", customer: x.customer?._id || "", date: String(x.date).slice(0, 10), mode: x.mode, referenceNo: x.referenceNo || "", amount: String(x.amount), bankAccount: x.bankAccount?._id || "", remarks: x.remarks || "" });
         setAlloc(Object.fromEntries((x.allocations || []).map((a) => [a.invoice?._id || a.invoice, String(a.amount)])));
       }).catch((e) => toast.error(err(e)));
     }
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
+    api.get("/sales/receipts/orders", { params: f.customer ? { customer: f.customer } : {} }).then((r) => setOrders(unwrap(r) || [])).catch(() => setOrders([]));
+  }, [f.customer]);
+  /* The order's money position, and its customer. */
+  useEffect(() => {
+    if (!f.salesOrder) { setPosition(null); return; }
+    api.get(`/sales/receipts/orders/${f.salesOrder}/payments`).then((r) => {
+      const p = unwrap(r);
+      setPosition(p);
+      const cust = p?.salesOrder?.customer?._id;
+      if (cust && cust !== f.customer && !receipt) setF((x) => ({ ...x, customer: cust }));
+    }).catch(() => setPosition(null));
+  }, [f.salesOrder]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
     if (!f.customer || !draft) { setInvoices([]); return; }
-    api.get("/sales/receipts/open-invoices", { params: { customer: f.customer } }).then((r) => setInvoices(unwrap(r) || [])).catch(() => setInvoices([]));
-  }, [f.customer, draft]);
+    api.get("/sales/receipts/open-invoices", { params: { customer: f.customer } })
+      .then((r) => setInvoices((unwrap(r) || []).filter((i) => !f.salesOrder || String(i.salesOrder) === String(f.salesOrder))))
+      .catch(() => setInvoices([]));
+  }, [f.customer, f.salesOrder, draft]);
 
   const allocated = useMemo(() => r2(Object.values(alloc).reduce((s, v) => s + Number(v || 0), 0)), [alloc]);
   const onAccount = r2(Number(f.amount || 0) - allocated);
@@ -62,7 +85,7 @@ export default function ReceiptForm() {
     setAlloc(next);
   };
   const payload = (confirmDuplicate) => ({
-    ...f, amount: Number(f.amount),
+    ...f, salesOrder: f.salesOrder || undefined, amount: Number(f.amount),
     allocations: Object.entries(alloc).filter(([, v]) => Number(v) > 0).map(([invoice, amount]) => ({ invoice, amount: Number(amount) })),
     autoAllocate: false, confirmDuplicate,
   });
@@ -78,7 +101,7 @@ export default function ReceiptForm() {
       }
       if (andPost) saved = unwrap(await api.post(`/sales/receipts/${saved._id}/post`));
       toast.success(andPost ? `${saved.number} posted` : `${saved.number} saved as a draft`);
-      navigate("/sales/receipts");
+      navigate(can("accounts.read") ? "/accounts/receipts" : "/sales/receipts");
     } catch (e) { toast.error(err(e)); } finally { setBusy(false); }
   };
   const cancel = async () => {
@@ -97,13 +120,13 @@ export default function ReceiptForm() {
       <PageHeader
         eyebrow="Finance"
         title={receipt ? `${receipt.number} · ${String(receipt.status).toLowerCase()}` : "New customer receipt"}
-        subtitle="Money received from a customer, and the invoices it settles."
+        subtitle={f.salesOrder ? "An advance or payment against a sales order — applied to the order's invoices as Finance raises them." : "Money received from a customer, and the invoices it settles."}
         actions={<>
-          <Link className="btn btn--ghost" to="/sales/receipts">Back</Link>
+          <Link className="btn btn--ghost" to={can("accounts.read") ? "/accounts/receipts" : "/sales/receipts"}>Back</Link>
           {receipt && receipt.status !== "CANCELLED" && can("accounts.approve") && (
             <button className="btn" disabled={busy} onClick={cancel}><XCircle size={14} /> {receipt.status === "POSTED" ? "Reverse" : "Cancel"}</button>
           )}
-          {draft && can("accounts.create", "accounts.update") && <button className="btn" disabled={busy || !ready} onClick={() => save(false)}>Save draft</button>}
+          {draft && can("accounts.create", "accounts.update", "sales.create", "sales.update") && <button className="btn" disabled={busy || !ready} onClick={() => save(false)}>{can("accounts.post") ? "Save draft" : "Save — Finance posts it"}</button>}
           {draft && can("accounts.post") && (
             <button className="btn btn--primary" disabled={busy || !ready || onAccount < -0.004} onClick={() => save(true)}><Send size={14} /> Save and post</button>
           )}
@@ -114,8 +137,15 @@ export default function ReceiptForm() {
       )}
       <Panel title={<><Banknote size={15} /> Receipt</>}>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 10 }}>
+          <label className="field"><span>Against sales order (advance)</span>
+            <select className="input" disabled={!!receipt} value={f.salesOrder} onChange={(e) => { setF({ ...f, salesOrder: e.target.value }); setAlloc({}); }}>
+              <option value="">No order — against invoices / on account</option>
+              {f.salesOrder && !orders.some((o) => o._id === f.salesOrder) && <option value={f.salesOrder}>{position?.salesOrder?.number || "…"}</option>}
+              {orders.map((o) => <option key={o._id} value={o._id}>{o.number} — {o.customer?.name || ""} · {inr(o.grandTotal)}</option>)}
+            </select>
+          </label>
           <label className="field"><span>Customer</span>
-            <select className="input" disabled={!!receipt} value={f.customer} onChange={(e) => { setF({ ...f, customer: e.target.value }); setAlloc({}); }}>
+            <select className="input" disabled={!!receipt || Boolean(f.salesOrder)} value={f.customer} onChange={(e) => { setF({ ...f, customer: e.target.value }); setAlloc({}); }}>
               <option value="">Choose…</option>
               {customers.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
             </select>
@@ -141,10 +171,25 @@ export default function ReceiptForm() {
           <input className="input" disabled={!draft} value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} />
         </label>
       </Panel>
-      <Panel title="Settles these invoices">
+      {position && (
+        <Panel title={`${position.salesOrder.number} — money on this order`}>
+          <div className="wcv-cards">
+            {[["Order value", position.orderValue], ["Invoiced", position.invoiced], ["Received", position.received], ["Advance not yet invoiced", position.advanceUnapplied], ["Still to collect", position.toCollectOnOrder]].map(([l, v]) => (
+              <div key={l} className="wcv-card"><div className="wcv-card__label">{l}</div><b>{inr(v)}</b></div>
+            ))}
+          </div>
+          {position.awaitingFinance > 0 && <p className="muted">{inr(position.awaitingFinance)} recorded and waiting for Finance to post.</p>}
+          {position.receipts.length > 0 && (
+            <table className="grid-table"><thead><tr><th>Receipt</th><th>Date</th><th>Mode / ref.</th><th className="right">Amount</th><th>Status</th></tr></thead>
+              <tbody>{position.receipts.map((r) => <tr key={r._id}><td className="mono-xs"><Link to={`/sales/receipts/${r._id}`}>{r.number}</Link></td><td>{new Date(r.date).toLocaleDateString("en-IN")}</td><td>{r.mode}{r.referenceNo ? ` · ${r.referenceNo}` : ""}</td><td className="right">{inr(r.amount)}</td><td>{String(r.status).toLowerCase()}{r.unapplied > 0 ? ` · ${inr(r.unapplied)} unapplied` : ""}</td></tr>)}</tbody>
+            </table>
+          )}
+        </Panel>
+      )}
+      <Panel title={f.salesOrder ? "Settles this order's invoices" : "Settles these invoices"}>
         {draft ? (
           !f.customer ? <p className="muted">Choose the customer to see their open invoices.</p>
-            : !invoices.length ? <p className="muted">This customer has no posted invoice with money outstanding — the whole amount stays on account as an advance.</p>
+            : !invoices.length ? <p className="muted">{f.salesOrder ? "No invoice of this order is outstanding yet — the whole amount is held as the order's advance and applied when Finance raises the invoice." : "This customer has no posted invoice with money outstanding — the whole amount stays on account as an advance."}</p>
               : (
                 <>
                   <button className="btn btn--ghost btn--sm" disabled={!(Number(f.amount) > 0)} onClick={autoAllocate}><Wand2 size={13} /> Allocate oldest first</button>
@@ -167,7 +212,7 @@ export default function ReceiptForm() {
           </table>
         )}
         <p className="muted" style={{ marginBottom: 0 }}>
-          Received {inr(f.amount)} · settled {inr(allocated)} · <span style={{ color: onAccount < -0.004 ? "#b91c1c" : undefined }}>on account {inr(onAccount)}</span>
+          Received {inr(f.amount)} · settled {inr(allocated)} · <span style={{ color: onAccount < -0.004 ? "#b91c1c" : undefined }}>{f.salesOrder ? "advance on the order" : "on account"} {inr(onAccount)}</span>
           {receipt?.journalEntry ? ` · journal ${receipt.journalEntry.number}` : ""}{receipt?.cancelReason ? ` · cancelled: ${receipt.cancelReason}` : ""}
         </p>
       </Panel>

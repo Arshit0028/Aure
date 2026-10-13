@@ -654,3 +654,94 @@ Released work-order output is held for its own line: a stock line of the same it
 - **Dispatch approval** follows the approval engine. Create a policy for module `dispatch`, document `Shipment`, if every dispatch should be signed off. Until then plans are approved on submit, as work-order dispatch was.
 - **Labour cost** needs hourly rates on machines or work centres. Without them, actual labour shows the hours with "no rate".
 - **Returns** of dispatched goods (a sales return that puts stock back) are not part of this change.
+
+## 18. Finished goods from production only; sales invoices in Finance from dispatch; receipts and advances (requested change)
+
+### "FG shows 25 kVA but my FG is empty"
+- The dispatch desk showed the warehouse balance of the FG store. That balance includes any stock posted there by:
+  - opening stock;
+  - adjustments;
+  - imports;
+  - receipts.
+- None of that was made by production. The 25 kVA line has no work order, so its "in FG" figure could only have come from such an entry.
+- A second way stock was counted twice: the auto-release step (`fgAutoRelease.js`) "marked" a work order as released whenever **any** stock of that item was already in FG. One work order could claim another order's output, or opening stock, with no movement.
+
+**Fixes**
+- `finishedGoods.fgFromProduction()` traces each work order's FG stock through the stock ledger. It counts only:
+  - its QC-release transfers into FG;
+  - its own production-entry output into FG.
+- Dispatch uses the smaller of that and the work order's released counter.
+- **A sales order line with no work order has nothing available to dispatch.** FG stock that production did not make is never shipped against an order.
+- Auto-release may "mark" only what that work order's own entries put into FG.
+- The desk's **In FG** column now shows the quantity from production for that line. A stock-only line explains why it has nothing available.
+- **Store › Finished goods** has a new panel: *what is in the store and where it came from*.
+  - Per item: in store / from production (per work order) / **not from production**, with the ledger rows that brought the rest in.
+  - This lets the store find and correct the stray stock with an adjustment.
+  - API: `GET /api/store/finished-goods/reconciliation`.
+
+### SO billing in Finance, from the dispatched shipment (WO billing retired)
+- **Finance › Sales invoices** (`/accounts/sales-invoices`) replaces **Finance › WO billing** and **Sales › Invoices**. Old links redirect.
+- `POST /api/billing/work-orders/:id/invoice` now answers **410**, with the way forward in the message.
+- An invoice bills **one dispatched shipment** (POSTED or delivered):
+  - Quantities come from the shipment.
+  - **LR number, LR date & time, transporter and vehicle, and e-way bill come from Dispatch.** Finance cannot type different ones.
+  - Rates, discount, GST and HSN come from the sales order line.
+- Each shipment is billed once. The invoice claims the shipment.
+- Raising is serialised per order with a lock. Three simultaneous raises for one shipment gave one invoice and two clear refusals, with no wasted numbers.
+- **The order of steps changes:** dispatch → invoice. Dispatch no longer waits for an invoice; the dispatch desk and the work-order Dispatch button both dropped that gate. Finance raises the tax invoice from the shipment.
+- **GSTIN:** the customer's GSTIN is checked (15-character format, state code, GSTN check digit) before an invoice is raised. Blank means an unregistered buyer (B2C). The invoice stores the buyer GSTIN and B2B/B2C.
+- The list shows total, **received**, **balance** and **payment status** (paid / part paid / unpaid / overdue), plus shipment, LR and GSTIN.
+- Opening an invoice shows the receipts that settled it.
+- API:
+  - `GET /api/sales/invoices/orders`: orders with dispatched, un-invoiced shipments.
+  - `GET /api/sales/invoices/orders/:soId/draft?shipment=`
+  - `POST /api/sales/invoices/orders/:soId` `{ shipment, placeOfSupplyCode, customerPoNumber?, customerPoDate?, termsTemplate?, remarks? }` (needs `accounts.post`). The response includes the advances applied.
+
+### Receipts and advances
+- **Sales** records receipts (`sales.create`) in Sales › Receipts & advances, or from the order's new **Invoices and payments** panel ("Record advance / payment"). A receipt can be:
+  - an **advance against a sales order**; or
+  - a payment against invoices.
+- **Finance posts** (`accounts.post`) after checking the bank (Dr bank · Cr receivable, customer as party). Reversal stays with `accounts.approve`.
+- An advance's unapplied part is **applied automatically** to the order's invoices as each one posts, and when the advance is posted after invoices exist. There is no second journal, because the money is already on the customer's account; only the link to the invoice is made. Each step is conditional, so nothing is applied twice.
+- The order's panel shows: order value, invoiced, received, advance not yet invoiced, still to collect, and money waiting for Finance to post.
+  - API: `GET /api/sales/receipts/orders/:soId/payments`
+  - API: `GET /api/sales/receipts/orders?customer=`
+- The receipts list shows the order and what the receipt was for (advance / invoice / on account). Finance › Receipts lists the same records.
+- **Schema (additive):**
+  - `CustomerReceipt.salesOrder`, `salesOrderNumber`, `purpose`, `postedAt`, `postedBy`.
+  - `allocations[].appliedAt`, `reversedAt` and `auto` are now declared (they were already written).
+  - `Shipment.salesInvoice` and `salesInvoiceNumber`.
+  - `soBilling.shipment`, `shipmentNumber`, `buyerGstin` and `invoiceType` on the invoice.
+
+### Verified
+- **Unit tests:** 158/158 pass, including the GSTIN check digit and payment status.
+- **Frontend build:** passes.
+- **Live, on a fresh order:**
+
+| Step | Result |
+|---|---|
+| Sales records a ₹1,000 advance; tries to post it | Refused (403) |
+| Finance posts the advance | Order shows ₹1,000 received, ₹1,000 advance |
+| Plan the stock-only line | Refused (nothing available) |
+| Dispatch 2 units with LR LR09987, date & time, VRL, MH12AB1234 | Posted, with no invoice needed |
+| Invoice without a shipment | Refused |
+| Invoice with the customer's invalid GSTIN (`02001ABCDE1Z1`) | Refused |
+| Sales tries to raise | Refused (403) |
+| GSTIN fixed, Finance raises | INV for ₹2,360 with the shipment's LR, date & time, transporter and vehicle; ₹1,000 advance auto-applied; part paid, balance ₹1,360 |
+| Raise again for the same shipment | Refused |
+| Invoice PDF | Prints |
+| Sales records ₹1,360; Finance posts | Invoice paid |
+| Finance reverses the advance | The invoice owes ₹1,000 again |
+| Journals | Balanced; the customer's ledger balance equals the invoice balance (₹1,000) |
+| WO billing route | 410 |
+
+- **Browser (desktop and 390px):**
+  - Finance nav has Sales invoices and Receipts, no WO billing.
+  - Invoice list and drawer; FG reconciliation banner.
+  - Sales: order payments panel, `/sales/invoices` redirect, receipt form for an advance.
+  - No page errors, no 5xx, no horizontal scroll.
+
+### For your data
+- Open **Store › Finished goods**. The new panel lists each item's FG stock *not from production* and the entries that brought it in (for example the 25 kVA). Correct those with a stock adjustment if they are wrong.
+- Customers with a malformed GSTIN can no longer be invoiced until the GSTIN is corrected on the customer master. This is deliberate.
+- Invoices raised before this change keep their WO / SO billing data and still print.

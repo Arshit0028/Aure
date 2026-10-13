@@ -91,13 +91,24 @@ export async function ensureReleased(workOrderId, { actor, reason } = {}) {
   if (target && targetId !== fgId && target.type !== 'QUARANTINE') sources.push({ id: targetId, code: target.code, how: 'transfer' });
   sources.push({ id: fgId, code: s.st.fg.code, how: 'mark' });
 
+  /*
+   * "Mark" claims stock already in FG without moving it. It may claim only what
+   * THIS work order's own production entries posted into FG and nothing has
+   * claimed yet — never opening stock, an adjustment, or another work order's
+   * output of the same item (which is how one unit could be counted twice).
+   */
+  const direct = (await fgs.fgFromProduction([s.wo._id])).get(String(s.wo._id)) || 0;
+  let markable = r3(Math.max(0, direct - (Number(s.wo.releasedToFgQty) || 0)));
+
   for (const src of sources) {
     if (!(s.need > 0)) break;
+    if (src.how === 'mark' && !(markable > 0)) break;
     const rows = await StockBalance.find({ item: s.wo.item, warehouse: src.id, quantity: { $gt: 0 } }).lean();
     for (const row of rows) {
       if (!(s.need > 0)) break;
-      const qty = r3(Math.min(s.need, row.quantity));
+      const qty = r3(Math.min(s.need, row.quantity, src.how === 'mark' ? markable : Infinity));
       if (!(qty > 0)) continue;
+      if (src.how === 'mark') markable = r3(markable - qty);
 
       await atomic(async (session) => {
         if (src.how === 'transfer') {

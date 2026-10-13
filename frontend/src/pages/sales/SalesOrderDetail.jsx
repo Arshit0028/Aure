@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { ordersApi } from "../../api/salesApi.js";
 import DispatchDecision from "../../components/sales/DispatchDecision.jsx";
+import OrderPayments from "../../components/sales/OrderPayments.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import {
   StatusChip,
@@ -427,36 +428,7 @@ export default function SalesOrderDetail() {
             </div>
           </section>
 
-          <section className="card">
-            <div className="card__head">
-              <h2>
-                Invoices
-                <span className="s-section__count">
-                  {o.invoices?.length || 0}
-                </span>
-              </h2>
-            </div>
-            <div className="card__body">
-              {!o.invoices?.length ? (
-                <p className="s-muted">Nothing invoiced yet.</p>
-              ) : (
-                <ul className="s-files">
-                  {o.invoices.map((inv) => (
-                    <li key={inv.invoice}>
-                      <Link
-                        className="mono"
-                        to={`/accounts/invoices/${inv.invoice}`}
-                      >
-                        {inv.number}
-                      </Link>
-                      <span className="num">{money(inv.amount)}</span>
-                      <StatusChip status={inv.status} size="sm" />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </section>
+          <OrderPayments orderId={o._id} />
 
           {/*
             Whether goods actually leave. Production builds it and the store

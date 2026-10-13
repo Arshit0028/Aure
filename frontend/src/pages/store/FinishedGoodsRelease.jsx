@@ -79,7 +79,7 @@ export default function FinishedGoodsRelease() {
       <PageHeader
         eyebrow="Store"
         title="Finished goods"
-        subtitle="Work order output waiting to clear inspection and enter the finished goods store."
+        subtitle="Work order output waiting to clear inspection and enter the finished goods store — and what is in the store now, traced to the work order that made it."
         actions={
           <button className="btn btn--ghost" onClick={refresh} disabled={loading}>
             <RefreshCw size={14} /> Refresh
@@ -230,6 +230,49 @@ export default function FinishedGoodsRelease() {
           </div>
         )}
       </Modal>
+
+      <FgReconciliation />
     </>
+  );
+}
+
+/**
+ * What is in the FG store and where it came from. "From production" is traced
+ * through the stock ledger per work order; anything else (opening stock,
+ * adjustments, imports, receipts) is shown with the ledger rows that brought it
+ * in. Dispatch never ships stock that production did not make.
+ */
+function FgReconciliation() {
+  const { data, loading } = useResource("/store/finished-goods/reconciliation", null, { live: ["StockLedgerEntry", "Shipment", "WorkOrder"] });
+  const items = data?.items || [];
+  const flagged = items.filter((i) => i.notFromProduction > 0.0005);
+  return (
+    <Panel title="Finished goods store — what is in it and where it came from" padded={false}>
+      {loading && !data && <div style={{ padding: 16 }}><Skeleton height={80} /></div>}
+      {data && !items.length && <EmptyState title="The finished goods store is empty" body="Stock enters it only when quality releases a work order's output." />}
+      {flagged.length > 0 && (
+        <div className="banner banner--warn" role="alert" style={{ margin: 12 }}>
+          <TriangleAlert size={15} aria-hidden="true" />
+          <div>{flagged.length} item{flagged.length === 1 ? " has" : "s have"} stock in the FG store that production did not make. It is
+            not offered for dispatch. Check the entries listed below and correct them with a stock adjustment if they are wrong.</div>
+        </div>
+      )}
+      {items.length > 0 && (
+        <div className="table-wrap"><table className="grid-table">
+          <thead><tr><th>Item</th><th className="num">In FG store</th><th className="num">From production</th><th className="num">Not from production</th><th>Where it came from</th></tr></thead>
+          <tbody>{items.map((i) => (
+            <tr key={i.item._id}>
+              <td><span className="mono-xs">{i.item.sku}</span> {i.item.name}</td>
+              <td className="num">{i.inStore}</td>
+              <td className="num">{i.fromProduction}{i.workOrders.length > 0 && <div className="muted" style={{ fontSize: 12 }}>{i.workOrders.filter((w) => w.inStore > 0).map((w) => `${w.number} × ${w.inStore}`).join(", ")}</div>}</td>
+              <td className="num">{i.notFromProduction > 0.0005 ? <b style={{ color: "var(--alert)" }}>{i.notFromProduction}</b> : "0"}</td>
+              <td style={{ fontSize: 12.5 }}>{i.sources.length ? i.sources.map((s, k) => (
+                <div key={k}>{String(s.movementType).toLowerCase().replace(/_/g, " ")} · {s.referenceNumber || s.referenceType} · +{s.quantity} · {fmtDate(s.postedAt)}</div>
+              )) : <span className="muted">all from work orders</span>}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+    </Panel>
   );
 }

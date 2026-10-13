@@ -14,6 +14,16 @@ import { isConfirmed } from './salesOrderLifecycle.js';
 /**
  * Sales invoices raised from a sales order.
  *
+ * ── Raised by Finance, from a dispatched shipment ──────────────────────────
+ *
+ * An invoice bills one shipment that has left the plant (Dispatch desk,
+ * POSTED or delivered). Its quantities are the shipment's, and the LR number,
+ * LR date & time, transporter and vehicle are the ones Dispatch recorded —
+ * Finance cannot type different ones. A shipment is billed once: the invoice
+ * claims it (Shipment.salesInvoice) and a second invoice for it is refused.
+ * Advances Sales recorded against the order are applied to the invoice as soon
+ * as it posts (customerReceipts.applyAdvances).
+ *
  * ── The order is the source of truth ──────────────────────────────────────
  *
  * Every invoice line points at the sales order line it bills (soBilling.lines
@@ -60,6 +70,28 @@ async function hasWorkOrder(soId) {
 async function invoiceable(so) {
   if (!so || ['CANCELLED', 'REJECTED', 'CLOSED'].includes(so.status)) return false;
   return isConfirmed(so, await hasWorkOrder(so._id));
+}
+
+/**
+ * A GSTIN that cannot be right: wrong shape, unknown state code, or a check
+ * digit that does not match (the GSTN mod-36 checksum). Returns the reason, or
+ * null when it is valid or blank (blank = unregistered buyer, a B2C invoice).
+ * Exported for tests.
+ */
+export function gstinProblem(gstin) {
+  const g = String(gstin || '').trim().toUpperCase();
+  if (!g) return null;
+  if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(g)) return `GSTIN ${g} is not in the 15-character format (e.g. 27AAPFU0939F1ZV).`;
+  if (!GST_STATES[g.slice(0, 2)]) return `GSTIN ${g} starts with ${g.slice(0, 2)}, which is not a GST state code.`;
+  const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  let sum = 0;
+  for (let i = 0; i < 14; i += 1) {
+    const p = chars.indexOf(g[i]) * (i % 2 === 0 ? 1 : 2);
+    sum += Math.floor(p / 36) + (p % 36);
+  }
+  const check = chars[(36 - (sum % 36)) % 36];
+  if (check !== g[14]) return `GSTIN ${g} fails its check digit (expected ${check} at the end) — it has a typo.`;
+  return null;
 }
 
 const lineOf = (so, id) => (so.lines || []).find((l) => String(l._id) === String(id));
@@ -141,6 +173,28 @@ async function pendingDraft(so) {
   return M('SalesInvoice').findOne({ salesOrder: so._id, status: 'DRAFT' }).sort({ createdAt: -1 }).select('_id number postingError').lean();
 }
 
+/** Shipments of this order that have left the plant and are not on a live invoice. */
+const BILLABLE_SHIPMENT = ['POSTED', 'COMPLETED'];
+export async function uninvoicedShipments(so, { exceptInvoice } = {}) {
+  const Shipment = mongoose.models.Shipment;
+  if (!Shipment) return [];
+  const ships = await Shipment.find({ salesOrder: so._id, status: { $in: BILLABLE_SHIPMENT }, 'lines.0': { $exists: true } })
+    .select('number status dispatchedAt lines lrNumber lrDate transporter vehicleNumber ewayBillNumber mode salesInvoice salesInvoiceNumber')
+    .sort({ dispatchedAt: 1 }).lean();
+  const claimed = ships.map((x) => x.salesInvoice).filter(Boolean);
+  const live = claimed.length
+    ? new Set((await M('SalesInvoice').find({ _id: { $in: claimed }, status: { $nin: ['CANCELLED', 'VOID'] } }).select('_id').lean()).map((i) => String(i._id)))
+    : new Set();
+  return ships.filter((x) => !x.salesInvoice || !live.has(String(x.salesInvoice)) || String(x.salesInvoice) === String(exceptInvoice || ''));
+}
+
+const transportOfShipment = (sh) => ({
+  lrNumber: sh?.lrNumber || null, lrDate: sh?.lrDate || null,
+  transporter: sh?.transporter || null, vehicleNumber: sh?.vehicleNumber || null,
+  ewayBillNumber: sh?.ewayBillNumber || null, mode: sh?.mode || null,
+  source: sh ? { model: 'Shipment', id: sh._id, number: sh.number } : null,
+});
+
 export async function invoiceableOrders({ search } = {}) {
   const filter = { status: { $nin: ['CANCELLED', 'REJECTED', 'CLOSED'] } };
   if (search) filter.number = new RegExp(String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
@@ -149,15 +203,16 @@ export async function invoiceableOrders({ search } = {}) {
   const out = [];
   for (const so of orders) {
     if (!(await invoiceable(so))) continue;
-    const billed = await invoicedBySoLine(so, { exceptInvoice: (await pendingDraft(so))?._id });
-    const left = (so.lines || []).reduce((s, l) => s + Math.max(0, (Number(l.quantity) || 0) - (billed.get(String(l._id)) || 0)), 0);
-    if (left > 0) out.push({ _id: so._id, number: so.number, customer: so.customer?.name || null, status: so.status, date: so.date || so.confirmedAt, unbilledQty: round2(left) });
+    const ships = await uninvoicedShipments(so, { exceptInvoice: (await pendingDraft(so))?._id });
+    if (!ships.length) continue;
+    const qty = ships.reduce((a, x) => a + (x.lines || []).reduce((b, l) => b + Number(l.quantity || 0), 0), 0);
+    out.push({ _id: so._id, number: so.number, customer: so.customer?.name || null, status: so.status, date: so.date || so.confirmedAt, shipments: ships.length, unbilledQty: round2(qty) });
   }
   return out;
 }
 
 /** Everything the "new invoice" form shows for one order. */
-export async function invoiceDraft(soId) {
+export async function invoiceDraft(soId, { shipment: shipmentId } = {}) {
   const so = await loadOrder(soId);
   if (!(await invoiceable(so))) throw conflict(`${so.number} is not confirmed; only confirmed orders can be invoiced.`);
   const [customer, itemOf, billed, transport] = await Promise.all([
@@ -169,13 +224,24 @@ export async function invoiceDraft(soId) {
   const uomOf = await uomResolver(so, itemOf);
   const companyCode = await companyStateCode(so.plant, so.number).catch(() => null);
   const pos = validStateCode(so.placeOfSupplyCode || so.placeOfSupply) || customerStateCode(customer);
+  const ships = await uninvoicedShipments(so, { exceptInvoice: (await pendingDraft(so))?._id });
+  const chosen = shipmentId ? ships.find((x) => String(x._id) === String(shipmentId)) : ships.length === 1 ? ships[0] : null;
+  if (shipmentId && !chosen) throw conflict('That shipment is not a dispatched, un-invoiced shipment of this order.');
+  const shipQty = new Map((chosen?.lines || []).map((l) => [String(l.salesOrderLine), Number(l.quantity || 0)]));
 
   return {
     salesOrder: {
       _id: so._id, number: so.number, status: so.status, plant: so.plant || null,
       customerPoNumber: so.customerPoNumber || so.poNumber || '', customerPoDate: so.customerPoDate || so.poDate || null,
     },
-    customer: customer ? { _id: customer._id, name: customer.name, gstin: customer.gstin || null } : null,
+    customer: customer ? { _id: customer._id, name: customer.name, gstin: customer.gstin || null, gstinError: gstinProblem(customer.gstin) } : null,
+    shipments: ships.map((x) => ({
+      _id: x._id, number: x.number, status: x.status, dispatchedAt: x.dispatchedAt,
+      quantity: round2((x.lines || []).reduce((a, l) => a + Number(l.quantity || 0), 0)),
+      lines: (x.lines || []).map((l) => ({ salesOrderLine: l.salesOrderLine, sku: l.sku, name: l.name, quantity: l.quantity })),
+      ...transportOfShipment(x),
+    })),
+    shipment: chosen ? { _id: chosen._id, number: chosen.number } : null,
     lines: (so.lines || []).map((l) => {
       const item = itemOf(l.item);
       const f = lineFigures(l, item, uomOf);
@@ -184,13 +250,15 @@ export async function invoiceDraft(soId) {
       return {
         soLine: l._id, item: item ? { _id: item._id, sku: item.sku, name: item.name } : null,
         ...f, ordered, invoiced: done, remaining: round2(Math.max(0, ordered - done)),
+        /* What this invoice bills: the chosen shipment's quantity for the line. */
+        invoiceNow: chosen ? round2(shipQty.get(String(l._id)) || 0) : 0,
         /* Shown up front, so a wrong HSN is fixed before Raise rather than after. */
         hsnError: hsnProblem(f.hsn, f.description || item?.sku),
       };
     }),
     placeOfSupplyCode: pos,
     companyStateCode: companyCode,
-    transport,
+    transport: chosen ? transportOfShipment(chosen) : transport,
     states: GST_STATES,
   };
 }
@@ -199,24 +267,42 @@ export async function invoiceDraft(soId) {
  * Raise and post
  * -------------------------------------------------------------------------- */
 
+/*
+ * One invoice at a time per order (services/locks.js). Without it, two clerks
+ * raising for the same shipment each created a draft, each saw the other's
+ * draft in the over-billing re-check, and both withdrew — burning two numbers
+ * and raising nothing. Serialised, the second finds the shipment billed and
+ * stops before a number is taken.
+ */
 export async function raiseFromSalesOrder(soId, payload = {}, actor) {
+  const { withLock } = await import('./locks.js');
+  return withLock(`invoice:so:${String(soId)}`, () => raiseLocked(soId, payload, actor), {
+    waitMs: 20_000, busyMessage: 'Another invoice for this order is being raised — try again in a moment.',
+  });
+}
+
+async function raiseLocked(soId, payload = {}, actor) {
   const so = await loadOrder(soId);
   if (!(await invoiceable(so))) throw conflict(`${so.number} is not confirmed; only confirmed orders can be invoiced.`);
   if (!so.customer) throw badRequest(`${so.number} has no customer.`);
   const customer = await M('Customer').findById(so.customer).lean();
   if (!customer) throw badRequest('The customer on this order no longer exists.');
-
-  /* ---- Lines: quantities chosen here, everything else from the order ---- */
-  const requested = (payload.lines || []).filter((l) => Number(l.quantity) > 0);
-  if (!requested.length) throw badRequest('Enter a quantity on at least one line.');
-  if (new Set(requested.map((l) => String(l.soLine))).size !== requested.length) throw badRequest('A sales order line appears twice.');
+  /* ---- The shipment being billed: quantities and transport come from it ---- */
+  const pendingFirst = await pendingDraft(so);
+  if (!payload.shipment) throw badRequest('Choose the dispatched shipment this invoice is for. Invoices are raised after Dispatch records the goods leaving.');
+  const ship = (await uninvoicedShipments(so, { exceptInvoice: pendingFirst?._id })).find((x) => String(x._id) === String(payload.shipment));
+  if (!ship) throw conflict('That shipment is not a dispatched, un-invoiced shipment of this order — it may have been invoiced a moment ago.');
+  const requested = (ship.lines || []).filter((l) => Number(l.quantity) > 0).map((l) => ({ soLine: l.salesOrderLine, quantity: Number(l.quantity) }));
+  if (!requested.length) throw badRequest(`${ship.number} has no quantities to bill.`);
+  const gstinError = gstinProblem(customer.gstin);
+  if (gstinError) throw badRequest(`${gstinError} Correct it on the customer master before invoicing — a wrong GSTIN puts the buyer's tax credit at risk.`);
 
   /*
    * One order, one pending invoice. If an earlier attempt for this order was
    * saved but could not be posted, that draft (and its number) is used again —
    * a failed attempt never burns a number or leaves a second invoice behind.
    */
-  const pending = await pendingDraft(so);
+  const pending = pendingFirst;
   const [itemOf, billed] = await Promise.all([itemsFor(so), invoicedBySoLine(so, { exceptInvoice: pending?._id })]);
   const uomOf = await uomResolver(so, itemOf);
   const chosen = requested.map((r) => {
@@ -248,23 +334,10 @@ export async function raiseFromSalesOrder(soId, payload = {}, actor) {
   if (!customerPoDate || Number.isNaN(new Date(customerPoDate).getTime())) throw badRequest('Enter the PO date.');
   if (new Date(customerPoDate) > new Date()) throw badRequest('The PO date is in the future.');
 
-  const transport = await latestTransport(so._id);
-  /*
-   * Transport details belong to dispatch: when dispatch has recorded the LR, the
-   * invoice takes it and nothing typed here can override it. When dispatch has
-   * not, the person raising the invoice may enter the LR — number and date
-   * together (an LR number with no date is half a reference) — or leave both
-   * for later (Invoices › Transport details, after posting).
-   */
-  let lrNumber = transport.lrNumber || null;
-  let lrDate = transport.lrDate || null;
-  if (!lrNumber) {
-    const typed = transportFromPayload(payload, so);
-    lrNumber = typed.lrNumber;
-    lrDate = typed.lrDate;
-    transport.transporter ||= typed.transporter;
-    transport.vehicleNumber ||= typed.vehicleNumber;
-  }
+  /* Transport is Dispatch's: the shipment's LR, LR date & time, transporter and vehicle. */
+  const transport = transportOfShipment(ship);
+  const lrNumber = transport.lrNumber;
+  const lrDate = transport.lrDate;
   const terms = await termsSnapshot('SALES_INVOICE', payload.termsTemplate || null);
 
   const calc = computeInvoice(chosen.map((c) => ({
@@ -318,15 +391,26 @@ export async function raiseFromSalesOrder(soId, payload = {}, actor) {
     doc = await SalesInvoice.create(fields);
   }
 
+  /* Claim the shipment for this invoice — one invoice per shipment, even when two clerks raise at once. */
+  const claimable = [{ salesInvoice: { $exists: false } }, { salesInvoice: null }, { salesInvoice: doc._id }];
+  if (ship.salesInvoice) claimable.push({ salesInvoice: ship.salesInvoice });
+  const claim = await M('Shipment').collection.updateOne({ _id: ship._id, $or: claimable }, { $set: { salesInvoice: doc._id, salesInvoiceNumber: number } });
+  if (!claim.matchedCount) {
+    await SalesInvoice.collection.updateOne({ _id: doc._id }, { $set: { status: 'CANCELLED', cancelReason: `Withdrawn: ${ship.number} was invoiced by someone else a moment ago` } });
+    throw conflict(`${ship.number} was invoiced by someone else a moment ago. Reload.`);
+  }
+
   const soBilling = {
     salesOrder: so._id, salesOrderNumber: so.number, plant: so.plant || null,
+    shipment: ship._id, shipmentNumber: ship.number, dispatchedAt: ship.dispatchedAt || null, transportMode: ship.mode || null,
     lines: chosen.map((c) => ({ soLine: c.soLine, quantity: c.qty })),
     customerPoNumber, customerPoDate: new Date(customerPoDate),
-    lrNumber, lrDate: lrDate || null, transporter: transport.transporter || null,
+    lrNumber: lrNumber || null, lrDate: lrDate || null, transporter: transport.transporter || null,
     vehicleNumber: transport.vehicleNumber || null, ewayBillNumber: transport.ewayBillNumber || null,
     placeOfSupplyCode, companyStateCode: companyCode, supplyType,
     gst: { cgst: calc.totals.cgst, sgst: calc.totals.sgst, igst: calc.totals.igst },
     taxableValue: calc.totals.taxable, hsnSummary: calc.hsnSummary, terms,
+    buyerGstin: String(customer.gstin || '').trim().toUpperCase() || null, invoiceType: customer.gstin ? 'B2B' : 'B2C',
     raisedAt: now, raisedBy: actor?._id || null,
   };
   await SalesInvoice.collection.updateOne({ _id: doc._id }, {
@@ -343,6 +427,7 @@ export async function raiseFromSalesOrder(soId, payload = {}, actor) {
   const over = chosen.find((c) => (after.get(String(c.soLine)) || 0) > (Number(lineOf(so, c.soLine).quantity) || 0) + 1e-9);
   if (over) {
     await SalesInvoice.collection.updateOne({ _id: doc._id }, { $set: { status: 'CANCELLED', cancelReason: 'Withdrawn: concurrent invoice billed the same units' } });
+    await M('Shipment').collection.updateOne({ _id: ship._id, salesInvoice: doc._id }, { $unset: { salesInvoice: 1, salesInvoiceNumber: 1 } });
     throw conflict('Another invoice billed some of these units a moment ago. Reload the order and try again.');
   }
 
@@ -366,12 +451,22 @@ export async function raiseFromSalesOrder(soId, payload = {}, actor) {
   await SalesInvoice.collection.updateOne({ _id: doc._id }, { $set: { status: 'POSTED', journalEntry: journal._id, postedAt: new Date() } });
   await M('Customer').updateOne({ _id: customer._id }, { $inc: { outstanding: calc.totals.grandTotal } });
 
+  /* Advances Sales recorded against this order settle the invoice straight away. */
+  const { applyAdvances } = await import('./customerReceipts.js');
+  const applied = await applyAdvances({ invoiceId: doc._id, actor }).catch((e) => ({ error: e.message }));
+
   await recordAudit({
     action: 'POST', module: 'accounts', entityType: 'SalesInvoice', entityId: doc._id, entityNumber: number, actor,
-    message: `Tax invoice ${number} raised against ${so.number}: ${chosen.length} line(s), ${supplyType === 'INTRA' ? 'CGST+SGST' : 'IGST'}, total ${calc.totals.grandTotal}. PO ${customerPoNumber}.`,
+    message: `Tax invoice ${number} raised against ${so.number} / ${ship.number}: ${chosen.length} line(s), ${supplyType === 'INTRA' ? 'CGST+SGST' : 'IGST'}, total ${calc.totals.grandTotal}. PO ${customerPoNumber}.`,
   });
 
-  return { invoice: { _id: doc._id, number, grandTotal: calc.totals.grandTotal, status: 'POSTED' }, journalEntry: { _id: journal._id, number: journal.number } };
+  return {
+    invoice: { _id: doc._id, number, grandTotal: calc.totals.grandTotal, status: 'POSTED' },
+    journalEntry: { _id: journal._id, number: journal.number },
+    shipment: { _id: ship._id, number: ship.number },
+    advancesApplied: applied?.applied || 0,
+    ...(applied?.error ? { advanceWarning: `Advances were not applied: ${applied.error}` } : {}),
+  };
 }
 
 /* -------------------------------------------------------------------------- *
@@ -389,7 +484,7 @@ export async function listInvoices({ page = 1, limit = 25, search, status, sales
   /* Through the model: plant scoping applies — a plant sees its own invoices only. */
   const SalesInvoice = M('SalesInvoice');
   const [rows, total] = await Promise.all([
-    SalesInvoice.find(filter).select('number date createdAt customer salesOrder status grandTotal outstanding plant')
+    SalesInvoice.find(filter).select('number date createdAt dueDate customer salesOrder status grandTotal amountPaid outstanding plant soBilling.shipmentNumber soBilling.lrNumber soBilling.buyerGstin')
       .populate('customer', 'name').populate('salesOrder', 'number').sort({ createdAt: -1 }).skip((p - 1) * l).limit(l).lean(),
     SalesInvoice.countDocuments(filter),
   ]);
@@ -401,12 +496,44 @@ export async function listInvoices({ page = 1, limit = 25, search, status, sales
       _id: r._id, number: r.number, date: r.createdAt || r.date, status: r.status,
       customer: r.customer?.name || null, salesOrder: r.salesOrder ? { _id: r.salesOrder._id, number: r.salesOrder.number } : null,
       plant: plants.find((x) => String(x._id) === String(r.plant))?.code || null,
-      grandTotal: r.grandTotal, outstanding: r.outstanding,
+      grandTotal: r.grandTotal, received: round2(r.amountPaid || 0), outstanding: round2(r.outstanding ?? r.grandTotal),
+      paymentStatus: paymentStatus(r), dueDate: r.dueDate || null,
+      shipmentNumber: r.soBilling?.shipmentNumber || null, lrNumber: r.soBilling?.lrNumber || null, gstin: r.soBilling?.buyerGstin || null,
     })),
     page: p, limit: l, total,
   };
 }
 
-export const invoiceView = billing.invoiceView;
+/** Paid / partly paid / unpaid / overdue, from the amounts (status keeps the posting state). */
+export function paymentStatus(inv, now = new Date()) {
+  if (['CANCELLED', 'VOID'].includes(inv.status)) return 'CANCELLED';
+  if (inv.status === 'DRAFT') return 'DRAFT';
+  const out = Number(inv.outstanding ?? inv.grandTotal ?? 0);
+  if (out <= 0.004) return 'PAID';
+  const overdue = inv.dueDate && new Date(inv.dueDate) < now;
+  if (Number(inv.amountPaid || 0) > 0.004) return overdue ? 'PARTIAL_OVERDUE' : 'PARTIAL';
+  return overdue ? 'OVERDUE' : 'UNPAID';
+}
 
-export default { invoiceableOrders, invoiceDraft, raiseFromSalesOrder, listInvoices, invoiceView };
+/** The invoice as printed, plus every receipt that settled it and the balance. */
+export async function invoiceView(id) {
+  const v = await billing.invoiceView(id);
+  const inv = await M('SalesInvoice').findById(id).select('grandTotal amountPaid outstanding dueDate status salesOrder soBilling.shipment soBilling.shipmentNumber').lean();
+  const receipts = await M('CustomerReceipt').find({ 'allocations.invoice': id, status: { $ne: 'CANCELLED' } })
+    .select('number date mode referenceNo amount status salesOrder allocations').lean();
+  return {
+    ...v,
+    salesOrder: inv?.salesOrder ? { _id: inv.salesOrder, number: v.salesOrderNumber } : null,
+    shipment: inv?.soBilling?.shipment ? { _id: inv.soBilling.shipment, number: inv.soBilling.shipmentNumber } : null,
+    payment: {
+      total: round2(inv?.grandTotal || 0), received: round2(inv?.amountPaid || 0), balance: round2(inv?.outstanding ?? inv?.grandTotal ?? 0),
+      status: inv ? paymentStatus(inv) : null, dueDate: inv?.dueDate || null,
+      receipts: receipts.map((r) => {
+        const a = (r.allocations || []).find((x) => String(x.invoice) === String(id) && !x.reversedAt);
+        return { _id: r._id, number: r.number, date: r.date, mode: r.mode, referenceNo: r.referenceNo, status: r.status, advance: Boolean(r.salesOrder), amount: round2(a?.amount || 0), applied: Boolean(a?.appliedAt) };
+      }),
+    },
+  };
+}
+
+export default { invoiceableOrders, invoiceDraft, raiseFromSalesOrder, listInvoices, invoiceView, uninvoicedShipments, gstinProblem, paymentStatus };
