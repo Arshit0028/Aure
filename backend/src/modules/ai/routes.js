@@ -9,7 +9,7 @@ import { aiLimiter } from '../../middleware/rateLimit.js';
 import { upload } from '../../middleware/upload.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { badRequest } from '../../utils/errors.js';
-import { runCopilot, extractDocument, proposeBom, analyseProductionRisk, comparePurchaseOptions, explainAccounts, aiEnabled } from '../../services/aiService.js';
+import { runCopilot, extractDocument, proposeBom, analyseProductionRisk, comparePurchaseOptions, explainAccounts, aiEnabled, aiProvider } from '../../services/aiService.js';
 import { recordAudit } from '../../services/audit.js';
 
 const router = Router();
@@ -29,7 +29,8 @@ router.use(authenticate, aiLimiter);
 router.get('/status', requirePermission('ai.read'), asyncHandler(async (req, res) => ok(res, {
   enabled: aiEnabled(),
   mode: aiEnabled() ? 'live' : 'offline',
-  note: aiEnabled() ? null : 'Set OPENAI_API_KEY on the server to enable model-backed answers. Endpoints still respond using ERP context.'
+  ...aiProvider(),
+  note: aiEnabled() ? null : 'Set ANTHROPIC_API_KEY on the server to enable model-backed answers. Endpoints still respond using ERP context.'
 })));
 
 import { buildContext } from '../../services/copilotTools.js';

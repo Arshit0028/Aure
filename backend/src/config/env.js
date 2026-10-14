@@ -24,6 +24,14 @@ export const env = {
     apiKey: process.env.OPENAI_API_KEY || '',
     model: process.env.OPENAI_MODEL || 'gpt-4.1-mini'
   },
+  /* Claude (services/claudeAI.js) — used for the copilot and AI helpers when ANTHROPIC_API_KEY is set. */
+  anthropic: {
+    apiKey: process.env.ANTHROPIC_API_KEY || '',
+    model: process.env.ANTHROPIC_MODEL || 'claude-opus-5-5',
+    effort: process.env.ANTHROPIC_EFFORT || 'medium'
+  },
+  /* anthropic | openai — which model provider answers when both keys are set (default: anthropic). */
+  aiProvider: (process.env.AI_PROVIDER || '').toLowerCase(),
   allowNegativeStock: bool(process.env.ALLOW_NEGATIVE_STOCK, false),
   seed: {
     adminEmail: process.env.SEED_ADMIN_EMAIL || 'admin@factory.local',
@@ -63,6 +71,7 @@ export function assertProductionSecrets() {
 export const isCloudinaryConfigured = () =>
   Boolean(env.cloudinary.cloudName && env.cloudinary.apiKey && env.cloudinary.apiSecret);
 export const isOpenAIConfigured = () => Boolean(env.openai.apiKey);
+export const isAnthropicConfigured = () => Boolean(env.anthropic.apiKey);
 
 /**
  * A per-purpose signing key for features that have their own optional secret

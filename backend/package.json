@@ -23,6 +23,7 @@
     "setup:chart": "node src/seed/setupChartOfAccounts.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.133.0",
     "argon2": "^0.41.1",
     "cloudinary": "^2.5.1",
     "cors": "^2.8.5",
