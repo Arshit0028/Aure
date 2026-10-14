@@ -13,14 +13,23 @@ import { bottomLimit, FONT, PALETTE } from './letterhead.js';
  */
 
 export function kv(doc, x, y, w, pairs, cols = 3) {
-  const cw = w / cols; let row = 0; let maxY = y;
-  pairs.filter(([, v]) => v != null && v !== '').forEach(([k, val], i) => {
-    const cx = x + (i % cols) * cw; const cy = y + Math.floor(i / cols) * 26; row = Math.floor(i / cols);
-    doc.font(FONT.REG).fontSize(6.4).fillColor(PALETTE.muted).text(String(k).toUpperCase(), cx, cy, { width: cw - 8, characterSpacing: 0.8 });
-    doc.font(FONT.BOLD).fontSize(8.4).fillColor(PALETTE.text).text(String(val), cx, cy + 9, { width: cw - 8, lineBreak: false, ellipsis: true });
-    maxY = Math.max(maxY, cy + 24);
-  });
-  void row; return maxY + 4;
+  /* Row by row: a long value wraps (up to two lines) and the row grows with it, so it never runs into the next label. */
+  const cw = w / cols;
+  const list = pairs.filter(([, v]) => v != null && v !== '');
+  let cy = y;
+  for (let r = 0; r < list.length; r += cols) {
+    const row = list.slice(r, r + cols);
+    doc.font(FONT.BOLD).fontSize(8.4);
+    const lineH = doc.currentLineHeight(true);
+    const valueH = Math.max(lineH, ...row.map(([, v]) => Math.min(doc.heightOfString(String(v), { width: cw - 8 }), lineH * 2 + 1)));
+    row.forEach(([k, val], i) => {
+      const cx = x + i * cw;
+      doc.font(FONT.REG).fontSize(6.4).fillColor(PALETTE.muted).text(String(k).toUpperCase(), cx, cy, { width: cw - 8, characterSpacing: 0.8, lineBreak: false, ellipsis: true });
+      doc.font(FONT.BOLD).fontSize(8.4).fillColor(PALETTE.text).text(String(val), cx, cy + 9, { width: cw - 8, height: valueH, ellipsis: true });
+    });
+    cy += 9 + valueH + 6;
+  }
+  return Math.max(cy, y) + 4;
 }
 
 export function table(doc, x, y, w, columns, rows, { onNewPage } = {}) {

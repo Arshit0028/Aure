@@ -165,7 +165,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder 
               className={`ip__opt${i === active ? " is-active" : ""}`}
               onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(r)}>
               <span style={{ gridColumn: "1 / -1", minWidth: 0 }}>
-                <ItemCell name={r.name} sku={r.sku} extra={`${r.uom?.code || ""}${r.movingAverageCost ? ` · ${fmtMoney(r.movingAverageCost)}` : ""}${r.type ? ` · ${String(r.type).toLowerCase()}` : ""}` || undefined} />
+                <ItemCell name={r.name} sku={r.sku} extra={`${r.materialGroup?.code ? `${r.materialGroup.code} · ` : ""}${r.uom?.code || ""}${r.movingAverageCost ? ` · ${fmtMoney(r.movingAverageCost)}` : ""}${r.type ? ` · ${String(r.type).toLowerCase()}` : ""}` || undefined} />
               </span>
             </button>
           ))}

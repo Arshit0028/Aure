@@ -81,6 +81,7 @@ export function installOperations(app, { authenticate, requirePermission }) {
   p.get('/grns/:id', ...internal('Grn', 'purchase.read', 'inventory.read'));
   p.get('/vendor-bills/:id', ...internal('VendorBill', 'purchase.read', 'accounts.read'));
   p.get('/store-requisitions/:id', ...internal('StoreRequisition', 'inventory.read', 'production.read'));
+  p.get('/mro-issues/:id', ...internal('MroIssue', 'inventory.read', 'maintenance.read'));
   p.use(err('print'));
   app.use('/api/print', p);
 }

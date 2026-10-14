@@ -50,7 +50,7 @@ export default function ShipmentDetail() {
           {mayWrite && s.status === "APPROVED" && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("post")}><Truck size={14} /> Dispatch now</button>}
           {mayWrite && s.status === "POSTED" && <button className="btn" disabled={busy} onClick={() => setModal("track")}><MapPin size={14} /> Update tracking</button>}
           {mayWrite && s.status === "POSTED" && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("deliver")}><PackageCheck size={14} /> Confirm delivery</button>}
-          {["POSTED", "COMPLETED"].includes(s.status) && <PrintButton path={`/print/shipments/${s._id}`} label="Dispatch note" />}
+          {["POSTED", "COMPLETED"].includes(s.status) && <PrintButton path={`shipments/${s._id}`} label="Dispatch note" />}
           {mayWrite && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"].includes(s.status) && <button className="btn btn--ghost" disabled={busy} onClick={() => setModal("cancel")}><X size={14} /> Cancel plan</button>}
         </div>} />
 
