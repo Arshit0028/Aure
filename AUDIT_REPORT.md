@@ -1003,3 +1003,47 @@ All new screens use Framer Motion (respecting reduced motion), fold their tables
 | WO/2026/00009 shortage rows | Match the ledger |
 | Backend tests | 162/162 pass |
 | Frontend build | Passes |
+
+## 22. WO shortages: free stock shared across repeated BOM lines; one collapsible row per work order (reported)
+
+**Problems**
+
+1. **Repeated items over-counted.** When an item sits on several BOM lines of one work order (e.g. BD-AIR-INSULATED on 3 lines: 5 + 1 + 3), every line was compared with the *whole* free stock and the whole open request. 10 in stock looked like 10 for each line, so real shortages could hide.
+2. **Consolidated POs not credited.** Received quantity on a PO that combines several PRs (section 20) was credited only to the PO's first requisition. For the other PRs it stayed "on request", which understated their shortage.
+3. **Hard to read.** The list showed every line of every work order flat; you asked for one row per work order/BOM that opens to show its lines.
+
+The batch problem in your screenshot (10 on hand in batch GRN/2026/00008 shown as 0 free) is fixed in section 21. Your screen ("needed —", no "draws from") was the build before it.
+
+**Fix**
+
+- `orderWorkflow.materialCheck`, which the shortage list, the WO material check and the issue pre-checks all use:
+  - Free stock and open requests are now **one pool per item** per work order. Each line takes from what the lines above it left: free stock first, then open requests, and the rest is short. The pure function is `coverLine`, with tests in `test/store/shortagePooling.test.js`.
+  - Stock is read once per item.
+  - Receipts on a combined PO line are credited to its PR allocations in order.
+- `storeRequisition.shortageList` returns **every BOM line** of each work order, with a summary: number of lines, short lines, short units, BOM code and version. "With shortages" keeps only the work orders that have a shortage.
+- Store › WO shortages:
+  - One row per work order, showing BOM, sales order, store, "N BOM lines" and "X short · Y units" (or "All covered").
+  - A chevron opens the row to its shortage lines; "Show all BOM lines (N)" reveals the rest. "Expand all / Collapse all" is available.
+  - Tabs are "With shortages" and "All work orders".
+  - The table folds into cards on phones, with Framer Motion expand and reduced-motion respected.
+- `.pill--bad` (red pill) was missing from the stylesheet. Sales invoices also used it, so its red pills were grey too.
+
+**Verified on the local database (real stock)**
+
+- Test setup: a work order copied from WO/2026/00009 with RM-BEARING-6204 on 4 lines (100, 50, 80, 60) plus a pipe line. The store RM holds 272 bearings: 260 unbatched + 12 in GRN batches.
+
+| Line | Free stock shown | Short |
+|---|---|---|
+| Bearing 100 | 272 | 0 |
+| Pipe 2 | 515 | 0 |
+| Bearing 50 | 172 | 0 |
+| Bearing 80 | 122 | 0 |
+| Bearing 60 | 42 | **18** |
+
+- Before the fixes, every bearing line read the full stock as free and nothing was short. The test work order was removed afterwards.
+- Browser at 1366px and 390px:
+  - The row starts collapsed.
+  - Opening it shows 1 shortage line; "Show all BOM lines" shows 5.
+  - "All work orders" lists 2 work orders.
+  - No horizontal overflow and no page errors.
+- Backend tests: 166 / 166 pass (4 new). Frontend build: passes.

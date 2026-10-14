@@ -422,7 +422,7 @@
   .pill.info, .pill--info     { background: var(--color-iris-50); border-color: var(--color-iris-200); color: var(--color-iris-600); }
   .pill.warn, .pill--warn,
   .pill.signal, .pill--pending { background: var(--color-amber-50); border-color: var(--color-amber-200); color: var(--color-amber-600); }
-  .pill.alert, .pill--risk    { background: var(--color-rose-50); border-color: var(--color-rose-200); color: var(--color-rose-600); }
+  .pill.alert, .pill--risk, .pill--bad { background: var(--color-rose-50); border-color: var(--color-rose-200); color: var(--color-rose-600); }
   .pill--live                 { background: var(--color-teal-50); border-color: var(--color-teal-200); color: var(--color-teal-600); }
   .pill--cyan                 { background: var(--color-cyan-50); border-color: var(--color-cyan-200); color: var(--color-cyan-600); }
   .pill--neutral, .pill.neutral { background: var(--surface-3); border-color: var(--line); color: var(--text-2); }

@@ -907,6 +907,24 @@ export async function moveToProduction({ workOrderId, actor, note }) {
  * check on the same work order does not raise a second requisition for material
  * that is already inbound.
  */
+/**
+ * Pure: one BOM line against what is left of its item's free stock and open
+ * requests. `free` / `requested` are what is available to this line; the
+ * line uses free stock first, then open requests; the rest is short.
+ */
+export function coverLine({ outstanding = 0, free = 0, requested = 0 }) {
+  const out = Math.max(0, Number(outstanding) || 0);
+  const f = Math.max(0, Number(free) || 0);
+  const q = Math.max(0, Number(requested) || 0);
+  const fromFree = Math.min(out, f);
+  const fromRequest = Math.min(out - fromFree, q);
+  return {
+    free: round2(f), requested: round2(q),
+    shortage: round2(out - fromFree - fromRequest),
+    freeAfter: round2(f - fromFree), requestedAfter: round2(q - fromRequest),
+  };
+}
+
 export async function materialCheck({ workOrderId, actor, persist = false }) {
   const wo = await WorkOrder.findById(workOrderId);
   if (!wo) throw notFound("Work order not found");
@@ -1007,12 +1025,24 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
    */
   const receivedByLine = new Map();
   if (openRequests.length && mongoose.models.PurchaseOrder) {
+    const mrIds = openRequests.map((r) => r._id);
+    /* A PO may combine several requisitions (lines.allocations): look for all of them. */
     const pos = await mongoose.models.PurchaseOrder.find({
-      materialRequest: { $in: openRequests.map((r) => r._id) },
+      $or: [{ materialRequest: { $in: mrIds } }, { materialRequests: { $in: mrIds } }, { "lines.allocations.materialRequest": { $in: mrIds } }],
       status: { $nin: ["CANCELLED", "REJECTED"] },
-    }).select("materialRequest lines.item lines.materialRequestLine lines.receivedQty").lean();
+    }).select("materialRequest lines.item lines.materialRequestLine lines.receivedQty lines.allocations").lean();
     for (const po of pos) {
       for (const pl of po.lines || []) {
+        if ((pl.allocations || []).length) {
+          /* Consolidated line: what arrived is credited to its requisition lines in allocation order. */
+          let left = Number(pl.receivedQty || 0);
+          for (const a of pl.allocations) {
+            const take = Math.min(left, Math.max(0, Number(a.quantity || 0) - Number(a.releasedQty || 0)));
+            if (take > 0) receivedByLine.set(`line:${a.materialRequestLine}`, round2((receivedByLine.get(`line:${a.materialRequestLine}`) || 0) + take));
+            left -= take;
+          }
+          continue;
+        }
         const k = pl.materialRequestLine ? `line:${pl.materialRequestLine}` : `item:${po.materialRequest}:${asId(pl.item)}`;
         receivedByLine.set(k, round2((receivedByLine.get(k) || 0) + Number(pl.receivedQty || 0)));
       }
@@ -1029,10 +1059,20 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
   }
 
   const rows = [];
+  /*
+   * The same item can sit on several BOM lines (one per panel or
+   * sub-assembly). Free stock and open requests are one pool per item: each
+   * line takes from what the lines before it left, so 10 in stock covers
+   * 5 + 1 + 3 once — not 10 for every line.
+   */
+  const stockOf = new Map();
+  const freeLeft = new Map();
+  const requestedLeft = new Map();
   for (const comp of wo.components) {
     const key = String(asId(comp.item));
     const item = itemMap.get(key);
-    const stock = await availableQty(asId(comp.item), wo.warehouseSource);
+    if (!stockOf.has(key)) stockOf.set(key, await availableQty(asId(comp.item), wo.warehouseSource));
+    const stock = stockOf.get(key);
 
     const required = round2(Number(comp.requiredQty || 0));
     const issued = round2(Number(comp.issuedQty || 0));
@@ -1061,9 +1101,13 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
      * for it, so it is measured and shown until a return brings it back.
      */
     const excess = round2(Math.max(0, netIssued - required));
-    const free = round2(Math.max(0, stock.free));
-    const requested = round2(onRequest.get(key) || 0);
-    const shortage = round2(Math.max(0, outstanding - free - requested));
+    if (!freeLeft.has(key)) { freeLeft.set(key, round2(Math.max(0, stock.free))); requestedLeft.set(key, round2(onRequest.get(key) || 0)); }
+    const cover = coverLine({ outstanding, free: freeLeft.get(key), requested: requestedLeft.get(key) });
+    const free = cover.free;
+    const requested = cover.requested;
+    const shortage = cover.shortage;
+    freeLeft.set(key, cover.freeAfter);
+    requestedLeft.set(key, cover.requestedAfter);
 
     comp.availableQty = free;
     comp.shortageQty = shortage;
