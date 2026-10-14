@@ -6,7 +6,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 
 /** Attendance, leave, holidays, leave types and self-service. */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 const Pill = ({ s }) => <span className={`hr-pill hr-pill--${String(s).toLowerCase()}`}>{String(s).replace("_", " ").toLowerCase()}</span>;

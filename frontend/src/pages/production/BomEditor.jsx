@@ -16,7 +16,7 @@ import "../../styles/costing.css";
  * then activate it under Revisions — the existing approval, unchanged.
  * Order-specific changes do not belong here: change the work order's BOM.
  */
-const unwrap = (res) => res.data?.data ?? res.data;
+import { unwrap } from "../../api/client.js";
 
 export default function BomEditor() {
   const { id } = useParams();
@@ -133,6 +133,7 @@ export default function BomEditor() {
       <Panel title={`Components (${f.components.length})`} padded={false}>
         <div className="cr-row" style={{ padding: "8px 16px" }}>
           <div style={{ flex: 1 }}><ItemSearch onPick={(it) => !f.components.some((c) => c.item === it._id) && setF({ ...f, components: [...f.components, { item: it._id, sku: it.sku, name: it.name, quantity: "1", scrapPct: "0", isCritical: false }] })} /></div>
+          <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/template${product?._id ? `?product=${product._id}` : ""}`, "BOM-format.xlsx").catch((e) => toast.error(e.message))}>Download format</button>
           <label className="btn btn--ghost btn--sm" style={{ cursor: "pointer" }}><Upload size={13} /> Read from Excel
             <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) fromExcel(x); }} /></label>
         </div>

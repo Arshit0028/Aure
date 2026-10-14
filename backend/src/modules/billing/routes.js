@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
-import { asyncHandler, ok, created } from '../../utils/http.js';
+import { asyncHandler, ok } from '../../utils/http.js';
 import billing from '../../services/workOrderBilling.js';
 import { loadLetterhead } from '../../services/companySettings.js';
 import { renderTaxInvoice } from '../../services/pdf/taxInvoicePdf.js';
@@ -49,12 +49,21 @@ router.post(
     }, req.user))),
 );
 
-/* Raise + post + link. Accounts desk. */
+/*
+ * Retired: invoices are raised by Finance against the sales order's dispatched
+ * shipment (POST /api/sales/invoices/orders/:soId with { shipment }). Billing a
+ * work order on its own skipped the dispatch record — no LR, no vehicle — and
+ * billed by work order rather than by what actually left. Answered with 410 so
+ * an old screen or script gets a clear message instead of a second invoice.
+ */
 router.post(
   '/work-orders/:id/invoice',
   authenticate,
   requirePermission('accounts.post'),
-  asyncHandler(async (req, res) => created(res, await billing.raiseInvoice(req.params.id, req.body || {}, req.user))),
+  (req, res) => res.status(410).json({ data: null, meta: null, error: {
+    code: 'WO_BILLING_RETIRED',
+    message: 'Work-order billing has been replaced. Raise the tax invoice in Finance › Sales invoices against the sales order\'s dispatched shipment — its LR and vehicle come from Dispatch.',
+  } }),
 );
 
 /* Tax invoice PDF for any sales invoice. ?copies=1..3, ?download=1 for attachment. */

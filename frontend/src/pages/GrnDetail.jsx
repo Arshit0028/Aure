@@ -7,6 +7,7 @@ import { PageHeader, Panel, StatusPill, Skeleton, fmtDate, fmtNum, fmtMoney } fr
 import { FileUpload } from '../components/FileUpload.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
+import PrintButton from '../components/PrintButton.jsx';
 
 export default function GrnDetail() {
   const { id } = useParams();
@@ -38,6 +39,7 @@ export default function GrnDetail() {
           <>
             <StatusPill value={grn.qcStatus} tone={grn.qcStatus === 'PENDING' ? 'signal' : undefined} />
             <StatusPill value={grn.status} />
+            <PrintButton path={`grns/${grn._id}`} />
             {grn.status === 'DRAFT' && can('inventory.post', 'purchase.create') && (
               <button className="btn btn-signal" disabled={busy} onClick={postGrn}>
                 <CheckCircle2 size={14} /> Post to stock

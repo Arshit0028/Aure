@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { Truck, Printer } from "lucide-react";
 import { api } from "../api/client.js";
 import { useToast } from "../context/ToastContext.jsx";
@@ -10,7 +11,7 @@ import "../styles/mrp.css";
  * completed and the work order closes. Once dispatched: the record and the
  * printable dispatch note.
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../api/client.js";
 const errText = (e) => { const er = e?.response?.data?.error; return er?.details?.blockers ? `${er.message}` : er?.message || e?.message || "That did not work."; };
 
 export default function DispatchPanel({ workOrderId, canDispatch, onDone }) {
@@ -33,18 +34,28 @@ export default function DispatchPanel({ workOrderId, canDispatch, onDone }) {
     setBusy(true); setError(null);
     try {
       const out = unwrap(await api.post(`/dispatch/work-orders/${workOrderId}`, { ...f, lrDate: f.lrDate || undefined, checklist: checks.map((label) => ({ label, done: Boolean(ticked[label]) })) }));
-      toast.success(`Dispatched as ${out.shipment.number} — the work order is closed`);
+      toast.success(out.pendingApproval
+        ? `${out.shipment.number} is waiting for dispatch approval — it leaves once approved`
+        : `Dispatched ${out.quantity ?? ""} as ${out.shipment.number}${out.closed ? " — the work order is closed" : ""}`);
       setOpen(false); load(); onDone?.();
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
 
   if (shipment === undefined) return null;
   if (shipment) {
+    const left = ["POSTED", "COMPLETED"].includes(shipment.status) || Boolean(shipment.dispatchedAt);
+    const when = shipment.dispatchedAt || shipment.plannedDate || shipment.createdAt;
+    const qty = (shipment.lines || []).reduce((a, l) => a + (l.quantity || 0), 0) || shipment.product?.quantity;
     return (
       <div className="dp-form">
-        <div><Truck size={14} /> <strong>Dispatched</strong> {shipment.number} · {new Date(shipment.dispatchedAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</div>
-        <div className="muted" style={{ fontSize: 12.5 }}>{shipment.transporter} · {shipment.vehicleNumber}{shipment.lrNumber ? ` · LR ${shipment.lrNumber}` : ""}{shipment.ewayBillNumber ? ` · e-way bill ${shipment.ewayBillNumber}` : ""}</div>
-        <div><button className="btn btn--sm" onClick={() => print(shipment._id).catch((e) => toast.error(errText(e)))}><Printer size={13} /> Dispatch note</button></div>
+        <div><Truck size={14} /> <strong>{left ? "Dispatched" : "Dispatch planned"}</strong> {shipment.number}{qty ? ` · ${qty} unit${qty === 1 ? "" : "s"}` : ""}
+          {when && !Number.isNaN(new Date(when).getTime()) ? ` · ${new Date(when).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}
+          {" "}<span className="muted">({String(shipment.status || "").toLowerCase().replace(/_/g, " ")})</span></div>
+        <div className="muted" style={{ fontSize: 12.5 }}>{[shipment.transporter, shipment.vehicleNumber, shipment.lrNumber && `LR ${shipment.lrNumber}`, shipment.ewayBillNumber && `e-way bill ${shipment.ewayBillNumber}`].filter(Boolean).join(" · ") || "Transport details are added at dispatch"}</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {left && <button className="btn btn--sm" onClick={() => print(shipment._id).catch((e) => toast.error(errText(e)))}><Printer size={13} /> Dispatch note</button>}
+          {shipment.salesOrder && <Link className="btn btn--ghost btn--sm" to={`/dispatch/desk/shipments/${shipment._id}`}>Open in Dispatch desk</Link>}
+        </div>
       </div>
     );
   }

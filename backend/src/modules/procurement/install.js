@@ -42,7 +42,8 @@ export function installProcurementControl(app) {
     return next();
   }), after2xx((req) => reconcileLater(req.body?.purchaseOrder)), fail);
 
-  app.post('/api/store/gate-entries/:id/grn', authenticate, requirePermission('inventory.create', 'inventory.post', 'purchase.create'), json, run(async (req, res) => {
+  /* GRNs are created by Purchase from the gate entry; the store's gate entry records the arrival only. */
+  app.post('/api/store/gate-entries/:id/grn', authenticate, requirePermission('purchase.create', 'purchase.update'), json, run(async (req, res) => {
     const out = await receiving.receiveFromGateEntry({ id: req.params.id, warehouse: req.body?.warehouse, lines: req.body?.lines, actor: req.user });
     res.status(201).json(envelope(out.grn || { number: out.gateEntry.number }, { qcRequired: out.qcRequired, message: out.message, gateEntry: out.gateEntry }));
   }), fail);

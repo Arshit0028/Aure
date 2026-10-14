@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { withLock } from "./locks.js";
 import {
   WorkOrder,
   Bom,
@@ -16,7 +17,8 @@ import { recordAudit } from "./audit.js";
 import { round2 } from "../utils/totals.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
 import bi from "./bomIngest.js";
-import { notifyAsync } from "./notifications/notify.js";
+/* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
+import { announceAsync as notifyAsync } from "./notificationCentre.js";
 
 /**
  * Order → Production → Store.
@@ -466,18 +468,39 @@ export async function attachBomFromFile({
     actor,
   });
 
+  /*
+   * Send it for approval now, tagged with the customer, instead of leaving a
+   * draft in Bills of material that nobody was asked to look at. Once approved
+   * it attaches itself to this work order (services/engineeringApproval.js).
+   * A failure here never undoes the upload: the BOM can be sent from the work
+   * order with "Send for approval".
+   */
+  let sent = null;
+  try {
+    const ea = await import("./engineeringApproval.js");
+    sent = await ea.sendBomForWorkOrder({ bomId: bom._id, workOrderId: wo._id, actor });
+  } catch (err) {
+    console.warn(`[orderWorkflow] BOM ${bom.code} saved but not sent for approval: ${err.message}`);
+  }
+  const fresh = await mongoose.model("Bom").findById(bom._id).select("status number").lean();
+
   return {
     bom: {
       _id: bom._id,
       code: bom.code,
+      number: fresh?.number,
       version: bom.version,
-      status: bom.status,
+      status: fresh?.status || bom.status,
       components: bom.components.length,
     },
     workOrder: await getWorkOrder(wo._id),
     preview: preview.summary,
     /* Said plainly because it is the one thing people assume is done. */
-    next: `BOM ${bom.code} v${bom.version} is a draft. Approve it, then move ${wo.number} to production — the store cannot check material against an unapproved BOM.`,
+    next: fresh?.status === "APPROVED"
+      ? `BOM ${bom.code} v${bom.version} is approved and attached to ${wo.number}.`
+      : sent
+        ? `BOM ${bom.code} v${bom.version} has been sent for approval. It attaches to ${wo.number} automatically once approved.`
+        : `BOM ${bom.code} v${bom.version} is saved as a draft — open ${wo.number} and press "Send for approval".`,
   };
 }
 
@@ -648,9 +671,22 @@ export async function attachEngineering({
   designRevisionId,
   drawings,
   actor,
+  manual = false,
 }) {
   const wo = await WorkOrder.findById(workOrderId);
   if (!wo) throw notFound("Work order not found");
+  /*
+   * Picking an approved BOM / design by hand is only for a work order that has
+   * none: once one was uploaded from the order or attached, changes go through
+   * a revision of it (which is approved and then attaches itself). The
+   * automatic attach after approval calls this without `manual`.
+   */
+  if (manual && bomId && (wo.bom || wo.pendingBom)) {
+    throw conflict(`${wo.number} already has a BOM${wo.pendingBom && !wo.bom ? " waiting for approval" : ""}. Change it by creating a revision, not by attaching another BOM.`);
+  }
+  if (manual && (designPackageId || designRevisionId) && (wo.designRevision || wo.pendingDesignRevision)) {
+    throw conflict(`${wo.number} already has a drawing${wo.pendingDesignRevision && !wo.designRevision ? " waiting for approval" : ""}. Upload a new revision of it instead of attaching another design.`);
+  }
   if (["RELEASED", "COMPLETED", "CLOSED", "CANCELLED"].includes(wo.status)) {
     throw conflict(
       `A ${wo.status.toLowerCase()} work order cannot have its engineering changed. Raise a new one.`,
@@ -962,14 +998,33 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
     .select("number status lines")
     .lean();
 
+  /*
+   * "On request" is what has been asked for and has NOT arrived yet. Material
+   * received against a requisition (posted GRN → PO line receivedQty) is
+   * already in free stock, so counting it here as well counted it twice: the
+   * shortage read low and a new requisition could not be raised once that
+   * stock had gone to another job.
+   */
+  const receivedByLine = new Map();
+  if (openRequests.length && mongoose.models.PurchaseOrder) {
+    const pos = await mongoose.models.PurchaseOrder.find({
+      materialRequest: { $in: openRequests.map((r) => r._id) },
+      status: { $nin: ["CANCELLED", "REJECTED"] },
+    }).select("materialRequest lines.item lines.materialRequestLine lines.receivedQty").lean();
+    for (const po of pos) {
+      for (const pl of po.lines || []) {
+        const k = pl.materialRequestLine ? `line:${pl.materialRequestLine}` : `item:${po.materialRequest}:${asId(pl.item)}`;
+        receivedByLine.set(k, round2((receivedByLine.get(k) || 0) + Number(pl.receivedQty || 0)));
+      }
+    }
+  }
   const onRequest = new Map();
   for (const mr of openRequests) {
     for (const line of mr.lines || []) {
       const key = String(asId(line.item));
-      onRequest.set(
-        key,
-        round2((onRequest.get(key) || 0) + Number(line.quantity || 0)),
-      );
+      const received = (receivedByLine.get(`line:${line._id}`) || 0) + (receivedByLine.get(`item:${mr._id}:${key}`) || 0);
+      const pending = Math.max(0, Number(line.quantity || 0) - received);
+      onRequest.set(key, round2((onRequest.get(key) || 0) + pending));
     }
   }
 
@@ -1163,7 +1218,20 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
  * they routinely round a 3.4 m shortfall up to a 6 m bar because that is how the
  * material is sold.
  */
-export async function raiseRequisition({
+/**
+ * One requisition run per work order at a time (services/locks.js). Two
+ * clicks, or two storekeepers, used to both see the same shortfall and both
+ * raise a requisition for it; now the second waits, then finds the first
+ * one's quantities "on request" and either raises only what is still short or
+ * is told there is nothing left to buy.
+ */
+export async function raiseRequisition(args) {
+  return withLock(`requisition:wo:${args.workOrderId}`, () => raiseRequisitionUnlocked(args), {
+    busyMessage: "A requisition is already being raised for this work order — refresh in a moment.",
+  });
+}
+
+async function raiseRequisitionUnlocked({
   workOrderId,
   lines,
   requiredBy,
@@ -1328,7 +1396,19 @@ export async function raiseRequisition({
  * halfway through does not leave the work order claiming material the warehouse
  * still has.
  */
-export async function issueMaterial({
+/**
+ * One issue (or return) per work order at a time. The work order is read
+ * before the stock transaction and saved inside it, so two issues running
+ * together each started from the same issuedQty and the second overwrote the
+ * first's count (stock moved twice, the work order recorded it once).
+ */
+export async function issueMaterial(args) {
+  return withLock(`issue:wo:${args.workOrderId}`, () => issueMaterialUnlocked(args), {
+    busyMessage: "Material is being issued to this work order right now — refresh in a moment.",
+  });
+}
+
+async function issueMaterialUnlocked({
   workOrderId,
   lines,
   direction = "ISSUE",
@@ -1397,7 +1477,9 @@ export async function issueMaterial({
     /* Remembered, so the next issue against this work order does not ask
        again and the material check reads the same store. */
     wo.warehouseSource = chosen._id;
-    await wo.save({ session });
+    /* No transaction is open yet at this point: `session` was an undefined name here and threw
+       a ReferenceError on exactly this path (work order without an issuing store). */
+    await wo.save();
   }
 
   /*
@@ -1706,6 +1788,8 @@ export async function getWorkOrder(id) {
     .populate("customer", "code name")
     .populate("salesOrder", "number date customerPoNumber deliveryDate status")
     .populate("bom", "code version status quantity")
+    .populate("pendingBom", "code number version status customerName customerCode salesOrderNumber approval.status components.item updatedAt")
+    .populate({ path: "pendingDesignRevision", select: "revisionNo status package updatedAt", populate: { path: "package", select: "code number title customerName customerCode" } })
     .populate("designPackage", "code title status currentRevision")
     .populate("designRevision", "revisionNo status effectiveDate")
     .populate("components.item", "sku name type")

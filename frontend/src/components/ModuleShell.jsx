@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
 import PlantSwitcher from "./PlantSwitcher.jsx";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Search,
   Menu,
@@ -283,7 +283,7 @@ function Topbar({
   const navigate = useNavigate();
 
   return (
-    <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-line bg-[color-mix(in_srgb,var(--canvas)_76%,transparent)] px-4 backdrop-blur-xl lg:px-6">
+    <header className="sticky top-0 z-20 flex h-14 min-w-0 items-center gap-1.5 border-b border-line bg-[color-mix(in_srgb,var(--canvas)_76%,transparent)] px-2 backdrop-blur-xl sm:gap-3 sm:px-4 lg:px-6">
       <Button
         variant="ghost"
         size="icon-sm"
@@ -539,6 +539,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const { theme, toggle } = useTheme();
   const location = useLocation();
+  const reduceMotion = useReducedMotion();
 
   /**
    * Permission filter.
@@ -684,7 +685,15 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
               home={visible[0]?.home || "/"}
             />
           ) : (
-            (children ?? <Outlet />)
+            /* A soft fade-and-rise on every page change (none when the OS asks for reduced motion). */
+            <motion.div
+              key={location.pathname}
+              initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {children ?? <Outlet />}
+            </motion.div>
           )}
         </main>
       </div>

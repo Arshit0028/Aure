@@ -1,0 +1,263 @@
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { motion, useReducedMotion } from "framer-motion";
+import { ArrowLeft, CircleAlert, CheckCircle2, RefreshCw, ShieldAlert, XCircle, BookCheck, Banknote } from "lucide-react";
+import { get, post } from "../../api/client.js";
+import { useAuth } from "../../context/AuthContext.jsx";
+import { useToast } from "../../context/ToastContext.jsx";
+import { useResource } from "../../api/hooks.js";
+import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, StatusPill, fmtDate, fmtMoney, fmtNum } from "../../components/primitives.jsx";
+import { P2P, MATCH_LABEL, MATCH_TONE, errText, idOf, r3 } from "./p2p.js";
+import "../../styles/dispatch.css";
+import "../../styles/procurement.css";
+
+/**
+ * Purchase / Finance › Vendor bill.
+ *
+ *   New (from receipts)  pick the PO, then the posted GRN quantities the
+ *                        supplier's invoice covers. Rates default to the PO's;
+ *                        GST is the PO's snapshot. A quantity beyond what was
+ *                        accepted and not yet billed is refused outright.
+ *   Detail               the PO–GRN–invoice match (quantity, price, tax, total)
+ *                        is re-checked at posting. A price / tax / total
+ *                        mismatch can be accepted by an accounts approver other
+ *                        than the person who entered the bill, with a reason;
+ *                        a quantity mismatch never. A wrong draft is cancelled
+ *                        with a reason.
+ */
+export default function VendorBill() {
+  const { id } = useParams();
+  return id && id !== "new" ? <BillDetail id={id} /> : <NewBill />;
+}
+
+function NewBill() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [orders, setOrders] = useState(null);
+  const [poId, setPoId] = useState(params.get("po") || "");
+  const [po, setPo] = useState(null);
+  const [receipts, setReceipts] = useState(null);
+  const [qty, setQty] = useState({}); // grnLineId → string
+  const [rate, setRate] = useState({}); // grnLineId → string
+  const [f, setF] = useState({ supplierBillNo: "", supplierBillDate: new Date().toISOString().slice(0, 10), dueDate: "", invoiceTotal: "", freight: "", otherCharges: "", remarks: "" });
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    get("/purchase/orders", { limit: 200, sort: "-date" }, { silent: true })
+      .then((r) => setOrders((r.data || []).filter((o) => ["PARTIAL", "RECEIVED"].includes(o.receiptStatus) && o.billingStatus !== "BILLED" && !["CANCELLED", "REJECTED", "DRAFT"].includes(o.status))))
+      .catch(() => setOrders([]));
+  }, []);
+  useEffect(() => {
+    setPo(null); setReceipts(null); setQty({}); setRate({}); setErr(null);
+    if (!poId) return;
+    Promise.all([get(`/purchase/orders/${poId}`, undefined, { silent: true }), P2P.billable(poId)]).then(([a, b]) => {
+      setPo(a.data);
+      setReceipts(b.data || []);
+      const q = {}; const rt = {};
+      for (const g of b.data || []) for (const l of g.lines) {
+        if (l.billable > 0) q[idOf(l._id)] = String(l.billable);
+        const pl = (a.data?.lines || []).find((x) => idOf(x._id) === idOf(l.purchaseOrderLine)) || (a.data?.lines || []).find((x) => idOf(x.item) === idOf(l.item));
+        rt[idOf(l._id)] = String(pl?.rate ?? "");
+      }
+      setQty(q); setRate(rt);
+    }).catch((e) => setErr(errText(e)));
+  }, [poId]);
+
+  const poLineOf = (l) => (po?.lines || []).find((x) => idOf(x._id) === idOf(l.purchaseOrderLine)) || (po?.lines || []).find((x) => idOf(x.item) === idOf(l.item));
+  const picked = useMemo(() => (receipts || []).flatMap((g) => g.lines.filter((l) => Number(qty[idOf(l._id)]) > 0).map((l) => ({ g, l }))), [receipts, qty]);
+  /* Display only — the server computes the bill with the PO's tax snapshot. */
+  const est = useMemo(() => picked.reduce((t, { l }) => {
+    const pl = poLineOf(l);
+    const net = Number(qty[idOf(l._id)]) * Number(rate[idOf(l._id)] || 0) * (1 - Number(pl?.discountPct || 0) / 100);
+    return { taxable: t.taxable + net, tax: t.tax + net * Number(pl?.taxRate || 0) / 100 };
+  }, { taxable: 0, tax: 0 }), [picked, qty, rate, po]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const problems = [
+    !poId && "Choose the purchase order.",
+    !f.supplierBillNo.trim() && "Enter the supplier's invoice number.",
+    !picked.length && "Choose the received quantities this invoice is for.",
+    ...picked.filter(({ l }) => Number(qty[idOf(l._id)]) > l.billable + 0.0005).map(({ l }) => `${l.item?.sku}: only ${fmtNum(l.billable)} is accepted and not yet billed.`),
+  ].filter(Boolean);
+
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const { data } = await P2P.billFromReceipts({
+        purchaseOrder: poId, supplierBillNo: f.supplierBillNo.trim(), supplierBillDate: f.supplierBillDate || undefined, dueDate: f.dueDate || undefined,
+        invoiceTotal: f.invoiceTotal === "" ? undefined : Number(f.invoiceTotal), freight: Number(f.freight) || 0, otherCharges: Number(f.otherCharges) || 0, remarks: f.remarks || undefined,
+        lines: picked.map(({ g, l }) => {
+          const pl = poLineOf(l);
+          const rr = rate[idOf(l._id)];
+          return { grn: g._id, grnLine: l._id, quantity: r3(qty[idOf(l._id)]), ...(rr !== "" && Number(rr) !== Number(pl?.rate) ? { rate: Number(rr) } : {}) };
+        }),
+      });
+      toast.success(`${data.number} entered — match ${MATCH_LABEL[data.match?.status] || data.match?.status}`);
+      navigate(`/purchase/bills/${data._id}`);
+    } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+
+  return (
+    <>
+      <Link to="/purchase/bills" className="dsk-back muted"><ArrowLeft size={14} /> Vendor bills</Link>
+      <PageHeader eyebrow="Purchase · Finance" title="Vendor bill from receipts"
+        subtitle="Book the supplier's invoice against what was actually received and accepted. Rates default to the PO's and GST to the PO's tax snapshot; the PO–GRN–invoice match is checked again when the bill is posted." />
+      <div className="pc-grid">
+        <div className="stack">
+          <Panel title="Purchase order">
+            <Field label="PO with received, unbilled goods *">
+              <select className="select" aria-label="Purchase order" value={poId} onChange={(e) => setPoId(e.target.value)}>
+                <option value="">{orders ? "Choose…" : "Loading…"}</option>
+                {(orders || []).map((o) => <option key={o._id} value={o._id}>{o.number} — {o.supplier?.name} ({String(o.billingStatus || "").toLowerCase().replace("_", " ")})</option>)}
+                {poId && orders && !orders.some((o) => o._id === poId) && <option value={poId}>{po?.number || poId}</option>}
+              </select>
+            </Field>
+            {po && <p className="muted" style={{ margin: 0 }}>{po.supplier?.name} · {po.supplyType === "INTRA" ? "CGST + SGST" : po.supplyType === "INTER" ? "IGST" : "GST"} · PO total {fmtMoney(po.grandTotal)}</p>}
+          </Panel>
+          <Panel title="Received and accepted, not yet billed" padded={false}>
+            {poId && !receipts && !err && <TableSkeleton rows={3} cols={5} />}
+            {receipts && !receipts.length && <EmptyState title="Nothing to bill" body="Every accepted quantity on this PO's posted GRNs is already billed — or no GRN is posted yet." />}
+            {(receipts || []).map((g) => (
+              <div key={g._id} className="pc-group">
+                <div className="pc-group__head"><b className="mono-xs">{g.number}</b><span className="muted cr-small">{fmtDate(g.date)}{g.gateEntryNumber ? ` · gate ${g.gateEntryNumber}` : ""}</span></div>
+                <div className="table-wrap"><table className="grid-table dsk-table">
+                  <thead><tr><th>Item</th><th className="num">Accepted</th><th className="num">Billed</th><th className="num">Bill now</th><th className="num">Invoice rate</th></tr></thead>
+                  <tbody>{g.lines.map((l) => {
+                    const lid = idOf(l._id); const pl = poLineOf(l);
+                    const bad = Number(qty[lid] || 0) > l.billable + 0.0005;
+                    const off = rate[lid] !== "" && pl && Number(rate[lid]) !== Number(pl.rate);
+                    return (
+                      <tr key={lid}>
+                        <td data-label="Item"><b className="mono-xs">{l.item?.sku}</b> {l.item?.name}</td>
+                        <td data-label="Accepted" className="num">{fmtNum(l.accepted)}</td>
+                        <td data-label="Billed" className="num">{fmtNum(l.billed)}</td>
+                        <td data-label="Bill now" className="num"><input className={`input pc-num${bad ? " is-invalid" : ""}`} type="number" min="0" max={l.billable} step="any" inputMode="decimal" disabled={!(l.billable > 0)} value={qty[lid] ?? ""} onChange={(e) => setQty((x) => ({ ...x, [lid]: e.target.value }))} aria-label={`Bill quantity ${l.item?.sku}`} aria-invalid={bad || undefined} /></td>
+                        <td data-label="Invoice rate" className="num"><input className={`input pc-num${off ? " is-invalid" : ""}`} type="number" min="0" step="any" inputMode="decimal" value={rate[lid] ?? ""} onChange={(e) => setRate((x) => ({ ...x, [lid]: e.target.value }))} aria-label={`Invoice rate ${l.item?.sku}`} />
+                          {pl && <div className="muted cr-small">PO {fmtMoney(pl.rate)} · GST {pl.taxRate}%</div>}</td>
+                      </tr>
+                    );
+                  })}</tbody>
+                </table></div>
+              </div>
+            ))}
+          </Panel>
+        </div>
+        <div className="pc-sticky stack">
+          <Panel title="Supplier's invoice">
+            <Field label="Invoice number *" hint="The same number from the same supplier is refused, whatever its case or spacing."><TextInput value={f.supplierBillNo} onChange={(e) => setF({ ...f, supplierBillNo: e.target.value })} /></Field>
+            <div className="dsk-form-grid">
+              <Field label="Invoice date"><TextInput type="date" value={f.supplierBillDate} onChange={(e) => setF({ ...f, supplierBillDate: e.target.value })} /></Field>
+              <Field label="Due date" hint="Default: invoice date + payment terms"><TextInput type="date" value={f.dueDate} onChange={(e) => setF({ ...f, dueDate: e.target.value })} /></Field>
+              <Field label="Invoice total (₹)" hint="As printed — compared with the computed total"><TextInput type="number" min="0" step="any" inputMode="decimal" value={f.invoiceTotal} onChange={(e) => setF({ ...f, invoiceTotal: e.target.value })} /></Field>
+              <Field label="Freight (₹)"><TextInput type="number" min="0" step="any" inputMode="decimal" value={f.freight} onChange={(e) => setF({ ...f, freight: e.target.value })} /></Field>
+            </div>
+            <Field label="Remarks"><TextArea rows={2} value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
+            <dl className="pc-sum">
+              <dt>Taxable (estimate)</dt><dd>{fmtMoney(est.taxable)}</dd>
+              <dt>GST (estimate)</dt><dd>{fmtMoney(est.tax)}</dd>
+              <dt className="is-total">About</dt><dd className="is-total">{fmtMoney(Math.round(est.taxable + est.tax + Number(f.freight || 0)))}</dd>
+            </dl>
+            {problems.length > 0 && poId && <ul className="pc-issues">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+            {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
+            <button className="btn btn-signal" style={{ width: "100%", marginTop: 12, minHeight: 44 }} disabled={busy || problems.length > 0} onClick={save}>{busy ? "Entering…" : "Enter bill (draft)"}</button>
+          </Panel>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function BillDetail({ id }) {
+  const toast = useToast();
+  const { can } = useAuth();
+  const reduce = useReducedMotion();
+  const { data: bill, loading, error, reload } = useResource(`/purchase/bills/${id}`, undefined, { live: ["VendorBill", "SupplierPayment"] });
+  const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState(null); // 'override' | 'cancel'
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState(null);
+  const act = async (fn, msg) => {
+    setBusy(true); setErr(null);
+    try { await fn(); if (msg) toast.success(msg); setAsk(null); setReason(""); reload(); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+  if (loading && !bill) return <TableSkeleton rows={6} cols={5} />;
+  if (error && !bill) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message} <button className="btn btn--sm" onClick={reload}>Retry</button></div>;
+  if (!bill) return null;
+  const m = bill.match || {};
+  const draft = ["DRAFT", "APPROVED"].includes(bill.status);
+  const mayPost = can("accounts.post") && draft && ["MATCHED", "OVERRIDDEN"].includes(m.status || (bill.purchaseOrder ? "" : "MATCHED"));
+  const qtyIssue = (m.issues || []).some((i) => ["QTY", "NO_RECEIPT", "GRN_NOT_POSTED"].includes(i.code));
+  const intra = bill.supplyType === "INTRA";
+
+  return (
+    <>
+      <Link to="/purchase/bills" className="dsk-back muted"><ArrowLeft size={14} /> Vendor bills</Link>
+      <PageHeader eyebrow="Vendor bill" title={bill.number}
+        subtitle={`${bill.supplier?.name || ""} · supplier invoice ${bill.supplierBillNo || "—"} of ${fmtDate(bill.supplierBillDate)}${bill.dueDate ? ` · due ${fmtDate(bill.dueDate)}` : ""}`}
+        actions={<div className="dsk-actions">
+          <StatusPill value={bill.status} />
+          {draft && bill.purchaseOrder && <button className="btn btn--ghost" disabled={busy} onClick={() => act(() => P2P.matchBill(id), "Match re-checked")}><RefreshCw size={14} /> Re-check match</button>}
+          {draft && m.status === "EXCEPTION" && !qtyIssue && can("accounts.approve", "admin.update") && <button className="btn btn--ghost" onClick={() => setAsk("override")}><ShieldAlert size={14} /> Accept mismatch</button>}
+          {bill.status === "DRAFT" && can("purchase.create") && <button className="btn btn--ghost" disabled={busy} onClick={() => act(() => post(`/purchase/bills/${id}/submit`, {}, { silent: true }), "Submitted — approval runs where a policy applies")}>Submit for approval</button>}
+          {draft && <button className="btn btn-danger" onClick={() => setAsk("cancel")}><XCircle size={14} /> Cancel draft</button>}
+          {mayPost && <button className="btn btn-signal" disabled={busy} onClick={() => act(() => post(`/purchase/bills/${id}/post`, {}, { silent: true }), `${bill.number} posted — payable recorded`)}><BookCheck size={14} /> Post</button>}
+          {["POSTED"].includes(bill.status) && can("accounts.create") && <Link className="btn btn-signal" to={`/accounts/supplier-payments/new?supplier=${idOf(bill.supplier)}&bill=${id}`}><Banknote size={14} /> Pay</Link>}
+        </div>} />
+      {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
+
+      {bill.purchaseOrder && (
+        <motion.div initial={reduce ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className={`banner ${m.status === "EXCEPTION" ? "tone-alert" : m.status === "OVERRIDDEN" ? "tone-warn" : "tone-ok"}`} role="status" style={{ marginBottom: 14 }}>
+          <b>{m.status === "MATCHED" ? <CheckCircle2 size={15} style={{ verticalAlign: -3 }} /> : <ShieldAlert size={15} style={{ verticalAlign: -3 }} />} PO–GRN–invoice: {MATCH_LABEL[m.status] || "not checked"}</b>
+          {m.checkedAt && <span className="muted"> · checked {fmtDate(m.checkedAt)}</span>}
+          {m.status === "OVERRIDDEN" && m.overrideReason && <div>Accepted: {m.overrideReason}</div>}
+          {(m.issues || []).length > 0 && <ul className="pc-issues" style={{ background: "transparent", padding: "4px 0 0 18px" }}>{m.issues.map((i, k) => <li key={k}><b>{i.code}</b> — {i.message}</li>)}</ul>}
+          {qtyIssue && draft && <div className="cr-small">A quantity mismatch cannot be accepted: cancel this draft and enter the bill for what was received.</div>}
+        </motion.div>
+      )}
+
+      <div className="pc-kpis">
+        <div className="pc-kpi"><div className="pc-kpi__label">Bill total</div><div className="pc-kpi__value">{fmtMoney(bill.grandTotal)}</div></div>
+        <div className="pc-kpi"><div className="pc-kpi__label">Paid</div><div className="pc-kpi__value">{fmtMoney(bill.amountPaid)}</div></div>
+        <div className="pc-kpi is-liability"><div className="pc-kpi__label">Outstanding</div><div className="pc-kpi__value">{fmtMoney(bill.outstanding)}</div></div>
+      </div>
+
+      <Panel title="Lines" padded={false}>
+        <div className="table-wrap"><table className="grid-table dsk-table">
+          <thead><tr><th>Item / receipt</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Taxable</th><th className="num">GST</th><th className="num">Total</th></tr></thead>
+          <tbody>{(bill.lines || []).map((l) => (
+            <tr key={l._id}>
+              <td data-label="Item">{l.description || l.item?.name || l.item?.sku || "—"}<div className="muted cr-small">{String(l.remarks || "").split(" · ")[0]}{l.hsnSac ? ` · HSN ${l.hsnSac}` : ""}</div></td>
+              <td data-label="Qty" className="num">{fmtNum(l.quantity)}</td>
+              <td data-label="Rate" className="num">{fmtMoney(l.rate)}</td>
+              <td data-label="Taxable" className="num">{fmtMoney(l.taxableValue ?? l.quantity * l.rate)}</td>
+              <td data-label="GST" className="num">{l.taxRate}%<div className="muted cr-small">{intra ? `${fmtMoney(l.cgstAmount)} + ${fmtMoney(l.sgstAmount)}` : fmtMoney(l.igstAmount ?? l.taxAmount)}</div></td>
+              <td data-label="Total" className="num">{fmtMoney(l.lineTotal)}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+        <div style={{ padding: "10px 14px", display: "flex", justifyContent: "flex-end" }}>
+          <dl className="pc-sum" style={{ minWidth: 260 }}>
+            <dt>Taxable</dt><dd>{fmtMoney(bill.subTotal)}</dd>
+            {intra ? (<><dt>CGST</dt><dd>{fmtMoney(bill.cgstTotal)}</dd><dt>SGST</dt><dd>{fmtMoney(bill.sgstTotal)}</dd></>) : (<><dt>IGST</dt><dd>{fmtMoney(bill.igstTotal ?? bill.taxTotal)}</dd></>)}
+            {Number(bill.freight) > 0 && (<><dt>Freight</dt><dd>{fmtMoney(bill.freight)}</dd></>)}
+            <dt>Round off</dt><dd>{fmtMoney(bill.roundOff)}</dd>
+            <dt className="is-total">Total</dt><dd className="is-total">{fmtMoney(bill.grandTotal)}</dd>
+          </dl>
+        </div>
+      </Panel>
+
+      <Modal open={Boolean(ask)} onClose={() => setAsk(null)} title={ask === "override" ? "Accept the mismatch" : "Cancel this draft bill"}
+        footer={<><button className="btn" onClick={() => setAsk(null)}>Back</button>
+          <button className={`btn ${ask === "override" ? "btn-signal" : "btn-danger"}`} disabled={busy || reason.trim().length < (ask === "override" ? 10 : 5)}
+            onClick={() => (ask === "override" ? act(() => P2P.overrideMatch(id, reason.trim()), "Mismatch accepted — the bill can be posted") : act(() => P2P.cancelBill(id, reason.trim()), `${bill.number} cancelled`))}>
+            {ask === "override" ? "Accept and allow posting" : "Cancel bill"}</button></>}>
+        <p className="muted" style={{ marginTop: 0 }}>{ask === "override"
+          ? "Price, tax or total differences only. You cannot accept a bill you entered yourself; the reason and your name are kept on the bill and in the audit log."
+          : "Only a draft can be cancelled. Nothing was billed yet, so the receipts stay available for the correct bill. A posted bill is reversed with a debit note."}</p>
+        <Field label="Reason *" hint={`At least ${ask === "override" ? 10 : 5} characters.`}><TextArea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+        {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
+      </Modal>
+    </>
+  );
+}

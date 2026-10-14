@@ -12,6 +12,8 @@ const itemSchema = makeSchema({
   description: String,
   category: String,
   subCategory: String,
+  /* Raw-material group (Transformer, Panel parts, Fasteners …). Drives the group filters and the auto code RM-<GROUP>-<n>. */
+  materialGroup: { type: Schema.Types.ObjectId, ref: 'MaterialGroup', index: true },
   type: { type: String, enum: ITEM_TYPES, default: 'RAW', index: true },
   uom: { type: Schema.Types.ObjectId, ref: 'Uom', required: true },
   purchaseUom: { type: Schema.Types.ObjectId, ref: 'Uom' },
@@ -120,6 +122,19 @@ const itemSchema = makeSchema({
   shelfLifeDays: Number,
   defaultWarehouse: { type: Schema.Types.ObjectId, ref: 'Warehouse' },
   preferredSupplier: { type: Schema.Types.ObjectId, ref: 'Supplier' },
+  /* Suppliers approved to supply this item. Only these are offered on an RFQ for
+     it, and only they may quote it (services/supplierItems.js). */
+  approvedSuppliers: [{
+    supplier: { type: Schema.Types.ObjectId, ref: 'Supplier', required: true },
+    supplierItemCode: String,
+    leadTimeDays: Number,
+    lastRate: Number,
+    lastPurchasedAt: Date,
+    isPreferred: { type: Boolean, default: false },
+    source: { type: String, enum: ['MANUAL', 'PO_HISTORY', 'PREFERRED'], default: 'MANUAL' },
+    addedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    addedAt: { type: Date, default: Date.now },
+  }],
   attachments: attachmentRef(),
   notes: String
 });
@@ -157,6 +172,9 @@ export const Customer = model('Customer', customerSchema);
 
 const supplierSchema = makeSchema({
   ...partyBase,
+  /* GST state code (two digits). Read from the GSTIN when there is one; kept for
+     unregistered suppliers. Decides CGST+SGST vs IGST on purchases. */
+  stateCode: String,
   payableAccount: { type: Schema.Types.ObjectId, ref: 'Account' },
   outstanding: money(0),
   rating: { type: Number, min: 0, max: 5, default: 0 },
@@ -166,3 +184,20 @@ const supplierSchema = makeSchema({
 supplierSchema.index({ code: 1 }, { unique: true });
 supplierSchema.index({ name: 'text', code: 'text' });
 export const Supplier = model('Supplier', supplierSchema);
+
+
+/*
+ * Raw-material groups — the Item Master's counterpart of the Product Master's
+ * groups. `code` is the middle part of the item code: group TRF gives
+ * RM-TRF-0001, RM-TRF-0002 … (services/itemCodes.js continues an existing
+ * series from its highest number, so it matches codes already in use).
+ */
+export const MaterialGroup = model('MaterialGroup', makeSchema({
+  code: { type: String, required: true, unique: true, uppercase: true, trim: true, match: [/^[A-Z0-9]{2,8}$/, 'Group code: 2–8 letters or digits, e.g. TRF'] },
+  name: { type: String, required: true, trim: true, maxlength: 80 },
+  description: { type: String, trim: true, maxlength: 300 },
+  /* Code prefix, normally RM. Codes are <prefix>-<code>-<number>. */
+  codePrefix: { type: String, default: 'RM', uppercase: true, trim: true, match: [/^[A-Z0-9]{1,6}$/, 'Prefix: 1–6 letters or digits'] },
+  digits: { type: Number, default: 4, min: 3, max: 8 },
+  sortOrder: { type: Number, default: 0 },
+}));

@@ -31,7 +31,7 @@ const MODULE_LABELS = {
   MRO_ISSUE: "MRO issue",
 };
 
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const errorText = (err) => err?.response?.data?.message || err?.message || "Could not save.";
 const blank = (module) => ({ _id: null, module, title: "", clauses: [{ heading: "", text: "" }], isDefault: false, isActive: true });
 

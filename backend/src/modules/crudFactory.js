@@ -86,6 +86,7 @@ export function crudRouter({
   beforeCreate,
   afterCreate,
   beforeUpdate,
+  beforeDelete,
   softDelete = true,
   /** Fields this resource may legitimately set despite being on the protected list. */
   writableProtectedFields = [],
@@ -148,6 +149,7 @@ export function crudRouter({
   router.delete('/:id', guard(`${module}.delete`, { label }), asyncHandler(async (req, res) => {
     const existing = await model.findById(req.params.id);
     if (!existing) throw notFound(`${type} not found`);
+    if (beforeDelete) await beforeDelete(existing, req);
     if (softDelete) {
       existing.isActive = false;
       existing.updatedBy = req.user._id;

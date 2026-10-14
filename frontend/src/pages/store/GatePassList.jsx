@@ -128,7 +128,7 @@ export default function GatePassList() {
     { skip: !creating },
   );
   const { data: warehouses } = useResource(
-    "/admin/warehouses",
+    "/masters/warehouses",
     { limit: 50 },
     { skip: !creating },
   );

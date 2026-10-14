@@ -2,6 +2,7 @@ import { createApp } from "./app.js";
 import { connectDb, supportsTransactions } from "./config/db.js";
 import { env, assertProductionSecrets } from "./config/env.js";
 import { logger } from "./config/logger.js";
+import { attachRealtime } from "./services/realtime.js";
 
 async function start() {
   /*
@@ -22,6 +23,10 @@ async function start() {
   const server = app.listen(env.port, () =>
     logger.info(`Factory ERP API listening on http://localhost:${env.port}`),
   );
+
+  /* Live updates. Optional: if it cannot start, the ERP runs exactly as before. */
+  await attachRealtime(server, { origins: String(env.clientOrigin || "").split(",").map((s) => s.trim()).filter(Boolean) })
+    .catch((err) => logger.warn({ err }, "realtime channel not started — screens fall back to polling"));
 
   const shutdown = (signal) => {
     logger.info({ signal }, "shutting down");

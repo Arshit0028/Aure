@@ -85,7 +85,8 @@ router.get('/ledger', authenticate, requirePermission('inventory.read'), asyncHa
 }));
 
 router.get('/balances', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) => {
-  const rows = await stockSnapshot({ warehouse: req.query.warehouse, itemType: req.query.itemType });
+  const group = req.query.group && (req.query.group === 'none' || /^[a-f\d]{24}$/i.test(String(req.query.group))) ? String(req.query.group) : undefined;
+  const rows = await stockSnapshot({ warehouse: req.query.warehouse, itemType: req.query.itemType, materialGroup: group });
   ok(res, rows, { count: rows.length });
 }));
 

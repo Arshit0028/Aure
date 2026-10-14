@@ -1,0 +1,126 @@
+import mongoose from 'mongoose';
+import { recordAudit } from './audit.js';
+import { badRequest, notFound } from '../utils/errors.js';
+
+/**
+ * Which suppliers may supply which items (Item.approvedSuppliers).
+ *
+ *   RFQ        only suppliers mapped to at least one requested item are offered,
+ *              and a supplier is asked only for the items it is mapped to;
+ *   quotation  a supplier may quote only items it is mapped to;
+ *   history    a GRN posted against a supplier's PO records the real rate and
+ *              date on the mapping (lastRate, lastPurchasedAt).
+ *
+ * Item.preferredSupplier counts as a mapping, so existing data keeps working.
+ * Nothing here invents a supplier or a price: mappings are added by a user or
+ * from posted purchase history (seed/mapSuppliersFromHistory.js).
+ */
+const M = (n) => mongoose.models[n];
+const S = (v) => String(v?._id ?? v ?? '');
+
+const mappedIds = (item) => new Set([
+  ...(item.approvedSuppliers || []).map((a) => S(a.supplier)),
+  ...(item.preferredSupplier ? [S(item.preferredSupplier)] : []),
+]);
+
+/** Map itemId → Set(supplierId). */
+export async function mappingFor(itemIds) {
+  const items = await M('Item').find({ _id: { $in: itemIds.map(S).filter((x) => mongoose.isValidObjectId(x)) } })
+    .select('sku name approvedSuppliers preferredSupplier').lean();
+  return new Map(items.map((i) => [S(i._id), { sku: i.sku, name: i.name, suppliers: mappedIds(i) }]));
+}
+
+/**
+ * Suppliers eligible for these items: mapped to at least one. Each comes with
+ * the items it covers, so the RFQ screen can say "covers 3 of 5 lines".
+ */
+export async function eligibleSuppliers(itemIds) {
+  const map = await mappingFor(itemIds);
+  const covers = new Map();
+  for (const [itemId, m] of map) for (const sid of m.suppliers) covers.set(sid, [...(covers.get(sid) || []), itemId]);
+  if (!covers.size) return [];
+  const sups = await M('Supplier').find({ _id: { $in: [...covers.keys()] }, isActive: { $ne: false } })
+    .select('code name gstin city state stateCode rating onTimeDeliveryPct qualityRejectPct paymentTermDays').lean();
+  return sups.map((s) => ({
+    ...s,
+    covers: covers.get(S(s._id)) || [],
+    coversCount: (covers.get(S(s._id)) || []).length,
+    totalItems: map.size,
+  })).sort((a, b) => b.coversCount - a.coversCount || (b.rating || 0) - (a.rating || 0) || String(a.name).localeCompare(String(b.name)));
+}
+
+/** Throws naming each (item, supplier) pair that is not mapped. */
+export async function assertMapped(pairs) {
+  const map = await mappingFor(pairs.map((p) => p.item));
+  const bad = pairs.filter((p) => !map.get(S(p.item))?.suppliers.has(S(p.supplier)));
+  if (bad.length) {
+    const sup = await M('Supplier').find({ _id: { $in: [...new Set(bad.map((b) => S(b.supplier)))] } }).select('name').lean();
+    const nameOf = new Map(sup.map((x) => [S(x._id), x.name]));
+    throw badRequest(
+      `Not an approved supplier for: ${bad.slice(0, 6).map((b) => `${map.get(S(b.item))?.sku || 'item'} (${nameOf.get(S(b.supplier)) || 'supplier'})`).join(', ')}${bad.length > 6 ? ' …' : ''}. Map the supplier to the item on the Item Master or the supplier's page first.`,
+      { code: 'SUPPLIER_NOT_MAPPED' },
+    );
+  }
+}
+
+export async function mapSupplier({ item, supplier, supplierItemCode, leadTimeDays, isPreferred, actor }) {
+  if (!mongoose.isValidObjectId(S(item)) || !mongoose.isValidObjectId(S(supplier))) throw badRequest('Choose the item and the supplier.');
+  const [it, sup] = await Promise.all([M('Item').findById(item).select('sku approvedSuppliers').lean(), M('Supplier').findById(supplier).select('name isActive').lean()]);
+  if (!it) throw notFound('Item not found.');
+  if (!sup) throw notFound('Supplier not found.');
+  const exists = (it.approvedSuppliers || []).some((a) => S(a.supplier) === S(supplier));
+  const fields = {
+    ...(supplierItemCode !== undefined ? { 'approvedSuppliers.$.supplierItemCode': String(supplierItemCode || '').slice(0, 60) } : {}),
+    ...(leadTimeDays !== undefined ? { 'approvedSuppliers.$.leadTimeDays': Number(leadTimeDays) || 0 } : {}),
+    ...(isPreferred !== undefined ? { 'approvedSuppliers.$.isPreferred': Boolean(isPreferred) } : {}),
+  };
+  if (exists) {
+    if (Object.keys(fields).length) await M('Item').updateOne({ _id: item, 'approvedSuppliers.supplier': supplier }, { $set: fields });
+  } else {
+    await M('Item').updateOne({ _id: item }, { $push: { approvedSuppliers: {
+      supplier, supplierItemCode: supplierItemCode || undefined, leadTimeDays: Number(leadTimeDays) || undefined,
+      isPreferred: Boolean(isPreferred), source: 'MANUAL', addedBy: actor?._id, addedAt: new Date(),
+    } } });
+  }
+  if (isPreferred) await M('Item').updateOne({ _id: item }, { $set: { preferredSupplier: supplier } });
+  await recordAudit({ action: 'UPDATE', module: 'purchase', entityType: 'Item', entityId: item, entityNumber: it.sku, actor,
+    message: `${exists ? 'Updated' : 'Approved'} ${sup.name} as a supplier${isPreferred ? ' (preferred)' : ''}` });
+  return supplierItemsOf(supplier);
+}
+
+export async function unmapSupplier({ item, supplier, reason, actor }) {
+  const it = await M('Item').findById(item).select('sku preferredSupplier').lean();
+  if (!it) throw notFound('Item not found.');
+  if (String(reason || '').trim().length < 3) throw badRequest('Say why the supplier is removed from this item.');
+  await M('Item').updateOne({ _id: item }, { $pull: { approvedSuppliers: { supplier: new mongoose.Types.ObjectId(S(supplier)) } }, ...(S(it.preferredSupplier) === S(supplier) ? { $unset: { preferredSupplier: 1 } } : {}) });
+  await recordAudit({ action: 'UPDATE', module: 'purchase', entityType: 'Item', entityId: item, entityNumber: it.sku, actor, message: `Supplier removed from approved list — ${reason}` });
+  return supplierItemsOf(supplier);
+}
+
+/** Items a supplier is approved for. */
+export async function supplierItemsOf(supplier) {
+  const sid = new mongoose.Types.ObjectId(S(supplier));
+  const items = await M('Item').find({ $or: [{ 'approvedSuppliers.supplier': sid }, { preferredSupplier: sid }] })
+    .select('sku name hsnSac tax approvedSuppliers preferredSupplier lastPurchaseRate').populate('tax', 'code rate').lean();
+  return items.map((i) => {
+    const a = (i.approvedSuppliers || []).find((x) => S(x.supplier) === S(sid));
+    return {
+      _id: i._id, sku: i.sku, name: i.name, hsnSac: i.hsnSac, taxRate: i.tax?.rate ?? null,
+      supplierItemCode: a?.supplierItemCode || null, leadTimeDays: a?.leadTimeDays ?? null,
+      lastRate: a?.lastRate ?? null, lastPurchasedAt: a?.lastPurchasedAt || null,
+      isPreferred: Boolean(a?.isPreferred) || S(i.preferredSupplier) === S(sid), source: a?.source || 'PREFERRED',
+    };
+  }).sort((x, y) => String(x.sku).localeCompare(String(y.sku)));
+}
+
+/** Records a real purchase (posted GRN) on the mapping: rate and date. Adds the mapping if missing. */
+export async function recordPurchase({ item, supplier, rate, date = new Date() }, session = null) {
+  const opts = session ? { session } : {};
+  const res = await M('Item').updateOne({ _id: item, 'approvedSuppliers.supplier': supplier },
+    { $set: { 'approvedSuppliers.$.lastRate': Number(rate) || 0, 'approvedSuppliers.$.lastPurchasedAt': date } }, opts);
+  if (!res.matchedCount) {
+    await M('Item').updateOne({ _id: item }, { $push: { approvedSuppliers: { supplier, lastRate: Number(rate) || 0, lastPurchasedAt: date, source: 'PO_HISTORY', addedAt: date } } }, opts);
+  }
+}
+
+export default { mappingFor, eligibleSuppliers, assertMapped, mapSupplier, unmapSupplier, supplierItemsOf, recordPurchase };

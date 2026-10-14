@@ -3,6 +3,7 @@ import { resolveRecipients } from "./notifications/recipients.js";
 import { EVENTS } from "./notifications/events.js";
 import { notifyAsync } from "./notifications/notify.js";
 import { logger } from "../config/logger.js";
+import { writeNotifications, pushUnreadCount } from "./notificationStore.js";
 
 /**
  * The notification centre — one bell for every module.
@@ -64,6 +65,7 @@ function severityFor(eventKey) {
 /** Module inferred from the event's entity, so the bell can group by desk. */
 const MODULE_OF = {
   MaterialRequest: "purchase",
+  StoreRequisition: "inventory",
   PurchaseOrder: "purchase",
   Rfq: "purchase",
   Grn: "purchase",
@@ -72,6 +74,8 @@ const MODULE_OF = {
   Bom: "production",
   Inspection: "quality",
   NonConformance: "quality",
+  Ncr: "quality",
+  IncomingInspection: "quality",
   DeliveryChallan: "dispatch",
   Shipment: "dispatch",
   Quotation: "sales",
@@ -106,7 +110,15 @@ export async function announce(eventKey, doc, ctx = {}) {
 
   let recipients = [];
   try {
-    recipients = await resolveRecipients(event.recipients?.(doc, ctx) || {});
+    /*
+     * resolveRecipients returns { to, cc, bcc } — the email shape. This used
+     * to call .filter() on that object, which threw, so every in-app row from
+     * announce() was silently lost and only the emails went out. The bell gets
+     * the people in `to` and `cc` (known users only; bare addresses and the
+     * archive bcc have no inbox).
+     */
+    const resolved = await resolveRecipients(event.recipients?.(doc, ctx) || {});
+    recipients = Array.isArray(resolved) ? resolved : [...(resolved.to || []), ...(resolved.cc || [])];
   } catch (err) {
     logger.error({ err, eventKey }, "[announce] could not resolve recipients");
     return null;
@@ -114,20 +126,21 @@ export async function announce(eventKey, doc, ctx = {}) {
 
   /* Email keeps the existing path, unawaited — a slow SMTP server must never
      hold up the request that triggered it. */
-  notifyAsync(eventKey, doc, ctx);
+  if (!event.inAppOnly) notifyAsync(eventKey, doc, ctx);
 
   const action = event.action?.(doc) || {};
   const entityType = event.entityType || doc?.constructor?.modelName || "Document";
   const severity = ctx.severity || severityFor(eventKey);
 
+  const seen = new Set();
   const rows = recipients
-    .filter((r) => r?._id)
+    .filter((r) => r?._id && !seen.has(String(r._id)) && seen.add(String(r._id)))
     .filter((r) => String(r._id) !== String(ctx.actor?._id))
     .map((r) => ({
       recipient: r._id,
       module: ctx.module || MODULE_OF[entityType] || "admin",
       type: eventKey,
-      title: typeof event.subject === "function" ? event.subject(doc) : eventKey,
+      title: typeof event.subject === "function" ? event.subject(doc, ctx) : eventKey,
       body: typeof event.intro === "function" ? event.intro(doc, ctx) : "",
       severity,
       entityType,
@@ -139,12 +152,8 @@ export async function announce(eventKey, doc, ctx = {}) {
 
   if (!rows.length) return { recipients: 0 };
 
-  try {
-    await Notification.insertMany(rows, { ordered: false });
-  } catch (err) {
-    /* Loud, because a dropped in-app row is somebody who never finds out. */
-    logger.error({ err, eventKey, count: rows.length }, "[announce] in-app notification write failed");
-  }
+  /* Deduplicated, prioritised and pushed live; logs loudly on failure. */
+  await writeNotifications(rows.map((r) => ({ ...r, priority: ctx.priority || event.priority })));
 
   return { recipients: rows.length, severity };
 }
@@ -166,13 +175,20 @@ export function announceAsync(eventKey, doc, ctx = {}) {
  * Scoped to `recipient: user._id` and nothing else — the row scope is the
  * permission, which is why these endpoints need no separate guard.
  */
-export async function inbox(userId, { unreadOnly = false, module, limit = 30 } = {}) {
+export async function inbox(userId, { unreadOnly = false, module, limit = 30, before, priority, q } = {}) {
   const Notification = mongoose.models.SalesNotification || mongoose.models.Notification;
   if (!Notification) return { rows: [], unread: 0, byModule: {} };
 
   const filter = { recipient: userId };
   if (unreadOnly) filter.isRead = false;
   if (module) filter.module = { $in: String(module).split(",") };
+  if (priority) filter.priority = { $in: String(priority).split(",") };
+  /* History: older pages by cursor (createdAt of the last row seen). */
+  if (before && !Number.isNaN(Date.parse(before))) filter.createdAt = { $lt: new Date(before) };
+  if (q) {
+    const rx = new RegExp(String(q).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    filter.$or = [{ title: rx }, { body: rx }, { entityNumber: rx }];
+  }
 
   const [rows, unread, byModule] = await Promise.all([
     Notification.find(filter).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 30, 100)).lean(),
@@ -201,6 +217,8 @@ export async function markRead(userId, ids = []) {
   const result = await Notification.updateMany(filter, {
     $set: { isRead: true, readAt: new Date() },
   });
+  /* The person's other open tabs update their bell too. */
+  pushUnreadCount(userId).catch(() => {});
   return { updated: result.modifiedCount || 0 };
 }
 

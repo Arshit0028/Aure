@@ -338,7 +338,7 @@ export async function attachInvoice({ workOrder, invoice, invoiceNumber, actor, 
 /**
  * Everything standing between this work order and a lorry.
  *
- * Four departments have to have finished, and this asks all four rather than
+ * Three departments have to have finished (quality, store, sales), and this asks each rather than
  * checking one and hoping. Sales release lives on the sales order — Sales
  * negotiates orders, not work orders — so it is read from there rather than
  * duplicated here, because two copies of one decision is how they come to
@@ -373,7 +373,8 @@ export async function dispatchReadiness(workOrderId) {
       "Quality passed it but no PDI report is attached. Dispatch carries that document — " +
       "upload it against the final inspection first.",
     !(wo.releasedToFgQty > 0) && "Nothing has been released into the finished goods store.",
-    !wo.invoice && !wo.invoiceNumber && "No invoice has been raised against it.",
+    /* The tax invoice now follows dispatch: Finance raises it from the shipment,
+       with Dispatch's LR and vehicle. It is no longer a gate before dispatch. */
     /* The sales gate, read from the order rather than mirrored here. */
     !so && "This work order is not against a sales order, so there is no sales release to check.",
     so && salesDecision === "PENDING" && `Sales has not decided whether ${so.number} dispatches.`,
@@ -431,7 +432,7 @@ export async function closeWorkOrder({ workOrder, actor, session }) {
   await recordAudit({
     action: "UPDATE", module: "production", entityType: "WorkOrder",
     entityId: wo._id, entityNumber: wo.number, actor,
-    message: `Closed — invoiced as ${wo.invoiceNumber || "(no number)"} and released by sales`,
+    message: `Closed — dispatched and released by sales${wo.invoiceNumber ? `, invoiced as ${wo.invoiceNumber}` : ""}`,
   });
 
   return wo;

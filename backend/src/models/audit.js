@@ -9,7 +9,7 @@ const { Schema } = mongoose;
  * is probing, or a role is wrong and a person cannot do their job. The
  * application log rotates; this collection is what gets reviewed.
  */
-export const AUDIT_ACTIONS = ['CREATE', 'UPDATE', 'DELETE', 'SUBMIT', 'APPROVE', 'REJECT', 'REQUEST_CHANGES', 'CANCEL', 'POST', 'REVERSE', 'RELEASE', 'LOGIN', 'LOGOUT', 'OVERRIDE', 'IMPORT', 'UPLOAD', 'DENY'];
+export const AUDIT_ACTIONS = ['CREATE', 'UPDATE', 'DELETE', 'SUBMIT', 'APPROVE', 'REJECT', 'REQUEST_CHANGES', 'CANCEL', 'POST', 'REVERSE', 'RELEASE', 'LOGIN', 'LOGOUT', 'OVERRIDE', 'IMPORT', 'UPLOAD', 'DENY', 'EXPORT'];
 
 const schema = makeSchema({
   action: { type: String, enum: AUDIT_ACTIONS, required: true, index: true },

@@ -269,7 +269,7 @@ export function toBuffer(doc) {
 }
 
 /** A labelled grid of key/value cells — the meta block most documents open with. */
-export function drawKeyValueGrid(doc, x, y, width, pairs, { columns = 3, labelColor = '#64748B' } = {}) {
+export function drawKeyValueGrid(doc, x, y, width, pairs, { columns = 3, labelColor = '#8A93A3' } = {}) {
   const colW = width / columns;
   const rows = Math.ceil(pairs.length / columns);
   let rowY = y;
@@ -280,12 +280,12 @@ export function drawKeyValueGrid(doc, x, y, width, pairs, { columns = 3, labelCo
       if (!p) continue;
       const cx = x + cIdx * colW + 6;
       doc.font(FONT.REG).fontSize(6.5).fillColor(labelColor).text(String(p[0]).toUpperCase(), cx, rowY + 4, { width: colW - 12, characterSpacing: 0.3 });
-      doc.font(FONT.BOLD).fontSize(8).fillColor('#0F172A').text(p[1] == null || p[1] === '' ? '—' : String(p[1]), cx, doc.y + 1, { width: colW - 12 });
+      doc.font(FONT.BOLD).fontSize(8).fillColor('#0E2557').text(p[1] == null || p[1] === '' ? '—' : String(p[1]), cx, doc.y + 1, { width: colW - 12 });
       rowH = Math.max(rowH, doc.y - rowY + 4);
     }
-    doc.save().rect(x, rowY, width, rowH).lineWidth(0.5).strokeColor('#E2E8F0').stroke().restore();
+    doc.save().rect(x, rowY, width, rowH).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
     for (let cIdx = 1; cIdx < columns; cIdx += 1) {
-      doc.save().moveTo(x + cIdx * colW, rowY).lineTo(x + cIdx * colW, rowY + rowH).lineWidth(0.5).strokeColor('#E2E8F0').stroke().restore();
+      doc.save().moveTo(x + cIdx * colW, rowY).lineTo(x + cIdx * colW, rowY + rowH).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
     }
     rowY += rowH;
   }
@@ -315,7 +315,7 @@ export function drawTerms(doc, lh, terms, y, { onNewPage, values } = {}) {
     const text = `${i + 1}. ${c.heading ? `${c.heading}: ` : ''}${c.text}`;
     const h = doc.font(FONT.REG).fontSize(7.2).heightOfString(text, { width: w });
     ensure(h + 2);
-    doc.fillColor('#334155').text(text, x, y, { width: w });
+    doc.fillColor('#3A4250').text(text, x, y, { width: w });
     y = doc.y + 1.5;
   });
   return y + 4;

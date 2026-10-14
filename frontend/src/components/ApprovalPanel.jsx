@@ -12,7 +12,7 @@ import { useAuth } from '../context/AuthContext.jsx';
  * Decisions are always sent to the module's own /decision endpoint so the
  * owning document's status moves in the same request.
  */
-export function ApprovalPanel({ requestId, decisionUrl, onDecided }) {
+export function ApprovalPanel({ requestId, decisionUrl, onDecided, readOnly = false }) {
   const { data: request, loading, reload } = useResource(requestId ? `/approvals/${requestId}` : null, null, { skip: !requestId });
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
@@ -42,7 +42,7 @@ export function ApprovalPanel({ requestId, decisionUrl, onDecided }) {
 
   const currentStep = request.steps?.find((s) => s.order === request.currentStep);
   const open = request.status === 'PENDING';
-  const canDecide = open && can('approvals.approve', 'admin.approve', 'sales.approve', 'purchase.approve', 'production.approve', 'accounts.approve', 'design.approve');
+  const canDecide = !readOnly && open && can('approvals.approve', 'admin.approve', 'sales.approve', 'purchase.approve', 'production.approve', 'accounts.approve', 'design.approve');
 
   return (
     <div className="stack" style={{ gap: 12 }}>
@@ -130,7 +130,7 @@ export function ApprovalPanel({ requestId, decisionUrl, onDecided }) {
             <button className="btn btn-danger btn-sm" disabled={busy || !comment} onClick={() => act('REJECT')}>
               <X size={14} /> Reject
             </button>
-            {can('admin.approve') && (
+            {!readOnly && can('admin.approve') && (
               <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} disabled={busy} onClick={() => act('ADMIN_OVERRIDE')}>
                 <ShieldAlert size={14} /> Admin override
               </button>

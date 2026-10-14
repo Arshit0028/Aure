@@ -13,7 +13,7 @@ import "../../styles/hr.css";
  * Outward: approved gate passes leave with time and vehicle; returnable
  * material is checked back in. No prices, no stock, no other module.
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 

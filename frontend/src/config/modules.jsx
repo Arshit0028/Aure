@@ -163,16 +163,17 @@ export const MODULES = [
             perm: ["production.read", "inventory.read"],
           },
           {
+            /* Read-only here: the store raises PRs, purchase works them. */
             to: "/workflow/requisitions",
-            label: "Requisitions",
+            label: "Purchase requisitions (view)",
             icon: ClipboardCheck,
-            perm: ["purchase.read", "inventory.read"],
+            perm: ["purchase.read", "inventory.read", "production.read"],
           },
           {
             to: "/workflow/rfqs",
-            label: "Enquiries (RFQ)",
+            label: "RFQs (view)",
             icon: Scale,
-            perm: "purchase.read",
+            perm: ["purchase.read", "inventory.read", "production.read"],
           },
         ],
       },
@@ -221,15 +222,11 @@ export const MODULES = [
       {
         label: "Money",
         items: [
-          {
-            to: "/sales/invoices",
-            label: "Invoices",
-            icon: Receipt,
-            perm: "sales.read",
-          },
+          /* Tax invoices are raised in Finance from dispatched shipments. Sales
+             records receipts — advances against an order, or payments. */
           {
             to: "/sales/receipts",
-            label: "Receipts",
+            label: "Receipts & advances",
             icon: Landmark,
             perm: ["sales.read", "accounts.read"],
           },
@@ -279,6 +276,7 @@ export const MODULES = [
         label: "Desk",
         items: [
           { to: "/costing/requests", label: "Costing requests", icon: Calculator, perm: "costing.read" },
+          { to: "/costing/work-orders", label: "Work order costing", icon: Calculator, perm: "costing.read" },
           { to: "/masters/products", label: "Product prices", icon: ShoppingCart, perm: "costing.read" },
         ],
       },
@@ -300,9 +298,15 @@ export const MODULES = [
         items: [
           {
             to: "/purchase/requests",
-            label: "Requisitions",
+            label: "Purchase requisitions",
             icon: ClipboardList,
-            perm: ["purchase.read", "inventory.read"],
+            perm: "purchase.read",
+          },
+          {
+            to: "/purchase/rfqs",
+            label: "RFQ & supplier quotations",
+            icon: Scale,
+            perm: "purchase.read",
           },
           {
             to: "/purchase/orders",
@@ -315,6 +319,12 @@ export const MODULES = [
             label: "Reorder suggestions",
             icon: RefreshCw,
             perm: "purchase.read",
+          },
+          {
+            to: "/purchase/wo-costing",
+            label: "Work order material rates",
+            icon: Calculator,
+            perm: "purchase.update",
           },
         ],
       },
@@ -389,6 +399,18 @@ export const MODULES = [
             perm: "inventory.read",
           },
           {
+            to: "/inventory/purchase-requisitions",
+            label: "Purchase requisitions",
+            icon: ClipboardList,
+            perm: "inventory.read",
+          },
+          {
+            to: "/inventory/shortages",
+            label: "WO shortages",
+            icon: TriangleAlert,
+            perm: ["inventory.read", "purchase.read", "production.read"],
+          },
+          {
             to: "/inventory/finished-goods",
             label: "Finished goods",
             icon: ShieldCheck,
@@ -446,6 +468,12 @@ export const MODULES = [
             to: "/inventory/items",
             label: "Item master",
             icon: Package,
+            perm: "inventory.read",
+          },
+          {
+            to: "/inventory/material-groups",
+            label: "Material groups",
+            icon: Layers,
             perm: "inventory.read",
           },
         ],
@@ -603,8 +631,14 @@ export const MODULES = [
         label: "Dispatch",
         items: [
           {
+            to: "/dispatch/desk",
+            label: "Dispatch desk",
+            icon: Truck,
+            perm: ["dispatch.read", "sales.read"],
+          },
+          {
             to: "/dispatch/shipments",
-            label: "Shipments",
+            label: "Shipment register",
             icon: Send,
             perm: "dispatch.read",
           },
@@ -633,9 +667,16 @@ export const MODULES = [
             perm: "accounts.read",
           },
           {
-            to: "/accounts/wo-billing",
-            label: "WO billing",
+            to: "/accounts/sales-invoices",
+            label: "Sales invoices",
             icon: FileText,
+            /* Sales may open an invoice from its order (read-only); raising needs accounts.post. */
+            perm: ["accounts.read", "sales.read"],
+          },
+          {
+            to: "/accounts/receipts",
+            label: "Receipts",
+            icon: Receipt,
             perm: "accounts.read",
           },
           {

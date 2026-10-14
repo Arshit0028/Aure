@@ -1,8 +1,10 @@
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useProcurementDesk } from "./procurementDesk.js";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Plus, Trash2, Send, RefreshCw } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
-import { post } from "../../api/client.js";
+import { get, post } from "../../api/client.js";
+import ItemPicker from "../../components/ItemPicker.jsx";
 import {
   PageHeader,
   Panel,
@@ -46,6 +48,8 @@ const FILTERS = [
 const emptyLine = () => ({
   key: Math.random().toString(36).slice(2),
   item: "",
+  itemObj: null,
+  free: null,
   quantity: "",
   estimatedRate: "",
   remarks: "",
@@ -55,6 +59,11 @@ export default function RequisitionList() {
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  /* /workflow/requisitions?new=1 opens the manual requisition straight away (linked from the store screens). */
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    if (params.get("new") === "1") { setCreating(true); params.delete("new"); setParams(params, { replace: true }); }
+  }, [params, setParams]);
   const [form, setForm] = useState({
     requiredBy: "",
     priority: "NORMAL",
@@ -74,14 +83,9 @@ export default function RequisitionList() {
     status: status || undefined,
     search: search || undefined,
     limit: 100,
-  });
-  const { data: items } = useResource(
-    "/masters/items",
-    { limit: 200 },
-    { skip: !creating },
-  );
+  }, { live: ["MaterialRequest", "PurchaseOrder"] });
   const { data: warehouses } = useResource(
-    "/admin/warehouses",
+    "/masters/warehouses",
     { limit: 50 },
     { skip: !creating },
   );
@@ -90,13 +94,10 @@ export default function RequisitionList() {
   const toast = useToast();
   const { can } = useAuth();
 
-  const mayCreate = can("purchase.create", "inventory.update", "admin.update");
-  const mayCancel = can(
-    "purchase.cancel",
-    "purchase.update",
-    "inventory.update",
-    "admin.update",
-  );
+  /* Only the store raises, submits and cancels purchase requisitions. */
+  const { desk, prBase } = useProcurementDesk();
+  const mayCreate = desk === "store" && can("inventory.create", "inventory.update", "admin.update");
+  const mayCancel = desk === "store" && can("inventory.update", "inventory.cancel", "admin.update");
 
   const setLine = (key, patchObj) =>
     setForm((f) => ({
@@ -114,11 +115,29 @@ export default function RequisitionList() {
     0,
   );
 
+  /* Picking an item fills the estimate from its moving average (unless typed) and shows free stock. */
+  const pickItem = async (key, item) => {
+    setLine(key, { item: item?._id || "", itemObj: item, free: null, ...(item ? {} : { estimatedRate: "" }) });
+    if (!item) return;
+    setForm((f) => ({ ...f, lines: f.lines.map((l) => (l.key === key && !l.estimatedRate && item.movingAverageCost ? { ...l, estimatedRate: String(Math.round(item.movingAverageCost * 100) / 100) } : l)) }));
+    try {
+      const { data } = await get(`/masters/items/${item._id}/availability`, form.warehouse ? { warehouse: form.warehouse } : undefined, { silent: true });
+      setLine(key, { free: data?.free ?? null });
+    } catch { /* stock is a hint, not a requirement */ }
+  };
+  const lineReady = (l) => Boolean(l.item) && Number(l.quantity) > 0;
+  const incomplete = form.lines.some((l) => (l.item || l.quantity) && !lineReady(l));
+  const canRaise = form.lines.some(lineReady) && !incomplete;
+
   const create = async () => {
     setBusy(true);
     try {
+      if (incomplete) {
+        toast.error("Every line needs an item from the item master and a quantity");
+        return;
+      }
       const lines = form.lines
-        .filter((l) => l.item && Number(l.quantity) > 0)
+        .filter(lineReady)
         .map((l) => ({
           item: l.item,
           quantity: Number(l.quantity),
@@ -150,7 +169,7 @@ export default function RequisitionList() {
         remarks: "",
         lines: [emptyLine()],
       });
-      navigate(`/workflow/requisitions/${data._id}`);
+      navigate(`${prBase}/${data._id}`);
     } catch (err) {
       toast.error(err.message || "Could not raise the requisition");
     } finally {
@@ -279,7 +298,7 @@ export default function RequisitionList() {
                       <td
                         className="clickable"
                         onClick={() =>
-                          navigate(`/workflow/requisitions/${mr._id}`)
+                          navigate(`${prBase}/${mr._id}`)
                         }
                       >
                         <div className="cell-key mono">{mr.number}</div>
@@ -356,7 +375,7 @@ export default function RequisitionList() {
                             )}
                           <Link
                             className="btn btn-sm btn-ghost"
-                            to={`/workflow/requisitions/${mr._id}`}
+                            to={`${prBase}/${mr._id}`}
                           >
                             Open
                           </Link>
@@ -376,12 +395,13 @@ export default function RequisitionList() {
         open={creating}
         onClose={() => setCreating(false)}
         title="Raise a purchase requisition"
+        width={860}
         footer={
           <>
             <button className="btn" onClick={() => setCreating(false)}>
               Cancel
             </button>
-            <button className="btn btn-signal" disabled={busy} onClick={create}>
+            <button className="btn btn-signal" disabled={busy || !canRaise} onClick={create} title={canRaise ? undefined : "Pick each item from the item master and enter a quantity"}>
               Raise requisition
             </button>
           </>
@@ -440,15 +460,19 @@ export default function RequisitionList() {
           <tbody>
             {form.lines.map((l) => (
               <tr key={l.key}>
-                <td style={{ minWidth: 200 }}>
-                  <Select
-                    value={l.item}
-                    onChange={(e) => setLine(l.key, { item: e.target.value })}
-                    options={(items || []).map((i) => ({
-                      value: i._id,
-                      label: `${i.sku} — ${i.name}`,
-                    }))}
+                <td style={{ minWidth: 300 }}>
+                  <ItemPicker
+                    value={l.itemObj}
+                    onChange={(item) => pickItem(l.key, item)}
+                    exclude={form.lines.filter((x) => x.key !== l.key && x.item).map((x) => x.item)}
+                    invalid={Boolean(l.quantity) && !l.item}
                   />
+                  {l.itemObj && (
+                    <span className="pr-line-meta">
+                      {l.itemObj.uom?.code ? `UOM ${l.itemObj.uom.code}` : ""}
+                      {l.free != null ? ` · ${l.free} free in stock` : ""}
+                    </span>
+                  )}
                 </td>
                 <td className="right">
                   <input

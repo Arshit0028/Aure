@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
+import { GroupTabs } from './ResourcePage.jsx';
 import { DataTable } from '../components/DataTable.jsx';
 import { PageHeader, Panel, StatusPill, fmtDate, fmtDateTime, fmtMoney, fmtNum, EmptyState, TableSkeleton } from '../components/primitives.jsx';
 
@@ -8,7 +9,7 @@ import { PageHeader, Panel, StatusPill, fmtDate, fmtDateTime, fmtMoney, fmtNum, 
 export function StockLedger() {
   const [query, setQuery] = useState({ page: 1, limit: 50 });
   const { data, meta, loading, error, reload } = useResource('/inventory/ledger', query);
-  const { data: warehouses } = useResource('/admin/warehouses', { limit: 50 });
+  const { data: warehouses } = useResource('/masters/warehouses', { limit: 50 });
 
   const columns = [
     { key: 'postedAt', header: 'Posted', mono: true, render: (r) => fmtDateTime(r.postedAt) },
@@ -71,8 +72,9 @@ export function StockLedger() {
 
 export function StockBalances() {
   const [warehouse, setWarehouse] = useState('');
-  const { data, loading, reload } = useResource('/inventory/balances', { warehouse: warehouse || undefined });
-  const { data: warehouses } = useResource('/admin/warehouses', { limit: 50 });
+  const [group, setGroup] = useState('');
+  const { data, loading, reload } = useResource('/inventory/balances', { warehouse: warehouse || undefined, group: group || undefined }, { live: ['StockLedgerEntry', 'Grn', 'MaterialIssue', 'StoreRequisition', 'inventory'] });
+  const { data: warehouses } = useResource('/masters/warehouses', { limit: 50 });
 
   const totalValue = (data || []).reduce((s, r) => s + (r.valuation || 0), 0);
   /* 2,000+ rows at once (each animated) left the table blank: show 100 a page, searchable. */
@@ -89,12 +91,14 @@ export function StockBalances() {
       <PageHeader
         eyebrow="Store"
         title="Stock on hand"
-        subtitle={`${data?.length || 0} item-warehouse balances · ${fmtMoney(totalValue)} at moving average`}
+        subtitle={`${data?.length || 0} item-warehouse balances${group ? ' in this group' : ''} · ${fmtMoney(totalValue)} at moving average`}
       />
+      <GroupTabs value={group} onChange={(g) => { setGroup(g || ''); setQ((x) => ({ ...x, page: 1 })); }} />
       <DataTable
         columns={[
           { key: 'item.sku', header: 'Item', mono: true, render: (r) => <span className="cell-key">{r.item?.sku}</span> },
           { key: 'item.name', header: 'Description' },
+          { key: 'item.materialGroup.code', header: 'Group', render: (r) => r.item?.materialGroup ? <span className="grp-tag"><b>{r.item.materialGroup.code}</b></span> : <span className="muted">—</span> },
           { key: 'warehouse.code', header: 'Warehouse', mono: true },
           { key: 'batchNo', header: 'Batch', mono: true },
           { key: 'quantity', header: 'On hand', align: 'right', mono: true, render: (r) => fmtNum(r.quantity, 3) },

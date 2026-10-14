@@ -18,6 +18,12 @@ import { recordAudit } from './audit.js';
  *             invoices' paid / outstanding and the customer's outstanding move
  *             by exactly the amounts — each step idempotent, so a failed post
  *             retried never pays an invoice twice
+ *   advance   Sales records money received against a sales order before it is
+ *             invoiced (salesOrder set, purpose ADVANCE). Finance posts it like
+ *             any receipt (Cr receivable with the customer as party), and the
+ *             unallocated part is applied to that order's invoices as each one
+ *             posts (applyAdvances) — no second journal, the money is already
+ *             on the customer's account; only the link to the invoice is made.
  *   cancel    a draft is simply cancelled; a posted receipt is reversed by an
  *             equal and opposite journal and every invoice / customer movement
  *             is undone — nothing is deleted
@@ -45,7 +51,7 @@ async function receivableAccount() {
 export async function openInvoices(customerId) {
   if (!mongoose.isValidObjectId(String(customerId || ''))) return [];
   return M('SalesInvoice').find({ customer: customerId, status: { $in: OPEN_INVOICE }, outstanding: { $gt: 0.004 } })
-    .select('number date grandTotal amountPaid outstanding status').sort({ date: 1, number: 1 }).lean();
+    .select('number date grandTotal amountPaid outstanding status salesOrder').sort({ date: 1, number: 1 }).lean();
 }
 
 /** Pure: checks and settles a receipt against invoices. Tested. */
@@ -86,15 +92,35 @@ function cleanHeader(body) {
   return { mode, referenceNo, date, remarks: String(body.remarks || '').trim().slice(0, 500) };
 }
 
+/** The sales order an advance is against: must be this customer's, and live. */
+async function orderFor(soId, customerId) {
+  if (!soId) return null;
+  if (!mongoose.isValidObjectId(String(soId))) throw E(400, 'That sales order is not valid.', 'ORDER');
+  const so = await M('SalesOrder').findById(soId).select('number customer status grandTotal').lean();
+  if (!so) throw E(404, 'Sales order not found.', 'ORDER');
+  if (customerId && S(so.customer) !== S(customerId)) throw E(400, `${so.number} belongs to a different customer.`, 'ORDER');
+  if (['CANCELLED', 'REJECTED'].includes(so.status)) throw E(409, `${so.number} is ${String(so.status).toLowerCase()} — no advance can be taken against it.`, 'ORDER');
+  return so;
+}
+
 export async function createReceipt({ body = {}, actor }) {
+  let so = null;
+  if (body.salesOrder && !body.customer) {
+    so = await orderFor(body.salesOrder);
+    body = { ...body, customer: so.customer };
+  }
   if (!mongoose.isValidObjectId(String(body.customer || ''))) throw E(400, 'Choose the customer.', 'CUSTOMER');
   const customer = await M('Customer').findById(body.customer).select('name').lean();
   if (!customer) throw E(404, 'Customer not found.', 'CUSTOMER');
+  so = so || await orderFor(body.salesOrder, customer._id);
   const head = cleanHeader(body);
   const accounts = await moneyAccounts();
   const bankAccount = body.bankAccount ? accounts.find((a) => S(a._id) === S(body.bankAccount)) : null;
   if (body.bankAccount && !bankAccount) throw E(400, 'Choose a bank or cash account.', 'ACCOUNT');
-  const s = settle({ amount: body.amount, allocations: body.allocations, invoices: await openInvoices(customer._id), autoAllocate: body.autoAllocate !== false });
+  /* Against an order: settle only that order's open invoices; the rest waits as its advance. */
+  const open = await openInvoices(customer._id);
+  const candidates = so ? open.filter((i) => S(i.salesOrder) === S(so._id)) : open;
+  const s = settle({ amount: body.amount, allocations: body.allocations, invoices: candidates, autoAllocate: body.autoAllocate !== false });
   if (head.referenceNo) {
     const dup = await M('CustomerReceipt').findOne({ customer: customer._id, referenceNo: head.referenceNo, amount: s.amount, status: { $ne: 'CANCELLED' } }).select('number').lean();
     if (dup && !body.confirmDuplicate) throw E(409, `${dup.number} already records ₹${s.amount.toLocaleString('en-IN')} from ${customer.name} with reference ${head.referenceNo}. Check it is not the same payment.`, 'POSSIBLE_DUPLICATE', { receipt: dup.number });
@@ -102,8 +128,10 @@ export async function createReceipt({ body = {}, actor }) {
   const doc = await M('CustomerReceipt').create({
     number: await nextNumber('CustomerReceipt', { date: head.date }), customer: customer._id, ...head,
     amount: s.amount, allocations: s.allocations, bankAccount: bankAccount?._id, status: 'DRAFT', createdBy: actor?._id,
+    ...(so ? { salesOrder: so._id, salesOrderNumber: so.number } : {}),
+    purpose: so ? (s.onAccount > 0 ? 'ADVANCE' : 'AGAINST_INVOICE') : (s.allocated > 0 ? 'AGAINST_INVOICE' : 'ON_ACCOUNT'),
   });
-  await audit(actor, doc, `Draft ₹${s.amount} from ${customer.name} (${head.mode}${head.referenceNo ? ` ${head.referenceNo}` : ''}) · allocated ₹${s.allocated}, on account ₹${s.onAccount}`, 'CREATE');
+  await audit(actor, doc, `Draft ₹${s.amount} from ${customer.name}${so ? ` against ${so.number}` : ''} (${head.mode}${head.referenceNo ? ` ${head.referenceNo}` : ''}) · allocated ₹${s.allocated}, ${so ? 'advance' : 'on account'} ₹${s.onAccount}`, 'CREATE');
   return getReceipt(doc._id);
 }
 
@@ -112,7 +140,8 @@ export async function updateReceipt({ id, body = {}, actor }) {
   if (!r) throw E(404, 'Receipt not found.', 'NOT_FOUND');
   if (r.status !== 'DRAFT') throw E(409, `${r.number} is ${String(r.status).toLowerCase()} — only a draft can be changed. Cancel it to reverse it.`, 'NOT_DRAFT');
   const head = cleanHeader({ ...r.toObject(), ...body });
-  const s = settle({ amount: body.amount ?? r.amount, allocations: body.allocations ?? r.allocations, invoices: await openInvoices(r.customer), autoAllocate: false });
+  const openNow = await openInvoices(r.customer);
+  const s = settle({ amount: body.amount ?? r.amount, allocations: body.allocations ?? r.allocations, invoices: r.salesOrder ? openNow.filter((i) => S(i.salesOrder) === S(r.salesOrder)) : openNow, autoAllocate: false });
   Object.assign(r, head, { amount: s.amount, allocations: s.allocations, updatedBy: actor?._id });
   if (body.bankAccount !== undefined) {
     const acc = (await moneyAccounts()).find((a) => S(a._id) === S(body.bankAccount));
@@ -126,7 +155,7 @@ export async function updateReceipt({ id, body = {}, actor }) {
 
 export async function getReceipt(id) {
   if (!mongoose.isValidObjectId(String(id || ''))) throw E(404, 'Receipt not found.', 'NOT_FOUND');
-  const r = await M('CustomerReceipt').findById(id).populate('customer', 'name code gstin').populate('bankAccount', 'code name').populate('allocations.invoice', 'number date grandTotal outstanding')
+  const r = await M('CustomerReceipt').findById(id).populate('customer', 'name code gstin').populate('salesOrder', 'number grandTotal').populate('bankAccount', 'code name').populate('allocations.invoice', 'number date grandTotal outstanding')
     .populate('journalEntry', 'number date').lean();
   if (!r) throw E(404, 'Receipt not found.', 'NOT_FOUND');
   return { ...r, allocated: r2((r.allocations || []).reduce((s, a) => s + Number(a.amount || 0), 0)), onAccount: r2(Number(r.amount || 0) - (r.allocations || []).reduce((s, a) => s + Number(a.amount || 0), 0)) };
@@ -172,6 +201,11 @@ export async function postReceipt({ id, actor }) {
     throw e;
   }
   await audit(actor, r, `Posted: Dr ${bank.code} ${bank.name} · Cr ${receivable.code} receivable ₹${r2(r.amount)}; invoices settled ₹${r2(pending.reduce((s, a) => s + Number(a.amount), 0))}`, 'POST');
+  /* An advance posted after the order's invoices exist settles them now. */
+  if (r.salesOrder) {
+    const invs = await M('SalesInvoice').find({ salesOrder: r.salesOrder, status: { $in: OPEN_INVOICE }, outstanding: { $gt: 0.004 } }).select('_id').sort({ date: 1 }).lean();
+    for (const inv of invs) await applyAdvances({ invoiceId: inv._id, actor });
+  }
   return getReceipt(r._id);
 }
 
@@ -204,4 +238,83 @@ export async function cancelReceipt({ id, reason, actor }) {
   return getReceipt(r._id);
 }
 
-export default { moneyAccounts, openInvoices, settle, createReceipt, updateReceipt, getReceipt, postReceipt, cancelReceipt };
+/**
+ * Applies posted advances of the invoice's sales order to the invoice, oldest
+ * first, up to what the invoice still owes. Each step is conditional (the
+ * invoice must still owe the amount; the receipt must still have it free), so
+ * running it twice — or two at once — never pays anything twice.
+ */
+export async function applyAdvances({ invoiceId, actor }) {
+  const inv = await M('SalesInvoice').findById(invoiceId).select('number customer salesOrder outstanding status').lean();
+  if (!inv?.salesOrder || !OPEN_INVOICE.includes(inv.status) || !(inv.outstanding > 0.004)) return { applied: 0 };
+  const receipts = await M('CustomerReceipt').find({ salesOrder: inv.salesOrder, customer: inv.customer, status: 'POSTED' }).sort({ date: 1, number: 1 }).lean();
+  let applied = 0;
+  let owed = r2(inv.outstanding);
+  for (const rc of receipts) {
+    if (!(owed > 0.004)) break;
+    const used = r2((rc.allocations || []).filter((a) => !a.reversedAt).reduce((t, a) => t + Number(a.amount || 0), 0));
+    const free = r2(Number(rc.amount || 0) - used);
+    const take = r2(Math.min(free, owed));
+    if (!(take > 0.004)) continue;
+    if ((rc.allocations || []).some((a) => S(a.invoice) === S(inv._id) && !a.reversedAt)) continue;
+    /* Claim on the receipt first (only if its allocations are unchanged), then the invoice. */
+    const claim = await M('CustomerReceipt').collection.updateOne(
+      { _id: rc._id, status: 'POSTED', allocations: { $size: (rc.allocations || []).length } },
+      { $push: { allocations: { _id: new mongoose.Types.ObjectId(), invoice: inv._id, amount: take, auto: true } } },
+    );
+    if (!claim.modifiedCount) continue;
+    const pay = await M('SalesInvoice').collection.updateOne({ _id: inv._id, outstanding: { $gte: take - 0.004 } }, { $inc: { amountPaid: take, outstanding: -take } });
+    if (!pay.modifiedCount) {
+      await M('CustomerReceipt').collection.updateOne({ _id: rc._id }, { $pull: { allocations: { invoice: inv._id, appliedAt: { $exists: false } } } });
+      break;
+    }
+    await M('CustomerReceipt').collection.updateOne({ _id: rc._id, 'allocations.invoice': inv._id }, { $set: { 'allocations.$.appliedAt': new Date() } });
+    applied = r2(applied + take);
+    owed = r2(owed - take);
+    await audit(actor, rc, `Advance ₹${take} applied to invoice ${inv.number}`);
+  }
+  return { applied };
+}
+
+/** Money on one sales order: value, invoiced, received, advances not yet applied, and what is left to collect. */
+export async function orderPayments(soId) {
+  if (!mongoose.isValidObjectId(String(soId || ''))) throw E(404, 'Sales order not found.', 'NOT_FOUND');
+  const so = await M('SalesOrder').findById(soId).select('number customer grandTotal status').populate('customer', 'name gstin').lean();
+  if (!so) throw E(404, 'Sales order not found.', 'NOT_FOUND');
+  const invoices = await M('SalesInvoice').find({ salesOrder: so._id, status: { $nin: ['CANCELLED', 'VOID'] } })
+    .select('number date dueDate status grandTotal amountPaid outstanding soBilling.shipmentNumber').sort({ date: 1 }).lean();
+  const receipts = await M('CustomerReceipt').find({ $or: [{ salesOrder: so._id }, { 'allocations.invoice': { $in: invoices.map((i) => i._id) } }], status: { $ne: 'CANCELLED' } })
+    .select('number date mode referenceNo amount status salesOrder allocations purpose').sort({ date: 1 }).lean();
+  const invIds = new Set(invoices.map((i) => S(i._id)));
+  const rows = receipts.map((rc) => {
+    const live = (rc.allocations || []).filter((a) => !a.reversedAt);
+    const toThisOrder = r2(live.filter((a) => invIds.has(S(a.invoice))).reduce((t, a) => t + Number(a.amount || 0), 0));
+    const unapplied = S(rc.salesOrder) === S(so._id) ? r2(Number(rc.amount || 0) - live.reduce((t, a) => t + Number(a.amount || 0), 0)) : 0;
+    return { _id: rc._id, number: rc.number, date: rc.date, mode: rc.mode, referenceNo: rc.referenceNo, status: rc.status, amount: r2(rc.amount), advance: S(rc.salesOrder) === S(so._id), toThisOrder, unapplied };
+  });
+  const posted = rows.filter((x) => x.status === 'POSTED');
+  const invoiced = r2(invoices.reduce((t, i) => t + Number(i.grandTotal || 0), 0));
+  const receivedOnInvoices = r2(invoices.reduce((t, i) => t + Number(i.amountPaid || 0), 0));
+  const advanceUnapplied = r2(posted.reduce((t, x) => t + x.unapplied, 0));
+  const orderValue = r2(so.grandTotal || 0);
+  return {
+    salesOrder: { _id: so._id, number: so.number, customer: so.customer, status: so.status },
+    orderValue, invoiced, receivedOnInvoices, advanceUnapplied,
+    received: r2(receivedOnInvoices + advanceUnapplied),
+    invoiceBalance: r2(invoices.reduce((t, i) => t + Number(i.outstanding || 0), 0)),
+    toCollectOnOrder: r2(Math.max(0, orderValue - receivedOnInvoices - advanceUnapplied)),
+    awaitingFinance: r2(rows.filter((x) => x.status === 'DRAFT').reduce((t, x) => t + x.amount, 0)),
+    invoices: invoices.map((i) => ({ _id: i._id, number: i.number, date: i.date, dueDate: i.dueDate, total: r2(i.grandTotal), received: r2(i.amountPaid || 0), balance: r2(i.outstanding ?? i.grandTotal), shipmentNumber: i.soBilling?.shipmentNumber || null })),
+    receipts: rows,
+  };
+}
+
+/** Confirmed orders of a customer (or all), for the advance picker. */
+export async function ordersForReceipt({ customer, q } = {}) {
+  const filter = { status: { $nin: ['CANCELLED', 'REJECTED', 'DRAFT'] } };
+  if (customer && mongoose.isValidObjectId(String(customer))) filter.customer = customer;
+  if (q) filter.number = new RegExp(String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  return M('SalesOrder').find(filter).select('number customer grandTotal status date').populate('customer', 'name').sort({ createdAt: -1 }).limit(50).lean();
+}
+
+export default { applyAdvances, orderPayments, ordersForReceipt, moneyAccounts, openInvoices, settle, createReceipt, updateReceipt, getReceipt, postReceipt, cancelReceipt };

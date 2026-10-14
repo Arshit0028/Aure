@@ -79,6 +79,10 @@ async function syncOwningDocument(request) {
     doc.status = 'DRAFT';
   }
   await doc.save();
+  /* An approved BOM or drawing attaches itself to the work orders waiting for it. */
+  if (request.status === 'APPROVED') {
+    await (await import('../../services/engineeringApproval.js')).afterApproval({ entityType: request.entityType, entityId: request.entityId, actor: request.history?.at(-1)?.by ? { _id: request.history.at(-1).by } : null });
+  }
 }
 
 export default router;

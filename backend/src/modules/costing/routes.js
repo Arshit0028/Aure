@@ -55,7 +55,7 @@ export function createCostingRouter({ authenticate, requirePermission, service =
 
   // eslint-disable-next-line no-unused-vars
   r.use((err, req, res, next) => {
-    const status = Number(err.status || err.statusCode) || 500;
+    const status = Number(err.status || err.statusCode) || (/^(CastError|BSONError)$/.test(err.name) ? 400 : 500);
     if (status >= 500 && !err.expose) console.error('[costing]', req.method, req.originalUrl, err);
     res.status(status).json({ data: null, meta: null, error: { message: status < 500 || err.expose ? err.message : 'Something went wrong.', code: err.code || 'ERROR' } });
   });

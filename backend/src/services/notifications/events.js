@@ -104,8 +104,18 @@ export const EVENTS = {
     ],
     action: (d) => ({
       label: "Open the requisition",
-      path: `/workflow/requisitions/${d._id}`,
+      path: `/inventory/purchase-requisitions/${d._id}`,
     }),
+  },
+
+  /* Purchase sent the PR back to the store to correct (Return to store). */
+  "MaterialRequest.returned": {
+    entityType: "MaterialRequest",
+    subject: (d) => `${d.number} was returned to the store`,
+    recipients: (d) => ({ to: [d.createdBy], cc: ["inventory.update"] }),
+    intro: (d, ctx) => `Purchase returned the requisition for changes${ctx.comment ? `: ${ctx.comment}` : "."} Correct it and submit it again.`,
+    facts: (d) => [line("Requisition", d.number), line("Raised against", d.workOrderNumber)],
+    action: (d) => ({ label: "Open the requisition", path: `/inventory/purchase-requisitions/${d._id}` }),
   },
 
   /* -------------------------------- Enquiry ------------------------------- */
@@ -592,6 +602,92 @@ Object.assign(EVENTS, {
       line("Released", String(d.releasedToFgQty)),
     ],
     action: (d) => ({ label: "Open the work order", path: `/production/work-orders/${d._id}` }),
+  },
+
+  /* ---------------------------------------------------------------------- *
+   * Bell-only workflow alerts (workflowAlerts.js raises them from the audit
+   * trail once the write has committed). In-app only: the desks that act on
+   * them work in the ERP, and these are too frequent to be worth an email.
+   * ---------------------------------------------------------------------- */
+
+  "Grn.received": {
+    entityType: "Grn", inAppOnly: true,
+    subject: (d) => `${d.number} — material received${d.supplierName ? ` from ${d.supplierName}` : ""}, waiting for QC`,
+    recipients: () => ({ to: ["quality.update"], cc: ["inventory.read"] }),
+    intro: () => "Material has arrived at the gate and is held for incoming inspection.",
+    action: (d) => ({ label: "Inspect", path: `/purchase/grns/${d._id}` }),
+  },
+
+  "Grn.qcDecided": {
+    entityType: "Grn", inAppOnly: true,
+    subject: (d) => `${d.number} — incoming QC done`,
+    recipients: (d) => ({ to: ["inventory.post"], cc: ["purchase.read", d.createdBy] }),
+    intro: (d, ctx) => ctx?.message || "Incoming inspection is complete. Accepted material can be posted to stock.",
+    action: (d) => ({ label: "Open the GRN", path: `/purchase/grns/${d._id}` }),
+  },
+
+  "Grn.posted": {
+    entityType: "Grn", inAppOnly: true,
+    subject: (d) => `${d.number} posted — material is in stock`,
+    recipients: (d) => ({ to: ["purchase.read", "production.read"], cc: [d.createdBy] }),
+    intro: () => "Received material has been posted to stock and can be issued.",
+    action: (d) => ({ label: "Open the GRN", path: `/purchase/grns/${d._id}` }),
+  },
+
+  "PurchaseOrder.cancelled": {
+    entityType: "PurchaseOrder", inAppOnly: true,
+    subject: (d) => `${d.number} cancelled`,
+    recipients: (d) => ({ to: ["purchase.read", "inventory.read"], cc: [d.createdBy] }),
+    intro: () => "The purchase order was cancelled. Anything still needed must be ordered again.",
+    action: (d) => ({ label: "Open the order", path: `/purchase/orders/${d._id}` }),
+  },
+
+  "Bom.revised": {
+    entityType: "Bom", inAppOnly: true,
+    subject: (d) => `${d.code} — revision v${d.version} drafted${d.customerName ? ` (${d.customerName})` : ""}`,
+    recipients: (d) => ({ to: ["production.approve"], cc: ["design.read", d.createdBy] }),
+    intro: (d) => `A BOM revision was created${d.changeReason ? `: ${d.changeReason}` : ""}. It takes effect only after approval.`,
+    action: (d) => ({ label: "Open the BOM", path: `/production/boms/${d._id}` }),
+  },
+
+  "Ncr.raised": {
+    entityType: "Ncr", inAppOnly: true, priority: "HIGH",
+    subject: (d) => `${d.number} — non-conformance raised`,
+    recipients: (d) => ({ to: ["quality.approve", "production.update"], cc: ["purchase.read", d.createdBy] }),
+    intro: (d) => [d.severity && `${d.severity} —`, d.defect || "A non-conformance report was raised.", d.quantity ? `Qty ${d.quantity}.` : ""].filter(Boolean).join(" "),
+    action: () => ({ label: "Open NCRs", path: `/quality/ncrs` }),
+  },
+
+  "Shipment.dispatched": {
+    entityType: "Shipment", inAppOnly: true,
+    subject: (d) => `${d.number} dispatched${d.workOrderNumber ? ` — ${d.workOrderNumber}` : ""}${d.vehicleNumber ? ` on ${d.vehicleNumber}` : ""}`,
+    recipients: (d) => ({ to: ["sales.read", "accounts.read"], cc: ["admin.read", d.createdBy] }),
+    intro: () => "The goods have left the plant.",
+    action: () => ({ label: "Open shipments", path: `/dispatch/shipments` }),
+  },
+
+  "SalesInvoice.posted": {
+    entityType: "SalesInvoice", inAppOnly: true,
+    subject: (d) => `${d.number} — tax invoice posted (${fmtMoneyPlain(d.grandTotal)})`,
+    recipients: (d) => ({ to: ["dispatch.create", "accounts.read"], cc: ["sales.read", d.createdBy] }),
+    intro: () => "A tax invoice is posted. Dispatch can go ahead where the order is ready.",
+    action: () => ({ label: "Open invoices", path: `/sales/invoices` }),
+  },
+
+  "StoreRequisition.toIssue": {
+    entityType: "StoreRequisition", inAppOnly: true,
+    subject: (d) => `${d.number} — material requested for ${d.workOrderNumber || d.departmentName || d.chargeTo || "the store"}${d.status === "PENDING_APPROVAL" ? " (awaiting approval)" : ""}`,
+    recipients: (d) => ({ to: d.status === "PENDING_APPROVAL" ? ["inventory.approve"] : ["inventory.post"], cc: [d.createdBy] }),
+    intro: (d) => `${(d.lines || []).length} line(s) requested${d.workOrderNumber ? ` against ${d.workOrderNumber}` : ` for ${d.departmentName || d.chargeTo || "a department"}`}.`,
+    action: (d) => ({ label: "Open the requisition", path: `/inventory/requisitions/${d._id}` }),
+  },
+
+  "StoreRequisition.issued": {
+    entityType: "StoreRequisition", inAppOnly: true,
+    subject: (d) => `${d.number} — material issued${d.status === "COMPLETED" ? " in full" : " in part"} for ${d.workOrderNumber || d.departmentName || d.chargeTo || "the store"}`,
+    recipients: (d) => ({ to: [d.createdBy], cc: ["production.update"] }),
+    intro: (d) => `Issue slip(s): ${(d.issueNumbers || []).join(", ") || "—"}.`,
+    action: (d) => ({ label: "Open the requisition", path: `/inventory/requisitions/${d._id}` }),
   },
 
   "Item.belowReorder": {

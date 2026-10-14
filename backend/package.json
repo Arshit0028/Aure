@@ -13,7 +13,13 @@
     "doctor:permissions:ci": "node src/seed/permissionDoctor.js --strict",
     "split:catalogues": "node src/seed/splitCatalogues.js",
     "diagnose:accept": "node src/seed/diagnoseAccept.js",
-    "reconcile:workorders": "node src/seed/reconcileWorkOrders.js"
+    "reconcile:workorders": "node src/seed/reconcileWorkOrders.js",
+    "setup:engineering-approvals": "node src/seed/setEngineeringApprovers.js",
+    "setup:material-groups": "node src/seed/setupMaterialGroups.js",
+    "check:gstin": "node src/seed/checkGstins.js",
+    "check:fg": "node src/seed/checkFgStock.js",
+    "reconcile:fg-output": "node src/seed/reconcileFgOutput.js",
+    "setup:procurement": "node src/seed/setupProcurement.js"
   },
   "dependencies": {
     "argon2": "^0.41.1",
@@ -35,6 +41,7 @@
     "pdfkit": "^0.20.1",
     "pino": "^9.5.0",
     "pino-http": "^10.3.0",
+    "socket.io": "^4.8.1",
     "xlsx": "^0.18.5",
     "zod": "^3.24.1"
   },

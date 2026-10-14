@@ -185,7 +185,7 @@ export function createBusinessDocumentsRouter({
 
   // eslint-disable-next-line no-unused-vars
   router.use((err, req, res, next) => {
-    const status = Number(err.status || err.statusCode) || 500;
+    const status = Number(err.status || err.statusCode) || (/^(CastError|BSONError)$/.test(err.name) ? 400 : 500);
     const known = status < 500 || err.expose;
     if (!known) console.error('[business-documents]', req.method, req.originalUrl, err);
     if (res.headersSent) return res.destroy(err);

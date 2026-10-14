@@ -9,6 +9,8 @@ import { ApprovalPanel } from '../components/ApprovalPanel.jsx';
 const DETAIL_ROUTE = {
   SalesOrder: (id) => `/sales/orders/${id}`,
   PurchaseOrder: (id) => `/purchase/orders/${id}`,
+  StoreRequisition: (id) => `/inventory/requisitions/${id}`,
+  MaterialRequest: (id) => `/purchase/requests/${id}`,
   WorkOrder: (id) => `/production/work-orders/${id}`,
   Bom: (id) => `/production/boms/${id}`,
   Grn: (id) => `/purchase/grns/${id}`
@@ -16,8 +18,8 @@ const DETAIL_ROUTE = {
 
 export default function Approvals() {
   const [tab, setTab] = useState('mine');
-  const { data: mine, loading: loadingMine, reload: reloadMine } = useResource('/approvals/my-queue');
-  const { data: all, meta, loading: loadingAll, reload: reloadAll } = useResource('/approvals', { status: 'PENDING', limit: 50 });
+  const { data: mine, loading: loadingMine, reload: reloadMine } = useResource('/approvals/my-queue', null, { live: true });
+  const { data: all, meta, loading: loadingAll, reload: reloadAll } = useResource('/approvals', { status: 'PENDING', limit: 50 }, { live: true });
   const { data: overdue } = useResource('/approvals/overdue');
   const [selected, setSelected] = useState(null);
   const navigate = useNavigate();

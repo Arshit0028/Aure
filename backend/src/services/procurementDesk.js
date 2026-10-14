@@ -1,0 +1,372 @@
+import mongoose from 'mongoose';
+import { recordAudit } from './audit.js';
+import { nextNumber } from './numberSeries.js';
+import { splitTotals } from './purchaseTax.js';
+import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
+
+/**
+ * The purchase desk's work after the PO is issued, and Finance's against it:
+ *
+ *   cancel remaining   a buyer asks to cancel undelivered quantity; a purchase
+ *                      approver decides (an approver can cancel directly);
+ *   GRN from gate      Purchase receives against the gate entry NUMBER;
+ *   vendor bill        built from posted GRNs at the PO's rates and the PO's tax
+ *                      snapshot; PO–GRN–invoice matched (quantity, price, tax,
+ *                      total); duplicate supplier invoices refused;
+ *   post (bill)        refused unless the match holds (or was overridden by an
+ *                      accounts approver with a reason); billed quantities are
+ *                      claimed on the GRN and PO lines in the same transaction;
+ *   payment            allocations checked: same supplier, posted bill, never
+ *                      more than its outstanding, never more than the payment;
+ *   supplier 360       commitment (open PO value) kept apart from liability
+ *                      (unpaid posted bills) and goods received not billed.
+ */
+const M = (n) => mongoose.models[n];
+const S = (v) => String(v?._id ?? v ?? '');
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+const PRICE_TOL_PCT = () => Math.max(0, Number(process.env.BILL_PRICE_TOLERANCE_PCT ?? 0.5));
+const has = (actor, ...keys) => keys.some((k) => actor?.permissionSet?.has?.(k));
+
+/* -------------------------------------------------------------------------- *
+ * Cancel undelivered quantity — request and decision
+ * -------------------------------------------------------------------------- */
+
+export async function requestCancelRemaining({ poId, lines = [], reason, supplierReference, actor }) {
+  const why = String(reason || '').trim();
+  if (why.length < 5) throw badRequest('Give the reason the remaining quantity is cancelled (at least 5 characters).');
+  const receiving = await import('./procurement/receiving.js');
+  const quantities = Object.fromEntries((lines || []).filter((l) => Number(l.qty) > 0).map((l) => [S(l.line), Number(l.qty)]));
+  if (!Object.keys(quantities).length) throw badRequest('Enter the quantity to cancel on at least one line.');
+
+  /* An approver cancels at once; anyone else raises a request for one. */
+  if (has(actor, 'purchase.approve', 'admin.update')) {
+    const out = await receiving.shortClose({ poId, lineIds: Object.keys(quantities), quantities, reason: why, supplierReference, actor });
+    return { applied: true, position: out };
+  }
+  const poDoc = await M('PurchaseOrder').findById(poId).select('number supplier plant status lines').populate('lines.item', 'sku').lean();
+  if (!poDoc) throw notFound('Purchase order not found.');
+  const reqLines = Object.entries(quantities).map(([lineId, qty]) => {
+    const pl = (poDoc.lines || []).find((l) => S(l._id) === lineId);
+    if (!pl) throw badRequest('One of the lines is not on this purchase order.');
+    const open = r3(Number(pl.quantity || 0) - Number(pl.receivedQty || 0) - Number(pl.cancelledQty || 0));
+    if (qty > open + 0.0005) throw badRequest(`${pl.item?.sku || 'A line'}: at most ${open} is still to come.`);
+    return { purchaseOrderLine: pl._id, item: pl.item?._id || pl.item, sku: pl.item?.sku, qty: r3(qty), rate: pl.rate };
+  });
+  const pending = await M('PoCancelRequest').findOne({ purchaseOrder: poDoc._id, status: 'PENDING' }).select('number').lean();
+  if (pending) throw conflict(`${pending.number} is already waiting for a decision on this PO.`);
+  const doc = await M('PoCancelRequest').create({
+    number: await nextNumber('PoCancelRequest'), purchaseOrder: poDoc._id, poNumber: poDoc.number, supplier: poDoc.supplier, plant: poDoc.plant || undefined,
+    lines: reqLines, reason: why.slice(0, 500), supplierReference: supplierReference ? String(supplierReference).trim().slice(0, 120) : undefined,
+    requestedBy: actor?._id, requestedByName: actor?.name,
+  });
+  await recordAudit({ action: 'SUBMIT', module: 'purchase', entityType: 'PurchaseOrder', entityId: poDoc._id, entityNumber: poDoc.number, actor,
+    message: `${doc.number}: cancel ${reqLines.map((l) => `${l.sku} × ${l.qty}`).join(', ')} requested — ${why}` });
+  return { applied: false, request: doc.toObject() };
+}
+
+export async function decideCancelRequest({ id, action, comment, actor }) {
+  const req = await M('PoCancelRequest').findById(id).lean();
+  if (!req) throw notFound('Cancellation request not found.');
+  if (req.status !== 'PENDING') throw conflict(`${req.number} is already ${req.status.toLowerCase()}.`);
+  if (S(req.requestedBy) === S(actor?._id) && !has(actor, 'admin.update')) throw forbidden('You raised this request — another purchase approver decides it.');
+  const a = String(action || '').toUpperCase();
+  if (!['APPROVE', 'REJECT'].includes(a)) throw badRequest('Decide with APPROVE or REJECT.');
+  if (a === 'REJECT' && String(comment || '').trim().length < 5) throw badRequest('Say why the cancellation is refused.');
+  const claim = await M('PoCancelRequest').updateOne({ _id: req._id, status: 'PENDING' }, { $set: {
+    status: a === 'APPROVE' ? 'APPROVED' : 'REJECTED', decidedBy: actor?._id, decidedByName: actor?.name, decidedAt: new Date(), decisionComment: String(comment || '').trim().slice(0, 500),
+  } });
+  if (claim.modifiedCount !== 1) throw conflict(`${req.number} was decided a moment ago.`);
+  if (a === 'APPROVE') {
+    try {
+      const receiving = await import('./procurement/receiving.js');
+      await receiving.shortClose({ poId: req.purchaseOrder, lineIds: req.lines.map((l) => S(l.purchaseOrderLine)), quantities: Object.fromEntries(req.lines.map((l) => [S(l.purchaseOrderLine), l.qty])),
+        reason: req.reason, supplierReference: req.supplierReference, actor, viaRequest: req.number });
+    } catch (err) {
+      await M('PoCancelRequest').updateOne({ _id: req._id }, { $set: { status: 'PENDING', decisionComment: `Could not apply: ${err.message}` }, $unset: { decidedBy: 1, decidedAt: 1 } });
+      throw err;
+    }
+  }
+  await recordAudit({ action: a, module: 'purchase', entityType: 'PurchaseOrder', entityId: req.purchaseOrder, entityNumber: req.poNumber, actor,
+    message: `${req.number} ${a === 'APPROVE' ? 'approved — remaining quantity cancelled' : `rejected — ${comment}`}` });
+  return M('PoCancelRequest').findById(req._id).lean();
+}
+
+export const cancelRequests = (filter = {}) => M('PoCancelRequest').find(filter).sort({ createdAt: -1 }).limit(200).lean();
+
+/* -------------------------------------------------------------------------- *
+ * GRN from the gate entry number
+ * -------------------------------------------------------------------------- */
+
+export async function gateEntryForGrn(number) {
+  const n = String(number || '').trim();
+  if (!n) throw badRequest('Enter the gate entry number.');
+  const gate = await M('GateEntry').findOne({ number: new RegExp(`^${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') })
+    .populate('lines.item', 'sku name type category inspectionRequired qcRequired iqcRequired').populate('supplier', 'name').populate('purchaseOrder', 'number status').populate('warehouse', 'code name').lean();
+  if (!gate) throw notFound(`No gate entry ${n}.`);
+  if (!gate.purchaseOrder) throw conflict(`${gate.number} is not against a purchase order.`);
+  const { needsInspection } = await import('./procurement/receiving.js');
+  return {
+    ...gate,
+    lines: (gate.lines || []).map((l) => ({
+      ...l, toCount: r3(Number(l.documentQty || 0) - Number(l.receivedQty || 0) - Number(l.discrepancyQty || 0)),
+      inspectionRequired: needsInspection(l.item),
+    })),
+  };
+}
+
+export async function grnFromGateEntry({ gateEntryNumber, warehouse, lines, actor }) {
+  const gate = await gateEntryForGrn(gateEntryNumber);
+  const receiving = await import('./procurement/receiving.js');
+  return receiving.receiveFromGateEntry({ id: gate._id, warehouse, lines, actor });
+}
+
+/* -------------------------------------------------------------------------- *
+ * Vendor bill — from posted GRNs, matched
+ * -------------------------------------------------------------------------- */
+
+/** GRN lines of a PO that are accepted, posted and not yet billed. */
+export async function billableReceipts(poId) {
+  const grns = await M('Grn').find({ purchaseOrder: poId, status: 'POSTED' }).select('number date lines gateEntryNumber').populate('lines.item', 'sku name').lean();
+  return grns.map((g) => ({
+    _id: g._id, number: g.number, date: g.date, gateEntryNumber: g.gateEntryNumber,
+    lines: (g.lines || []).map((l) => ({
+      _id: l._id, item: l.item, purchaseOrderLine: l.purchaseOrderLine, accepted: r3(l.acceptedQty ?? l.receivedQty),
+      billed: r3(l.billedQty || 0), billable: r3(Math.max(0, (l.acceptedQty ?? l.receivedQty) - (l.billedQty || 0))),
+    })),
+  })).filter((g) => g.lines.some((l) => l.billable > 0));
+}
+
+const normBillNo = (s) => String(s || '').trim();
+async function assertNotDuplicate({ supplier, supplierBillNo, exceptId }) {
+  const no = normBillNo(supplierBillNo);
+  if (!no) throw badRequest("Enter the supplier's invoice number.");
+  const rx = new RegExp(`^\\s*${no.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+  const dup = await M('VendorBill').findOne({ supplier, supplierBillNo: rx, status: { $nin: ['CANCELLED', 'REJECTED'] }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }).select('number').lean();
+  if (dup) throw conflict(`Supplier invoice ${no} is already booked as ${dup.number}.`, { code: 'DUPLICATE_INVOICE' });
+}
+
+/**
+ * Builds a DRAFT vendor bill from GRN lines. lines: [{ grn, grnLine, quantity, rate? }]
+ * — `rate` is the supplier invoice rate when it differs from the PO (it is then
+ * an exception to clear). Tax is the PO line's snapshot, split as on the PO.
+ */
+export async function billFromReceipts({ purchaseOrder, lines = [], supplierBillNo, supplierBillDate, dueDate, invoiceTotal, freight = 0, otherCharges = 0, remarks, actor }) {
+  const po = await M('PurchaseOrder').findById(purchaseOrder).lean();
+  if (!po) throw notFound('Purchase order not found.');
+  await assertNotDuplicate({ supplier: po.supplier, supplierBillNo });
+  if (!lines.length) throw badRequest('Choose the received quantities this invoice is for.');
+  const grnIds = [...new Set(lines.map((l) => S(l.grn)))];
+  const grns = await M('Grn').find({ _id: { $in: grnIds }, purchaseOrder: po._id }).lean();
+  if (grns.length !== grnIds.length) throw badRequest('Every receipt on the bill must be a GRN of this PO.');
+  const built = lines.filter((l) => Number(l.quantity) > 0).map((l) => {
+    const g = grns.find((x) => S(x._id) === S(l.grn));
+    if (g.status !== 'POSTED') throw conflict(`${g.number} is not posted — only received stock can be billed.`);
+    const gl = (g.lines || []).find((x) => S(x._id) === S(l.grnLine));
+    if (!gl) throw badRequest(`A line is not on ${g.number}.`);
+    const pl = (po.lines || []).find((x) => S(x._id) === S(gl.purchaseOrderLine)) || (po.lines || []).find((x) => S(x.item) === S(gl.item));
+    if (!pl) throw badRequest(`${g.number}: a line does not match the PO.`);
+    const billable = r3(Math.max(0, Number(gl.acceptedQty ?? gl.receivedQty ?? 0) - Number(gl.billedQty || 0)));
+    if (Number(l.quantity) > billable + 0.0005) throw conflict(`${pl.description || 'A line'}: ${r3(l.quantity)} billed, but only ${billable} accepted and not yet billed on ${g.number}. A bill can never cover more than was received and accepted.`, { code: 'OVER_BILLED' });
+    return {
+      item: gl.item, description: pl.description, quantity: r3(l.quantity), uom: pl.uom,
+      rate: l.rate != null && l.rate !== '' ? Number(l.rate) : Number(pl.rate), discountPct: Number(pl.discountPct || 0),
+      taxRate: Number(pl.taxRate || 0), tax: pl.tax, hsnSac: pl.hsnSac, taxSource: pl.taxSource || 'LEGACY', itemTaxRate: pl.itemTaxRate,
+      materialRequestLine: pl.materialRequestLine, remarks: `${g.number}${g.gateEntryNumber ? ` / ${g.gateEntryNumber}` : ''}`,
+      _grn: g._id, _grnLine: gl._id, _poLine: pl._id,
+    };
+  });
+  const totals = splitTotals(built, po.supplyType || null, { freight, otherCharges });
+  const sup = await M('Supplier').findById(po.supplier).select('paymentTermDays').lean();
+  const billDate = supplierBillDate ? new Date(supplierBillDate) : new Date();
+  const doc = {
+    number: await nextNumber('VendorBill'), supplierBillNo: normBillNo(supplierBillNo), supplierBillDate: billDate,
+    supplier: po.supplier, purchaseOrder: po._id, grn: grns[0]._id, grns: grns.map((g) => g._id), date: new Date(),
+    dueDate: dueDate ? new Date(dueDate) : new Date(billDate.getTime() + Number(sup?.paymentTermDays || po.paymentTermDays || 30) * 864e5),
+    lines: totals.lines.map(({ _grn, _grnLine, _poLine, ...l }) => ({ ...l, remarks: `${l.remarks} · grnLine:${_grnLine}` })), // eslint-disable-line no-unused-vars
+    subTotal: totals.subTotal, discountTotal: totals.discountTotal, taxTotal: totals.taxTotal, roundOff: totals.roundOff, grandTotal: totals.grandTotal,
+    freight, otherCharges, supplyType: po.supplyType, supplierStateCode: po.supplierStateCode, deliveryStateCode: po.deliveryStateCode,
+    cgstTotal: totals.cgstTotal, sgstTotal: totals.sgstTotal, igstTotal: totals.igstTotal,
+    outstanding: totals.grandTotal, amountPaid: 0, status: 'DRAFT', remarks, createdBy: actor?._id,
+  };
+  const bill = await M('VendorBill').create(doc);
+  /* Remember which GRN line each bill line draws on (for the match and the claim at posting). */
+  await M('VendorBill').collection.updateOne({ _id: bill._id }, { $set: { grnLinks: built.map((b, i) => ({ billLine: bill.lines[i]._id, grn: b._grn, grnLine: b._grnLine, poLine: b._poLine, quantity: b.quantity })), invoiceTotal: invoiceTotal != null ? Number(invoiceTotal) : null } });
+  const match = await matchBill(bill._id);
+  await recordAudit({ action: 'CREATE', module: 'accounts', entityType: 'VendorBill', entityId: bill._id, entityNumber: bill.number, actor,
+    message: `Supplier invoice ${doc.supplierBillNo} for ${po.number} (${grns.map((g) => g.number).join(', ')}), ${totals.grandTotal} — match ${match.status}` });
+  return M('VendorBill').findById(bill._id).lean();
+}
+
+/**
+ * PO–GRN–invoice match. Per bill line: quantity ≤ accepted − already billed on
+ * its GRN line; rate within tolerance of the PO rate; tax rate = PO's; and the
+ * supplier's invoice total (when entered) within ₹1 of the computed total.
+ */
+export async function matchBill(billId, session = null) {
+  const bill = await M('VendorBill').findById(billId).session(session).lean();
+  if (!bill) throw notFound('Vendor bill not found.');
+  const raw = await M('VendorBill').collection.findOne({ _id: bill._id }, { projection: { grnLinks: 1, invoiceTotal: 1 }, ...(session ? { session } : {}) });
+  const links = raw?.grnLinks || [];
+  const issues = [];
+  if (bill.purchaseOrder) {
+    const po = await M('PurchaseOrder').findById(bill.purchaseOrder).session(session).lean();
+    const grns = await M('Grn').find({ _id: { $in: links.map((l) => l.grn) } }).session(session).lean();
+    for (const bl of bill.lines || []) {
+      const link = links.find((l) => S(l.billLine) === S(bl._id));
+      if (!link) { issues.push({ code: 'NO_RECEIPT', line: bl._id, message: `${bl.description || 'A line'} is not linked to a goods receipt.` }); continue; }
+      const g = grns.find((x) => S(x._id) === S(link.grn));
+      const gl = (g?.lines || []).find((x) => S(x._id) === S(link.grnLine));
+      const billable = r3(Math.max(0, Number(gl?.acceptedQty ?? gl?.receivedQty ?? 0) - Number(gl?.billedQty || 0)));
+      if (!g || g.status !== 'POSTED') issues.push({ code: 'GRN_NOT_POSTED', line: bl._id, message: `${g?.number || 'The receipt'} is not posted.` });
+      if (bl.quantity > billable + 0.0005) issues.push({ code: 'QTY', line: bl._id, message: `${bl.description || 'Line'}: billed ${bl.quantity}, but only ${billable} accepted and not yet billed on ${g?.number}.` });
+      const pl = (po?.lines || []).find((x) => S(x._id) === S(link.poLine));
+      if (pl) {
+        const diffPct = pl.rate ? Math.abs(Number(bl.rate) - Number(pl.rate)) / Number(pl.rate) * 100 : 0;
+        if (diffPct > PRICE_TOL_PCT() + 1e-9) issues.push({ code: 'PRICE', line: bl._id, message: `${bl.description || 'Line'}: invoice rate ${bl.rate} vs PO ${pl.rate} (${diffPct.toFixed(2)}% off; tolerance ${PRICE_TOL_PCT()}%).` });
+        if (Number(bl.taxRate) !== Number(pl.taxRate)) issues.push({ code: 'TAX', line: bl._id, message: `${bl.description || 'Line'}: tax ${bl.taxRate}% vs PO ${pl.taxRate}%.` });
+      }
+    }
+    if (raw?.invoiceTotal != null && Math.abs(Number(raw.invoiceTotal) - Number(bill.grandTotal)) > 1) {
+      issues.push({ code: 'TOTAL', message: `The supplier's invoice total ${raw.invoiceTotal} differs from the computed ${bill.grandTotal}.` });
+    }
+  }
+  const status = bill.match?.status === 'OVERRIDDEN' ? 'OVERRIDDEN' : issues.length ? 'EXCEPTION' : 'MATCHED';
+  await M('VendorBill').updateOne({ _id: bill._id }, { $set: { 'match.status': status, 'match.checkedAt': new Date(), 'match.issues': issues } }, session ? { session } : {});
+  return { status, issues };
+}
+
+/** An accounts approver accepts a mismatch, with a reason (never a quantity over what was received). */
+export async function overrideMatch({ billId, reason, actor }) {
+  if (String(reason || '').trim().length < 10) throw badRequest('Give the reason for accepting the mismatch (at least 10 characters).');
+  const m = await matchBill(billId);
+  if (m.issues.some((i) => ['QTY', 'NO_RECEIPT', 'GRN_NOT_POSTED'].includes(i.code))) throw conflict('Quantity exceptions cannot be overridden — a bill can never pay for more than was received and accepted.');
+  const bill = await M('VendorBill').findById(billId).select('number createdBy status').lean();
+  if (bill.status !== 'DRAFT') throw conflict(`${bill.number} is ${bill.status.toLowerCase()}.`);
+  if (S(bill.createdBy) === S(actor?._id) && !has(actor, 'admin.update')) throw forbidden('You entered this bill — another accounts approver accepts its exceptions.');
+  await M('VendorBill').updateOne({ _id: billId }, { $set: { 'match.status': 'OVERRIDDEN', 'match.overrideReason': String(reason).trim().slice(0, 500), 'match.overrideBy': actor?._id } });
+  await recordAudit({ action: 'OVERRIDE', module: 'accounts', entityType: 'VendorBill', entityId: billId, entityNumber: bill.number, actor, message: `Match exceptions accepted — ${reason}: ${m.issues.map((i) => i.message).join(' ')}` });
+  return M('VendorBill').findById(billId).lean();
+}
+
+/** Cancels a DRAFT bill (wrong entry, exception not to be cleared). Nothing was claimed, so nothing is released. */
+export async function cancelBill({ billId, reason, actor }) {
+  if (String(reason || '').trim().length < 5) throw badRequest('Say why this bill is cancelled (at least 5 characters).');
+  const bill = await M('VendorBill').findById(billId).select('number status').lean();
+  if (!bill) throw notFound('Vendor bill not found.');
+  const res = await M('VendorBill').updateOne({ _id: billId, status: 'DRAFT' }, { $set: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: String(reason).trim().slice(0, 500) } });
+  if (res.modifiedCount !== 1) throw conflict(`${bill.number} is ${String(bill.status).toLowerCase()} — only a draft bill can be cancelled; reverse a posted bill with a debit note.`);
+  await recordAudit({ action: 'CANCEL', module: 'accounts', entityType: 'VendorBill', entityId: billId, entityNumber: bill.number, actor, message: `Draft bill cancelled — ${reason}` });
+  return M('VendorBill').findById(billId).lean();
+}
+
+/** At posting, inside its transaction: re-match, then claim billed quantity on GRN and PO lines. */
+export async function claimBilledQty(bill, session) {
+  if (!bill.purchaseOrder) return;
+  const m = await matchBill(bill._id, session);
+  if (!['MATCHED', 'OVERRIDDEN'].includes(m.status)) {
+    throw conflict(`PO–GRN–invoice match failed: ${m.issues.map((i) => i.message).join(' ')}`, { code: 'MATCH_EXCEPTION', issues: m.issues });
+  }
+  const raw = await M('VendorBill').collection.findOne({ _id: bill._id }, { projection: { grnLinks: 1 }, session });
+  for (const l of raw?.grnLinks || []) {
+    const g = await M('Grn').findById(l.grn).select('lines').session(session).lean();
+    const gl = (g?.lines || []).find((x) => S(x._id) === S(l.grnLine));
+    const max = r3(Number(gl?.acceptedQty ?? gl?.receivedQty ?? 0) - Number(l.quantity));
+    const res = await M('Grn').updateOne({ _id: l.grn }, { $inc: { 'lines.$[g].billedQty': Number(l.quantity) } },
+      { session, arrayFilters: [{ 'g._id': l.grnLine, 'g.billedQty': { $lte: max + 1e-9 } }] });
+    if (res.modifiedCount !== 1) throw conflict('That received quantity was billed on another invoice a moment ago.', { code: 'ALREADY_BILLED' });
+    await M('PurchaseOrder').updateOne({ _id: bill.purchaseOrder }, { $inc: { 'lines.$[p].billedQty': Number(l.quantity) } }, { session, arrayFilters: [{ 'p._id': l.poLine }] });
+  }
+  const po = await M('PurchaseOrder').findById(bill.purchaseOrder).select('lines').session(session).lean();
+  const billed = (po.lines || []).every((l) => Number(l.billedQty || 0) >= Number(l.receivedQty || 0) - 0.0005 && Number(l.receivedQty || 0) >= Number(l.quantity || 0) - Number(l.cancelledQty || 0) - 0.0005);
+  const any = (po.lines || []).some((l) => Number(l.billedQty || 0) > 0);
+  await M('PurchaseOrder').updateOne({ _id: po._id }, { $set: { billingStatus: billed ? 'BILLED' : any ? 'PARTIAL' : 'NOT_BILLED' } }, { session });
+}
+
+/* -------------------------------------------------------------------------- *
+ * Supplier payments
+ * -------------------------------------------------------------------------- */
+
+/** Checks a payment's allocations against the bills as they stand. */
+export async function validatePayment({ supplier, amount, allocations = [], session = null }) {
+  const amt = r2(amount);
+  if (!(amt > 0)) throw badRequest('The amount must be more than zero.');
+  const list = (allocations || []).filter((a) => Number(a.amount) > 0).map((a) => ({ bill: S(a.bill), amount: r2(a.amount) }));
+  if (new Set(list.map((a) => a.bill)).size !== list.length) throw badRequest('A bill appears twice in the allocations.');
+  const allocated = r2(list.reduce((t, a) => t + a.amount, 0));
+  if (allocated > amt + 0.004) throw badRequest(`Allocations (₹${allocated}) are more than the payment (₹${amt}).`);
+  const bills = list.length ? await M('VendorBill').find({ _id: { $in: list.map((a) => a.bill) } }).select('number supplier status outstanding').session(session).lean() : [];
+  for (const a of list) {
+    const b = bills.find((x) => S(x._id) === a.bill);
+    if (!b) throw badRequest('An allocation names a bill that does not exist.');
+    if (S(b.supplier) !== S(supplier)) throw badRequest(`${b.number} is another supplier's bill.`);
+    if (b.status !== 'POSTED') throw conflict(`${b.number} is ${String(b.status).toLowerCase()} — pay only posted, unpaid bills.`);
+    if (a.amount > r2(b.outstanding) + 0.004) throw badRequest(`${b.number} has ₹${r2(b.outstanding)} outstanding; ₹${a.amount} was allocated.`);
+  }
+  return { amount: amt, allocations: list, allocated, onAccount: r2(amt - allocated) };
+}
+
+/** Inside the posting transaction: settle each bill only if it still owes the amount. */
+export async function applyPaymentAllocations(pay, session) {
+  for (const a of pay.allocations || []) {
+    const amt = r2(a.amount);
+    if (!(amt > 0)) continue;
+    const res = await M('VendorBill').updateOne(
+      { _id: a.bill, supplier: pay.supplier, status: 'POSTED', outstanding: { $gte: amt - 0.004 } },
+      { $inc: { amountPaid: amt, outstanding: -amt } }, { session },
+    );
+    if (res.modifiedCount !== 1) throw conflict('A bill on this payment no longer has that much outstanding (paid elsewhere?). Nothing was posted.', { code: 'OUTSTANDING_CHANGED' });
+    await M('VendorBill').updateOne({ _id: a.bill, outstanding: { $lte: 0.004 } }, { $set: { status: 'CLOSED', paidAt: new Date() } }, { session });
+  }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Supplier 360
+ * -------------------------------------------------------------------------- */
+
+export async function supplier360(id) {
+  if (!mongoose.isValidObjectId(S(id))) throw notFound('Supplier not found.');
+  const sup = await M('Supplier').findById(id).lean();
+  if (!sup) throw notFound('Supplier not found.');
+  const [items, pos, grns, bills, payments, closures, quotes] = await Promise.all([
+    (await import('./supplierItems.js')).supplierItemsOf(id),
+    M('PurchaseOrder').find({ supplier: id }).select('number date status receiptStatus billingStatus grandTotal manual materialRequests materialRequest lines.quantity lines.receivedQty lines.cancelledQty lines.billedQty lines.rate lines.taxRate lines.discountPct').sort({ date: -1 }).lean(),
+    M('Grn').find({ supplier: id }).select('number date status purchaseOrder gateEntryNumber lines.acceptedQty lines.rejectedQty lines.receivedQty lines.billedQty lines.rate').sort({ date: -1 }).limit(200).lean(),
+    M('VendorBill').find({ supplier: id }).select('number supplierBillNo date dueDate status grandTotal amountPaid outstanding purchaseOrder match.status').sort({ date: -1 }).lean(),
+    M('SupplierPayment').find({ supplier: id }).select('number date mode referenceNo amount status allocations').sort({ date: -1 }).lean(),
+    M('PoLineClosure') ? M('PoLineClosure').find({ supplier: id }).select('poNumber type qty rate reason at byName').sort({ at: -1 }).lean() : [],
+    M('SupplierQuotation') ? M('SupplierQuotation').find({ supplier: id }).select('number date status grandTotal rfq').sort({ date: -1 }).limit(50).lean() : [],
+  ]);
+  const live = pos.filter((p) => !['CANCELLED', 'REJECTED', 'DRAFT'].includes(p.status));
+  /* Commitment: what is still to come on issued POs, at PO value incl. tax. */
+  const commitment = r2(live.reduce((t, p) => t + (p.lines || []).reduce((u, l) => {
+    const open = Math.max(0, Number(l.quantity || 0) - Number(l.receivedQty || 0) - Number(l.cancelledQty || 0));
+    return u + open * Number(l.rate || 0) * (1 - Number(l.discountPct || 0) / 100) * (1 + Number(l.taxRate || 0) / 100);
+  }, 0), 0));
+  /* Received, not yet billed (GRNI), at receipt rate. */
+  const grni = r2(grns.filter((g) => g.status === 'POSTED').reduce((t, g) => t + (g.lines || []).reduce((u, l) => u + Math.max(0, Number(l.acceptedQty ?? l.receivedQty ?? 0) - Number(l.billedQty || 0)) * Number(l.rate || 0), 0), 0));
+  const postedBills = bills.filter((b) => ['POSTED', 'CLOSED'].includes(b.status));
+  const now = Date.now();
+  const unpaid = r2(postedBills.reduce((t, b) => t + Number(b.outstanding || 0), 0));
+  const overdue = r2(postedBills.filter((b) => b.dueDate && new Date(b.dueDate).getTime() < now).reduce((t, b) => t + Number(b.outstanding || 0), 0));
+  const paid = r2(payments.filter((p) => p.status === 'POSTED').reduce((t, p) => t + Number(p.amount || 0), 0));
+  const unallocated = r2(payments.filter((p) => p.status === 'POSTED').reduce((t, p) => t + Number(p.amount || 0) - (p.allocations || []).reduce((u, a) => u + Number(a.amount || 0), 0), 0));
+  const cancelledValue = r2(closures.reduce((t, c) => t + (c.type === 'REOPEN' ? -1 : 1) * Number(c.qty || 0) * Number(c.rate || 0), 0));
+  return {
+    supplier: sup,
+    position: {
+      openPoCommitment: commitment, receivedNotBilled: grni, unpaidBills: unpaid, overdueBills: overdue,
+      paymentsMade: paid, advancesUnallocated: unallocated, netPayable: r2(unpaid - unallocated), cancelledValue,
+      ledgerOutstanding: r2(sup.outstanding || 0),
+    },
+    items,
+    purchaseOrders: pos.map((p) => ({ _id: p._id, number: p.number, date: p.date, status: p.status, receiptStatus: p.receiptStatus, billingStatus: p.billingStatus, grandTotal: p.grandTotal,
+      linked: Boolean(p.materialRequest || (p.materialRequests || []).length), manual: Boolean(p.manual) || !(p.materialRequest || (p.materialRequests || []).length) })),
+    receipts: grns.map((g) => ({ _id: g._id, number: g.number, date: g.date, status: g.status, gateEntryNumber: g.gateEntryNumber,
+      accepted: r3((g.lines || []).reduce((t, l) => t + Number(l.acceptedQty ?? l.receivedQty ?? 0), 0)), rejected: r3((g.lines || []).reduce((t, l) => t + Number(l.rejectedQty || 0), 0)) })),
+    cancellations: closures,
+    bills, payments, quotations: quotes,
+  };
+}
+
+export default { requestCancelRemaining, decideCancelRequest, cancelRequests, gateEntryForGrn, grnFromGateEntry, billableReceipts, billFromReceipts, matchBill, overrideMatch, cancelBill, claimBilledQty, validatePayment, applyPaymentAllocations, supplier360 };

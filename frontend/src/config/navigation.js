@@ -273,6 +273,18 @@ export const NAV = [
         perm: "accounts.read",
       },
       {
+        to: "/accounts/supplier-payments",
+        label: "Supplier payments",
+        icon: Landmark,
+        perm: "accounts.read",
+      },
+      {
+        to: "/purchase/bills",
+        label: "Vendor bills",
+        icon: Receipt,
+        perm: "accounts.read",
+      },
+      {
         to: "/accounts/expenses",
         label: "Expenses",
         icon: Receipt,

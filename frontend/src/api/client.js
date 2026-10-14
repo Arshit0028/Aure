@@ -16,13 +16,19 @@ export function setTokens({ accessToken, refreshToken }) {
   if (accessToken) localStorage.setItem('ferp.access', accessToken);
   else localStorage.removeItem('ferp.access');
   if (refreshToken) localStorage.setItem('ferp.refresh', refreshToken);
+  /* The live channel reconnects with the new token (api/realtime.js). */
+  window.dispatchEvent(new CustomEvent('ferp:tokens'));
 }
+
+/** Current access token, for the live channel's handshake. */
+export const accessToken = () => store.accessToken;
 
 export function clearTokens() {
   store.accessToken = null;
   store.refreshToken = null;
   localStorage.removeItem('ferp.access');
   localStorage.removeItem('ferp.refresh');
+  window.dispatchEvent(new CustomEvent('ferp:tokens'));
   /* The next person on this browser starts in their own plants, not this person's pick. */
   setWorkingPlant(null);
 }
@@ -76,10 +82,18 @@ api.interceptors.response.use(
       }
     }
 
-    const payload = error.response?.data?.error;
+    /* A PDF / file request asks for a Blob, so its JSON error arrives as a Blob
+       too — read it, or the toast says only "Request failed with status code
+       500" and the server's actual reason is lost. */
+    let body = error.response?.data;
+    if (typeof Blob !== 'undefined' && body instanceof Blob && /json/i.test(body.type || '')) {
+      try { body = JSON.parse(await body.text()); } catch { /* keep the blob */ }
+    }
+    const payload = body?.error;
     const err = Object.assign(new Error(payload?.message || error.message || 'Request failed'), {
       code: payload?.code,
       details: payload?.details,
+      requestId: payload?.requestId,
       status
     });
 
@@ -90,7 +104,7 @@ api.interceptors.response.use(
     if (!axios.isCancel(error) && !original.silent && status !== 401) {
       notify.error(
         status >= 500 ? 'The server had a problem' : err.message,
-        status >= 500 ? err.message : undefined
+        status >= 500 ? `${err.message}${err.requestId ? ` (reference ${err.requestId})` : ''}` : undefined
       );
     }
 
@@ -116,7 +130,8 @@ export async function request(method, url, body, config = {}) {
   return { data: res.data?.data, meta: res.data?.meta };
 }
 
-export const get = (url, params) => request('get', url, undefined, { params });
+/* `config.silent` suppresses the error toast (used by background refreshes). */
+export const get = (url, params, config = {}) => request('get', url, undefined, { params, ...(config.silent ? { silent: true } : {}) });
 export const post = (url, body, config) => request('post', url, body, config);
 export const patch = (url, body) => request('patch', url, body);
 export const del = (url) => request('delete', url);
@@ -129,3 +144,17 @@ export async function upload(url, formData, onProgress) {
   notify.success('File uploaded');
   return { data: res.data?.data, meta: res.data?.meta };
 }
+
+/**
+ * The payload of an axios response from this API.
+ *
+ * The API answers `{ data, meta, error }`. A plain `r.data.data ?? r.data`
+ * falls back to the whole envelope when the payload is legitimately `null`
+ * ("no shipment yet") — the envelope is truthy, so the screen showed a phantom
+ * record (the "Dispatched · Invalid Date" card). This keeps `null` as `null`.
+ */
+export const unwrap = (r) => {
+  const body = r?.data;
+  if (body && typeof body === 'object' && !(body instanceof Blob) && 'data' in body && 'error' in body) return body.data;
+  return body;
+};

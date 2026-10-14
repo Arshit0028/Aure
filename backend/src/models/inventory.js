@@ -20,7 +20,10 @@ const ledgerSchema = makeSchema({
   referenceType: { type: String, required: true, index: true },
   referenceId: { type: Schema.Types.ObjectId, index: true },
   referenceNumber: String,
-  movementType: { type: String, enum: ['OPENING', 'RECEIPT', 'ISSUE', 'TRANSFER_IN', 'TRANSFER_OUT', 'ADJUSTMENT', 'PRODUCTION_CONSUME', 'PRODUCTION_OUTPUT', 'SCRAP', 'RETURN_IN', 'RETURN_OUT', 'SALES_DELIVERY'], required: true },
+  movementType: { type: String, enum: ['OPENING', 'RECEIPT', 'ISSUE', 'TRANSFER_IN', 'TRANSFER_OUT', 'ADJUSTMENT', 'PRODUCTION_CONSUME', 'PRODUCTION_OUTPUT', 'SCRAP', 'RETURN_IN', 'RETURN_OUT', 'SALES_DELIVERY',
+    /* Posted by store issues (storeIssueService) but missing here, so every MRO issue and RGP/NRGP
+       gate pass failed validation and never moved stock. Additive: no existing row changes. */
+    'MRO_ISSUE', 'GATE_PASS_OUT', 'GATE_PASS_IN'], required: true },
   postedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   postedAt: { type: Date, default: Date.now, index: true },
   remarks: String

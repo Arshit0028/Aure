@@ -14,6 +14,7 @@ import {
   PencilRuler,
   PackageSearch,
   ArrowRight,
+  Calculator,
 } from "lucide-react";
 import { useResource } from "../api/hooks.js";
 import { post } from "../api/client.js";
@@ -38,6 +39,7 @@ import "../styles/costing.css";
 import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
+import PrintButton from "../components/PrintButton.jsx";
 
 export default function WorkOrderDetail() {
   const { id } = useParams();
@@ -70,7 +72,7 @@ export default function WorkOrderDetail() {
     "/production/entries",
     { workOrder: id, limit: 50 },
   );
-  const { data: warehouses } = useResource("/admin/warehouses", { limit: 50 });
+  const { data: warehouses } = useResource("/masters/warehouses", { limit: 50 });
   const { data: files, reload: reloadFiles } = useResource("/files", {
     entityType: "WorkOrder",
     entityId: id,
@@ -233,6 +235,7 @@ export default function WorkOrderDetail() {
           <>
             <StatusPill value={wo.priority} />
             <StatusPill value={wo.status} />
+            <PrintButton path={`work-orders/${wo._id}`} />
             {wo.status === "DRAFT" && can("production.create") && (
               <button
                 className="btn btn-signal"
@@ -559,16 +562,15 @@ export default function WorkOrderDetail() {
             onChanged={reload}
           />
 
+          {/*
+            Costing lives on its own page now (estimated vs actual material,
+            labour and overhead, variance, attachments, history). The work order
+            keeps only the headline and the way in.
+          */}
           <Panel title="Costing">
             <dl className="kv">
-              <dt>Material</dt>
-              <dd className="cell-num">{fmtMoney(wo.materialCost)}</dd>
-              <dt>Operations</dt>
-              <dd className="cell-num">{fmtMoney(wo.operationCost)}</dd>
-              <dt>Total</dt>
-              <dd className="cell-num">
-                <strong>{fmtMoney(wo.totalCost)}</strong>
-              </dd>
+              <dt>Estimated total</dt>
+              <dd className="cell-num"><strong>{fmtMoney(wo.totalCost)}</strong></dd>
               <dt>Planned start</dt>
               <dd>{fmtDate(wo.plannedStart)}</dd>
               <dt>Planned end</dt>
@@ -576,6 +578,11 @@ export default function WorkOrderDetail() {
               <dt>Actual start</dt>
               <dd>{fmtDate(wo.actualStart)}</dd>
             </dl>
+            {can("costing.read", "purchase.read", "accounts.read", "profit.read") && (
+              <Link className="btn btn--primary btn--sm" style={{ marginTop: 10 }} to={`/production/work-orders/${id}/costing`}>
+                <Calculator size={14} aria-hidden="true" /> View WO Costing
+              </Link>
+            )}
           </Panel>
 
           <Panel title="Attachments">

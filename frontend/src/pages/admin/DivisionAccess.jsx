@@ -12,7 +12,7 @@ import { PageHeader, Panel } from "../../components/primitives.jsx";
  * Every change needs a reason; the server allows changes by management or
  * administrators only, never to oneself, and logs each one.
  */
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 const ask = (what) => { const r = window.prompt(`${what}\n\nReason (kept in the audit log):`); return r && r.trim().length >= 5 ? r.trim() : null; };

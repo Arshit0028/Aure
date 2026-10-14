@@ -80,7 +80,7 @@ const SHARED = new Set([
   /* plant structure */
   'Plant',
   /* masters used by every plant */
-  'Item', 'Product', 'ItemCategory', 'Category', 'ProductCategory', 'Uom', 'UOM', 'UnitOfMeasure',
+  'Item', 'Product', 'ItemCategory', 'Category', 'ProductCategory', 'MaterialGroup', 'Uom', 'UOM', 'UnitOfMeasure',
   'Customer', 'Supplier', 'Vendor', 'Contact', 'Account', 'ChartOfAccount', 'TaxRate', 'TaxCode', 'HsnCode', 'Currency',
   'Bom', 'BOM', 'BillOfMaterial', 'BomRevision', 'DesignPackage', 'DesignRevision', 'Routing',
   'ApprovalPolicy', 'InspectionPlan',
@@ -92,7 +92,7 @@ const SHARED = new Set([
   'CompanyProfile', 'SalesCompanyProfile', 'DocumentSettings', 'BrandAsset',
   'TermsTemplate', 'SalesTermsTemplate', 'DocumentTermsTemplate', 'Setting', 'Settings', 'AppSetting',
   /* addressed to a recipient already; filtering by plant would hide a person's own mail */
-  'Notification', 'EmailLog', 'EmailTemplate',
+  'Notification', 'SalesNotification', 'EmailLog', 'EmailTemplate',
   /* sequencing and infrastructure */
   'NumberSeries', 'Counter', 'IdempotencyKey', 'Migration', 'Lock', 'Job',
 ]);

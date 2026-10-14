@@ -27,6 +27,7 @@ import installSalesV2 from "./salesV2.install.js";
 import { installDocumentCentre } from "./modules/billing/install.js";
 import { installShopfloor } from "./modules/shopfloor/install.js";
 import plantAccessRouter from "./modules/plantAccess/routes.js";
+import woCostingRouter from "./modules/woCosting/routes.js";
 import salesInvoicesRouter from "./modules/salesInvoices/routes.js";
 import quotationAnnexuresRouter from "./modules/quotationAnnexures/routes.js";
 import { installSalesLifecycle } from "./modules/salesLifecycle/install.js";
@@ -288,6 +289,9 @@ export function createApp() {
      before the existing completion handler.
   */
   installShopfloor(app);
+
+  /* Work-order cost: purchase states material rates, costing the other costs (/api/wo-costing). */
+  app.use("/api/wo-costing", woCostingRouter);
 
   /* Plant access — which plants each user may see (Setup › Access). */
   app.use("/api/plant-access", plantAccessRouter);

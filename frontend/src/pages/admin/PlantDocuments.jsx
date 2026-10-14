@@ -37,7 +37,7 @@ const TABS = [
   { key: "quotation", label: "Quotation pages", icon: ScrollText },
 ];
 
-const unwrap = (r) => r?.data?.data ?? r?.data;
+import { unwrap } from "../../api/client.js";
 const errorText = (err) => {
   const body = err?.response?.data || {};
   return body.error?.message || body.message || err?.message || "Could not save.";

@@ -28,7 +28,7 @@ export function installAccessControl(app, { authenticate, requirePermission }) {
   r.get('/plants', read, run(async (req, res) => send(res, await plants.overview())));
   r.post('/plants/strict', write, json, run(async (req, res) => send(res, await plants.setStrict({ on: Boolean(req.body?.on), reason: req.body?.reason, actor: req.user }))));
   r.use((e, req, res, next) => { // eslint-disable-line no-unused-vars
-    const status = Number(e.status || e.statusCode) || 500;
+    const status = Number(e.status || e.statusCode) || (/^(CastError|BSONError)$/.test(e.name) ? 400 : 500);
     if (status >= 500 && !e.expose) console.error('[access]', req.originalUrl, e);
     res.status(status).json({ data: null, meta: null, error: { message: status < 500 || e.expose ? e.message : 'Something went wrong.', code: e.code || 'ERROR', ...(e.details ? { details: e.details } : {}) } });
   });

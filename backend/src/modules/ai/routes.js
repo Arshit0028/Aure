@@ -9,7 +9,7 @@ import { aiLimiter } from '../../middleware/rateLimit.js';
 import { upload } from '../../middleware/upload.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { badRequest } from '../../utils/errors.js';
-import { askAssistant, extractDocument, proposeBom, analyseProductionRisk, comparePurchaseOptions, explainAccounts, aiEnabled } from '../../services/aiService.js';
+import { runCopilot, extractDocument, proposeBom, analyseProductionRisk, comparePurchaseOptions, explainAccounts, aiEnabled } from '../../services/aiService.js';
 import { recordAudit } from '../../services/audit.js';
 
 const router = Router();
@@ -32,58 +32,25 @@ router.get('/status', requirePermission('ai.read'), asyncHandler(async (req, res
   note: aiEnabled() ? null : 'Set OPENAI_API_KEY on the server to enable model-backed answers. Endpoints still respond using ERP context.'
 })));
 
+import { buildContext } from '../../services/copilotTools.js';
+
 /**
- * Builds the ERP context the assistant is allowed to see.
- * Scoped by the caller's permissions — the model never receives data the user
- * could not read through the normal API.
+ * Copilot over company data. The model answers by calling read-only tools
+ * (services/copilotTools.js) under the caller's own permissions and plant
+ * scope — it can show only what this user could open, and changes nothing.
+ * Every question is audited with the look-ups it made.
  */
-async function buildContext(user, topics = []) {
-  const can = (p) => user.permissionSet.has(p);
-  const ctx = { generatedAt: new Date().toISOString() };
-  const want = (t) => !topics.length || topics.includes(t);
-
-  if (can('inventory.read') && want('stock')) {
-    const balances = await StockBalance.find({ quantity: { $gt: 0 } }).populate('item', 'sku name reorderLevel').populate('warehouse', 'code').limit(200).lean();
-    ctx.stock = balances.map((b) => ({ sku: b.item?.sku, name: b.item?.name, warehouse: b.warehouse?.code, qty: b.quantity, reserved: b.reserved, reorderLevel: b.item?.reorderLevel }));
-    ctx.lowStock = ctx.stock.filter((s) => s.reorderLevel > 0 && s.qty <= s.reorderLevel);
-  }
-  if (can('sales.read') && want('sales')) {
-    ctx.openSalesOrders = await SalesOrder.find({ status: { $in: ['APPROVED', 'PARTIAL', 'PENDING_APPROVAL'] } })
-      .populate('customer', 'name').select('number date promisedDate grandTotal status deliveryStatus').limit(100).lean();
-  }
-  if (can('purchase.read') && want('purchase')) {
-    ctx.openPurchaseOrders = await PurchaseOrder.find({ status: { $in: ['APPROVED', 'PARTIAL', 'PENDING_APPROVAL'] } })
-      .populate('supplier', 'name').select('number date expectedDate grandTotal status receiptStatus').limit(100).lean();
-  }
-  if (can('production.read') && want('production')) {
-    ctx.workOrders = await WorkOrder.find({ status: { $in: ['RELEASED', 'PARTIAL', 'IN_PROGRESS', 'APPROVED'] } })
-      .populate('item', 'sku name').select('number quantity producedQty scrapQty plannedEnd status priority').limit(100).lean();
-    ctx.overdueOperations = ctx.workOrders.filter((w) => w.plannedEnd && dayjs(w.plannedEnd).isBefore(dayjs()) && w.producedQty < w.quantity);
-  }
-  if (can('approvals.read') && want('approvals')) {
-    ctx.pendingApprovals = await ApprovalRequest.find({ status: 'PENDING' }).select('module entityType entityNumber currentStep createdAt amount').limit(100).lean();
-  }
-  if (can('accounts.read') && want('accounts')) {
-    ctx.overdueReceivables = await SalesInvoice.find({ outstanding: { $gt: 0 }, dueDate: { $lt: new Date() } }).populate('customer', 'name').select('number dueDate outstanding').limit(100).lean();
-    ctx.overduePayables = await VendorBill.find({ outstanding: { $gt: 0 }, dueDate: { $lt: new Date() } }).populate('supplier', 'name').select('number dueDate outstanding').limit(100).lean();
-  }
-  if (can('maintenance.read') && want('machines')) {
-    ctx.machinesDown = await Machine.find({ status: { $in: ['BREAKDOWN', 'MAINTENANCE'] } }).select('code name status').lean();
-  }
-  if (can('quality.read') && want('quality')) {
-    ctx.qcRejections = await Inspection.find({ verdict: { $in: ['FAIL', 'PARTIAL'] }, createdAt: { $gte: dayjs().subtract(30, 'day').toDate() } })
-      .select('number stage verdict rejectedQty referenceNumber').limit(50).lean();
-  }
-  return ctx;
-}
-
 router.post('/ask', requirePermission('ai.read'), asyncHandler(async (req, res) => {
-  const { question, topics } = req.body;
+  const question = String(req.body?.question || '').trim();
   if (!question) throw badRequest('Ask a question first');
-  const context = await buildContext(req.user, topics || []);
-  const result = await askAssistant({ question, context, user: req.user });
-  await recordAudit({ action: 'UPDATE', module: 'ai', entityType: 'AIQuery', actor: req.user, message: question.slice(0, 200) });
-  ok(res, result, { contextKeys: Object.keys(context), mode: result.offline ? 'offline' : 'live' });
+  if (question.length > 2000) throw badRequest('Keep the question under 2000 characters');
+  const history = Array.isArray(req.body?.history) ? req.body.history.slice(-6) : [];
+  const result = await runCopilot({ question, user: req.user, history });
+  await recordAudit({
+    action: 'UPDATE', module: 'ai', entityType: 'AIQuery', actor: req.user, ip: req.ip, requestId: req.id,
+    message: `${question.slice(0, 200)}${result.tools?.length ? ` · looked up: ${result.tools.map((t) => `${t.tool}(${Object.values(t.args || {}).join(', ').slice(0, 60)})`).join('; ')}` : ''}`,
+  });
+  ok(res, result, { mode: result.offline ? 'offline' : 'live', tools: result.tools || [] });
 }));
 
 /**

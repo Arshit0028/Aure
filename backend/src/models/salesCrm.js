@@ -445,6 +445,12 @@ const notificationSchema = new Schema({
   title: { type: String, required: true },
   body: String,
   severity: { type: String, enum: ['INFO', 'SUCCESS', 'WARNING', 'CRITICAL'], default: 'INFO' },
+  /* How urgently to act. Derived from severity unless the event says otherwise. */
+  priority: { type: String, enum: ['LOW', 'NORMAL', 'HIGH', 'URGENT'], default: 'NORMAL' },
+  /* Same event about the same record while still unread = one row, counted. */
+  dedupeKey: String,
+  repeatCount: { type: Number, default: 1 },
+  lastOccurredAt: Date,
   entityType: String,
   entityId: Schema.Types.ObjectId,
   entityNumber: String,
@@ -457,6 +463,10 @@ const notificationSchema = new Schema({
 }, { timestamps: true });
 
 notificationSchema.index({ recipient: 1, isRead: 1, createdAt: -1 });
+/* At most one UNREAD row per person per event-and-record. Read rows leave the
+   index, so the same event later notifies again. Rows written before this
+   change have no dedupeKey and are not indexed. */
+notificationSchema.index({ recipient: 1, dedupeKey: 1 }, { unique: true, partialFilterExpression: { isRead: false, dedupeKey: { $type: 'string' } }, name: 'one_unread_per_event' });
 
 /* ------------------------------------------------------------------ *
  * Exports — guarded so hot reload does not recompile models

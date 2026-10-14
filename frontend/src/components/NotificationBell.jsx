@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "framer-motion";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useNavigate } from "react-router-dom";
 import { Bell, Check, CircleAlert, CircleCheck, Info, TriangleAlert } from "lucide-react";
 import { get, post } from "../api/client.js";
+import { onRealtime, onRealtimeStatus, realtimeStatus } from "../api/realtime.js";
 
 /**
  * One bell for the whole plant.
@@ -21,13 +23,13 @@ import { get, post } from "../api/client.js";
  * items to find the quality failure. Grouping by module lets someone check the
  * desk they are currently standing at.
  *
- * ── Polling, not sockets ──────────────────────────────────────────────────
+ * ── Live first, polling as the safety net ─────────────────────────────────
  *
- * Sixty seconds, paused when the tab is hidden. A websocket would be the
- * sophisticated answer and would mean a connection to keep alive, reconnect
- * logic, and a second delivery path to debug when somebody does not get told.
- * For notifications that are minutes-relevant rather than seconds-relevant, one
- * cheap request a minute is the honest trade.
+ * New notifications arrive over the live channel (api/realtime.js) the moment
+ * they are written. Rows are keyed by id, so a repeat of the same event (the
+ * server folds it into one row with a count) replaces the row instead of
+ * adding a duplicate. While the channel is down the bell polls every minute,
+ * as it always did, and re-reads once when the channel comes back.
  */
 
 const SEVERITY = {
@@ -49,6 +51,18 @@ const MODULE_LABEL = {
 };
 
 const POLL_MS = 60_000;
+const LIVE_POLL_MS = 5 * 60_000; // with a live channel, just a slow safety net
+
+const PRIORITY = {
+  URGENT: { label: "Urgent", cls: "is-urgent" },
+  HIGH: { label: "High", cls: "is-high" },
+};
+
+/** Newest first, one row per id. */
+function mergeRow(rows, row) {
+  const rest = rows.filter((r) => r._id !== row._id);
+  return [row, ...rest].sort((a, b) => new Date(b.lastOccurredAt || b.createdAt) - new Date(a.lastOccurredAt || a.createdAt)).slice(0, 60);
+}
 
 function when(date) {
   const diff = Date.now() - new Date(date).getTime();
@@ -99,18 +113,41 @@ export default function NotificationBell() {
 
   /* Paused while the tab is hidden: a backgrounded tab polling all afternoon is
      load nobody asked for, and the count is refreshed on focus anyway. */
+  const [live, setLive] = useState(realtimeStatus() === "live");
+  useEffect(() => onRealtimeStatus((st) => setLive(st === "live")), []);
+
+  /* Live delivery: a new or repeated notification, and count changes from other tabs. */
+  useEffect(() => {
+    if (!user) return undefined;
+    const offNew = onRealtime("notification:new", (row) => {
+      /* /auth/me returns `id` (not `_id`). The server only sends a person their own rows; this is a second check. */
+      if (!row?._id || String(row.recipient) !== String(user.id || user._id)) return;
+      setData((d) => {
+        const known = d.rows.find((r) => r._id === row._id);
+        const unread = known ? d.unread : d.unread + (row.isRead ? 0 : 1);
+        const byModule = known || row.isRead ? d.byModule : { ...d.byModule, [row.module || "other"]: (d.byModule?.[row.module || "other"] || 0) + 1 };
+        return { rows: mergeRow(d.rows, row), unread, byModule };
+      });
+    });
+    const offCount = onRealtime("notification:count", ({ unread, read } = {}) => {
+      if (read) load(); else if (Number.isFinite(unread)) setData((d) => ({ ...d, unread }));
+    });
+    const offResync = onRealtime("realtime:resync", load);
+    return () => { offNew(); offCount(); offResync(); };
+  }, [user, load]);
+
   useEffect(() => {
     if (!user) return undefined;
     let timer = null;
     const tick = () => { if (!document.hidden) load(); };
-    const start = () => { timer = setInterval(tick, POLL_MS); };
+    const start = () => { timer = setInterval(tick, live ? LIVE_POLL_MS : POLL_MS); };
     const stop = () => { if (timer) clearInterval(timer); timer = null; };
 
     start();
     const onVisible = () => { if (document.hidden) stop(); else { load(); start(); } };
     document.addEventListener("visibilitychange", onVisible);
     return () => { stop(); document.removeEventListener("visibilitychange", onVisible); };
-  }, [load, user]);
+  }, [load, user, live]);
 
   useEffect(() => {
     if (!open) return;
@@ -135,12 +172,12 @@ export default function NotificationBell() {
   );
 
   const markAll = async () => {
-    await post("/notifications/read", {});
+    await post("/notifications/read", {}, { silent: true });
     load();
   };
 
   const openItem = async (row) => {
-    if (!row.isRead) await post("/notifications/read", { ids: [row._id] });
+    if (!row.isRead) await post("/notifications/read", { ids: [row._id] }, { silent: true });
     setOpen(false);
     if (row.link) navigate(row.link);
     load();
@@ -161,7 +198,8 @@ export default function NotificationBell() {
       </button>
 
       {open && (
-        <div className="bell__panel" role="dialog" aria-label="Notifications">
+        <motion.div className="bell__panel" role="dialog" aria-label="Notifications"
+          initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}>
           <header className="bell__head">
             <strong>Notifications</strong>
             {data.unread > 0 && (
@@ -170,6 +208,11 @@ export default function NotificationBell() {
               </button>
             )}
           </header>
+          <div className="bell__status">
+            <span className={`bell__dot${live ? " is-live" : ""}`} aria-hidden="true" />
+            {live ? "Live" : "Updating every minute"}
+            {data.unread > 0 && <span className="bell__unread">{data.unread} unread</span>}
+          </div>
 
           {modules.length > 1 && (
             <div className="bell__filters">
@@ -212,17 +255,24 @@ export default function NotificationBell() {
                 >
                   <Icon size={15} className="bell__icon" aria-hidden="true" />
                   <span className="bell__body">
-                    <span className="bell__title">{row.title}</span>
+                    <span className="bell__title">
+                      {PRIORITY[row.priority] && <span className={`bell__prio ${PRIORITY[row.priority].cls}`}>{PRIORITY[row.priority].label}</span>}
+                      {row.title}
+                      {row.repeatCount > 1 && <span className="bell__repeat" title="The same event happened again before you read it">×{row.repeatCount}</span>}
+                    </span>
                     {row.body && <span className="bell__text">{row.body}</span>}
                     <span className="bell__meta">
-                      {MODULE_LABEL[row.module] || row.module} · {when(row.createdAt)}
+                      {MODULE_LABEL[row.module] || row.module} · <time dateTime={row.lastOccurredAt || row.createdAt} title={new Date(row.lastOccurredAt || row.createdAt).toLocaleString("en-IN")}>{when(row.lastOccurredAt || row.createdAt)}</time>
                     </span>
                   </span>
                 </button>
               );
             })}
           </div>
-        </div>
+          <button className="bell__all" onClick={() => { setOpen(false); navigate("/notifications"); }}>
+            See all notifications
+          </button>
+        </motion.div>
       )}
     </div>
   );

@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { useProcurementDesk } from "./procurementDesk.js";
 import { useParams, Link, useNavigate } from "react-router-dom";
-import { Send, Check, X, Mail, FileText, Scale } from "lucide-react";
+import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import {
   submitRequisition,
@@ -24,8 +25,10 @@ import {
   fmtMoney,
 } from "../../components/primitives.jsx";
 import { ApprovalPanel } from "../../components/ApprovalPanel.jsx";
+import "../../styles/procurement.css";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
+import PrintButton from "../../components/PrintButton.jsx";
 
 /**
  * The buyer's screen.
@@ -46,7 +49,6 @@ export default function RequisitionDetail() {
   const { id } = useParams();
   const {
     data: mr,
-    loading,
     reload,
   } = useResource(`/workflow/requisitions/${id}`);
   const { data: suppliers } = useResource(
@@ -76,16 +78,23 @@ export default function RequisitionDetail() {
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();
+  const { desk, rfqBase, readOnly } = useProcurementDesk();
 
-  if (loading || !mr) return <Skeleton height={340} />;
+  if (!mr) return <Skeleton height={340} />;
 
-  const maySubmit = can("purchase.create", "inventory.update", "admin.update");
-  const mayDecide = can(
+  /* Store submits its own PR; Purchase approves it and buys against it (RFQ / PO);
+     Plant flow only looks. The server enforces the same split. */
+  const maySubmit = desk === "store" && can("inventory.create", "inventory.update", "admin.update");
+  /* The purchase desk accepts, returns or rejects the store's PR (server: purchase.approve | purchase.update). */
+  const mayDecide = desk === "purchase" && can(
     "purchase.approve",
-    "approvals.approve",
+    "purchase.update",
     "admin.update",
   );
-  const mayBuy = can("purchase.create", "purchase.update", "admin.update");
+  const pricing = mr.pricing || null;
+  const priceOf = (lineId) => pricing?.lines?.find((p) => String(p.line) === String(lineId));
+  const deskReview = !mr.approval?.requestId && mr.review?.state;
+  const mayBuy = desk === "purchase" && can("purchase.create", "purchase.update", "admin.update");
 
   const approved = mr.status === "APPROVED";
   const isDraft = ["DRAFT", "REJECTED"].includes(mr.status);
@@ -108,12 +117,10 @@ export default function RequisitionDetail() {
 
   const decide = () =>
     run(
-      () => decideRequisition(id, { action: decideOpen, comment }),
+      () => decideRequisition(id, { action: decideOpen.toUpperCase(), comment }),
       () => {
         toast.success(
-          decideOpen === "approve"
-            ? "Requisition approved"
-            : "Requisition rejected",
+          { accept: "Requisition accepted — open for RFQ and PO", reject: "Requisition rejected", return: "Returned to the store for changes" }[decideOpen],
         );
         setDecideOpen(null);
         setComment("");
@@ -130,7 +137,7 @@ export default function RequisitionDetail() {
         }),
       ({ data }) => {
         setRfqOpen(false);
-        navigate(`/workflow/rfqs/${data._id}/comparison`);
+        navigate(`${rfqBase}/${data._id}/comparison`);
       },
     );
 
@@ -171,6 +178,7 @@ export default function RequisitionDetail() {
         actions={
           <>
             <StatusPill value={mr.status} />
+            <PrintButton path={`requisitions/${id}`} />
             {isDraft && maySubmit && (
               <button
                 className="btn btn-signal"
@@ -189,10 +197,16 @@ export default function RequisitionDetail() {
                   <X size={14} /> Reject
                 </button>
                 <button
-                  className="btn btn-signal"
-                  onClick={() => setDecideOpen("approve")}
+                  className="btn btn-ghost"
+                  onClick={() => setDecideOpen("return")}
                 >
-                  <Check size={14} /> Approve
+                  <Undo2 size={14} /> Return
+                </button>
+                <button
+                  className="btn btn-signal"
+                  onClick={() => setDecideOpen("accept")}
+                >
+                  <Check size={14} /> Accept
                 </button>
               </>
             )}
@@ -210,6 +224,9 @@ export default function RequisitionDetail() {
                 >
                   <FileText size={14} /> Purchase order
                 </button>
+                <Link className="btn btn-ghost" to={`/purchase/orders/new?pr=${id}`}>
+                  <Layers size={14} /> Consolidate with other PRs
+                </Link>
               </>
             )}
           </>
@@ -218,18 +235,23 @@ export default function RequisitionDetail() {
 
       {mr.status === "PENDING_APPROVAL" && (
         <div className="banner tone-warn" style={{ marginBottom: 14 }}>
-          Waiting on approval. Purchasing cannot commit against this requisition
-          until it clears — not by enquiry, and not by order.
+          {deskReview
+            ? "Waiting on the purchase desk to accept, return or reject it. Nothing is ordered until it is accepted."
+            : "Waiting on approval. Purchasing cannot commit against this requisition until it clears — not by enquiry, and not by order."}
+        </div>
+      )}
+      {mr.review?.state === "RETURNED" && isDraft && (
+        <div className="banner tone-warn" role="status" style={{ marginBottom: 14 }}>
+          Returned by {mr.review.byName || "the purchase desk"}{mr.review.at ? ` on ${fmtDate(mr.review.at)}` : ""}: <b>{mr.review.comment}</b>. Change the requisition and send it again.
+        </div>
+      )}
+      {mr.review?.state === "REJECTED" && (
+        <div className="banner tone-alert" role="status" style={{ marginBottom: 14 }}>
+          Rejected by {mr.review.byName || "the purchase desk"}: <b>{mr.review.comment}</b>
         </div>
       )}
 
-      <div
-        className="grid"
-        style={{
-          gridTemplateColumns: "minmax(0, 2fr) minmax(320px, 1fr)",
-          alignItems: "start",
-        }}
-      >
+      <div className="pc-grid">
         <div className="stack">
           <Panel title="Requested material" padded={false}>
             <div className="table-wrap">
@@ -241,7 +263,8 @@ export default function RequisitionDetail() {
                     <th className="right">Free stock</th>
                     <th className="right">Requested</th>
                     <th className="right">Ordered</th>
-                    <th className="right">Est. value</th>
+                    <th className="right">Est. rate / value</th>
+                    <th className="right">Actual (PO)</th>
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -269,7 +292,31 @@ export default function RequisitionDetail() {
                         {fmtNum(l.orderedQty || 0)}
                       </td>
                       <td className="right cell-num">
-                        {fmtMoney((l.quantity || 0) * (l.estimatedRate || 0))}
+                        {l.estimatedRate > 0 ? (
+                          <>
+                            {fmtMoney(l.estimatedRate)}
+                            <div className="muted" style={{ fontSize: 12 }}>{fmtMoney((l.quantity || 0) * (l.estimatedRate || 0))}</div>
+                          </>
+                        ) : (
+                          <span className="muted" title="No purchase price, moving average or standard cost on the Item Master yet">no price history</span>
+                        )}
+                      </td>
+                      <td className="right cell-num">
+                        {priceOf(l._id)?.actualRate != null ? (
+                          <>
+                            {fmtMoney(priceOf(l._id).actualRate)}
+                            <div className="muted" style={{ fontSize: 12 }} title={priceOf(l._id).orders.map((o) => `${o.number} · ${o.supplier} · ${o.quantity} @ ${o.rate}`).join("\n")}>
+                              {fmtMoney(priceOf(l._id).actualValue)}
+                              {priceOf(l._id).variance ? (
+                                <span className={priceOf(l._id).variance > 0 ? "pr-var pr-var--up" : "pr-var pr-var--down"}>
+                                  {" "}{priceOf(l._id).variance > 0 ? "+" : ""}{fmtMoney(priceOf(l._id).variance)}
+                                </span>
+                              ) : null}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
                       </td>
                       <td>
                         <span
@@ -297,6 +344,12 @@ export default function RequisitionDetail() {
                 <dd className="cell-num">
                   <strong>{fmtMoney(mr.estimatedValue)}</strong>
                 </dd>
+                {pricing?.actualValue > 0 && (
+                  <>
+                    <dt>Ordered at (actual)</dt>
+                    <dd className="cell-num">{fmtMoney(pricing.actualValue)}</dd>
+                  </>
+                )}
               </dl>
             </div>
           </Panel>
@@ -336,7 +389,7 @@ export default function RequisitionDetail() {
                       <td className="right">
                         <Link
                           className="btn btn-sm btn-ghost"
-                          to={`/workflow/rfqs/${r._id}/comparison`}
+                          to={`${rfqBase}/${r._id}/comparison`}
                         >
                           <Scale size={13} /> Comparison
                         </Link>
@@ -390,12 +443,25 @@ export default function RequisitionDetail() {
         </div>
 
         <div className="stack">
-          <Panel title="Approval">
-            <ApprovalPanel
-              requestId={mr.approval?.requestId}
-              decisionUrl={`/workflow/requisitions/${id}/decision`}
-              onDecided={reload}
-            />
+          <Panel title={deskReview ? "Purchase desk review" : "Approval"}>
+            {deskReview ? (
+              <dl className="kv">
+                <dt>State</dt>
+                <dd><StatusPill value={mr.review.state} /></dd>
+                <dt>By</dt>
+                <dd>{mr.review.byName || (mr.review.state === "PENDING" ? "waiting on purchase" : "—")}</dd>
+                <dt>When</dt>
+                <dd>{mr.review.at ? fmtDate(mr.review.at) : "—"}</dd>
+                {mr.review.comment && (<><dt>Comment</dt><dd>{mr.review.comment}</dd></>)}
+              </dl>
+            ) : (
+              <ApprovalPanel
+                requestId={mr.approval?.requestId}
+                decisionUrl={`/workflow/requisitions/${id}/decision`}
+                readOnly={readOnly || desk === "store"}
+                onDecided={reload}
+              />
+            )}
           </Panel>
 
           <Panel title="Where this came from">
@@ -456,22 +522,18 @@ export default function RequisitionDetail() {
       <Modal
         open={Boolean(decideOpen)}
         onClose={() => setDecideOpen(null)}
-        title={
-          decideOpen === "approve"
-            ? "Approve this requisition"
-            : "Reject this requisition"
-        }
+        title={{ accept: "Accept this requisition", reject: "Reject this requisition", return: "Return to the store" }[decideOpen] || ""}
         footer={
           <>
             <button className="btn" onClick={() => setDecideOpen(null)}>
               Cancel
             </button>
             <button
-              className={`btn ${decideOpen === "approve" ? "btn-signal" : "btn-danger"}`}
-              disabled={busy || (decideOpen === "reject" && !comment.trim())}
+              className={`btn ${decideOpen === "accept" ? "btn-signal" : decideOpen === "return" ? "btn-ghost" : "btn-danger"}`}
+              disabled={busy || (decideOpen !== "accept" && comment.trim().length < 5)}
               onClick={decide}
             >
-              {decideOpen === "approve" ? "Approve" : "Reject"}
+              {{ accept: "Accept", reject: "Reject", return: "Return to store" }[decideOpen]}
             </button>
           </>
         }
@@ -479,9 +541,11 @@ export default function RequisitionDetail() {
         <Field
           label="Comment"
           hint={
-            decideOpen === "reject"
-              ? "Required. The store needs to know what to change before resubmitting."
-              : "Optional."
+            decideOpen === "accept"
+              ? "Optional."
+              : decideOpen === "return"
+                ? "Required (at least 5 characters). The PR goes back to the store as a draft with this note."
+                : "Required (at least 5 characters). A rejected PR is closed; the store raises a new one if still needed."
           }
         >
           <TextArea
@@ -545,6 +609,7 @@ export default function RequisitionDetail() {
                 )}
                 <div className="muted" style={{ fontSize: 12 }}>
                   {s.code}
+                  {s.totalItems ? ` · covers ${s.coversCount} of ${s.totalItems} item${s.totalItems === 1 ? "" : "s"}` : ""}
                   {s.rating ? ` · rated ${s.rating}/5` : ""}
                   {s.onTimeDeliveryPct
                     ? ` · ${s.onTimeDeliveryPct}% on time`
@@ -554,7 +619,11 @@ export default function RequisitionDetail() {
             </button>
           ))}
           {(suppliers || []).length === 0 && (
-            <p className="hint">No active suppliers on the master.</p>
+            <p className="hint">
+              No approved supplier is mapped to these items. Map suppliers to
+              the items on the supplier's page (Purchase › Suppliers) first —
+              enquiries go only to approved suppliers.
+            </p>
           )}
         </div>
 

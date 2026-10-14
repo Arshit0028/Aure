@@ -35,6 +35,7 @@ const DEFAULTS = {
   BreakdownTicket: "BD",
   Shipment: "SHP",
   DesignPackage: "DSG",
+  StoreRequisition: "SMR",
 };
 
 function resetKey(policy, date) {

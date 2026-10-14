@@ -240,6 +240,14 @@ export async function buildAttachment(entityType, doc) {
       };
     }
 
+    /* The same renderer as the printed copy (pdf/internalDocuments.js), so the
+       emailed and downloaded documents are identical. */
+    const internal = await import("../pdf/internalDocuments.js");
+    if (internal.SPECS[entityType]) {
+      const { buffer, filename } = await internal.renderInternal(entityType, id);
+      return { filename, content: buffer, contentType: "application/pdf" };
+    }
+
     const build = SPECS[entityType];
     if (!build) return null;
     const spec = await build(id);

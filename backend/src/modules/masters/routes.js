@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+import { nextItemCode, previewItemCode } from '../../services/itemCodes.js';
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
 import { Item, Customer, Supplier, Bom, Uom, Tax, Warehouse } from '../../models/index.js';
@@ -48,6 +50,10 @@ router.get('/taxes', authenticate, requirePermission('inventory.read', 'sales.re
  * to see which stores exist. `type` is included because the finished-goods gate
  * depends on it and a picker that hides it makes the wrong choice easy.
  */
+/* Departments for pickers (store requisitions, MRO). Read-only; the admin screen still owns edits. */
+router.get('/departments', authenticate, requirePermission('inventory.read', 'production.read', 'purchase.read', 'maintenance.read'), asyncHandler(async (req, res) =>
+  ok(res, await mongoose.model('Department').find({ isActive: { $ne: false } }).select('code name').sort({ name: 1 }).limit(300).lean())));
+
 router.get('/warehouses', authenticate, requirePermission('inventory.read', 'production.read', 'purchase.read'), asyncHandler(async (req, res) =>
   ok(res, await Warehouse.find({ isActive: true, ...(req.query.type ? { type: { $in: String(req.query.type).split(',') } } : {}) })
     .select('code name type plant isDefault')
@@ -56,11 +62,46 @@ router.get('/warehouses', authenticate, requirePermission('inventory.read', 'pro
     .limit(200)
     .lean())));
 
+/* ----------------------- Raw-material groups ----------------------- */
+
+/* Groups with their item counts (Item Master only) — for the tabs and filters. Before /material-groups/:id. */
+router.get('/material-groups/summary', authenticate, requirePermission('inventory.read', 'purchase.read', 'production.read'), asyncHandler(async (req, res) => {
+  const [groups, counts, ungrouped] = await Promise.all([
+    mongoose.model('MaterialGroup').find({ isActive: { $ne: false } }).sort({ sortOrder: 1, name: 1 }).select('code name codePrefix digits').lean(),
+    Item.aggregate([{ $match: { isProduct: { $ne: true }, isActive: { $ne: false }, materialGroup: { $ne: null } } }, { $group: { _id: '$materialGroup', n: { $sum: 1 } } }]),
+    Item.countDocuments({ isProduct: { $ne: true }, isActive: { $ne: false }, $or: [{ materialGroup: null }, { materialGroup: { $exists: false } }] }),
+  ]);
+  const by = new Map(counts.map((c) => [String(c._id), c.n]));
+  ok(res, { groups: groups.map((g) => ({ ...g, items: by.get(String(g._id)) || 0 })), ungrouped });
+}));
+
+/* The code an item in this group would get next (preview only — nothing is taken). */
+router.get('/items/next-code', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) =>
+  ok(res, await previewItemCode(req.query.group))));
+
+router.use('/material-groups', crudRouter({
+  model: mongoose.model('MaterialGroup'), module: 'inventory', entityType: 'MaterialGroup',
+  searchable: ['code', 'name'], filters: ['isActive'],
+}));
+
 router.use('/items', crudRouter({
   model: Item, module: 'inventory', entityType: 'Item',
   searchable: ['sku', 'name', 'category'],
-  filters: ['type', 'category', 'isActive', 'isProduct', 'isSaleable', 'isManufactured', 'productStatus'],
-  populate: [{ path: 'uom', select: 'code' }, { path: 'tax', select: 'code rate' }],
+  filters: ['type', 'category', 'isActive', 'isProduct', 'isSaleable', 'isManufactured', 'productStatus', 'materialGroup'],
+  /*
+   * No code typed and a material group chosen → the next code in that group's
+   * series (RM-TRF-0550 after RM-TRF-0549). A typed code is kept as it is.
+   * Product Master items keep their own codes.
+   */
+  beforeCreate: async (payload) => {
+    if (payload.materialGroup === '') delete payload.materialGroup;
+    if (!String(payload.sku || '').trim()) {
+      if (payload.isProduct) throw badRequest('Enter the product code.');
+      payload.sku = await nextItemCode(payload.materialGroup);
+    }
+  },
+  beforeUpdate: async (doc, body) => { if (body.materialGroup === '') body.materialGroup = null; },
+  populate: [{ path: 'uom', select: 'code' }, { path: 'tax', select: 'code rate' }, { path: 'materialGroup', select: 'code name' }],
   detailPopulate: [
     { path: 'images', select: 'filename url mimeType size' },
     { path: 'primaryImage', select: 'filename url mimeType' },

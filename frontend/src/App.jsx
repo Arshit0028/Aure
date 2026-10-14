@@ -39,6 +39,7 @@ import {
 import { Journals, FinancialReports } from "./pages/FinanceScreens.jsx";
 import Reports from "./pages/Reports.jsx";
 import Copilot from "./pages/Copilot.jsx";
+import Notifications from "./pages/Notifications.jsx";
 import PlantSetup from "./pages/PlantSetup.jsx";
 import AccessControl from "./pages/admin/AccessControl.jsx";
 import DesignPackages from "./pages/DesignPackages.jsx";
@@ -79,7 +80,7 @@ const SalesOrderDetail = lazy(
 const HandoffBoard = lazy(() => import("./pages/sales/HandoffBoard.jsx"));
 /* Tax invoices against sales orders — a real screen; the generic resource
    table pointed at an /api/sales/invoices route that never existed. */
-const SalesInvoices = lazy(() => import("./pages/sales/SalesInvoices.jsx"));
+const SalesInvoices = lazy(() => import("./pages/finance/SalesInvoices.jsx"));
 const CustomerDecision = lazy(
   () => import("./pages/portal/CustomerDecision.jsx"),
 );
@@ -106,6 +107,8 @@ const BomRevisions = lazy(() => import("./pages/production/BomRevisions.jsx"));
 const CostSheet = lazy(() => import("./pages/production/CostSheet.jsx"));
 const ProductMaster = lazy(() => import("./pages/masters/ProductMaster.jsx"));
 const CostingRequests = lazy(() => import("./pages/costing/CostingRequests.jsx"));
+const WoCosting = lazy(() => import("./pages/costing/WoCosting.jsx"));
+const WoCostingDetail = lazy(() => import("./pages/costing/WoCosting.jsx").then((m) => ({ default: m.WoCostingDetail })));
 const CostingRequestDetail = lazy(() => import("./pages/costing/CostingRequestDetail.jsx"));
 const BomEditor = lazy(() => import("./pages/production/BomEditor.jsx"));
 const Profitability = lazy(() => import("./pages/accounts/Profitability.jsx"));
@@ -133,6 +136,11 @@ const ProductDetail = lazy(() => import("./pages/masters/ProductDetail.jsx"));
 const FinishedGoodsRelease = lazy(
   () => import("./pages/store/FinishedGoodsRelease.jsx"),
 );
+const StoreRequisitionDetail = lazy(() => import("./pages/store/StoreRequisitionDetail.jsx"));
+const WoCostingView = lazy(() => import("./pages/production/WoCostingView.jsx"));
+const DispatchDesk = lazy(() => import("./pages/dispatch/DispatchDesk.jsx"));
+const ShipmentDetail = lazy(() => import("./pages/dispatch/ShipmentDetail.jsx"));
+const Shortages = lazy(() => import("./pages/store/Shortages.jsx"));
 const StoreMaterialQueue = lazy(
   () => import("./pages/store/StoreMaterialQueue.jsx"),
 );
@@ -173,9 +181,13 @@ const CompanyDocuments = lazy(() => import("./pages/admin/CompanyDocuments.jsx")
 const MailCentre = lazy(() => import("./pages/admin/MailCentre.jsx"));
 const TermsTemplates = lazy(() => import("./pages/admin/TermsTemplates.jsx"));
 const PlantDocuments = lazy(() => import("./pages/admin/PlantDocuments.jsx"));
+/* Procure-to-pay: consolidated PO, GRN from gate entry, matched vendor bills, supplier payments, supplier 360. */
+const PoNew = lazy(() => import("./pages/purchase/PoNew.jsx"));
+const GrnFromGate = lazy(() => import("./pages/purchase/GrnFromGate.jsx"));
+const VendorBill = lazy(() => import("./pages/purchase/VendorBill.jsx"));
+const SupplierPayments = lazy(() => import("./pages/purchase/SupplierPayments.jsx"));
+const Supplier360 = lazy(() => import("./pages/purchase/Supplier360.jsx"));
 
-/* Finance › WO billing — work orders from the FG store to a posted tax invoice. */
-const WoBilling = lazy(() => import("./pages/accounts/WoBilling.jsx"));
 
 /* -----------------------------------------------------------------------------
    Auth gates. The loading state mirrors the real dashboard's shape — header,
@@ -369,6 +381,7 @@ function AppRoutes() {
               <Route index element={<HomeGate />} />
               <Route path="approvals" element={<Approvals />} />
               <Route path="copilot" element={<Copilot />} />
+              <Route path="notifications" element={<Notifications />} />
 
               {/* ---------------------------- Sales v2 ---------------------------- */}
               <Route path="sales" element={<SalesDashboard />} />
@@ -408,7 +421,8 @@ function AppRoutes() {
 
               {/* Sales screens still served by the generic resource table */}
               <Route path="sales/customers" element={resource("customers")} />
-              <Route path="sales/invoices" element={<SalesInvoices />} />
+              {/* Invoices moved to Finance; old links land there. */}
+              <Route path="sales/invoices" element={<Navigate to="/accounts/sales-invoices" replace />} />
               <Route path="sales/receipts" element={resource("receipts")} />
               <Route path="sales/receipts/new" element={<ReceiptForm />} />
               <Route path="costing/analysis" element={<CostAnalysis />} />
@@ -471,10 +485,13 @@ function AppRoutes() {
                 path="purchase/suppliers"
                 element={resource("suppliers")}
               />
-              <Route
-                path="purchase/requests"
-                element={resource("materialRequests")}
-              />
+              <Route path="purchase/suppliers/:id" element={<Supplier360 />} />
+              <Route path="purchase/orders/new" element={<PoNew />} />
+              {/* Purchase works on the store's requisitions (approve, RFQ, PO) and runs RFQs. */}
+              <Route path="purchase/requests" element={<RequisitionList />} />
+              <Route path="purchase/requests/:id" element={<RequisitionDetail />} />
+              <Route path="purchase/rfqs" element={<RfqList />} />
+              <Route path="purchase/rfqs/:id/comparison" element={<QuotationComparison />} />
               <Route
                 path="purchase/orders"
                 element={resource("purchaseOrders")}
@@ -488,12 +505,17 @@ function AppRoutes() {
               <Route path="admin/access-control" element={<DivisionAccess />} />
               <Route path="store/gate-entries" element={<Navigate to="/inventory/gate-entries" replace />} />
               <Route path="purchase/grns" element={resource("grns")} />
+              <Route path="purchase/grns/from-gate" element={<GrnFromGate />} />
               <Route path="purchase/grns/:id" element={<GrnDetail />} />
               <Route path="purchase/bills" element={resource("vendorBills")} />
+              <Route path="purchase/bills/:id" element={<VendorBill />} />
+              <Route path="accounts/supplier-payments" element={<SupplierPayments />} />
+              <Route path="accounts/supplier-payments/:id" element={<SupplierPayments />} />
               <Route path="purchase/reorder" element={<ReorderSuggestions />} />
 
               {/* ------------------------------- Store ----------------------------- */}
               <Route path="inventory/items" element={resource("items")} />
+              <Route path="inventory/material-groups" element={resource("materialGroups")} />
               <Route path="inventory/balances" element={<StockBalances />} />
               <Route path="inventory/ledger" element={<StockLedger />} />
               <Route
@@ -505,12 +527,23 @@ function AppRoutes() {
                   leads to lives under workflow/ and is unchanged — what was
                   missing was a way for a storekeeper to find it. */}
               <Route path="inventory/issues" element={<StoreMaterialQueue />} />
+              {/* The store raises purchase requisitions (for a work order or by hand).
+                  The old store-requisition list now leads there; existing records still open. */}
+              <Route path="inventory/purchase-requisitions" element={<RequisitionList />} />
+              <Route path="inventory/purchase-requisitions/:id" element={<RequisitionDetail />} />
+              <Route path="inventory/requisitions" element={<Navigate to="/inventory/purchase-requisitions" replace />} />
+              <Route path="inventory/requisitions/:id" element={<StoreRequisitionDetail />} />
+              <Route path="inventory/shortages" element={<Shortages />} />
               <Route
                 path="inventory/finished-goods"
                 element={<FinishedGoodsRelease />}
               />
               <Route path="masters/products" element={<ProductMaster />} />
               <Route path="costing/requests" element={<CostingRequests />} />
+              <Route path="costing/work-orders" element={<WoCosting />} />
+              <Route path="costing/work-orders/:id" element={<WoCostingDetail />} />
+              <Route path="purchase/wo-costing" element={<WoCosting />} />
+              <Route path="purchase/wo-costing/:id" element={<WoCostingDetail />} />
               <Route path="costing/requests/:id" element={<CostingRequestDetail />} />
               <Route path="accounts/profitability" element={<Profitability />} />
               <Route path="masters/products/:id" element={<ProductDetail />} />
@@ -538,6 +571,7 @@ function AppRoutes() {
                 path="production/work-orders/:id"
                 element={<WorkOrderDetail />}
               />
+              <Route path="production/work-orders/:id/costing" element={<WoCostingView />} />
               <Route
                 path="production/entries"
                 element={resource("productionEntries")}
@@ -572,12 +606,16 @@ function AppRoutes() {
                 path="dispatch/shipments"
                 element={resource("shipments")}
               />
+              <Route path="dispatch/desk" element={<DispatchDesk />} />
+              <Route path="dispatch/desk/shipments/:id" element={<ShipmentDetail />} />
 
               {/* ------------------------------ Finance ---------------------------- */}
               <Route path="accounts/journals" element={<Journals />} />
               <Route path="accounts/chart" element={resource("chart")} />
               <Route path="accounts/expenses" element={resource("expenses")} />
-              <Route path="accounts/wo-billing" element={<WoBilling />} />
+              <Route path="accounts/wo-billing" element={<Navigate to="/accounts/sales-invoices" replace />} />
+              <Route path="accounts/sales-invoices" element={<SalesInvoices />} />
+              <Route path="accounts/receipts" element={resource("receipts")} />
               <Route path="accounts/reports" element={<FinancialReports />} />
               <Route
                 path="accounts/receivable-aging"

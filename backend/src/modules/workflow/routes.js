@@ -18,6 +18,8 @@ import bi from "../../services/bomIngest.js";
 import pw from "../../services/procurementWorkflow.js";
 import { renderPurchaseOrderPdf } from "../../services/pdf/purchaseOrderPdf.js";
 import { recordAudit } from "../../services/audit.js";
+import ea from "../../services/engineeringApproval.js";
+import { store as storeFile } from "../../services/salesFiles.js";
 
 /**
  * The order → production → store → purchase chain, as one router.
@@ -235,9 +237,16 @@ router.get(
   }),
 );
 
+/*
+ * Attaching a BOM is production's call: production decides what material the
+ * order is made from. Drawings stay with design as before, so a request that
+ * carries only drawings keeps the old guard.
+ */
+const attachBomGuard = production();
+const attachDrawingGuard = production("design.update");
 router.patch(
   "/work-orders/:id/engineering",
-  production("design.update"),
+  (req, res, next) => (req.body?.bomId ? attachBomGuard : attachDrawingGuard)(req, res, next),
   asyncHandler(async (req, res) => {
     const out = await ow.attachEngineering({
       workOrderId: req.params.id,
@@ -246,8 +255,59 @@ router.patch(
       designRevisionId: req.body.designRevisionId,
       drawings: req.body.drawings,
       actor: req.user,
+      manual: true,
     });
     ok(res, out);
+  }),
+);
+
+/*
+ * A BOM uploaded for this work order that is still a draft (or was rejected):
+ * send it to the approvers. Production's call, like attaching it.
+ */
+router.post(
+  "/work-orders/:id/bom/submit",
+  attachBomGuard,
+  asyncHandler(async (req, res) => {
+    ok(res, await ea.resendPendingBom({ workOrderId: req.params.id, actor: req.user }));
+  }),
+);
+
+/*
+ * Change the attached BOM: the next version is drafted from it, linked to this
+ * work order, and opened for editing. Sent for approval like any BOM; once
+ * approved it replaces the current version on the work order.
+ */
+router.post(
+  "/work-orders/:id/bom/revise",
+  attachBomGuard,
+  asyncHandler(async (req, res) => {
+    created(res, await ea.reviseBomForWorkOrder({ workOrderId: req.params.id, changeReason: req.body?.changeReason, actor: req.user }));
+  }),
+);
+
+/*
+ * Upload the drawing for this work order: it becomes a revision of the
+ * product's design package (tagged with the customer), goes for approval, and
+ * is attached to the work order once approved. Production or design.
+ */
+router.post(
+  "/work-orders/:id/design-upload",
+  attachDrawingGuard,
+  upload.array("files", 10),
+  asyncHandler(async (req, res) => {
+    if (!req.files?.length) throw badRequest("Attach the drawing file(s).");
+    const files = [];
+    for (const f of req.files) {
+      const asset = await storeFile({
+        buffer: f.buffer, filename: f.originalname, mimeType: f.mimetype, size: f.size,
+        uploadedBy: req.user._id, folder: "design", category: "design",
+      });
+      files.push({ file: asset._id, name: f.originalname, mimeType: f.mimetype, size: f.size });
+    }
+    created(res, await ea.sendDesignForWorkOrder({
+      workOrderId: req.params.id, files, changeReason: req.body?.changeReason, actor: req.user,
+    }));
   }),
 );
 
@@ -280,7 +340,9 @@ router.get(
       await ow.materialCheck({
         workOrderId: req.params.id,
         actor: req.user,
-        persist: req.query.refresh === "true",
+        /* A GET under read permission must not write: ?refresh=true persists only for
+           people who could POST the same check (the store, as on the POST route). */
+        persist: req.query.refresh === "true" && ["inventory.update", "inventory.post"].some((k) => req.user.permissionSet?.has(k)),
       }),
     );
   }),
@@ -380,7 +442,9 @@ router.get(
 
 router.post(
   "/work-orders/:id/requisition",
-  requirePermission("purchase.create", "inventory.update"),
+  /* Purchase requisitions are raised by the store only (for a work order or by
+     hand). Purchase works on them — approval, RFQ, PO — but never raises one. */
+  requirePermission("inventory.create", "inventory.update"),
   asyncHandler(async (req, res) => {
     const doc = await ow.raiseRequisition({
       workOrderId: req.params.id,
@@ -425,7 +489,7 @@ router.get(
 /** A requisition with no work order behind it — consumables, tooling, a spare. */
 router.post(
   "/requisitions",
-  requirePermission("purchase.create", "inventory.update"),
+  requirePermission("inventory.create", "inventory.update"),
   asyncHandler(async (req, res) => {
     created(
       res,
@@ -436,7 +500,7 @@ router.post(
 
 router.patch(
   "/requisitions/:id",
-  requirePermission("purchase.update", "inventory.update"),
+  requirePermission("inventory.create", "inventory.update"),
   asyncHandler(async (req, res) => {
     ok(
       res,
@@ -451,7 +515,7 @@ router.patch(
 
 router.post(
   "/requisitions/:id/cancel",
-  requirePermission("purchase.cancel", "purchase.update", "inventory.update"),
+  requirePermission("inventory.update", "inventory.cancel"),
   asyncHandler(async (req, res) => {
     ok(
       res,
@@ -466,7 +530,7 @@ router.post(
 
 router.post(
   "/requisitions/:id/submit",
-  requirePermission("purchase.create", "inventory.update"),
+  requirePermission("inventory.create", "inventory.update"),
   asyncHandler(async (req, res) => {
     const out = await pw.submitRequisition({
       id: req.params.id,
@@ -496,15 +560,17 @@ router.post(
  */
 router.post(
   "/requisitions/:id/decision",
+  /* The purchase desk reviews: accept, reject or return to the store. Where an
+     approval policy applies, the engine still checks the approver of the step. */
   ...withPolicy(
-    guard("purchase.approve"),
+    guard("purchase.approve", "purchase.update"),
     [notRequester("createdBy"), notRequester("raisedBy")],
     { load: (req) => MaterialRequest.findById(req.params.id).lean() },
   ),
   asyncHandler(async (req, res) => {
     if (!req.body?.action)
       throw badRequest(
-        "Say what you are doing: approve, reject or request-changes.",
+        "Say what you are doing: ACCEPT, REJECT or RETURN (to the store).",
       );
     const out = await pw.decideRequisition({
       id: req.params.id,
@@ -518,32 +584,21 @@ router.post(
 
 /* ------------------------------ RFQ round ------------------------------- */
 
-/** Suppliers worth asking, ranked by what the plant already knows about them. */
+/**
+ * Suppliers that may be asked: only those approved for at least one item on
+ * the requisition (Item.approvedSuppliers / preferredSupplier), each with the
+ * items it covers. Nothing else is offered.
+ */
 router.get(
   "/requisitions/:id/suppliers",
   requirePermission("purchase.read"),
   asyncHandler(async (req, res) => {
     const mr = await pw.getRequisition(req.params.id);
-    const preferred = new Set(
-      (mr.lines || [])
-        .map((l) => String(l.item?.preferredSupplier || ""))
-        .filter(Boolean),
-    );
-    const suppliers = await Supplier.find({ isActive: { $ne: false } })
-      .select(
-        "code name email phone rating onTimeDeliveryPct qualityRejectPct paymentTermDays",
-      )
-      .sort({ rating: -1, name: 1 })
-      .limit(200)
-      .lean();
-
-    ok(
-      res,
-      suppliers.map((s) => ({
-        ...s,
-        isPreferred: preferred.has(String(s._id)),
-      })),
-    );
+    const { eligibleSuppliers } = await import("../../services/supplierItems.js");
+    const lines = (mr.lines || []).filter((l) => l.status !== "CANCELLED");
+    const rows = await eligibleSuppliers(lines.map((l) => l.item?._id || l.item));
+    const preferred = new Set(lines.map((l) => String(l.item?.preferredSupplier || "")).filter(Boolean));
+    ok(res, rows.map((s) => ({ ...s, isPreferred: preferred.has(String(s._id)) })), { items: lines.length });
   }),
 );
 
@@ -740,7 +795,7 @@ router.post(
   asyncHandler(async (req, res) => {
     if (!req.body?.action)
       throw badRequest(
-        "Say what you are doing: approve, reject or request-changes.",
+        "Say what you are doing: ACCEPT, REJECT or RETURN (to the store).",
       );
     const out = await pw.decidePurchaseOrder({
       id: req.params.id,

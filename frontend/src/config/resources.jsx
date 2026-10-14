@@ -111,6 +111,7 @@ export const RESOURCES = {
       { name: "code", label: "Customer code", required: true },
       { name: "name", label: "Name", required: true },
       { name: "gstin", label: "GSTIN" },
+      { name: "stateCode", label: "GST state code (if no GSTIN)" },
       { name: "email", label: "Email", type: "email" },
       { name: "phone", label: "Phone" },
       { name: "city", label: "City" },
@@ -227,10 +228,15 @@ export const RESOURCES = {
     module: "accounts",
     createPath: "/sales/receipts/new",
     createLabel: "New receipt",
+    /* Sales records receipts and advances; Finance posts them. */
+    createPermissions: ["accounts.create", "sales.create"],
+    subtitle: "Money received — advances against a sales order and payments against invoices. Sales records them; Finance checks the bank and posts.",
     detailPath: (r) => `/sales/receipts/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
       { key: "customer.name", header: "Customer" },
+      { key: "salesOrder.number", header: "Sales order", mono: true },
+      { key: "purpose", header: "For", render: (r) => ({ ADVANCE: "Advance", AGAINST_INVOICE: "Invoice", ON_ACCOUNT: "On account" })[r.purpose] || "Invoice" },
       { ...date("date"), header: "Date" },
       { key: "mode", header: "Mode" },
       { key: "referenceNo", header: "Reference", mono: true },
@@ -253,6 +259,8 @@ export const RESOURCES = {
     eyebrow: "Purchase",
     url: "/masters/suppliers",
     module: "purchase",
+    subtitle: "Open a supplier for its 360: approved items, POs, receipts, bills, payments and what is owed.",
+    detailPath: (r) => `/purchase/suppliers/${r._id}`,
     columns: [
       { key: "code", header: "Code", mono: true },
       { key: "name", header: "Name" },
@@ -300,10 +308,14 @@ export const RESOURCES = {
   },
 
   purchaseOrders: {
-    title: "Purchase ",
+    title: "Purchase orders",
     eyebrow: "Purchase",
     url: "/purchase/orders",
     module: "purchase",
+    subtitle: "Orders consolidated from accepted requisitions, or manual with a reason. GST comes from the Item Master.",
+    createPath: "/purchase/orders/new",
+    createLabel: "New PO",
+    createPermissions: ["purchase.create"],
     detailPath: (r) => `/purchase/orders/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
@@ -312,6 +324,8 @@ export const RESOURCES = {
       { ...date("expectedDate"), header: "Expected" },
       { ...money("grandTotal"), header: "Total" },
       { ...status("receiptStatus"), header: "Receipt" },
+      { ...status("billingStatus"), header: "Billing" },
+      { key: "manual", header: "Source", render: (r) => (r.manual ? "Manual" : (r.materialRequests || []).length > 1 ? `${r.materialRequests.length} PRs` : r.materialRequest || (r.materialRequests || []).length ? "PR" : "—") },
       status(),
     ],
     filters: [
@@ -337,13 +351,17 @@ export const RESOURCES = {
     url: "/purchase/grns",
     module: "purchase",
     subtitle:
-      "Posting a GRN is what puts purchased material on the stock ledger.",
+      "Purchase creates the GRN from the store's gate entry number. Only accepted quantity reaches stock, when the GRN is posted.",
+    createPath: "/purchase/grns/from-gate",
+    createLabel: "GRN from gate entry",
+    createPermissions: ["purchase.create", "purchase.update"],
     detailPath: (r) => `/purchase/grns/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
       { key: "supplier.name", header: "Supplier" },
       { key: "warehouse.code", header: "Warehouse", mono: true },
       { ...date("date"), header: "Date" },
+      { key: "gateEntryNumber", header: "Gate entry", mono: true },
       { key: "supplierDcNumber", header: "Supplier DC", mono: true },
       { ...status("qcStatus"), header: "QC" },
       status(),
@@ -362,6 +380,11 @@ export const RESOURCES = {
     eyebrow: "Purchase",
     url: "/purchase/bills",
     module: "purchase",
+    subtitle: "Supplier invoices booked against posted receipts. The PO–GRN–invoice match is checked when a bill is posted; a supplier's invoice number is booked once.",
+    createPath: "/purchase/bills/new",
+    createLabel: "Bill from receipts",
+    createPermissions: ["accounts.create", "purchase.create"],
+    detailPath: (r) => `/purchase/bills/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
       { key: "supplierBillNo", header: "Supplier bill", mono: true },
@@ -369,21 +392,11 @@ export const RESOURCES = {
       { ...date("date"), header: "Date" },
       { ...money("grandTotal"), header: "Total" },
       { ...money("outstanding"), header: "Outstanding" },
+      { key: "match.status", header: "Match", render: (r) => ({ MATCHED: "Matched", EXCEPTION: "Exception", OVERRIDDEN: "Accepted", NOT_CHECKED: "—" })[r.match?.status] || "—" },
       status(),
     ],
-    actions: [
-      {
-        label: "Submit",
-        path: (r) => `/purchase/bills/${r._id}/submit`,
-        permission: "purchase.create",
-        when: (r) => r.status === "DRAFT",
-      },
-      {
-        label: "Post",
-        path: (r) => `/purchase/bills/${r._id}/post`,
-        permission: "accounts.post",
-        when: (r) => r.status === "APPROVED",
-      },
+    filters: [
+      { key: "status", label: "Status", options: ["DRAFT", "APPROVED", "POSTED", "CLOSED", "CANCELLED"] },
     ],
   },
 
@@ -402,12 +415,17 @@ export const RESOURCES = {
     defaultQuery: { isProduct: false },
     url: "/masters/items",
     module: "inventory",
+    /* Raw-material group tabs (Transformer, Assets …) with item counts. */
+    groupTabs: true,
     columns: [
       { key: "sku", header: "SKU", mono: true },
       { key: "name", header: "Description" },
       { ...status("type"), header: "Type" },
+      { key: "materialGroup.name", header: "Group", render: (r) => r.materialGroup ? <span className="grp-tag"><b>{r.materialGroup.code}</b> {r.materialGroup.name}</span> : <span className="muted">—</span> },
       { key: "category", header: "Category" },
       { key: "uom.code", header: "UOM", mono: true },
+      { key: "tax.rate", header: "GST", render: (r) => (r.tax ? `${r.tax.rate ?? "—"}%` : <span className="muted" title="Set the tax so purchase orders can be raised for this item">not set</span>) },
+      { key: "approvedSuppliers", header: "Approved suppliers", align: "right", render: (r) => { const n = new Set([...(r.approvedSuppliers || []).map((a) => String(a.supplier?._id || a.supplier)), ...(r.preferredSupplier ? [String(r.preferredSupplier?._id || r.preferredSupplier)] : [])]).size; return n || <span className="muted">none</span>; } },
       { ...money("movingAverageCost"), header: "Avg cost" },
       { ...qty("reorderLevel", 0), header: "Reorder at" },
     ],
@@ -427,7 +445,15 @@ export const RESOURCES = {
       },
     ],
     form: [
-      { name: "sku", label: "SKU", required: true },
+      {
+        name: "materialGroup",
+        label: "Material group",
+        type: "lookup",
+        source: "/masters/material-groups",
+        labelFormat: (g) => `${g.code} — ${g.name}`,
+        hint: "Groups the item for searching and filtering, and sets its code series.",
+      },
+      { name: "sku", label: "Item code", type: "itemCode", groupField: "materialGroup" },
       { name: "name", label: "Description", required: true },
       {
         name: "type",
@@ -448,7 +474,7 @@ export const RESOURCES = {
         name: "uom",
         label: "Unit of measure",
         type: "lookup",
-        source: "/admin/uoms",
+        source: "/masters/uoms",
         labelKey: "code",
         required: true,
       },
@@ -458,7 +484,7 @@ export const RESOURCES = {
         name: "tax",
         label: "Tax",
         type: "lookup",
-        source: "/admin/taxes",
+        source: "/masters/taxes",
         labelKey: "name",
       },
       { name: "standardCost", label: "Standard cost", type: "number" },
@@ -468,6 +494,27 @@ export const RESOURCES = {
       { name: "leadTimeDays", label: "Lead time (days)", type: "number" },
       { name: "isBatchTracked", label: "Batch tracked", type: "boolean" },
       { name: "isSerialTracked", label: "Serial tracked", type: "boolean" },
+    ],
+  },
+
+  materialGroups: {
+    title: "Material groups",
+    eyebrow: "Store",
+    subtitle: "Raw-material groups for the Item Master. The group code is the middle of the item code: TRF gives RM-TRF-0001, RM-TRF-0002 …",
+    url: "/masters/material-groups",
+    module: "inventory",
+    columns: [
+      { key: "code", header: "Code", mono: true },
+      { key: "name", header: "Name" },
+      { key: "codePrefix", header: "Code series", mono: true, render: (r) => `${r.codePrefix || "RM"}-${r.code}-${"0".repeat((r.digits || 4) - 1)}1` },
+      { key: "description", header: "Description" },
+    ],
+    form: [
+      { name: "code", label: "Group code", required: true, hint: "2–8 letters or digits, e.g. TRF. Becomes part of every item code in the group." },
+      { name: "name", label: "Name", required: true, hint: "e.g. Transformer" },
+      { name: "codePrefix", label: "Code prefix", hint: "Normally RM (raw material)." },
+      { name: "digits", label: "Digits in the number", type: "number", hint: "4 gives RM-TRF-0001." },
+      { name: "description", label: "Description", type: "textarea" },
     ],
   },
 
@@ -524,6 +571,20 @@ export const RESOURCES = {
       { key: "code", header: "Code", mono: true },
       { key: "item.sku", header: "Product", mono: true },
       { key: "item.name", header: "Description" },
+      {
+        key: "customerName",
+        header: "Customer",
+        render: (r) =>
+          r.customerName ? (
+            <span>
+              {r.customerName}
+              {r.customerCode ? <span className="mono" style={{ opacity: 0.7 }}> · {r.customerCode}</span> : null}
+              {r.salesOrderNumber ? <div className="mono" style={{ fontSize: 11, opacity: 0.7 }}>{r.salesOrderNumber}</div> : null}
+            </span>
+          ) : (
+            <span style={{ opacity: 0.5 }}>Standard</span>
+          ),
+      },
       { key: "version", header: "Ver", align: "right", mono: true },
       { key: "kind", header: "Kind" },
       {

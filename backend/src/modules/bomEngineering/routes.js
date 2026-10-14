@@ -10,6 +10,7 @@ import * as svc from '../../services/bomEngineering.js';
  *   POST  /api/bom-engineering/work-orders/:id/bom          propose a WO BOM change { components:[{item, requiredQty}], reason, source }
  *   POST  /api/bom-engineering/changes/:id/decision         { approve: true|false, note }
  *   POST  /api/bom-engineering/work-orders/:id/promote      WO BOM → next DRAFT standard version { reason }
+ *   GET   /api/bom-engineering/template                    blank Excel import format (?workOrder= | ?product=)
  *   GET   /api/bom-engineering/work-orders/:id/profit       revenue, planned and actual cost, profit — profit.read only
  *   GET   /api/bom-engineering/profit?status=OPEN|DONE|ALL  the same for every work order — profit.read only
  */
@@ -40,9 +41,12 @@ export function createBomEngineeringRouter({ authenticate, requirePermission, se
     res.setHeader('Cache-Control', 'private, no-store');
     res.send(buffer);
   };
+  /* Blank import format with an Item codes reference sheet (?workOrder= or ?product= to label it). */
+  r.get('/template', can('production.read', 'design.read'), run(async (req, res) => xlsx(res, await (await import('../../services/bomExcel.js')).formatTemplate({ productId: req.query.product, workOrderId: req.query.workOrder }))));
   r.get('/boms/:id/export', can('production.read', 'design.read'), run(async (req, res) => xlsx(res, await (await import('../../services/bomExcel.js')).exportBom(req.params.id))));
   r.get('/work-orders/:id/bom/export', can('production.read', 'design.read'), run(async (req, res) => xlsx(res, await (await import('../../services/bomExcel.js')).exportWorkOrderBom(req.params.id))));
-  r.post('/work-orders/:id/bom', can('production.update', 'design.update'), json, run(async (req, res) => send(res, await service.proposeWoBom({ woId: req.params.id, components: req.body?.components, reason: req.body?.reason, source: req.body?.source, actor: req.user }), 201)));
+  /* Production decides the material on a work order; approval of the change is unchanged. */
+  r.post('/work-orders/:id/bom', can('production.update', 'production.create'), json, run(async (req, res) => send(res, await service.proposeWoBom({ woId: req.params.id, components: req.body?.components, reason: req.body?.reason, source: req.body?.source, actor: req.user }), 201)));
   r.post('/changes/:id/decision', can('production.approve', 'design.approve'), json, run(async (req, res) => send(res, await service.decideWoBom({ changeId: req.params.id, approve: req.body?.approve === true, note: req.body?.note, actor: req.user }))));
   r.post('/work-orders/:id/promote', can('production.create', 'design.create'), json, run(async (req, res) => send(res, await service.promoteToStandard({ woId: req.params.id, reason: req.body?.reason, actor: req.user }), 201)));
 
@@ -51,7 +55,7 @@ export function createBomEngineeringRouter({ authenticate, requirePermission, se
 
   // eslint-disable-next-line no-unused-vars
   r.use((err, req, res, next) => {
-    const status = Number(err.status || err.statusCode) || 500;
+    const status = Number(err.status || err.statusCode) || (/^(CastError|BSONError)$/.test(err.name) ? 400 : 500);
     if (status >= 500 && !err.expose) console.error('[bom-engineering]', req.method, req.originalUrl, err);
     res.status(status).json({ data: null, meta: null, error: { message: status < 500 || err.expose ? err.message : 'Something went wrong.', code: err.code || 'ERROR', ...(err.details ? { details: err.details } : {}) } });
   });

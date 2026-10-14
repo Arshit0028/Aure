@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { get } from "./client.js";
 import { notify } from "../lib/notify.js";
+import { onRealtime, isEditing } from "./realtime.js";
 
 /** Fetches a collection or document and re-fetches when `params` change. */
 export function useResource(
   url,
   params,
-  { skip = false, notifyError = false, errorTitle } = {},
+  { skip = false, notifyError = false, errorTitle, live = false } = {},
 ) {
   const [state, setState] = useState({
     data: null,
@@ -36,7 +37,8 @@ export function useResource(
     const id = ++requestId.current;
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
-      const { data, meta } = await get(url, params, { silent: !notifyError });
+      /* Unchanged behaviour: a failed load shows the usual error toast (get used to ignore this third argument). */
+      const { data, meta } = await get(url, params);
       if (mounted.current && id === requestId.current) {
         setState({ data, meta, loading: false, error: null });
       }
@@ -52,7 +54,60 @@ export function useResource(
     load();
   }, [load]);
 
+  /* Quiet re-read for live updates: no skeleton, and a failed refresh keeps what is on screen. */
+  const refresh = useCallback(async () => {
+    if (skip || !url) return;
+    const id = ++requestId.current;
+    try {
+      const { data, meta } = await get(url, params, { silent: true });
+      if (mounted.current && id === requestId.current) setState({ data, meta, loading: false, error: null });
+    } catch { /* keep the current data */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, key, skip]);
+
+  useLive(live, refresh);
+
   return { ...state, reload: load };
+}
+
+/**
+ * Re-runs `onChange` when records change on the server.
+ *
+ *   live = true                    any change the person can see
+ *   live = ["WorkOrder", "purchase"]  only these entity types or modules
+ *
+ * Bursts are coalesced (one refresh per ~1.2 s), and nothing refreshes while
+ * the person is typing in a field — it waits until they leave it, so a live
+ * update never overwrites unsaved input.
+ */
+export function useLive(live, onChange) {
+  const cb = useRef(onChange);
+  cb.current = onChange;
+  const key = Array.isArray(live) ? live.join(",") : String(Boolean(live));
+  useEffect(() => {
+    if (!live) return undefined;
+    const wanted = Array.isArray(live) ? new Set(live) : null;
+    let timer = null;
+    let waitingForBlur = false;
+    const fire = () => {
+      timer = null;
+      if (isEditing()) {
+        if (!waitingForBlur) {
+          waitingForBlur = true;
+          document.addEventListener("focusout", () => { waitingForBlur = false; setTimeout(schedule, 50); }, { once: true });
+        }
+        return;
+      }
+      cb.current?.();
+    };
+    const schedule = () => { if (!timer) timer = setTimeout(fire, 1200); };
+    const offChange = onRealtime("entity:changed", (e) => {
+      if (!wanted || wanted.has(e?.entityType) || wanted.has(e?.module)) schedule();
+    });
+    const offResync = onRealtime("realtime:resync", schedule);
+    return () => { offChange(); offResync(); if (timer) clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
 }
 
 /** Wraps a mutation with busy state and toasts, so screens don't repeat the

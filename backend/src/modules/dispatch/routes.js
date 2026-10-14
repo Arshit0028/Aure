@@ -24,12 +24,24 @@ router.use('/shipments', crudRouter({
   populate: [{ path: 'customer', select: 'code name' }, { path: 'deliveryChallans', select: 'number status' }],
   numberField: 'number',
   beforeCreate: async (payload) => {
+    if (payload.salesOrder || payload.lines?.length) throw conflict('Sales-order shipments are planned on the Dispatch desk, where quantities are checked against what is released.');
     if (!payload.checklist?.length) payload.checklist = DEFAULT_CHECKLIST.map((label) => ({ label, done: false }));
+  },
+  /* A sales-order shipment moves only through the Dispatch desk endpoints
+     (plan → approve → post → deliver), which check quantities and issue stock. */
+  beforeDelete: async (doc) => {
+    if (doc.salesOrder || doc.lines?.length || ['POSTED', 'COMPLETED'].includes(doc.status) || doc.dispatchedAt) {
+      throw conflict(`${doc.number} is a dispatch record${doc.dispatchedAt ? ' of goods that left' : ''} — cancel the plan on the Dispatch desk instead of deleting it.`);
+    }
+  },
+  beforeUpdate: async (doc) => {
+    if (doc.salesOrder || doc.lines?.length) throw conflict(`${doc.number} is a sales-order shipment — change it on the Dispatch desk.`);
   },
   extend: (r) => {
     r.post('/:id/dispatch', requirePermission('dispatch.update'), asyncHandler(async (req, res) => {
       const ship = await Shipment.findById(req.params.id);
       if (!ship) throw notFound('Shipment not found');
+      if (ship.salesOrder || ship.lines?.length) throw conflict(`${ship.number} is a sales-order shipment — post it on the Dispatch desk, which issues the finished goods.`);
       if (ship.job) {
         const job = await Job.findById(ship.job);
         if (!job) throw notFound('Linked job not found');
@@ -54,6 +66,7 @@ router.use('/shipments', crudRouter({
     r.post('/:id/acknowledge', requirePermission('dispatch.update'), asyncHandler(async (req, res) => {
       const ship = await Shipment.findById(req.params.id);
       if (!ship) throw notFound('Shipment not found');
+      if (ship.salesOrder || ship.lines?.length) throw conflict(`${ship.number} is a sales-order shipment — confirm its delivery on the Dispatch desk.`);
       ship.acknowledgement = { name: req.body.name, at: new Date(), remarks: req.body.remarks };
       ship.deliveredAt = new Date();
       await ship.save();

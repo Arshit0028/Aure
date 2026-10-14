@@ -32,7 +32,7 @@ const LINK_FOR = {
   Quotation: (e) => `/sales/quotations/${e.entityId}`,
   ProformaInvoice: (e) => `/sales/proforma/${e.entityId}`,
   SalesOrder: (e) => `/sales/orders/${e.entityId}`,
-  SalesInvoice: (e) => `/accounts/invoices/${e.entityId}`,
+  SalesInvoice: (e) => `/accounts/sales-invoices?invoice=${e.entityId}`,
   Handoff: (e) => `/sales/handoffs/${e.entityId}`
 };
 

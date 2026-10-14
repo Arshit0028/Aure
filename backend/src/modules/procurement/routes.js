@@ -27,7 +27,8 @@ import * as defaultPosition from '../../services/procurement/poPosition.js';
 const P = {
   read: ['purchase.read', 'inventory.read', 'accounts.read', 'quality.read'],
   gateRead: ['inventory.read', 'purchase.read'],
-  receive: ['inventory.create', 'inventory.post', 'purchase.create'],
+  /* Purchase creates the GRN from the gate entry; the store records the gate entry only. */
+  receive: ['purchase.create', 'purchase.update'],
   close: ['purchase.approve', 'admin.update'],
   qcRead: ['quality.read', 'inventory.read'],
   qcDecide: ['quality.approve', 'quality.update'],
@@ -37,6 +38,14 @@ const P = {
   matchApprove: ['accounts.approve', 'purchase.approve', 'admin.update'],
   matchCancel: ['accounts.update', 'accounts.approve', 'admin.update'],
   matchBook: ['accounts.create', 'accounts.update'],
+  poRead: ['purchase.read', 'accounts.read'],
+  poCreate: ['purchase.create'],
+  cancelRequest: ['purchase.cancel', 'purchase.update', 'purchase.approve'],
+  cancelDecide: ['purchase.approve', 'admin.update'],
+  billCreate: ['accounts.create', 'purchase.create'],
+  billOverride: ['accounts.approve', 'admin.update'],
+  supplierRead: ['purchase.read', 'accounts.read'],
+  supplierMap: ['purchase.update', 'purchase.approve', 'inventory.update'],
 };
 
 export const envelope = (data, meta = null) => ({ data, meta, error: null });
@@ -44,7 +53,7 @@ export const envelope = (data, meta = null) => ({ data, meta, error: null });
 export function errorHandler(tag) {
   // eslint-disable-next-line no-unused-vars
   return (err, req, res, next) => {
-    const status = Number(err.status || err.statusCode) || 500;
+    const status = Number(err.status || err.statusCode) || (/^(CastError|BSONError)$/.test(err.name) ? 400 : 500);
     const known = status < 500 || err.expose;
     if (!known) console.error(`[${tag}]`, req.method, req.originalUrl, err);
     if (res.headersSent) return res.destroy(err);
@@ -96,6 +105,40 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   r.post('/invoice-matches/:id/link-bill', can('matchBook'), json, run(async (req, res) => res.json(envelope(await matching.linkVendorBill({ id: req.params.id, vendorBillId: req.body?.vendorBillId, actor: req.user })))));
 
   r.get('/reports/grir', can('matchRead'), run(async (req, res) => res.json(envelope(await matching.grirReport({ supplier: req.query.supplier, onlyOpen: req.query.all !== '1' })))));
+
+  /* ---- Purchase orders: consolidated from accepted PRs, or manual; tax from the Item Master ---- */
+  const po = () => import('../../services/purchaseOrders.js');
+  const desk = () => import('../../services/procurementDesk.js');
+  const items = () => import('../../services/supplierItems.js');
+  r.get('/requisition-lines', can('poRead'), run(async (req, res) => res.json(envelope(await (await po()).openRequisitionLines({ item: req.query.item, q: req.query.q })))));
+  r.post('/purchase-orders/tax-preview', can('poRead'), json, run(async (req, res) => {
+    const { resolvePurchaseTax } = await import('../../services/purchaseTax.js');
+    res.json(envelope(await resolvePurchaseTax({ lines: (req.body?.lines || []).map((l) => ({ ...l, quantity: Number(l.quantity) || 0, rate: Number(l.rate) || 0 })), supplier: req.body?.supplier, warehouse: req.body?.warehouse, actor: req.user, freight: req.body?.freight })));
+  }));
+  r.post('/purchase-orders', can('poCreate'), json, run(async (req, res) => res.status(201).json(envelope(await (await po()).createPurchaseOrder({ ...(req.body || {}), actor: req.user })))));
+
+  /* ---- Cancel undelivered quantity: request (buyer) / decide (approver); an approver may cancel directly ---- */
+  r.post('/purchase-orders/:id/cancel-remaining', can('cancelRequest'), json, run(async (req, res) => res.json(envelope(await (await desk()).requestCancelRemaining({ poId: req.params.id, lines: req.body?.lines, reason: req.body?.reason, supplierReference: req.body?.supplierReference, actor: req.user })))));
+  r.get('/cancel-requests', can('poRead'), run(async (req, res) => res.json(envelope(await (await desk()).cancelRequests({ ...(req.query.status ? { status: req.query.status } : {}), ...(req.query.purchaseOrder ? { purchaseOrder: req.query.purchaseOrder } : {}) })))));
+  r.post('/cancel-requests/:id/decide', can('cancelDecide'), json, run(async (req, res) => res.json(envelope(await (await desk()).decideCancelRequest({ id: req.params.id, action: req.body?.action, comment: req.body?.comment, actor: req.user })))));
+
+  /* ---- GRN by Purchase, from the gate entry number ---- */
+  r.get('/gate-entries/lookup', can('gateRead'), run(async (req, res) => res.json(envelope(await (await desk()).gateEntryForGrn(req.query.number)))));
+  r.post('/grns/from-gate-entry', can('receive'), json, run(async (req, res) => res.status(201).json(envelope(await (await desk()).grnFromGateEntry({ gateEntryNumber: req.body?.gateEntryNumber, warehouse: req.body?.warehouse, lines: req.body?.lines, actor: req.user })))));
+
+  /* ---- Vendor bills from posted GRNs, PO–GRN–invoice matched ---- */
+  r.get('/purchase-orders/:id/billable', can('matchRead'), run(async (req, res) => res.json(envelope(await (await desk()).billableReceipts(req.params.id)))));
+  r.post('/vendor-bills/from-receipts', can('billCreate'), json, run(async (req, res) => res.status(201).json(envelope(await (await desk()).billFromReceipts({ ...(req.body || {}), actor: req.user })))));
+  r.post('/vendor-bills/:id/match', can('matchRead'), run(async (req, res) => res.json(envelope(await (await desk()).matchBill(req.params.id)))));
+  r.post('/vendor-bills/:id/override-match', can('billOverride'), json, run(async (req, res) => res.json(envelope(await (await desk()).overrideMatch({ billId: req.params.id, reason: req.body?.reason, actor: req.user })))));
+
+  r.post('/vendor-bills/:id/cancel', can('billCreate'), json, run(async (req, res) => res.json(envelope(await (await desk()).cancelBill({ billId: req.params.id, reason: req.body?.reason, actor: req.user })))));
+
+  /* ---- Suppliers: 360, and the items each is approved for ---- */
+  r.get('/suppliers/:id/360', can('supplierRead'), run(async (req, res) => res.json(envelope(await (await desk()).supplier360(req.params.id)))));
+  r.get('/suppliers/:id/items', can('supplierRead'), run(async (req, res) => res.json(envelope(await (await items()).supplierItemsOf(req.params.id)))));
+  r.post('/suppliers/:id/items', can('supplierMap'), json, run(async (req, res) => res.json(envelope(await (await items()).mapSupplier({ ...(req.body || {}), supplier: req.params.id, actor: req.user })))));
+  r.post('/suppliers/:id/items/:item/remove', can('supplierMap'), json, run(async (req, res) => res.json(envelope(await (await items()).unmapSupplier({ supplier: req.params.id, item: req.params.item, reason: req.body?.reason, actor: req.user })))));
 
   r.use(errorHandler('procurement'));
   return r;

@@ -6,7 +6,8 @@ import { loadLetterhead } from '../../services/companySettings.js';
 import { renderTaxInvoice } from '../../services/pdf/taxInvoicePdf.js';
 
 /**
- * /api/sales/invoices — tax invoices raised against sales orders.
+ * /api/sales/invoices — tax invoices raised by Finance against a sales order's
+ * dispatched shipment (POST needs accounts.post; Sales can read).
  *
  * Mounted in app.js BEFORE the sales v2 router: v2 owns /api/sales/* and had
  * no invoices route, which is why the Invoices screen showed "No route for
@@ -26,7 +27,7 @@ router.get('/orders', authenticate, requirePermission(...READ), asyncHandler(asy
   ok(res, await si.invoiceableOrders({ search: req.query.q }))));
 
 router.get('/orders/:soId/draft', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
-  ok(res, await si.invoiceDraft(req.params.soId))));
+  ok(res, await si.invoiceDraft(req.params.soId, { shipment: req.query.shipment }))));
 
 router.post('/orders/:soId', authenticate, requirePermission('accounts.post'), asyncHandler(async (req, res) =>
   created(res, await si.raiseFromSalesOrder(req.params.soId, req.body || {}, req.user))));

@@ -108,16 +108,16 @@ export default function WorkflowBoard({ tab = "orders" }) {
   const orders = useResource("/workflow/orders", {
     search: search || undefined,
     limit: 60,
-  });
+  }, { live: true });
   const workOrders = useResource(
     "/workflow/work-orders",
     { search: search || undefined, limit: 100 },
-    { skip: tab !== "work-orders" },
+    { skip: tab !== "work-orders", live: true },
   );
   const requisitions = useResource(
     "/workflow/requisitions",
     { search: search || undefined, limit: 100 },
-    { skip: tab !== "requisitions" },
+    { skip: tab !== "requisitions", live: true },
   );
 
   const navigate = useNavigate();

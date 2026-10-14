@@ -56,7 +56,7 @@ function estimateBomCost(bom, itemCostMap) {
 
 router.use('/boms', crudRouter({
   model: Bom, module: 'production', entityType: 'Bom',
-  searchable: ['code'], filters: ['item', 'status', 'kind', 'isDefault'],
+  searchable: ['code', 'number', 'customerName', 'customerCode', 'salesOrderNumber'], filters: ['item', 'status', 'kind', 'isDefault', 'customer'],
   populate: [{ path: 'item', select: 'sku name' }],
   detailPopulate: [
     { path: 'components.item', select: 'sku name type' },
@@ -97,7 +97,11 @@ router.use('/boms', crudRouter({
       const doc = await Bom.findById(req.params.id);
       if (!doc) throw notFound('BOM not found');
       const out = await decideDocument({ doc, module: 'production', entityType: 'Bom', action: req.body.action, comment: req.body.comment, user: req.user });
-      ok(res, out.doc, { approvalStatus: out.request.status });
+      /* Approved: attach it to the work orders it was uploaded for. */
+      const attachedTo = out.doc.status === 'APPROVED'
+        ? await (await import('../../services/engineeringApproval.js')).afterApproval({ entityType: 'Bom', entityId: out.doc._id, actor: req.user })
+        : [];
+      ok(res, out.doc, { approvalStatus: out.request.status, attachedTo });
     }));
 
     /* ---------------------------- Revisions ---------------------------- *
@@ -365,8 +369,32 @@ router.use('/work-orders', crudRouter({
     { path: 'designPackage' }
   ],
   numberField: 'number',
-  beforeUpdate: async (doc) => {
+  beforeUpdate: async (doc, body = {}) => {
     if (['RELEASED', 'COMPLETED', 'CLOSED'].includes(doc.status)) throw conflict(`A ${doc.status.toLowerCase()} work order cannot be edited`);
+    /*
+     * The BOM, its approval and the release / dispatch stamps have their own
+     * endpoints (attach, revise-and-approve, approve, release, dispatch). A
+     * generic edit changing them would put unapproved components under an
+     * approved BOM. A form that saves the record back unchanged is fine.
+     */
+    const compsKey = (list) => JSON.stringify((list || []).map((c) => [String(c.item?._id ?? c.item ?? ''), Number(c.requiredQty || 0)]));
+    const guarded = ['bom', 'bomVersion', 'bomApprovedAt', 'bomApprovedBy', 'designRevision', 'designApprovedAt', 'designApprovedRevisionNo',
+      'releasedToProductionAt', 'productionStage', 'shipment', 'dispatchedAt', 'qcApprovedAt', 'invoice'];
+    for (const f of guarded) {
+      if (!Object.hasOwn(body, f)) continue;
+      const cur = doc[f];
+      const same = cur instanceof Date || body[f] instanceof Date || /At$/.test(f)
+        ? String(cur ? new Date(cur).getTime() : '') === String(body[f] ? new Date(body[f]).getTime() : '')
+        : String(cur?._id ?? cur ?? '') === String(body[f]?._id ?? body[f] ?? '');
+      if (!same) throw conflict(`${f} is set by its own step (attach / approve / release / dispatch), not by editing the work order.`);
+      delete body[f];
+    }
+    if (Object.hasOwn(body, 'components')) {
+      if (compsKey(body.components) !== compsKey(doc.components)) {
+        throw conflict('The BOM lines change through a BOM revision that is approved, not by editing the work order.');
+      }
+      delete body.components;
+    }
   },
   extend: (r) => {
     r.get('/:id/material-availability', requirePermission('production.read'), asyncHandler(async (req, res) => {
@@ -756,7 +784,8 @@ router.get('/mrp/suggestions', authenticate, requirePermission('production.read'
 }));
 
 /** Turns selected MRP shortages into a draft material request for purchasing. */
-router.post('/mrp/create-material-request', authenticate, requirePermission('purchase.create', 'production.create'), asyncHandler(async (req, res) => {
+/* A purchase requisition is the store's to raise (see workflow/routes.js). */
+router.post('/mrp/create-material-request', authenticate, requirePermission('inventory.create', 'inventory.update'), asyncHandler(async (req, res) => {
   const { lines, requiredBy } = req.body;
   if (!lines?.length) throw badRequest('Select at least one line');
   const mr = await MaterialRequest.create({

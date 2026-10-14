@@ -337,7 +337,7 @@ const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /** Routes that are unauthenticated by design and must not be flagged. */
 const EXEMPT = [
-  /^\/api\/auth\/(login|refresh|logout)$/,
+  /^\/api\/auth\/(login|refresh|logout|change-password)$/, // change-password acts only on the signed-in account
   /^\/api\/sales\/portal\//,
   /^\/api\/sales\/track\//,
   /^\/health$/
