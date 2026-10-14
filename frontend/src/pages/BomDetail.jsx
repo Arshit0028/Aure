@@ -6,6 +6,7 @@ import { Send, Check, X, Factory, Calculator } from 'lucide-react';
 import { get, post } from '../api/client.js';
 import { StatusPill, useToast, fmt, Drawer, Field, Banner } from '../components/ui.jsx';
 import ApprovalTimeline from '../components/ApprovalTimeline.jsx';
+import ItemCell from '../components/ItemCell.jsx';
 import { useAuth } from '../auth/AuthContext.jsx';
 
 export default function BomDetail() {
@@ -84,7 +85,7 @@ export default function BomDetail() {
                 {(cost?.components || bom.components).map((c, i) => (
                   <tr key={i}>
                     <td>
-                      <span className="mono">{c.item?.sku || bom.components[i]?.item?.sku}</span> · {c.item?.name || bom.components[i]?.item?.name}
+                      <ItemCell name={c.item?.name || bom.components[i]?.item?.name} sku={c.item?.sku || bom.components[i]?.item?.sku} />
                       {c.isCritical && <span className="pill pill--rejected" style={{ marginLeft: 6 }}>critical</span>}
                     </td>
                     <td className="right num">{fmt.number(c.quantity, 3)}</td>

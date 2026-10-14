@@ -31,6 +31,7 @@ import {
 } from "../../components/primitives.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 
 /**
  * The store's screen.
@@ -437,19 +438,22 @@ export default function StoreMaterialCheck() {
                     className={row.excessQty > 0 ? "is-over" : undefined}
                   >
                     <td>
-                      <div className="cell-key">
-                        {row.item.sku || "—"}
-                        {row.isCritical && (
-                          <span
-                            className="s-chip s-chip--sm s-chip--warn"
-                            style={{ marginLeft: 6 }}
-                          >
-                            critical
-                          </span>
-                        )}
-                      </div>
+                      <ItemCell item={row.item} />
+                      {row.isCritical && (
+                        <span
+                          className="s-chip s-chip--sm s-chip--warn"
+                          style={{ marginLeft: 6 }}
+                        >
+                          critical
+                        </span>
+                      )}
+                      {row.fifoBatches?.length > 0 && (
+                        <div className="cr-small" title="Issues draw the oldest batch first (FIFO)">
+                          Issue from <span className="mono-xs"><b>{row.fifoBatches[0].batchNo || "unbatched"}</b></span> ({fmtNum(row.fifoBatches[0].quantity)})
+                          {row.fifoBatches.length > 1 ? `, then ${row.fifoBatches.slice(1).map((b) => b.batchNo || "unbatched").join(", ")}` : ""}
+                        </div>
+                      )}
                       <div className="muted" style={{ fontSize: 12 }}>
-                        {row.item.name}
                         {row.leadTimeDays
                           ? ` · ${row.leadTimeDays} day lead`
                           : ""}
@@ -516,7 +520,7 @@ export default function StoreMaterialCheck() {
               <tr>
                 <th>Note</th>
                 <th>Direction</th>
-                <th className="right">Lines</th>
+                <th>Items and batches (FIFO)</th>
                 <th>Store</th>
                 <th>Posted</th>
                 <th>By</th>
@@ -533,7 +537,19 @@ export default function StoreMaterialCheck() {
                       {m.direction.toLowerCase()}
                     </span>
                   </td>
-                  <td className="right cell-num">{m.lines?.length || 0}</td>
+                  <td>
+                    {(m.lines || []).map((l, i) => (
+                      <div key={i} className="cr-small">
+                        <b>{l.item?.name || l.item?.sku || "Item"}</b> × {fmtNum(l.quantity)}
+                        {" — "}
+                        <span className="mono-xs">
+                          {(l.batchesUsed || []).length
+                            ? l.batchesUsed.map((b) => `${b.batchNo || "unbatched"}${l.batchesUsed.length > 1 ? ` (${fmtNum(b.quantity)})` : ""}`).join(", ")
+                            : l.batchNo || "batch not recorded"}
+                        </span>
+                      </div>
+                    ))}
+                  </td>
                   <td>{m.warehouse ? `${m.warehouse.code}` : "—"}</td>
                   <td>{fmtDate(m.postedAt)}</td>
                   <td>{m.postedBy?.name || "—"}</td>
@@ -649,10 +665,10 @@ export default function StoreMaterialCheck() {
               return (
                 <tr key={key} className={over > 0 ? "is-over" : undefined}>
                   <td>
-                    <div className="cell-key">{row.item.sku}</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      {row.item.name}
-                    </div>
+                    <ItemCell item={row.item} />
+                    {row.fifoBatches?.length > 0 && (
+                      <div className="muted cr-small">FIFO: {row.fifoBatches.map((b) => `${b.batchNo || "unbatched"} (${fmtNum(b.quantity)})`).join(" → ")}</div>
+                    )}
                   </td>
                   <td className="right cell-num">
                     {fmtNum(cap)} {row.uom || ""}
@@ -746,10 +762,10 @@ export default function StoreMaterialCheck() {
               return (
                 <tr key={key}>
                   <td>
-                    <div className="cell-key">{row.item.sku}</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      {row.item.name}
-                    </div>
+                    <ItemCell item={row.item} />
+                    {row.fifoBatches?.length > 0 && (
+                      <div className="muted cr-small">FIFO: {row.fifoBatches.map((b) => `${b.batchNo || "unbatched"} (${fmtNum(b.quantity)})`).join(" → ")}</div>
+                    )}
                   </td>
                   <td className="right cell-num">
                     {fmtNum(row.shortageQty)} {row.uom || ""}

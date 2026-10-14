@@ -4,6 +4,7 @@ import { useResource } from '../api/hooks.js';
 import { GroupTabs } from './ResourcePage.jsx';
 import { DataTable } from '../components/DataTable.jsx';
 import { PageHeader, Panel, StatusPill, fmtDate, fmtDateTime, fmtMoney, fmtNum, EmptyState, TableSkeleton } from '../components/primitives.jsx';
+import ItemCell from '../components/ItemCell.jsx';
 
 /** The stock ledger: every movement, immutable, with the balance it produced. */
 export function StockLedger() {
@@ -13,7 +14,7 @@ export function StockLedger() {
 
   const columns = [
     { key: 'postedAt', header: 'Posted', mono: true, render: (r) => fmtDateTime(r.postedAt) },
-    { key: 'item.sku', header: 'Item', mono: true, render: (r) => <span className="cell-key">{r.item?.sku}</span> },
+    { key: 'item.name', header: 'Item', render: (r) => <ItemCell item={r.item} /> },
     { key: 'warehouse.code', header: 'Warehouse', mono: true },
     { key: 'batchNo', header: 'Batch', mono: true },
     { key: 'movementType', header: 'Movement', render: (r) => <StatusPill value={r.movementType} tone="neutral" /> },
@@ -80,7 +81,11 @@ export function StockBalances() {
   /* 2,000+ rows at once (each animated) left the table blank: show 100 a page, searchable. */
   const [q, setQ] = useState({ page: 1, q: '' });
   const term = String(q.q || '').trim().toLowerCase();
-  const filtered = term ? (data || []).filter((r) => `${r.item?.sku} ${r.item?.name} ${r.warehouse?.code} ${r.batchNo || ''}`.toLowerCase().includes(term)) : (data || []);
+  /* An item's batches sit together, in the order issues draw them (FIFO): the first is the one in use. */
+  const ordered = [...(data || [])].sort((a, b) => String(a.item?.name || '').localeCompare(String(b.item?.name || '')) || String(a.warehouse?.code || '').localeCompare(String(b.warehouse?.code || '')) || (a.fifo?.rank || 99) - (b.fifo?.rank || 99));
+  const [inUseOnly, setInUseOnly] = useState(false);
+  const base = inUseOnly ? ordered.filter((r) => r.fifo?.issuingNow) : ordered;
+  const filtered = term ? base.filter((r) => `${r.item?.sku} ${r.item?.name} ${r.warehouse?.code} ${r.batchNo || ''}`.toLowerCase().includes(term)) : base;
   const PER = 100;
   const pages = Math.max(1, Math.ceil(filtered.length / PER));
   const page = Math.min(q.page || 1, pages);
@@ -96,11 +101,18 @@ export function StockBalances() {
       <GroupTabs value={group} onChange={(g) => { setGroup(g || ''); setQ((x) => ({ ...x, page: 1 })); }} />
       <DataTable
         columns={[
-          { key: 'item.sku', header: 'Item', mono: true, render: (r) => <span className="cell-key">{r.item?.sku}</span> },
-          { key: 'item.name', header: 'Description' },
+          { key: 'item.name', header: 'Item', render: (r) => <ItemCell item={r.item} /> },
           { key: 'item.materialGroup.code', header: 'Group', render: (r) => r.item?.materialGroup ? <span className="grp-tag"><b>{r.item.materialGroup.code}</b></span> : <span className="muted">—</span> },
           { key: 'warehouse.code', header: 'Warehouse', mono: true },
-          { key: 'batchNo', header: 'Batch', mono: true },
+          { key: 'batchNo', header: 'Batch (FIFO)', render: (r) => (
+            <span className="batch-cell">
+              <span className="mono-xs">{r.batchNo || 'unbatched'}</span>
+              {r.fifo?.issuingNow
+                ? <span className="pill pill--ok" title="The next issue of this item from this store draws from this batch first">In use · issue first</span>
+                : r.fifo ? <span className="pill pill--neutral" title="Issued after the batches before it are used up">Next {r.fifo.rank} of {r.fifo.of}</span> : null}
+              {r.receivedAt && <span className="muted cr-small">received {fmtDate(r.receivedAt)}{r.lastIssuedAt ? ` · last issued ${fmtDate(r.lastIssuedAt)}` : ''}</span>}
+            </span>
+          ) },
           { key: 'quantity', header: 'On hand', align: 'right', mono: true, render: (r) => fmtNum(r.quantity, 3) },
           { key: 'reserved', header: 'Reserved', align: 'right', mono: true, render: (r) => fmtNum(r.reserved, 3) },
           { key: 'free', header: 'Free', align: 'right', mono: true, render: (r) => fmtNum((r.quantity || 0) - (r.reserved || 0), 3) },
@@ -116,12 +128,16 @@ export function StockBalances() {
         onReload={reload}
         emptyTitle="No stock on hand"
         emptyBody="Post an opening balance or a goods receipt to build the picture."
-        toolbar={
+        toolbar={<>
           <select className="select" style={{ width: 'auto', height: 32 }} value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
             <option value="">All warehouses</option>
             {(warehouses || []).map((w) => <option key={w._id} value={w._id}>{w.code} — {w.name}</option>)}
           </select>
-        }
+          <label className="row" style={{ gap: 6, fontSize: 13 }}>
+            <input type="checkbox" checked={inUseOnly} onChange={(e) => { setInUseOnly(e.target.checked); setQ((x) => ({ ...x, page: 1 })); }} />
+            Batches in use only
+          </label>
+        </>}
       />
     </>
   );
@@ -134,8 +150,7 @@ export function LowStock() {
       <PageHeader eyebrow="Store" title="Low stock" subtitle="Items at or below their reorder level or minimum." />
       <DataTable
         columns={[
-          { key: 'sku', header: 'Item', mono: true },
-          { key: 'name', header: 'Description' },
+          { key: 'name', header: 'Item', render: (r) => <ItemCell name={r.name} sku={r.sku} /> },
           { key: 'type', header: 'Type', render: (r) => <StatusPill value={r.type} /> },
           { key: 'onHand', header: 'On hand', align: 'right', mono: true, render: (r) => fmtNum(r.onHand, 2) },
           { key: 'reorderLevel', header: 'Reorder at', align: 'right', mono: true },
@@ -158,8 +173,7 @@ export function ReorderSuggestions() {
       <PageHeader eyebrow="Purchase" title="Reorder suggestions" subtitle="Driven by reorder levels against current stock. Nothing is ordered automatically." />
       <DataTable
         columns={[
-          { key: 'item.sku', header: 'Item', mono: true, render: (r) => <span className="cell-key">{r.item.sku}</span> },
-          { key: 'item.name', header: 'Description' },
+          { key: 'item.name', header: 'Item', render: (r) => <ItemCell item={r.item} /> },
           { key: 'onHand', header: 'On hand', align: 'right', mono: true, render: (r) => fmtNum(r.onHand, 2) },
           { key: 'reorderLevel', header: 'Reorder at', align: 'right', mono: true },
           { key: 'suggestedQty', header: 'Suggested', align: 'right', mono: true, render: (r) => fmtNum(r.suggestedQty, 2) },
@@ -231,10 +245,7 @@ function SuggestionTable({ rows }) {
         <tbody>
           {rows.map((r) => (
             <tr key={r.item.id}>
-              <td>
-                <div className="cell-key">{r.item.sku}</div>
-                <div className="muted" style={{ fontSize: 12 }}>{r.item.name}</div>
-              </td>
+              <td><ItemCell item={r.item} /></td>
               <td className="right cell-num">{fmtNum(r.required, 2)}</td>
               <td className="right cell-num">{fmtNum(r.free, 2)}</td>
               <td className="right cell-num" style={{ color: 'var(--alert)' }}>{fmtNum(r.shortage, 2)}</td>

@@ -4,6 +4,7 @@ import { jobsApi } from '../../api/salesApi.js';
 import { FileUpload } from '../../components/FileUpload.jsx';
 import { StatusChip } from '../../components/sales/primitives.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
+import ItemCell from '../../components/ItemCell.jsx';
 
 export default function JobDetail() {
   const { id } = useParams();
@@ -32,7 +33,7 @@ export default function JobDetail() {
       </div></section>
       <section className="card"><div className="card__head"><h2>Engineering — job-specific controlled documents</h2></div><div className="card__body stack">
         {(job.lines || []).map(line => <div key={line._id} className="card" style={{boxShadow:'none', border:'1px solid var(--line)'}}>
-          <div className="card__head"><div><strong>{line.item?.sku} · {line.item?.name || line.description}</strong><div className="s-muted">Qty {line.quantity}</div></div><StatusChip status={line.engineeringStatus} size="sm" /></div>
+          <div className="card__head"><div><ItemCell name={line.item?.name || line.description} sku={line.item?.sku} /><div className="s-muted">Qty {line.quantity}</div></div><StatusChip status={line.engineeringStatus} size="sm" /></div>
           <div className="card__body">
             <div className="grid grid--2" style={{gap:16}}>
               <div><label className="label">Approved BOM ID</label><input className="input" value={selected?.lineId===line._id ? selected.bomId : ''} placeholder="Paste approved BOM ID" onChange={e => setSelected({ lineId: line._id, bomId:e.target.value })}/></div>
@@ -46,7 +47,7 @@ export default function JobDetail() {
           </div>
         </div>)}
       </div></section>
-      <section className="card"><div className="card__head"><h2>Material requirements</h2></div><div className="card__body">{(job.materialRequirements||[]).map(r => <div key={r._id} style={{marginBottom:16}}><div className="row"><strong>{r.number}</strong><StatusChip status={r.status} size="sm"/></div><table className="s-table"><thead><tr><th>Material</th><th>Required</th><th>Available</th><th>Issued</th><th>Shortfall</th></tr></thead><tbody>{r.lines.map(l=><tr key={l._id}><td>{l.item?.sku} · {l.item?.name}</td><td>{l.requiredQty}</td><td>{l.availableQty}</td><td>{l.issueQty}</td><td>{l.shortfallQty}</td></tr>)}</tbody></table></div>)}</div></section>
+      <section className="card"><div className="card__head"><h2>Material requirements</h2></div><div className="card__body">{(job.materialRequirements||[]).map(r => <div key={r._id} style={{marginBottom:16}}><div className="row"><strong>{r.number}</strong><StatusChip status={r.status} size="sm"/></div><table className="s-table"><thead><tr><th>Material</th><th>Required</th><th>Available</th><th>Issued</th><th>Shortfall</th></tr></thead><tbody>{r.lines.map(l=><tr key={l._id}><td><ItemCell item={l.item} /></td><td>{l.requiredQty}</td><td>{l.availableQty}</td><td>{l.issueQty}</td><td>{l.shortfallQty}</td></tr>)}</tbody></table></div>)}</div></section>
       <div className="s-muted"><Link to={`/sales/orders/${job.salesOrder?._id}`}>← Open sales order</Link></div>
     </div>
   );

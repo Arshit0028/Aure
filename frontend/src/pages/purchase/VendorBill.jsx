@@ -7,6 +7,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, StatusPill, fmtDate, fmtMoney, fmtNum } from "../../components/primitives.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import { P2P, MATCH_LABEL, MATCH_TONE, errText, idOf, r3 } from "./p2p.js";
 import "../../styles/dispatch.css";
 import "../../styles/procurement.css";
@@ -129,7 +130,7 @@ function NewBill() {
                     const off = rate[lid] !== "" && pl && Number(rate[lid]) !== Number(pl.rate);
                     return (
                       <tr key={lid}>
-                        <td data-label="Item"><b className="mono-xs">{l.item?.sku}</b> {l.item?.name}</td>
+                        <td data-label="Item"><ItemCell item={l.item} /></td>
                         <td data-label="Accepted" className="num">{fmtNum(l.accepted)}</td>
                         <td data-label="Billed" className="num">{fmtNum(l.billed)}</td>
                         <td data-label="Bill now" className="num"><input className={`input pc-num${bad ? " is-invalid" : ""}`} type="number" min="0" max={l.billable} step="any" inputMode="decimal" disabled={!(l.billable > 0)} value={qty[lid] ?? ""} onChange={(e) => setQty((x) => ({ ...x, [lid]: e.target.value }))} aria-label={`Bill quantity ${l.item?.sku}`} aria-invalid={bad || undefined} /></td>
@@ -227,7 +228,7 @@ function BillDetail({ id }) {
           <thead><tr><th>Item / receipt</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Taxable</th><th className="num">GST</th><th className="num">Total</th></tr></thead>
           <tbody>{(bill.lines || []).map((l) => (
             <tr key={l._id}>
-              <td data-label="Item">{l.description || l.item?.name || l.item?.sku || "—"}<div className="muted cr-small">{String(l.remarks || "").split(" · ")[0]}{l.hsnSac ? ` · HSN ${l.hsnSac}` : ""}</div></td>
+              <td data-label="Item"><ItemCell name={l.description || l.item?.name} sku={l.item?.sku} /><div className="muted cr-small">{String(l.remarks || "").split(" · ")[0]}{l.hsnSac ? ` · HSN ${l.hsnSac}` : ""}</div></td>
               <td data-label="Qty" className="num">{fmtNum(l.quantity)}</td>
               <td data-label="Rate" className="num">{fmtMoney(l.rate)}</td>
               <td data-label="Taxable" className="num">{fmtMoney(l.taxableValue ?? l.quantity * l.rate)}</td>

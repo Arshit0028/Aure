@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { get, post } from "../../api/client.js";
+import ItemCell from "../../components/ItemCell.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import {
@@ -129,7 +130,7 @@ export default function BomRevisions() {
     <>
       <PageHeader
         eyebrow="Engineering"
-        title={data?.item ? `${data.item.sku} — BOM revisions` : "BOM revisions"}
+        title={data?.item ? `${data.item.name || data.item.sku} — BOM revisions` : "BOM revisions"}
         subtitle="An approved BOM is superseded, never edited. Work orders raised under an older revision keep it."
         actions={
           mayRevise && (
@@ -278,21 +279,21 @@ export default function BomRevisions() {
               {(compare.diff.added || []).map((c, i) => (
                 <li key={`a${i}`} className="is-add">
                   <Plus size={12} aria-hidden="true" />
-                  <span className="mono-xs">{c.sku}</span> {c.name}
+                  <ItemCell name={c.name} sku={c.sku} />
                   <em>{c.quantity} {c.uom}</em>
                 </li>
               ))}
               {(compare.diff.removed || []).map((c, i) => (
                 <li key={`r${i}`} className="is-remove">
                   <Minus size={12} aria-hidden="true" />
-                  <span className="mono-xs">{c.sku}</span> {c.name}
+                  <ItemCell name={c.name} sku={c.sku} />
                   <em>{c.quantity} {c.uom}</em>
                 </li>
               ))}
               {(compare.diff.changed || []).map((c, i) => (
                 <li key={`c${i}`} className="is-change">
                   <ArrowRight size={12} aria-hidden="true" />
-                  <span className="mono-xs">{c.sku}</span> {c.name}
+                  <ItemCell name={c.name} sku={c.sku} />
                   <em>{c.from} → {c.to} {c.uom}</em>
                 </li>
               ))}

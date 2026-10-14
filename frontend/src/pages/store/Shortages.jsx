@@ -6,6 +6,7 @@ import { useResource } from "../../api/hooks.js";
 import { post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, EmptyState, TableSkeleton, fmtDate } from "../../components/primitives.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import "../../styles/dispatch.css";
 
 /**
@@ -86,7 +87,7 @@ export default function Shortages() {
                       <ChevronDown size={16} className={`dsk-chev${isOpen ? " is-open" : ""}`} aria-hidden="true" />
                       <span>
                         <b className="mono-xs">{w.workOrder.number}</b>{" "}
-                        <span className="dsk-order__cust">{w.workOrder.item?.sku}{w.workOrder.bom ? ` · BOM ${w.workOrder.bom.code}${w.workOrder.bom.version ? ` v${w.workOrder.bom.version}` : ""}` : ""}</span>
+                        <span className="dsk-order__cust">{w.workOrder.item?.name || w.workOrder.item?.sku}{w.workOrder.bom ? ` · BOM ${w.workOrder.bom.code}${w.workOrder.bom.version ? ` v${w.workOrder.bom.version}` : ""}` : ""}</span>
                         <div className="muted cr-small">{w.workOrder.salesOrderNumber || "no order"}{w.workOrder.requiredBy ? ` · needed ${fmtDate(w.workOrder.requiredBy)}` : ""}{w.workOrder.store ? ` · draws from ${w.workOrder.store.code}` : " · draws from any store"}</div>
                       </span>
                     </button>
@@ -106,7 +107,7 @@ export default function Shortages() {
                         <thead><tr><th>Item</th><th className="num">Required</th><th className="num">Issued</th><th className="num">Free stock</th><th className="num">On request</th><th className="num">Short</th><th>Lead time</th></tr></thead>
                         <tbody>{rows.map((r) => (
                           <tr key={r.componentId}>
-                            <td data-label="Item">{r.item.sku}<div className="muted cr-small">{r.item.name}</div></td>
+                            <td data-label="Item"><ItemCell item={r.item} /></td>
                             <td data-label="Required" className="num">{r.requiredQty} {r.uom}</td>
                             <td data-label="Issued" className="num">{r.issuedQty}</td>
                             <td data-label="Free stock" className="num">{r.freeQty}{r.freeElsewhere?.length > 0 && <div className="cr-small" style={{ color: "var(--amber-800, #92400e)" }} title="Free in another store — move it with a stock transfer instead of buying">{r.freeElsewhere.map((x) => `${x.free} in ${x.code}`).join(", ")}</div>}</td>

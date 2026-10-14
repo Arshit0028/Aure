@@ -7,6 +7,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtMoney, fmtDate, fmtDateTime, fmtNum } from "../../components/primitives.jsx";
 import { FileUpload } from "../../components/FileUpload.jsx";
 import WorkOrderCost from "../../components/WorkOrderCost.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import "../../styles/costing.css";
 import "../../styles/dispatch.css";
 
@@ -49,7 +50,7 @@ export default function WoCostingView() {
       <PageHeader
         eyebrow={<Link to={`/production/work-orders/${id}`} className="dsk-back"><ArrowLeft size={13} /> {wo.number}</Link>}
         title="Work order costing"
-        subtitle={`${wo.item?.sku || ""} ${wo.item?.name || ""} · ${fmtNum(wo.quantity, 0)} planned · ${fmtNum(wo.producedQty, 0)} built · estimate ${d.estimatedSource === "FINALISED" ? "finalised" : "live (not finalised)"}`}
+        subtitle={`${wo.item?.name || ""} ${wo.item?.sku ? `(${wo.item.sku})` : ""} · ${fmtNum(wo.quantity, 0)} planned · ${fmtNum(wo.producedQty, 0)} built · estimate ${d.estimatedSource === "FINALISED" ? "finalised" : "live (not finalised)"}`}
         actions={<Link className="btn btn--ghost" to={`/production/work-orders/${id}`}>Back to work order</Link>} />
 
       {d.notes.length > 0 && <div className="dsk-blockers" role="note">{d.notes.map((n) => <p key={n}><CircleAlert size={13} aria-hidden="true" /> {n}</p>)}</div>}
@@ -80,7 +81,7 @@ export default function WoCostingView() {
             <thead><tr><th>Material</th><th className="num">Est. qty</th><th className="num">Est. rate</th><th className="num">Est. amount</th><th className="num">Issued qty</th><th className="num">Issued value</th><th className="num">Variance</th></tr></thead>
             <tbody>{d.materialLines.map((l) => (
               <tr key={l.item}>
-                <td data-label="Material"><span className="mono-xs">{l.sku}</span> {l.name}{l.notOnBom && <div className="dsk-warn cr-small">issued but not on the BOM</div>}</td>
+                <td data-label="Material"><ItemCell name={l.name} sku={l.sku} />{l.notOnBom && <div className="dsk-warn cr-small">issued but not on the BOM</div>}</td>
                 <td data-label="Est. qty" className="num">{fmtNum(l.estQty, 3)} {l.uom}</td>
                 <td data-label="Est. rate" className="num">{l.estRate == null ? "unpriced" : fmtMoney(l.estRate)}</td>
                 <td data-label="Est. amount" className="num">{l.estAmount == null ? "—" : fmtMoney(l.estAmount)}</td>

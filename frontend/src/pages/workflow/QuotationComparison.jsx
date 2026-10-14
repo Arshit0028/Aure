@@ -33,6 +33,7 @@ import {
 } from "../../components/primitives.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 
 /**
  * The comparison sheet.
@@ -341,10 +342,7 @@ export default function QuotationComparison() {
                   {rows.map((row) => (
                     <tr key={String(row.lineId)}>
                       <td>
-                        <div className="cell-key">{row.item?.sku}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          {row.item?.name}
-                        </div>
+                        <ItemCell item={row.item} />
                       </td>
                       <td className="right cell-num">
                         {fmtNum(row.quantity)} {row.uom || ""}
@@ -645,7 +643,7 @@ export default function QuotationComparison() {
           <tbody>
             {(rfq?.lines || []).map((l) => (
               <tr key={l._id}>
-                <td className="cell-key">{l.item?.sku || l.description}</td>
+                <td><ItemCell name={l.item?.name || l.description} sku={l.item?.sku} /></td>
                 <td className="right cell-num">{fmtNum(l.quantity)}</td>
                 {["rate", "discountPct", "taxRate"].map((f) => (
                   <td className="right" key={f}>

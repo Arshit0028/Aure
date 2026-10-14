@@ -83,9 +83,9 @@ export default function ProductDetail() {
   return (
     <>
       <PageHeader
-        eyebrow={product.sku}
-        title={product.name}
-        subtitle={[product.category, product.subCategory].filter(Boolean).join(" · ") || "No category set"}
+        eyebrow="Product Master"
+        title={product.name || product.sku}
+        subtitle={<><span className="mono-xs">{product.sku}</span>{" · "}{[product.category, product.subCategory].filter(Boolean).join(" · ") || "No category set"}</>}
         actions={
           <>
             <button className="btn btn--ghost" onClick={() => navigate("/masters/products")}>

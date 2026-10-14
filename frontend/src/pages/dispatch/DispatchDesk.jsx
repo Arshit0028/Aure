@@ -6,6 +6,7 @@ import { useResource } from "../../api/hooks.js";
 import { post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, StatusPill, EmptyState, TableSkeleton, Modal, Field, TextInput, TextArea, fmtDate, fmtNum } from "../../components/primitives.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import "../../styles/dispatch.css";
 
 /**
@@ -120,7 +121,7 @@ export function LineTable({ lines }) {
         </tr></thead>
         <tbody>{lines.map((l) => (
           <tr key={l._id}>
-            <td data-label="Product"><span className="mono-xs">{l.sku || ""}</span> {l.name}
+            <td data-label="Product"><ItemCell name={l.name} sku={l.sku} />
               {l.workOrders?.length > 0 && <div className="muted cr-small">{l.workOrders.map((w) => w.number).join(", ")}</div>}
               {!l.hasPdi && <div className="dsk-warn cr-small">No PDI on the final inspection</div>}
               {l.note && <div className="dsk-warn cr-small">{l.note}</div>}
@@ -172,7 +173,7 @@ function PlanModal({ order, onClose, onPlanned }) {
             const invalid = v !== "" && (Number(v) < 0 || Number(v) > l.available || Number.isNaN(Number(v)));
             return (
               <tr key={l._id}>
-                <td data-label="Product"><span className="mono-xs">{l.sku}</span> {l.name}</td>
+                <td data-label="Product"><ItemCell name={l.name} sku={l.sku} /></td>
                 <td data-label="Remaining" className="num">{q3(l.remaining)}</td>
                 <td data-label="Available" className="num">{q3(l.available)}</td>
                 <td data-label="Dispatch now" className="num">
@@ -227,7 +228,7 @@ function Shipments() {
                 <td data-label="Shipment"><Link to={`/dispatch/desk/shipments/${s._id}`} className="mono-xs" onClick={(e) => e.stopPropagation()}>{s.number}</Link></td>
                 <td data-label="Order" className="mono-xs">{s.salesOrderNumber || s.workOrderNumber || "—"}</td>
                 <td data-label="Customer">{s.customer?.name || "—"}</td>
-                <td data-label="Goods">{(s.lines || []).length ? `${q3(s.lines.reduce((a, l) => a + (l.quantity || 0), 0))} · ${s.lines.map((l) => l.sku || l.name).filter(Boolean).slice(0, 2).join(", ")}` : "—"}</td>
+                <td data-label="Goods">{(s.lines || []).length ? `${q3(s.lines.reduce((a, l) => a + (l.quantity || 0), 0))} · ${s.lines.map((l) => l.name || l.sku).filter(Boolean).slice(0, 2).join(", ")}` : "—"}</td>
                 <td data-label="Vehicle / LR">{s.vehicleNumber || "—"}{s.lrNumber ? <div className="muted cr-small">LR {s.lrNumber}</div> : null}</td>
                 <td data-label="Dates">{s.dispatchedAt ? `left ${fmtDate(s.dispatchedAt)}` : s.plannedDate ? `plan ${fmtDate(s.plannedDate)}` : "—"}{s.deliveredAt ? <div className="muted cr-small">delivered {fmtDate(s.deliveredAt)}</div> : null}</td>
                 <td data-label="Status"><StatusPill value={s.status} />{s.status === "POSTED" && s.transitStatus && <div className="muted cr-small">{s.transitStatus.toLowerCase().replace(/_/g, " ")}</div>}</td>

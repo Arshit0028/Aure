@@ -5,6 +5,7 @@ import { ArrowLeft, CircleAlert, Plus, Star, Trash2 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, StatusPill, fmtDate, fmtMoney, fmtNum } from "../../components/primitives.jsx";
 import { P2P, MATCH_LABEL, errText } from "./p2p.js";
 import "../../styles/dispatch.css";
@@ -76,7 +77,7 @@ export default function Supplier360() {
                 <thead><tr><th>Item</th><th>Supplier's code</th><th className="num">Lead time</th><th className="num">Last rate</th><th>Last bought</th><th>GST</th><th /></tr></thead>
                 <tbody>{d.items.map((i) => (
                   <tr key={i._id}>
-                    <td data-label="Item"><b className="mono-xs">{i.sku}</b> {i.name}{i.isPreferred && <span className="pc-tag pc-tag--ok" style={{ marginLeft: 6 }}><Star size={10} /> preferred</span>}
+                    <td data-label="Item"><ItemCell name={i.name} sku={i.sku} />{i.isPreferred && <span className="pc-tag pc-tag--ok" style={{ marginLeft: 6 }}><Star size={10} /> preferred</span>}
                       <div className="muted cr-small">{{ MANUAL: "approved by hand", PO_HISTORY: "from purchase history", PREFERRED: "preferred supplier on the item" }[i.source] || ""}</div></td>
                     <td data-label="Supplier's code" className="mono-xs">{i.supplierItemCode || "—"}</td>
                     <td data-label="Lead time" className="num">{i.leadTimeDays != null ? `${i.leadTimeDays} d` : "—"}</td>
@@ -173,7 +174,7 @@ function UnmapItem({ item, supplierId, onClose, onDone }) {
   return (
     <Modal open={Boolean(item)} onClose={onClose} title="Remove from the approved list"
       footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-danger" disabled={busy || reason.trim().length < 3} onClick={save}>Remove</button></>}>
-      <p className="muted" style={{ marginTop: 0 }}>{item?.sku} — {item?.name}. The supplier will no longer be offered for enquiries on this item. Existing POs are not affected.</p>
+      <p className="muted" style={{ marginTop: 0 }}>{item?.name} — {item?.sku}. The supplier will no longer be offered for enquiries on this item. Existing POs are not affected.</p>
       <Field label="Reason *"><TextArea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
       {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
     </Modal>

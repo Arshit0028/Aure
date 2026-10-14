@@ -152,7 +152,7 @@ export function NewRequest({ prefill = {}, onClose, onCreated }) {
         <div className="cr-modal__head"><strong><Calculator size={15} /> New costing request</strong><button className="btn btn--ghost btn--sm" onClick={onClose} aria-label="Close"><X size={14} /></button></div>
         <div className="cr-grid">
           <label className="cr-field cr-field--wide"><span>Product from the Product Master</span>
-            <ProductPicker value={f.productLabel} onPick={(p) => setF((x) => ({ ...x, product: p._id, productLabel: `${p.sku} — ${p.name}` }))} label="Choose a product… (or describe a new one below)" />
+            <ProductPicker value={f.productLabel} onPick={(p) => setF((x) => ({ ...x, product: p._id, productLabel: p.name ? `${p.name} — ${p.sku}` : p.sku }))} label="Choose a product… (or describe a new one below)" />
           </label>
           {!f.product && (
             <label className="cr-field cr-field--wide"><span>…or describe a product that is not in the master yet</span>

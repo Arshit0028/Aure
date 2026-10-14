@@ -395,7 +395,7 @@ export async function shortageList({ search, onlyShort = true, limit = 60 } = {}
   const skipped = [];
   for (const wo of wos) {
     let check;
-    try { check = await materialCheck({ workOrderId: wo._id, persist: false }); } catch (err) { skipped.push({ workOrder: wo.number, reason: err.message }); continue; }
+    try { check = await materialCheck({ workOrderId: wo._id, persist: false, withBatches: false }); } catch (err) { skipped.push({ workOrder: wo.number, reason: err.message }); continue; }
     const rows = (check.rows || []).map((r) => ({
       componentId: r.componentId, item: { _id: r.item?._id, sku: r.item?.sku, name: r.item?.name }, uom: r.uom,
       requiredQty: r.requiredQty, issuedQty: r.netIssuedQty ?? r.issuedQty, outstandingQty: r.outstandingQty, onHandQty: r.onHandQty, freeQty: r.freeQty, onRequestQty: r.onRequestQty, shortageQty: r.shortageQty, leadTimeDays: r.leadTimeDays, preferredSupplier: r.preferredSupplier?.name,

@@ -24,6 +24,7 @@ import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PoReceiptPosition, PoInvoiceMatching } from "../components/ProcurementPanels.jsx";
+import ItemCell from "../components/ItemCell.jsx";
 
 export default function PurchaseOrderDetail() {
   const { id } = useParams();
@@ -234,10 +235,7 @@ export default function PurchaseOrderDetail() {
                   {po.lines?.map((l) => (
                     <tr key={l._id}>
                       <td>
-                        <div className="cell-key">{l.item?.sku}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          {l.item?.name || l.description}
-                        </div>
+                        <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
                       </td>
                       <td className="right cell-num">{fmtNum(l.quantity)}</td>
                       <td className="right cell-num">
@@ -456,7 +454,7 @@ export default function PurchaseOrderDetail() {
               );
               return (
                 <tr key={l._id}>
-                  <td className="cell-key">{l.item?.sku}</td>
+                  <td><ItemCell item={l.item} /></td>
                   <td className="right cell-num">{fmtNum(outstanding)}</td>
                   <td className="right">
                     <input

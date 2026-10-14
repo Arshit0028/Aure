@@ -3,6 +3,7 @@ import { RefreshCw, ShoppingCart, Factory, AlertTriangle, CheckCircle2, ChevronD
 import { get, post } from "../api/client.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtMoney } from "../components/primitives.jsx";
+import ItemCell from "../components/ItemCell.jsx";
 import "../styles/mrp.css";
 
 /**
@@ -97,7 +98,7 @@ export default function Mrp() {
                 <thead><tr><th>Product</th><th className="right">Sales demand</th><th className="right">From stock</th><th className="right">To make</th><th>BOM</th><th>For</th></tr></thead>
                 <tbody>{data.make.map((m) => (
                   <tr key={m.product._id}>
-                    <td><div className="mono-xs">{m.product.sku}</div>{m.product.name}</td>
+                    <td><ItemCell item={m.product} /></td>
                     <td className="right cell-num">{n(m.demand)}</td><td className="right cell-num">{n(m.fromStock)}</td>
                     <td className="right cell-num"><strong>{n(m.make)}</strong></td>
                     <td>{m.bom ? <span className="mono-xs">{m.bom.number} v{m.bom.version}</span> : m.make > 0 ? <span className="mrp-bad">no approved BOM — components not planned</span> : "—"}</td>
@@ -120,7 +121,7 @@ export default function Mrp() {
                     <tr className={r.late ? "mrp-late" : ""}>
                       {tab === "BUY" && can("inventory.create", "inventory.update") && <td><input type="checkbox" checked={Boolean(picked[r.item._id])} onChange={(e) => setPicked({ ...picked, [r.item._id]: e.target.checked })} aria-label={`Select ${r.item.sku}`} /></td>}
                       <td><button className="mrp-twisty" onClick={() => setOpen({ ...open, [r.item._id]: !open[r.item._id] })} aria-label="Show the documents behind this line">{open[r.item._id] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button></td>
-                      <td><div className="mono-xs">{r.item.sku}</div>{r.item.name}{r.belowReorder && <div className="mrp-warn">below reorder level</div>}</td>
+                      <td><ItemCell item={r.item} />{r.belowReorder && <div className="mrp-warn">below reorder level</div>}</td>
                       <td className="right cell-num">{n(r.demand)} <span className="muted">{r.item.uom}</span></td>
                       <td className="right cell-num">{n(r.onHand)}{r.reserved ? <div className="muted mono-xs">{n(r.reserved)} reserved</div> : null}</td>
                       <td className="right cell-num">{n(r.onOrder) || "—"}</td><td className="right cell-num">{n(r.inQc) || "—"}</td><td className="right cell-num">{n(r.requested) || "—"}</td>

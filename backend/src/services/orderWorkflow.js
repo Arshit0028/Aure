@@ -925,7 +925,7 @@ export function coverLine({ outstanding = 0, free = 0, requested = 0 }) {
   };
 }
 
-export async function materialCheck({ workOrderId, actor, persist = false }) {
+export async function materialCheck({ workOrderId, actor, persist = false, withBatches = true }) {
   const wo = await WorkOrder.findById(workOrderId);
   if (!wo) throw notFound("Work order not found");
   if (!wo.components?.length)
@@ -1066,6 +1066,7 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
    * 5 + 1 + 3 once — not 10 for every line.
    */
   const stockOf = new Map();
+  const fifoOf = new Map();
   const freeLeft = new Map();
   const requestedLeft = new Map();
   for (const comp of wo.components) {
@@ -1073,6 +1074,11 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
     const item = itemMap.get(key);
     if (!stockOf.has(key)) stockOf.set(key, await availableQty(asId(comp.item), wo.warehouseSource));
     const stock = stockOf.get(key);
+    /* The batches an issue from this store would draw, oldest first (FIFO). */
+    if (withBatches && wo.warehouseSource && !fifoOf.has(key)) {
+      const { batchesFor } = await import("./fifo.js");
+      fifoOf.set(key, (await batchesFor(asId(comp.item), wo.warehouseSource)).slice(0, 3).map((b) => ({ batchNo: b.batchNo || "", quantity: b.quantity, receivedAt: b.receivedAt })));
+    }
 
     const required = round2(Number(comp.requiredQty || 0));
     const issued = round2(Number(comp.issuedQty || 0));
@@ -1126,6 +1132,7 @@ export async function materialCheck({ workOrderId, actor, persist = false }) {
       outstandingQty: outstanding,
       excessQty: excess,
       onHandQty: round2(stock.quantity),
+      fifoBatches: fifoOf.get(key) || [],
       reservedQty: round2(stock.reserved),
       freeQty: free,
       onRequestQty: requested,
@@ -1678,7 +1685,7 @@ async function issueMaterialUnlocked({
     );
 
     let cost = 0;
-    for (const line of requested) {
+    for (const [lineIndex, line] of requested.entries()) {
       const context = {
         item: line.item,
         warehouse: store,
@@ -1703,6 +1710,7 @@ async function issueMaterialUnlocked({
           session,
         );
         lineValue = entry.value || 0;
+        issue.lines[lineIndex].batchesUsed = [{ batchNo: line.batchNo || "", quantity: line.quantity, unitCost: entry.unitCost || 0 }];
       } else {
         /*
          * Issues draw FIFO, oldest batch first, at each batch's own cost.
@@ -1722,13 +1730,16 @@ async function issueMaterialUnlocked({
           session,
         );
         lineValue = out.totalValue;
-        if (out.plan.spansBatches) {
-          line.batchesUsed = out.plan.allocations.map((a) => ({
-            batchNo: a.batchNo,
-            quantity: a.quantity,
-            unitCost: a.unitCost,
-          }));
-        }
+        /* Which batches FIFO actually drew from — kept on the issue so the
+           store and the work order can see them, not only the ledger. */
+        const used = (out.entries || []).map((e) => ({
+          batchNo: e.batchNo || "",
+          quantity: round2(e.quantity),
+          unitCost: e.unitCost || 0,
+        }));
+        issue.lines[lineIndex].batchesUsed = used;
+        issue.lines[lineIndex].batchNo = used.map((u) => u.batchNo || "unbatched").join(", ");
+        issue.lines[lineIndex].unitCost = line.quantity ? round2(lineValue / line.quantity) : 0;
       }
 
       cost = round2(cost + lineValue * (isReturn ? -1 : 1));
@@ -1800,6 +1811,8 @@ async function issueMaterialUnlocked({
      */
     void partlyIssued;
     await wo.save({ session });
+    /* The batches FIFO drew from, written back onto the issue document. */
+    await issue.save(session ? { session } : {});
 
     await recordAudit(
       {

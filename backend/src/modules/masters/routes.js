@@ -76,6 +76,38 @@ router.get('/material-groups/summary', authenticate, requirePermission('inventor
 }));
 
 /* The code an item in this group would get next (preview only — nothing is taken). */
+/**
+ * GST for many items at once — a group, or picked items — from a Tax master.
+ * By default only items with no GST yet are touched, so a rate someone set by
+ * hand on one item is not overwritten. Audited with the count and the scope.
+ */
+router.post('/items/bulk-tax', authenticate, requirePermission('inventory.update'), asyncHandler(async (req, res) => {
+  const { tax, materialGroup, itemIds, onlyUnset = true, hsnSac } = req.body || {};
+  if (!mongoose.isValidObjectId(String(tax || ''))) throw badRequest('Choose the tax (GST rate) to apply.');
+  const t = await Tax.findById(tax).select('name code rate').lean();
+  if (!t) throw badRequest('That tax does not exist.');
+  const filter = { isProduct: { $ne: true } };
+  if (Array.isArray(itemIds) && itemIds.length) {
+    const ids = itemIds.map(String).filter((x) => mongoose.isValidObjectId(x));
+    if (!ids.length) throw badRequest('Pick the items to update.');
+    filter._id = { $in: ids.slice(0, 5000) };
+  } else if (materialGroup === 'none') {
+    filter.$or = [{ materialGroup: null }, { materialGroup: { $exists: false } }];
+  } else if (mongoose.isValidObjectId(String(materialGroup || ''))) {
+    filter.materialGroup = materialGroup;
+  } else {
+    throw badRequest('Choose a material group or pick items — GST is not applied to the whole master in one go.');
+  }
+  if (onlyUnset !== false) filter.$and = [...(filter.$and || []), { $or: [{ tax: null }, { tax: { $exists: false } }] }];
+  const $set = { tax: t._id };
+  if (hsnSac && String(hsnSac).trim()) $set.hsnSac = String(hsnSac).trim().slice(0, 12);
+  const out = await Item.updateMany(filter, { $set });
+  const { recordAudit } = await import('../../services/audit.js');
+  await recordAudit({ action: 'UPDATE', module: 'inventory', entityType: 'Item', entityNumber: 'BULK', actor: req.user,
+    message: `GST ${t.name || t.code} (${t.rate}%) set on ${out.modifiedCount} item(s) — ${filter._id ? `${itemIds.length} picked` : `group ${materialGroup}`}${onlyUnset !== false ? ', only where none was set' : ', replacing any set'}${$set.hsnSac ? `, HSN ${$set.hsnSac}` : ''}` });
+  ok(res, { matched: out.matchedCount, updated: out.modifiedCount, tax: t });
+}));
+
 router.get('/items/next-code', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) =>
   ok(res, await previewItemCode(req.query.group))));
 
@@ -95,12 +127,18 @@ router.use('/items', crudRouter({
    */
   beforeCreate: async (payload) => {
     if (payload.materialGroup === '') delete payload.materialGroup;
+    /* A cleared select sends '' — that means "none", not an id. */
+    for (const k of ['tax', 'uom', 'preferredSupplier']) if (payload[k] === '') delete payload[k];
     if (!String(payload.sku || '').trim()) {
       if (payload.isProduct) throw badRequest('Enter the product code.');
       payload.sku = await nextItemCode(payload.materialGroup);
     }
   },
-  beforeUpdate: async (doc, body) => { if (body.materialGroup === '') body.materialGroup = null; },
+  beforeUpdate: async (doc, body) => {
+    if (body.materialGroup === '') body.materialGroup = null;
+    for (const k of ['tax', 'preferredSupplier']) if (body[k] === '') body[k] = null;
+    if (body.uom === '') delete body.uom; // the unit is required; a blank select leaves it unchanged
+  },
   populate: [{ path: 'uom', select: 'code' }, { path: 'tax', select: 'code rate' }, { path: 'materialGroup', select: 'code name' }],
   detailPopulate: [
     { path: 'images', select: 'filename url mimeType size' },

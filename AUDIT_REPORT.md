@@ -1047,3 +1047,64 @@ The batch problem in your screenshot (10 on hand in batch GRN/2026/00008 shown a
   - "All work orders" lists 2 work orders.
   - No horizontal overflow and no page errors.
 - Backend tests: 166 / 166 pass (4 new). Frontend build: passes.
+
+## 23. Item master view/edit and GST; automatic GRN batches; FIFO batches on issues and stock; item name above code everywhere (reported)
+
+**What was wrong**
+
+| Problem | Root cause |
+|---|---|
+| An item could not be opened or edited. | The list's edit drawer existed but was never opened with a record. |
+| GST showed "not set" on every item. | The 2,061 imported items have no tax, and there was no way to fix them other than one at a time — which was impossible because of the row above. |
+| A blank Tax select would fail to save. | It sent `''` instead of "none". |
+| Batches had to be typed at the gate, or were set only when the GRN was posted. | Auto-batching ran only at posting, and the gate GRN form still had a batch box. |
+| Material issues never showed a batch. | The WO issue recorded the FIFO batches only when an issue spanned several. The `MaterialIssue` schema also had no field for them, so they were dropped. |
+| Stock on hand did not show which batch is in use. | Rows were per batch with no FIFO order. |
+
+**Changes**
+
+- **Item master**
+  - Click a row to open the item. The drawer shows on hand, free, GST, approved suppliers, average and last cost, with all fields editable for users with `inventory.update` (view-only otherwise).
+  - The item code is locked once created.
+  - The GST rate field shows "GST 18% — 18%" and explains that POs take GST from here.
+  - Blank selects clear the value instead of failing.
+- **Set GST (bulk):** `POST /api/masters/items/bulk-tax {tax, materialGroup | itemIds, onlyUnset=true, hsnSac?}`.
+  - Needs `inventory.update`.
+  - Refuses to run without a group or a list of items.
+  - By default touches only items with no GST, keeping hand-set rates.
+  - Audited with the count.
+- **GRN batches:** a GRN schema hook gives every line without a batch the GRN number when the GRN is created (a repeated item gets `-2`, `-3`). An explicitly given lot is kept. The gate GRN form no longer asks for a batch.
+- **FIFO on issue (unchanged rule, now visible)**
+  - The issue line records `batchesUsed[{batchNo, quantity, unitCost}]`, a `batchNo` summary and the actual unit cost. Returns record the batch they went back to.
+  - The WO material screen shows the FIFO order next to each component ("Issue from X, then Y"), and the movements list shows each line's batches.
+- **Stock on hand**
+  - An item's batches are grouped together, in the order issues draw them. The first is marked "In use · issue first"; the others "Next n of m".
+  - Each batch shows its received date and when it was last issued from.
+  - A "Batches in use only" filter is added.
+  - FIFO order is the same function the issue uses (`fifo.fifoOrder`).
+- **Item name above code:** a new `components/ItemCell.jsx` is applied across about 45 screens: BOM view/editor/revisions/upload, WO pages, material screens, stock screens, Item and Product Master, pickers, PR / PO / GRN / bill / supplier 360, dispatch, sales, quality and costing. Select option labels and search are unchanged.
+
+**Verified on the local database (real records)**
+
+- **Item edit (store user)**
+
+  | Action | Result |
+  |---|---|
+  | Open RM-AST-0002, set GST 12% + HSN 7306 | 200 |
+  | Clear the tax with a blank select | 200, tax cleared |
+  | Bulk without a group | 400 |
+  | Bulk as planner | 403 |
+  | Bulk 18% on group AST, only unset | 1 updated; the hand-set 12% item kept |
+  | Repeat | 0 updated |
+
+- **Browser**
+  - The list shows name over code.
+  - The drawer has the code locked; saving 18% shows in the list.
+  - Planner gets "View only" with no Save.
+  - The Set GST dialog lists 11 groups.
+- **GRN:** GRN/2026/00008 created from a gate entry carried batch `GRN/2026/00008` on both lines before QC and posting.
+- **Issue:** 1 × MS sheet against WO/2026/00009 recorded `batchesUsed [{"", 1, ₹68}]` (FIFO took the oldest, unbatched opening stock). The return recorded its batch. Stock on hand then showed "last issued" on that batch.
+- **Stock on hand:** MS pipe in RM shows unbatched (480, opening) "In use", then GRN/2026/00003 … 00008 as "Next 2…7 of 7". There is no overflow at 390px.
+- **Regression:** the full procure-to-pay API run gave the same results as section 20. Backend tests: 166 / 166. Frontend build: passes. No page errors.
+
+**Note:** `pages/production/BomDetail.jsx` and `pages/production/WorkOrderDetail.jsx` are unused duplicates (not routed, with broken import paths). They were left in place.

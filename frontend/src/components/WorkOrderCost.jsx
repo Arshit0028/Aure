@@ -5,6 +5,7 @@ import { useResource } from "../api/hooks.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { Panel, Skeleton, fmtMoney, fmtDateTime } from "./primitives.jsx";
+import ItemCell from "./ItemCell.jsx";
 import "../styles/costing.css";
 
 /**
@@ -100,7 +101,7 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
     >
       {showHeader && (
         <div className="muted cr-small" style={{ marginBottom: 8 }}>
-          {v.workOrder.item?.sku} — {v.workOrder.item?.name} · {v.workOrder.quantity} off{v.workOrder.salesOrderNumber ? ` · ${v.workOrder.salesOrderNumber}` : ""}
+          {v.workOrder.item?.name} — {v.workOrder.item?.sku} · {v.workOrder.quantity} off{v.workOrder.salesOrderNumber ? ` · ${v.workOrder.salesOrderNumber}` : ""}
         </div>
       )}
       {v.stale && <div className="s-nudge s-nudge--warn" style={{ marginBottom: 10 }}>{v.staleNote}</div>}
@@ -128,7 +129,7 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
                 {v.lines.map((l) => (
                   <Fragment key={l.item}>
                     <tr className="is-clickable" onClick={() => setOpenLine(openLine === l.item ? null : l.item)}>
-                      <td><span className="mono-xs">{l.sku}</span> {l.name}</td>
+                      <td><ItemCell name={l.name} sku={l.sku} /></td>
                       <td className="right cell-num">{l.qty} {l.uom}</td>
                       <td className="right cell-num">{l.rate == null ? <span className="warn-text">not priced</span> : fmtMoney(l.rate)}</td>
                       <td className="right cell-num">{l.amount == null ? "—" : fmtMoney(l.amount)}</td>

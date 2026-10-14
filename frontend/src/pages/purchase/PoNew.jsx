@@ -6,6 +6,7 @@ import { get } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, fmtMoney, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { P2P, errText, idOf, r3 } from "./p2p.js";
 import "../../styles/dispatch.css";
@@ -92,11 +93,11 @@ export default function PoNew() {
         .filter((l) => Number(p.alloc[idOf(l.materialRequestLine)]) > 0)
         .map((l) => ({ materialRequest: idOf(l.materialRequest), materialRequestLine: idOf(l.materialRequestLine), quantity: r3(p.alloc[idOf(l.materialRequestLine)]) }));
       if (!allocations.length) continue;
-      out.push({ item: itemId, rate: Number(p.rate) || 0, discountPct: Number(p.discountPct) || 0, allocations, taxOverride: overrides[itemId], _label: `${g.item.sku} — ${g.item.name}`, _qty: r3(allocations.reduce((t, a) => t + a.quantity, 0)) });
+      out.push({ item: itemId, rate: Number(p.rate) || 0, discountPct: Number(p.discountPct) || 0, allocations, taxOverride: overrides[itemId], _label: `${g.item.name} — ${g.item.sku}`, _qty: r3(allocations.reduce((t, a) => t + a.quantity, 0)) });
     }
     for (const m of manual) {
       if (!m.item) continue;
-      out.push({ item: m.item._id, quantity: Number(m.quantity) || 0, rate: Number(m.rate) || 0, discountPct: Number(m.discountPct) || 0, taxOverride: overrides[m.item._id], _label: `${m.item.sku} — ${m.item.name}`, _qty: Number(m.quantity) || 0, _manual: true });
+      out.push({ item: m.item._id, quantity: Number(m.quantity) || 0, rate: Number(m.rate) || 0, discountPct: Number(m.discountPct) || 0, taxOverride: overrides[m.item._id], _label: `${m.item.name} — ${m.item.sku}`, _qty: Number(m.quantity) || 0, _manual: true });
     }
     return out;
   }, [picked, manual, overrides, groups]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -217,7 +218,7 @@ export default function PoNew() {
                   <div className="pc-group__head">
                     <label className="pc-group__title">
                       <input type="checkbox" checked={Boolean(p)} onChange={(e) => toggleGroup(g, e.target.checked)} aria-label={`Order ${g.item.sku}`} />
-                      <span><b className="mono-xs">{g.item.sku}</b> {g.item.name}
+                      <span><ItemCell item={g.item} />
                         <div className="muted cr-small">{fmtNum(g.open)} {g.item.uom || ""} open on {g.lines.length} PR line{g.lines.length === 1 ? "" : "s"} · last bought {g.lastPurchaseRate ? fmtMoney(g.lastPurchaseRate) : "never"}</div>
                       </span>
                     </label>

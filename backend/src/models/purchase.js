@@ -333,9 +333,7 @@ export const PurchaseOrder = model(
   }),
 );
 
-export const Grn = model(
-  "Grn",
-  makeSchema({
+const grnSchema = makeSchema({
     number: { type: String, unique: true, required: true },
     purchaseOrder: {
       type: Schema.Types.ObjectId,
@@ -391,8 +389,27 @@ export const Grn = model(
     postedBy: { type: Schema.Types.ObjectId, ref: "User" },
     attachments: attachmentRef(),
     remarks: String,
-  }),
-);
+  });
+
+/*
+ * Every receipt line carries a batch, so FIFO and traceability work without
+ * anyone typing one: a line with none takes the GRN number (GRN/2026/00008);
+ * the same item twice on one GRN gets GRN/2026/00008-2, -3 … A batch given
+ * explicitly (e.g. through the API) is kept.
+ */
+grnSchema.pre("validate", function assignReceiptBatches(next) {
+  if (!this.number || !Array.isArray(this.lines)) return next();
+  const seen = new Map();
+  for (const l of this.lines) {
+    const k = String(l.item);
+    const n = (seen.get(k) || 0) + 1;
+    seen.set(k, n);
+    if (!l.batchNo) l.batchNo = n > 1 ? `${this.number}-${n}` : this.number;
+  }
+  return next();
+});
+
+export const Grn = model("Grn", grnSchema);
 
 export const VendorBill = model(
   "VendorBill",

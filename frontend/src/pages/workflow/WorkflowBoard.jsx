@@ -27,6 +27,7 @@ import {
 } from "../../components/primitives.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 
 /**
  * The shared board.
@@ -286,12 +287,10 @@ export default function WorkflowBoard({ tab = "orders" }) {
                       {(order.lines || []).map((line) => (
                         <tr key={line._id}>
                           <td>
-                            <div className="cell-key">
-                              {line.item?.sku || "—"}
-                            </div>
-                            <div className="muted" style={{ fontSize: 12 }}>
-                              {line.item?.name || line.description}
-                            </div>
+                            <ItemCell
+                              name={line.item?.name || line.description}
+                              sku={line.item?.sku}
+                            />
                           </td>
                           <td className="right cell-num">
                             {fmtNum(line.quantity)} {line.uom?.code || ""}
@@ -394,10 +393,7 @@ export default function WorkflowBoard({ tab = "orders" }) {
                     >
                       <td className="cell-key mono">{wo.number}</td>
                       <td>
-                        <div className="cell-key">{wo.item?.sku}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          {wo.item?.name}
-                        </div>
+                        <ItemCell item={wo.item} />
                       </td>
                       <td className="right cell-num">{fmtNum(wo.quantity)}</td>
                       <td className="mono">
@@ -529,8 +525,8 @@ export default function WorkflowBoard({ tab = "orders" }) {
         {openFor && (
           <>
             <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
-              {openFor.line.item?.sku} —{" "}
-              {openFor.line.item?.name || openFor.line.description}
+              {openFor.line.item?.name || openFor.line.description} —{" "}
+              {openFor.line.item?.sku}
             </div>
             <Field
               label="Quantity"

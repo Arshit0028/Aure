@@ -6,6 +6,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { Panel, Skeleton } from "./primitives.jsx";
 import ItemSearch from "./ItemSearch.jsx";
+import ItemCell from "./ItemCell.jsx";
 import { downloadXlsx } from "../lib/downloadXlsx.js";
 import "../styles/costing.css";
 
@@ -89,7 +90,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
       {v.pending && (
         <div className="cr-send" style={{ marginTop: 10 }}>
           <div><strong>Change waiting for approval</strong> — {v.pending.proposedByName}{v.pending.source === "UPLOAD" ? " (from Excel)" : ""}: {v.pending.reason}</div>
-          <ul className="cr-small" style={{ margin: 0 }}>{v.pending.diff.map((d, i) => <li key={i}>{d.sku} {d.name}: {d.change.toLowerCase()} {d.from} → {d.to}</li>)}</ul>
+          <ul className="cr-small" style={{ margin: 0 }}>{v.pending.diff.map((d, i) => <li key={i}>{d.name ? `${d.name} (${d.sku})` : d.sku}: {d.change.toLowerCase()} {d.from} → {d.to}</li>)}</ul>
           {mayApprove && (
             <div className="cr-row">
               <input className="input" style={{ flex: 1 }} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (required to reject)" />
@@ -108,7 +109,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
               <tbody>
                 {v.lines.map((l) => (
                   <tr key={l.item}>
-                    <td><span className="mono-xs">{l.sku}</span> {l.name}</td>
+                    <td><ItemCell name={l.name} sku={l.sku} /></td>
                     <td className="right cell-num">{l.standardQty || "—"}</td>
                     <td className="right cell-num">{l.woQty || "—"}</td>
                     <td className="right cell-num muted">{l.issuedQty || ""}</td>
@@ -141,7 +142,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
             <tbody>
               {edit.rows.map((r, i) => (
                 <tr key={r.item}>
-                  <td><span className="mono-xs">{r.sku}</span> {r.name}{r.issued ? <div className="muted cr-small">{r.issued} already issued</div> : null}</td>
+                  <td><ItemCell name={r.name} sku={r.sku} />{r.issued ? <div className="muted cr-small">{r.issued} already issued</div> : null}</td>
                   <td className="right"><input className="input num-input" style={{ width: 110 }} inputMode="decimal" value={r.requiredQty} onChange={(e) => setEdit({ ...edit, rows: edit.rows.map((x, j) => (j === i ? { ...x, requiredQty: e.target.value } : x)) })} /></td>
                   <td><button className="btn btn--ghost btn--sm" aria-label={`Remove ${r.sku}`} onClick={() => setEdit({ ...edit, rows: edit.rows.filter((_, j) => j !== i) })}><Trash2 size={13} /></button></td>
                 </tr>

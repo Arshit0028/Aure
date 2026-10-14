@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ClipboardCheck, FileCheck2, PackageX, Rota
 import { api } from "../api/client.js";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
+import ItemCell from "./ItemCell.jsx";
 import "../styles/procurement.css";
 
 /**
@@ -91,7 +92,7 @@ export function PoReceiptPosition({ poId, onChanged }) {
             <tbody>
               {p.lines.map((l) => (
                 <tr key={l._id}>
-                  <td><div>{l.description || l.sku}</div>{l.sku && <div className="p2p-mono p2p-muted">{l.sku}</div>}</td>
+                  <td><ItemCell name={l.description} sku={l.sku} /></td>
                   <td className="r p2p-mono">{n(l.ordered)}</td>
                   <td className="r p2p-mono">{l.atGate ? n(l.atGate) : "—"}</td>
                   <td className="r p2p-mono">{l.inQc ? n(l.inQc) : "—"}</td>
@@ -350,7 +351,7 @@ export function PoInvoiceMatching({ poId, onChanged }) {
                 <tbody>
                   {billable.map((l) => (
                     <tr key={l._id}>
-                      <td>{l.description || l.sku}</td>
+                      <td><ItemCell name={l.description} sku={l.sku} /></td>
                       <td className="r p2p-mono">{n(l.billable)}</td>
                       <td className="r"><input className="p2p-num" inputMode="decimal" value={form.lines[l._id]?.qty ?? ""} onChange={(e) => setForm({ ...form, lines: { ...form.lines, [l._id]: { ...form.lines[l._id], qty: e.target.value } } })} /></td>
                       <td className="r"><input className="p2p-num" inputMode="decimal" value={form.lines[l._id]?.rate ?? ""} onChange={(e) => setForm({ ...form, lines: { ...form.lines, [l._id]: { ...form.lines[l._id], rate: e.target.value } } })} /><div className="p2p-muted">PO {inr(l.rate)}</div></td>
@@ -502,7 +503,7 @@ export function IncomingInspectionQueue() {
                   const rej = Math.round((Number(l.receivedQty) - acc) * 1000) / 1000;
                   return (
                     <tr key={l._id}>
-                      <td>{l.item?.name || l.item?.sku}{l.batchNo && <div className="p2p-muted">Batch {l.batchNo}</div>}</td>
+                      <td><ItemCell item={l.item} />{l.batchNo && <div className="p2p-muted">Batch {l.batchNo}</div>}</td>
                       <td className="r p2p-mono">{n(l.receivedQty)}</td>
                       <td className="r"><input className="p2p-num" inputMode="decimal" disabled={!mayDecide} value={d.acc ?? String(l.receivedQty)} onChange={(e) => setDraft({ ...draft, [l._id]: { ...d, acc: e.target.value } })} /></td>
                       <td className={`r p2p-mono ${rej > 0 ? "p2p-bad" : ""}`}>{rej < 0 ? "too many" : n(rej)}</td>

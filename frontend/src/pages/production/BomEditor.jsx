@@ -5,6 +5,7 @@ import { api } from "../../api/client.js";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton } from "../../components/primitives.jsx";
 import ItemSearch from "../../components/ItemSearch.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import ProductPicker from "../../components/ProductPicker.jsx";
 import { downloadXlsx } from "../../lib/downloadXlsx.js";
 import "../../styles/costing.css";
@@ -99,14 +100,14 @@ export default function BomEditor() {
       <Panel title="Product">
         {/* Group → product → rating → voltage → winding → construction, as on a quotation. */}
         {id ? (
-          <div><span className="mono-xs">{product?.sku}</span> {product?.name}</div>
+          <div><ItemCell item={product} /></div>
         ) : (
           <>
             <ProductPicker
               scope="bom"
               heading="Choose the product this BOM makes"
               label="Choose the product this BOM makes…"
-              value={product ? `${product.sku} — ${product.name}` : ""}
+              value={product ? `${product.name} — ${product.sku}` : ""}
               onPick={(p) => {
                 setProduct(p);
                 /* A product that already has an approved BOM gets its next version, started from that one. */
@@ -141,7 +142,7 @@ export default function BomEditor() {
           <thead><tr><th>Item</th><th className="right">Qty per unit</th><th className="right">Scrap %</th><th>Critical</th><th /></tr></thead>
           <tbody>{f.components.map((c, i) => (
             <tr key={c.item}>
-              <td><span className="mono-xs">{c.sku}</span> {c.name}</td>
+              <td><ItemCell name={c.name} sku={c.sku} /></td>
               <td className="right"><input className="input num-input" style={{ width: 100 }} inputMode="decimal" value={c.quantity} onChange={(e) => setRow(i, "quantity", e.target.value)} /></td>
               <td className="right"><input className="input num-input" style={{ width: 70 }} inputMode="decimal" value={c.scrapPct} onChange={(e) => setRow(i, "scrapPct", e.target.value)} /></td>
               <td><input type="checkbox" checked={c.isCritical} onChange={(e) => setRow(i, "isCritical", e.target.checked)} /></td>

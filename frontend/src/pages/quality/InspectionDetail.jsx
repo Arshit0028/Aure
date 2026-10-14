@@ -133,6 +133,7 @@ export default function InspectionDetail() {
         subtitle={[
           data.stage?.toLowerCase().replace(/_/g, " "),
           data.referenceNumber,
+          data.item?.name,
           data.item?.sku,
         ].filter(Boolean).join(" · ")}
         actions={<StatusPill value={data.verdict || data.result || "PENDING"} />}

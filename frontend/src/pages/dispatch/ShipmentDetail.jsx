@@ -8,6 +8,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, StatusPill, Skeleton, Modal, Field, TextInput, TextArea, fmtDate, fmtDateTime, fmtNum } from "../../components/primitives.jsx";
 import { FileUpload } from "../../components/FileUpload.jsx";
 import PrintButton from "../../components/PrintButton.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import "../../styles/dispatch.css";
 
 /**
@@ -71,7 +72,7 @@ export default function ShipmentDetail() {
             <thead><tr><th>Product</th><th>From work order(s)</th><th className="num">Quantity</th></tr></thead>
             <tbody>{(s.lines?.length ? s.lines : [{ _id: "p", sku: s.product?.sku, name: s.product?.name, quantity: s.product?.quantity, allocations: s.workOrderNumber ? [{ workOrderNumber: s.workOrderNumber, quantity: s.product?.quantity }] : [] }]).map((l) => (
               <tr key={l._id}>
-                <td data-label="Product"><span className="mono-xs">{l.sku}</span> {l.name}</td>
+                <td data-label="Product"><ItemCell name={l.name} sku={l.sku} /></td>
                 <td data-label="Work orders" className="mono-xs">{(l.allocations || []).map((a) => `${a.workOrderNumber} × ${q3(a.quantity)}`).join(", ") || "from stock"}</td>
                 <td data-label="Quantity" className="num"><b>{q3(l.quantity)}</b></td>
               </tr>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../../api/client.js";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel } from "../../components/primitives.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 
 /**
  * Cost analysis — standard against actual.
@@ -67,7 +68,7 @@ export default function CostAnalysis() {
             <thead><tr><th>Item</th><th>GRN</th><th>PO · supplier</th><th>Batch</th><th className="right">Qty</th><th className="right">Standard</th><th className="right">Paid</th><th className="right">Per unit</th><th className="right">Impact</th></tr></thead>
             <tbody>{(ppv?.rows || []).map((r, i) => (
               <tr key={i}>
-                <td><div className="mono-xs">{r.item.sku}</div>{r.item.name}</td><td className="mono-xs">{r.grn}</td><td className="muted">{[r.po, r.supplier].filter(Boolean).join(" · ") || "—"}</td><td className="mono-xs">{r.batchNo || "—"}</td>
+                <td><ItemCell item={r.item} /></td><td className="mono-xs">{r.grn}</td><td className="muted">{[r.po, r.supplier].filter(Boolean).join(" · ") || "—"}</td><td className="mono-xs">{r.batchNo || "—"}</td>
                 <td className="right">{num(r.qty)}</td><td className="right">{inr(r.standard)}</td><td className="right" style={{ color: tone(r.kind) }}>{inr(r.actual)}</td>
                 <td className="right" style={{ color: tone(r.kind) }}>{signed(r.perUnit)}{r.pct != null ? ` (${r.pct > 0 ? "+" : ""}${r.pct}%)` : ""}</td>
                 <td className="right" style={{ color: tone(r.kind), fontWeight: 600 }}>{signed(r.impact)}</td>
@@ -89,7 +90,7 @@ export default function CostAnalysis() {
             <div className="table-wrap"><table className="grid-table">
               <thead><tr><th>Component</th><th className="right">Qty / unit</th><th className="right">Standard</th><th className="right">Last paid</th><th className="right">Variance</th><th className="right">Impact</th><th>Why</th></tr></thead>
               <tbody>{bom.lines.map((l) => (
-                <tr key={l.item._id}><td><div className="mono-xs">{l.item.sku}</div>{l.item.name}</td><td className="right">{num(l.qty)} {l.item.uom}</td><td className="right">{inr(l.standard)}</td>
+                <tr key={l.item._id}><td><ItemCell item={l.item} /></td><td className="right">{num(l.qty)} {l.item.uom}</td><td className="right">{inr(l.standard)}</td>
                   <td className="right" style={{ color: tone(l.kind) }}>{inr(l.actual)}</td><td className="right"><Var v={{ ...l, impact: l.perUnit }} /></td>
                   <td className="right" style={{ color: tone(l.kind), fontWeight: 600 }}>{l.kind === "NONE" ? "—" : signed(l.impact)}</td><td className="muted" style={{ fontSize: 12 }}>{l.reason}</td></tr>))}</tbody>
             </table></div>
@@ -111,7 +112,7 @@ export default function CostAnalysis() {
             <div className="table-wrap"><table className="grid-table">
               <thead><tr><th>Component</th><th className="right">Required</th><th className="right">Issued</th><th className="right">Std rate</th><th className="right">Actual rate</th><th className="right">Price var.</th><th className="right">Usage var.</th><th>Batches (oldest first)</th></tr></thead>
               <tbody>{wo.lines.map((l) => (
-                <tr key={l.item._id}><td><div className="mono-xs">{l.item.sku}</div>{l.item.name}</td><td className="right">{num(l.required)}</td><td className="right" style={{ color: tone(l.usage.kind) }}>{num(l.issued)}</td>
+                <tr key={l.item._id}><td><ItemCell item={l.item} /></td><td className="right">{num(l.required)}</td><td className="right" style={{ color: tone(l.usage.kind) }}>{num(l.issued)}</td>
                   <td className="right">{inr(l.standardRate)}</td><td className="right" style={{ color: tone(l.price.kind) }}>{inr(l.actualRate)}</td>
                   <td className="right"><Var v={l.price} /></td><td className="right" style={{ color: tone(l.usage.kind), fontWeight: 600 }}>{l.usage.kind === "NONE" ? "—" : signed(l.usage.impact)}</td>
                   <td className="muted" style={{ fontSize: 12 }}>{l.batches.map((b) => `${b.batchNo} ${num(b.qty)}@${inr(b.unitCost)}`).join(" · ") || "—"}</td></tr>))}</tbody>

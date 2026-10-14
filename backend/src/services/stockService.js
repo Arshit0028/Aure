@@ -225,5 +225,42 @@ export async function stockSnapshot({ warehouse, itemType, materialGroup } = {})
   const rows = await StockBalance.find(match)
     .populate({ path: 'item', select: 'sku name type reorderLevel minStock uom materialGroup', populate: { path: 'materialGroup', select: 'code name' } })
     .populate('warehouse', 'code name').lean();
-  return rows.filter((r) => r.item && (!itemType || r.item.type === itemType));
+  const out = rows.filter((r) => r.item && (!itemType || r.item.type === itemType));
+  await addFifoPosition(out);
+  return out;
+}
+
+/*
+ * Which batch is being used now. Per item and store, batches holding stock are
+ * put in the same order an issue draws them (fifo.fifoOrder: oldest first
+ * receipt first), so rank 1 is the batch the next issue takes from. Each row
+ * also gets its first receipt date and when it was last issued from.
+ */
+async function addFifoPosition(rows) {
+  if (!rows.length) return;
+  const { fifoOrder } = await import('./fifo.js');
+  const items = [...new Set(rows.map((r) => String(r.item._id)))].map((x) => new mongoose.Types.ObjectId(x));
+  const dates = await StockLedgerEntry.aggregate([
+    { $match: { item: { $in: items } } },
+    { $group: {
+      _id: { item: '$item', warehouse: '$warehouse', batch: { $ifNull: ['$batchNo', ''] } },
+      firstIn: { $min: { $cond: [{ $eq: ['$direction', 'IN'] }, '$postedAt', null] } },
+      lastOut: { $max: { $cond: [{ $eq: ['$direction', 'OUT'] }, '$postedAt', null] } },
+    } },
+  ]);
+  const key = (i, w, b) => `${i}|${w}|${b || ''}`;
+  const dateOf = new Map(dates.map((d) => [key(d._id.item, d._id.warehouse, d._id.batch), d]));
+  const groups = new Map();
+  for (const r of rows) {
+    const d = dateOf.get(key(r.item._id, r.warehouse?._id || r.warehouse, r.batchNo));
+    r.receivedAt = d?.firstIn || null;
+    r.lastIssuedAt = d?.lastOut || null;
+    if (!(Number(r.quantity) > 0)) continue;
+    const g = `${r.item._id}|${r.warehouse?._id || r.warehouse}`;
+    groups.set(g, [...(groups.get(g) || []), r]);
+  }
+  for (const list of groups.values()) {
+    list.sort((a, b) => fifoOrder({ receivedAt: a.receivedAt, batchNo: a.batchNo || '' }, { receivedAt: b.receivedAt, batchNo: b.batchNo || '' }));
+    list.forEach((r, i) => { r.fifo = { rank: i + 1, of: list.length, issuingNow: i === 0 }; });
+  }
 }

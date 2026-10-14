@@ -73,6 +73,7 @@ const VIEWS = [
 ];
 
 import ProductForm from "./ProductForm.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import "../../styles/product-master-groups.css";
 
 /* The filters of the NEMR product list, in its order. */
@@ -492,8 +493,7 @@ export default function ProductMaster() {
                       )}
                     </td>
                     <td>
-                      <div className="mono-xs">{p.sku}</div>
-                      <div>{p.name}</div>
+                      <ItemCell name={p.name} sku={p.sku} />
                     </td>
                     <td className="muted">
                       <div>{p.group?.label || p.category || "—"}</div>
@@ -651,7 +651,7 @@ function NemrImport({ onClose, onDone }) {
               {preview.notProduct ? ` · ${preview.notProduct} existing code(s) will be added to the Product Master` : ""}
             </p>
             {preview.others?.length > 0 && (
-              <p className="muted">Also in the Product Master, not on the list: {preview.others.map((o) => `${o.sku} (${o.name})`).join(", ")}. Archive any that duplicate a listed product.</p>
+              <p className="muted">Also in the Product Master, not on the list: {preview.others.map((o) => `${o.name} (${o.sku})`).join(", ")}. Archive any that duplicate a listed product.</p>
             )}
             {preview.failed?.length > 0 && (
               <div className="banner banner--warn">{preview.failed.length} failed: {preview.failed.slice(0, 5).map((f) => `${f.sku}: ${f.message}`).join("; ")}</div>

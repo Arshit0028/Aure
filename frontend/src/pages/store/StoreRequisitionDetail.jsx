@@ -6,6 +6,7 @@ import { post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, StatusPill, Skeleton, Modal, Field, TextArea, fmtDate, fmtDateTime } from "../../components/primitives.jsx";
 import PrintButton from "../../components/PrintButton.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 
 /** One store requisition: lines with requested / issued / free now, and the actions its state allows. */
 export default function StoreRequisitionDetail() {
@@ -52,7 +53,7 @@ export default function StoreRequisitionDetail() {
           <thead><tr><th>Item</th><th className="right">Requested</th><th className="right">Issued</th><th className="right">Open</th><th className="right">Free now</th><th className="right">On PR</th>{canIssue && <th className="right">Issue now</th>}</tr></thead>
           <tbody>{r.lines.map((l) => (
             <tr key={l._id}>
-              <td>{l.sku}<div className="muted cr-small">{l.description}</div></td>
+              <td><ItemCell name={l.description} sku={l.sku} /></td>
               <td className="right cell-num">{l.requestedQty} {l.uom}</td>
               <td className="right cell-num">{l.issuedQty || 0}</td>
               <td className="right cell-num">{openQty(l)}</td>

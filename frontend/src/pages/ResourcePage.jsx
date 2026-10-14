@@ -23,12 +23,21 @@ export default function ResourcePage({ resourceKey }) {
    */
   const [query, setQuery] = useState({ page: 1, limit: 25, ...(config.defaultQuery || {}) });
   const [creating, setCreating] = useState(false);
+  /* `editable` resources open a row in the same drawer, loaded in full, to view or edit. */
+  const [editing, setEditing] = useState(null);
   const { data, meta, loading, error, reload } = useResource(config.url, query, { live: true });
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();
 
   const canCreate = config.form && can(`${config.module}.create`, 'admin.create');
+  const canEdit = config.form && can(`${config.module}.update`, 'admin.update');
+  const openRecord = async (row) => {
+    try {
+      const { data: full } = await get(`${config.url}/${row._id}`, undefined, { silent: true });
+      setEditing(full || row);
+    } catch { setEditing(row); }
+  };
 
   const columns = useMemo(() => {
     const cols = [...config.columns];
@@ -71,9 +80,12 @@ export default function ResourcePage({ resourceKey }) {
         title={config.title}
         subtitle={config.subtitle}
         actions={canCreate ? (
-          <button className="btn btn-signal" onClick={() => setCreating(true)}>
-            <Plus size={15} /> New
-          </button>
+          <div className="btn-row">
+            {config.headerExtra?.({ query, reload, can })}
+            <button className="btn btn-signal" onClick={() => setCreating(true)}>
+              <Plus size={15} /> New
+            </button>
+          </div>
         ) : config.createPath && can(...(config.createPermissions || [`${config.module}.create`]), 'admin.create') ? (
           /* Resources with their own editor (e.g. BOMs) open it instead of a form. */
           <Link className="btn btn-signal" to={config.createPath}>
@@ -95,7 +107,7 @@ export default function ResourcePage({ resourceKey }) {
         query={query}
         onQueryChange={setQuery}
         onReload={reload}
-        onRowClick={config.detailPath ? (row) => navigate(config.detailPath(row)) : undefined}
+        onRowClick={config.detailPath ? (row) => navigate(config.detailPath(row)) : config.editable && config.form ? openRecord : undefined}
         emptyTitle={`No ${config.title.toLowerCase()} yet`}
         emptyBody={canCreate ? 'Create the first one to get started.' : 'Records will appear here once they are created.'}
         toolbar={config.filters?.map((f) => (
@@ -118,6 +130,16 @@ export default function ResourcePage({ resourceKey }) {
           onClose={() => setCreating(false)}
           config={config}
           onSaved={() => { setCreating(false); reload(); }}
+        />
+      )}
+      {config.form && config.editable && (
+        <RecordDrawer
+          open={Boolean(editing)}
+          record={editing}
+          readOnly={!canEdit}
+          onClose={() => setEditing(null)}
+          config={config}
+          onSaved={() => { setEditing(null); reload(); }}
         />
       )}
     </>
@@ -155,10 +177,25 @@ export function GroupTabs({ value, onChange }) {
 
 /* --------------------------- Create / edit drawer -------------------------- */
 
-export function RecordDrawer({ open, onClose, config, record, onSaved }) {
-  const [values, setValues] = useState(record || {});
+/* A populated reference ({ _id, code, … }) becomes its id, which is what the selects and the API use. */
+const formValues = (config, record) => {
+  if (!record) return {};
+  const v = {};
+  for (const f of config.form) {
+    const x = record[f.name];
+    if (x === undefined) continue;
+    if (Array.isArray(x)) v[f.name] = x.map((e) => (e && typeof e === 'object' && e._id ? e._id : e));
+    else v[f.name] = x && typeof x === 'object' && x._id ? x._id : x;
+  }
+  return v;
+};
+
+export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly = false }) {
+  const [values, setValues] = useState(() => formValues(config, record));
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  /* Opening another record (or a new one) starts from that record's values. */
+  useEffect(() => { if (open) setValues(formValues(config, record)); }, [open, record, config]);
 
   const set = (name, value) => setValues((v) => ({ ...v, [name]: value }));
 
@@ -181,20 +218,24 @@ export function RecordDrawer({ open, onClose, config, record, onSaved }) {
     <Drawer
       open={open}
       onClose={onClose}
-      title={record ? `Edit ${config.title.replace(/s$/, '').toLowerCase()}` : `New ${config.title.replace(/s$/, '').toLowerCase()}`}
-      subtitle={config.eyebrow}
+      title={record ? `${readOnly ? '' : 'Edit '}${record.name || record.number || record.code || config.title.replace(/s$/, '').toLowerCase()}` : `New ${config.title.replace(/s$/, '').toLowerCase()}`}
+      subtitle={record ? [record.sku || record.code, config.eyebrow].filter(Boolean).join(' · ') : config.eyebrow}
       footer={
         <>
-          <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn btn-signal" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+          <button className="btn" onClick={onClose}>{readOnly ? 'Close' : 'Cancel'}</button>
+          {!readOnly && <button className="btn btn-signal" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>}
         </>
       }
     >
-      <div className="field-row">
-        {config.form.map((f) => (
-          <FormField key={f.name} field={f} value={values[f.name]} values={values} onChange={(v) => set(f.name, v)} />
-        ))}
-      </div>
+      {readOnly && <p className="muted" style={{ marginTop: 0 }}>View only — you do not have permission to change this.</p>}
+      {record && config.recordExtra?.(record)}
+      <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        <div className="field-row">
+          {config.form.map((f) => (
+            <FormField key={f.name} field={{ ...f, locked: Boolean(record?._id && f.lockOnEdit) }} value={values[f.name]} values={values} onChange={(v) => set(f.name, v)} />
+          ))}
+        </div>
+      </fieldset>
     </Drawer>
   );
 }
@@ -208,6 +249,7 @@ function FormField({ field, value, values = {}, onChange }) {
   const { data: permissionData } = useResource(field.type === 'permissions' ? '/admin/permissions' : null, null, { skip: field.type !== 'permissions' });
 
   if (field.type === 'itemCode') {
+    if (field.locked) return <Field label={field.label} hint="The code is fixed once the item exists — documents and stock refer to it."><TextInput value={value ?? ''} disabled /></Field>;
     return <ItemCodeField field={field} value={value} group={values[field.groupField]} onChange={onChange} />;
   }
 

@@ -34,6 +34,7 @@ import {
 } from "../components/primitives.jsx";
 import { ApprovalPanel } from "../components/ApprovalPanel.jsx";
 import WorkOrderBomPanel from "../components/WorkOrderBomPanel.jsx";
+import ItemCell from "../components/ItemCell.jsx";
 import WorkOrderProfit from "../components/WorkOrderProfit.jsx";
 import "../styles/costing.css";
 import { FileUpload } from "../components/FileUpload.jsx";
@@ -230,7 +231,7 @@ export default function WorkOrderDetail() {
       <PageHeader
         eyebrow="Work order"
         title={wo.number}
-        subtitle={`${wo.item?.sku || ""} — ${wo.item?.name || ""} · ${fmtNum(wo.quantity, 0)} planned`}
+        subtitle={`${wo.item?.name || ""} — ${wo.item?.sku || ""} · ${fmtNum(wo.quantity, 0)} planned`}
         actions={
           <>
             <StatusPill value={wo.priority} />
@@ -372,10 +373,7 @@ export default function WorkOrderDetail() {
                     return (
                       <tr key={String(c._id || i)}>
                         <td>
-                          <div className="cell-key">{c.item?.sku}</div>
-                          <div className="muted" style={{ fontSize: 12 }}>
-                            {c.item?.name}
-                          </div>
+                          <ItemCell item={c.item} />
                         </td>
                         <td className="right cell-num muted">
                           {(() => {
@@ -411,7 +409,7 @@ export default function WorkOrderDetail() {
                   })}
                   {(bomView?.lines || []).filter((l) => l.change === "REMOVED").map((l) => (
                     <tr key={`removed-${l.item}`} className="muted">
-                      <td><div className="cell-key">{l.sku}</div><div style={{ fontSize: 12 }}>{l.name}</div></td>
+                      <td><ItemCell name={l.name} sku={l.sku} /></td>
                       <td className="right cell-num">{fmtNum(l.standardQty)}<div><span className="cr-pill cr-pill--bad">removed for this order</span></div></td>
                       <td colSpan={5} />
                     </tr>
@@ -642,7 +640,7 @@ export default function WorkOrderDetail() {
               );
               return (
                 <tr key={i}>
-                  <td className="cell-key">{c.item?.sku}</td>
+                  <td><ItemCell item={c.item} /></td>
                   <td className="right cell-num">
                     {fmtNum(
                       issueMode === "ISSUE" ? outstanding : c.issuedQty || 0,
