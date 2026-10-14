@@ -122,6 +122,19 @@ const itemSchema = makeSchema({
   shelfLifeDays: Number,
   defaultWarehouse: { type: Schema.Types.ObjectId, ref: 'Warehouse' },
   preferredSupplier: { type: Schema.Types.ObjectId, ref: 'Supplier' },
+  /* Suppliers approved to supply this item. Only these are offered on an RFQ for
+     it, and only they may quote it (services/supplierItems.js). */
+  approvedSuppliers: [{
+    supplier: { type: Schema.Types.ObjectId, ref: 'Supplier', required: true },
+    supplierItemCode: String,
+    leadTimeDays: Number,
+    lastRate: Number,
+    lastPurchasedAt: Date,
+    isPreferred: { type: Boolean, default: false },
+    source: { type: String, enum: ['MANUAL', 'PO_HISTORY', 'PREFERRED'], default: 'MANUAL' },
+    addedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    addedAt: { type: Date, default: Date.now },
+  }],
   attachments: attachmentRef(),
   notes: String
 });
@@ -159,6 +172,9 @@ export const Customer = model('Customer', customerSchema);
 
 const supplierSchema = makeSchema({
   ...partyBase,
+  /* GST state code (two digits). Read from the GSTIN when there is one; kept for
+     unregistered suppliers. Decides CGST+SGST vs IGST on purchases. */
+  stateCode: String,
   payableAccount: { type: Schema.Types.ObjectId, ref: 'Account' },
   outstanding: money(0),
   rating: { type: Number, min: 0, max: 5, default: 0 },

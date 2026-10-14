@@ -560,15 +560,17 @@ router.post(
  */
 router.post(
   "/requisitions/:id/decision",
+  /* The purchase desk reviews: accept, reject or return to the store. Where an
+     approval policy applies, the engine still checks the approver of the step. */
   ...withPolicy(
-    guard("purchase.approve"),
+    guard("purchase.approve", "purchase.update"),
     [notRequester("createdBy"), notRequester("raisedBy")],
     { load: (req) => MaterialRequest.findById(req.params.id).lean() },
   ),
   asyncHandler(async (req, res) => {
     if (!req.body?.action)
       throw badRequest(
-        "Say what you are doing: approve, reject or request-changes.",
+        "Say what you are doing: ACCEPT, REJECT or RETURN (to the store).",
       );
     const out = await pw.decideRequisition({
       id: req.params.id,
@@ -582,32 +584,21 @@ router.post(
 
 /* ------------------------------ RFQ round ------------------------------- */
 
-/** Suppliers worth asking, ranked by what the plant already knows about them. */
+/**
+ * Suppliers that may be asked: only those approved for at least one item on
+ * the requisition (Item.approvedSuppliers / preferredSupplier), each with the
+ * items it covers. Nothing else is offered.
+ */
 router.get(
   "/requisitions/:id/suppliers",
   requirePermission("purchase.read"),
   asyncHandler(async (req, res) => {
     const mr = await pw.getRequisition(req.params.id);
-    const preferred = new Set(
-      (mr.lines || [])
-        .map((l) => String(l.item?.preferredSupplier || ""))
-        .filter(Boolean),
-    );
-    const suppliers = await Supplier.find({ isActive: { $ne: false } })
-      .select(
-        "code name email phone rating onTimeDeliveryPct qualityRejectPct paymentTermDays",
-      )
-      .sort({ rating: -1, name: 1 })
-      .limit(200)
-      .lean();
-
-    ok(
-      res,
-      suppliers.map((s) => ({
-        ...s,
-        isPreferred: preferred.has(String(s._id)),
-      })),
-    );
+    const { eligibleSuppliers } = await import("../../services/supplierItems.js");
+    const lines = (mr.lines || []).filter((l) => l.status !== "CANCELLED");
+    const rows = await eligibleSuppliers(lines.map((l) => l.item?._id || l.item));
+    const preferred = new Set(lines.map((l) => String(l.item?.preferredSupplier || "")).filter(Boolean));
+    ok(res, rows.map((s) => ({ ...s, isPreferred: preferred.has(String(s._id)) })), { items: lines.length });
   }),
 );
 
@@ -804,7 +795,7 @@ router.post(
   asyncHandler(async (req, res) => {
     if (!req.body?.action)
       throw badRequest(
-        "Say what you are doing: approve, reject or request-changes.",
+        "Say what you are doing: ACCEPT, REJECT or RETURN (to the store).",
       );
     const out = await pw.decidePurchaseOrder({
       id: req.params.id,

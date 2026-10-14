@@ -104,14 +104,18 @@ router.use('/supplier-quotations', crudRouter({
  * again and leave the requisition untouched — so the same requirement could
  * be ordered twice. A manual PO (no requisition) still uses the generic create.
  */
-router.post('/orders', authenticate, guard('purchase.create', { label: 'PO against requisition' }), asyncHandler(async (req, res, next) => {
-  if (!req.body?.materialRequest) return next();
+router.post('/orders', authenticate, guard('purchase.create', { label: 'PO against requisition' }), asyncHandler(async (req, res) => {
+  /* No requisition: a manual PO, through the same service (Item Master tax, reason required). */
+  if (!req.body?.materialRequest) {
+    const { createPurchaseOrder: createPo } = await import('../../services/purchaseOrders.js');
+    return created(res, await createPo({ ...req.body, lines: (req.body?.lines || []).map((l) => ({ ...l, item: l.item?._id || l.item })), actor: req.user }));
+  }
   const po = await createPurchaseOrder({
     requisitionId: req.body.materialRequest,
     supplierQuotationId: req.body.supplierQuotation,
     supplierId: req.body.supplier,
     lines: Array.isArray(req.body.lines) && req.body.lines.length
-      ? req.body.lines.map((l) => ({ requisitionLine: l.materialRequestLine, item: l.item?._id || l.item, quantity: l.quantity, rate: l.rate, taxRate: l.taxRate, discountPct: l.discountPct }))
+      ? req.body.lines.map((l) => ({ requisitionLine: l.materialRequestLine, item: l.item?._id || l.item, quantity: l.quantity, rate: l.rate, discountPct: l.discountPct, taxOverride: l.taxOverride }))
       : undefined,
     expectedDate: req.body.expectedDate,
     remarks: req.body.remarks,
@@ -136,12 +140,15 @@ router.use('/orders', crudRouter({
     }
     computeTotals(payload);
   },
+  /*
+   * Lines of a PO are set when it is created (allocations, Item Master tax,
+   * GST split). The generic edit may change header fields of a draft only —
+   * editing lines here would bypass the requisition claim and the tax engine.
+   */
   beforeUpdate: async (doc, body) => {
     if (!['DRAFT', 'REJECTED'].includes(doc.status)) throw conflict(`A ${doc.status.toLowerCase()} purchase order cannot be edited`);
-    if (body.lines) {
-      const merged = { ...doc.toObject(), ...body };
-      computeTotals(merged);
-      Object.assign(body, { lines: merged.lines, subTotal: merged.subTotal, taxTotal: merged.taxTotal, grandTotal: merged.grandTotal, roundOff: merged.roundOff });
+    for (const f of ['lines', 'subTotal', 'taxTotal', 'grandTotal', 'roundOff', 'cgstTotal', 'sgstTotal', 'igstTotal', 'supplyType', 'materialRequest', 'materialRequests', 'supplier']) {
+      if (Object.hasOwn(body, f)) throw conflict(`${f} is set when the PO is created. Cancel this draft and raise a new PO to change lines, supplier or tax.`);
     }
   },
   extend: (r) => {
@@ -163,6 +170,7 @@ router.use('/orders', crudRouter({
       const doc = await PurchaseOrder.findById(req.params.id);
       if (!doc) throw notFound('Purchase order not found');
       const out = await decideDocument({ doc, module: 'purchase', entityType: 'PurchaseOrder', action: req.body.action, comment: req.body.comment, user: req.user });
+      if (out.doc.status === 'APPROVED') await PurchaseOrder.updateOne({ _id: doc._id, taxSnapshotAt: { $exists: false } }, { $set: { taxSnapshotAt: new Date() } });
       ok(res, out.doc, { approvalStatus: out.request.status });
     }));
 
@@ -239,6 +247,8 @@ router.use('/grns', crudRouter({
             reference: grn.number,
             session
           });
+          /* The supplier–item mapping learns the real price and date of this purchase. */
+          await (await import('../../services/supplierItems.js')).recordPurchase({ item: line.item, supplier: grn.supplier, rate: line.rate, date: new Date() }, session);
 
           entries.push(await postMovementLine({
             item: line.item, warehouse: grn.warehouse, bin: line.bin, batchNo: line.batchNo,
@@ -261,13 +271,14 @@ router.use('/grns', crudRouter({
                  * two GRNs on one PO posted together could each pass it; here the second
                  * one sees the first's receipt (or conflicts and is retried) and is refused.
                  */
-                const ceiling = round2(Number(poLine.quantity || 0) * (1 + tolerancePct() / 100));
+                /* Quantity cancelled on the line (supplier refused) is no longer receivable. */
+                const ceiling = round2(Math.max(0, Number(poLine.quantity || 0) - Number(poLine.cancelledQty || 0)) * (1 + tolerancePct() / 100));
                 if (poLine.receivedQty > ceiling + 0.0005) {
                   throw conflict(`${grn.number}: posting would receive ${poLine.receivedQty} against ${poLine.quantity} ordered on ${po.number} (tolerance ${tolerancePct()}%).`);
                 }
               }
             }
-            const complete = po.lines.every((l) => (l.receivedQty || 0) >= l.quantity);
+            const complete = po.lines.every((l) => (l.receivedQty || 0) >= Number(l.quantity || 0) - Number(l.cancelledQty || 0) - 0.0005);
             po.receiptStatus = complete ? 'RECEIVED' : 'PARTIAL';
             if (complete) po.status = 'COMPLETED';
             await po.save({ session });
@@ -327,6 +338,8 @@ router.use('/bills', crudRouter({
         if (bill.extraction?.source === 'AI' && !bill.extraction?.confirmedBy) {
           throw conflict('AI-extracted bills must be reviewed and confirmed by a person before posting');
         }
+        /* PO–GRN–invoice match, re-checked here; billed quantity claimed on the GRN and PO lines. */
+        await (await import('../../services/procurementDesk.js')).claimBilledQty(bill, session);
 
         const [ap, inventoryAcc, taxIn] = await Promise.all([
           Account.findOne({ code: '2000' }).session(session).lean(),
@@ -377,7 +390,27 @@ router.use('/bills', crudRouter({
 router.use('/payments', crudRouter({
   model: SupplierPayment, module: 'accounts', entityType: 'SupplierPayment',
   searchable: ['number', 'referenceNo'], filters: ['supplier', 'status'], numberField: 'number',
-  populate: [{ path: 'supplier', select: 'code name' }],
+  populate: [{ path: 'supplier', select: 'code name' }, { path: 'allocations.bill', select: 'number supplierBillNo' }],
+  /* Allocations: same supplier, posted bills, within each bill's outstanding and the amount. A repeat reference is refused. */
+  beforeCreate: async (payload) => {
+    const desk = await import('../../services/procurementDesk.js');
+    const v = await desk.validatePayment({ supplier: payload.supplier, amount: payload.amount, allocations: payload.allocations });
+    payload.amount = v.amount; payload.allocations = v.allocations;
+    const ref = String(payload.referenceNo || '').trim();
+    if (payload.mode !== 'CASH' && !ref) throw badRequest('Enter the payment reference (UTR / cheque number).');
+    if (ref && !payload.confirmDuplicate) {
+      const dup = await SupplierPayment.findOne({ supplier: payload.supplier, referenceNo: ref, amount: v.amount, status: { $ne: 'CANCELLED' } }).select('number').lean();
+      if (dup) throw conflict(`${dup.number} already records this payment (reference ${ref}). Check it is not the same payment.`);
+    }
+    delete payload.confirmDuplicate;
+  },
+  beforeUpdate: async (doc, body) => {
+    if (doc.status !== 'DRAFT') throw conflict(`${doc.number} is ${doc.status.toLowerCase()} — only a draft payment can change.`);
+    if (body.allocations || body.amount) {
+      const v = await (await import('../../services/procurementDesk.js')).validatePayment({ supplier: doc.supplier, amount: body.amount ?? doc.amount, allocations: body.allocations ?? doc.allocations });
+      body.amount = v.amount; body.allocations = v.allocations;
+    }
+  },
   extend: (r) => {
     r.post('/:id/post', requirePermission('accounts.post'), idempotent, asyncHandler(async (req, res) => {
       const out = await withTransaction(async (session) => {
@@ -399,14 +432,10 @@ router.use('/payments', crudRouter({
           user: req.user, idempotencyKey: req.idempotencyKey
         }, session);
 
-        for (const alloc of pay.allocations || []) {
-          const bill = await VendorBill.findById(alloc.bill).session(session);
-          if (!bill) continue;
-          bill.amountPaid = round2(bill.amountPaid + alloc.amount);
-          bill.outstanding = round2(bill.grandTotal - bill.amountPaid);
-          if (bill.outstanding <= 0) bill.status = 'CLOSED';
-          await bill.save({ session });
-        }
+        /* Re-checked inside the transaction: each bill must still owe what is allocated to it. */
+        const desk = await import('../../services/procurementDesk.js');
+        await desk.validatePayment({ supplier: pay.supplier, amount: pay.amount, allocations: pay.allocations, session });
+        await desk.applyPaymentAllocations(pay, session);
 
         pay.journalEntry = je._id;
         pay.status = 'POSTED';

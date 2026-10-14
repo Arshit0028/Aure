@@ -28,10 +28,43 @@ const purchaseLine = new Schema(
     warehouse: { type: Schema.Types.ObjectId, ref: "Warehouse" },
     /** Traceability back to the requisition line this quantity came from. */
     materialRequestLine: { type: Schema.Types.ObjectId },
+    /* A consolidated PO line carries every requisition line it buys for, and how
+       much of the line's quantity is for each (services/purchaseOrders.js). */
+    allocations: [{
+      materialRequest: { type: Schema.Types.ObjectId, ref: "MaterialRequest" },
+      materialRequestNumber: String,
+      materialRequestLine: Schema.Types.ObjectId,
+      quantity: Number,
+      releasedQty: { type: Number, default: 0 },
+    }],
+    /* Tax, resolved from the Item Master's tax (never typed on the PO) and split
+       by supply type. A finalised PO keeps these as its snapshot. */
+    hsnSac: String,
+    taxSource: { type: String, enum: ["ITEM", "OVERRIDE", "QUOTATION", "LEGACY"] },
+    taxOverrideReason: String,
+    taxOverrideBy: { type: Schema.Types.ObjectId, ref: "User" },
+    itemTaxRate: Number,
+    taxableValue: Number,
+    cgstAmount: Number,
+    sgstAmount: Number,
+    igstAmount: Number,
+    /** Undelivered quantity cancelled (supplier refused) — approved closures only. */
+    cancelledQty: { type: Number, default: 0 },
     remarks: String,
   },
   { _id: true },
 );
+
+/* GST position of a purchase document: who supplies, to which state, and the split. */
+const gstHeader = {
+  supplyType: { type: String, enum: ["INTRA", "INTER"] },
+  supplierStateCode: String,
+  deliveryStateCode: String,
+  cgstTotal: money(0),
+  sgstTotal: money(0),
+  igstTotal: money(0),
+  taxSnapshotAt: Date,
+};
 
 const totals = {
   subTotal: money(0),
@@ -78,10 +111,17 @@ const materialRequestLine = new Schema(
   { _id: true },
 );
 
-export const MaterialRequest = model(
-  "MaterialRequest",
-  makeSchema({
+const materialRequestSchema = makeSchema({
     number: { type: String, unique: true, required: true },
+    /** The purchase desk's review when no approval policy decides: accepted, rejected or returned to the store. */
+    review: {
+      desk: String,
+      state: { type: String, enum: ["PENDING", "ACCEPTED", "REJECTED", "RETURNED"] },
+      by: { type: Schema.Types.ObjectId, ref: "User" },
+      byName: String,
+      at: Date,
+      comment: String,
+    },
     date: { type: Date, default: Date.now },
     requiredBy: Date,
     source: {
@@ -130,8 +170,27 @@ export const MaterialRequest = model(
     submittedBy: { type: Schema.Types.ObjectId, ref: "User" },
     attachments: attachmentRef(),
     remarks: String,
-  }),
-);
+  });
+
+/*
+ * Every save values the requisition from real records: a line with no
+ * estimated rate takes the item's last purchase price, else its moving
+ * average, else its standard cost — and estimatedValue is re-summed. Whichever
+ * path raised or edited the PR (work order, shortage, manual, MRP), the figure
+ * on screen is the same arithmetic.
+ */
+materialRequestSchema.pre("save", async function valueFromItems() {
+  const need = (this.lines || []).filter((l) => !(Number(l.estimatedRate) > 0) && l.item);
+  if (need.length && mongoose.models.Item) {
+    const items = await mongoose.models.Item.find({ _id: { $in: need.map((l) => l.item) } }).select("lastPurchaseRate movingAverageCost standardCost").lean();
+    const rateOf = new Map(items.map((i) => [String(i._id), Number(i.lastPurchaseRate || i.movingAverageCost || i.standardCost || 0)]));
+    for (const l of need) l.estimatedRate = rateOf.get(String(l.item)) || 0;
+  }
+  this.estimatedValue = Math.round((this.lines || []).filter((l) => l.status !== "CANCELLED")
+    .reduce((t, l) => t + Number(l.quantity || 0) * Number(l.estimatedRate || 0), 0) * 100) / 100;
+});
+
+export const MaterialRequest = model("MaterialRequest", materialRequestSchema);
 
 MaterialRequest.schema.index({ workOrder: 1, status: 1 });
 
@@ -231,6 +290,11 @@ export const PurchaseOrder = model(
       ref: "MaterialRequest",
       index: true,
     },
+    /** Every requisition a consolidated PO buys for (materialRequest stays the first, for older screens). */
+    materialRequests: [{ type: Schema.Types.ObjectId, ref: "MaterialRequest", index: true }],
+    /** A PO raised without any requisition, and why. */
+    manual: { type: Boolean, default: false },
+    manualReason: String,
     workOrder: { type: Schema.Types.ObjectId, ref: "WorkOrder", index: true },
     salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder", index: true },
     job: { type: Schema.Types.ObjectId, ref: "Job", index: true },
@@ -238,6 +302,8 @@ export const PurchaseOrder = model(
     expectedDate: Date,
     lines: { type: [purchaseLine], default: [] },
     ...totals,
+    ...gstHeader,
+    requestKey: String,
     paymentTermDays: { type: Number, default: 30 },
     deliveryAddress: String,
     deliveryTerms: String,
@@ -294,10 +360,15 @@ export const Grn = model(
     },
     supplierDcNumber: String,
     vehicleNumber: String,
+    /** The gate entry this receipt was made from (Purchase creates the GRN from its number). */
+    gateEntry: { type: Schema.Types.ObjectId, ref: "GateEntry", index: true },
+    gateEntryNumber: String,
     lines: [
       {
         item: { type: Schema.Types.ObjectId, ref: "Item", required: true },
         purchaseOrderLine: Schema.Types.ObjectId,
+        rejectionReason: String,
+        billedQty: { type: Number, default: 0 },
         orderedQty: Number,
         receivedQty: { type: Number, required: true },
         acceptedQty: { type: Number, default: 0 },
@@ -337,10 +408,23 @@ export const VendorBill = model(
     },
     purchaseOrder: { type: Schema.Types.ObjectId, ref: "PurchaseOrder" },
     grn: { type: Schema.Types.ObjectId, ref: "Grn" },
+    /** A bill can cover several receipts of one PO. */
+    grns: [{ type: Schema.Types.ObjectId, ref: "Grn" }],
     date: { type: Date, default: Date.now },
     dueDate: Date,
     lines: { type: [purchaseLine], default: [] },
     ...totals,
+    ...gstHeader,
+    /* PO–GRN–invoice match result, re-checked when the bill is posted. */
+    cancelledAt: Date,
+    cancelReason: String,
+    match: {
+      status: { type: String, enum: ["NOT_CHECKED", "MATCHED", "EXCEPTION", "OVERRIDDEN"], default: "NOT_CHECKED" },
+      checkedAt: Date,
+      issues: [{ code: String, line: Schema.Types.ObjectId, message: String }],
+      overrideReason: String,
+      overrideBy: { type: Schema.Types.ObjectId, ref: "User" },
+    },
     amountPaid: money(0),
     outstanding: money(0),
     status: docStatusField("DRAFT"),

@@ -181,13 +181,19 @@ async function receiveFromGateEntryUnlocked({ id, warehouse, lines = [], actor }
 
     const rawLine = (po.lines || []).find((x) => S(x._id) === S(gl.purchaseOrderLine));
     const qc = needsInspection(rawLine?.item);
+    /* Lines that go to QC are accepted / rejected there. Others may be rejected
+       on receipt (damaged, wrong item) — with a reason; only accepted stock posts. */
+    const rejected = qc ? 0 : round(Number(req.rejectedQty || 0));
+    if (rejected < 0 || rejected > counted + EPS) throw bad(`${pl.sku || pl.description}: rejected must be between 0 and the ${fmt(counted)} counted.`, 'QTY_INVALID');
+    if (rejected > EPS && String(req.rejectionReason || '').trim().length < 3) throw bad(`${pl.sku || pl.description}: say why ${fmt(rejected)} is rejected.`, 'REASON_REQUIRED');
     grnLines.push({
       item: rawLine?.item?._id || rawLine?.item || gl.item,
       purchaseOrderLine: gl.purchaseOrderLine,
       orderedQty: pl.ordered,
       receivedQty: counted,
-      acceptedQty: qc ? 0 : counted,
-      rejectedQty: 0,
+      acceptedQty: qc ? 0 : round(counted - rejected),
+      rejectedQty: rejected,
+      rejectionReason: rejected > EPS ? String(req.rejectionReason).trim().slice(0, 300) : undefined,
       rate: pl.rate, // always the PO's net rate; never typed at the dock
       batchNo: req.batchNo ? String(req.batchNo).slice(0, 40) : undefined,
       inspectionRequired: qc,
@@ -212,6 +218,8 @@ async function receiveFromGateEntryUnlocked({ id, warehouse, lines = [], actor }
       warehouse: store,
       supplierDcNumber: gate.supplierDcNumber || gate.supplierInvoiceNo,
       vehicleNumber: gate.vehicleNumber,
+      gateEntry: gate._id,
+      gateEntryNumber: gate.number,
       lines: grnLines,
       status: 'DRAFT',
       qcStatus: anyQc ? 'PENDING' : 'NOT_REQUIRED',
@@ -345,11 +353,39 @@ export async function markReturned({ inspectionId, reference, actor }) {
   return doc;
 }
 
+
+/* A transaction when the connection supports one; the plain path otherwise (stand-alone mongod, tests). */
+async function inTransaction(fn) {
+  let session = null;
+  try {
+    if (mongoose.connection?.readyState === 1 && typeof mongoose.startSession === 'function') session = await mongoose.startSession();
+  } catch { session = null; }
+  if (!session) return fn(null);
+  try {
+    let out;
+    await session.withTransaction(async () => { out = await fn(session); });
+    return out;
+  } catch (err) {
+    if (/replica set|Transaction numbers/i.test(err.message || '')) return fn(null);
+    throw err;
+  } finally {
+    await session.endSession();
+  }
+}
+const hasRequisition = (po, pl) => (pl.allocations || []).length > 0 || Boolean(pl.materialRequestLine && po.materialRequest);
+
 /* ------------------------------------------------------------------------ *
  * 5. Short-close and re-open
  * ------------------------------------------------------------------------ */
 
-export async function shortClose({ poId, lineIds, reason, supplierReference, actor }) {
+/**
+ * Cancels undelivered PO quantity (the supplier will not send it). Per line the
+ * whole pending quantity, or `quantities[lineId]` of it. The cancelled quantity
+ * goes back to the purchase requisitions it was ordered for (latest allocation
+ * first), so the store's need is open again for another supplier; the PO line
+ * records it as cancelledQty.
+ */
+export async function shortClose({ poId, lineIds, quantities, reason, supplierReference, actor, viaRequest }) {
   const why = String(reason || '').trim();
   if (why.length < 5) throw bad('Give the reason for short-closing (at least 5 characters). It is kept on the PO.', 'REASON_REQUIRED');
   const { po, position } = await positionOf(poId);
@@ -364,14 +400,35 @@ export async function shortClose({ poId, lineIds, reason, supplierReference, act
     throw conflict(`Material is still at the gate or in QC on ${busy.map((l) => `${l.sku || l.description} (${fmt(l.inProcess)})`).join(', ')}. Receive it or turn it away first, then short-close what is left.`, 'IN_PROCESS');
   }
 
+  const qtyOf = (l) => {
+    const want = quantities && quantities[S(l._id)] != null ? round(Number(quantities[S(l._id)])) : l.pending;
+    if (!(want > 0) || want > l.pending + EPS) throw bad(`${l.sku || l.description}: cancel between 0 and ${fmt(l.pending)} (what is still to come).`, 'QTY_INVALID');
+    return want;
+  };
   const docs = targets.filter((l) => l.pending > EPS).map((l) => ({
     purchaseOrder: po._id, poNumber: po.number, purchaseOrderLine: l._id, item: l.item?._id || l.item, supplier: po.supplier?._id || po.supplier,
-    plant: po.plant || undefined, type: 'SHORT_CLOSE', qty: l.pending, rate: l.rate, reason: why.slice(0, 500),
+    plant: po.plant || undefined, type: 'SHORT_CLOSE', qty: qtyOf(l), rate: l.rate, reason: why.slice(0, 500),
     supplierReference: supplierReference ? String(supplierReference).trim().slice(0, 120) : undefined, by: actor?._id, byName: actorName(actor),
   }));
-  await PoLineClosure.insertMany(docs);
+  const releasedAll = [];
+  await inTransaction(async (session) => {
+    await (session ? PoLineClosure.insertMany(docs, { session }) : PoLineClosure.insertMany(docs));
+    const read = M('PurchaseOrder').findById(po._id).lean();
+    const fresh = await (session ? read.session(session) : read);
+    for (const d of docs) {
+      const pl = (fresh?.lines || []).find((x) => S(x._id) === S(d.purchaseOrderLine));
+      if (!pl) continue;
+      if (hasRequisition(fresh, pl)) {
+        const { releaseLineToRequisitions } = await import('../purchaseOrders.js');
+        releasedAll.push(...await releaseLineToRequisitions(fresh, pl, d.qty, session));
+      }
+      const $set = (pl.allocations || []).length ? { 'lines.$[p].allocations': pl.allocations } : {};
+      await M('PurchaseOrder').collection.updateOne({ _id: po._id }, { $inc: { 'lines.$[p].cancelledQty': d.qty }, ...(Object.keys($set).length ? { $set } : {}) },
+        { arrayFilters: [{ 'p._id': pl._id }], ...(session ? { session } : {}) });
+    }
+  });
   const value = docs.reduce((s, d) => s + d.qty * d.rate, 0);
-  await audit({ action: 'UPDATE', entityType: 'PurchaseOrder', entityId: po._id, entityNumber: po.number, actor, message: `Short-closed ${docs.map((d) => fmt(d.qty)).join(', ')} (₹${value.toFixed(2)}) — ${why}${supplierReference ? ` [supplier ref ${supplierReference}]` : ''}` });
+  await audit({ action: 'UPDATE', entityType: 'PurchaseOrder', entityId: po._id, entityNumber: po.number, actor, message: `Remaining quantity cancelled ${docs.map((d) => fmt(d.qty)).join(', ')} (₹${value.toFixed(2)}) — ${why}${supplierReference ? ` [supplier ref ${supplierReference}]` : ''}${viaRequest ? ` (request ${viaRequest})` : ''}${releasedAll.length ? `; back to ${releasedAll.map((r) => `${r.materialRequestNumber || 'PR'} × ${fmt(r.quantity)}`).join(', ')}` : ''}` });
   await reconcilePurchaseOrder(po._id);
   return (await positionOf(po._id)).position;
 }
@@ -385,9 +442,19 @@ export async function reopenLine({ poId, lineId, qty, reason, actor }) {
   if (l.shortClosed <= EPS) throw conflict('Nothing on that line was short-closed.', 'NOT_SHORT_CLOSED');
   const amount = qty == null ? l.shortClosed : round(qty);
   if (!(amount > 0) || amount > l.shortClosed + EPS) throw bad(`Re-open between 0 and ${fmt(l.shortClosed)}.`, 'QTY_INVALID');
-  await PoLineClosure.create({
-    purchaseOrder: po._id, poNumber: po.number, purchaseOrderLine: l._id, item: l.item?._id || l.item, supplier: po.supplier?._id || po.supplier,
-    plant: po.plant || undefined, type: 'REOPEN', qty: amount, rate: l.rate, reason: why.slice(0, 500), by: actor?._id, byName: actorName(actor),
+  await inTransaction(async (session) => {
+    const read = M('PurchaseOrder').findById(po._id).lean();
+    const fresh = await (session ? read.session(session) : read);
+    const pl = (fresh?.lines || []).find((x) => S(x._id) === S(l._id));
+    if (pl) {
+      if (hasRequisition(fresh, pl)) await (await import('../purchaseOrders.js')).reclaimLineFromRequisitions(fresh, pl, amount, session);
+      const $set = { 'lines.$[p].cancelledQty': round(Math.max(0, Number(pl.cancelledQty || 0) - amount)), ...((pl.allocations || []).length ? { 'lines.$[p].allocations': pl.allocations } : {}) };
+      await M('PurchaseOrder').collection.updateOne({ _id: po._id }, { $set }, { arrayFilters: [{ 'p._id': pl._id }], ...(session ? { session } : {}) });
+    }
+    await PoLineClosure.create([{
+      purchaseOrder: po._id, poNumber: po.number, purchaseOrderLine: l._id, item: l.item?._id || l.item, supplier: po.supplier?._id || po.supplier,
+      plant: po.plant || undefined, type: 'REOPEN', qty: amount, rate: l.rate, reason: why.slice(0, 500), by: actor?._id, byName: actorName(actor),
+    }], session ? { session } : {});
   });
   await audit({ action: 'UPDATE', entityType: 'PurchaseOrder', entityId: po._id, entityNumber: po.number, actor, message: `Re-opened ${fmt(amount)} on ${l.sku || l.description} — ${why}` });
   await reconcilePurchaseOrder(po._id);

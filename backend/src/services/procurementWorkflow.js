@@ -89,7 +89,51 @@ export async function getRequisition(id) {
     )
     .lean();
   if (!doc) throw notFound("Purchase requisition not found");
-  return doc;
+  return { ...doc, pricing: await requisitionPricing(doc) };
+}
+
+/**
+ * What the requisition was estimated at, and what it was actually bought for:
+ * per line the PO rate (weighted over every PO allocation of the line, from the
+ * POs themselves) beside the estimate, and the totals. Only live POs count.
+ */
+export async function requisitionPricing(mr) {
+  const pos = await PurchaseOrder.find({
+    status: { $nin: ["CANCELLED", "REJECTED"] },
+    $or: [{ materialRequest: mr._id }, { materialRequests: mr._id }, { "lines.allocations.materialRequest": mr._id }],
+  }).select("number supplier status lines").populate("supplier", "name").lean();
+  const perLine = new Map();
+  for (const po of pos) {
+    for (const pl of po.lines || []) {
+      const allocs = (pl.allocations || []).length
+        ? pl.allocations.filter((a) => String(a.materialRequest) === String(mr._id))
+        : (pl.materialRequestLine && String(po.materialRequest) === String(mr._id) ? [{ materialRequestLine: pl.materialRequestLine, quantity: pl.quantity, releasedQty: 0 }] : []);
+      for (const a of allocs) {
+        const qty = round2(Number(a.quantity || 0) - Number(a.releasedQty || 0));
+        if (!(qty > 0)) continue;
+        const cur = perLine.get(String(a.materialRequestLine)) || { qty: 0, value: 0, orders: [] };
+        cur.qty = round2(cur.qty + qty);
+        cur.value = round2(cur.value + qty * Number(pl.rate || 0));
+        cur.orders.push({ po: po._id, number: po.number, supplier: po.supplier?.name, rate: pl.rate, quantity: qty, taxRate: pl.taxRate });
+        perLine.set(String(a.materialRequestLine), cur);
+      }
+    }
+  }
+  const lines = (mr.lines || []).map((l) => {
+    const p = perLine.get(String(l._id));
+    const estimated = round2(Number(l.quantity || 0) * Number(l.estimatedRate || 0));
+    return {
+      line: l._id, estimatedRate: Number(l.estimatedRate || 0), estimatedValue: estimated,
+      orderedQty: p?.qty || 0, actualRate: p?.qty ? round2(p.value / p.qty) : null, actualValue: p?.value || 0,
+      variance: p?.qty ? round2(p.value - p.qty * Number(l.estimatedRate || 0)) : null, orders: p?.orders || [],
+      noPriceHistory: !(Number(l.estimatedRate) > 0),
+    };
+  });
+  return {
+    lines,
+    estimatedValue: round2(lines.reduce((t, l) => t + l.estimatedValue, 0)),
+    actualValue: round2(lines.reduce((t, l) => t + l.actualValue, 0)),
+  };
 }
 
 /**
@@ -325,11 +369,29 @@ export async function cancelRequisition({ id, reason, actor }) {
 }
 
 /** Sends the requisition to purchase for approval. */
+/**
+ * The rate a requisition line is valued at when the store gave none: the last
+ * price actually paid, else the moving average, else the standard cost — real
+ * figures from the Item Master, never a made-up number. 0 only when the item
+ * has never been bought or costed (shown as "no price history").
+ */
+export async function fillEstimatedRates(doc) {
+  const need = doc.lines.filter((l) => !(Number(l.estimatedRate) > 0));
+  if (!need.length) return;
+  const items = await Item.find({ _id: { $in: need.map((l) => asId(l.item)) } }).select("lastPurchaseRate movingAverageCost standardCost").lean();
+  const rateOf = new Map(items.map((i) => [String(i._id), Number(i.lastPurchaseRate || i.movingAverageCost || i.standardCost || 0)]));
+  for (const l of need) l.estimatedRate = rateOf.get(String(asId(l.item))) || 0;
+}
+
 export async function submitRequisition({ id, actor }) {
   const doc = await MaterialRequest.findById(id);
   if (!doc) throw notFound("Purchase requisition not found");
   if (!doc.lines?.length)
     throw conflict("There is nothing on this requisition to approve.");
+  if (!["DRAFT", "REJECTED"].includes(doc.status)) {
+    throw conflict(`${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")} — only a draft (or a returned / rejected requisition) is submitted.`);
+  }
+  await fillEstimatedRates(doc);
 
   doc.estimatedValue = round2(
     doc.lines.reduce(
@@ -351,6 +413,19 @@ export async function submitRequisition({ id, actor }) {
     user: actor,
   });
 
+  /*
+   * With no approval policy the engine approves at once. A purchase requisition
+   * is still Purchase's to review — accept, reject or return to the store — so
+   * it waits on the purchase desk instead of approving itself.
+   */
+  if (!out.required) {
+    await MaterialRequest.updateOne({ _id: doc._id }, {
+      $set: { status: "PENDING_APPROVAL", "approval.status": "PENDING", review: { desk: "PURCHASE", state: "PENDING", at: new Date() } },
+      $unset: { "approval.approvedBy": 1, "approval.approvedAt": 1 },
+    });
+    out.doc.status = "PENDING_APPROVAL";
+  }
+
   await recordAudit({
     action: "SUBMIT",
     module: "purchase",
@@ -360,23 +435,51 @@ export async function submitRequisition({ id, actor }) {
     actor,
     message: out.required
       ? "Sent to purchase for approval"
-      : "No approval policy matched — approved on submit",
+      : "Sent to the purchase desk for review",
   });
 
   /* Fired after the audit write, not before: the mail says "this happened", and
      it should only say so once the record of it is safely down. */
-  notifyAsync(
-    out.required ? "MaterialRequest.submitted" : "MaterialRequest.approved",
-    await getRequisition(doc._id),
-    { actor, moduleLabel: "Purchase" },
-  );
+  notifyAsync("MaterialRequest.submitted", await getRequisition(doc._id), { actor, moduleLabel: "Purchase" });
 
   return { requisition: out.doc, approvalRequired: out.required };
 }
 
+/**
+ * Purchase's decision on a requisition: ACCEPT (approve), REJECT (reason), or
+ * RETURN to the store for changes (reason). With an approval policy the engine
+ * decides (APPROVE / REJECT / REQUEST_CHANGES); without one the purchase desk
+ * review is decided here directly.
+ */
 export async function decideRequisition({ id, action, comment, actor }) {
   const doc = await MaterialRequest.findById(id);
   if (!doc) throw notFound("Purchase requisition not found");
+  const a = String(action || "").toUpperCase();
+  const act = { ACCEPT: "APPROVE", APPROVE: "APPROVE", REJECT: "REJECT", RETURN: "REQUEST_CHANGES", REQUEST_CHANGES: "REQUEST_CHANGES" }[a];
+  if (!act) throw badRequest("Decide with ACCEPT, REJECT or RETURN.");
+  if (act !== "APPROVE" && String(comment || "").trim().length < 5) throw badRequest(act === "REJECT" ? "Give the reason for rejecting (at least 5 characters)." : "Say what the store has to change (at least 5 characters).");
+  if (String(doc.createdBy) === String(actor?._id) && !actor?.permissionSet?.has?.("admin.update")) throw conflict("You raised this requisition — someone else on the purchase desk reviews it.");
+
+  if (!doc.approval?.requestId) {
+    if (doc.status !== "PENDING_APPROVAL") throw conflict(`${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")} — there is nothing to decide.`);
+    const next = act === "APPROVE" ? "APPROVED" : act === "REJECT" ? "REJECTED" : "DRAFT";
+    const now = new Date();
+    const res = await MaterialRequest.updateOne({ _id: doc._id, status: "PENDING_APPROVAL" }, { $set: {
+      status: next,
+      "approval.status": act === "APPROVE" ? "APPROVED" : act === "REJECT" ? "REJECTED" : "CHANGES_REQUESTED",
+      ...(act === "APPROVE" ? { "approval.approvedBy": actor?._id, "approval.approvedAt": now } : {}),
+      ...(act === "REJECT" ? { "approval.rejectedBy": actor?._id, "approval.rejectedAt": now } : {}),
+      review: { desk: "PURCHASE", state: a === "RETURN" || act === "REQUEST_CHANGES" ? "RETURNED" : act === "APPROVE" ? "ACCEPTED" : "REJECTED", by: actor?._id, byName: actor?.name, at: now, comment: String(comment || "").trim().slice(0, 500) },
+    } });
+    if (res.modifiedCount !== 1) throw conflict(`${doc.number} was decided by someone else a moment ago — reload.`);
+    await recordAudit({ action: act === "APPROVE" ? "APPROVE" : act === "REJECT" ? "REJECT" : "RETURN", module: "purchase", entityType: "MaterialRequest", entityId: doc._id, entityNumber: doc.number, actor,
+      message: act === "APPROVE" ? `Accepted by purchase${comment ? ` — ${comment}` : ""}` : act === "REJECT" ? `Rejected by purchase — ${comment}` : `Returned to the store — ${comment}` });
+    const view = await getRequisition(doc._id);
+    notifyAsync(act === "APPROVE" ? "MaterialRequest.approved" : act === "REJECT" ? "MaterialRequest.rejected" : "MaterialRequest.returned", view, { actor, comment, moduleLabel: "Purchase" });
+    return { requisition: view, approvalStatus: next };
+  }
+
+  action = act;
   const out = await decideDocument({
     doc,
     module: "purchase",
@@ -396,11 +499,11 @@ export async function decideRequisition({ id, action, comment, actor }) {
     message: comment,
   });
 
-  if (out.doc.status === "APPROVED" || out.doc.status === "REJECTED") {
+  if (out.doc.status === "APPROVED" || out.doc.status === "REJECTED" || (out.doc.status === "DRAFT" && action === "REQUEST_CHANGES")) {
     notifyAsync(
       out.doc.status === "APPROVED"
         ? "MaterialRequest.approved"
-        : "MaterialRequest.rejected",
+        : out.doc.status === "DRAFT" ? "MaterialRequest.returned" : "MaterialRequest.rejected",
       await getRequisition(doc._id),
       { actor, comment, moduleLabel: "Purchase" },
     );
@@ -462,6 +565,19 @@ export async function createRfq({
     ? mr.lines.filter((l) => lineIds.map(String).includes(String(l._id)))
     : mr.lines.filter((l) => l.status !== "CANCELLED");
   if (!source.length) throw badRequest("No requisition lines selected.");
+
+  /* Only suppliers approved for at least one of these items may be asked. */
+  const { mappingFor } = await import("./supplierItems.js");
+  const map = await mappingFor(source.map((l) => asId(l.item)));
+  const covering = (sid) => source.filter((l) => map.get(String(asId(l.item)))?.suppliers.has(String(sid))).length;
+  const notEligible = found.filter((f) => covering(f._id) === 0);
+  if (notEligible.length) {
+    throw badRequest(
+      `${notEligible.map((f) => f.name).join(", ")} ${notEligible.length === 1 ? "is" : "are"} not an approved supplier for any item on this enquiry. ` +
+      "Map the supplier to the item on the Item Master (or the supplier's page) first.",
+      { code: "SUPPLIER_NOT_MAPPED" },
+    );
+  }
 
   const rfq = await Rfq.create({
     number: await nextNumber("Rfq"),
@@ -715,7 +831,8 @@ export async function recordSupplierQuotation({
         uom: asId(rfqLine.uom),
         rate: Number(input.rate || 0),
         discountPct: Number(input.discountPct || 0),
-        taxRate: Number(input.taxRate || 0),
+        /* GST comes from the Item Master (purchaseTax.js); an authorised override travels with a reason. */
+        taxOverride: input.taxOverride,
         requiredBy: rfqLine.requiredBy,
         materialRequestLine: rfqLine.materialRequestLine,
         remarks: input.remarks,
@@ -730,7 +847,16 @@ export async function recordSupplierQuotation({
 
   if (!payload.lines.length)
     throw badRequest("A quotation needs at least one line.");
-  computeTotals(payload);
+  /* A supplier quotes only the items it is approved for. */
+  const { assertMapped } = await import("./supplierItems.js");
+  await assertMapped(payload.lines.map((l) => ({ item: l.item, supplier: supplierId })));
+  const { resolvePurchaseTax } = await import("./purchaseTax.js");
+  const mrDoc = rfq.materialRequest ? await MaterialRequest.findById(rfq.materialRequest).select("warehouse").lean() : null;
+  const taxed = await resolvePurchaseTax({ lines: payload.lines, supplier: supplierId, warehouse: mrDoc?.warehouse, actor, freight: payload.freight, otherCharges: payload.otherCharges });
+  Object.assign(payload, {
+    lines: taxed.lines.map(({ taxOverride, ...l }) => l), // eslint-disable-line no-unused-vars
+    subTotal: taxed.subTotal, discountTotal: taxed.discountTotal, taxTotal: taxed.taxTotal, roundOff: taxed.roundOff, grandTotal: taxed.grandTotal,
+  });
 
   const quote = await SupplierQuotation.create(payload);
 
@@ -1071,22 +1197,15 @@ export async function selectQuotation({ quotationId, reason, actor }) {
  * the remainder and is refused ("already ordered"). The PO number is taken
  * once, before the transaction, so a retry does not burn a second number.
  */
-export async function createPurchaseOrder(args) {
-  const number = await nextNumber("PurchaseOrder");
-  return withTransaction((session) => createPurchaseOrderIn({ ...args, number }, session));
-}
-
-async function createPurchaseOrderIn({
-  requisitionId,
-  supplierQuotationId,
-  supplierId,
-  lines,
-  expectedDate,
-  remarks,
-  actor,
-  number,
-}, session) {
-  const mr = await MaterialRequest.findById(requisitionId).session(session);
+/*
+ * A PO against one requisition (the requisition screen, or a selected supplier
+ * quotation). Built here, created by services/purchaseOrders.js — the same code
+ * that makes consolidated POs — so every PO gets Item Master tax with the GST
+ * split, per-line requisition allocations, and the conditional claim on the
+ * requisition's open quantity.
+ */
+export async function createPurchaseOrder({ requisitionId, supplierQuotationId, supplierId, lines, expectedDate, remarks, actor, requestKey }) {
+  const mr = await MaterialRequest.findById(requisitionId).lean();
   if (!mr) throw notFound("Purchase requisition not found");
   assertApproved(mr);
 
@@ -1094,177 +1213,64 @@ async function createPurchaseOrderIn({
   if (supplierQuotationId) {
     quote = await SupplierQuotation.findById(supplierQuotationId).lean();
     if (!quote) throw notFound("Supplier quotation not found");
-    if (quote.technicallyQualified === false)
-      throw conflict("That quotation was disqualified on technical grounds.");
+    if (quote.technicallyQualified === false) throw conflict("That quotation was disqualified on technical grounds.");
   }
-
   const supplier = asId(quote?.supplier) || supplierId;
-  if (!supplier)
-    throw badRequest(
-      "Pick a supplier, or select a quotation to order against.",
-    );
+  if (!supplier) throw badRequest("Pick a supplier, or select a quotation to order against.");
 
-  const supplierDoc = await Supplier.findById(supplier)
-    .select("code name paymentTermDays billingAddress")
-    .lean();
-  if (!supplierDoc) throw badRequest("Supplier not found.");
-
-  /* Requisition lines, netted against what has already been ordered. Re-running
-     this after a partial order gives the remainder, not a duplicate. */
   const outstanding = mr.lines
     .filter((l) => l.status !== "CANCELLED")
-    .map((l) => ({
-      line: l,
-      remaining: round2(Number(l.quantity || 0) - Number(l.orderedQty || 0)),
-    }))
+    .map((l) => ({ line: l, remaining: round2(Number(l.quantity || 0) - Number(l.orderedQty || 0)) }))
     .filter((x) => x.remaining > 0);
-
-  if (!outstanding.length)
-    throw conflict(`Everything on ${mr.number} has already been ordered.`);
+  if (!outstanding.length) throw conflict(`Everything on ${mr.number} has already been ordered.`);
 
   const selected = lines?.length
     ? lines.map((input) => {
-        const match = outstanding.find(
-          (x) =>
-            String(x.line._id) === String(input.requisitionLine) ||
-            String(asId(x.line.item)) === String(input.item),
-        );
-        if (!match)
-          throw badRequest(
-            "One of the order lines is not outstanding on this requisition.",
-          );
+        const match = outstanding.find((x) => String(x.line._id) === String(input.requisitionLine) || String(asId(x.line.item)) === String(input.item));
+        if (!match) throw badRequest("One of the order lines is not outstanding on this requisition.");
         const qty = round2(Number(input.quantity ?? match.remaining));
-        if (!(qty > 0))
-          throw badRequest("Order quantity must be greater than zero.");
-        if (qty > match.remaining) {
-          throw conflict(
-            `${qty} exceeds the ${match.remaining} still outstanding on that requisition line.`,
-          );
-        }
-        return {
-          source: match.line,
-          quantity: qty,
-          rate: input.rate,
-          taxRate: input.taxRate,
-          discountPct: input.discountPct,
-        };
+        if (!(qty > 0)) throw badRequest("Order quantity must be greater than zero.");
+        if (qty > match.remaining) throw conflict(`${qty} exceeds the ${match.remaining} still outstanding on that requisition line.`);
+        return { source: match.line, quantity: qty, rate: input.rate, discountPct: input.discountPct, taxOverride: input.taxOverride };
       })
     : outstanding.map((x) => ({ source: x.line, quantity: x.remaining }));
 
-  /*
-   * Matching a quote line to a requisition line.
-   *
-   * By item first, then by the requisition line it was quoted against. The
-   * item-only match fails whenever the same item appears twice on a
-   * requisition — different sizes of the same channel, say — and it fails
-   * silently: the rate comes back 0 and the order is refused with "one or more
-   * lines have no rate" while the comparison sheet plainly shows rates.
-   */
+  /* Quote line by the requisition line it was quoted against, else by item. */
   const quoteLineFor = (itemId, mrLineId) => {
-    const lines = quote?.lines || [];
-    return (
-      (mrLineId &&
-        lines.find((l) => l.materialRequestLine && String(asId(l.materialRequestLine)) === String(mrLineId))) ||
-      lines.find((l) => String(asId(l.item)) === String(itemId)) ||
-      null
-    );
+    const ql = quote?.lines || [];
+    return (mrLineId && ql.find((l) => l.materialRequestLine && String(asId(l.materialRequestLine)) === String(mrLineId)))
+      || ql.find((l) => String(asId(l.item)) === String(itemId)) || null;
   };
 
-  const payload = {
-    number,
-    supplier,
-    supplierQuotation: quote?._id,
-    rfq: quote?.rfq || (mr.rfqs?.length === 1 ? mr.rfqs[0] : undefined),
-    materialRequest: mr._id,
-    workOrder: mr.workOrder,
-    salesOrder: mr.salesOrder,
-    job: mr.job,
-    date: new Date(),
-    expectedDate: expectedDate || mr.requiredBy,
-    warehouse: mr.warehouse,
-    paymentTermDays:
-      quote?.paymentTermDays || supplierDoc.paymentTermDays || 30,
-    lines: selected.map(({ source, quantity, rate, taxRate, discountPct }) => {
-      const ql = quoteLineFor(asId(source.item), source._id);
-      const finalRate = Number(rate ?? ql?.rate ?? source.estimatedRate ?? 0);
-      if (!(finalRate >= 0))
-        throw badRequest("Every purchase order line needs a rate.");
-      return {
-        item: asId(source.item),
-        description: source.description,
-        quantity,
-        uom: asId(source.uom),
-        rate: finalRate,
-        discountPct: Number(discountPct ?? ql?.discountPct ?? 0),
-        taxRate: Number(taxRate ?? ql?.taxRate ?? 0),
-        requiredBy: source.requiredBy || mr.requiredBy,
-        warehouse: mr.warehouse,
-        materialRequestLine: source._id,
-      };
-    }),
-    freight: Number(quote?.freight || 0),
-    status: "DRAFT",
-    remarks:
-      remarks ||
-      `Against ${mr.number}${mr.workOrderNumber ? ` for ${mr.workOrderNumber}` : ""}`,
-    createdBy: actor?._id,
-  };
-
-  /*
-   * Name the lines. "One or more lines have no rate" sends a buyer to read
-   * every row against a comparison sheet that is showing rates; naming them
-   * says which two of ninety-three are the problem.
-   */
-  const rateless = payload.lines.filter((l) => !(l.rate > 0));
+  /* One PO line per item: the same item twice on a requisition becomes one line with two allocations. */
+  const byItem = new Map();
+  for (const { source, quantity, rate, discountPct, taxOverride } of selected) {
+    const ql = quoteLineFor(asId(source.item), source._id);
+    const key = String(asId(source.item));
+    const finalRate = Number(rate ?? ql?.rate ?? source.estimatedRate ?? 0);
+    const cur = byItem.get(key) || { item: asId(source.item), description: source.description, rate: finalRate, discountPct: Number(discountPct ?? ql?.discountPct ?? 0), taxOverride, allocations: [] };
+    cur.allocations.push({ materialRequest: mr._id, materialRequestLine: source._id, quantity });
+    byItem.set(key, cur);
+  }
+  const poLines = [...byItem.values()];
+  const rateless = poLines.filter((l) => !(l.rate > 0));
   if (rateless.length) {
     const named = rateless.slice(0, 5).map((l) => l.description || String(l.item)).join(", ");
     throw badRequest(
-      `${rateless.length} line(s) have no rate: ${named}` +
-        (rateless.length > 5 ? ` and ${rateless.length - 5} more` : "") +
-        `. ${quote ? `They are not on quotation ${quote.number}` : "No supplier quotation was selected"}` +
-        " — record the quoted rate against those lines, or drop them from this order.",
+      `${rateless.length} line(s) have no rate: ${named}` + (rateless.length > 5 ? ` and ${rateless.length - 5} more` : "") +
+      `. ${quote ? `They are not on quotation ${quote.number}` : "No supplier quotation was selected"} — record the quoted rate against those lines, or drop them from this order.`,
     );
   }
 
-  computeTotals(payload);
-  const [po] = await PurchaseOrder.create([payload], session ? { session } : {});
-
-  // Roll the ordered quantity forward onto the requisition.
-  for (const { source, quantity } of selected) {
-    const line = mr.lines.id(source._id);
-    if (!line) continue;
-    line.orderedQty = round2(Number(line.orderedQty || 0) + quantity);
-    line.status = line.orderedQty >= line.quantity ? "ORDERED" : "PARTIAL";
-  }
-  mr.purchaseOrders = [
-    ...new Set([...(mr.purchaseOrders || []).map(String), String(po._id)]),
-  ];
-  mr.procurementStatus = mr.lines.every(
-    (l) => l.status === "ORDERED" || l.status === "CANCELLED",
-  )
-    ? "ORDERED"
-    : "PARTIALLY_ORDERED";
-  await mr.save({ session });
-
-  if (mr.workOrder) {
-    await WorkOrder.updateOne(
-      { _id: mr.workOrder },
-      { $addToSet: { materialRequests: mr._id } },
-      { session },
-    );
-  }
-
-  await recordAudit({
-    action: "CREATE",
-    module: "purchase",
-    entityType: "PurchaseOrder",
-    entityId: po._id,
-    entityNumber: po.number,
-    actor,
-    message: `Raised against ${mr.number}${quote ? ` from quotation ${quote.number}` : ""}`,
-  }, session);
-
-  return po;
+  const { createPurchaseOrder: create } = await import("./purchaseOrders.js");
+  const supplierDoc = await Supplier.findById(supplier).select("paymentTermDays").lean();
+  return create({
+    supplier, lines: poLines, expectedDate: expectedDate || mr.requiredBy, warehouse: mr.warehouse,
+    paymentTermDays: quote?.paymentTermDays || supplierDoc?.paymentTermDays || 30, freight: Number(quote?.freight || 0),
+    supplierQuotation: quote?._id, rfq: quote?.rfq || (mr.rfqs?.length === 1 ? mr.rfqs[0] : undefined),
+    remarks: remarks || `Against ${mr.number}${mr.workOrderNumber ? ` for ${mr.workOrderNumber}` : ""}${quote ? ` from quotation ${quote.number}` : ""}`,
+    requestKey, actor,
+  });
 }
 
 /**
@@ -1274,23 +1280,17 @@ async function createPurchaseOrderIn({
  * requisition line the PO line was raised from (else by item). Tested live.
  */
 export async function releaseRequisitionQty(po, session = null) {
-  if (!po?.materialRequest) return null;
-  const mr = await MaterialRequest.findById(asId(po.materialRequest)).session(session);
-  if (!mr) return null;
+  const { releaseLineToRequisitions } = await import("./purchaseOrders.js");
+  const released = [];
   for (const pl of po.lines || []) {
-    const line = (pl.materialRequestLine && mr.lines.id(pl.materialRequestLine))
-      || mr.lines.find((l) => String(asId(l.item)) === String(asId(pl.item)) && Number(l.orderedQty || 0) > 0);
-    if (!line) continue;
-    const back = Math.max(0, round2(Number(pl.quantity || 0) - Number(pl.receivedQty || 0)));
-    line.orderedQty = Math.max(0, round2(Number(line.orderedQty || 0) - back));
-    if (line.status !== "CANCELLED") line.status = line.orderedQty <= 0 ? "OPEN" : line.orderedQty >= line.quantity ? "ORDERED" : "PARTIAL";
+    const back = Math.max(0, round2(Number(pl.quantity || 0) - Number(pl.receivedQty || 0) - Number(pl.cancelledQty || 0)));
+    if (back > 0) released.push(...await releaseLineToRequisitions(po, pl, back, session));
   }
-  mr.purchaseOrders = (mr.purchaseOrders || []).filter((id) => String(id) !== String(po._id));
-  const active = mr.lines.filter((l) => l.status !== "CANCELLED");
-  mr.procurementStatus = active.every((l) => l.status === "ORDERED") ? "ORDERED"
-    : active.some((l) => Number(l.orderedQty || 0) > 0) ? "PARTIALLY_ORDERED" : (mr.rfqs?.length ? "RFQ_SENT" : "NOT_STARTED");
-  await mr.save({ session });
-  return mr;
+  const mrIds = new Set([...(po.materialRequests || []), po.materialRequest].filter(Boolean).map(String));
+  for (const id of mrIds) {
+    await MaterialRequest.updateOne({ _id: id }, { $pull: { purchaseOrders: po._id } }, session ? { session } : {});
+  }
+  return released;
 }
 
 export async function submitPurchaseOrder({ id, actor }) {
@@ -1368,6 +1368,8 @@ async function stampApproval(po, actor) {
   if (po.approvedAt) return po;
   po.approvedAt = new Date();
   po.approvedBy = actor?._id;
+  /* From here the PO's tax rates and GST split are its snapshot — never re-priced from the master. */
+  if (!po.taxSnapshotAt) po.taxSnapshotAt = po.approvedAt;
   await po.save();
   return po;
 }

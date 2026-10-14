@@ -123,8 +123,9 @@ export async function createGateEntry({ payload = {}, actor }) {
 
     lines = (po.lines || [])
       .map((l) => {
+        /* Quantity cancelled on the line (supplier refused) is not expected at the gate. */
         const outstanding = round2(
-          Number(l.quantity || 0) - Number(l.receivedQty || 0),
+          Number(l.quantity || 0) - Number(l.receivedQty || 0) - Number(l.cancelledQty || 0),
         );
         const input =
           declared.get(String(l._id)) || declared.get(String(asId(l.item)));

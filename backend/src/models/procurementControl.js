@@ -45,6 +45,22 @@ poLineClosureSchema.index({ purchaseOrder: 1, purchaseOrderLine: 1, at: 1 });
 
 /* ------------------------------------------------------------------------ */
 
+/* A buyer's request to cancel undelivered PO quantity, decided by a purchase approver. */
+const poCancelRequestSchema = new Schema({
+  number: { type: String, required: true, unique: true },
+  purchaseOrder: { ...oid('PurchaseOrder'), required: true, index: true },
+  poNumber: String,
+  supplier: oid('Supplier'),
+  plant: { ...oid('Plant'), index: true },
+  lines: [{ purchaseOrderLine: Schema.Types.ObjectId, item: oid('Item'), sku: String, qty: Number, rate: Number }],
+  reason: { type: String, required: true, trim: true, minlength: 5, maxlength: 500 },
+  supplierReference: { type: String, trim: true, maxlength: 120 },
+  status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'], default: 'PENDING', index: true },
+  requestedBy: oid('User'), requestedByName: String, requestedAt: { type: Date, default: Date.now },
+  decidedBy: oid('User'), decidedByName: String, decidedAt: Date, decisionComment: String,
+}, { timestamps: true, collection: 'po_cancel_requests' });
+export const PoCancelRequest = register('PoCancelRequest', poCancelRequestSchema);
+
 const inspectionLineSchema = new Schema({
   grnLine: { type: Schema.Types.ObjectId, required: true },
   purchaseOrderLine: Schema.Types.ObjectId,

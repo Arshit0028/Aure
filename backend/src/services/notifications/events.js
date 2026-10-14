@@ -104,8 +104,18 @@ export const EVENTS = {
     ],
     action: (d) => ({
       label: "Open the requisition",
-      path: `/workflow/requisitions/${d._id}`,
+      path: `/inventory/purchase-requisitions/${d._id}`,
     }),
+  },
+
+  /* Purchase sent the PR back to the store to correct (Return to store). */
+  "MaterialRequest.returned": {
+    entityType: "MaterialRequest",
+    subject: (d) => `${d.number} was returned to the store`,
+    recipients: (d) => ({ to: [d.createdBy], cc: ["inventory.update"] }),
+    intro: (d, ctx) => `Purchase returned the requisition for changes${ctx.comment ? `: ${ctx.comment}` : "."} Correct it and submit it again.`,
+    facts: (d) => [line("Requisition", d.number), line("Raised against", d.workOrderNumber)],
+    action: (d) => ({ label: "Open the requisition", path: `/inventory/purchase-requisitions/${d._id}` }),
   },
 
   /* -------------------------------- Enquiry ------------------------------- */
