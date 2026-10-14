@@ -1129,3 +1129,52 @@ I found both while building the numbered item list in the ERP's import format. I
     - 851-item list → 801 to create, 0 mis-matched updates, 50 waiting only for the ROLL/PKT units.
     - 793-line opening stock → every row maps Item Code / Warehouse / Batch / Quantity / Rate.
   - Nothing was committed to the database. Previews write nothing.
+
+## 25. Money flow: profit by sales order, receipts and payments, vendor bills and the PO (reported)
+
+Each item below was reproduced on the local database, fixed, and re-run through the API. The screenshots came from your machine, so the figures differ from local ones.
+
+### Profit: one invoice counted for every work order
+- **Cause:** work-order revenue was read with a model query on `woBilling.workOrder`. That field is not in the SalesInvoice schema, and with `strictQuery` on Mongoose dropped the filter. Every invoice then counted for every work order.
+  - Your screen: ₹1,20,000 "invoiced" on all four WOs.
+  - Locally: ₹7,000, the total of all invoices, on every WO, including ones with no sales order.
+- **Fix:** invoices are now read through the collection. Revenue follows invoice line → shipment allocation → work order. If two work orders share an order line and the shipment has no allocation, the amount is left unattributed rather than guessed.
+- **Finance › Profit is now by sales order**, as asked:
+  - Revenue is the order's invoices before GST. Until every line is invoiced, the order value is used.
+  - Cost is the planned and actual cost of all the order's work orders, added up.
+  - Money received and still to collect come from receipts.
+  - Each row opens to the order's invoices and work orders. Work orders made for stock are listed separately, cost only.
+  - While work orders are still open, profit reads "so far" with the number of work orders that have cost booked.
+- **Tests:** `test/finance/soProfit.test.js`, 6 tests.
+
+### Receipts and supplier payments
+- **Bank accounts:** the list matched names containing bank/cash only. An account ticked "Cash or bank account" but named e.g. "HDFC 50200…" never appeared. The tick now decides; group accounts are excluded. Receipts and supplier payments use the same list (`services/moneyAccounts.js`).
+- **Choosing the account:** posting names the account. With more than one bank or cash account there is no silent default to the first.
+- **Save and post is one transaction:**
+  - Before, it saved a draft and then posted. A refused posting left the draft behind, and retrying could create a second receipt for the same money.
+  - Now, if the posting is refused nothing is saved.
+  - Verified: with a locked period, receipts, payments and journals were all unchanged before and after. The same UTR then posts normally.
+  - A refused attempt still uses up a document number.
+- **Duplicate references:** a customer's or supplier's UTR or cheque number can be on one live receipt or payment only. The "save anyway" override is gone.
+- **Who can post:** Sales cannot post. Their "save and post" is refused and they save drafts for Finance.
+
+### Vendor bills and the PO
+- **Approved bill with an exception:** the bill could neither be accepted ("is approved") nor posted.
+  - Accounts can now accept the mismatch, or cancel the bill, at any point before posting.
+  - A bill with an open exception cannot be submitted for approval.
+  - The person who entered the bill cannot accept it; an accounts approver must.
+- **Accepted value:** on a total mismatch the approver chooses the value the bill carries, either the supplier's printed total or the computed total. The difference is stored on the bill, posts as landed cost, and shows on the PO.
+- **Freight:** freight and other charges were left out of the bill's journal.
+  - Old code: "Journal is out of balance by −500" on a bill with ₹500 freight.
+  - Now freight posts as landed cost and the same bill posts.
+- **PO money:** the PO read only the older invoice-match records, so posted vendor bills never showed as invoiced. It now takes the vendor bills: invoiced, billed total, paid, payable, bills not yet posted, accepted difference, freight. These change only through accounts actions. The PO reconciler includes bills too, so a billed PO is no longer reset to NOT_BILLED.
+- **Your case, re-run end to end:**
+  - PO 2 × (10 @ ₹650) with ₹1,200 freight. The bill computed ₹16,540 against a printed ₹15,340, so the match raised an exception.
+  - Submit was refused. The bill was set to APPROVED by hand to match your stuck bill; posting it was then refused.
+  - Accept was refused for the person who entered the bill and for the clerk without `accounts.approve`. It was refused without a value chosen. Accepting the supplier's total then left the bill at ₹15,340 with a −₹1,200 difference.
+  - Posted with a balanced journal (Dr 16,540 = Cr 16,540). Accepting again after posting was refused.
+  - Paid ₹10,000 from HDFC.
+  - The PO then showed: invoiced ₹13,000 (before GST), GRNI ₹0, billed ₹15,340, paid ₹10,000, payable ₹5,340, accepted difference −₹1,200, freight ₹1,200.
+- **Tests:** `test/procurement/billMoney.test.js`, 4 tests. Backend tests: 179 / 179. Frontend build passes; no page errors at 1366px or 390px.
+
+**Not re-run:** the sales test reused an order whose work order had nothing left in quarantine, so no new shipment and invoice could be made on it. The advance was saved, posted and applied to its open invoice, and the order and work-order figures were checked. Invoice → shipment → work-order attribution is covered by the unit tests.
