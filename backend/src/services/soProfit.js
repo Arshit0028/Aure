@@ -1,0 +1,133 @@
+import mongoose from 'mongoose';
+import { woProfit } from './bomEngineering.js';
+import { invoicedBySoLine } from './workOrderBilling.js';
+import { orderPayments } from './customerReceipts.js';
+
+/**
+ * Profit by sales order — admin and finance only (permission profit.read).
+ *
+ * The customer is invoiced on the sales order, so that is where revenue lives.
+ * A sales order can need several work orders; their cost is added up under it.
+ *
+ *   order value   Σ order lines, qty × rate less discount, before GST
+ *   invoiced      Σ the order's invoices (not cancelled / void), before GST
+ *   revenue       invoiced once every order line is fully invoiced; until then
+ *                 the order value (part of an order invoiced against the cost of
+ *                 all of it would read as a loss)
+ *   planned cost  Σ the work orders' planned cost (cost sheet, else BOM at rates)
+ *   actual cost   Σ the work orders' material issued + labour booked
+ *   profit        revenue − actual cost, once any cost is booked
+ *   money         received, invoice balance and still to collect (receipts)
+ *
+ * Work orders made for stock (no sales order) carry cost but no revenue; they
+ * are listed apart so their cost is never mixed into an order's profit.
+ */
+const M = (n) => mongoose.models[n];
+const S = (v) => String(v?._id || v || '');
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const pct = (num, den) => (den > 0 ? r2((num / den) * 100) : null);
+
+/** Before-GST value of one invoice, whichever route raised it. */
+export function taxableOf(inv) {
+  const direct = inv.taxableValue ?? inv.soBilling?.taxableValue ?? inv.woBilling?.taxableValue ?? inv.subTotal;
+  if (direct != null) return r2(direct);
+  const lines = (inv.lines || []).reduce((t, l) => t + Number(l.quantity || 0) * Number(l.rate || 0) * (1 - Number(l.discountPct || 0) / 100), 0);
+  return r2(lines || Number(inv.grandTotal || 0) - Number(inv.taxTotal || 0));
+}
+
+/** Before-GST value of the order lines. */
+export function orderValueOf(so) {
+  return r2((so.lines || []).reduce((t, l) => t + Number(l.quantity || 0) * Number(l.rate || 0) * (1 - Number(l.discountPct || 0) / 100), 0));
+}
+
+/** Pure: one order's figures from its value, invoices and work orders. Tested. */
+export function soFigures({ orderValue, invoiced, fullyInvoiced, workOrders = [] }) {
+  const onInvoice = invoiced > 0 && fullyInvoiced;
+  const revenue = r2(onInvoice ? invoiced : orderValue);
+  const planned = r2(workOrders.reduce((t, w) => t + Number(w.plannedCost || 0), 0));
+  const actual = r2(workOrders.reduce((t, w) => t + Number(w.actualCost || 0), 0));
+  const started = workOrders.filter((w) => Number(w.actualCost || 0) > 0).length;
+  return {
+    orderValue: r2(orderValue), invoiced: r2(invoiced), fullyInvoiced: Boolean(fullyInvoiced && invoiced > 0),
+    revenue, revenueBasis: onInvoice ? 'INVOICED' : 'ORDER',
+    plannedCost: planned, plannedProfit: r2(revenue - planned), plannedMarginPct: pct(revenue - planned, revenue),
+    actualCost: actual, costStarted: started > 0, costedWorkOrders: started,
+    profit: started > 0 ? r2(revenue - actual) : null, marginPct: started > 0 ? pct(revenue - actual, revenue) : null,
+  };
+}
+
+const LIVE_SO = { $nin: ['DRAFT', 'CANCELLED', 'REJECTED'] };
+
+export async function soProfit(soId) {
+  const so = await M('SalesOrder').findById(soId).populate('customer', 'name code').lean();
+  if (!so) throw Object.assign(new Error('Sales order not found.'), { status: 404, statusCode: 404, expose: true, code: 'NOT_FOUND' });
+  /* Through the collection: soBilling / woBilling live there, outside the schema. */
+  const invoices = await M('SalesInvoice').collection.find({ salesOrder: so._id, status: { $nin: ['CANCELLED', 'VOID'] } })
+    .project({ number: 1, date: 1, status: 1, lines: 1, subTotal: 1, taxableValue: 1, taxTotal: 1, grandTotal: 1, amountPaid: 1, outstanding: 1, 'soBilling.taxableValue': 1, 'soBilling.shipmentNumber': 1, 'woBilling.taxableValue': 1, 'woBilling.workOrderNumber': 1 })
+    .sort({ date: 1 }).toArray();
+  const billed = await invoicedBySoLine(so);
+  const fullyInvoiced = (so.lines || []).length > 0 && (so.lines || []).every((l) => (billed.get(S(l._id)) || 0) >= Number(l.quantity || 0) - 0.0005);
+  const wos = await M('WorkOrder').find({ salesOrder: so._id, status: { $ne: 'CANCELLED' } }).select('_id').sort({ createdAt: 1 }).lean();
+  const workOrders = [];
+  for (const w of wos) {
+    const p = await woProfit(w._id);
+    workOrders.push({
+      _id: p.workOrder._id, number: p.workOrder.number, status: p.workOrder.status, quantity: p.workOrder.quantity, producedQty: p.workOrder.producedQty,
+      item: p.workOrder.item, lineValue: r2(p.revenue), plannedSource: p.plannedSource,
+      plannedCost: p.planned.total, actualCost: p.actual.total, costStarted: p.actual.started,
+      planned: p.planned, actual: p.actual, materialIssuedPct: p.materialIssuedPct,
+    });
+  }
+  let money = null;
+  try {
+    const m = await orderPayments(so._id);
+    money = { received: m.received, invoiceBalance: m.invoiceBalance, toCollect: m.toCollectOnOrder, advanceUnapplied: m.advanceUnapplied, awaitingFinance: m.awaitingFinance };
+  } catch { money = null; }
+  return {
+    salesOrder: { _id: so._id, number: so.number, date: so.date, status: so.status, billingStatus: so.billingStatus, customer: so.customer, grandTotal: r2(so.grandTotal) },
+    invoices: invoices.map((i) => ({ _id: i._id, number: i.number, date: i.date, status: i.status, taxable: taxableOf(i), total: r2(i.grandTotal), paid: r2(i.amountPaid || 0), balance: r2(i.outstanding ?? i.grandTotal), shipmentNumber: i.soBilling?.shipmentNumber || null, workOrderNumber: i.woBilling?.workOrderNumber || null })),
+    workOrders,
+    money,
+    ...soFigures({ orderValue: orderValueOf(so), invoiced: invoices.reduce((t, i) => t + taxableOf(i), 0), fullyInvoiced, workOrders }),
+  };
+}
+
+export async function soProfitReport({ status, limit = 200 } = {}) {
+  const f = { status: LIVE_SO };
+  if (status === 'OPEN') f.billingStatus = { $ne: 'BILLED' };
+  else if (status === 'DONE') f.billingStatus = 'BILLED';
+  const sos = await M('SalesOrder').find(f).sort({ date: -1, createdAt: -1 }).limit(Math.min(Number(limit) || 200, 500)).select('_id').lean();
+  const rows = [];
+  for (const s of sos) rows.push(await soProfit(s._id));
+  /* "Done" is decided on the invoices themselves, not only the stored billing status. */
+  const shown = status === 'DONE' ? rows.filter((r) => r.fullyInvoiced) : status === 'OPEN' ? rows.filter((r) => !r.fullyInvoiced) : rows;
+
+  /* Work orders with no sales order: cost only. */
+  const stockWos = await M('WorkOrder').find({ $or: [{ salesOrder: null }, { salesOrder: { $exists: false } }], status: { $ne: 'CANCELLED' } }).select('_id').sort({ createdAt: -1 }).limit(200).lean();
+  const forStock = [];
+  for (const w of stockWos) {
+    const p = await woProfit(w._id);
+    forStock.push({ _id: p.workOrder._id, number: p.workOrder.number, status: p.workOrder.status, quantity: p.workOrder.quantity, item: p.workOrder.item, plannedCost: p.planned.total, actualCost: p.actual.total });
+  }
+
+  const sum = (k) => r2(shown.reduce((t, r) => t + (Number(k(r)) || 0), 0));
+  const costed = shown.filter((r) => r.costStarted);
+  const costedRevenue = r2(costed.reduce((t, r) => t + r.revenue, 0));
+  const costedActual = r2(costed.reduce((t, r) => t + r.actualCost, 0));
+  return {
+    rows: shown,
+    forStock,
+    totals: {
+      orders: shown.length, orderValue: sum((r) => r.orderValue), invoiced: sum((r) => r.invoiced), revenue: sum((r) => r.revenue),
+      plannedCost: sum((r) => r.plannedCost), plannedProfit: sum((r) => r.plannedProfit),
+      actualCost: sum((r) => r.actualCost),
+      /* Actual profit covers only orders with cost booked; the rest would read as 100% profit. */
+      profit: costed.length ? r2(costedRevenue - costedActual) : null, marginPct: pct(costedRevenue - costedActual, costedRevenue),
+      costedOrders: costed.length, notStartedOrders: shown.length - costed.length,
+      received: sum((r) => r.money?.received), toCollect: sum((r) => r.money?.toCollect),
+      stockCost: r2(forStock.reduce((t, w) => t + w.actualCost, 0)),
+    },
+  };
+}
+
+export default { taxableOf, orderValueOf, soFigures, soProfit, soProfitReport };

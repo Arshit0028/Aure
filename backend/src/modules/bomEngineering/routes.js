@@ -52,6 +52,9 @@ export function createBomEngineeringRouter({ authenticate, requirePermission, se
 
   r.get('/work-orders/:id/profit', can('profit.read'), run(async (req, res) => send(res, await service.woProfit(req.params.id))));
   r.get('/profit', can('profit.read'), run(async (req, res) => send(res, await service.profitReport(req.query))));
+  /* Profit by sales order: the order's invoices against the cost of all its work orders. */
+  r.get('/profit/sales-orders', can('profit.read'), run(async (req, res) => send(res, await (await import('../../services/soProfit.js')).soProfitReport(req.query))));
+  r.get('/profit/sales-orders/:id', can('profit.read'), run(async (req, res) => send(res, await (await import('../../services/soProfit.js')).soProfit(req.params.id))));
 
   // eslint-disable-next-line no-unused-vars
   r.use((err, req, res, next) => {
