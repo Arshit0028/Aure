@@ -47,8 +47,13 @@ function useLoad(url) {
 export function PoReceiptPosition({ poId, onChanged }) {
   const { can } = useAuth();
   const mayClose = can("purchase.approve") || can("admin.update");
+  /* A buyer asks to cancel undelivered quantity; a purchase approver decides (or cancels directly). */
+  const mayRequest = mayClose || can("purchase.cancel") || can("purchase.update");
   const { data: p, error, reload } = useLoad(`/procurement/purchase-orders/${poId}/position`);
-  const [closing, setClosing] = useState(null);   // { lines:Set, reason, ref }
+  const { data: requests, reload: reloadRequests } = useLoad(`/procurement/cancel-requests?purchaseOrder=${poId}`);
+  const pendingReq = (requests || []).find((r) => r.status === "PENDING");
+  const [deciding, setDeciding] = useState(null);  // { action, comment }
+  const [closing, setClosing] = useState(null);   // { qty: { lineId: string }, reason, ref }
   const [reopening, setReopening] = useState(null); // { line, qty, reason }
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -59,7 +64,7 @@ export function PoReceiptPosition({ poId, onChanged }) {
 
   const act = async (fn, ok) => {
     setBusy(true); setMsg(null);
-    try { await fn(); setClosing(null); setReopening(null); await reload(); onChanged?.(); setMsg({ tone: "ok", text: ok }); }
+    try { const out = await fn(); setClosing(null); setReopening(null); setDeciding(null); await reload(); reloadRequests(); onChanged?.(); setMsg({ tone: "ok", text: typeof ok === "function" ? ok(out) : ok }); }
     catch (err) { setMsg({ tone: "bad", text: errText(err) }); }
     finally { setBusy(false); }
   };
@@ -172,34 +177,64 @@ export function PoReceiptPosition({ poId, onChanged }) {
         )}
 
         {p.receiptState !== "RECEIVED" && p.receiptState !== "SHORT_CLOSED" && (
-          <p className="p2p-muted">Material for this order is received at <Link to="/inventory/gate-entries">Store › Gate entries</Link>: vehicle in, count, incoming QC, then the GRN is posted.</p>
+          <p className="p2p-muted">The store records the vehicle at <Link to="/inventory/gate-entries">Store › Gate entries</Link>; Purchase creates the GRN from the gate entry number (<Link to="/purchase/grns/from-gate">Goods receipts › From gate entry</Link>); incoming QC accepts; posting the GRN puts accepted stock on the ledger.</p>
         )}
 
-        {mayClose && pendingLines.length > 0 && !closing && (
+        {pendingReq && (
+          <div className="p2p-box" role="status">
+            <strong>{pendingReq.number}: cancel {pendingReq.lines.map((l) => `${l.sku} × ${n(l.qty)}`).join(", ")}</strong>
+            <p className="p2p-muted">Asked by {pendingReq.requestedByName || "a buyer"} on {day(pendingReq.requestedAt || pendingReq.createdAt)} — {pendingReq.reason}{pendingReq.supplierReference ? ` [${pendingReq.supplierReference}]` : ""}. Waiting for a purchase approver.</p>
+            {mayClose && !deciding && (
+              <div className="p2p-row">
+                <button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => act(() => api.post(`/procurement/cancel-requests/${pendingReq._id}/decide`, { action: "APPROVE" }), `${pendingReq.number} approved — the quantity is cancelled.`)}>Approve</button>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDeciding({ comment: "" })}>Reject</button>
+              </div>
+            )}
+            {deciding && (
+              <span className="p2p-row">
+                <input className="input" style={{ minWidth: 240 }} placeholder="Why it is refused (at least 5 characters)" value={deciding.comment} onChange={(e) => setDeciding({ comment: e.target.value })} />
+                <button type="button" className="btn btn--primary btn--sm" disabled={busy || deciding.comment.trim().length < 5} onClick={() => act(() => api.post(`/procurement/cancel-requests/${pendingReq._id}/decide`, { action: "REJECT", comment: deciding.comment }), `${pendingReq.number} rejected.`)}>Reject</button>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDeciding(null)}>Back</button>
+              </span>
+            )}
+          </div>
+        )}
+
+        {mayRequest && pendingLines.length > 0 && !closing && !pendingReq && (
           <button type="button" className="btn btn--ghost btn--sm" disabled={inProcess} title={inProcess ? "Receive or turn away material at the gate / in QC first" : ""}
-            onClick={() => setClosing({ lines: new Set(pendingLines.map((l) => String(l._id))), reason: "", ref: "" })}>
-            <PackageX size={13} /> Close the pending quantity (supplier will not send it)
+            onClick={() => setClosing({ qty: Object.fromEntries(pendingLines.map((l) => [String(l._id), String(l.pending)])), reason: "", ref: "" })}>
+            <PackageX size={13} /> {mayClose ? "Cancel remaining quantity" : "Request cancellation of remaining quantity"}
           </button>
         )}
-        {inProcess && mayClose && pendingLines.length > 0 && <span className="p2p-muted"> Material is at the gate or in QC; finish it before short-closing.</span>}
+        {inProcess && mayRequest && pendingLines.length > 0 && <span className="p2p-muted"> Material is at the gate or in QC; finish it before cancelling the rest.</span>}
 
         {closing && (
           <div className="p2p-box">
-            <strong>Short-close: the supplier will not send the rest</strong>
-            <p className="p2p-muted">The pending quantity is closed and stops counting as ordered. Nothing received or invoiced changes. It can be re-opened later.</p>
-            {pendingLines.map((l) => (
-              <label key={l._id} className="p2p-check-row">
-                <input type="checkbox" checked={closing.lines.has(String(l._id))}
-                  onChange={(e) => { const s = new Set(closing.lines); if (e.target.checked) s.add(String(l._id)); else s.delete(String(l._id)); setClosing({ ...closing, lines: s }); }} />
-                {l.description || l.sku}: close {n(l.pending)} ({inr(l.values.pending)})
-              </label>
-            ))}
+            <strong>Cancel undelivered quantity — the supplier will not send it</strong>
+            <p className="p2p-muted">{mayClose
+              ? "The quantity is cancelled now and stops counting as ordered; requisition quantity it was ordered for opens again. Nothing received or invoiced changes. It can be re-opened later."
+              : "This raises a request; a purchase approver decides. Nothing changes until it is approved."}</p>
+            {pendingLines.map((l) => {
+              const v = closing.qty[String(l._id)] ?? "";
+              const bad = Number(v) < 0 || Number(v) > l.pending + 0.0005;
+              return (
+                <label key={l._id} className="p2p-check-row" style={{ alignItems: "center" }}>
+                  <span style={{ flex: 1 }}>{l.description || l.sku}: pending {n(l.pending)} ({inr(l.values.pending)})</span>
+                  <input className={`input pc-num${bad ? " is-invalid" : ""}`} type="number" min="0" max={l.pending} step="any" inputMode="decimal" value={v} aria-label={`Cancel quantity ${l.sku}`}
+                    onChange={(e) => setClosing({ ...closing, qty: { ...closing.qty, [String(l._id)]: e.target.value } })} />
+                </label>
+              );
+            })}
             <label className="p2p-field"><span>Reason</span><textarea rows={2} maxLength={500} value={closing.reason} onChange={(e) => setClosing({ ...closing, reason: e.target.value })} placeholder="e.g. Supplier cannot supply the balance; confirmed by mail" /></label>
             <label className="p2p-field"><span>Supplier's confirmation (optional)</span><input maxLength={120} value={closing.ref} onChange={(e) => setClosing({ ...closing, ref: e.target.value })} placeholder="Letter / e-mail reference" /></label>
             <div className="p2p-row">
-              <button type="button" className="btn btn--primary btn--sm" disabled={busy || closing.lines.size === 0 || closing.reason.trim().length < 5}
-                onClick={() => act(() => api.post(`/procurement/purchase-orders/${poId}/short-close`, { lines: [...closing.lines], reason: closing.reason, supplierReference: closing.ref }), "Pending quantity short-closed.")}>
-                Short-close
+              <button type="button" className="btn btn--primary btn--sm"
+                disabled={busy || closing.reason.trim().length < 5 || !pendingLines.some((l) => Number(closing.qty[String(l._id)]) > 0) || pendingLines.some((l) => Number(closing.qty[String(l._id)] || 0) > l.pending + 0.0005 || Number(closing.qty[String(l._id)] || 0) < 0)}
+                onClick={() => act(
+                  () => api.post(`/procurement/purchase-orders/${poId}/cancel-remaining`, { lines: pendingLines.filter((l) => Number(closing.qty[String(l._id)]) > 0).map((l) => ({ line: l._id, qty: Number(closing.qty[String(l._id)]) })), reason: closing.reason, supplierReference: closing.ref }),
+                  (res) => (unwrap(res)?.applied ? "Remaining quantity cancelled." : `${unwrap(res)?.request?.number || "Request"} raised — waiting for a purchase approver.`),
+                )}>
+                {mayClose ? "Cancel quantity" : "Request cancellation"}
               </button>
               <button type="button" className="btn btn--ghost btn--sm" onClick={() => setClosing(null)}>Cancel</button>
             </div>
@@ -230,13 +265,14 @@ export function PoReceiptPosition({ poId, onChanged }) {
 
         {msg && <div className={`p2p-msg p2p-msg--${msg.tone}`} role={msg.tone === "bad" ? "alert" : "status"}>{msg.text}</div>}
 
-        {(p.closures?.length > 0 || p.grns?.length > 0) && (
+        {(p.closures?.length > 0 || p.grns?.length > 0 || (requests || []).length > 0) && (
           <details className="p2p-trail">
             <summary>Trail: {p.gateEntries?.length || 0} gate entr{p.gateEntries?.length === 1 ? "y" : "ies"}, {p.grns?.length || 0} GRN(s), {p.closures?.length || 0} closure(s)</summary>
             <ul>
+              {(requests || []).filter((r) => r.status !== "PENDING").map((r) => <li key={r._id}><span className="p2p-mono">{r.number}</span> · {String(r.status).toLowerCase()} by {r.decidedByName || "—"} {day(r.decidedAt)} · asked by {r.requestedByName}: {r.reason}{r.decisionComment ? ` — ${r.decisionComment}` : ""}</li>)}
               {p.gateEntries?.map((g) => <li key={g._id}><span className="p2p-mono">{g.number}</span> · {day(g.entryDate)} · {g.vehicleNumber} · {g.gateStatus.toLowerCase().replace(/_/g, " ")}</li>)}
               {p.grns?.map((g) => <li key={g._id}><span className="p2p-mono">{g.number}</span> · {day(g.date)} · {String(g.status).toLowerCase()} · QC {String(g.qcStatus || "not required").toLowerCase().replace(/_/g, " ")}</li>)}
-              {p.closures?.map((c) => <li key={c._id}>{c.type === "REOPEN" ? "Re-opened" : "Short-closed"} {n(c.qty)} · {day(c.at)} · {c.byName}: {c.reason}{c.supplierReference ? ` [${c.supplierReference}]` : ""}</li>)}
+              {p.closures?.map((c) => <li key={c._id}>{c.type === "REOPEN" ? "Re-opened" : "Cancelled"} {n(c.qty)} · {day(c.at)} · {c.byName}: {c.reason}{c.supplierReference ? ` [${c.supplierReference}]` : ""}</li>)}
             </ul>
           </details>
         )}

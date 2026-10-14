@@ -785,3 +785,193 @@ Released work-order output is held for its own line: a stock line of the same it
 - Browser: Store sees Purchase requisitions with "new"; Purchase sees Purchase requisitions and RFQ & supplier quotations with no "new"; Plant flow shows "(view)" items with no buttons.
 - Backend tests: 158/158 pass.
 - Frontend build: passes.
+
+## 20. Enterprise procure-to-pay: PR review, consolidated PO, Item Master GST, supplier mapping, GRN from gate entry, cancel remaining, three-way matched bills, payments, supplier 360 (requested change)
+
+### Business-logic changes (please confirm)
+
+| # | Before | Now |
+|---|---|---|
+| 1 | A PR without an approval policy was approved automatically on submit. | It waits on the **purchase desk**, which can **accept**, **return** (back to the store as a draft, reason required) or **reject** (reason required). The requester cannot decide their own PR. |
+| 2 | A PO was raised from one PR. | A PO can **combine accepted lines from many PRs**. The same item becomes one PO line; each PR's share is kept as an allocation (PR, PR line, quantity). Part of a PR line can be ordered and the rest stays open. **Manual POs** (no PR) need a reason. |
+| 3 | GST rate was typed or carried on the PO. | GST comes **only from the Item Master** (`Item.tax`). CGST + SGST vs IGST is decided from the supplier's state (GSTIN prefix, else `stateCode`) and the delivering plant's state. **A PO for an item with no tax set is refused**, naming the item. Overrides need `purchase.approve`, a 0–40% rate and a reason; the line keeps the item rate, the rate used, who and why. The tax snapshot is fixed when the PO is approved. |
+| 4 | Any supplier could be sent an RFQ or quote any item. | Only suppliers **mapped to the item** (`Item.approvedSuppliers`, or the item's preferred supplier) are offered and may quote. A posted GRN records the real last rate and date on the mapping. |
+| 5 | The store created the GRN at the gate. | The store records the **gate entry only**. **Purchase creates the GRN from the gate entry number**. Lines without QC may be rejected on receipt with a reason. Only accepted quantity on a posted GRN reaches stock (unchanged). |
+| 6 | Short-close was for approvers only, whole lines only. | **Cancel remaining quantity**, partial allowed. A buyer raises a request; a purchase approver (not the requester) approves or rejects. An approver may cancel directly. Requisition quantity is released back to the PR. Audited. |
+| 7 | Vendor bills were typed freely. | A PO bill is built **from posted GRN lines** at the PO's rates and tax snapshot. **The PO–GRN–invoice match** (quantity, price ±0.5% by default, tax rate, invoice total ±₹1) is re-checked at posting, and posting is refused on an exception. Price, tax and total exceptions can be accepted by an accounts approver other than the maker, with a reason; quantity exceptions never. Duplicate supplier invoice numbers (case- and space-insensitive) are refused. Billing more than was accepted is refused at entry. Draft bills are cancelled with a reason. |
+| 8 | Payment allocations were not checked. | Allocations must be the same supplier's **posted** bills, within each bill's outstanding and the payment amount. They are re-checked inside the posting transaction with conditional updates, so two payments cannot settle the same rupee. A UTR / cheque reference is required except for cash; the same reference and amount twice is questioned. |
+
+### New and changed APIs (`/api/procurement`, all RBAC-guarded)
+
+| Method | Path | Who |
+|---|---|---|
+| GET | `/requisition-lines` | purchase.read / accounts.read |
+| POST | `/purchase-orders/tax-preview` | purchase.read |
+| POST | `/purchase-orders` (`requestKey` idempotent) | purchase.create |
+| POST | `/purchase-orders/:id/cancel-remaining` | purchase.cancel / update / approve |
+| GET | `/cancel-requests` | purchase.read |
+| POST | `/cancel-requests/:id/decide` | purchase.approve |
+| GET | `/gate-entries/lookup?number=` | inventory.read / purchase.read |
+| POST | `/grns/from-gate-entry` | purchase.create / update |
+| GET | `/purchase-orders/:id/billable` | accounts.read / purchase.read |
+| POST | `/vendor-bills/from-receipts` | accounts.create / purchase.create |
+| POST | `/vendor-bills/:id/match` | accounts.read / purchase.read |
+| POST | `/vendor-bills/:id/override-match` | accounts.approve |
+| POST | `/vendor-bills/:id/cancel` (draft only) | accounts.create / purchase.create |
+| GET | `/suppliers/:id/360` | purchase.read / accounts.read |
+| GET, POST | `/suppliers/:id/items` | read: purchase.read / accounts.read; map: purchase.update / approve, inventory.update |
+| POST | `/suppliers/:id/items/:item/remove` | purchase.update / approve, inventory.update |
+
+Changed:
+
+- `POST /workflow/requisitions/:id/decision` accepts ACCEPT / RETURN / REJECT (APPROVE and REQUEST_CHANGES still accepted).
+- `GET /workflow/requisitions/:id` now returns `pricing` (estimated vs actual PO rate and value per line).
+- `/workflow/requisitions/:id/suppliers` returns eligible (mapped) suppliers with `coversCount` / `totalItems`.
+- `POST /purchase/orders` without a requisition creates a manual PO.
+- The generic PO PATCH refuses lines, supplier, tax and totals.
+- Bill post runs the match and claims billed quantity.
+- Payment create / update / post validate allocations.
+- `/store/gate-entries/:id/grn` now needs purchase.create / update.
+
+### Schema changes (additive; no data removed)
+
+- **`Item`**: `approvedSuppliers[{ supplier, supplierItemCode, leadTimeDays, lastRate, lastPurchasedAt, isPreferred, source, addedBy, addedAt }]`.
+- **`Supplier`**: `stateCode`.
+- **PO / bill line**:
+  - `allocations[{ materialRequest, materialRequestNumber, materialRequestLine, quantity, releasedQty }]`
+  - `hsnSac`, `taxSource`, `taxOverrideReason`, `taxOverrideBy`, `itemTaxRate`
+  - `taxableValue`, `cgstAmount` / `sgstAmount` / `igstAmount`, `cancelledQty`
+- **`PurchaseOrder`**:
+  - `materialRequests[]`, `manual`, `manualReason`, `requestKey`
+  - `supplyType`, `supplierStateCode`, `deliveryStateCode`
+  - `cgstTotal` / `sgstTotal` / `igstTotal`, `taxSnapshotAt`
+- **`Grn`**: `gateEntry`, `gateEntryNumber`; lines gain `rejectionReason` and `billedQty`.
+- **`VendorBill`**: `grns[]`, the GST header fields, `match{ status, checkedAt, issues, overrideReason, overrideBy }`, `cancelledAt`, `cancelReason`. Internally it also stores `grnLinks` and `invoiceTotal`.
+- **`MaterialRequest`**: `review{ desk, state, by, byName, at, comment }`. A missing `estimatedRate` is filled from the item's last purchase price, else moving average, else standard cost (never invented).
+- **New collection `po_cancel_requests`** (`PoCancelRequest`).
+
+### Migration (run once on your database)
+
+```
+cd backend
+npm run setup:procurement            # dry run — reports only
+npm run setup:procurement -- --apply # applies
+```
+
+It does three things, from real records only:
+
+1. Sets `Supplier.stateCode` from the GSTIN.
+2. Adds item–supplier mappings from each item's preferred supplier and from PO history (last rate and date).
+3. Re-values open PRs that show ₹0.
+
+It also **reports** what needs a person: items on open PRs with no GST rate, suppliers with neither GSTIN nor state, and the tax masters available. POs for untaxed items are refused until their tax is set under Store › Item master.
+
+### Screens
+
+| Where | What |
+|---|---|
+| Purchase › Purchase orders | Title fixed ("Purchase orders"), New PO, billing and source columns |
+| Purchase › Purchase orders › New (`/purchase/orders/new`) | Accepted PR lines grouped by item with per-PR quantity, manual lines with reason, live server GST preview (CGST/SGST or IGST), override dialog for approvers |
+| PR detail (Purchase desk) | Accept / Return / Reject with reasons, desk-review panel, returned/rejected banners, estimated vs actual (PO) rate and variance, "Consolidate with other PRs", RFQ supplier list "covers X of Y" |
+| Purchase › Goods receipts › GRN from gate entry (`/purchase/grns/from-gate`) | Look up by gate number, count now / rest later, reject on receipt with reason, QC lines marked |
+| Store › Gate entries | "Receive" removed for the store ("waiting for purchase GRN"); Purchase sees "Create GRN" |
+| PO detail | Cancel remaining quantity (partial), request / approve / reject, trail |
+| Vendor bills (`/purchase/bills/new`, `/purchase/bills/:id`) | Bill from receipts, match banner with issues, re-check, accept mismatch, cancel draft, post, pay |
+| Finance › Supplier payments (`/accounts/supplier-payments`) | List, new / open, oldest-first allocation, validation, duplicate-reference check, save and post |
+| Purchase › Suppliers › 360 (`/purchase/suppliers/:id`) | Commitment vs received-not-billed vs unpaid vs advances; items (approve / remove with reason), POs (PR / manual), receipts, cancellations, bills, payments |
+| Store › Item master | GST and approved-supplier count columns |
+
+All new screens use Framer Motion (respecting reduced motion), fold their tables into labelled cards below 720px, show loading skeletons and inline errors, and validate before submitting. Page-header actions now wrap on phones (this fixed a 315px overflow on the PR detail).
+
+### Files
+
+- **Backend (new)**: `services/purchaseTax.js`, `services/purchaseOrders.js`, `services/supplierItems.js`, `services/procurementDesk.js`, `seed/setupProcurement.js`, `test/procurement/purchaseTax.test.js`.
+- **Backend (changed)**:
+  - `models/masters.js`, `models/purchase.js`, `models/procurementControl.js`
+  - `modules/procurement/routes.js`, `modules/procurement/install.js`, `modules/purchase/routes.js`, `modules/workflow/routes.js`
+  - `services/procurementWorkflow.js`, `services/procurement/receiving.js`, `services/gateEntryService.js`, `services/notifications/events.js`
+  - `package.json`
+- **Frontend (new)**: `pages/purchase/{p2p.js, PoNew.jsx, GrnFromGate.jsx, VendorBill.jsx, SupplierPayments.jsx, Supplier360.jsx}`.
+- **Frontend (changed)**:
+  - `App.jsx`, `config/resources.jsx`, `config/navigation.js`, `index.css`, `styles/procurement.css`
+  - `components/ProcurementPanels.jsx`
+  - `pages/PurchaseOrderDetail.jsx`, `pages/workflow/RequisitionDetail.jsx`
+  - `pages/store/GateEntryList.jsx`, `pages/store/storeAccess.js`
+
+### Verified on the local replica-set database (real records, no mocks)
+
+**API end to end (each step through the real endpoints)**
+
+| Area | Check | Result |
+|---|---|---|
+| PR review | PRs valued from price history | ₹2100 / ₹1000 |
+| | Return without a reason | 400 |
+| | Return with a reason | DRAFT; resubmitted |
+| | Store accepts its own PR | 403 |
+| | Buyer accepts | APPROVED |
+| Consolidated PO | Pipe 9 from two PRs (6 + 3) + bearing 4 | One PO |
+| | Tax and split | 18% from the item, inter-state 03→02, IGST 405 + 108, total 3363 |
+| | Concurrent duplicate | One 201, one 409 OVER_ORDER |
+| | Same `requestKey` again | Same PO |
+| | Buyer tax override | Refused |
+| | Manual PO without a reason / override without a reason | Refused |
+| | Admin manual PO at 12% (item 18%) with reason | Created |
+| | Editing PO lines | 409 |
+| Partial PR | PR after the PO | 3 / 4 ordered (PARTIAL) |
+| | PR pricing | Estimated ₹1000 vs actual ₹750 |
+| RFQ | Eligible suppliers for the bearing | Only the two mapped ones |
+| | RFQ to an unmapped supplier | 400 |
+| PO approval | Approve | `taxSnapshotAt` set |
+| Gate entry / GRN | Store records gate entry | Created |
+| | Store creates GRN | 403 |
+| | Purchase creates GRN from the gate number | Linked to the gate entry; QC pending |
+| | QC 7 accepted / 1 rejected; post | Pipe stock +7 only (10281 → 10292 in the last run) |
+| Cancel remaining | Buyer requests cancelling 2 | Request raised |
+| | Buyer approves own request | 403 |
+| | Approver approves | `cancelledQty` 2, PO closed, 3 back open on the PR |
+| Vendor bill | Bill 2 more than accepted | 409 at entry |
+| | Bill at 260 vs PO 250 | EXCEPTION: PRICE; post 409 |
+| | Maker overrides the exception | 403 |
+| | Cancel without a reason | 400 |
+| | Cancel with a reason | Cancelled |
+| | Correct bill | MATCHED, IGST 423, total 2773 |
+| | Same invoice number in another case / spacing | 409 |
+| | Second draft on the same receipts after the first posted | Post 409 QTY; override refused; cancelled |
+| | Posted bill | GRN `billedQty` 7/7 and 4/4; PO BILLED |
+| | Cancel a posted bill | 409 |
+| Payments | Allocation over outstanding | 400 |
+| | Allocations over the payment | 400 |
+| | Another supplier's bill | 400 |
+| | NEFT without a reference | 400 |
+| | Part payment 1000 | Posted |
+| | Same UTR + amount | 409 |
+| | Balance payment posted twice concurrently | 200 / 409; bill CLOSED, paid 2773 |
+| | Supplier ledger | 0 → 2773 → 0 |
+| Supplier 360 | Position | Commitment 4820.30, GRNI 9560, unpaid 0, cancelled value shown |
+
+**Browser (Playwright, desktop 1366 and phone 390)**
+
+| Screen | Result |
+|---|---|
+| PO list | Title "Purchase orders" |
+| PR detail | Accept / Return / Reject; return disabled under 5 characters; returned banner; accept → APPROVED |
+| New PO from the PR | Preview IGST 405, total 2655; PO raised with the PR allocation |
+| Store gate list | No "Create GRN", shows "waiting for purchase GRN" |
+| GRN from gate number | GRN created (8 of 9 counted) |
+| PO page | Buyer's request → approver approves → `cancelledQty` 1 |
+| Bill from receipts | Matched → posted |
+| Payment from the bill | Posted; bill CLOSED |
+| Supplier 360 | KPIs and tabs |
+| All new screens at 390px | No horizontal overflow; no page errors |
+
+**Regression**
+
+- Backend tests: 162 / 162 pass.
+- Frontend build: passes.
+- Earlier desk and finance browser scripts: pass.
+- The dispatch script stops at its second line. Earlier test runs left a draft shipment on the fixture order (both lines use the same item), and it holds that item's production-backed finished goods. This is the finished-goods guard working as intended, not a regression; no dispatch code changed this round.
+
+**Notes**
+
+- The test runs above created records in the **local test database only** (PRs MR/2026/00014–22, POs, GRNs, bills, payments). Nothing was run against your database.
+- Run `npm run setup:procurement` (dry run first) before using the new screens on your data.

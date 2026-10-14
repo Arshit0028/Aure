@@ -102,13 +102,15 @@ export async function gateEntryForGrn(number) {
   const n = String(number || '').trim();
   if (!n) throw badRequest('Enter the gate entry number.');
   const gate = await M('GateEntry').findOne({ number: new RegExp(`^${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') })
-    .populate('lines.item', 'sku name').populate('supplier', 'name').populate('purchaseOrder', 'number status').populate('warehouse', 'code name').lean();
+    .populate('lines.item', 'sku name type category inspectionRequired qcRequired iqcRequired').populate('supplier', 'name').populate('purchaseOrder', 'number status').populate('warehouse', 'code name').lean();
   if (!gate) throw notFound(`No gate entry ${n}.`);
   if (!gate.purchaseOrder) throw conflict(`${gate.number} is not against a purchase order.`);
+  const { needsInspection } = await import('./procurement/receiving.js');
   return {
     ...gate,
     lines: (gate.lines || []).map((l) => ({
       ...l, toCount: r3(Number(l.documentQty || 0) - Number(l.receivedQty || 0) - Number(l.discrepancyQty || 0)),
+      inspectionRequired: needsInspection(l.item),
     })),
   };
 }

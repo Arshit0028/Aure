@@ -111,6 +111,7 @@ export const RESOURCES = {
       { name: "code", label: "Customer code", required: true },
       { name: "name", label: "Name", required: true },
       { name: "gstin", label: "GSTIN" },
+      { name: "stateCode", label: "GST state code (if no GSTIN)" },
       { name: "email", label: "Email", type: "email" },
       { name: "phone", label: "Phone" },
       { name: "city", label: "City" },
@@ -258,6 +259,8 @@ export const RESOURCES = {
     eyebrow: "Purchase",
     url: "/masters/suppliers",
     module: "purchase",
+    subtitle: "Open a supplier for its 360: approved items, POs, receipts, bills, payments and what is owed.",
+    detailPath: (r) => `/purchase/suppliers/${r._id}`,
     columns: [
       { key: "code", header: "Code", mono: true },
       { key: "name", header: "Name" },
@@ -305,10 +308,14 @@ export const RESOURCES = {
   },
 
   purchaseOrders: {
-    title: "Purchase ",
+    title: "Purchase orders",
     eyebrow: "Purchase",
     url: "/purchase/orders",
     module: "purchase",
+    subtitle: "Orders consolidated from accepted requisitions, or manual with a reason. GST comes from the Item Master.",
+    createPath: "/purchase/orders/new",
+    createLabel: "New PO",
+    createPermissions: ["purchase.create"],
     detailPath: (r) => `/purchase/orders/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
@@ -317,6 +324,8 @@ export const RESOURCES = {
       { ...date("expectedDate"), header: "Expected" },
       { ...money("grandTotal"), header: "Total" },
       { ...status("receiptStatus"), header: "Receipt" },
+      { ...status("billingStatus"), header: "Billing" },
+      { key: "manual", header: "Source", render: (r) => (r.manual ? "Manual" : (r.materialRequests || []).length > 1 ? `${r.materialRequests.length} PRs` : r.materialRequest || (r.materialRequests || []).length ? "PR" : "—") },
       status(),
     ],
     filters: [
@@ -342,13 +351,17 @@ export const RESOURCES = {
     url: "/purchase/grns",
     module: "purchase",
     subtitle:
-      "Posting a GRN is what puts purchased material on the stock ledger.",
+      "Purchase creates the GRN from the store's gate entry number. Only accepted quantity reaches stock, when the GRN is posted.",
+    createPath: "/purchase/grns/from-gate",
+    createLabel: "GRN from gate entry",
+    createPermissions: ["purchase.create", "purchase.update"],
     detailPath: (r) => `/purchase/grns/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
       { key: "supplier.name", header: "Supplier" },
       { key: "warehouse.code", header: "Warehouse", mono: true },
       { ...date("date"), header: "Date" },
+      { key: "gateEntryNumber", header: "Gate entry", mono: true },
       { key: "supplierDcNumber", header: "Supplier DC", mono: true },
       { ...status("qcStatus"), header: "QC" },
       status(),
@@ -367,6 +380,11 @@ export const RESOURCES = {
     eyebrow: "Purchase",
     url: "/purchase/bills",
     module: "purchase",
+    subtitle: "Supplier invoices booked against posted receipts. The PO–GRN–invoice match is checked when a bill is posted; a supplier's invoice number is booked once.",
+    createPath: "/purchase/bills/new",
+    createLabel: "Bill from receipts",
+    createPermissions: ["accounts.create", "purchase.create"],
+    detailPath: (r) => `/purchase/bills/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
       { key: "supplierBillNo", header: "Supplier bill", mono: true },
@@ -374,21 +392,11 @@ export const RESOURCES = {
       { ...date("date"), header: "Date" },
       { ...money("grandTotal"), header: "Total" },
       { ...money("outstanding"), header: "Outstanding" },
+      { key: "match.status", header: "Match", render: (r) => ({ MATCHED: "Matched", EXCEPTION: "Exception", OVERRIDDEN: "Accepted", NOT_CHECKED: "—" })[r.match?.status] || "—" },
       status(),
     ],
-    actions: [
-      {
-        label: "Submit",
-        path: (r) => `/purchase/bills/${r._id}/submit`,
-        permission: "purchase.create",
-        when: (r) => r.status === "DRAFT",
-      },
-      {
-        label: "Post",
-        path: (r) => `/purchase/bills/${r._id}/post`,
-        permission: "accounts.post",
-        when: (r) => r.status === "APPROVED",
-      },
+    filters: [
+      { key: "status", label: "Status", options: ["DRAFT", "APPROVED", "POSTED", "CLOSED", "CANCELLED"] },
     ],
   },
 
@@ -416,6 +424,8 @@ export const RESOURCES = {
       { key: "materialGroup.name", header: "Group", render: (r) => r.materialGroup ? <span className="grp-tag"><b>{r.materialGroup.code}</b> {r.materialGroup.name}</span> : <span className="muted">—</span> },
       { key: "category", header: "Category" },
       { key: "uom.code", header: "UOM", mono: true },
+      { key: "tax.rate", header: "GST", render: (r) => (r.tax ? `${r.tax.rate ?? "—"}%` : <span className="muted" title="Set the tax so purchase orders can be raised for this item">not set</span>) },
+      { key: "approvedSuppliers", header: "Approved suppliers", align: "right", render: (r) => { const n = new Set([...(r.approvedSuppliers || []).map((a) => String(a.supplier?._id || a.supplier)), ...(r.preferredSupplier ? [String(r.preferredSupplier?._id || r.preferredSupplier)] : [])]).size; return n || <span className="muted">none</span>; } },
       { ...money("movingAverageCost"), header: "Avg cost" },
       { ...qty("reorderLevel", 0), header: "Reorder at" },
     ],

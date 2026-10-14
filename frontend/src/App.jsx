@@ -181,6 +181,12 @@ const CompanyDocuments = lazy(() => import("./pages/admin/CompanyDocuments.jsx")
 const MailCentre = lazy(() => import("./pages/admin/MailCentre.jsx"));
 const TermsTemplates = lazy(() => import("./pages/admin/TermsTemplates.jsx"));
 const PlantDocuments = lazy(() => import("./pages/admin/PlantDocuments.jsx"));
+/* Procure-to-pay: consolidated PO, GRN from gate entry, matched vendor bills, supplier payments, supplier 360. */
+const PoNew = lazy(() => import("./pages/purchase/PoNew.jsx"));
+const GrnFromGate = lazy(() => import("./pages/purchase/GrnFromGate.jsx"));
+const VendorBill = lazy(() => import("./pages/purchase/VendorBill.jsx"));
+const SupplierPayments = lazy(() => import("./pages/purchase/SupplierPayments.jsx"));
+const Supplier360 = lazy(() => import("./pages/purchase/Supplier360.jsx"));
 
 
 /* -----------------------------------------------------------------------------
@@ -479,6 +485,8 @@ function AppRoutes() {
                 path="purchase/suppliers"
                 element={resource("suppliers")}
               />
+              <Route path="purchase/suppliers/:id" element={<Supplier360 />} />
+              <Route path="purchase/orders/new" element={<PoNew />} />
               {/* Purchase works on the store's requisitions (approve, RFQ, PO) and runs RFQs. */}
               <Route path="purchase/requests" element={<RequisitionList />} />
               <Route path="purchase/requests/:id" element={<RequisitionDetail />} />
@@ -497,8 +505,12 @@ function AppRoutes() {
               <Route path="admin/access-control" element={<DivisionAccess />} />
               <Route path="store/gate-entries" element={<Navigate to="/inventory/gate-entries" replace />} />
               <Route path="purchase/grns" element={resource("grns")} />
+              <Route path="purchase/grns/from-gate" element={<GrnFromGate />} />
               <Route path="purchase/grns/:id" element={<GrnDetail />} />
               <Route path="purchase/bills" element={resource("vendorBills")} />
+              <Route path="purchase/bills/:id" element={<VendorBill />} />
+              <Route path="accounts/supplier-payments" element={<SupplierPayments />} />
+              <Route path="accounts/supplier-payments/:id" element={<SupplierPayments />} />
               <Route path="purchase/reorder" element={<ReorderSuggestions />} />
 
               {/* ------------------------------- Store ----------------------------- */}

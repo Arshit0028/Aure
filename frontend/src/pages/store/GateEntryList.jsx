@@ -408,17 +408,18 @@ export default function GateEntryList() {
                         >
                           {["OPEN", "RECEIVED"].includes(g.gateStatus) &&
                             g.outstandingQty > 0 &&
-                            mayReceive && (
-                              <button
+                            (mayReceive ? (
+                              <Link
                                 className="btn btn-sm btn-signal"
-                                onClick={() => {
-                                  setReceiving(g);
-                                  setRecvQty({});
-                                }}
+                                to={`/purchase/grns/from-gate?number=${encodeURIComponent(g.number)}`}
                               >
-                                <PackageCheck size={12} /> Receive
-                              </button>
-                            )}
+                                <PackageCheck size={12} /> Create GRN
+                              </Link>
+                            ) : (
+                              <span className="s-chip s-chip--sm s-chip--warn" title="Purchase creates the GRN from this gate entry number">
+                                waiting for purchase GRN
+                              </span>
+                            ))}
                           {g.gateStatus === "OPEN" && mayEnter && (
                             <button
                               className="btn btn-sm btn-ghost"

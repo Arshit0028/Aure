@@ -1,0 +1,181 @@
+import { useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { motion, useReducedMotion } from "framer-motion";
+import { ArrowLeft, CircleAlert, Plus, Star, Trash2 } from "lucide-react";
+import { useAuth } from "../../context/AuthContext.jsx";
+import { useToast } from "../../context/ToastContext.jsx";
+import ItemPicker from "../../components/ItemPicker.jsx";
+import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, StatusPill, fmtDate, fmtMoney, fmtNum } from "../../components/primitives.jsx";
+import { P2P, MATCH_LABEL, errText } from "./p2p.js";
+import "../../styles/dispatch.css";
+import "../../styles/procurement.css";
+
+/**
+ * Purchase › Supplier 360.
+ *
+ * One supplier, from its own records: the items it is approved for, every PO
+ * (from requisitions or manual), receipts, cancelled balances, bills, payments.
+ *
+ * The money position keeps three things apart:
+ *   open PO commitment   still to be delivered on issued POs (not a liability)
+ *   received, not billed goods in, invoice not yet booked
+ *   unpaid bills         posted bills not yet paid — the payable
+ * "Ledger" is the supplier's running balance on the books, shown for checking.
+ */
+const TABS = [["items", "Items"], ["pos", "Purchase orders"], ["receipts", "Receipts"], ["cancel", "Cancelled balances"], ["bills", "Bills"], ["payments", "Payments"]];
+
+export default function Supplier360() {
+  const { id } = useParams();
+  const { can } = useAuth();
+  const toast = useToast();
+  const reduce = useReducedMotion();
+  const mayMap = can("purchase.update", "purchase.approve", "inventory.update");
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState(null);
+  const [tab, setTab] = useState("items");
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState(null);
+  const load = () => P2P.supplier360(id).then((r) => { setD(r.data); setErr(null); }).catch((e) => setErr(errText(e)));
+  useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (err && !d) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {err} <button className="btn btn--sm" onClick={load}>Retry</button></div>;
+  if (!d) return <TableSkeleton rows={8} cols={5} />;
+  const s = d.supplier; const p = d.position;
+  const count = { items: d.items.length, pos: d.purchaseOrders.length, receipts: d.receipts.length, cancel: d.cancellations.length, bills: d.bills.length, payments: d.payments.length };
+
+  return (
+    <>
+      <Link to="/purchase/suppliers" className="dsk-back muted"><ArrowLeft size={14} /> Suppliers</Link>
+      <PageHeader eyebrow="Supplier 360" title={s.name}
+        subtitle={[s.code, s.gstin ? `GSTIN ${s.gstin}` : "no GSTIN", s.city, s.paymentTermDays != null ? `${s.paymentTermDays} days credit` : null].filter(Boolean).join(" · ")}
+        actions={s.isActive === false ? <span className="pill pill--muted">Inactive</span> : null} />
+
+      <div className="pc-kpis">
+        <Kpi label="Open PO commitment" value={p.openPoCommitment} hint="Still to be delivered, incl. GST — not owed yet" cls="is-commit" />
+        <Kpi label="Received, not billed" value={p.receivedNotBilled} hint="Goods in, invoice not booked" />
+        <Kpi label="Unpaid bills" value={p.unpaidBills} hint={p.overdueBills > 0 ? `${fmtMoney(p.overdueBills)} overdue` : "Nothing overdue"} cls="is-liability" />
+        <Kpi label="On account (advances)" value={p.advancesUnallocated} hint="Paid, not yet allocated to a bill" />
+        <Kpi label="Net payable" value={p.netPayable} hint={`Ledger balance ${fmtMoney(p.ledgerOutstanding)}`} cls="is-liability" />
+        <Kpi label="Paid to date" value={p.paymentsMade} hint={p.cancelledValue ? `${fmtMoney(p.cancelledValue)} of PO balance cancelled` : undefined} />
+      </div>
+
+      <div className="dsk-tabs" role="tablist" aria-label="Supplier records">
+        {TABS.map(([k, l]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={`dsk-tab${tab === k ? " is-on" : ""}`} onClick={() => setTab(k)}>
+            {l} <span className="muted">({count[k]})</span>
+            {tab === k && <motion.span layoutId="s360-tab" className="dsk-tab__bar" transition={reduce ? { duration: 0 } : { type: "spring", stiffness: 500, damping: 40 }} />}
+          </button>
+        ))}
+      </div>
+
+      <motion.div key={tab} initial={reduce ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }}>
+        {tab === "items" && (
+          <Panel title="Approved for" padded={false} actions={mayMap && <button className="btn btn--sm" onClick={() => setAdding(true)}><Plus size={13} /> Approve for an item</button>}>
+            {!d.items.length ? <EmptyState title="Not approved for any item" body="Enquiries go only to suppliers approved for the item. Approve this supplier for the items it supplies." /> : (
+              <div className="table-wrap"><table className="grid-table dsk-table">
+                <thead><tr><th>Item</th><th>Supplier's code</th><th className="num">Lead time</th><th className="num">Last rate</th><th>Last bought</th><th>GST</th><th /></tr></thead>
+                <tbody>{d.items.map((i) => (
+                  <tr key={i._id}>
+                    <td data-label="Item"><b className="mono-xs">{i.sku}</b> {i.name}{i.isPreferred && <span className="pc-tag pc-tag--ok" style={{ marginLeft: 6 }}><Star size={10} /> preferred</span>}
+                      <div className="muted cr-small">{{ MANUAL: "approved by hand", PO_HISTORY: "from purchase history", PREFERRED: "preferred supplier on the item" }[i.source] || ""}</div></td>
+                    <td data-label="Supplier's code" className="mono-xs">{i.supplierItemCode || "—"}</td>
+                    <td data-label="Lead time" className="num">{i.leadTimeDays != null ? `${i.leadTimeDays} d` : "—"}</td>
+                    <td data-label="Last rate" className="num">{i.lastRate != null ? fmtMoney(i.lastRate) : "—"}</td>
+                    <td data-label="Last bought">{fmtDate(i.lastPurchasedAt)}</td>
+                    <td data-label="GST">{i.taxRate != null ? `${i.taxRate}%` : <span className="pc-tag pc-tag--bad">not set</span>}</td>
+                    <td data-label="">{mayMap && <button className="btn btn--ghost btn--sm" onClick={() => setRemoving(i)} aria-label={`Remove ${i.sku}`}><Trash2 size={13} /></button>}</td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+          </Panel>
+        )}
+        {tab === "pos" && <Rows empty="No purchase orders" head={["Order", "Source", "Receipt", "Billing", "Total", "Status"]} rows={d.purchaseOrders.map((o) => [
+          <Link key="n" className="mono-xs" to={`/purchase/orders/${o._id}`}><b>{o.number}</b><div className="muted cr-small">{fmtDate(o.date)}</div></Link>,
+          o.manual ? <span className="pc-tag pc-tag--warn">manual</span> : <span className="pc-tag">from PR</span>,
+          <StatusPill key="r" value={o.receiptStatus} />, <StatusPill key="b" value={o.billingStatus} />, fmtMoney(o.grandTotal), <StatusPill key="s" value={o.status} />,
+        ])} num={[4]} />}
+        {tab === "receipts" && <Rows empty="No goods receipts" head={["GRN", "Gate entry", "Accepted", "Rejected", "Status"]} rows={d.receipts.map((g) => [
+          <Link key="n" className="mono-xs" to={`/purchase/grns/${g._id}`}><b>{g.number}</b><div className="muted cr-small">{fmtDate(g.date)}</div></Link>,
+          <span key="g" className="mono-xs">{g.gateEntryNumber || "—"}</span>, fmtNum(g.accepted), fmtNum(g.rejected), <StatusPill key="s" value={g.status} />,
+        ])} num={[2, 3]} />}
+        {tab === "cancel" && <Rows empty="No undelivered quantity was cancelled" head={["PO", "What", "Qty", "Value", "Reason", "By"]} rows={d.cancellations.map((c) => [
+          <span key="n" className="mono-xs">{c.poNumber}<div className="muted cr-small">{fmtDate(c.at)}</div></span>,
+          c.type === "REOPEN" ? "Re-opened" : "Cancelled", fmtNum(c.qty), fmtMoney(Number(c.qty || 0) * Number(c.rate || 0)), c.reason, c.byName || "—",
+        ])} num={[2, 3]} />}
+        {tab === "bills" && <Rows empty="No bills" head={["Bill", "Supplier invoice", "Match", "Total", "Outstanding", "Status"]} rows={d.bills.map((b) => [
+          <Link key="n" className="mono-xs" to={`/purchase/bills/${b._id}`}><b>{b.number}</b><div className="muted cr-small">{fmtDate(b.date)}{b.dueDate ? ` · due ${fmtDate(b.dueDate)}` : ""}</div></Link>,
+          <span key="i" className="mono-xs">{b.supplierBillNo || "—"}</span>, MATCH_LABEL[b.match?.status] || "—", fmtMoney(b.grandTotal), fmtMoney(b.outstanding), <StatusPill key="s" value={b.status} />,
+        ])} num={[3, 4]} />}
+        {tab === "payments" && <Rows empty="No payments" head={["Payment", "Mode · reference", "Amount", "Allocated", "Status"]} rows={d.payments.map((x) => [
+          <Link key="n" className="mono-xs" to={`/accounts/supplier-payments/${x._id}`}><b>{x.number}</b><div className="muted cr-small">{fmtDate(x.date)}</div></Link>,
+          <span key="m" className="mono-xs">{x.mode}{x.referenceNo ? ` · ${x.referenceNo}` : ""}</span>, fmtMoney(x.amount),
+          fmtMoney((x.allocations || []).reduce((t, a) => t + Number(a.amount || 0), 0)), <StatusPill key="s" value={x.status} />,
+        ])} num={[2, 3]} />}
+      </motion.div>
+
+      <MapItem open={adding} supplierId={id} onClose={() => setAdding(false)} onDone={() => { setAdding(false); toast.success("Supplier approved for the item"); load(); }} />
+      <UnmapItem item={removing} supplierId={id} onClose={() => setRemoving(null)} onDone={() => { setRemoving(null); toast.success("Removed from the approved list"); load(); }} />
+    </>
+  );
+}
+
+function Kpi({ label, value, hint, cls = "" }) {
+  return <div className={`pc-kpi ${cls}`}><div className="pc-kpi__label">{label}</div><div className="pc-kpi__value">{fmtMoney(value)}</div>{hint && <div className="pc-kpi__hint">{hint}</div>}</div>;
+}
+
+function Rows({ head, rows, empty, num = [] }) {
+  if (!rows.length) return <Panel><EmptyState title={empty} /></Panel>;
+  return (
+    <Panel padded={false}>
+      <div className="table-wrap"><table className="grid-table dsk-table">
+        <thead><tr>{head.map((h, i) => <th key={h} className={num.includes(i) ? "num" : undefined}>{h}</th>)}</tr></thead>
+        <tbody>{rows.map((r, k) => <tr key={k}>{r.map((c, i) => <td key={i} data-label={head[i]} className={num.includes(i) ? "num" : undefined}>{c}</td>)}</tr>)}</tbody>
+      </table></div>
+    </Panel>
+  );
+}
+
+function MapItem({ open, supplierId, onClose, onDone }) {
+  const [item, setItem] = useState(null);
+  const [f, setF] = useState({ supplierItemCode: "", leadTimeDays: "", isPreferred: false });
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setItem(null); setF({ supplierItemCode: "", leadTimeDays: "", isPreferred: false }); setErr(null); } }, [open]);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { await P2P.mapItem(supplierId, { item: item._id, supplierItemCode: f.supplierItemCode || undefined, leadTimeDays: f.leadTimeDays === "" ? undefined : Number(f.leadTimeDays), isPreferred: f.isPreferred }); onDone(); }
+    catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open={open} onClose={onClose} title="Approve for an item"
+      footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-signal" disabled={!item || busy} onClick={save}>Approve</button></>}>
+      <Field label="Item *"><ItemPicker value={item} onChange={setItem} autoFocus /></Field>
+      <div className="dsk-form-grid">
+        <Field label="Supplier's item code"><TextInput value={f.supplierItemCode} onChange={(e) => setF({ ...f, supplierItemCode: e.target.value })} /></Field>
+        <Field label="Lead time (days)"><TextInput type="number" min="0" inputMode="numeric" value={f.leadTimeDays} onChange={(e) => setF({ ...f, leadTimeDays: e.target.value })} /></Field>
+      </div>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 40 }}><input type="checkbox" checked={f.isPreferred} onChange={(e) => setF({ ...f, isPreferred: e.target.checked })} /> Preferred supplier for this item</label>
+      {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
+    </Modal>
+  );
+}
+
+function UnmapItem({ item, supplierId, onClose, onDone }) {
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setReason(""); setErr(null); }, [item]);
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { await P2P.unmapItem(supplierId, item._id, reason.trim()); onDone(); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Modal open={Boolean(item)} onClose={onClose} title="Remove from the approved list"
+      footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-danger" disabled={busy || reason.trim().length < 3} onClick={save}>Remove</button></>}>
+      <p className="muted" style={{ marginTop: 0 }}>{item?.sku} — {item?.name}. The supplier will no longer be offered for enquiries on this item. Existing POs are not affected.</p>
+      <Field label="Reason *"><TextArea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+      {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
+    </Modal>
+  );
+}

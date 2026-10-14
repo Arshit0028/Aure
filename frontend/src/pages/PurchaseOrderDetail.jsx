@@ -34,7 +34,6 @@ export default function PurchaseOrderDetail() {
      to /purchase/orders/*, which owns the lifecycle. */
   const {
     data: po,
-    loading,
     reload,
   } = useResource(`/workflow/purchase-orders/${id}`);
   const { data: files, reload: reloadFiles } = useResource("/files", {
@@ -56,7 +55,7 @@ export default function PurchaseOrderDetail() {
   const toast = useToast();
   const { can } = useAuth();
 
-  if (loading || !po) return <Skeleton height={300} />;
+  if (!po) return <Skeleton height={300} />;
 
   /* An unapproved order still prints, watermarked. A buyer walking a paper copy
      to an approver is a real thing, and blocking it only moves the work into

@@ -72,7 +72,8 @@ export function useStoreAccess() {
        re-deriving it. A reader who sees `access.mayIssueMaterial` knows what is
        being gated; one who sees `can("inventory.post")` has to work it out. */
     mayRaiseGateEntry: write,
-    mayReceiveAgainstPo: can("purchase.create", "inventory.create"),
+    /* The GRN is created by Purchase from the gate entry number; the store records the arrival only. */
+    mayReceiveAgainstPo: can("purchase.create", "purchase.update"),
     mayTurnAway: write,
     mayRaiseGatePass: write,
     mayPostGatePass: post,
