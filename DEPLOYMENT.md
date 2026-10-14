@@ -41,33 +41,51 @@ more and adds a proxy hop, so check it with a large drawing upload before go-liv
 
 ## 2. Monthly cost
 
-Prices are in USD from public pricing pages and reviews (October 2026). Confirm them on
-each vendor's page before buying.
+Prices are in USD from public pricing pages and reviews (October 2026). Rupees use
+₹96.5 per US$ (mid-market, October 2026); a card charge in dollars lands a little higher
+after the bank's forex markup. Confirm prices on each vendor's page before buying.
 
 | Item | Lean | Recommended for a factory |
 |---|---|---|
-| Render web service | Standard, $25 (1 vCPU / 2 GB, always on) | Standard, $25 |
-| Render workspace | Hobby, $0 | Pro, $25 per member. Gives you dedicated outbound IPs (section 4) and team access |
-| MongoDB Atlas | Flex, about $8–30 (shared, daily snapshots) | M10, about $57+ (dedicated, continuous backups, database auditing) |
-| Cloudinary | Free plan, 25 credits a month | Plus, about $89–99 if you outgrow the free credits |
+| Render web service | Standard, $25 ≈ ₹2,400 (1 vCPU / 2 GB, always on) | Standard, $25 ≈ ₹2,400 |
+| Render workspace | Hobby, $0 | Pro, $25 ≈ ₹2,400 per member. Gives you dedicated outbound IPs (section 4) and team access |
+| MongoDB Atlas | Flex, about $8–30 ≈ ₹800–2,900 (shared, daily snapshots) | M10, about $57+ ≈ ₹5,500+ (dedicated, continuous backups, database auditing) |
+| Cloudinary | Free plan, 25 credits a month | Free plan; Plus, about $89–99 ≈ ₹8,600–9,600, only if you outgrow it |
 | Claude API (copilot) | Pay per question (see below) | Pay per question, with a monthly spend limit |
-| **Total before AI** | **about $35–55 a month** | **about $110–135 a month** |
+| **Total before AI** | **about $35–55 ≈ ₹3,400–5,300 a month** | **about $110–135 ≈ ₹10,600–13,000 a month** |
+
+Option B (Vercel) adds $20 ≈ ₹1,900 per member a month.
+
+**GST:** these are foreign services, so add 18 %. With your GSTIN it is normally paid
+under reverse charge and claimed back as input tax credit; confirm with your CA.
 
 Do not use Render "Starter" (512 MB). PDFs, Excel imports and the copilot need the 2 GB.
 Do not use the free Atlas M0 for real data: it has no backups.
 
-**Claude cost per copilot question.** One question takes 1–3 calls to Claude. That is
-roughly 2,000–15,000 input tokens (the instructions, the tool list and the records the
-tools fetch) and 300–1,500 output tokens. Using the published per-million-token prices:
+**Claude cost per copilot question.** One question takes 1–3 calls to Claude:
+- Input: roughly 3,000–24,000 tokens. That is the instructions, the tool list, the last
+  few turns of the conversation and the records the tools fetch.
+- Output: 500–5,000 tokens. The model's reasoning is billed as output too.
 
-| `ANTHROPIC_MODEL` | Price in / out per million tokens | Typical cost per question | 100 questions a day, 26 days |
+Using the published per-million-token prices, at 50 questions a day for 26 days:
+
+| `ANTHROPIC_MODEL` | Price in / out per million tokens | Per question (typical; range) | 1,300 questions a month (typical) |
 |---|---|---|---|
-| `claude-opus-5-5` (default) | $4 / $20 | about $0.02–0.09 | about $50–230 |
-| `claude-sonnet-5-5` | $2 / $10 | about $0.01–0.05 | about $25–120 |
-| `claude-haiku-5-5` | $0.10 / $0.50 | under $0.01 | under $10 |
+| `claude-opus-5-5` (default) | $4 / $20 | about $0.06 ≈ ₹6; $0.02–0.20 | about $78 ≈ ₹7,500 |
+| `claude-sonnet-5-5` | $2 / $10 | about $0.03 ≈ ₹3; $0.01–0.10 | about $39 ≈ ₹3,800 |
+| `claude-haiku-5-5` | $0.10 / $0.50 | well under ₹1 | about $2–3 ≈ ₹250 |
 
 Changing the model is one environment variable on Render, with no code change. Always
-set a monthly spend limit in the Claude Console (section 6).
+set a monthly spend limit in the Claude Console (section 6). The spend limit is also a
+hard ceiling on the bill.
+
+**All together, per month, before GST:**
+
+| Setup | ₹ a month |
+|---|---|
+| Lean hosting + Claude Haiku | about ₹3,700–5,600 |
+| Recommended hosting + Claude Sonnet | about ₹14,400–16,800 |
+| Recommended hosting + Claude Opus (default) | about ₹18,100–20,500 |
 
 ---
 
@@ -327,3 +345,4 @@ Sources for the prices above:
 - Atlas: [oneuptime.com](https://oneuptime.com/blog/post/2026-03-31-mongodb-atlas-flex-cluster-pricing-model/view), [airbyte.com](https://airbyte.com/data-engineering-resources/mongodb-pricing), [amnic.com](https://amnic.com/blogs/mongodb-atlas-pricing-tiers-real-costs-and-how-to-control-them)
 - Vercel: [vercel.com/docs/plans/hobby](https://vercel.com/docs/plans/hobby), [schematichq.com](https://schematichq.com/blog/vercel-pricing), [CDN origin timeout](https://vercel.com/changelog/cdn-origin-timeout-increased-to-two-minutes)
 - Cloudinary: [billing docs](https://cloudinary.com/documentation/billing_and_plans), [costbench.com](https://costbench.com/software/digital-asset-management/cloudinary/)
+- Exchange rate: [pluang.com USD/INR](https://pluang.com/en/tools/currency-converter/usd-inr)
