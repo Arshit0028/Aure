@@ -22,13 +22,16 @@ import { postMovementLine } from '../services/stockService.js';
  *   anything else → TRANSFER_OUT from there, TRANSFER_IN to FG, records released
  *
  * Never moves more than quality accepted minus what is already released.
- * Warehouses that received this work order's PRODUCTION_OUTPUT are used first;
- * other stock of the same item is touched only if that is not enough, and the
- * report says so before --apply.
+ * Warehouses that received this work order's PRODUCTION_OUTPUT are used first.
+ * Stock in FG is "marked" only up to what this work order's own production put
+ * into FG and nothing has claimed (finishedGoods.fgFromProduction) — never
+ * opening stock or another work order's output. Stock not traced to this work
+ * order is skipped unless --include-untraced is given, and the report says so.
  */
 
-const [woNumber, flag] = process.argv.slice(2);
-const APPLY = flag === '--apply';
+const [woNumber] = process.argv.slice(2);
+const APPLY = process.argv.includes('--apply');
+const INCLUDE_UNTRACED = process.argv.includes('--include-untraced');
 const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 
 if (!woNumber) {
@@ -104,10 +107,16 @@ async function main() {
   };
   const plan = [];
   let left = need;
+  /* FG "mark" claims only this work order's own production output into FG. */
+  let markable = r3(Math.max(0, ((await fgs.fgFromProduction([wo._id])).get(String(wo._id)) || 0) - Number(wo.releasedToFgQty || 0)));
+  const skipped = [];
   for (const b of [...balances].sort((a, z) => rank(a) - rank(z))) {
     if (!(left > 0)) break;
     const w = whOf(b.warehouse);
-    const qty = r3(Math.min(left, b.quantity));
+    if (rank(b) === 3 && !INCLUDE_UNTRACED) { skipped.push(`${b.quantity} in ${w?.code}`); continue; }
+    let qty = r3(Math.min(left, b.quantity));
+    if (w?.type === 'FG') { qty = r3(Math.min(qty, markable)); markable = r3(markable - qty); }
+    if (!(qty > 0)) { if (w?.type === 'FG') skipped.push(`${b.quantity} in ${w?.code} (not made by ${wo.number})`); continue; }
     plan.push({ balance: b, wh: w, qty, how: w?.type === 'QUARANTINE' ? 'release' : w?.type === 'FG' ? 'mark' : 'transfer', fromEvidence: rank(b) <= 1 });
     left = r3(left - qty);
   }
@@ -116,7 +125,8 @@ async function main() {
   for (const p of plan) {
     console.log(`  ${p.how.padEnd(8)} ${p.qty} from ${p.wh?.code} (${p.wh?.type})${p.fromEvidence ? '' : '  ⚠ not traced to this WO'}`);
   }
-  if (left > 0) console.log(`  ⚠ ${left} cannot be found in stock anywhere.`);
+  if (skipped.length) console.log(`  skipped (not traced to ${wo.number}): ${skipped.join(', ')}${INCLUDE_UNTRACED ? '' : ' — add --include-untraced only if you are sure it is this order\'s output'}`);
+  if (left > 0) console.log(`  ⚠ ${left} not found in stock traced to this work order.`);
 
   if (!APPLY) { console.log('\nDry run. Re-run with --apply to perform it.'); return; }
 
