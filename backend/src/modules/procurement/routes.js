@@ -130,7 +130,7 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   r.get('/purchase-orders/:id/billable', can('matchRead'), run(async (req, res) => res.json(envelope(await (await desk()).billableReceipts(req.params.id)))));
   r.post('/vendor-bills/from-receipts', can('billCreate'), json, run(async (req, res) => res.status(201).json(envelope(await (await desk()).billFromReceipts({ ...(req.body || {}), actor: req.user })))));
   r.post('/vendor-bills/:id/match', can('matchRead'), run(async (req, res) => res.json(envelope(await (await desk()).matchBill(req.params.id)))));
-  r.post('/vendor-bills/:id/override-match', can('billOverride'), json, run(async (req, res) => res.json(envelope(await (await desk()).overrideMatch({ billId: req.params.id, reason: req.body?.reason, actor: req.user })))));
+  r.post('/vendor-bills/:id/override-match', can('billOverride'), json, run(async (req, res) => res.json(envelope(await (await desk()).overrideMatch({ billId: req.params.id, reason: req.body?.reason, accept: req.body?.accept, actor: req.user })))));
 
   r.post('/vendor-bills/:id/cancel', can('billCreate'), json, run(async (req, res) => res.json(envelope(await (await desk()).cancelBill({ billId: req.params.id, reason: req.body?.reason, actor: req.user })))));
 

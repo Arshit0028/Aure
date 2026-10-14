@@ -137,6 +137,8 @@ export async function billableReceipts(poId) {
   })).filter((g) => g.lines.some((l) => l.billable > 0));
 }
 
+/** Bills not yet posted: nothing is claimed on the GRN / PO until posting, so these can still be corrected, accepted or cancelled. */
+const OPEN_BILL = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED'];
 const normBillNo = (s) => String(s || '').trim();
 async function assertNotDuplicate({ supplier, supplierBillNo, exceptId }) {
   const no = normBillNo(supplierBillNo);
@@ -206,6 +208,9 @@ export async function billFromReceipts({ purchaseOrder, lines = [], supplierBill
 export async function matchBill(billId, session = null) {
   const bill = await M('VendorBill').findById(billId).session(session).lean();
   if (!bill) throw notFound('Vendor bill not found.');
+  /* A posted (or cancelled) bill keeps the match it was posted on: its quantity is now claimed on
+     the receipts, so checking it again would report the bill against itself. */
+  if (!OPEN_BILL.includes(bill.status)) return { status: bill.match?.status || 'NOT_CHECKED', issues: bill.match?.issues || [] };
   const raw = await M('VendorBill').collection.findOne({ _id: bill._id }, { projection: { grnLinks: 1, invoiceTotal: 1 }, ...(session ? { session } : {}) });
   const links = raw?.grnLinks || [];
   const issues = [];
@@ -236,27 +241,65 @@ export async function matchBill(billId, session = null) {
   return { status, issues };
 }
 
-/** An accounts approver accepts a mismatch, with a reason (never a quantity over what was received). */
-export async function overrideMatch({ billId, reason, actor }) {
+
+/**
+ * An accounts approver accepts a mismatch, with a reason — never a quantity
+ * over what was received. Allowed until the bill is posted (an approved bill
+ * with an exception could otherwise never be posted nor corrected).
+ *
+ * On a total mismatch accounts decides which value the bill carries:
+ *   INVOICE   the supplier's printed total — what is owed; the difference to the
+ *             computed total is kept as the bill's adjustment (landed cost)
+ *   COMPUTED  the PO rates × received quantity (+ tax, freight); the supplier is
+ *             asked for a corrected invoice
+ * The accepted total is what posts, what is paid, and what the PO shows as invoiced.
+ */
+export async function overrideMatch({ billId, reason, accept, actor }) {
   if (String(reason || '').trim().length < 10) throw badRequest('Give the reason for accepting the mismatch (at least 10 characters).');
+  const current = await M('VendorBill').findById(billId).select('number status').lean();
+  if (!current) throw notFound('Vendor bill not found.');
+  if (!OPEN_BILL.includes(current.status)) throw conflict(`${current.number} is ${String(current.status).toLowerCase()} — a posted bill is corrected with a debit / credit note.`);
   const m = await matchBill(billId);
   if (m.issues.some((i) => ['QTY', 'NO_RECEIPT', 'GRN_NOT_POSTED'].includes(i.code))) throw conflict('Quantity exceptions cannot be overridden — a bill can never pay for more than was received and accepted.');
-  const bill = await M('VendorBill').findById(billId).select('number createdBy status').lean();
-  if (bill.status !== 'DRAFT') throw conflict(`${bill.number} is ${bill.status.toLowerCase()}.`);
+  if (m.status === 'MATCHED') throw conflict('This bill matches the order and the receipts — there is nothing to accept.');
+  const bill = await M('VendorBill').findById(billId).select('number createdBy status grandTotal amountPaid invoiceTotal match').lean();
+  if (!OPEN_BILL.includes(bill.status)) throw conflict(`${bill.number} is ${String(bill.status).toLowerCase()} — a posted bill is corrected with a debit / credit note.`);
   if (S(bill.createdBy) === S(actor?._id) && !has(actor, 'admin.update')) throw forbidden('You entered this bill — another accounts approver accepts its exceptions.');
-  await M('VendorBill').updateOne({ _id: billId }, { $set: { 'match.status': 'OVERRIDDEN', 'match.overrideReason': String(reason).trim().slice(0, 500), 'match.overrideBy': actor?._id } });
-  await recordAudit({ action: 'OVERRIDE', module: 'accounts', entityType: 'VendorBill', entityId: billId, entityNumber: bill.number, actor, message: `Match exceptions accepted — ${reason}: ${m.issues.map((i) => i.message).join(' ')}` });
+  const raw = await M('VendorBill').collection.findOne({ _id: bill._id }, { projection: { invoiceTotal: 1 } });
+  const invoiceTotal = raw?.invoiceTotal ?? bill.invoiceTotal;
+  const totalIssue = m.issues.some((i) => i.code === 'TOTAL');
+  const computed = r2(Number(bill.grandTotal) - Number(bill.match?.adjustment || 0));
+  const set = { 'match.status': 'OVERRIDDEN', 'match.overrideReason': String(reason).trim().slice(0, 500), 'match.overrideBy': actor?._id, 'match.overrideAt': new Date() };
+  let valueNote = '';
+  if (totalIssue) {
+    if (!['INVOICE', 'COMPUTED'].includes(accept)) throw badRequest(`Choose the value to accept: the supplier's invoice total ₹${r2(invoiceTotal)} or the computed ₹${computed}.`);
+    const total = accept === 'INVOICE' ? r2(invoiceTotal) : computed;
+    const adjustment = r2(total - computed);
+    Object.assign(set, {
+      'match.acceptedValue': accept, 'match.computedTotal': computed, 'match.acceptedTotal': total, 'match.adjustment': adjustment,
+      grandTotal: total, outstanding: r2(total - Number(bill.amountPaid || 0)),
+    });
+    valueNote = ` · accepted ${accept === 'INVOICE' ? "the supplier's invoice total" : 'the computed total'} ₹${total} (computed ₹${computed}, adjustment ₹${adjustment})`;
+  }
+  const res = await M('VendorBill').updateOne({ _id: billId, status: { $in: OPEN_BILL } }, { $set: set });
+  if (res.matchedCount !== 1) throw conflict(`${bill.number} was posted or cancelled a moment ago.`);
+  await recordAudit({ action: 'OVERRIDE', module: 'accounts', entityType: 'VendorBill', entityId: billId, entityNumber: bill.number, actor, message: `Match exceptions accepted — ${reason}${valueNote}: ${m.issues.map((i) => i.message).join(' ')}` });
   return M('VendorBill').findById(billId).lean();
 }
 
-/** Cancels a DRAFT bill (wrong entry, exception not to be cleared). Nothing was claimed, so nothing is released. */
+/** Cancels a bill that is not posted (wrong entry, exception not to be cleared). Nothing was claimed, so nothing is released. */
 export async function cancelBill({ billId, reason, actor }) {
   if (String(reason || '').trim().length < 5) throw badRequest('Say why this bill is cancelled (at least 5 characters).');
   const bill = await M('VendorBill').findById(billId).select('number status').lean();
   if (!bill) throw notFound('Vendor bill not found.');
-  const res = await M('VendorBill').updateOne({ _id: billId, status: 'DRAFT' }, { $set: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: String(reason).trim().slice(0, 500) } });
-  if (res.modifiedCount !== 1) throw conflict(`${bill.number} is ${String(bill.status).toLowerCase()} — only a draft bill can be cancelled; reverse a posted bill with a debit note.`);
-  await recordAudit({ action: 'CANCEL', module: 'accounts', entityType: 'VendorBill', entityId: billId, entityNumber: bill.number, actor, message: `Draft bill cancelled — ${reason}` });
+  const cancellable = ['DRAFT', 'APPROVED', 'REJECTED'];
+  const res = await M('VendorBill').updateOne({ _id: billId, status: { $in: cancellable } }, { $set: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: String(reason).trim().slice(0, 500) } });
+  if (res.modifiedCount !== 1) {
+    throw conflict(bill.status === 'PENDING_APPROVAL'
+      ? `${bill.number} is awaiting approval — reject it in Approvals first.`
+      : `${bill.number} is ${String(bill.status).toLowerCase()} — only a bill that is not posted can be cancelled; reverse a posted bill with a debit note.`);
+  }
+  await recordAudit({ action: 'CANCEL', module: 'accounts', entityType: 'VendorBill', entityId: billId, entityNumber: bill.number, actor, message: `Bill cancelled before posting (was ${String(bill.status).toLowerCase()}) — ${reason}` });
   return M('VendorBill').findById(billId).lean();
 }
 

@@ -441,7 +441,17 @@ export const VendorBill = model(
       issues: [{ code: String, line: Schema.Types.ObjectId, message: String }],
       overrideReason: String,
       overrideBy: { type: Schema.Types.ObjectId, ref: "User" },
+      overrideAt: Date,
+      /* What accounts accepted on a total mismatch: the supplier's invoice total
+         or the computed total. The difference (adjustment) is part of the bill
+         total, posts as landed cost, and shows on the purchase order. */
+      acceptedValue: { type: String, enum: ["COMPUTED", "INVOICE"] },
+      computedTotal: Number,
+      acceptedTotal: Number,
+      adjustment: Number,
     },
+    /** The total printed on the supplier's invoice, as entered. */
+    invoiceTotal: Number,
     amountPaid: money(0),
     outstanding: money(0),
     status: docStatusField("DRAFT"),

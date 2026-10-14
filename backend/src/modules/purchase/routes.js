@@ -326,6 +326,11 @@ router.use('/bills', crudRouter({
     r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
       const doc = await VendorBill.findById(req.params.id);
       if (!doc) throw notFound('Vendor bill not found');
+      /* An approver approves a bill that agrees with the order and the receipts — or whose difference accounts has accepted. */
+      if (doc.purchaseOrder) {
+        const m = await (await import('../../services/procurementDesk.js')).matchBill(doc._id);
+        if (m.status === 'EXCEPTION') throw conflict(`Clear the PO–GRN–invoice exceptions before approval — accounts accepts the difference with a reason, or the bill is cancelled and entered again: ${m.issues.map((i) => i.message).join(' ')}`, { code: 'MATCH_EXCEPTION', issues: m.issues });
+      }
       const out = await submitDocument({ doc, module: 'purchase', entityType: 'VendorBill', user: req.user });
       ok(res, out.doc, { approvalRequired: out.required });
     }));
@@ -352,7 +357,17 @@ router.use('/bills', crudRouter({
           { account: inventoryAcc._id, debit: round2(bill.subTotal), credit: 0, narration: `Bill ${bill.number}` },
           { account: ap._id, debit: 0, credit: bill.grandTotal, party: bill.supplier, partyType: 'Supplier', narration: 'Trade payable' }
         ];
-        if (bill.taxTotal > 0 && taxIn) lines.push({ account: taxIn._id, debit: bill.taxTotal, credit: 0, narration: 'Input tax credit' });
+        if (bill.taxTotal > 0) {
+          if (!taxIn) throw badRequest('Chart of accounts is missing Input tax credit (1400) — the GST on this bill has nowhere to post.');
+          lines.push({ account: taxIn._id, debit: bill.taxTotal, credit: 0, narration: 'Input tax credit' });
+        }
+        /* Freight and other charges on the supplier's invoice are part of the landed cost (they were left
+           out before, so a bill with freight posted out of balance and was refused). */
+        const charges = round2(Number(bill.freight || 0) + Number(bill.otherCharges || 0));
+        if (charges > 0) lines.push({ account: inventoryAcc._id, debit: charges, credit: 0, narration: 'Freight / other charges (landed cost)' });
+        /* The difference accounts accepted between the supplier's invoice total and the computed total. */
+        const adj = round2(bill.match?.adjustment || 0);
+        if (adj) lines.push({ account: inventoryAcc._id, debit: adj > 0 ? adj : 0, credit: adj < 0 ? -adj : 0, narration: `Accepted invoice difference — ${bill.match?.overrideReason || 'accepted by accounts'}` });
         if (bill.roundOff) lines.push({ account: inventoryAcc._id, debit: bill.roundOff > 0 ? bill.roundOff : 0, credit: bill.roundOff < 0 ? -bill.roundOff : 0, narration: 'Round off' });
 
         const je = await postJournal({
