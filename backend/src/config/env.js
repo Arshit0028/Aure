@@ -59,6 +59,13 @@ export function assertProductionSecrets() {
   if (env.jwt.accessSecret.length < 32) problems.push('JWT_ACCESS_SECRET is shorter than 32 characters');
   if (env.jwt.refreshSecret.length < 32) problems.push('JWT_REFRESH_SECRET is shorter than 32 characters');
   if (env.seed.adminPassword === 'Admin@12345') problems.push('SEED_ADMIN_PASSWORD is the published default');
+  /* Hosted servers (Render, Railway …) wipe their disk on every deploy: files kept on the local
+     driver would vanish. Cloudinary, or an explicit ALLOW_LOCAL_FILES=true on a server with a real disk. */
+  const cloudinary = Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
+  if (!cloudinary && !bool(process.env.ALLOW_LOCAL_FILES, false)) problems.push('Cloudinary is not configured, so uploads would be kept on this server\'s disk (lost on a hosted redeploy). Set CLOUDINARY_* — or ALLOW_LOCAL_FILES=true on a server with a persistent disk');
+  const origins = String(env.clientOrigin || '').split(',').map((o) => o.trim()).filter(Boolean);
+  if (!origins.length || origins.some((o) => o === '*' || /localhost|127\.0\.0\.1/.test(o))) problems.push(`CLIENT_ORIGIN must list the real web address(es) of the app (e.g. https://erp.yourcompany.com), not "${env.clientOrigin}"`);
+  if (/mongodb:\/\/(localhost|127\.0\.0\.1)/.test(env.mongoUri || '')) console.warn('[startup] MONGO_URI points at this machine. On a hosted server use the Atlas connection string (mongodb+srv://…).');
 
   if (problems.length) {
     throw new Error(

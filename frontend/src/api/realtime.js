@@ -20,8 +20,10 @@ import { accessToken, get } from "./client.js";
  */
 
 const API = import.meta.env.VITE_API_BASE_URL || "/api";
-/* A separate API host (VITE_API_BASE_URL=https://api.example.com/api) → connect there. */
-const ORIGIN = /^https?:\/\//.test(API) ? new URL(API).origin : undefined;
+/* A separate API host (VITE_API_BASE_URL=https://api.example.com/api) → connect there.
+   VITE_REALTIME_URL sends only live updates straight to the API host (true websockets) while
+   /api stays same-origin through the web host's rewrite (Vercel cannot proxy websockets). */
+const ORIGIN = import.meta.env.VITE_REALTIME_URL || (/^https?:\/\//.test(API) ? new URL(API).origin : undefined);
 
 let socket = null;
 let token = null;

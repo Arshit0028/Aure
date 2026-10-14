@@ -90,7 +90,8 @@ async function getTransport() {
 const baseUrl = () =>
   (
     process.env.APP_BASE_URL ||
-    process.env.CLIENT_ORIGIN ||
+    /* CLIENT_ORIGIN may list several origins; links use the first. */
+    String(process.env.CLIENT_ORIGIN || "").split(",")[0].trim() ||
     "http://localhost:5173"
   ).replace(/\/$/, "");
 

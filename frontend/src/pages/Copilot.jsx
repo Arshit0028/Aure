@@ -59,16 +59,19 @@ export default function Copilot() {
       <div className="page-head">
         <div>
           <h1>Copilot</h1>
-          <p>Answers are grounded in records you already have permission to see. It never writes to the database.</p>
+          <p>
+            Answers are grounded in records you already have permission to see. It never writes to the database.
+            {status?.enabled && status.model && <span className="mono" style={{ fontSize: 11, color: 'var(--text-3)' }}> · {status.provider === 'anthropic' ? 'Claude' : 'OpenAI'} · {status.model}</span>}
+          </p>
         </div>
       </div>
 
       {status && !status.enabled && (
         <div style={{ marginBottom: 14 }}>
           <Banner tone="warn">
-            <strong>Offline mode.</strong> No <span className="mono">OPENAI_API_KEY</span> is set, so answers are assembled
-            from your live plant data by deterministic local summarisers rather than a language model. Set the key in
-            <span className="mono"> backend/.env</span> to switch on the model-backed path. People, DPR, report and document questions still answer from live data.
+            <strong>Offline mode.</strong> No <span className="mono">ANTHROPIC_API_KEY</span> is set on the server, so answers are assembled
+            from your live plant data by deterministic local summarisers rather than a language model. Set the key in the
+            server's environment to switch on Claude. People, DPR, report and document questions still answer from live data.
           </Banner>
         </div>
       )}

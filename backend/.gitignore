@@ -41,3 +41,7 @@ public/uploads/
 # Local file-driver uploads (customer and vendor documents) — never commit
 .local-uploads/
 .scratch/
+
+# Database snapshots (scripts/migrate-to-atlas.sh) — never commit company data
+backups/
+*.archive.gz
