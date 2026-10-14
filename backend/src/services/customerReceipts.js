@@ -2,6 +2,8 @@ import mongoose from 'mongoose';
 import { postJournal } from './ledgerService.js';
 import { nextNumber } from './numberSeries.js';
 import { recordAudit } from './audit.js';
+import { withTransaction } from '../config/db.js';
+import { moneyAccounts as listMoneyAccounts, resolveMoneyAccount } from './moneyAccounts.js';
 
 /**
  * Customer receipts — money received against invoices.
@@ -27,6 +29,16 @@ import { recordAudit } from './audit.js';
  *   cancel    a draft is simply cancelled; a posted receipt is reversed by an
  *             equal and opposite journal and every invoice / customer movement
  *             is undone — nothing is deleted
+ *
+ * Money is never counted twice:
+ *   - posting runs in one transaction (journal, invoices, customer, status):
+ *     it lands completely or not at all;
+ *   - "Save and post" creates and posts in that same transaction — if posting
+ *     is refused (no bank account, an invoice already settled, …) nothing is
+ *     saved, so there is no stray draft to post a second time;
+ *   - a customer's UTR / cheque reference can be on one live receipt only —
+ *     a second one is refused, not merely warned about;
+ *   - the bank / cash account is named on every posting (moneyAccounts.js).
  */
 const M = (n) => mongoose.models[n];
 const S = (v) => String(v?._id || v || '');
@@ -36,22 +48,35 @@ const MODES = ['CASH', 'BANK', 'UPI', 'CHEQUE', 'NEFT', 'RTGS'];
 const OPEN_INVOICE = ['POSTED', 'PARTIAL', 'APPROVED', 'COMPLETED'];
 const audit = (actor, receipt, message, action = 'UPDATE') => recordAudit({ action, module: 'accounts', entityType: 'CustomerReceipt', entityId: receipt._id, entityNumber: receipt.number, actor, message }).catch(() => {});
 
-/** Bank and cash accounts a receipt can go into. */
+/** Bank and cash accounts a receipt can go into (ticked "Cash or bank account" in the chart). */
 export async function moneyAccounts() {
-  return M('Account').find({ isActive: { $ne: false }, type: 'ASSET', $or: [{ name: /bank|cash|current a\/c|savings/i }, { code: { $in: ['1000', '1010', '1020', '1100', '1110', '1120'] } }] })
-    .select('code name').sort({ code: 1 }).lean();
+  return listMoneyAccounts();
 }
-async function receivableAccount() {
-  const all = await M('Account').find({ isActive: { $ne: false } }).select('code name type').lean();
+async function receivableAccount(session = null) {
+  const all = await M('Account').find({ isActive: { $ne: false } }).select('code name type').session(session).lean();
   const a = all.find((x) => String(x.code) === '1200') || all.find((x) => x.type === 'ASSET' && /receivable|debtor/i.test(x.name || ''));
   if (!a) throw E(400, 'The chart of accounts has no Accounts receivable (1200). Add it under Finance › Chart of accounts.', 'NO_RECEIVABLE');
   return a;
 }
 
-export async function openInvoices(customerId) {
+export async function openInvoices(customerId, session = null) {
   if (!mongoose.isValidObjectId(String(customerId || ''))) return [];
   return M('SalesInvoice').find({ customer: customerId, status: { $in: OPEN_INVOICE }, outstanding: { $gt: 0.004 } })
-    .select('number date grandTotal amountPaid outstanding status salesOrder').sort({ date: 1, number: 1 }).lean();
+    .select('number date grandTotal amountPaid outstanding status salesOrder').sort({ date: 1, number: 1 }).session(session).lean();
+}
+
+/** One live receipt per customer reference: a UTR or cheque is money received once. */
+async function assertNewReference({ customer, referenceNo, exceptId }) {
+  const ref = String(referenceNo || '').trim();
+  if (!ref) return;
+  const rx = new RegExp(`^\\s*${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+  const dup = await M('CustomerReceipt').findOne({ customer: customer._id || customer, referenceNo: rx, status: { $ne: 'CANCELLED' }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) })
+    .select('number status amount').lean();
+  if (!dup) return;
+  const how = dup.status === 'DRAFT'
+    ? `Open ${dup.number} and post it — a second receipt would count the same money twice.`
+    : 'The same payment cannot be received twice. Cancel the old receipt first if it was wrong.';
+  throw E(409, `${dup.number} (${String(dup.status).toLowerCase()}, ₹${r2(dup.amount).toLocaleString('en-IN')}) already records reference ${ref}${customer.name ? ` from ${customer.name}` : ''}. ${how}`, 'DUPLICATE_RECEIPT', { receipt: dup.number, status: dup.status });
 }
 
 /** Pure: checks and settles a receipt against invoices. Tested. */
@@ -103,7 +128,7 @@ async function orderFor(soId, customerId) {
   return so;
 }
 
-export async function createReceipt({ body = {}, actor }) {
+export async function createReceipt({ body = {}, actor, post = false }) {
   let so = null;
   if (body.salesOrder && !body.customer) {
     so = await orderFor(body.salesOrder);
@@ -114,25 +139,43 @@ export async function createReceipt({ body = {}, actor }) {
   if (!customer) throw E(404, 'Customer not found.', 'CUSTOMER');
   so = so || await orderFor(body.salesOrder, customer._id);
   const head = cleanHeader(body);
-  const accounts = await moneyAccounts();
-  const bankAccount = body.bankAccount ? accounts.find((a) => S(a._id) === S(body.bankAccount)) : null;
-  if (body.bankAccount && !bankAccount) throw E(400, 'Choose a bank or cash account.', 'ACCOUNT');
+  /* Everything that would stop the posting is checked before anything is written. */
+  const bankAccount = body.bankAccount || post ? await resolveMoneyAccount(body.bankAccount, { purpose: 'the money came into' }) : null;
+  if (post) await receivableAccount();
   /* Against an order: settle only that order's open invoices; the rest waits as its advance. */
   const open = await openInvoices(customer._id);
   const candidates = so ? open.filter((i) => S(i.salesOrder) === S(so._id)) : open;
   const s = settle({ amount: body.amount, allocations: body.allocations, invoices: candidates, autoAllocate: body.autoAllocate !== false });
-  if (head.referenceNo) {
-    const dup = await M('CustomerReceipt').findOne({ customer: customer._id, referenceNo: head.referenceNo, amount: s.amount, status: { $ne: 'CANCELLED' } }).select('number').lean();
-    if (dup && !body.confirmDuplicate) throw E(409, `${dup.number} already records ₹${s.amount.toLocaleString('en-IN')} from ${customer.name} with reference ${head.referenceNo}. Check it is not the same payment.`, 'POSSIBLE_DUPLICATE', { receipt: dup.number });
-  }
-  const doc = await M('CustomerReceipt').create({
+  await assertNewReference({ customer, referenceNo: head.referenceNo });
+  const data = {
     number: await nextNumber('CustomerReceipt', { date: head.date }), customer: customer._id, ...head,
     amount: s.amount, allocations: s.allocations, bankAccount: bankAccount?._id, status: 'DRAFT', createdBy: actor?._id,
     ...(so ? { salesOrder: so._id, salesOrderNumber: so.number } : {}),
     purpose: so ? (s.onAccount > 0 ? 'ADVANCE' : 'AGAINST_INVOICE') : (s.allocated > 0 ? 'AGAINST_INVOICE' : 'ON_ACCOUNT'),
-  });
-  await audit(actor, doc, `Draft ₹${s.amount} from ${customer.name}${so ? ` against ${so.number}` : ''} (${head.mode}${head.referenceNo ? ` ${head.referenceNo}` : ''}) · allocated ₹${s.allocated}, ${so ? 'advance' : 'on account'} ₹${s.onAccount}`, 'CREATE');
-  return getReceipt(doc._id);
+  };
+  const what = `₹${s.amount} from ${customer.name}${so ? ` against ${so.number}` : ''} (${head.mode}${head.referenceNo ? ` ${head.referenceNo}` : ''}) · allocated ₹${s.allocated}, ${so ? 'advance' : 'on account'} ₹${s.onAccount}`;
+  if (!post) {
+    const doc = await M('CustomerReceipt').create(data);
+    await audit(actor, doc, `Draft ${what}`, 'CREATE');
+    return getReceipt(doc._id);
+  }
+  /* Save and post: one transaction. If the posting is refused, the receipt is not saved either. */
+  let created = null;
+  let posted;
+  try {
+    posted = await withTransaction(async (session) => {
+      const [doc] = await M('CustomerReceipt').create([data], { session });
+      created = doc._id;
+      return postCore(doc.toObject(), actor, session);
+    });
+  } catch (e) {
+    /* Without transaction support the draft was written on its own: take it back if nothing posted. */
+    if (created) await M('CustomerReceipt').collection.deleteOne({ _id: created, status: 'DRAFT', journalEntry: { $exists: false } }).catch(() => {});
+    throw e;
+  }
+  await audit(actor, { _id: created, number: data.number }, `Received and posted ${what}`, 'CREATE');
+  await afterPost(posted, actor);
+  return getReceipt(created);
 }
 
 export async function updateReceipt({ id, body = {}, actor }) {
@@ -142,11 +185,10 @@ export async function updateReceipt({ id, body = {}, actor }) {
   const head = cleanHeader({ ...r.toObject(), ...body });
   const openNow = await openInvoices(r.customer);
   const s = settle({ amount: body.amount ?? r.amount, allocations: body.allocations ?? r.allocations, invoices: r.salesOrder ? openNow.filter((i) => S(i.salesOrder) === S(r.salesOrder)) : openNow, autoAllocate: false });
+  if (head.referenceNo !== r.referenceNo) await assertNewReference({ customer: r.customer, referenceNo: head.referenceNo, exceptId: r._id });
   Object.assign(r, head, { amount: s.amount, allocations: s.allocations, updatedBy: actor?._id });
   if (body.bankAccount !== undefined) {
-    const acc = (await moneyAccounts()).find((a) => S(a._id) === S(body.bankAccount));
-    if (body.bankAccount && !acc) throw E(400, 'Choose a bank or cash account.', 'ACCOUNT');
-    r.bankAccount = acc?._id || undefined;
+    r.bankAccount = body.bankAccount ? (await resolveMoneyAccount(body.bankAccount))._id : undefined;
   }
   await r.save();
   await audit(actor, r, `Draft changed: ₹${s.amount}, allocated ₹${s.allocated}`);
@@ -166,47 +208,64 @@ export async function postReceipt({ id, actor }) {
   if (!r) throw E(404, 'Receipt not found.', 'NOT_FOUND');
   if (r.status === 'POSTED') return getReceipt(r._id);
   if (r.status !== 'DRAFT') throw E(409, `${r.number} is ${String(r.status).toLowerCase()}.`, 'NOT_DRAFT');
-  const pending = (r.allocations || []).filter((a) => !a.appliedAt);
-  /* Re-check against the invoices as they stand now (another receipt may have settled them). */
-  settle({ amount: r.amount, allocations: pending, invoices: await openInvoices(r.customer) });
-  const bank = r.bankAccount ? await M('Account').findById(r.bankAccount).select('code name').lean() : (await moneyAccounts())[0];
-  if (!bank) throw E(400, 'Choose the bank or cash account the money went into (or add one under Finance › Chart of accounts).', 'ACCOUNT');
-  const receivable = await receivableAccount();
-  const customer = await M('Customer').findById(r.customer).select('name').lean();
+  let posted;
   try {
-    const je = await postJournal({
-      date: new Date(r.date), type: 'RECEIPT',
-      lines: [
-        { account: bank._id, debit: r2(r.amount), credit: 0, narration: `Receipt ${r.number} — ${customer?.name || ''} ${r.mode}${r.referenceNo ? ` ${r.referenceNo}` : ''}` },
-        { account: receivable._id, debit: 0, credit: r2(r.amount), party: r.customer, partyType: 'Customer', narration: `Receipt ${r.number}` },
-      ],
-      narration: `Customer receipt ${r.number} — ${customer?.name || ''}`, referenceType: 'CustomerReceipt', referenceId: r._id, referenceNumber: r.number,
-      user: actor, idempotencyKey: `receipt:${r._id}`,
-    });
-    await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { journalEntry: je._id, bankAccount: bank._id } });
-    /* Each invoice once: the allocation is marked applied as it lands, so a retry skips it. */
-    for (const a of pending) {
-      const res = await M('SalesInvoice').collection.updateOne({ _id: new mongoose.Types.ObjectId(S(a.invoice)), outstanding: { $gte: r2(a.amount) - 0.004 } }, { $inc: { amountPaid: r2(a.amount), outstanding: -r2(a.amount) } });
-      if (!res.modifiedCount) throw E(409, 'An invoice no longer has that much outstanding.', 'OUTSTANDING_CHANGED');
-      await M('CustomerReceipt').collection.updateOne({ _id: r._id, 'allocations.invoice': new mongoose.Types.ObjectId(S(a.invoice)) }, { $set: { 'allocations.$.appliedAt': new Date() } });
-    }
-    if (!r.customerApplied) {
-      await M('Customer').collection.updateOne({ _id: r.customer }, { $inc: { outstanding: -r2(r.amount) } });
-      await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { customerApplied: true } });
-    }
-    await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { status: 'POSTED', postedAt: new Date(), postedBy: actor?._id || null }, $unset: { postingError: '' } });
+    posted = await withTransaction((session) => postCore(r, actor, session));
   } catch (e) {
-    await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { postingError: e.message } });
-    e.message = `${r.number} was not posted: ${e.message} Nothing is counted twice — post it again once fixed.`;
+    await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { postingError: e.message } }).catch(() => {});
+    e.message = `${r.number} was not posted: ${e.message} Nothing was counted — post it again once fixed.`;
     throw e;
   }
-  await audit(actor, r, `Posted: Dr ${bank.code} ${bank.name} · Cr ${receivable.code} receivable ₹${r2(r.amount)}; invoices settled ₹${r2(pending.reduce((s, a) => s + Number(a.amount), 0))}`, 'POST');
-  /* An advance posted after the order's invoices exist settles them now. */
+  await afterPost(posted, actor);
+  return getReceipt(r._id);
+}
+
+/**
+ * The posting itself, inside the caller's transaction: Dr bank / cash · Cr
+ * receivable, the invoices settled, the customer's balance, the status. The
+ * per-step markers (appliedAt, customerApplied) stay, so a run without
+ * transaction support is still safe to repeat.
+ */
+async function postCore(r, actor, session) {
+  const opt = session ? { session } : {};
+  const pending = (r.allocations || []).filter((a) => !a.appliedAt);
+  /* Re-check against the invoices as they stand now (another receipt may have settled them). */
+  settle({ amount: r.amount, allocations: pending, invoices: await openInvoices(r.customer, session) });
+  const bank = await resolveMoneyAccount(r.bankAccount, { session, purpose: 'the money came into' });
+  const receivable = await receivableAccount(session);
+  const customer = await M('Customer').findById(r.customer).select('name').session(session).lean();
+  const je = await postJournal({
+    date: new Date(r.date), type: 'RECEIPT',
+    lines: [
+      { account: bank._id, debit: r2(r.amount), credit: 0, narration: `Receipt ${r.number} — ${customer?.name || ''} ${r.mode}${r.referenceNo ? ` ${r.referenceNo}` : ''}` },
+      { account: receivable._id, debit: 0, credit: r2(r.amount), party: r.customer, partyType: 'Customer', narration: `Receipt ${r.number}` },
+    ],
+    narration: `Customer receipt ${r.number} — ${customer?.name || ''}`, referenceType: 'CustomerReceipt', referenceId: r._id, referenceNumber: r.number,
+    user: actor, idempotencyKey: `receipt:${r._id}`,
+  }, session);
+  await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { journalEntry: je._id, bankAccount: bank._id } }, opt);
+  /* Each invoice once: the allocation is marked applied as it lands, so a retry skips it. */
+  for (const a of pending) {
+    const res = await M('SalesInvoice').collection.updateOne({ _id: new mongoose.Types.ObjectId(S(a.invoice)), outstanding: { $gte: r2(a.amount) - 0.004 } }, { $inc: { amountPaid: r2(a.amount), outstanding: -r2(a.amount) } }, opt);
+    if (!res.modifiedCount) throw E(409, 'An invoice no longer has that much outstanding.', 'OUTSTANDING_CHANGED');
+    await M('CustomerReceipt').collection.updateOne({ _id: r._id, 'allocations.invoice': new mongoose.Types.ObjectId(S(a.invoice)) }, { $set: { 'allocations.$.appliedAt': new Date() } }, opt);
+  }
+  if (!r.customerApplied) {
+    await M('Customer').collection.updateOne({ _id: r.customer }, { $inc: { outstanding: -r2(r.amount) } }, opt);
+    await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { customerApplied: true } }, opt);
+  }
+  const done = await M('CustomerReceipt').collection.updateOne({ _id: r._id, status: 'DRAFT' }, { $set: { status: 'POSTED', postedAt: new Date(), postedBy: actor?._id || null }, $unset: { postingError: '' } }, opt);
+  if (!done.modifiedCount) throw E(409, `${r.number} was posted or cancelled by someone else a moment ago.`, 'NOT_DRAFT');
+  return { receipt: r, bank, receivable, settled: r2(pending.reduce((t, a) => t + Number(a.amount), 0)) };
+}
+
+/** After the transaction: audit, and an advance posted after the order's invoices exist settles them now. */
+async function afterPost({ receipt: r, bank, receivable, settled }, actor) {
+  await audit(actor, r, `Posted: Dr ${bank.code} ${bank.name} · Cr ${receivable.code} receivable ₹${r2(r.amount)}; invoices settled ₹${settled}`, 'POST');
   if (r.salesOrder) {
     const invs = await M('SalesInvoice').find({ salesOrder: r.salesOrder, status: { $in: OPEN_INVOICE }, outstanding: { $gt: 0.004 } }).select('_id').sort({ date: 1 }).lean();
     for (const inv of invs) await applyAdvances({ invoiceId: inv._id, actor });
   }
-  return getReceipt(r._id);
 }
 
 export async function cancelReceipt({ id, reason, actor }) {

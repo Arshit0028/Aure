@@ -891,7 +891,7 @@ export const RESOURCES = {
         options: ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"],
         required: true,
       },
-      { name: "isBank", label: "Cash or bank account", type: "boolean" },
+      { name: "isBank", label: "Cash or bank account (shows in Receipts and Supplier payments)", type: "boolean" },
       { name: "openingBalance", label: "Opening balance", type: "number" },
     ],
   },

@@ -139,27 +139,30 @@ function PaymentForm({ id }) {
     for (const b of bills || []) { if (left <= 0) break; const take = r2(Math.min(left, b.outstanding)); if (take > 0) { next[b._id] = String(take); left = r2(left - take); } }
     setAlloc(next);
   };
-  const body = (confirmDuplicate) => ({
+  const body = () => ({
     supplier: f.supplier, date: f.date, mode: f.mode, referenceNo: f.referenceNo.trim() || undefined, amount, bankAccount: f.bankAccount || undefined, remarks: f.remarks || undefined,
     allocations: Object.entries(alloc).filter(([, v]) => Number(v) > 0).map(([bill, v]) => ({ bill, amount: r2(v) })),
-    ...(confirmDuplicate ? { confirmDuplicate: true } : {}),
   });
+  /* A new payment is recorded and posted in one step on the server — if the posting is
+     refused, nothing is saved, so there is never a stray draft to pay twice. */
   const save = async (andPost) => {
     setBusy(true); setErr(null);
     try {
       let saved;
-      if (id) saved = (await patch(`/purchase/payments/${id}`, body())).data;
-      else {
-        try { saved = (await post("/purchase/payments", body(), { silent: true })).data; } catch (e) {
-          if (e?.response?.status !== 409 || !/already records this payment/.test(errText(e)) || !window.confirm(`${errText(e)}\n\nRecord it anyway?`)) throw e;
-          saved = (await post("/purchase/payments", body(true), { silent: true })).data;
-        }
-      }
-      if (andPost) saved = (await post(`/purchase/payments/${saved._id}/post`, {}, { silent: true })).data?.payment || saved;
+      if (id) {
+        saved = (await patch(`/purchase/payments/${id}`, body(), { silent: true })).data;
+        if (andPost) saved = (await post(`/purchase/payments/${saved._id}/post`, {}, { silent: true })).data?.payment || saved;
+      } else if (andPost) saved = (await post("/purchase/payments/record-and-post", body(), { silent: true })).data?.payment;
+      else saved = (await post("/purchase/payments", body(), { silent: true })).data;
       toast.success(andPost ? `${saved.number} posted — bills settled` : `${saved.number} saved as a draft`);
       navigate("/accounts/supplier-payments");
-    } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+    } catch (e) { setErr(id ? errText(e) : `Nothing was saved. ${errText(e)}`); } finally { setBusy(false); }
   };
+  /* Posting names the account the money left from; with one bank / cash account there is nothing to choose. */
+  const needAccount = accounts.length !== 1 && !f.bankAccount;
+  useEffect(() => {
+    if (draft && accounts.length === 1 && !f.bankAccount) setF((x) => ({ ...x, bankAccount: accounts[0]._id }));
+  }, [accounts, draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
@@ -179,9 +182,9 @@ function PaymentForm({ id }) {
             <Field label="Mode"><select className="select" aria-label="Mode" value={f.mode} disabled={!draft} onChange={(e) => setF({ ...f, mode: e.target.value })}>{MODES.map((m) => <option key={m}>{m}</option>)}</select></Field>
             <Field label={f.mode === "CASH" ? "Reference" : "UTR / cheque no. *"}><TextInput value={f.referenceNo} disabled={!draft} onChange={(e) => setF({ ...f, referenceNo: e.target.value })} /></Field>
             <Field label="Amount (₹) *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={f.amount} disabled={!draft} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
-            <Field label="Paid from">
-              <select className="select" aria-label="Paid from" value={f.bankAccount} disabled={!draft} onChange={(e) => setF({ ...f, bankAccount: e.target.value })}>
-                <option value="">Default bank (1000)</option>
+            <Field label="Paid from *" hint={accounts.length ? undefined : "No bank / cash account — add one in Finance › Chart of accounts and tick “Cash or bank account”."}>
+              <select className="select" aria-label="Paid from" value={f.bankAccount} disabled={!draft || !accounts.length} onChange={(e) => setF({ ...f, bankAccount: e.target.value })}>
+                <option value="">{accounts.length ? "Choose bank / cash…" : "No bank / cash account in the chart"}</option>
                 {accounts.map((a) => <option key={a._id} value={a._id}>{a.code} — {a.name}</option>)}
               </select>
             </Field>
@@ -218,7 +221,7 @@ function PaymentForm({ id }) {
               {draft && (
                 <div className="dsk-actions" style={{ marginTop: 12 }}>
                   <button className="btn" disabled={busy || problems.length > 0} onClick={() => save(false)}>Save draft</button>
-                  {can("accounts.post") && <button className="btn btn-signal" style={{ flex: 1, minHeight: 44 }} disabled={busy || problems.length > 0} onClick={() => save(true)}><Banknote size={14} /> {busy ? "Posting…" : "Save and post"}</button>}
+                  {can("accounts.post") && <button className="btn btn-signal" style={{ flex: 1, minHeight: 44 }} disabled={busy || problems.length > 0 || needAccount} title={needAccount ? "Choose the bank or cash account it was paid from" : undefined} onClick={() => save(true)}><Banknote size={14} /> {busy ? "Posting…" : "Save and post"}</button>}
                 </div>
               )}
             </div>
