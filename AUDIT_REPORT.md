@@ -1108,3 +1108,24 @@ The batch problem in your screenshot (10 on hand in batch GRN/2026/00008 shown a
 - **Regression:** the full procure-to-pay API run gave the same results as section 20. Backend tests: 166 / 166. Frontend build: passes. No page errors.
 
 **Note:** `pages/production/BomDetail.jsx` and `pages/production/WorkOrderDetail.jsx` are unused duplicates (not routed, with broken import paths). They were left in place.
+
+## 24. Stock import: rate read from the Value column; partial names matched coded rows to other items (found while preparing the raw-material item list)
+
+I found both while building the numbered item list in the ERP's import format. I reproduced each against the local API before fixing it.
+
+- **Rate taken from Value.**
+  - **Cause:** `rate` accepted the alias `value`. The stock export carries Quantity, Rate and Value, and `value` (5 characters) outscored `rate` (4), so the Value column was read as the rate.
+  - **Effect:** re-importing the ERP's own export as opening stock read 260 × RM-BEARING-6204 at rate 37,700 (the line value) instead of 145. Preview value: ₹98,02,000 instead of ₹37,700.
+  - **Fix:** dropped `value` from the rate aliases.
+- **Partial-name matching on rows that carry a code.**
+  - **Cause:** a row whose code is not on the master fell back to "one name contains the other".
+  - **Effect:** "MSP" (code RM-MSC-0001) matched *MS pipe 50mm SCH40*, and "Bolt M-8" matched *Hex bolt M8x40 with nut*. The item import would have updated those items, and the opening import would have posted the counted stock onto them.
+  - **Fix:** a row with its own code now only matches by exact code, normalised code or exact description. Partial descriptions still help rows that have no code.
+- **Verified:**
+  - New `test/store/stockImportColumns.test.js`: 3 tests. Two fail on the old code; all pass now.
+  - Backend tests: 169 / 169.
+  - Live previews:
+    - ERP export → rate 145, value 37,700.
+    - 851-item list → 801 to create, 0 mis-matched updates, 50 waiting only for the ROLL/PKT units.
+    - 793-line opening stock → every row maps Item Code / Warehouse / Batch / Quantity / Rate.
+  - Nothing was committed to the database. Previews write nothing.

@@ -64,7 +64,8 @@ const COLUMNS = {
   type: ["type", "itemtype", "category", "materialtype", "class"],
   uom: ["uom", "unit", "units", "unitofmeasure", "measure"],
   quantity: ["quantity", "qty", "openingqty", "openingstock", "stock", "onhand", "closingstock", "balance", "physicalqty", "countedqty"],
-  rate: ["rate", "unitcost", "cost", "price", "value", "purchaserate", "standardcost", "valuationrate"],
+  /* Not "value": that is quantity × rate, and the stock export carries both — re-importing it read the line value as the rate. */
+  rate: ["rate", "unitcost", "cost", "price", "purchaserate", "standardcost", "valuationrate"],
   warehouse: ["warehouse", "store", "location", "godown", "stores"],
   batchNo: ["batch", "batchno", "lot", "lotno", "heatno"],
   reorderLevel: ["reorderlevel", "reorder", "rol", "reorderat", "minlevel"],
@@ -305,6 +306,7 @@ export async function exportStock({ warehouse, itemType, includeZero = false } =
  *   EXACT_SKU    code matches a SKU character for character
  *   NORMALISED   matches once punctuation and case are stripped
  *   EXACT_NAME   description matches an item name exactly
+ *   PARTIAL_NAME one name contains the other — only for rows with no code
  *   AMBIGUOUS    several items are equally plausible — a person picks
  *   UNMATCHED    nothing close
  *
@@ -331,6 +333,10 @@ export async function matchRows(parsed) {
     if (r.name) {
       const exact = byName.get(norm(r.name));
       if (exact) return { ...r, item: exact, match: "EXACT_NAME" };
+      /* A row that names its own code is a new item, not a near-miss of another
+         one: "MSP" is inside "MS pipe 50mm", and posting its stock there would be
+         silent corruption. Partial descriptions only stand in for a missing code. */
+      if (r.sku) return { ...r, item: null, match: "UNMATCHED" };
       const partial = items.filter(
         (i) => norm(i.name).includes(norm(r.name)) || norm(r.name).includes(norm(i.name)),
       );
