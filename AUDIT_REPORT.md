@@ -1178,3 +1178,116 @@ Each item below was reproduced on the local database, fixed, and re-run through 
 - **Tests:** `test/procurement/billMoney.test.js`, 4 tests. Backend tests: 179 / 179. Frontend build passes; no page errors at 1366px or 390px.
 
 **Not re-run:** the sales test reused an order whose work order had nothing left in quarantine, so no new shipment and invoice could be made on it. The advance was saved, posted and applied to its open invoice, and the order and work-order figures were checked. Invoice → shipment → work-order attribution is covered by the unit tests.
+
+## 26. Chart of accounts, design revision on the work order, MRO, Claude copilot, hosting (reported)
+
+Each fix was reproduced on the local database first. The old code was re-run where that was possible, to show it fails the way your screen did.
+
+### Chart of accounts: "no Accounts receivable (1200)", "missing payable (2000) or inventory (1300)"
+- **Cause:** postings find accounts by code. Your chart had only the two bank accounts, both typed INCOME, so codes 1000, 1200, 1300, 1400, 2000, 2200 and 4000 did not exist. Every receipt and vendor bill was refused.
+- **Fix: Finance › Chart of accounts › Standard accounts.**
+  - It lists 33 standard accounts and shows which exist.
+  - It creates only the missing ones. It is insert-only and safe to run again; nothing existing is renamed, retyped or deleted.
+  - The same is available as `npm run setup:chart` (a dry run unless `--apply`).
+- **Bank accounts typed INCOME:**
+  - With "fix bank accounts" ticked, an account ticked "Cash or bank" is retyped to ASSET only while nothing is posted to it.
+  - An account that already has postings is listed for a journal instead and is not touched.
+  - An unticked account is never retyped. A name containing *charge, interest, fee, loan…* is never treated as a bank account.
+  - In testing, the first version retyped "5800 Bank charges" (EXPENSE) because of its name. That is fixed and re-tested on a throwaway database: 33 created, 2 retyped, second run 0 changes.
+- **Guards, checked through the API:**
+  - A bank account typed INCOME is refused (400).
+  - Changing the type of 1300 once posted to is refused (409). Deleting it is refused (409).
+  - Renaming works.
+- **Error messages** now end "Add it with Finance › Chart of accounts › Standard accounts."
+
+### Design revision approved, but the work order still showed DES/NEMR001/0006 · Rev R01
+- **Cause:** the work order moved to a new revision on only one path.
+  - A revision approved from the **Approvals inbox** moved only work orders that had asked for that revision.
+  - One **auto-approved on submit** (no approval policy) moved none.
+  - Your R2 took one of those paths, so the order stayed on R01.
+- **Fix:** every approval path now runs one rule.
+  - Live work orders on the design (not completed, closed or cancelled) move to the newest approved revision, stamped approved, with "Drawing R01 → R02" in the audit trail.
+  - The old revision is marked SUPERSEDED.
+  - A late approval of an older revision never moves work orders back.
+- **On the work order:** if a newer revision is approved, the drawing card says "Rev R02 is approved — this order is still on Rev R01" and offers **Move to Rev R02** (design or production approver).
+- **Proof:**
+  - Old code: approving R04 left WO/2026/00009 on R03, the same as your screen.
+  - Fixed code: approving R03 from the Approvals inbox moved the order to R03 and marked R2 SUPERSEDED.
+  - In the browser, the warning appeared for R04 and **Move** put the order on R04.
+- **Your WO/2026/00015** was approved before this fix. Open it once and click **Move to Rev R02**.
+
+### MRO issues: searchable by group, and an A5 slip
+- **List:**
+  - Status tabs.
+  - One search across slip number, item name or code, issued-to, cost centre, remarks and line descriptions.
+  - Purpose chips.
+  - Each issue opens to its lines: name over code, group, quantity and value.
+- **New issue:**
+  - The item-master picker, by name, code or material group.
+  - Free stock in the chosen store on each line, e.g. "570 MTR free in this store". A line asking for more stops **Raise**.
+  - Departments now load for store users. Before, they were refused the admin list, so it was empty.
+- **MRO Issue Slip:** A5, in the same letterhead and table design as the other documents. It shows:
+  - the slip facts and lines;
+  - value, once posted;
+  - signature lines for requested by, approved by, issued by (stores) and received by.
+  It has a **Slip** button on every row.
+- **All documents:** fact blocks now grow with a wrapped value instead of overlapping the next row. A GRN (A4) was re-checked.
+- **Dispatch note:** its print button pointed at a broken address; fixed.
+- **Checked at 1366 px and 390 px:**
+  - Search "hex bolt" found MRO/2026/00002.
+  - The picker showed 7 groups.
+  - Quantity 99,999 blocked Raise; quantity 1 allowed it.
+  - No page errors and no sideways scrolling.
+
+### Copilot on Claude
+- **How it works:**
+  - With `ANTHROPIC_API_KEY` set on the server, the copilot answers with Claude. The key never reaches a browser.
+  - Claude does not connect to the database. The API runs fixed **read-only** look-ups as the person asking, with their permissions and plant scope, and gives Claude only those results. Nothing is written.
+  - A declined request is re-run on Anthropic's recommended fallback model where available. A decline that still stands gets a plain message, not an error page.
+  - Without a key, offline mode works as before.
+  - The Copilot page now names the model in use, and its offline note names `ANTHROPIC_API_KEY`; it used to name the OpenAI key.
+- **Not tested against the real Claude API:** there is no Anthropic key in this environment. Tests used a local stand-in for the Claude API, and checked:
+  - every request carried the tools, the cached instructions and the effort setting;
+  - a look-up ran on real ERP data and its result went back;
+  - a decline was answered politely;
+  - the structured BOM proposal worked;
+  - 2 unit tests.
+
+  After you set the key, ask one question to confirm.
+
+### Hosting on MongoDB Atlas + Render + Cloudinary (DEPLOYMENT.md)
+- **Recommended:** one always-on Render service (Singapore) serves the web app and the API from one address. The database is on Atlas in the same region, and files stay on Cloudinary. There is no proxy in between, so uploads, PDFs and live updates work as they do today. Vercel is documented as Option B.
+- **No interruption:**
+  - Releases are manual and after the shift.
+  - Render switches users over only after the health check answers.
+  - A tab that was open during a release reloads itself onto the new version. In testing: a screen file was removed, the tab reloaded once, and it did not loop.
+  - The data move has a rehearsal mode into a separate database while the plant keeps working on the old server.
+- **Data move:** `scripts/migrate-to-atlas.sh`.
+  - It reads the old database only. It refuses a target that already holds data; nothing is overwritten or duplicated.
+  - It keeps the snapshot and compares every collection's count.
+  - Tested on a second local database standing in for Atlas:
+    - 107 collections and 3,237 records matched;
+    - all 673 indexes matched, including 88 unique ones;
+    - a second run refused;
+    - the ERP signed in on the copy and listed the same 28 work orders.
+- **Production checks:** the server refuses to start in production when:
+  - Cloudinary is missing, because a hosted disk is wiped on every deploy;
+  - `CLIENT_ORIGIN` is localhost or `*`;
+  - secrets are weak.
+
+  It warns when the database address is still the local machine.
+- **Files on the office disk:** `npm run check:local-files` (read-only) lists records that still point at files kept only on that machine. Run it before switching. In this test database it finds 11.
+- **Approval e-mail links** broke when more than one web address was configured; they now use the first.
+- **Checked:**
+  - The exact Render build command ran on a clean copy with `NODE_ENV=production`.
+  - That build, started in production mode, served sign-in, the dashboard, work orders, MRO, sales and reports, the MRO slip PDF and live updates, with no content-security errors.
+  - 4 new tests (`test/security/webApp.test.js`).
+- **Not checked here:** no Atlas, Render, Vercel or Anthropic account was used, and prices come from public pages (DEPLOYMENT.md lists sources). Through Vercel (Option B), the upload size limit is not confirmed in Vercel's documentation, so test a large drawing upload there before go-live.
+
+**Tests:** backend 185 / 185. Frontend build passes.
+
+**Your steps:**
+1. Chart of accounts → **Standard accounts** → keep "fix bank accounts" ticked → Create.
+2. WO/2026/00015 → **Move to Rev R02**.
+3. Before hosting, run `npm run check:local-files`, then follow DEPLOYMENT.md.
+4. Put `ANTHROPIC_API_KEY` on the server only, and set a monthly spend limit.
