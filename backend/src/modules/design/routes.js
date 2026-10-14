@@ -253,6 +253,9 @@ router.post('/revisions/:id/submit', requirePermission('design.create', 'design.
     pkg.status = required ? 'IN_REVIEW' : 'APPROVED';
     await pkg.save();
   }
+  /* No approval policy: approved on submit — the package and its live work orders move to it now
+     (before, nothing followed, and work orders stayed on the old revision). */
+  if (!required) await (await import('../../services/engineeringApproval.js')).afterApproval({ entityType: 'DesignRevision', entityId: rev._id, actor: req.user });
 
   ok(res, rev, { approvalRequired: required });
 }));
@@ -313,11 +316,8 @@ router.post('/revisions/:id/decision', requirePermission('design.approve', 'appr
    * design is not approved" on a screen where it plainly is.
    */
   if (request.status === 'APPROVED') {
-    await mongoose.model('WorkOrder').updateMany(
-      { designPackage: rev.package, productionStage: { $nin: ['COMPLETED', 'CLOSED', 'CANCELLED'] } },
-      { $set: { designRevision: rev._id, designRevisionNo: rev.revisionNo } }
-    );
-    /* Work orders that uploaded this drawing for approval are cleared with it. */
+    /* One rule for every approval path (engineeringApproval.afterDesignApproved): live work orders on
+       this design move to the newest approved revision and are stamped approved against it. */
     await (await import('../../services/engineeringApproval.js')).afterApproval({ entityType: 'DesignRevision', entityId: rev._id, actor: req.user });
   }
   ok(res, rev, { approvalStatus: request.status });

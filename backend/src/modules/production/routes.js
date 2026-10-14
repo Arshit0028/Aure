@@ -921,6 +921,15 @@ router.get(
   })
 );
 
+/* A work order left on an older drawing moves to its design's newest approved revision. */
+router.post(
+  '/work-orders/:id/design/adopt-approved',
+  authenticate,
+  requirePermission('design.approve', 'design.update', 'production.approve'),
+  asyncHandler(async (req, res) =>
+    ok(res, await (await import('../../services/engineeringApproval.js')).adoptApprovedRevision({ workOrder: req.params.id, actor: req.user })))
+);
+
 router.post(
   '/work-orders/:id/design/approve',
   authenticate,

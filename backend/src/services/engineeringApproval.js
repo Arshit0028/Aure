@@ -189,18 +189,32 @@ export async function sendDesignForWorkOrder({ workOrderId, files, changeReason,
   return { package: pkg.code, revision: rev.revisionNo, status: rev.status, approvalRequired };
 }
 
+const LIVE_STAGES = { $nin: ['COMPLETED', 'CLOSED', 'CANCELLED'] };
+
 /**
- * An approved revision clears every work order waiting for it, and the package
- * points at it. Safe to call more than once.
+ * An approved revision becomes the drawing of every live work order on its
+ * design, and the package points at it. Safe to call more than once.
+ *
+ * Whichever screen approved it — Design packages, the Approvals inbox, or a
+ * drawing sent from the work order — the result is the same. The inbox used to
+ * clear only work orders that had asked for this revision, so a revision R02
+ * raised on the design itself and approved from the inbox left its work orders
+ * on R01 ("still showing Rev R01"), while the same approval from the Design
+ * screen moved them. The revision it supersedes is marked SUPERSEDED here too.
  */
 export async function afterDesignApproved(revisionId, actor) {
-  const rev = await M('DesignRevision').findById(revisionId).select('package revisionNo status').lean();
+  const rev = await M('DesignRevision').findById(revisionId).select('package revisionNo status supersedes sequence').lean();
   if (!rev || rev.status !== 'APPROVED') return [];
+  /* Only the newest approved revision governs: approving an older one late must not move work orders back. */
+  const newer = await M('DesignRevision').exists({ package: rev.package, status: 'APPROVED', sequence: { $gt: rev.sequence ?? 0 } });
+  if (newer) return [];
   await M('DesignPackage').updateOne({ _id: rev.package }, { $set: { status: 'APPROVED', currentRevision: rev._id } });
+  if (rev.supersedes) await M('DesignRevision').updateOne({ _id: rev.supersedes, status: { $nin: ['SUPERSEDED'] } }, { $set: { status: 'SUPERSEDED', supersededBy: rev._id } });
+  const siblings = (await M('DesignRevision').find({ package: rev.package }).select('_id').lean()).map((r) => r._id);
   const wos = await M('WorkOrder').find({
-    $or: [{ pendingDesignRevision: rev._id }, { designRevision: rev._id }],
-    productionStage: { $nin: ['COMPLETED', 'CLOSED', 'CANCELLED'] },
-  }).select('_id number designApprovedRevisionNo').lean();
+    $or: [{ pendingDesignRevision: rev._id }, { designPackage: rev.package }, { designRevision: { $in: siblings } }],
+    productionStage: LIVE_STAGES,
+  }).select('_id number designRevisionNo designApprovedRevisionNo').lean();
   const cleared = [];
   for (const wo of wos) {
     await M('WorkOrder').updateOne({ _id: wo._id }, {
@@ -210,12 +224,30 @@ export async function afterDesignApproved(revisionId, actor) {
       },
       $unset: { pendingDesignRevision: 1 },
     });
-    if (wo.designApprovedRevisionNo !== rev.revisionNo) {
+    if (wo.designApprovedRevisionNo !== rev.revisionNo || wo.designRevisionNo !== rev.revisionNo) {
       cleared.push(wo.number);
-      await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `Approved drawing ${rev.revisionNo} attached automatically` });
+      await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `Drawing ${wo.designRevisionNo ? `${wo.designRevisionNo} → ` : ''}${rev.revisionNo} (approved revision attached automatically)` });
     }
   }
   return cleared;
+}
+
+/**
+ * Puts a work order on its design's newest approved revision — for work orders
+ * left on an older one before afterDesignApproved covered every approval path.
+ */
+export async function adoptApprovedRevision({ workOrder, actor }) {
+  const wo = await M('WorkOrder').findById(workOrder).select('number designPackage designRevision designRevisionNo productionStage').lean();
+  if (!wo) throw Object.assign(new Error('Work order not found.'), { status: 404, statusCode: 404, expose: true });
+  if (['COMPLETED', 'CLOSED', 'CANCELLED'].includes(wo.productionStage)) throw Object.assign(new Error(`${wo.number} is ${String(wo.productionStage).toLowerCase()} — its drawing no longer changes.`), { status: 409, statusCode: 409, expose: true });
+  let pkgId = wo.designPackage;
+  if (!pkgId && wo.designRevision) pkgId = (await M('DesignRevision').findById(wo.designRevision).select('package').lean())?.package;
+  if (!pkgId) throw Object.assign(new Error(`${wo.number} has no design attached.`), { status: 409, statusCode: 409, expose: true });
+  const latest = await M('DesignRevision').findOne({ package: pkgId, status: 'APPROVED' }).sort({ sequence: -1 }).select('_id revisionNo').lean();
+  if (!latest) throw Object.assign(new Error('This design has no approved revision yet.'), { status: 409, statusCode: 409, expose: true });
+  if (String(latest._id) === String(wo.designRevision)) return { workOrder: wo.number, revisionNo: latest.revisionNo, moved: false };
+  await afterDesignApproved(latest._id, actor);
+  return { workOrder: wo.number, from: wo.designRevisionNo, revisionNo: latest.revisionNo, moved: true };
 }
 
 /** One entry point for any approval decision, wherever it was taken. */
@@ -229,4 +261,4 @@ export async function afterApproval({ entityType, entityId, actor }) {
   return [];
 }
 
-export default { customerTag, sendBomForWorkOrder, reviseBomForWorkOrder, resendPendingBom, afterBomApproved, sendDesignForWorkOrder, afterDesignApproved, afterApproval };
+export default { customerTag, sendBomForWorkOrder, reviseBomForWorkOrder, resendPendingBom, afterBomApproved, sendDesignForWorkOrder, afterDesignApproved, adoptApprovedRevision, afterApproval };

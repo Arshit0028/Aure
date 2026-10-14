@@ -237,6 +237,9 @@ export async function woBomView(woId) {
   if (wo.designPackage && M('DesignPackage')) {
     const pkg = await M('DesignPackage').findById(wo.designPackage).select('code number title').lean();
     if (pkg) design = { _id: pkg._id, number: pkg.number || await designNumberFor({ ...pkg, workOrder: wo._id, plant: wo.plant }).catch(() => null), code: pkg.code, revisionNo: wo.designRevisionNo || null };
+    /* A newer approved revision the order is not on yet — shown with a "move to it" action. */
+    const latest = pkg ? await M('DesignRevision').findOne({ package: pkg._id, status: 'APPROVED' }).sort({ sequence: -1 }).select('_id revisionNo').lean() : null;
+    if (design && latest && S(latest._id) !== S(wo.designRevision)) design.newerApproved = { _id: latest._id, revisionNo: latest.revisionNo };
   }
   return {
     design,

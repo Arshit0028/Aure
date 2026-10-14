@@ -303,7 +303,7 @@ export default function WorkOrderDetail() {
         </div>
       )}
 
-      {flow && <WorkflowStrip flow={flow} id={id} can={can} bomView={bomView} />}
+      {flow && <WorkflowStrip flow={flow} id={id} can={can} bomView={bomView} onChanged={() => { reload(); reloadBom(); reloadFlow(); }} />}
 
       <div
         className="grid"
@@ -809,9 +809,19 @@ export default function WorkOrderDetail() {
    It renders nothing when the work order was raised outside the chain and has
    no stage recorded, so a plain BOM-driven work order looks exactly as it did.
    -------------------------------------------------------------------------- */
-function WorkflowStrip({ flow, id, can, bomView }) {
+function WorkflowStrip({ flow, id, can, bomView, onChanged }) {
   const stage = flow.productionStage;
+  const [moving, setMoving] = useState(false);
+  const [moveErr, setMoveErr] = useState(null);
   if (!stage) return null;
+  /* A newer revision of this design is approved and the order is still on an older one. */
+  const newer = bomView?.design?.newerApproved;
+  const mayMoveDrawing = can("design.approve", "design.update", "production.approve", "admin.update");
+  const moveToApproved = async () => {
+    setMoving(true); setMoveErr(null);
+    try { await post(`/production/work-orders/${id}/design/adopt-approved`, {}, { silent: true }); onChanged?.(); }
+    catch (e) { setMoveErr(e?.response?.data?.error?.message || e.message); } finally { setMoving(false); }
+  };
 
   const bomDone = Boolean(flow.bom && flow.components?.length);
   const designNeeded = flow.designApprovalRequired !== false;
@@ -880,18 +890,23 @@ function WorkflowStrip({ flow, id, can, bomView }) {
         <FlowCard
           icon={PencilRuler}
           title="Approved drawing"
-          done={designDone || !designNeeded}
+          done={(designDone || !designNeeded) && !newer}
+          warn={Boolean(newer)}
           detail={
             designDone
-              ? `${bomView?.design?.number ? `${bomView.design.number} · ` : ""}Rev ${flow.designRevisionNo}`
+              ? <>{`${bomView?.design?.number ? `${bomView.design.number} · ` : ""}Rev ${flow.designRevisionNo}`}
+                  {newer && <div className="cr-small" style={{ fontWeight: 400 }}>Rev {newer.revisionNo} is approved — this order is still on Rev {flow.designRevisionNo}.</div>}
+                  {moveErr && <div className="cr-small" role="alert" style={{ color: "#b91c1c", fontWeight: 400 }}>{moveErr}</div>}</>
               : designNeeded
                 ? "Not attached"
                 : "Not required"
           }
           action={
-            !designDone && designNeeded && mayEngineer
-              ? { to: `/workflow/work-orders/${id}`, label: "Attach drawing" }
-              : null
+            newer && mayMoveDrawing
+              ? { onClick: moveToApproved, label: moving ? "Moving…" : `Move to Rev ${newer.revisionNo}`, disabled: moving }
+              : !designDone && designNeeded && mayEngineer
+                ? { to: `/workflow/work-orders/${id}`, label: "Attach drawing" }
+                : null
           }
         />
         <FlowCard
@@ -975,7 +990,12 @@ function FlowCard({ icon: Icon, title, done, warn, detail, action }) {
       <div className="s-stat__value" style={{ fontSize: 15 }}>
         {detail}
       </div>
-      {action && (
+      {action && action.onClick && (
+        <button type="button" className="btn btn-sm btn-signal" onClick={action.onClick} disabled={action.disabled} style={{ marginTop: 8 }}>
+          {action.label}
+        </button>
+      )}
+      {action && !action.onClick && (
         <Link
           className={`btn btn-sm ${action.quiet ? "btn-ghost" : "btn-signal"}`}
           to={action.to}
