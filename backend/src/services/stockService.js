@@ -167,9 +167,26 @@ export async function postMovement(lines, context, session = null) {
   return entries;
 }
 
-export async function availableQty(item, warehouse, batchNo = '') {
-  const filter = { item, batchNo: batchNo || '' };
+/**
+ * Stock of an item, optionally in one store and one batch.
+ *
+ * No batch given → every batch. This used to read only the unnamed batch, so
+ * anything received with a batch (a GRN line's batch / the GRN number) counted
+ * as zero free on the shortage list, material check and issue screens — while
+ * the issue itself draws FIFO across all batches and would have succeeded.
+ */
+export const UNUSABLE_STORE_TYPES = ['SCRAP', 'QUARANTINE', 'WIP'];
+export async function availableQty(item, warehouse, batchNo) {
+  const filter = { item };
+  if (batchNo != null && batchNo !== '') filter.batchNo = batchNo;
   if (warehouse) filter.warehouse = warehouse;
+  else {
+    /* "Any store" means any store material can be issued from — not rejected
+       (scrap), held (quarantine) or already on the shop floor (WIP). */
+    const Warehouse = mongoose.models.Warehouse;
+    const unusable = Warehouse ? await Warehouse.find({ type: { $in: UNUSABLE_STORE_TYPES } }).select('_id').lean() : [];
+    if (unusable.length) filter.warehouse = { $nin: unusable.map((w) => w._id) };
+  }
   const rows = await StockBalance.find(filter).lean();
   const quantity = rows.reduce((s, r) => s + r.quantity, 0);
   const reserved = rows.reduce((s, r) => s + (r.reserved || 0), 0);

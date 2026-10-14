@@ -975,3 +975,31 @@ All new screens use Framer Motion (respecting reduced motion), fold their tables
 
 - The test runs above created records in the **local test database only** (PRs MR/2026/00014–22, POs, GRNs, bills, payments). Nothing was run against your database.
 - Run `npm run setup:procurement` (dry run first) before using the new screens on your data.
+
+## 21. Fix: WO shortages ignored stock held in a batch (reported)
+
+**Symptom.** Stock on hand showed 10 of an item (e.g. LTP-SOLAR-DB-800V in FFS01, batch GRN/2026/00008), yet Store › WO shortages showed free stock 0 and a shortage of 2.
+
+**Root cause.**
+- `stockService.availableQty(item, warehouse)` defaulted the batch to `''`, so it counted only *unbatched* stock.
+- Anything received with a batch (a GRN line's batch, here the GRN number) counted as zero free.
+- This affected the shortage list, the WO material check, store requisitions, issue pre-checks and the job-work availability check.
+- The issue itself draws FIFO across all batches, so the screens disagreed with what an issue would actually do.
+
+**Fix (no data changed).**
+- No batch given now means every batch. A named batch still means that batch.
+- With no store given (a WO without a source store), stock in SCRAP, QUARANTINE and WIP stores is not counted as free: it is rejected, held or already on the shop floor.
+- The shortage list now:
+  - shows which store the WO draws from;
+  - when a line is short there but free in another usable store, shows e.g. "10 in FFS01" under free stock. That calls for a stock transfer to the WO's store, not a purchase. The shortage itself is still measured against the WO's own store.
+
+**Verified (local DB).**
+
+| Check | Result |
+|---|---|
+| Pipe stock held only under batches GRN/2026/00001–2 | 0 before the fix, 24 after |
+| Pipe free in RM | 515, matching the ledger (480 unbatched + 35 batched) |
+| "Any store" free | 515: the 24 in SCRAP are excluded |
+| WO/2026/00009 shortage rows | Match the ledger |
+| Backend tests | 162/162 pass |
+| Frontend build | Passes |

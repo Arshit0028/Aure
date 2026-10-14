@@ -62,7 +62,7 @@ export default function Shortages() {
             <div className="sh-head">
               {mayRaise && w.shortLines > 0 && <input type="checkbox" aria-label={`Select ${w.workOrder.number}`} checked={Boolean(picked[w.workOrder._id])} onChange={(e) => setPicked((p) => ({ ...p, [w.workOrder._id]: e.target.checked }))} />}
               <Link to={`/workflow/work-orders/${w.workOrder._id}/material`} className="mono-xs"><strong>{w.workOrder.number}</strong></Link>
-              <span className="muted cr-small">{w.workOrder.item?.sku} · {w.workOrder.salesOrderNumber || "no order"} · needed {fmtDate(w.workOrder.requiredBy)}</span>
+              <span className="muted cr-small">{w.workOrder.item?.sku} · {w.workOrder.salesOrderNumber || "no order"}{w.workOrder.requiredBy ? ` · needed ${fmtDate(w.workOrder.requiredBy)}` : ""}{w.workOrder.store ? ` · draws from ${w.workOrder.store.code}` : " · draws from any store"}</span>
               {w.workOrder.priority === "URGENT" && <span className="bell__prio is-urgent">Urgent</span>}
               <span className="sh-count">{w.shortLines} short</span>
             </div>
@@ -73,7 +73,7 @@ export default function Shortages() {
                   <td>{r.item.sku}<div className="muted cr-small">{r.item.name}</div></td>
                   <td className="right cell-num">{r.requiredQty} {r.uom}</td>
                   <td className="right cell-num">{r.issuedQty}</td>
-                  <td className="right cell-num">{r.freeQty}</td>
+                  <td className="right cell-num">{r.freeQty}{r.freeElsewhere?.length > 0 && <div className="cr-small" style={{ color: "var(--amber-800, #92400e)" }} title="Free in another store — move it with a stock transfer instead of buying">{r.freeElsewhere.map((x) => `${x.free} in ${x.code}`).join(", ")}</div>}</td>
                   <td className="right cell-num">{r.onRequestQty || 0}</td>
                   <td className={`right cell-num${r.shortageQty > 0 ? " cr-late" : ""}`}><strong>{r.shortageQty}</strong></td>
                   <td className="muted cr-small">{r.leadTimeDays ? `${r.leadTimeDays} d` : "—"}{r.preferredSupplier ? ` · ${r.preferredSupplier}` : ""}</td>
