@@ -255,7 +255,7 @@ function FormField({ field, value, values = {}, onChange }) {
 
   if (field.type === 'boolean') {
     return (
-      <Field label="">
+      <Field label="" hint={field.hint}>
         <label className="row" style={{ gap: 8, cursor: 'pointer' }}>
           <input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(e.target.checked)} />
           <span style={{ fontSize: 13 }}>{field.label}</span>

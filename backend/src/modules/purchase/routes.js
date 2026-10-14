@@ -351,14 +351,14 @@ router.use('/bills', crudRouter({
           Account.findOne({ code: '1300' }).session(session).lean(),
           Account.findOne({ code: '1400' }).session(session).lean()
         ]);
-        if (!ap || !inventoryAcc) throw badRequest('Chart of accounts is missing payable (2000) or inventory (1300)');
+        if (!ap || !inventoryAcc) throw badRequest(`Chart of accounts is missing ${[!ap && 'Trade payables (2000)', !inventoryAcc && 'Inventory (1300)'].filter(Boolean).join(' and ')}. Add it with Finance › Chart of accounts › Standard accounts.`);
 
         const lines = [
           { account: inventoryAcc._id, debit: round2(bill.subTotal), credit: 0, narration: `Bill ${bill.number}` },
           { account: ap._id, debit: 0, credit: bill.grandTotal, party: bill.supplier, partyType: 'Supplier', narration: 'Trade payable' }
         ];
         if (bill.taxTotal > 0) {
-          if (!taxIn) throw badRequest('Chart of accounts is missing Input tax credit (1400) — the GST on this bill has nowhere to post.');
+          if (!taxIn) throw badRequest('Chart of accounts is missing Input tax credit (1400) — the GST on this bill has nowhere to post. Add it with Finance › Chart of accounts › Standard accounts.');
           lines.push({ account: taxIn._id, debit: bill.taxTotal, credit: 0, narration: 'Input tax credit' });
         }
         /* Freight and other charges on the supplier's invoice are part of the landed cost (they were left
@@ -471,7 +471,7 @@ async function postPayment(pay, user, idempotencyKey, session) {
   assertReadyToPost(pay, 'payment');
   const { resolveMoneyAccount } = await import('../../services/moneyAccounts.js');
   const ap = await Account.findOne({ code: '2000' }).session(session).lean();
-  if (!ap) throw badRequest('Chart of accounts is missing Trade payables (2000).');
+  if (!ap) throw badRequest('Chart of accounts is missing Trade payables (2000). Add it with Finance › Chart of accounts › Standard accounts.');
   const bank = await resolveMoneyAccount(pay.bankAccount, { session, purpose: 'the payment was made from' });
 
   const je = await postJournal({

@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { Router } from 'express';
 import dayjs from 'dayjs';
 import { crudRouter } from '../crudFactory.js';
@@ -15,10 +16,26 @@ import { recordAudit } from '../../services/audit.js';
 
 const router = Router();
 
+/* Standard chart of accounts: what is missing (read), and creating it (admin / accounts approver). Insert-only. */
+router.get('/chart-setup', authenticate, requirePermission('accounts.read'), asyncHandler(async (req, res) => {
+  ok(res, await (await import('../../services/chartSetup.js')).planChart());
+}));
+router.post('/chart-setup', authenticate, requirePermission('admin.update', 'accounts.approve'), asyncHandler(async (req, res) => {
+  ok(res, await (await import('../../services/chartSetup.js')).applyChart({ actor: req.user, fixBanks: req.body?.fixBanks === true }));
+}));
+
+const chartGuard = async () => (await import('../../services/chartSetup.js')).assertAccountChange;
 router.use('/accounts', crudRouter({
   model: Account, module: 'accounts', entityType: 'Account',
   searchable: ['code', 'name'], filters: ['type', 'isGroup', 'isBank', 'parent'],
-  populate: [{ path: 'parent', select: 'code name' }]
+  populate: [{ path: 'parent', select: 'code name' }],
+  /* Bank / cash accounts sit on the balance sheet; an account with postings keeps its code and type, and is not deleted. */
+  beforeCreate: async (payload) => (await chartGuard())({ after: payload }),
+  beforeUpdate: async (doc, body) => (await chartGuard())({ before: doc.toObject(), after: body }),
+  beforeDelete: async (doc) => {
+    const used = await mongoose.models.JournalEntry.countDocuments({ 'lines.account': doc._id }).setOptions({ skipPlantScope: true });
+    if (used) throw conflict(`${doc.code} ${doc.name} has ${used} journal posting(s) — it cannot be deleted.`);
+  }
 }));
 
 router.use('/cost-centers', crudRouter({

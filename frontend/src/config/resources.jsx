@@ -6,6 +6,7 @@ import {
 } from "../components/primitives.jsx";
 import ItemCell from "../components/ItemCell.jsx";
 import BulkTaxButton from "../components/BulkTaxButton.jsx";
+import StandardChartButton from "../components/StandardChartButton.jsx";
 import ItemRecordSummary from "../components/ItemRecordSummary.jsx";
 
 /**
@@ -867,9 +868,13 @@ export const RESOURCES = {
     eyebrow: "Finance",
     url: "/accounts/accounts",
     module: "accounts",
+    /* Missing standard codes (1200, 1300, 2000, 4000 …) are created here; existing accounts are left as they are. */
+    headerExtra: ({ reload, can }) => <StandardChartButton onDone={reload} canApply={can("admin.update", "accounts.approve")} />,
+    /* Click an account to correct it; the server refuses a new type or code once it has postings. */
+    editable: true,
     columns: [
       { key: "code", header: "Code", mono: true },
-      { key: "name", header: "Account" },
+      { key: "name", header: "Account", render: (r) => <>{r.name}{r.isBank ? <span className="muted cr-small"> · cash / bank</span> : null}</> },
       { ...status("type"), header: "Type" },
       { key: "parent.name", header: "Parent" },
       { ...money("currentBalance"), header: "Balance" },
@@ -891,7 +896,7 @@ export const RESOURCES = {
         options: ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"],
         required: true,
       },
-      { name: "isBank", label: "Cash or bank account (shows in Receipts and Supplier payments)", type: "boolean" },
+      { name: "isBank", label: "Cash or bank account (shows in Receipts and Supplier payments)", type: "boolean", hint: "A bank or cash account is an ASSET (a cash-credit / overdraft account may be a LIABILITY)." },
       { name: "openingBalance", label: "Opening balance", type: "number" },
     ],
   },

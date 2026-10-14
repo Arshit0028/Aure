@@ -55,7 +55,7 @@ export async function moneyAccounts() {
 async function receivableAccount(session = null) {
   const all = await M('Account').find({ isActive: { $ne: false } }).select('code name type').session(session).lean();
   const a = all.find((x) => String(x.code) === '1200') || all.find((x) => x.type === 'ASSET' && /receivable|debtor/i.test(x.name || ''));
-  if (!a) throw E(400, 'The chart of accounts has no Accounts receivable (1200). Add it under Finance › Chart of accounts.', 'NO_RECEIVABLE');
+  if (!a) throw E(400, 'The chart of accounts has no Trade receivables (1200). Add it with Finance › Chart of accounts › Standard accounts.', 'NO_RECEIVABLE');
   return a;
 }
 

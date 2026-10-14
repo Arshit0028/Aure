@@ -19,7 +19,8 @@
     "check:gstin": "node src/seed/checkGstins.js",
     "check:fg": "node src/seed/checkFgStock.js",
     "reconcile:fg-output": "node src/seed/reconcileFgOutput.js",
-    "setup:procurement": "node src/seed/setupProcurement.js"
+    "setup:procurement": "node src/seed/setupProcurement.js",
+    "setup:chart": "node src/seed/setupChartOfAccounts.js"
   },
   "dependencies": {
     "argon2": "^0.41.1",

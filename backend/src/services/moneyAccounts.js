@@ -22,7 +22,9 @@ export const MONEY_FILTER = {
   isActive: { $ne: false },
   isGroup: { $ne: true },
   $or: [
-    { isBank: true },
+    /* Ticked, and on the balance sheet: an ASSET, or a LIABILITY for a cash-credit / overdraft account.
+       An account ticked but typed INCOME is left out — Finance › Chart of accounts › Standard accounts retypes it. */
+    { isBank: true, type: { $in: ['ASSET', 'LIABILITY'] } },
     { type: 'ASSET', name: /bank|cash|current a\/c|savings/i },
     { type: 'ASSET', code: { $in: ['1000', '1010', '1020', '1100', '1110', '1120'] } },
   ],
