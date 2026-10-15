@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { BarChart3, Download, Play, Search, ShieldCheck, AlertTriangle, CheckCircle2, ArrowUpDown } from "lucide-react";
 import { api } from "../api/client.js";
 import { useResource } from "../api/hooks.js";
+import { usePlantAccess } from "../components/PlantSwitcher.jsx";
 import "../styles/reports.css";
 
 /**
@@ -28,12 +29,64 @@ const LEGACY = [
   { key: "qc-rejection", label: "QC rejection", group: "Quality", dated: true },
   { key: "downtime-analysis", label: "Downtime analysis", group: "Maintenance", dated: true },
   { key: "machine-utilisation", label: "Machine utilisation", group: "Maintenance", dated: true },
-  { key: "trial-balance", label: "Trial balance", group: "Accounts", url: "/accounts/trial-balance" },
-  { key: "profit-and-loss", label: "Profit and loss", group: "Accounts", url: "/accounts/profit-and-loss", dated: true },
-  { key: "balance-sheet", label: "Balance sheet", group: "Accounts", url: "/accounts/balance-sheet" },
-  { key: "receivable-aging", label: "Receivable ageing", group: "Accounts", url: "/accounts/receivable-aging" },
-  { key: "payable-aging", label: "Payable ageing", group: "Accounts", url: "/accounts/payable-aging" },
+  { key: "trial-balance", label: "Trial balance", group: "Accounts", url: "/accounts/reports/trial-balance", shape: "tb", basis: "Every posted journal entry to date, by account." },
+  { key: "profit-and-loss", label: "Profit and loss", group: "Accounts", url: "/accounts/reports/profit-and-loss", dated: true, shape: "pl", basis: "Income and expense accounts, posted journal entries in the period." },
+  { key: "balance-sheet", label: "Balance sheet", group: "Accounts", url: "/accounts/reports/balance-sheet", shape: "bs", basis: "As on today, from posted journal entries. Profit to date is shown as retained earnings." },
+  { key: "receivable-aging", label: "Receivable ageing", group: "Accounts", url: "/accounts/reports/receivable-aging", shape: "aging", party: "Customer", basis: "Posted invoices still open, by due date, less money received and not yet applied; tied to ledger account 1200." },
+  { key: "payable-aging", label: "Payable ageing", group: "Accounts", url: "/accounts/reports/payable-aging", shape: "aging", party: "Supplier", basis: "Posted vendor bills still open, by due date, less payments not yet applied; tied to ledger account 2000." },
 ].map((r) => ({ ...r, legacy: true }));
+
+/* Accounts reports: the API's figures laid out as one table, with the checks as notes. */
+const rupees = (v) => `${Number(v) < 0 ? "−" : ""}₹${nf(2).format(Math.abs(Number(v) || 0))}`;
+const col = (key, label, type = "text") => ({ key, label, type });
+const BUCKET_LABEL = { current: "Not yet due", d30: "1–30 days", d60: "31–60 days", d90: "61–90 days", d90plus: "Over 90 days" };
+const SHAPES = {
+  tb: (d) => ({
+    columns: [col("code", "Code"), col("name", "Account"), col("type", "Type"), col("debit", "Debit", "money"), col("credit", "Credit", "money")],
+    rows: (d.rows || []).map((r) => ({ code: r.code, name: r.name, type: r.type, debit: r.debit, credit: r.credit })),
+    totals: { debit: d.totals?.debit, credit: d.totals?.credit },
+    warnings: [d.balanced ? { level: "ok", message: "The ledger is in balance." } : { level: "warn", message: "The ledger is out of balance — investigate before closing the period." }],
+  }),
+  pl: (d) => ({
+    columns: [col("section", "Section"), col("code", "Code"), col("name", "Account"), col("amount", "Amount", "money")],
+    rows: [...(d.income || []).map((r) => ({ section: "Income", code: r.code, name: r.name, amount: r.amount })), ...(d.expense || []).map((r) => ({ section: "Expense", code: r.code, name: r.name, amount: r.amount }))],
+    totals: {},
+    warnings: [{ level: d.netProfit >= 0 ? "ok" : "warn", message: `Income ${rupees(d.totalIncome)} − expense ${rupees(d.totalExpense)} = net ${d.netProfit >= 0 ? "profit" : "loss"} ${rupees(Math.abs(d.netProfit || 0))}.` }],
+  }),
+  bs: (d) => ({
+    columns: [col("section", "Section"), col("code", "Code"), col("name", "Account"), col("amount", "Amount", "money")],
+    rows: [
+      ...(d.assets || []).map((r) => ({ section: "Assets", code: r.code, name: r.name, amount: r.amount })),
+      ...(d.liabilities || []).map((r) => ({ section: "Liabilities", code: r.code, name: r.name, amount: r.amount })),
+      ...(d.equity || []).map((r) => ({ section: "Equity", code: r.code, name: r.name, amount: r.amount })),
+      { section: "Equity", code: "", name: "Profit to date (retained earnings)", amount: d.retainedEarnings },
+    ],
+    totals: {},
+    warnings: [d.balanced
+      ? { level: "ok", message: `Assets ${rupees(d.totalAssets)} = liabilities and equity ${rupees(d.totalLiabilitiesAndEquity)}.` }
+      : { level: "warn", message: `Assets ${rupees(d.totalAssets)} do not equal liabilities and equity ${rupees(d.totalLiabilitiesAndEquity)}.` }],
+  }),
+  aging: (d, r) => {
+    const rows = [
+      ...(d.rows || []).map((x) => ({ document: x.number, party: x.party?.name || "", date: x.date, dueDate: x.dueDate, daysOverdue: x.daysOverdue, bucket: BUCKET_LABEL[x.bucket] || x.bucket, outstanding: x.outstanding })),
+      ...(d.advances?.rows || []).map((x) => ({ document: x.number, party: x.party?.name || "", date: x.date, dueDate: null, daysOverdue: null, bucket: x.salesOrderNumber ? `Advance · ${x.salesOrderNumber}` : "Not yet applied", outstanding: -x.unapplied })),
+    ];
+    const buckets = Object.entries(BUCKET_LABEL).map(([k, l]) => `${l} ${rupees(d.buckets?.[k])}`).join(" · ");
+    return {
+      columns: [col("document", "Document"), col("party", r.party), col("date", "Date", "date"), col("dueDate", "Due", "date"), col("daysOverdue", "Days overdue", "int"), col("bucket", "Bucket"), col("outstanding", "Outstanding", "money")],
+      rows,
+      totals: { outstanding: d.net ?? d.total },
+      warnings: [
+        { level: "ok", message: buckets },
+        d.ledger
+          ? (d.difference
+            ? { level: "warn", message: `Ledger ${d.ledger.code} ${d.ledger.name} shows ${rupees(d.ledger.balance)}; these documents explain ${rupees(d.net)}. ${rupees(d.difference)} comes from elsewhere (opening balance or a manual journal).` }
+            : { level: "ok", message: `Ties to ledger ${d.ledger.code} ${d.ledger.name}: ${rupees(d.ledger.balance)}.` })
+          : { level: "warn", message: "The control account is not in the chart yet (Finance › Chart of accounts › Standard accounts)." },
+      ],
+    };
+  },
+};
 
 import { unwrap } from "../api/client.js";
 const errText = (e) => e?.response?.data?.error?.message || e?.message || "The report could not be produced.";
@@ -89,8 +142,8 @@ function saveBlob(blob, name) {
 
 export default function Reports() {
   const { data: cat } = useResource("/report-center/catalogue");
-  const { data: plantsData } = useResource("/admin/plants", { limit: 50 });
-  const plants = Array.isArray(plantsData) ? plantsData : [];
+  /* The plants this person may see (Setup › Access) — /admin/plants is for administrators only. */
+  const plants = usePlantAccess()?.plants || [];
   const catalogue = useMemo(() => [...(cat?.reports || []), ...LEGACY], [cat]);
   const presets = cat?.presets || [];
 
@@ -119,6 +172,12 @@ export default function Reports() {
         setResult({ ...unwrap(await api.get(`/report-center/${active.key}`, { params: params() })), legacy: false });
       } else {
         const body = unwrap(await api.get(active.url || `/reports/${active.key}`, { params: params() }));
+        if (active.shape) {
+          const shaped = SHAPES[active.shape](body || {}, active);
+          setResult({ legacy: true, report: { label: active.label, basis: active.basis }, ...shaped,
+            meta: { rowCount: shaped.rows.length, from: active.dated ? range?.from : null, to: active.dated ? range?.to : null } });
+          return;
+        }
         const list = Array.isArray(body) ? body : Array.isArray(body?.rows) ? body.rows : Array.isArray(body?.lines) ? body.lines : Array.isArray(body?.open) ? body.open
           : body && typeof body === "object" ? Object.entries(body).filter(([, v]) => typeof v !== "object" || v == null).map(([k, v]) => ({ item: label(k), value: v })) : [];
         const rows = list.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, flatten(v)])));
