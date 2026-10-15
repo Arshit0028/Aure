@@ -5,6 +5,7 @@
  */
 import { plantContext, scopedModels } from "./tenancy/plantScope.js";
 import express from "express";
+import mongoose from "mongoose";
 import helmet from "helmet";
 import compression from "compression";
 import cors from "cors";
@@ -51,6 +52,26 @@ import { localFiles } from "./modules/files/routes.js";
  * than inferred.
  */
 const isMailConfigured = () => Boolean(process.env.SMTP_HOST);
+
+/* One round trip to the database. A server far from its database pays this on every query, so it
+   is shown on /health rather than guessed at. Bounded, so a slow database never holds up the check. */
+async function databaseRoundTrip() {
+  const conn = mongoose.connection;
+  if (conn.readyState !== 1) return { state: "disconnected", pingMs: null };
+  const t0 = performance.now();
+  let timer;
+  try {
+    await Promise.race([
+      conn.db.admin().ping(),
+      new Promise((_, fail) => { timer = setTimeout(() => fail(new Error("timeout")), 2000); }),
+    ]);
+    return { state: "connected", pingMs: Math.round(performance.now() - t0) };
+  } catch {
+    return { state: "not answering", pingMs: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /* Request ids arrive from outside; accept only something that looks like one,
    so a client cannot inject newlines or a megabyte of text into every log line. */
@@ -168,11 +189,12 @@ export function createApp() {
      /api/files/local/…; same hardened, read-only static handler. Cloudinary files never come here. */
   app.use("/files/local", localFiles);
 
-  app.get("/health", (req, res) =>
+  app.get("/health", async (req, res) =>
     res.json({
       data: {
         status: "ok",
         uptime: Math.round(process.uptime()),
+        database: await databaseRoundTrip(),
         integrations: {
           cloudinary: isCloudinaryConfigured()
             ? "configured"

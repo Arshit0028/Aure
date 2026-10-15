@@ -325,7 +325,9 @@ member; Hobby is non-commercial only).
 1. **Render.** Same service with three changes:
    - delete `WEB_DIST_DIR`
    - set `buildCommand: cd backend && npm ci --omit=dev`
-   - set `TRUST_PROXY=2`
+   - leave `TRUST_PROXY` at `1`. With `2` the server would believe the address in a header
+     that anyone calling the Render address directly can write, and the sign-in limits
+     could be dodged. The price: the audit log shows Vercel's address, not the person's.
    Give it the domain `api.yourcompany.com`, and set `CLIENT_ORIGIN=https://erp.yourcompany.com`.
 2. **Vercel.** Import the repository with root directory `frontend`.
    - `frontend/vercel.json` forwards `/api` to the API. **Replace `api.yourcompany.com`
@@ -334,9 +336,30 @@ member; Hobby is non-commercial only).
      updates, so they go straight to the API.
 3. Check before go-live:
    - Upload a 10 MB drawing (it passes through Vercel's proxy).
-   - Sign in from two different networks and look in the audit log: each sign-in must
-     show the real public IP, not a Vercel address. If it shows a Vercel address, adjust
-     `TRUST_PROXY`.
+   - Open `https://<render address>/health`: `database.state` must say `connected`.
+
+### Slow? Check these, in this order
+
+1. **Render's Free instance.** It has a tenth of a CPU, and it goes to sleep after 15 minutes
+   without visitors. The first person after that waits about a minute. Every screen is slow on
+   it, whatever the code does. Use **Starter** (0.5 CPU) at the least, or **Standard**
+   (1 CPU, 2 GB) for a whole plant with PDFs and Excel imports.
+2. **Distance to the database.** Open `https://<render address>/health` a few times and read
+   `database.pingMs`. Every screen asks the database several times, so this delay counts
+   many times over.
+   - Under 5 ms: same region, good.
+   - 50–70 ms: Render Singapore with Atlas in Mumbai; acceptable.
+   - Over 150 ms: different continents (e.g. Render's default Oregon); every screen pays it
+     several times over.
+
+   A Render service cannot change region after it is created. Make a new one in
+   **Singapore** (the closest Render region to India) and point Vercel's rewrites at it.
+3. **Live updates.** Without `VITE_REALTIME_URL` they fall back to repeated requests through
+   Vercel. Set it on Vercel to the Render address, and redeploy the web app (it is read at
+   build time). `CLIENT_ORIGIN` on Render must include the Vercel address.
+4. **Release.** The speed work (per-person limits, cached sign-in checks, parallel dashboard
+   figures, steady screens) is only live once this branch is merged and both sides are
+   redeployed.
 
 ---
 
