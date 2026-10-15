@@ -1,8 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://YOUR-SERVICE.onrender.com/api/:path*" },
-    { "source": "/socket.io/:path*", "destination": "https://YOUR-SERVICE.onrender.com/socket.io/:path*" },
+    { "source": "/api/:path*", "destination": "https://erp-qhwk.onrender.com/api/:path*" },
+    { "source": "/socket.io/:path*", "destination": "https://erp-qhwk.onrender.com/socket.io/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "headers": [
