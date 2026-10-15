@@ -33,7 +33,8 @@ function hardenStoredFile(res, filePath) {
 const router = Router();
 
 // Serves the local fallback driver's files. Cloudinary URLs bypass this entirely.
-router.use('/local', express.static(LOCAL_UPLOAD_DIR, { index: false, dotfiles: 'deny', setHeaders: hardenStoredFile }));
+export const localFiles = express.static(LOCAL_UPLOAD_DIR, { index: false, dotfiles: 'deny', setHeaders: hardenStoredFile });
+router.use('/local', localFiles);
 
 router.use(authenticate);
 

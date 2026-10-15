@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { KeyRound, UserRound, CheckCircle2, LogOut, ArrowLeft } from "lucide-react";
 import { api, setTokens } from "../api/client.js";
 import { useAuth } from "../context/AuthContext.jsx";
@@ -225,10 +225,12 @@ export function FirstSignIn({ step }) {
 
 /** /my-details — the same form later on (contact details after HR has verified). */
 export default function MyDetailsPage() {
+  /* Back to where they came from (My profile), else home. */
+  const backTo = useLocation().state?.from === "/profile" ? "/profile" : "/";
   return (
     <div className="min-h-dvh surface-2 px-4 py-8 sm:py-12">
       <div className="mx-auto w-full max-w-[760px]">
-        <Link to="/" className="mb-3 inline-flex items-center gap-1.5 text-[13px] text-secondary hover:text-iris-700"><ArrowLeft className="size-4" /> Back</Link>
+        <Link to={backTo} className="mb-3 inline-flex items-center gap-1.5 text-[13px] text-secondary hover:text-iris-700"><ArrowLeft className="size-4" /> Back</Link>
         <h1 className="mb-5 text-[22px] text-primary">My details</h1>
         <MyDetailsForm standalone />
       </div>

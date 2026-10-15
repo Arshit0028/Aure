@@ -42,6 +42,8 @@ const userSchema = makeSchema({
   department: { type: Schema.Types.ObjectId, ref: 'Department' },
   plants: [{ type: Schema.Types.ObjectId, ref: 'Plant' }],
   avatar: { type: Schema.Types.ObjectId, ref: 'FileAsset' },
+  /* The photo's address, kept beside it so the menu can show it without a lookup (My profile). */
+  avatarUrl: String,
   lastLoginAt: Date,
   refreshTokenHash: { type: String, select: false },
   mustChangePassword: { type: Boolean, default: false },

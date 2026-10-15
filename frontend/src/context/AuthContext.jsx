@@ -117,6 +117,8 @@ export function AuthProvider({ children }) {
       loading,
       signIn,
       signOut,
+      /** Patch the signed-in person's own fields after a change on My profile (e.g. the photo). */
+      updateUser: (patch) => setUser((u) => (u ? { ...u, ...patch } : u)),
       /** Any-of, matching the server's `guard()`. */
       can: (...needed) => needed.some(holds),
       /** All-of, matching the server's `guardAll()`. */

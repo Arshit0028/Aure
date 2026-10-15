@@ -40,6 +40,7 @@ import { productMediaRouter, mediaFileRouter } from "./modules/productMedia/rout
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
 import { isCloudinaryConfigured, isOpenAIConfigured, isAnthropicConfigured } from "./config/env.js";
 import { installWebApp } from "./web/serveWebApp.js";
+import { localFiles } from "./modules/files/routes.js";
 
 /**
  * Notifications degrade the same way uploads and AI do: without SMTP_HOST the
@@ -144,6 +145,10 @@ export function createApp() {
       },
     }),
   );
+
+  /* Local-driver files are stored as /files/local/… — the address they are linked by — as well as
+     /api/files/local/…; same hardened, read-only static handler. Cloudinary files never come here. */
+  app.use("/files/local", localFiles);
 
   app.get("/health", (req, res) =>
     res.json({

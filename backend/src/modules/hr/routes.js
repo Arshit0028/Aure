@@ -35,18 +35,17 @@ export function createHrRouter({ authenticate, requirePermission, service = hr }
   const can = (...p) => requirePermission(...p);
   r.use(authenticate);
 
-  /* self-service: no HR permission needed — only one's own record */
+  /* Self-service: the only record written is the signed-in person's own (decided by identity, not permission). */
+  const self = (req, res, next) => { req.authz = { decided: true, rule: 'self' }; next(); };
   r.get('/me', run(async (req, res) => send(res, await service.me(req.user))));
-  r.post('/me/leave', json, run(async (req, res) => {
+  r.post('/me/leave', self, json, run(async (req, res) => {
     const mine = await service.me(req.user);
     if (!mine.employee) throw Object.assign(new Error('Your login is not linked to an employee record. Ask HR.'), { status: 409, expose: true });
     send(res, await service.applyLeave({ ...req.body, employee: mine.employee._id }, req.user), 201);
   }));
-  r.post('/me/leave/:id/cancel', json, run(async (req, res) => send(res, await service.cancelLeave({ id: req.params.id, reason: req.body?.reason }, req.user))));
+  r.post('/me/leave/:id/cancel', self, json, run(async (req, res) => send(res, await service.cancelLeave({ id: req.params.id, reason: req.body?.reason }, req.user))));
   r.get('/me/onboarding', run(async (req, res) => send(res, await joining.myStatus(req.user))));
   r.get('/me/profile', run(async (req, res) => send(res, await joining.myProfile(req.user))));
-  /* Self-service: the only record written is the signed-in person's own (decided by identity, not permission). */
-  const self = (req, res, next) => { req.authz = { decided: true, rule: 'self' }; next(); };
   r.put('/me/profile', self, json, run(async (req, res) => send(res, await joining.saveMyProfile({ actor: req.user, body: req.body || {} }))));
   r.post('/me/profile/submit', self, json, run(async (req, res) => send(res, await joining.saveMyProfile({ actor: req.user, body: req.body || {}, submit: true }))));
   r.get('/leave-types', run(async (req, res) => send(res, await service.leaveTypes())));
