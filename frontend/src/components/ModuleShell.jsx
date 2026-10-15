@@ -1,9 +1,10 @@
 import UserAvatar from "./UserAvatar.jsx";
-import { useEffect, useMemo, useState } from "react";
+import { PageSwap } from "./motion.jsx";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
 import PlantSwitcher from "./PlantSwitcher.jsx";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Search,
   Menu,
@@ -536,7 +537,6 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
   const [cmdOpen, setCmdOpen] = useState(false);
   const { theme, toggle } = useTheme();
   const location = useLocation();
-  const reduceMotion = useReducedMotion();
 
   /**
    * Permission filter.
@@ -682,15 +682,11 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
               home={visible[0]?.home || "/"}
             />
           ) : (
-            /* A soft fade-and-rise on every page change (none when the OS asks for reduced motion). */
-            <motion.div
-              key={location.pathname}
-              initial={reduceMotion ? false : { opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            >
-              {children ?? <Outlet />}
-            </motion.div>
+            /* Only the content area changes on a click: the rail, header and bell stay put. A
+               screen whose code is still arriving shows a placeholder here, never a blank shell. */
+            <Suspense fallback={<ContentSkeleton />}>
+              <PageSwap>{children ?? <Outlet />}</PageSwap>
+            </Suspense>
           )}
         </main>
       </div>
@@ -705,3 +701,16 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
 }
 
 export { ModuleShell };
+
+
+/* The content-area placeholder while a screen's code arrives (header bar + a few rows). */
+function ContentSkeleton() {
+  return (
+    <div className="p-6" aria-busy="true" aria-label="Loading">
+      <div className="mb-5 h-7 w-56 animate-pulse rounded-lg bg-[var(--surface-2)]" />
+      <div className="grid gap-3">
+        {[0, 1, 2, 3, 4].map((i) => <div key={i} className="h-11 animate-pulse rounded-xl bg-[var(--surface-2)]" />)}
+      </div>
+    </div>
+  );
+}

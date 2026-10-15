@@ -1,4 +1,10 @@
 import { lazy, Suspense, Component, useEffect, useState } from "react";
+import { MotionRoot } from "./components/motion.jsx";
+
+/* Every screen's code is fetched once, quietly, after sign-in (see PreloadScreens), so opening a
+   screen for the first time does not wait on the network. */
+const screenLoaders = [];
+const lazyPage = (loader) => { screenLoaders.push(loader); return lazy(loader); };
 import {
   BrowserRouter,
   Routes,
@@ -6,7 +12,6 @@ import {
   Navigate,
   useLocation,
 } from "react-router-dom";
-import { AnimatePresence } from "framer-motion";
 import { AuthProvider, useAuth } from "./context/AuthContext.jsx";
 import { ToastProvider, Skeleton } from "./components/ui.jsx";
 /* The shell is now two-level: a module rail plus that module's own sidebar.
@@ -39,7 +44,7 @@ import {
 import { Journals, FinancialReports } from "./pages/FinanceScreens.jsx";
 import Reports from "./pages/Reports.jsx";
 import Copilot from "./pages/Copilot.jsx";
-const MyProfile = lazy(() => import("./pages/MyProfile.jsx"));
+const MyProfile = lazyPage(() => import("./pages/MyProfile.jsx"));
 import Notifications from "./pages/Notifications.jsx";
 import PlantSetup from "./pages/PlantSetup.jsx";
 import AccessControl from "./pages/admin/AccessControl.jsx";
@@ -61,28 +66,28 @@ import { api } from "./api/client.js";
    those paths would be talking to an API whose response envelope it does not
    understand.
    -------------------------------------------------------------------------- */
-const SalesDashboard = lazy(() => import("./pages/sales/SalesDashboard.jsx"));
-const LeadList = lazy(() => import("./pages/sales/LeadList.jsx"));
-const Lead360 = lazy(() => import("./pages/sales/Lead360.jsx"));
-const QuotationList = lazy(() => import("./pages/sales/QuotationList.jsx"));
-const QuotationDetail = lazy(() => import("./pages/sales/QuotationDetail.jsx"));
-const QuotationForm = lazy(() => import("./pages/sales/QuotationForm.jsx"));
-const LeadForm = lazy(() => import("./pages/sales/LeadForm.jsx"));
-const FollowUpList = lazy(() => import("./pages/sales/FollowUpList.jsx"));
-const ProformaForm = lazy(() => import("./pages/sales/ProformaForm.jsx"));
-const OrderForm = lazy(() => import("./pages/sales/OrderForm.jsx"));
-const HandoffDetail = lazy(() => import("./pages/sales/HandoffDetail.jsx"));
-const ProformaList = lazy(() => import("./pages/sales/ProformaList.jsx"));
-const ProformaDetail = lazy(() => import("./pages/sales/ProformaDetail.jsx"));
-const SalesOrderList = lazy(() => import("./pages/sales/SalesOrderList.jsx"));
-const SalesOrderDetail = lazy(
+const SalesDashboard = lazyPage(() => import("./pages/sales/SalesDashboard.jsx"));
+const LeadList = lazyPage(() => import("./pages/sales/LeadList.jsx"));
+const Lead360 = lazyPage(() => import("./pages/sales/Lead360.jsx"));
+const QuotationList = lazyPage(() => import("./pages/sales/QuotationList.jsx"));
+const QuotationDetail = lazyPage(() => import("./pages/sales/QuotationDetail.jsx"));
+const QuotationForm = lazyPage(() => import("./pages/sales/QuotationForm.jsx"));
+const LeadForm = lazyPage(() => import("./pages/sales/LeadForm.jsx"));
+const FollowUpList = lazyPage(() => import("./pages/sales/FollowUpList.jsx"));
+const ProformaForm = lazyPage(() => import("./pages/sales/ProformaForm.jsx"));
+const OrderForm = lazyPage(() => import("./pages/sales/OrderForm.jsx"));
+const HandoffDetail = lazyPage(() => import("./pages/sales/HandoffDetail.jsx"));
+const ProformaList = lazyPage(() => import("./pages/sales/ProformaList.jsx"));
+const ProformaDetail = lazyPage(() => import("./pages/sales/ProformaDetail.jsx"));
+const SalesOrderList = lazyPage(() => import("./pages/sales/SalesOrderList.jsx"));
+const SalesOrderDetail = lazyPage(
   () => import("./pages/sales/SalesOrderDetail.jsx"),
 );
-const HandoffBoard = lazy(() => import("./pages/sales/HandoffBoard.jsx"));
+const HandoffBoard = lazyPage(() => import("./pages/sales/HandoffBoard.jsx"));
 /* Tax invoices against sales orders — a real screen; the generic resource
    table pointed at an /api/sales/invoices route that never existed. */
-const SalesInvoices = lazy(() => import("./pages/finance/SalesInvoices.jsx"));
-const CustomerDecision = lazy(
+const SalesInvoices = lazyPage(() => import("./pages/finance/SalesInvoices.jsx"));
+const CustomerDecision = lazyPage(
   () => import("./pages/portal/CustomerDecision.jsx"),
 );
 
@@ -95,77 +100,77 @@ const CustomerDecision = lazy(
    lives; the existing production, inventory and purchase screens are unchanged
    and still own posting stock and money.
    -------------------------------------------------------------------------- */
-const WorkflowBoard = lazy(() => import("./pages/workflow/WorkflowBoard.jsx"));
-const WorkOrderEngineering = lazy(
+const WorkflowBoard = lazyPage(() => import("./pages/workflow/WorkflowBoard.jsx"));
+const WorkOrderEngineering = lazyPage(
   () => import("./pages/workflow/WorkOrderEngineering.jsx"),
 );
-const QualityQueue = lazy(() => import("./pages/quality/QualityQueue.jsx"));
-const InspectionDetail = lazy(
+const QualityQueue = lazyPage(() => import("./pages/quality/QualityQueue.jsx"));
+const InspectionDetail = lazyPage(
   () => import("./pages/quality/InspectionDetail.jsx"),
 );
-const PlantFlow = lazy(() => import("./pages/production/PlantFlow.jsx"));
-const BomRevisions = lazy(() => import("./pages/production/BomRevisions.jsx"));
-const CostSheet = lazy(() => import("./pages/production/CostSheet.jsx"));
-const ProductMaster = lazy(() => import("./pages/masters/ProductMaster.jsx"));
-const CostingRequests = lazy(() => import("./pages/costing/CostingRequests.jsx"));
-const WoCosting = lazy(() => import("./pages/costing/WoCosting.jsx"));
-const WoCostingDetail = lazy(() => import("./pages/costing/WoCosting.jsx").then((m) => ({ default: m.WoCostingDetail })));
-const CostingRequestDetail = lazy(() => import("./pages/costing/CostingRequestDetail.jsx"));
-const BomEditor = lazy(() => import("./pages/production/BomEditor.jsx"));
-const Profitability = lazy(() => import("./pages/accounts/Profitability.jsx"));
+const PlantFlow = lazyPage(() => import("./pages/production/PlantFlow.jsx"));
+const BomRevisions = lazyPage(() => import("./pages/production/BomRevisions.jsx"));
+const CostSheet = lazyPage(() => import("./pages/production/CostSheet.jsx"));
+const ProductMaster = lazyPage(() => import("./pages/masters/ProductMaster.jsx"));
+const CostingRequests = lazyPage(() => import("./pages/costing/CostingRequests.jsx"));
+const WoCosting = lazyPage(() => import("./pages/costing/WoCosting.jsx"));
+const WoCostingDetail = lazyPage(() => import("./pages/costing/WoCosting.jsx").then((m) => ({ default: m.WoCostingDetail })));
+const CostingRequestDetail = lazyPage(() => import("./pages/costing/CostingRequestDetail.jsx"));
+const BomEditor = lazyPage(() => import("./pages/production/BomEditor.jsx"));
+const Profitability = lazyPage(() => import("./pages/accounts/Profitability.jsx"));
 /* HR workspace — its own shell, outside the ERP modules. */
-const HrShell = lazy(() => import("./pages/hr/HrShell.jsx"));
-const HrDashboard = lazy(() => import("./pages/hr/HrShell.jsx").then((m) => ({ default: m.HrDashboard })));
-const HrEmployees = lazy(() => import("./pages/hr/HrPeople.jsx").then((m) => ({ default: m.HrEmployees })));
-const HrEmployee = lazy(() => import("./pages/hr/HrPeople.jsx").then((m) => ({ default: m.HrEmployee })));
-const HrAttendance = lazy(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrAttendance })));
-const HrLeave = lazy(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrLeave })));
-const HrHolidays = lazy(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrHolidays })));
-const HrSettings = lazy(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrSettings })));
-const HrMe = lazy(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrMe })));
-const HrAccess = lazy(() => import("./pages/hr/HrAccess.jsx"));
-const HrJoining = lazy(() => import("./pages/hr/HrJoining.jsx"));
-const RecordVisibility = lazy(() => import("./pages/admin/RecordVisibility.jsx"));
-const DivisionAccess = lazy(() => import("./pages/admin/DivisionAccess.jsx"));
-const ReceiptForm = lazy(() => import("./pages/finance/ReceiptForm.jsx"));
-const CostAnalysis = lazy(() => import("./pages/costing/CostAnalysis.jsx"));
-const GateShell = lazy(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateShell })));
-const GateToday = lazy(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateToday })));
-const GateInward = lazy(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateInward })));
-const GateOutward = lazy(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateOutward })));
-const ProductDetail = lazy(() => import("./pages/masters/ProductDetail.jsx"));
-const FinishedGoodsRelease = lazy(
+const HrShell = lazyPage(() => import("./pages/hr/HrShell.jsx"));
+const HrDashboard = lazyPage(() => import("./pages/hr/HrShell.jsx").then((m) => ({ default: m.HrDashboard })));
+const HrEmployees = lazyPage(() => import("./pages/hr/HrPeople.jsx").then((m) => ({ default: m.HrEmployees })));
+const HrEmployee = lazyPage(() => import("./pages/hr/HrPeople.jsx").then((m) => ({ default: m.HrEmployee })));
+const HrAttendance = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrAttendance })));
+const HrLeave = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrLeave })));
+const HrHolidays = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrHolidays })));
+const HrSettings = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrSettings })));
+const HrMe = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrMe })));
+const HrAccess = lazyPage(() => import("./pages/hr/HrAccess.jsx"));
+const HrJoining = lazyPage(() => import("./pages/hr/HrJoining.jsx"));
+const RecordVisibility = lazyPage(() => import("./pages/admin/RecordVisibility.jsx"));
+const DivisionAccess = lazyPage(() => import("./pages/admin/DivisionAccess.jsx"));
+const ReceiptForm = lazyPage(() => import("./pages/finance/ReceiptForm.jsx"));
+const CostAnalysis = lazyPage(() => import("./pages/costing/CostAnalysis.jsx"));
+const GateShell = lazyPage(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateShell })));
+const GateToday = lazyPage(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateToday })));
+const GateInward = lazyPage(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateInward })));
+const GateOutward = lazyPage(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateOutward })));
+const ProductDetail = lazyPage(() => import("./pages/masters/ProductDetail.jsx"));
+const FinishedGoodsRelease = lazyPage(
   () => import("./pages/store/FinishedGoodsRelease.jsx"),
 );
-const StoreRequisitionDetail = lazy(() => import("./pages/store/StoreRequisitionDetail.jsx"));
-const WoCostingView = lazy(() => import("./pages/production/WoCostingView.jsx"));
-const DispatchDesk = lazy(() => import("./pages/dispatch/DispatchDesk.jsx"));
-const ShipmentDetail = lazy(() => import("./pages/dispatch/ShipmentDetail.jsx"));
-const Shortages = lazy(() => import("./pages/store/Shortages.jsx"));
-const StoreMaterialQueue = lazy(
+const StoreRequisitionDetail = lazyPage(() => import("./pages/store/StoreRequisitionDetail.jsx"));
+const WoCostingView = lazyPage(() => import("./pages/production/WoCostingView.jsx"));
+const DispatchDesk = lazyPage(() => import("./pages/dispatch/DispatchDesk.jsx"));
+const ShipmentDetail = lazyPage(() => import("./pages/dispatch/ShipmentDetail.jsx"));
+const Shortages = lazyPage(() => import("./pages/store/Shortages.jsx"));
+const StoreMaterialQueue = lazyPage(
   () => import("./pages/store/StoreMaterialQueue.jsx"),
 );
-const StockImportExport = lazy(
+const StockImportExport = lazyPage(
   () => import("./pages/store/StockImportExport.jsx"),
 );
-const StoreMaterialCheck = lazy(
+const StoreMaterialCheck = lazyPage(
   () => import("./pages/workflow/StoreMaterialCheck.jsx"),
 );
-const RequisitionList = lazy(
+const RequisitionList = lazyPage(
   () => import("./pages/workflow/RequisitionList.jsx"),
 );
-const RequisitionDetail = lazy(
+const RequisitionDetail = lazyPage(
   () => import("./pages/workflow/RequisitionDetail.jsx"),
 );
-const RfqList = lazy(() => import("./pages/workflow/RfqList.jsx"));
-const BomUpload = lazy(() => import("./pages/workflow/BomUpload.jsx"));
+const RfqList = lazyPage(() => import("./pages/workflow/RfqList.jsx"));
+const BomUpload = lazyPage(() => import("./pages/workflow/BomUpload.jsx"));
 /* The store's own screens. They sat under pages/workflow while they were being
    built, which was convenient and wrong — the workflow module is the
    cross-department chain, and these belong squarely to one desk. */
-const MroIssueList = lazy(() => import("./pages/store/MroIssueList.jsx"));
-const GatePassList = lazy(() => import("./pages/store/GatePassList.jsx"));
-const GateEntryList = lazy(() => import("./pages/store/GateEntryList.jsx"));
-const QuotationComparison = lazy(
+const MroIssueList = lazyPage(() => import("./pages/store/MroIssueList.jsx"));
+const GatePassList = lazyPage(() => import("./pages/store/GatePassList.jsx"));
+const GateEntryList = lazyPage(() => import("./pages/store/GateEntryList.jsx"));
+const QuotationComparison = lazyPage(
   () => import("./pages/workflow/QuotationComparison.jsx"),
 );
 
@@ -178,16 +183,16 @@ const QuotationComparison = lazy(
    the server whatever this screen shows — the route gate below only decides
    who sees the page.
    -------------------------------------------------------------------------- */
-const CompanyDocuments = lazy(() => import("./pages/admin/CompanyDocuments.jsx"));
-const MailCentre = lazy(() => import("./pages/admin/MailCentre.jsx"));
-const TermsTemplates = lazy(() => import("./pages/admin/TermsTemplates.jsx"));
-const PlantDocuments = lazy(() => import("./pages/admin/PlantDocuments.jsx"));
+const CompanyDocuments = lazyPage(() => import("./pages/admin/CompanyDocuments.jsx"));
+const MailCentre = lazyPage(() => import("./pages/admin/MailCentre.jsx"));
+const TermsTemplates = lazyPage(() => import("./pages/admin/TermsTemplates.jsx"));
+const PlantDocuments = lazyPage(() => import("./pages/admin/PlantDocuments.jsx"));
 /* Procure-to-pay: consolidated PO, GRN from gate entry, matched vendor bills, supplier payments, supplier 360. */
-const PoNew = lazy(() => import("./pages/purchase/PoNew.jsx"));
-const GrnFromGate = lazy(() => import("./pages/purchase/GrnFromGate.jsx"));
-const VendorBill = lazy(() => import("./pages/purchase/VendorBill.jsx"));
-const SupplierPayments = lazy(() => import("./pages/purchase/SupplierPayments.jsx"));
-const Supplier360 = lazy(() => import("./pages/purchase/Supplier360.jsx"));
+const PoNew = lazyPage(() => import("./pages/purchase/PoNew.jsx"));
+const GrnFromGate = lazyPage(() => import("./pages/purchase/GrnFromGate.jsx"));
+const VendorBill = lazyPage(() => import("./pages/purchase/VendorBill.jsx"));
+const SupplierPayments = lazyPage(() => import("./pages/purchase/SupplierPayments.jsx"));
+const Supplier360 = lazyPage(() => import("./pages/purchase/Supplier360.jsx"));
 
 
 /* -----------------------------------------------------------------------------
@@ -308,18 +313,19 @@ class RouteBoundary extends Component {
 const resource = (key) => <ResourcePage key={key} resourceKey={key} />;
 
 /* -----------------------------------------------------------------------------
-   Routes live in their own component because AnimatePresence needs useLocation,
-   which only works inside the Router. Keying <Routes> on the pathname is what
-   lets a screen finish its exit animation before the next one enters.
+   Routes are NOT keyed by the address: a key here rebuilt the whole shell — rail,
+   header, bell, plant picker — on every click, so they blinked and re-fetched.
+   The shells key only their content area by the address (a fresh screen per
+   address, with a short fade), and React Router v7 keeps the current screen on
+   view while the next one's code loads, so nothing flashes in between.
    -------------------------------------------------------------------------- */
 function AppRoutes() {
   const location = useLocation();
 
   return (
     <RouteBoundary pathname={location.pathname}>
-      <AnimatePresence mode="wait" initial={false}>
         <Suspense fallback={<BootSkeleton />}>
-          <Routes location={location} key={location.pathname}>
+          <Routes location={location}>
             <Route
               path="/login"
               element={
@@ -658,19 +664,39 @@ function AppRoutes() {
             </Route>
           </Routes>
         </Suspense>
-      </AnimatePresence>
     </RouteBoundary>
   );
+}
+
+/* After sign-in, when the browser is idle, fetch the other screens' code one by one (cached for good). */
+function PreloadScreens() {
+  const { user } = useAuth();
+  useEffect(() => {
+    if (!user || navigator.connection?.saveData) return undefined;
+    let i = 0;
+    let stop = false;
+    const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 300));
+    const next = () => {
+      if (stop || i >= screenLoaders.length) return;
+      screenLoaders[i++]().catch(() => {}).finally(() => idle(next));
+    };
+    const t = setTimeout(() => idle(next), 2500);
+    return () => { stop = true; clearTimeout(t); };
+  }, [user]);
+  return null;
 }
 
 export default function App() {
   return (
     <BrowserRouter>
-      <ToastProvider>
-        <AuthProvider>
-          <AppRoutes />
-        </AuthProvider>
-      </ToastProvider>
+      <MotionRoot>
+        <ToastProvider>
+          <AuthProvider>
+            <PreloadScreens />
+            <AppRoutes />
+          </AuthProvider>
+        </ToastProvider>
+      </MotionRoot>
     </BrowserRouter>
   );
 }

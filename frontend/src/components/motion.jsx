@@ -80,6 +80,26 @@ export function Page({ children, className = "page", ...rest }) {
   );
 }
 
+/**
+ * The content area of a shell: a fresh screen per address (its state never leaks
+ * into the next record), arriving with a short fade. Entrance only — nothing waits
+ * for the old screen to leave, so clicks feel instant. Reduced motion: no movement.
+ */
+export function PageSwap({ children }) {
+  const { pathname } = useLocation();
+  const reduce = useReducedMotion();
+  return (
+    <motion.div
+      key={pathname}
+      initial={reduce ? false : { opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+    >
+      {children}
+    </motion.div>
+  );
+}
+
 /** Drop-in for <Routes> children so the exit animation has time to run. */
 export function RouteFrame({ children }) {
   const location = useLocation();

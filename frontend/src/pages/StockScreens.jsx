@@ -9,7 +9,7 @@ import ItemCell from '../components/ItemCell.jsx';
 /** The stock ledger: every movement, immutable, with the balance it produced. */
 export function StockLedger() {
   const [query, setQuery] = useState({ page: 1, limit: 50 });
-  const { data, meta, loading, error, reload } = useResource('/inventory/ledger', query);
+  const { data, meta, loading, refreshing, error, reload } = useResource('/inventory/ledger', query);
   const { data: warehouses } = useResource('/masters/warehouses', { limit: 50 });
 
   const columns = [
@@ -45,6 +45,7 @@ export function StockLedger() {
         rows={data || []}
         meta={meta}
         loading={loading}
+        refreshing={refreshing}
         error={error}
         query={query}
         onQueryChange={setQuery}

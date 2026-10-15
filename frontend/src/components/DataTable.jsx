@@ -12,6 +12,7 @@ export function DataTable({
   rows = [],
   meta,
   loading,
+  refreshing = false,
   error,
   onRowClick,
   onQueryChange,
@@ -32,7 +33,9 @@ export function DataTable({
   };
 
   return (
-    <section className="panel">
+    <section className="panel" aria-busy={loading || refreshing}>
+      {/* A refresh, search or next page keeps the rows on screen; this slim bar says new ones are coming. */}
+      {refreshing && !loading && <div className="table-refresh" role="progressbar" aria-label="Updating" />}
       <div className="table-toolbar">
         {onQueryChange && (
           <form onSubmit={submitSearch} className="row" style={{ gap: 6 }}>

@@ -13,9 +13,12 @@ export function useResource(
     data: null,
     meta: null,
     loading: !skip,
+    refreshing: false,
     error: null,
   });
   const key = JSON.stringify(params || {});
+  /* What is on screen now — to tell a refresh of the same list from a different screen. */
+  const shown = useRef({ url: null, key: null });
   const mounted = useRef(true);
   /* Only the newest request may write to state. Without this, a slow page-1
      response that lands after page-2 overwrites the page you're looking at. */
@@ -35,16 +38,30 @@ export function useResource(
   const load = useCallback(async () => {
     if (skip || !url) return;
     const id = ++requestId.current;
-    setState((s) => ({ ...s, loading: true, error: null }));
+    /*
+     * No flashing: a reload, a new filter or the next page of the same list keeps what is on
+     * screen (`refreshing`) and swaps the figures when they arrive, instead of blanking to a
+     * skeleton first. A different address starts empty (`loading`), so one screen never draws
+     * another screen's data.
+     */
+    const sameUrl = shown.current.url === url;
+    const sameQuery = sameUrl && shown.current.key === key;
+    setState((s) => (sameUrl && s.data != null
+      ? { ...s, refreshing: true, error: null }
+      : { data: null, meta: null, loading: true, refreshing: false, error: null }));
     try {
       /* Unchanged behaviour: a failed load shows the usual error toast (get used to ignore this third argument). */
       const { data, meta } = await get(url, params);
       if (mounted.current && id === requestId.current) {
-        setState({ data, meta, loading: false, error: null });
+        shown.current = { url, key };
+        setState({ data, meta, loading: false, refreshing: false, error: null });
       }
     } catch (err) {
       if (mounted.current && id === requestId.current) {
-        setState({ data: null, meta: null, loading: false, error: err });
+        /* A failed reload of the same query keeps its rows; a failed new filter does not show the old filter's rows. */
+        setState((s) => (sameQuery && s.data != null
+          ? { ...s, loading: false, refreshing: false, error: err }
+          : { data: null, meta: null, loading: false, refreshing: false, error: err }));
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -60,7 +77,7 @@ export function useResource(
     const id = ++requestId.current;
     try {
       const { data, meta } = await get(url, params, { silent: true });
-      if (mounted.current && id === requestId.current) setState({ data, meta, loading: false, error: null });
+      if (mounted.current && id === requestId.current) { shown.current = { url, key }; setState({ data, meta, loading: false, refreshing: false, error: null }); }
     } catch { /* keep the current data */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, key, skip]);
