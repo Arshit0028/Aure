@@ -1291,3 +1291,71 @@ Each fix was reproduced on the local database first. The old code was re-run whe
 2. WO/2026/00015 → **Move to Rev R02**.
 3. Before hosting, run `npm run check:local-files`, then follow DEPLOYMENT.md.
 4. Put `ANTHROPIC_API_KEY` on the server only, and set a monthly spend limit.
+
+## 27. Financial reports not working; My profile with photo and leave (reported)
+
+### Financial reports
+- **Reports › Accounts gave "No route for GET /api/accounts/trial-balance".**
+  - **Cause:** the Reports page asked for `/api/accounts/<report>`, but the reports live at `/api/accounts/reports/<report>`. All five answered 404.
+  - **Fix:** each report now lays out as one table, with its check shown as a note:
+    - trial balance: ledger in balance
+    - profit and loss: income − expense = net profit
+    - balance sheet: assets = liabilities + equity
+    - ageing: buckets, and the tie-out to the ledger
+- **Finance › Financial reports: only Trial balance opened.** The other tabs showed "This screen failed to load — Cannot read properties of undefined (reading 'map')".
+  - **Cause:** switching tab drew the new report from the previous tab's data for one render, before the new data arrived.
+  - **Fix:** each tab now loads its own data. Dates show only where they apply:
+    - a period for trial balance and P&L
+    - an "as on" date for the balance sheet
+    - today for ageing
+- **Ageing now ties to the ledger.** Your trial balance shows 1200 Trade receivables in credit (₹1,91,600): money received with no posted invoice against it. Receivable ageing used to show only open invoices, so it said ₹0.
+  - It now also lists money received and not yet applied (advances, on account), and ties the net to account 1200. Payable ageing does the same for account 2000.
+  - Any gap the documents do not explain, such as an opening balance or a manual journal, is shown, not hidden.
+  - Locally both tie out exactly:
+    - receivables: open invoices ₹2,540 − not applied ₹12,374 = −₹9,834, the same as ledger 1200;
+    - payables: ₹34,156 − ₹1,400 = ₹32,756, the same as ledger 2000.
+- **Date filters** are whole India-time days, both ends included. The "to" day used to stop at 05:30 IST.
+- **Plant filter:** the Reports page's plant list used the admin-only plant list, which was refused (403) for everyone else. It now uses the plants the person may see.
+- **Checked in the browser** on both screens: every tab and report, with no page errors and no failed calls.
+- **Tests:** `test/finance/reports.test.js`, 3 tests:
+  - unapplied amounts ignore reversed allocations;
+  - the ledger tie-out and the gap;
+  - India-time day boundaries.
+
+### My profile (every login)
+- **Where:** Overview › **My profile**, or click your avatar at the bottom of the left rail.
+- **What it shows:**
+  - name, designation, department, employee code, plant, roles, joining date, reporting manager and last sign-in;
+  - mobile, e-mail, address, date of birth and emergency contact;
+  - PAN and bank account, masked.
+  - **Update my details** opens the existing My details form, with its existing rules: contact details only once HR has verified them.
+- **Profile photo:**
+  - Add, change or remove it.
+  - The browser crops the picture square and sends a 512 px JPEG.
+  - The server accepts JPG, PNG or WebP by the file's bytes, not its name, up to 2 MB. A renamed script or document is refused.
+  - The previous photo is deleted. The photo shows on the profile and in the rail.
+- **Leave:**
+  - **Balance:** each leave type for the leave year shows entitled (the yearly quota from the joining date), adjustments, taken, pending and left. Earned leave is highlighted; unpaid leave shows days taken.
+  - **Apply:** pick the type (the list shows days left), dates, half day and a reason.
+  - **My requests:** status, the approver's note, and Cancel while pending (or approved and not yet started).
+  - **Upcoming holidays** for your plant.
+- **No workflow change:** applying and cancelling use the existing HR self-service. The request reaches the reporting manager or HR as before, and the balance rules are HR's own.
+  - Verified: a half-day sick leave applied from My profile appeared in HR's leave queue. HR approved it with a note, and the profile then showed SL taken 0.5, 3.5 left.
+  - 12 days of EL against 7.5 left was refused with HR's own message.
+- **A login not on the employee rolls** (e.g. an admin) sees its own details and photo, with a note that HR adds it under HR › Joining.
+- **Checked:**
+  - store user at 1366 px and 390 px; admin at 1366 px;
+  - no page errors and no sideways scrolling;
+  - on a phone, leave requests show as cards;
+  - tests: `test/profile/photo.test.js`.
+
+### Found and fixed on the way
+- **Leave server log:** applying for or cancelling your own leave logged "UNGUARDED WRITE" on the server. It now records a self-service decision.
+- **Local files gave 404:** files kept on the local disk are stored as `/files/local/…`, but the server only answered at `/api/files/local/…`. Locally stored attachments, such as your files from before Cloudinary, now open at their stored address, with the same read-only, no-script protection. Cloudinary files were never affected.
+- **Deleting a local file:** this removed the record but left the file on disk, because the path was missing the extension. It now removes the file too.
+
+**Tests:** backend 189 / 189. Frontend build passes.
+
+**Your steps:**
+1. Leave shows for a person only once their login is on the employee rolls (**HR › Joining**). A newly linked person fills in their details at their next sign-in, as before.
+2. If **HR › Settings** has no leave types yet, add CL / SL / EL / LOP there. The profile's balance card lists whatever is set up.
