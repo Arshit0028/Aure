@@ -237,6 +237,9 @@ export async function woBomView(woId) {
   if (wo.designPackage && M('DesignPackage')) {
     const pkg = await M('DesignPackage').findById(wo.designPackage).select('code number title').lean();
     if (pkg) design = { _id: pkg._id, number: pkg.number || await designNumberFor({ ...pkg, workOrder: wo._id, plant: wo.plant }).catch(() => null), code: pkg.code, revisionNo: wo.designRevisionNo || null };
+    /* A newer approved revision the order is not on yet — shown with a "move to it" action. */
+    const latest = pkg ? await M('DesignRevision').findOne({ package: pkg._id, status: 'APPROVED' }).sort({ sequence: -1 }).select('_id revisionNo').lean() : null;
+    if (design && latest && S(latest._id) !== S(wo.designRevision)) design.newerApproved = { _id: latest._id, revisionNo: latest.revisionNo };
   }
   return {
     design,
@@ -359,16 +362,19 @@ export async function promoteToStandard({ woId, reason, actor }) {
  * ------------------------------------------------------------------------ */
 
 /** Pure: revenue, cost and profit. Tested. */
-export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct = 0, plannedOverheadAmount = null }) {
+export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct = 0, plannedOverheadAmount = null, fullyInvoiced = true }) {
   const oh = (x) => r2((x * overheadPct) / 100);
   /* A finalised work-order cost states its own overheads, so the flat % is not added on top. */
   const plannedOh = plannedOverheadAmount != null ? r2(plannedOverheadAmount) : oh(plannedMaterial + plannedLabour);
   const planned = r2(plannedMaterial + plannedLabour + plannedOh);
   const actual = r2(actualMaterial + actualLabour + oh(actualMaterial + actualLabour));
-  const basis = invoiced > 0 ? invoiced : revenue;
+  /* Invoiced value once the whole work order is billed; until then the order value —
+     two units invoiced out of ten set against the cost of ten would read as a loss. */
+  const onInvoice = invoiced > 0 && fullyInvoiced;
+  const basis = onInvoice ? invoiced : revenue;
   const margin = (cost) => (basis > 0 ? r2(((basis - cost) / basis) * 100) : null);
   return {
-    revenue: r2(revenue), invoiced: r2(invoiced), revenueBasis: invoiced > 0 ? 'INVOICED' : 'ORDER',
+    revenue: r2(revenue), invoiced: r2(invoiced), revenueBasis: onInvoice ? 'INVOICED' : 'ORDER', basis: r2(basis), fullyInvoiced: Boolean(fullyInvoiced && invoiced > 0),
     planned: { material: r2(plannedMaterial), labour: r2(plannedLabour), overhead: plannedOh, total: planned, profit: r2(basis - planned), marginPct: margin(planned) },
     /*
      * Until material is issued or labour booked there is no actual cost, and
@@ -380,6 +386,75 @@ export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabou
 }
 
 const rateOf = (item) => Number(item?.movingAverageCost) || Number(item?.standardCost) || Number(item?.lastPurchaseRate) || 0;
+
+/**
+ * Pure: what invoices bill for one work order, before GST. Tested.
+ *
+ * A work order makes one sales-order line. An invoice raised from the work
+ * order (woBilling) is all its own. An invoice raised from a shipment bills
+ * sales-order lines (soBilling.lines, in the same order as its lines); this
+ * work order's share of a line is the quantity the shipment allocated to it,
+ * at the invoice's net rate. A shipment line without allocations counts only
+ * when this is the one live work order on that line — otherwise it is left
+ * unattributed rather than guessed.
+ */
+export function woInvoiceShare({ woId, itemId, soLineId, soLines = [], invoices = [], shipments = new Map(), soleWoOnLine = false }) {
+  let amount = 0; let quantity = 0; let unattributed = 0;
+  const refs = new Set();
+  for (const inv of invoices) {
+    if (inv.woBilling?.workOrder) {
+      if (S(inv.woBilling.workOrder) !== S(woId)) continue;
+      const lineSum = (inv.lines || []).reduce((t, l) => t + Number(l.quantity || 0) * Number(l.rate || 0) * (1 - Number(l.discountPct || 0) / 100), 0);
+      amount += Number(inv.taxableValue ?? inv.woBilling?.taxableValue ?? inv.subTotal ?? (lineSum || (Number(inv.grandTotal || 0) - Number(inv.taxTotal || 0))));
+      const own = (inv.lines || []).filter((l) => !itemId || S(l.item) === S(itemId));
+      quantity += (own.length ? own : inv.lines || []).reduce((t, l) => t + Number(l.quantity || 0), 0);
+      refs.add(inv.number);
+      continue;
+    }
+    if (!soLineId) continue;
+    const ship = inv.soBilling?.shipment ? shipments.get(S(inv.soBilling.shipment)) : null;
+    (inv.soBilling?.lines || []).forEach((b, i) => {
+      if (S(b.soLine) !== S(soLineId)) return;
+      const sl = soLines.find((l) => S(l._id) === S(b.soLine));
+      const il = inv.lines?.[i];
+      const src = il && (!sl || S(il.item) === S(sl.item)) ? il : sl;
+      const net = Number(src?.rate || 0) * (1 - Number(src?.discountPct || 0) / 100);
+      const shipLines = (ship?.lines || []).filter((x) => S(x.salesOrderLine) === S(b.soLine));
+      let q = null;
+      if (shipLines.some((x) => x.allocations?.length)) {
+        q = shipLines.reduce((t, x) => t + (x.allocations || []).filter((a) => S(a.workOrder) === S(woId)).reduce((u, a) => u + Number(a.quantity || 0), 0), 0);
+      } else if (soleWoOnLine) q = Number(b.quantity || 0);
+      if (q == null) { unattributed += Number(b.quantity || 0) * net; return; }
+      if (q > 0) { amount += q * net; quantity += q; refs.add(inv.number); }
+    });
+  }
+  return { amount: r2(amount), quantity: r3(quantity), invoices: [...refs], unattributed: r2(unattributed) };
+}
+
+/** Loads a work order's invoices and shipments, and returns its share (woInvoiceShare). */
+async function woInvoices(wo, soLine) {
+  if (!M('SalesInvoice')) return { amount: 0, quantity: 0, invoices: [], unattributed: 0 };
+  /* Through the collection: woBilling / soBilling are written there and are not in the
+     schema, so a model query with strictQuery would drop the filter and match every invoice. */
+  const or = [{ 'woBilling.workOrder': oid(wo._id) }];
+  if (wo.salesOrder && soLine) or.push({ salesOrder: oid(wo.salesOrder), 'soBilling.lines.soLine': oid(soLine._id) });
+  const invoices = await M('SalesInvoice').collection.find({ $or: or, status: { $nin: ['CANCELLED', 'VOID'] } })
+    .project({ number: 1, lines: 1, subTotal: 1, taxableValue: 1, grandTotal: 1, taxTotal: 1, 'woBilling.workOrder': 1, 'woBilling.taxableValue': 1, 'soBilling.lines': 1, 'soBilling.shipment': 1 }).toArray();
+  const shipIds = [...new Set(invoices.map((i) => i.soBilling?.shipment).filter(Boolean).map(S))];
+  const shipments = new Map(shipIds.length
+    ? (await M('Shipment').collection.find({ _id: { $in: shipIds.map(oid) } }).project({ lines: 1 }).toArray()).map((x) => [S(x._id), x])
+    : []);
+  let soleWoOnLine = false;
+  if (wo.salesOrder && soLine) {
+    const siblings = await M('WorkOrder').collection.countDocuments({
+      salesOrder: oid(wo.salesOrder), status: { $ne: 'CANCELLED' }, _id: { $ne: oid(wo._id) },
+      $or: [{ salesOrderLine: oid(soLine._id) }, { salesOrderLine: { $exists: false }, item: oid(soLine.item) }, { salesOrderLine: null, item: oid(soLine.item) }],
+    });
+    soleWoOnLine = siblings === 0;
+  }
+  const so = wo.salesOrder ? await M('SalesOrder').findById(wo.salesOrder).select('lines').lean() : null;
+  return woInvoiceShare({ woId: wo._id, itemId: wo.item?._id || wo.item, soLineId: soLine?._id, soLines: so?.lines || [], invoices, shipments, soleWoOnLine });
+}
 
 export async function woProfit(woId) {
   const wo = await M('WorkOrder').findById(woId).populate('item', 'sku name').lean();
@@ -394,12 +469,9 @@ export async function woProfit(woId) {
     soLine = so?.lines?.find((l) => S(l._id) === S(wo.salesOrderLine)) || so?.lines?.find((l) => S(l.item) === S(wo.item?._id || wo.item));
     if (soLine) revenue = Number(soLine.rate) * (1 - Number(soLine.discountPct || 0) / 100) * Number(wo.quantity);
   }
-  /* Invoiced: tax invoices raised against this work order, before GST. */
-  let invoiced = 0;
-  if (M('SalesInvoice')) {
-    const inv = await M('SalesInvoice').find({ 'woBilling.workOrder': wo._id, status: { $nin: ['CANCELLED', 'VOID'] } }).select('subTotal taxableValue').lean();
-    invoiced = inv.reduce((s, i) => s + Number(i.taxableValue || i.subTotal || 0), 0);
-  }
+  /* Invoiced: what this work order's invoices bill, before GST (woInvoices). */
+  const billing = await woInvoices(wo, soLine);
+  const invoiced = billing.amount;
 
   /* Planned: the work order's own BOM at today's rates + routing. */
   const items = new Map((await M('Item').find({ _id: { $in: (wo.components || []).map((c) => c.item) } }).select('movingAverageCost standardCost lastPurchaseRate').lean()).map((i) => [S(i._id), i]));
@@ -432,7 +504,8 @@ export async function woProfit(woId) {
     plannedSource: fc ? 'WO_COST_SHEET' : 'ITEM_RATES',
     soLine: soLine ? { rate: soLine.rate, discountPct: soLine.discountPct || 0, costingNumber: soLine.costingNumber || null } : null,
     overheadPct,
-    ...profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct, ...costed }),
+    invoicing: { quantity: billing.quantity, invoices: billing.invoices, ofQuantity: Number(wo.quantity) || 0 },
+    ...profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct, ...costed, fullyInvoiced: billing.quantity >= (Number(wo.quantity) || 0) - 0.0005 }),
     materialIssuedPct: (costed.plannedMaterial ?? plannedMaterial) > 0 ? r2((actualMaterial / (costed.plannedMaterial ?? plannedMaterial)) * 100) : null,
   };
 }
@@ -446,15 +519,15 @@ export async function profitReport({ status, limit = 200 } = {}) {
   const rows = [];
   for (const w of wos) rows.push(await woProfit(w._id));
   const sum = (k) => r2(rows.reduce((s, r) => s + (k(r) || 0), 0));
-  const basis = sum((r) => (r.invoiced > 0 ? r.invoiced : r.revenue));
+  const basis = sum((r) => r.basis);
   const actual = sum((r) => r.actual.total);
   /* Actual profit and margin cover only work orders that have booked cost; the others would count as 100% profit. */
   const costed = rows.filter((r) => r.actual.started);
-  const costedBasis = r2(costed.reduce((s, r) => s + (r.invoiced > 0 ? r.invoiced : r.revenue), 0));
+  const costedBasis = r2(costed.reduce((s, r) => s + r.basis, 0));
   return {
     rows,
     totals: {
-      revenue: basis, actualCost: actual,
+      revenue: basis, invoiced: sum((r) => r.invoiced), actualCost: actual,
       profit: costed.length ? r2(costedBasis - actual) : null,
       marginPct: costedBasis > 0 ? r2(((costedBasis - actual) / costedBasis) * 100) : null,
       costedCount: costed.length, notStartedCount: rows.length - costed.length,
@@ -463,4 +536,4 @@ export async function profitReport({ status, limit = 200 } = {}) {
   };
 }
 
-export default { cleanComponents, cleanOperations, createBom, updateBom, previewUpload, compareToStandard, woBomView, proposeWoBom, decideWoBom, promoteToStandard, profitFigures, woProfit, profitReport };
+export default { cleanComponents, cleanOperations, createBom, updateBom, previewUpload, compareToStandard, woBomView, proposeWoBom, decideWoBom, promoteToStandard, profitFigures, woInvoiceShare, woProfit, profitReport };

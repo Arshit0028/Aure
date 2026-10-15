@@ -388,20 +388,54 @@ export async function shortageList({ search, onlyShort = true, limit = 60 } = {}
     const rx = new RegExp(String(search).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     f.$or = [{ number: rx }, { salesOrderNumber: rx }];
   }
-  const wos = await M('WorkOrder').find(f).sort({ requiredBy: 1, createdAt: 1 }).limit(Math.min(Number(limit) || 60, 200)).select('_id number salesOrderNumber requiredBy priority productionStage item').populate('item', 'sku name').lean();
+  const wos = await M('WorkOrder').find(f).sort({ requiredBy: 1, createdAt: 1 }).limit(Math.min(Number(limit) || 60, 200)).select('_id number salesOrderNumber requiredBy priority productionStage item warehouseSource bom').populate('item', 'sku name').populate('warehouseSource', 'code name').populate('bom', 'code version name').lean();
   const { materialCheck } = await ow();
+  const elsewhere = await freeInOtherStores();
   const out = [];
   const skipped = [];
   for (const wo of wos) {
     let check;
-    try { check = await materialCheck({ workOrderId: wo._id, persist: false }); } catch (err) { skipped.push({ workOrder: wo.number, reason: err.message }); continue; }
+    try { check = await materialCheck({ workOrderId: wo._id, persist: false, withBatches: false }); } catch (err) { skipped.push({ workOrder: wo.number, reason: err.message }); continue; }
     const rows = (check.rows || []).map((r) => ({
       componentId: r.componentId, item: { _id: r.item?._id, sku: r.item?.sku, name: r.item?.name }, uom: r.uom,
-      requiredQty: r.requiredQty, issuedQty: r.netIssuedQty ?? r.issuedQty, freeQty: r.freeQty, onRequestQty: r.onRequestQty, shortageQty: r.shortageQty, leadTimeDays: r.leadTimeDays, preferredSupplier: r.preferredSupplier?.name,
-    })).filter((r) => !onlyShort || r.shortageQty > 0);
-    if (rows.length) out.push({ workOrder: { _id: wo._id, number: wo.number, salesOrderNumber: wo.salesOrderNumber, requiredBy: wo.requiredBy, priority: wo.priority, stage: wo.productionStage, item: wo.item }, rows, shortLines: rows.filter((r) => r.shortageQty > 0).length });
+      requiredQty: r.requiredQty, issuedQty: r.netIssuedQty ?? r.issuedQty, outstandingQty: r.outstandingQty, onHandQty: r.onHandQty, freeQty: r.freeQty, onRequestQty: r.onRequestQty, shortageQty: r.shortageQty, leadTimeDays: r.leadTimeDays, preferredSupplier: r.preferredSupplier?.name,
+    }));
+    /* Every BOM line comes back; `onlyShort` keeps just the work orders that have a shortage. */
+    if (onlyShort && !rows.some((r) => r.shortageQty > 0)) continue;
+    /* Short in the work order's store but free in another: a transfer, not a purchase. */
+    const src = String(wo.warehouseSource?._id || '');
+    for (const r of rows) {
+      if (!(r.shortageQty > 0) || !src) continue;
+      const other = (elsewhere.get(String(r.item?._id)) || []).filter((x) => x.warehouseId !== src);
+      if (other.length) r.freeElsewhere = other.map(({ warehouseId, ...x }) => x); // eslint-disable-line no-unused-vars
+    }
+    if (rows.length) out.push({
+      workOrder: { _id: wo._id, number: wo.number, salesOrderNumber: wo.salesOrderNumber, requiredBy: wo.requiredBy, priority: wo.priority, stage: wo.productionStage, item: wo.item, store: wo.warehouseSource ? { code: wo.warehouseSource.code, name: wo.warehouseSource.name } : null, bom: wo.bom ? { code: wo.bom.code, version: wo.bom.version, name: wo.bom.name } : null },
+      rows, lines: rows.length, shortLines: rows.filter((r) => r.shortageQty > 0).length,
+      shortQty: Math.round(rows.reduce((t, r) => t + Number(r.shortageQty || 0), 0) * 1000) / 1000,
+      coveredLines: rows.filter((r) => !(r.shortageQty > 0)).length,
+    });
   }
   return { workOrders: out, totals: { workOrders: out.length, shortLines: out.reduce((s, w) => s + w.shortLines, 0) }, skipped };
+}
+
+/** item → [{ warehouseId, code, name, free }] for every store holding free stock (all batches). */
+async function freeInOtherStores() {
+  const rows = await M('StockBalance').aggregate([
+    { $group: { _id: { item: '$item', warehouse: '$warehouse' }, q: { $sum: '$quantity' }, r: { $sum: { $ifNull: ['$reserved', 0] } } } },
+    { $project: { free: { $subtract: ['$q', '$r'] } } },
+    { $match: { free: { $gt: 0.0005 } } },
+  ]);
+  const whs = await M('Warehouse').find({ _id: { $in: [...new Set(rows.map((r) => String(r._id.warehouse)))] }, type: { $nin: ['SCRAP', 'QUARANTINE', 'WIP'] } }).select('code name').lean();
+  const whOf = new Map(whs.map((w) => [String(w._id), w]));
+  const map = new Map();
+  for (const r of rows) {
+    const w = whOf.get(String(r._id.warehouse));
+    if (!w) continue; // scrap, quarantine or WIP — not usable stock
+    const k = String(r._id.item);
+    map.set(k, [...(map.get(k) || []), { warehouseId: String(r._id.warehouse), code: w?.code || '?', name: w?.name || '', free: Math.round(r.free * 1000) / 1000 }]);
+  }
+  return map;
 }
 
 /** Raises a PR for each work order's shortages. Safe to repeat: already-covered shortages raise nothing. */

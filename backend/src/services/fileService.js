@@ -155,9 +155,11 @@ export async function destroyFile(assetId, user) {
       resource_type: asset.resourceType,
     });
   } else if (asset.provider === "local") {
-    await fs
-      .rm(path.join(LOCAL_DIR, asset.publicId), { force: true })
-      .catch(() => {});
+    /* publicId carries no extension; the file on disk is named as its URL says
+       (…/<id>.<ext>). Only ever inside the upload folder. */
+    const rel = String(asset.secureUrl || "").replace(/^\/files\/local\//, "");
+    const full = path.resolve(LOCAL_DIR, decodeURIComponent(rel));
+    if (rel && full.startsWith(LOCAL_DIR + path.sep)) await fs.rm(full, { force: true }).catch(() => {});
   }
   await FileAsset.deleteOne({ _id: asset._id });
   await recordAudit({

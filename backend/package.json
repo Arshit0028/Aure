@@ -2,6 +2,9 @@
   "name": "factory-erp-backend",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=20"
+  },
   "type": "module",
   "main": "src/index.js",
   "scripts": {
@@ -19,9 +22,12 @@
     "check:gstin": "node src/seed/checkGstins.js",
     "check:fg": "node src/seed/checkFgStock.js",
     "reconcile:fg-output": "node src/seed/reconcileFgOutput.js",
-    "setup:procurement": "node src/seed/setupProcurement.js"
+    "setup:procurement": "node src/seed/setupProcurement.js",
+    "setup:chart": "node src/seed/setupChartOfAccounts.js",
+    "check:local-files": "node scripts/check-local-files.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.133.0",
     "argon2": "^0.41.1",
     "cloudinary": "^2.5.1",
     "cors": "^2.8.5",

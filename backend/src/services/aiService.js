@@ -1,13 +1,24 @@
 import OpenAI from 'openai';
 import mongoose from 'mongoose';
-import { env, isOpenAIConfigured } from '../config/env.js';
+import { env, isOpenAIConfigured, isAnthropicConfigured } from '../config/env.js';
 import { logger } from '../config/logger.js';
+import { claudeRespond, claudeCopilot } from './claudeAI.js';
 
-const client = isOpenAIConfigured() ? new OpenAI({ apiKey: env.openai.apiKey }) : null;
+/*
+ * Which model answers: Claude when ANTHROPIC_API_KEY is set (services/claudeAI.js),
+ * else OpenAI when OPENAI_API_KEY is set, else offline — the same tools and
+ * figures, assembled without a model. AI_PROVIDER=openai keeps OpenAI when both
+ * keys are present.
+ */
+const provider = isAnthropicConfigured() && !(env.aiProvider === 'openai' && isOpenAIConfigured()) ? 'anthropic'
+  : isOpenAIConfigured() ? 'openai' : null;
+const client = provider === 'openai' ? new OpenAI({ apiKey: env.openai.apiKey }) : null;
 
-if (!client) logger.warn('OPENAI_API_KEY not set — AI endpoints answer from local context in offline mode.');
+if (!provider) logger.warn('No AI key set (ANTHROPIC_API_KEY) — AI endpoints answer from local context in offline mode.');
+else logger.info(`AI provider: ${provider === 'anthropic' ? `Claude (${env.anthropic.model})` : `OpenAI (${env.openai.model})`}`);
 
-export const aiEnabled = () => Boolean(client);
+export const aiEnabled = () => Boolean(provider);
+export const aiProvider = () => (provider === 'anthropic' ? { provider: 'anthropic', model: env.anthropic.model } : provider === 'openai' ? { provider: 'openai', model: env.openai.model } : { provider: null, model: null });
 
 const SYSTEM = `You are the copilot inside Factory ERP, a manufacturing ERP.
 Rules you must follow:
@@ -23,7 +34,8 @@ Rules you must follow:
  * is configured, so the product stays demoable offline.
  */
 async function respond({ instructions = SYSTEM, input, temperature = 0.2, jsonSchema = null, offline }) {
-  if (!client) return { offline: true, ...offline };
+  if (!provider) return { offline: true, ...offline };
+  if (provider === 'anthropic') return claudeRespond({ system: instructions, input: typeof input === 'string' ? input : JSON.stringify(input), jsonSchema });
 
   const req = {
     model: env.openai.model,
@@ -56,7 +68,7 @@ export async function askAssistant({ question, context, user }) {
     input,
     offline: {
       answer: buildOfflineAnswer(question, context),
-      note: 'Offline mode: this answer is assembled directly from the ERP context, without a model call. Set OPENAI_API_KEY for natural-language reasoning.'
+      note: 'Offline mode: this answer is assembled directly from the ERP context, without a model call. Set ANTHROPIC_API_KEY for natural-language reasoning.'
     }
   });
 }
@@ -187,7 +199,7 @@ export async function proposeBom({ productDescription, process, targetQty = 1, c
     temperature: 0.3,
     jsonSchema: schema,
     offline: {
-      data: { components: [], operations: [], assumptions: ['Offline mode: no BOM proposal generated. Set OPENAI_API_KEY to enable the BOM assistant.'] }
+      data: { components: [], operations: [], assumptions: ['Offline mode: no BOM proposal generated. Set ANTHROPIC_API_KEY to enable the BOM assistant.'] }
     }
   });
   return { ...result, status: 'DRAFT', requiresEngineeringApproval: true };
@@ -223,7 +235,7 @@ export async function explainAccounts({ question, context }) {
   return respond({
     instructions: `${SYSTEM}\nExplain ledger movements plainly. Flag unusual expense patterns and list the reconciliation questions an accountant should ask. Never restate a balance the context does not contain.`,
     input: `Question: ${question}\n${JSON.stringify(context, null, 2)}`,
-    offline: { answer: 'Offline mode: aging and ledger figures are in the context payload; set OPENAI_API_KEY for narrative analysis.' }
+    offline: { answer: 'Offline mode: aging and ledger figures are in the context payload; set ANTHROPIC_API_KEY for narrative analysis.' }
   });
 }
 
@@ -253,7 +265,10 @@ export async function runCopilot({ question, user, history = [] }) {
   const tools = toolsFor(user);
   const used = [];
 
-  if (!client) return { offline: true, ...(await offlineCopilot({ question, user, tools, runTool, used })), tools: used };
+  if (!provider) return { offline: true, ...(await offlineCopilot({ question, user, tools, runTool, used })), tools: used };
+  if (provider === 'anthropic') {
+    return claudeCopilot({ system: COPILOT, history, question: `${question}\n\n(Asked by ${user?.name || 'user'}, roles ${(user?.roleCodes || []).join(', ') || 'none'}, on ${new Date().toISOString()})`, tools, runTool, user, used, maxSteps: MAX_STEPS });
+  }
 
   const input = [
     ...history.slice(-6).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.text || '').slice(0, 4000) })),
@@ -291,7 +306,7 @@ async function offlineCopilot({ question, user, tools, runTool, used }) {
     used.push({ tool: name, args, ok: Boolean(out.ok), error: out.error || null });
     return out;
   };
-  const note = 'Offline mode: figures come straight from the ERP; set OPENAI_API_KEY for a written answer.';
+  const note = 'Offline mode: figures come straight from the ERP; set ANTHROPIC_API_KEY for a written answer.';
 
   const doc = q.match(DOC_NO);
   if (doc) {

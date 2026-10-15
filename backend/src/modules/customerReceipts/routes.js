@@ -9,7 +9,7 @@ import svc from '../../services/customerReceipts.js';
  *   GET  /accounts         bank / cash accounts
  *   GET  /open-invoices    posted invoices of a customer with money outstanding
  *   GET  /:id              one receipt with its allocations
- *   POST /                 draft                         accounts.create
+ *   POST /                 draft; { post: true } saves and posts atomically (accounts.post)
  *   PATCH /:id             change a draft                accounts.update
  *   POST /:id/post         post to the ledger            accounts.post
  *   POST /:id/cancel       cancel / reverse with reason  accounts.approve
@@ -33,7 +33,14 @@ export function installCustomerReceipts(app, { authenticate, requirePermission }
   r.get('/:id', READ, asyncHandler(async (req, res) => ok(res, await svc.getReceipt(req.params.id))));
   /* Sales records a receipt (an advance against an order, or a payment against an
      invoice) as a draft; Finance checks it against the bank and posts it. */
-  r.post('/', requirePermission('accounts.create', 'sales.create'), json, asyncHandler(async (req, res) => created(res, await svc.createReceipt({ body: req.body, actor: req.user }))));
+  /* { post: true } is Finance's "Save and post": created and posted in one transaction, or not at all. */
+  r.post('/', requirePermission('accounts.create', 'sales.create'), json, asyncHandler(async (req, res) => {
+    const post = req.body?.post === true;
+    if (post && !['accounts.post', '*'].some((k) => req.user?.permissionSet?.has?.(k))) {
+      throw Object.assign(new Error('Posting a receipt needs accounts.post — save it as a draft for Finance to post.'), { status: 403, statusCode: 403, expose: true, code: 'FORBIDDEN' });
+    }
+    created(res, await svc.createReceipt({ body: req.body, actor: req.user, post }));
+  }));
   r.patch('/:id', requirePermission('accounts.update', 'sales.update'), json, asyncHandler(async (req, res) => ok(res, await svc.updateReceipt({ id: req.params.id, body: req.body, actor: req.user }))));
   r.post('/:id/post', requirePermission('accounts.post'), json, asyncHandler(async (req, res) => ok(res, await svc.postReceipt({ id: req.params.id, actor: req.user }))));
   r.post('/:id/cancel', requirePermission('accounts.approve'), json, asyncHandler(async (req, res) => ok(res, await svc.cancelReceipt({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));

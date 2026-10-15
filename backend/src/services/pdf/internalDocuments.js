@@ -7,7 +7,7 @@ import { loadPlantLetterhead, pickPlant } from '../plantDocuments.js';
  * Internal documents, printed in the quotation's design language.
  *
  *   Purchase requisition (PR) · Work order · Goods receipt note (GRN) ·
- *   Vendor bill · Store material requisition (SMR)
+ *   Vendor bill · Store material requisition (SMR) · MRO issue slip (A5)
  *
  * Every one is described as data — facts, a table, totals, sign-offs — and
  * drawn by the same blocks as the gate pass and dispatch note: the plant's own
@@ -25,7 +25,7 @@ const fileName = (n) => `${String(n || 'document').replace(/[^A-Za-z0-9._-]/g, '
 /** Draws a spec. Exported for the notification attachment. */
 export async function renderSpec(spec) {
   const lh = await loadPlantLetterhead({ plant: spec.plant, documentLabel: spec.number });
-  const doc = await createDocument(lh, { title: `${spec.title} ${spec.number || ''}`.trim() });
+  const doc = await createDocument(lh, { title: `${spec.title} ${spec.number || ''}`.trim(), size: spec.size });
   const x = doc.page.margins.left;
   const w = contentWidth(doc);
   const top = () => drawHeader(doc, lh, { title: spec.title, subtitle: spec.number, copyLabel: spec.copyLabel });
@@ -119,6 +119,25 @@ export const SPECS = {
       signatures: ['Requested by', 'Approved by', 'Issued by (stores)', 'Received by'],
     };
   },
+};
+
+const PURPOSE = { BREAKDOWN: 'Breakdown repair', PREVENTIVE: 'Preventive maintenance', CONSUMABLE: 'Consumable', TOOLING: 'Tooling', SAFETY: 'Safety equipment', HOUSEKEEPING: 'Housekeeping', OTHER: 'Other' };
+
+/** MRO issue slip — A5, the size a storekeeper hands over the counter with the material. */
+SPECS.MroIssue = async (id) => {
+  const d = await M('MroIssue').findById(id).populate('warehouse', 'code name plant').populate('machine', 'code name').populate('department', 'code name')
+    .populate('lines.item', 'sku name').populate('lines.uom', 'code').populate('createdBy', 'name').populate('postedBy', 'name').lean();
+  if (!d) throw notFound('MRO issue');
+  const charged = d.machine ? `Machine ${d.machine.code} — ${d.machine.name}` : d.department ? `Dept ${d.department.code} — ${d.department.name}` : d.costCentre ? `Cost centre ${d.costCentre}` : '—';
+  return {
+    size: 'A5', title: 'MRO Issue Slip', number: d.number, plant: pickPlant(d.plant, d.warehouse?.plant), copyLabel: String(d.status || '').replace(/_/g, ' '),
+    facts: [['Slip', d.number], ['Date', fmtDate(d.date)], ['Purpose', PURPOSE[d.purpose] || d.purpose], ['Charged to', charged], ['From store', d.warehouse ? `${d.warehouse.code} — ${d.warehouse.name}` : ''], ['Issued to', d.issuedToName || ''], ['Raised by', d.createdBy?.name], ['Issued', d.postedAt ? `${fmtDate(d.postedAt)}${d.postedBy?.name ? ` by ${d.postedBy.name}` : ''}` : 'Not issued yet']],
+    columns: [{ key: 'n', label: '#', w: 18, align: 'center' }, { key: 'item', label: 'Item', bold: true }, { key: 'qty', label: 'Qty', w: 58, align: 'right' }, { key: 'val', label: 'Value', w: 62, align: 'right' }],
+    rows: (d.lines || []).map((l, i) => ({ n: i + 1, item: `${l.item?.name || l.description || ''}\n${l.item?.sku || ''}${l.batchNo ? ` · batch ${l.batchNo}` : ''}${l.remarks ? ` · ${l.remarks}` : ''}`, qty: `${fmtQty(l.quantity)} ${l.uom?.code || ''}`.trim(), val: d.status === 'POSTED' ? fmtMoney(l.value || 0) : '—' })),
+    totals: d.status === 'POSTED' ? [['Issue value', fmtMoney(d.totalValue || 0), true]] : [],
+    note: d.remarks,
+    signatures: ['Requested by', 'Approved by', 'Issued by (stores)', 'Received by'],
+  };
 };
 
 export async function renderInternal(entityType, id) {

@@ -4,10 +4,36 @@ import { logger } from './logger.js';
 
 let transactionsSupported = null;
 
+/**
+ * The database to use. A connection string copied from Atlas has no database in
+ * it (…mongodb.net/?retryWrites=true) and the driver would then quietly use one
+ * called "test" — an empty ERP with no users. Without a name in the string, the
+ * ERP's own database is used (DB_NAME, default factory_erp); a name in the
+ * string always wins.
+ */
+export function dbNameFor(uri, fallback = process.env.DB_NAME || 'factory_erp') {
+  const m = String(uri || '').match(/^mongodb(?:\+srv)?:\/\/[^/?]+(?:\/([^?]*))?/);
+  const named = m?.[1] ? decodeURIComponent(m[1]) : '';
+  return named || fallback;
+}
+
+/* user:password never reaches a log line. */
+const hostsOf = (uri) => String(uri || '').replace(/^mongodb(?:\+srv)?:\/\//, '').replace(/^[^@/]*@/, '').replace(/[/?].*$/, '');
+
 export async function connectDb(uri = env.mongoUri) {
   mongoose.set('strictQuery', true);
-  await mongoose.connect(uri, { autoIndex: true });
-  logger.info({ db: mongoose.connection.name }, 'mongo connected');
+  const dbName = dbNameFor(uri);
+  try {
+    await mongoose.connect(uri, { autoIndex: true, dbName, serverSelectionTimeoutMS: 20000 });
+  } catch (err) {
+    const host = hostsOf(uri);
+    const local = /^(localhost|127\.0\.0\.1)(:|$)/.test(host);
+    logger.error(local
+      ? `Cannot reach MongoDB on this computer (${host}). Start it (macOS: brew services start mongodb-community), or — if the data is on Atlas now — set MONGO_URI in backend/.env to the Atlas string (mongodb+srv://…/factory_erp).`
+      : `Cannot reach MongoDB at ${host}. On Atlas check: Network Access lists this computer's / server's IP; the database user and password in MONGO_URI are right (special characters in the password URL-encoded, e.g. @ as %40); the cluster is not paused.`);
+    throw err;
+  }
+  logger.info({ db: mongoose.connection.name, host: hostsOf(uri) }, 'mongo connected');
   return mongoose.connection;
 }
 

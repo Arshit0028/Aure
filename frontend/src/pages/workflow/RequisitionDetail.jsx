@@ -29,6 +29,7 @@ import "../../styles/procurement.css";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import PrintButton from "../../components/PrintButton.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 
 /**
  * The buyer's screen.
@@ -272,11 +273,11 @@ export default function RequisitionDetail() {
                   {(mr.lines || []).map((l) => (
                     <tr key={l._id}>
                       <td>
-                        <div className="cell-key">{l.item?.sku || "—"}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          {l.item?.name || l.description}
-                          {l.remarks ? ` · ${l.remarks}` : ""}
-                        </div>
+                        <ItemCell
+                          name={l.item?.name || l.description}
+                          sku={l.item?.sku}
+                          extra={l.remarks || undefined}
+                        />
                       </td>
                       <td className="right cell-num muted">
                         {fmtNum(l.bomQty)}

@@ -392,7 +392,7 @@ export async function resolveAccounts() {
 
   const missing = [!receivable && 'Accounts receivable (1200)', !revenue && 'Sales revenue (INCOME)', !outputTax && 'Output GST (LIABILITY)'].filter(Boolean);
   if (missing.length) {
-    throw badRequest(`The chart of accounts is missing: ${missing.join(', ')}. Add them under Finance › Chart of accounts before invoicing.`);
+    throw badRequest(`The chart of accounts is missing: ${missing.join(', ')}. Add them with Finance › Chart of accounts › Standard accounts before invoicing.`);
   }
   return { receivable, revenue, outputTax, cgst, sgst, igst, roundOff };
 }

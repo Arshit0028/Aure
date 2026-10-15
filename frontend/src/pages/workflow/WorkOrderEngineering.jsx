@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import WorkOrderTail from "../../components/WorkOrderTail.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import { attachEngineering, moveToProduction } from "../../api/workflowApi.js";
 import {
   PageHeader,
@@ -212,7 +213,7 @@ export default function WorkOrderEngineering() {
         eyebrow="Production"
         title={wo.number}
         subtitle={
-          `${wo.item?.sku || ""} · ${fmtNum(wo.quantity)} off` +
+          `${wo.item?.name ? `${wo.item.name} (${wo.item.sku})` : wo.item?.sku || ""} · ${fmtNum(wo.quantity)} off` +
           (wo.salesOrder?.number ? ` · for ${wo.salesOrder.number}` : "") +
           (wo.customer?.name ? ` · ${wo.customer.name}` : "")
         }
@@ -371,8 +372,8 @@ export default function WorkOrderEngineering() {
                     {wo.components.map((c) => (
                       <tr key={c._id || c.item?._id}>
                         <td>
-                          <div className="cell-key">
-                            {c.item?.sku || "—"}
+                          <div>
+                            <ItemCell item={c.item} />
                             {c.isCritical && (
                               <span
                                 className="s-chip s-chip--sm s-chip--warn"
@@ -381,9 +382,6 @@ export default function WorkOrderEngineering() {
                                 critical
                               </span>
                             )}
-                          </div>
-                          <div className="muted" style={{ fontSize: 12 }}>
-                            {c.item?.name}
                           </div>
                         </td>
                         <td className="right cell-num">
@@ -680,7 +678,7 @@ export default function WorkOrderEngineering() {
             <dl className="kv">
               <dt>Item</dt>
               <dd>
-                {wo.item?.sku} — {wo.item?.name}
+                <ItemCell item={wo.item} />
               </dd>
               <dt>Quantity</dt>
               <dd className="cell-num">{fmtNum(wo.quantity)}</dd>

@@ -4,6 +4,10 @@ import {
   fmtMoney,
   fmtNum,
 } from "../components/primitives.jsx";
+import ItemCell from "../components/ItemCell.jsx";
+import BulkTaxButton from "../components/BulkTaxButton.jsx";
+import StandardChartButton from "../components/StandardChartButton.jsx";
+import ItemRecordSummary from "../components/ItemRecordSummary.jsx";
 
 /**
  * Declarative config for the list screens that follow the standard
@@ -417,9 +421,12 @@ export const RESOURCES = {
     module: "inventory",
     /* Raw-material group tabs (Transformer, Assets …) with item counts. */
     groupTabs: true,
+    /* Click a row to open the item; with inventory.update it can be edited (GST, HSN, reorder …). */
+    editable: true,
+    headerExtra: ({ query, reload, can }) => (can("inventory.update", "admin.update") ? <BulkTaxButton group={query.materialGroup && query.materialGroup !== "none" ? query.materialGroup : ""} onDone={reload} /> : null),
+    recordExtra: (r) => <ItemRecordSummary item={r} />,
     columns: [
-      { key: "sku", header: "SKU", mono: true },
-      { key: "name", header: "Description" },
+      { key: "name", header: "Item", render: (r) => <ItemCell item={r} /> },
       { ...status("type"), header: "Type" },
       { key: "materialGroup.name", header: "Group", render: (r) => r.materialGroup ? <span className="grp-tag"><b>{r.materialGroup.code}</b> {r.materialGroup.name}</span> : <span className="muted">—</span> },
       { key: "category", header: "Category" },
@@ -453,7 +460,7 @@ export const RESOURCES = {
         labelFormat: (g) => `${g.code} — ${g.name}`,
         hint: "Groups the item for searching and filtering, and sets its code series.",
       },
-      { name: "sku", label: "Item code", type: "itemCode", groupField: "materialGroup" },
+      { name: "sku", label: "Item code", type: "itemCode", groupField: "materialGroup", lockOnEdit: true },
       { name: "name", label: "Description", required: true },
       {
         name: "type",
@@ -482,10 +489,11 @@ export const RESOURCES = {
       { name: "hsnSac", label: "HSN / SAC" },
       {
         name: "tax",
-        label: "Tax",
+        label: "GST rate",
         type: "lookup",
         source: "/masters/taxes",
-        labelKey: "name",
+        labelFormat: (t) => `${t.name || t.code} — ${t.rate}%`,
+        hint: "Purchase orders take GST from here; an item without it cannot be ordered.",
       },
       { name: "standardCost", label: "Standard cost", type: "number" },
       { name: "sellingPrice", label: "Selling price", type: "number" },
@@ -569,8 +577,7 @@ export const RESOURCES = {
     columns: [
       { key: "number", header: "BOM no.", mono: true },
       { key: "code", header: "Code", mono: true },
-      { key: "item.sku", header: "Product", mono: true },
-      { key: "item.name", header: "Description" },
+      { key: "item.name", header: "Product", render: (r) => <ItemCell item={r.item} /> },
       {
         key: "customerName",
         header: "Customer",
@@ -615,7 +622,7 @@ export const RESOURCES = {
     detailPath: (r) => `/production/work-orders/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
-      { key: "item.sku", header: "Product", mono: true },
+      { key: "item.name", header: "Product", render: (r) => <ItemCell item={r.item} /> },
       { ...qty("quantity", 0), header: "Qty" },
       { ...qty("producedQty", 0), header: "Produced" },
       { ...qty("scrapQty", 0), header: "Scrap" },
@@ -684,7 +691,7 @@ export const RESOURCES = {
     columns: [
       { key: "number", header: "Number", mono: true },
       { ...status("stage"), header: "Stage" },
-      { key: "item.sku", header: "Item", mono: true },
+      { key: "item.name", header: "Item", render: (r) => <ItemCell item={r.item} /> },
       { key: "referenceNumber", header: "Against", mono: true },
       { ...qty("acceptedQty", 0), header: "Accepted" },
       { ...qty("rejectedQty", 0), header: "Rejected" },
@@ -711,7 +718,7 @@ export const RESOURCES = {
     module: "quality",
     columns: [
       { key: "number", header: "Number", mono: true },
-      { key: "item.sku", header: "Item", mono: true },
+      { key: "item.name", header: "Item", render: (r) => <ItemCell item={r.item} /> },
       { key: "defect", header: "Defect" },
       { ...status("severity"), header: "Severity" },
       { ...status("disposition"), header: "Disposition" },
@@ -861,9 +868,13 @@ export const RESOURCES = {
     eyebrow: "Finance",
     url: "/accounts/accounts",
     module: "accounts",
+    /* Missing standard codes (1200, 1300, 2000, 4000 …) are created here; existing accounts are left as they are. */
+    headerExtra: ({ reload, can }) => <StandardChartButton onDone={reload} canApply={can("admin.update", "accounts.approve")} />,
+    /* Click an account to correct it; the server refuses a new type or code once it has postings. */
+    editable: true,
     columns: [
       { key: "code", header: "Code", mono: true },
-      { key: "name", header: "Account" },
+      { key: "name", header: "Account", render: (r) => <>{r.name}{r.isBank ? <span className="muted cr-small"> · cash / bank</span> : null}</> },
       { ...status("type"), header: "Type" },
       { key: "parent.name", header: "Parent" },
       { ...money("currentBalance"), header: "Balance" },
@@ -885,7 +896,7 @@ export const RESOURCES = {
         options: ["ASSET", "LIABILITY", "EQUITY", "INCOME", "EXPENSE"],
         required: true,
       },
-      { name: "isBank", label: "Cash or bank account", type: "boolean" },
+      { name: "isBank", label: "Cash or bank account (shows in Receipts and Supplier payments)", type: "boolean", hint: "A bank or cash account is an ASSET (a cash-credit / overdraft account may be a LIABILITY)." },
       { name: "openingBalance", label: "Opening balance", type: "number" },
     ],
   },

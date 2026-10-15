@@ -87,3 +87,15 @@
 .wcv-sheet__toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 14px; border: 1px solid var(--border, #e5e7eb); border-radius: 10px; background: var(--surface-1, #fff); font: inherit; font-weight: 600; cursor: pointer; min-height: 44px; text-align: left; }
 .wcv-sheet__toggle:focus-visible { outline: 2px solid var(--brand, #0E2557); outline-offset: 2px; }
 .wcv-link { display: grid; gap: 8px; }
+
+/* MRO issue lines: item picker, quantity, note — one row on desktop, stacked on a phone. */
+.mro-lines { display: flex; flex-direction: column; gap: 10px; }
+.mro-line { display: grid; grid-template-columns: minmax(0, 1fr) 120px 160px auto; gap: 8px; align-items: start; padding: 8px; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; }
+.mro-line__qty { display: flex; align-items: center; gap: 6px; }
+.mro-line__qty .input { width: 90px; min-height: 36px; }
+.mro-line__note { min-height: 36px; }
+@media (max-width: 640px) {
+  .mro-line { grid-template-columns: 1fr auto; }
+  .mro-line__item { grid-column: 1 / -1; }
+  .mro-line__note { grid-column: 1 / -1; }
+}

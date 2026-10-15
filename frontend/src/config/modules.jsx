@@ -659,7 +659,7 @@ export const MODULES = [
     sections: [
       {
         items: [
-          { to: "/accounts/profitability", label: "Profit by work order", icon: TrendingUp, perm: "profit.read" },
+          { to: "/accounts/profitability", label: "Profit by sales order", icon: TrendingUp, perm: "profit.read" },
           {
             to: "/accounts/reports",
             label: "Financial reports",

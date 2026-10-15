@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { handoffsApi } from '../../api/salesApi.js';
+import ItemCell from '../../components/ItemCell.jsx';
 import {
   StatusChip, useCan, day, dayTime, Skeleton, ErrorNote, ReasonDialog
 } from '../../components/sales/primitives.jsx';
@@ -146,8 +147,7 @@ export default function HandoffDetail() {
                   <tr key={l._id || i}>
                     <td className="s-muted">{i + 1}</td>
                     <td>
-                      <div>{l.item?.name || l.description}</div>
-                      {l.item?.sku && <div className="mono s-muted">{l.item.sku}</div>}
+                      <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
                       {l.workOrder && <div className="s-muted">Work order raised</div>}
                     </td>
                     <td className="right num">{l.quantity}</td>

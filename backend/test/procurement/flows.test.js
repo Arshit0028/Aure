@@ -96,6 +96,7 @@ before(() => {
   mongoose.models.PurchaseOrder = fake(store.po);
   mongoose.models.GateEntry = fake(store.gate);
   mongoose.models.Grn = fake(store.grn);
+  mongoose.models.VendorBill = fake([]); /* the PO position also reads vendor bills */
   realBacked(PoLineClosure, store.closures);
   realBacked(IncomingInspection, store.insp);
   realBacked(SupplierInvoiceMatch, store.matches);

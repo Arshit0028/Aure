@@ -5,6 +5,7 @@ import { quotationsApi } from "../../api/salesApi.js";
 import RevisionTrail from "../../components/sales/RevisionTrail.jsx";
 import AnnexureManager from "../../components/sales/AnnexureManager.jsx";
 import QuotationAnnexures from "../../components/QuotationAnnexures.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import {
   StatusChip,
   LockBadge,
@@ -436,10 +437,7 @@ export default function QuotationDetail() {
                     <tr key={line._id || i}>
                       <td className="s-muted">{i + 1}</td>
                       <td>
-                        <div>{line.item?.name || line.description}</div>
-                        {line.item?.sku && (
-                          <div className="mono s-muted">{line.item.sku}</div>
-                        )}
+                        <ItemCell name={line.item?.name || line.description} sku={line.item?.sku} />
                         {line.remarks && (
                           <div className="s-muted">{line.remarks}</div>
                         )}

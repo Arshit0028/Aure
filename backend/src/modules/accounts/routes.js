@@ -1,7 +1,8 @@
+import mongoose from 'mongoose';
 import { Router } from 'express';
 import dayjs from 'dayjs';
 import { crudRouter } from '../crudFactory.js';
-import { Account, CostCenter, JournalEntry, Expense, SalesInvoice, VendorBill, Customer, Supplier } from '../../models/index.js';
+import { Account, CostCenter, JournalEntry, Expense, SalesInvoice, VendorBill, Customer, Supplier, CustomerReceipt, SupplierPayment } from '../../models/index.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { idempotent } from '../../middleware/idempotency.js';
 import { asyncHandler, ok, created, parseQuery, paginate } from '../../utils/http.js';
@@ -12,13 +13,30 @@ import { postJournal, reverseJournal, assertBalanced, trialBalance } from '../..
 import { submitDocument, decideDocument } from '../../services/documentFlow.js';
 import { nextNumber } from '../../services/numberSeries.js';
 import { recordAudit } from '../../services/audit.js';
+import { unappliedOf, tieOut } from '../../services/ageing.js';
 
 const router = Router();
 
+/* Standard chart of accounts: what is missing (read), and creating it (admin / accounts approver). Insert-only. */
+router.get('/chart-setup', authenticate, requirePermission('accounts.read'), asyncHandler(async (req, res) => {
+  ok(res, await (await import('../../services/chartSetup.js')).planChart());
+}));
+router.post('/chart-setup', authenticate, requirePermission('admin.update', 'accounts.approve'), asyncHandler(async (req, res) => {
+  ok(res, await (await import('../../services/chartSetup.js')).applyChart({ actor: req.user, fixBanks: req.body?.fixBanks === true }));
+}));
+
+const chartGuard = async () => (await import('../../services/chartSetup.js')).assertAccountChange;
 router.use('/accounts', crudRouter({
   model: Account, module: 'accounts', entityType: 'Account',
   searchable: ['code', 'name'], filters: ['type', 'isGroup', 'isBank', 'parent'],
-  populate: [{ path: 'parent', select: 'code name' }]
+  populate: [{ path: 'parent', select: 'code name' }],
+  /* Bank / cash accounts sit on the balance sheet; an account with postings keeps its code and type, and is not deleted. */
+  beforeCreate: async (payload) => (await chartGuard())({ after: payload }),
+  beforeUpdate: async (doc, body) => (await chartGuard())({ before: doc.toObject(), after: body }),
+  beforeDelete: async (doc) => {
+    const used = await mongoose.models.JournalEntry.countDocuments({ 'lines.account': doc._id }).setOptions({ skipPlantScope: true });
+    if (used) throw conflict(`${doc.code} ${doc.name} has ${used} journal posting(s) — it cannot be deleted.`);
+  }
 }));
 
 router.use('/cost-centers', crudRouter({
@@ -175,7 +193,7 @@ router.get('/reports/balance-sheet', authenticate, requirePermission('accounts.r
   const retained = round2(income - expense);
   const totalAssets = round2(assets.reduce((s, r) => s + r.amount, 0));
   const totalLiabEq = round2(liabilities.reduce((s, r) => s + r.amount, 0) + equity.reduce((s, r) => s + r.amount, 0) + retained);
-  ok(res, { assets, liabilities, equity, retainedEarnings: retained, totalAssets, totalLiabilitiesAndEquity: totalLiabEq, balanced: totalAssets === totalLiabEq });
+  ok(res, { asOn: req.query.to || null, assets, liabilities, equity, retainedEarnings: retained, totalAssets, totalLiabilitiesAndEquity: totalLiabEq, balanced: totalAssets === totalLiabEq });
 }));
 
 const agingBuckets = (docs, dateField) => {
@@ -189,14 +207,46 @@ const agingBuckets = (docs, dateField) => {
   return { rows, buckets, total: round2(Object.values(buckets).reduce((s, v) => s + v, 0)) };
 };
 
+/* The control account's balance in the ledger (debit − credit), so an ageing report can be tied to it. */
+async function controlBalance(code) {
+  const account = await Account.findOne({ code }).select('_id code name').lean();
+  if (!account) return null;
+  const [r] = await JournalEntry.aggregate([
+    { $match: { status: 'POSTED', 'lines.account': account._id } },
+    { $unwind: '$lines' },
+    { $match: { 'lines.account': account._id } },
+    { $group: { _id: null, debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } }
+  ]);
+  return { code: account.code, name: account.name, debitLessCredit: round2((r?.debit || 0) - (r?.credit || 0)) };
+}
+
+/*
+ * Ageing = open invoices / bills by due date, plus money not yet applied, tied to the
+ * control account (1200 receivables / 2000 payables). `difference` is what the ledger
+ * holds that these documents do not explain (opening balances, manual journals) — 0
+ * when the books and the documents agree.
+ */
 router.get('/reports/receivable-aging', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {
   const invoices = await SalesInvoice.find({ status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0 } }).populate('customer', 'code name').lean();
-  ok(res, agingBuckets(invoices.map((i) => ({ ...i, party: i.customer })), 'date'));
+  const aging = agingBuckets(invoices.map((i) => ({ ...i, party: i.customer })), 'date');
+  const receipts = await CustomerReceipt.find({ status: 'POSTED' }).populate('customer', 'code name').sort({ date: 1 }).lean();
+  const advances = receipts.map((r) => ({ number: r.number, party: r.customer, date: r.date, purpose: r.purpose, salesOrderNumber: r.salesOrderNumber || null, unapplied: unappliedOf(r) })).filter((r) => r.unapplied > 0.005);
+  const advancesTotal = round2(advances.reduce((t, r) => t + r.unapplied, 0));
+  const ledger = await controlBalance('1200');
+  const { net, difference } = tieOut({ openTotal: aging.total, unapplied: advancesTotal, ledgerBalance: ledger ? ledger.debitLessCredit : null });
+  ok(res, { ...aging, advances: { rows: advances, total: advancesTotal }, net, ledger: ledger && { code: ledger.code, name: ledger.name, balance: ledger.debitLessCredit }, difference });
 }));
 
 router.get('/reports/payable-aging', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {
   const bills = await VendorBill.find({ status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0 } }).populate('supplier', 'code name').lean();
-  ok(res, agingBuckets(bills.map((b) => ({ ...b, party: b.supplier })), 'date'));
+  const aging = agingBuckets(bills.map((b) => ({ ...b, party: b.supplier })), 'date');
+  const payments = await SupplierPayment.find({ status: 'POSTED' }).populate('supplier', 'code name').sort({ date: 1 }).lean();
+  const advances = payments.map((p) => ({ number: p.number, party: p.supplier, date: p.date, unapplied: unappliedOf(p) })).filter((p) => p.unapplied > 0.005);
+  const advancesTotal = round2(advances.reduce((t, p) => t + p.unapplied, 0));
+  const ledger = await controlBalance('2000');
+  const owed = ledger ? round2(-ledger.debitLessCredit) : null;
+  const { net, difference } = tieOut({ openTotal: aging.total, unapplied: advancesTotal, ledgerBalance: owed });
+  ok(res, { ...aging, advances: { rows: advances, total: advancesTotal }, net, ledger: ledger && { code: ledger.code, name: ledger.name, balance: owed }, difference });
 }));
 
 router.get('/reports/day-book', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {

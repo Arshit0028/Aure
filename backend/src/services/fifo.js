@@ -71,12 +71,15 @@ export async function batchesFor(item, warehouse, { includeEmpty = false, sessio
       valuation: b.valuation,
       receivedAt: ageOf.get(b.batchNo || "") || null,
     }))
-    .sort((a, b) => {
-      if (a.receivedAt && b.receivedAt) return new Date(a.receivedAt) - new Date(b.receivedAt);
-      if (a.receivedAt) return -1;
-      if (b.receivedAt) return 1;
-      return String(a.batchNo).localeCompare(String(b.batchNo));
-    });
+    .sort(fifoOrder);
+}
+
+/** Issue order: earliest first receipt first; batches with no receipt date last, by batch number. */
+export function fifoOrder(a, b) {
+  if (a.receivedAt && b.receivedAt) return new Date(a.receivedAt) - new Date(b.receivedAt);
+  if (a.receivedAt) return -1;
+  if (b.receivedAt) return 1;
+  return String(a.batchNo).localeCompare(String(b.batchNo));
 }
 
 /**

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { useStoreAccess } from "./storeAccess.js";
+import ItemCell from "../../components/ItemCell.jsx";
 import {
   PageHeader,
   Panel,
@@ -216,10 +217,7 @@ export default function StoreMaterialQueue() {
                         )}
                       </td>
                       <td>
-                        <div>{wo.itemName || wo.item?.name || "—"}</div>
-                        {wo.item?.sku && (
-                          <div className="muted mono-xs">{wo.item.sku}</div>
-                        )}
+                        <ItemCell name={wo.itemName || wo.item?.name} sku={wo.item?.sku} />
                       </td>
                       <td>{wo.customerName || wo.customer?.name || <span className="muted">—</span>}</td>
                       <td className="right cell-num">

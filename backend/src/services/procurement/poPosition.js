@@ -14,8 +14,15 @@ import { PoLineClosure, SupplierInvoiceMatch } from '../../models/procurementCon
  *   shortClosed    the supplier will not send it; closed with reason and approval
  *   pending        ordered − accepted − shortClosed        (still to come)
  *   receivable     pending − atGate − inQc − awaitingPost  (may still be let in)
- *   billed         on supplier invoices matched to this PO
+ *   billed         on posted vendor bills of this PO (and older invoice matches)
  *   billable       accepted − billed
+ *
+ * The money with the supplier (finance), from the vendor bills — changed only
+ * by accounts: posting a bill, accepting a mismatch, paying it:
+ *   billed total   posted bills incl. GST, freight and accepted differences
+ *   paid / payable what has been paid on them / what is still owed
+ *   in bills not yet posted   entered or approved, not yet in the books
+ *   accepted difference       supplier's total vs computed, accepted by accounts
  *
  * The money follows the same lines at the PO rate:
  *   ordered value = accepted value + pending value + short-closed value
@@ -43,8 +50,45 @@ export const lineRate = (l) => {
 export const lineTaxRate = (l) => Number(l.taxRate ?? l.gstRate ?? l.taxPercent ?? 0);
 export const tolerancePct = () => Math.min(20, Math.max(0, Number(process.env.PO_RECEIPT_TOLERANCE_PCT) || 0));
 
+const POSTED_BILL = ['POSTED', 'PARTIAL', 'CLOSED', 'COMPLETED'];
+const OPEN_BILL = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED'];
+
+/** Pure: posted vendor bills as billed quantity / value per PO line (from the bill's GRN links). */
+export function billsAsMatches(bills = []) {
+  return bills.filter((b) => POSTED_BILL.includes(b.status)).map((b) => ({
+    number: b.number, status: 'BILLED', vendorBill: b._id,
+    lines: (b.grnLinks || []).map((k) => {
+      const bl = (b.lines || []).find((x) => S(x._id) === S(k.billLine));
+      const qty = Number(k.quantity || 0);
+      const net = bl ? Number(bl.rate || 0) * (1 - Number(bl.discountPct || 0) / 100) : 0;
+      return { purchaseOrderLine: k.poLine, qty, value: money(qty * net) };
+    }),
+  }));
+}
+
+/** Pure: the money with the supplier on this PO, from its vendor bills. */
+export function billMoney(bills = []) {
+  const posted = bills.filter((b) => POSTED_BILL.includes(b.status));
+  const open = bills.filter((b) => OPEN_BILL.includes(b.status));
+  const sum = (list, f) => money(list.reduce((t, b) => t + Number(f(b) || 0), 0));
+  return {
+    billedTotal: sum(posted, (b) => b.grandTotal), billedCount: posted.length,
+    paid: sum(posted, (b) => b.amountPaid), payable: sum(posted, (b) => b.outstanding),
+    notPosted: sum(open, (b) => b.grandTotal), notPostedCount: open.length,
+    charges: sum(posted, (b) => Number(b.freight || 0) + Number(b.otherCharges || 0)),
+    acceptedDifference: sum(posted, (b) => b.match?.adjustment),
+    bills: bills.filter((b) => b.status !== 'CANCELLED').map((b) => ({
+      _id: b._id, number: b.number, supplierBillNo: b.supplierBillNo, status: b.status, total: money(b.grandTotal), paid: money(b.amountPaid), outstanding: money(b.outstanding),
+      match: b.match?.status || null, acceptedValue: b.match?.acceptedValue || null, adjustment: money(b.match?.adjustment || 0), invoiceTotal: b.invoiceTotal ?? null,
+    })),
+  };
+}
+
 /** Pure: the position from the documents. Tested in test/procurement/. */
-export function computePosition({ po, gateEntries = [], grns = [], closures = [], matches = [], tolerance = 0 }) {
+export function computePosition({ po, gateEntries = [], grns = [], closures = [], matches = [], bills = [], tolerance = 0 }) {
+  /* A vendor bill and an older invoice match for the same invoice count once (the bill). */
+  const billIds = new Set(bills.filter((b) => POSTED_BILL.includes(b.status)).map((b) => S(b._id)));
+  matches = [...matches.filter((m) => !(m.vendorBill && billIds.has(S(m.vendorBill)))), ...billsAsMatches(bills)];
   const lines = (po.lines || []).map((l) => ({
     _id: l._id,
     item: l.item,
@@ -148,6 +192,7 @@ export function computePosition({ po, gateEntries = [], grns = [], closures = []
   const anyBilled = lines.some((l) => l.billed > 0);
   const billingState = !anyBilled ? 'NOT_BILLED' : (allDone && lines.every((l) => l.billed >= l.accepted) ? 'BILLED' : 'PARTIAL');
 
+  totals.finance = billMoney(bills);
   return { purchaseOrder: po._id, number: po.number, supplier: po.supplier, status: po.status, receiptState, billingState, lines, totals };
 }
 
@@ -171,13 +216,16 @@ export async function loadPurchaseOrder(id) {
 }
 
 export async function loadFacts(poId) {
-  const [gateEntries, grns, closures, matches] = await Promise.all([
+  const [gateEntries, grns, closures, matches, bills] = await Promise.all([
     mongoose.models.GateEntry ? mongoose.models.GateEntry.find({ purchaseOrder: poId }).select('number gateStatus lines entryDate vehicleNumber supplierInvoiceNo grns').lean() : [],
     M('Grn').find({ purchaseOrder: poId }).select('number status qcStatus date lines postedAt').lean(),
     PoLineClosure.find({ purchaseOrder: poId }).sort({ at: 1 }).lean(),
-    SupplierInvoiceMatch.find({ purchaseOrder: poId, status: { $ne: 'CANCELLED' } }).select('number status invoiceNo invoiceDate lines invoiceTotal').lean(),
+    SupplierInvoiceMatch.find({ purchaseOrder: poId, status: { $ne: 'CANCELLED' } }).select('number status invoiceNo invoiceDate lines invoiceTotal vendorBill').lean(),
+    /* grnLinks is outside the bill's schema; a lean read returns it as stored. */
+    mongoose.models.VendorBill ? mongoose.models.VendorBill.find({ purchaseOrder: poId, status: { $ne: 'CANCELLED' } })
+      .select('number supplierBillNo status lines grnLinks grandTotal amountPaid outstanding freight otherCharges match invoiceTotal date').sort({ date: 1 }).lean() : [],
   ]);
-  return { gateEntries, grns, closures, matches };
+  return { gateEntries, grns, closures, matches, bills };
 }
 
 export async function positionOf(poId) {
@@ -236,8 +284,11 @@ export async function reconcilePurchaseOrder(poId) {
     M('Grn').find({ purchaseOrder: po._id }).setOptions({ skipPlantScope: true }).lean(),
     PoLineClosure.find({ purchaseOrder: po._id }).setOptions({ skipPlantScope: true }).lean(),
     SupplierInvoiceMatch.find({ purchaseOrder: po._id, status: { $ne: 'CANCELLED' } }).setOptions({ skipPlantScope: true }).lean(),
+    /* Vendor bills too — without them a billed PO would be written back as NOT_BILLED. */
+    mongoose.models.VendorBill ? mongoose.models.VendorBill.find({ purchaseOrder: po._id, status: { $ne: 'CANCELLED' } })
+      .select('number status lines grnLinks grandTotal amountPaid outstanding match').setOptions({ skipPlantScope: true }).lean() : [],
   ]);
-  const p = computePosition({ po, gateEntries: facts[0], grns: facts[1], closures: facts[2], matches: facts[3], tolerance: tolerancePct() });
+  const p = computePosition({ po, gateEntries: facts[0], grns: facts[1], closures: facts[2], matches: facts[3], bills: facts[4], tolerance: tolerancePct() });
 
   const $set = {};
   const receiptStatus = p.receiptState === 'RECEIVED' ? 'RECEIVED' : (p.lines.some((l) => l.accepted > 0) ? 'PARTIAL' : 'NOT_RECEIVED');

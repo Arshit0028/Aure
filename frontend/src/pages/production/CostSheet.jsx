@@ -4,6 +4,7 @@ import { Calculator, ShieldCheck, TriangleAlert, Plus, X } from "lucide-react";
 import { get, post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import {
   PageHeader,
   Panel,
@@ -172,8 +173,7 @@ export default function CostSheet() {
                   {sheet.material.lines.map((l, i) => (
                     <tr key={i} className={l.rateSource === "NONE" ? "is-muted" : ""}>
                       <td>
-                        <div className="mono-xs">{l.sku}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>{l.name}</div>
+                        <ItemCell name={l.name} sku={l.sku} />
                       </td>
                       <td className="right cell-num">{l.bomQty} {l.uom}</td>
                       <td className="right cell-num muted">{l.scrapPct ? `${l.scrapPct}%` : "—"}</td>

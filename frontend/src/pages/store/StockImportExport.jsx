@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import ItemCell from "../../components/ItemCell.jsx";
 import {
   Download,
   Upload,
@@ -370,8 +371,7 @@ function StockImportExportScreen() {
                     <tr key={r.row} className={r.action === "SKIP" ? "is-muted" : ""}>
                       <td className="right cell-num">{r.row}</td>
                       <td>
-                        <div className="mono-xs">{r.sku || "—"}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>{r.name}</div>
+                        <ItemCell name={r.name} sku={r.sku} />
                       </td>
                       <td>
                         <span className="muted" style={{ fontSize: 12 }}>

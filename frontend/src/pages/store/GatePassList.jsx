@@ -32,6 +32,7 @@ import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 
 import { useStoreAccess } from "./storeAccess.js";
+import ItemCell from "../../components/ItemCell.jsx";
 /**
  * Gate passes: material leaving the premises.
  *
@@ -768,10 +769,7 @@ export default function GatePassList() {
               return (
                 <tr key={l._id}>
                   <td>
-                    <div className="cell-key">{l.item?.sku}</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      {l.item?.name}
-                    </div>
+                    <ItemCell item={l.item} />
                   </td>
                   <td className="right cell-num">
                     {fmtNum(outstanding)} {l.uom?.code || ""}

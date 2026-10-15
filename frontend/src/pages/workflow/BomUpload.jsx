@@ -24,6 +24,7 @@ import {
 } from "../../components/primitives.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { downloadXlsx } from "../../lib/downloadXlsx.js";
+import ItemCell from "../../components/ItemCell.jsx";
 
 /**
  * Upload a bill of materials, match it against the Store Master, commit.
@@ -212,7 +213,7 @@ export default function BomUpload() {
       <PageHeader
         eyebrow={`${order.number} · ${order.customer?.name || ""}`}
         title="Attach a bill of materials"
-        subtitle={`${line.item?.sku || ""} — ${line.item?.name || ""} · ${fmtNum(quantity, 0)} off`}
+        subtitle={`${line.item?.name || ""} — ${line.item?.sku || ""} · ${fmtNum(quantity, 0)} off`}
         actions={
           <>
             <Link className="btn btn-ghost" to="/workflow">
@@ -384,12 +385,12 @@ export default function BomUpload() {
                       <tr key={l.row}>
                         <td className="cell-num muted">{l.row}</td>
                         <td>
-                          <div className="cell-key">
-                            {l.rawSku || <span className="muted">no code</span>}
-                          </div>
-                          <div className="muted" style={{ fontSize: 12 }}>
-                            {l.rawName}
-                          </div>
+                          <ItemCell name={l.rawName} sku={l.rawSku} />
+                          {!l.rawSku && (
+                            <div className="muted" style={{ fontSize: 12 }}>
+                              no code
+                            </div>
+                          )}
                         </td>
                         <td className="right cell-num">
                           {l.quantity > 0 ? (
@@ -495,19 +496,19 @@ export default function BomUpload() {
                   {resolved.map((l) => (
                     <tr key={l.row}>
                       <td>
-                        <div className="cell-key">{l.item.sku}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          {l.item.name}
-                          {l.rawSku &&
+                        <ItemCell
+                          item={l.item}
+                          extra={
+                            l.rawSku &&
                             l.rawSku.toUpperCase() !==
                               l.item.sku.toUpperCase() && (
                               <>
-                                {" "}
-                                · file said{" "}
+                                file said{" "}
                                 <span className="mono">{l.rawSku}</span>
                               </>
-                            )}
-                        </div>
+                            )
+                          }
+                        />
                       </td>
                       <td>
                         <span

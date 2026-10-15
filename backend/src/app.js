@@ -38,7 +38,9 @@ import { installProcurementControl } from "./modules/procurement/install.js";
 import { installBusinessDocuments } from "./modules/businessDocuments/install.js";
 import { productMediaRouter, mediaFileRouter } from "./modules/productMedia/routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
-import { isCloudinaryConfigured, isOpenAIConfigured } from "./config/env.js";
+import { isCloudinaryConfigured, isOpenAIConfigured, isAnthropicConfigured } from "./config/env.js";
+import { installWebApp } from "./web/serveWebApp.js";
+import { localFiles } from "./modules/files/routes.js";
 
 /**
  * Notifications degrade the same way uploads and AI do: without SMTP_HOST the
@@ -59,7 +61,10 @@ export function createApp() {
   /* ----------------------------------------------------------------------------
      Transport and headers
      ------------------------------------------------------------------------- */
-  app.set("trust proxy", 1);
+  /* Proxy hops in front of the API: 1 behind Render / Nginx; 2 when the web app's host
+     (e.g. Vercel's /api rewrite) forwards to it. With too few, every user shares the proxy's
+     IP and the sign-in rate limit locks the whole plant out together. */
+  app.set("trust proxy", Math.max(0, Math.min(5, Number(process.env.TRUST_PROXY ?? 1) || 0)));
   app.disable("x-powered-by");
 
   /*
@@ -132,7 +137,7 @@ export function createApp() {
     pinoHttp({
       logger,
       genReqId: (req) => req.id,
-      autoLogging: { ignore: (req) => req.url === "/health" },
+      autoLogging: { ignore: (req) => req.url === "/health" || req.url.startsWith("/assets/") },
       /* Credentials never reach the log file. */
       redact: {
         paths: ["req.headers.authorization", "req.headers.cookie", "res.headers['set-cookie']"],
@@ -140,6 +145,10 @@ export function createApp() {
       },
     }),
   );
+
+  /* Local-driver files are stored as /files/local/… — the address they are linked by — as well as
+     /api/files/local/…; same hardened, read-only static handler. Cloudinary files never come here. */
+  app.use("/files/local", localFiles);
 
   app.get("/health", (req, res) =>
     res.json({
@@ -151,6 +160,7 @@ export function createApp() {
             ? "configured"
             : "local-fallback",
           openai: isOpenAIConfigured() ? "configured" : "offline-mode",
+          claude: isAnthropicConfigured() ? "configured" : "offline-mode",
           /*
             "console-only" rather than "not-configured": the distinction that
             matters to whoever is reading this is not whether a variable is set,
@@ -301,6 +311,9 @@ export function createApp() {
 
   app.use("/api", apiRouter);
 
+  /* The built web app, when WEB_DIST_DIR is set (one host for app + API). */
+  installWebApp(app);
+
   app.use(notFoundHandler);
   app.use(errorHandler);
 
@@ -315,7 +328,7 @@ export function createApp() {
   const degraded = [
     !isMailConfigured() && "mail (notifications print to the console)",
     !isCloudinaryConfigured() && "uploads (local disk)",
-    !isOpenAIConfigured() && "AI (offline mode)",
+    !isOpenAIConfigured() && !isAnthropicConfigured() && "AI (offline mode)",
     process.env.NODE_ENV === "production" &&
       /localhost|127\.0\.0\.1/.test(env.clientOrigin) &&
       "CORS (CLIENT_ORIGIN still points at localhost in production)",

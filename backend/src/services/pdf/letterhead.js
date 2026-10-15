@@ -155,10 +155,11 @@ export function amountInWords(amount) {
 
 export const PAGE = { margin: 32, footerHeight: 34 };
 
-export async function createDocument(lh, { title, subject } = {}) {
+export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
   const { default: PDFDocument } = await import('pdfkit');
   const doc = new PDFDocument({
-    size: 'A4',
+    /* A4 for documents; A5 for slips (store / MRO issue) — the same letterhead, half the paper. */
+    size: ['A4', 'A5'].includes(size) ? size : 'A4',
     margins: { top: PAGE.margin, left: PAGE.margin, right: PAGE.margin, bottom: PAGE.margin + PAGE.footerHeight },
     bufferPages: true, // footers and "page x of y" are drawn once the page count is known
     info: {

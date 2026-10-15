@@ -326,6 +326,11 @@ router.use('/bills', crudRouter({
     r.post('/:id/submit', requirePermission('purchase.create'), asyncHandler(async (req, res) => {
       const doc = await VendorBill.findById(req.params.id);
       if (!doc) throw notFound('Vendor bill not found');
+      /* An approver approves a bill that agrees with the order and the receipts — or whose difference accounts has accepted. */
+      if (doc.purchaseOrder) {
+        const m = await (await import('../../services/procurementDesk.js')).matchBill(doc._id);
+        if (m.status === 'EXCEPTION') throw conflict(`Clear the PO–GRN–invoice exceptions before approval — accounts accepts the difference with a reason, or the bill is cancelled and entered again: ${m.issues.map((i) => i.message).join(' ')}`, { code: 'MATCH_EXCEPTION', issues: m.issues });
+      }
       const out = await submitDocument({ doc, module: 'purchase', entityType: 'VendorBill', user: req.user });
       ok(res, out.doc, { approvalRequired: out.required });
     }));
@@ -346,13 +351,23 @@ router.use('/bills', crudRouter({
           Account.findOne({ code: '1300' }).session(session).lean(),
           Account.findOne({ code: '1400' }).session(session).lean()
         ]);
-        if (!ap || !inventoryAcc) throw badRequest('Chart of accounts is missing payable (2000) or inventory (1300)');
+        if (!ap || !inventoryAcc) throw badRequest(`Chart of accounts is missing ${[!ap && 'Trade payables (2000)', !inventoryAcc && 'Inventory (1300)'].filter(Boolean).join(' and ')}. Add it with Finance › Chart of accounts › Standard accounts.`);
 
         const lines = [
           { account: inventoryAcc._id, debit: round2(bill.subTotal), credit: 0, narration: `Bill ${bill.number}` },
           { account: ap._id, debit: 0, credit: bill.grandTotal, party: bill.supplier, partyType: 'Supplier', narration: 'Trade payable' }
         ];
-        if (bill.taxTotal > 0 && taxIn) lines.push({ account: taxIn._id, debit: bill.taxTotal, credit: 0, narration: 'Input tax credit' });
+        if (bill.taxTotal > 0) {
+          if (!taxIn) throw badRequest('Chart of accounts is missing Input tax credit (1400) — the GST on this bill has nowhere to post. Add it with Finance › Chart of accounts › Standard accounts.');
+          lines.push({ account: taxIn._id, debit: bill.taxTotal, credit: 0, narration: 'Input tax credit' });
+        }
+        /* Freight and other charges on the supplier's invoice are part of the landed cost (they were left
+           out before, so a bill with freight posted out of balance and was refused). */
+        const charges = round2(Number(bill.freight || 0) + Number(bill.otherCharges || 0));
+        if (charges > 0) lines.push({ account: inventoryAcc._id, debit: charges, credit: 0, narration: 'Freight / other charges (landed cost)' });
+        /* The difference accounts accepted between the supplier's invoice total and the computed total. */
+        const adj = round2(bill.match?.adjustment || 0);
+        if (adj) lines.push({ account: inventoryAcc._id, debit: adj > 0 ? adj : 0, credit: adj < 0 ? -adj : 0, narration: `Accepted invoice difference — ${bill.match?.overrideReason || 'accepted by accounts'}` });
         if (bill.roundOff) lines.push({ account: inventoryAcc._id, debit: bill.roundOff > 0 ? bill.roundOff : 0, credit: bill.roundOff < 0 ? -bill.roundOff : 0, narration: 'Round off' });
 
         const je = await postJournal({
@@ -392,61 +407,96 @@ router.use('/payments', crudRouter({
   searchable: ['number', 'referenceNo'], filters: ['supplier', 'status'], numberField: 'number',
   populate: [{ path: 'supplier', select: 'code name' }, { path: 'allocations.bill', select: 'number supplierBillNo' }],
   /* Allocations: same supplier, posted bills, within each bill's outstanding and the amount. A repeat reference is refused. */
-  beforeCreate: async (payload) => {
-    const desk = await import('../../services/procurementDesk.js');
-    const v = await desk.validatePayment({ supplier: payload.supplier, amount: payload.amount, allocations: payload.allocations });
-    payload.amount = v.amount; payload.allocations = v.allocations;
-    const ref = String(payload.referenceNo || '').trim();
-    if (payload.mode !== 'CASH' && !ref) throw badRequest('Enter the payment reference (UTR / cheque number).');
-    if (ref && !payload.confirmDuplicate) {
-      const dup = await SupplierPayment.findOne({ supplier: payload.supplier, referenceNo: ref, amount: v.amount, status: { $ne: 'CANCELLED' } }).select('number').lean();
-      if (dup) throw conflict(`${dup.number} already records this payment (reference ${ref}). Check it is not the same payment.`);
-    }
-    delete payload.confirmDuplicate;
-  },
+  beforeCreate: (payload) => checkPayment(payload),
   beforeUpdate: async (doc, body) => {
     if (doc.status !== 'DRAFT') throw conflict(`${doc.number} is ${doc.status.toLowerCase()} — only a draft payment can change.`);
-    if (body.allocations || body.amount) {
-      const v = await (await import('../../services/procurementDesk.js')).validatePayment({ supplier: doc.supplier, amount: body.amount ?? doc.amount, allocations: body.allocations ?? doc.allocations });
-      body.amount = v.amount; body.allocations = v.allocations;
-    }
+    const merged = { supplier: doc.supplier, mode: body.mode ?? doc.mode, referenceNo: body.referenceNo ?? doc.referenceNo, amount: body.amount ?? doc.amount, allocations: body.allocations ?? doc.allocations, bankAccount: body.bankAccount !== undefined ? body.bankAccount : doc.bankAccount };
+    await checkPayment(merged, { exceptId: doc._id });
+    body.amount = merged.amount; body.allocations = merged.allocations;
+    if (body.referenceNo !== undefined) body.referenceNo = merged.referenceNo;
+    if (body.bankAccount !== undefined) body.bankAccount = merged.bankAccount || undefined;
   },
   extend: (r) => {
     r.post('/:id/post', requirePermission('accounts.post'), idempotent, asyncHandler(async (req, res) => {
       const out = await withTransaction(async (session) => {
         const pay = await SupplierPayment.findById(req.params.id).session(session);
         if (!pay) throw notFound('Payment not found');
-        assertReadyToPost(pay, 'payment');
-        const ap = await Account.findOne({ code: '2000' }).session(session).lean();
-        const bank = pay.bankAccount ? await Account.findById(pay.bankAccount).session(session).lean() : await Account.findOne({ code: '1000' }).session(session).lean();
-        if (!ap || !bank) throw badRequest('Payable or bank account is not configured');
-
-        const je = await postJournal({
-          date: pay.date, type: 'PAYMENT',
-          lines: [
-            { account: ap._id, debit: pay.amount, credit: 0, party: pay.supplier, partyType: 'Supplier', narration: `Payment ${pay.number}` },
-            { account: bank._id, debit: 0, credit: pay.amount, narration: 'Bank outflow' }
-          ],
-          narration: `Supplier payment ${pay.number}`,
-          referenceType: 'SupplierPayment', referenceId: pay._id, referenceNumber: pay.number,
-          user: req.user, idempotencyKey: req.idempotencyKey
-        }, session);
-
-        /* Re-checked inside the transaction: each bill must still owe what is allocated to it. */
-        const desk = await import('../../services/procurementDesk.js');
-        await desk.validatePayment({ supplier: pay.supplier, amount: pay.amount, allocations: pay.allocations, session });
-        await desk.applyPaymentAllocations(pay, session);
-
-        pay.journalEntry = je._id;
-        pay.status = 'POSTED';
-        await pay.save({ session });
-        await Supplier.updateOne({ _id: pay.supplier }, { $inc: { outstanding: -pay.amount } }, { session });
-        return { payment: pay, journalEntry: je };
+        return postPayment(pay, req.user, req.idempotencyKey, session);
       });
       ok(res, out);
     }));
+    /* Finance's "Save and post": recorded and posted in one transaction — if the posting is refused, nothing is saved. */
+    r.post('/record-and-post', requirePermission('accounts.post'), idempotent, asyncHandler(async (req, res) => {
+      const b = req.body || {};
+      const payload = { supplier: b.supplier, date: b.date, mode: b.mode, referenceNo: b.referenceNo, amount: b.amount, bankAccount: b.bankAccount || undefined, remarks: b.remarks, allocations: b.allocations };
+      await checkPayment(payload, { forPosting: true });
+      const out = await withTransaction(async (session) => {
+        const [pay] = await SupplierPayment.create([{ ...payload, number: await nextNumber('SupplierPayment'), status: 'DRAFT', createdBy: req.user._id }], { session });
+        return postPayment(pay, req.user, req.idempotencyKey, session);
+      });
+      await recordAudit({ action: 'CREATE', module: 'accounts', entityType: 'SupplierPayment', entityId: out.payment._id, entityNumber: out.payment.number, actor: req.user, message: `Paid and posted ₹${out.payment.amount} (${out.payment.mode}${out.payment.referenceNo ? ` ${out.payment.referenceNo}` : ''})` });
+      created(res, out);
+    }));
   }
 }));
+
+/**
+ * Supplier payment checks, before anything is written: allocations against
+ * the supplier's posted bills, the reference (one live payment per UTR /
+ * cheque — refused, not warned), and the bank / cash account it went out of.
+ */
+async function checkPayment(payload, { forPosting = false, exceptId = null } = {}) {
+  const desk = await import('../../services/procurementDesk.js');
+  const v = await desk.validatePayment({ supplier: payload.supplier, amount: payload.amount, allocations: payload.allocations });
+  payload.amount = v.amount; payload.allocations = v.allocations;
+  const ref = String(payload.referenceNo || '').trim();
+  payload.referenceNo = ref || undefined;
+  if (payload.mode !== 'CASH' && !ref) throw badRequest('Enter the payment reference (UTR / cheque number).');
+  if (ref) {
+    const rx = new RegExp(`^\\s*${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+    const dup = await SupplierPayment.findOne({ supplier: payload.supplier, referenceNo: rx, status: { $ne: 'CANCELLED' }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }).select('number status').lean();
+    if (dup) {
+      throw conflict(`${dup.number} (${String(dup.status).toLowerCase()}) already records reference ${ref} to this supplier. ${dup.status === 'DRAFT' ? `Open ${dup.number} and post it` : 'The same payment cannot be made twice'} — a second entry would pay the bills twice.`, { code: 'DUPLICATE_PAYMENT', payment: dup.number });
+    }
+  }
+  delete payload.confirmDuplicate;
+  if (payload.bankAccount || forPosting) {
+    const { resolveMoneyAccount } = await import('../../services/moneyAccounts.js');
+    payload.bankAccount = (await resolveMoneyAccount(payload.bankAccount, { purpose: 'the payment was made from' }))._id;
+  }
+}
+
+/** Dr payable · Cr bank / cash, bills settled, supplier balance — inside the caller's transaction. */
+async function postPayment(pay, user, idempotencyKey, session) {
+  assertReadyToPost(pay, 'payment');
+  const { resolveMoneyAccount } = await import('../../services/moneyAccounts.js');
+  const ap = await Account.findOne({ code: '2000' }).session(session).lean();
+  if (!ap) throw badRequest('Chart of accounts is missing Trade payables (2000). Add it with Finance › Chart of accounts › Standard accounts.');
+  const bank = await resolveMoneyAccount(pay.bankAccount, { session, purpose: 'the payment was made from' });
+
+  const je = await postJournal({
+    date: pay.date, type: 'PAYMENT',
+    lines: [
+      { account: ap._id, debit: pay.amount, credit: 0, party: pay.supplier, partyType: 'Supplier', narration: `Payment ${pay.number}` },
+      { account: bank._id, debit: 0, credit: pay.amount, narration: `Paid from ${bank.code} ${bank.name}` }
+    ],
+    narration: `Supplier payment ${pay.number}`,
+    referenceType: 'SupplierPayment', referenceId: pay._id, referenceNumber: pay.number,
+    user, idempotencyKey: idempotencyKey || `supplier-payment:${pay._id}`
+  }, session);
+
+  /* Re-checked inside the transaction: each bill must still owe what is allocated to it. */
+  const desk = await import('../../services/procurementDesk.js');
+  await desk.validatePayment({ supplier: pay.supplier, amount: pay.amount, allocations: pay.allocations, session });
+  await desk.applyPaymentAllocations(pay, session);
+
+  pay.journalEntry = je._id;
+  pay.bankAccount = bank._id;
+  pay.status = 'POSTED';
+  await pay.save({ session });
+  await Supplier.updateOne({ _id: pay.supplier }, { $inc: { outstanding: -pay.amount } }, { session });
+  return { payment: pay, journalEntry: je };
+}
 
 router.use('/returns', crudRouter({
   model: PurchaseReturn, module: 'purchase', entityType: 'PurchaseReturn',

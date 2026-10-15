@@ -37,7 +37,8 @@ const publicUser = (user) => ({
   id: user._id, name: user.name, email: user.email,
   roles: (user.roles || []).map((r) => ({ id: r._id, code: r.code, name: r.name })),
   roleCodes: user.roleCodes, permissions: user.permissions,
-  department: user.department, mustChangePassword: user.mustChangePassword
+  department: user.department, mustChangePassword: user.mustChangePassword,
+  avatarUrl: user.avatarUrl || null
 });
 
 router.post('/login', authLimiter, validate({ body: loginSchema }), asyncHandler(async (req, res) => {

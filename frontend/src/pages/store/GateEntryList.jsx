@@ -29,6 +29,7 @@ import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 
 import { useStoreAccess } from "./storeAccess.js";
+import ItemCell from "../../components/ItemCell.jsx";
 /**
  * The inward gate register.
  *
@@ -606,10 +607,7 @@ export default function GateEntryList() {
                 {selectedPo.lines.map((l) => (
                   <tr key={l._id}>
                     <td>
-                      <div className="cell-key">{l.item?.sku}</div>
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        {l.item?.name}
-                      </div>
+                      <ItemCell item={l.item} />
                     </td>
                     <td className="right cell-num muted">
                       {fmtNum(l.outstandingQty)} {l.uom?.code || ""}
@@ -690,10 +688,7 @@ export default function GateEntryList() {
               return (
                 <tr key={l._id}>
                   <td>
-                    <div className="cell-key">{l.item?.sku}</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      {l.item?.name}
-                    </div>
+                    <ItemCell item={l.item} />
                   </td>
                   <td className="right cell-num">
                     {fmtNum(l.documentQty)} {l.uom?.code || ""}

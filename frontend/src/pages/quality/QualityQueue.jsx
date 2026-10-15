@@ -7,6 +7,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtDate } from "../../components/primitives.jsx";
 import { IncomingInspectionQueue } from "../../components/ProcurementPanels.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 
 /**
  * Quality's bench.
@@ -97,8 +98,7 @@ export default function QualityQueue() {
                 <tr key={wo._id}>
                   <td className="mono">{wo.number}</td>
                   <td>
-                    <div>{wo.itemName || wo.item?.name}</div>
-                    {wo.item?.sku && <div className="muted mono-xs">{wo.item.sku}</div>}
+                    <ItemCell name={wo.itemName || wo.item?.name} sku={wo.item?.sku} />
                   </td>
                   <td className="muted">{wo.customerName || "—"}</td>
                   <td className="right cell-num">{wo.quantity}</td>
@@ -143,8 +143,7 @@ export default function QualityQueue() {
                     <td className="mono">{i.number}</td>
                     <td className="mono-xs">{i.workOrderNumber || "—"}</td>
                     <td>
-                      <div>{i.item?.name || "—"}</div>
-                      {i.item?.sku && <div className="muted mono-xs">{i.item.sku}</div>}
+                      <ItemCell item={i.item} />
                     </td>
                     <td className="right cell-num">{i.quantity ?? "—"}</td>
                     <td>

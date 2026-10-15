@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { Search, X, PackageSearch } from "lucide-react";
 import { get } from "../api/client.js";
 import { fmtMoney } from "./primitives.jsx";
+import ItemCell from "./ItemCell.jsx";
 
 /**
  * Searchable item picker over the ITEM MASTER (raw materials and stock items,
@@ -32,7 +33,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder 
   const reqId = useRef(0);
   const listId = useId();
 
-  const label = value ? `${value.sku} — ${value.name}` : "";
+  const label = value ? (value.name ? `${value.name} — ${value.sku}` : value.sku || "") : "";
 
   /* Results come 30 at a time; scrolling to the end of the list loads the next 30. */
   const [group, setGroup] = useState("");
@@ -163,9 +164,9 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder 
             <button type="button" key={r._id} data-i={i} role="option" aria-selected={i === active}
               className={`ip__opt${i === active ? " is-active" : ""}`}
               onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(r)}>
-              <span className="ip__sku">{r.sku}</span>
-              <span className="ip__name">{r.name}</span>
-              <span className="ip__meta">{r.uom?.code || ""}{r.movingAverageCost ? ` · ${fmtMoney(r.movingAverageCost)}` : ""}{r.type ? ` · ${String(r.type).toLowerCase()}` : ""}</span>
+              <span style={{ gridColumn: "1 / -1", minWidth: 0 }}>
+                <ItemCell name={r.name} sku={r.sku} extra={`${r.materialGroup?.code ? `${r.materialGroup.code} · ` : ""}${r.uom?.code || ""}${r.movingAverageCost ? ` · ${fmtMoney(r.movingAverageCost)}` : ""}${r.type ? ` · ${String(r.type).toLowerCase()}` : ""}` || undefined} />
+              </span>
             </button>
           ))}
           {!busy && !shown.length && (

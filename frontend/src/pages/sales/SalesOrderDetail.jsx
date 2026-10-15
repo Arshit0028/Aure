@@ -4,6 +4,7 @@ import { ordersApi } from "../../api/salesApi.js";
 import DispatchDecision from "../../components/sales/DispatchDecision.jsx";
 import OrderPayments from "../../components/sales/OrderPayments.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import {
   StatusChip,
   Can,
@@ -240,10 +241,7 @@ export default function SalesOrderDetail() {
                     <tr key={l._id || i}>
                       <td className="s-muted">{i + 1}</td>
                       <td>
-                        <div>{l.item?.name || l.description}</div>
-                        {l.item?.sku && (
-                          <div className="mono s-muted">{l.item.sku}</div>
-                        )}
+                        <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
                       </td>
                       <td className="right num">
                         {l.quantity} {l.uom?.code || ""}

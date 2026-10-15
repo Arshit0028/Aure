@@ -69,7 +69,7 @@ export default function GrnFromGate() {
         gateEntryNumber: gate.number, warehouse,
         lines: open.map((l) => {
           const r = rows[idOf(l._id)] || {};
-          return { gateEntryLine: l._id, countedQty: r3(r.counted || 0), rejectedQty: l.inspectionRequired ? 0 : r3(r.rejected || 0), rejectionReason: r.reason || undefined, batchNo: r.batchNo || undefined };
+          return { gateEntryLine: l._id, countedQty: r3(r.counted || 0), rejectedQty: l.inspectionRequired ? 0 : r3(r.rejected || 0), rejectionReason: r.reason || undefined };
         }),
       });
       const grn = data?.grn || data;
@@ -114,7 +114,7 @@ export default function GrnFromGate() {
             {!open.length && <EmptyState title="Nothing left to count" body={`Everything on ${gate.number} has been received.`} />}
             {open.length > 0 && (
               <div className="table-wrap"><table className="grid-table dsk-table">
-                <thead><tr><th>Item</th><th className="num">On documents</th><th className="num">Already received</th><th className="num">Counted now</th><th className="num">Rejected</th><th>Reason / batch</th></tr></thead>
+                <thead><tr><th>Item</th><th className="num">On documents</th><th className="num">Already received</th><th className="num">Counted now</th><th className="num">Rejected</th><th>Rejection reason</th></tr></thead>
                 <tbody>{open.map((l) => {
                   const id = idOf(l._id); const r = rows[id] || {};
                   const set = (k, v) => setRows((x) => ({ ...x, [id]: { ...x[id], [k]: v } }));
@@ -130,9 +130,8 @@ export default function GrnFromGate() {
                         {l.inspectionRequired ? <span className="muted cr-small">at QC</span>
                           : <input className={`input pc-num${rejBad ? " is-invalid" : ""}`} type="number" min="0" step="any" inputMode="decimal" value={r.rejected ?? ""} onChange={(e) => set("rejected", e.target.value)} aria-label={`Rejected ${l.item?.sku}`} aria-invalid={rejBad || undefined} />}
                       </td>
-                      <td data-label="Reason / batch">
-                        {!l.inspectionRequired && Number(r.rejected) > 0 && <input className="input" placeholder="Why rejected *" value={r.reason || ""} onChange={(e) => set("reason", e.target.value)} style={{ marginBottom: 4 }} />}
-                        <input className="input" placeholder="Batch no." value={r.batchNo || ""} onChange={(e) => set("batchNo", e.target.value)} />
+                      <td data-label="Rejection reason">
+                        {!l.inspectionRequired && Number(r.rejected) > 0 ? <input className="input" placeholder="Why rejected *" value={r.reason || ""} onChange={(e) => set("reason", e.target.value)} /> : <span className="muted cr-small">—</span>}
                       </td>
                     </tr>
                   );
@@ -145,7 +144,7 @@ export default function GrnFromGate() {
               <div className="dsk-actions" style={{ justifyContent: "flex-end", marginTop: 10 }}>
                 <button className="btn btn-signal" style={{ minHeight: 44 }} disabled={busy || issues.length > 0 || !open.length} onClick={save}>{busy ? "Creating…" : "Create GRN"}</button>
               </div>
-              <p className="hint">Short now? Count what is here; the rest stays open on the gate entry. Cancelling undelivered quantity is done on the purchase order.</p>
+              <p className="hint">Batch numbers are assigned automatically: each line's batch is the GRN number (GRN/2026/00008; a repeated item gets -2, -3). Issues then draw from the oldest batch first (FIFO). Short now? Count what is here; the rest stays open on the gate entry. Cancelling undelivered quantity is done on the purchase order.</p>
             </div>
           </Panel>
         </motion.div>

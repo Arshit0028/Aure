@@ -417,7 +417,9 @@ export const MaterialIssue = model(
       {
         item: { type: Schema.Types.ObjectId, ref: "Item" },
         quantity: Number,
+        /* The batch issued (or returned to). When FIFO drew from several, all of them, oldest first. */
         batchNo: String,
+        batchesUsed: [{ _id: false, batchNo: String, quantity: Number, unitCost: Number }],
         unitCost: Number,
         remarks: String,
       },

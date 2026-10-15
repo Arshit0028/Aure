@@ -138,12 +138,16 @@ export async function reverseJournal({ journalId, user, date = new Date(), reaso
   return reversal;
 }
 
+/* A report date picked as YYYY-MM-DD is a whole India-time day, inclusive at both ends. */
+export const dayStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`) : new Date(d));
+export const dayEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`) : new Date(d));
+
 export async function trialBalance({ from, to } = {}) {
   const match = { status: 'POSTED' };
   if (from || to) {
     match.date = {};
-    if (from) match.date.$gte = new Date(from);
-    if (to) match.date.$lte = new Date(to);
+    if (from) match.date.$gte = dayStartIST(from);
+    if (to) match.date.$lte = dayEndIST(to);
   }
   const rows = await JournalEntry.aggregate([
     { $match: match },

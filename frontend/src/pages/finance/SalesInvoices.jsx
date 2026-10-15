@@ -6,6 +6,7 @@ import { useResource } from "../../api/hooks.js";
 import { api, get, post, unwrap } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, StatusPill, EmptyState, TableSkeleton, Drawer, Field, TextInput, TextArea, fmtDate, fmtDateTime, fmtMoney } from "../../components/primitives.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import "../../styles/dispatch.css";
 
 /**
@@ -268,7 +269,7 @@ function NewInvoice({ onClose, onRaised }) {
               <thead><tr><th>Item</th><th>HSN</th><th className="num">Rate</th><th className="num">Disc %</th><th className="num">GST %</th><th className="num">Ordered</th><th className="num">Invoiced before</th><th className="num">This invoice</th></tr></thead>
               <tbody>{lines.map((l) => (
                 <tr key={l.soLine}>
-                  <td data-label="Item"><b>{l.description}</b><div className="muted cr-small mono-xs">{l.item?.sku}</div></td>
+                  <td data-label="Item"><ItemCell name={l.description} sku={l.item?.sku} /></td>
                   <td data-label="HSN">{l.hsnError ? <span className="dsk-warn" title={l.hsnError}>{l.hsn || "missing"} ✘</span> : l.hsn}</td>
                   <td data-label="Rate" className="num">{fmtMoney(l.rate)}</td>
                   <td data-label="Disc %" className="num">{l.discountPct || "—"}</td>

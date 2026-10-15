@@ -84,25 +84,29 @@ export default function ReceiptForm() {
     }
     setAlloc(next);
   };
-  const payload = (confirmDuplicate) => ({
-    ...f, salesOrder: f.salesOrder || undefined, amount: Number(f.amount),
+  const payload = () => ({
+    ...f, salesOrder: f.salesOrder || undefined, bankAccount: f.bankAccount || undefined, amount: Number(f.amount),
     allocations: Object.entries(alloc).filter(([, v]) => Number(v) > 0).map(([invoice, amount]) => ({ invoice, amount: Number(amount) })),
-    autoAllocate: false, confirmDuplicate,
+    autoAllocate: false,
   });
+  /* A new receipt is saved and posted in one step on the server — if the posting is
+     refused, nothing is saved, so there is never a stray draft to post twice. */
+  const [problem, setProblem] = useState(null);
   const save = async (andPost) => {
-    setBusy(true);
+    setBusy(true); setProblem(null);
     try {
       let saved;
-      try {
-        saved = unwrap(id ? await api.patch(`/sales/receipts/${id}`, payload()) : await api.post("/sales/receipts", payload()));
-      } catch (e) {
-        if (e?.response?.data?.error?.code !== "POSSIBLE_DUPLICATE" || !window.confirm(`${err(e)}\n\nSave it anyway?`)) throw e;
-        saved = unwrap(await api.post("/sales/receipts", payload(true)));
+      if (!id) saved = unwrap(await api.post("/sales/receipts", { ...payload(), post: andPost }));
+      else {
+        saved = unwrap(await api.patch(`/sales/receipts/${id}`, payload()));
+        if (andPost) saved = unwrap(await api.post(`/sales/receipts/${saved._id}/post`));
       }
-      if (andPost) saved = unwrap(await api.post(`/sales/receipts/${saved._id}/post`));
       toast.success(andPost ? `${saved.number} posted` : `${saved.number} saved as a draft`);
       navigate(can("accounts.read") ? "/accounts/receipts" : "/sales/receipts");
-    } catch (e) { toast.error(err(e)); } finally { setBusy(false); }
+    } catch (e) {
+      setProblem(id ? err(e) : `Nothing was saved. ${err(e)}`);
+      toast.error(err(e));
+    } finally { setBusy(false); }
   };
   const cancel = async () => {
     const reason = window.prompt(receipt.status === "POSTED"
@@ -114,6 +118,11 @@ export default function ReceiptForm() {
     catch (e) { toast.error(err(e)); } finally { setBusy(false); }
   };
   const ready = f.customer && Number(f.amount) > 0;
+  /* Posting names the account the money went into; with one bank / cash account there is nothing to choose. */
+  const needAccount = accounts.length !== 1 && !f.bankAccount;
+  useEffect(() => {
+    if (draft && accounts.length === 1 && !f.bankAccount) setF((x) => ({ ...x, bankAccount: accounts[0]._id }));
+  }, [accounts, draft]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
@@ -128,11 +137,12 @@ export default function ReceiptForm() {
           )}
           {draft && can("accounts.create", "accounts.update", "sales.create", "sales.update") && <button className="btn" disabled={busy || !ready} onClick={() => save(false)}>{can("accounts.post") ? "Save draft" : "Save — Finance posts it"}</button>}
           {draft && can("accounts.post") && (
-            <button className="btn btn--primary" disabled={busy || !ready || onAccount < -0.004} onClick={() => save(true)}><Send size={14} /> Save and post</button>
+            <button className="btn btn--primary" disabled={busy || !ready || onAccount < -0.004 || needAccount} title={needAccount ? "Choose the bank or cash account the money went into" : undefined} onClick={() => save(true)}><Send size={14} /> Save and post</button>
           )}
         </>}
       />
-      {receipt?.postingError && receipt.status === "DRAFT" && (
+      {problem && <div className="card" role="alert" style={{ padding: 12, margin: "0 0 12px", color: "#9f1239" }}>{problem}</div>}
+      {!problem && receipt?.postingError && receipt.status === "DRAFT" && (
         <div className="card" style={{ padding: 12, margin: "0 0 12px", color: "#9f1239" }}>Last posting attempt failed: {receipt.postingError}</div>
       )}
       <Panel title={<><Banknote size={15} /> Receipt</>}>
@@ -160,11 +170,12 @@ export default function ReceiptForm() {
           <label className="field"><span>Amount received (₹)</span>
             <input className="input" inputMode="decimal" disabled={!draft} value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
           </label>
-          <label className="field"><span>Into account</span>
-            <select className="input" disabled={!draft} value={f.bankAccount} onChange={(e) => setF({ ...f, bankAccount: e.target.value })}>
-              <option value="">{accounts[0] ? `Default — ${accounts[0].code} ${accounts[0].name}` : "No bank / cash account in the chart"}</option>
+          <label className="field"><span>Into account{can("accounts.post") ? " *" : ""}</span>
+            <select className="input" disabled={!draft || !accounts.length} value={f.bankAccount} onChange={(e) => setF({ ...f, bankAccount: e.target.value })}>
+              <option value="">{accounts.length ? (can("accounts.post") ? "Choose bank / cash…" : "Finance chooses when posting") : "No bank / cash account in the chart"}</option>
               {accounts.map((a) => <option key={a._id} value={a._id}>{a.code} {a.name}</option>)}
             </select>
+            {!accounts.length && <small className="muted">Add one in <Link to="/accounts/chart">Chart of accounts</Link> and tick “Cash or bank account”.</small>}
           </label>
         </div>
         <label className="field" style={{ marginTop: 10 }}><span>Remarks</span>

@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import {
   MroIssue,
   GatePass,
@@ -273,11 +274,12 @@ export async function listMroIssues({
   if (status) filter.status = { $in: String(status).split(",") };
   if (purpose) filter.purpose = purpose;
   if (machine) filter.machine = machine;
-  if (search)
-    filter.number = new RegExp(
-      String(search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-      "i",
-    );
+  if (search) {
+    /* Slip number, who it was issued to, cost centre, remarks — or any item on it, by name or code. */
+    const rx = new RegExp(String(search).trim().slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    const items = await mongoose.models.Item.find({ $or: [{ sku: rx }, { name: rx }] }).select("_id").limit(200).lean();
+    filter.$or = [{ number: rx }, { issuedToName: rx }, { costCentre: rx }, { remarks: rx }, { "lines.description": rx }, ...(items.length ? [{ "lines.item": { $in: items.map((i) => i._id) } }] : [])];
+  }
 
   return MroIssue.find(filter)
     .sort({ date: -1, createdAt: -1 })
@@ -286,6 +288,8 @@ export async function listMroIssues({
     .populate("department", "code name")
     .populate("warehouse", "code name")
     .populate("issuedTo", "name")
+    .populate({ path: "lines.item", select: "sku name materialGroup", populate: { path: "materialGroup", select: "code name" } })
+    .populate("lines.uom", "code")
     .lean();
 }
 

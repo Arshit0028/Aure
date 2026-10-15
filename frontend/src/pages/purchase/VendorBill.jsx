@@ -7,6 +7,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, StatusPill, fmtDate, fmtMoney, fmtNum } from "../../components/primitives.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import { P2P, MATCH_LABEL, MATCH_TONE, errText, idOf, r3 } from "./p2p.js";
 import "../../styles/dispatch.css";
 import "../../styles/procurement.css";
@@ -129,7 +130,7 @@ function NewBill() {
                     const off = rate[lid] !== "" && pl && Number(rate[lid]) !== Number(pl.rate);
                     return (
                       <tr key={lid}>
-                        <td data-label="Item"><b className="mono-xs">{l.item?.sku}</b> {l.item?.name}</td>
+                        <td data-label="Item"><ItemCell item={l.item} /></td>
                         <td data-label="Accepted" className="num">{fmtNum(l.accepted)}</td>
                         <td data-label="Billed" className="num">{fmtNum(l.billed)}</td>
                         <td data-label="Bill now" className="num"><input className={`input pc-num${bad ? " is-invalid" : ""}`} type="number" min="0" max={l.billable} step="any" inputMode="decimal" disabled={!(l.billable > 0)} value={qty[lid] ?? ""} onChange={(e) => setQty((x) => ({ ...x, [lid]: e.target.value }))} aria-label={`Bill quantity ${l.item?.sku}`} aria-invalid={bad || undefined} /></td>
@@ -176,6 +177,7 @@ function BillDetail({ id }) {
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(null); // 'override' | 'cancel'
   const [reason, setReason] = useState("");
+  const [accept, setAccept] = useState(""); // 'INVOICE' | 'COMPUTED' on a total mismatch
   const [err, setErr] = useState(null);
   const act = async (fn, msg) => {
     setBusy(true); setErr(null);
@@ -185,9 +187,14 @@ function BillDetail({ id }) {
   if (error && !bill) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message} <button className="btn btn--sm" onClick={reload}>Retry</button></div>;
   if (!bill) return null;
   const m = bill.match || {};
+  /* Not posted yet: nothing is claimed on the receipts, so the bill can still be accepted, corrected or cancelled. */
+  const open = ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"].includes(bill.status);
   const draft = ["DRAFT", "APPROVED"].includes(bill.status);
+  const cancellable = ["DRAFT", "APPROVED", "REJECTED"].includes(bill.status);
   const mayPost = can("accounts.post") && draft && ["MATCHED", "OVERRIDDEN"].includes(m.status || (bill.purchaseOrder ? "" : "MATCHED"));
   const qtyIssue = (m.issues || []).some((i) => ["QTY", "NO_RECEIPT", "GRN_NOT_POSTED"].includes(i.code));
+  const totalIssue = (m.issues || []).some((i) => i.code === "TOTAL");
+  const computed = Math.round((Number(bill.grandTotal) - Number(m.adjustment || 0)) * 100) / 100;
   const intra = bill.supplyType === "INTRA";
 
   return (
@@ -197,10 +204,10 @@ function BillDetail({ id }) {
         subtitle={`${bill.supplier?.name || ""} · supplier invoice ${bill.supplierBillNo || "—"} of ${fmtDate(bill.supplierBillDate)}${bill.dueDate ? ` · due ${fmtDate(bill.dueDate)}` : ""}`}
         actions={<div className="dsk-actions">
           <StatusPill value={bill.status} />
-          {draft && bill.purchaseOrder && <button className="btn btn--ghost" disabled={busy} onClick={() => act(() => P2P.matchBill(id), "Match re-checked")}><RefreshCw size={14} /> Re-check match</button>}
-          {draft && m.status === "EXCEPTION" && !qtyIssue && can("accounts.approve", "admin.update") && <button className="btn btn--ghost" onClick={() => setAsk("override")}><ShieldAlert size={14} /> Accept mismatch</button>}
-          {bill.status === "DRAFT" && can("purchase.create") && <button className="btn btn--ghost" disabled={busy} onClick={() => act(() => post(`/purchase/bills/${id}/submit`, {}, { silent: true }), "Submitted — approval runs where a policy applies")}>Submit for approval</button>}
-          {draft && <button className="btn btn-danger" onClick={() => setAsk("cancel")}><XCircle size={14} /> Cancel draft</button>}
+          {open && bill.purchaseOrder && <button className="btn btn--ghost" disabled={busy} onClick={() => act(() => P2P.matchBill(id), "Match re-checked")}><RefreshCw size={14} /> Re-check match</button>}
+          {open && m.status === "EXCEPTION" && !qtyIssue && can("accounts.approve", "admin.update") && <button className="btn btn--ghost" onClick={() => { setAccept(""); setAsk("override"); }}><ShieldAlert size={14} /> Accept mismatch</button>}
+          {bill.status === "DRAFT" && can("purchase.create") && <button className="btn btn--ghost" disabled={busy || m.status === "EXCEPTION"} title={m.status === "EXCEPTION" ? "Clear the match exceptions first — accounts accepts the difference, or cancel the bill" : undefined} onClick={() => act(() => post(`/purchase/bills/${id}/submit`, {}, { silent: true }), "Submitted — approval runs where a policy applies")}>Submit for approval</button>}
+          {cancellable && <button className="btn btn-danger" onClick={() => setAsk("cancel")}><XCircle size={14} /> Cancel bill</button>}
           {mayPost && <button className="btn btn-signal" disabled={busy} onClick={() => act(() => post(`/purchase/bills/${id}/post`, {}, { silent: true }), `${bill.number} posted — payable recorded`)}><BookCheck size={14} /> Post</button>}
           {["POSTED"].includes(bill.status) && can("accounts.create") && <Link className="btn btn-signal" to={`/accounts/supplier-payments/new?supplier=${idOf(bill.supplier)}&bill=${id}`}><Banknote size={14} /> Pay</Link>}
         </div>} />
@@ -210,9 +217,10 @@ function BillDetail({ id }) {
         <motion.div initial={reduce ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className={`banner ${m.status === "EXCEPTION" ? "tone-alert" : m.status === "OVERRIDDEN" ? "tone-warn" : "tone-ok"}`} role="status" style={{ marginBottom: 14 }}>
           <b>{m.status === "MATCHED" ? <CheckCircle2 size={15} style={{ verticalAlign: -3 }} /> : <ShieldAlert size={15} style={{ verticalAlign: -3 }} />} PO–GRN–invoice: {MATCH_LABEL[m.status] || "not checked"}</b>
           {m.checkedAt && <span className="muted"> · checked {fmtDate(m.checkedAt)}</span>}
-          {m.status === "OVERRIDDEN" && m.overrideReason && <div>Accepted: {m.overrideReason}</div>}
+          {m.status === "OVERRIDDEN" && m.overrideReason && <div>Accepted by accounts: {m.overrideReason}</div>}
+          {m.acceptedValue && <div className="cr-small">Bill carries {m.acceptedValue === "INVOICE" ? "the supplier's invoice total" : "the computed total"} {fmtMoney(m.acceptedTotal)} (computed {fmtMoney(m.computedTotal)}{Number(m.adjustment) ? `, difference ${fmtMoney(m.adjustment)} posted as landed cost` : ""}).</div>}
           {(m.issues || []).length > 0 && <ul className="pc-issues" style={{ background: "transparent", padding: "4px 0 0 18px" }}>{m.issues.map((i, k) => <li key={k}><b>{i.code}</b> — {i.message}</li>)}</ul>}
-          {qtyIssue && draft && <div className="cr-small">A quantity mismatch cannot be accepted: cancel this draft and enter the bill for what was received.</div>}
+          {qtyIssue && open && <div className="cr-small">A quantity mismatch cannot be accepted: cancel this bill and enter it for what was received.</div>}
         </motion.div>
       )}
 
@@ -227,7 +235,7 @@ function BillDetail({ id }) {
           <thead><tr><th>Item / receipt</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Taxable</th><th className="num">GST</th><th className="num">Total</th></tr></thead>
           <tbody>{(bill.lines || []).map((l) => (
             <tr key={l._id}>
-              <td data-label="Item">{l.description || l.item?.name || l.item?.sku || "—"}<div className="muted cr-small">{String(l.remarks || "").split(" · ")[0]}{l.hsnSac ? ` · HSN ${l.hsnSac}` : ""}</div></td>
+              <td data-label="Item"><ItemCell name={l.description || l.item?.name} sku={l.item?.sku} /><div className="muted cr-small">{String(l.remarks || "").split(" · ")[0]}{l.hsnSac ? ` · HSN ${l.hsnSac}` : ""}</div></td>
               <td data-label="Qty" className="num">{fmtNum(l.quantity)}</td>
               <td data-label="Rate" className="num">{fmtMoney(l.rate)}</td>
               <td data-label="Taxable" className="num">{fmtMoney(l.taxableValue ?? l.quantity * l.rate)}</td>
@@ -241,20 +249,35 @@ function BillDetail({ id }) {
             <dt>Taxable</dt><dd>{fmtMoney(bill.subTotal)}</dd>
             {intra ? (<><dt>CGST</dt><dd>{fmtMoney(bill.cgstTotal)}</dd><dt>SGST</dt><dd>{fmtMoney(bill.sgstTotal)}</dd></>) : (<><dt>IGST</dt><dd>{fmtMoney(bill.igstTotal ?? bill.taxTotal)}</dd></>)}
             {Number(bill.freight) > 0 && (<><dt>Freight</dt><dd>{fmtMoney(bill.freight)}</dd></>)}
+            {Number(bill.otherCharges) > 0 && (<><dt>Other charges</dt><dd>{fmtMoney(bill.otherCharges)}</dd></>)}
+            {Number(m.adjustment) ? (<><dt>Accepted difference</dt><dd>{fmtMoney(m.adjustment)}</dd></>) : null}
             <dt>Round off</dt><dd>{fmtMoney(bill.roundOff)}</dd>
             <dt className="is-total">Total</dt><dd className="is-total">{fmtMoney(bill.grandTotal)}</dd>
           </dl>
         </div>
       </Panel>
 
-      <Modal open={Boolean(ask)} onClose={() => setAsk(null)} title={ask === "override" ? "Accept the mismatch" : "Cancel this draft bill"}
+      <Modal open={Boolean(ask)} onClose={() => setAsk(null)} title={ask === "override" ? "Accept the mismatch" : "Cancel this bill"}
         footer={<><button className="btn" onClick={() => setAsk(null)}>Back</button>
-          <button className={`btn ${ask === "override" ? "btn-signal" : "btn-danger"}`} disabled={busy || reason.trim().length < (ask === "override" ? 10 : 5)}
-            onClick={() => (ask === "override" ? act(() => P2P.overrideMatch(id, reason.trim()), "Mismatch accepted — the bill can be posted") : act(() => P2P.cancelBill(id, reason.trim()), `${bill.number} cancelled`))}>
+          <button className={`btn ${ask === "override" ? "btn-signal" : "btn-danger"}`} disabled={busy || reason.trim().length < (ask === "override" ? 10 : 5) || (ask === "override" && totalIssue && !accept)}
+            onClick={() => (ask === "override" ? act(() => P2P.overrideMatch(id, reason.trim(), totalIssue ? accept : undefined), "Mismatch accepted — the bill can be posted") : act(() => P2P.cancelBill(id, reason.trim()), `${bill.number} cancelled`))}>
             {ask === "override" ? "Accept and allow posting" : "Cancel bill"}</button></>}>
         <p className="muted" style={{ marginTop: 0 }}>{ask === "override"
           ? "Price, tax or total differences only. You cannot accept a bill you entered yourself; the reason and your name are kept on the bill and in the audit log."
-          : "Only a draft can be cancelled. Nothing was billed yet, so the receipts stay available for the correct bill. A posted bill is reversed with a debit note."}</p>
+          : "Only a bill that is not posted can be cancelled. Nothing was billed yet, so the receipts stay available for the correct bill. A posted bill is reversed with a debit note."}</p>
+        {ask === "override" && totalIssue && (
+          <fieldset className="field" style={{ border: 0, padding: 0, margin: "0 0 10px" }}>
+            <legend className="cr-small" style={{ fontWeight: 600, marginBottom: 6 }}>Value the bill carries — what is posted, paid and shown on the PO *</legend>
+            <label style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 36 }}>
+              <input type="radio" name="accept" checked={accept === "INVOICE"} onChange={() => setAccept("INVOICE")} />
+              Supplier&apos;s invoice total <b>{fmtMoney(bill.invoiceTotal)}</b> <span className="muted cr-small">— difference {fmtMoney(Number(bill.invoiceTotal || 0) - computed)} kept on the bill</span>
+            </label>
+            <label style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 36 }}>
+              <input type="radio" name="accept" checked={accept === "COMPUTED"} onChange={() => setAccept("COMPUTED")} />
+              Computed total <b>{fmtMoney(computed)}</b> <span className="muted cr-small">— PO rates × received + GST and charges</span>
+            </label>
+          </fieldset>
+        )}
         <Field label="Reason *" hint={`At least ${ask === "override" ? 10 : 5} characters.`}><TextArea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
         {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
       </Modal>

@@ -8,6 +8,7 @@ import { FileUpload } from '../components/FileUpload.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import PrintButton from '../components/PrintButton.jsx';
+import ItemCell from '../components/ItemCell.jsx';
 
 export default function GrnDetail() {
   const { id } = useParams();
@@ -74,11 +75,8 @@ export default function GrnDetail() {
                 <tbody>
                   {grn.lines?.map((l, i) => (
                     <tr key={i}>
-                      <td>
-                        <div className="cell-key">{l.item?.sku}</div>
-                        <div className="muted" style={{ fontSize: 12 }}>{l.item?.name}</div>
-                      </td>
-                      <td className="cell-num">{l.batchNo || '—'}</td>
+                      <td><ItemCell item={l.item} /></td>
+                      <td className="cell-num">{l.batchNo || <span className="muted" title="Assigned when the GRN is posted">GRN number</span>}</td>
                       <td className="right cell-num">{fmtNum(l.orderedQty)}</td>
                       <td className="right cell-num">{fmtNum(l.receivedQty)}</td>
                       <td className="right cell-num">{fmtNum(l.acceptedQty)}</td>
@@ -104,7 +102,7 @@ export default function GrnDetail() {
                   <tbody>
                     {ledger.map((e) => (
                       <tr key={e._id}>
-                        <td className="cell-key">{e.item?.sku}</td>
+                        <td><ItemCell item={e.item} />{e.batchNo ? <div className="muted cr-small mono-xs">batch {e.batchNo}</div> : null}</td>
                         <td className="cell-num">{e.warehouse?.code}</td>
                         <td className="right cell-num">{fmtNum(e.quantity)}</td>
                         <td className="right cell-num">{fmtMoney(e.unitCost)}</td>

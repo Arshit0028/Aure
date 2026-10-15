@@ -5,6 +5,7 @@ import { post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useStoreAccess } from "./storeAccess.js";
+import ItemCell from "../../components/ItemCell.jsx";
 import {
   PageHeader,
   Panel,
@@ -137,8 +138,7 @@ export default function FinishedGoodsRelease() {
                         )}
                       </td>
                       <td>
-                        <div>{row.itemName || row.item?.name}</div>
-                        {row.item?.sku && <div className="muted mono-xs">{row.item.sku}</div>}
+                        <ItemCell name={row.itemName || row.item?.name} sku={row.item?.sku} />
                       </td>
                       <td className="right cell-num">{fg.inQuarantine ?? 0}</td>
                       <td className="right cell-num">
@@ -262,7 +262,7 @@ function FgReconciliation() {
           <thead><tr><th>Item</th><th className="num">In FG store</th><th className="num">From production</th><th className="num">Not from production</th><th>Where it came from</th></tr></thead>
           <tbody>{items.map((i) => (
             <tr key={i.item._id}>
-              <td><span className="mono-xs">{i.item.sku}</span> {i.item.name}</td>
+              <td><ItemCell item={i.item} /></td>
               <td className="num">{i.inStore}</td>
               <td className="num">{i.fromProduction}{i.workOrders.length > 0 && <div className="muted" style={{ fontSize: 12 }}>{i.workOrders.filter((w) => w.inStore > 0).map((w) => `${w.number} × ${w.inStore}`).join(", ")}</div>}</td>
               <td className="num">{i.notFromProduction > 0.0005 ? <b style={{ color: "var(--alert)" }}>{i.notFromProduction}</b> : "0"}</td>

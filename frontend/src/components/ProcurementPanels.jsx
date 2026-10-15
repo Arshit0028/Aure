@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ClipboardCheck, FileCheck2, PackageX, Rota
 import { api } from "../api/client.js";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
+import ItemCell from "./ItemCell.jsx";
 import "../styles/procurement.css";
 
 /**
@@ -91,7 +92,7 @@ export function PoReceiptPosition({ poId, onChanged }) {
             <tbody>
               {p.lines.map((l) => (
                 <tr key={l._id}>
-                  <td><div>{l.description || l.sku}</div>{l.sku && <div className="p2p-mono p2p-muted">{l.sku}</div>}</td>
+                  <td><ItemCell name={l.description} sku={l.sku} /></td>
                   <td className="r p2p-mono">{n(l.ordered)}</td>
                   <td className="r p2p-mono">{l.atGate ? n(l.atGate) : "—"}</td>
                   <td className="r p2p-mono">{l.inQc ? n(l.inQc) : "—"}</td>
@@ -123,6 +124,33 @@ export function PoReceiptPosition({ poId, onChanged }) {
           <div title="Goods received, not yet invoiced (at PO rate)"><dt>Received, not invoiced</dt><dd className={Math.abs(t.grni) > 0.009 ? "p2p-warn" : ""}>{inr(t.grni)}</dd></div>
           {Math.abs(t.priceVariance) > 0.009 && <div><dt>Price variance</dt><dd>{inr(t.priceVariance)}</dd></div>}
         </dl>
+        {t.finance && (t.finance.bills.length > 0) && (
+          <div className="p2p-finance">
+            <h3 className="cr-small" style={{ margin: "10px 0 4px" }}>Money with the supplier <span className="muted">— changed only by accounts: posting a bill, accepting a difference, paying it</span></h3>
+            <dl className="p2p-money">
+              <div title="Posted vendor bills, with GST, freight and any difference accounts accepted"><dt>Billed (posted)</dt><dd>{inr(t.finance.billedTotal)}</dd></div>
+              <div><dt>Paid</dt><dd>{inr(t.finance.paid)}</dd></div>
+              <div><dt>Payable</dt><dd className={t.finance.payable > 0.009 ? "p2p-warn" : ""}>{inr(t.finance.payable)}</dd></div>
+              {t.finance.notPosted > 0 && <div title="Bills entered or approved, not yet in the books"><dt>In bills not posted</dt><dd>{inr(t.finance.notPosted)}</dd></div>}
+              {Math.abs(t.finance.acceptedDifference) > 0.009 && <div title="Supplier's invoice total vs computed, accepted by accounts"><dt>Accepted difference</dt><dd>{inr(t.finance.acceptedDifference)}</dd></div>}
+              {t.finance.charges > 0 && <div><dt>Freight / charges</dt><dd>{inr(t.finance.charges)}</dd></div>}
+            </dl>
+            <div className="p2p-scroll"><table className="p2p-table">
+              <thead><tr><th>Bill</th><th>Supplier invoice</th><th>Status</th><th>Match</th><th className="r">Total</th><th className="r">Paid</th><th className="r">Outstanding</th></tr></thead>
+              <tbody>{t.finance.bills.map((b) => (
+                <tr key={b._id}>
+                  <td><Link className="p2p-mono" to={`/purchase/bills/${b._id}`}>{b.number}</Link></td>
+                  <td>{b.supplierBillNo || "—"}{b.invoiceTotal != null ? <div className="p2p-muted">printed {inr(b.invoiceTotal)}</div> : null}</td>
+                  <td>{String(b.status).toLowerCase().replace(/_/g, " ")}</td>
+                  <td>{b.match ? String(b.match).toLowerCase() : "—"}{b.acceptedValue ? <div className="p2p-muted">accepted {b.acceptedValue === "INVOICE" ? "invoice total" : "computed"}{b.adjustment ? ` · ${inr(b.adjustment)}` : ""}</div> : null}</td>
+                  <td className="r p2p-mono">{inr(b.total)}</td>
+                  <td className="r p2p-mono">{inr(b.paid)}</td>
+                  <td className="r p2p-mono">{inr(b.outstanding)}</td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+          </div>
+        )}
         <p className={`p2p-check ${t.balanced ? "" : "p2p-bad"}`}>
           {t.balanced ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
           {" "}Ordered {inr(t.ordered)} = received {inr(t.accepted)} + pending {inr(t.pending)} + short-closed {inr(t.shortClosed)}
@@ -350,7 +378,7 @@ export function PoInvoiceMatching({ poId, onChanged }) {
                 <tbody>
                   {billable.map((l) => (
                     <tr key={l._id}>
-                      <td>{l.description || l.sku}</td>
+                      <td><ItemCell name={l.description} sku={l.sku} /></td>
                       <td className="r p2p-mono">{n(l.billable)}</td>
                       <td className="r"><input className="p2p-num" inputMode="decimal" value={form.lines[l._id]?.qty ?? ""} onChange={(e) => setForm({ ...form, lines: { ...form.lines, [l._id]: { ...form.lines[l._id], qty: e.target.value } } })} /></td>
                       <td className="r"><input className="p2p-num" inputMode="decimal" value={form.lines[l._id]?.rate ?? ""} onChange={(e) => setForm({ ...form, lines: { ...form.lines, [l._id]: { ...form.lines[l._id], rate: e.target.value } } })} /><div className="p2p-muted">PO {inr(l.rate)}</div></td>
@@ -502,7 +530,7 @@ export function IncomingInspectionQueue() {
                   const rej = Math.round((Number(l.receivedQty) - acc) * 1000) / 1000;
                   return (
                     <tr key={l._id}>
-                      <td>{l.item?.name || l.item?.sku}{l.batchNo && <div className="p2p-muted">Batch {l.batchNo}</div>}</td>
+                      <td><ItemCell item={l.item} />{l.batchNo && <div className="p2p-muted">Batch {l.batchNo}</div>}</td>
                       <td className="r p2p-mono">{n(l.receivedQty)}</td>
                       <td className="r"><input className="p2p-num" inputMode="decimal" disabled={!mayDecide} value={d.acc ?? String(l.receivedQty)} onChange={(e) => setDraft({ ...draft, [l._id]: { ...d, acc: e.target.value } })} /></td>
                       <td className={`r p2p-mono ${rej > 0 ? "p2p-bad" : ""}`}>{rej < 0 ? "too many" : n(rej)}</td>

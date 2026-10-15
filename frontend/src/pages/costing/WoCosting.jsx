@@ -4,6 +4,7 @@ import { Search } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtMoney, fmtDate } from "../../components/primitives.jsx";
 import WorkOrderCost, { CostPill } from "../../components/WorkOrderCost.jsx";
+import ItemCell from "../../components/ItemCell.jsx";
 import "../../styles/costing.css";
 
 /**
@@ -58,7 +59,7 @@ export default function WoCosting() {
                 {rows.map((r) => (
                   <tr key={r._id} className="is-clickable" onClick={() => navigate(`${base}/${r._id}`)}>
                     <td><div className="mono-xs">{r.number}</div>{r.salesOrderNumber && <div className="muted cr-small">{r.salesOrderNumber}</div>}</td>
-                    <td><span className="mono-xs">{r.item?.sku}</span> {r.item?.name}</td>
+                    <td><ItemCell item={r.item} /></td>
                     <td className="right cell-num">{r.quantity}</td>
                     <td className="muted">{fmtDate(r.requiredBy)}</td>
                     <td className={`right cell-num${r.priced < r.materials ? " warn-text" : ""}`}>{r.priced} / {r.materials}</td>

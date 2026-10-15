@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ImageIcon, Search, X } from "lucide-react";
 import { api } from "../api/client.js";
+import ItemCell from "./ItemCell.jsx";
 import "../styles/product-picker.css";
 
 /**
@@ -102,12 +103,11 @@ export default function ProductPicker({ value, onPick, disabled, label = "Choose
                 </div>
               )}
               <table className="pp-table">
-                <thead><tr><th>Code</th><th>Product</th><th>Specification</th>{scope === "bom" ? <th>BOM</th> : <th className="r">Price</th>}<th /></tr></thead>
+                <thead><tr><th>Product</th><th>Specification</th>{scope === "bom" ? <th>BOM</th> : <th className="r">Price</th>}<th /></tr></thead>
                 <tbody>
                   {products.map((p) => (
                     <tr key={p._id} onDoubleClick={() => pick(p)}>
-                      <td className="pp-mono">{p.sku}</td>
-                      <td>{p.name}{p.hasImage && <ImageIcon size={12} className="pp-img" aria-label="has a photo" />}</td>
+                      <td><ItemCell name={p.name} sku={p.sku} />{p.hasImage && <ImageIcon size={12} className="pp-img" aria-label="has a photo" />}</td>
                       <td className="pp-muted">{Object.values(p.specs || {}).join(" · ")}</td>
                       {scope === "bom" ? (
                         <td className="pp-muted">
@@ -121,7 +121,7 @@ export default function ProductPicker({ value, onPick, disabled, label = "Choose
                       <td className="r"><button type="button" className="btn btn--primary btn--sm" onClick={() => pick(p)}>Use</button></td>
                     </tr>
                   ))}
-                  {!state.loading && state.data && !products.length && <tr><td colSpan={5} className="pp-muted">Nothing matches. Clear a filter.</td></tr>}
+                  {!state.loading && state.data && !products.length && <tr><td colSpan={4} className="pp-muted">Nothing matches. Clear a filter.</td></tr>}
                 </tbody>
               </table>
             </div>
