@@ -2,11 +2,16 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
     { "source": "/api/:path*", "destination": "https://erp-qhwk.onrender.com/api/:path*" },
+    { "source": "/files/local/:path*", "destination": "https://erp-qhwk.onrender.com/files/local/:path*" },
     { "source": "/socket.io/:path*", "destination": "https://erp-qhwk.onrender.com/socket.io/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "headers": [
     { "source": "/api/:path*", "headers": [{ "key": "x-vercel-enable-rewrite-caching", "value": "0" }] },
+    {
+      "source": "/assets/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+    },
     {
       "source": "/(.*)",
       "headers": [

@@ -1,5 +1,6 @@
 import rateLimit from "express-rate-limit";
 import { logger } from "../config/logger.js";
+import { clientKey, authLimiter } from "./rateLimit.js";
 
 /**
  * HTTP-layer hardening, in one place so app.js reads as an ordered list.
@@ -123,24 +124,17 @@ export function noStore(req, res, next) {
  * Rate limits on top of the general apiLimiter
  * -------------------------------------------------------------------------- */
 
-/* Sign-in and password flows: slow enough to make guessing pointless, loose
-   enough that a plant with one shared NAT IP does not lock out a shift change. */
-export const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: Number(process.env.AUTH_RATE_LIMIT || 20),
-  standardHeaders: true,
-  legacyHeaders: false,
-  skipSuccessfulRequests: true, // only failures count toward the limit
-  handler: (req, res) =>
-    res.status(429).json(envelope("TOO_MANY_ATTEMPTS", "Too many sign-in attempts. Wait 15 minutes and try again.")),
-});
+/* Sign-in and password flows — per account from an address, so one person's
+   typos never lock out a plant that shares one public IP (see rateLimit.js). */
+export { authLimiter } from "./rateLimit.js";
 
-/* Writes per client IP. Catches a runaway script or a double-submitting
-   screen long before it fills the audit log. Keyed by IP (the library's
-   IPv6-safe default) because this runs before per-route authentication. */
+/* Writes per person (per address when not signed in). Catches a runaway script
+   or a double-submitting screen long before it fills the audit log, without
+   one shared factory IP turning into one shared budget. */
 export const writeLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: Number(process.env.WRITE_RATE_LIMIT || 240),
+  limit: (req) => (clientKey(req).startsWith("u:") ? Number(process.env.WRITE_RATE_LIMIT || 240) : Number(process.env.WRITE_RATE_LIMIT_IP || 1200)),
+  keyGenerator: clientKey,
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req) => !WRITE.has(req.method),

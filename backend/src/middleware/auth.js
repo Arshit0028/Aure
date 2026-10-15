@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { User } from '../models/index.js';
+import { cachedUser } from '../services/authCache.js';
 import { expand, ALL_PERMISSIONS } from '../utils/permissions.js';
 import { unauthorized, forbidden } from '../utils/errors.js';
 import { logger } from '../config/logger.js';
@@ -56,16 +57,23 @@ export async function authenticate(req, res, next) {
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7) : req.cookies?.accessToken;
     if (!token) throw unauthorized();
-    const payload = jwt.verify(token, env.jwt.accessSecret);
+    const payload = req.verifiedToken?.token === token ? req.verifiedToken.payload : jwt.verify(token, env.jwt.accessSecret);
     if (payload.typ !== 'access') throw unauthorized('Wrong token type');
-    const user = await loadUserWithPermissions(payload.sub);
-    if (!user) throw unauthorized('This account is no longer active');
+    const shared = await cachedUser(payload.sub, loadUserWithPermissions);
+    if (!shared) throw unauthorized('This account is no longer active');
+    /* Each request gets its own copy: a handler that changes req.user never touches the cache. */
+    const user = { ...shared, permissionSet: new Set(shared.permissionSet), permissions: [...shared.permissions] };
     if (issuedBeforePasswordChange(payload, user)) throw unauthorized('Your password was changed — sign in again');
     req.user = user;
     next();
   } catch (err) {
     if (err.name === 'TokenExpiredError') return next(unauthorized('Session expired — sign in again'));
-    next(err.status ? err : unauthorized());
+    if (err.status) return next(err);
+    if (err.name === 'JsonWebTokenError' || err.name === 'NotBeforeError') return next(unauthorized());
+    /* Anything else is the server's trouble (the database busy or unreachable), not the
+       person's session: answering 401 here would sign a whole plant out over a hiccup. */
+    logger.warn({ err: err.message, name: err.name }, 'authenticate: could not load the signed-in user');
+    next(Object.assign(new Error('The server is busy — please retry in a moment.'), { status: 503, code: 'SERVICE_BUSY', expose: true }));
   }
 }
 

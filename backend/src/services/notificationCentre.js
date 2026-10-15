@@ -190,9 +190,9 @@ export async function inbox(userId, { unreadOnly = false, module, limit = 30, be
     filter.$or = [{ title: rx }, { body: rx }, { entityNumber: rx }];
   }
 
-  const [rows, unread, byModule] = await Promise.all([
+  /* The unread total is the sum of the per-module counts — one query, not two. */
+  const [rows, byModule] = await Promise.all([
     Notification.find(filter).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 30, 100)).lean(),
-    Notification.countDocuments({ recipient: userId, isRead: false }),
     Notification.aggregate([
       { $match: { recipient: new mongoose.Types.ObjectId(String(userId)), isRead: false } },
       { $group: { _id: "$module", count: { $sum: 1 } } },
@@ -201,7 +201,7 @@ export async function inbox(userId, { unreadOnly = false, module, limit = 30, be
 
   return {
     rows,
-    unread,
+    unread: byModule.reduce((t, m) => t + m.count, 0),
     byModule: Object.fromEntries(byModule.map((m) => [m._id || "other", m.count])),
   };
 }

@@ -1,3 +1,4 @@
+import UserAvatar from "./UserAvatar.jsx";
 import { useEffect, useMemo, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
 import PlantSwitcher from "./PlantSwitcher.jsx";
@@ -75,13 +76,6 @@ export function useTheme() {
 
 function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose }) {
   const navigate = useNavigate();
-
-  const initials = (user?.name || "User")
-    .split(" ")
-    .map((w) => w[0])
-    .slice(0, 2)
-    .join("")
-    .toUpperCase();
 
   /* One number per module so the rail can say "something needs you in Purchase"
      without the user opening it. Only counts that already exist are wired —
@@ -163,12 +157,15 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose }) {
       </nav>
 
       <div className="mt-1 flex shrink-0 flex-col items-center gap-1 border-t border-white/8 pt-3">
-        <span
-          title={user?.name}
-          className="grid size-8 place-items-center rounded-full bg-hero text-[11px] font-bold text-white"
+        <button
+          type="button"
+          onClick={() => { navigate("/profile"); onClose?.(); }}
+          aria-label="My profile"
+          title={`${user?.name || "My profile"} — My profile`}
+          className="rounded-full outline-none ring-white/60 focus-visible:ring-2"
         >
-          {initials}
-        </span>
+          <UserAvatar url={user?.avatarUrl} name={user?.name} title="" className="size-8 bg-hero text-[11px] font-bold text-white" />
+        </button>
         <Button
           variant="ghost"
           size="icon-sm"

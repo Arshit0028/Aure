@@ -5,6 +5,7 @@ import { readEmployee, nextEmployeeCode, shape, istDay } from './hr.js';
 import { plantReach, hrPlantScope, privileged, isAdminActor } from './hrAccess.js';
 import { invalidatePlantScope, currentPlantScope } from '../tenancy/plantScope.js';
 import { recordAudit } from './audit.js';
+import { forgetUser } from './authCache.js';
 
 /**
  * Joining — one person, one employee record, one login.
@@ -229,6 +230,7 @@ export async function resetPassword({ employeeId, actor }) {
   const argon2 = (await import('argon2')).default;
   const password = generatePassword();
   await M('User').collection.updateOne({ _id: user._id }, { $set: { passwordHash: await argon2.hash(password), mustChangePassword: true, passwordChangedAt: new Date() }, $unset: { refreshTokenHash: 1 } });
+  forgetUser(user._id); // old sessions end now, not after the cache expires
   await audit({ action: 'UPDATE', entityType: 'User', entityId: user._id, entityNumber: emp.code, actor, message: `Temporary password issued for ${user.name}; signed out everywhere` });
   const u = await M('User').collection.findOne({ _id: user._id }, { projection: { username: 1, email: 1 } });
   return { userId: u?.username ? u.username.toUpperCase() : null, email: isPlaceholderEmail(u?.email) ? null : u?.email, password };

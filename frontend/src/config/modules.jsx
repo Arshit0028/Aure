@@ -1,5 +1,6 @@
 import {
   LayoutDashboard,
+  CircleUserRound,
   CheckSquare,
   Sparkles,
   Route,
@@ -102,7 +103,8 @@ export const MODULES = [
       p === "/" ||
       p.startsWith("/approvals") ||
       p.startsWith("/copilot") ||
-      p.startsWith("/reports"),
+      p.startsWith("/reports") ||
+      p.startsWith("/profile"),
     sections: [
       {
         items: [
@@ -122,6 +124,7 @@ export const MODULES = [
             perm: "reports.read",
           },
           { to: "/copilot", label: "Copilot", icon: Sparkles, perm: "ai.read" },
+          { to: "/profile", label: "My profile", icon: CircleUserRound },
         ],
       },
     ],

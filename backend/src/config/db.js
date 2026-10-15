@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { env } from './env.js';
+import { env, mongoUriSource } from './env.js';
 import { logger } from './logger.js';
 
 let transactionsSupported = null;
@@ -24,16 +24,25 @@ export async function connectDb(uri = env.mongoUri) {
   mongoose.set('strictQuery', true);
   const dbName = dbNameFor(uri);
   try {
-    await mongoose.connect(uri, { autoIndex: true, dbName, serverSelectionTimeoutMS: 20000 });
+    await mongoose.connect(uri, {
+      autoIndex: true, dbName, serverSelectionTimeoutMS: 20000,
+      /* Enough sockets for a plant's worth of simultaneous screens; a few kept warm so a burst
+         at shift start does not wait for new connections (MONGO_POOL_SIZE to tune). */
+      maxPoolSize: Number(process.env.MONGO_POOL_SIZE || 100),
+      minPoolSize: Number(process.env.MONGO_POOL_MIN || 5),
+      maxIdleTimeMS: 60_000,
+    });
   } catch (err) {
     const host = hostsOf(uri);
     const local = /^(localhost|127\.0\.0\.1)(:|$)/.test(host);
     logger.error(local
-      ? `Cannot reach MongoDB on this computer (${host}). Start it (macOS: brew services start mongodb-community), or — if the data is on Atlas now — set MONGO_URI in backend/.env to the Atlas string (mongodb+srv://…/factory_erp).`
+      ? (!mongoUriSource && uri === env.mongoUri
+        ? `MONGO_URI is not set in backend/.env, so the default address on this computer (${host}) was tried and nothing answers there. For Atlas add a line MONGO_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/factory_erp to backend/.env; for the local database start it (macOS: brew services start mongodb-community).`
+        : `Cannot reach MongoDB on this computer (${host}). Start it (macOS: brew services start mongodb-community), or — if the data is on Atlas now — set MONGO_URI in backend/.env to the Atlas string (mongodb+srv://…/factory_erp).`)
       : `Cannot reach MongoDB at ${host}. On Atlas check: Network Access lists this computer's / server's IP; the database user and password in MONGO_URI are right (special characters in the password URL-encoded, e.g. @ as %40); the cluster is not paused.`);
     throw err;
   }
-  logger.info({ db: mongoose.connection.name, host: hostsOf(uri) }, 'mongo connected');
+  logger.info({ db: mongoose.connection.name, host: hostsOf(uri), from: uri === env.mongoUri ? mongoUriSource || 'default' : 'argument' }, 'mongo connected');
   return mongoose.connection;
 }
 

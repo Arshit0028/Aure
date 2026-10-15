@@ -1,0 +1,98 @@
+# Render Blueprint — the whole ERP (web app + API + live updates) as ONE always-on web service.
+#
+# One host serves the built web app and the API, so every /api call, PDF, upload and live
+# update is same-origin: no proxy in between, no CORS, no upload-size cap, no extra bill.
+# Vercel for the web app instead: see DEPLOYMENT.md › Option B (frontend/vercel.json).
+#
+# Secrets marked `sync: false` are typed once in the Render dashboard; they never live in git.
+# Full runbook: DEPLOYMENT.md
+
+services:
+  - type: web
+    name: aure-erp
+    runtime: node
+    # Same region as the Atlas cluster (AWS ap-southeast-1, Singapore): the API talks to the
+    # database on every request, so keep them together.
+    region: singapore
+    # Standard: 1 vCPU / 2 GB, always on (no spin-down). PDFs, Excel imports and the copilot need the memory.
+    plan: standard
+    # ONE instance: live updates (Socket.IO) are kept in this process's memory.
+    numInstances: 1
+    # NODE_ENV=production skips devDependencies, and the web build needs Vite: --include=dev.
+    buildCommand: cd frontend && npm ci --include=dev && npm run build && cd ../backend && npm ci --omit=dev
+    startCommand: cd backend && node src/index.js
+    # Render switches traffic to a new release only once this answers, so a deploy never drops users.
+    healthCheckPath: /health
+    # Release deliberately (Manual Deploy, after the shift) — never mid-shift on every git push.
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      # The built web app (relative to backend/, where the server starts).
+      - key: WEB_DIST_DIR
+        value: ../frontend/dist
+      # One proxy (Render's) in front of the server.
+      - key: TRUST_PROXY
+        value: "1"
+      # Render's edge already compresses responses; the app's own compression would spend the CPU twice.
+      - key: COMPRESSION
+        value: "off"
+      # Request log: errors, refusals and anything slower than a second (a line per request costs CPU at plant scale).
+      - key: REQUEST_LOG
+        value: problems
+      # Per-person budgets (a whole factory shares one public IP; limits are per signed-in person).
+      - key: API_RATE_LIMIT_USER
+        value: "600"
+      - key: MONGO_URI
+        sync: false            # mongodb+srv://erp_app:…@<cluster>.mongodb.net/factory_erp?retryWrites=true&w=majority
+      - key: CLIENT_ORIGIN
+        sync: false            # https://erp.yourcompany.com,https://aure-erp.onrender.com
+      - key: PUBLIC_BASE_URL
+        sync: false            # https://erp.yourcompany.com — where links in customer e-mails point
+      - key: APP_BASE_URL
+        sync: false            # https://erp.yourcompany.com — where links in approval e-mails point
+      # Copy these five from the current server's backend/.env exactly (empty stays empty): quotation
+      # links already e-mailed to customers are signed with them, and stored bank numbers are
+      # encrypted with HR_DATA_KEY. See DEPLOYMENT.md › Secrets.
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: SALES_EMAIL_SECRET
+        sync: false
+      - key: OTP_SECRET
+        sync: false
+      - key: HR_DATA_KEY
+        sync: false            # keep a copy offline too — without it stored bank numbers cannot be read
+      - key: SEED_ADMIN_PASSWORD
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false            # copilot; leave empty and it answers in offline mode
+      - key: ANTHROPIC_MODEL
+        value: claude-opus-5-5
+      - key: ANTHROPIC_EFFORT
+        value: medium
+      - key: PLANT_SCOPE_STRICT
+        value: "true"
+      - key: AUTH_RATE_LIMIT
+        value: "20"
+      - key: WRITE_RATE_LIMIT
+        value: "240"
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false

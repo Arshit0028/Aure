@@ -1,0 +1,1361 @@
+# ERP Audit & Hardening Report
+
+Branch: `claude/erp-audit-hardening-fizhkp` · Date: 2026-10-11
+
+## 1. Scope and method
+
+- Read the security core in full: `app.js`, config, every middleware, `utils/permissions.js`, the CRUD factory, auth, approvals, numbering, stock posting, files, sales v2 guards/config/portal, HR access and leave, procurement interceptors, plant isolation.
+- Booted the app and **introspected all 816 mounted routes** for authentication and permission guards. Every route without a recognisable guard was read by hand: 11 are public by design, and the rest use inline guards.
+- Ran everything against a **real MongoDB 7.0.34 single-node replica set**, matching `docker-compose.yml`. This was the first live-database run per `STATUS.md`: seed, API boot, and an HTTP smoke test of all 196 parameter-free GET endpoints as admin.
+- Every fix below was verified, by a unit test, a live HTTP check, or both. No business workflow, approval chain, role template or permission grant was redesigned. Where a fix touches permissions, it enforces the codebase's own stated intent; these are marked **(intent)**.
+
+## 2. Issues found and fixed
+
+| # | Sev. | Issue | Fix | Verified |
+|---|---|---|---|---|
+| 1 | High | **Frontend production build failed** (`lib/secureDownloads.js` imported `../../api/client.js`), so the client could not be deployed. | Corrected the path. | `vite build` succeeds |
+| 2 | High | **Password hashes written to the audit log.** User create and password reset through the CRUD factory stored `passwordHash` in `AuditEvent.after`, and returned it in the API response. Chained with #3, any employee could read an admin's hash. | `recordAudit` now redacts secrets at any depth, including in diffs. The User `toJSON` strips `passwordHash` and `refreshTokenHash`. | HTTP + unit |
+| 3 | High | `GET /api/sales/audit/:entityType/:id` accepted **any entity type**. It only needs `reports.read`, which nearly every role holds. | Limited to sales record types; validates the id. | HTTP |
+| 4 | High | **Customer quotation links were forgeable.** The secret fallback read `JWT_SECRET`, a variable this app never sets, so links were signed with the committed string `change-me-in-env`. Anyone could read any quotation's pricing. The same flaw applied to the e-mail OTP pepper. | Without an explicit `SALES_EMAIL_SECRET`/`OTP_SECRET`, a per-purpose key is now derived from `JWT_ACCESS_SECRET`, which production already requires. | Unit (old forged signature rejected) |
+| 5 | High | **A salesperson could rewrite sales approval policies**: `sales.template.edit` = `sales.update`, which every sales executive holds. Separately, the sales endpoint would edit *any* module's policy by id. | **(intent)** Policy writes now need the approver tier (`sales.approve` / admin), the same gate already used to approve terms templates, and are confined to `module: 'sales'`. | HTTP: exec 403, manager 200, accounts policy untouched |
+| 6 | Med | **Terms templates could be approved via PUT** (`status: APPROVED`) or edited in place after approval. The code's own comment says approved templates are never edited. | **(intent)** Lifecycle fields are stripped. Approved templates return 409 and point to the existing `/revise` flow. | HTTP |
+| 7 | Med | **Sessions survived password change and admin reset.** Refresh ignored deactivation. | Added `User.passwordChangedAt`. Older tokens are refused. Change-password issues a fresh pair, and the UI stores it, so the user stays signed in. Admin/HR resets revoke sessions. Refresh checks `isActive`. | HTTP (7 checks) |
+| 8 | Med | **Duplicate document numbers at the yearly reset.** The reset was a separate read-then-write, so concurrent first-of-year requests reissued `.../00001`. This matters for GST invoice series. | The reset is claimed atomically by exactly one caller. Creating a new series handles the race. | Unit: the old code issued `00001` ×11 under concurrency; the fix issues 20 unique numbers |
+| 9 | Med | **`DEPARTMENT_HEAD` approval steps accepted any department member**, including the requester's colleagues. | When `Department.head` is set, only the head may act. With no head on record, the old behaviour is kept so no queue stalls. | Live DB, 5 cases |
+| 10 | Med | `GET /api/files` listed **every file in the company** to every login (`files.read` is in every role's base grant, and files are not plant-scoped). `PATCH /files/:id/link` let anyone re-file any document onto any record. | Non-admins must list one record's files, which every screen already does. Relinking is limited to the uploader or an admin. | HTTP |
+| 11 | Med | Open purchase orders, with suppliers and rates, were visible to any login. The procurement override answered before the store route's own guard. | Restored the identical guard (`inventory.read` / `purchase.read`) on the override. | HTTP: HR 403, store 200 |
+| 12 | Med | **Open redirect** in email click-tracking (prefix match, so `https://erp.example.com.evil.net` passed). | Origin comparison. | HTTP |
+| 13 | Low | Generic list filters accepted operator objects (`?entityId[$ne]=x`), and `dateField` was unvalidated. | Only plain strings or string arrays are accepted; `dateField` is validated. | HTTP + unit |
+| 14 | Low | CORS `allowedHeaders` omitted `X-Plant`, which the client sends on every request. This **breaks a split-host deployment** (README §Commands) once a plant is picked. | Added. | Preflight check |
+| 15 | Low | `GET /api/sales/orders/queue/dispatch` always returned **500**, because it was shadowed by `/:id/dispatch`. `/:id/dispatch` also skipped the territory check its neighbours use. | Reordered; added `load('SalesOrder')`. | Found by the live smoke test; now 200 |
+| 16 | Low | A mock router at `/api/sales/check` returned **fabricated "paid" sales** to any login. No UI uses it. | Unmounted (file kept). | 404 |
+| 17 | Low | Login timing revealed which emails have accounts. Malformed link tokens produced 500s. | A dummy argon2 verify for unknown emails; a length check before `timingSafeEqual`. | HTTP |
+| 18 | Low | The password rule was 8 characters only, while the UI promises letters and numbers. | Enforced as the UI states, plus "different from current". | HTTP |
+| 19 | Low | Sales `can()` didn't record decisions, so the coverage sentinel logged a false "UNGUARDED WRITE" on every sales write and buried real alerts. The audit model allowed `updateMany`/`deleteMany`. | Decisions recorded; bulk mutations blocked. | Boot + tests |
+| 20 | Low | **`npm test` ran 15 of 115 tests**: its glob skipped subfolders. 5 test files sat in `src/test/` with broken imports. The procurement flow test was stale (5 failures). | Recursive glob; tests moved to `test/`; stub updated. The tests themselves are unchanged. | 115/115 pass |
+
+Also verified as sound: JWT handling and production secret assertions, argon2, authz tiers and import-time key validation, the CRUD protected-field list, HR access changes (privileged roles, last-admin guard), leave self-approval block, upload hardening, brand-asset magic-byte sniffing, sales attachment ownership checks, and plant isolation.
+
+## 3. Proposed changes — need your approval (not implemented)
+
+1. **No role holds `gate.create` / `gate.update`.** The Gate screen only works for admins today. Proposal: add a `GATE` role template (`gate.read/create/update`).
+2. **Self-approval.** SALES_MANAGER, STORE_MANAGER, PRODUCTION_MANAGER, ACCOUNTS_MANAGER, QUALITY, COSTING and HR_MANAGER can approve documents they raised. The code allows this deliberately for small plants. Proposal: an opt-in setting that applies `notRequester()` to approve routes.
+3. **`backend/.local-uploads/` is committed** and contains real vendor-bill and design PDFs. I added it to `.gitignore`, but the files are still tracked and in history. Proposal: `git rm --cached -r backend/.local-uploads` and decide whether to purge history.
+4. `/api/files/local/*` is served without authentication (UUID names). Fine for development; production should use Cloudinary or authenticated streaming.
+5. Signature and stamp images are public by design, for `<img>` and PDF rendering. Consider serving them to signed-in users only.
+6. Business-document files on a sales order don't apply the salesperson territory check that the order itself does.
+7. Make the API refuse to start in production without a replica set. Stock balance updates rely on transactions to avoid lost updates.
+8. Move tokens from `localStorage` to httpOnly cookies (larger change; it touches the client and CSRF handling).
+
+## 4. Recommended future features (genuine value)
+
+- MFA for ADMIN and finance roles.
+- Redis-backed idempotency and rate limits before running more than one API instance (already noted in `STATUS.md`).
+- GST e-invoice / e-way bill integration (`EWAY_BILL_THRESHOLD` already exists).
+- Code-split the client: the main chunk is 805 kB.
+- CI running `npm test`, `npm run doctor:permissions:ci` and `vite build` on every push. Two of today's high-severity issues (#1, #20) would have been caught automatically.
+- Remove the `*.bak-*` files and `.DS_Store` from the repository.
+
+## 5. Modified files
+
+Backend
+- `src/app.js` — CORS `X-Plant`
+- `src/config/env.js` — `derivedSecret()`, refresh-secret length check
+- `src/middleware/auth.js` — token revocation on password change
+- `src/models/admin.js` — `passwordChangedAt`, User JSON strips hashes
+- `src/models/audit.js` — block bulk mutations
+- `src/modules/auth/routes.js` — login timing, refresh checks, change-password
+- `src/modules/admin/routes.js` — reset revokes sessions
+- `src/modules/files/routes.js` — scoped listing, relink restriction
+- `src/modules/index.js` — mock router unmounted
+- `src/modules/procurement/install.js` — open-orders guard
+- `src/modules/sales/v2/guards.js` — decision recording
+- `src/modules/sales/v2/index.js` — policy/template/audit endpoints
+- `src/modules/sales/v2/orders.routes.js` — route order, territory check
+- `src/modules/sales/v2/portal.routes.js` — open redirect
+- `src/services/approvalEngine.js` — department head
+- `src/services/audit.js` — redaction
+- `src/services/hrOnboarding.js` — HR reset revokes sessions
+- `src/services/mail/mailCentre.js` — OTP pepper
+- `src/services/numberSeries.js` — atomic reset
+- `src/services/salesEmail.js` — link secret, token parsing
+- `src/utils/http.js` — filter hardening
+- `package.json` — test glob
+- `.env.example`, `.gitignore`
+- Tests: `test/security/hardening.test.js` (new); `test/procurement/flows.test.js` (stub updated); 5 files moved from `src/test/` to `test/`
+
+Frontend
+- `src/lib/secureDownloads.js` — import path
+- `src/pages/MyDetails.jsx` — store fresh tokens after a password change
+
+## 6. Setup, environment and migration notes
+
+Setup is unchanged (see `README.md`): `docker compose up -d`, `npm run install:all`, copy both `.env.example` files, `npm run seed`, `npm run dev`.
+
+**Environment.** No new required variables. Newly documented optional variables are in `backend/.env.example`: `SALES_EMAIL_SECRET`, `OTP_SECRET`, `PUBLIC_BASE_URL`, `APP_BASE_URL`, `HR_DATA_KEY`, `PLANT_SCOPE_STRICT`, rate limits, SMTP. Production now also requires `JWT_REFRESH_SECRET` to be at least 32 characters.
+
+**Database.** No migration is needed and nothing is destructive. `User.passwordChangedAt` is a new optional field: existing users have none, so nobody is signed out by the deploy.
+
+**Behaviour to expect after deploy:**
+- If `SALES_EMAIL_SECRET` was not set, quotation links emailed before the deploy stop working, because they were signed with the public fallback. Resend them.
+- E-mail verification codes pending at deploy time must be re-sent.
+- Setting `Department.head` now restricts department-head approvals to that person.
+- Non-admin API clients calling `GET /api/files` must pass `entityType` and `entityId`. All screens already do.
+
+## 7. Test results
+
+- Backend `npm test`: **115/115 pass** (previously 15 ran; 5 failed and 5 files couldn't load when run directly).
+- Frontend `vite build`: **succeeds** (previously failed).
+- Live MongoDB 7.0.34 replica set:
+  - Seed completes.
+  - API boots with plant isolation active.
+  - **196/196 GET endpoints return non-5xx** as admin, after fixing #15.
+  - **35/35 HTTP security checks pass**. One initially failed because the test wrongly assumed MAINTENANCE lacks `inventory.read`; it was re-run with an HR user, who genuinely lacks it, and passed.
+  - **5/5 department-head engine checks pass**.
+- `permissionDoctor` and `checkIntegrity` run clean. `checkPermissions` reports FAILED on both the original and the patched code, because of proposal 3.1 (`gate.*` held by no role) — this is pre-existing.
+- Not verified: the browser UI was not clicked through (build only); SMTP, Cloudinary and OpenAI integrations (not configured here).
+
+## 8. Follow-up: BOM ownership, Excel format, work-order costing (requested change)
+
+**Who does what now**
+
+| Step | Who | Where |
+|---|---|---|
+| Attach / change the BOM on a work order | **Production only** (`production.update` / `production.create`) | WO engineering screen, WO BOM panel, order BOM upload, job engineering gate |
+| Material rates for that BOM | **Purchase** (`purchase.update`); costing may also fill them | Purchase › Work order material rates |
+| Labour, machine, overhead, transport, packing, testing, other | **Costing** (`costing.update`) | Costing › Work order costing |
+| Finalise the WO cost / reopen it | Costing (`costing.update`) / costing approver (`costing.approve`, with a reason) | same |
+
+**Unchanged**
+- Approval of work-order BOM changes, still `production.approve` / `design.approve`.
+- Standard-BOM authoring.
+- Design attaching drawings.
+- Work-order release.
+- `WorkOrder.materialCost` / `totalCost`, which stay *actual* costs from issues and output.
+
+**What was built**
+- **Excel format download.**
+  - A **Download format** button on all three BOM import screens. `GET /api/bom-engineering/template` returns a BOM sheet (Item code · Item name · Qty per unit · UOM · Scrap % · Remarks), instructions, and an Item codes reference sheet.
+  - Verified: a filled-in format previews correctly on both importers, and quantities are scaled to the WO quantity.
+- **Work-order cost sheet** (`/api/wo-costing`, new collection `wo_cost_sheets`).
+  - Quantities are read live from production's BOM.
+  - Totals use the same rules as the product cost sheet: amount and %-of-material heads, works cost, then %-of-works-cost heads.
+  - Finalising is refused while any material is unpriced. It freezes a snapshot.
+  - A BOM change after finalising shows "stale" instead of silently changing a signed-off figure.
+  - Every change is audited and plant-scoped.
+- **Profit report.** When a WO cost is finalised, *planned* cost comes from it. Otherwise it's calculated as before.
+
+**Verified**
+- 122/122 unit tests.
+- Frontend build.
+- Live MongoDB: 27/27 checks covering roles, the format round-trip, costing totals, locking, staleness, profit and audit.
+- Earlier regression suites re-run clean.
+
+**Migration.** None. The new collection is created on first use; there are no new environment variables.
+
+## 9. Follow-up: work-order cost updates itself from batches and purchases (requested change)
+
+Material on the work-order cost sheet now prices itself and keeps moving with the plant. No rate needs typing. For each material, most concrete source first:
+
+1. **Already issued to this WO**: the ledger cost of the batches the store issued (FIFO), less returns.
+2. **Still to issue, in stock**: the batches on hand, oldest first, at each batch's own cost. This is the same rule the store's issue uses, filtered to the WO's source warehouse when it has one.
+3. **Still to buy**: the open purchase order's rate (net of discount), else the latest posted GRN price, else the item's last-purchase / average / standard rate.
+
+**Overrides and display**
+- A rate purchase types by hand still overrides that material. It's shown as *Manual* next to the automatic price, and **Use auto** clears it.
+- Each line expands to show exactly how it was priced: quantity × rate per batch, PO or GRN.
+- The sheet re-prices on every load and every minute while open, and has a "Refresh now" button.
+
+**Finalised sheets**
+- The signed-off figure stays frozen, and the profit report still uses it.
+- The sheet and the queue also show the live total and the drift since finalising, so price movement is visible without silently changing a signed-off cost.
+
+**Verified**
+- 126/126 unit tests, including the pricing order, a new batch, a new price, an unpriced line and over-issue.
+- Frontend build.
+- Live MongoDB: 13/13 checks covering automatic pricing, a run-out of stock, a new PO at a new price, a new batch, issued material, the manual override and back, and finalise with drift.
+- The earlier suites still pass. The only exceptions are three checks that assumed manual-only pricing, which now behave as intended.
+- Load: 200 WOs × 92 materials priced in about 0.1 s.
+
+**Migration.** None.
+
+## 10. Follow-up: Copilot answers from company data: people's DPR, reports, documents (requested change)
+
+Copilot (`POST /api/ai/ask`, the Copilot screen) now answers questions such as *"Suresh ne aaj kya kaam kiya?"*, *"Team activity yesterday"*, *"Sales register this month"* and *"Status of SO/2026/00015"* from live company data.
+
+**How it works**
+- The AI never writes database queries. It can only call fixed, **read-only** tools (`services/copilotTools.js`).
+- The server runs each tool under the asker's own permissions and plant scope, then trims the result and hands it back.
+- Up to 6 lookups per question, then an answer in the language asked (English / Hindi / Hinglish).
+
+**Tools**
+
+| Tool | What it returns | Who may use it |
+|---|---|---|
+| `person_activity` | DPR for a day or period: attendance, sign-in times, every document created / updated / approved / posted (from the audit trail), production booked | Admin / HR for anyone; everyone for themselves |
+| `team_activity` | Everyone's activity by module; who signed in but recorded nothing; who didn't sign in | Admin / HR (`admin.read` / `hr.read`) |
+| `find_people` | Name, email or employee code → person | Admin / HR |
+| `list_reports` / `run_report` | Any Report Centre report for a period (first 50 rows + totals) | `reports.read`, same as Report Centre |
+| `find_document` | A document by number, with status and recent history | Per module read permission |
+| `business_snapshot` | Open orders, stock, approvals, receivables, machines, QC (the previous Copilot context) | Per module read permission |
+
+**Safeguards**
+- People tools aren't offered to desk users. If a model asks anyway, the tool refuses. This was verified in live mode.
+- Tool output is marked as data, not instructions.
+- Every question is audited with the lookups it made.
+
+**Offline**
+- Without `OPENAI_API_KEY`, a keyword router drives the same tools: person names, "team", report names and document numbers.
+- Admins get real figures without a model.
+
+**Data sent to OpenAI.** With a key set, the asked-about records are sent to OpenAI to write the answer. Credential fields are already redacted from audit data.
+
+**Also fixed**
+- Report CSV exports were never audited. The `EXPORT` action was missing from the audit model, so those rows were silently rejected.
+- The Copilot "offline mode" banner never showed. The page read `status.configured`, but the server sends `status.enabled`.
+
+**Verified**
+- 132/132 unit tests, including Hinglish periods, the IST day boundary and permission gating.
+- Frontend build.
+- Live MongoDB, offline mode: 9/9 checks covering a real DPR, team view, report, document, a salesperson refused while their own DPR works, and audit.
+- Live AI path, tested against a local stand-in for the OpenAI Responses API, since OpenAI isn't reachable from the test sandbox: the tool loop runs, the tools offered match permissions, and a refused tool call is reported back.
+
+**Not verified.** Answers from the real OpenAI model; that needs your key.
+
+**Setup.** Set `OPENAI_API_KEY` (and optionally `OPENAI_MODEL`) in `backend/.env`. There's no migration.
+
+## 11. Follow-up: BOMs and drawings uploaded for an order go to approval and attach themselves (requested change)
+
+**Before**
+- Uploading a BOM on an accepted order saved it in Bills of material as a **DRAFT** and stopped there.
+- Nobody was asked to approve it, and the work order kept saying "No approved BOM exists".
+- Drawings had no upload-for-approval path on the work order.
+- The existing work-order drawing upload failed validation on every file. It stored `{file, name…}` entries in a field that holds file IDs.
+
+**Now**
+1. **BOM upload on the order**
+   - The BOM is saved tagged with the **customer name + code** and the **sales order**.
+   - It is **sent for approval at once**.
+   - The work order shows "BOM … · Customer (CODE) — waiting for approval by management / admin".
+   - When it's approved, from the Approvals inbox or the BOM screen, it **attaches to the work order automatically**.
+   - A rejected or draft BOM can be re-sent from the work order with **Send for approval** (production only).
+2. **Drawings**
+   - **Upload drawing for approval** on the work order's drawing card (production or design).
+   - It creates or extends the product's design package as a new revision, tagged with the customer and sales order, and sends it for approval.
+   - When approved (design screen or Approvals inbox), it **attaches to the work order automatically**.
+   - Re-uploading creates the next revision and asks for a change reason.
+3. **Lists**
+   - Bills of material and Design packages show a **Customer** column (name · code · SO).
+   - Both lists are searchable by customer name, customer code or SO number.
+   - Standard BOMs show "Standard".
+
+**Approvers: admin and management**
+- `npm run setup:engineering-approvals` shows the change; add `-- --apply` to make it.
+- It sets the BOM and design-revision approval policies to a single **Management** step. Admins can always approve.
+- It also tags BOMs already uploaded from orders with their customer and links them to their waiting work order. You then press **Send for approval** on that work order.
+- New installs get this from the seed.
+
+**Unchanged**
+- The approval engine, the decision screens, BOM revisions, standard-BOM authoring, and only-production-attaches-BOMs.
+- Design release rules.
+
+**Fixed along the way**
+- Work-order drawing upload stored the wrong shape.
+- The work-order design view populated a path that doesn't exist (Mongoose 8 rejects it).
+
+**Verified**
+- 132/132 unit tests and the frontend build.
+- Live MongoDB: 21/21 checks covering upload → tagged → PENDING_APPROVAL → Management → approve (inbox and BOM screen) → attached; reject → re-send → approve; drawing upload → package tagged → approve (design screen and inbox) → attached; list search by customer; salesperson refused.
+- The design view and the legacy-BOM backfill were also checked.
+
+**Migration**
+- New optional fields only.
+- Run the setup script once if you want the approver change on your existing database.
+
+## 12. Follow-up: after a BOM / drawing is attached, changes go through a revision only (requested change)
+
+**Picking a BOM or design by hand.** "Attach an approved BOM" and the design-package picker show **only when nothing was uploaded or attached** to the work order. The server enforces it too: a manual attach on a work order that already has one (attached or waiting for approval) is refused with 409.
+
+**Changing an attached BOM: Create revision on the BOM card**
+1. You give a reason (8+ characters).
+2. The system drafts the next version of the same BOM number, keeps the customer tag and links it to the work order.
+3. It opens the draft in the BOM editor.
+4. You send it for approval from the work order.
+5. Once approved, it **replaces** the old version on the work order. Until then, the work order keeps running on the old one.
+
+Revising is refused once material has been issued; the existing "Change for this order" path covers that case.
+
+**Changing an attached drawing.** Only **Upload a new revision for approval** is offered. It becomes the next revision of the same package and attaches when approved.
+
+**Verified.** 132/132 unit tests and the frontend build. Live MongoDB: 11/11 checks covering manual BOM and design attach refused once attached, revision reason required, revision drafted from the attached BOM (same number, next version, customer tag, linked), one open revision at a time, editable, sent, approved and replacing the old version, and manual attach still allowed when nothing was uploaded. One check's own assertion was too strict about the version number. The system correctly drafted v3, because v1 and v2 already existed for that product.
+
+## 13. Enterprise round: live notifications, store requisitions, shortages → PR, procurement integrity, one PDF design
+
+This round started from the existing repository (no new ZIPs were attached). Everything below is committed on `claude/erp-audit-hardening-fizhkp`.
+
+### 13.1 Bugs found and fixed (each confirmed in code, then re-tested)
+
+| # | Area | What was wrong | Effect | Fix |
+|---|---|---|---|---|
+| 1 | Notifications | `announce()` called `.filter()` on the recipient result, which is `{to, cc, bcc}`. That threw. | **No in-app notification from approvals, BOM, work-order or QC events was ever written. Only the e-mails went out.** The local DB had 0 rows. | Recipients are `to` + `cc` known users, de-duplicated. |
+| 2 | Notifications | The model is registered as `SalesNotification`, but the plant-scope exemption listed only `Notification`. | Notifications were filtered by the selected plant, so a person could miss their own. | Added `SalesNotification` to the exemption. |
+| 3 | UI | `--surface-1` was used in 5 places and never defined. | The bell panel (your screenshot) and four other panels were transparent; page text showed through. | Defined it for light and dark themes. |
+| 4 | Finance | Profit by work order showed revenue as profit and **100% margin** when no cost was booked yet. | A misleading figure. | "No cost booked yet". Totals count only work orders with booked cost. A planned loss shows in red. |
+| 5 | Store | Stock ledger enum lacked `MRO_ISSUE`, `GATE_PASS_OUT`, `GATE_PASS_IN`. | **MRO issues and RGP/NRGP gate passes could never post stock** (validation error). | Added the values. Additive; no existing row changes. Re-tested live: MRO −2, RGP −3 then +3 on return. |
+| 6 | Store | `issueMaterial` used an undefined `session` when auto-picking the issuing store. | A crash on exactly that path. | Fixed. |
+| 7 | Store | Store queue "live" mode compared an object with a number. | Never showed a shortage. | Uses `.free`. |
+| 8 | Material check | Every requisition line counted as "on request" forever, even after receipt. | Received stock counted twice, the shortage read low, and a new PR could not be raised. | On request = requested − received through its POs. |
+| 9 | Purchase | Cancelling a PO never returned its quantity to the requisition. | Re-ordering was refused as "already ordered". | Cancel is one transaction: PO cancelled, quantity released, and a repeat cancel is refused. |
+| 10 | Purchase | Generic `POST /purchase/orders` with a requisition accepted a **DRAFT** PR, ordered its full shortage again and left the PR untouched. | Duplicate POs; ordering without PR approval. | Routed through the requisition-aware path (approved PR, capped at the outstanding quantity, quantity rolled onto the PR). |
+| 11 | Purchase | Requisition → PO was check-then-create without a transaction. | Two buyers could order the same remainder. | One transaction (the second conflicts, retries and is refused). Verified: 2 parallel → 1 PO. |
+| 12 | Purchase | GRN post re-checked over-receipt only outside its transaction. | Two GRNs on one PO could both pass. | Re-checked inside the transaction. Verified: 2 parallel posts → 1 posted. |
+| 13 | Purchase | PR approval used `grandTotal`, which requisitions do not have. | Value-banded approval policies always saw ₹0. | Uses `estimatedValue`, which is now computed on create/edit. |
+| 14 | Purchase | Generic PATCH could edit approved PRs, posted GRNs and posted vendor bills (totals, outstanding). | Ledger and approval trail could be bypassed. | Drafts only. A posted GRN is locked. |
+| 15 | Purchase | The same supplier invoice could be booked twice. | Double payment risk. | Refused, ignoring case and spaces. |
+| 16 | MRP | "In QC" queried fields that don't exist. | Always 0. | Read from GRNs with QC pending and moved out of "on order" (no double count). |
+| 17 | Authz | `GET material-check?refresh=true` wrote data under read permission. | A read-only user could write. | Persists only for store users, like the POST route. |
+| 18 | Concurrency | Raise-requisition, receive-from-gate and material issue had no serialisation. | Duplicate PRs, two GRNs for one truck, lost issued quantities. | Cross-process named locks (`locks` collection with TTL). Verified: 3 parallel "Raise PR" → 1 PR; 2 parallel receives → 1 GRN. |
+| 19 | Purchase | Manual PR double-submit created two PRs. | Duplicates. | Same person, same items and quantities within 2 minutes → refused, naming the first PR. |
+| 20 | Realtime | After-commit hooks could fire for a transaction attempt that was retried. | Possible stale events. | Attempts are numbered; only the committed one fires. |
+
+### 13.2 New features
+
+**Live notifications and updates (Socket.IO)**
+- The handshake uses the same JWT checks as the API: signature, type, active user, password not changed since.
+- Each socket joins its own user room plus one room per module the person can **read**.
+- The socket is closed at token expiry. The client reconnects with backoff and on token refresh, and re-reads once after a reconnect.
+- Change events carry only type, id, number and action. Screens re-read through the API, so permissions and plant scope still apply. Verified: a sales user received nothing from a quality change.
+- Notifications have:
+  - priority: Urgent / High / Normal, from severity, or set by the event (a CRITICAL NCR is Urgent);
+  - **one unread row per person per event and record**, enforced by a unique partial index, with a repeat count shown as "×N". Verified: 8 identical events, 5 of them sent at once → 1 row, ×8;
+  - a new row after the old one is read;
+  - live push and history paging.
+- Bell: live/polling status, priority badges, repeat counts, timestamps, "See all". It polls every 5 minutes as a safety net while live and every minute when not.
+- New **Notifications** page with All/Unread, priority, desk and search filters and paging.
+- New alerts, raised after commit from the audit trail:
+  - GRN received (to QC), QC decided, GRN posted;
+  - PO cancelled;
+  - BOM revision drafted;
+  - NCR raised;
+  - dispatch;
+  - tax invoice posted;
+  - store requisition to issue / issued.
+- Requisition, RFQ, PO and WO-shortage events, which were e-mail only, now also reach the bell.
+- Live refresh on the dashboard, approvals, every generic list page, plant flow, store queue, requisitions, shortages and the store requisition pages. **A refresh waits while the person is typing in a field**, so unsaved input is never overwritten.
+
+**Store Material Requisition (SMR)**: *Store › Store requisitions*
+- Production requests material against a work order's **approved BOM**. Lines must be BOM lines.
+- Asking for more than the BOM still needs (required − issued − already open on other SMRs) needs a written reason.
+- Free stock is recorded at the time of the request.
+- Approval goes through the approval engine (module inventory). With no policy it is approved on submit, as for other documents. Self-approval is refused.
+- Issue goes through the normal work-order issue (FIFO, ledger, issued quantities). The SMR lists its issue slips and each slip names its SMR. A second issue click issues nothing.
+- Cancel requires a reason. There is a print PDF.
+
+**WO shortage list → PR**: *Store › WO shortages*
+- Every open work order with an approved BOM, per line: required, issued, free stock, on request, short, lead time and preferred supplier.
+- Tick work orders, then **Raise PR**. This is safe to repeat: a shortage already on request raises nothing.
+- The PR carries the WO, BOM version, sales order and quantities.
+
+**Manual POs** still work as before through the generic create, with no requisition.
+
+**Documents in one design.** The quotation's palette, Poppins headings, tri-colour rule, navy table band, totals band, signature lines and "page x / y" now cover:
+- the existing gate pass and dispatch note;
+- **new** PDFs for the purchase requisition, work order, GRN, vendor bill and store requisition (`/api/print/...`, read permission of the owning module), with Print buttons on their pages;
+- the tax invoice and PO/proforma, moved from slate greys to the palette (layout unchanged).
+
+E-mailed attachments use the same renderer as the printed copy.
+
+### 13.3 Business-logic proposals (not implemented; need your approval)
+1. **Vendor bill must match the PO/GRN** (three-way match) before posting, and posting should update the PO's billed quantity. Today a bill can post without a match.
+2. **Cap a WO-shortage PR line** at the shortage unless a reason is given. Today the store can type a larger quantity.
+3. **Self-approval block on PO decisions**, as already done for PRs and SMRs.
+4. **Plant documents profile is required to print.** This is existing behaviour: a plant without a profile cannot print any document. Set one up under *Setup › Plant documents* for every plant before go-live.
+5. **SO/WO numbering by financial year.** Same as the earlier note: only tax invoices follow the FY today.
+6. Earlier open items are still open: GATE role, removing committed `.local-uploads` PDFs, running `npm run setup:engineering-approvals -- --apply`.
+
+### 13.4 Verification (what was actually run)
+- **Unit tests:** 141/141 (`npm test`, 9 new). **Frontend build:** passes.
+- **Live API on MongoDB 7 (replica set)** with the local test data:
+  - **Socket:** bad and missing tokens refused; per-module rooms; the bell went 5 → 6 items without a reload (browser test).
+  - **Procure-to-pay:**
+    - manual PR (double submit refused) → submit;
+    - PO via the generic endpoint (duplicate refused) → cancel (PR released, repeat cancel refused) → 2 parallel re-orders → 1 PO → submit/approve;
+    - gate entry → 2 parallel receives → 1 GRN → QC partial → 2 parallel posts → 1 posted (2 ledger rows) → edit after posting refused;
+    - vendor bill → duplicate supplier invoice refused.
+  - **SMR:** engineering-stage WO refused, over-BOM without reason refused → create → submit → issue (MI slip) → second issue refused.
+  - **Shortages:** a 3,800-short line → 3 parallel "Raise PR" → exactly 1 PR.
+  - **Store:** MRO post −2 (repeat post does not move stock); RGP −3, return +3.
+  - **PDFs:** all 5 new documents and the PO rendered and checked visually; a sample tax invoice rendered through the real renderer.
+- **Browser screenshots** at desktop and phone width: bell, notifications page, store requisitions, shortages, requisition detail. No console errors.
+- **Not verified here:** e-mail delivery (no SMTP), and the full sales → production → dispatch → invoice chain re-run in this round. That chain was verified in earlier rounds and its code was not changed here, apart from the notification hooks.
+
+### 13.5 Deployment
+1. `npm install` in `backend/` (adds `socket.io`) and in `frontend/` (adds `socket.io-client`).
+2. No destructive migration. Indexes are created automatically on start:
+   - the unique partial index `one_unread_per_event` on notifications (existing rows have no key and are not indexed);
+   - the `locks` collection with its TTL.
+3. **Behind a reverse proxy, forward WebSockets on `/socket.io`** (nginx: `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`). The Vite dev proxy already does this. `CLIENT_ORIGIN` must list the frontend origin(s).
+4. If the socket cannot connect, everything still works: the bell polls every minute and screens refresh when you act on them.
+5. Optional: give the store team `inventory.approve` to approve SMRs, or add an approval policy for module *inventory*, document *StoreRequisition*.
+
+## 14. Follow-up: purchase requisition items come from the Item Master, with search (requested change)
+
+**Searchable item picker** (`components/ItemPicker.jsx`) on the manual purchase requisition.
+- Type part of a SKU or description. The search runs on the server, 20 results at a time, over the **Item Master only**: active items, `isProduct: false`. Product Master rows never appear.
+- Keyboard: ↑/↓, Enter, Esc. Each result shows SKU, description, UOM, average cost and type.
+- Items already on another line are hidden.
+- Picking an item:
+  - fills the estimated rate from its moving average (if you haven't typed one);
+  - shows the unit and the **free stock**.
+
+**An item from the Item Master is mandatory.**
+- In the form, a line with a quantity but no item is outlined red, and *Raise requisition* stays disabled until every line has an item and a quantity.
+- The server enforces the same rule on both the manual route and the generic `POST /purchase/material-requests`. It refuses:
+  - a line without an item ("cannot be free text");
+  - a Product Master item;
+  - an inactive item.
+- Work-order PRs are unchanged: they come from the BOM.
+
+**Manual PR is easy to reach.** There is a *Manual PR* button on *Store › WO shortages*, and `/workflow/requisitions?new=1` opens the form directly. The store requisition form explains when no work order is ready yet and links to the manual PR.
+
+**Fixed while testing.** Nine screens loaded stores from `/admin/warehouses`, which needs admin rights. Purchase, store and production users saw "This needs admin.read" and an empty store list. These include the PR form's *Deliver to store*, PO, MRO, gate entry, gate pass, work order, BOM upload and stock screens. They now use `/masters/warehouses` (inventory/production/purchase read). Plant Setup keeps the admin list.
+
+**Verified.**
+- API, live: search returns item-master items; a product is refused, a free-text line is refused, and the generic route refuses a product; an item-master line is created.
+- Browser, as the purchase user:
+  - Raise is disabled until a line is complete; "bear" → RM-BEARING-6204; Enter picks it; UOM NOS, 260 free, rate 145 filled;
+  - a second line with a quantity but no item is outlined red and blocks Raise;
+  - the store list shows 5 stores with no error toast;
+  - *Manual PR* opens the form.
+- Unit tests and the frontend build pass.
+
+## 15. Follow-up: store requisition from the attached BOM or by hand, with PR for the shortfall (requested change)
+
+**One form with two modes** (*Store › Store requisitions › New requisition*):
+1. **From work order BOM**
+   - Every work order with a BOM attached is listed, **including ones still in engineering** (marked "in engineering").
+   - Picking one shows its BOM lines: still needed, free stock, already requested. Enter quantities, or press "Request everything the BOM still needs".
+   - Over-BOM requests still need a reason.
+   - This uses its own read-only BOM view, because the store's material check refuses until a drawing is attached.
+2. **Manual (not for a work order)**
+   - Pick the store and the **department**. The purpose is required.
+   - Items come from the **Item Master** search, with UOM and free stock in that store. Products and free text are refused, as for PRs.
+
+**Issuing**
+- Manual requests issue FIFO from the chosen store in one transaction (ledger `ISSUE`, reference = SMR).
+- Work-order requests issue through the normal work-order issue.
+- **Unchanged rule:** material for a work order still in engineering is not *issued* until engineering releases it. You can request it, and order what is short, before then.
+
+**Raise PR for shortfall** (on the requisition)
+- It orders open quantity − free stock − what is already on a PR from this requisition.
+- It creates one PR: source STORE, linked to the work order when there is one, so the shortage list counts it as on request.
+- The quantity is recorded on each line ("On PR"), with links to the PR.
+- A second click orders nothing.
+
+**Also:** a read-only `GET /masters/departments` for pickers. The requisition PDF shows the department for manual requests.
+
+**Verified (live API, browser, tests)**
+- **Work-order mode:** all 11 work orders offered (10 in engineering). Created SMR/2026/00002 against WO/2026/00011 in engineering. Issuing it was refused with the release message.
+- **Manual mode:** refused without a department and with a free-text line. Created SMR/2026/00003 for a department → issued → stock 10,269 → 10,264, ledger `ISSUE OUT 5` → a second issue was refused.
+- **Shortfall:** 12,000 requested with 7,990 free → 2 parallel "Raise PR" calls → exactly one PR (MR/2026/00008, qty 4,010). The other call was refused, naming it.
+- **Browser:** both modes filled and saved with no errors.
+- **Tests:** 142/142 unit tests; the frontend build passes.
+
+## 16. Follow-up: raw-material groups, auto item codes, group filters, smoother UI (requested change)
+
+**Raw-material groups** (*Store › Material groups*)
+- New master: code (e.g. `TRF`), name (e.g. Transformer), code prefix (normally `RM`), digits (normally 4).
+- An Item Master item can belong to one group (`Item.materialGroup`, a new optional field).
+- **One-time setup on your data:** `npm run setup:material-groups` shows what it would do; `npm run setup:material-groups -- --apply` does it.
+  - It reads your existing codes: `RM-TRF-0549` → group **TRF**, `RM-AST-0001` → **AST**, `RM-CMP-…` → **CMP**.
+  - It creates the groups, naming each after its items' most common category (rename under Material groups), and links the items.
+  - **It renames no code.** Running it twice changes nothing.
+
+**Auto item codes, matching the existing series**
+- New item: pick the group and leave *Item code* blank. The form previews the code ("Auto: RM-TRF-0550") and it is issued on save.
+- The number continues from the highest code already used in that group (RM-TRF-0549 → RM-TRF-0550).
+- It is atomic: three items created at the same moment got 0551, 0552 and 0553, with no duplicates. A code that is already taken is skipped.
+- A typed code is kept as entered.
+
+**Group filters**
+- *Item master*: group tabs with item counts (like the Product Master), a "No group" tab, and a Group column.
+- *Stock on hand*: the same tabs and a Group column. They combine with the warehouse filter and search.
+- *Item search box* (PR and store requisition):
+  - group chips at the top;
+  - shows "X of Y items" and **loads more as you scroll**, 30 at a time — no longer stuck at 20.
+  - Verified: 70 matching items → 30, then all 70 after scrolling.
+
+**Smoother UI (Framer Motion, no workflow change)**
+- Pages fade in gently on navigation.
+- The group-tab underline slides between tabs.
+- The notification panel and the item list open with a short animation.
+- Motion is switched off when the device asks for reduced motion.
+
+**Fixed while testing:** the Item master form loaded units and taxes from admin-only endpoints. Store users now use `/masters/uoms` and `/masters/taxes`.
+
+**Verified:** 144/144 unit tests and the frontend build. Live API: groups and counts, preview, create without a code, 3 in parallel, typed code, filters on items and stock. Browser: Item master tabs and Group column, New item preview, Stock on hand tabs, search chips and scroll loading, no API errors.
+
+**Deploy:** restart the backend and frontend, then run `npm run setup:material-groups -- --apply` once in `backend/` (check the dry run first).
+
+## 17. Dispatch, BOM approval status, WO costing, mobile and accessibility (requested change)
+
+### Root causes found and fixed
+
+**Dispatch note HTTP 500 and "Dispatched · Invalid Date"**
+- Reproduced on a work order that had **not** been dispatched.
+- `GET /api/dispatch/work-orders/:id` correctly returns `{ data: null }`.
+- The panel read it with `r.data.data ?? r.data`. With `data` null, this fell back to the whole envelope, which is truthy. The panel then drew a phantom "Dispatched" card with no number and no date ("Invalid Date"). It also hid the real **Dispatch** button.
+- **Dispatch note** then requested `/api/print/shipments/undefined`. The cast error was not mapped, so the server answered 500 "Something went wrong".
+- Fixes:
+  - One shared `unwrap()` in `api/client.js` that keeps `null` as `null`. It replaces 19 local copies with the same bug.
+  - Cast errors are now a 400 that names the problem, in every module error handler.
+  - A 5xx now carries a request reference that matches the server log.
+  - The client reads the JSON error inside a PDF (blob) response, so a print failure shows the server's reason, not "Request failed with status code 500".
+  - The dispatch note prints only once goods have left (409 before that). It finds the plant from the shipment's work order, order or store.
+
+**"The BOM is attached but has not been approved"**
+- Checked the data: all 11 work orders carry a BOM whose own status is **APPROVED**, approved through the approval engine.
+- Release readiness only read a separate per-work-order stamp (`bomApprovedAt`), set by the "Approve BOM" button. The approval engine never sets it.
+- Fix (`bomApprovalOf` in `services/workOrderDesign.js`): the BOM counts as approved when:
+  - the per-work-order stamp is set, **or**
+  - the attached BOM is APPROVED **and** the work order carries that same version.
+- A pending, rejected or different-version BOM is still refused, so approval is not bypassed. The Plant-flow board and the WO journey use the same rule.
+- The release panel now shows the BOM number, version, status and **which record approved it**.
+- Hardening: the generic `PATCH /production/work-orders/:id` can no longer change `components`, `bom`, `bomVersion`, approval, release or dispatch stamps. Unchanged values are accepted. Otherwise unapproved lines could have been put under an approved BOM.
+
+**"R01 has no files on it"**
+- `POST /design/revisions/:id/files` (Design Packages screen) pushed `{file, name, …}` objects into an array of FileAsset ids. **Every save failed validation**, so drawings uploaded there never reached the revision.
+- Fix:
+  - The route now stores the ids.
+  - The package view populates the ids directly.
+  - Readiness and Approve-design also count files already uploaded against the revision, which recovers drawings uploaded before this fix.
+
+### Dedicated Dispatch module (sales-order dispatch, partial and repeated)
+New service `services/soDispatch.js` and screens **Upkeep › Dispatch › Dispatch desk** (`/dispatch/desk`, `/dispatch/desk/shipments/:id`).
+
+**Per sales order line, the desk shows:**
+
+| Column | Meaning |
+|---|---|
+| Ordered | Line quantity on the sales order |
+| Produced | Booked on the line's work orders |
+| QC approved | Accepted on FINAL inspections |
+| In FG (free) | Free stock in the finished-goods store |
+| Dispatched | Already sent |
+| Planned | On shipments not yet sent |
+| **Available** | What can go now |
+| Remaining | Still to send |
+
+**Available** is the smallest of:
+- remaining − planned;
+- released to FG − dispatched − planned, for lines built on work orders;
+- free stock in the plant's FG store.
+
+Released work-order output is held for its own line: a stock line of the same item cannot take it.
+
+**Flow:** plan (any part of what is available) → send for approval (the approval engine; with no policy it is approved at once) → **dispatch** (transport, LR, e-way bill, checklist) → tracking → **confirm delivery** (received by, time, POD). Documents (LR, e-way bill, invoice, packing list, PDI, photos, POD) can be attached at any step. Every step is in the audit trail and on the shipment's timeline.
+
+**Integrity:**
+- Dispatch now issues the goods out of the FG store (`SALES_DELIVERY`, FIFO cost). **Before this, no dispatch path ever reduced FG stock.**
+- One transaction, under a lock on the sales order, covers: the stock issue, the shipment → POSTED, the order's `deliveredQty` / `deliveryStatus` / `dispatchStatus`, and the work orders' dispatched quantity.
+- POSTED is a conditional update (only from APPROVED). Two clerks posting the same shipment post it once.
+- A `requestKey` per opened plan form makes a double click return the same shipment.
+- These existing gates are kept: sales release (`dispatchDecision = YES`), quantity covered by invoices, and a PDI on the final inspection.
+- A work order closes when its full quantity has left, not on its first part shipment.
+- A posted shipment cannot be cancelled (that is a sales return). It also cannot be edited or deleted through the old generic `/dispatch/shipments` CRUD.
+- RBAC:
+  - view: `dispatch.read`, `sales.read` or `production.read`;
+  - plan, post, track, deliver, cancel: `dispatch.create` or `dispatch.update`;
+  - approve: the approval engine's approvers.
+
+**The work-order "Dispatch" button** works as before (same four gates) but now goes through the same service. It issues FG stock and dispatches what is released and not yet shipped. If an approval policy applies, the shipment waits on the desk.
+
+**API added**
+- `GET /api/dispatch/desk/orders?ready=true&q=`
+- `GET /api/dispatch/desk/orders/:id`
+- `POST /api/dispatch/desk/orders/:id/shipments` `{ lines:[{salesOrderLine, quantity}], requestKey, plannedDate, transporter, vehicleNumber, … }`
+- `GET /api/dispatch/desk/shipments?status=&q=&salesOrder=`
+- `GET|PATCH /api/dispatch/desk/shipments/:id`
+- `POST /api/dispatch/desk/shipments/:id/submit | post | tracking | documents | deliver | cancel`
+
+**Schema (additive only; existing shipments read as before)**
+- `Shipment` gains: `salesOrder`, `salesOrderNumber`, `workOrder`, `workOrderNumber`, `plant`, `warehouse`, `lines[{salesOrderLine, item, sku, name, quantity, allocations[{workOrder, quantity}]}]`, `plannedDate`, `mode`, `lrDate`, `ewayBillNumber`, `ewayExemptReason`, `remarks`, `approval`, `requestKey` (unique when set), `postedAt`, `dispatchedBy`, `stockMovements`, `transitStatus`, `tracking[]`, `documents[]`, `cancelledAt`, `cancelReason`.
+- `WorkOrder` gains `dispatchedQty`.
+- `crudFactory` gains an optional `beforeDelete` hook.
+
+### WO costing on its own page
+- The work-order page no longer embeds the cost sheet. Its Costing card shows the estimated total and a **View WO Costing** button.
+- The button opens `/production/work-orders/:id/costing`. Visible to costing, purchase, finance and profit readers.
+- New read-only `GET /api/wo-costing/work-orders/:id/actuals` (`services/woCostActuals.js`):
+
+| | Estimated | Actual |
+|---|---|---|
+| Material | Cost sheet: BOM × rates | Net issued value from the stock ledger (material issues and store requisitions, FIFO cost) |
+| Labour / machine | Cost sheet: labour + manufacturing heads | Run hours on posted production entries × the hourly rate of the machine, else its work centre, else the operation's work centre. Entries with no rate are flagged, not hidden. |
+| Overhead | Cost sheet: other heads | The same heads on the same basis, applied to actual material and works cost |
+
+- The page also shows:
+  - variance per bucket, per unit (actual per unit is over the quantity built) and per material;
+  - attachments (the work order's, plus a costing-documents upload);
+  - the sheet's history merged with the audit trail.
+- The editable estimate sheet (rates, heads, finalise, reopen) is unchanged and sits at the bottom of the page.
+
+### Mobile, accessibility, feedback
+- **Every form in the ERP:** `Field` now ties its label to the control (`htmlFor`/`id`) and announces its hint or error (`aria-describedby`, `aria-invalid`). Before this, no label was linked to its input.
+- **Phones:**
+  - The top bar no longer pushes every page 5px sideways at 390px.
+  - Wide tables scroll inside their panel.
+  - Buttons are at least 40px tall.
+  - Inputs use 16px text, so iOS does not zoom on focus.
+  - Dispatch and costing tables fold into labelled cards.
+- New screens include:
+  - skeleton loading states;
+  - inline error banners with Retry;
+  - `role="alert"` errors;
+  - an animated tab underline, progress bars, an animated step tracker and expandable rows (all off with reduced motion);
+  - keyboard-focusable rows and accessible names on icon buttons.
+
+### Verified
+- **Unit tests:** 154/154 pass, including new tests for BOM approval and dispatch allocation.
+- **Frontend build:** passes.
+- **Live API, on a fixture order:** released 3 of 5, invoiced 5 + 1, sales released. The fixture data is created by `backend/.scratch/` scripts (local DB only, not shipped).
+
+  | Check | Result |
+  |---|---|
+  | 4 asked, 3 released | Refused |
+  | Stock line asking for a work order's held output | Refused |
+  | Store user plans | 403 |
+  | Same `requestKey` twice | One shipment |
+  | Post before approval | Refused |
+  | Post without the checklist | Refused |
+  | **Two simultaneous posts** | One 201, one 409 |
+  | FG stock | 5 → 2, with matching `SALES_DELIVERY` ledger rows |
+  | Quantity beyond invoiced | Refused |
+  | Cancel a plan | Allowed |
+  | Cancel a posted shipment | Refused |
+  | Second partial shipment | Posted |
+  | Tracking, delivery, double delivery | Work; double delivery refused |
+  | Dispatch note | Prints (200, PDF) |
+  | Note for a cancelled plan | 409 |
+  | Old CRUD edit / delete of a desk shipment | Refused |
+
+  - Work-order dispatch path: two simultaneous clicks give one shipment; FG 3 → 1; WO closed; panel and date correct; dispatch note prints.
+  - BOM readiness on WO/2026/00005 now shows the BOM as approved via the BOM approval.
+  - Design-screen file attach works, and a duplicate is skipped.
+  - Costing actuals on WO/2026/00009 and 00005.
+- **Browser (1440px and 390px):**
+  - WO release panel, View WO Costing → costing page → estimate sheet.
+  - Dispatch desk: over-quantity blocks Save; plan → send for approval → dispatch → POSTED.
+  - WO dispatch panel.
+  - No page errors and no 5xx.
+- **Regression scripts:** store requisitions, PR → PO → GRN, item codes.
+
+### Not changed (needs your decision)
+- **Dispatch approval** follows the approval engine. Create a policy for module `dispatch`, document `Shipment`, if every dispatch should be signed off. Until then plans are approved on submit, as work-order dispatch was.
+- **Labour cost** needs hourly rates on machines or work centres. Without them, actual labour shows the hours with "no rate".
+- **Returns** of dispatched goods (a sales return that puts stock back) are not part of this change.
+
+## 18. Finished goods from production only; sales invoices in Finance from dispatch; receipts and advances (requested change)
+
+### "FG shows 25 kVA but my FG is empty"
+- The dispatch desk showed the warehouse balance of the FG store. That balance includes any stock posted there by:
+  - opening stock;
+  - adjustments;
+  - imports;
+  - receipts.
+- None of that was made by production. The 25 kVA line has no work order, so its "in FG" figure could only have come from such an entry.
+- A second way stock was counted twice: the auto-release step (`fgAutoRelease.js`) "marked" a work order as released whenever **any** stock of that item was already in FG. One work order could claim another order's output, or opening stock, with no movement.
+
+**Fixes**
+- `finishedGoods.fgFromProduction()` traces each work order's FG stock through the stock ledger. It counts only:
+  - its QC-release transfers into FG;
+  - its own production-entry output into FG.
+- Dispatch uses the smaller of that and the work order's released counter.
+- **A sales order line with no work order has nothing available to dispatch.** FG stock that production did not make is never shipped against an order.
+- Auto-release may "mark" only what that work order's own entries put into FG.
+- The desk's **In FG** column now shows the quantity from production for that line. A stock-only line explains why it has nothing available.
+- **Store › Finished goods** has a new panel: *what is in the store and where it came from*.
+  - Per item: in store / from production (per work order) / **not from production**, with the ledger rows that brought the rest in.
+  - This lets the store find and correct the stray stock with an adjustment.
+  - API: `GET /api/store/finished-goods/reconciliation`.
+
+### SO billing in Finance, from the dispatched shipment (WO billing retired)
+- **Finance › Sales invoices** (`/accounts/sales-invoices`) replaces **Finance › WO billing** and **Sales › Invoices**. Old links redirect.
+- `POST /api/billing/work-orders/:id/invoice` now answers **410**, with the way forward in the message.
+- An invoice bills **one dispatched shipment** (POSTED or delivered):
+  - Quantities come from the shipment.
+  - **LR number, LR date & time, transporter and vehicle, and e-way bill come from Dispatch.** Finance cannot type different ones.
+  - Rates, discount, GST and HSN come from the sales order line.
+- Each shipment is billed once. The invoice claims the shipment.
+- Raising is serialised per order with a lock. Three simultaneous raises for one shipment gave one invoice and two clear refusals, with no wasted numbers.
+- **The order of steps changes:** dispatch → invoice. Dispatch no longer waits for an invoice; the dispatch desk and the work-order Dispatch button both dropped that gate. Finance raises the tax invoice from the shipment.
+- **GSTIN:** the customer's GSTIN is checked (15-character format, state code, GSTN check digit) before an invoice is raised. Blank means an unregistered buyer (B2C). The invoice stores the buyer GSTIN and B2B/B2C.
+- The list shows total, **received**, **balance** and **payment status** (paid / part paid / unpaid / overdue), plus shipment, LR and GSTIN.
+- Opening an invoice shows the receipts that settled it.
+- API:
+  - `GET /api/sales/invoices/orders`: orders with dispatched, un-invoiced shipments.
+  - `GET /api/sales/invoices/orders/:soId/draft?shipment=`
+  - `POST /api/sales/invoices/orders/:soId` `{ shipment, placeOfSupplyCode, customerPoNumber?, customerPoDate?, termsTemplate?, remarks? }` (needs `accounts.post`). The response includes the advances applied.
+
+### Receipts and advances
+- **Sales** records receipts (`sales.create`) in Sales › Receipts & advances, or from the order's new **Invoices and payments** panel ("Record advance / payment"). A receipt can be:
+  - an **advance against a sales order**; or
+  - a payment against invoices.
+- **Finance posts** (`accounts.post`) after checking the bank (Dr bank · Cr receivable, customer as party). Reversal stays with `accounts.approve`.
+- An advance's unapplied part is **applied automatically** to the order's invoices as each one posts, and when the advance is posted after invoices exist. There is no second journal, because the money is already on the customer's account; only the link to the invoice is made. Each step is conditional, so nothing is applied twice.
+- The order's panel shows: order value, invoiced, received, advance not yet invoiced, still to collect, and money waiting for Finance to post.
+  - API: `GET /api/sales/receipts/orders/:soId/payments`
+  - API: `GET /api/sales/receipts/orders?customer=`
+- The receipts list shows the order and what the receipt was for (advance / invoice / on account). Finance › Receipts lists the same records.
+- **Schema (additive):**
+  - `CustomerReceipt.salesOrder`, `salesOrderNumber`, `purpose`, `postedAt`, `postedBy`.
+  - `allocations[].appliedAt`, `reversedAt` and `auto` are now declared (they were already written).
+  - `Shipment.salesInvoice` and `salesInvoiceNumber`.
+  - `soBilling.shipment`, `shipmentNumber`, `buyerGstin` and `invoiceType` on the invoice.
+
+### Verified
+- **Unit tests:** 158/158 pass, including the GSTIN check digit and payment status.
+- **Frontend build:** passes.
+- **Live, on a fresh order:**
+
+| Step | Result |
+|---|---|
+| Sales records a ₹1,000 advance; tries to post it | Refused (403) |
+| Finance posts the advance | Order shows ₹1,000 received, ₹1,000 advance |
+| Plan the stock-only line | Refused (nothing available) |
+| Dispatch 2 units with LR LR09987, date & time, VRL, MH12AB1234 | Posted, with no invoice needed |
+| Invoice without a shipment | Refused |
+| Invoice with the customer's invalid GSTIN (`02001ABCDE1Z1`) | Refused |
+| Sales tries to raise | Refused (403) |
+| GSTIN fixed, Finance raises | INV for ₹2,360 with the shipment's LR, date & time, transporter and vehicle; ₹1,000 advance auto-applied; part paid, balance ₹1,360 |
+| Raise again for the same shipment | Refused |
+| Invoice PDF | Prints |
+| Sales records ₹1,360; Finance posts | Invoice paid |
+| Finance reverses the advance | The invoice owes ₹1,000 again |
+| Journals | Balanced; the customer's ledger balance equals the invoice balance (₹1,000) |
+| WO billing route | 410 |
+
+- **Browser (desktop and 390px):**
+  - Finance nav has Sales invoices and Receipts, no WO billing.
+  - Invoice list and drawer; FG reconciliation banner.
+  - Sales: order payments panel, `/sales/invoices` redirect, receipt form for an advance.
+  - No page errors, no 5xx, no horizontal scroll.
+
+### For your data
+- Open **Store › Finished goods**. The new panel lists each item's FG stock *not from production* and the entries that brought it in (for example the 25 kVA). Correct those with a stock adjustment if they are wrong.
+- Customers with a malformed GSTIN can no longer be invoiced until the GSTIN is corrected on the customer master. This is deliberate.
+- Invoices raised before this change keep their WO / SO billing data and still print.
+
+## 19. Purchase requisitions raised by the Store only; RFQs on the Purchase desk; Store requisitions removed (requested change)
+
+**What a "store requisition" was.** It was a request from production to the store, asking for material out of stock against a work order (or by hand for a department). The store then issued it. It was internal and never reached Purchase. You asked for one requisition process only, so it has been removed from the Store menu.
+
+**The process now**
+
+| Desk | Where | Does |
+|---|---|---|
+| **Store** | Store › Purchase requisitions (`/inventory/purchase-requisitions`) | Raises the PR, for a work order (material check, WO shortages) or by hand from the item master. Edits, submits and cancels it. |
+| **Purchase** | Purchase › Purchase requisitions (`/purchase/requests`) | Approves the PR (purchase approver), buys against it. **Cannot raise, edit, submit or cancel a PR.** |
+| **Purchase** | Purchase › RFQ & supplier quotations (`/purchase/rfqs`) | Sends the RFQ to suppliers, records each supplier's quotation, compares them, selects one and raises the PO. |
+| **Plant flow** | Purchase requisitions (view), RFQs (view) | **Read only**: the chain at a glance, no buttons. |
+
+- The server enforces the same split:
+  - PR create / edit / submit / cancel needs `inventory.create` or `inventory.update`, the Store roles. This applies on `/workflow/requisitions`, `/purchase/material-requests`, `/production/mrp/create-material-request`, and the store shortage / SMR "raise PR" routes.
+  - RFQ, quotation, comparison and PO need `purchase.*`, as before.
+  - PR approval needs `purchase.approve`, as before.
+- Store › Store requisitions is gone from the menu. Its link opens Store › Purchase requisitions. Existing store-requisition records still open by their link and are not deleted.
+- The Approvals inbox now opens a PR on the Purchase desk.
+
+**Verified (live)**
+
+| Check | Result |
+|---|---|
+| Purchase raises a PR (plant-flow route) | 403 |
+| Purchase raises a PR (generic route) | 403 |
+| Planner raises a PR from MRP | 403 |
+| Store raises a PR | Created |
+| Purchase edits / submits / cancels it | 403 |
+| Store submits it | Done |
+| Store approves it | 403 |
+| Store sends an RFQ or records a quotation | 403 |
+| Purchase sends an RFQ to 2 suppliers and records both quotations | Done |
+| Comparison sheet | Readable by Store |
+| PR and RFQ lists | Readable by Store, Purchase and Planner |
+
+- Browser: Store sees Purchase requisitions with "new"; Purchase sees Purchase requisitions and RFQ & supplier quotations with no "new"; Plant flow shows "(view)" items with no buttons.
+- Backend tests: 158/158 pass.
+- Frontend build: passes.
+
+## 20. Enterprise procure-to-pay: PR review, consolidated PO, Item Master GST, supplier mapping, GRN from gate entry, cancel remaining, three-way matched bills, payments, supplier 360 (requested change)
+
+### Business-logic changes (please confirm)
+
+| # | Before | Now |
+|---|---|---|
+| 1 | A PR without an approval policy was approved automatically on submit. | It waits on the **purchase desk**, which can **accept**, **return** (back to the store as a draft, reason required) or **reject** (reason required). The requester cannot decide their own PR. |
+| 2 | A PO was raised from one PR. | A PO can **combine accepted lines from many PRs**. The same item becomes one PO line; each PR's share is kept as an allocation (PR, PR line, quantity). Part of a PR line can be ordered and the rest stays open. **Manual POs** (no PR) need a reason. |
+| 3 | GST rate was typed or carried on the PO. | GST comes **only from the Item Master** (`Item.tax`). CGST + SGST vs IGST is decided from the supplier's state (GSTIN prefix, else `stateCode`) and the delivering plant's state. **A PO for an item with no tax set is refused**, naming the item. Overrides need `purchase.approve`, a 0–40% rate and a reason; the line keeps the item rate, the rate used, who and why. The tax snapshot is fixed when the PO is approved. |
+| 4 | Any supplier could be sent an RFQ or quote any item. | Only suppliers **mapped to the item** (`Item.approvedSuppliers`, or the item's preferred supplier) are offered and may quote. A posted GRN records the real last rate and date on the mapping. |
+| 5 | The store created the GRN at the gate. | The store records the **gate entry only**. **Purchase creates the GRN from the gate entry number**. Lines without QC may be rejected on receipt with a reason. Only accepted quantity on a posted GRN reaches stock (unchanged). |
+| 6 | Short-close was for approvers only, whole lines only. | **Cancel remaining quantity**, partial allowed. A buyer raises a request; a purchase approver (not the requester) approves or rejects. An approver may cancel directly. Requisition quantity is released back to the PR. Audited. |
+| 7 | Vendor bills were typed freely. | A PO bill is built **from posted GRN lines** at the PO's rates and tax snapshot. **The PO–GRN–invoice match** (quantity, price ±0.5% by default, tax rate, invoice total ±₹1) is re-checked at posting, and posting is refused on an exception. Price, tax and total exceptions can be accepted by an accounts approver other than the maker, with a reason; quantity exceptions never. Duplicate supplier invoice numbers (case- and space-insensitive) are refused. Billing more than was accepted is refused at entry. Draft bills are cancelled with a reason. |
+| 8 | Payment allocations were not checked. | Allocations must be the same supplier's **posted** bills, within each bill's outstanding and the payment amount. They are re-checked inside the posting transaction with conditional updates, so two payments cannot settle the same rupee. A UTR / cheque reference is required except for cash; the same reference and amount twice is questioned. |
+
+### New and changed APIs (`/api/procurement`, all RBAC-guarded)
+
+| Method | Path | Who |
+|---|---|---|
+| GET | `/requisition-lines` | purchase.read / accounts.read |
+| POST | `/purchase-orders/tax-preview` | purchase.read |
+| POST | `/purchase-orders` (`requestKey` idempotent) | purchase.create |
+| POST | `/purchase-orders/:id/cancel-remaining` | purchase.cancel / update / approve |
+| GET | `/cancel-requests` | purchase.read |
+| POST | `/cancel-requests/:id/decide` | purchase.approve |
+| GET | `/gate-entries/lookup?number=` | inventory.read / purchase.read |
+| POST | `/grns/from-gate-entry` | purchase.create / update |
+| GET | `/purchase-orders/:id/billable` | accounts.read / purchase.read |
+| POST | `/vendor-bills/from-receipts` | accounts.create / purchase.create |
+| POST | `/vendor-bills/:id/match` | accounts.read / purchase.read |
+| POST | `/vendor-bills/:id/override-match` | accounts.approve |
+| POST | `/vendor-bills/:id/cancel` (draft only) | accounts.create / purchase.create |
+| GET | `/suppliers/:id/360` | purchase.read / accounts.read |
+| GET, POST | `/suppliers/:id/items` | read: purchase.read / accounts.read; map: purchase.update / approve, inventory.update |
+| POST | `/suppliers/:id/items/:item/remove` | purchase.update / approve, inventory.update |
+
+Changed:
+
+- `POST /workflow/requisitions/:id/decision` accepts ACCEPT / RETURN / REJECT (APPROVE and REQUEST_CHANGES still accepted).
+- `GET /workflow/requisitions/:id` now returns `pricing` (estimated vs actual PO rate and value per line).
+- `/workflow/requisitions/:id/suppliers` returns eligible (mapped) suppliers with `coversCount` / `totalItems`.
+- `POST /purchase/orders` without a requisition creates a manual PO.
+- The generic PO PATCH refuses lines, supplier, tax and totals.
+- Bill post runs the match and claims billed quantity.
+- Payment create / update / post validate allocations.
+- `/store/gate-entries/:id/grn` now needs purchase.create / update.
+
+### Schema changes (additive; no data removed)
+
+- **`Item`**: `approvedSuppliers[{ supplier, supplierItemCode, leadTimeDays, lastRate, lastPurchasedAt, isPreferred, source, addedBy, addedAt }]`.
+- **`Supplier`**: `stateCode`.
+- **PO / bill line**:
+  - `allocations[{ materialRequest, materialRequestNumber, materialRequestLine, quantity, releasedQty }]`
+  - `hsnSac`, `taxSource`, `taxOverrideReason`, `taxOverrideBy`, `itemTaxRate`
+  - `taxableValue`, `cgstAmount` / `sgstAmount` / `igstAmount`, `cancelledQty`
+- **`PurchaseOrder`**:
+  - `materialRequests[]`, `manual`, `manualReason`, `requestKey`
+  - `supplyType`, `supplierStateCode`, `deliveryStateCode`
+  - `cgstTotal` / `sgstTotal` / `igstTotal`, `taxSnapshotAt`
+- **`Grn`**: `gateEntry`, `gateEntryNumber`; lines gain `rejectionReason` and `billedQty`.
+- **`VendorBill`**: `grns[]`, the GST header fields, `match{ status, checkedAt, issues, overrideReason, overrideBy }`, `cancelledAt`, `cancelReason`. Internally it also stores `grnLinks` and `invoiceTotal`.
+- **`MaterialRequest`**: `review{ desk, state, by, byName, at, comment }`. A missing `estimatedRate` is filled from the item's last purchase price, else moving average, else standard cost (never invented).
+- **New collection `po_cancel_requests`** (`PoCancelRequest`).
+
+### Migration (run once on your database)
+
+```
+cd backend
+npm run setup:procurement            # dry run — reports only
+npm run setup:procurement -- --apply # applies
+```
+
+It does three things, from real records only:
+
+1. Sets `Supplier.stateCode` from the GSTIN.
+2. Adds item–supplier mappings from each item's preferred supplier and from PO history (last rate and date).
+3. Re-values open PRs that show ₹0.
+
+It also **reports** what needs a person: items on open PRs with no GST rate, suppliers with neither GSTIN nor state, and the tax masters available. POs for untaxed items are refused until their tax is set under Store › Item master.
+
+### Screens
+
+| Where | What |
+|---|---|
+| Purchase › Purchase orders | Title fixed ("Purchase orders"), New PO, billing and source columns |
+| Purchase › Purchase orders › New (`/purchase/orders/new`) | Accepted PR lines grouped by item with per-PR quantity, manual lines with reason, live server GST preview (CGST/SGST or IGST), override dialog for approvers |
+| PR detail (Purchase desk) | Accept / Return / Reject with reasons, desk-review panel, returned/rejected banners, estimated vs actual (PO) rate and variance, "Consolidate with other PRs", RFQ supplier list "covers X of Y" |
+| Purchase › Goods receipts › GRN from gate entry (`/purchase/grns/from-gate`) | Look up by gate number, count now / rest later, reject on receipt with reason, QC lines marked |
+| Store › Gate entries | "Receive" removed for the store ("waiting for purchase GRN"); Purchase sees "Create GRN" |
+| PO detail | Cancel remaining quantity (partial), request / approve / reject, trail |
+| Vendor bills (`/purchase/bills/new`, `/purchase/bills/:id`) | Bill from receipts, match banner with issues, re-check, accept mismatch, cancel draft, post, pay |
+| Finance › Supplier payments (`/accounts/supplier-payments`) | List, new / open, oldest-first allocation, validation, duplicate-reference check, save and post |
+| Purchase › Suppliers › 360 (`/purchase/suppliers/:id`) | Commitment vs received-not-billed vs unpaid vs advances; items (approve / remove with reason), POs (PR / manual), receipts, cancellations, bills, payments |
+| Store › Item master | GST and approved-supplier count columns |
+
+All new screens use Framer Motion (respecting reduced motion), fold their tables into labelled cards below 720px, show loading skeletons and inline errors, and validate before submitting. Page-header actions now wrap on phones (this fixed a 315px overflow on the PR detail).
+
+### Files
+
+- **Backend (new)**: `services/purchaseTax.js`, `services/purchaseOrders.js`, `services/supplierItems.js`, `services/procurementDesk.js`, `seed/setupProcurement.js`, `test/procurement/purchaseTax.test.js`.
+- **Backend (changed)**:
+  - `models/masters.js`, `models/purchase.js`, `models/procurementControl.js`
+  - `modules/procurement/routes.js`, `modules/procurement/install.js`, `modules/purchase/routes.js`, `modules/workflow/routes.js`
+  - `services/procurementWorkflow.js`, `services/procurement/receiving.js`, `services/gateEntryService.js`, `services/notifications/events.js`
+  - `package.json`
+- **Frontend (new)**: `pages/purchase/{p2p.js, PoNew.jsx, GrnFromGate.jsx, VendorBill.jsx, SupplierPayments.jsx, Supplier360.jsx}`.
+- **Frontend (changed)**:
+  - `App.jsx`, `config/resources.jsx`, `config/navigation.js`, `index.css`, `styles/procurement.css`
+  - `components/ProcurementPanels.jsx`
+  - `pages/PurchaseOrderDetail.jsx`, `pages/workflow/RequisitionDetail.jsx`
+  - `pages/store/GateEntryList.jsx`, `pages/store/storeAccess.js`
+
+### Verified on the local replica-set database (real records, no mocks)
+
+**API end to end (each step through the real endpoints)**
+
+| Area | Check | Result |
+|---|---|---|
+| PR review | PRs valued from price history | ₹2100 / ₹1000 |
+| | Return without a reason | 400 |
+| | Return with a reason | DRAFT; resubmitted |
+| | Store accepts its own PR | 403 |
+| | Buyer accepts | APPROVED |
+| Consolidated PO | Pipe 9 from two PRs (6 + 3) + bearing 4 | One PO |
+| | Tax and split | 18% from the item, inter-state 03→02, IGST 405 + 108, total 3363 |
+| | Concurrent duplicate | One 201, one 409 OVER_ORDER |
+| | Same `requestKey` again | Same PO |
+| | Buyer tax override | Refused |
+| | Manual PO without a reason / override without a reason | Refused |
+| | Admin manual PO at 12% (item 18%) with reason | Created |
+| | Editing PO lines | 409 |
+| Partial PR | PR after the PO | 3 / 4 ordered (PARTIAL) |
+| | PR pricing | Estimated ₹1000 vs actual ₹750 |
+| RFQ | Eligible suppliers for the bearing | Only the two mapped ones |
+| | RFQ to an unmapped supplier | 400 |
+| PO approval | Approve | `taxSnapshotAt` set |
+| Gate entry / GRN | Store records gate entry | Created |
+| | Store creates GRN | 403 |
+| | Purchase creates GRN from the gate number | Linked to the gate entry; QC pending |
+| | QC 7 accepted / 1 rejected; post | Pipe stock +7 only (10281 → 10292 in the last run) |
+| Cancel remaining | Buyer requests cancelling 2 | Request raised |
+| | Buyer approves own request | 403 |
+| | Approver approves | `cancelledQty` 2, PO closed, 3 back open on the PR |
+| Vendor bill | Bill 2 more than accepted | 409 at entry |
+| | Bill at 260 vs PO 250 | EXCEPTION: PRICE; post 409 |
+| | Maker overrides the exception | 403 |
+| | Cancel without a reason | 400 |
+| | Cancel with a reason | Cancelled |
+| | Correct bill | MATCHED, IGST 423, total 2773 |
+| | Same invoice number in another case / spacing | 409 |
+| | Second draft on the same receipts after the first posted | Post 409 QTY; override refused; cancelled |
+| | Posted bill | GRN `billedQty` 7/7 and 4/4; PO BILLED |
+| | Cancel a posted bill | 409 |
+| Payments | Allocation over outstanding | 400 |
+| | Allocations over the payment | 400 |
+| | Another supplier's bill | 400 |
+| | NEFT without a reference | 400 |
+| | Part payment 1000 | Posted |
+| | Same UTR + amount | 409 |
+| | Balance payment posted twice concurrently | 200 / 409; bill CLOSED, paid 2773 |
+| | Supplier ledger | 0 → 2773 → 0 |
+| Supplier 360 | Position | Commitment 4820.30, GRNI 9560, unpaid 0, cancelled value shown |
+
+**Browser (Playwright, desktop 1366 and phone 390)**
+
+| Screen | Result |
+|---|---|
+| PO list | Title "Purchase orders" |
+| PR detail | Accept / Return / Reject; return disabled under 5 characters; returned banner; accept → APPROVED |
+| New PO from the PR | Preview IGST 405, total 2655; PO raised with the PR allocation |
+| Store gate list | No "Create GRN", shows "waiting for purchase GRN" |
+| GRN from gate number | GRN created (8 of 9 counted) |
+| PO page | Buyer's request → approver approves → `cancelledQty` 1 |
+| Bill from receipts | Matched → posted |
+| Payment from the bill | Posted; bill CLOSED |
+| Supplier 360 | KPIs and tabs |
+| All new screens at 390px | No horizontal overflow; no page errors |
+
+**Regression**
+
+- Backend tests: 162 / 162 pass.
+- Frontend build: passes.
+- Earlier desk and finance browser scripts: pass.
+- The dispatch script stops at its second line. Earlier test runs left a draft shipment on the fixture order (both lines use the same item), and it holds that item's production-backed finished goods. This is the finished-goods guard working as intended, not a regression; no dispatch code changed this round.
+
+**Notes**
+
+- The test runs above created records in the **local test database only** (PRs MR/2026/00014–22, POs, GRNs, bills, payments). Nothing was run against your database.
+- Run `npm run setup:procurement` (dry run first) before using the new screens on your data.
+
+## 21. Fix: WO shortages ignored stock held in a batch (reported)
+
+**Symptom.** Stock on hand showed 10 of an item (e.g. LTP-SOLAR-DB-800V in FFS01, batch GRN/2026/00008), yet Store › WO shortages showed free stock 0 and a shortage of 2.
+
+**Root cause.**
+- `stockService.availableQty(item, warehouse)` defaulted the batch to `''`, so it counted only *unbatched* stock.
+- Anything received with a batch (a GRN line's batch, here the GRN number) counted as zero free.
+- This affected the shortage list, the WO material check, store requisitions, issue pre-checks and the job-work availability check.
+- The issue itself draws FIFO across all batches, so the screens disagreed with what an issue would actually do.
+
+**Fix (no data changed).**
+- No batch given now means every batch. A named batch still means that batch.
+- With no store given (a WO without a source store), stock in SCRAP, QUARANTINE and WIP stores is not counted as free: it is rejected, held or already on the shop floor.
+- The shortage list now:
+  - shows which store the WO draws from;
+  - when a line is short there but free in another usable store, shows e.g. "10 in FFS01" under free stock. That calls for a stock transfer to the WO's store, not a purchase. The shortage itself is still measured against the WO's own store.
+
+**Verified (local DB).**
+
+| Check | Result |
+|---|---|
+| Pipe stock held only under batches GRN/2026/00001–2 | 0 before the fix, 24 after |
+| Pipe free in RM | 515, matching the ledger (480 unbatched + 35 batched) |
+| "Any store" free | 515: the 24 in SCRAP are excluded |
+| WO/2026/00009 shortage rows | Match the ledger |
+| Backend tests | 162/162 pass |
+| Frontend build | Passes |
+
+## 22. WO shortages: free stock shared across repeated BOM lines; one collapsible row per work order (reported)
+
+**Problems**
+
+1. **Repeated items over-counted.** When an item sits on several BOM lines of one work order (e.g. BD-AIR-INSULATED on 3 lines: 5 + 1 + 3), every line was compared with the *whole* free stock and the whole open request. 10 in stock looked like 10 for each line, so real shortages could hide.
+2. **Consolidated POs not credited.** Received quantity on a PO that combines several PRs (section 20) was credited only to the PO's first requisition. For the other PRs it stayed "on request", which understated their shortage.
+3. **Hard to read.** The list showed every line of every work order flat; you asked for one row per work order/BOM that opens to show its lines.
+
+The batch problem in your screenshot (10 on hand in batch GRN/2026/00008 shown as 0 free) is fixed in section 21. Your screen ("needed —", no "draws from") was the build before it.
+
+**Fix**
+
+- `orderWorkflow.materialCheck`, which the shortage list, the WO material check and the issue pre-checks all use:
+  - Free stock and open requests are now **one pool per item** per work order. Each line takes from what the lines above it left: free stock first, then open requests, and the rest is short. The pure function is `coverLine`, with tests in `test/store/shortagePooling.test.js`.
+  - Stock is read once per item.
+  - Receipts on a combined PO line are credited to its PR allocations in order.
+- `storeRequisition.shortageList` returns **every BOM line** of each work order, with a summary: number of lines, short lines, short units, BOM code and version. "With shortages" keeps only the work orders that have a shortage.
+- Store › WO shortages:
+  - One row per work order, showing BOM, sales order, store, "N BOM lines" and "X short · Y units" (or "All covered").
+  - A chevron opens the row to its shortage lines; "Show all BOM lines (N)" reveals the rest. "Expand all / Collapse all" is available.
+  - Tabs are "With shortages" and "All work orders".
+  - The table folds into cards on phones, with Framer Motion expand and reduced-motion respected.
+- `.pill--bad` (red pill) was missing from the stylesheet. Sales invoices also used it, so its red pills were grey too.
+
+**Verified on the local database (real stock)**
+
+- Test setup: a work order copied from WO/2026/00009 with RM-BEARING-6204 on 4 lines (100, 50, 80, 60) plus a pipe line. The store RM holds 272 bearings: 260 unbatched + 12 in GRN batches.
+
+| Line | Free stock shown | Short |
+|---|---|---|
+| Bearing 100 | 272 | 0 |
+| Pipe 2 | 515 | 0 |
+| Bearing 50 | 172 | 0 |
+| Bearing 80 | 122 | 0 |
+| Bearing 60 | 42 | **18** |
+
+- Before the fixes, every bearing line read the full stock as free and nothing was short. The test work order was removed afterwards.
+- Browser at 1366px and 390px:
+  - The row starts collapsed.
+  - Opening it shows 1 shortage line; "Show all BOM lines" shows 5.
+  - "All work orders" lists 2 work orders.
+  - No horizontal overflow and no page errors.
+- Backend tests: 166 / 166 pass (4 new). Frontend build: passes.
+
+## 23. Item master view/edit and GST; automatic GRN batches; FIFO batches on issues and stock; item name above code everywhere (reported)
+
+**What was wrong**
+
+| Problem | Root cause |
+|---|---|
+| An item could not be opened or edited. | The list's edit drawer existed but was never opened with a record. |
+| GST showed "not set" on every item. | The 2,061 imported items have no tax, and there was no way to fix them other than one at a time — which was impossible because of the row above. |
+| A blank Tax select would fail to save. | It sent `''` instead of "none". |
+| Batches had to be typed at the gate, or were set only when the GRN was posted. | Auto-batching ran only at posting, and the gate GRN form still had a batch box. |
+| Material issues never showed a batch. | The WO issue recorded the FIFO batches only when an issue spanned several. The `MaterialIssue` schema also had no field for them, so they were dropped. |
+| Stock on hand did not show which batch is in use. | Rows were per batch with no FIFO order. |
+
+**Changes**
+
+- **Item master**
+  - Click a row to open the item. The drawer shows on hand, free, GST, approved suppliers, average and last cost, with all fields editable for users with `inventory.update` (view-only otherwise).
+  - The item code is locked once created.
+  - The GST rate field shows "GST 18% — 18%" and explains that POs take GST from here.
+  - Blank selects clear the value instead of failing.
+- **Set GST (bulk):** `POST /api/masters/items/bulk-tax {tax, materialGroup | itemIds, onlyUnset=true, hsnSac?}`.
+  - Needs `inventory.update`.
+  - Refuses to run without a group or a list of items.
+  - By default touches only items with no GST, keeping hand-set rates.
+  - Audited with the count.
+- **GRN batches:** a GRN schema hook gives every line without a batch the GRN number when the GRN is created (a repeated item gets `-2`, `-3`). An explicitly given lot is kept. The gate GRN form no longer asks for a batch.
+- **FIFO on issue (unchanged rule, now visible)**
+  - The issue line records `batchesUsed[{batchNo, quantity, unitCost}]`, a `batchNo` summary and the actual unit cost. Returns record the batch they went back to.
+  - The WO material screen shows the FIFO order next to each component ("Issue from X, then Y"), and the movements list shows each line's batches.
+- **Stock on hand**
+  - An item's batches are grouped together, in the order issues draw them. The first is marked "In use · issue first"; the others "Next n of m".
+  - Each batch shows its received date and when it was last issued from.
+  - A "Batches in use only" filter is added.
+  - FIFO order is the same function the issue uses (`fifo.fifoOrder`).
+- **Item name above code:** a new `components/ItemCell.jsx` is applied across about 45 screens: BOM view/editor/revisions/upload, WO pages, material screens, stock screens, Item and Product Master, pickers, PR / PO / GRN / bill / supplier 360, dispatch, sales, quality and costing. Select option labels and search are unchanged.
+
+**Verified on the local database (real records)**
+
+- **Item edit (store user)**
+
+  | Action | Result |
+  |---|---|
+  | Open RM-AST-0002, set GST 12% + HSN 7306 | 200 |
+  | Clear the tax with a blank select | 200, tax cleared |
+  | Bulk without a group | 400 |
+  | Bulk as planner | 403 |
+  | Bulk 18% on group AST, only unset | 1 updated; the hand-set 12% item kept |
+  | Repeat | 0 updated |
+
+- **Browser**
+  - The list shows name over code.
+  - The drawer has the code locked; saving 18% shows in the list.
+  - Planner gets "View only" with no Save.
+  - The Set GST dialog lists 11 groups.
+- **GRN:** GRN/2026/00008 created from a gate entry carried batch `GRN/2026/00008` on both lines before QC and posting.
+- **Issue:** 1 × MS sheet against WO/2026/00009 recorded `batchesUsed [{"", 1, ₹68}]` (FIFO took the oldest, unbatched opening stock). The return recorded its batch. Stock on hand then showed "last issued" on that batch.
+- **Stock on hand:** MS pipe in RM shows unbatched (480, opening) "In use", then GRN/2026/00003 … 00008 as "Next 2…7 of 7". There is no overflow at 390px.
+- **Regression:** the full procure-to-pay API run gave the same results as section 20. Backend tests: 166 / 166. Frontend build: passes. No page errors.
+
+**Note:** `pages/production/BomDetail.jsx` and `pages/production/WorkOrderDetail.jsx` are unused duplicates (not routed, with broken import paths). They were left in place.
+
+## 24. Stock import: rate read from the Value column; partial names matched coded rows to other items (found while preparing the raw-material item list)
+
+I found both while building the numbered item list in the ERP's import format. I reproduced each against the local API before fixing it.
+
+- **Rate taken from Value.**
+  - **Cause:** `rate` accepted the alias `value`. The stock export carries Quantity, Rate and Value, and `value` (5 characters) outscored `rate` (4), so the Value column was read as the rate.
+  - **Effect:** re-importing the ERP's own export as opening stock read 260 × RM-BEARING-6204 at rate 37,700 (the line value) instead of 145. Preview value: ₹98,02,000 instead of ₹37,700.
+  - **Fix:** dropped `value` from the rate aliases.
+- **Partial-name matching on rows that carry a code.**
+  - **Cause:** a row whose code is not on the master fell back to "one name contains the other".
+  - **Effect:** "MSP" (code RM-MSC-0001) matched *MS pipe 50mm SCH40*, and "Bolt M-8" matched *Hex bolt M8x40 with nut*. The item import would have updated those items, and the opening import would have posted the counted stock onto them.
+  - **Fix:** a row with its own code now only matches by exact code, normalised code or exact description. Partial descriptions still help rows that have no code.
+- **Verified:**
+  - New `test/store/stockImportColumns.test.js`: 3 tests. Two fail on the old code; all pass now.
+  - Backend tests: 169 / 169.
+  - Live previews:
+    - ERP export → rate 145, value 37,700.
+    - 851-item list → 801 to create, 0 mis-matched updates, 50 waiting only for the ROLL/PKT units.
+    - 793-line opening stock → every row maps Item Code / Warehouse / Batch / Quantity / Rate.
+  - Nothing was committed to the database. Previews write nothing.
+
+## 25. Money flow: profit by sales order, receipts and payments, vendor bills and the PO (reported)
+
+Each item below was reproduced on the local database, fixed, and re-run through the API. The screenshots came from your machine, so the figures differ from local ones.
+
+### Profit: one invoice counted for every work order
+- **Cause:** work-order revenue was read with a model query on `woBilling.workOrder`. That field is not in the SalesInvoice schema, and with `strictQuery` on Mongoose dropped the filter. Every invoice then counted for every work order.
+  - Your screen: ₹1,20,000 "invoiced" on all four WOs.
+  - Locally: ₹7,000, the total of all invoices, on every WO, including ones with no sales order.
+- **Fix:** invoices are now read through the collection. Revenue follows invoice line → shipment allocation → work order. If two work orders share an order line and the shipment has no allocation, the amount is left unattributed rather than guessed.
+- **Finance › Profit is now by sales order**, as asked:
+  - Revenue is the order's invoices before GST. Until every line is invoiced, the order value is used.
+  - Cost is the planned and actual cost of all the order's work orders, added up.
+  - Money received and still to collect come from receipts.
+  - Each row opens to the order's invoices and work orders. Work orders made for stock are listed separately, cost only.
+  - While work orders are still open, profit reads "so far" with the number of work orders that have cost booked.
+- **Tests:** `test/finance/soProfit.test.js`, 6 tests.
+
+### Receipts and supplier payments
+- **Bank accounts:** the list matched names containing bank/cash only. An account ticked "Cash or bank account" but named e.g. "HDFC 50200…" never appeared. The tick now decides; group accounts are excluded. Receipts and supplier payments use the same list (`services/moneyAccounts.js`).
+- **Choosing the account:** posting names the account. With more than one bank or cash account there is no silent default to the first.
+- **Save and post is one transaction:**
+  - Before, it saved a draft and then posted. A refused posting left the draft behind, and retrying could create a second receipt for the same money.
+  - Now, if the posting is refused nothing is saved.
+  - Verified: with a locked period, receipts, payments and journals were all unchanged before and after. The same UTR then posts normally.
+  - A refused attempt still uses up a document number.
+- **Duplicate references:** a customer's or supplier's UTR or cheque number can be on one live receipt or payment only. The "save anyway" override is gone.
+- **Who can post:** Sales cannot post. Their "save and post" is refused and they save drafts for Finance.
+
+### Vendor bills and the PO
+- **Approved bill with an exception:** the bill could neither be accepted ("is approved") nor posted.
+  - Accounts can now accept the mismatch, or cancel the bill, at any point before posting.
+  - A bill with an open exception cannot be submitted for approval.
+  - The person who entered the bill cannot accept it; an accounts approver must.
+- **Accepted value:** on a total mismatch the approver chooses the value the bill carries, either the supplier's printed total or the computed total. The difference is stored on the bill, posts as landed cost, and shows on the PO.
+- **Freight:** freight and other charges were left out of the bill's journal.
+  - Old code: "Journal is out of balance by −500" on a bill with ₹500 freight.
+  - Now freight posts as landed cost and the same bill posts.
+- **PO money:** the PO read only the older invoice-match records, so posted vendor bills never showed as invoiced. It now takes the vendor bills: invoiced, billed total, paid, payable, bills not yet posted, accepted difference, freight. These change only through accounts actions. The PO reconciler includes bills too, so a billed PO is no longer reset to NOT_BILLED.
+- **Your case, re-run end to end:**
+  - PO 2 × (10 @ ₹650) with ₹1,200 freight. The bill computed ₹16,540 against a printed ₹15,340, so the match raised an exception.
+  - Submit was refused. The bill was set to APPROVED by hand to match your stuck bill; posting it was then refused.
+  - Accept was refused for the person who entered the bill and for the clerk without `accounts.approve`. It was refused without a value chosen. Accepting the supplier's total then left the bill at ₹15,340 with a −₹1,200 difference.
+  - Posted with a balanced journal (Dr 16,540 = Cr 16,540). Accepting again after posting was refused.
+  - Paid ₹10,000 from HDFC.
+  - The PO then showed: invoiced ₹13,000 (before GST), GRNI ₹0, billed ₹15,340, paid ₹10,000, payable ₹5,340, accepted difference −₹1,200, freight ₹1,200.
+- **Tests:** `test/procurement/billMoney.test.js`, 4 tests. Backend tests: 179 / 179. Frontend build passes; no page errors at 1366px or 390px.
+
+**Not re-run:** the sales test reused an order whose work order had nothing left in quarantine, so no new shipment and invoice could be made on it. The advance was saved, posted and applied to its open invoice, and the order and work-order figures were checked. Invoice → shipment → work-order attribution is covered by the unit tests.
+
+## 26. Chart of accounts, design revision on the work order, MRO, Claude copilot, hosting (reported)
+
+Each fix was reproduced on the local database first. The old code was re-run where that was possible, to show it fails the way your screen did.
+
+### Chart of accounts: "no Accounts receivable (1200)", "missing payable (2000) or inventory (1300)"
+- **Cause:** postings find accounts by code. Your chart had only the two bank accounts, both typed INCOME, so codes 1000, 1200, 1300, 1400, 2000, 2200 and 4000 did not exist. Every receipt and vendor bill was refused.
+- **Fix: Finance › Chart of accounts › Standard accounts.**
+  - It lists 33 standard accounts and shows which exist.
+  - It creates only the missing ones. It is insert-only and safe to run again; nothing existing is renamed, retyped or deleted.
+  - The same is available as `npm run setup:chart` (a dry run unless `--apply`).
+- **Bank accounts typed INCOME:**
+  - With "fix bank accounts" ticked, an account ticked "Cash or bank" is retyped to ASSET only while nothing is posted to it.
+  - An account that already has postings is listed for a journal instead and is not touched.
+  - An unticked account is never retyped. A name containing *charge, interest, fee, loan…* is never treated as a bank account.
+  - In testing, the first version retyped "5800 Bank charges" (EXPENSE) because of its name. That is fixed and re-tested on a throwaway database: 33 created, 2 retyped, second run 0 changes.
+- **Guards, checked through the API:**
+  - A bank account typed INCOME is refused (400).
+  - Changing the type of 1300 once posted to is refused (409). Deleting it is refused (409).
+  - Renaming works.
+- **Error messages** now end "Add it with Finance › Chart of accounts › Standard accounts."
+
+### Design revision approved, but the work order still showed DES/NEMR001/0006 · Rev R01
+- **Cause:** the work order moved to a new revision on only one path.
+  - A revision approved from the **Approvals inbox** moved only work orders that had asked for that revision.
+  - One **auto-approved on submit** (no approval policy) moved none.
+  - Your R2 took one of those paths, so the order stayed on R01.
+- **Fix:** every approval path now runs one rule.
+  - Live work orders on the design (not completed, closed or cancelled) move to the newest approved revision, stamped approved, with "Drawing R01 → R02" in the audit trail.
+  - The old revision is marked SUPERSEDED.
+  - A late approval of an older revision never moves work orders back.
+- **On the work order:** if a newer revision is approved, the drawing card says "Rev R02 is approved — this order is still on Rev R01" and offers **Move to Rev R02** (design or production approver).
+- **Proof:**
+  - Old code: approving R04 left WO/2026/00009 on R03, the same as your screen.
+  - Fixed code: approving R03 from the Approvals inbox moved the order to R03 and marked R2 SUPERSEDED.
+  - In the browser, the warning appeared for R04 and **Move** put the order on R04.
+- **Your WO/2026/00015** was approved before this fix. Open it once and click **Move to Rev R02**.
+
+### MRO issues: searchable by group, and an A5 slip
+- **List:**
+  - Status tabs.
+  - One search across slip number, item name or code, issued-to, cost centre, remarks and line descriptions.
+  - Purpose chips.
+  - Each issue opens to its lines: name over code, group, quantity and value.
+- **New issue:**
+  - The item-master picker, by name, code or material group.
+  - Free stock in the chosen store on each line, e.g. "570 MTR free in this store". A line asking for more stops **Raise**.
+  - Departments now load for store users. Before, they were refused the admin list, so it was empty.
+- **MRO Issue Slip:** A5, in the same letterhead and table design as the other documents. It shows:
+  - the slip facts and lines;
+  - value, once posted;
+  - signature lines for requested by, approved by, issued by (stores) and received by.
+  It has a **Slip** button on every row.
+- **All documents:** fact blocks now grow with a wrapped value instead of overlapping the next row. A GRN (A4) was re-checked.
+- **Dispatch note:** its print button pointed at a broken address; fixed.
+- **Checked at 1366 px and 390 px:**
+  - Search "hex bolt" found MRO/2026/00002.
+  - The picker showed 7 groups.
+  - Quantity 99,999 blocked Raise; quantity 1 allowed it.
+  - No page errors and no sideways scrolling.
+
+### Copilot on Claude
+- **How it works:**
+  - With `ANTHROPIC_API_KEY` set on the server, the copilot answers with Claude. The key never reaches a browser.
+  - Claude does not connect to the database. The API runs fixed **read-only** look-ups as the person asking, with their permissions and plant scope, and gives Claude only those results. Nothing is written.
+  - A declined request is re-run on Anthropic's recommended fallback model where available. A decline that still stands gets a plain message, not an error page.
+  - Without a key, offline mode works as before.
+  - The Copilot page now names the model in use, and its offline note names `ANTHROPIC_API_KEY`; it used to name the OpenAI key.
+- **Not tested against the real Claude API:** there is no Anthropic key in this environment. Tests used a local stand-in for the Claude API, and checked:
+  - every request carried the tools, the cached instructions and the effort setting;
+  - a look-up ran on real ERP data and its result went back;
+  - a decline was answered politely;
+  - the structured BOM proposal worked;
+  - 2 unit tests.
+
+  After you set the key, ask one question to confirm.
+
+### Hosting on MongoDB Atlas + Render + Cloudinary (DEPLOYMENT.md)
+- **Recommended:** one always-on Render service (Singapore) serves the web app and the API from one address. The database is on Atlas in the same region, and files stay on Cloudinary. There is no proxy in between, so uploads, PDFs and live updates work as they do today. Vercel is documented as Option B.
+- **No interruption:**
+  - Releases are manual and after the shift.
+  - Render switches users over only after the health check answers.
+  - A tab that was open during a release reloads itself onto the new version. In testing: a screen file was removed, the tab reloaded once, and it did not loop.
+  - The data move has a rehearsal mode into a separate database while the plant keeps working on the old server.
+- **Data move:** `scripts/migrate-to-atlas.sh`.
+  - It reads the old database only. It refuses a target that already holds data; nothing is overwritten or duplicated.
+  - It keeps the snapshot and compares every collection's count.
+  - Tested on a second local database standing in for Atlas:
+    - 107 collections and 3,237 records matched;
+    - all 673 indexes matched, including 88 unique ones;
+    - a second run refused;
+    - the ERP signed in on the copy and listed the same 28 work orders.
+- **Production checks:** the server refuses to start in production when:
+  - Cloudinary is missing, because a hosted disk is wiped on every deploy;
+  - `CLIENT_ORIGIN` is localhost or `*`;
+  - secrets are weak.
+
+  It warns when the database address is still the local machine.
+- **Files on the office disk:** `npm run check:local-files` (read-only) lists records that still point at files kept only on that machine. Run it before switching. In this test database it finds 11.
+- **Approval e-mail links** broke when more than one web address was configured; they now use the first.
+- **Checked:**
+  - The exact Render build command ran on a clean copy with `NODE_ENV=production`.
+  - That build, started in production mode, served sign-in, the dashboard, work orders, MRO, sales and reports, the MRO slip PDF and live updates, with no content-security errors.
+  - 4 new tests (`test/security/webApp.test.js`).
+- **Not checked here:** no Atlas, Render, Vercel or Anthropic account was used, and prices come from public pages (DEPLOYMENT.md lists sources). Through Vercel (Option B), the upload size limit is not confirmed in Vercel's documentation, so test a large drawing upload there before go-live.
+
+**Tests:** backend 185 / 185. Frontend build passes.
+
+**Your steps:**
+1. Chart of accounts → **Standard accounts** → keep "fix bank accounts" ticked → Create.
+2. WO/2026/00015 → **Move to Rev R02**.
+3. Before hosting, run `npm run check:local-files`, then follow DEPLOYMENT.md.
+4. Put `ANTHROPIC_API_KEY` on the server only, and set a monthly spend limit.
+
+## 27. Financial reports not working; My profile with photo and leave (reported)
+
+### Financial reports
+- **Reports › Accounts gave "No route for GET /api/accounts/trial-balance".**
+  - **Cause:** the Reports page asked for `/api/accounts/<report>`, but the reports live at `/api/accounts/reports/<report>`. All five answered 404.
+  - **Fix:** each report now lays out as one table, with its check shown as a note:
+    - trial balance: ledger in balance
+    - profit and loss: income − expense = net profit
+    - balance sheet: assets = liabilities + equity
+    - ageing: buckets, and the tie-out to the ledger
+- **Finance › Financial reports: only Trial balance opened.** The other tabs showed "This screen failed to load — Cannot read properties of undefined (reading 'map')".
+  - **Cause:** switching tab drew the new report from the previous tab's data for one render, before the new data arrived.
+  - **Fix:** each tab now loads its own data. Dates show only where they apply:
+    - a period for trial balance and P&L
+    - an "as on" date for the balance sheet
+    - today for ageing
+- **Ageing now ties to the ledger.** Your trial balance shows 1200 Trade receivables in credit (₹1,91,600): money received with no posted invoice against it. Receivable ageing used to show only open invoices, so it said ₹0.
+  - It now also lists money received and not yet applied (advances, on account), and ties the net to account 1200. Payable ageing does the same for account 2000.
+  - Any gap the documents do not explain, such as an opening balance or a manual journal, is shown, not hidden.
+  - Locally both tie out exactly:
+    - receivables: open invoices ₹2,540 − not applied ₹12,374 = −₹9,834, the same as ledger 1200;
+    - payables: ₹34,156 − ₹1,400 = ₹32,756, the same as ledger 2000.
+- **Date filters** are whole India-time days, both ends included. The "to" day used to stop at 05:30 IST.
+- **Plant filter:** the Reports page's plant list used the admin-only plant list, which was refused (403) for everyone else. It now uses the plants the person may see.
+- **Checked in the browser** on both screens: every tab and report, with no page errors and no failed calls.
+- **Tests:** `test/finance/reports.test.js`, 3 tests:
+  - unapplied amounts ignore reversed allocations;
+  - the ledger tie-out and the gap;
+  - India-time day boundaries.
+
+### My profile (every login)
+- **Where:** Overview › **My profile**, or click your avatar at the bottom of the left rail.
+- **What it shows:**
+  - name, designation, department, employee code, plant, roles, joining date, reporting manager and last sign-in;
+  - mobile, e-mail, address, date of birth and emergency contact;
+  - PAN and bank account, masked.
+  - **Update my details** opens the existing My details form, with its existing rules: contact details only once HR has verified them.
+- **Profile photo:**
+  - Add, change or remove it.
+  - The browser crops the picture square and sends a 512 px JPEG.
+  - The server accepts JPG, PNG or WebP by the file's bytes, not its name, up to 2 MB. A renamed script or document is refused.
+  - The previous photo is deleted. The photo shows on the profile and in the rail.
+- **Leave:**
+  - **Balance:** each leave type for the leave year shows entitled (the yearly quota from the joining date), adjustments, taken, pending and left. Earned leave is highlighted; unpaid leave shows days taken.
+  - **Apply:** pick the type (the list shows days left), dates, half day and a reason.
+  - **My requests:** status, the approver's note, and Cancel while pending (or approved and not yet started).
+  - **Upcoming holidays** for your plant.
+- **No workflow change:** applying and cancelling use the existing HR self-service. The request reaches the reporting manager or HR as before, and the balance rules are HR's own.
+  - Verified: a half-day sick leave applied from My profile appeared in HR's leave queue. HR approved it with a note, and the profile then showed SL taken 0.5, 3.5 left.
+  - 12 days of EL against 7.5 left was refused with HR's own message.
+- **A login not on the employee rolls** (e.g. an admin) sees its own details and photo, with a note that HR adds it under HR › Joining.
+- **Checked:**
+  - store user at 1366 px and 390 px; admin at 1366 px;
+  - no page errors and no sideways scrolling;
+  - on a phone, leave requests show as cards;
+  - tests: `test/profile/photo.test.js`.
+
+### Found and fixed on the way
+- **Leave server log:** applying for or cancelling your own leave logged "UNGUARDED WRITE" on the server. It now records a self-service decision.
+- **Local files gave 404:** files kept on the local disk are stored as `/files/local/…`, but the server only answered at `/api/files/local/…`. Locally stored attachments, such as your files from before Cloudinary, now open at their stored address, with the same read-only, no-script protection. Cloudinary files were never affected.
+- **Deleting a local file:** this removed the record but left the file on disk, because the path was missing the extension. It now removes the file too.
+
+**Tests:** backend 189 / 189. Frontend build passes.
+
+**Your steps:**
+1. Leave shows for a person only once their login is on the employee rolls (**HR › Joining**). A newly linked person fills in their details at their next sign-in, as before.
+2. If **HR › Settings** has no leave types yet, add CL / SL / EL / LOP there. The profile's balance card lists whatever is set up.

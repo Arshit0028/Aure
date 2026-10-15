@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { createApp } from "./app.js";
 import { connectDb, supportsTransactions } from "./config/db.js";
 import { env, assertProductionSecrets } from "./config/env.js";
@@ -13,6 +14,12 @@ async function start() {
   assertProductionSecrets();
 
   await connectDb();
+  /* A database with no logins is almost always the wrong one (data not copied yet, or a
+     different database name) — say so before anyone is tempted to seed over it. */
+  const logins = await mongoose.connection.db.collection("users").estimatedDocumentCount().catch(() => null);
+  if (logins === 0) {
+    logger.warn(`Database "${mongoose.connection.name}" has no users. If your data is elsewhere, copy it first (backend/scripts/migrate-to-atlas.sh) — do not run the seed on a live company database.`);
+  }
   const txn = await supportsTransactions();
   if (!txn) {
     logger.warn(
@@ -23,6 +30,10 @@ async function start() {
   const server = app.listen(env.port, () =>
     logger.info(`Factory ERP API listening on http://localhost:${env.port}`),
   );
+  /* Idle keep-alive connections outlive the host's proxy (Render, Nginx: ~60 s), so the proxy never
+     reuses a socket this server has just closed — the cause of random 502s under load. */
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 
   /* Live updates. Optional: if it cannot start, the ERP runs exactly as before. */
   await attachRealtime(server, { origins: String(env.clientOrigin || "").split(",").map((s) => s.trim()).filter(Boolean) })

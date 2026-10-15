@@ -24,7 +24,6 @@ import {
 } from "../api/businessDocumentsApi.js";
 import "../styles/document-centre.css";
 import "../styles/business-documents.css";
-import { div } from "framer-motion/client";
 
 /**
  * Customer documents on a lead or sales order.
