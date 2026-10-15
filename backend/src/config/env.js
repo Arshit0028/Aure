@@ -18,6 +18,8 @@ export function withDatabase(uri, name = process.env.DB_NAME || 'factory_erp') {
   const qs = [query, keepAdminAuth ? 'authSource=admin' : ''].filter(Boolean).join('&');
   return `${m[1]}/${name}${qs ? `?${qs}` : ''}`;
 }
+/* Whether MONGO_URI was given at all (the start-up error says so when it was not). */
+export const mongoUriSource = process.env.MONGO_URI ? 'MONGO_URI' : null;
 /* Every script that reads MONGO_URI after this file gets the same database as the server. */
 if (process.env.MONGO_URI) process.env.MONGO_URI = withDatabase(process.env.MONGO_URI.trim());
 
