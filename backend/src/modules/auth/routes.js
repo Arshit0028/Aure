@@ -3,7 +3,7 @@ import argon2 from 'argon2';
 import { z } from 'zod';
 import { User, LoginHistory, Role } from '../../models/index.js';
 import { signAccessToken, signRefreshToken, verifyRefreshToken, authenticate, loadUserWithPermissions, issuedBeforePasswordChange } from '../../middleware/auth.js';
-import { authLimiter } from '../../middleware/rateLimit.js';
+import { authIpLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { unauthorized, badRequest } from '../../utils/errors.js';
@@ -41,7 +41,7 @@ const publicUser = (user) => ({
   avatarUrl: user.avatarUrl || null
 });
 
-router.post('/login', authLimiter, validate({ body: loginSchema }), asyncHandler(async (req, res) => {
+router.post('/login', authIpLimiter, validate({ body: loginSchema }), asyncHandler(async (req, res) => {
   const { email, password } = req.body;
   const user = await User.findOne({ email: email.toLowerCase() }).select('+passwordHash').populate('roles');
 

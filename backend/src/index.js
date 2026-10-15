@@ -30,6 +30,10 @@ async function start() {
   const server = app.listen(env.port, () =>
     logger.info(`Factory ERP API listening on http://localhost:${env.port}`),
   );
+  /* Idle keep-alive connections outlive the host's proxy (Render, Nginx: ~60 s), so the proxy never
+     reuses a socket this server has just closed — the cause of random 502s under load. */
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 
   /* Live updates. Optional: if it cannot start, the ERP runs exactly as before. */
   await attachRealtime(server, { origins: String(env.clientOrigin || "").split(",").map((s) => s.trim()).filter(Boolean) })

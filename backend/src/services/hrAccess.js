@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { recordAudit } from './audit.js';
 import { assignedPlantScope } from '../tenancy/plantScope.js';
+import { forgetUser } from './authCache.js';
 
 /**
  * Users & access from the HR workspace — the ERP logins, not employee records.
@@ -156,6 +157,7 @@ export async function updateAccess({ userId, body = {}, actor }) {
     plantNote = body.allPlants ? ' · plants: all' : ` · plants: ${known.map((p) => p.code).join(', ')}`;
   }
   await M('User').collection.updateOne({ _id: user._id }, { $set });
+  forgetUser(user._id); // roles / active changed outside the model: re-read on the next request
   try { (await import('../tenancy/plantScope.js')).invalidatePlantScope(user._id); } catch { /* scope cache refreshes on its own */ }
   await recordAudit({
     action: 'UPDATE', module: 'admin', entityType: 'User', entityId: user._id, entityNumber: user.email, actor,

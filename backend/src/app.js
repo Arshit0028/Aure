@@ -6,6 +6,7 @@
 import { plantContext, scopedModels } from "./tenancy/plantScope.js";
 import express from "express";
 import helmet from "helmet";
+import compression from "compression";
 import cors from "cors";
 import pinoHttp from "pino-http";
 import crypto from "node:crypto";
@@ -66,6 +67,8 @@ export function createApp() {
      IP and the sign-in rate limit locks the whole plant out together. */
   app.set("trust proxy", Math.max(0, Math.min(5, Number(process.env.TRUST_PROXY ?? 1) || 0)));
   app.disable("x-powered-by");
+  /* API responses are never cached (noStore), so hashing every body for an ETag is pure CPU. */
+  app.set("etag", false);
 
   /*
     helmet: HSTS, nosniff, frame-deny, no-referrer and a strict CSP for anything
@@ -114,6 +117,12 @@ export function createApp() {
     }),
   );
 
+  /* Compressed responses: lists and reports shrink to a fraction on the factory network.
+     COMPRESSION=off where the host's edge already compresses (Render), to keep the CPU for work. */
+  if (String(process.env.COMPRESSION || "on").toLowerCase() !== "off") {
+    app.use(compression({ level: 5, threshold: 1024 }));
+  }
+
   /* ----------------------------------------------------------------------------
      Body parsing — bounded, and scrubbed before anything reads it
      ------------------------------------------------------------------------- */
@@ -124,6 +133,7 @@ export function createApp() {
     const incoming = req.headers["x-request-id"];
     req.id = typeof incoming === "string" && REQUEST_ID.test(incoming) ? incoming : crypto.randomUUID();
     res.setHeader("X-Request-Id", req.id);
+    req.startedAt = Date.now();
     next();
   });
   /*
@@ -138,6 +148,14 @@ export function createApp() {
       logger,
       genReqId: (req) => req.id,
       autoLogging: { ignore: (req) => req.url === "/health" || req.url.startsWith("/assets/") },
+      /* REQUEST_LOG=problems keeps the log to what needs a look (errors, refusals, anything
+         slower than a second) — at plant scale a line per request costs CPU and buries them. */
+      customLogLevel: (req, res, err) => {
+        if (err || res.statusCode >= 500) return "error";
+        if (res.statusCode >= 400) return "warn";
+        if (process.env.REQUEST_LOG === "problems" && Date.now() - (req.startedAt || 0) < 1000) return "silent";
+        return "info";
+      },
       /* Credentials never reach the log file. */
       redact: {
         paths: ["req.headers.authorization", "req.headers.cookie", "res.headers['set-cookie']"],
@@ -185,12 +203,13 @@ export function createApp() {
                              The customer portal is allowed urlencoded in case
                              a decision is ever submitted as a plain form.
      - noStore               no browser or proxy caches an API response.
-     - authLimiter           failed sign-in attempts per IP, 20 per 15 minutes.
+     - authLimiter           failed sign-ins per account from an address, 20 per 15 minutes.
      ------------------------------------------------------------------------- */
   app.use("/api", sanitizeRequest());
   app.use("/api", requireSafeContentType({ allowUrlencodedPaths: ["/sales/portal", "/sales/public"] }));
   app.use("/api", noStore);
-  app.use("/api/auth", (req, res, next) => (req.method === "POST" ? authLimiter(req, res, next) : next()));
+  /* Failed sign-ins and wrong current passwords, per account (refresh and logout are not guessable). */
+  app.use("/api/auth", (req, res, next) => (req.method === "POST" && /^\/(login|change-password)\/?$/.test(req.path) ? authLimiter(req, res, next) : next()));
 
   /* ---------------------------------------------------------------------------
      Sales module v2.

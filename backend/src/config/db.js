@@ -24,7 +24,14 @@ export async function connectDb(uri = env.mongoUri) {
   mongoose.set('strictQuery', true);
   const dbName = dbNameFor(uri);
   try {
-    await mongoose.connect(uri, { autoIndex: true, dbName, serverSelectionTimeoutMS: 20000 });
+    await mongoose.connect(uri, {
+      autoIndex: true, dbName, serverSelectionTimeoutMS: 20000,
+      /* Enough sockets for a plant's worth of simultaneous screens; a few kept warm so a burst
+         at shift start does not wait for new connections (MONGO_POOL_SIZE to tune). */
+      maxPoolSize: Number(process.env.MONGO_POOL_SIZE || 100),
+      minPoolSize: Number(process.env.MONGO_POOL_MIN || 5),
+      maxIdleTimeMS: 60_000,
+    });
   } catch (err) {
     const host = hostsOf(uri);
     const local = /^(localhost|127\.0\.0\.1)(:|$)/.test(host);

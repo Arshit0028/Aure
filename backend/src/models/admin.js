@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { makeSchema, model } from './base.js';
+import { forgetUsers, forgetUser } from '../services/authCache.js';
 
 const { Schema } = mongoose;
 
@@ -22,13 +23,25 @@ export const Department = model('Department', makeSchema({
   head: { type: Schema.Types.ObjectId, ref: 'User' }
 }));
 
-export const Role = model('Role', makeSchema({
+/* Writes that can change who may do what: the signed-in-user cache is cleared on each (services/authCache.js). */
+const WRITES = ['save', 'updateOne', 'updateMany', 'findOneAndUpdate', 'findOneAndReplace', 'replaceOne', 'deleteOne', 'deleteMany', 'findOneAndDelete', 'insertMany'];
+const clearsSignedInCache = (schema) => { schema.post(WRITES, () => forgetUsers()); return schema; };
+/* A user write clears that one person when it names them (the sign-in stamp, a profile change), else everyone. */
+const clearsChangedUser = (schema) => {
+  schema.post(WRITES, function clearUser() {
+    const id = this?._id ?? (typeof this?.getFilter === 'function' ? this.getFilter()?._id : undefined);
+    if (typeof id === 'string' || id instanceof mongoose.Types.ObjectId) forgetUser(id); else forgetUsers();
+  });
+  return schema;
+};
+
+export const Role = model('Role', clearsSignedInCache(makeSchema({
   code: { type: String, required: true, unique: true, uppercase: true, trim: true },
   name: { type: String, required: true },
   description: String,
   permissions: { type: [String], default: [] },
   isSystem: { type: Boolean, default: false }
-}));
+})));
 
 const userSchema = makeSchema({
   name: { type: String, required: true },
@@ -58,6 +71,7 @@ userSchema.set('toJSON', {
   virtuals: true,
   transform: (doc, ret) => { delete ret.passwordHash; delete ret.refreshTokenHash; return ret; }
 });
+clearsChangedUser(userSchema);
 export const User = model('User', userSchema);
 
 export const LoginHistory = model('LoginHistory', makeSchema({

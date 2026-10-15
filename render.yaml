@@ -36,6 +36,15 @@ services:
       # One proxy (Render's) in front of the server.
       - key: TRUST_PROXY
         value: "1"
+      # Render's edge already compresses responses; the app's own compression would spend the CPU twice.
+      - key: COMPRESSION
+        value: "off"
+      # Request log: errors, refusals and anything slower than a second (a line per request costs CPU at plant scale).
+      - key: REQUEST_LOG
+        value: problems
+      # Per-person budgets (a whole factory shares one public IP; limits are per signed-in person).
+      - key: API_RATE_LIMIT_USER
+        value: "600"
       - key: MONGO_URI
         sync: false            # mongodb+srv://erp_app:…@<cluster>.mongodb.net/factory_erp?retryWrites=true&w=majority
       - key: CLIENT_ORIGIN

@@ -57,6 +57,18 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+/* A read that meets a brief blip — a dropped connection, a release switching over (502/503/504),
+   a busy moment (429) — is retried quietly up to twice before anyone sees an error. Only reads:
+   a save is never sent twice by this. */
+const TRANSIENT = new Set([429, 502, 503, 504]);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function retryDelay(error, attempt) {
+  const h = error.response?.headers || {};
+  const after = Number(h['retry-after'] ?? h['ratelimit-reset']);
+  if (Number.isFinite(after) && after > 0) return Math.min(after * 1000, 5000);
+  return (attempt === 1 ? 400 : 1200) + Math.random() * 250;
+}
+
 /** Refreshes once on a 401, then replays the original request. */
 let refreshing = null;
 api.interceptors.response.use(
@@ -64,6 +76,14 @@ api.interceptors.response.use(
   async (error) => {
     const original = error.config || {};
     const status = error.response?.status;
+
+    const read = ['get', 'head'].includes(String(original.method || 'get').toLowerCase());
+    const blip = error.response ? TRANSIENT.has(status) : (!axios.isCancel(error) && error.code !== 'ECONNABORTED' && Boolean(original.url));
+    if (read && blip && (original._attempt || 0) < 2) {
+      original._attempt = (original._attempt || 0) + 1;
+      await sleep(retryDelay(error, original._attempt));
+      return api(original);
+    }
 
     if (status === 401 && store.refreshToken && !original._retried && !original.url?.includes('/auth/refresh')) {
       original._retried = true;
