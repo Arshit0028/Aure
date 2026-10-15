@@ -2,6 +2,7 @@
 .pf-page { padding: 22px 26px 40px; display: grid; gap: 16px; max-width: 1180px; }
 .pf-muted { color: var(--text-3); }
 .pf-small { font-size: 12px; margin: 8px 0 0; }
+.pf-table .pf-small { margin-top: 4px; }
 .pf-caption { font-size: 12.5px; }
 .pf-mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12.5px; }
 .pf-error { color: var(--color-rose-600); font-size: 13px; margin: 0; }
@@ -63,7 +64,7 @@
 .pf-table th, .pf-table td { padding: 9px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; color: var(--text-1); }
 .pf-table th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); }
 .pf-table .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pf-pill { font-size: 11px; padding: 2px 9px; border-radius: 99px; white-space: nowrap; background: var(--surface-2); color: var(--text-2); }
+.pf-pill { display: inline-block; font-size: 11px; padding: 2px 9px; border-radius: 99px; white-space: nowrap; background: var(--surface-2); color: var(--text-2); }
 .pf-pill--approved { background: var(--color-emer-50); color: var(--color-emer-600); }
 .pf-pill--pending { background: var(--color-amber-50); color: var(--color-amber-600); }
 .pf-pill--rejected { background: var(--color-rose-50); color: var(--color-rose-600); }
@@ -86,4 +87,13 @@
   .pf-form { grid-template-columns: minmax(0, 1fr); }
   .pf-fact { grid-template-columns: 110px minmax(0, 1fr); }
   .pf-facts { grid-template-columns: minmax(0, 1fr); }
+  /* Requests as cards: one per leave, label beside each value. */
+  .pf-table thead { display: none; }
+  .pf-table, .pf-table tbody, .pf-table tr, .pf-table td { display: block; width: 100%; }
+  .pf-table tr { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin-bottom: 10px; }
+  .pf-table td { border: 0; padding: 4px 0; display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; text-align: left; }
+  .pf-table td.r { text-align: left; white-space: normal; }
+  .pf-table td::before { content: attr(data-label); font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+  .pf-table td:last-child:empty { display: none; }
+  .pf-table td:last-child:not([data-label])::before { content: ""; }
 }

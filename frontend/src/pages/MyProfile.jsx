@@ -192,13 +192,15 @@ function Requests({ requests, onChanged }) {
             <tbody>
               {requests.map((l) => (
                 <tr key={l._id}>
-                  <td className="pf-mono">{l.number}</td>
-                  <td>{l.type?.name || l.typeCode}</td>
-                  <td>{dmy(l.from)}{l.to !== l.from ? ` – ${dmy(l.to)}` : ""}{l.halfDay ? " (half day)" : ""}</td>
-                  <td className="r">{num(l.days)}</td>
-                  <td>
-                    <span className={`pf-pill pf-pill--${l.status.toLowerCase()}`}>{STATUS_LABEL[l.status] || l.status}</span>
-                    {l.decisionNote && <div className="pf-muted pf-small">{l.decidedByName ? `${l.decidedByName}: ` : ""}{l.decisionNote}</div>}
+                  <td className="pf-mono" data-label="No.">{l.number}</td>
+                  <td data-label="Type">{l.type?.name || l.typeCode}</td>
+                  <td data-label="Dates">{dmy(l.from)}{l.to !== l.from ? ` – ${dmy(l.to)}` : ""}{l.halfDay ? " (half day)" : ""}</td>
+                  <td className="r" data-label="Days">{num(l.days)}</td>
+                  <td data-label="Status">
+                    <div>
+                      <span className={`pf-pill pf-pill--${l.status.toLowerCase()}`}>{STATUS_LABEL[l.status] || l.status}</span>
+                      {l.decisionNote && <div className="pf-muted pf-small">{l.decidedByName ? `${l.decidedByName}: ` : ""}{l.decisionNote}</div>}
+                    </div>
                   </td>
                   <td className="r">{(l.status === "PENDING" || (l.status === "APPROVED" && l.from > istToday())) && <button type="button" className="btn btn--sm btn--ghost" onClick={() => cancel(l)}><X size={13} /> Cancel</button>}</td>
                 </tr>
