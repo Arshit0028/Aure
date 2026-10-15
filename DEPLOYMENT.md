@@ -277,6 +277,22 @@ addresses swapped, into an empty local database.
 
 ---
 
+### If the server will not start: "Cannot reach MongoDB" / `ECONNREFUSED 127.0.0.1:27017`
+
+The server is still looking for MongoDB on this computer, and none is running there.
+- **Data still on the office machine:** start MongoDB with `brew services start mongodb-community`.
+- **Moving to Atlas:**
+  1. Copy the data first (section 8, the switch). The script reads the office database, so local MongoDB must be running while it copies.
+  2. Then set `MONGO_URI` in `backend/.env` to the Atlas string, e.g. `MONGO_URI=mongodb+srv://erp_app:<password>@<cluster>.mongodb.net/factory_erp?retryWrites=true&w=majority`.
+  3. Restart with `npm run dev`. The log must say `mongo connected … db: "factory_erp"`.
+
+Common causes when the server cannot reach Atlas:
+- Network Access does not list this computer's IP.
+- The password has `@ : / ? #` characters not URL-encoded (e.g. `@` → `%40`).
+- The cluster is paused.
+
+A string copied from Atlas without a database name now opens `factory_erp`, never an empty `test` database.
+
 ## 9. Security checklist
 
 - [ ] Two-factor sign-in on Render, Atlas, Cloudinary, the Claude Console, GitHub and the domain registrar.

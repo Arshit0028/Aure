@@ -11,9 +11,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import mongoose from "mongoose";
-import "dotenv/config";
+import { env } from "../src/config/env.js";
 
-const uri = process.env.MONGO_URI || "mongodb://localhost:27017/factory_erp";
+const uri = env.mongoUri;
 const dir = path.resolve(process.cwd(), ".local-uploads");
 const PREFIX = "/files/local/";
 

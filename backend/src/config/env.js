@@ -4,6 +4,23 @@ dotenv.config();
 
 const bool = (v, d = false) => (v == null ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
 
+/**
+ * A connection string copied from Atlas names no database (…mongodb.net/?retryWrites=true),
+ * and the driver then uses one called "test": an empty ERP. Put the ERP's database in it.
+ * A string that already names a database is left exactly as it is. When credentials are
+ * present the login keeps authenticating against admin, as it did without a database.
+ */
+export function withDatabase(uri, name = process.env.DB_NAME || 'factory_erp') {
+  const m = String(uri || '').match(/^(mongodb(?:\+srv)?:\/\/[^/?]+)(?:\/([^?]*))?(?:\?(.*))?$/);
+  if (!m || m[2]) return uri;
+  const query = m[3] || '';
+  const keepAdminAuth = m[1].includes('@') && !/(^|&)authSource=/i.test(query);
+  const qs = [query, keepAdminAuth ? 'authSource=admin' : ''].filter(Boolean).join('&');
+  return `${m[1]}/${name}${qs ? `?${qs}` : ''}`;
+}
+/* Every script that reads MONGO_URI after this file gets the same database as the server. */
+if (process.env.MONGO_URI) process.env.MONGO_URI = withDatabase(process.env.MONGO_URI.trim());
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: Number(process.env.PORT || 4000),
