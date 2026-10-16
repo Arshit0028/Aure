@@ -83,6 +83,13 @@ const SHAPES = {
             ? { level: "warn", message: `Ledger ${d.ledger.code} ${d.ledger.name} shows ${rupees(d.ledger.balance)}; these documents explain ${rupees(d.net)}. ${rupees(d.difference)} comes from elsewhere (opening balance or a manual journal).` }
             : { level: "ok", message: `Ties to ledger ${d.ledger.code} ${d.ledger.name}: ${rupees(d.ledger.balance)}.` })
           : { level: "warn", message: "The control account is not in the chart yet (Finance › Chart of accounts › Standard accounts)." },
+        /* Receivables only: money received against quotations waits in 2600 (a liability) — reported, not deducted. */
+        ...(d.customerAdvances && (d.customerAdvances.total || d.customerAdvances.ledger?.balance)
+          ? [{
+            level: d.customerAdvances.difference ? "warn" : "ok",
+            message: `Advances from customers (2600, not deducted above): ${rupees(d.customerAdvances.total)} held on ${d.customerAdvances.rows?.length || 0} receipt(s)${d.customerAdvances.ledger ? (d.customerAdvances.difference ? `; ledger shows ${rupees(d.customerAdvances.ledger.balance)}` : " — ties to ledger 2600") : ""}.`,
+          }]
+          : []),
       ],
     };
   },

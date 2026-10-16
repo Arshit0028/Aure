@@ -346,6 +346,34 @@ function ReportBody({ tab, params }) {
           </table>
         </>
       )}
+      {receivable && data.customerAdvances && (data.customerAdvances.rows?.length > 0 || data.customerAdvances.ledger?.balance) ? (
+        <>
+          <div className="panel-body" style={{ paddingBottom: 4 }}>
+            <div className="eyebrow">Advances from customers (2600) — received against accepted quotations, a liability until invoiced; not deducted above</div>
+          </div>
+          <table className="grid-table">
+            <thead><tr><th>Receipt</th><th>Customer</th><th>Date</th><th>Against</th><th className="right">Held</th></tr></thead>
+            <tbody>
+              {(data.customerAdvances.rows || []).map((r) => (
+                <tr key={r.number}>
+                  <td className="cell-key">{r.number}</td>
+                  <td>{r.party?.name}</td>
+                  <td className="cell-num">{fmtDate(r.date)}</td>
+                  <td>{[r.quotationNumber, r.salesOrderNumber].filter(Boolean).join(' · ') || 'Advance'}</td>
+                  <td className="right cell-num">{fmtMoney(r.unapplied)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="panel-foot" style={{ color: data.customerAdvances.difference ? 'var(--alert)' : 'var(--ok)' }}>
+            {data.customerAdvances.ledger
+              ? (data.customerAdvances.difference
+                ? `Ledger ${data.customerAdvances.ledger.code} shows ${fmtMoney(data.customerAdvances.ledger.balance)}; these receipts hold ${fmtMoney(data.customerAdvances.total)} — ${fmtMoney(data.customerAdvances.difference)} comes from elsewhere.`
+                : `Held ${fmtMoney(data.customerAdvances.total)} — ties to ledger ${data.customerAdvances.ledger.code} ${data.customerAdvances.ledger.name}.`)
+              : `Held ${fmtMoney(data.customerAdvances.total)}.`}
+          </div>
+        </>
+      ) : null}
       <div className="panel-foot spread" style={{ flexWrap: 'wrap', gap: 8 }}>
         <span className="cell-num">
           Open {receivable ? 'invoices' : 'bills'} {fmtMoney(data.total)} − not yet applied {fmtMoney(data.advances?.total || 0)} = <strong>{fmtMoney(data.net ?? data.total)}</strong>
