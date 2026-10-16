@@ -1,8 +1,9 @@
-import crypto from 'node:crypto';
-import dotenv from 'dotenv';
+import crypto from "node:crypto";
+import dotenv from "dotenv";
 dotenv.config();
 
-const bool = (v, d = false) => (v == null ? d : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase()));
+const bool = (v, d = false) =>
+  v == null ? d : ["1", "true", "yes", "on"].includes(String(v).toLowerCase());
 
 /**
  * A connection string copied from Atlas names no database (…mongodb.net/?retryWrites=true),
@@ -10,52 +11,57 @@ const bool = (v, d = false) => (v == null ? d : ['1', 'true', 'yes', 'on'].inclu
  * A string that already names a database is left exactly as it is. When credentials are
  * present the login keeps authenticating against admin, as it did without a database.
  */
-export function withDatabase(uri, name = process.env.DB_NAME || 'factory_erp') {
-  const m = String(uri || '').match(/^(mongodb(?:\+srv)?:\/\/[^/?]+)(?:\/([^?]*))?(?:\?(.*))?$/);
+export function withDatabase(uri, name = process.env.DB_NAME || "factory_erp") {
+  const m = String(uri || "").match(
+    /^(mongodb(?:\+srv)?:\/\/[^/?]+)(?:\/([^?]*))?(?:\?(.*))?$/,
+  );
   if (!m || m[2]) return uri;
-  const query = m[3] || '';
-  const keepAdminAuth = m[1].includes('@') && !/(^|&)authSource=/i.test(query);
-  const qs = [query, keepAdminAuth ? 'authSource=admin' : ''].filter(Boolean).join('&');
-  return `${m[1]}/${name}${qs ? `?${qs}` : ''}`;
+  const query = m[3] || "";
+  const keepAdminAuth = m[1].includes("@") && !/(^|&)authSource=/i.test(query);
+  const qs = [query, keepAdminAuth ? "authSource=admin" : ""]
+    .filter(Boolean)
+    .join("&");
+  return `${m[1]}/${name}${qs ? `?${qs}` : ""}`;
 }
 /* Whether MONGO_URI was given at all (the start-up error says so when it was not). */
-export const mongoUriSource = process.env.MONGO_URI ? 'MONGO_URI' : null;
+export const mongoUriSource = process.env.MONGO_URI ? "MONGO_URI" : null;
 /* Every script that reads MONGO_URI after this file gets the same database as the server. */
-if (process.env.MONGO_URI) process.env.MONGO_URI = withDatabase(process.env.MONGO_URI.trim());
+if (process.env.MONGO_URI)
+  process.env.MONGO_URI = withDatabase(process.env.MONGO_URI.trim());
 
 export const env = {
-  nodeEnv: process.env.NODE_ENV || 'development',
+  nodeEnv: process.env.NODE_ENV || "development",
   port: Number(process.env.PORT || 4000),
-  clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
-  mongoUri: process.env.MONGO_URI || 'mongodb://localhost:27017/factory_erp',
+  clientOrigin: process.env.CLIENT_ORIGIN || "http://localhost:5173",
+  mongoUri: process.env.MONGO_URI || "mongodb://localhost:27017/factory_erp",
   jwt: {
-    accessSecret: process.env.JWT_ACCESS_SECRET || 'dev-access-secret',
-    refreshSecret: process.env.JWT_REFRESH_SECRET || 'dev-refresh-secret',
-    accessTtl: process.env.JWT_ACCESS_TTL || '15m',
-    refreshTtl: process.env.JWT_REFRESH_TTL || '7d'
+    accessSecret: process.env.JWT_ACCESS_SECRET || "dev-access-secret",
+    refreshSecret: process.env.JWT_REFRESH_SECRET || "dev-refresh-secret",
+    accessTtl: process.env.JWT_ACCESS_TTL || "15m",
+    refreshTtl: process.env.JWT_REFRESH_TTL || "7d",
   },
   cloudinary: {
-    cloudName: process.env.CLOUDINARY_CLOUD_NAME || '',
-    apiKey: process.env.CLOUDINARY_API_KEY || '',
-    apiSecret: process.env.CLOUDINARY_API_SECRET || ''
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME || "",
+    apiKey: process.env.CLOUDINARY_API_KEY || "",
+    apiSecret: process.env.CLOUDINARY_API_SECRET || "",
   },
   openai: {
-    apiKey: process.env.OPENAI_API_KEY || '',
-    model: process.env.OPENAI_MODEL || 'gpt-4.1-mini'
+    apiKey: process.env.OPENAI_API_KEY || "",
+    model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
   },
   /* Claude (services/claudeAI.js) — used for the copilot and AI helpers when ANTHROPIC_API_KEY is set. */
   anthropic: {
-    apiKey: process.env.ANTHROPIC_API_KEY || '',
-    model: process.env.ANTHROPIC_MODEL || 'claude-opus-5-5',
-    effort: process.env.ANTHROPIC_EFFORT || 'medium'
+    apiKey: process.env.ANTHROPIC_API_KEY || "",
+    model: process.env.ANTHROPIC_MODEL || "claude-opus-5-5",
+    effort: process.env.ANTHROPIC_EFFORT || "medium",
   },
   /* anthropic | openai — which model provider answers when both keys are set (default: anthropic). */
-  aiProvider: (process.env.AI_PROVIDER || '').toLowerCase(),
+  aiProvider: (process.env.AI_PROVIDER || "").toLowerCase(),
   allowNegativeStock: bool(process.env.ALLOW_NEGATIVE_STOCK, false),
   seed: {
-    adminEmail: process.env.SEED_ADMIN_EMAIL || 'admin@factory.local',
-    adminPassword: process.env.SEED_ADMIN_PASSWORD || 'Admin@12345'
-  }
+    adminEmail: process.env.SEED_ADMIN_EMAIL || "admin@factory.local",
+    adminPassword: process.env.SEED_ADMIN_PASSWORD,
+  },
 };
 
 /*
@@ -66,36 +72,72 @@ export const env = {
  * which is the worst pair of properties a default can have. So in production it
  * is not a default, it is a startup error.
  */
-const DEV_DEFAULTS = ['dev-access-secret', 'dev-refresh-secret'];
+const DEV_DEFAULTS = ["dev-access-secret", "dev-refresh-secret"];
 
 export function assertProductionSecrets() {
-  if (env.nodeEnv !== 'production') return;
+  if (env.nodeEnv !== "production") return;
 
   const problems = [];
-  if (DEV_DEFAULTS.includes(env.jwt.accessSecret)) problems.push('JWT_ACCESS_SECRET is unset and using the development default');
-  if (DEV_DEFAULTS.includes(env.jwt.refreshSecret)) problems.push('JWT_REFRESH_SECRET is unset and using the development default');
-  if (env.jwt.accessSecret === env.jwt.refreshSecret) problems.push('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET are the same value — a refresh token would be accepted as an access token');
-  if (env.jwt.accessSecret.length < 32) problems.push('JWT_ACCESS_SECRET is shorter than 32 characters');
-  if (env.jwt.refreshSecret.length < 32) problems.push('JWT_REFRESH_SECRET is shorter than 32 characters');
-  if (env.seed.adminPassword === 'Admin@12345') problems.push('SEED_ADMIN_PASSWORD is the published default');
+  if (DEV_DEFAULTS.includes(env.jwt.accessSecret))
+    problems.push(
+      "JWT_ACCESS_SECRET is unset and using the development default",
+    );
+  if (DEV_DEFAULTS.includes(env.jwt.refreshSecret))
+    problems.push(
+      "JWT_REFRESH_SECRET is unset and using the development default",
+    );
+  if (env.jwt.accessSecret === env.jwt.refreshSecret)
+    problems.push(
+      "JWT_ACCESS_SECRET and JWT_REFRESH_SECRET are the same value — a refresh token would be accepted as an access token",
+    );
+  if (env.jwt.accessSecret.length < 32)
+    problems.push("JWT_ACCESS_SECRET is shorter than 32 characters");
+  if (env.jwt.refreshSecret.length < 32)
+    problems.push("JWT_REFRESH_SECRET is shorter than 32 characters");
+  if (env.seed.adminPassword === "Admin@12345")
+    problems.push("SEED_ADMIN_PASSWORD is the published default");
   /* Hosted servers (Render, Railway …) wipe their disk on every deploy: files kept on the local
      driver would vanish. Cloudinary, or an explicit ALLOW_LOCAL_FILES=true on a server with a real disk. */
-  const cloudinary = Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
-  if (!cloudinary && !bool(process.env.ALLOW_LOCAL_FILES, false)) problems.push('Cloudinary is not configured, so uploads would be kept on this server\'s disk (lost on a hosted redeploy). Set CLOUDINARY_* — or ALLOW_LOCAL_FILES=true on a server with a persistent disk');
-  const origins = String(env.clientOrigin || '').split(',').map((o) => o.trim()).filter(Boolean);
-  if (!origins.length || origins.some((o) => o === '*' || /localhost|127\.0\.0\.1/.test(o))) problems.push(`CLIENT_ORIGIN must list the real web address(es) of the app (e.g. https://erp.yourcompany.com), not "${env.clientOrigin}"`);
-  if (/mongodb:\/\/(localhost|127\.0\.0\.1)/.test(env.mongoUri || '')) console.warn('[startup] MONGO_URI points at this machine. On a hosted server use the Atlas connection string (mongodb+srv://…).');
+  const cloudinary = Boolean(
+    process.env.CLOUDINARY_CLOUD_NAME &&
+    process.env.CLOUDINARY_API_KEY &&
+    process.env.CLOUDINARY_API_SECRET,
+  );
+  if (!cloudinary && !bool(process.env.ALLOW_LOCAL_FILES, false))
+    problems.push(
+      "Cloudinary is not configured, so uploads would be kept on this server's disk (lost on a hosted redeploy). Set CLOUDINARY_* — or ALLOW_LOCAL_FILES=true on a server with a persistent disk",
+    );
+  const origins = String(env.clientOrigin || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  if (
+    !origins.length ||
+    origins.some((o) => o === "*" || /localhost|127\.0\.0\.1/.test(o))
+  )
+    problems.push(
+      `CLIENT_ORIGIN must list the real web address(es) of the app (e.g. https://erp.yourcompany.com), not "${env.clientOrigin}"`,
+    );
+  if (/mongodb:\/\/(localhost|127\.0\.0\.1)/.test(env.mongoUri || ""))
+    console.warn(
+      "[startup] MONGO_URI points at this machine. On a hosted server use the Atlas connection string (mongodb+srv://…).",
+    );
 
   if (problems.length) {
     throw new Error(
-      'Refusing to start in production with these settings:\n  - ' + problems.join('\n  - ') +
-      '\n\nGenerate secrets with:  node -e "console.log(require(\'crypto\').randomBytes(48).toString(\'base64url\'))"'
+      "Refusing to start in production with these settings:\n  - " +
+        problems.join("\n  - ") +
+        "\n\nGenerate secrets with:  node -e \"console.log(require('crypto').randomBytes(48).toString('base64url'))\"",
     );
   }
 }
 
 export const isCloudinaryConfigured = () =>
-  Boolean(env.cloudinary.cloudName && env.cloudinary.apiKey && env.cloudinary.apiSecret);
+  Boolean(
+    env.cloudinary.cloudName &&
+    env.cloudinary.apiKey &&
+    env.cloudinary.apiSecret,
+  );
 export const isOpenAIConfigured = () => Boolean(env.openai.apiKey);
 export const isAnthropicConfigured = () => Boolean(env.anthropic.apiKey);
 
@@ -108,5 +150,8 @@ export const isAnthropicConfigured = () => Boolean(env.anthropic.apiKey);
  */
 export function derivedSecret(purpose, explicit) {
   if (explicit) return explicit;
-  return crypto.createHmac('sha256', env.jwt.accessSecret).update(`factory-erp:${purpose}`).digest('base64url');
+  return crypto
+    .createHmac("sha256", env.jwt.accessSecret)
+    .update(`factory-erp:${purpose}`)
+    .digest("base64url");
 }
