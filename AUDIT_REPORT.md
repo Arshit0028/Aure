@@ -1359,3 +1359,90 @@ Each fix was reproduced on the local database first. The old code was re-run whe
 **Your steps:**
 1. Leave shows for a person only once their login is on the employee rolls (**HR › Joining**). A newly linked person fills in their details at their next sign-in, as before.
 2. If **HR › Settings** has no leave types yet, add CL / SL / EL / LOP there. The profile's balance card lists whatever is set up.
+
+## 28. Receipts and advances against the accepted quotation (requested)
+
+**What you asked for:**
+- Receipts and advances are recorded against the lead's **accepted quotation**, not the sales order.
+- The order and the final invoice inherit them, with no second entry.
+- The invoice nets the advance off.
+- The full trail is kept: lead → quotation → receipts → order → invoice.
+
+### How it works now
+- **Record (Finance; Sales may save a draft).** Open the accepted quotation and click **Receipts & advances › Record receipt / advance**. Alternatively use **Finance › Receipts › New receipt**, which now opens on "Against an accepted quotation"; search by quotation number or customer.
+  - Enter the amount, date, mode, UTR / cheque number, the bank or cash account it came into, and remarks.
+  - **Advance due** (from the proforma) and **Full balance** fill the amount in one click.
+  - **Save and post** books it at once. **Save draft** leaves it for whoever posts (accounts.post).
+  - After saving, you are taken back to the quotation.
+- **Several partial receipts** against one quotation are fine.
+- **Refused, with the reason shown:**
+  - a quotation the customer has not accepted;
+  - more than is left to receive. That is the order's value once the order exists (it may have been amended), else the quotation's value; drafts count against it;
+  - a UTR / cheque already on a live receipt;
+  - posting by someone without accounts.post.
+- **Any revision opened** records against the chain's accepted revision.
+- **The order.** Punching the order from the quotation carries every receipt of the quotation to it.
+  - A receipt recorded after that is linked to the order at once.
+  - A receipt entered "against the order" is recorded against its quotation.
+  - The order shows the quotation value, order value, advance received, balance receivable and payment status (not received / partly / fully received).
+  - If the order is cancelled, its receipts stay with the quotation.
+- **The final invoice.** When Finance raises it, the advances are adjusted against it automatically, oldest first, never twice.
+  - The invoice drawer and the **tax invoice PDF** show the invoice value, "Less: advance RCP/…" for each receipt, and **Net amount payable**.
+  - The invoice value and its GST stay the full amount.
+  - Money received after the invoice settles it directly.
+- **Trail:**
+  - Every receipt keeps its lead, quotation and order for good.
+  - The quotation's card lists every receipt, including reversed ones with the reason, and what each was set against.
+  - The lead's timeline records each receipt recorded, posted, adjusted on an invoice and reversed.
+  - Each step is in the audit log.
+- **Proforma:**
+  - Its old "Record payment" only noted an amount on the proforma, and nothing reached the books. It now opens the receipt on the quotation.
+  - The proforma shows the advance actually posted.
+  - Any amount noted the old way is shown separately as "not in the books".
+- **Orders punched without a quotation** (manual or repeat orders) and older invoices keep the previous way, under "No quotation" on the receipt form.
+
+### Accounting (you chose 2600 Advances from customers)
+
+| When | Entry |
+|---|---|
+| Advance received against the quotation | Dr Bank / Cash · Cr **2600 Advances from customers** (party: customer) |
+| Part of a receipt that settles an invoice already posted | Dr Bank · Cr **1200 Trade receivables** (party: customer) |
+| Invoice posts | Dr 2600 · Cr 1200, the advance adjusted (one entry per receipt and invoice) |
+| Receipt reversed (e.g. cheque bounced) | Its journal and every adjustment it made are reversed, and the invoice owes the amount again, all in one transaction |
+
+- **Balance sheet:** advances show as a liability until invoiced, not netted against receivables.
+- **Receivable ageing:** advances are listed beside receivables under "Advances from customers (2600)" and tied to ledger 2600. The 1200 tie-out is unchanged.
+- **Earlier receipts:** receipts posted before this change stay in 1200 as they were, and their advances still apply to invoices as before.
+- **GST:** advances for **goods** carry no GST (Notification 66/2017-CT), so none is charged on them. If you also bill **services**, GST is due on their advances. That is not handled here; ask your CA.
+
+### Checked
+On the local database, through the real API, with only the shop-floor steps simulated:
+- **Order and receipts:**
+  - lead LD/2026/00004 → QT/2026/00001 (₹9,440) accepted, with a 30% advance proforma;
+  - receipts of ₹2,000, ₹1,000 and ₹500;
+  - order SO/2026/00001 punched; the receipts carried over.
+- **Invoice:**
+  - dispatched, then INV/2026/00007 raised: ₹3,500 adjusted (three Dr 2600 / Cr 1200 entries), net payable ₹5,940;
+  - the balance of ₹5,940 settled the invoice, and anything more was refused;
+  - the ₹2,000 reversed: the invoice owes ₹2,000 again.
+- **Books:** bank +₹7,440, 1200 −₹7,440 (invoice outstanding ₹2,000), 2600 at 0. Every journal balances, and both ageing tie-outs stayed at a difference of 0 throughout.
+- **Refused as they should be:** a quotation not yet accepted, over the value, a repeated UTR, Sales posting, posting with no 2600 in the chart (nothing saved), and the proforma's old payment.
+- **Other paths:** cancelling an order handed its receipt back to the quotation. An order without a quotation still posts to 1200 as before.
+- **In the browser:**
+  - ₹1,500 recorded and posted from the quotation page; the over-limit amount was blocked first;
+  - the order card, invoice drawer, proforma and ageing match the books;
+  - no page errors; no sideways scroll at 390 px.
+- **Tests:** backend 204 / 204, including 5 new ones for the journal split and the quotation figures. The frontend build passes.
+
+### Found, not changed (your decision)
+- **A quotation whose order was cancelled is stuck:**
+  - it cannot be punched again ("already been punched into an order");
+  - it cannot be revised ("amend the order instead").
+  - Receipts recorded against it stay with it and can still be reversed.
+  - Proposed: cancelling the order frees the quotation to be punched again, and the receipts then carry to the new order automatically (that part is built).
+  - This changes the sales rules, so it is waiting for your approval.
+
+**Your steps:**
+1. **Before the first receipt on the live system:** Finance › Chart of accounts › **Standard accounts** adds 2600 Advances from customers if it is missing. Until then, posting a quotation receipt is refused and nothing is saved.
+2. **Amounts noted on proformas the old way** are not in the books. If the money really came in, record it against the quotation.
+3. **Deploy:** merge this branch into `main`; Render and Vercel redeploy.
