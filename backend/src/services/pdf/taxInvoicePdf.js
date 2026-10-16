@@ -158,7 +158,9 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
       : [['CGST', t.cgst], ['SGST / UTGST', t.sgst]]),
     ...(t.roundOff ? [['Round off', t.roundOff]] : []),
   ];
-  const blockH = totalRows.length * 13 + 24 + 30;
+  const advances = (v.advances || []).filter((a) => Number(a.amount) > 0);
+  const advanceTotal = Math.round(advances.reduce((s, a) => s + Number(a.amount || 0), 0) * 100) / 100;
+  const blockH = totalRows.length * 13 + 24 + 30 + (advances.length ? advances.length * 13 + 26 : 0);
   if (y + blockH > bottomLimit(doc)) { doc.addPage(); y = header(); }
 
   const tw = 210;
@@ -174,6 +176,23 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
   doc.font(FONT.BOLD).fontSize(9).fillColor('#FFFFFF').text('Grand total', tx + 6, y + 5.5, { width: 100 });
   doc.text(fmtMoney(t.grandTotal), tx + 100, y + 5.5, { width: tw - 106, align: 'right' });
   y += 26;
+  /* Advances received before the invoice, adjusted against it. The invoice value (and its
+     GST) is the grand total above; this is only what is left for the customer to pay. */
+  if (advances.length) {
+    for (const a of advances) {
+      const d = a.date ? new Date(a.date).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: '2-digit' }) : '';
+      doc.font(FONT.REG).fontSize(7).fillColor('#3A4250');
+      /* One line: the date goes only if it fits beside the receipt number. */
+      const label = d && doc.widthOfString(`Less: advance ${a.number} · ${d}`) <= tw - 70 ? `Less: advance ${a.number} · ${d}` : `Less: advance ${a.number}`;
+      doc.text(label, tx, y, { lineBreak: false });
+      doc.text(`- ${fmtMoney(a.amount)}`, tx + tw - 66, y, { width: 66, align: 'right', lineBreak: false });
+      y += 13;
+    }
+    doc.save().rect(tx, y, tw, 18).lineWidth(0.8).strokeColor(lh.settings.accentColor).stroke().restore();
+    doc.font(FONT.BOLD).fontSize(8.6).fillColor('#0E2557').text('Net amount payable', tx + 6, y + 5, { width: 110 });
+    doc.text(fmtMoney(Math.round((t.grandTotal - advanceTotal) * 100) / 100), tx + 110, y + 5, { width: tw - 116, align: 'right' });
+    y += 24;
+  }
 
   /* Words and totals share a band: words on the left. */
   doc.font(FONT.REG).fontSize(6.5).fillColor('#8A93A3').text('AMOUNT IN WORDS', x, wordsTop, { width: w - tw - 16 });

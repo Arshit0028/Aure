@@ -79,11 +79,18 @@ router.post('/:id/send', can('sales.proforma.send'), load('ProformaInvoice'), as
   ok(res, result.proforma, { emailLog: result.emailLog._id, sentTo: result.emailLog.to });
 }));
 
+/*
+ * Money is no longer noted on the proforma (that note never reached the books). Finance
+ * records the receipt against the accepted quotation the proforma was raised from; the
+ * proforma shows what is posted against it (advanceBooked).
+ */
 router.post('/:id/payment', can('sales.proforma.edit', 'sales.invoice.create'), load('ProformaInvoice'), asyncRoute(async (req, res) => {
-  const { amount, reference, paidAt } = req.body;
-  if (!amount || Number(amount) <= 0) throw badRequest('Enter the amount received.');
-  const doc = await inTransaction((session) => pi.recordPayment({ proforma: req.doc, amount, reference, paidAt, actor: req.user, session }));
-  ok(res, doc);
+  const q = req.doc.quotation ? await mongoose.model('Quotation').findById(req.doc.quotation).select('number').lean() : null;
+  throw Object.assign(new Error(q
+    ? `Receipts and advances are recorded by Finance against the accepted quotation ${q.number} (Quotation › Payments), so they reach the books. ${req.doc.number} shows what is posted there.`
+    : `${req.doc.number} was not raised from a quotation: record the receipt in Finance › Receipts against the customer.`), {
+    status: 409, statusCode: 409, expose: true, code: 'RECEIPT_ON_QUOTATION', details: { quotation: req.doc.quotation || null },
+  });
 }));
 
 router.post('/:id/punch-order', can('sales.order.create'), load('ProformaInvoice'), asyncRoute(async (req, res) => {

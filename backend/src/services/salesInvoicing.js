@@ -520,7 +520,13 @@ export async function invoiceView(id) {
   const v = await billing.invoiceView(id);
   const inv = await M('SalesInvoice').findById(id).select('grandTotal amountPaid outstanding dueDate status salesOrder soBilling.shipment soBilling.shipmentNumber').lean();
   const receipts = await M('CustomerReceipt').find({ 'allocations.invoice': id, status: { $ne: 'CANCELLED' } })
-    .select('number date mode referenceNo amount status salesOrder allocations').lean();
+    .select('number date mode referenceNo amount status salesOrder allocations quotationNumber').lean();
+  const mine = (r) => (r.allocations || []).find((x) => String(x.invoice) === String(id) && !x.reversedAt);
+  /* Advances received before the invoice and set against it when it posted. */
+  const advanceAdjusted = round2(receipts.filter((r) => r.status === 'POSTED').reduce((t, r) => {
+    const a = mine(r);
+    return t + (a?.auto && a.appliedAt ? Number(a.amount || 0) : 0);
+  }, 0));
   return {
     ...v,
     salesOrder: inv?.salesOrder ? { _id: inv.salesOrder, number: v.salesOrderNumber } : null,
@@ -528,9 +534,10 @@ export async function invoiceView(id) {
     payment: {
       total: round2(inv?.grandTotal || 0), received: round2(inv?.amountPaid || 0), balance: round2(inv?.outstanding ?? inv?.grandTotal ?? 0),
       status: inv ? paymentStatus(inv) : null, dueDate: inv?.dueDate || null,
+      advanceAdjusted, netPayable: round2(Number(inv?.grandTotal || 0) - advanceAdjusted),
       receipts: receipts.map((r) => {
-        const a = (r.allocations || []).find((x) => String(x.invoice) === String(id) && !x.reversedAt);
-        return { _id: r._id, number: r.number, date: r.date, mode: r.mode, referenceNo: r.referenceNo, status: r.status, advance: Boolean(r.salesOrder), amount: round2(a?.amount || 0), applied: Boolean(a?.appliedAt) };
+        const a = mine(r);
+        return { _id: r._id, number: r.number, date: r.date, mode: r.mode, referenceNo: r.referenceNo, status: r.status, advance: Boolean(a?.auto), quotationNumber: r.quotationNumber || null, amount: round2(a?.amount || 0), applied: Boolean(a?.appliedAt) };
       }),
     },
   };

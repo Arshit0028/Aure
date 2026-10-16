@@ -813,7 +813,17 @@ export async function invoiceView(invoiceId) {
     hsnSummary: calc.hsnSummary,
     terms: b.terms || null,
     remarks: inv.remarks || null,
+    /* Advances received before this invoice and adjusted against it (printed as "Less: advance"). */
+    advances: await advancesOn(inv._id),
   };
+}
+
+async function advancesOn(invoiceId) {
+  const rows = await M('CustomerReceipt').find({ 'allocations.invoice': invoiceId, status: 'POSTED' }).select('number date allocations quotationNumber').sort({ date: 1 }).lean();
+  return rows.map((r) => {
+    const a = (r.allocations || []).find((x) => String(x.invoice) === String(invoiceId) && x.auto && x.appliedAt && !x.reversedAt);
+    return a ? { number: r.number, date: r.date, quotationNumber: r.quotationNumber || null, amount: round2(a.amount) } : null;
+  }).filter(Boolean);
 }
 
 export default {

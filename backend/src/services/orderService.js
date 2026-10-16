@@ -9,6 +9,7 @@ import { createJobForSalesOrder } from './salesJobWorkflow.js';
 import { timeline } from './leadTimeline.js';
 import { audit, snapshot, pushStatus } from './salesAudit.js';
 import { notify } from './salesNotifications.js';
+import { linkQuotationReceipts, unlinkOrderReceipts } from './customerReceipts.js';
 
 /**
  * Sales orders: punching, confirmation, and the links back to the lead.
@@ -98,6 +99,9 @@ export async function punchFromQuotation({ quote, payload = {}, actor, session }
     await ProformaInvoice.updateOne({ _id: quote.proformaInvoice }, { $set: { salesOrder: order._id, status: 'CONVERTED' } }, session ? { session } : {});
   }
 
+  /* Money already received against the quotation now belongs to the order too. */
+  await linkQuotationReceipts({ order, actor, session });
+
   await timeline.order({
     lead: order.lead, customer: order.customer, action: 'PUNCHED',
     title: `Sales order ${order.number} punched from ${quote.number}`,
@@ -132,6 +136,7 @@ export async function punchFromProforma({ proforma, payload = {}, actor, session
   await ProformaInvoice.updateOne({ _id: proforma._id }, { $set: { salesOrder: order._id, status: 'CONVERTED' } }, session ? { session } : {});
   if (proforma.quotation) {
     await mongoose.model('Quotation').updateOne({ _id: proforma.quotation }, { $set: { salesOrder: order._id, status: 'CONVERTED' } }, session ? { session } : {});
+    await linkQuotationReceipts({ order, actor, session });
   }
 
   await timeline.order({
@@ -303,6 +308,8 @@ export async function cancelOrder({ order, reason, actor, session }) {
   order.cancelReason = reason;
   pushStatus(order, 'CANCELLED', { by: actor, reason });
   await order.save({ session });
+  /* Receipts recorded against its quotation stay with the quotation, for the next order punched from it. */
+  await unlinkOrderReceipts({ order, actor, session });
 
   const { Handoff } = await import('../models/salesCrm.js');
   await Handoff.updateMany(

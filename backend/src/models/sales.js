@@ -165,7 +165,10 @@ export const CustomerReceipt = model('CustomerReceipt', makeSchema({
   mode: { type: String, enum: ['CASH', 'BANK', 'UPI', 'CHEQUE', 'NEFT', 'RTGS'], default: 'BANK' },
   referenceNo: String,
   amount: money(0),
-  allocations: [{ invoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' }, amount: Number, appliedAt: Date, reversedAt: Date, auto: Boolean }],
+  /* auto: an advance set against an invoice when the invoice posted. adjustmentJournal: the
+     Dr Advances from customers · Cr receivable entry that made that adjustment. */
+  allocations: [{ invoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' }, amount: Number, appliedAt: Date, reversedAt: Date, auto: Boolean,
+    adjustmentJournal: { type: Schema.Types.ObjectId, ref: 'JournalEntry' }, reversalJournal: { type: Schema.Types.ObjectId, ref: 'JournalEntry' } }],
   bankAccount: { type: Schema.Types.ObjectId, ref: 'Account' },
   status: docStatusField('DRAFT'),
   journalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
@@ -176,6 +179,19 @@ export const CustomerReceipt = model('CustomerReceipt', makeSchema({
   salesOrder: { type: Schema.Types.ObjectId, ref: 'SalesOrder', index: true },
   salesOrderNumber: String,
   purpose: { type: String, enum: ['ADVANCE', 'AGAINST_INVOICE', 'ON_ACCOUNT'], default: 'AGAINST_INVOICE' },
+  /* Quotation first: the customer's accepted quotation is where money is recorded. It stays
+     the originating reference for good; salesOrder is stamped when the order is punched from
+     it (or at once, when the order already exists), and the order's invoices take the
+     advance as they post. */
+  quotation: { type: Schema.Types.ObjectId, ref: 'Quotation', index: true },
+  quotationNumber: String,
+  rootQuotation: { type: Schema.Types.ObjectId, ref: 'Quotation', index: true },
+  lead: { type: Schema.Types.ObjectId, ref: 'Lead', index: true },
+  leadNumber: String,
+  /* Where the part not set against an invoice was credited when posted (2600 Advances from
+     customers). Absent on receipts posted before quotation-first receipts: those credited 1200. */
+  advanceAccount: { type: Schema.Types.ObjectId, ref: 'Account' },
+  advanceBooked: Number,
   postedAt: Date,
   postedBy: { type: Schema.Types.ObjectId, ref: 'User' }
 }));

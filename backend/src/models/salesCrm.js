@@ -302,6 +302,9 @@ const proformaInvoiceSchema = new Schema({
   advancePercent: { type: Number, default: 0 },
   advanceAmount: { type: Number, default: 0 },
   advanceReceived: { type: Number, default: 0 },
+  /* Posted receipts against the quotation this proforma was raised from (in the books).
+     advanceReceived above is what was noted on the proforma before receipts moved to the quotation. */
+  advanceBooked: { type: Number, default: 0 },
   paymentTerms: String,
   deliveryTerms: String,
   terms: [{ heading: String, body: String, sortOrder: Number }],

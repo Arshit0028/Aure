@@ -4,6 +4,7 @@ import { nextNumber } from './numberSeries.js';
 import { recordAudit } from './audit.js';
 import { withTransaction } from '../config/db.js';
 import { moneyAccounts as listMoneyAccounts, resolveMoneyAccount } from './moneyAccounts.js';
+import { timeline } from './leadTimeline.js';
 
 /**
  * Customer receipts — money received against invoices.
@@ -29,6 +30,27 @@ import { moneyAccounts as listMoneyAccounts, resolveMoneyAccount } from './money
  *   cancel    a draft is simply cancelled; a posted receipt is reversed by an
  *             equal and opposite journal and every invoice / customer movement
  *             is undone — nothing is deleted
+ *
+ * Quotation first (the way money is recorded now):
+ *   record    Finance records what the customer paid against the lead's ACCEPTED
+ *             quotation — several partial receipts are fine. Whatever revision is
+ *             opened, the receipt goes against the chain's accepted revision, and
+ *             never for more than is left to receive on it (the order's value once
+ *             an order exists, else the quotation's).
+ *   post      Dr bank / cash · Cr 2600 Advances from customers for the part not set
+ *             against an invoice (a liability until the goods are invoiced) ·
+ *             Cr 1200 receivable for any part that settles an invoice already posted.
+ *   order     punching the order from the quotation stamps the order on every
+ *             receipt of the quotation (linkQuotationReceipts); a receipt recorded
+ *             after that is stamped at once. Cancelling the order un-stamps them,
+ *             so the next order punched from the quotation inherits them.
+ *   invoice   when the order's invoice posts, the advance is set against it:
+ *             Dr 2600 · Cr 1200 (party: the customer), once per receipt and
+ *             invoice — the invoice shows the advance adjusted and the net payable.
+ *   trail     every receipt keeps its quotation, lead and order; each step is
+ *             audited and written to the lead's timeline.
+ * A sales order punched from a quotation takes its receipts through that quotation:
+ * a receipt "against the order" is recorded against its quotation instead.
  *
  * Money is never counted twice:
  *   - posting runs in one transaction (journal, invoices, customer, status):
@@ -57,6 +79,156 @@ async function receivableAccount(session = null) {
   const a = all.find((x) => String(x.code) === '1200') || all.find((x) => x.type === 'ASSET' && /receivable|debtor/i.test(x.name || ''));
   if (!a) throw E(400, 'The chart of accounts has no Trade receivables (1200). Add it with Finance › Chart of accounts › Standard accounts.', 'NO_RECEIVABLE');
   return a;
+}
+
+/** 2600 Advances from customers: where money received against a quotation waits for its invoice. */
+async function customerAdvanceAccount(session = null) {
+  const all = await M('Account').find({ isActive: { $ne: false } }).select('code name type').session(session).lean();
+  const a = all.find((x) => String(x.code) === '2600') || all.find((x) => x.type === 'LIABILITY' && /advance/i.test(x.name || '') && /customer/i.test(x.name || ''));
+  if (!a) throw E(400, 'The chart of accounts has no Advances from customers (2600). Add it with Finance › Chart of accounts › Standard accounts, then post again.', 'NO_ADVANCE_ACCOUNT');
+  return a;
+}
+
+const liveAllocated = (rc) => r2((rc.allocations || []).filter((a) => !a.reversedAt).reduce((t, a) => t + Number(a.amount || 0), 0));
+
+/**
+ * Pure: the journal of a receipt. Tested.
+ * With an advance account (a quotation receipt): the part settling posted invoices
+ * credits the receivable, the rest credits Advances from customers. Without one
+ * (older receipts): everything credits the receivable, as before.
+ */
+export function receiptJournalLines({ number, amount, settledNow = 0, customer, customerName = '', mode, referenceNo, bank, receivable, advance }) {
+  const amt = r2(amount);
+  const settled = r2(settledNow);
+  const held = r2(amt - settled);
+  const lines = [{ account: bank, debit: amt, credit: 0, narration: `Receipt ${number} — ${customerName} ${mode}${referenceNo ? ` ${referenceNo}` : ''}` }];
+  if (advance && held > 0.004) {
+    if (settled > 0.004) lines.push({ account: receivable, debit: 0, credit: settled, party: customer, partyType: 'Customer', narration: `Receipt ${number} — against invoices` });
+    lines.push({ account: advance, debit: 0, credit: held, party: customer, partyType: 'Customer', narration: `Receipt ${number} — advance` });
+  } else {
+    lines.push({ account: receivable, debit: 0, credit: amt, party: customer, partyType: 'Customer', narration: `Receipt ${number}` });
+  }
+  return lines;
+}
+
+/**
+ * Pure: money on an accepted quotation (or its order). Tested.
+ * The value to receive is the order's once an order exists (it may have been amended),
+ * else the quotation's. Drafts count against what may still be recorded, not as received.
+ */
+export function quotationMoney({ quotationValue, orderValue = null, receipts = [], invoices = [] }) {
+  const contractValue = r2(orderValue ?? quotationValue);
+  const live = receipts.filter((x) => x.status !== 'CANCELLED');
+  const posted = live.filter((x) => x.status === 'POSTED');
+  const received = r2(posted.reduce((t, x) => t + Number(x.amount || 0), 0));
+  const awaitingFinance = r2(live.filter((x) => x.status === 'DRAFT').reduce((t, x) => t + Number(x.amount || 0), 0));
+  const adjusted = r2(posted.reduce((t, x) => t + liveAllocated(x), 0));
+  return {
+    quotationValue: r2(quotationValue),
+    orderValue: orderValue == null ? null : r2(orderValue),
+    contractValue,
+    received,
+    awaitingFinance,
+    adjusted,
+    advanceHeld: r2(received - adjusted),
+    invoiced: r2(invoices.reduce((t, i) => t + Number(i.grandTotal || 0), 0)),
+    invoiceBalance: r2(invoices.reduce((t, i) => t + Number(i.outstanding ?? i.grandTotal ?? 0), 0)),
+    balanceReceivable: r2(Math.max(0, contractValue - received)),
+    recordable: r2(Math.max(0, contractValue - received - awaitingFinance)),
+    paymentStatus: received <= 0.004 ? 'NOT_RECEIVED' : received >= contractValue - 0.5 ? 'FULLY_RECEIVED' : 'PARTLY_RECEIVED',
+  };
+}
+
+const QUOTE_FIELDS = 'number revisionNo rootQuotation customer lead status customerDecision grandTotal salesOrder proformaInvoice decisionAt deletedAt';
+
+/**
+ * The accepted quotation money is recorded against, and the live order punched from it.
+ * Whichever revision is named, the chain's accepted revision is used: a customer pays
+ * for what they accepted.
+ */
+export async function acceptedQuotation(quotationId, session = null) {
+  if (!mongoose.isValidObjectId(String(quotationId || ''))) throw E(404, 'Quotation not found.', 'QUOTATION');
+  const Q = M('Quotation');
+  const named = await Q.findById(quotationId).select(QUOTE_FIELDS).session(session).lean();
+  if (!named) throw E(404, 'Quotation not found.', 'QUOTATION');
+  const root = named.rootQuotation || named._id;
+  const chain = await Q.find({ $or: [{ rootQuotation: root }, { _id: root }] }).select(QUOTE_FIELDS).session(session).lean();
+  const quote = chain
+    .filter((q) => q.customerDecision === 'ACCEPTED' && q.status !== 'CANCELLED' && !q.deletedAt)
+    .sort((a, b) => (Number(b.revisionNo) || 0) - (Number(a.revisionNo) || 0))[0];
+  if (!quote) throw E(409, `${named.number} has not been accepted by the customer. Receipts and advances are recorded against the accepted quotation.`, 'NOT_ACCEPTED');
+  const chainIds = chain.map((q) => q._id);
+  const order = await M('SalesOrder').findOne({ $or: [{ rootQuotation: root }, { quotation: { $in: chainIds } }], status: { $nin: ['CANCELLED', 'REJECTED'] } })
+    .select('number status grandTotal customer quotation rootQuotation lead createdAt').sort({ createdAt: -1 }).session(session).lean();
+  const lead = quote.lead ? await M('Lead').findById(quote.lead).select('number title companyName').session(session).lean() : null;
+  return { quote, named, root, chainIds, order, lead };
+}
+
+/** Receipts that belong to a quotation chain (and, once punched, to its order). */
+const chainFilter = ({ root, chainIds, order }) => ({
+  $or: [{ rootQuotation: root }, { quotation: { $in: chainIds } }, ...(order ? [{ salesOrder: order._id }] : [])],
+});
+const chainLabel = ({ quote, order }) => (order ? `${order.number} (from ${quote.number})` : quote.number);
+const inr = (n) => `₹${r2(n).toLocaleString('en-IN')}`;
+
+/** Never more than is left to receive on the quotation / order, drafts included. */
+async function assertRecordable({ chain, amount, exceptId = null, session = null }) {
+  const receipts = await M('CustomerReceipt').find({ ...chainFilter(chain), status: { $ne: 'CANCELLED' }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) })
+    .select('amount status allocations').session(session).lean();
+  const m = quotationMoney({ quotationValue: chain.quote.grandTotal, orderValue: chain.order ? chain.order.grandTotal : null, receipts });
+  if (r2(amount) > m.recordable + 0.5) {
+    throw E(409, `${chainLabel(chain)} is worth ${inr(m.contractValue)}. ${inr(m.received)} is received${m.awaitingFinance > 0 ? ` and ${inr(m.awaitingFinance)} is waiting for Finance to post` : ''}, so at most ${inr(m.recordable)} more can be recorded against it.`, 'OVER_QUOTATION', { recordable: m.recordable, contractValue: m.contractValue });
+  }
+  return m;
+}
+
+/**
+ * Stamps a newly punched order on the receipts of its quotation, so the order and its
+ * invoices inherit them. Idempotent: only receipts with no live order are stamped.
+ */
+export async function linkQuotationReceipts({ order, actor = null, session = null }) {
+  const root = order.rootQuotation || order.quotation;
+  if (!root) return 0;
+  const opt = session ? { session } : {};
+  const filter = {
+    $and: [
+      { $or: [{ rootQuotation: new mongoose.Types.ObjectId(S(root)) }, ...(order.quotation ? [{ quotation: new mongoose.Types.ObjectId(S(order.quotation)) }] : [])] },
+      { $or: [{ salesOrder: { $exists: false } }, { salesOrder: null }] },
+      { status: { $ne: 'CANCELLED' } },
+    ],
+  };
+  const rows = await M('CustomerReceipt').collection.find(filter, opt).project({ number: 1 }).toArray();
+  if (!rows.length) return 0;
+  await M('CustomerReceipt').collection.updateMany({ _id: { $in: rows.map((x) => x._id) } }, { $set: { salesOrder: order._id, salesOrderNumber: order.number } }, opt);
+  for (const x of rows) await audit(actor, x, `Carried to sales order ${order.number}, punched from its quotation`);
+  return rows.length;
+}
+
+/** A cancelled order gives its quotation's receipts back to the quotation, for the next order punched from it. */
+export async function unlinkOrderReceipts({ order, actor = null, session = null }) {
+  const opt = session ? { session } : {};
+  const rows = await M('CustomerReceipt').collection.find({ salesOrder: order._id, rootQuotation: { $exists: true, $ne: null } }, opt).project({ number: 1 }).toArray();
+  if (!rows.length) return 0;
+  await M('CustomerReceipt').collection.updateMany({ _id: { $in: rows.map((x) => x._id) } }, { $unset: { salesOrder: '', salesOrderNumber: '' } }, opt);
+  for (const x of rows) await audit(actor, x, `Order ${order.number} cancelled — the receipt stays with its quotation`);
+  return rows.length;
+}
+
+/** The proforma raised from the quotation shows what is in the books against it. */
+async function syncProformaAdvance(root) {
+  if (!root) return;
+  const posted = await M('CustomerReceipt').find({ rootQuotation: root, status: 'POSTED' }).select('amount').lean();
+  const total = r2(posted.reduce((t, x) => t + Number(x.amount || 0), 0));
+  await M('ProformaInvoice').updateMany({ $or: [{ rootQuotation: root }, { quotation: root }], status: { $ne: 'CANCELLED' } }, { $set: { advanceBooked: total } }).catch(() => {});
+}
+
+async function receiptTimeline({ r, action, title, amount, actor }) {
+  if (!r.lead) return;
+  await timeline.payment({
+    lead: r.lead, customer: r.customer, action, title,
+    body: [r.quotationNumber && `Quotation ${r.quotationNumber}`, r.salesOrderNumber && `order ${r.salesOrderNumber}`, `${r.mode}${r.referenceNo ? ` ${r.referenceNo}` : ''}`].filter(Boolean).join(' · '),
+    entityType: 'CustomerReceipt', entityId: r._id, entityNumber: r.number, badge: action, amount, actor,
+  }).catch(() => {});
 }
 
 export async function openInvoices(customerId, session = null) {
@@ -130,6 +302,17 @@ async function orderFor(soId, customerId) {
 
 export async function createReceipt({ body = {}, actor, post = false }) {
   let so = null;
+  let chain = null;
+  /* An order punched from a quotation takes its money through that quotation. */
+  if (!body.quotation && body.salesOrder && mongoose.isValidObjectId(String(body.salesOrder))) {
+    const o = await M('SalesOrder').findById(body.salesOrder).select('quotation rootQuotation').lean();
+    if (o?.quotation || o?.rootQuotation) body = { ...body, quotation: o.quotation || o.rootQuotation };
+  }
+  if (body.quotation) {
+    chain = await acceptedQuotation(body.quotation);
+    if (body.customer && S(body.customer) !== S(chain.quote.customer)) throw E(400, `${chain.quote.number} belongs to a different customer.`, 'CUSTOMER');
+    body = { ...body, customer: chain.quote.customer, salesOrder: chain.order?._id || undefined };
+  }
   if (body.salesOrder && !body.customer) {
     so = await orderFor(body.salesOrder);
     body = { ...body, customer: so.customer };
@@ -141,22 +324,32 @@ export async function createReceipt({ body = {}, actor, post = false }) {
   const head = cleanHeader(body);
   /* Everything that would stop the posting is checked before anything is written. */
   const bankAccount = body.bankAccount || post ? await resolveMoneyAccount(body.bankAccount, { purpose: 'the money came into' }) : null;
-  if (post) await receivableAccount();
+  if (post) {
+    await receivableAccount();
+    if (chain) await customerAdvanceAccount();
+  }
   /* Against an order: settle only that order's open invoices; the rest waits as its advance. */
   const open = await openInvoices(customer._id);
-  const candidates = so ? open.filter((i) => S(i.salesOrder) === S(so._id)) : open;
+  const candidates = so ? open.filter((i) => S(i.salesOrder) === S(so._id)) : chain ? [] : open;
   const s = settle({ amount: body.amount, allocations: body.allocations, invoices: candidates, autoAllocate: body.autoAllocate !== false });
+  if (chain) await assertRecordable({ chain, amount: s.amount });
   await assertNewReference({ customer, referenceNo: head.referenceNo });
   const data = {
     number: await nextNumber('CustomerReceipt', { date: head.date }), customer: customer._id, ...head,
     amount: s.amount, allocations: s.allocations, bankAccount: bankAccount?._id, status: 'DRAFT', createdBy: actor?._id,
     ...(so ? { salesOrder: so._id, salesOrderNumber: so.number } : {}),
-    purpose: so ? (s.onAccount > 0 ? 'ADVANCE' : 'AGAINST_INVOICE') : (s.allocated > 0 ? 'AGAINST_INVOICE' : 'ON_ACCOUNT'),
+    ...(chain ? {
+      quotation: chain.quote._id, quotationNumber: chain.quote.number, rootQuotation: chain.root,
+      ...(chain.quote.lead ? { lead: chain.quote.lead, leadNumber: chain.lead?.number } : {}),
+    } : {}),
+    purpose: so || chain ? (s.onAccount > 0 ? 'ADVANCE' : 'AGAINST_INVOICE') : (s.allocated > 0 ? 'AGAINST_INVOICE' : 'ON_ACCOUNT'),
   };
-  const what = `₹${s.amount} from ${customer.name}${so ? ` against ${so.number}` : ''} (${head.mode}${head.referenceNo ? ` ${head.referenceNo}` : ''}) · allocated ₹${s.allocated}, ${so ? 'advance' : 'on account'} ₹${s.onAccount}`;
+  const against = chain ? ` against ${chainLabel(chain)}` : so ? ` against ${so.number}` : '';
+  const what = `₹${s.amount} from ${customer.name}${against} (${head.mode}${head.referenceNo ? ` ${head.referenceNo}` : ''}) · allocated ₹${s.allocated}, ${so || chain ? 'advance' : 'on account'} ₹${s.onAccount}`;
   if (!post) {
     const doc = await M('CustomerReceipt').create(data);
     await audit(actor, doc, `Draft ${what}`, 'CREATE');
+    if (chain) await receiptTimeline({ r: doc, action: 'RECEIPT_RECORDED', title: `${inr(s.amount)} recorded against ${chain.quote.number} — waiting for Finance to post`, amount: s.amount, actor });
     return getReceipt(doc._id);
   }
   /* Save and post: one transaction. If the posting is refused, the receipt is not saved either. */
@@ -184,7 +377,8 @@ export async function updateReceipt({ id, body = {}, actor }) {
   if (r.status !== 'DRAFT') throw E(409, `${r.number} is ${String(r.status).toLowerCase()} — only a draft can be changed. Cancel it to reverse it.`, 'NOT_DRAFT');
   const head = cleanHeader({ ...r.toObject(), ...body });
   const openNow = await openInvoices(r.customer);
-  const s = settle({ amount: body.amount ?? r.amount, allocations: body.allocations ?? r.allocations, invoices: r.salesOrder ? openNow.filter((i) => S(i.salesOrder) === S(r.salesOrder)) : openNow, autoAllocate: false });
+  const s = settle({ amount: body.amount ?? r.amount, allocations: body.allocations ?? r.allocations, invoices: r.salesOrder ? openNow.filter((i) => S(i.salesOrder) === S(r.salesOrder)) : r.rootQuotation ? [] : openNow, autoAllocate: false });
+  if (r.rootQuotation) await assertRecordable({ chain: await acceptedQuotation(r.quotation || r.rootQuotation), amount: s.amount, exceptId: r._id });
   if (head.referenceNo !== r.referenceNo) await assertNewReference({ customer: r.customer, referenceNo: head.referenceNo, exceptId: r._id });
   Object.assign(r, head, { amount: s.amount, allocations: s.allocations, updatedBy: actor?._id });
   if (body.bankAccount !== undefined) {
@@ -198,7 +392,7 @@ export async function updateReceipt({ id, body = {}, actor }) {
 export async function getReceipt(id) {
   if (!mongoose.isValidObjectId(String(id || ''))) throw E(404, 'Receipt not found.', 'NOT_FOUND');
   const r = await M('CustomerReceipt').findById(id).populate('customer', 'name code gstin').populate('salesOrder', 'number grandTotal').populate('bankAccount', 'code name').populate('allocations.invoice', 'number date grandTotal outstanding')
-    .populate('journalEntry', 'number date').lean();
+    .populate('journalEntry', 'number date').populate('allocations.adjustmentJournal', 'number date').populate('advanceAccount', 'code name').lean();
   if (!r) throw E(404, 'Receipt not found.', 'NOT_FOUND');
   return { ...r, allocated: r2((r.allocations || []).reduce((s, a) => s + Number(a.amount || 0), 0)), onAccount: r2(Number(r.amount || 0) - (r.allocations || []).reduce((s, a) => s + Number(a.amount || 0), 0)) };
 }
@@ -231,19 +425,25 @@ async function postCore(r, actor, session) {
   const pending = (r.allocations || []).filter((a) => !a.appliedAt);
   /* Re-check against the invoices as they stand now (another receipt may have settled them). */
   settle({ amount: r.amount, allocations: pending, invoices: await openInvoices(r.customer, session) });
+  /* Against a quotation: still accepted, and still not more than is left to receive on it. */
+  if (r.rootQuotation) await assertRecordable({ chain: await acceptedQuotation(r.quotation || r.rootQuotation, session), amount: r.amount, exceptId: r._id, session });
   const bank = await resolveMoneyAccount(r.bankAccount, { session, purpose: 'the money came into' });
   const receivable = await receivableAccount(session);
+  const advance = r.rootQuotation ? await customerAdvanceAccount(session) : null;
   const customer = await M('Customer').findById(r.customer).select('name').session(session).lean();
+  const settledNow = r2((r.allocations || []).reduce((t, a) => t + Number(a.amount || 0), 0));
   const je = await postJournal({
     date: new Date(r.date), type: 'RECEIPT',
-    lines: [
-      { account: bank._id, debit: r2(r.amount), credit: 0, narration: `Receipt ${r.number} — ${customer?.name || ''} ${r.mode}${r.referenceNo ? ` ${r.referenceNo}` : ''}` },
-      { account: receivable._id, debit: 0, credit: r2(r.amount), party: r.customer, partyType: 'Customer', narration: `Receipt ${r.number}` },
-    ],
-    narration: `Customer receipt ${r.number} — ${customer?.name || ''}`, referenceType: 'CustomerReceipt', referenceId: r._id, referenceNumber: r.number,
+    lines: receiptJournalLines({
+      number: r.number, amount: r.amount, settledNow, customer: r.customer, customerName: customer?.name || '',
+      mode: r.mode, referenceNo: r.referenceNo, bank: bank._id, receivable: receivable._id, advance: advance?._id,
+    }),
+    narration: `Customer receipt ${r.number} — ${customer?.name || ''}${r.quotationNumber ? ` against ${r.quotationNumber}` : ''}`, referenceType: 'CustomerReceipt', referenceId: r._id, referenceNumber: r.number,
     user: actor, idempotencyKey: `receipt:${r._id}`,
   }, session);
-  await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { journalEntry: je._id, bankAccount: bank._id } }, opt);
+  await M('CustomerReceipt').collection.updateOne({ _id: r._id }, {
+    $set: { journalEntry: je._id, bankAccount: bank._id, ...(advance ? { advanceAccount: advance._id, advanceBooked: r2(r.amount - settledNow) } : {}) },
+  }, opt);
   /* Each invoice once: the allocation is marked applied as it lands, so a retry skips it. */
   for (const a of pending) {
     const res = await M('SalesInvoice').collection.updateOne({ _id: new mongoose.Types.ObjectId(S(a.invoice)), outstanding: { $gte: r2(a.amount) - 0.004 } }, { $inc: { amountPaid: r2(a.amount), outstanding: -r2(a.amount) } }, opt);
@@ -256,15 +456,24 @@ async function postCore(r, actor, session) {
   }
   const done = await M('CustomerReceipt').collection.updateOne({ _id: r._id, status: 'DRAFT' }, { $set: { status: 'POSTED', postedAt: new Date(), postedBy: actor?._id || null }, $unset: { postingError: '' } }, opt);
   if (!done.modifiedCount) throw E(409, `${r.number} was posted or cancelled by someone else a moment ago.`, 'NOT_DRAFT');
-  return { receipt: r, bank, receivable, settled: r2(pending.reduce((t, a) => t + Number(a.amount), 0)) };
+  return { receipt: r, bank, receivable, advance, settled: r2(pending.reduce((t, a) => t + Number(a.amount), 0)) };
 }
 
 /** After the transaction: audit, and an advance posted after the order's invoices exist settles them now. */
-async function afterPost({ receipt: r, bank, receivable, settled }, actor) {
-  await audit(actor, r, `Posted: Dr ${bank.code} ${bank.name} · Cr ${receivable.code} receivable ₹${r2(r.amount)}; invoices settled ₹${settled}`, 'POST');
-  if (r.salesOrder) {
-    const invs = await M('SalesInvoice').find({ salesOrder: r.salesOrder, status: { $in: OPEN_INVOICE }, outstanding: { $gt: 0.004 } }).select('_id').sort({ date: 1 }).lean();
+async function afterPost({ receipt: r, bank, receivable, advance, settled }, actor) {
+  const held = r2(r.amount - settled);
+  await audit(actor, r, advance && held > 0.004
+    ? `Posted: Dr ${bank.code} ${bank.name} ₹${r2(r.amount)} · Cr ${advance.code} ${advance.name} ₹${held}${settled > 0 ? ` · Cr ${receivable.code} receivable ₹${settled} (invoices settled)` : ''}`
+    : `Posted: Dr ${bank.code} ${bank.name} · Cr ${receivable.code} receivable ₹${r2(r.amount)}; invoices settled ₹${settled}`, 'POST');
+  /* The stamped order may have changed since the draft (punched or cancelled meanwhile). */
+  const fresh = await M('CustomerReceipt').findById(r._id).select('salesOrder salesOrderNumber').lean();
+  if (fresh?.salesOrder) {
+    const invs = await M('SalesInvoice').find({ salesOrder: fresh.salesOrder, status: { $in: OPEN_INVOICE }, outstanding: { $gt: 0.004 } }).select('_id').sort({ date: 1 }).lean();
     for (const inv of invs) await applyAdvances({ invoiceId: inv._id, actor });
+  }
+  if (r.rootQuotation) {
+    await receiptTimeline({ r: { ...r, ...fresh }, action: 'RECEIPT_POSTED', title: `${inr(r.amount)} received against ${r.quotationNumber}`, amount: r.amount, actor });
+    await syncProformaAdvance(r.rootQuotation);
   }
 }
 
@@ -274,49 +483,132 @@ export async function cancelReceipt({ id, reason, actor }) {
   const r = await M('CustomerReceipt').findById(id).lean();
   if (!r) throw E(404, 'Receipt not found.', 'NOT_FOUND');
   if (r.status === 'CANCELLED') throw E(409, `${r.number} is already cancelled.`, 'CANCELLED');
-  if (r.status === 'POSTED') {
-    const je = r.journalEntry ? await M('JournalEntry').findById(r.journalEntry).lean() : null;
-    if (je) {
-      await postJournal({
-        date: new Date(), type: 'RECEIPT', narration: `Reversal of receipt ${r.number} — ${why}`, referenceType: 'CustomerReceipt', referenceId: r._id, referenceNumber: `${r.number}-REV`,
-        lines: je.lines.map((l) => ({ account: l.account, debit: l.credit || 0, credit: l.debit || 0, party: l.party, partyType: l.partyType, narration: `Reversal — ${l.narration || ''}` })),
-        user: actor, idempotencyKey: `receipt-reversal:${r._id}`,
-      });
+  /* A posted receipt is reversed in one transaction: its journal, every advance adjustment
+     it made on an invoice, the invoices it settled, the customer's balance and its status. */
+  await withTransaction(async (session) => {
+    const opt = session ? { session } : {};
+    if (r.status === 'POSTED') {
+      const je = r.journalEntry ? await M('JournalEntry').findById(r.journalEntry).session(session).lean() : null;
+      if (je) {
+        await postJournal({
+          date: new Date(), type: 'RECEIPT', narration: `Reversal of receipt ${r.number} — ${why}`, referenceType: 'CustomerReceipt', referenceId: r._id, referenceNumber: `${r.number}-REV`,
+          lines: je.lines.map((l) => ({ account: l.account, debit: l.credit || 0, credit: l.debit || 0, party: l.party, partyType: l.partyType, narration: `Reversal — ${l.narration || ''}` })),
+          user: actor, idempotencyKey: `receipt-reversal:${r._id}`,
+        }, session);
+      }
+      for (const a of (r.allocations || []).filter((x) => x.appliedAt && !x.reversedAt)) {
+        const at = a._id ? { 'allocations._id': a._id } : { 'allocations.invoice': new mongoose.Types.ObjectId(S(a.invoice)) };
+        const set = { 'allocations.$.reversedAt': new Date() };
+        if (a.adjustmentJournal) {
+          const adj = await M('JournalEntry').findById(a.adjustmentJournal).session(session).lean();
+          if (adj) {
+            const rev = await postJournal({
+              date: new Date(), type: 'JOURNAL', narration: `Reversal of advance adjustment ${adj.number} — receipt ${r.number} cancelled: ${why}`,
+              referenceType: 'CustomerReceipt', referenceId: r._id, referenceNumber: `${r.number}-ADJ-REV`,
+              lines: adj.lines.map((l) => ({ account: l.account, debit: l.credit || 0, credit: l.debit || 0, party: l.party, partyType: l.partyType, narration: `Reversal — ${l.narration || ''}` })),
+              user: actor, idempotencyKey: `advance-adjust-reversal:${a._id || adj._id}`,
+            }, session);
+            set['allocations.$.reversalJournal'] = rev._id;
+          }
+        }
+        await M('SalesInvoice').collection.updateOne({ _id: new mongoose.Types.ObjectId(S(a.invoice)) }, { $inc: { amountPaid: -r2(a.amount), outstanding: r2(a.amount) } }, opt);
+        await M('CustomerReceipt').collection.updateOne({ _id: r._id, ...at }, { $set: set }, opt);
+      }
+      if (r.customerApplied && !r.customerReversed) {
+        await M('Customer').collection.updateOne({ _id: r.customer }, { $inc: { outstanding: r2(r.amount) } }, opt);
+        await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { customerReversed: true } }, opt);
+      }
     }
-    for (const a of (r.allocations || []).filter((x) => x.appliedAt && !x.reversedAt)) {
-      await M('SalesInvoice').collection.updateOne({ _id: new mongoose.Types.ObjectId(S(a.invoice)) }, { $inc: { amountPaid: -r2(a.amount), outstanding: r2(a.amount) } });
-      await M('CustomerReceipt').collection.updateOne({ _id: r._id, 'allocations.invoice': new mongoose.Types.ObjectId(S(a.invoice)) }, { $set: { 'allocations.$.reversedAt': new Date() } });
-    }
-    if (r.customerApplied && !r.customerReversed) {
-      await M('Customer').collection.updateOne({ _id: r.customer }, { $inc: { outstanding: r2(r.amount) } });
-      await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { customerReversed: true } });
-    }
-  }
-  await M('CustomerReceipt').collection.updateOne({ _id: r._id }, { $set: { status: 'CANCELLED', cancelReason: why, cancelledAt: new Date(), cancelledBy: actor?._id || null } });
+    const done = await M('CustomerReceipt').collection.updateOne({ _id: r._id, status: r.status }, { $set: { status: 'CANCELLED', cancelReason: why, cancelledAt: new Date(), cancelledBy: actor?._id || null } }, opt);
+    if (!done.modifiedCount) throw E(409, `${r.number} was changed by someone else a moment ago. Reload.`, 'CHANGED');
+  });
   await audit(actor, r, `${r.status === 'POSTED' ? 'Reversed and cancelled' : 'Cancelled draft'} — ${why}`);
+  if (r.rootQuotation) {
+    await receiptTimeline({ r, action: r.status === 'POSTED' ? 'RECEIPT_REVERSED' : 'RECEIPT_CANCELLED', title: `${r.number} (${inr(r.amount)}) ${r.status === 'POSTED' ? 'reversed' : 'cancelled'}: ${why}`, amount: r.amount, actor });
+    await syncProformaAdvance(r.rootQuotation);
+  }
   return getReceipt(r._id);
+}
+
+/**
+ * Sets one advance of a quotation receipt against an invoice: the allocation, the
+ * invoice's paid / outstanding, and the Dr Advances from customers · Cr receivable
+ * entry — together (one transaction), or not at all.
+ */
+async function adjustAdvance({ rc, inv, take, actor }) {
+  const allocId = new mongoose.Types.ObjectId();
+  const CR = M('CustomerReceipt').collection;
+  const SI = M('SalesInvoice').collection;
+  const run = async (session) => {
+    const opt = session ? { session } : {};
+    const claim = await CR.updateOne(
+      { _id: rc._id, status: 'POSTED', allocations: { $size: (rc.allocations || []).length } },
+      { $push: { allocations: { _id: allocId, invoice: inv._id, amount: take, auto: true } } }, opt,
+    );
+    if (!claim.modifiedCount) return null;
+    let paid = false;
+    try {
+      const pay = await SI.updateOne({ _id: inv._id, outstanding: { $gte: take - 0.004 } }, { $inc: { amountPaid: take, outstanding: -take } }, opt);
+      if (!pay.modifiedCount) throw E(409, `${inv.number} no longer owes that much.`, 'OUTSTANDING_CHANGED');
+      paid = true;
+      const receivable = await receivableAccount(session);
+      const je = await postJournal({
+        date: new Date(), type: 'JOURNAL',
+        lines: [
+          { account: rc.advanceAccount, debit: take, credit: 0, party: rc.customer, partyType: 'Customer', narration: `Advance ${rc.number} adjusted against invoice ${inv.number}` },
+          { account: receivable._id, debit: 0, credit: take, party: rc.customer, partyType: 'Customer', narration: `Invoice ${inv.number} — advance ${rc.number}${rc.quotationNumber ? ` (${rc.quotationNumber})` : ''}` },
+        ],
+        narration: `Advance ${rc.number} adjusted against invoice ${inv.number}`, referenceType: 'CustomerReceipt', referenceId: rc._id, referenceNumber: rc.number,
+        user: actor, idempotencyKey: `advance-adjust:${allocId}`,
+      }, session);
+      await CR.updateOne({ _id: rc._id, 'allocations._id': allocId }, { $set: { 'allocations.$.appliedAt': new Date(), 'allocations.$.adjustmentJournal': je._id } }, opt);
+      return je;
+    } catch (e) {
+      /* Without transaction support the steps landed one by one: take back what did. */
+      if (!session) {
+        if (paid) await SI.updateOne({ _id: inv._id }, { $inc: { amountPaid: -take, outstanding: take } }).catch(() => {});
+        await CR.updateOne({ _id: rc._id }, { $pull: { allocations: { _id: allocId } } }).catch(() => {});
+      }
+      throw e;
+    }
+  };
+  return withTransaction(run);
 }
 
 /**
  * Applies posted advances of the invoice's sales order to the invoice, oldest
  * first, up to what the invoice still owes. Each step is conditional (the
  * invoice must still owe the amount; the receipt must still have it free), so
- * running it twice — or two at once — never pays anything twice.
+ * running it twice — or two at once — never pays anything twice. Receipts of the
+ * order's quotation are linked to the order first, in case one was recorded
+ * while the order was being punched.
  */
 export async function applyAdvances({ invoiceId, actor }) {
   const inv = await M('SalesInvoice').findById(invoiceId).select('number customer salesOrder outstanding status').lean();
   if (!inv?.salesOrder || !OPEN_INVOICE.includes(inv.status) || !(inv.outstanding > 0.004)) return { applied: 0 };
+  const so = await M('SalesOrder').findById(inv.salesOrder).select('number quotation rootQuotation lead status').lean();
+  if (so && (so.rootQuotation || so.quotation) && !['CANCELLED', 'REJECTED'].includes(so.status)) await linkQuotationReceipts({ order: so, actor });
   const receipts = await M('CustomerReceipt').find({ salesOrder: inv.salesOrder, customer: inv.customer, status: 'POSTED' }).sort({ date: 1, number: 1 }).lean();
   let applied = 0;
   let owed = r2(inv.outstanding);
   for (const rc of receipts) {
     if (!(owed > 0.004)) break;
-    const used = r2((rc.allocations || []).filter((a) => !a.reversedAt).reduce((t, a) => t + Number(a.amount || 0), 0));
-    const free = r2(Number(rc.amount || 0) - used);
+    const free = r2(Number(rc.amount || 0) - liveAllocated(rc));
     const take = r2(Math.min(free, owed));
     if (!(take > 0.004)) continue;
     if ((rc.allocations || []).some((a) => S(a.invoice) === S(inv._id) && !a.reversedAt)) continue;
-    /* Claim on the receipt first (only if its allocations are unchanged), then the invoice. */
+    if (rc.advanceAccount) {
+      /* Quotation receipt: the advance waits in Advances from customers — move it to the invoice. */
+      let je;
+      try { je = await adjustAdvance({ rc, inv, take, actor }); } catch (e) { if (e.code === 'OUTSTANDING_CHANGED') break; throw e; }
+      if (!je) continue;
+      applied = r2(applied + take);
+      owed = r2(owed - take);
+      await audit(actor, rc, `Advance ₹${take} adjusted against invoice ${inv.number} (journal ${je.number}: Dr Advances from customers · Cr receivable)`);
+      await receiptTimeline({ r: rc, action: 'ADVANCE_ADJUSTED', title: `${inr(take)} of ${rc.number} adjusted against invoice ${inv.number}`, amount: take, actor });
+      continue;
+    }
+    /* Older receipt (credited to the receivable when posted): only the link to the invoice is made. */
     const claim = await M('CustomerReceipt').collection.updateOne(
       { _id: rc._id, status: 'POSTED', allocations: { $size: (rc.allocations || []).length } },
       { $push: { allocations: { _id: new mongoose.Types.ObjectId(), invoice: inv._id, amount: take, auto: true } } },
@@ -338,34 +630,138 @@ export async function applyAdvances({ invoiceId, actor }) {
 /** Money on one sales order: value, invoiced, received, advances not yet applied, and what is left to collect. */
 export async function orderPayments(soId) {
   if (!mongoose.isValidObjectId(String(soId || ''))) throw E(404, 'Sales order not found.', 'NOT_FOUND');
-  const so = await M('SalesOrder').findById(soId).select('number customer grandTotal status').populate('customer', 'name gstin').lean();
+  const so = await M('SalesOrder').findById(soId).select('number customer grandTotal status quotation rootQuotation').populate('customer', 'name gstin').lean();
   if (!so) throw E(404, 'Sales order not found.', 'NOT_FOUND');
   const invoices = await M('SalesInvoice').find({ salesOrder: so._id, status: { $nin: ['CANCELLED', 'VOID'] } })
     .select('number date dueDate status grandTotal amountPaid outstanding soBilling.shipmentNumber').sort({ date: 1 }).lean();
-  const receipts = await M('CustomerReceipt').find({ $or: [{ salesOrder: so._id }, { 'allocations.invoice': { $in: invoices.map((i) => i._id) } }], status: { $ne: 'CANCELLED' } })
-    .select('number date mode referenceNo amount status salesOrder allocations purpose').sort({ date: 1 }).lean();
+  const root = so.rootQuotation || so.quotation;
+  const receipts = await M('CustomerReceipt').find({ $or: [{ salesOrder: so._id }, { 'allocations.invoice': { $in: invoices.map((i) => i._id) } }, ...(root ? [{ rootQuotation: root }] : [])], status: { $ne: 'CANCELLED' } })
+    .select('number date mode referenceNo amount status salesOrder allocations purpose quotationNumber').sort({ date: 1 }).lean();
   const invIds = new Set(invoices.map((i) => S(i._id)));
   const rows = receipts.map((rc) => {
     const live = (rc.allocations || []).filter((a) => !a.reversedAt);
     const toThisOrder = r2(live.filter((a) => invIds.has(S(a.invoice))).reduce((t, a) => t + Number(a.amount || 0), 0));
-    const unapplied = S(rc.salesOrder) === S(so._id) ? r2(Number(rc.amount || 0) - live.reduce((t, a) => t + Number(a.amount || 0), 0)) : 0;
-    return { _id: rc._id, number: rc.number, date: rc.date, mode: rc.mode, referenceNo: rc.referenceNo, status: rc.status, amount: r2(rc.amount), advance: S(rc.salesOrder) === S(so._id), toThisOrder, unapplied };
+    const ours = S(rc.salesOrder) === S(so._id) || (root && !rc.salesOrder);
+    const unapplied = ours ? r2(Number(rc.amount || 0) - live.reduce((t, a) => t + Number(a.amount || 0), 0)) : 0;
+    return { _id: rc._id, number: rc.number, date: rc.date, mode: rc.mode, referenceNo: rc.referenceNo, status: rc.status, amount: r2(rc.amount), advance: ours, toThisOrder, unapplied, quotationNumber: rc.quotationNumber || null };
   });
   const posted = rows.filter((x) => x.status === 'POSTED');
   const invoiced = r2(invoices.reduce((t, i) => t + Number(i.grandTotal || 0), 0));
   const receivedOnInvoices = r2(invoices.reduce((t, i) => t + Number(i.amountPaid || 0), 0));
   const advanceUnapplied = r2(posted.reduce((t, x) => t + x.unapplied, 0));
   const orderValue = r2(so.grandTotal || 0);
+  /* Quotation first: what the customer accepted, received against it, and what is left. */
+  let quotation = null;
+  if (root) {
+    const q = await M('Quotation').findById(so.quotation || root).select('number revisionNo grandTotal lead').lean();
+    if (q) quotation = { _id: q._id, number: q.number, revisionNo: q.revisionNo || 0, value: r2(q.grandTotal || 0), lead: q.lead || null };
+  }
+  const received = r2(receivedOnInvoices + advanceUnapplied);
+  const awaitingFinance = r2(rows.filter((x) => x.status === 'DRAFT').reduce((t, x) => t + x.amount, 0));
+  /* Advance adjusted on each invoice when it posted, and what the customer pays net of it. */
+  const adjustedOn = (invId) => r2(receipts.filter((rc) => rc.status === 'POSTED').flatMap((rc) => rc.allocations || [])
+    .filter((a) => a.auto && a.appliedAt && !a.reversedAt && S(a.invoice) === S(invId)).reduce((t, a) => t + Number(a.amount || 0), 0));
   return {
     salesOrder: { _id: so._id, number: so.number, customer: so.customer, status: so.status },
+    quotation,
+    quotationValue: quotation ? quotation.value : null,
+    advanceReceived: received,
+    balanceReceivable: r2(Math.max(0, orderValue - received)),
+    paymentStatus: received <= 0.004 ? 'NOT_RECEIVED' : received >= orderValue - 0.5 ? 'FULLY_RECEIVED' : 'PARTLY_RECEIVED',
+    recordable: r2(Math.max(0, orderValue - received - awaitingFinance)),
     orderValue, invoiced, receivedOnInvoices, advanceUnapplied,
-    received: r2(receivedOnInvoices + advanceUnapplied),
+    received,
     invoiceBalance: r2(invoices.reduce((t, i) => t + Number(i.outstanding || 0), 0)),
     toCollectOnOrder: r2(Math.max(0, orderValue - receivedOnInvoices - advanceUnapplied)),
-    awaitingFinance: r2(rows.filter((x) => x.status === 'DRAFT').reduce((t, x) => t + x.amount, 0)),
-    invoices: invoices.map((i) => ({ _id: i._id, number: i.number, date: i.date, dueDate: i.dueDate, total: r2(i.grandTotal), received: r2(i.amountPaid || 0), balance: r2(i.outstanding ?? i.grandTotal), shipmentNumber: i.soBilling?.shipmentNumber || null })),
+    awaitingFinance,
+    invoices: invoices.map((i) => {
+      const advanceAdjusted = adjustedOn(i._id);
+      return { _id: i._id, number: i.number, date: i.date, dueDate: i.dueDate, total: r2(i.grandTotal), received: r2(i.amountPaid || 0), advanceAdjusted, netPayable: r2(Number(i.grandTotal || 0) - advanceAdjusted), balance: r2(i.outstanding ?? i.grandTotal), shipmentNumber: i.soBilling?.shipmentNumber || null };
+    }),
     receipts: rows,
   };
+}
+
+/**
+ * Everything on one accepted quotation, for its Payments panel: the lead, the quotation,
+ * the order punched from it, every receipt (cancelled ones too — the trail), the order's
+ * invoices with the advance adjusted on each and the net the customer pays, and the totals.
+ */
+export async function quotationPosition(quotationId) {
+  const chain = await acceptedQuotation(quotationId);
+  const { quote, order, lead } = chain;
+  const receipts = await M('CustomerReceipt').find(chainFilter(chain))
+    .select('number date mode referenceNo amount status allocations purpose salesOrderNumber quotationNumber journalEntry cancelReason postedAt createdAt')
+    .populate('journalEntry', 'number').populate('allocations.adjustmentJournal', 'number').sort({ date: 1, number: 1 }).lean();
+  const invoices = order
+    ? await M('SalesInvoice').find({ salesOrder: order._id, status: { $nin: ['CANCELLED', 'VOID', 'DRAFT'] } }).select('number date dueDate status grandTotal amountPaid outstanding').sort({ date: 1 }).lean()
+    : [];
+  const [customer, proforma] = await Promise.all([
+    M('Customer').findById(quote.customer).select('name gstin').lean(),
+    quote.proformaInvoice ? M('ProformaInvoice').findById(quote.proformaInvoice).select('number status advanceAmount advancePercent').lean() : null,
+  ]);
+  const money = quotationMoney({ quotationValue: quote.grandTotal, orderValue: order ? order.grandTotal : null, receipts, invoices });
+  const invNo = new Map(invoices.map((i) => [S(i._id), i.number]));
+  const onInvoice = (id) => receipts.filter((rc) => rc.status === 'POSTED').flatMap((rc) => (rc.allocations || [])
+    .filter((a) => S(a.invoice) === S(id) && a.appliedAt && !a.reversedAt).map((a) => ({ ...a, receipt: rc.number })));
+  return {
+    lead: lead ? { _id: lead._id, number: lead.number, name: lead.companyName || lead.title || '' } : null,
+    customer: customer ? { _id: customer._id, name: customer.name, gstin: customer.gstin || null } : null,
+    quotation: { _id: quote._id, number: quote.number, revisionNo: quote.revisionNo || 0, status: quote.status, decisionAt: quote.decisionAt || null, value: r2(quote.grandTotal || 0) },
+    salesOrder: order ? { _id: order._id, number: order.number, status: order.status, value: r2(order.grandTotal || 0) } : null,
+    proforma: proforma ? { _id: proforma._id, number: proforma.number, status: proforma.status, advanceAmount: r2(proforma.advanceAmount || 0), advancePercent: proforma.advancePercent || 0 } : null,
+    ...money,
+    advanceDue: proforma && proforma.advanceAmount > 0 ? r2(Math.max(0, proforma.advanceAmount - money.received)) : null,
+    receipts: receipts.map((rc) => ({
+      _id: rc._id, number: rc.number, date: rc.date, mode: rc.mode, referenceNo: rc.referenceNo || null, amount: r2(rc.amount), status: rc.status,
+      purpose: rc.purpose, salesOrderNumber: rc.salesOrderNumber || null, journal: rc.journalEntry?.number || null, cancelReason: rc.cancelReason || null,
+      unadjusted: rc.status === 'POSTED' ? r2(Number(rc.amount || 0) - liveAllocated(rc)) : 0,
+      adjustments: (rc.allocations || []).filter((a) => a.appliedAt).map((a) => ({
+        invoice: invNo.get(S(a.invoice)) || null, amount: r2(a.amount), auto: Boolean(a.auto), at: a.appliedAt, reversed: Boolean(a.reversedAt), journal: a.adjustmentJournal?.number || null,
+      })),
+    })),
+    invoices: invoices.map((i) => {
+      const allocs = onInvoice(i._id);
+      const advanceAdjusted = r2(allocs.filter((a) => a.auto).reduce((t, a) => t + Number(a.amount || 0), 0));
+      return {
+        _id: i._id, number: i.number, date: i.date, dueDate: i.dueDate || null, total: r2(i.grandTotal),
+        advanceAdjusted, receivedAgainst: r2(allocs.filter((a) => !a.auto).reduce((t, a) => t + Number(a.amount || 0), 0)),
+        netPayable: r2(Number(i.grandTotal || 0) - advanceAdjusted), balance: r2(i.outstanding ?? i.grandTotal),
+      };
+    }),
+  };
+}
+
+/** Accepted quotations Finance can record money against (latest accepted revision per chain), with what is left on each. */
+export async function quotationsForReceipt({ q, customer } = {}) {
+  const filter = { customerDecision: 'ACCEPTED', status: { $ne: 'CANCELLED' }, deletedAt: null };
+  if (customer && mongoose.isValidObjectId(String(customer))) filter.customer = customer;
+  if (q) {
+    const rx = new RegExp(String(q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const named = await M('Customer').find({ name: rx }).select('_id').limit(50).lean();
+    filter.$or = [{ number: rx }, { customer: { $in: named.map((c) => c._id) } }];
+  }
+  const rows = await M('Quotation').find(filter).select('number revisionNo rootQuotation customer grandTotal decisionAt salesOrder lead')
+    .populate('customer', 'name').sort({ decisionAt: -1, createdAt: -1 }).limit(100).lean();
+  const latest = new Map();
+  for (const x of rows) {
+    const root = S(x.rootQuotation || x._id);
+    if (!latest.has(root) || (Number(x.revisionNo) || 0) > (Number(latest.get(root).revisionNo) || 0)) latest.set(root, x);
+  }
+  const roots = [...latest.keys()].map((id) => new mongoose.Types.ObjectId(id));
+  const sums = roots.length ? await M('CustomerReceipt').aggregate([
+    { $match: { rootQuotation: { $in: roots }, status: { $in: ['DRAFT', 'POSTED'] } } },
+    { $group: { _id: { root: '$rootQuotation', status: '$status' }, total: { $sum: '$amount' } } },
+  ]) : [];
+  const sumOf = (root, status) => r2(sums.find((x) => S(x._id.root) === root && x._id.status === status)?.total || 0);
+  return [...latest.entries()].slice(0, 50).map(([root, x]) => {
+    const received = sumOf(root, 'POSTED');
+    const awaiting = sumOf(root, 'DRAFT');
+    return {
+      _id: x._id, number: x.number, revisionNo: x.revisionNo || 0, customer: x.customer, value: r2(x.grandTotal || 0), hasOrder: Boolean(x.salesOrder),
+      received, awaitingFinance: awaiting, balance: r2(Math.max(0, Number(x.grandTotal || 0) - received)),
+    };
+  });
 }
 
 /** Confirmed orders of a customer (or all), for the advance picker. */
@@ -373,7 +769,10 @@ export async function ordersForReceipt({ customer, q } = {}) {
   const filter = { status: { $nin: ['CANCELLED', 'REJECTED', 'DRAFT'] } };
   if (customer && mongoose.isValidObjectId(String(customer))) filter.customer = customer;
   if (q) filter.number = new RegExp(String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-  return M('SalesOrder').find(filter).select('number customer grandTotal status date').populate('customer', 'name').sort({ createdAt: -1 }).limit(50).lean();
+  return M('SalesOrder').find(filter).select('number customer grandTotal status date quotation rootQuotation').populate('customer', 'name').sort({ createdAt: -1 }).limit(50).lean();
 }
 
-export default { applyAdvances, orderPayments, ordersForReceipt, moneyAccounts, openInvoices, settle, createReceipt, updateReceipt, getReceipt, postReceipt, cancelReceipt };
+export default {
+  applyAdvances, orderPayments, ordersForReceipt, moneyAccounts, openInvoices, settle, createReceipt, updateReceipt, getReceipt, postReceipt, cancelReceipt,
+  quotationPosition, quotationsForReceipt, acceptedQuotation, linkQuotationReceipts, unlinkOrderReceipts, quotationMoney, receiptJournalLines,
+};
