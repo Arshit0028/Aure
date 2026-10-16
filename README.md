@@ -32,9 +32,6 @@ npm run seed
 npm run dev
 ```
 
-Sign in with `admin@factory.local` and the value of `SEED_ADMIN_PASSWORD`
-(default `Admin@12345`). The seed prints every demo account to the console.
-
 ## Layout
 
 ```
@@ -59,32 +56,32 @@ drive both from one terminal.
 
 ### From the repository root
 
-| Command | What it does |
-|---|---|
-| `npm run install:all` | Install both projects |
-| `npm run dev` | API and client together |
-| `npm run dev:backend` / `npm run dev:frontend` | Run just one side |
-| `npm run build` | Production build of the client |
-| `npm run seed` | Load demo data (idempotent — safe to re-run) |
-| `npm test` | Unit tests for ledger, totals, permissions and posting guards |
-| `docker compose up -d` | MongoDB replica set on :27017 |
+| Command                                        | What it does                                                  |
+| ---------------------------------------------- | ------------------------------------------------------------- |
+| `npm run install:all`                          | Install both projects                                         |
+| `npm run dev`                                  | API and client together                                       |
+| `npm run dev:backend` / `npm run dev:frontend` | Run just one side                                             |
+| `npm run build`                                | Production build of the client                                |
+| `npm run seed`                                 | Load demo data (idempotent — safe to re-run)                  |
+| `npm test`                                     | Unit tests for ledger, totals, permissions and posting guards |
+| `docker compose up -d`                         | MongoDB replica set on :27017                                 |
 
 ### Inside `backend/`
 
-| Command | What it does |
-|---|---|
-| `npm run dev` | API with file watching on :4000 |
-| `npm start` | API without watching |
-| `npm run seed` | Load demo data |
-| `npm test` | Unit tests |
+| Command        | What it does                    |
+| -------------- | ------------------------------- |
+| `npm run dev`  | API with file watching on :4000 |
+| `npm start`    | API without watching            |
+| `npm run seed` | Load demo data                  |
+| `npm test`     | Unit tests                      |
 
 ### Inside `frontend/`
 
-| Command | What it does |
-|---|---|
-| `npm run dev` | Vite dev server on :5173, proxying `/api` to :4000 |
-| `npm run build` | Production bundle into `dist/` |
-| `npm run preview` | Serve the built bundle |
+| Command           | What it does                                       |
+| ----------------- | -------------------------------------------------- |
+| `npm run dev`     | Vite dev server on :5173, proxying `/api` to :4000 |
+| `npm run build`   | Production bundle into `dist/`                     |
+| `npm run preview` | Serve the built bundle                             |
 
 The frontend talks to the API through the Vite dev proxy, so the two can live on
 different machines: set `VITE_API_BASE_URL` (or `VITE_API_TARGET`) in
