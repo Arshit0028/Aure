@@ -80,17 +80,26 @@ router.post('/:id/send', can('sales.proforma.send'), load('ProformaInvoice'), as
 }));
 
 /*
- * Money is no longer noted on the proforma (that note never reached the books). Finance
- * records the receipt against the accepted quotation the proforma was raised from; the
- * proforma shows what is posted against it (advanceBooked).
+ * A payment against the PI is a customer receipt: recorded against the quotation the PI was
+ * raised from (or its customer, for a PI without one) and linked to the PI, so it follows the
+ * order to the final invoice. Saved as a draft for Finance to post, or posted at once by
+ * someone with accounts.post — the same rules as Finance › Receipts.
  */
 router.post('/:id/payment', can('sales.proforma.edit', 'sales.invoice.create'), load('ProformaInvoice'), asyncRoute(async (req, res) => {
-  const q = req.doc.quotation ? await mongoose.model('Quotation').findById(req.doc.quotation).select('number').lean() : null;
-  throw Object.assign(new Error(q
-    ? `Receipts and advances are recorded by Finance against the accepted quotation ${q.number} (Quotation › Payments), so they reach the books. ${req.doc.number} shows what is posted there.`
-    : `${req.doc.number} was not raised from a quotation: record the receipt in Finance › Receipts against the customer.`), {
-    status: 409, statusCode: 409, expose: true, code: 'RECEIPT_ON_QUOTATION', details: { quotation: req.doc.quotation || null },
+  const post = req.body?.post === true;
+  if (post && !['accounts.post', '*'].some((k) => req.user?.permissionSet?.has?.(k))) {
+    throw Object.assign(new Error('Posting a receipt needs accounts.post — save it as a draft for Finance to post.'), { status: 403, statusCode: 403, expose: true, code: 'FORBIDDEN' });
+  }
+  const { createReceipt } = await import('../../../services/customerReceipts.js');
+  const b = req.body || {};
+  const receipt = await createReceipt({
+    body: {
+      proformaInvoice: req.doc._id, amount: b.amount, date: b.date || b.paidAt, mode: b.mode, referenceNo: b.referenceNo ?? b.reference,
+      bankAccount: b.bankAccount || undefined, remarks: b.remarks,
+    },
+    actor: req.user, post,
   });
+  res.status(201).json({ success: true, data: receipt });
 }));
 
 router.post('/:id/punch-order', can('sales.order.create'), load('ProformaInvoice'), asyncRoute(async (req, res) => {

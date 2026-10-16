@@ -44,6 +44,7 @@ export default function QuotationPayments({ quotationId }) {
             <ol className="s-pay__trail" aria-label="Trail">
               {p.lead && <li><Link to={`/sales/leads/${p.lead._id}`}>{p.lead.number}</Link></li>}
               <li><span className="mono">{p.quotation.number}</span> accepted{p.quotation.decisionAt ? ` ${day(p.quotation.decisionAt)}` : ""}</li>
+              {p.proforma && <li><Link className="mono" to={`/sales/proforma/${p.proforma._id}`}>{p.proforma.number}</Link></li>}
               <li>{p.receipts.filter((r) => r.status !== "CANCELLED").length} receipt(s)</li>
               <li>{p.salesOrder ? <Link to={`/sales/orders/${p.salesOrder._id}`}>{p.salesOrder.number}</Link> : <span className="s-muted">order not punched yet</span>}</li>
               <li>{p.invoices.length ? `${p.invoices.length} invoice(s)` : <span className="s-muted">not invoiced yet</span>}</li>
@@ -57,7 +58,7 @@ export default function QuotationPayments({ quotationId }) {
                     <tr key={r._id} className={r.status === "CANCELLED" ? "s-pay__gone" : undefined}>
                       <td className="mono"><Link to={`/sales/receipts/${r._id}?back=${back}`}>{r.number}</Link></td>
                       <td>{day(r.date)}</td>
-                      <td>{r.mode}{r.referenceNo ? ` · ${r.referenceNo}` : ""}</td>
+                      <td>{r.mode}{r.referenceNo ? ` · ${r.referenceNo}` : ""}{r.proformaNumber ? <div className="s-muted">against {r.proformaNumber}</div> : null}</td>
                       <td className="right num">{money(r.amount)}</td>
                       <td><StatusChip status={r.status} size="sm" />{r.journal ? <span className="s-muted"> {r.journal}</span> : null}</td>
                       <td>

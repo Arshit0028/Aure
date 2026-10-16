@@ -58,6 +58,17 @@ function resourceTypeFor(mimetype) {
   return "raw";
 }
 
+/* Cloudinary's errors are plain objects; say what happened instead of "the server had a problem". */
+function storageError(err) {
+  const why = err?.message || err?.error?.message || String(err || 'unknown error');
+  const unreachable = /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up/i.test(why);
+  return Object.assign(new Error(unreachable
+    ? `File storage (Cloudinary) could not be reached: ${why}. Try again in a minute.`
+    : `File storage (Cloudinary) refused the file: ${why}. Check CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET on the server.`), {
+    status: 502, statusCode: 502, expose: true, code: 'STORAGE_REFUSED',
+  });
+}
+
 async function uploadToCloudinary(file, folder) {
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
@@ -68,7 +79,7 @@ async function uploadToCloudinary(file, folder) {
         unique_filename: true,
         overwrite: false,
       },
-      (err, result) => (err ? reject(err) : resolve(result)),
+      (err, result) => (err ? reject(storageError(err)) : resolve(result)),
     );
     stream.end(file.buffer);
   });

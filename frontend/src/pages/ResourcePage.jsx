@@ -13,7 +13,8 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { RESOURCES } from '../config/resources.jsx';
 
 /** Renders any list screen described in config/resources.jsx. */
-export default function ResourcePage({ resourceKey }) {
+/* `above`: an optional panel between the page header and the list (e.g. what is waiting to be done). */
+export default function ResourcePage({ resourceKey, above = null }) {
   const config = RESOURCES[resourceKey];
   /*
    * `defaultQuery` scopes a resource to a subset of its collection — the Item
@@ -93,6 +94,8 @@ export default function ResourcePage({ resourceKey }) {
           </Link>
         ) : null}
       />
+
+      {above}
 
       {config.groupTabs && (
         <GroupTabs value={query.materialGroup} onChange={(g) => setQuery({ ...query, materialGroup: g || undefined, page: 1 })} />

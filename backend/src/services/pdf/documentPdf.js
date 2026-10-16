@@ -237,6 +237,16 @@ export async function renderQuotationPdf(doc, lh) {
   return merged;
 }
 
+function proformaDue(doc) {
+  const total = Number(doc.grandTotal) || 0;
+  const advance = Number(doc.advanceAmount) || 0;
+  const received = Number(doc.advanceBooked) || 0;
+  const rows = [];
+  if (advance > 0 && received < advance - 0.5) rows.push([`Advance payable now${doc.advancePercent ? ` (${doc.advancePercent}%)` : ''}`, Math.round((advance - received) * 100) / 100, true]);
+  if (received > 0) rows.push(['Received so far', received], ['Balance payable', Math.max(0, Math.round((total - received) * 100) / 100), advance <= received]);
+  return rows;
+}
+
 export function amountInWords(amount, currency = 'INR') {
   return wordsFor(amount, currency);
 }
@@ -304,6 +314,8 @@ export async function renderSalesPdf({ kind = 'QUOTATION', doc, watermark, profi
     totals,
     grandTotal: doc.grandTotal,
     currency: doc.currency || 'INR',
+    /* A proforma says what to pay now: the advance asked, and once money has come in, what is received and left. */
+    afterTotal: k.startsWith('PROFORMA') ? proformaDue(doc) : null,
     notes,
     terms: termsOf(doc),
     bank: showBank ? bank : null,

@@ -122,10 +122,12 @@ export async function updateProforma({ proforma, payload, actor, session }) {
   return proforma;
 }
 
-export async function generatePdf({ proforma, actor, fileService, force = false }) {
-  if (proforma.pdfFile && !force && ['SENT', 'PAID', 'PARTIALLY_PAID', 'CONVERTED'].includes(proforma.status)) {
-    return { fileId: proforma.pdfFile, regenerated: false };
-  }
+/**
+ * The PI as a PDF, built fresh every time: it shows the advance still payable and, once money
+ * has come in, what is received and what is left — figures that move with every receipt.
+ * `archive: true` (sending) keeps a copy of exactly what was e-mailed, best-effort.
+ */
+export async function generatePdf({ proforma, actor, fileService, archive = false }) {
   const populated = await ProformaInvoice.findById(proforma._id)
     .populate('customer', 'name code gstin email phone billingAddress shippingAddress stateCode')
     .populate('lines.item', 'sku name hsnCode')
@@ -139,25 +141,28 @@ export async function generatePdf({ proforma, actor, fileService, force = false 
     watermark: proforma.status === 'DRAFT' ? 'DRAFT' : undefined
   });
 
-  const stored = await fileService.store({
-    buffer,
-    filename: `${String(proforma.number).replace(/[/\\]/g, '-')}.pdf`,
-    mimeType: 'application/pdf',
-    category: 'proforma',
-    entityType: 'ProformaInvoice',
-    entityId: proforma._id,
-    uploadedBy: actor?._id
-  });
-
-  await ProformaInvoice.updateOne({ _id: proforma._id }, { $set: { pdfFile: stored._id, pdfGeneratedAt: new Date() } });
-  return { fileId: stored._id, buffer, filename: stored.filename, regenerated: true };
+  /* Viewing and sending never depend on file storage: only the e-mailed copy is kept, best-effort. */
+  const filename = `${String(proforma.number).replace(/[/\\]/g, '-')}.pdf`;
+  let stored = null;
+  if (archive) {
+    try {
+      stored = await fileService.store({
+        buffer, filename, mimeType: 'application/pdf', category: 'proforma',
+        entityType: 'ProformaInvoice', entityId: proforma._id, uploadedBy: actor?._id
+      });
+      await ProformaInvoice.updateOne({ _id: proforma._id }, { $set: { pdfFile: stored._id, pdfGeneratedAt: new Date() } });
+    } catch (e) {
+      console.warn(`[sales] ${proforma.number}: PDF not archived — ${e.message}`);
+    }
+  }
+  return { fileId: stored?._id || null, buffer, filename: stored?.filename || filename, regenerated: true };
 }
 
 export async function sendProforma({ proforma, to, cc, subject, body, actor, fileService, session }) {
   if (proforma.status === 'CANCELLED') throw conflict(`${proforma.number} is cancelled.`);
 
-  const pdf = await generatePdf({ proforma, actor, fileService });
-  const buffer = pdf.buffer || await fileService.readBuffer(pdf.fileId);
+  const pdf = await generatePdf({ proforma, actor, fileService, archive: true });
+  const buffer = pdf.buffer;
   const customer = await mongoose.model('Customer').findById(proforma.customer).lean();
 
   const vars = {
