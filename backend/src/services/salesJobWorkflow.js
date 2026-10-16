@@ -5,6 +5,8 @@ import { availableQty, postMovementLine } from './stockService.js';
 import { recordAudit } from './audit.js';
 import { round2 } from '../utils/totals.js';
 import { conflict, badRequest, notFound } from '../utils/errors.js';
+import { explodeBom, componentRows, problemText, q6 } from './bomRequirement.js';
+import { linePlan } from './woMaterialPlan.js';
 
 const asId = (v) => v?._id || v;
 
@@ -109,14 +111,16 @@ export async function planMaterials({ job, actor }) {
   for (const line of job.lines) {
     const bom = await Bom.findById(line.bom).lean();
     if (!bom || bom.status !== 'APPROVED') throw conflict(`Approved BOM is missing for ${line.description || line.item}.`);
-    const ratio = Number(line.quantity || 0) / Number(bom.quantity || 1);
+    /* Exact, in each item's stock unit (services/bomRequirement.js) — the figure stock is compared with. */
+    const exploded = await explodeBom(bom, line.quantity);
+    if (!exploded.ok) throw conflict(problemText(exploded, `BOM ${bom.code} v${bom.version} cannot be scaled for ${line.description || 'this line'}`), { problems: exploded.problems });
     const requirements = [];
-    for (const component of bom.components || []) {
-      const required = round2(Number(component.quantity || 0) * ratio * (1 + Number(component.scrapPct || 0) / 100));
-      const av = await availableQty(component.item, job.warehouse);
+    for (const l of exploded.lines) {
+      const required = l.requiredQty;
+      const av = await availableQty(l.item, job.warehouse);
       const available = Math.max(0, av.free || 0);
-      const shortfall = round2(Math.max(0, required - available));
-      requirements.push({ item: component.item, uom: component.uom, requiredQty: required, availableQty: available, shortfallQty: shortfall, status: shortfall === 0 ? 'READY' : available > 0 ? 'PARTIAL' : 'SHORTFALL' });
+      const shortfall = q6(Math.max(0, required - available));
+      requirements.push({ item: l.item, uom: l.stockUom?._id, requiredQty: required, availableQty: available, shortfallQty: shortfall, status: shortfall === 0 ? 'READY' : available > 0 ? 'PARTIAL' : 'SHORTFALL' });
     }
     const [mr] = await MaterialRequirement.create([{
       number: await nextNumber('MaterialRequirement'), job: job._id, salesOrder: job.salesOrder,
@@ -231,21 +235,30 @@ export async function releaseProduction({ job, actor }) {
   if (!['MATERIAL_READY', 'PRODUCTION_READY'].includes(fresh.status)) throw conflict('Production can only be released when all required material is available and issued.');
   if (fresh.workOrders?.length) return getJob(fresh._id);
   const created = [];
+  const already = [];
   for (const line of fresh.lines) {
     const bom = await Bom.findById(line.bom).lean();
     if (!bom || bom.status !== 'APPROVED') throw conflict('Every job line needs an approved BOM.');
-    const ratio = line.quantity / (bom.quantity || 1);
+    /* Only what is not on a work order yet. Production may already have opened work orders on
+       this order line (some of it, or all of it, split); releasing the job used to raise the
+       full line quantity again on top of them. */
+    const plan = line.salesOrderLine ? await linePlan(fresh.salesOrder, { _id: line.salesOrderLine, quantity: line.quantity }) : { remaining: line.quantity, workOrders: [] };
+    already.push(...plan.workOrders.map((w) => w._id));
+    const quantity = plan.remaining;
+    if (!(quantity > 0)) continue;
+    const exploded = await explodeBom(bom, quantity);
+    if (!exploded.ok) throw conflict(problemText(exploded, `BOM ${bom.code} v${bom.version} cannot be scaled for ${line.description || 'a job line'}`), { problems: exploded.problems });
     const wo = await WorkOrder.create({
       number: await nextNumber('WorkOrder'), item: line.item, bom: bom._id, bomVersion: bom.version,
-      salesOrder: fresh.salesOrder, salesOrderLine: line.salesOrderLine, job: fresh._id, quantity: line.quantity,
-      priority: fresh.priority, warehouseSource: fresh.warehouse, components: bom.components.map((c) => ({ item: c.item, requiredQty: round2(c.quantity * ratio * (1 + (c.scrapPct || 0) / 100)) })),
-      operations: bom.operations.map((op) => ({ seq: op.seq, name: op.name, workCenter: op.workCenter, machine: op.machine, plannedMinutes: round2((op.setupMinutes || 0) + (op.runMinutesPerUnit || 0) * line.quantity), inspectionRequired: op.inspectionRequired })),
+      salesOrder: fresh.salesOrder, salesOrderLine: line.salesOrderLine, job: fresh._id, quantity,
+      priority: fresh.priority, warehouseSource: fresh.warehouse, components: componentRows(exploded),
+      operations: bom.operations.map((op) => ({ seq: op.seq, name: op.name, workCenter: op.workCenter, machine: op.machine, plannedMinutes: round2((op.setupMinutes || 0) + (op.runMinutesPerUnit || 0) * quantity), inspectionRequired: op.inspectionRequired })),
       designPackage: line.designPackage, designRevision: line.designRevision, designApprovalRequired: true,
       createdBy: actor._id, status: 'DRAFT'
     });
     created.push(wo);
   }
-  fresh.workOrders = created.map((w) => w._id); fresh.productionReleasedAt = new Date(); fresh.productionReleasedBy = actor._id;
+  fresh.workOrders = [...new Set([...already, ...created.map((w) => w._id)].map(String))]; fresh.productionReleasedAt = new Date(); fresh.productionReleasedBy = actor._id;
   transition(fresh, 'PRODUCTION_READY', actor, 'Production release created work orders');
   await fresh.save();
   await SalesOrder.updateOne({ _id: fresh.salesOrder }, { $set: { workflowStatus: fresh.status } });

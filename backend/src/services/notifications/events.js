@@ -674,6 +674,18 @@ Object.assign(EVENTS, {
     action: () => ({ label: "Open invoices", path: `/sales/invoices` }),
   },
 
+  "WorkOrder.materialIssued": {
+    entityType: "WorkOrder", inAppOnly: true,
+    subject: (d) => `${d.number} — material ${d.direction === "RETURN" ? "returned to store" : d.fullyIssued ? "issued in full" : "issued in part"} (${d.issueNumber})`,
+    recipients: () => ({ to: ["production.update"], cc: [] }),
+    intro: (d) => d.direction === "RETURN"
+      ? `${d.lines} line(s) came back to the store.`
+      : d.fullyIssued
+        ? `${d.lines} line(s) issued — every BOM line is now with the floor.`
+        : `${d.lines} line(s) issued; ${d.owedLines} BOM line(s) still owed.`,
+    action: (d) => ({ label: "Open the material check", path: `/workflow/work-orders/${d._id}/material` }),
+  },
+
   "StoreRequisition.toIssue": {
     entityType: "StoreRequisition", inAppOnly: true,
     subject: (d) => `${d.number} — material requested for ${d.workOrderNumber || d.departmentName || d.chargeTo || "the store"}${d.status === "PENDING_APPROVAL" ? " (awaiting approval)" : ""}`,

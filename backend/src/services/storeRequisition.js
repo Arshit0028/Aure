@@ -347,7 +347,30 @@ export async function raisePrForShortfall({ id, actor }) {
       const need = shortfall({ open, free, onPr: l.onPrQty || 0 });
       if (need > 0) short.push({ line: l, need });
     }
-    if (!short.length) throw conflict(`Nothing to order on ${doc.number}: free stock covers what is open, or it is already on ${doc.purchaseRequisitionNumbers?.join(', ') || 'a PR'}.`);
+    /*
+     * Never more than the work order is short overall. This requisition only
+     * knew its own PRs, so material already requisitioned for the same work
+     * order from the material check (or another requisition) was bought again.
+     * The work order's check nets every PR raised against it; each line here
+     * takes at most what that check still shows short for the item.
+     */
+    if (doc.workOrder && short.length) {
+      let check = null;
+      try { check = await (await ow()).materialCheck({ workOrderId: doc.workOrder, persist: false, withBatches: false }); } catch { check = null; }
+      if (check) {
+        const woShort = new Map();
+        for (const r of check.rows || []) woShort.set(S(r.item?._id), r3((woShort.get(S(r.item?._id)) || 0) + Number(r.shortageQty || 0)));
+        for (const x of short) {
+          const left = woShort.get(S(x.line.item)) ?? 0;
+          const capped = r3(Math.min(x.need, Math.max(0, left)));
+          woShort.set(S(x.line.item), r3(left - capped));
+          x.cappedFrom = capped < x.need ? x.need : null;
+          x.need = capped;
+        }
+        for (let i = short.length - 1; i >= 0; i -= 1) if (!(short[i].need > 0)) short.splice(i, 1);
+      }
+    }
+    if (!short.length) throw conflict(`Nothing to order on ${doc.number}: free stock covers what is open, or it is already on ${doc.purchaseRequisitionNumbers?.join(', ') || 'a PR'}${doc.workOrder ? ' or on another requisition for the same work order' : ''}.`);
     const items = new Map((await M('Item').find({ _id: { $in: short.map((x) => x.line.item) } }).select('uom movingAverageCost standardCost').lean()).map((i) => [S(i._id), i]));
     const wo = doc.workOrder ? await M('WorkOrder').findById(doc.workOrder).select('number salesOrder job bom bomVersion customer productionStage').lean() : null;
     const MR = M('MaterialRequest');

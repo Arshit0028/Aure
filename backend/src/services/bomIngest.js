@@ -6,6 +6,7 @@ import { nextNumber } from "./numberSeries.js";
 import { recordAudit } from "./audit.js";
 import { round2 } from "../utils/totals.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
+import { explodeBom, q6 } from "./bomRequirement.js";
 
 /**
  * Reads a bill of materials out of a spreadsheet and resolves it against the
@@ -382,10 +383,22 @@ export async function previewBom({
     };
 
     if (line.resolved) {
-      const perUnit = round2(r.quantity * (1 + (r.scrapPct || 0) / 100));
-      const required = round2(perUnit * Number(quantity || 1));
+      /* The same exact scaling the work order will get (services/bomRequirement.js), so
+         "For N" here is the figure the store will be asked for — unit conversion included.
+         A unit that does not convert to the item's stock unit is a row to fix, not a 1:1. */
+      const scaled = (await explodeBom({ quantity: 1, components: [{ item: item._id, quantity: r.quantity, uom: r.uom || undefined, scrapPct: r.scrapPct || 0 }] }, Number(quantity || 1))).lines[0] || {};
+      if (!scaled.ok) {
+        line.resolved = false;
+        line.match = "UOM_NO_CONVERSION";
+        line.message = `The sheet says ${r.rawUom || "a unit"}, the item is stocked in ${item.uom || "another unit"}, and there is no conversion between them. Set one in Plant setup › Units of measure, or correct the sheet.`;
+        lines.push(line);
+        continue;
+      }
+      const required = scaled.requiredQty;
       const stock = await availableQty(item._id, warehouse);
-      line.perUnitQty = perUnit;
+      line.perUnitQty = q6(r.quantity * (1 + (r.scrapPct || 0) / 100));
+      line.perUnitStockQty = scaled.uomFactor === 1 ? undefined : scaled.perUnitQty * scaled.uomFactor;
+      line.roundingQty = scaled.roundingQty || 0;
       line.requiredQty = required;
       line.onHandQty = round2(stock.quantity);
       line.freeQty = round2(Math.max(0, stock.free));
@@ -410,6 +423,7 @@ export async function previewBom({
       unmatched: lines.filter((l) => l.match === "UNMATCHED").length,
       ambiguous: lines.filter((l) => l.match === "AMBIGUOUS").length,
       invalid: lines.filter((l) => l.match === "INVALID_QTY").length,
+      noConversion: lines.filter((l) => l.match === "UOM_NO_CONVERSION").length,
       /* Worth surfacing separately: a description-only match is the one most
          likely to be wrong, and it looks identical to a good match in a list. */
       matchedOnDescription: lines.filter((l) =>

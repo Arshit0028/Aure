@@ -119,7 +119,9 @@ export const Bom = model(
     operations: { type: [bomOperation], default: [] },
     isDefault: { type: Boolean, default: false },
     effectiveFrom: Date,
-    status: docStatusField("DRAFT"),
+    /* OBSOLETE: superseded by an activated revision (services/bomRevision.js activateRevision).
+       Work orders already on it stay on it — their revision is locked. */
+    status: { type: String, enum: [...DOC_STATUS, "OBSOLETE"], default: "DRAFT", index: true },
     approval: approvalStateField(),
     estimatedMaterialCost: money(0),
     estimatedOperationCost: money(0),
@@ -246,6 +248,24 @@ export const WorkOrder = model(
         orderedQty: { type: Number, default: 0 },
         scrapPct: Number,
         isCritical: { type: Boolean, default: false },
+        /*
+         * How requiredQty was worked out (services/bomRequirement.js), kept with
+         * the line so it can be shown and re-checked without the BOM having to
+         * stay the same: the BOM line it came from, its quantity and unit, the
+         * per-unit figure, scrap, the unit conversion and the rounding up.
+         * Absent on lines exploded before the exact engine (basis unset).
+         */
+        bomLine: Number,
+        bomQty: Number,
+        bomOutputQty: Number,
+        bomUom: { type: Schema.Types.ObjectId, ref: "Uom" },
+        perUnitQty: Number,
+        netQty: Number,
+        scrapQty: Number,
+        grossQty: Number,
+        uomFactor: Number,
+        roundingQty: Number,
+        basis: String,
       },
     ],
     operations: [
@@ -286,6 +306,10 @@ export const WorkOrder = model(
     },
     bomAttachedAt: Date,
     bomAttachedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    /* Written by an approved per-order BOM change (services/bomEngineering.js decideWoBom). */
+    bomCustomised: Boolean,
+    bomChangedAt: Date,
+    bomChangeCount: Number,
     designAttachedAt: Date,
     designAttachedBy: { type: Schema.Types.ObjectId, ref: "User" },
 
@@ -308,6 +332,18 @@ export const WorkOrder = model(
     designApprovedRevisionNo: String,
     releasedToProductionAt: Date,
     releasedToProductionBy: { type: Schema.Types.ObjectId, ref: "User" },
+    /* The last reconciliation of the material requirement against the locked BOM revision
+       (services/woMaterialPlan.js). Move to production refuses while it has blockers. */
+    requirementCheck: {
+      ok: Boolean,
+      at: Date,
+      by: { type: Schema.Types.ObjectId, ref: "User" },
+      basis: String,
+      bomVersion: Number,
+      lines: Number,
+      blockers: [String],
+      notes: [String],
+    },
     releaseNotes: String,
 
     /* ------------------- Downstream handoffs ----------------------------- *
@@ -416,6 +452,9 @@ export const MaterialIssue = model(
     lines: [
       {
         item: { type: Schema.Types.ObjectId, ref: "Item" },
+        /** The work order's component line this moved against (an item can be on a BOM twice). */
+        component: { type: Schema.Types.ObjectId },
+        uom: { type: Schema.Types.ObjectId, ref: "Uom" },
         quantity: Number,
         /* The batch issued (or returned to). When FIFO drew from several, all of them, oldest first. */
         batchNo: String,

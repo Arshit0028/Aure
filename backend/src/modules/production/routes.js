@@ -27,6 +27,8 @@ import { announceAsync } from '../../services/notificationCentre.js';
 import { submitDocument, decideDocument, assertReadyToPost } from '../../services/documentFlow.js';
 import { recordAudit } from '../../services/audit.js';
 import { syncJobFromWorkOrders, createQcForCompletedWorkOrder } from '../../services/salesJobWorkflow.js';
+import { explodeBom, componentRows, problemText, quantityProblem, q6 } from '../../services/bomRequirement.js';
+import { linePlan, planText, bomUsable, reconcileWorkOrder } from '../../services/woMaterialPlan.js';
 
 const router = Router();
 
@@ -327,23 +329,25 @@ router.post('/work-orders/from-bom', authenticate, requirePermission('production
   if (bom.status !== 'APPROVED') throw conflict('Only an approved BOM can drive a work order');
   const qty = Number(quantity);
   if (!(qty > 0)) throw badRequest('Work order quantity must be greater than zero');
+  const product = await Item.findById(bom.item).select('uom').populate('uom', 'code decimals').lean();
+  const qtyProblem = quantityProblem(quantity, product?.uom);
+  if (qtyProblem) throw badRequest(`Work order quantity ${qtyProblem}.`);
 
-  const ratio = qty / (bom.quantity || 1);
+  /* Scaled exactly, with unit conversion (services/bomRequirement.js) — the same explosion as every other path. */
+  const exploded = await explodeBom(bom, qty);
+  if (!exploded.ok) throw conflict(problemText(exploded, `BOM ${bom.code} v${bom.version} cannot be scaled to ${qty}`), { problems: exploded.problems });
   const wo = await WorkOrder.create({
     number: await nextNumber('WorkOrder'),
     item: bom.item,
     bom: bom._id,
+    bomVersion: bom.version,
     salesOrder: salesOrder || undefined,
     quantity: qty,
     priority: priority || 'NORMAL',
     plannedStart, plannedEnd,
     warehouseSource, warehouseTarget,
     designApprovalRequired: designApprovalRequired !== false,
-    components: bom.components.map((c) => ({
-      item: c.item,
-      requiredQty: round2(c.quantity * ratio * (1 + (c.scrapPct || 0) / 100)),
-      scrapPct: c.scrapPct
-    })),
+    components: componentRows(exploded),
     operations: bom.operations.map((op) => ({
       seq: op.seq, name: op.name, workCenter: op.workCenter, machine: op.machine,
       plannedMinutes: round2((op.setupMinutes || 0) + (op.runMinutesPerUnit || 0) * qty),
@@ -395,6 +399,31 @@ router.use('/work-orders', crudRouter({
       }
       delete body.components;
     }
+    /*
+     * Quantity drives every component's requirement. Changed by an edit, the
+     * components kept the old figures and the work order silently asked for the
+     * wrong amount of everything. With a BOM exploded on it, the quantity stays;
+     * a different quantity is a split (another work order on the line) or a new one.
+     */
+    if (Object.hasOwn(body, 'quantity') && Number(body.quantity) !== Number(doc.quantity)) {
+      if ((doc.components || []).length) {
+        throw conflict(`${doc.number}'s material is worked out for ${doc.quantity}. To make a different quantity, open another work order on the order line (split) or cancel this one and raise a new one — editing the number would leave every component at the old figure.`);
+      }
+      const p = await Item.findById(doc.item).select('uom').populate('uom', 'code decimals').lean();
+      const problem = quantityProblem(body.quantity, p?.uom);
+      if (problem) throw badRequest(`Work order quantity ${problem}.`);
+      if (doc.salesOrder && doc.salesOrderLine) {
+        const so = await mongoose.model('SalesOrder').findById(doc.salesOrder).select('lines._id lines.quantity').lean();
+        const line = so?.lines?.find((l) => String(l._id) === String(doc.salesOrderLine));
+        if (line) {
+          const plan = await linePlan(so._id, line);
+          const others = q6(plan.planned - Number(doc.quantity || 0));
+          if (Number(body.quantity) + others > Number(line.quantity) + 1e-9) {
+            throw conflict(`The order line is for ${line.quantity}; the other work orders on it already take ${others} (${planText(plan)}).`);
+          }
+        }
+      }
+    }
   },
   extend: (r) => {
     r.get('/:id/material-availability', requirePermission('production.read'), asyncHandler(async (req, res) => {
@@ -403,8 +432,10 @@ router.use('/work-orders', crudRouter({
       const rows = [];
       for (const c of wo.components) {
         const avail = await availableQty(c.item._id || c.item, wo.warehouseSource);
-        const shortage = round2(Math.max(0, c.requiredQty - (c.issuedQty || 0) - avail.free));
-        rows.push({ item: c.item, requiredQty: c.requiredQty, issuedQty: c.issuedQty || 0, onHand: avail.quantity, free: avail.free, shortage });
+        /* Net of returns: material that came back is owed again. */
+        const netIssued = q6((c.issuedQty || 0) - (c.returnedQty || 0));
+        const shortage = q6(Math.max(0, c.requiredQty - netIssued - avail.free));
+        rows.push({ component: c._id, item: c.item, requiredQty: c.requiredQty, issuedQty: c.issuedQty || 0, returnedQty: c.returnedQty || 0, netIssuedQty: netIssued, remainingQty: q6(Math.max(0, c.requiredQty - netIssued)), onHand: avail.quantity, free: avail.free, shortage });
       }
       ok(res, rows, { shortages: rows.filter((x) => x.shortage > 0).length });
     }));
@@ -436,7 +467,13 @@ router.use('/work-orders', crudRouter({
       const blockers = [];
 
       const bom = await Bom.findById(wo.bom).lean();
-      if (!bom || bom.status !== 'APPROVED') blockers.push('The BOM is not approved');
+      const usable = bomUsable(bom, wo);
+      if (!usable.ok) blockers.push(usable.reason || 'The BOM is not approved');
+      /* Same reconciliation as the workflow's move to production: the requirement must match the locked revision. */
+      if (usable.ok) {
+        const recon = await reconcileWorkOrder(wo._id, { actor: req.user, persist: true });
+        blockers.push(...recon.blockers);
+      }
 
       if (wo.designApprovalRequired) {
         if (!wo.designPackage) {
@@ -452,9 +489,10 @@ router.use('/work-orders', crudRouter({
       if (req.body.checkMaterial !== false) {
         for (const c of wo.components) {
           const avail = await availableQty(c.item, wo.warehouseSource);
-          if (avail.free < c.requiredQty - (c.issuedQty || 0)) {
+          const owed = q6(c.requiredQty - (c.issuedQty || 0) + (c.returnedQty || 0));
+          if (avail.free < owed) {
             const item = await Item.findById(c.item).select('sku').lean();
-            blockers.push(`Short on ${item?.sku || c.item}: need ${round2(c.requiredQty - (c.issuedQty || 0))}, free ${avail.free}`);
+            blockers.push(`Short on ${item?.sku || c.item}: need ${owed}, free ${avail.free}`);
           }
         }
       }
@@ -464,8 +502,10 @@ router.use('/work-orders', crudRouter({
       }
 
       for (const c of wo.components) {
+        const owed = q6(c.requiredQty - (c.issuedQty || 0) + (c.returnedQty || 0));
+        if (!(owed > 0)) continue;
         await reserveStock({
-          item: c.item, warehouse: wo.warehouseSource, quantity: round2(c.requiredQty - (c.issuedQty || 0)),
+          item: c.item, warehouse: wo.warehouseSource, quantity: owed,
           referenceType: 'WorkOrder', referenceId: wo._id, referenceNumber: wo.number
         });
       }

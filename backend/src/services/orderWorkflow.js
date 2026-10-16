@@ -19,6 +19,8 @@ import { badRequest, conflict, notFound } from "../utils/errors.js";
 import bi from "./bomIngest.js";
 /* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
 import { announceAsync as notifyAsync } from "./notificationCentre.js";
+import { explodeBom, componentRows, problemText, quantityProblem, q6 } from "./bomRequirement.js";
+import { linePlan, planText, bomUsable, reconcileWorkOrder } from "./woMaterialPlan.js";
 
 /**
  * Order → Production → Store.
@@ -275,16 +277,23 @@ export async function listOrderQueue({
 
   return orders.map((order) => {
     const wos = byOrder.get(String(order._id)) || [];
-    const covered = new Set(wos.map((w) => String(w.salesOrderLine)));
+    const covered = new Set(wos.filter((w) => w.status !== "CANCELLED" && w.productionStage !== "CANCELLED").map((w) => String(w.salesOrderLine)));
     return {
       ...order,
       workOrders: wos,
-      lines: (order.lines || []).map((line) => ({
-        ...line,
-        workOrder:
-          wos.find((w) => String(w.salesOrderLine) === String(line._id)) ||
-          null,
-      })),
+      lines: (order.lines || []).map((line) => {
+        /* A line can be split over several work orders (3 now, 4 later). `workOrder` stays
+           the first one for older screens; `workOrders` is all of them. */
+        const onLine = wos.filter((w) => String(w.salesOrderLine) === String(line._id) && w.status !== "CANCELLED" && w.productionStage !== "CANCELLED");
+        const planned = q6(onLine.reduce((s, w) => s + Number(w.quantity || 0), 0));
+        return {
+          ...line,
+          workOrder: onLine[0] || null,
+          workOrders: onLine,
+          plannedQty: planned,
+          remainingQty: q6(Math.max(0, Number(line.quantity || 0) - planned)),
+        };
+      }),
       linesWithoutWorkOrder: (order.lines || []).filter(
         (l) => !covered.has(String(l._id)),
       ).length,
@@ -395,9 +404,19 @@ export async function attachBomFromFile({
   );
   if (!line) throw notFound("That line is not on this sales order.");
 
-  const quantity = Number(body.quantity ?? line.quantity);
+  /* What is still unplanned on the line, checked before anything is written: a
+     BOM committed for a work order that then cannot be opened would be left
+     behind as a draft nobody asked for. openWorkOrder checks it again, locked. */
+  const plan = await linePlan(order._id, line);
+  if (!(plan.remaining > 0)) {
+    throw conflict(`This line is fully planned: ${planText(plan)}. Nothing is left to open a work order for.`);
+  }
+  const quantity = Number(body.quantity ?? plan.remaining);
   if (!(quantity > 0))
     throw badRequest("Work order quantity must be greater than zero.");
+  if (quantity > plan.remaining) {
+    throw conflict(`Only ${plan.remaining} of the ${plan.ordered} on this line is left to plan (${planText(plan)}).`);
+  }
 
   const preview = await bi.previewBom({
     buffer: file.buffer,
@@ -458,6 +477,8 @@ export async function attachBomFromFile({
     lineId,
     payload: {
       quantity,
+      /* This upload is the work order's BOM; it does not take the line's first one. */
+      inherit: false,
       priority: body.priority,
       requiredBy: body.requiredBy,
       warehouseSource: body.warehouse,
@@ -508,7 +529,18 @@ export async function attachBomFromFile({
  * 2. Production opens the work order
  * -------------------------------------------------------------------------- */
 
-export async function openWorkOrder({ orderId, lineId, payload = {}, actor }) {
+/**
+ * One order line can carry several work orders — 3 now and 4 later — as long
+ * as together they never exceed the line. Opening runs one at a time per line
+ * (services/locks.js), so two planners cannot both take the last 4.
+ */
+export async function openWorkOrder(args) {
+  return withLock(`wo:line:${args.lineId}`, () => openWorkOrderUnlocked(args), {
+    busyMessage: "Another work order is being opened on this order line — refresh in a moment.",
+  });
+}
+
+async function openWorkOrderUnlocked({ orderId, lineId, payload = {}, actor }) {
   /* Read lean, deliberately.
    *
    * `salesUpgrade.js` recompiles the SalesOrder model after adding paths to it,
@@ -532,25 +564,38 @@ export async function openWorkOrder({ orderId, lineId, payload = {}, actor }) {
   );
   if (!line) throw notFound("That line is not on this sales order.");
 
-  const existing = await WorkOrder.findOne({
-    salesOrder: order._id,
-    salesOrderLine: line._id,
-    status: { $ne: "CANCELLED" },
-  }).lean();
-  if (existing)
+  /*
+   * Split planning. The line used to take exactly one work order, so making 3
+   * now and 4 later meant cancelling and re-raising. Now each work order takes
+   * part of the line; what is left is the line less every live work order on
+   * it, and a new one may take at most that.
+   */
+  const plan = await linePlan(order._id, line);
+  const lineLabel = `${order.number} line ${line.description || ""}`.trim();
+  if (!(plan.remaining > 0)) {
     throw conflict(
-      `Work order ${existing.number} is already open against this line.`,
-      { workOrder: existing._id },
-    );
-
-  const quantity = Number(payload.quantity ?? line.quantity);
-  if (!(quantity > 0))
-    throw badRequest("Work order quantity must be greater than zero.");
-  if (quantity > Number(line.quantity)) {
-    throw conflict(
-      `The order line is for ${line.quantity}. Open a second work order rather than over-declaring one.`,
+      `${lineLabel} is fully planned: ${planText(plan)}. Nothing is left to put on another work order.`,
+      { workOrders: plan.workOrders.map((w) => ({ _id: w._id, number: w.number, quantity: w.quantity })), ordered: plan.ordered, planned: plan.planned },
     );
   }
+  const quantity = Number(payload.quantity ?? plan.remaining);
+  const product = await Item.findById(asId(line.item)).select("uom").populate("uom", "code decimals").lean();
+  const qtyProblem = quantityProblem(payload.quantity ?? plan.remaining, product?.uom);
+  if (qtyProblem) throw badRequest(`Work order quantity ${qtyProblem}.`);
+  if (quantity > plan.remaining) {
+    throw conflict(
+      `Only ${plan.remaining} of the ${plan.ordered} on this line is left to plan (${planText(plan)}). Open the work order for ${plan.remaining} or less.`,
+      { ordered: plan.ordered, planned: plan.planned, remaining: plan.remaining },
+    );
+  }
+
+  /*
+   * A further work order on a line that already has one is the same product
+   * for the same order: it takes the same approved BOM revision and drawing as
+   * the first, rather than asking engineering to attach them again. Taken only
+   * when that revision is still approved — never a guess at a superseded one.
+   */
+  const lead = payload.inherit === false ? null : plan.workOrders.find((w) => w.bom) || plan.workOrders.find((w) => w.pendingBom) || null;
 
   // The BOM is optional at this point on purpose — production frequently opens
   // the work order to claim the line before engineering has settled the BOM.
@@ -586,9 +631,11 @@ export async function openWorkOrder({ orderId, lineId, payload = {}, actor }) {
     plannedStart: payload.plannedStart,
     plannedEnd: payload.plannedEnd,
     warehouseSource:
-      payload.warehouseSource || line.warehouse || order.warehouse,
+      payload.warehouseSource || lead?.warehouseSource || line.warehouse || order.warehouse,
     warehouseTarget: payload.warehouseTarget || order.warehouse,
-    designApprovalRequired: payload.designApprovalRequired !== false,
+    designApprovalRequired: payload.designApprovalRequired != null
+      ? payload.designApprovalRequired !== false
+      : lead ? lead.designApprovalRequired !== false : true,
     productionStage: "ORDER_RECEIVED",
     engineeringStatus: "PENDING",
     materialStatus: "NOT_CHECKED",
@@ -606,7 +653,7 @@ export async function openWorkOrder({ orderId, lineId, payload = {}, actor }) {
     ],
   });
 
-  if (bom) applyBom(wo, bom, actor);
+  if (bom) await applyBom(wo, bom, actor);
   await wo.save();
 
   await recordAudit({
@@ -617,8 +664,29 @@ export async function openWorkOrder({ orderId, lineId, payload = {}, actor }) {
     entityNumber: wo.number,
     actor,
     message:
-      `Opened against ${order.number} line ${line.description || ""}`.trim(),
+      `Opened against ${lineLabel} for ${quantity} of ${plan.ordered}` +
+      (plan.workOrders.length ? ` (split: ${planText(plan)} before this one)` : ""),
   });
+
+  /* Same BOM revision and drawing as the line's first work order (see `lead` above). */
+  if (!bom && lead) {
+    const leadBom = lead.bom ? await Bom.findById(lead.bom).lean() : null;
+    if (leadBom && leadBom.status === "APPROVED") {
+      const rev = lead.designRevision ? await DesignRevision.findById(lead.designRevision).select("status").lean() : null;
+      try {
+        await attachEngineering({ workOrderId: wo._id, bomId: leadBom._id, designRevisionId: rev?.status === "APPROVED" ? rev._id : undefined, actor });
+        await recordAudit({ action: "UPDATE", module: "production", entityType: "WorkOrder", entityId: wo._id, entityNumber: wo.number, actor, message: `BOM ${leadBom.number || leadBom.code} v${leadBom.version}${rev?.status === "APPROVED" ? " and its drawing" : ""} taken from ${lead.number} (same order line)` });
+      } catch (err) {
+        /* The work order stays open without it; engineering attaches as for any first work order. */
+        console.warn(`[orderWorkflow] ${wo.number}: BOM from ${lead.number} not attached: ${err.message}`);
+      }
+    } else if (!lead.bom && lead.pendingBom) {
+      /* The first one's BOM is still with the approver: wait for the same approval. */
+      await WorkOrder.updateOne({ _id: wo._id }, { $set: { pendingBom: lead.pendingBom } });
+      await Bom.updateOne({ _id: lead.pendingBom }, { $addToSet: { forWorkOrders: wo._id } });
+    }
+    return WorkOrder.findById(wo._id);
+  }
 
   return wo;
 }
@@ -627,27 +695,24 @@ export async function openWorkOrder({ orderId, lineId, payload = {}, actor }) {
  * 3. Engineering: BOM and drawing
  * -------------------------------------------------------------------------- */
 
-/** Explodes a BOM onto the work order, scaled to the work-order quantity. */
-function applyBom(wo, bom, actor) {
-  const ratio = Number(wo.quantity || 0) / Number(bom.quantity || 1);
+/**
+ * Explodes a BOM onto the work order, scaled to the work-order quantity.
+ *
+ * Exact (services/bomRequirement.js): per-unit quantity × work-order quantity,
+ * plus scrap, converted to each item's stock unit and rounded up only at the
+ * end, to that unit's decimals. A line whose unit cannot be converted refuses
+ * the whole BOM — it is never taken as 1:1. Each component keeps how its
+ * figure was reached, so the store and the auditor can see it.
+ */
+async function applyBom(wo, bom, actor) {
+  const exploded = await explodeBom(bom, wo.quantity);
+  if (!exploded.ok) {
+    throw conflict(problemText(exploded, `BOM ${bom.code} v${bom.version} cannot be scaled to ${wo.quantity}`), { problems: exploded.problems });
+  }
 
   wo.bom = bom._id;
   wo.bomVersion = bom.version;
-  wo.components = (bom.components || []).map((c) => ({
-    item: asId(c.item),
-    uom: asId(c.uom),
-    requiredQty: round2(
-      Number(c.quantity || 0) * ratio * (1 + Number(c.scrapPct || 0) / 100),
-    ),
-    issuedQty: 0,
-    consumedQty: 0,
-    returnedQty: 0,
-    availableQty: 0,
-    shortageQty: 0,
-    orderedQty: 0,
-    scrapPct: c.scrapPct,
-    isCritical: Boolean(c.isCritical),
-  }));
+  wo.components = componentRows(exploded);
   wo.operations = (bom.operations || []).map((op) => ({
     seq: op.seq,
     name: op.name,
@@ -711,7 +776,7 @@ export async function attachEngineering({
       throw conflict(
         `BOM ${bom.code} has no components. There is nothing for the store to plan against.`,
       );
-    applyBom(wo, bom, actor);
+    await applyBom(wo, bom, actor);
   }
 
   if (designRevisionId) {
@@ -807,9 +872,11 @@ export async function moveToProduction({ workOrderId, actor, note }) {
   if (wo.status === "CANCELLED") blockers.push("This work order is cancelled.");
 
   if (wo.bom) {
-    const bom = await Bom.findById(wo.bom).select("status code version").lean();
-    if (!bom || bom.status !== "APPROVED")
-      blockers.push(`BOM ${bom?.code || ""} is no longer approved.`);
+    /* Approved, or superseded after approval while this work order carries that version:
+       an existing work order keeps its revision (locked) when a newer one is activated. */
+    const bom = await Bom.findById(wo.bom).select("status code number version approval supersededBy activatedAt").lean();
+    const usable = bomUsable(bom, wo);
+    if (!usable.ok) blockers.push(usable.reason);
   }
   if (wo.designRevision) {
     const rev = await DesignRevision.findById(wo.designRevision)
@@ -825,6 +892,22 @@ export async function moveToProduction({ workOrderId, actor, note }) {
     throw conflict("This work order cannot move to production yet.", {
       blockers,
     });
+
+  /*
+   * Reconciled before release. Every component's required quantity is worked
+   * out again from the locked BOM revision and this work order's quantity, and
+   * must match what the work order holds — to the last decimal. A difference
+   * is never corrected silently: it is listed, and the work order waits.
+   */
+  if (!["MATERIAL_CHECK", "MATERIAL_SHORTAGE", "MATERIAL_READY", "IN_PRODUCTION"].includes(wo.productionStage)) {
+    const recon = await reconcileWorkOrder(wo._id, { actor, persist: true });
+    if (!recon.ok) {
+      throw conflict("The material requirement does not reconcile with the approved BOM, so this work order cannot move to production.", {
+        blockers: recon.blockers,
+        reconciliation: recon,
+      });
+    }
+  }
 
   if (
     [
@@ -849,7 +932,7 @@ export async function moveToProduction({ workOrderId, actor, note }) {
   await wo.save();
 
   // Run the check straight away so the store opens a list, not a blank screen.
-  await materialCheck({ workOrderId: wo._id, actor, persist: true });
+  await materialCheck({ workOrderId: wo._id, actor, persist: true, notify: false });
 
   await recordAudit({
     action: "RELEASE",
@@ -925,7 +1008,7 @@ export function coverLine({ outstanding = 0, free = 0, requested = 0 }) {
   };
 }
 
-export async function materialCheck({ workOrderId, actor, persist = false, withBatches = true }) {
+export async function materialCheck({ workOrderId, actor, persist = false, withBatches = true, notify = true }) {
   const wo = await WorkOrder.findById(workOrderId);
   if (!wo) throw notFound("Work order not found");
   if (!wo.components?.length)
@@ -1007,6 +1090,9 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
     .populate("uom", "code")
     .lean();
   const itemMap = new Map(items.map((i) => [String(i._id), i]));
+  /* Codes of the BOM-line units, for showing how each requirement was converted. */
+  const bomUomIds = [...new Set(wo.components.map((c) => c.bomUom && String(c.bomUom)).filter(Boolean))];
+  const bomUomCode = new Map(bomUomIds.length ? (await mongoose.model("Uom").find({ _id: { $in: bomUomIds } }).select("code").lean()).map((u) => [String(u._id), u.code]) : []);
 
   // Quantities already requisitioned or ordered against this work order.
   const openRequests = await MaterialRequest.find({
@@ -1130,6 +1216,18 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
       returnedQty: returned,
       netIssuedQty: netIssued,
       outstandingQty: outstanding,
+      /* Same figure, the name the store screens use: still to issue against the BOM. */
+      remainingQty: outstanding,
+      /* How the requirement was reached (bomRequirement.js), for the drill-down. Absent on
+         lines exploded before exact scaling. */
+      calc: comp.basis
+        ? {
+            basis: comp.basis, bomLine: comp.bomLine, bomQty: comp.bomQty, bomOutputQty: comp.bomOutputQty,
+            perUnitQty: comp.perUnitQty, woQty: wo.quantity, netQty: comp.netQty, scrapPct: comp.scrapPct || 0,
+            scrapQty: comp.scrapQty, grossQty: comp.grossQty, uomFactor: comp.uomFactor, roundingQty: comp.roundingQty,
+            bomUom: comp.bomUom ? bomUomCode.get(String(comp.bomUom)) || null : null,
+          }
+        : { basis: "LEGACY", woQty: wo.quantity, scrapPct: comp.scrapPct || 0 },
       excessQty: excess,
       onHandQty: round2(stock.quantity),
       fifoBatches: fifoOf.get(key) || [],
@@ -1192,6 +1290,7 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
       "MATERIAL_READY",
     ].includes(wo.productionStage);
     const fullyIssued = rows.every((r) => r.outstandingQty === 0);
+    const stageBefore = wo.productionStage;
 
     if (stillWaiting) {
       if (fullyIssued) {
@@ -1211,6 +1310,16 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
       }
     }
     await wo.save();
+
+    /* A re-check that finds a new shortfall tells purchasing and the store, as the first
+       check on moving to production does (moveToProduction sends that one itself). */
+    if (notify && stageBefore !== "MATERIAL_SHORTAGE" && wo.productionStage === "MATERIAL_SHORTAGE") {
+      notifyAsync(
+        "WorkOrder.materialShortage",
+        { ...wo.toObject(), shortageCount: shortages.length },
+        { actor, moduleLabel: "Store" },
+      );
+    }
   }
 
   const warehouse = wo.warehouseSource
@@ -1310,12 +1419,21 @@ async function raiseRequisitionUnlocked({
     actor,
     persist: true,
   });
-  const shortageByItem = new Map(
-    check.rows.map((r) => [String(r.item._id), r]),
-  );
+  /* Per item, not per BOM line: an item on two BOM lines is one shortfall (the check pools
+     its stock across the lines), and keying by item used to keep only the last line's. */
+  const shortageByItem = new Map();
+  for (const r of check.rows) {
+    const k = String(r.item._id);
+    const prev = shortageByItem.get(k);
+    shortageByItem.set(k, prev
+      ? { ...prev, shortageQty: q6(prev.shortageQty + r.shortageQty), requiredQty: q6(prev.requiredQty + r.requiredQty) }
+      : { ...r });
+  }
 
   let requested;
   if (Array.isArray(lines) && lines.length) {
+    const units = new Map((await Item.find({ _id: { $in: lines.map((l) => l.item).filter((v) => mongoose.isValidObjectId(String(v))) } }).select("uom").populate("uom", "code decimals").lean()).map((i) => [String(i._id), i.uom]));
+    const typedByItem = new Map();
     requested = lines
       .map((input) => {
         const row = shortageByItem.get(String(input.item));
@@ -1323,8 +1441,25 @@ async function raiseRequisitionUnlocked({
           throw badRequest(
             "One of the requested items is not a component of this work order.",
           );
-        const qty = round2(Number(input.quantity ?? row.shortageQty));
-        if (!(qty > 0)) return null;
+        /* No quantity given means the shortfall, as before; an explicit 0 / blank leaves the line out. */
+        const typed = input.quantity == null ? (row.shortageQty > 0 ? row.shortageQty : null) : input.quantity;
+        if (typed == null || typed === "" || Number(typed) === 0) return null;
+        const problem = quantityProblem(typed, units.get(String(input.item)));
+        if (problem) throw badRequest(`${row.item.sku || "A line"}: quantity ${problem}.`);
+        const qty = Number(typed);
+        /*
+         * Nothing short, nothing to buy. Free stock or an open requisition
+         * already covers the item, so a requisition for it would buy the same
+         * material twice. Rounding a real shortfall up to how it is sold (a
+         * 6 m bar for 3.4 m) stays the storekeeper's call, and is noted.
+         */
+        if (!(row.shortageQty > 0)) {
+          throw conflict(
+            `${row.item.sku || "That item"} is not short — free stock or an open requisition already covers it. A requisition for it would buy it twice.`,
+            { itemId: String(input.item), shortageQty: 0 },
+          );
+        }
+        typedByItem.set(String(input.item), q6((typedByItem.get(String(input.item)) || 0) + qty));
         return {
           row,
           quantity: qty,
@@ -1334,6 +1469,10 @@ async function raiseRequisitionUnlocked({
         };
       })
       .filter(Boolean);
+    for (const r of requested) {
+      const typed = typedByItem.get(String(r.row.item._id));
+      if (typed > r.row.shortageQty && !r.remarks) r.remarks = `Short ${r.row.shortageQty}; requisitioned ${typed} (rounded up by the store)`;
+    }
   } else {
     requested = check.rows
       .filter((r) => r.shortageQty > 0)
@@ -1549,10 +1688,19 @@ async function issueMaterialUnlocked({
    * in order, filling what is still owed before anything goes over, so a
    * duplicate item can never again swallow an issue meant for its twin.
    */
+  /* Quantities are taken as typed, never rounded: a figure with more decimals than the
+     item's unit takes (2.5 NOS, 0.1255 KG) is refused rather than quietly altered. */
+  const unitOf = new Map(
+    (await Item.find({ _id: { $in: (lines || []).map((l) => l?.item).filter((v) => mongoose.isValidObjectId(String(v))) } })
+      .select("sku uom").populate("uom", "code decimals").lean()).map((i) => [String(i._id), i]),
+  );
   const requested = [];
   for (const l of lines || []) {
-    const quantity = round2(Number(l.quantity || 0));
-    if (!(quantity > 0)) continue;
+    if (l?.quantity == null || l.quantity === "" || Number(l.quantity) === 0) continue;
+    const unit = unitOf.get(String(l.item));
+    const problem = quantityProblem(l.quantity, unit?.uom);
+    if (problem) throw badRequest(`${unit?.sku || "A line"}: quantity ${problem}.`);
+    const quantity = Number(l.quantity);
     const base = {
       item: String(l.item),
       batchNo: l.batchNo,
@@ -1581,7 +1729,7 @@ async function issueMaterialUnlocked({
     let left = quantity;
     twins.forEach((c, i) => {
       if (left <= 0) return;
-      const owed = round2(
+      const owed = q6(
         direction === "RETURN"
           ? Number(c.issuedQty || 0) - Number(c.returnedQty || 0)
           : Number(c.requiredQty || 0) -
@@ -1594,9 +1742,9 @@ async function issueMaterialUnlocked({
         requested.push({
           ...base,
           component: String(c._id),
-          quantity: round2(take),
+          quantity: q6(take),
         });
-        left = round2(left - take);
+        left = q6(left - take);
       }
     });
   }
@@ -1623,7 +1771,7 @@ async function issueMaterialUnlocked({
       );
 
     if (isReturn) {
-      const returnable = round2(
+      const returnable = q6(
         Number(comp.issuedQty || 0) - Number(comp.returnedQty || 0),
       );
       if (line.quantity > returnable) {
@@ -1632,7 +1780,7 @@ async function issueMaterialUnlocked({
         );
       }
     } else {
-      const outstanding = round2(
+      const outstanding = q6(
         Number(comp.requiredQty || 0) -
           Number(comp.issuedQty || 0) +
           Number(comp.returnedQty || 0),
@@ -1643,7 +1791,7 @@ async function issueMaterialUnlocked({
           { itemId: line.item, requested: line.quantity, outstanding },
         );
       }
-      const demand = round2((demandByItem.get(line.item) || 0) + line.quantity);
+      const demand = q6((demandByItem.get(line.item) || 0) + line.quantity);
       demandByItem.set(line.item, demand);
       const stock = await availableQty(line.item, store);
       if (demand > stock.free) {
@@ -1660,6 +1808,34 @@ async function issueMaterialUnlocked({
   }
 
   const result = await withTransaction(async (session) => {
+    /*
+     * The work order is read again inside the transaction, on every attempt.
+     *
+     * A transaction that hits a write conflict on a stock balance (another
+     * work order issuing the same item at the same moment) is retried from
+     * the top. The counts used to be added to the work order read before the
+     * transaction, so the lines already counted in the failed attempt were
+     * counted again in the retry: the store moved 75 kg and the work order
+     * recorded 110. Starting each attempt from the stored figures makes the
+     * retry count each line exactly once.
+     */
+    const live = session ? await WorkOrder.findById(wo._id).session(session) : wo;
+    if (!live) throw notFound("Work order not found");
+    const liveComponentOf = (line) =>
+      (line.component && live.components.find((c) => String(c._id) === line.component)) ||
+      live.components.find((c) => String(asId(c.item)) === line.item);
+    /* The same limits, against the figures this attempt will write. */
+    for (const line of requested) {
+      const comp = liveComponentOf(line);
+      if (!comp) throw badRequest("One of the lines is not a component of this work order.");
+      if (isReturn && line.quantity > q6(Number(comp.issuedQty || 0) - Number(comp.returnedQty || 0))) {
+        throw conflict(`Only ${q6(Number(comp.issuedQty || 0) - Number(comp.returnedQty || 0))} of that component was issued and not yet returned.`);
+      }
+      if (!isReturn && !overrideReason && line.quantity > q6(Number(comp.requiredQty || 0) - Number(comp.issuedQty || 0) + Number(comp.returnedQty || 0))) {
+        throw conflict(`Issuing ${line.quantity} exceeds what the BOM still asks for. Record a reason to proceed.`);
+      }
+    }
+
     const [issue] = await MaterialIssue.create(
       [
         {
@@ -1670,6 +1846,8 @@ async function issueMaterialUnlocked({
           warehouse: store,
           lines: requested.map((l) => ({
             item: l.item,
+            component: l.component || liveComponentOf(l)?._id,
+            uom: unitOf.get(l.item)?.uom?._id,
             quantity: l.quantity,
             batchNo: l.batchNo,
             remarks: l.remarks,
@@ -1734,7 +1912,7 @@ async function issueMaterialUnlocked({
            store and the work order can see them, not only the ledger. */
         const used = (out.entries || []).map((e) => ({
           batchNo: e.batchNo || "",
-          quantity: round2(e.quantity),
+          quantity: q6(e.quantity),
           unitCost: e.unitCost || 0,
         }));
         issue.lines[lineIndex].batchesUsed = used;
@@ -1744,7 +1922,7 @@ async function issueMaterialUnlocked({
 
       cost = round2(cost + lineValue * (isReturn ? -1 : 1));
 
-      const comp = componentOf(line);
+      const comp = liveComponentOf(line);
       if (!comp) continue;
       if (isReturn)
         /* `issuedQty` is the running total of what has ever gone out and stays
@@ -1752,20 +1930,20 @@ async function issueMaterialUnlocked({
            and the material check subtracts one from the other. That is what
            lets a return clear an over-issue instead of leaving it flagged
            forever. */
-        comp.returnedQty = round2(
+        comp.returnedQty = q6(
           Number(comp.returnedQty || 0) + line.quantity,
         );
       else {
-        comp.issuedQty = round2(Number(comp.issuedQty || 0) + line.quantity);
-        comp.consumedQty = round2(
+        comp.issuedQty = q6(Number(comp.issuedQty || 0) + line.quantity);
+        comp.consumedQty = q6(
           Number(comp.consumedQty || 0) + line.quantity,
         );
       }
     }
 
-    wo.materialCost = round2(Number(wo.materialCost || 0) + cost);
-    wo.totalCost = round2(
-      Number(wo.materialCost || 0) + Number(wo.operationCost || 0),
+    live.materialCost = round2(Number(live.materialCost || 0) + cost);
+    live.totalCost = round2(
+      Number(live.materialCost || 0) + Number(live.operationCost || 0),
     );
     /*
      * Where the work order goes once material has moved.
@@ -1780,24 +1958,24 @@ async function issueMaterialUnlocked({
      * and come back would still have read as fully issued.
      */
     const netOf = (c) =>
-      round2(Number(c.issuedQty || 0) - Number(c.returnedQty || 0));
-    const fullyIssued = wo.components.every(
+      q6(Number(c.issuedQty || 0) - Number(c.returnedQty || 0));
+    const fullyIssued = live.components.every(
       (c) => netOf(c) >= Number(c.requiredQty || 0),
     );
-    const partlyIssued = wo.components.some((c) => netOf(c) > 0);
+    const partlyIssued = live.components.some((c) => netOf(c) > 0);
 
     if (fullyIssued) {
-      wo.materialStatus = "ISSUED";
+      live.materialStatus = "ISSUED";
       /* Straight to the floor. Material in hand is the only thing production
          was waiting on, and a separate "now start it" click is a step nobody
          performs — the work order simply sits. */
       if (
         ["MATERIAL_CHECK", "MATERIAL_SHORTAGE", "MATERIAL_READY"].includes(
-          wo.productionStage,
+          live.productionStage,
         )
       ) {
-        moveStage(wo, "IN_PRODUCTION", actor, "All BOM material issued");
-        if (!wo.actualStart) wo.actualStart = new Date();
+        moveStage(live, "IN_PRODUCTION", actor, "All BOM material issued");
+        if (!live.actualStart) live.actualStart = new Date();
       }
     }
     /*
@@ -1810,7 +1988,7 @@ async function issueMaterialUnlocked({
      * it from there directly, where it cannot go stale.
      */
     void partlyIssued;
-    await wo.save({ session });
+    await live.save({ session });
     /* The batches FIFO drew from, written back onto the issue document. */
     await issue.save(session ? { session } : {});
 
@@ -1829,8 +2007,20 @@ async function issueMaterialUnlocked({
       session,
     );
 
-    return { materialIssue: issue, lines: requested.length };
+    return {
+      materialIssue: issue,
+      lines: requested.length,
+      owedLines: live.components.filter((c) => netOf(c) < Number(c.requiredQty || 0)).length,
+      fullyIssued,
+    };
   });
+
+  /* Production hears that material is on its way to the floor (in-app). */
+  notifyAsync(
+    "WorkOrder.materialIssued",
+    { _id: wo._id, number: wo.number, issueNumber: result.materialIssue.number, direction, lines: result.lines, owedLines: result.owedLines, fullyIssued: result.fullyIssued },
+    { actor, moduleLabel: "Store" },
+  );
 
   return { ...result, workOrder: await getWorkOrder(wo._id) };
 }
