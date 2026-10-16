@@ -214,12 +214,38 @@ export async function unlinkOrderReceipts({ order, actor = null, session = null 
   return rows.length;
 }
 
-/** The proforma raised from the quotation shows what is in the books against it. */
-async function syncProformaAdvance(root) {
-  if (!root) return;
-  const posted = await M('CustomerReceipt').find({ rootQuotation: root, status: 'POSTED' }).select('amount').lean();
-  const total = r2(posted.reduce((t, x) => t + Number(x.amount || 0), 0));
-  await M('ProformaInvoice').updateMany({ $or: [{ rootQuotation: root }, { quotation: root }], status: { $ne: 'CANCELLED' } }, { $set: { advanceBooked: total } }).catch(() => {});
+/** The PI a receipt belongs to: the one named, else the live PI of the quotation's accepted revision. */
+async function proformaLink(pi, chain) {
+  let doc = pi;
+  if (!doc && chain) {
+    doc = await M('ProformaInvoice').findOne({ $or: [{ quotation: chain.quote._id }, { rootQuotation: chain.root }], status: { $ne: 'CANCELLED' }, deletedAt: null })
+      .select('number').sort({ createdAt: -1 }).lean();
+  }
+  return doc ? { proformaInvoice: doc._id, proformaNumber: doc.number } : {};
+}
+
+/**
+ * The PIs of a quotation (or one PI raised without a quotation) show what is in the books
+ * against them — advanceBooked — and move between sent / partly paid / paid with it, until
+ * the order is punched (CONVERTED keeps its status; the money still shows).
+ */
+async function syncProformaAdvance(root, proformaId = null) {
+  if (!root && !proformaId) return;
+  const receipts = await M('CustomerReceipt').find(root ? { rootQuotation: root, status: 'POSTED' } : { proformaInvoice: proformaId, status: 'POSTED' }).select('amount').lean();
+  const total = r2(receipts.reduce((t, x) => t + Number(x.amount || 0), 0));
+  const pis = await M('ProformaInvoice').find(root ? { $or: [{ rootQuotation: root }, { quotation: root }], status: { $ne: 'CANCELLED' } } : { _id: proformaId })
+    .select('status grandTotal sentAt').lean();
+  for (const pi of pis) {
+    let status = pi.status;
+    if (!['CONVERTED', 'CANCELLED', 'EXPIRED'].includes(pi.status)) {
+      if (total >= Number(pi.grandTotal || 0) - 0.5 && total > 0) status = 'PAID';
+      else if (total > 0.004) status = 'PARTIALLY_PAID';
+      else if (['PAID', 'PARTIALLY_PAID'].includes(pi.status)) status = pi.sentAt ? 'SENT' : 'DRAFT';
+    }
+    const set = { advanceBooked: total, ...(status !== pi.status ? { status } : {}) };
+    const push = status !== pi.status ? { $push: { statusHistory: { from: pi.status, to: status, at: new Date(), reason: `Received ₹${total.toLocaleString('en-IN')} (posted receipts)` } } } : {};
+    await M('ProformaInvoice').updateOne({ _id: pi._id }, { $set: set, ...push }).catch(() => {});
+  }
 }
 
 async function receiptTimeline({ r, action, title, amount, actor }) {
@@ -303,6 +329,16 @@ async function orderFor(soId, customerId) {
 export async function createReceipt({ body = {}, actor, post = false }) {
   let so = null;
   let chain = null;
+  /* Paid against a proforma invoice: its quotation (or, for a PI raised without one, its customer). */
+  let pi = null;
+  if (body.proformaInvoice) {
+    if (!mongoose.isValidObjectId(String(body.proformaInvoice))) throw E(400, 'That proforma invoice is not valid.', 'PROFORMA');
+    pi = await M('ProformaInvoice').findById(body.proformaInvoice).select('number status customer quotation rootQuotation salesOrder').lean();
+    if (!pi) throw E(404, 'Proforma invoice not found.', 'PROFORMA');
+    if (pi.status === 'CANCELLED') throw E(409, `${pi.number} is cancelled — no payment can be recorded against it.`, 'PROFORMA');
+    if (pi.quotation) body = { ...body, quotation: pi.quotation };
+    else body = { ...body, customer: pi.customer, salesOrder: body.salesOrder || pi.salesOrder || undefined };
+  }
   /* An order punched from a quotation takes its money through that quotation. */
   if (!body.quotation && body.salesOrder && mongoose.isValidObjectId(String(body.salesOrder))) {
     const o = await M('SalesOrder').findById(body.salesOrder).select('quotation rootQuotation').lean();
@@ -342,6 +378,8 @@ export async function createReceipt({ body = {}, actor, post = false }) {
       quotation: chain.quote._id, quotationNumber: chain.quote.number, rootQuotation: chain.root,
       ...(chain.quote.lead ? { lead: chain.quote.lead, leadNumber: chain.lead?.number } : {}),
     } : {}),
+    /* Every receipt of a quotation that has a PI is that PI's money too. */
+    ...(await proformaLink(pi, chain)),
     purpose: so || chain ? (s.onAccount > 0 ? 'ADVANCE' : 'AGAINST_INVOICE') : (s.allocated > 0 ? 'AGAINST_INVOICE' : 'ON_ACCOUNT'),
   };
   const against = chain ? ` against ${chainLabel(chain)}` : so ? ` against ${so.number}` : '';
@@ -472,8 +510,10 @@ async function afterPost({ receipt: r, bank, receivable, advance, settled }, act
     for (const inv of invs) await applyAdvances({ invoiceId: inv._id, actor });
   }
   if (r.rootQuotation) {
-    await receiptTimeline({ r: { ...r, ...fresh }, action: 'RECEIPT_POSTED', title: `${inr(r.amount)} received against ${r.quotationNumber}`, amount: r.amount, actor });
+    await receiptTimeline({ r: { ...r, ...fresh }, action: 'RECEIPT_POSTED', title: `${inr(r.amount)} received against ${r.proformaNumber ? `${r.proformaNumber} (${r.quotationNumber})` : r.quotationNumber}`, amount: r.amount, actor });
     await syncProformaAdvance(r.rootQuotation);
+  } else if (r.proformaInvoice) {
+    await syncProformaAdvance(null, r.proformaInvoice);
   }
 }
 
@@ -526,6 +566,8 @@ export async function cancelReceipt({ id, reason, actor }) {
   if (r.rootQuotation) {
     await receiptTimeline({ r, action: r.status === 'POSTED' ? 'RECEIPT_REVERSED' : 'RECEIPT_CANCELLED', title: `${r.number} (${inr(r.amount)}) ${r.status === 'POSTED' ? 'reversed' : 'cancelled'}: ${why}`, amount: r.amount, actor });
     await syncProformaAdvance(r.rootQuotation);
+  } else if (r.proformaInvoice) {
+    await syncProformaAdvance(null, r.proformaInvoice);
   }
   return getReceipt(r._id);
 }
@@ -691,14 +733,14 @@ export async function quotationPosition(quotationId) {
   const chain = await acceptedQuotation(quotationId);
   const { quote, order, lead } = chain;
   const receipts = await M('CustomerReceipt').find(chainFilter(chain))
-    .select('number date mode referenceNo amount status allocations purpose salesOrderNumber quotationNumber journalEntry cancelReason postedAt createdAt')
+    .select('number date mode referenceNo amount status allocations purpose salesOrderNumber quotationNumber proformaNumber journalEntry cancelReason postedAt createdAt')
     .populate('journalEntry', 'number').populate('allocations.adjustmentJournal', 'number').sort({ date: 1, number: 1 }).lean();
   const invoices = order
     ? await M('SalesInvoice').find({ salesOrder: order._id, status: { $nin: ['CANCELLED', 'VOID', 'DRAFT'] } }).select('number date dueDate status grandTotal amountPaid outstanding').sort({ date: 1 }).lean()
     : [];
   const [customer, proforma] = await Promise.all([
     M('Customer').findById(quote.customer).select('name gstin').lean(),
-    quote.proformaInvoice ? M('ProformaInvoice').findById(quote.proformaInvoice).select('number status advanceAmount advancePercent').lean() : null,
+    M('ProformaInvoice').findOne({ $or: [{ quotation: quote._id }, ...(quote.proformaInvoice ? [{ _id: quote.proformaInvoice }] : [])], status: { $ne: 'CANCELLED' } }).select('number status advanceAmount advancePercent grandTotal').sort({ createdAt: -1 }).lean(),
   ]);
   const money = quotationMoney({ quotationValue: quote.grandTotal, orderValue: order ? order.grandTotal : null, receipts, invoices });
   const invNo = new Map(invoices.map((i) => [S(i._id), i.number]));
@@ -709,12 +751,12 @@ export async function quotationPosition(quotationId) {
     customer: customer ? { _id: customer._id, name: customer.name, gstin: customer.gstin || null } : null,
     quotation: { _id: quote._id, number: quote.number, revisionNo: quote.revisionNo || 0, status: quote.status, decisionAt: quote.decisionAt || null, value: r2(quote.grandTotal || 0) },
     salesOrder: order ? { _id: order._id, number: order.number, status: order.status, value: r2(order.grandTotal || 0) } : null,
-    proforma: proforma ? { _id: proforma._id, number: proforma.number, status: proforma.status, advanceAmount: r2(proforma.advanceAmount || 0), advancePercent: proforma.advancePercent || 0 } : null,
+    proforma: proforma ? { _id: proforma._id, number: proforma.number, status: proforma.status, total: r2(proforma.grandTotal || 0), advanceAmount: r2(proforma.advanceAmount || 0), advancePercent: proforma.advancePercent || 0 } : null,
     ...money,
     advanceDue: proforma && proforma.advanceAmount > 0 ? r2(Math.max(0, proforma.advanceAmount - money.received)) : null,
     receipts: receipts.map((rc) => ({
       _id: rc._id, number: rc.number, date: rc.date, mode: rc.mode, referenceNo: rc.referenceNo || null, amount: r2(rc.amount), status: rc.status,
-      purpose: rc.purpose, salesOrderNumber: rc.salesOrderNumber || null, journal: rc.journalEntry?.number || null, cancelReason: rc.cancelReason || null,
+      purpose: rc.purpose, salesOrderNumber: rc.salesOrderNumber || null, proformaNumber: rc.proformaNumber || null, journal: rc.journalEntry?.number || null, cancelReason: rc.cancelReason || null,
       unadjusted: rc.status === 'POSTED' ? r2(Number(rc.amount || 0) - liveAllocated(rc)) : 0,
       adjustments: (rc.allocations || []).filter((a) => a.appliedAt).map((a) => ({
         invoice: invNo.get(S(a.invoice)) || null, amount: r2(a.amount), auto: Boolean(a.auto), at: a.appliedAt, reversed: Boolean(a.reversedAt), journal: a.adjustmentJournal?.number || null,
@@ -730,6 +772,76 @@ export async function quotationPosition(quotationId) {
       };
     }),
   };
+}
+
+/**
+ * Money on one proforma invoice: what it asks for (total, advance), what is received against
+ * it, what is waiting for Finance, and what is left to collect. A PI raised from a quotation
+ * carries the quotation's whole money position (all its receipts, the order, the invoices) —
+ * the same money, seen from the PI; a PI raised without a quotation counts the receipts made
+ * against it.
+ */
+export async function proformaPosition(proformaId) {
+  if (!mongoose.isValidObjectId(String(proformaId || ''))) throw E(404, 'Proforma invoice not found.', 'NOT_FOUND');
+  const pi = await M('ProformaInvoice').findById(proformaId).select('number status grandTotal advanceAmount advancePercent customer quotation salesOrder').lean();
+  if (!pi) throw E(404, 'Proforma invoice not found.', 'NOT_FOUND');
+  const head = { _id: pi._id, number: pi.number, status: pi.status, total: r2(pi.grandTotal || 0), advanceAmount: r2(pi.advanceAmount || 0), advancePercent: pi.advancePercent || 0 };
+  let money;
+  if (pi.quotation) {
+    try {
+      money = await quotationPosition(pi.quotation);
+    } catch (e) {
+      if (e.code !== 'NOT_ACCEPTED') throw e;
+      money = null;
+    }
+  }
+  if (!money) {
+    const receipts = await M('CustomerReceipt').find({ proformaInvoice: pi._id })
+      .select('number date mode referenceNo amount status allocations purpose salesOrderNumber quotationNumber proformaNumber journalEntry cancelReason').populate('journalEntry', 'number').sort({ date: 1 }).lean();
+    const m = quotationMoney({ quotationValue: pi.grandTotal, receipts });
+    money = {
+      ...m, quotation: null, salesOrder: null, invoices: [], lead: null,
+      receipts: receipts.map((rc) => ({ _id: rc._id, number: rc.number, date: rc.date, mode: rc.mode, referenceNo: rc.referenceNo || null, amount: r2(rc.amount), status: rc.status, proformaNumber: rc.proformaNumber || null, journal: rc.journalEntry?.number || null, cancelReason: rc.cancelReason || null, unadjusted: rc.status === 'POSTED' ? r2(Number(rc.amount || 0) - liveAllocated(rc)) : 0, adjustments: [] })),
+    };
+  }
+  return {
+    ...money,
+    proforma: head,
+    toCollect: r2(Math.max(0, head.total - money.received)),
+    advanceDue: head.advanceAmount > 0 ? r2(Math.max(0, head.advanceAmount - money.received)) : null,
+    recordable: money.recordable ?? r2(Math.max(0, head.total - money.received - (money.awaitingFinance || 0))),
+  };
+}
+
+/** Proforma invoices still waiting for money — Finance's queue on Receipts & advances. */
+export async function proformasDue({ q } = {}) {
+  const filter = { status: { $nin: ['CANCELLED', 'EXPIRED', 'PAID'] }, deletedAt: null };
+  if (q) {
+    const rx = new RegExp(String(q).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const named = await M('Customer').find({ name: rx }).select('_id').limit(50).lean();
+    filter.$or = [{ number: rx }, { customer: { $in: named.map((c) => c._id) } }];
+  }
+  const pis = await M('ProformaInvoice').find(filter).select('number date status grandTotal advanceAmount advancePercent customer quotation rootQuotation salesOrder sentAt')
+    .populate('customer', 'name').populate('quotation', 'number').sort({ date: -1 }).limit(60).lean();
+  const roots = pis.map((p) => p.rootQuotation || p.quotation?._id).filter(Boolean);
+  const rows = await M('CustomerReceipt').find({ $or: [{ rootQuotation: { $in: roots } }, { proformaInvoice: { $in: pis.map((p) => p._id) } }], status: { $in: ['DRAFT', 'POSTED'] } })
+    .select('amount status rootQuotation proformaInvoice').lean();
+  const out = [];
+  for (const p of pis) {
+    const root = S(p.rootQuotation || p.quotation?._id || '');
+    const mine = rows.filter((x) => (root && S(x.rootQuotation) === root) || (!root && S(x.proformaInvoice) === S(p._id)));
+    const received = r2(mine.filter((x) => x.status === 'POSTED').reduce((t, x) => t + Number(x.amount || 0), 0));
+    const awaiting = r2(mine.filter((x) => x.status === 'DRAFT').reduce((t, x) => t + Number(x.amount || 0), 0));
+    const toCollect = r2(Math.max(0, Number(p.grandTotal || 0) - received));
+    if (toCollect <= 0.5) continue;
+    out.push({
+      _id: p._id, number: p.number, date: p.date, status: p.status, sent: Boolean(p.sentAt), customer: p.customer,
+      quotation: p.quotation ? { _id: p.quotation._id, number: p.quotation.number } : null, hasOrder: Boolean(p.salesOrder),
+      total: r2(p.grandTotal || 0), advanceAmount: r2(p.advanceAmount || 0), advancePercent: p.advancePercent || 0,
+      received, awaitingFinance: awaiting, toCollect, advanceDue: p.advanceAmount > 0 ? r2(Math.max(0, p.advanceAmount - received)) : null,
+    });
+  }
+  return out;
 }
 
 /** Accepted quotations Finance can record money against (latest accepted revision per chain), with what is left on each. */
@@ -775,4 +887,5 @@ export async function ordersForReceipt({ customer, q } = {}) {
 export default {
   applyAdvances, orderPayments, ordersForReceipt, moneyAccounts, openInvoices, settle, createReceipt, updateReceipt, getReceipt, postReceipt, cancelReceipt,
   quotationPosition, quotationsForReceipt, acceptedQuotation, linkQuotationReceipts, unlinkOrderReceipts, quotationMoney, receiptJournalLines,
+  proformaPosition, proformasDue,
 };

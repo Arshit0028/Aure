@@ -133,6 +133,7 @@ const HrJoining = lazyPage(() => import("./pages/hr/HrJoining.jsx"));
 const RecordVisibility = lazyPage(() => import("./pages/admin/RecordVisibility.jsx"));
 const DivisionAccess = lazyPage(() => import("./pages/admin/DivisionAccess.jsx"));
 const ReceiptForm = lazyPage(() => import("./pages/finance/ReceiptForm.jsx"));
+const ReceiptsRegister = lazyPage(() => import("./pages/finance/ReceiptsRegister.jsx"));
 const CostAnalysis = lazyPage(() => import("./pages/costing/CostAnalysis.jsx"));
 const GateShell = lazyPage(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateShell })));
 const GateToday = lazyPage(() => import("./pages/gate/Gate.jsx").then((m) => ({ default: m.GateToday })));
@@ -431,7 +432,7 @@ function AppRoutes() {
               <Route path="sales/customers" element={resource("customers")} />
               {/* Invoices moved to Finance; old links land there. */}
               <Route path="sales/invoices" element={<Navigate to="/accounts/sales-invoices" replace />} />
-              <Route path="sales/receipts" element={resource("receipts")} />
+              <Route path="sales/receipts" element={<ReceiptsRegister />} />
               <Route path="sales/receipts/new" element={<ReceiptForm />} />
               <Route path="costing/analysis" element={<CostAnalysis />} />
               <Route path="sales/receipts/:id" element={<ReceiptForm />} />
@@ -623,7 +624,7 @@ function AppRoutes() {
               <Route path="accounts/expenses" element={resource("expenses")} />
               <Route path="accounts/wo-billing" element={<Navigate to="/accounts/sales-invoices" replace />} />
               <Route path="accounts/sales-invoices" element={<SalesInvoices />} />
-              <Route path="accounts/receipts" element={resource("receipts")} />
+              <Route path="accounts/receipts" element={<ReceiptsRegister />} />
               <Route path="accounts/reports" element={<FinancialReports />} />
               <Route
                 path="accounts/receivable-aging"

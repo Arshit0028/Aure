@@ -188,6 +188,9 @@ export const CustomerReceipt = model('CustomerReceipt', makeSchema({
   rootQuotation: { type: Schema.Types.ObjectId, ref: 'Quotation', index: true },
   lead: { type: Schema.Types.ObjectId, ref: 'Lead', index: true },
   leadNumber: String,
+  /* The proforma invoice (PI) the customer paid against, when there is one. */
+  proformaInvoice: { type: Schema.Types.ObjectId, ref: 'ProformaInvoice', index: true },
+  proformaNumber: String,
   /* Where the part not set against an invoice was credited when posted (2600 Advances from
      customers). Absent on receipts posted before quotation-first receipts: those credited 1200. */
   advanceAccount: { type: Schema.Types.ObjectId, ref: 'Account' },

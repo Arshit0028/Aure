@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
-import { Link, useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { proformaApi } from '../../api/salesApi.js';
-import { useAuth } from '../../context/AuthContext.jsx';
+import ProformaPayments from '../../components/sales/ProformaPayments.jsx';
 import {
   StatusChip, Can, useCan, money, day, dayTime, Skeleton, ErrorNote, ReasonDialog
 } from '../../components/sales/primitives.jsx';
@@ -10,11 +10,11 @@ export default function ProformaDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const can = useCan();
-  const { can: canAny } = useAuth();
   const [state, setState] = useState({ loading: true });
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [flash, setFlash] = useState(null);
+  const location = useLocation();
+  const [flash, setFlash] = useState(location.state?.flash || null);
 
   const load = async () => {
     try {
@@ -45,13 +45,6 @@ export default function ProformaDetail() {
     }
   };
 
-  /* What is in the books: receipts Finance posted against the quotation this proforma came from. */
-  const booked = Number(p.advanceBooked || 0);
-  const outstanding = Number(p.advanceAmount || p.grandTotal || 0) - booked;
-  const receiptTo = p.quotation
-    ? `/sales/receipts/new?quotation=${p.quotation._id || p.quotation}&back=${encodeURIComponent(`/sales/proforma/${id}`)}`
-    : `/sales/receipts/new?back=${encodeURIComponent(`/sales/proforma/${id}`)}`;
-
   return (
     <div className="page s-quote">
       <header className="s-quote__head">
@@ -71,13 +64,8 @@ export default function ProformaDetail() {
         </div>
         <div className="s-quote__total">
           <div className="s-quote__amount num">{money(p.grandTotal, p.currency)}</div>
-          {p.advanceAmount > 0 && (
-            <div className="s-muted">
-              Advance received {money(booked)} of {money(p.advanceAmount)}
-              {outstanding > 0 && ` · ${money(outstanding)} outstanding`}
-              {Number(p.advanceReceived || 0) > 0 && <div>{money(p.advanceReceived)} was noted on this proforma earlier — it is not in the books unless Finance recorded it.</div>}
-            </div>
-          )}
+          {p.advanceAmount > 0 && <div className="s-muted">Advance asked {money(p.advanceAmount)} ({p.advancePercent}%)</div>}
+          {Number(p.advanceReceived || 0) > 0 && <div className="s-muted">{money(p.advanceReceived)} was noted on this PI earlier — it is not in the books unless Finance recorded it.</div>}
         </div>
       </header>
 
@@ -92,10 +80,7 @@ export default function ProformaDetail() {
             {p.sentAt ? 'Resend' : 'Email to customer'}
           </button>
         )}
-        {/* Money is recorded against the accepted quotation (in the books), not noted here. */}
-        {!['CANCELLED', 'DRAFT'].includes(p.status) && canAny('accounts.create', 'sales.create') && (
-          <Link className="btn btn--ghost" to={receiptTo}>Record receipt</Link>
-        )}
+
         {!p.salesOrder && ['SENT', 'PAID', 'PARTIALLY_PAID', 'DRAFT'].includes(p.status) && can('sales.order.punch') && (
           <button className="btn btn--success" disabled={busy}
             onClick={() => act(async () => {
@@ -112,6 +97,10 @@ export default function ProformaDetail() {
           )}
         </Can>
       </div>
+
+      {/* Payments the customer makes against this PI: kept as receipts against its quotation,
+          carried to the order and adjusted on the final invoice. */}
+      <ProformaPayments proformaId={id} onChanged={load} />
 
       <div className="s-quote__grid">
         <div>
@@ -198,47 +187,10 @@ export default function ProformaDetail() {
         onConfirm={(reason) => act(() => proformaApi.cancel(id, reason), 'Cancelled.')}
       />
 
-      {dialog?.type === 'payment' && (
-        <PaymentDialog proforma={p} busy={busy} onClose={() => setDialog(null)}
-          onSubmit={(body) => act(() => proformaApi.payment(id, body), 'Payment recorded.')} />
-      )}
       {dialog?.type === 'send' && (
         <SendPiDialog proforma={p} busy={busy} onClose={() => setDialog(null)}
           onSubmit={(body) => act(() => proformaApi.send(id, body), 'Sent.')} />
       )}
-    </div>
-  );
-}
-
-function PaymentDialog({ proforma, busy, onClose, onSubmit }) {
-  const due = Number(proforma.advanceAmount || proforma.grandTotal) - Number(proforma.advanceReceived || 0);
-  const [amount, setAmount] = useState(due > 0 ? due : '');
-  const [reference, setReference] = useState('');
-  const [paidAt, setPaidAt] = useState(new Date().toISOString().slice(0, 10));
-
-  return (
-    <div className="s-modal__backdrop" onClick={onClose}>
-      <div className="s-modal" onClick={(e) => e.stopPropagation()}>
-        <h3 className="s-modal__title">Record a receipt against {proforma.number}</h3>
-        <form onSubmit={(e) => { e.preventDefault(); onSubmit({ amount: Number(amount), reference, paidAt }); }}>
-          <label className="s-field">
-            <span>Amount received</span>
-            <input type="number" step="any" value={amount} onChange={(e) => setAmount(e.target.value)} required autoFocus />
-          </label>
-          <label className="s-field">
-            <span>Reference</span>
-            <input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="UTR or cheque number" />
-          </label>
-          <label className="s-field">
-            <span>Received on</span>
-            <input type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} />
-          </label>
-          <div className="s-modal__actions">
-            <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn--primary" disabled={busy}>{busy ? 'Saving…' : 'Record'}</button>
-          </div>
-        </form>
-      </div>
     </div>
   );
 }

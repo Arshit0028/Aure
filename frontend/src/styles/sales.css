@@ -665,3 +665,7 @@
 .s-pay__scroll { overflow-x: auto; }
 .s-pay__gone td { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(100, 116, 139, .5); }
 .s-pay__gone td:last-child { text-decoration: none; }
+.s-pay__form { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 4px 14px; }
+.s-pay__form .s-field small { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; font-size: 11.5px; }
+.s-pay__bad { color: var(--s-bad); }
+.s-due__row td { vertical-align: middle; }

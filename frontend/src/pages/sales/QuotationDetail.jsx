@@ -176,6 +176,16 @@ export default function QuotationDetail() {
     q.customerDecision === "ACCEPTED" &&
     !liveOrder &&
     can("sales.order.punch");
+  /* Proforma invoice (PI) for the advance: one per revision. Creating it on a quotation not yet
+     accepted records the acceptance too — a PI asks for money against what the customer agreed. */
+  const hasPi = Boolean(q.proformaInvoice);
+  const canCreatePi =
+    !hasPi &&
+    isCurrentRevision &&
+    q.status !== "CANCELLED" &&
+    !liveOrder &&
+    (q.customerDecision === "ACCEPTED" || canRespond) &&
+    can("sales.proforma.create");
   const expired =
     q.validUntil &&
     new Date(q.validUntil) < new Date() &&
@@ -373,6 +383,23 @@ export default function QuotationDetail() {
           >
             Create order
           </button>
+        )}
+
+        {canCreatePi && (
+          <button
+            className="btn btn--primary"
+            onClick={() => setDialog({ type: "pi" })}
+          >
+            Create PI
+          </button>
+        )}
+        {hasPi && (
+          <Link
+            className="btn btn--ghost"
+            to={`/sales/proforma/${q.proformaInvoice._id || q.proformaInvoice}`}
+          >
+            Open PI
+          </Link>
         )}
 
         {canRevise && (
@@ -797,6 +824,28 @@ export default function QuotationDetail() {
         />
       )}
 
+      {dialog?.type === "pi" && (
+        <CreatePiDialog
+          quotation={q}
+          busy={busy}
+          onClose={() => setDialog(null)}
+          onSubmit={(form) =>
+            act(async () => {
+              /* Accepted already: just the PI. Otherwise the acceptance and the PI, in one step. */
+              const res = q.customerDecision === "ACCEPTED"
+                ? await quotationsApi.toProforma(id, { advancePercent: form.advancePercent })
+                : await quotationsApi.respond(id, {
+                  action: "ACCEPTED", channel: form.channel, revisionNo: q.revisionNo ?? 0,
+                  autoProforma: true, advancePercent: form.advancePercent,
+                  poNumber: form.poNumber || undefined, poDate: form.poDate || undefined,
+                  comments: form.comments || undefined,
+                });
+              const piId = res?.meta?.proformaInvoice || res?.data?._id;
+              if (piId) navigate(`/sales/proforma/${piId}`, { state: { flash: { tone: "good", message: "Proforma invoice created. Email it to the customer; record their payments on it." } } });
+            })
+          }
+        />
+      )}
       {dialog?.type === "respond" && (
         <RespondDialog
           quotation={q}
@@ -845,6 +894,61 @@ function SendDialog({ quotation, annexures, busy, onClose, onSend }) {
  * someone here records it. That is why there is one outcome and no reject branch: rejection
  * and revision requests are handled elsewhere in the lead, not on this document.
  * ------------------------------------------------------------------ */
+
+/** Proforma invoice for the advance. On a quotation not yet accepted it records the acceptance too. */
+function CreatePiDialog({ quotation, busy, onClose, onSubmit }) {
+  const accepted = quotation.customerDecision === "ACCEPTED";
+  const [form, setForm] = useState({ advancePercent: "", channel: "INTERNAL", poNumber: "", poDate: "", comments: "" });
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+  const pct = form.advancePercent === "" ? null : Number(form.advancePercent);
+  const bad = pct != null && (!(pct >= 0) || pct > 100);
+  const advance = pct ? Math.round(Number(quotation.grandTotal || 0) * pct) / 100 : 0;
+  return (
+    <div className="s-modal__backdrop" onClick={onClose}>
+      <div className="s-modal s-modal--wide" role="dialog" aria-modal="true" aria-labelledby="pi-title" onClick={(e) => e.stopPropagation()}>
+        <h3 className="s-modal__title" id="pi-title">Create proforma invoice for {quotation.number}</h3>
+        <p className="s-muted">
+          The PI copies this quotation ({money(quotation.grandTotal, quotation.currency)}) and asks for the advance.
+          Email it from the PI page; every payment the customer makes is recorded on the PI and carried to the order
+          and the final invoice.
+        </p>
+        {!accepted && (
+          <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
+            <div>
+              <strong>This also records the customer's acceptance of {quotation.number}</strong>
+              <p>A PI asks for money against what the customer agreed, so the quotation is locked as accepted — any later change becomes a revision.</p>
+            </div>
+          </div>
+        )}
+        <form onSubmit={(e) => { e.preventDefault(); if (!busy && !bad) onSubmit({ ...form, advancePercent: pct ?? undefined }); }}>
+          <div className="s-pay__form">
+            <label className="s-field"><span>Advance %</span>
+              <input inputMode="decimal" value={form.advancePercent} onChange={set("advancePercent")} placeholder="company default" aria-invalid={bad || undefined} autoFocus />
+              <small className={bad ? "s-pay__bad" : "s-muted"}>{bad ? "Between 0 and 100." : advance ? `Advance asked: ${money(advance, quotation.currency)}` : "Blank uses the company default."}</small>
+            </label>
+            {!accepted && (
+              <>
+                <label className="s-field"><span>How did the customer confirm?</span>
+                  <select value={form.channel} onChange={set("channel")}>
+                    <option value="PHONE">Phone call</option>
+                    <option value="EMAIL_REPLY">Email reply</option>
+                    <option value="INTERNAL">Meeting or in person</option>
+                  </select>
+                </label>
+                <label className="s-field"><span>Customer PO no. (optional)</span><input value={form.poNumber} onChange={set("poNumber")} /></label>
+                <label className="s-field"><span>PO date</span><input type="date" value={form.poDate} onChange={set("poDate")} /></label>
+              </>
+            )}
+          </div>
+          <div className="s-modal__actions">
+            <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn btn--primary" disabled={busy || bad}>{busy ? "Creating…" : accepted ? "Create PI" : "Accept and create PI"}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
 
 function RespondDialog({ quotation, busy, onClose, onSubmit }) {
   const [form, setForm] = useState({ channel: "PHONE", autoProforma: false });

@@ -10,6 +10,9 @@ import svc from '../../services/customerReceipts.js';
  *   GET  /open-invoices    posted invoices of a customer with money outstanding
  *   GET  /quotations       accepted quotations to record money against (with what is left)
  *   GET  /quotations/:id/payments   the quotation's money and trail: lead, receipts, order, invoices
+ *   GET  /proforma-due     proforma invoices still waiting for money
+ *   GET  /proforma/:id/payments     one PI: asked for, received, to collect, and the trail
+ *   POST / { proformaInvoice }      a payment against a PI (recorded against its quotation)
  *   GET  /:id              one receipt with its allocations
  *   POST /                 draft; { post: true } saves and posts atomically (accounts.post).
  *                          { quotation } records it against the accepted quotation — the way
@@ -38,6 +41,9 @@ export function installCustomerReceipts(app, { authenticate, requirePermission }
   /* Quotation first: the accepted quotations, and one quotation's money and trail. */
   r.get('/quotations', READ, asyncHandler(async (req, res) => ok(res, await svc.quotationsForReceipt({ q: req.query.q, customer: req.query.customer }))));
   r.get('/quotations/:id/payments', READ, asyncHandler(async (req, res) => ok(res, await svc.quotationPosition(req.params.id))));
+  /* Proforma invoices: what each asks for and what is received against it; those still waiting for money. */
+  r.get('/proforma-due', READ, asyncHandler(async (req, res) => ok(res, await svc.proformasDue({ q: req.query.q }))));
+  r.get('/proforma/:id/payments', READ, asyncHandler(async (req, res) => ok(res, await svc.proformaPosition(req.params.id))));
   r.get('/:id', READ, asyncHandler(async (req, res) => ok(res, await svc.getReceipt(req.params.id))));
   /* Sales records a receipt (an advance against an order, or a payment against an
      invoice) as a draft; Finance checks it against the bank and posts it. */
