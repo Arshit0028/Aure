@@ -1502,3 +1502,102 @@ On the local database, through the real API, with only the shop-floor steps simu
 - **Quotations already sent** keep the copy the customer received; the new look applies to PDFs built from now on.
 
 **Your steps:** none beyond deploying. If uploads still fail on the live site, compare the three `CLOUDINARY_*` values on Render with Cloudinary › Settings › API Keys.
+
+## 30. BOM and work order material issuance (requested)
+
+### What was found first (audit of the existing flow)
+- **An order line could carry only one work order.** Making 3 now and 4 later meant cancelling and re-raising, although the quantity hint already told planners to "open a second work order".
+- **Required quantities were rounded to 2 decimals and ignored units.**
+  - 0.3333 kg became 0.33, so the floor was issued short.
+  - A BOM line in grams for steel stocked in kilos was taken 1:1, so 2500 g became 2500 kg.
+  - The unit master already had a base unit and factor, but nothing used them.
+- **Nothing checked a work order's material against its BOM before release.** A requirement changed directly, or a quantity edited after the BOM was on, went to the store unnoticed.
+- **Activating an approved BOM revision failed** (reproduced). The old version could not be marked superseded (status OBSOLETE was not allowed), so a new revision could never become the standard.
+  - A work order on a superseded revision would also have been refused at release.
+  - A revision with the approver ("pending approval") could still be edited and a second one started beside it.
+- **Two storekeepers issuing at the same moment could double-count** (reproduced).
+  - When their issues touched the same items, the database retried one transaction, and the lines it had already counted were counted again.
+  - Example: the store moved 75 kg and the work order recorded 110 kg, so "remaining" read low and a work order could look fully issued when it was not.
+- **The same material could be requisitioned twice.**
+  - A PR line could be raised for an item that free stock or an open PR already covered.
+  - A PR from a store requisition did not see PRs already raised from the material check for the same work order.
+  - Releasing a sales job raised the full line quantity again on top of work orders production had already opened.
+
+### What changed
+- **Exact scaling** (one calculation used everywhere a work order gets its material: order board, BOM upload, sales job release, "create from BOM", the upload preview):
+  - required = BOM quantity ÷ BOM output × work-order quantity + scrap %, converted to the item's stock unit.
+  - All steps are exact; only the last step rounds, and it rounds **up**, to the stock unit's decimal places (NOS 0, KG 3, MTR/LTR 2).
+  - The amount rounded is kept and shown, e.g. 0.225 L needed becomes 0.23 L, "rounded up by 0.005".
+  - Each work-order line keeps how its figure was reached: BOM line, per unit, scrap, unit factor, rounding.
+- **Units:**
+  - A BOM line converts to the stock unit when both share a base, for example GM (base KG, 0.001) or MM (base MTR, 0.001). Set these in Plant setup › Units of measure, which now has "Base unit" and "How many base units one of this is".
+  - Units that don't share a base are **refused with the line named**, never taken as 1:1.
+  - Typed quantities with more decimals than the unit allows (2.5 NOS, 0.1255 KG) are refused, not rounded.
+- **Split work orders:**
+  - An order line takes as many work orders as needed, up to the line quantity. "+ Work order" offers what is left.
+  - A further work order on a line takes the same approved BOM revision and drawing as the first, and its material is worked out for its own quantity.
+  - Over-planning is refused, including two planners trying at the same moment (one wins, the other is told what is left).
+  - The board shows per line: ordered, on work orders, left to plan, and every work order with its stage.
+- **Reconciliation before release:**
+  - "Move to production" (and the older Release) recomputes every line from the BOM revision the work order is locked to, and refuses on any difference, naming the line, the stored figure and the BOM figure.
+  - "Recalculate from BOM" on the work order fixes a drifted requirement while nothing has been issued. It needs a reason and is written to the audit trail with before → after.
+  - Approved per-order changes (maker–checker, existing) count as the basis instead.
+  - Work orders raised under the old 2-decimal rule are accepted as raised.
+  - Editing a work order's quantity once a BOM is on it is refused; use a split or a new work order.
+- **Revision lock:**
+  - Activating a revision now works: the old one becomes superseded and points at the new one.
+  - Existing work orders stay on their revision, keep reconciling, and are shown as "locked (superseded)".
+  - A revision with the approver can't be edited or duplicated.
+- **Store issue:**
+  - The work order is re-read inside the transaction on every retry, so concurrent issues count each line once.
+  - Each issue line records which BOM line it moved against.
+  - A double-sent issue (same request twice) posts once.
+  - The issue screen has a **Remaining** column and the **Lines issued** count.
+  - Each line expands to show how its requirement was worked out and every issue/return against it.
+  - A banner shows whether the work order reconciles with its BOM, and on which revision.
+- **Shortage → PR:**
+  - PR lines for an item that is not short are refused, because it would be bought twice.
+  - Rounding a real shortfall up (6 m bar for 3.4 m) is still allowed and is noted on the line.
+  - A PR from a store requisition is capped by what the work order is still short overall.
+  - Releasing a sales job opens work orders only for the quantity not already on one.
+- **Order material plan** (new; "Material plan" on each order on the board):
+  - per line, ordered / on work orders / left to plan;
+  - per work order, its locked BOM revision, reconciliation, issue progress and every component (required / issued / remaining / free / on request / short) with the calculation;
+  - per item across the order: stock counted once, so two work orders that are each "covered" by the same free stock show as short together;
+  - other open work orders needing the same item;
+  - warnings for unplanned lines, reconciliation problems, shortages with no PR and locked revisions.
+- **Notifications:**
+  - Production is told when material is issued (in part / in full) or returned.
+  - Purchase and the store are told when a re-check finds a new shortage, not only the first check.
+
+### Checked (local copy of the database)
+- **Unit tests: 161/161** (17 new). They cover exact decimals, scaling, scrap, round-up, unit conversion and refusal, split totals, legacy rule, typed precision, and the duplicate-request guard.
+- **End-to-end through the API: 59/59 checks.** One order with three products (A × 7, B × 3, C × 1):
+  - A split 3 + 4. Over-split, fractional NOS and a third work order were refused. Two simultaneous opens of the same 3 units: one opened, one refused.
+  - Steel 2500 g × 3 + 2% → 7.65 kg; wire 350 mm × 3 → 1.05 m; B written per 2 → steel 1.8 kg; paint 0.225 → 0.23 L.
+  - A BOM line in grams for a product counted in NOS was refused.
+  - A planted mismatch (1.75 kg instead of 1.8) was caught, release was blocked, and recalculation fixed it and logged it.
+  - Partial issues 5 kg + 2.65 kg; over-decimal and over-BOM issues were refused.
+  - PR for exactly 0.13 L, then refused when repeated.
+  - Concurrent issues on two work orders: work-order counts equal stock moved.
+  - Double-sent issue posted once.
+  - v2 activated with v1 superseded; existing work orders still reconcile on v1.
+  - Consolidated plan: steel 19.65 = 7.65 + 10.2 + 1.8; wire short 0.45 together.
+  - Notifications sent.
+- **The two reproductions,** re-run after the fix: activation works; 317 transaction retries, zero mismatches.
+- **Also checked:**
+  - BOM upload (preview converts 1250 g → 1.25 kg; second upload on a fully planned line refused, no stray draft).
+  - Job release (line 5 with 2 already open → one new work order for 3).
+  - Three simultaneous bulk "Raise PRs" → one PR.
+  - The earlier store, requisition, MRO, batch-issue, BOM and cost scripts.
+- **Browser** (desktop and phone): board, order material plan, store issue with drill-down, engineering screen. No page errors, no server errors, no sideways scroll.
+
+### Not changed, and why
+- Over-issue stays allowed with a recorded reason, as before (offcuts).
+- Free stock is not divided between competing work orders. Each work order's own shortage still counts all free stock, as before. The order plan shows when they are short **together** so the store can raise one PR for the difference.
+- The MRP suggestions page is unchanged: it is read-only and no screen raises PRs from it.
+
+**Your steps:**
+1. After deploying, run `npm run check:wo-requirements` on the backend (read-only) to list any open work order that would be held at "Move to production" and why.
+2. Fix each one with "Recalculate from BOM" on the work order (nothing issued yet) or an approved change for that order.
+3. Where BOMs use grams or millimetres, add those units in Plant setup › Units of measure with their base unit and factor.
