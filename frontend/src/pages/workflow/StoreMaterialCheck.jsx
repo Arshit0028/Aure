@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   RefreshCw,
@@ -7,6 +7,9 @@ import {
   PackageCheck,
   PackageMinus,
   PackagePlus,
+  ChevronRight,
+  ChevronDown,
+  Layers,
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { patch } from "../../api/client.js";
@@ -32,6 +35,13 @@ import {
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import { CalcBreakdown, ReconciliationBanner } from "../../components/MaterialCalc.jsx";
+import "../../styles/material-plan.css";
+
+/* Quantities to the ledger's four places — never shortened on screen (0.334 KG is not 0.33). */
+const qn = (v) => fmtNum(v, 4);
+/* One key per opened issue dialog: a retried or double-sent post is answered once (middleware/idempotency.js). */
+const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 /**
  * The store's screen.
@@ -98,6 +108,12 @@ export default function StoreMaterialCheck() {
   const { data: issues, reload: reloadIssues } = useResource(
     `/workflow/work-orders/${id}/material-issues`,
   );
+  /* The requirement against the locked BOM revision — the same check that gates release. */
+  const { data: recon, reload: reloadRecon } = useResource(
+    `/workflow/work-orders/${id}/reconciliation`,
+  );
+  const [openRow, setOpenRow] = useState({});
+  const [issueKey, setIssueKey] = useState(null);
 
   const [issuing, setIssuing] = useState(null); // 'ISSUE' | 'RETURN'
   const [issueQty, setIssueQty] = useState({});
@@ -181,6 +197,7 @@ export default function StoreMaterialCheck() {
       if (qty > 0) prefill[key] = String(qty);
     }
     setIssueQty(prefill);
+    setIssueKey(newKey());
     setIssuing(direction);
   };
 
@@ -225,7 +242,7 @@ export default function StoreMaterialCheck() {
         warehouse,
         direction: issuing,
         overrideReason: override || undefined,
-      });
+      }, issueKey);
 
       /* Remember it on the work order so the next issue does not ask again,
          and the material check reads against the same store. */
@@ -247,8 +264,10 @@ export default function StoreMaterialCheck() {
       setIssuing(null);
       setIssueQty({});
       setOverride("");
+      setIssueKey(null);
       reload();
       reloadIssues();
+      reloadRecon();
     } catch (err) {
       toast.error(err.message || "Could not post the movement");
     } finally {
@@ -304,6 +323,11 @@ export default function StoreMaterialCheck() {
             <Link className="btn btn-ghost" to={`/workflow/work-orders/${id}`}>
               Work order
             </Link>
+            {recon?.salesOrder && (
+              <Link className="btn btn-ghost" to={`/workflow/orders/${recon.salesOrder}/materials`}>
+                <Layers size={14} /> Order plan
+              </Link>
+            )}
             {mayRefresh && (
               <button
                 className="btn btn-ghost"
@@ -344,6 +368,11 @@ export default function StoreMaterialCheck() {
       <div className="grid-kpi" style={{ marginBottom: 14 }}>
         <Kpi label="Components" value={fmtNum(check.summary.components, 0)} />
         <Kpi
+          label="Lines issued"
+          value={`${fmtNum(check.summary.issuedLines || 0, 0)}/${fmtNum(check.summary.components, 0)}`}
+          tone={check.summary.outstandingLines ? undefined : "good"}
+        />
+        <Kpi
           label="Short"
           value={fmtNum(check.summary.shortages, 0)}
           tone={check.summary.shortages ? "bad" : "good"}
@@ -361,6 +390,8 @@ export default function StoreMaterialCheck() {
           }
         />
       </div>
+
+      <ReconciliationBanner recon={recon} workOrderId={id} compact />
 
       {shortages.length > 0 && (
         <div className="banner tone-risk" style={{ marginBottom: 14 }}>
@@ -420,6 +451,7 @@ export default function StoreMaterialCheck() {
                   <th>Component</th>
                   <th className="right">BOM needs</th>
                   <th className="right">Issued</th>
+                  <th className="right">Remaining</th>
                   <th className="right">On hand</th>
                   <th className="right">Reserved</th>
                   <th className="right">Free</th>
@@ -433,12 +465,21 @@ export default function StoreMaterialCheck() {
                   /* Red until the excess comes back. Not an error state — the
                      material went out on purpose — but it stays visible so it
                      is returned rather than quietly absorbed into the job. */
+                  <Fragment key={rowKey(row)}>
                   <tr
-                    key={rowKey(row)}
                     className={row.excessQty > 0 ? "is-over" : undefined}
                   >
                     <td>
-                      <ItemCell item={row.item} />
+                      <button
+                        type="button"
+                        className="mp-toggle"
+                        aria-expanded={Boolean(openRow[rowKey(row)])}
+                        title="How this requirement was worked out, and what has moved against it"
+                        onClick={() => setOpenRow({ ...openRow, [rowKey(row)]: !openRow[rowKey(row)] })}
+                      >
+                        {openRow[rowKey(row)] ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                        <ItemCell item={row.item} />
+                      </button>
                       {row.isCritical && (
                         <span
                           className="s-chip s-chip--sm s-chip--warn"
@@ -463,36 +504,43 @@ export default function StoreMaterialCheck() {
                       </div>
                     </td>
                     <td className="right cell-num">
-                      {fmtNum(row.requiredQty)} {row.uom || ""}
+                      {qn(row.requiredQty)} {row.uom || ""}
                     </td>
                     <td className="right cell-num">
-                      {fmtNum(row.netIssuedQty ?? row.issuedQty)}
+                      {qn(row.netIssuedQty ?? row.issuedQty)}
                       {row.returnedQty > 0 && (
                         <div className="muted" style={{ fontSize: 11.5 }}>
-                          {fmtNum(row.issuedQty)} out, {fmtNum(row.returnedQty)}{" "}
+                          {qn(row.issuedQty)} out, {qn(row.returnedQty)}{" "}
                           back
                         </div>
                       )}
                       {row.excessQty > 0 && (
                         <div className="qty-over">
-                          {fmtNum(row.excessQty)} over the BOM
+                          {qn(row.excessQty)} over the BOM
                         </div>
                       )}
                     </td>
-                    <td className="right cell-num">{fmtNum(row.onHandQty)}</td>
+                    <td className="right cell-num">
+                      {(row.remainingQty ?? row.outstandingQty) > 0 ? (
+                        <span className="mp-remaining">{qn(row.remainingQty ?? row.outstandingQty)}</span>
+                      ) : (
+                        <span className="mp-done">done</span>
+                      )}
+                    </td>
+                    <td className="right cell-num">{qn(row.onHandQty)}</td>
                     <td className="right cell-num muted">
-                      {fmtNum(row.reservedQty)}
+                      {qn(row.reservedQty)}
                     </td>
                     <td className="right cell-num">
-                      <strong>{fmtNum(row.freeQty)}</strong>
+                      <strong>{qn(row.freeQty)}</strong>
                     </td>
                     <td className="right cell-num muted">
-                      {row.onRequestQty ? fmtNum(row.onRequestQty) : "—"}
+                      {row.onRequestQty ? qn(row.onRequestQty) : "—"}
                     </td>
                     <td className="right cell-num">
                       {row.shortageQty > 0 ? (
                         <strong className="tone-risk">
-                          {fmtNum(row.shortageQty)}
+                          {qn(row.shortageQty)}
                         </strong>
                       ) : (
                         <span className="muted">—</span>
@@ -506,6 +554,15 @@ export default function StoreMaterialCheck() {
                       </span>
                     </td>
                   </tr>
+                  {openRow[rowKey(row)] && (
+                    <tr className="mp-sub">
+                      <td colSpan={10}>
+                        <CalcBreakdown calc={row.calc} uom={row.uom} requiredQty={row.requiredQty} />
+                        <ComponentMoves row={row} issues={issues} />
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -823,6 +880,27 @@ export default function StoreMaterialCheck() {
         </Field>
       </Modal>
     </>
+  );
+}
+
+/** Issues and returns that moved against one BOM line (by its component id; older issues by item). */
+function ComponentMoves({ row, issues }) {
+  const moves = [];
+  for (const m of issues || []) {
+    for (const l of m.lines || []) {
+      const sameLine = l.component ? String(l.component) === String(row.componentId) : String(l.item?._id || l.item) === String(row.item._id);
+      if (sameLine) moves.push({ number: m.number, direction: m.direction, quantity: l.quantity, at: m.postedAt, by: m.postedBy?.name });
+    }
+  }
+  if (!moves.length) return <div className="mp-calc__note">Nothing issued against this line yet.</div>;
+  return (
+    <ul className="mp-moves" aria-label="Movements against this line">
+      {moves.map((m, i) => (
+        <li key={i}>
+          <span className="mono">{m.number}</span> · {m.direction === "RETURN" ? "returned" : "issued"} {qn(m.quantity)} {row.uom || ""} · {fmtDate(m.at)}{m.by ? ` · ${m.by}` : ""}
+        </li>
+      ))}
+    </ul>
   );
 }
 

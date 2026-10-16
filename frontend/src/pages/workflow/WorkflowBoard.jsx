@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Check,
   FileSpreadsheet,
+  Layers,
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { openWorkOrder, acceptOrder } from "../../api/workflowApi.js";
@@ -28,6 +29,7 @@ import {
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import "../../styles/material-plan.css";
 
 /**
  * The shared board.
@@ -131,10 +133,18 @@ export default function WorkflowBoard({ tab = "orders" }) {
     "admin.update",
   );
 
+  /* What is left on the line after the work orders already on it (a line can be split:
+     3 now, 4 later). Older API answers carry only `workOrder`; treat those as unsplit. */
+  const lineWos = (line) => line.workOrders || (line.workOrder ? [line.workOrder] : []);
+  const leftOn = (line) =>
+    line.remainingQty != null
+      ? Number(line.remainingQty)
+      : Math.max(0, Number(line.quantity || 0) - lineWos(line).reduce((s, w) => s + Number(w.quantity || 0), 0));
+
   const startWorkOrder = (order, line) => {
     setOpenFor({ order, line });
     setForm({
-      quantity: String(line.quantity ?? ""),
+      quantity: String(leftOn(line) || ""),
       priority: order.priority || "NORMAL",
       requiredBy:
         (
@@ -264,6 +274,13 @@ export default function WorkflowBoard({ tab = "orders" }) {
                         <Check size={13} /> Accept
                       </button>
                     )}
+                    <Link
+                      className="btn btn-sm btn-ghost"
+                      to={`/workflow/orders/${order._id}/materials`}
+                      title="Material required, issued and short across this order's work orders"
+                    >
+                      <Layers size={13} /> Material plan
+                    </Link>
                     <Chip stage={order.stage} />
                     <span className="muted" style={{ fontSize: 12 }}>
                       due {fmtDate(order.deliveryDate || order.promisedDate)}
@@ -278,13 +295,18 @@ export default function WorkflowBoard({ tab = "orders" }) {
                       <tr>
                         <th>Item</th>
                         <th className="right">Ordered</th>
-                        <th>Work order</th>
-                        <th>Stage</th>
+                        <th className="right">On work orders</th>
+                        <th>Work orders</th>
                         <th className="right">Action</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(order.lines || []).map((line) => (
+                      {(order.lines || []).map((line) => {
+                        const wos = lineWos(line);
+                        const left = leftOn(line);
+                        const planned = Math.max(0, Number(line.quantity || 0) - left);
+                        const unit = line.uom?.code || "";
+                        return (
                         <tr key={line._id}>
                           <td>
                             <ItemCell
@@ -293,29 +315,36 @@ export default function WorkflowBoard({ tab = "orders" }) {
                             />
                           </td>
                           <td className="right cell-num">
-                            {fmtNum(line.quantity)} {line.uom?.code || ""}
+                            {fmtNum(line.quantity)} {unit}
                           </td>
-                          <td>
-                            {line.workOrder ? (
-                              <Link
-                                to={`/workflow/work-orders/${line.workOrder._id}`}
-                                className="mono"
-                              >
-                                {line.workOrder.number}
-                              </Link>
-                            ) : (
-                              <span className="muted">—</span>
+                          <td className="right">
+                            <div className="cell-num">
+                              {fmtNum(planned)} <span className="muted">of {fmtNum(line.quantity)}</span>
+                            </div>
+                            <div className="wf-plan" aria-hidden="true">
+                              <span style={{ width: `${Math.min(100, (planned / (Number(line.quantity) || 1)) * 100)}%` }} />
+                            </div>
+                            {left > 0 && wos.length > 0 && (
+                              <div className="muted" style={{ fontSize: 12 }}>{fmtNum(left)} still to plan</div>
                             )}
                           </td>
                           <td>
-                            {line.workOrder ? (
-                              <Chip stage={line.workOrder.productionStage} />
+                            {wos.length ? (
+                              <div className="wf-wos">
+                                {wos.map((w) => (
+                                  <Link key={w._id} to={`/workflow/work-orders/${w._id}`} className="wf-wo">
+                                    <span className="mono">{w.number}</span>
+                                    <span className="muted cell-num">× {fmtNum(w.quantity)}</span>
+                                    <Chip stage={w.productionStage} />
+                                  </Link>
+                                ))}
+                              </div>
                             ) : (
                               <span className="muted">Not started</span>
                             )}
                           </td>
                           <td className="right">
-                            {!line.workOrder && canOpenWo && (
+                            {left > 0 && canOpenWo && (
                               <div
                                 className="row"
                                 style={{ gap: 6, justifyContent: "flex-end" }}
@@ -324,31 +353,38 @@ export default function WorkflowBoard({ tab = "orders" }) {
                                       arriving from sales have no BOM in the
                                       system yet, and building one by hand on
                                       another screen is where people give up. */}
-                                <Link
-                                  className="btn btn-sm btn-signal"
-                                  to={`/workflow/orders/${order._id}/lines/${line._id}/bom`}
-                                >
-                                  <FileSpreadsheet size={13} /> Upload BOM
-                                </Link>
+                                {!wos.length && (
+                                  <Link
+                                    className="btn btn-sm btn-signal"
+                                    to={`/workflow/orders/${order._id}/lines/${line._id}/bom`}
+                                  >
+                                    <FileSpreadsheet size={13} /> Upload BOM
+                                  </Link>
+                                )}
                                 <button
                                   className="btn btn-sm btn-ghost"
                                   onClick={() => startWorkOrder(order, line)}
+                                  title={wos.length ? `Open another work order for the ${fmtNum(left)} still to plan` : "Open a work order for all or part of this line"}
                                 >
-                                  <Plus size={13} /> Work order
+                                  <Plus size={13} /> {wos.length ? `Work order for ${fmtNum(left)} left` : "Work order"}
                                 </button>
                               </div>
                             )}
-                            {line.workOrder && (
+                            {!(left > 0) && wos.length === 1 && (
                               <Link
                                 className="btn btn-sm btn-ghost"
-                                to={`/workflow/work-orders/${line.workOrder._id}`}
+                                to={`/workflow/work-orders/${wos[0]._id}`}
                               >
                                 Open
                               </Link>
                             )}
+                            {!(left > 0) && wos.length > 1 && (
+                              <span className="s-chip s-chip--good">Fully planned</span>
+                            )}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -514,7 +550,7 @@ export default function WorkflowBoard({ tab = "orders" }) {
             </button>
             <button
               className="btn btn-signal"
-              disabled={busy || !(Number(form.quantity) > 0)}
+              disabled={busy || !(Number(form.quantity) > 0) || (openFor && Number(form.quantity) > leftOn(openFor.line))}
               onClick={confirmWorkOrder}
             >
               Open work order
@@ -530,15 +566,29 @@ export default function WorkflowBoard({ tab = "orders" }) {
             </div>
             <Field
               label="Quantity"
-              hint={`The order line is for ${fmtNum(openFor.line.quantity)}. Open a second work order rather than over-declaring one.`}
+              hint={`Ordered ${fmtNum(openFor.line.quantity)} · on work orders ${fmtNum(Number(openFor.line.quantity || 0) - leftOn(openFor.line))} · left ${fmtNum(leftOn(openFor.line))}. Enter part of what is left to split the line — the rest stays open for a later work order.`}
             >
               <TextInput
                 numeric
                 type="number"
+                min="0"
+                max={leftOn(openFor.line)}
                 value={form.quantity}
+                aria-invalid={Number(form.quantity) > leftOn(openFor.line) || undefined}
                 onChange={(e) => setForm({ ...form, quantity: e.target.value })}
               />
             </Field>
+            {Number(form.quantity) > leftOn(openFor.line) && (
+              <div className="s-nudge s-nudge--bad" role="alert" style={{ marginBottom: 12 }}>
+                Only {fmtNum(leftOn(openFor.line))} is left on this line. The work orders on a line never add up to more than was ordered.
+              </div>
+            )}
+            {lineWos(openFor.line).length > 0 && (
+              <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
+                Already on this line: {lineWos(openFor.line).map((w) => `${w.number} (${fmtNum(w.quantity)})`).join(", ")}. The new
+                work order takes the same approved BOM revision and drawing, and its material is worked out for its own quantity.
+              </div>
+            )}
             <Field label="Priority">
               <Select
                 value={form.priority}
@@ -559,8 +609,9 @@ export default function WorkflowBoard({ tab = "orders" }) {
               />
             </Field>
             <p className="hint">
-              The BOM and drawing are attached on the next screen. Nothing
-              reaches the store until both are on the work order.
+              {lineWos(openFor.line).length
+                ? "Nothing reaches the store until the work order is moved to production and its material reconciles with the BOM."
+                : "The BOM and drawing are attached on the next screen. Nothing reaches the store until both are on the work order."}
             </p>
           </>
         )}
