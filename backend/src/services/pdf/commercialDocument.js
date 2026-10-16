@@ -179,6 +179,13 @@ export async function renderCommercialDocument(lh, spec) {
   doc.font(FONT.BOLD).fontSize(9).fillColor('#FFFFFF').text('Grand total', tx + 6, y + 5.5, { width: 100 });
   doc.text(money(spec.grandTotal), tx + 100, y + 5.5, { width: tw - 106, align: 'right' });
   y += 26;
+  /* Optional lines after the total — a proforma's advance payable now, what is received, what is left. */
+  for (const [label, amount, strong] of (spec.afterTotal || []).filter(([, v]) => v != null)) {
+    doc.font(strong ? FONT.BOLD : FONT.REG).fontSize(strong ? 8.6 : 7.8).fillColor(strong ? '#0E2557' : '#3A4250').text(label, tx, y, { width: 130 });
+    doc.text(money(amount), tx + 120, y, { width: tw - 120, align: 'right' });
+    y += strong ? 15 : 13;
+  }
+  if (spec.afterTotal?.length) y += 4;
   doc.font(FONT.REG).fontSize(6.5).fillColor('#8A93A3').text('AMOUNT IN WORDS', x, wordsTop, { width: w - tw - 16 });
   doc.font(FONT.BOLD).fontSize(8).fillColor('#0E2557').text(wordsFor(spec.grandTotal, spec.currency), x, doc.y + 1, { width: w - tw - 16 });
   y = Math.max(y, doc.y + 8);
