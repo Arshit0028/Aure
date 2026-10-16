@@ -1434,13 +1434,22 @@ On the local database, through the real API, with only the shop-floor steps simu
   - no page errors; no sideways scroll at 390 px.
 - **Tests:** backend 204 / 204, including 5 new ones for the journal split and the quotation figures. The frontend build passes.
 
-### Found, not changed (your decision)
-- **A quotation whose order was cancelled is stuck:**
-  - it cannot be punched again ("already been punched into an order");
-  - it cannot be revised ("amend the order instead").
-  - Receipts recorded against it stay with it and can still be reversed.
-  - Proposed: cancelling the order frees the quotation to be punched again, and the receipts then carry to the new order automatically (that part is built).
-  - This changes the sales rules, so it is waiting for your approval.
+### Cancelling an order frees its quotation (approved)
+- **Before:** after an order was cancelled, its quotation could not be punched again, revised or cancelled ("already punched", "amend the order instead"), so money received against it was stuck.
+- **Now, when an order is cancelled:**
+  - its quotation goes back to **accepted** (the customer's decision stands) and its proforma to sent / draft. Both histories note the cancelled order, and the lead's timeline says the quotation is free again;
+  - the quotation's receipts stay with the quotation;
+  - **Create order** punches a new order, and the receipts carry to it automatically;
+  - or **Create revision**: once the customer accepts the revision, the money moves to it, and the order punched from it inherits the receipts.
+- **Quotations stuck by orders cancelled earlier** are freed the first time someone punches, revises or cancels them.
+- **New rule:** a quotation with money recorded against it (draft or posted) cannot be cancelled. Finance reverses or cancels those receipts first, so money never sits on a dead quotation.
+- **Checked on the local database:**
+  - QT/2026/00002, stuck by a cancelled order, was punched again as SO/2026/00003, and its ₹1,500 receipt carried over;
+  - cancelling that order returned the quotation to accepted, with the receipt back on the quotation;
+  - the quotation was revised to Rev-1; cancelling Rev-1 was refused while ₹1,500 was held;
+  - Rev-1 was accepted, then SO/2026/00004 was punched from it, showing advance ₹1,500 and balance ₹2,276;
+  - both ageing tie-outs stayed at 0;
+  - backend 204 / 204; build passes; no page errors.
 
 **Your steps:**
 1. **Before the first receipt on the live system:** Finance › Chart of accounts › **Standard accounts** adds 2600 Advances from customers if it is missing. Until then, posting a quotation receipt is refused and nothing is saved.

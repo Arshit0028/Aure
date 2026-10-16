@@ -155,13 +155,16 @@ export default function QuotationDetail() {
   const isCurrentRevision = Boolean(q.isLatestRevision) && !newerRevision;
   const currentRevisionId = q.supersededBy || newerRevision?._id;
 
-  const dead = ["CANCELLED", "CONVERTED"].includes(q.status);
+  /* An order that was cancelled no longer holds the quotation: it can be punched again or revised
+     (the server frees it on the first such action). */
+  const liveOrder = q.salesOrder && q.salesOrder.status !== "CANCELLED" ? q.salesOrder : null;
+  const dead = q.status === "CANCELLED" || (q.status === "CONVERTED" && Boolean(liveOrder));
 
   const canEdit = editable && !newerRevision && can("sales.quotation.edit");
   const canSend = isCurrentRevision && !dead && can("sales.quotation.send");
   const canRevise =
     isCurrentRevision &&
-    !q.salesOrder &&
+    !liveOrder &&
     !dead &&
     can("sales.quotation.revise");
   const canRespond =
@@ -171,7 +174,7 @@ export default function QuotationDetail() {
     can("sales.quotation.accept");
   const canPunch =
     q.customerDecision === "ACCEPTED" &&
-    !q.salesOrder &&
+    !liveOrder &&
     can("sales.order.punch");
   const expired =
     q.validUntil &&
@@ -243,13 +246,14 @@ export default function QuotationDetail() {
         </div>
       )}
 
-      {q.customerDecision === "ACCEPTED" && !q.salesOrder && (
+      {q.customerDecision === "ACCEPTED" && !liveOrder && (
         <div className="s-nudge s-nudge--good">
           <div>
             <strong>The customer accepted this revision</strong>
             <p>
               Punching the order copies everything across and releases the work
               to production and store.
+              {q.salesOrder && !liveOrder && ` Order ${q.salesOrder.number} was cancelled — a new order can be punched; money received against this quotation carries to it.`}
             </p>
           </div>
           {canPunch && (
@@ -276,7 +280,7 @@ export default function QuotationDetail() {
         </div>
       )}
 
-      {q.salesOrder && (
+      {liveOrder && (
         <div className="s-nudge s-nudge--info">
           <div>
             <strong>Converted to order {q.salesOrder.number}</strong>
@@ -402,7 +406,7 @@ export default function QuotationDetail() {
         </a>
 
         <Can any="sales.quotation.cancel">
-          {!dead && !q.salesOrder && (
+          {!dead && !liveOrder && (
             <button
               className="btn btn--ghost s-actionbar__end"
               onClick={() => setDialog({ type: "cancel" })}
