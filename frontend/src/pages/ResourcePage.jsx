@@ -25,7 +25,7 @@ export default function ResourcePage({ resourceKey }) {
   const [creating, setCreating] = useState(false);
   /* `editable` resources open a row in the same drawer, loaded in full, to view or edit. */
   const [editing, setEditing] = useState(null);
-  const { data, meta, loading, error, reload } = useResource(config.url, query, { live: true });
+  const { data, meta, loading, refreshing, error, reload } = useResource(config.url, query, { live: true });
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();
@@ -103,6 +103,7 @@ export default function ResourcePage({ resourceKey }) {
         rows={data || []}
         meta={meta}
         loading={loading}
+        refreshing={refreshing}
         error={error}
         query={query}
         onQueryChange={setQuery}

@@ -8,8 +8,13 @@ import svc from '../../services/customerReceipts.js';
  *   GET  /                 list (search, status, customer, paging)
  *   GET  /accounts         bank / cash accounts
  *   GET  /open-invoices    posted invoices of a customer with money outstanding
+ *   GET  /quotations       accepted quotations to record money against (with what is left)
+ *   GET  /quotations/:id/payments   the quotation's money and trail: lead, receipts, order, invoices
  *   GET  /:id              one receipt with its allocations
- *   POST /                 draft; { post: true } saves and posts atomically (accounts.post)
+ *   POST /                 draft; { post: true } saves and posts atomically (accounts.post).
+ *                          { quotation } records it against the accepted quotation — the way
+ *                          receipts and advances are recorded; an order from a quotation goes
+ *                          through its quotation too.
  *   PATCH /:id             change a draft                accounts.update
  *   POST /:id/post         post to the ledger            accounts.post
  *   POST /:id/cancel       cancel / reverse with reason  accounts.approve
@@ -21,7 +26,7 @@ export function installCustomerReceipts(app, { authenticate, requirePermission }
   const READ = requirePermission('accounts.read', 'sales.read');
   r.get('/', READ, asyncHandler(async (req, res) => {
     const M = (await import('mongoose')).default.models.CustomerReceipt;
-    const q = parseQuery(req, { searchable: ['number', 'referenceNo'], allowed: ['status', 'customer', 'mode', 'salesOrder', 'purpose'] });
+    const q = parseQuery(req, { searchable: ['number', 'referenceNo', 'quotationNumber'], allowed: ['status', 'customer', 'mode', 'salesOrder', 'purpose', 'quotation', 'rootQuotation'] });
     const out = await paginate(M, q, [{ path: 'customer', select: 'name code' }, { path: 'bankAccount', select: 'code name' }, { path: 'salesOrder', select: 'number' }]);
     ok(res, out.data, out.meta);
   }));
@@ -30,6 +35,9 @@ export function installCustomerReceipts(app, { authenticate, requirePermission }
   /* Advances against an order: the picker, and the order's money position. */
   r.get('/orders', READ, asyncHandler(async (req, res) => ok(res, await svc.ordersForReceipt({ customer: req.query.customer, q: req.query.q }))));
   r.get('/orders/:soId/payments', READ, asyncHandler(async (req, res) => ok(res, await svc.orderPayments(req.params.soId))));
+  /* Quotation first: the accepted quotations, and one quotation's money and trail. */
+  r.get('/quotations', READ, asyncHandler(async (req, res) => ok(res, await svc.quotationsForReceipt({ q: req.query.q, customer: req.query.customer }))));
+  r.get('/quotations/:id/payments', READ, asyncHandler(async (req, res) => ok(res, await svc.quotationPosition(req.params.id))));
   r.get('/:id', READ, asyncHandler(async (req, res) => ok(res, await svc.getReceipt(req.params.id))));
   /* Sales records a receipt (an advance against an order, or a payment against an
      invoice) as a draft; Finance checks it against the bank and posts it. */

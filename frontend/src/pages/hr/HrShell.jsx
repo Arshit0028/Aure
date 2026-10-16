@@ -4,6 +4,8 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useResource } from "../../api/hooks.js";
 import PlantSwitcher, { usePlantAccess, plantLabel } from "../../components/PlantSwitcher.jsx";
 import "../../styles/hr.css";
+import { Suspense } from "react";
+import { PageSwap } from "../../components/motion.jsx";
 
 /**
  * The HR workspace — its own shell, separate from the ERP modules.
@@ -50,7 +52,7 @@ export default function HrShell() {
           <button type="button" className="hr-nav__item hr-signout" onClick={async () => { await signOut?.(); navigate("/login"); }}><LogOut size={16} /> Sign out</button>
         </div>
       </aside>
-      <main className="hr-main"><Outlet /></main>
+      <main className="hr-main"><Suspense fallback={<div className="hr-skel" />}><PageSwap><Outlet /></PageSwap></Suspense></main>
     </div>
   );
 }

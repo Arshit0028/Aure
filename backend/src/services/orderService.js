@@ -9,6 +9,7 @@ import { createJobForSalesOrder } from './salesJobWorkflow.js';
 import { timeline } from './leadTimeline.js';
 import { audit, snapshot, pushStatus } from './salesAudit.js';
 import { notify } from './salesNotifications.js';
+import { linkQuotationReceipts, unlinkOrderReceipts } from './customerReceipts.js';
 
 /**
  * Sales orders: punching, confirmation, and the links back to the lead.
@@ -98,6 +99,9 @@ export async function punchFromQuotation({ quote, payload = {}, actor, session }
     await ProformaInvoice.updateOne({ _id: quote.proformaInvoice }, { $set: { salesOrder: order._id, status: 'CONVERTED' } }, session ? { session } : {});
   }
 
+  /* Money already received against the quotation now belongs to the order too. */
+  await linkQuotationReceipts({ order, actor, session });
+
   await timeline.order({
     lead: order.lead, customer: order.customer, action: 'PUNCHED',
     title: `Sales order ${order.number} punched from ${quote.number}`,
@@ -132,6 +136,7 @@ export async function punchFromProforma({ proforma, payload = {}, actor, session
   await ProformaInvoice.updateOne({ _id: proforma._id }, { $set: { salesOrder: order._id, status: 'CONVERTED' } }, session ? { session } : {});
   if (proforma.quotation) {
     await mongoose.model('Quotation').updateOne({ _id: proforma.quotation }, { $set: { salesOrder: order._id, status: 'CONVERTED' } }, session ? { session } : {});
+    await linkQuotationReceipts({ order, actor, session });
   }
 
   await timeline.order({
@@ -303,6 +308,10 @@ export async function cancelOrder({ order, reason, actor, session }) {
   order.cancelReason = reason;
   pushStatus(order, 'CANCELLED', { by: actor, reason });
   await order.save({ session });
+  /* Receipts recorded against its quotation stay with the quotation, for the next order punched from it. */
+  await unlinkOrderReceipts({ order, actor, session });
+  /* The quotation (and its proforma) are free again: a new order can be punched from it, or it can be revised. */
+  await releaseQuotation({ order, actor, reason, session });
 
   const { Handoff } = await import('../models/salesCrm.js');
   await Handoff.updateMany(
@@ -318,6 +327,59 @@ export async function cancelOrder({ order, reason, actor, session }) {
   });
   await audit({ action: 'CANCEL', entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number, actor, message: reason });
   return order;
+}
+
+/**
+ * A cancelled order lets go of the quotation and proforma it was punched from.
+ *
+ * Without this the quotation kept pointing at the dead order: it could not be punched
+ * again, revised or cancelled, and any money received against it was stuck there. Now it
+ * goes back to ACCEPTED (the customer's decision stands); punching it again builds a new
+ * order, and the quotation's receipts carry to that order (linkQuotationReceipts).
+ */
+export async function releaseQuotation({ order, actor, reason, session }) {
+  const opt = session ? { session } : {};
+  const at = new Date();
+  const why = `Order ${order.number} cancelled${reason ? `: ${reason}` : ''}`;
+  const Quotation = mongoose.model('Quotation');
+  const quotes = await Quotation.find({ salesOrder: order._id }).select('number status lead customer').session(session || null).lean();
+  for (const q of quotes) {
+    const to = q.status === 'CONVERTED' ? 'ACCEPTED' : q.status;
+    await Quotation.updateOne({ _id: q._id, salesOrder: order._id }, {
+      $unset: { salesOrder: 1 }, $set: { status: to },
+      $push: { statusHistory: { from: q.status, to, at, by: actor?._id, byName: actor?.name, reason: `${why} — free to punch again or revise` } },
+    }, opt);
+    await audit({ action: 'UPDATE', entityType: 'Quotation', entityId: q._id, entityNumber: q.number, actor, message: `${why}; the quotation is free again` });
+    await timeline.quotation({
+      lead: q.lead, customer: q.customer, action: 'RELEASED', title: `${q.number} is free again`,
+      body: `${why}. A new order can be punched from it; receipts against it carry to that order.`,
+      entityType: 'Quotation', entityId: q._id, entityNumber: q.number, badge: to, actor, session,
+    });
+  }
+  const proformas = await ProformaInvoice.find({ salesOrder: order._id }).select('number status sentAt').session(session || null).lean();
+  for (const pf of proformas) {
+    const to = pf.status === 'CONVERTED' ? (pf.sentAt ? 'SENT' : 'DRAFT') : pf.status;
+    await ProformaInvoice.updateOne({ _id: pf._id, salesOrder: order._id }, {
+      $unset: { salesOrder: 1 }, $set: { status: to },
+      $push: { statusHistory: { from: pf.status, to, at, by: actor?._id, byName: actor?.name, reason: why } },
+    }, opt);
+  }
+  return { quotations: quotes.length, proformas: proformas.length };
+}
+
+/**
+ * A quotation still pointing at an order that was cancelled before releaseQuotation
+ * existed is freed the first time someone tries to use it. Returns true when freed.
+ */
+export async function freeIfOrderCancelled({ quote, actor, session }) {
+  if (!quote?.salesOrder) return false;
+  const so = await SO().findById(quote.salesOrder._id || quote.salesOrder).select('number status').session(session || null).lean();
+  if (so && so.status !== 'CANCELLED') return false;
+  if (so) await releaseQuotation({ order: so, actor, reason: 'cancelled earlier', session });
+  else await mongoose.model('Quotation').updateOne({ _id: quote._id }, { $unset: { salesOrder: 1 } }, session ? { session } : {});
+  quote.salesOrder = undefined;
+  if (quote.status === 'CONVERTED') quote.status = 'ACCEPTED';
+  return true;
 }
 
 /* ------------------------------------------------------------------ *

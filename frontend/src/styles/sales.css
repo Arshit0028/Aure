@@ -299,7 +299,9 @@
 .s-quote__amount { font-size: 27px; font-weight: 700; line-height: 1.1; }
 .s-quote__grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 18px; }
 .s-quote__rail { display: grid; gap: 14px; align-content: start; }
-@media (max-width: 1100px) { .s-quote__grid { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .s-quote__grid { grid-template-columns: minmax(0, 1fr); } }
+/* Wide tables (line items) scroll inside their card on a phone, not the whole page. */
+.s-quote .card__body--flush { overflow-x: auto; }
 
 .s-actionbar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -649,3 +651,17 @@
 .num-input.is-over:focus {
   outline-color: var(--s-bad);
 }
+
+/* ------------------------------------------------------------------ *
+ * Receipts & advances on an accepted quotation / order
+ * ------------------------------------------------------------------ */
+.s-pay { margin-bottom: 16px; }
+.s-pay__stats { margin-bottom: 12px; }
+.s-pay__stats .s-stat__value { font-size: 19px; }
+.s-pay__trail { display: flex; flex-wrap: wrap; gap: 4px 0; list-style: none; padding: 0; margin: 0 0 12px; font-size: 12.5px; }
+.s-pay__trail li { display: inline-flex; align-items: center; gap: 4px; }
+.s-pay__set { white-space: nowrap; }
+.s-pay__trail li + li::before { content: "→"; color: var(--muted); margin: 0 8px; }
+.s-pay__scroll { overflow-x: auto; }
+.s-pay__gone td { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(100, 116, 139, .5); }
+.s-pay__gone td:last-child { text-decoration: none; }

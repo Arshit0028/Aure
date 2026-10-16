@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import { proformaApi } from '../../api/salesApi.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 import {
   StatusChip, Can, useCan, money, day, dayTime, Skeleton, ErrorNote, ReasonDialog
 } from '../../components/sales/primitives.jsx';
@@ -9,6 +10,7 @@ export default function ProformaDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const can = useCan();
+  const { can: canAny } = useAuth();
   const [state, setState] = useState({ loading: true });
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -43,7 +45,12 @@ export default function ProformaDetail() {
     }
   };
 
-  const outstanding = Number(p.advanceAmount || p.grandTotal || 0) - Number(p.advanceReceived || 0);
+  /* What is in the books: receipts Finance posted against the quotation this proforma came from. */
+  const booked = Number(p.advanceBooked || 0);
+  const outstanding = Number(p.advanceAmount || p.grandTotal || 0) - booked;
+  const receiptTo = p.quotation
+    ? `/sales/receipts/new?quotation=${p.quotation._id || p.quotation}&back=${encodeURIComponent(`/sales/proforma/${id}`)}`
+    : `/sales/receipts/new?back=${encodeURIComponent(`/sales/proforma/${id}`)}`;
 
   return (
     <div className="page s-quote">
@@ -66,8 +73,9 @@ export default function ProformaDetail() {
           <div className="s-quote__amount num">{money(p.grandTotal, p.currency)}</div>
           {p.advanceAmount > 0 && (
             <div className="s-muted">
-              Advance {money(p.advanceReceived || 0)} of {money(p.advanceAmount)}
+              Advance received {money(booked)} of {money(p.advanceAmount)}
               {outstanding > 0 && ` · ${money(outstanding)} outstanding`}
+              {Number(p.advanceReceived || 0) > 0 && <div>{money(p.advanceReceived)} was noted on this proforma earlier — it is not in the books unless Finance recorded it.</div>}
             </div>
           )}
         </div>
@@ -84,8 +92,9 @@ export default function ProformaDetail() {
             {p.sentAt ? 'Resend' : 'Email to customer'}
           </button>
         )}
-        {['SENT', 'PARTIALLY_PAID'].includes(p.status) && can('sales.proforma.edit') && (
-          <button className="btn btn--ghost" onClick={() => setDialog({ type: 'payment' })}>Record payment</button>
+        {/* Money is recorded against the accepted quotation (in the books), not noted here. */}
+        {!['CANCELLED', 'DRAFT'].includes(p.status) && canAny('accounts.create', 'sales.create') && (
+          <Link className="btn btn--ghost" to={receiptTo}>Record receipt</Link>
         )}
         {!p.salesOrder && ['SENT', 'PAID', 'PARTIALLY_PAID', 'DRAFT'].includes(p.status) && can('sales.order.punch') && (
           <button className="btn btn--success" disabled={busy}

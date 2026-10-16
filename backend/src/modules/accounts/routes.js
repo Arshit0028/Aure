@@ -230,11 +230,22 @@ router.get('/reports/receivable-aging', authenticate, requirePermission('account
   const invoices = await SalesInvoice.find({ status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0 } }).populate('customer', 'code name').lean();
   const aging = agingBuckets(invoices.map((i) => ({ ...i, party: i.customer })), 'date');
   const receipts = await CustomerReceipt.find({ status: 'POSTED' }).populate('customer', 'code name').sort({ date: 1 }).lean();
-  const advances = receipts.map((r) => ({ number: r.number, party: r.customer, date: r.date, purpose: r.purpose, salesOrderNumber: r.salesOrderNumber || null, unapplied: unappliedOf(r) })).filter((r) => r.unapplied > 0.005);
+  const unapplied = receipts.map((r) => ({ number: r.number, party: r.customer, date: r.date, purpose: r.purpose, salesOrderNumber: r.salesOrderNumber || null, quotationNumber: r.quotationNumber || null, held: r.advanceAccount ? 'ADVANCES' : 'RECEIVABLE', unapplied: unappliedOf(r) })).filter((r) => r.unapplied > 0.005);
+  /* Older receipts left their unapplied part in receivables (1200): it nets against the invoices. */
+  const advances = unapplied.filter((r) => r.held === 'RECEIVABLE');
   const advancesTotal = round2(advances.reduce((t, r) => t + r.unapplied, 0));
   const ledger = await controlBalance('1200');
   const { net, difference } = tieOut({ openTotal: aging.total, unapplied: advancesTotal, ledgerBalance: ledger ? ledger.debitLessCredit : null });
-  ok(res, { ...aging, advances: { rows: advances, total: advancesTotal }, net, ledger: ledger && { code: ledger.code, name: ledger.name, balance: ledger.debitLessCredit }, difference });
+  /* Receipts against quotations wait in 2600 Advances from customers — a liability, shown beside
+     the receivables (not deducted from them) and tied to its own account. */
+  const held = unapplied.filter((r) => r.held === 'ADVANCES');
+  const heldTotal = round2(held.reduce((t, r) => t + r.unapplied, 0));
+  const advLedger = await controlBalance('2600');
+  const advBalance = advLedger ? round2(-advLedger.debitLessCredit) : null;
+  ok(res, {
+    ...aging, advances: { rows: advances, total: advancesTotal }, net, ledger: ledger && { code: ledger.code, name: ledger.name, balance: ledger.debitLessCredit }, difference,
+    customerAdvances: { rows: held, total: heldTotal, ledger: advLedger && { code: advLedger.code, name: advLedger.name, balance: advBalance }, difference: advBalance == null ? null : round2(advBalance - heldTotal) },
+  });
 }));
 
 router.get('/reports/payable-aging', authenticate, requirePermission('accounts.read', 'reports.read'), asyncHandler(async (req, res) => {

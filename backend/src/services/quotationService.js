@@ -382,6 +382,10 @@ export async function createRevision({
   const root = chainIdOf(source);
 
   if (source.salesOrder) {
+    const { freeIfOrderCancelled } = await import("./orderService.js");
+    await freeIfOrderCancelled({ quote: source, actor, session });
+  }
+  if (source.salesOrder) {
     throw conflict(
       `${source.number} has already been converted to an order — amend the order instead of revising the quotation.`,
     );
@@ -924,10 +928,23 @@ export async function recordCustomerResponse({
  * ------------------------------------------------------------------ */
 
 export async function cancelQuotation({ quote, reason, actor, session }) {
+  if (quote.salesOrder) {
+    const { freeIfOrderCancelled } = await import("./orderService.js");
+    await freeIfOrderCancelled({ quote, actor, session });
+  }
   if (quote.salesOrder)
     throw conflict(
       `${quote.number} has an order against it — cancel the order first.`,
     );
+  /* Money received against it must be reversed (or refunded) first, or it would sit on a dead quotation. */
+  const root = quote.rootQuotation || quote._id;
+  const held = await mongoose.model("CustomerReceipt").find({ rootQuotation: root, status: { $in: ["DRAFT", "POSTED"] } }).select("number amount status").session(session || null).lean();
+  if (held.length) {
+    const total = held.reduce((t, r) => t + Number(r.amount || 0), 0);
+    throw conflict(
+      `₹${total.toLocaleString("en-IN")} is recorded against ${quote.number} (${held.map((r) => r.number).join(", ")}). Finance must reverse or cancel those receipts before the quotation can be cancelled.`,
+    );
+  }
   quote.cancelledAt = new Date();
   quote.cancelledBy = actor._id;
   quote.cancelReason = reason;

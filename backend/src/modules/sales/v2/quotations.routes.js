@@ -639,6 +639,9 @@ router.post(
         `${req.doc.number} has not been accepted yet — record the acceptance first.`,
       );
     }
+    /* An order cancelled before quotations were released on cancel still holds it: free it now. */
+    const { freeIfOrderCancelled } = await import("../../../services/orderService.js");
+    await freeIfOrderCancelled({ quote: req.doc, actor: req.user });
     if (req.doc.salesOrder) {
       throw conflict(
         `${req.doc.number} has already been punched into an order.`,

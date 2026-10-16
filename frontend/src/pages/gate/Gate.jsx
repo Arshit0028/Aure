@@ -14,6 +14,8 @@ import "../../styles/hr.css";
  * material is checked back in. No prices, no stock, no other module.
  */
 import { unwrap } from "../../api/client.js";
+import { Suspense } from "react";
+import { PageSwap } from "../../components/motion.jsx";
 const err = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 
@@ -37,7 +39,7 @@ export function GateShell() {
           <button type="button" className="hr-nav__item hr-signout" onClick={async () => { await signOut?.(); navigate("/login"); }}><LogOut size={16} /> Sign out</button>
         </div>
       </aside>
-      <main className="hr-main"><Outlet /></main>
+      <main className="hr-main"><Suspense fallback={<div className="hr-skel" />}><PageSwap><Outlet /></PageSwap></Suspense></main>
     </div>
   );
 }
