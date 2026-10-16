@@ -1455,3 +1455,50 @@ On the local database, through the real API, with only the shop-floor steps simu
 1. **Before the first receipt on the live system:** Finance › Chart of accounts › **Standard accounts** adds 2600 Advances from customers if it is missing. Until then, posting a quotation receipt is refused and nothing is saved.
 2. **Amounts noted on proformas the old way** are not in the books. If the money really came in, record it against the quotation.
 3. **Deploy:** merge this branch into `main`; Render and Vercel redeploy.
+
+## 29. Quotation PDF error, Create PI with payments, minimal quotation design (reported)
+
+### "The server had a problem" when viewing or downloading a quotation PDF
+- **Cause:** each view of a draft quotation built the PDF and then uploaded a copy to Cloudinary. When that upload is refused (credentials or network), the whole request failed, so the PDF never reached you.
+- **Reproduced locally** by running the server with Cloudinary configured but unreachable: a draft quotation gave the same 500.
+- **Fix:**
+  - Viewing, downloading and e-mailing no longer depend on file storage.
+  - A draft is built fresh and not stored.
+  - An issued quotation is archived once, best-effort; a copy that can't be read back is rebuilt.
+  - Storage errors now say what happened ("File storage (Cloudinary) refused the file: …", naming the settings to check) instead of the generic message.
+  - The proforma PDF had the same weakness and is fixed the same way.
+- **Checked:** with storage down, draft and accepted quotations (view and download) and the PI all return the PDF.
+- **On your live site:** the PDF works after this update whatever Cloudinary does. If uploads (attachments) still fail, the message names the cause. Most likely the Cloudinary key/secret on Render doesn't match the Cloudinary console (for example after regenerating the secret).
+
+### Create PI, and payments recorded on it
+- **On the quotation:** **Create PI**. If the quotation isn't accepted yet, the dialog also records the acceptance (how the customer confirmed, optional PO), because a PI asks for money against what the customer agreed. Enter the advance % (blank uses the company default) and see the amount asked. Then it opens the PI. Once a PI exists, the button becomes **Open PI**.
+- **On the PI:**
+  - **Payments against this PI** shows PI value, advance asked, received, advance still due and left to collect, plus the trail lead → quotation → PI → payments → order → invoices.
+  - **Record payment** takes amount, date, mode, UTR, bank and remarks. One-click shortcuts fill the advance or the full balance, and it is never more than is left to receive.
+  - With accounts.post it is posted at once; otherwise it is saved for Finance to post.
+- **Finance › Receipts & advances:** **Proforma invoices waiting for payment** lists every PI as soon as it is created, with what is asked, received and left, and Record payment in one click.
+- **Connected to the end:**
+  - a PI payment is a receipt against the PI's quotation, linked to the PI;
+  - receipts recorded on the quotation link to its PI automatically;
+  - the order punched from the quotation inherits them;
+  - the final invoice deducts them ("Less: advance …", net payable), with the same accounting as section 28 (2600 → 1200);
+  - the PI moves to partially paid / paid with posted money until the order is punched.
+- **PI PDF:** under the grand total it shows "Advance payable now (x%)", then "Received so far" and "Balance payable" once money is in. It is built fresh on view; the e-mailed copy is archived.
+- **Checked** through the API and in the browser, on a quotation of ₹6,01,800:
+  - draft → Create PI (acceptance + PI, 30% = ₹1,80,540);
+  - ₹1,00,000 recorded on the PI and ₹80,540 from Finance's list, both posted;
+  - the PI shows advance due 0 and ₹4,21,260 left to collect;
+  - the order punched from it carries the same ₹1,80,540;
+  - over-limit amounts and Sales posting refused;
+  - ageing tie-outs stayed at 0; no page errors, no server errors, no sideways scroll on a phone.
+
+### Quotation PDF: minimal design
+- **Same content and page order;** only the look changed:
+  - one hairline instead of the coloured bars, no watermark, no decorative dashes;
+  - left-aligned titles with the accent colour used once (the number);
+  - open "Prepared for / Prepared by" columns;
+  - an open commercial table with hairline rows and one clear grand-total line;
+  - amounts in ₹; numbered terms.
+- **Quotations already sent** keep the copy the customer received; the new look applies to PDFs built from now on.
+
+**Your steps:** none beyond deploying. If uploads still fail on the live site, compare the three `CLOUDINARY_*` values on Render with Cloudinary › Settings › API Keys.
