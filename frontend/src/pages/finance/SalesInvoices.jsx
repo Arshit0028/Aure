@@ -150,13 +150,15 @@ function InvoiceDrawer({ id, onClose }) {
   return (
     <Drawer open onClose={onClose} title={v?.number || "Invoice"} subtitle={v ? `${v.billTo?.name || ""} · ${fmtDate(v.date)}` : ""} width={620}
       footer={v && <div style={{ display: "flex", gap: 8 }}><button className="btn" onClick={() => openPdf(id).catch(() => {})}><FileText size={14} /> View PDF</button>
-        {v.salesOrder?._id && <Link className="btn btn--ghost" to={`/sales/receipts/new?salesOrder=${v.salesOrder._id}`}><Receipt size={14} /> Record receipt</Link>}</div>}>
+        {v.salesOrder?._id && p?.balance > 0.004 && <Link className="btn btn--ghost" to={`/sales/receipts/new?salesOrder=${v.salesOrder._id}`}><Receipt size={14} /> Record receipt</Link>}</div>}>
       {loading && !v && <TableSkeleton rows={4} cols={2} />}
       {error && !v && <div className="dsk-error" role="alert"><CircleAlert size={15} aria-hidden="true" /> {error.message}</div>}
       {v && (
         <>
           <div className="wcv-cards" style={{ marginBottom: 10 }}>
-            <div className="wcv-card"><div className="wcv-card__label">Total</div><b>{fmtMoney(p?.total)}</b></div>
+            <div className="wcv-card"><div className="wcv-card__label">Invoice value</div><b>{fmtMoney(p?.total)}</b></div>
+            {p?.advanceAdjusted > 0 && <div className="wcv-card"><div className="wcv-card__label">Less advance</div><b>− {fmtMoney(p.advanceAdjusted)}</b></div>}
+            {p?.advanceAdjusted > 0 && <div className="wcv-card"><div className="wcv-card__label">Net payable</div><b>{fmtMoney(p.netPayable)}</b></div>}
             <div className="wcv-card"><div className="wcv-card__label">Received</div><b>{fmtMoney(p?.received)}</b></div>
             <div className="wcv-card is-total"><div className="wcv-card__label">Balance</div><b>{fmtMoney(p?.balance)}</b><PayPill value={p?.status} /></div>
           </div>
@@ -177,7 +179,7 @@ function InvoiceDrawer({ id, onClose }) {
               <thead><tr><th>Receipt</th><th>Mode / ref.</th><th className="num">Amount</th><th>Status</th></tr></thead>
               <tbody>{p.receipts.map((r) => (
                 <tr key={r._id}>
-                  <td data-label="Receipt"><Link className="mono-xs" to={`/sales/receipts/${r._id}`}>{r.number}</Link><div className="muted cr-small">{fmtDate(r.date)}{r.advance ? " · advance against the order" : ""}</div></td>
+                  <td data-label="Receipt"><Link className="mono-xs" to={`/sales/receipts/${r._id}`}>{r.number}</Link><div className="muted cr-small">{fmtDate(r.date)}{r.advance ? ` · advance adjusted${r.quotationNumber ? ` (${r.quotationNumber})` : ""}` : ""}</div></td>
                   <td data-label="Mode / ref.">{r.mode}{r.referenceNo ? ` · ${r.referenceNo}` : ""}</td>
                   <td data-label="Amount" className="num">{fmtMoney(r.amount)}</td>
                   <td data-label="Status"><StatusPill value={r.applied ? "POSTED" : r.status} /></td>

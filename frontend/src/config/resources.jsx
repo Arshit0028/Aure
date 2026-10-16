@@ -234,11 +234,12 @@ export const RESOURCES = {
     createLabel: "New receipt",
     /* Sales records receipts and advances; Finance posts them. */
     createPermissions: ["accounts.create", "sales.create"],
-    subtitle: "Money received — advances against a sales order and payments against invoices. Sales records them; Finance checks the bank and posts.",
+    subtitle: "Money received — recorded against the customer's accepted quotation; the order and its invoices inherit it. Sales or Finance records; Finance checks the bank and posts.",
     detailPath: (r) => `/sales/receipts/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
       { key: "customer.name", header: "Customer" },
+      { key: "quotationNumber", header: "Quotation", mono: true },
       { key: "salesOrder.number", header: "Sales order", mono: true },
       { key: "purpose", header: "For", render: (r) => ({ ADVANCE: "Advance", AGAINST_INVOICE: "Invoice", ON_ACCOUNT: "On account" })[r.purpose] || "Invoice" },
       { ...date("date"), header: "Date" },

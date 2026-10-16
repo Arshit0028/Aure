@@ -6,6 +6,7 @@ import RevisionTrail from "../../components/sales/RevisionTrail.jsx";
 import AnnexureManager from "../../components/sales/AnnexureManager.jsx";
 import QuotationAnnexures from "../../components/QuotationAnnexures.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import QuotationPayments from "../../components/sales/QuotationPayments.jsx";
 import {
   StatusChip,
   LockBadge,
@@ -411,6 +412,9 @@ export default function QuotationDetail() {
           )}
         </Can>
       </div>
+
+      {/* Money is recorded here, against what the customer accepted; the order and its invoices inherit it. */}
+      {q.customerDecision === "ACCEPTED" && <QuotationPayments quotationId={id} />}
 
       <div className="s-quote__grid">
         <div>
