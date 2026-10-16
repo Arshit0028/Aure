@@ -528,8 +528,13 @@ export async function revisionChain(rootId) {
  * edited company profile — and then the file on record no longer proves what was sent.
  */
 export async function generatePdf({ quote, actor, force = false, watermark }) {
+  /* A frozen revision prints the same every time: its archived copy is served when it can be read. */
   if (quote.pdfFile && quote.isLocked && !force) {
-    return { fileId: quote.pdfFile, regenerated: false };
+    try {
+      return { fileId: quote.pdfFile, buffer: await fileService.readBuffer(quote.pdfFile), regenerated: false };
+    } catch (e) {
+      console.warn(`[sales] ${quote.number}: archived PDF could not be read (${e.message}) — rebuilding it`);
+    }
   }
 
   const populated = await Q()
@@ -548,27 +553,40 @@ export async function generatePdf({ quote, actor, force = false, watermark }) {
     watermark: watermark ?? (quote.status === "DRAFT" ? "DRAFT" : undefined),
   });
 
-  const stored = await fileService.store({
-    buffer,
-    filename: `${String(quote.number).replace(/[/\\]/g, "-")}.pdf`,
-    mimeType: "application/pdf",
-    category: "quotations",
-    entityType: "Quotation",
-    entityId: quote._id,
-    uploadedBy: actor?._id,
-  });
-
-  await Q().updateOne(
-    { _id: quote._id },
-    {
-      $set: {
-        pdfFile: stored._id,
-        pdfGeneratedAt: new Date(),
-        pdfPageCount: pageCount,
-        pdfContentHash: contentHash(populated),
-      },
-    },
-  );
+  /*
+   * Viewing, downloading and e-mailing never depend on file storage. A draft is rebuilt on
+   * every view and not kept. An issued revision is archived once, best-effort: if storage
+   * (Cloudinary) refuses, the PDF is still shown and sent, and archiving is retried next time.
+   * Before, a refused upload turned every "View PDF" of a draft into "The server had a problem".
+   */
+  const filename = `${String(quote.number).replace(/[/\\]/g, "-")}.pdf`;
+  let stored = null;
+  if (quote.status !== "DRAFT") {
+    try {
+      stored = await fileService.store({
+        buffer,
+        filename,
+        mimeType: "application/pdf",
+        category: "quotations",
+        entityType: "Quotation",
+        entityId: quote._id,
+        uploadedBy: actor?._id,
+      });
+      await Q().updateOne(
+        { _id: quote._id },
+        {
+          $set: {
+            pdfFile: stored._id,
+            pdfGeneratedAt: new Date(),
+            pdfPageCount: pageCount,
+            pdfContentHash: contentHash(populated),
+          },
+        },
+      );
+    } catch (e) {
+      console.warn(`[sales] ${quote.number}: PDF not archived — ${e.message}`);
+    }
+  }
 
   if (skipped.length) {
     console.warn(
@@ -577,9 +595,9 @@ export async function generatePdf({ quote, actor, force = false, watermark }) {
   }
 
   return {
-    fileId: stored._id,
+    fileId: stored?._id || null,
     buffer,
-    filename: stored.filename,
+    filename: stored?.filename || filename,
     regenerated: true,
     merged,
     skipped,

@@ -47,6 +47,9 @@ import { badRequest, notFound } from "../utils/errors.js";
 /** Cloudinary keeps the bytes; this reads them back when we need them locally. */
 async function fetchRemote(url) {
   const res = await fetch(url);
+  if (res.status === 401 || res.status === 403) {
+    throw Object.assign(new Error(`File storage (Cloudinary) refused to deliver the stored file (${res.status}). If it is a PDF: Cloudinary › Settings › Security › allow delivery of PDF and ZIP files.`), { status: 502, statusCode: 502, expose: true, code: 'STORAGE_REFUSED' });
+  }
   if (!res.ok) throw badRequest(`Could not fetch the stored file (${res.status}).`);
   return Buffer.from(await res.arrayBuffer());
 }

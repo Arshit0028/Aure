@@ -123,8 +123,13 @@ export async function updateProforma({ proforma, payload, actor, session }) {
 }
 
 export async function generatePdf({ proforma, actor, fileService, force = false }) {
+  /* An issued proforma prints the same every time: its archived copy is served when it can be read. */
   if (proforma.pdfFile && !force && ['SENT', 'PAID', 'PARTIALLY_PAID', 'CONVERTED'].includes(proforma.status)) {
-    return { fileId: proforma.pdfFile, regenerated: false };
+    try {
+      return { fileId: proforma.pdfFile, buffer: await fileService.readBuffer(proforma.pdfFile), regenerated: false };
+    } catch (e) {
+      console.warn(`[sales] ${proforma.number}: archived PDF could not be read (${e.message}) — rebuilding it`);
+    }
   }
   const populated = await ProformaInvoice.findById(proforma._id)
     .populate('customer', 'name code gstin email phone billingAddress shippingAddress stateCode')
@@ -139,18 +144,22 @@ export async function generatePdf({ proforma, actor, fileService, force = false 
     watermark: proforma.status === 'DRAFT' ? 'DRAFT' : undefined
   });
 
-  const stored = await fileService.store({
-    buffer,
-    filename: `${String(proforma.number).replace(/[/\\]/g, '-')}.pdf`,
-    mimeType: 'application/pdf',
-    category: 'proforma',
-    entityType: 'ProformaInvoice',
-    entityId: proforma._id,
-    uploadedBy: actor?._id
-  });
-
-  await ProformaInvoice.updateOne({ _id: proforma._id }, { $set: { pdfFile: stored._id, pdfGeneratedAt: new Date() } });
-  return { fileId: stored._id, buffer, filename: stored.filename, regenerated: true };
+  /* Viewing and sending never depend on file storage: a draft is not kept, an issued one is
+     archived best-effort (retried next time if storage refuses). */
+  const filename = `${String(proforma.number).replace(/[/\\]/g, '-')}.pdf`;
+  let stored = null;
+  if (proforma.status !== 'DRAFT') {
+    try {
+      stored = await fileService.store({
+        buffer, filename, mimeType: 'application/pdf', category: 'proforma',
+        entityType: 'ProformaInvoice', entityId: proforma._id, uploadedBy: actor?._id
+      });
+      await ProformaInvoice.updateOne({ _id: proforma._id }, { $set: { pdfFile: stored._id, pdfGeneratedAt: new Date() } });
+    } catch (e) {
+      console.warn(`[sales] ${proforma.number}: PDF not archived — ${e.message}`);
+    }
+  }
+  return { fileId: stored?._id || null, buffer, filename: stored?.filename || filename, regenerated: true };
 }
 
 export async function sendProforma({ proforma, to, cc, subject, body, actor, fileService, session }) {
