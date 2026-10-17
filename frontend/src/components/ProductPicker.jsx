@@ -23,8 +23,10 @@ const inr = (v) => `₹${Number(v || 0).toLocaleString("en-IN", { maximumFractio
  * scope="quote" (default): saleable, active products with prices.
  * scope="bom": manufactured products (draft or active) with their BOM state.
  */
-export default function ProductPicker({ value, onPick, disabled, label = "Choose a product…", scope = "quote", heading = "Choose a product", autoOpen = false }) {
-  const [open, setOpen] = useState(autoOpen);
+export default function ProductPicker({ value, onPick, disabled, label = "Choose a product…", scope = "quote", heading = "Choose a product", autoOpen = false, trigger = true, onClose }) {
+  const [open, setOpenState] = useState(autoOpen);
+  /* `onClose` tells a caller that opened the picker itself (trigger={false}) that it was dismissed. */
+  const setOpen = (v) => { setOpenState(v); if (!v) onClose?.(); };
   const [sel, setSel] = useState({});
   const [q, setQ] = useState("");
   const [state, setState] = useState({ loading: false, data: null, error: null });
@@ -61,15 +63,17 @@ export default function ProductPicker({ value, onPick, disabled, label = "Choose
     setSel(next);
   };
 
-  const pick = (p) => { onPick?.(p); setOpen(false); };
+  const pick = (p) => { setOpenState(false); onPick?.(p); };
   const facets = state.data?.facets || [];
   const products = state.data?.products || [];
 
   return (
     <>
-      <button type="button" className="pp-trigger" disabled={disabled} onClick={() => setOpen(true)} title={value || label}>
-        <span>{value || label}</span><Search size={13} aria-hidden="true" />
-      </button>
+      {trigger && (
+        <button type="button" className="pp-trigger" disabled={disabled} onClick={() => setOpen(true)} title={value || label}>
+          <span>{value || label}</span><Search size={13} aria-hidden="true" />
+        </button>
+      )}
       {open && (
         <div className="pp-overlay" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
           <div className="pp-dialog" role="dialog" aria-modal="true" aria-label={heading}>

@@ -1224,7 +1224,7 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
         ? {
             basis: comp.basis, bomLine: comp.bomLine, bomQty: comp.bomQty, bomOutputQty: comp.bomOutputQty,
             perUnitQty: comp.perUnitQty, woQty: wo.quantity, netQty: comp.netQty, scrapPct: comp.scrapPct || 0,
-            scrapQty: comp.scrapQty, grossQty: comp.grossQty, uomFactor: comp.uomFactor, roundingQty: comp.roundingQty,
+            scrapQty: comp.scrapQty, grossQty: comp.grossQty, uomFactor: comp.uomFactor, uomVia: comp.uomVia || null, roundingQty: comp.roundingQty,
             bomUom: comp.bomUom ? bomUomCode.get(String(comp.bomUom)) || null : null,
           }
         : { basis: "LEGACY", woQty: wo.quantity, scrapPct: comp.scrapPct || 0 },

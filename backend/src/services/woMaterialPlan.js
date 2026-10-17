@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { WoBomChange } from '../models/workOrderBom.js';
 import { recordAudit } from './audit.js';
 import { availableQty } from './stockService.js';
-import { explodeBom, componentRows, problemText, q6, quantityProblem } from './bomRequirement.js';
+import { explodeBom, componentRows, problemText, q6, quantityProblem, exact, cmp, ZERO, fitsDecimals, text } from './bomRequirement.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 
 /**
@@ -91,6 +91,8 @@ export async function reconcileWorkOrder(workOrderId, { actor, persist = false }
   const notes = [];
   let lines = [];
   let basis = 'BOM';
+  /* Unit conversions the BOM needs and the item master does not have — answerable on screen. */
+  let conversions = [];
 
   const product = await M('Item').findById(wo.item).select('sku name uom').populate('uom', 'code decimals').lean();
   const qtyProblem = quantityProblem(wo.quantity, product?.uom);
@@ -140,6 +142,8 @@ export async function reconcileWorkOrder(workOrderId, { actor, persist = false }
   } else if (bom && usable.ok) {
     const exploded = await explodeBom(bom, wo.quantity);
     for (const p of exploded.problems) blockers.push(p.message);
+    conversions = exploded.problems.filter((p) => p.code === 'UOM_NO_CONVERSION')
+      .map((p) => ({ item: p.itemId, sku: p.sku, name: p.name, from: p.from, to: p.to, bomLine: p.bomLine }));
     for (const n of exploded.notes || []) notes.push(n.message);
     const comps = wo.components || [];
     const byLine = new Map();
@@ -156,12 +160,16 @@ export async function reconcileWorkOrder(workOrderId, { actor, persist = false }
         grossQty: l.grossQty, uomFactor: l.uomFactor, roundingQty: l.roundingQty,
         expectedQty: l.requiredQty ?? null, storedQty: c ? Number(c.requiredQty || 0) : null,
       };
-      if (!l.ok) { lines.push({ ...row, status: 'NO_CONVERSION' }); continue; }
+      /* Its own problem (no unit conversion) is already a blocker; the work-order line it maps
+         to is accounted for, not reported again as "not on the BOM". */
+      if (!l.ok) { if (c) unmatched.delete(S(c._id)); lines.push({ ...row, status: 'NO_CONVERSION' }); continue; }
       if (!c) { lines.push({ ...row, status: 'MISSING' }); blockers.push(`${l.sku} ${l.name}: on BOM v${bom.version} (line ${l.bomLine + 1}) but not on the work order.`); continue; }
       unmatched.delete(S(c._id));
       if (S(c.item) !== l.item) { lines.push({ ...row, status: 'MISMATCH' }); blockers.push(`BOM line ${l.bomLine + 1} is ${l.sku}, but the work order has ${label(c.item)} in its place.`); continue; }
       if (near(c.requiredQty, l.requiredQty)) { lines.push({ ...row, diffQty: 0, status: 'OK' }); continue; }
-      if (c.basis !== 'EXACT_V1' && near(c.requiredQty, l.legacyRequiredQty)) {
+      /* The old rule only ever differed by its 2-decimal rounding. It ignored units, so where the
+         BOM line converts (factor ≠ 1) its 1:1 figure is a unit error, not a rounding — a mismatch. */
+      if (c.basis !== 'EXACT_V1' && Number(l.uomFactor) === 1 && near(c.requiredQty, l.legacyRequiredQty)) {
         legacy += 1;
         lines.push({ ...row, diffQty: q6(c.requiredQty - l.requiredQty), status: 'LEGACY_ROUNDING' });
         continue;
@@ -188,6 +196,7 @@ export async function reconcileWorkOrder(workOrderId, { actor, persist = false }
     lines,
     blockers,
     notes,
+    conversions,
   };
 
   if (persist) {
@@ -214,7 +223,15 @@ export async function recalculateFromBom({ workOrderId, reason, actor }) {
   const usable = bomUsable(bom, wo);
   if (!usable.ok) throw conflict(usable.reason);
   const exploded = await explodeBom(bom, wo.quantity);
-  if (!exploded.ok) throw conflict(problemText(exploded), { problems: exploded.problems });
+  if (!exploded.ok) {
+    const conv = exploded.problems.filter((p) => p.code === 'UOM_NO_CONVERSION');
+    throw conflict(
+      conv.length === exploded.problems.length
+        ? `Set the unit conversion${conv.length === 1 ? '' : 's'} first: ${conv.map((p) => `${p.sku} (${p.from?.code} → ${p.to?.code})`).join(', ')}.`
+        : problemText(exploded),
+      { problems: exploded.problems },
+    );
+  }
   const rows = componentRows(exploded);
   const before = (wo.components || []).map((c) => ({ item: S(c.item), requiredQty: c.requiredQty }));
   const changed = rows.map((r, i) => ({ item: S(r.item), from: before[i]?.item === S(r.item) ? before[i].requiredQty : null, to: r.requiredQty }))
@@ -228,6 +245,43 @@ export async function recalculateFromBom({ workOrderId, reason, actor }) {
     message: `Requirement recalculated from BOM v${bom.version} × ${wo.quantity} (${why}): ${changed.length ? changed.map((d) => `${skus.get(d.item) || d.item} ${d.from ?? '—'}→${d.to}`).join('; ') : 'no line changed'}`,
   });
   return { changed: changed.length, reconciliation: await reconcileWorkOrder(wo._id, { actor, persist: true }) };
+}
+
+/* ------------------------------------------------------------------------ *
+ * An item's own unit conversion
+ * ------------------------------------------------------------------------ */
+
+/**
+ * "1 NOS of this item = 0.35 KG." For a BOM written in a unit no unit table
+ * relates to the item's stock unit (pieces against kilos, metres against
+ * pieces): a person says it once, it is kept on the item and logged, and every
+ * BOM for that item scales with it. Work orders already raised keep their
+ * figures; reconciliation shows any that now differ (recalculate while nothing
+ * is issued).
+ */
+export async function setItemUomConversion({ itemId, uom, factor, note, actor }) {
+  if (!mongoose.isValidObjectId(String(itemId))) throw notFound('Item not found');
+  const item = await M('Item').findById(itemId).select('sku name uom uomConversions').populate('uom', 'code').lean();
+  if (!item) throw notFound('Item not found');
+  if (!mongoose.isValidObjectId(String(uom))) throw badRequest('Choose the unit the BOM uses.');
+  const unit = await M('Uom').findById(uom).select('code').lean();
+  if (!unit) throw badRequest('That unit does not exist.');
+  if (S(unit._id) === S(item.uom?._id || item.uom)) throw badRequest(`${item.sku} is stocked in ${unit.code} already — no conversion is needed.`);
+  let f;
+  try { f = exact(factor); } catch { throw badRequest('The factor must be a number.'); }
+  if (cmp(f, ZERO) <= 0) throw badRequest('The factor must be greater than zero.');
+  if (!fitsDecimals(f, 6)) throw badRequest('Give the factor to at most 6 decimal places.');
+  const value = Number(text(f, 6));
+  const before = (item.uomConversions || []).find((c) => S(c.uom) === S(unit._id));
+  const entry = { uom: unit._id, factor: value, note: String(note || '').slice(0, 300) || undefined, setBy: actor?._id, setByName: actor?.name || actor?.email, setAt: new Date() };
+  const rest = (item.uomConversions || []).filter((c) => S(c.uom) !== S(unit._id));
+  await M('Item').updateOne({ _id: item._id }, { $set: { uomConversions: [...rest, entry] } });
+  const stock = item.uom?.code || 'stock unit';
+  await recordAudit({
+    action: 'UPDATE', module: 'inventory', entityType: 'Item', entityId: item._id, entityNumber: item.sku, actor,
+    message: `Unit conversion: 1 ${unit.code} = ${value} ${stock}${before ? ` (was ${before.factor})` : ''}${entry.note ? ` — ${entry.note}` : ''}`,
+  });
+  return { item: { _id: item._id, sku: item.sku, name: item.name }, uom: unit.code, stockUom: stock, factor: value, previous: before?.factor ?? null };
 }
 
 /* ------------------------------------------------------------------------ *
@@ -373,4 +427,4 @@ export async function orderMaterialPlan(orderId) {
   };
 }
 
-export default { linePlan, planText, bomUsable, reconcileWorkOrder, recalculateFromBom, orderMaterialPlan };
+export default { linePlan, planText, bomUsable, reconcileWorkOrder, recalculateFromBom, orderMaterialPlan, setItemUomConversion };

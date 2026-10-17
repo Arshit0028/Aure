@@ -122,26 +122,35 @@ export function quantityProblem(value, uom) {
  * ------------------------------------------------------------------------ */
 
 /**
- * Factor that turns a quantity in `from` into the same quantity in `to`.
+ * Factor that turns a quantity in `from` into the same quantity in `to` (the
+ * item's stock unit).
  *
- * A unit with `baseUom` set is `conversionToBase` of that base (1 GM =
- * 0.001 KG). Two units convert when they share a base; anything else has no
- * conversion and says so. A missing BOM line unit means "the item's stock
- * unit" — which is what the BOM screens default it to.
+ * Three ways, in order:
+ *   same unit                  1
+ *   the item's own conversion  "1 NOS of this spacer = 0.35 KG" — set once per
+ *                              item by a person (Item.uomConversions), because
+ *                              no unit table can know what one piece weighs
+ *   related units              a unit with `baseUom` is `conversionToBase` of
+ *                              that base (1 GM = 0.001 KG); two units convert
+ *                              when they share a base
+ * Anything else has no conversion and says so. A missing BOM line unit means
+ * "the item's stock unit" — which is what the BOM screens default it to.
  */
-export function uomFactor(from, to) {
-  if (!from || !to || S(from) === S(to)) return { ok: true, factor: ONE, same: true };
+export function uomFactor(from, to, itemConversions = []) {
+  if (!from || !to || S(from) === S(to)) return { ok: true, factor: ONE, same: true, via: 'SAME' };
+  const own = (itemConversions || []).find((c) => S(c.uom) === S(from) && Number(c.factor) > 0);
+  if (own) return { ok: true, factor: exact(own.factor), same: false, via: 'ITEM' };
   const base = (u) => (u.baseUom ? S(u.baseUom) : S(u._id));
   const toBase = (u) => (u.baseUom ? exact(u.conversionToBase ?? 0) : ONE);
   if (base(from) !== base(to)) {
-    return { ok: false, reason: `no conversion from ${from.code || 'the BOM unit'} to ${to.code || 'the stock unit'} — set a base unit and factor on one of them in Plant setup › Units of measure` };
+    return { ok: false, reason: `no conversion from ${from.code || 'the BOM unit'} to ${to.code || 'the stock unit'} for this item — say how many ${to.code || 'stock units'} one ${from.code || 'BOM unit'} is` };
   }
   const f = toBase(from);
   const t = toBase(to);
   if (cmp(f, ZERO) <= 0 || cmp(t, ZERO) <= 0) {
     return { ok: false, reason: `the conversion of ${cmp(f, ZERO) <= 0 ? from.code : to.code} to its base unit is not set (zero)` };
   }
-  return { ok: true, factor: div(f, t), same: false };
+  return { ok: true, factor: div(f, t), same: false, via: 'UNIT' };
 }
 
 /* ------------------------------------------------------------------------ *
@@ -209,8 +218,16 @@ export function explode({ bom, woQty, items, uoms }) {
     };
     if (!item) { problems.push({ bomLine: i, code: 'ITEM_MISSING', message: `BOM line ${i + 1}: the item is not on the item master.` }); return { ...base, ok: false }; }
     if (c.uom && !lineUom) { problems.push({ bomLine: i, code: 'UOM_MISSING', message: `${label}: the BOM line's unit no longer exists.` }); return { ...base, ok: false }; }
-    const conv = uomFactor(lineUom, stockUom);
-    if (!conv.ok) { problems.push({ bomLine: i, code: 'UOM_NO_CONVERSION', message: `${label}: ${conv.reason}.` }); return { ...base, ok: false }; }
+    const conv = uomFactor(lineUom, stockUom, item.uomConversions);
+    if (!conv.ok) {
+      problems.push({
+        bomLine: i, code: 'UOM_NO_CONVERSION', message: `${label}: ${conv.reason}.`,
+        itemId, sku: item.sku, name: item.name,
+        from: lineUom ? { _id: lineUom._id, code: lineUom.code } : null,
+        to: stockUom ? { _id: stockUom._id, code: stockUom.code, decimals: stockUom.decimals } : null,
+      });
+      return { ...base, ok: false };
+    }
     let scaled;
     try {
       scaled = scaleLine({ quantity: c.quantity, bomOutputQty: bom.quantity || 1, woQty, scrapPct: c.scrapPct || 0, factor: conv.factor, decimals: stockUom?.decimals });
@@ -220,7 +237,7 @@ export function explode({ bom, woQty, items, uoms }) {
     }
     /* A zero line asks for nothing; it is kept (the BOM says so) and pointed out, not refused. */
     if (!(scaled.requiredQty > 0)) notes.push({ bomLine: i, code: 'ZERO_QUANTITY', message: `${label}: the BOM asks for none of this.` });
-    return { ...base, ...scaled, ok: true, legacyRequiredQty: legacyRequired({ quantity: c.quantity, bomOutputQty: bom.quantity || 1, woQty, scrapPct: c.scrapPct || 0 }) };
+    return { ...base, ...scaled, uomVia: conv.via, ok: true, legacyRequiredQty: legacyRequired({ quantity: c.quantity, bomOutputQty: bom.quantity || 1, woQty, scrapPct: c.scrapPct || 0 }) };
   });
   return { lines, problems, notes, ok: problems.length === 0 };
 }
@@ -228,7 +245,7 @@ export function explode({ bom, woQty, items, uoms }) {
 /** Loads the items and units a BOM refers to, then explodes it. */
 export async function explodeBom(bom, woQty, { session } = {}) {
   const itemIds = [...new Set((bom?.components || []).map((c) => S(c.item)).filter((id) => mongoose.isValidObjectId(id)))];
-  const items = await mongoose.model('Item').find({ _id: { $in: itemIds } }).select('sku name uom').session(session || null).lean();
+  const items = await mongoose.model('Item').find({ _id: { $in: itemIds } }).select('sku name uom uomConversions').session(session || null).lean();
   const uomIds = [...new Set([...items.map((i) => S(i.uom)), ...(bom?.components || []).map((c) => S(c.uom))].filter((id) => mongoose.isValidObjectId(id)))];
   const uomDocs = await mongoose.model('Uom').find({ _id: { $in: uomIds } }).select('code decimals baseUom conversionToBase').session(session || null).lean();
   const uoms = new Map(uomDocs.map((u) => [S(u._id), u]));
@@ -253,6 +270,7 @@ export function componentRows(exploded) {
     scrapQty: l.scrapQty,
     grossQty: l.grossQty,
     uomFactor: l.uomFactor,
+    uomVia: l.uomVia,
     roundingQty: l.roundingQty,
     basis: 'EXACT_V1',
   }));

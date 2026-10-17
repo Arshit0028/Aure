@@ -35,6 +35,11 @@ const salesLine = new Schema({
   uom: { type: Schema.Types.ObjectId, ref: 'Uom' },
   rate: { type: Number, required: true, min: 0 },
   discountPct: { type: Number, default: 0 },
+  /* The fields the v2 sales screens and services/salesTotals.js use. Without them on the line
+     schema, strict mode dropped a quotation or order line's discount on save: the form showed
+     it, the saved document and PDF did not. discountPct stays for older documents. */
+  discountPercent: { type: Number, min: 0, max: 100 },
+  discountAmount: { type: Number, default: 0 },
   tax: { type: Schema.Types.ObjectId, ref: 'Tax' },
   taxRate: { type: Number, default: 0 },
   taxAmount: { type: Number, default: 0 },

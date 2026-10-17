@@ -51,7 +51,7 @@ export function CalcBreakdown({ calc, uom, requiredQty }) {
         {converted && (
           <>
             <span className="mp-calc__op">×</span>
-            <span className="mp-calc__step">{bomUnit}→{uom} <b>{n(calc.uomFactor, 9)}</b></span>
+            <span className="mp-calc__step">{bomUnit}→{uom} <b>{n(calc.uomFactor, 9)}</b>{calc.uomVia === "ITEM" ? " (this item)" : ""}</span>
           </>
         )}
         <span className="mp-calc__op">→</span>
@@ -80,6 +80,9 @@ export function ReconciliationBanner({ recon, workOrderId, canRecalculate = fals
   const ok = recon.ok;
   const legacy = (recon.lines || []).filter((l) => l.status === "LEGACY_ROUNDING").length;
   const mismatched = (recon.lines || []).some((l) => l.status === "MISMATCH");
+  const conversions = recon.conversions || [];
+  /* The conversion problems are answered in the form below; the list keeps everything else. */
+  const blockers = conversions.length ? (recon.blockers || []).filter((b) => !/no conversion from/.test(b)) : recon.blockers || [];
 
   const recalc = async () => {
     setBusy(true);
@@ -114,10 +117,13 @@ export function ReconciliationBanner({ recon, workOrderId, canRecalculate = fals
           </span>
         )}
       </div>
-      {!ok && (
+      {!ok && conversions.length > 0 && (compact
+        ? <div className="mp-conv__lead">{conversions.length} BOM line{conversions.length === 1 ? " is" : "s are"} in a unit the item is not stocked in — the work order screen asks for the conversion.</div>
+        : <ConversionFix conversions={conversions} onSaved={onChanged} />)}
+      {!ok && blockers.length > 0 && (
         <ul>
-          {recon.blockers.slice(0, compact ? 3 : 20).map((b, i) => <li key={i}>{b}</li>)}
-          {compact && recon.blockers.length > 3 && <li>…and {recon.blockers.length - 3} more</li>}
+          {blockers.slice(0, compact ? 3 : 20).map((b, i) => <li key={i}>{b}</li>)}
+          {compact && blockers.length > 3 && <li>…and {blockers.length - 3} more</li>}
         </ul>
       )}
       {!compact && (recon.notes || []).length > 0 && (
@@ -125,7 +131,7 @@ export function ReconciliationBanner({ recon, workOrderId, canRecalculate = fals
           {recon.notes.map((t, i) => <div key={i}><Info size={12} aria-hidden="true" /> {t}</div>)}
         </div>
       )}
-      {!compact && canRecalculate && (mismatched || legacy > 0) && (
+      {!compact && canRecalculate && !conversions.length && (mismatched || legacy > 0) && (
         <div className="mp-recon__actions">
           {!asking ? (
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAsking(true)}>
@@ -144,6 +150,58 @@ export function ReconciliationBanner({ recon, workOrderId, canRecalculate = fals
       {compact && !ok && workOrderId && (
         <div className="mp-recon__actions"><Link to={`/workflow/work-orders/${workOrderId}`}>Open the work order to resolve it</Link></div>
       )}
+    </div>
+  );
+}
+
+/**
+ * "1 NOS of RM-TRF-0055 = __ KG" for each BOM line whose unit the item is not
+ * stocked in. Saved on the item (logged) and used by every BOM for it — it is
+ * a fact about the item, not about this work order.
+ */
+function ConversionFix({ conversions, onSaved }) {
+  const [vals, setVals] = useState({});
+  const [busy, setBusy] = useState(null);
+  const [problem, setProblem] = useState(null);
+  const keyOf = (c) => `${c.item}:${c.from?._id}`;
+  const save = async (c) => {
+    const k = keyOf(c);
+    setBusy(k);
+    setProblem(null);
+    try {
+      await post(`/workflow/items/${c.item}/uom-conversions`, { uom: c.from?._id, factor: vals[k], note: "Set from the work order reconciliation" }, { notify: `1 ${c.from?.code} of ${c.sku} = ${vals[k]} ${c.to?.code}` });
+      onSaved?.();
+    } catch (e) {
+      setProblem(e.message || "Could not save the conversion.");
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="mp-conv">
+      <div className="mp-conv__lead">
+        <strong>{conversions.length} BOM line{conversions.length === 1 ? " is" : "s are"} in a unit the item is not stocked in.</strong>{" "}
+        Say what one of each is in the stock unit — it is saved on the item and used for every BOM. If the BOM's unit is simply a slip
+        (the figure is already in the stock unit), enter 1.
+      </div>
+      <ul className="mp-conv__list">
+        {conversions.map((c) => {
+          const k = keyOf(c);
+          const v = vals[k] ?? "";
+          const valid = Number(v) > 0;
+          return (
+            <li key={k} className="mp-conv__row">
+              <span className="mp-conv__what">1 <b>{c.from?.code}</b> of <span className="mono">{c.sku}</span> {c.name} =</span>
+              <span className="mp-conv__input">
+                <input className="input" inputMode="decimal" aria-label={`${c.to?.code} in one ${c.from?.code} of ${c.sku}`} value={v} placeholder="0.000" onChange={(e) => setVals({ ...vals, [k]: e.target.value })} />
+                <b>{c.to?.code}</b>
+              </span>
+              <button type="button" className="btn btn-sm btn-signal" disabled={!valid || busy === k} onClick={() => save(c)}>{busy === k ? "Saving…" : "Save"}</button>
+            </li>
+          );
+        })}
+      </ul>
+      {problem && <div role="alert" style={{ color: "var(--s-bad)", fontSize: 13 }}>{problem}</div>}
     </div>
   );
 }

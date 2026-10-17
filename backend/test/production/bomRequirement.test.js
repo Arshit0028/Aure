@@ -122,3 +122,28 @@ test('ceilTo never moves an exact value', () => {
   assert.equal(text(ceilTo(exact('26.25'), 3)), '26.25');
   assert.equal(text(ceilTo(exact('26.2501'), 3)), '26.251');
 });
+
+test("an item's own conversion turns pieces on the BOM into kilos in stock", () => {
+  const SPACER = { sku: 'SPACER', name: 'Aluminium spacer', uom: KG._id, uomConversions: [{ uom: NOS._id, factor: 0.35 }] };
+  const f = uomFactor(NOS, KG, SPACER.uomConversions);
+  assert.equal(f.ok, true);
+  assert.equal(f.via, 'ITEM');
+  const out = explode({ bom: { quantity: 1, components: [{ item: 's', quantity: 4, uom: NOS._id }] }, woQty: 3, items: new Map([['s', SPACER]]), uoms });
+  assert.equal(out.ok, true);
+  assert.equal(out.lines[0].requiredQty, 4.2); // 4 NOS × 3 × 0.35 KG
+  assert.equal(out.lines[0].uomVia, 'ITEM');
+});
+
+test('without that conversion the line is refused and the problem names the item and both units', () => {
+  const out = explode({ bom: { quantity: 1, components: [{ item: 's', quantity: 4, uom: NOS._id }] }, woQty: 3, items: new Map([['s', { sku: 'SPACER', name: 'Spacer', uom: KG._id }]]), uoms });
+  assert.equal(out.ok, false);
+  const p = out.problems[0];
+  assert.equal(p.code, 'UOM_NO_CONVERSION');
+  assert.equal(p.itemId, 's');
+  assert.equal(p.from.code, 'NOS');
+  assert.equal(p.to.code, 'KG');
+});
+
+test("an item's conversion for one unit does not apply to another", () => {
+  assert.equal(uomFactor(MTR, KG, [{ uom: NOS._id, factor: 0.35 }]).ok, false);
+});

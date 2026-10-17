@@ -264,6 +264,8 @@ export const WorkOrder = model(
         scrapQty: Number,
         grossQty: Number,
         uomFactor: Number,
+        /** SAME / UNIT (related units) / ITEM (the item's own conversion). */
+        uomVia: String,
         roundingQty: Number,
         basis: String,
       },

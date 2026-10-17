@@ -17,6 +17,21 @@ const itemSchema = makeSchema({
   type: { type: String, enum: ITEM_TYPES, default: 'RAW', index: true },
   uom: { type: Schema.Types.ObjectId, ref: 'Uom', required: true },
   purchaseUom: { type: Schema.Types.ObjectId, ref: 'Uom' },
+  /*
+   * This item in other units: 1 <uom> = factor × the stock unit. For units no
+   * unit table can relate — one aluminium spacer (NOS) weighs 0.35 KG — so a
+   * BOM written in NOS can be scaled to stock held in KG. Set by a person,
+   * logged (services/bomRequirement.js uses it; never guessed).
+   */
+  uomConversions: [{
+    _id: false,
+    uom: { type: Schema.Types.ObjectId, ref: 'Uom', required: true },
+    factor: { type: Number, required: true, min: 0 },
+    note: String,
+    setBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    setByName: String,
+    setAt: Date,
+  }],
   hsnSac: String,
   tax: { type: Schema.Types.ObjectId, ref: 'Tax' },
   valuationMethod: { type: String, enum: VALUATION_METHODS, default: 'MOVING_AVERAGE' },

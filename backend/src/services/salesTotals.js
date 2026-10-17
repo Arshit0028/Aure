@@ -42,8 +42,9 @@ export function computeSalesTotals(doc, { companyStateCode, roundOff = true } = 
     const rate = Number(line.rate) || 0;
     const gross = r2(qty * rate);
 
-    const discount = line.discountPercent
-      ? r2((gross * Number(line.discountPercent)) / 100)
+    const pct = Number(line.discountPercent ?? line.discountPct) || 0;
+    const discount = pct
+      ? r2((gross * pct) / 100)
       : r2(line.discountAmount || 0);
 
     const net = r2(gross - discount);

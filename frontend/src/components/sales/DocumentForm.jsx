@@ -1,8 +1,10 @@
 import { useState, useEffect, useMemo, useRef } from "react";
-import { salesApi, fetchReference } from "../../api/salesApi.js";
+import { motion } from "framer-motion";
+import { Lock } from "lucide-react";
+import { salesApi, fetchReference, leadsApi } from "../../api/salesApi.js";
 import { money, Skeleton, ErrorNote } from "./primitives.jsx";
-import ProductPicker from "../ProductPicker.jsx";
-import { api } from "../../api/client.js";
+import LineItems, { lineFigures } from "./LineItems.jsx";
+import { riseV, staggerV } from "../../theme/motion.js";
 
 /**
  * The shared editor behind quotations, proforma invoices and manually punched orders.
@@ -111,12 +113,10 @@ export default function DocumentForm({
       discountTotal = 0,
       taxTotal = 0;
     for (const line of form.lines) {
-      const gross = (Number(line.quantity) || 0) * (Number(line.rate) || 0);
-      const discount = (gross * (Number(line.discountPercent) || 0)) / 100;
-      const net = gross - discount;
-      subTotal += gross;
-      discountTotal += discount;
-      taxTotal += (net * (Number(line.taxRate) || 0)) / 100;
+      const f = lineFigures(line);
+      subTotal += f.gross;
+      discountTotal += f.discount;
+      taxTotal += f.tax;
     }
     const charges =
       Number(form.freightCharges || 0) +
@@ -135,49 +135,35 @@ export default function DocumentForm({
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
-  /* `picked` is the product object when it comes from the product picker, which
-     can return a product that is not in the first page of `items`. */
-  const setLine = (key, field, value, picked) =>
-    setForm((f) => ({
-      ...f,
-      lines: f.lines.map((l) => {
-        if (l.key !== key) return l;
-        let next = { ...l, [field]: value };
-        // Picking a catalogue item fills what the catalogue knows and leaves the rest editable.
-        if (field === "item") {
-          const item = picked || items.find((i) => i._id === value);
-          /* A different product replaces what the previous one filled in. */
-          if (item && String(l.item || "") !== String(value)) {
-            next = { ...next, description: "", specifications: "", hsnCode: "", rate: 0, costingRequest: undefined, costingNumber: undefined, costingFloor: undefined };
-          }
-          if (item) {
-            /* The Product Master's own field names. `hsnSac` and
-               `sellingPrice` are what the master stores; the older
-               `hsnCode`/`standardRate` fallbacks stay for any picker still
-               serving the legacy shape. */
-            next.productCode = item.sku;
-            next.description = next.description || item.description || item.name;
-            next.specifications = next.specifications || item.specifications || "";
-            next.hsnCode = next.hsnCode || item.hsnSac || item.hsnCode || "";
-            next.uom = next.uom || item.uom?._id || item.uom || "";
-            if (!Number(next.rate))
-              next.rate = item.sellingPrice || item.standardRate || item.sellingRate || 0;
-            if (item.tax?.rate != null) next.taxRate = item.tax.rate;
-            else if (item.taxRate != null) next.taxRate = item.taxRate;
-          }
-        }
-        return next;
-      }),
-    }));
+  /* A quotation started from a lead is for the lead's customer: taken from the lead, not chosen. */
+  const [lead, setLead] = useState(null);
+  const [chooseOther, setChooseOther] = useState(false);
+  const leadId = form.lead?._id || form.lead || "";
+  useEffect(() => {
+    if (!leadId) { setLead(null); return undefined; }
+    let live = true;
+    leadsApi.get(leadId).then((res) => {
+      if (!live) return;
+      const l = res.data;
+      setLead(l || null);
+      const cid = l?.customer?._id || l?.customer;
+      if (cid) setForm((f) => (f.customer ? f : { ...f, customer: String(cid) }));
+    }).catch(() => { if (live) setLead(null); });
+    return () => { live = false; };
+  }, [leadId]);
 
-  const addLine = () =>
-    setForm((f) => ({ ...f, lines: [...f.lines, blankLine()] }));
-  const removeLine = (key) =>
-    setForm((f) => ({
-      ...f,
-      lines:
-        f.lines.length > 1 ? f.lines.filter((l) => l.key !== key) : f.lines,
-    }));
+  const customerDoc = useMemo(
+    () => customers.find((c) => String(c._id) === String(form.customer)) || (lead?.customer && String(lead.customer._id || lead.customer) === String(form.customer) ? lead.customer : null),
+    [customers, form.customer, lead],
+  );
+
+  /* Place of supply from the customer's GSTIN (its first two digits are the state code), when not set. */
+  useEffect(() => {
+    const code = String(customerDoc?.gstin || "").slice(0, 2);
+    if (!form.placeOfSupply && GST_STATES.some((st) => st.code === code)) {
+      setForm((f) => (f.placeOfSupply ? f : { ...f, placeOfSupply: code, placeAuto: true }));
+    }
+  }, [customerDoc, form.placeOfSupply]);
 
   const applyTemplate = (code) => {
     const template = templates.find((t) => t.code === code);
@@ -212,18 +198,28 @@ export default function DocumentForm({
     setSaving(true);
     setError(null);
     try {
+      const { placeAuto, ...rest } = form;
       const payload = {
-        ...form,
+        ...rest,
         lines: form.lines
           .filter((l) => l.item || l.description)
-          .map(({ key, _id, item, uom, ...rest }) => ({
-            ...rest,
-            ...(item ? { item } : {}),
-            ...(uom ? { uom } : {}),
+          .map(({ key, _id, item, uom, uomCode, ...line }) => ({
+            ...line,
+            ...(item ? { item: item?._id || item } : {}),
+            ...(uom ? { uom: uom?._id || uom } : {}),
           })),
       };
+      if (!payload.lines.length) throw new Error("Add at least one product.");
+      /* A lead with no customer record yet gets one from the lead now (the same link the lead
+         screen makes), so the salesperson never has to pick the customer by hand. */
+      if (!payload.customer && leadId && lead && !chooseOther) {
+        const res = await leadsApi.convert(leadId, {});
+        const cid = res.data?.customer?._id || res.data?.customer;
+        if (!cid) throw new Error("The customer could not be created from the lead. Choose one below.");
+        payload.customer = String(cid);
+        setForm((f) => ({ ...f, customer: String(cid) }));
+      }
       if (!payload.customer) throw new Error("Choose a customer.");
-      if (!payload.lines.length) throw new Error("Add at least one line item.");
       await onSave(payload, { submit });
     } catch (err) {
       setError(err);
@@ -287,28 +283,54 @@ export default function DocumentForm({
 
       <ErrorNote error={error} />
 
-      <div className="s-form__grid">
-        <section className="card">
+      <motion.div className="s-form__grid" variants={staggerV(0.05, 0.02)} initial="initial" animate="animate">
+        <motion.section className="card s-form__wide dc-header" variants={riseV}>
           <div className="card__head">
             <h2>Header</h2>
           </div>
           <div className="card__body">
+            {lead && !chooseOther ? (
+              <motion.div className="dc-cust" variants={riseV} initial="initial" animate="animate">
+                <span className="dc-cust__avatar" aria-hidden="true">
+                  {String(customerDoc?.name || lead.companyName || "?").trim().slice(0, 1).toUpperCase()}
+                </span>
+                <span className="dc-cust__body">
+                  <span className="dc-cust__name">{customerDoc?.name || lead.companyName || "Customer"}</span>
+                  <span className="dc-cust__meta">
+                    {customerDoc
+                      ? `${customerDoc.code ? `${customerDoc.code} · ` : ""}from lead ${lead.number}${customerDoc.gstin ? ` · GSTIN ${customerDoc.gstin}` : ""}`
+                      : `Lead ${lead.number} has no customer record yet — it is created from the lead when you save.`}
+                    {lead.contactName ? ` · ${lead.contactName}` : ""}
+                  </span>
+                </span>
+                <span className="dc-cust__lock" title="Taken from the lead this is quoted against">
+                  <Lock size={12} aria-hidden="true" /> from lead
+                </span>
+              </motion.div>
+            ) : null}
+            {lead && !customerDoc && !chooseOther && (
+              <button type="button" className="btn btn--ghost btn--sm" style={{ marginBottom: 10 }} onClick={() => setChooseOther(true)}>
+                Choose an existing customer instead
+              </button>
+            )}
             <div className="s-field__row">
-              <label className="s-field">
-                <span>Customer</span>
-                <select
-                  value={form.customer}
-                  onChange={set("customer")}
-                  required
-                >
-                  <option value="">Choose a customer</option>
-                  {customers.map((c) => (
-                    <option key={c._id} value={c._id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {(!lead || chooseOther) && (
+                <label className="s-field">
+                  <span>Customer</span>
+                  <select
+                    value={form.customer}
+                    onChange={set("customer")}
+                    required
+                  >
+                    <option value="">Choose a customer</option>
+                    {customers.map((c) => (
+                      <option key={c._id} value={c._id}>
+                        {c.name}{c.code ? ` (${c.code})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label className="s-field">
                 <span>
                   {kind === "ORDER" ? "Delivery date" : "Valid until"}
@@ -340,7 +362,7 @@ export default function DocumentForm({
                 <span>Place of supply</span>
                 <select
                   value={form.placeOfSupply || ""}
-                  onChange={set("placeOfSupply")}
+                  onChange={(e) => setForm((f) => ({ ...f, placeOfSupply: e.target.value, placeAuto: false }))}
                 >
                   <option value="">Choose a state</option>
                   {GST_STATES.map((s) => (
@@ -349,154 +371,25 @@ export default function DocumentForm({
                     </option>
                   ))}
                 </select>
+                {form.placeAuto && <small className="dc-auto">From the customer's GSTIN</small>}
               </label>
             </div>
 
             {extraHeaderFields?.({ form, set, setForm })}
           </div>
-        </section>
+        </motion.section>
 
-        <section className="card s-form__wide">
-          <div className="card__head">
-            <h2>Line items</h2>
-            <button className="btn btn--ghost btn--sm" onClick={addLine}>
-              Add line
-            </button>
-          </div>
-          <div className="card__body card__body--flush">
-            <table className="s-table s-table--edit">
-              <thead>
-                <tr>
-                  <th>Item</th>
-                  <th>Description</th>
-                  <th>HSN</th>
-                  <th className="right">Qty</th>
-                  <th className="right">Rate</th>
-                  <th className="right">Disc %</th>
-                  <th className="right">GST %</th>
-                  <th className="right">Amount</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {form.lines.map((line) => {
-                  const gross =
-                    (Number(line.quantity) || 0) * (Number(line.rate) || 0);
-                  const net =
-                    gross - (gross * (Number(line.discountPercent) || 0)) / 100;
-                  const total = net + (net * (Number(line.taxRate) || 0)) / 100;
-                  return (
-                    <tr key={line.key}>
-                      <td>
-                        {/* Filters in the order of the NEMR product list:
-                            group → product → rating → voltage → winding → construction. */}
-                        <ProductPicker
-                          value={(() => {
-                            const it = items.find((i) => i._id === (line.item?._id || line.item));
-                            if (it) return `${it.sku} — ${it.name}`;
-                            return line.productCode ? `${line.productCode}${line.productName ? ` — ${line.productName}` : ""}` : "";
-                          })()}
-                          label={items.length ? "Choose a product…" : "Choose a product… (none quotable yet — check the Product Master)"}
-                          onPick={(p) => {
-                            if (!items.some((i) => i._id === p._id)) setItems((xs) => [...xs, p]);
-                            setLine(line.key, "item", p._id, p);
-                          }}
-                        />
-                        {/* The price the costing desk sent for this product (Costing & pricing). */}
-                        <LineCosting
-                          line={line}
-                          customer={form.customer}
-                          onApply={(o) => setForm((f) => ({
-                            ...f,
-                            lines: f.lines.map((l) => (l.key === line.key
-                              ? { ...l, rate: o.unitPrice, costingRequest: o._id, costingNumber: o.number, costingFloor: o.minimumPrice }
-                              : l)),
-                          }))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          value={line.description || ""}
-                          onChange={(e) =>
-                            setLine(line.key, "description", e.target.value)
-                          }
-                        />
-                      </td>
-                      <td>
-                        <input
-                          className="mono"
-                          size={8}
-                          value={line.hsnCode || ""}
-                          onChange={(e) =>
-                            setLine(line.key, "hsnCode", e.target.value)
-                          }
-                        />
-                      </td>
-                      <td>
-                        <input
-                          className="right"
-                          type="number"
-                          step="any"
-                          value={line.quantity}
-                          onChange={(e) =>
-                            setLine(line.key, "quantity", e.target.value)
-                          }
-                        />
-                      </td>
-                      <td>
-                        <input
-                          className="right"
-                          type="number"
-                          step="any"
-                          value={line.rate}
-                          onChange={(e) =>
-                            setLine(line.key, "rate", e.target.value)
-                          }
-                        />
-                      </td>
-                      <td>
-                        <input
-                          className="right"
-                          type="number"
-                          step="any"
-                          value={line.discountPercent || 0}
-                          onChange={(e) =>
-                            setLine(line.key, "discountPercent", e.target.value)
-                          }
-                        />
-                      </td>
-                      <td>
-                        <input
-                          className="right"
-                          type="number"
-                          step="any"
-                          value={line.taxRate ?? 18}
-                          onChange={(e) =>
-                            setLine(line.key, "taxRate", e.target.value)
-                          }
-                        />
-                      </td>
-                      <td className="right num">
-                        {money(total, form.currency)}
-                      </td>
-                      <td>
-                        <button
-                          className="btn btn--ghost btn--sm"
-                          onClick={() => removeLine(line.key)}
-                          title="Remove line"
-                        >
-                          ×
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <LineItems
+          kind={kind}
+          lines={form.lines}
+          onChange={(lines) => setForm((f) => ({ ...f, lines }))}
+          currency={form.currency}
+          customer={form.customer}
+          catalog={items}
+          onCatalogAdd={(p) => setItems((xs) => (xs.some((i) => i._id === p._id) ? xs : [...xs, p]))}
+        />
 
-        <section className="card">
+        <motion.section className="card" variants={riseV}>
           <div className="card__head">
             <h2>Charges</h2>
           </div>
@@ -549,9 +442,9 @@ export default function DocumentForm({
               SGST or into IGST depending on the place of supply.
             </p>
           </div>
-        </section>
+        </motion.section>
 
-        <section className="card">
+        <motion.section className="card" variants={riseV}>
           <div className="card__head">
             <h2>Terms</h2>
           </div>
@@ -606,8 +499,8 @@ export default function DocumentForm({
               />
             </label>
           </div>
-        </section>
-      </div>
+        </motion.section>
+      </motion.div>
     </div>
   );
 }
@@ -621,7 +514,7 @@ function normalise(doc) {
     placeOfSupply: "",
     validUntil: new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10),
     deliveryDate: "",
-    lines: [blankLine()],
+    lines: [],
     freightCharges: 0,
     packingCharges: 0,
     otherCharges: 0,
@@ -638,7 +531,8 @@ function normalise(doc) {
     ...doc,
     customer: doc.customer?._id || doc.customer || "",
     lead: doc.lead?._id || doc.lead || "",
-    validUntil: asDate(doc.validUntil),
+    /* A new document started from a lead carries only { lead }: keep the 30-day default then. */
+    validUntil: doc.validUntil ? asDate(doc.validUntil) : base.validUntil,
     deliveryDate: asDate(doc.deliveryDate),
     lines: (doc.lines || []).length
       ? doc.lines.map((l) => ({
@@ -646,51 +540,8 @@ function normalise(doc) {
           key: l._id || Math.random().toString(36).slice(2),
           item: l.item?._id || l.item || "",
           uom: l.uom?._id || l.uom || "",
+          uomCode: l.uom?.code || l.uomCode || "",
         }))
-      : [blankLine()],
+      : [],
   };
-}
-
-/**
- * Under a quotation line's product: the costings sent to sales for it (this
- * customer's first), one click to quote at the recommended price, a warning
- * when the rate is under the floor, and a link to ask for a new costing.
- */
-function LineCosting({ line, customer, onApply }) {
-  const [open, setOpen] = useState(false);
-  const [offers, setOffers] = useState(null);
-  const item = line.item?._id || line.item;
-  if (!item) return null;
-  const toggle = async () => {
-    const next = !open;
-    setOpen(next);
-    if (next) {
-      try {
-        const res = await api.get("/costing/offers", { params: { product: item, customer: customer || undefined } });
-        setOffers(res.data?.data ?? res.data ?? []);
-      } catch { setOffers([]); }
-    }
-  };
-  const below = line.costingFloor != null && Number(line.rate) * (1 - (Number(line.discountPercent) || 0) / 100) < line.costingFloor;
-  const requestUrl = `/costing/requests?new=1&product=${item}&productLabel=${encodeURIComponent(line.productCode || "")}&qty=${line.quantity || 1}${customer ? `&customer=${customer}` : ""}`;
-  return (
-    <div style={{ position: "relative" }}>
-      {line.costingNumber && <span className="cl-tag" title="Priced from this costing">{line.costingNumber}</span>}
-      {below && <div className="cr-late" style={{ fontSize: 11 }}>Below the costing floor</div>}
-      <button type="button" className="cl-link" onClick={toggle}>{open ? "Close" : "Costing"}</button>
-      {open && (
-        <div className="cl-pop">
-          {offers == null && <div className="muted">Loading…</div>}
-          {offers?.length === 0 && <div className="muted">No costing has been sent for this product yet.</div>}
-          {offers?.map((o) => (
-            <button key={`${o._id}${o.version}`} type="button" className="cl-offer" disabled={o.expired} onClick={() => { onApply(o); setOpen(false); }}>
-              <strong>{o.number}</strong> v{o.version} · ₹{Number(o.unitPrice).toLocaleString("en-IN")} <span className="muted">(floor ₹{Number(o.minimumPrice).toLocaleString("en-IN")})</span>
-              <div className="muted">{o.quantity} unit(s){o.customerName ? ` · ${o.customerName}` : ""}{o.forThisCustomer ? " · this customer" : ""}{o.validUntil ? ` · valid till ${new Date(o.validUntil).toLocaleDateString("en-IN")}` : ""}{o.expired ? " · expired" : ""}</div>
-            </button>
-          ))}
-          <a className="cl-link" href={requestUrl} target="_blank" rel="noreferrer">Ask the costing desk for a new costing →</a>
-        </div>
-      )}
-    </div>
-  );
 }

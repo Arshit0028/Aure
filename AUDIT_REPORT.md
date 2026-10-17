@@ -1601,3 +1601,60 @@ On the local database, through the real API, with only the shop-floor steps simu
 1. After deploying, run `npm run check:wo-requirements` on the backend (read-only) to list any open work order that would be held at "Move to production" and why.
 2. Fix each one with "Recalculate from BOM" on the work order (nothing issued yet) or an approved change for that order.
 3. Where BOMs use grams or millimetres, add those units in Plant setup › Units of measure with their base unit and factor.
+
+## 31. Work order unit error, quotation line items, customer from the lead (reported)
+
+### "Material does not reconcile … no conversion from NOS to KG" (WO/2026/00013)
+- **What it means:** five lines of BOM/NEMR001/0005 are written in a different unit from the one the item is stocked in.
+  - RM-TRF-0055 aluminium spacer: NOS on the BOM, stocked in KG.
+  - RM-TRF-0340 backlight tube: MTR on the BOM, stocked in NOS.
+  - RM-CON-0139 MIG wire: KG on the BOM, stocked in NOS.
+  - RM-TRF-0458 green enamel: NOS on the BOM, stocked in LTR.
+  - RM-CON-0114 gray gum: KG on the BOM, stocked in NOS.
+- **Why it now stops:** before section 30 such lines were silently taken 1:1 (4 NOS of spacer became 4 KG). The new check refuses to guess, and no unit table can say how much one spacer weighs.
+- **Two faults on that screen, fixed:**
+  - The same five lines were reported a second time as "on the work order but not on BOM v1".
+  - Nothing on the screen let you answer the question.
+- **Fix: a conversion per item.**
+  - The banner now asks, for each such line: "1 NOS of RM-TRF-0055 Aluminium member/spacer = ___ KG". Save stores it on the item (logged with who and when) and every BOM for that item uses it.
+  - If the BOM's unit was simply a slip (the figure is already in the stock unit), enter 1.
+  - After the conversions, the work order shows which lines now differ from what it holds. "Recalculate from BOM" (with a reason, logged) brings it in line while nothing has been issued.
+  - The old 2-decimal allowance now applies only to lines in the same unit, so a unit error is never waved through as "old rounding".
+- **Checked:**
+  - Reproduced locally with a BOM in NOS/MTR for items stocked in KG/NOS, on a work order raised 1:1.
+  - The screen asked for two conversions. 0.35 KG per spacer and 1 NOS per metre of tube were saved through the screen.
+  - The spacer showed 4 → 1.4 KG to recalculate. After recalculating, everything reconciled (1.4 KG, 3 NOS, 12 NOS).
+  - No page or server errors.
+
+### Quotation / proforma / order form
+- **Line items are now added through a form.**
+  - "Add product" opens the Product Master picker.
+  - Choosing a product opens a panel (from the side on a desk, from the bottom on a phone) with:
+    - description and specification, prefilled from the product;
+    - quantity (with the unit), rate, discount %, GST %, HSN;
+    - a line note.
+  - The product's list price and every costing sent for it are one click away; "below costing floor" and "no price yet" are flagged.
+  - Gross, discount, taxable, GST and line total update as you type.
+  - "Add & next product" goes straight to the next product.
+- **The list shows each line in full:** name, code, description, specification, HSN, qty × rate, discount, GST and amount, with edit, duplicate and remove. It stacks into cards on a phone.
+- **The save bar sits at the bottom on a phone.** Animations use the app's existing motion settings (and respect "reduce motion").
+- **Started from a lead, the customer is the lead's customer.** It is shown as a card with code and GSTIN and is not chosen by hand.
+  - A lead with no customer record yet gets one from the lead when you save. The lead is linked to it, and it is the same as the lead screen's "convert".
+  - Place of supply is filled from the customer's GSTIN.
+- **Fixed on the way:**
+  - **Discounts on quotation and order lines were never saved.** The line stored the field under a different name, so the form showed the discount but the saved document, totals and PDF did not.
+    - They are saved now: 3 × ₹1,600 less 5% + 18% = ₹5,380.80 on screen and on the server.
+    - Documents saved before keep their figures.
+  - "Valid until" was blank when starting from a lead; it now defaults to 30 days as elsewhere.
+- **Checked in the browser** (desktop and phone):
+  - new quotation from a lead with a customer and from one without;
+  - two products (one with a list price, one without);
+  - required description; edit and duplicate;
+  - edit an existing quotation;
+  - proforma and order forms;
+  - no page or server errors, no sideways scroll.
+
+**Your steps:**
+1. Open WO/2026/00013 and enter the five conversions it asks for (or 1 where the BOM's unit was a slip).
+2. Press "Recalculate from BOM", then "Move to production".
+3. Run `npm run check:wo-requirements` to see any other work order in the same state. The command arrives with this update: `backend/package.json` from the previous ZIP was not applied on main.
