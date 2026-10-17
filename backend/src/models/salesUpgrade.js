@@ -516,6 +516,36 @@ export function applySalesUpgrade() {
       deletedAt: { type: Date, default: null, index: true },
       deletedBy: oid("User"),
 
+      /*
+       * The commercials the quotation / proforma settled. punchFromQuotation, punchFromProforma
+       * and the order form all set these (copyCommercials), but the order did not declare them,
+       * so Mongoose dropped them on every save: the order showed "Taxable value ₹0.00", lost
+       * the freight and other charges from its total, printed no payment or delivery terms and
+       * kept no delivery date or priority. Declared here they are kept as sent. Orders saved
+       * before keep their stored figures — what was never stored cannot change them.
+       */
+      currency: { type: String, default: "INR" },
+      exchangeRate: { type: Number, default: 1 },
+      placeOfSupply: String,
+      customerGstin: String,
+      freightCharges: { type: Number, default: 0 },
+      packingCharges: { type: Number, default: 0 },
+      otherCharges: { type: Number, default: 0 },
+      taxableValue: { type: Number, default: 0 },
+      cgstTotal: { type: Number, default: 0 },
+      sgstTotal: { type: Number, default: 0 },
+      igstTotal: { type: Number, default: 0 },
+      amountInWords: String,
+      paymentTerms: String,
+      deliveryTerms: String,
+      warrantyTerms: String,
+      bankAccount: mongoose.Schema.Types.Mixed,
+      notes: String,
+      deliveryDate: Date,
+      warehouse: oid("Warehouse"),
+      /* Plain text, not an enum: a casing slip from any caller must not refuse the whole order. */
+      priority: { type: String, default: "NORMAL" },
+
       /** Which revision the customer actually accepted, for the audit trail. */
       acceptedRevisionNo: Number,
       /**

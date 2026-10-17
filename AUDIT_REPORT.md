@@ -1737,3 +1737,65 @@ On the local database, through the real API, with only the shop-floor steps simu
 2. Download QT/2026/00026 again: it prints without "M/s.", with the full address.
    - A quotation already sent or locked keeps the PDF it was archived with. A new revision prints the new way.
 3. For customers created before this update, add city, state and PIN on the customer screen once. Every document uses them from then on.
+
+## 33. Sales order cannot be confirmed: "Sales order must be approved before confirmation." (reported)
+
+### What happened (SO/2026/00022, P. S. Electric, from PRO/2026/00005)
+- **Cause: a check that no order could pass.**
+  - Sales orders have no approval step, and every order is created with approval "not required".
+  - The Confirm button's check accepted only "approved", so it refused every order, whether or not the customer's PO was attached.
+  - Orders punched from a quotation were not affected: the quotation's punch confirms them in the same step without passing through that check.
+  - Orders from a proforma, and orders punched manually, could never be confirmed from the order screen.
+- **Fix:**
+  - Confirmation now goes through for "not required" and "approved".
+  - It still holds an order that was actually sent for approval and not cleared:
+    - "… is waiting for approval";
+    - "… was rejected by the approver";
+    - "… was sent back for changes".
+  - The customer-PO rule is unchanged: no PO or letter of intent on file, no confirmation.
+
+### "Taxable value ₹0.00" on the same order, and charges lost from orders
+- **Cause:** the sales order did not declare most of the commercial fields the quotation and proforma pass to it, so the database discarded them on save.
+- **What was lost:**
+  - taxable value and the CGST / SGST / IGST totals;
+  - **freight, packing and other charges** (the order's grand total came out lower than the accepted quotation);
+  - place of supply, currency, payment / delivery / warranty terms, delivery date, priority, notes.
+- **Proven locally with the old code:** a quotation of ₹5,59,600 (including ₹5,000 freight) became an order of ₹5,54,600.
+- **Fix:** the order now keeps these fields. The same quotation now gives an order of ₹5,59,600, with taxable value ₹4,70,000, freight ₹5,000, place of supply and terms.
+- **The order page** now shows freight, packing, other charges and round-off when there are any, so the lines add up to the grand total.
+- **Existing orders** keep their stored figures. Taxable value fills in the next time the order is saved, for example when it is confirmed.
+- **New check, read only:** `npm run check:order-totals` lists every order whose total differs from its quotation or proforma, and by how much.
+  - A draft order can be corrected through Edit.
+  - SO/2026/00022 (₹5,54,600 = ₹4,70,000 + ₹84,600 tax) shows no charges, so it is probably not affected. The check will say for certain.
+
+### Fixed on the way
+- **The order's Edit button led to "page not found".** It now opens the order form for a draft order.
+  - "Save draft" saves.
+  - "Save and confirm" saves and confirms.
+  - The PO number follows the attached PO document and is changed under Customer documents.
+- **An order edit could set status or approval directly.** The server now ignores those fields in an edit, along with confirmation, roll-ups and handoffs. They move only through their own actions.
+
+### Checked (locally)
+- **Reproduced on the old code:** a proforma → order with the PO attached was refused with exactly the reported message, and taxable value was missing.
+- **After the fix:**
+  - Without a PO: still refused, asking for the PO.
+  - With the PO: confirmed. A second confirm is harmless.
+  - Approval pending, rejected or sent back: each held with its own message.
+  - Manual punch with "Punch and confirm": confirmed.
+  - Quotation punch-and-confirm: unchanged.
+  - An edit sending status "CONFIRMED" and approval "APPROVED": the order stayed a draft.
+- **Browser:**
+  - Desktop: order page totals with the freight row; Edit opened the form; Save draft kept the change.
+  - Phone: Confirm order confirmed it ("Confirmed and released to the floor"); no sideways scroll.
+  - No page or server errors.
+- **Unit tests:** 172 passed.
+
+### For your decision (not changed)
+- **A quotation's punch-and-confirm confirms the order without a customer PO document on file.**
+  - The "no PO, no production" rule applies only to the order screen's Confirm and production's Accept.
+  - Say if the quotation path should also require the PO before confirming.
+- **The sales-order "send for approval" action** (no screen uses it) fails inside the sales approval engine. Sales orders have no approval step today, so nothing in use depends on it.
+
+**Your steps:**
+1. Deploy, open SO/2026/00022 and press **Confirm order**. Its PO 285/26. is already on file.
+2. Run `npm run check:order-totals` once on the server. For any order it lists, correct the charges through Edit while the order is a draft, or speak to the customer before it is invoiced.
