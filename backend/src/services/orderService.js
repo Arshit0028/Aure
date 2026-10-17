@@ -194,7 +194,7 @@ async function buildOrder({ source, origin, extra, payload, actor, session }) {
     punchedAt: new Date(),
     punchedBy: actor._id,
     deliveryDate: payload.deliveryDate || source.deliveryDate,
-    warehouse: payload.warehouse || source.warehouse,
+    warehouse: payload.warehouse || source.warehouse || undefined, // '' would not cast to an id
     priority: payload.priority || 'NORMAL',
     owner: source.owner || actor._id,
     createdBy: actor._id,
@@ -288,8 +288,13 @@ export async function updateOrder({ order, payload, actor, session }) {
     throw conflict(`${order.number} is ${order.status.toLowerCase()} — amend it with a change note rather than editing it.`);
   }
   const before = snapshot(order);
+  /* Status, approval, confirmation and the roll-ups are moved by their own actions, never by
+     an edit — a PATCH carrying `status` must not walk a draft past the PO check. */
+  const SERVER_OWNED = ['number', 'origin', 'createdBy', 'confirmedAt', 'confirmedBy', 'invoices', 'shipments',
+    'status', 'statusHistory', 'approval', 'handoffStatus', 'invoiceStatus', 'invoicedAmount', 'dispatchStatus',
+    'productionHandoff', 'storeHandoff', 'punchedAt', 'punchedBy', 'deletedAt', 'deletedBy', 'cancelledAt', 'cancelledBy'];
   for (const [key, value] of Object.entries(payload)) {
-    if (['number', 'origin', 'createdBy', 'confirmedAt', 'invoices', 'shipments'].includes(key)) continue;
+    if (SERVER_OWNED.includes(key)) continue;
     order[key] = value;
   }
   order.updatedBy = actor._id;

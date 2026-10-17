@@ -9,7 +9,7 @@ import { audit } from '../../../services/salesAudit.js';
 import { submitForApproval, decide } from '../../../services/salesApprovals.js';
 import {
   can, load, asyncRoute, buildQuery, paginate, softDelete, inTransaction,
-  ok, created, badRequest, conflict
+  ok, created, badRequest, conflict, notFound
 } from './guards.js';
 
 const router = Router();
@@ -114,7 +114,17 @@ router.post('/:id/decision', can('sales.order.edit', 'sales.approve'), load('Sal
 }));
 
 router.post('/:id/confirm', can('sales.order.convert'), load('SalesOrder'), asyncRoute(async (req, res) => {
-  if (req.doc.approval?.status && req.doc.approval.status !== 'APPROVED') throw conflict('Sales order must be approved before confirmation.');
+  /*
+   * Sales orders have no approval step (orderService.js): every order is created with
+   * approval NOT_REQUIRED. This check used to accept only APPROVED, so it refused every order
+   * — none can reach APPROVED without being sent for approval, and no screen does that. Only
+   * an order actually sent for approval and not yet cleared is held here.
+   */
+  const approval = req.doc.approval?.status;
+  if (approval === 'PENDING') throw conflict(`${req.doc.number} is waiting for approval — it can be confirmed once it is approved.`);
+  if (approval === 'REJECTED' || approval === 'CHANGES_REQUESTED') {
+    throw conflict(`${req.doc.number} was ${approval === 'REJECTED' ? 'rejected' : 'sent back for changes'} by the approver — it cannot be confirmed as it is.`);
+  }
   const doc = await inTransaction((session) => os.confirmOrder({
     order: req.doc, actor: req.user, reason: req.body?.reason,
     autoHandoff: req.body?.autoHandoff !== false, session

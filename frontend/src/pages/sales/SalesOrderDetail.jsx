@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { Fragment, useState, useEffect } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { ordersApi } from "../../api/salesApi.js";
 import DispatchDecision from "../../components/sales/DispatchDecision.jsx";
@@ -259,6 +259,15 @@ export default function SalesOrderDetail() {
                 <dd className="num">{money(o.taxableValue, o.currency)}</dd>
                 <dt>Tax</dt>
                 <dd className="num">{money(o.taxTotal, o.currency)}</dd>
+                {/* Charges carried from the quotation, so the figures above add up to the total. */}
+                {[["Freight", o.freightCharges], ["Packing", o.packingCharges], ["Other charges", o.otherCharges], ["Round off", o.roundOff]]
+                  .filter(([, v]) => Number(v))
+                  .map(([label, v]) => (
+                    <Fragment key={label}>
+                      <dt>{label}</dt>
+                      <dd className="num">{money(v, o.currency)}</dd>
+                    </Fragment>
+                  ))}
                 <dt className="s-totals__grand">Grand total</dt>
                 <dd className="num s-totals__grand">
                   {money(o.grandTotal, o.currency)}

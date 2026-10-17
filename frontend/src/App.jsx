@@ -425,6 +425,7 @@ function AppRoutes() {
               <Route path="sales/orders" element={<SalesOrderList />} />
               <Route path="sales/orders/new" element={<OrderForm />} />
               <Route path="sales/orders/:id" element={<SalesOrderDetail />} />
+              <Route path="sales/orders/:id/edit" element={<OrderForm />} />
 
               <Route path="sales/handoffs" element={<HandoffBoard />} />
               <Route path="sales/handoffs/:id" element={<HandoffDetail />} />
