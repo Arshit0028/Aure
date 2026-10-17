@@ -21,6 +21,7 @@
     "setup:material-groups": "node src/seed/setupMaterialGroups.js",
     "check:gstin": "node src/seed/checkGstins.js",
     "check:fg": "node src/seed/checkFgStock.js",
+    "check:wo-requirements": "node src/seed/checkWoRequirements.js",
     "reconcile:fg-output": "node src/seed/reconcileFgOutput.js",
     "setup:procurement": "node src/seed/setupProcurement.js",
     "setup:chart": "node src/seed/setupChartOfAccounts.js",

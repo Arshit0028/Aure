@@ -50,6 +50,16 @@ router.get('/taxes', authenticate, requirePermission('inventory.read', 'sales.re
  * to see which stores exist. `type` is included because the finished-goods gate
  * depends on it and a picker that hides it makes the wrong choice easy.
  */
+/*
+ * People, for pickers (lead owner, assignee). Names and e-mail of active users only —
+ * nothing a salesperson choosing an owner should not see. The lead form probed
+ * /masters/users, /users and /admin/users in turn; the first two did not exist and the
+ * third needs admin rights, so every new lead showed "No route" errors and, for
+ * anyone but an administrator, an empty Owner list.
+ */
+router.get('/users', authenticate, requirePermission('sales.read', 'production.read', 'inventory.read', 'purchase.read', 'admin.read'), asyncHandler(async (req, res) =>
+  ok(res, await mongoose.model('User').find({ isActive: { $ne: false } }).select('name email designation').sort({ name: 1 }).limit(Math.min(Number(req.query.limit) || 200, 500)).lean())));
+
 /* Departments for pickers (store requisitions, MRO). Read-only; the admin screen still owns edits. */
 router.get('/departments', authenticate, requirePermission('inventory.read', 'production.read', 'purchase.read', 'maintenance.read'), asyncHandler(async (req, res) =>
   ok(res, await mongoose.model('Department').find({ isActive: { $ne: false } }).select('code name').sort({ name: 1 }).limit(300).lean())));

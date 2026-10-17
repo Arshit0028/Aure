@@ -6,6 +6,14 @@ import { getTimeline, getTimelineCounts, getLead360, timeline } from '../../../s
 import { audit, snapshot, pushStatus } from '../../../services/salesAudit.js';
 import { notify } from '../../../services/salesNotifications.js';
 import { ensureCustomerForLead } from '../../../services/customerLink.js';
+import { normaliseAddress, fillCustomerAddressFromLead } from '../../../services/partyAddress.js';
+
+/* The lead's billing and delivery address, cleaned and checked (PIN, state) before it is stored. */
+function cleanAddresses(body) {
+  if (Object.hasOwn(body, 'billingAddress')) body.billingAddress = normaliseAddress(body.billingAddress, 'Address');
+  if (Object.hasOwn(body, 'shippingAddress')) body.shippingAddress = normaliseAddress(body.shippingAddress, 'Delivery address');
+  return body;
+}
 import { toCsv } from '../../../services/salesExport.js';
 import {
   can, load, asyncRoute, buildQuery, paginate, softDelete,
@@ -61,6 +69,7 @@ router.get('/export', can('sales.lead.export'), asyncRoute(async (req, res) => {
 }));
 
 router.post('/', can('sales.lead.create'), asyncRoute(async (req, res) => {
+  cleanAddresses(req.body);
   const doc = new (Lead())({
     ...req.body,
     number: await nextNumber('Lead'),
@@ -139,6 +148,8 @@ router.get('/:id/timeline', can('sales.lead.view'), load('Lead'), asyncRoute(asy
 }));
 
 router.patch('/:id', can('sales.lead.edit'), load('Lead'), asyncRoute(async (req, res) => {
+  cleanAddresses(req.body);
+  const addressChanged = Object.hasOwn(req.body, 'billingAddress') || Object.hasOwn(req.body, 'shippingAddress');
   const before = snapshot(req.doc);
   const stageChanged = req.body.stage && req.body.stage !== req.doc.stage;
 
@@ -170,7 +181,22 @@ router.patch('/:id', can('sales.lead.edit'), load('Lead'), asyncRoute(async (req
   }
   await audit({ action: 'UPDATE', entityType: 'Lead', entityId: req.doc._id, entityNumber: req.doc.number, actor: req.user, before, after: snapshot(req.doc), req });
 
-  ok(res, req.doc);
+  /* The customer master gets the address where it has none; one it already has is left as it is. */
+  let customerAddress = null;
+  if (addressChanged && req.doc.customer) {
+    customerAddress = await fillCustomerAddressFromLead({ lead: req.doc, actor: req.user }).catch(() => null);
+    if (customerAddress?.updated?.length) {
+      await timeline.lead({
+        lead: req.doc._id, customer: req.doc.customer, action: 'CUSTOMER_UPDATED',
+        title: `Address saved to customer ${customerAddress.customer.code}`,
+        body: customerAddress.updated.join(', '),
+        entityType: 'Customer', entityId: customerAddress.customer._id, entityNumber: customerAddress.customer.code,
+        actor: req.user, isSystem: true,
+      }).catch(() => {});
+    }
+  }
+
+  res.json({ success: true, data: req.doc, meta: customerAddress ? { customerAddress } : undefined });
 }));
 
 /** Reassigns ownership. Separate from PATCH so it can carry its own permission and notice. */

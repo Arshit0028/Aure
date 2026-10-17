@@ -129,7 +129,7 @@ export async function updateProforma({ proforma, payload, actor, session }) {
  */
 export async function generatePdf({ proforma, actor, fileService, archive = false }) {
   const populated = await ProformaInvoice.findById(proforma._id)
-    .populate('customer', 'name code gstin email phone billingAddress shippingAddress stateCode')
+    .populate('customer', 'name code gstin email phone contactPerson billingAddress shippingAddress city state stateCode pincode country')
     .populate('lines.item', 'sku name hsnCode')
     .populate('lines.uom', 'code name')
     .populate('owner', 'name email phone designation')

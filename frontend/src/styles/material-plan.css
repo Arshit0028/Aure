@@ -131,3 +131,17 @@
   .mp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mp-kpi__value { font-size: 17px; }
 }
+
+/* ------------------------- Unit conversions to set ------------------------ */
+
+.mp-conv { margin: 8px 0 4px; padding: 10px 12px; border-radius: 8px; background: var(--surface-1, #fff); border: 1px dashed #FECACA; }
+.mp-conv__lead { font-size: 13px; margin-bottom: 8px; }
+.mp-conv__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.mp-conv__row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; font-size: 13px; }
+.mp-conv__what { overflow-wrap: anywhere; }
+.mp-conv__input { display: inline-flex; align-items: center; gap: 6px; }
+.mp-conv__input .input { width: 110px; height: 30px; text-align: right; }
+@media (max-width: 640px) {
+  .mp-conv__row { grid-template-columns: 1fr auto; }
+  .mp-conv__what { grid-column: 1 / -1; }
+}

@@ -541,7 +541,7 @@ export async function generatePdf({ quote, actor, force = false, watermark }) {
     .findById(quote._id)
     .populate(
       "customer",
-      "name code gstin email phone billingAddress shippingAddress city state stateCode",
+      "name code gstin email phone contactPerson billingAddress shippingAddress city state stateCode pincode country",
     )
     .populate("lines.item", "sku name hsnSac")
     .populate("lines.uom", "code name")

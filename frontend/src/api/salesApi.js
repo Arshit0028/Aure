@@ -204,7 +204,8 @@ export const REFERENCE_LISTS = {
 const resolved = {};
 
 async function tryPath(url) {
-  const res = await api.get(url);
+  /* A probe: a 404 here only means "try the next one", so it must not raise an error toast. */
+  const res = await api.get(url, { silent: true });
   const { data } = unwrap(res);
   // A 200 that is not a list means the path exists but is not the collection we want.
   if (!Array.isArray(data)) throw new Error("not a list");

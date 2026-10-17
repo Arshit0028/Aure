@@ -53,12 +53,30 @@ function addressLines(a) {
   ].filter(Boolean);
 }
 
+/**
+ * A customer's address as printed lines. The customer master keeps the street in
+ * `billingAddress` and city / state / PIN in their own fields — printing the street
+ * alone left the city and PIN off every document.
+ */
+function partyAddressLines(c = {}, which = 'billing') {
+  if (which === 'shipping' && c.shippingAddress) return addressLines(c.shippingAddress);
+  const raw = c.billingAddress || c.address;
+  const lines = addressLines(raw);
+  if (raw && typeof raw === 'object') return lines;
+  const said = lines.join(' ').toLowerCase();
+  const parts = [c.city, c.state].filter(Boolean).filter((p) => !said.includes(String(p).toLowerCase()));
+  const pin = c.pincode && !said.includes(String(c.pincode)) ? c.pincode : '';
+  const place = `${parts.join(', ')}${pin ? ` ${pin}` : ''}`.trim();
+  if (place) lines.push(place);
+  if (c.country && !/^(in|ind|india)$/i.test(String(c.country))) lines.push(c.country);
+  return lines;
+}
+
 function customerParty(c = {}, heading, which = 'billing') {
-  const addr = which === 'shipping' ? c.shippingAddress || c.billingAddress || c.address : c.billingAddress || c.address;
   return {
     heading,
     name: c.name || c.companyName,
-    lines: addressLines(addr),
+    lines: partyAddressLines(c, which),
     gstin: c.gstin,
     stateCode: c.stateCode || (c.gstin ? String(c.gstin).slice(0, 2) : null),
     contact: [c.contactPerson, c.phone, c.email].filter(Boolean).join('  |  '),
@@ -178,8 +196,11 @@ async function quotationView(doc, lh) {
       signatoryDesignation: lh.company.signatoryDesignation,
     },
     customer: {
-      name: c.name ? `M/s. ${c.name}` : '',
-      address: oneLine(c.billingAddress || c.address),
+      /* The registered name exactly as on the customer master. A fixed "M/s." was put in front
+         of every name — wrong for a person, doubled when the name already carries it, and not
+         how a private / public limited company writes its own name. */
+      name: c.name || '',
+      address: partyAddressLines(c).join(', '),
       attention: doc.kindAttention || doc.attention || doc.contactPerson || doc.contactName || c.contactPerson,
       email: doc.contactEmail || c.email,
       phone: doc.contactPhone || c.phone || c.mobile,

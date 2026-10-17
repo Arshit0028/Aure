@@ -334,6 +334,15 @@ router.get(
   }),
 );
 
+/** "1 NOS of this item = 0.35 KG": the item's own conversion for a BOM unit no unit table relates; logged. */
+router.post(
+  "/items/:id/uom-conversions",
+  guard("production.update", "production.create", "inventory.update", "admin.update"),
+  asyncHandler(async (req, res) => {
+    ok(res, await plan.setItemUomConversion({ itemId: req.params.id, uom: req.body?.uom, factor: req.body?.factor, note: req.body?.note, actor: req.user }));
+  }),
+);
+
 /** Re-explode the locked revision onto a work order that drifted — nothing issued yet; logged. */
 router.post(
   "/work-orders/:id/recalculate",

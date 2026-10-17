@@ -110,7 +110,7 @@ export async function getLead360(leadId) {
 
   const lead = await Lead.findById(leadId)
     .populate('owner', 'name email phone')
-    .populate('customer', 'name code gstin email phone city state creditLimit creditHold')
+    .populate('customer', 'name code gstin email phone contactPerson billingAddress shippingAddress city state stateCode pincode country creditLimit creditHold')
     .populate('createdBy', 'name')
     .lean();
 
