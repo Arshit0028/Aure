@@ -192,29 +192,39 @@ export default function ProductMaster() {
   }, [narrowed, view]);
 
   /*
-   * Drafts are not quotable. After an import, a whole group can be made
-   * quotable in one step — exactly the products the filters show.
+   * After an import, a whole group can be made usable in one step — exactly the
+   * products the filters show. Quotable means ACTIVE *and* marked for Sales; the
+   * status alone left products that were never marked saleable off every quotation.
+   * Retired products (discontinued, obsolete) are left as they are.
    */
-  const draftsShown = filtered.filter((r) => r.productStatus === "DRAFT");
-  const activateShown = async () => {
-    const n = draftsShown.length;
-    const noPrice = draftsShown.filter((r) => !r.sellingPrice).length;
-    const ok = window.confirm(
-      `Make ${n} product${n === 1 ? "" : "s"} ACTIVE?\n\nSales can put ${n === 1 ? "it" : "them"} on quotations straight away.` +
-      (noPrice ? `\n${noPrice} have no selling price yet — the salesperson enters the rate on the quotation.` : ""),
-    );
-    if (!ok) return;
+  const live = filtered.filter((r) => !["DISCONTINUED", "OBSOLETE"].includes(r.productStatus));
+  const draftsShown = live.filter((r) => r.productStatus !== "ACTIVE" || !r.isSaleable);
+  const unbuiltShown = live.filter((r) => !r.isManufactured);
+  const bulk = async (rows, body, done, confirmText) => {
+    if (!window.confirm(confirmText)) return;
     setBulkBusy(true);
     try {
-      const res = await post("/product-catalog/status", { ids: draftsShown.map((r) => r._id), status: "ACTIVE" });
+      const res = await post("/product-catalog/status", { ids: rows.map((r) => r._id), ...body });
       const out = res?.data?.data ?? res?.data ?? res;
-      toast.success(`${out?.updated ?? n} products are now active and quotable`);
+      toast.success(done(out?.updated ?? rows.length));
       refresh();
     } catch (err) {
-      toast.error(err.response?.data?.error?.message || err.message || "Could not change the status");
+      toast.error(err.response?.data?.error?.message || err.message || "Could not change the products");
     } finally {
       setBulkBusy(false);
     }
+  };
+  const activateShown = () => {
+    const n = draftsShown.length;
+    const noPrice = draftsShown.filter((r) => !r.sellingPrice).length;
+    return bulk(draftsShown, { status: "ACTIVE", isSaleable: true }, (k) => `${k} products are now active and quotable`,
+      `Make ${n} product${n === 1 ? "" : "s"} quotable (Active, Sales can quote)?\n\nSales can put ${n === 1 ? "it" : "them"} on quotations straight away.` +
+      (noPrice ? `\n${noPrice} have no selling price yet — the salesperson enters the rate on the quotation.` : ""));
+  };
+  const buildShown = () => {
+    const n = unbuiltShown.length;
+    return bulk(unbuiltShown, { isManufactured: true }, (k) => `${k} products are now marked for production`,
+      `Mark ${n} product${n === 1 ? "" : "s"} "Production builds"?\n\nProduction can attach a BOM and raise work orders for ${n === 1 ? "it" : "them"}. Leave out anything bought in and resold as it is.`);
   };
 
   const promoteExisting = async () => {
@@ -454,14 +464,24 @@ export default function ProductMaster() {
           </div>
         )}
 
-        {mayEdit && draftsShown.length > 0 && (
+        {mayEdit && (draftsShown.length > 0 || unbuiltShown.length > 0) && (
           <div className="pm-bulk" role="note">
             <span>
-              <strong>{draftsShown.length}</strong> of the products shown {draftsShown.length === 1 ? "is a draft" : "are drafts"} — Sales cannot quote {draftsShown.length === 1 ? "it" : "them"} yet.
+              Of the products shown,{" "}
+              {draftsShown.length > 0 && <><strong>{draftsShown.length}</strong> Sales cannot quote yet</>}
+              {draftsShown.length > 0 && unbuiltShown.length > 0 && " and "}
+              {unbuiltShown.length > 0 && <><strong>{unbuiltShown.length}</strong> {unbuiltShown.length === 1 ? "is" : "are"} not marked for production</>}.
             </span>
-            <button className="btn btn--primary btn--sm" disabled={bulkBusy} onClick={activateShown}>
-              {bulkBusy ? "Activating…" : `Make ${draftsShown.length} quotable`}
-            </button>
+            {draftsShown.length > 0 && (
+              <button className="btn btn--primary btn--sm" disabled={bulkBusy} onClick={activateShown}>
+                {bulkBusy ? "Working…" : `Make ${draftsShown.length} quotable`}
+              </button>
+            )}
+            {unbuiltShown.length > 0 && (
+              <button className="btn btn--ghost btn--sm" disabled={bulkBusy} onClick={buildShown}>
+                {bulkBusy ? "Working…" : `Production builds ${unbuiltShown.length}`}
+              </button>
+            )}
           </div>
         )}
 
@@ -632,6 +652,7 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
   const toast = useToast();
   const [file, setFile] = useState(initialFile);
   const [status, setStatus] = useState("ACTIVE");
+  const [ready, setReady] = useState(true);
   const [preview, setPreview] = useState(initialPreview);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -642,6 +663,7 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
       const form = new FormData();
       if (file) form.append("file", file);
       form.append("status", status);
+      form.append("ready", String(ready));
       const res = await api.post(`/product-catalog/import${apply ? "?apply=1" : ""}`, form, { headers: { "Content-Type": "multipart/form-data" } });
       const out = res.data?.data ?? res.data;
       if (apply) {
@@ -660,7 +682,7 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
           <strong>NEMR product list → Product Master</strong>
           <button className="btn btn--ghost btn--sm" onClick={onClose} aria-label="Close"><X size={14} /></button>
         </div>
-        <p className="muted">Creates each product of the list once, grouped as in the workbook. Products that already exist keep their price, status and stock. Nothing is deleted.</p>
+        <p className="muted">Creates each product of the list once, grouped as in the workbook, ready for sales and production. Products that already exist keep their price and stock; the ones not ready yet can be made ready below. Nothing is deleted.</p>
         <div className="pm-modal__row">
           <label className="pm-facet"><span>Workbook (optional)</span>
             <input type="file" accept=".xlsx,.xls" onChange={(e) => { setFile(e.target.files?.[0] || null); setPreview(null); }} />
@@ -676,6 +698,16 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
         {error && <div className="banner banner--warn" role="alert">{error}</div>}
         {preview && (
           <>
+            {preview.notReady > 0 && (
+              <label className="pm-ready">
+                <input type="checkbox" checked={ready} onChange={(e) => setReady(e.target.checked)} />
+                <span>
+                  <strong>{preview.notReady}</strong> listed product{preview.notReady === 1 ? " is" : "s are"} already here but not ready —
+                  make {preview.notReady === 1 ? "it" : "them"} {status === "ACTIVE" ? "Active, " : ""}quotable by Sales and buildable by Production.
+                  Discontinued and obsolete products are left alone.
+                </span>
+              </label>
+            )}
             <table className="grid-table pm-preview">
               <thead><tr><th>Group</th><th>Product</th><th className="right">In list</th><th className="right">New</th></tr></thead>
               <tbody>
@@ -686,6 +718,7 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
               {preview.total} products · <strong>{preview.toCreate} new</strong> · unit {preview.unit} · GST {preview.gst ?? "—"}%
               {preview.notProduct ? ` · ${preview.notProduct} existing code(s) will be added to the Product Master` : ""}
             </p>
+
             {preview.others?.length > 0 && (
               <p className="muted">Also in the Product Master, not on the list: {preview.others.map((o) => `${o.name} (${o.sku})`).join(", ")}. Archive any that duplicate a listed product.</p>
             )}
@@ -696,8 +729,12 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
         )}
         <div className="pm-modal__actions">
           <button className="btn btn--ghost" onClick={() => send(false)} disabled={busy}>{busy && !preview ? "Reading…" : "Preview"}</button>
-          <button className="btn btn--primary" onClick={() => send(true)} disabled={busy || !preview || (!preview.toCreate && !preview.notProduct)}>
-            {busy && preview ? "Creating…" : preview ? `Create ${preview.toCreate} products` : "Create"}
+          <button className="btn btn--primary" onClick={() => send(true)} disabled={busy || !preview || (!preview.toCreate && !preview.notProduct && !(ready && preview.notReady))}>
+            {busy && preview
+              ? "Working…"
+              : preview
+                ? [preview.toCreate ? `Create ${preview.toCreate} products` : "", ready && preview.notReady ? `make ${preview.notReady} ready` : ""].filter(Boolean).join(" and ").replace(/^m/, "M") || "Nothing to do"
+                : "Create"}
           </button>
         </div>
       </div>

@@ -318,7 +318,19 @@ const badFile = (m) => Object.assign(new Error(m), { status: 400, statusCode: 40
  * Import — preview or apply (used by the screen and by the seed script)
  * ------------------------------------------------------------------------ */
 
-export async function importCatalog({ data, apply = false, status = 'ACTIVE', update = false, actor } = {}) {
+/**
+ * What makes a listed product usable: on the Product Master, quotable by Sales and
+ * buildable by Production, in the status the import was run with. Before, an item
+ * that already existed under the code (a plain item, or a product left in draft)
+ * only gained the Product Master flag, and every one of them had to be switched on
+ * by hand for sales and for production.
+ */
+const isReady = (i, status) => i.isProduct && i.isSaleable && i.isManufactured && i.isActive !== false
+  && (status !== 'ACTIVE' || i.productStatus === 'ACTIVE');
+/* A product someone has retired is left as it is. */
+const RETIRED = ['DISCONTINUED', 'OBSOLETE'];
+
+export async function importCatalog({ data, apply = false, status = 'ACTIVE', update = false, ready = true, actor } = {}) {
   const catalog = buildCatalog(data);
   const { Item, Uom, Tax } = mongoose.models;
   const unscoped = { skipPlantScope: true };
@@ -328,7 +340,7 @@ export async function importCatalog({ data, apply = false, status = 'ACTIVE', up
   const gst18 = Tax ? await Tax.findOne({ rate: 18 }).select('code rate').lean() : null;
 
   const skus = catalog.map((p) => p.sku);
-  const existingRows = await Item.find({ sku: { $in: skus } }).select('sku isProduct').setOptions(unscoped).lean();
+  const existingRows = await Item.find({ sku: { $in: skus } }).select('sku isProduct isSaleable isManufactured isActive productStatus category subCategory specSheet specifications hsnSac tax description').setOptions(unscoped).lean();
   const existing = new Map(existingRows.map((i) => [i.sku, i]));
   const others = await Item.find({ isProduct: true, sku: { $nin: skus } }).select('sku name category productStatus').setOptions(unscoped).lean();
 
@@ -342,6 +354,9 @@ export async function importCatalog({ data, apply = false, status = 'ACTIVE', up
   const summary = {
     total: catalog.length, toCreate: catalog.length - existing.size, existing: existing.size,
     notProduct: existingRows.filter((i) => !i.isProduct).length,
+    /* Listed codes already here that Sales cannot quote or Production cannot build yet. */
+    notReady: existingRows.filter((i) => !RETIRED.includes(i.productStatus) && !isReady(i, status)).length,
+    ready,
     status, unit: nos.code, gst: gst18 ? gst18.rate : null,
     groups: Object.values(groups), others: others.map((o) => ({ sku: o.sku, name: o.name, category: o.category, status: o.productStatus })),
     created: 0, updated: 0, failed: [],
@@ -354,6 +369,18 @@ export async function importCatalog({ data, apply = false, status = 'ACTIVE', up
       if (had) {
         const $set = {};
         if (!had.isProduct) $set.isProduct = true; // earlier imports missed the Product Master flag
+        /* Ready for sales and production, as a product created by this import would be —
+           unless someone has retired it. */
+        if (ready && !RETIRED.includes(had.productStatus) && !isReady(had, status)) {
+          Object.assign($set, { isProduct: true, isSaleable: true, isManufactured: true, isActive: true, productStatus: status });
+        }
+        /* A plain item joining the Product Master takes the list's catalogue data where it has none. */
+        if (!had.isProduct) {
+          for (const [k, v] of Object.entries({ category: p.category, subCategory: p.subCategory, specifications: p.specifications, description: p.specifications, hsnSac: p.hsnSac, tax: gst18?._id })) {
+            if (v && !had[k]) $set[k] = v;
+          }
+          if (!(had.specSheet || []).length && p.specSheet?.length) $set.specSheet = p.specSheet;
+        }
         if (update) Object.assign($set, { category: p.category, subCategory: p.subCategory, specSheet: p.specSheet, specifications: p.specifications });
         if (Object.keys($set).length) { await Item.updateOne({ sku: p.sku }, { $set }).setOptions(unscoped); summary.updated += 1; }
         continue;
@@ -387,25 +414,48 @@ export async function draftCount() {
   return mongoose.models.Item.countDocuments({ isProduct: true, isSaleable: true, productStatus: 'DRAFT', isActive: true });
 }
 
-export async function setProductStatus({ ids, status, actor }) {
+export async function setProductStatus({ ids, status, isSaleable, isManufactured, actor }) {
   const bad = (m) => Object.assign(new Error(m), { status: 400, statusCode: 400, expose: true, code: 'BAD_REQUEST' });
+  const flags = {};
+  if (typeof isSaleable === 'boolean') flags.isSaleable = isSaleable;
+  if (typeof isManufactured === 'boolean') flags.isManufactured = isManufactured;
+  if (status == null && Object.keys(flags).length) return setProductFlags({ ids, flags, actor, bad });
   if (!PRODUCT_STATUSES.includes(status)) throw bad(`Status must be one of ${PRODUCT_STATUSES.join(', ')}.`);
   const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter((id) => /^[a-f0-9]{24}$/i.test(id));
   if (!list.length) throw bad('Choose at least one product.');
   if (list.length > 2000) throw bad('At most 2000 products at a time.');
   const Item = mongoose.models.Item;
-  const filter = { _id: { $in: list }, isProduct: true, productStatus: { $ne: status } };
+  /* "Make quotable" means quotable: ACTIVE and marked for Sales. The status alone left a product
+     that was never marked saleable still off every quotation. */
+  const filter = { _id: { $in: list }, isProduct: true, $or: [{ productStatus: { $ne: status } }, ...Object.entries(flags).map(([k, v]) => ({ [k]: { $ne: v } }))] };
   const affected = await Item.find(filter).select('sku').lean();
   if (!affected.length) return { updated: 0, status };
-  const $set = { productStatus: status };
+  const $set = { productStatus: status, ...flags };
   if (status === 'ACTIVE') $set.isActive = true;
   const res = await Item.updateMany({ _id: { $in: affected.map((a) => a._id) } }, { $set });
   try {
     const { recordAudit } = await import('./audit.js');
     await recordAudit({ action: 'UPDATE', module: 'inventory', entityType: 'Item', entityNumber: `${affected.length} products`, actor,
-      message: `Product status → ${status} for ${affected.length}: ${affected.slice(0, 15).map((a) => a.sku).join(', ')}${affected.length > 15 ? ' …' : ''}` });
+      message: `Product status → ${status}${Object.keys(flags).length ? ` (${Object.entries(flags).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''} for ${affected.length}: ${affected.slice(0, 15).map((a) => a.sku).join(', ')}${affected.length > 15 ? ' …' : ''}` });
   } catch { /* audit is best effort */ }
   return { updated: res.modifiedCount ?? affected.length, status };
+}
+
+/** Sales / production flags in bulk, status unchanged — "Production builds" for a whole group. */
+async function setProductFlags({ ids, flags, actor, bad }) {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter((id) => /^[a-f0-9]{24}$/i.test(id));
+  if (!list.length) throw bad('Choose at least one product.');
+  if (list.length > 2000) throw bad('At most 2000 products at a time.');
+  const Item = mongoose.models.Item;
+  const affected = await Item.find({ _id: { $in: list }, isProduct: true, $or: Object.entries(flags).map(([k, v]) => ({ [k]: { $ne: v } })) }).select('sku').lean();
+  if (!affected.length) return { updated: 0, flags };
+  const res = await Item.updateMany({ _id: { $in: affected.map((a) => a._id) } }, { $set: flags });
+  try {
+    const { recordAudit } = await import('./audit.js');
+    await recordAudit({ action: 'UPDATE', module: 'inventory', entityType: 'Item', entityNumber: `${affected.length} products`, actor,
+      message: `Product flags ${Object.entries(flags).map(([k, v]) => `${k} → ${v}`).join(', ')} for ${affected.length}: ${affected.slice(0, 15).map((a) => a.sku).join(', ')}${affected.length > 15 ? ' …' : ''}` });
+  } catch { /* audit is best effort */ }
+  return { updated: res.modifiedCount ?? affected.length, flags };
 }
 
 export default { buildableProducts, setProductStatus, draftCount, buildCatalog, narrow, quotableProducts, toPickerRow, ratingKva, transformerHsn, FACETS, specOf, GROUPS, groupOf, masterList, workbookToData, importCatalog };

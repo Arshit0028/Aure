@@ -107,8 +107,11 @@ const COLUMNS = {
   specifications: ["specifications", "specification", "specs"],
   leadTimeDays: ["leadtime", "leadtimedays", "leaddays"],
   remarks: ["remarks", "remark", "note", "notes", "comment"],
-  /* A count sheet's own verdict on a line ("OK", "Not counted – recount"). */
-  status: ["status", "countstatus", "stockstatus"],
+  /* A count sheet's own verdict on a line ("OK", "Not counted – recount"); a product list's status. */
+  status: ["status", "countstatus", "stockstatus", "productstatus"],
+  /* A product list's "Sales can quote" / "Production builds" (Yes / No). */
+  saleable: ["salescanquote", "saleable", "quotable", "forsale"],
+  manufactured: ["productionbuilds", "manufactured", "buildable", "inhouse"],
 };
 
 /**
@@ -290,7 +293,18 @@ function readRow(row, columns, index) {
     leadTimeDays: n("leadTimeDays"),
     remarks: at("remarks"),
     status: at("status"),
+    saleable: yesNo(at("saleable")),
+    manufactured: yesNo(at("manufactured")),
   };
+}
+
+/** "Yes" / "No" (and Y, N, True, False, 1, 0, ✓) — null when the cell says nothing. */
+function yesNo(v) {
+  const s = norm(v);
+  if (!s) return null;
+  if (["yes", "y", "true", "1", "on"].includes(s) || /^[✓✔]$/.test(String(v).trim())) return true;
+  if (["no", "n", "false", "0", "off"].includes(s)) return false;
+  return null;
 }
 
 /* -------------------------------------------------------------------------- *
@@ -595,7 +609,7 @@ const PARTIAL_MIN = 6;
  */
 export async function matchRows(parsed, { codeOnly = false } = {}) {
   const items = await Item.find({ isActive: true })
-    .select("sku name type uom category subCategory reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost sellingPrice specifications specSheet tax isProduct")
+    .select("sku name type uom category subCategory reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost sellingPrice specifications specSheet tax isProduct isSaleable isManufactured productStatus")
     .populate("uom", "code")
     .lean();
 
@@ -852,10 +866,22 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
     const changes = r.item
       ? Object.entries(fields).filter(([k, v]) => v != null && v !== "" && !same(k, v)).map(([k]) => k)
       : [];
-    /* An item found by its code but not yet on the Product Master joins it. */
-    if (asProducts && r.item && !r.item.isProduct) {
-      fields.isProduct = true;
-      changes.push("isProduct");
+    /* What the sheet says about sales, production and status — applied when the cell says something. */
+    const manufactured = r.manufactured ?? (readType(r.type, defaultType) === "FG");
+    if (asProducts && r.item) {
+      if (!r.item.isProduct) {
+        /* An item found by its code but not yet on the Product Master joins it ready to use,
+           as a product created by the import would be. Before, it joined with sales and
+           production off and in draft, and each had to be switched on by hand. */
+        Object.assign(fields, { isProduct: true, isSaleable: r.saleable ?? true, isManufactured: manufactured, productStatus: readStatus(r.status, status), isActive: true });
+      } else {
+        if (r.saleable != null) fields.isSaleable = r.saleable;
+        if (r.manufactured != null) fields.isManufactured = r.manufactured;
+        if (readStatus(r.status, null)) fields.productStatus = readStatus(r.status, null);
+      }
+      for (const k of ["isProduct", "isSaleable", "isManufactured", "productStatus", "isActive"]) {
+        if (k in fields && String(r.item[k] ?? "") !== String(fields[k]) && !changes.includes(k)) changes.push(k);
+      }
     }
 
     return {
@@ -869,7 +895,7 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
       type: readType(r.type, defaultType),
       /* A count sheet's "NOT IN PHYSICAL COUNT – Fasteners" is a note about the count; the category is "Fasteners". */
       category: !isType && r.category ? r.category.replace(/^\s*not\s+in\s+(the\s+)?physical\s+count\s*[–—:-]\s*/i, "").slice(0, 80) || null : null,
-      product: asProducts && !r.item ? { status: readStatus(r.status, status), manufactured: readType(r.type, defaultType) === "FG" } : null,
+      product: asProducts && !r.item ? { status: readStatus(r.status, status), manufactured, saleable: r.saleable ?? true } : null,
       uom: resolvedUom ? { _id: resolvedUom._id, code: resolvedUom.code } : null,
       sheetUom: r.uom || "",
       codeFrom,
@@ -977,7 +1003,7 @@ export async function commitItems({ buffer, sheet, defaultType = "RAW", mapping,
           ...(r.category ? { category: r.category } : {}),
           /* Product Master rows: on the master, saleable, in the status chosen for the import. */
           ...(r.product
-            ? { isProduct: true, isSaleable: true, isManufactured: r.product.manufactured, productStatus: r.product.status, description: set.specifications || r.name }
+            ? { isProduct: true, isSaleable: r.product.saleable, isManufactured: r.product.manufactured, productStatus: r.product.status, description: set.specifications || r.name }
             : {}),
           createdBy: actor?._id,
           ...set,
