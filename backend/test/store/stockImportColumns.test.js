@@ -144,3 +144,10 @@ test('a product list reads its selling price, GST, sub-category and specificatio
   assert.equal(columns.status, 'Status');
   assert.equal(Object.values(columns).includes('Rating'), false, 'spec columns stay free for the specification lines');
 });
+
+test('a product list\'s "Sales can quote" and "Production builds" columns are read', () => {
+  const { columns } = parseWorkbook(sheet([{ 'Item Code': 'DT-1', 'Product Name': 'X', Status: 'Active', 'Sales can quote': 'Yes', 'Production builds': 'No' }]));
+  assert.equal(columns.saleable, 'Sales can quote');
+  assert.equal(columns.manufactured, 'Production builds');
+  assert.equal(columns.status, 'Status');
+});

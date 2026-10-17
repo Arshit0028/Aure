@@ -1924,3 +1924,39 @@ On the local database, through the real API, with only the shop-floor steps simu
 1. Product Master › **Import**, choose either file: your NEMR_Product_List.xlsx (opens the NEMR importer; press "Create 147 products") or NEMR_Product_Import.xlsx (one table).
 2. Open QT/2026/00027-R1 › Edit › Save. Its lines re-link to DT-0250-11KV-CU-OIL and DT-0250-11KV-AL-OIL. Do not use the old Rev-0 page.
 3. Fill in selling prices in NEMR_Product_Import.xlsx when you have them, and import it again. Existing products are updated, never duplicated.
+
+## 36. Imported products had to be switched on by hand for Sales and Production (reported)
+
+### Cause
+- **Two switches on every product,** "Sales can quote" and "Production builds", both off by default, plus a status (Draft by default).
+- **The importers set them only for products they created.** When a listed code already existed (a plain item, or a product left in Draft), the NEMR importer only added it to the Product Master. Both switches stayed off and the status stayed Draft, and the plain Import behaved the same way.
+- Reproduced locally: 147 codes already on the master as items, then the NEMR list imported → "147 on the Product Master, 0 Sales can quote, 0 Production builds, 0 Active".
+- **The banner's "Make N quotable" only set the status to Active.** A product never marked "Sales can quote" stayed off every quotation, so each one had to be clicked twice.
+
+### Fix
+- **Both importers make listed products ready:** Active (or the status chosen), Sales can quote, Production builds.
+  - This covers products they create and codes that already existed but were not ready.
+  - A plain item joining the Product Master also takes the list's category, specification lines, HSN and GST where it has none.
+  - **Discontinued and obsolete products are left alone.**
+- **The NEMR importer** shows "N listed products are already here but not ready — make them Active, quotable by Sales and buildable by Production", ticked by default. The button reads "Make 147 ready".
+- **NEMR_Product_Import.xlsx** gains "Sales can quote" and "Production builds" columns (Yes). These and Status are applied on every import, including to products already on the master. Importing the file again makes them all ready, and Yes/No per row lets you leave a product out.
+- **The Product Master banner** covers the products shown:
+  - "Of the products shown, N Sales cannot quote yet and M are not marked for production".
+  - **Make N quotable** sets Active and Sales can quote.
+  - **Production builds M** sets the production switch.
+  - Each asks first; filter to a group to act on that group only.
+
+### Checked (locally)
+- **Your live state** (147 on the master, both switches off, Draft):
+  - NEMR list again → 146 made ready, the one product marked Obsolete left as it was.
+  - Import file again → 147 ready.
+- **Codes existing as plain items:** NEMR list → 147 ready; import file → 147 ready.
+- **Same file a second time:** 147 "already on the master", nothing changed.
+- **Browser:**
+  - The banner read "147 Sales cannot quote yet and 147 are not marked for production".
+  - "Make 147 quotable" then "Production builds 147" → 147 / 147 / Active, and the banner went away.
+  - The NEMR dialog showed the option ticked; "Make 147 ready" → 147 / 147 / Active.
+  - No errors.
+- **Unit tests:** 173 passed.
+
+**Your steps (after deploying):** on the Product Master either press **Make 147 quotable** and **Production builds 147** on the banner, or Import your NEMR list (or NEMR_Product_Import.xlsx) once more.

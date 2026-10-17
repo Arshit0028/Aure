@@ -46,12 +46,22 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
     const data = req.file?.buffer ? workbookToData(req.file.buffer) : bundled();
     const apply = req.query.apply === '1' || req.body?.apply === 'true';
     const status = String(req.query.status || req.body?.status || 'ACTIVE').toUpperCase() === 'DRAFT' ? 'DRAFT' : 'ACTIVE';
-    res.json(envelope({ source: req.file ? req.file.originalname : 'NEMR product list (bundled)', ...(await importCatalog({ data, apply, status, actor: req.user })) }));
+    /* Listed products already on the master are made ready for sales and production too, unless switched off. */
+    const ready = String(req.query.ready ?? req.body?.ready ?? 'true') !== 'false';
+    res.json(envelope({ source: req.file ? req.file.originalname : 'NEMR product list (bundled)', ...(await importCatalog({ data, apply, status, ready, actor: req.user })) }));
   }));
 
   /* Bulk status: { ids: [...], status: 'ACTIVE' | 'DRAFT' | 'DISCONTINUED' | 'OBSOLETE' } */
   r.post('/status', authenticate, requirePermission('inventory.update', 'admin.update'), express.json({ limit: '256kb' }), run(async (req, res) => {
-    res.json(envelope(await setStatus({ ids: req.body?.ids, status: String(req.body?.status || '').toUpperCase(), actor: req.user })));
+    const b = req.body || {};
+    const flag = (v) => (typeof v === 'boolean' ? v : undefined);
+    res.json(envelope(await setStatus({
+      ids: b.ids,
+      status: b.status ? String(b.status).toUpperCase() : undefined,
+      isSaleable: flag(b.isSaleable),
+      isManufactured: flag(b.isManufactured),
+      actor: req.user,
+    })));
   }));
 
   // eslint-disable-next-line no-unused-vars
