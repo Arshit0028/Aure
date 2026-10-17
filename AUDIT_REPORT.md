@@ -1788,7 +1788,7 @@ On the local database, through the real API, with only the shop-floor steps simu
   - Desktop: order page totals with the freight row; Edit opened the form; Save draft kept the change.
   - Phone: Confirm order confirmed it ("Confirmed and released to the floor"); no sideways scroll.
   - No page or server errors.
-- **Unit tests:** 172 passed.
+- **Unit tests:** 163 passed. The count was 172 before main was merged in: your main removed three test files (`test/production/bomApproval.test.js`, `test/production/bomFormat.test.js`, `test/security/health.test.js`, 9 tests). They are left as main has them and can be restored from git history if that was not intended.
 
 ### For your decision (not changed)
 - **A quotation's punch-and-confirm confirms the order without a customer PO document on file.**
