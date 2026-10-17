@@ -169,7 +169,48 @@ export async function hydrateLines(lines = []) {
   return linkCostingOnLines(hydrated);
 }
 
+/**
+ * Lines that have lost their product.
+ *
+ * A line keeps a snapshot of its product (code, name, description) beside the
+ * reference. When the product is deleted and loaded again — the NEMR list
+ * re-imported — the reference points at nothing, the screen shows the line
+ * from its snapshot, and the save failed with Mongoose's "lines.0.item: Path
+ * `item` is required". The code is the product's identity, so the line is
+ * re-linked to the Product Master item that carries exactly that code. A line
+ * whose code is on no product is named in a plain message instead.
+ */
+async function relinkByCode(lines = []) {
+  const refOf = (l) => (l.item?._id || l.item ? String(l.item?._id || l.item) : null);
+  const ids = [...new Set(lines.map(refOf).filter((id) => id && /^[a-f0-9]{24}$/i.test(id)))];
+  const alive = new Set(ids.length ? (await Item.find({ _id: { $in: ids } }).select("_id").lean()).map((i) => String(i._id)) : []);
+  const isLost = (l) => !refOf(l) || !alive.has(refOf(l));
+  const lost = lines.filter(isLost);
+  if (!lost.length) return lines;
+  const codes = [...new Set(lost.map((l) => String(l.productCode || "").trim().toUpperCase()).filter(Boolean))];
+  const found = codes.length
+    ? await Item.find({ sku: { $in: codes }, isProduct: true, isActive: true }).select("_id sku").lean()
+    : [];
+  const bySku = new Map(found.map((i) => [i.sku, i._id]));
+  const unresolved = [];
+  const out = lines.map((l, i) => {
+    if (!isLost(l)) return l;
+    const id = bySku.get(String(l.productCode || "").trim().toUpperCase());
+    if (id) return { ...l, item: id };
+    unresolved.push(`line ${i + 1} (${l.productName || l.description || "no name"}${l.productCode ? `, ${l.productCode}` : ""})`);
+    return l;
+  });
+  if (unresolved.length) {
+    throw badRequest(
+      `${unresolved.join("; ")}: the product is no longer on the Product Master. ` +
+      "Add it to the Product Master again (same code) or pick another product for the line, then save.",
+    );
+  }
+  return out;
+}
+
 async function hydrateProductLines(lines = []) {
+  lines = await relinkByCode(lines);
   const items = await assertSaleable(lines.map((l) => l.item));
   const byId = new Map(items.map((i) => [String(i._id), i]));
 

@@ -149,6 +149,15 @@ export default function LineItems({ kind = "QUOTATION", lines, onChange, currenc
                           {l.hsnCode && <span className="li__tag mono">HSN {l.hsnCode}</span>}
                           {l.costingNumber && <span className="li__tag li__tag--info"><Tag size={11} /> {l.costingNumber}</span>}
                           {!num(l.rate) && <span className="li__tag li__tag--warn">no price</span>}
+                          {!l.item && (
+                            <span
+                              className="li__tag li__tag--bad"
+                              title="The product this line was quoted from is no longer on the Product Master."
+                            >
+                              <AlertTriangle size={11} /> product not on the master
+                              {l.productCode ? ` — relinks to ${l.productCode} when it is back, or pick another` : " — pick the product again"}
+                            </span>
+                          )}
                           {below && <span className="li__tag li__tag--bad"><AlertTriangle size={11} /> below costing floor</span>}
                         </span>
                       </button>

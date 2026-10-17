@@ -1873,3 +1873,54 @@ On the local database, through the real API, with only the shop-floor steps simu
    - Only items that have never moved in that warehouse get an opening balance. Items already trading show "post an adjustment".
    - The register has no rates, so the balances are posted at zero value until rates are set.
    - Recount the 70 lines marked "Not counted – recount", then post them (adjustment or opening).
+
+## 35. Quotation revision will not save; Product Master import of the NEMR list (reported)
+
+### "Quotation validation failed: lines.0.item: Path `item` is required" (QT/2026/00027)
+- **Cause:** the Product Master is empty on live ("No products match"), so the products the quotation was written from are gone.
+  - The revision still points at them.
+  - The editor showed each line from its saved copy (code DT-0250-11KV-CU-OIL, name, description) but had no product to send back, and the database refused the line.
+  - Reproduced locally with the old code: the same message, word for word.
+- **Fix: a line whose product is gone is re-linked by its code.** The code is the product's identity, so when a product with exactly that code is on the Product Master again, the line points at it.
+  - If none is there, the save says which lines and what to do: "line 1 (250 kVA Distribution Transformer…, DT-0250-11KV-CU-OIL): the product is no longer on the Product Master. Add it again (same code) or pick another product for the line."
+  - The editor marks such lines "product not on the master — relinks to DT-… when it is back, or pick another".
+  - The same applies to proformas and orders.
+- **"QT/2026/00027 Rev-0 has been superseded" was correct:** the old revision's editor had been opened again, for example with the browser's back button after "Create revision".
+  - That editor no longer opens a form the server will refuse. It says "superseded by …-R1" and offers "Edit the current revision".
+- **Checked (locally):**
+  - Quotation with the two 250 kVA transformers (₹8,67,300); revision created; products removed; saving the revision gives the plain message.
+  - After importing the product list, the same save went through: both lines re-linked to DT-0250-11KV-CU-OIL / -AL-OIL, ₹8,67,300.
+  - Browser: line tags, save message, the locked old revision and its button.
+
+### "Could not find an item column … Found: NEMR Industries - Product Master List, __EMPTY …"
+- **Cause:** the NEMR product list is a catalogue, not a table.
+  - It has an overview with a title above the header, plus one sheet per group (A1 power transformers by MVA, A2 distribution transformers by kVA, B–E).
+  - "Import" on the Product Master read it as a flat list.
+  - "NEMR product list", next to it, is the importer made for this workbook.
+- **Fixes:**
+  - **Import now recognises the NEMR workbook** and opens the NEMR importer with it, preview shown. That importer builds every rated variant (147 products) with its specification lines, codes and HSN.
+  - **Import of an ordinary product list now creates products.** Before, it created stock items that never appeared in the Product Master and could not be quoted.
+    - Rows become Product Master products: code, name, category, sub-category, specification lines from Rating / Voltage Ratio / Winding / Construction / Variant, HSN, GST %, selling price, and status from the Status column (Draft without one).
+    - A product must carry its code; codes are not generated for products.
+    - An item found by its code but not yet on the Product Master joins it.
+    - Matching is by code only: another item with the same name is not the product.
+    - A product list's price is its selling price, not its cost.
+  - When everything in the file is already on the master, Import says so instead of asking to go ahead.
+- **New file: NEMR_Product_Import.xlsx,** built from NEMR_Product_List.xlsx by the same rules as the NEMR importer, so the codes are identical.
+  - One table, 147 rows. Columns: Item Code, Product Name, Category, Sub Category, Rating, Voltage Ratio, Winding, Construction, Variant, UOM, HSN, GST %, Selling Price, Specifications, Status.
+  - It imports through Product Master › Import. Fill in selling prices, or add new products as rows, and import again.
+  - A "How to import" sheet lists the editable cells.
+  - Nothing invented: HSN only where the importer derives it (transformers), no prices, GST 18% and NOS as the NEMR importer sets.
+- **Checked (locally, Product Master empty as on live):**
+  - The import file: 147 created (all on the Product Master, Active, saleable, GST 18%, NOS; transformers with HSN and specification lines).
+  - The filters work (17 ratings, 3 voltages, 2 windings, 2 constructions for distribution transformers).
+  - Importing again: 147 "already on the master", 0 created.
+  - Browser:
+    - Import with NEMR_Product_List.xlsx opened the NEMR importer with its preview;
+    - Import with NEMR_Product_Import.xlsx asked "147 products would be created" and created them; the list showed every group.
+- **Unit tests:** 172 passed.
+
+**Your steps:**
+1. Product Master › **Import**, choose either file: your NEMR_Product_List.xlsx (opens the NEMR importer; press "Create 147 products") or NEMR_Product_Import.xlsx (one table).
+2. Open QT/2026/00027-R1 › Edit › Save. Its lines re-link to DT-0250-11KV-CU-OIL and DT-0250-11KV-AL-OIL. Do not use the old Rev-0 page.
+3. Fill in selling prices in NEMR_Product_Import.xlsx when you have them, and import it again. Existing products are updated, never duplicated.

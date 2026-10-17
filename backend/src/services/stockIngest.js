@@ -89,8 +89,11 @@ const COLUMNS = {
   sku: ["sku", "itemcode", "code", "partno", "partnumber", "materialcode", "material", "itemno", "partcode"],
   name: ["description", "itemname", "name", "particulars", "item", "materialdescription", "desc"],
   type: ["type", "itemtype", "category", "materialtype", "class"],
+  subCategory: ["subcategory", "subgroup", "productfamily", "family"],
   uom: ["uom", "unit", "units", "unitofmeasure", "measure"],
   quantity: ["quantity", "qty", "openingqty", "openingstock", "stock", "onhand", "closingstock", "balance", "physicalqty", "countedqty"],
+  /* Before `rate`, so "Selling Price" is the selling price and not the cost. */
+  sellingPrice: ["sellingprice", "listprice", "saleprice", "salesprice", "mrp"],
   /* Not "value": that is quantity × rate, and the stock export carries both — re-importing it read the line value as the rate. */
   rate: ["rate", "unitcost", "cost", "price", "purchaserate", "standardcost", "valuationrate"],
   warehouse: ["warehouse", "store", "location", "godown", "stores"],
@@ -100,6 +103,8 @@ const COLUMNS = {
   minStock: ["minstock", "minimum", "min", "safetystock"],
   maxStock: ["maxstock", "maximum", "max"],
   hsnSac: ["hsn", "hsnsac", "hsncode", "sac"],
+  gst: ["gst", "gstrate", "gstpercent", "taxrate", "igst"],
+  specifications: ["specifications", "specification", "specs"],
   leadTimeDays: ["leadtime", "leadtimedays", "leaddays"],
   remarks: ["remarks", "remark", "note", "notes", "comment"],
   /* A count sheet's own verdict on a line ("OK", "Not counted – recount"). */
@@ -278,6 +283,10 @@ function readRow(row, columns, index) {
     minStock: n("minStock"),
     maxStock: n("maxStock"),
     hsnSac: at("hsnSac"),
+    gst: n("gst"),
+    subCategory: at("subCategory"),
+    sellingPrice: n("sellingPrice"),
+    specifications: at("specifications"),
     leadTimeDays: n("leadTimeDays"),
     remarks: at("remarks"),
     status: at("status"),
@@ -524,6 +533,39 @@ export async function exportStock({ warehouse, itemType, includeZero = false } =
 }
 
 /* -------------------------------------------------------------------------- *
+ * Products (the Product Master's import)
+ * -------------------------------------------------------------------------- */
+
+/* Columns a product list carries as specification lines — the Product
+   Master's filters read these labels (services/productCatalog.js FACETS). */
+const SPEC_HEADERS = {
+  rating: "Rating",
+  voltageratio: "Voltage ratio",
+  voltage: "Voltage ratio",
+  winding: "Winding",
+  construction: "Construction",
+  variant: "Type",
+  varianttype: "Type",
+};
+export const PRODUCT_STATUSES = ["DRAFT", "ACTIVE", "DISCONTINUED", "OBSOLETE"];
+
+/** The specification lines a row carries in its spec columns. */
+function specSheetOf(raw, headers) {
+  const out = [];
+  for (const h of headers) {
+    const label = SPEC_HEADERS[norm(h)];
+    const value = String(raw[h] ?? "").trim();
+    if (label && value) out.push({ label, value, sortOrder: out.length + 1 });
+  }
+  return out;
+}
+
+const readStatus = (v, fallback) => {
+  const s = norm(v).toUpperCase();
+  return PRODUCT_STATUSES.find((x) => x === s) || (s === "INACTIVE" ? "DISCONTINUED" : fallback);
+};
+
+/* -------------------------------------------------------------------------- *
  * Matching
  * -------------------------------------------------------------------------- */
 
@@ -551,9 +593,9 @@ const PARTIAL_MIN = 6;
  * ready to create". On an opening-stock import it means "this row names
  * something that does not exist", which is a problem to show, never to guess at.
  */
-export async function matchRows(parsed) {
+export async function matchRows(parsed, { codeOnly = false } = {}) {
   const items = await Item.find({ isActive: true })
-    .select("sku name type uom category reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost")
+    .select("sku name type uom category subCategory reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost sellingPrice specifications specSheet tax isProduct")
     .populate("uom", "code")
     .lean();
 
@@ -568,6 +610,8 @@ export async function matchRows(parsed) {
       if (exact) return { ...r, item: exact, match: "EXACT_SKU" };
       const normalised = bySku.get(key(r.sku));
       if (normalised) return { ...r, item: normalised, match: "NORMALISED" };
+      /* A product's code is its identity: another item of the same name is not it. */
+      if (codeOnly) return { ...r, item: null, match: "UNMATCHED" };
     }
     if (r.name) {
       const same = byName.get(nameKey(r.name)) || [];
@@ -614,6 +658,7 @@ const REASONS = {
   AMBIGUOUS: "Several master items match — needs the item code",
   CLOSE: "Close to an existing item — needs the item code or a distinct name",
   NO_GROUP: "No material group for the new item code — choose it above",
+  NO_CODE: "No product code",
   NO_NAME: "No description for a new item",
   UNIT_MISMATCH: "Unit differs from the item master",
   DUPLICATE: "Repeated in the sheet",
@@ -683,22 +728,29 @@ const ALL_NEW = "*";
  * sheet unit means, and which material group's series new items without a
  * code are numbered in (per value of the sheet's group or store column).
  */
-export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping }) {
+export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping, asProducts = false, productStatus = "DRAFT" }) {
   const parsedSheet = parseWorkbook(buffer, { sheet, mode: "items" });
   const map = readMapping(mapping);
   const MaterialGroup = mongoose.model("MaterialGroup");
-  const [uoms, groups] = await Promise.all([
+  const Tax = mongoose.models.Tax;
+  const [uoms, groups, taxes] = await Promise.all([
     Uom.find({ isActive: true }).select("code name").lean(),
     MaterialGroup.find({ isActive: { $ne: false } }).select("code name codePrefix digits").lean(),
+    asProducts && Tax ? Tax.find({ isActive: { $ne: false } }).select("code name rate type").lean() : [],
   ]);
+  /* A product list without a unit column is in numbers, as every product is sold. */
+  const productUnit = asProducts && !parsedSheet.columns.uom ? uoms.find((u) => norm(u.code) === "nos") || null : null;
+  const taxFor = (rate) => (rate == null ? null : taxes.find((t) => Number(t.rate) === Number(rate)) || null);
+  const status = readStatus(productStatus, "DRAFT");
 
   const rows = parsedSheet.rows.map((raw, i) => {
     const r = readRow(raw, parsedSheet.columns, i);
-    r.unit = resolveUnit(r.uom, uoms, map.units);
+    r.unit = r.uom ? resolveUnit(r.uom, uoms, map.units) : { uom: productUnit, via: productUnit ? "DEFAULT" : null };
     r.uomCode = r.unit.uom?.code;
+    r.specSheet = asProducts ? specSheetOf(raw, parsedSheet.headers) : [];
     return r;
   });
-  const matched = await matchRows(rows);
+  const matched = await matchRows(rows, { codeOnly: asProducts });
 
   /* New items with no code take the next code in a material group's series —
      chosen per value of the sheet's group column, or of its store column. */
@@ -736,14 +788,16 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
     const willCreate = !r.item && (confirmedNew || !["AMBIGUOUS", "PARTIAL_NAME"].includes(r.match));
     let codeFrom = null;
     if (willCreate) {
-      if (!r.sku) {
+      if (!r.sku && asProducts) {
+        p.add("NO_CODE", "A product needs its code — Product Master codes are not generated");
+      } else if (!r.sku) {
         const g = resolveMaster(groupKey(r) === ALL_NEW ? "" : groupKey(r), groups, map.groups);
         const chosen = g.record || (map.groups[ALL_NEW] && groups.find((x) => String(x._id) === String(map.groups[ALL_NEW])));
         if (chosen) codeFrom = { _id: chosen._id, code: chosen.code, name: chosen.name, prefix: chosen.codePrefix || "RM", via: g.record ? g.via : "MAPPED" };
         else p.add("NO_GROUP", "Choose the material group whose series numbers this new item (under \"Codes for new items\")");
       }
       if (!r.name) p.add("NO_NAME", "A new item needs a description");
-      if (!r.uom) p.add("NO_UNIT", "A new item needs a unit — add a UOM column");
+      if (!resolvedUom && !r.uom) p.add("NO_UNIT", "A new item needs a unit — add a UOM column");
     }
 
     /* An import never changes an existing item's stock unit: every balance and
@@ -765,20 +819,44 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
     }
     if (/\?/.test(r.name) && !p.list.length) warnings.push("The name has a \"?\" — check it before importing");
 
-    const fields = {
-      reorderLevel: r.reorderLevel,
-      reorderQty: r.reorderQty,
-      minStock: r.minStock,
-      maxStock: r.maxStock,
-      hsnSac: r.hsnSac || null,
-      leadTimeDays: r.leadTimeDays,
-      standardCost: r.rate,
-    };
+    const isType = r.category && readType(r.category, null);
+    const tax = asProducts ? taxFor(r.gst) : null;
+    if (asProducts && r.gst != null && !tax) warnings.push(`No tax of GST ${r.gst}% on the tax master — set the tax on the product`);
+    const fields = asProducts
+      ? {
+          /* On a product list the price is what it sells at; its cost comes from costing. */
+          sellingPrice: r.sellingPrice ?? (parsedSheet.columns.sellingPrice ? null : r.rate),
+          hsnSac: r.hsnSac || null,
+          tax: tax?._id || null,
+          category: !isType && r.category ? r.category.slice(0, 80) : null,
+          subCategory: r.subCategory ? r.subCategory.slice(0, 80) : null,
+          specifications: r.specifications || null,
+          specSheet: r.specSheet.length ? r.specSheet : null,
+          reorderLevel: r.reorderLevel,
+          minStock: r.minStock,
+          maxStock: r.maxStock,
+        }
+      : {
+          reorderLevel: r.reorderLevel,
+          reorderQty: r.reorderQty,
+          minStock: r.minStock,
+          maxStock: r.maxStock,
+          hsnSac: r.hsnSac || null,
+          leadTimeDays: r.leadTimeDays,
+          standardCost: r.rate,
+        };
+    const same = (k, v) => (k === "specSheet"
+      ? JSON.stringify((r.item.specSheet || []).map((x) => [x.label, x.value])) === JSON.stringify(v.map((x) => [x.label, x.value]))
+      : String(r.item[k] ?? "") === String(v));
     /* What an update would actually change — nothing, for most rows of a count sheet. */
     const changes = r.item
-      ? Object.entries(fields).filter(([k, v]) => v != null && v !== "" && String(r.item[k] ?? "") !== String(v)).map(([k]) => k)
+      ? Object.entries(fields).filter(([k, v]) => v != null && v !== "" && !same(k, v)).map(([k]) => k)
       : [];
-    const isType = r.category && readType(r.category, null);
+    /* An item found by its code but not yet on the Product Master joins it. */
+    if (asProducts && r.item && !r.item.isProduct) {
+      fields.isProduct = true;
+      changes.push("isProduct");
+    }
 
     return {
       row: r.row,
@@ -791,6 +869,7 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
       type: readType(r.type, defaultType),
       /* A count sheet's "NOT IN PHYSICAL COUNT – Fasteners" is a note about the count; the category is "Fasteners". */
       category: !isType && r.category ? r.category.replace(/^\s*not\s+in\s+(the\s+)?physical\s+count\s*[–—:-]\s*/i, "").slice(0, 80) || null : null,
+      product: asProducts && !r.item ? { status: readStatus(r.status, status), manufactured: readType(r.type, defaultType) === "FG" } : null,
       uom: resolvedUom ? { _id: resolvedUom._id, code: resolvedUom.code } : null,
       sheetUom: r.uom || "",
       codeFrom,
@@ -850,9 +929,9 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
  * One item import runs at a time: two people sending the same new names at
  * once would otherwise both see them as new and create each twice.
  */
-export async function commitItems({ buffer, sheet, defaultType = "RAW", mapping, rows: selected, sourceFilename, actor }) {
+export async function commitItems({ buffer, sheet, defaultType = "RAW", mapping, asProducts = false, productStatus = "DRAFT", rows: selected, sourceFilename, actor }) {
   return withLock("import:items", async () => {
-    const preview = await previewItems({ buffer, sheet, defaultType, mapping });
+    const preview = await previewItems({ buffer, sheet, defaultType, mapping, asProducts, productStatus });
     const wanted = selected?.length ? new Set(selected.map(Number)) : null;
 
     const todo = preview.rows.filter(
@@ -896,6 +975,10 @@ export async function commitItems({ buffer, sheet, defaultType = "RAW", mapping,
           uom: r.uom._id,
           ...(r.codeFrom ? { materialGroup: r.codeFrom._id } : {}),
           ...(r.category ? { category: r.category } : {}),
+          /* Product Master rows: on the master, saleable, in the status chosen for the import. */
+          ...(r.product
+            ? { isProduct: true, isSaleable: true, isManufactured: r.product.manufactured, productStatus: r.product.status, description: set.specifications || r.name }
+            : {}),
           createdBy: actor?._id,
           ...set,
         });

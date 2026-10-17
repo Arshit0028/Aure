@@ -131,3 +131,16 @@ test('names compare without spacing and punctuation, but keep the marks inside a
   assert.equal(nameKey('MCCB 250 A 3P 25 kA DU250C (L&T)'), nameKey('MCCB 250A 3P 25kA DU250C L&T'));
   assert.equal(looksLikeNote('— not on page —'), true);
 });
+
+test('a product list reads its selling price, GST, sub-category and specifications on their own fields', () => {
+  const { columns } = parseWorkbook(sheet([{ 'Item Code': 'DT-0250-11KV-CU-OIL', 'Product Name': '250 kVA Distribution Transformer', Category: 'Transformer', 'Sub Category': 'Distribution Transformer', Rating: '250 kVA', 'Voltage Ratio': '11/0.433 kV', UOM: 'NOS', HSN: '85042100', 'GST %': 18, 'Selling Price': 450000, Specifications: '250 kVA, oil-immersed', Status: 'Active' }]));
+  assert.equal(columns.sku, 'Item Code');
+  assert.equal(columns.name, 'Product Name');
+  assert.equal(columns.subCategory, 'Sub Category');
+  assert.equal(columns.sellingPrice, 'Selling Price', 'the selling price is not read as the cost');
+  assert.equal(columns.rate, undefined);
+  assert.equal(columns.gst, 'GST %');
+  assert.equal(columns.specifications, 'Specifications');
+  assert.equal(columns.status, 'Status');
+  assert.equal(Object.values(columns).includes('Rating'), false, 'spec columns stay free for the specification lines');
+});

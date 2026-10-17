@@ -18,6 +18,7 @@ export default function QuotationForm() {
   const [initial, setInitial] = useState(null);
   const [loading, setLoading] = useState(isEdit);
   const [locked, setLocked] = useState(null);
+  const [currentId, setCurrentId] = useState(null);
 
   useEffect(() => {
     if (!isEdit) {
@@ -28,7 +29,16 @@ export default function QuotationForm() {
     quotationsApi.get(id)
       .then((res) => {
         const q = res.data.quotation;
-        if (q.isLocked) {
+        /* A superseded revision is history: only the current one is edited. Reached by the
+           browser's back button after "Create revision", it used to open and then refuse to save. */
+        const revisions = res.data.revisions || [];
+        const newer = revisions.find((r) => (r.revisionNo ?? 0) > (q.revisionNo ?? 0) && r.status !== 'CANCELLED');
+        const currentId = q.supersededBy?._id || q.supersededBy || newer?._id || null;
+        if (currentId || q.isLatestRevision === false) {
+          const current = revisions.find((r) => String(r._id) === String(currentId));
+          setLocked(`${q.number} has been superseded${current?.number ? ` by ${current.number}` : ' by a newer revision'}. Only the current revision can be edited.`);
+          setCurrentId(currentId);
+        } else if (q.isLocked) {
           setLocked(
             `${q.number} was ${String(q.lockReason || 'approved').toLowerCase()} and is frozen. ` +
             'Create a revision from the quotation screen to change anything on it.'
@@ -64,6 +74,7 @@ export default function QuotationForm() {
       initial={initial}
       loading={loading}
       lockedMessage={locked}
+      lockedAction={currentId ? { label: 'Edit the current revision', onClick: () => navigate(`/sales/quotations/${currentId}/edit`) } : null}
       onSave={save}
       onCancel={() => navigate(-1)}
     />

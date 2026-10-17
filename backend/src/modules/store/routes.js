@@ -259,6 +259,9 @@ router.post(
       sheet: req.body.sheet,
       defaultType: req.body.defaultType || "RAW",
       mapping: req.body.mapping,
+      /* The Product Master's import: rows become products, not stock items. */
+      asProducts: String(req.body.asProducts) === "true",
+      productStatus: req.body.productStatus,
     })),
   ),
 );
@@ -277,6 +280,9 @@ router.post(
       sheet: req.body.sheet,
       defaultType: req.body.defaultType || "RAW",
       mapping: req.body.mapping,
+      /* The Product Master's import: rows become products, not stock items. */
+      asProducts: String(req.body.asProducts) === "true",
+      productStatus: req.body.productStatus,
       rows: req.body.rows ? JSON.parse(req.body.rows) : undefined,
       sourceFilename: req.file.originalname,
       actor: req.user,
