@@ -67,4 +67,31 @@ export async function nextItemCode(groupId) {
   throw badRequest(`Could not find a free code in ${stem} — check the group's counter.`);
 }
 
-export default { nextItemCode, previewItemCode, formatItemCode, highestSeq };
+/**
+ * Takes `count` codes for a group at once — an import creating hundreds of items.
+ *
+ * nextItemCode re-reads every code in the series to seed the counter, which is
+ * right for one item and slow for eight hundred. Here the counter is seeded
+ * once, the block is reserved with one atomic $inc (so a person creating an
+ * item at the same moment gets a code outside it), and any code in the block
+ * that is somehow already used is skipped and replaced.
+ */
+export async function reserveItemCodes(groupId, count) {
+  const g = await groupOf(groupId);
+  const prefix = g.codePrefix || 'RM';
+  const stem = `${prefix}-${g.code}-`;
+  await seedCounter(stem);
+  const codes = [];
+  for (let round = 0; codes.length < count && round < 20; round += 1) {
+    const need = count - codes.length;
+    const r = await counters().findOneAndUpdate({ _id: stem }, { $inc: { seq: need } }, { returnDocument: 'after' });
+    const end = (r?.value ?? r)?.seq;
+    const block = Array.from({ length: need }, (_, i) => formatItemCode(prefix, g.code, end - need + 1 + i, g.digits || 4));
+    const taken = new Set((await M('Item').find({ sku: { $in: block } }).select('sku').lean()).map((x) => x.sku));
+    codes.push(...block.filter((c) => !taken.has(c)));
+  }
+  if (codes.length < count) throw badRequest(`Could not find ${count} free codes in ${stem} — check the group's counter.`);
+  return { group: g, codes };
+}
+
+export default { nextItemCode, previewItemCode, reserveItemCodes, formatItemCode, highestSeq };

@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   XCircle,
   Lock,
+  Info,
 } from "lucide-react";
 import { api, get } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -51,6 +52,11 @@ import {
  * stale.
  */
 
+/* The person's answers to what the sheet could not say for itself: which master
+   unit a sheet unit means, which group numbers new items, which warehouse a
+   store name is, and which "close to an existing item" rows are new items. */
+const NO_CHOICES = { units: {}, groups: {}, warehouses: {}, asNew: [] };
+
 const MODES = {
   items: {
     label: "Item master",
@@ -83,8 +89,13 @@ function StockImportExportScreen() {
   const [result, setResult] = useState(null);
   /* Only ever set by a deliberate click, never remembered between files. */
   const [force, setForce] = useState(false);
+  const [sheet, setSheet] = useState("");
+  const [choices, setChoices] = useState(NO_CHOICES);
+  const [show, setShow] = useState("all");
 
   const { data: warehouses } = useResourceSafe("/masters/warehouses");
+  const { data: uomList } = useResourceSafe("/masters/uoms");
+  const { data: groupList } = useResourceSafe("/masters/material-groups");
 
   const access = useStoreAccess();
   const mayImport = access.mayImportItems;
@@ -95,6 +106,9 @@ function StockImportExportScreen() {
     setPreview(null);
     setResult(null);
     setForce(false);
+    setSheet("");
+    setChoices(NO_CHOICES);
+    setShow("all");
   };
 
   const pick = (f) => {
@@ -127,10 +141,13 @@ function StockImportExportScreen() {
     }
   };
 
-  const send = async (url, extra = {}) => {
+  const send = async (url, extra = {}, { sheet: s = sheet, choices: c = choices } = {}) => {
     const form = new FormData();
     form.append("file", file);
     if (warehouse) form.append("warehouse", warehouse);
+    /* The same sheet and choices the preview showed go with the commit. */
+    if (s) form.append("sheet", s);
+    form.append("mapping", JSON.stringify(c));
     for (const [k, v] of Object.entries(extra)) form.append(k, String(v));
 
     const res = await api.post(url, form, {
@@ -139,18 +156,38 @@ function StockImportExportScreen() {
     return res.data?.data;
   };
 
-  const runPreview = async () => {
+  const runPreview = async (next = {}) => {
     if (!file) return;
+    const s = next.sheet ?? sheet;
+    const c = next.choices ?? choices;
     setBusy(true);
     setResult(null);
     try {
-      setPreview(await send(cfg.previewUrl));
+      const data = await send(cfg.previewUrl, {}, { sheet: s, choices: c });
+      setPreview(data);
+      setSheet(data?.sheet || "");
     } catch (err) {
       setPreview(null);
       toast.error(err.response?.data?.error?.message || err.message || "Could not read that sheet");
     } finally {
       setBusy(false);
     }
+  };
+
+  /* Each answer re-reads the sheet, so the preview always shows what will happen. */
+  const choose = (kind, value, id) => {
+    const c = { ...choices, [kind]: { ...choices[kind], [value]: id || undefined } };
+    setChoices(c);
+    runPreview({ choices: c });
+  };
+  const createAsNew = (rows) => {
+    const c = { ...choices, asNew: [...new Set([...choices.asNew, ...rows])] };
+    setChoices(c);
+    runPreview({ choices: c });
+  };
+  const pickSheet = (name) => {
+    setChoices(NO_CHOICES);
+    runPreview({ sheet: name, choices: NO_CHOICES });
   };
 
   const commit = async () => {
@@ -172,8 +209,16 @@ function StockImportExportScreen() {
   };
 
   const blocked = preview?.rows?.filter((r) => r.action === "SKIP") || [];
-  const ready = preview?.rows?.filter((r) => r.action !== "SKIP") || [];
+  const ready = preview?.rows?.filter((r) => ["CREATE", "UPDATE", "POST"].includes(r.action)) || [];
+  const flagged = preview?.rows?.filter((r) => r.warnings?.length) || [];
   const tradingRows = preview?.rows?.filter((r) => r.hasHistory) || [];
+  const shown = (preview?.rows || []).filter((r) =>
+    show === "ready" ? ["CREATE", "UPDATE", "POST"].includes(r.action)
+      : show === "held" ? r.action === "SKIP"
+        : show === "check" ? r.warnings?.length
+          : true);
+  /* Rows held only because they resemble an item already on the master, by reason. */
+  const similarRows = (code) => (preview?.rows || []).filter((r) => r.action === "SKIP" && r.reason === code && r.problems.length === 1).map((r) => r.row);
 
   return (
     <>
@@ -288,8 +333,9 @@ function StockImportExportScreen() {
                 <div className="muted">
                   {mode === "items" ? (
                     <>
-                      {preview.summary.create} to create, {preview.summary.update} to update,{" "}
-                      {preview.summary.skip} blocked
+                      {preview.summary.create} to create, {preview.summary.update} to update
+                      {preview.summary.keep > 0 && <>, {preview.summary.keep} already on the master</>},{" "}
+                      {preview.summary.skip} held
                     </>
                   ) : (
                     <>
@@ -297,7 +343,7 @@ function StockImportExportScreen() {
                       {preview.summary.totalValue > 0 && (
                         <> worth {fmtMoney(preview.summary.totalValue)}</>
                       )}
-                      , {preview.summary.skip} blocked
+                      , {preview.summary.skip} held
                     </>
                   )}
                 </div>
@@ -320,6 +366,36 @@ function StockImportExportScreen() {
               </div>
             }
           >
+            <ImportSource preview={preview} busy={busy} onSheet={pickSheet} />
+
+            <ImportMapping
+              mode={mode}
+              preview={preview}
+              busy={busy}
+              uoms={uomList || []}
+              groups={groupList || []}
+              warehouses={warehouses || []}
+              onChoose={choose}
+            />
+
+            {preview.reasons?.length > 0 && (
+              <div className="import-reasons" role="note">
+                <strong>Why rows are held</strong>
+                <ul>
+                  {preview.reasons.map((x) => (
+                    <li key={x.code}>
+                      <span className="import-reasons__count">{x.count}</span> {x.label}
+                      {mode === "items" && ["CLOSE", "AMBIGUOUS"].includes(x.code) && similarRows(x.code).length > 0 && (
+                        <button className="btn btn--ghost btn--sm" disabled={busy} onClick={() => createAsNew(similarRows(x.code))}>
+                          They are different items — create {similarRows(x.code).length === 1 ? "it" : "them"}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {mode === "opening" && tradingRows.length > 0 && (
               <div className="banner banner--warn" role="alert">
                 <TriangleAlert size={15} aria-hidden="true" />
@@ -347,6 +423,25 @@ function StockImportExportScreen() {
               </div>
             )}
 
+            <div className="import-filter" role="tablist" aria-label="Rows to show">
+              {[
+                ["all", "All", preview.rows.length],
+                ["ready", "Ready", ready.length],
+                ["held", "Held", blocked.length],
+                ["check", "To check", flagged.length],
+              ].map(([key, label, n]) => (
+                <button
+                  key={key}
+                  role="tab"
+                  aria-selected={show === key}
+                  className={`chip${show === key ? " is-on" : ""}`}
+                  onClick={() => setShow(key)}
+                >
+                  {label} <span className="muted">{n}</span>
+                </button>
+              ))}
+            </div>
+
             <div className="table-wrap">
               <table className="grid-table">
                 <thead>
@@ -361,17 +456,23 @@ function StockImportExportScreen() {
                         <th className="right">Rate</th>
                       </>
                     ) : (
-                      <th>Type</th>
+                      <>
+                        <th>Unit</th>
+                        <th>Type</th>
+                      </>
                     )}
                     <th>What happens</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {preview.rows.map((r) => (
+                  {shown.map((r) => (
                     <tr key={r.row} className={r.action === "SKIP" ? "is-muted" : ""}>
                       <td className="right cell-num">{r.row}</td>
                       <td>
-                        <ItemCell name={r.name} sku={r.sku} />
+                        <ItemCell
+                          name={r.name}
+                          sku={r.sku || (r.codeFrom ? `${r.codeFrom.prefix}-${r.codeFrom.code}-…` : "")}
+                        />
                       </td>
                       <td>
                         <span className="muted" style={{ fontSize: 12 }}>
@@ -381,28 +482,42 @@ function StockImportExportScreen() {
                       {mode === "opening" ? (
                         <>
                           <td className="mono-xs">{r.warehouse?.code || "—"}</td>
-                          <td className="right cell-num">{r.quantity ?? "—"}</td>
+                          <td className="right cell-num">
+                            {r.quantity ?? "—"} <span className="muted">{r.uom}</span>
+                          </td>
                           <td className="right cell-num">{r.rate || 0}</td>
                         </>
                       ) : (
-                        <td>{r.type}</td>
+                        <>
+                          <td className="mono-xs">{r.uom?.code || r.sheetUom || "—"}</td>
+                          <td>{r.type}</td>
+                        </>
                       )}
                       <td>
                         {r.action === "SKIP" ? (
-                          <span className="import-problem">
-                            <XCircle size={12} aria-hidden="true" />
+                          <span className={r.reason === "ZERO" ? "import-note" : "import-problem"}>
+                            {r.reason === "ZERO" ? <Info size={12} aria-hidden="true" /> : <XCircle size={12} aria-hidden="true" />}
                             {r.problems[0]}
                           </span>
                         ) : (
                           <span className="import-ok">
                             <CheckCircle2 size={12} aria-hidden="true" />
                             {r.action === "CREATE"
-                              ? "Create"
+                              ? r.codeFrom
+                                ? `Create — next code in ${r.codeFrom.prefix}-${r.codeFrom.code}`
+                                : "Create"
                               : r.action === "UPDATE"
-                                ? "Update"
-                                : "Post opening balance"}
+                                ? `Update ${r.changes?.join(", ")}`
+                                : r.action === "KEEP"
+                                  ? "Already on the master — nothing to change"
+                                  : "Post opening balance"}
                           </span>
                         )}
+                        {r.warnings?.map((w) => (
+                          <span key={w} className="import-warn">
+                            <TriangleAlert size={12} aria-hidden="true" /> {w}
+                          </span>
+                        ))}
                       </td>
                     </tr>
                   ))}
@@ -412,8 +527,8 @@ function StockImportExportScreen() {
 
             {blocked.length > 0 && (
               <p className="muted" style={{ marginTop: 10, fontSize: 12.5 }}>
-                Blocked rows are left alone. Fix them in the sheet and preview again — nothing
-                is posted until you press the button below.
+                Held rows are left alone. Answer the choices above, or fix them in the sheet and
+                preview again — nothing is written until you press the button below.
               </p>
             )}
           </Panel>
@@ -423,7 +538,7 @@ function StockImportExportScreen() {
           <Panel title="Done">
             {mode === "items" ? (
               <EmptyState
-                title={`${result.created.length} created, ${result.updated.length} updated`}
+                title={`${result.created.length} created, ${result.updated.length} updated${result.kept ? `, ${result.kept} already on the master` : ""}`}
                 body={
                   result.skipped
                     ? `${result.skipped} row${result.skipped === 1 ? " was" : "s were"} left alone. Fix them in the sheet and import again.`
@@ -445,6 +560,117 @@ function StockImportExportScreen() {
         )}
       </div>
     </>
+  );
+}
+
+/** Which sheet was read, where its table starts, and the other sheets to choose from. */
+function ImportSource({ preview, busy, onSheet }) {
+  const sheets = preview.sheets || [];
+  return (
+    <div className="import-source">
+      <Field
+        label="Sheet"
+        hint={`Table found on row ${preview.headerRow} of "${preview.sheet}" — ${preview.rows.length} row${preview.rows.length === 1 ? "" : "s"} under it.`}
+      >
+        <select className="select" value={preview.sheet} disabled={busy} onChange={(e) => onSheet(e.target.value)}>
+          {sheets.map((s) => (
+            <option key={s.name} value={s.name} disabled={!s.suitable}>
+              {s.name}
+              {s.suitable ? ` — ${s.rows} rows` : " — no item table"}
+            </option>
+          ))}
+        </select>
+      </Field>
+    </div>
+  );
+}
+
+const VIA = {
+  EXACT: ["same", "import-tag--ok"],
+  ALIAS: ["same unit", "import-tag--ok"],
+  MAPPED: ["your choice", "import-tag--ok"],
+  SUGGESTED: ["suggested — check", "import-tag--warn"],
+  DEFAULT: ["default", "import-tag--ok"],
+};
+
+/**
+ * What the sheet could not say for itself: the master unit behind each of its
+ * units, the material group that numbers new items, the warehouse behind each
+ * store name. Suggestions are shown as suggestions; a choice re-reads the sheet.
+ */
+function ImportMapping({ mode, preview, busy, uoms, groups, warehouses, onChoose }) {
+  const m = preview.mapping || {};
+  const sections = [];
+  if (m.units?.length) {
+    sections.push({
+      key: "units",
+      title: "Units in the sheet",
+      hint: "Each unit the sheet uses, and the unit on the master it means. A unit written with a \"?\" is never read on its own.",
+      rows: m.units.map((u) => ({ value: u.value, label: u.value, rows: u.rows, id: u.uom?._id || "", via: u.via, uncertain: u.uncertain })),
+      options: uoms.map((u) => ({ value: u._id, label: `${u.code} — ${u.name}` })),
+      empty: "Choose the unit…",
+    });
+  }
+  if (mode === "items" && m.groups?.length) {
+    sections.push({
+      key: "groups",
+      title: "Codes for new items",
+      hint: m.groupColumn
+        ? `New items have no code in the sheet. Each takes the next code in a material group's series, chosen by its "${m.groupColumn}".`
+        : "New items have no code in the sheet. Each takes the next code in the material group's series.",
+      rows: m.groups.map((g) => ({ value: g.value, label: g.label, rows: g.rows, id: g.group?._id || "", via: g.via })),
+      options: groups.map((g) => ({ value: g._id, label: `${g.codePrefix || "RM"}-${g.code} — ${g.name}` })),
+      empty: "Choose the material group…",
+    });
+  }
+  if (mode === "opening" && m.warehouses?.length) {
+    sections.push({
+      key: "warehouses",
+      title: "Stores in the sheet",
+      hint: "The warehouse each store name in the sheet means.",
+      rows: m.warehouses.map((w) => ({ value: w.value, label: w.value, rows: w.rows, id: w.warehouse?._id || "", via: w.via })),
+      options: warehouses.map((w) => ({ value: w._id, label: `${w.code} — ${w.name}` })),
+      empty: "Choose the warehouse…",
+    });
+  }
+  if (!sections.length) return null;
+
+  return (
+    <div className="import-map">
+      {sections.map((sec) => (
+        <div key={sec.key} className="import-map__section">
+          <div className="import-map__head">
+            <strong>{sec.title}</strong>
+            <span className="muted">{sec.hint}</span>
+          </div>
+          <ul className="import-map__list">
+            {sec.rows.map((r) => {
+              const [tag, tone] = r.id ? VIA[r.via] || VIA.MAPPED : r.uncertain ? ["uncertain — choose", "import-tag--bad"] : ["needs a choice", "import-tag--bad"];
+              return (
+                <li key={r.value} className="import-map__row">
+                  <span className="import-map__value">
+                    <b>{r.label}</b> <span className="muted">{r.rows} row{r.rows === 1 ? "" : "s"}</span>
+                  </span>
+                  <select
+                    className="select"
+                    aria-label={`${sec.title}: ${r.label}`}
+                    value={r.id}
+                    disabled={busy}
+                    onChange={(e) => onChoose(sec.key, r.value, e.target.value)}
+                  >
+                    <option value="">{sec.empty}</option>
+                    {sec.options.map((o) => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
+                  </select>
+                  <span className={`import-tag ${tone}`}>{tag}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </div>
   );
 }
 

@@ -267,19 +267,47 @@ export default function ProductMaster() {
     if (!file) return;
     setImporting(true);
     try {
+      /* The NEMR product list (overview + rated sheets A1, A2, B–E) has its own importer:
+         it builds every rated variant with its specification lines. The general import
+         would have read the overview's title as the header and found no item column. */
+      const nemrForm = new FormData();
+      nemrForm.append("file", file);
+      const nemrPreview = await api
+        .post("/product-catalog/import", nemrForm, { headers: { "Content-Type": "multipart/form-data" }, silent: true })
+        .then((res) => res.data?.data ?? res.data)
+        .catch((err) => {
+          /* Not the NEMR layout: the general import reads it. */
+          if (err.code === "BAD_WORKBOOK" || err.status === 400) return null;
+          throw err;
+        });
+      if (nemrPreview?.groups) {
+        setNemr({ file, preview: nemrPreview });
+        return;
+      }
+
       const form = new FormData();
       form.append("file", file);
       form.append("defaultType", "FG");
+      /* Rows become Product Master products (code, price, specs, GST), not stock items. */
+      form.append("asProducts", "true");
+      form.append("productStatus", "DRAFT");
 
       const preview = await api.post("/store/stock/import/items/preview", form, {
         headers: { "Content-Type": "multipart/form-data" },
       });
       const p = preview.data?.data;
+      const held = (p.reasons || []).slice(0, 4).map((x) => `  • ${x.count} — ${x.label}`).join("\n");
+      if (!p.summary.create && !p.summary.update) {
+        if (p.summary.skip) toast.error(`Nothing to import from "${p.sheet}". ${p.summary.skip} rows are held:\n${held}`);
+        else toast.success(`All ${p.summary.keep} products in "${p.sheet}" are already on the master — nothing to change.`);
+        return;
+      }
 
       const ok = window.confirm(
-        `${p.summary.create} products would be created and ${p.summary.update} updated.` +
-        (p.summary.skip ? ` ${p.summary.skip} rows are blocked and will be left alone.` : "") +
-        "\n\nImported products are created as drafts and are not quotable until you mark them saleable." +
+        `Sheet "${p.sheet}": ${p.summary.create} products would be created and ${p.summary.update} updated` +
+        (p.summary.keep ? `; ${p.summary.keep} are already on the master with nothing to change` : "") + "." +
+        (p.summary.skip ? `\n\n${p.summary.skip} rows are held and will be left alone:\n${held}` : "") +
+        "\n\nNew products take the Status column of the sheet; without one they are created as drafts, not quotable until made Active." +
         "\n\nGo ahead?",
       );
       if (!ok) return;
@@ -288,7 +316,7 @@ export default function ProductMaster() {
         headers: { "Content-Type": "multipart/form-data" },
       });
       const c = commit.data?.data;
-      toast.success(`${c.created.length} created, ${c.updated.length} updated`);
+      toast.success(`${c.created.length} created, ${c.updated.length} updated${c.kept ? `, ${c.kept} already on the master` : ""}`);
       refresh();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || err.message || "The import did not go through");
@@ -553,7 +581,14 @@ export default function ProductMaster() {
         )}
       </Panel>
 
-      {nemr && <NemrImport onClose={() => setNemr(false)} onDone={() => { setNemr(false); refresh(); }} />}
+      {nemr && (
+        <NemrImport
+          initialFile={nemr.file}
+          initialPreview={nemr.preview}
+          onClose={() => setNemr(false)}
+          onDone={() => { setNemr(false); refresh(); }}
+        />
+      )}
 
       {editing && (
         <ProductForm
@@ -593,11 +628,11 @@ function Dot({ on, title, icon: Icon }) {
  * Product Master: preview first, then create. Without a file it uses the list
  * that shipped with Aure; choose the workbook to load an edited version.
  */
-function NemrImport({ onClose, onDone }) {
+function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null }) {
   const toast = useToast();
-  const [file, setFile] = useState(null);
+  const [file, setFile] = useState(initialFile);
   const [status, setStatus] = useState("ACTIVE");
-  const [preview, setPreview] = useState(null);
+  const [preview, setPreview] = useState(initialPreview);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -629,6 +664,7 @@ function NemrImport({ onClose, onDone }) {
         <div className="pm-modal__row">
           <label className="pm-facet"><span>Workbook (optional)</span>
             <input type="file" accept=".xlsx,.xls" onChange={(e) => { setFile(e.target.files?.[0] || null); setPreview(null); }} />
+            {file && <small className="muted">{file.name}</small>}
           </label>
           <label className="pm-facet"><span>Create as</span>
             <select value={status} onChange={(e) => { setStatus(e.target.value); setPreview(null); }}>

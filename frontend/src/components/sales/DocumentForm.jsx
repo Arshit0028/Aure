@@ -78,6 +78,7 @@ export default function DocumentForm({
   initial, // existing document, or null for a new one
   loading = false,
   lockedMessage, // set when the document may not be edited at all
+  lockedAction, // { label, onClick } — where to go instead, e.g. the current revision
   extraHeaderFields, // render-prop for fields only this kind needs
   onSave, // (payload, { submit }) => Promise
   onCancel,
@@ -246,6 +247,11 @@ export default function DocumentForm({
             <strong>This document cannot be edited</strong>
             <p>{lockedMessage}</p>
           </div>
+          {lockedAction && (
+            <button className="btn btn--primary btn--sm" onClick={lockedAction.onClick}>
+              {lockedAction.label}
+            </button>
+          )}
           <button className="btn btn--ghost btn--sm" onClick={onCancel}>
             Go back
           </button>
