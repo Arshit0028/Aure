@@ -1799,3 +1799,77 @@ On the local database, through the real API, with only the shop-floor steps simu
 **Your steps:**
 1. Deploy, open SO/2026/00022 and press **Confirm order**. Its PO 285/26. is already on file.
 2. Run `npm run check:order-totals` once on the server. For any order it lists, correct the charges through Edit while the order is a draft, or speak to the customer before it is invoiced.
+
+## 34. Raw Material Stock Register import: "19 blocked — A new item needs a description" (reported)
+
+### What happened
+- **The import read the wrong sheet.** It always read the first sheet. In Raw_Material_Stock_Register_1.xlsx that is "Read Me", so its 19 lines of notes ("Source", "Sheets", "Units" …) were read as item names.
+- **The screen had no way to choose another sheet,** although the server accepted one.
+- **The import also assumed headers on row 1.** The register's "Stock Summary" has a title and an instruction line above the header (row 3), so choosing that sheet would not have worked either.
+
+### What the import does now
+- **Sheet and header row:**
+  - It finds the table itself: the sheet, and the row within the first 25, whose headers bind the most fields, never fewer than two, including the item.
+  - For the register that is "Stock Summary", header row 3, 872 rows. "Read Me" is listed as "no item table".
+  - The screen shows which sheet was read and from which row, and lets you choose another.
+  - Row numbers are the sheet's own.
+- **Quantities come from the cell value, not its display.** "#,##0" shows 65.74 kg as "66"; the import now reads 65.74.
+- **Codes for new items:** the register has no item code. New items take the next code in a material group's series (RM-TRF-0550 …), chosen per value of the sheet's "Store" (or "Material Group") column.
+  - "Transformer / RM store" is suggested as the Transformer group.
+  - "Panel store" needs your choice unless a group named Panel exists.
+  - Suggestions are labelled "suggested — check" and can be changed.
+  - Codes are reserved in one block per group, so a person adding an item meanwhile never collides.
+- **Units:** each unit the sheet uses is listed with the master unit it means. Nos→NOS, kg→KG, Mtr→MTR, Ltr→LTR and Set→SET match on their own.
+  - "Roll", "Pkt" and "Bundle" match once those units exist on the master (Masters › Units), or can be mapped.
+  - **"Nos?" is never read on its own.** The register writes the "?" because the unit was uncertain, so a person confirms it.
+- **Opening stock:** each store name in the sheet is mapped to a warehouse the same way.
+- **The category** ("Cable lugs & connectors", …) is kept on new items, without the register's "NOT IN PHYSICAL COUNT –" prefix.
+
+### Held rather than guessed (each row says why, and the screen counts them by reason)
+- **Struck lines and notes:** "(struck 146 GI nut 25 mm 70 kg)", "— not on page —" (13 rows). These are not items.
+- **Repeated in the sheet:** "Push button – Green" (recount row) is the same item as "Push button Green". The second would have created a duplicate item, or posted the stock twice.
+- **Close to an existing item** (one name inside the other) or **several master items of the name:** shown with the candidate, never applied.
+  - Before, a close name updated the other item, and an opening balance would have been posted onto it.
+  - "They are different items — create them" creates them as new items, once a person says so.
+- **A unit different from the item master's:** never changed by an import. Every balance of the item is in its unit.
+- **Opening stock only:**
+  - Lines the sheet marks "Not counted – recount" (70) are held.
+  - Zero lines are shown as "nothing to post". Before, they passed the preview and then failed the whole posting.
+- **Names are compared without spacing and punctuation, but a dot, dash or slash between digits is kept.** "MPCB 0-1.6 A" and "MPCB 0-16 A" are different breakers; stripping every mark had made them one name. "M-8"/"M8" and "Push button – Green"/"Push button Green" still match.
+- **Rows that need no change** read "Already on the master — nothing to change" instead of "Update".
+- **One item import runs at a time,** so two people sending the same file cannot both create the items.
+
+### Checked (locally, with the register itself)
+- **Item master:**
+  - Sheet "Stock Summary", header row 3, 872 rows.
+  - With units ROLL/PKT/BUNDLE and a Panel group on the master, and "Nos?" confirmed as NOS: **856 items created** in 3.9 s (RM-TRF … and RM-PNL … codes, categories kept).
+  - 16 held: 13 notes, 1 repeat, and 2 close or ambiguous names (created once confirmed as different).
+  - No two new items share name and unit. The 7 pairs the register keeps apart by unit (e.g. GI nut 1/2" in kg and in Nos) are flagged as two items.
+  - **The same file again: 0 created, all "already on the master".**
+- **Opening stock:**
+  - With "Panel store" mapped to a warehouse: **782 balances posted** in 5.6 s.
+  - Each item's balance equals the sheet's closing stock (total 118,315.2; 65.74 kg kept exact).
+  - 90 held: 70 recount, 13 notes, 5 nil, 2 close or ambiguous.
+  - **The same file again: nothing posted** (opening already set).
+- **Browser** (desktop and phone):
+  - preview read "Stock Summary" from row 3;
+  - unit list with "Nos?" needing a choice;
+  - group suggestions;
+  - "create them" on the 2 close names;
+  - import done;
+  - no page or API errors, no sideways scroll.
+- **Unit tests:** 171 passed, 8 new (sheet and header detection, cell values, units, store and group mapping, notes, name comparison).
+
+**Your steps (on live):**
+1. **Masters › Units:**
+   - Add ROLL, PKT and BUNDLE if they are not there, or map them on the import screen to the unit you use.
+   - **Masters › Material groups:** have a group for the panel store items, or choose an existing one when asked.
+2. **Store › Import / export › Item master:**
+   - Choose the register and press Preview. It reads "Stock Summary".
+   - Check the "Units in the sheet" and "Codes for new items" choices (confirm "Nos?" only if they are numbers).
+   - Look through "To check", then Import.
+3. **Opening stock:**
+   - Same file. Map "Transformer / RM store" and "Panel store" to your warehouses, then Post.
+   - Only items that have never moved in that warehouse get an opening balance. Items already trading show "post an adjustment".
+   - The register has no rates, so the balances are posted at zero value until rates are set.
+   - Recount the 70 lines marked "Not counted – recount", then post them (adjustment or opening).

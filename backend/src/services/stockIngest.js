@@ -8,6 +8,8 @@ import {
   StockLedgerEntry,
 } from "../models/index.js";
 import { postMovementLine } from "./stockService.js";
+import { reserveItemCodes } from "./itemCodes.js";
+import { withLock } from "./locks.js";
 import { recordAudit } from "./audit.js";
 import files from "./salesFiles.js";
 import { badRequest, conflict } from "../utils/errors.js";
@@ -41,6 +43,25 @@ const norm = (s) =>
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
 
+/**
+ * An item name for comparison: case, spacing and punctuation aside — except a
+ * dot, dash or slash between two digits, which is part of the size. "MPCB 0-1.6
+ * A" and "MPCB 0-16 A" are different breakers, and "CT 300/5" is not "CT 3005";
+ * stripping every mark made them one name. "Push button – Green" and "Push
+ * button Green" still compare equal, as do "M-8" and "M8".
+ */
+export const nameKey = (s) =>
+  String(s || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/\u00d7/g, "x")
+    .replace(/\s+/g, "")
+    .replace(/(\d)([.\-/])(?=\d)/g, "$1\u0001$2")
+    .replace(/[^a-z0-9\u0001.\-/]/g, "")
+    .replace(/[.\-/]/g, (m, i, str) => (str[i - 1] === "\u0001" ? m : ""))
+    .replace(/\u0001/g, "");
+
 const key = (s) =>
   String(s || "")
     .toUpperCase()
@@ -57,8 +78,14 @@ const num = (v) => {
  * Column detection
  * -------------------------------------------------------------------------- */
 
-/** Aliases seen on real supplier lists and stock take sheets. */
+/**
+ * Aliases seen on real supplier lists and stock take sheets.
+ *
+ * `group` comes first so "Material Group" is read as the group and never
+ * claimed by the item code's looser "material" alias.
+ */
 const COLUMNS = {
+  group: ["materialgroup", "itemgroup", "group"],
   sku: ["sku", "itemcode", "code", "partno", "partnumber", "materialcode", "material", "itemno", "partcode"],
   name: ["description", "itemname", "name", "particulars", "item", "materialdescription", "desc"],
   type: ["type", "itemtype", "category", "materialtype", "class"],
@@ -75,6 +102,8 @@ const COLUMNS = {
   hsnSac: ["hsn", "hsnsac", "hsncode", "sac"],
   leadTimeDays: ["leadtime", "leadtimedays", "leaddays"],
   remarks: ["remarks", "remark", "note", "notes", "comment"],
+  /* A count sheet's own verdict on a line ("OK", "Not counted – recount"). */
+  status: ["status", "countstatus", "stockstatus"],
 };
 
 /**
@@ -101,11 +130,81 @@ function detectColumns(headers) {
       used.add(best.header);
     }
   }
+  /* "Category" read as the type carries "Raw Material" on some sheets and a
+     category ("Cable lugs & connectors") on others; the second is kept too. */
+  if (map.type && norm(map.type).includes("category")) map.category = map.type;
   return map;
 }
 
+/* Header labels are short. A cell of prose ("One row per item (standard name +
+   UOM) …") on an instructions sheet is not a header, however many aliases it
+   happens to contain. */
+const HEADER_CELL_MAX = 48;
+const HEADER_SCAN_ROWS = 25;
+
 /**
- * Reads a sheet into rows plus the detected column map.
+ * Finds the table on one sheet: the header row, its columns and the rows under it.
+ *
+ * Real registers open with a title and a line of instructions before the
+ * header, so the header is the row (within the first 25) that binds the most
+ * fields — at least two, one of them the item. Numbers are taken from the cell
+ * value, not its display text: a column formatted "#,##0" shows 65.74 kg as
+ * "66", and the display text is not the count.
+ */
+export function inspectSheet(ws, mode = "items") {
+  if (!ws?.["!ref"]) return { suitable: false, rows: [] };
+  const first = XLSX.utils.decode_range(ws["!ref"]).s.r;
+  const text = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false, blankrows: true });
+  const raw = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: true, blankrows: true });
+
+  let best = null;
+  for (let i = 0; i < Math.min(text.length, HEADER_SCAN_ROWS); i += 1) {
+    const cells = (text[i] || []).map((c) => String(c ?? "").trim());
+    const seen = new Map();
+    const headers = cells.map((c, j) => {
+      const base = c && c.length <= HEADER_CELL_MAX ? c : `Column ${XLSX.utils.encode_col(j)}`;
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      return n > 1 ? `${base} (${n})` : base;
+    });
+    const labels = headers.filter((h, j) => cells[j] && cells[j].length <= HEADER_CELL_MAX);
+    if (labels.length < 2) continue;
+    const columns = detectColumns(labels);
+    const fields = Object.keys(columns).filter((k) => k !== "category").length;
+    if (!(columns.sku || columns.name) || fields < 2) continue;
+    if (mode === "opening" && !columns.quantity) continue;
+    if (!best || fields > best.fields) best = { index: i, headers, columns, fields };
+  }
+  if (!best) return { suitable: false, rows: [] };
+
+  const rows = [];
+  for (let i = best.index + 1; i < text.length; i += 1) {
+    const cells = text[i] || [];
+    if (!cells.some((c) => String(c ?? "").trim() !== "")) continue;
+    const row = { __row: first + i + 1, __raw: {} };
+    best.headers.forEach((h, j) => {
+      row[h] = cells[j] ?? "";
+      row.__raw[h] = raw[i]?.[j] ?? "";
+    });
+    rows.push(row);
+  }
+  return {
+    suitable: rows.length > 0,
+    headerRow: first + best.index + 1,
+    headers: best.headers,
+    columns: best.columns,
+    fields: best.fields,
+    rows,
+  };
+}
+
+/**
+ * Reads a workbook into rows plus the detected column map.
+ *
+ * Without a sheet named, the sheet whose table binds the most fields is used
+ * (more rows breaks a tie) — not simply the first, which on a real register is
+ * the "Read Me". Every sheet is described in `sheets` so the screen can offer
+ * the others.
  *
  * `mode` decides which columns are non-negotiable. An item list needs something
  * to identify the item; an opening balance needs that plus a quantity, because
@@ -113,52 +212,183 @@ function detectColumns(headers) {
  */
 export function parseWorkbook(buffer, { sheet, mode = "items" } = {}) {
   const wb = XLSX.read(buffer, { type: "buffer", cellDates: true });
-  const name = sheet && wb.Sheets[sheet] ? sheet : wb.SheetNames[0];
-  if (!name) throw badRequest("That file has no sheets in it.");
+  if (!wb.SheetNames.length) throw badRequest("That file has no sheets in it.");
 
-  const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: "", raw: false });
-  if (!rows.length) throw badRequest("That sheet has headers but no data rows.");
+  const looked = wb.SheetNames.map((name) => ({ name, ...inspectSheet(wb.Sheets[name], mode) }));
+  const sheets = looked.map((l) => ({
+    name: l.name,
+    suitable: l.suitable,
+    headerRow: l.headerRow || null,
+    rows: l.rows.length,
+    fields: l.fields || 0,
+  }));
 
-  const headers = Object.keys(rows[0]);
-  const columns = detectColumns(headers);
+  let chosen;
+  if (sheet && wb.Sheets[sheet]) {
+    chosen = looked.find((l) => l.name === sheet);
+  } else {
+    chosen = looked
+      .filter((l) => l.suitable)
+      .sort((a, b) => b.fields - a.fields || b.rows.length - a.rows.length)[0];
+  }
 
-  if (!columns.sku && !columns.name) {
+  if (!chosen?.suitable) {
+    const where = sheet && wb.Sheets[sheet] ? `Sheet "${sheet}" has no` : "No sheet has a";
     throw badRequest(
-      `Could not find an item column. Name one of them something like "Item Code", "Part No" or "Description". Found: ${headers.join(", ")}`,
+      mode === "opening"
+        ? `${where} header row with an item column and a quantity column. Name them something like "Item Code" / "Description" and "Quantity" / "Closing Stock". Sheets: ${wb.SheetNames.join(", ")}`
+        : `${where} header row with an item column. Name one of them something like "Item Code", "Part No" or "Description". Sheets: ${wb.SheetNames.join(", ")}`,
     );
   }
-  if (mode === "opening" && !columns.quantity) {
-    throw badRequest(
-      `Could not find a quantity column. Name one of them "Opening Qty", "Quantity" or "On Hand". Found: ${headers.join(", ")}`,
-    );
-  }
 
-  return { sheetNames: wb.SheetNames, sheet: name, headers, columns, rows };
+  return {
+    sheetNames: wb.SheetNames,
+    sheets,
+    sheet: chosen.name,
+    headerRow: chosen.headerRow,
+    headers: chosen.headers,
+    columns: chosen.columns,
+    rows: chosen.rows,
+  };
 }
 
 /** Pulls our fields out of a sheet row using the detected map. */
 function readRow(row, columns, index) {
   const at = (field) => (columns[field] ? String(row[columns[field]] ?? "").trim() : "");
+  /* Numbers from the cell value; the display text only when the cell holds text. */
+  const n = (field) => {
+    if (!columns[field]) return null;
+    const v = row.__raw?.[columns[field]];
+    return typeof v === "number" && Number.isFinite(v) ? v : num(at(field));
+  };
   return {
-    row: index + 2, // +1 for the header, +1 because spreadsheets are 1-based
+    row: row.__row ?? index + 2, // the sheet's own row number
     sku: at("sku"),
     name: at("name"),
     type: at("type"),
+    category: at("category"),
+    group: at("group"),
     uom: at("uom"),
-    quantity: num(at("quantity")),
-    rate: num(at("rate")),
+    quantity: n("quantity"),
+    rate: n("rate"),
     warehouse: at("warehouse"),
     batchNo: at("batchNo"),
-    reorderLevel: num(at("reorderLevel")),
-    reorderQty: num(at("reorderQty")),
-    minStock: num(at("minStock")),
-    maxStock: num(at("maxStock")),
+    reorderLevel: n("reorderLevel"),
+    reorderQty: n("reorderQty"),
+    minStock: n("minStock"),
+    maxStock: n("maxStock"),
     hsnSac: at("hsnSac"),
-    leadTimeDays: num(at("leadTimeDays")),
+    leadTimeDays: n("leadTimeDays"),
     remarks: at("remarks"),
+    status: at("status"),
   };
 }
 
+/* -------------------------------------------------------------------------- *
+ * Mapping the sheet's words onto the masters
+ * -------------------------------------------------------------------------- */
+
+/* How registers write the units the master knows. Only ever used when the
+   master has a unit with the canonical code; never to invent one. */
+const UNIT_ALIASES = {
+  NOS: ["nos", "no", "nr", "pcs", "pc", "piece", "pieces", "numbers", "number", "each", "ea"],
+  KG: ["kg", "kgs", "kilogram", "kilograms", "kilo"],
+  MTR: ["mtr", "mtrs", "m", "meter", "meters", "metre", "metres", "rmt"],
+  LTR: ["ltr", "ltrs", "l", "litre", "litres", "liter", "liters", "lt"],
+  SET: ["set", "sets"],
+  ROLL: ["roll", "rolls", "rl"],
+  PKT: ["pkt", "pkts", "packet", "packets", "pack"],
+  BUNDLE: ["bundle", "bundles", "bdl"],
+  BOX: ["box", "boxes"],
+  PAIR: ["pair", "pairs", "pr"],
+  GM: ["gm", "gms", "gram", "grams", "g"],
+  MM: ["mm"],
+};
+
+/**
+ * The master unit a sheet's unit means, or why there is none.
+ *
+ * A unit written with a "?" ("Nos?") is the person who wrote the register
+ * saying they were not sure. It is never read as NOS by itself — someone
+ * confirms it in the mapping, or fixes the sheet.
+ */
+export function resolveUnit(value, uoms, mapped = {}) {
+  const v = String(value ?? "").trim();
+  if (!v) return { uom: null, via: null };
+  if (mapped[v]) {
+    const u = uoms.find((x) => String(x._id) === String(mapped[v]));
+    if (u) return { uom: u, via: "MAPPED" };
+  }
+  if (/[?]/.test(v)) return { uom: null, via: null, uncertain: true };
+  const n = norm(v);
+  const direct = uoms.find((u) => norm(u.code) === n || norm(u.name) === n);
+  if (direct) return { uom: direct, via: "EXACT" };
+  for (const [code, words] of Object.entries(UNIT_ALIASES)) {
+    if (!words.includes(n)) continue;
+    const u = uoms.find((x) => norm(x.code) === norm(code));
+    if (u) return { uom: u, via: "ALIAS" };
+  }
+  return { uom: null, via: null };
+}
+
+/**
+ * A master record (material group, warehouse) for a word in the sheet.
+ *
+ * Exact code or name first. Then a suggestion — the one record whose code or
+ * name appears as a whole word in the value ("Transformer / RM store" → the
+ * TRANSFORMER group, or the RM warehouse). A suggestion is shown on the
+ * screen as one, and the person can change it before anything is written.
+ */
+export function resolveMaster(value, records, mapped = {}) {
+  const v = String(value ?? "").trim();
+  if (!v) return { record: null, via: null };
+  if (mapped[v]) {
+    const r = records.find((x) => String(x._id) === String(mapped[v]));
+    if (r) return { record: r, via: "MAPPED" };
+  }
+  const n = norm(v);
+  const exact = records.find((r) => norm(r.code) === n || norm(r.name) === n);
+  if (exact) return { record: exact, via: "EXACT" };
+  const words = new Set(String(v).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+  const hits = records.filter((r) => {
+    const nameWords = String(r.name || "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !["store", "stores", "material", "materials", "parts", "items"].includes(w));
+    return words.has(String(r.code || "").toLowerCase()) || nameWords.some((w) => words.has(w));
+  });
+  if (hits.length === 1) return { record: hits[0], via: "SUGGESTED" };
+  return { record: null, via: null };
+}
+
+/** The distinct values of one sheet column, with how many rows carry each. */
+function distinct(rows, pick) {
+  const counts = new Map();
+  for (const r of rows) {
+    const v = pick(r);
+    if (!v) continue;
+    counts.set(v, (counts.get(v) || 0) + 1);
+  }
+  return [...counts.entries()].map(([value, rows]) => ({ value, rows }));
+}
+
+/** A name that is a note — "(struck 146 GI nut …)", "— not on page —" — not an item. */
+export const looksLikeNote = (name) => /^\s*[([\u2013\u2014-]/.test(String(name || ""));
+
+/* A count sheet's verdict that the line is not a settled count yet. */
+const UNSETTLED = /recount|not\s*counted|verify|re-?check|unclear|doubt/i;
+
+/**
+ * Reads the choices the screen sends: { units, groups, warehouses } of sheet
+ * value → master id, and `asNew` — rows a person has said are new items, not
+ * the similar one already on the master.
+ */
+export function readMapping(input) {
+  let m = input;
+  if (typeof m === "string") {
+    try { m = JSON.parse(m); } catch { m = {}; }
+  }
+  const pick = (o) => (o && typeof o === "object" && !Array.isArray(o) ? o : {});
+  const asNew = new Set((Array.isArray(m?.asNew) ? m.asNew : []).map(Number).filter(Number.isFinite));
+  return { units: pick(m?.units), groups: pick(m?.groups), warehouses: pick(m?.warehouses), asNew };
+}
 
 /**
  * Keeps the spreadsheet that did this.
@@ -297,6 +527,10 @@ export async function exportStock({ warehouse, itemType, includeZero = false } =
  * Matching
  * -------------------------------------------------------------------------- */
 
+/* Names shorter than this are too generic for "one contains the other": "CT"
+   is inside "Contactor". */
+const PARTIAL_MIN = 6;
+
 /**
  * Resolves parsed rows against the item master.
  *
@@ -305,8 +539,11 @@ export async function exportStock({ warehouse, itemType, includeZero = false } =
  *
  *   EXACT_SKU    code matches a SKU character for character
  *   NORMALISED   matches once punctuation and case are stripped
- *   EXACT_NAME   description matches an item name exactly
- *   PARTIAL_NAME one name contains the other — only for rows with no code
+ *   EXACT_NAME   description matches an item name (spacing and punctuation
+ *                aside); several items of that name are told apart by unit
+ *   PARTIAL_NAME one name contains the other — shown with the candidate, never
+ *                applied: "Transformer roller" is not "Transformer roller
+ *                100MM", and stock posted onto a guessed item is corruption
  *   AMBIGUOUS    several items are equally plausible — a person picks
  *   UNMATCHED    nothing close
  *
@@ -316,12 +553,14 @@ export async function exportStock({ warehouse, itemType, includeZero = false } =
  */
 export async function matchRows(parsed) {
   const items = await Item.find({ isActive: true })
-    .select("sku name type uom reorderLevel minStock")
+    .select("sku name type uom category reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost")
     .populate("uom", "code")
     .lean();
 
   const bySku = new Map(items.map((i) => [key(i.sku), i]));
-  const byName = new Map(items.map((i) => [norm(i.name), i]));
+  const byName = new Map();
+  for (const i of items) byName.set(nameKey(i.name), [...(byName.get(nameKey(i.name)) || []), i]);
+  const brief = (list) => list.slice(0, 5).map((i) => ({ _id: i._id, sku: i.sku, name: i.name, uom: i.uom?.code }));
 
   return parsed.map((r) => {
     if (r.sku) {
@@ -331,21 +570,86 @@ export async function matchRows(parsed) {
       if (normalised) return { ...r, item: normalised, match: "NORMALISED" };
     }
     if (r.name) {
-      const exact = byName.get(norm(r.name));
-      if (exact) return { ...r, item: exact, match: "EXACT_NAME" };
+      const same = byName.get(nameKey(r.name)) || [];
+      if (same.length === 1) return { ...r, item: same[0], match: "EXACT_NAME" };
+      if (same.length > 1) {
+        const byUnit = r.uomCode ? same.filter((i) => i.uom?.code === r.uomCode) : [];
+        if (byUnit.length === 1) return { ...r, item: byUnit[0], match: "EXACT_NAME" };
+        return { ...r, item: null, match: "AMBIGUOUS", candidates: brief(same) };
+      }
       /* A row that names its own code is a new item, not a near-miss of another
-         one: "MSP" is inside "MS pipe 50mm", and posting its stock there would be
-         silent corruption. Partial descriptions only stand in for a missing code. */
+         one: "MSP" is inside "MS pipe 50mm". */
       if (r.sku) return { ...r, item: null, match: "UNMATCHED" };
-      const partial = items.filter(
-        (i) => norm(i.name).includes(norm(r.name)) || norm(r.name).includes(norm(i.name)),
-      );
-      if (partial.length === 1) return { ...r, item: partial[0], match: "PARTIAL_NAME" };
-      if (partial.length > 1) {
-        return { ...r, item: null, match: "AMBIGUOUS", candidates: partial.slice(0, 5).map((i) => ({ _id: i._id, sku: i.sku, name: i.name })) };
+      const mine = nameKey(r.name);
+      const partial = items.filter((i) => {
+        const theirs = nameKey(i.name);
+        if (Math.min(theirs.length, mine.length) < PARTIAL_MIN) return false;
+        return theirs.includes(mine) || mine.includes(theirs);
+      });
+      if (partial.length) {
+        return { ...r, item: null, match: partial.length === 1 ? "PARTIAL_NAME" : "AMBIGUOUS", candidates: brief(partial) };
       }
     }
     return { ...r, item: null, match: "UNMATCHED" };
+  });
+}
+
+/** Collects a row's problems with a code, so the screen can count them by kind. */
+function problemList() {
+  const list = [];
+  const codes = [];
+  return {
+    add(code, text) { codes.push(code); list.push(text); },
+    list,
+    codes,
+  };
+}
+
+const REASONS = {
+  NO_ID: "No item code or description",
+  NOTE: "Notes in the register (struck lines), not items",
+  UNIT_UNCERTAIN: "Unit marked uncertain (e.g. \"Nos?\") — choose it above",
+  UNIT_UNKNOWN: "Unit not on the unit master — choose it above, or add it",
+  NO_UNIT: "No unit for a new item",
+  AMBIGUOUS: "Several master items match — needs the item code",
+  CLOSE: "Close to an existing item — needs the item code or a distinct name",
+  NO_GROUP: "No material group for the new item code — choose it above",
+  NO_NAME: "No description for a new item",
+  UNIT_MISMATCH: "Unit differs from the item master",
+  DUPLICATE: "Repeated in the sheet",
+  NOT_ON_MASTER: "Not on the item master — import the items first",
+  NO_QTY: "No quantity",
+  NEGATIVE: "Negative quantity",
+  ZERO: "Zero — nothing to post",
+  UNSETTLED: "Marked in the sheet as not a settled count (recount / verify)",
+  NO_WAREHOUSE: "No warehouse — choose it above",
+  ALREADY_OPENED: "Opening stock already set for the item there",
+  ALREADY_TRADING: "Already moving in that warehouse — post an adjustment instead",
+};
+
+function reasonSummary(plan) {
+  const counts = new Map();
+  for (const p of plan) {
+    const code = p.reason;
+    if (!code) continue;
+    counts.set(code, (counts.get(code) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([code, count]) => ({ code, label: REASONS[code] || code, count }))
+    .sort((a, b) => b.count - a.count);
+}
+
+/** The unit column's values with what each resolved to, for the mapping panel. */
+function unitMapping(rows) {
+  return distinct(rows, (r) => r.uom).map(({ value, rows: n }) => {
+    const r = rows.find((x) => x.uom === value);
+    return {
+      value,
+      rows: n,
+      uom: r.unit?.uom ? { _id: r.unit.uom._id, code: r.unit.uom.code, name: r.unit.uom.name } : null,
+      via: r.unit?.via || null,
+      uncertain: Boolean(r.unit?.uncertain),
+    };
   });
 }
 
@@ -370,26 +674,111 @@ function readType(value, fallback = "RAW") {
   return direct || fallback;
 }
 
-/** Shows what an item import would do, changing nothing. */
-export async function previewItems({ buffer, sheet, defaultType = "RAW" }) {
+const ALL_NEW = "*";
+
+/**
+ * Shows what an item import would do, changing nothing.
+ *
+ * `mapping` carries the person's choices from the screen: which master unit a
+ * sheet unit means, and which material group's series new items without a
+ * code are numbered in (per value of the sheet's group or store column).
+ */
+export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping }) {
   const parsedSheet = parseWorkbook(buffer, { sheet, mode: "items" });
-  const rows = parsedSheet.rows.map((r, i) => readRow(r, parsedSheet.columns, i));
+  const map = readMapping(mapping);
+  const MaterialGroup = mongoose.model("MaterialGroup");
+  const [uoms, groups] = await Promise.all([
+    Uom.find({ isActive: true }).select("code name").lean(),
+    MaterialGroup.find({ isActive: { $ne: false } }).select("code name codePrefix digits").lean(),
+  ]);
+
+  const rows = parsedSheet.rows.map((raw, i) => {
+    const r = readRow(raw, parsedSheet.columns, i);
+    r.unit = resolveUnit(r.uom, uoms, map.units);
+    r.uomCode = r.unit.uom?.code;
+    return r;
+  });
   const matched = await matchRows(rows);
 
-  const uoms = await Uom.find({ isActive: true }).select("code name").lean();
-  const uomByCode = new Map(uoms.map((u) => [norm(u.code), u]));
+  /* New items with no code take the next code in a material group's series —
+     chosen per value of the sheet's group column, or of its store column. */
+  const groupField = parsedSheet.columns.group ? "group" : parsedSheet.columns.warehouse ? "warehouse" : null;
+  const groupKey = (r) => (groupField && r[groupField]) || ALL_NEW;
 
+  const firstSeen = new Map();
+  const nameSeen = new Map();
   const plan = matched.map((r) => {
-    const problems = [];
-    if (!r.sku && !r.name) problems.push("No item code or description on this row");
+    const p = problemList();
+    const warnings = [];
+    const resolvedUom = r.unit.uom;
 
-    const resolvedUom = r.uom ? uomByCode.get(norm(r.uom)) : null;
-    if (r.uom && !resolvedUom) problems.push(`Unknown unit "${r.uom}"`);
+    if (!r.sku && !r.name) p.add("NO_ID", "No item code or description on this row");
+    if (looksLikeNote(r.name)) p.add("NOTE", "A note in the register (a struck line, or a place with no item), not an item");
+    if (r.uom && !resolvedUom) {
+      p.add(
+        r.unit.uncertain ? "UNIT_UNCERTAIN" : "UNIT_UNKNOWN",
+        r.unit.uncertain
+          ? `Unit "${r.uom}" is marked uncertain — choose it under "Units in the sheet", or correct the sheet`
+          : `Unit "${r.uom}" is not on the unit master — choose one under "Units in the sheet", or add it under Masters › Units`,
+      );
+    }
+    /* A person can say "this is a different item" — then it is created, never matched by guess. */
+    const confirmedNew = map.asNew.has(r.row) && ["AMBIGUOUS", "PARTIAL_NAME"].includes(r.match);
+    if (confirmedNew) {
+      warnings.push(`Created as a new item — the master has a similar one: ${r.candidates.slice(0, 2).map((c) => `${c.sku} "${c.name}"`).join(", ")}`);
+    } else if (r.match === "AMBIGUOUS") {
+      p.add("AMBIGUOUS", `Several items on the master are called this (${r.candidates.map((c) => `${c.sku} ${c.uom || ""}`.trim()).join(", ")}) — put the item code in the sheet, or create it as a new item`);
+    } else if (r.match === "PARTIAL_NAME") {
+      const c = r.candidates[0];
+      p.add("CLOSE", `Close to ${c.sku} "${c.name}" on the master — if it is the same item put ${c.sku} in the sheet; if not, create it as a new item`);
+    }
 
-    const willCreate = !r.item;
-    if (willCreate && !r.sku) problems.push("A new item needs an item code");
-    if (willCreate && !r.name) problems.push("A new item needs a description");
-    if (willCreate && !resolvedUom) problems.push("A new item needs a unit — add a UOM column");
+    const willCreate = !r.item && (confirmedNew || !["AMBIGUOUS", "PARTIAL_NAME"].includes(r.match));
+    let codeFrom = null;
+    if (willCreate) {
+      if (!r.sku) {
+        const g = resolveMaster(groupKey(r) === ALL_NEW ? "" : groupKey(r), groups, map.groups);
+        const chosen = g.record || (map.groups[ALL_NEW] && groups.find((x) => String(x._id) === String(map.groups[ALL_NEW])));
+        if (chosen) codeFrom = { _id: chosen._id, code: chosen.code, name: chosen.name, prefix: chosen.codePrefix || "RM", via: g.record ? g.via : "MAPPED" };
+        else p.add("NO_GROUP", "Choose the material group whose series numbers this new item (under \"Codes for new items\")");
+      }
+      if (!r.name) p.add("NO_NAME", "A new item needs a description");
+      if (!r.uom) p.add("NO_UNIT", "A new item needs a unit — add a UOM column");
+    }
+
+    /* An import never changes an existing item's stock unit: every balance and
+       ledger row is in it. A different unit is a different item, or a slip. */
+    if (r.item && resolvedUom && r.item.uom && String(r.item.uom._id) !== String(resolvedUom._id)) {
+      p.add("UNIT_MISMATCH", `On the master ${r.item.sku} is in ${r.item.uom.code}; the sheet says ${r.uom}. An import does not change an item's unit`);
+    }
+
+    /* Twice in one file: the second would create a duplicate item. */
+    const identity = r.item ? `item:${r.item._id}` : `new:${nameKey(r.name)}:${resolvedUom?._id || r.uom}`;
+    if (r.sku || r.name) {
+      if (firstSeen.has(identity)) p.add("DUPLICATE", `Same item as row ${firstSeen.get(identity)}`);
+      else firstSeen.set(identity, r.row);
+    }
+    if (willCreate && r.name) {
+      const other = nameSeen.get(nameKey(r.name));
+      if (other && other.unit !== (resolvedUom?.code || r.uom)) warnings.push(`Row ${other.row} has the same name in ${other.unit} — they become two items`);
+      else if (!other) nameSeen.set(nameKey(r.name), { row: r.row, unit: resolvedUom?.code || r.uom });
+    }
+    if (/\?/.test(r.name) && !p.list.length) warnings.push("The name has a \"?\" — check it before importing");
+
+    const fields = {
+      reorderLevel: r.reorderLevel,
+      reorderQty: r.reorderQty,
+      minStock: r.minStock,
+      maxStock: r.maxStock,
+      hsnSac: r.hsnSac || null,
+      leadTimeDays: r.leadTimeDays,
+      standardCost: r.rate,
+    };
+    /* What an update would actually change — nothing, for most rows of a count sheet. */
+    const changes = r.item
+      ? Object.entries(fields).filter(([k, v]) => v != null && v !== "" && String(r.item[k] ?? "") !== String(v)).map(([k]) => k)
+      : [];
+    const isType = r.category && readType(r.category, null);
 
     return {
       row: r.row,
@@ -397,34 +786,53 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW" }) {
       name: r.name || r.item?.name || "",
       match: r.match,
       candidates: r.candidates,
-      action: problems.length ? "SKIP" : willCreate ? "CREATE" : "UPDATE",
+      action: p.list.length ? "SKIP" : willCreate ? "CREATE" : changes.length ? "UPDATE" : "KEEP",
+      reason: p.codes[0] || null,
       type: readType(r.type, defaultType),
+      /* A count sheet's "NOT IN PHYSICAL COUNT – Fasteners" is a note about the count; the category is "Fasteners". */
+      category: !isType && r.category ? r.category.replace(/^\s*not\s+in\s+(the\s+)?physical\s+count\s*[–—:-]\s*/i, "").slice(0, 80) || null : null,
       uom: resolvedUom ? { _id: resolvedUom._id, code: resolvedUom.code } : null,
+      sheetUom: r.uom || "",
+      codeFrom,
+      groupValue: willCreate && !r.sku ? groupKey(r) : null,
       itemId: r.item?._id || null,
-      fields: {
-        reorderLevel: r.reorderLevel,
-        reorderQty: r.reorderQty,
-        minStock: r.minStock,
-        maxStock: r.maxStock,
-        hsnSac: r.hsnSac || null,
-        leadTimeDays: r.leadTimeDays,
-        standardCost: r.rate,
-      },
-      problems,
+      fields,
+      changes,
+      problems: p.list,
+      warnings,
+    };
+  });
+
+  const needCode = plan.filter((x) => x.groupValue && !["NOTE", "NO_ID"].includes(x.reason));
+  const groupMapping = distinct(needCode, (x) => x.groupValue).map(({ value, rows: n }) => {
+    const g = value === ALL_NEW ? { record: null, via: null } : resolveMaster(value, groups, map.groups);
+    const chosen = g.record || (map.groups[value] && groups.find((x) => String(x._id) === String(map.groups[value])));
+    return {
+      value,
+      label: value === ALL_NEW ? "All new items" : value,
+      rows: n,
+      group: chosen ? { _id: chosen._id, code: chosen.code, name: chosen.name, prefix: chosen.codePrefix || "RM" } : null,
+      via: g.record ? g.via : chosen ? "MAPPED" : null,
     };
   });
 
   return {
     sheet: parsedSheet.sheet,
     sheetNames: parsedSheet.sheetNames,
+    sheets: parsedSheet.sheets,
+    headerRow: parsedSheet.headerRow,
     columns: parsedSheet.columns,
     headers: parsedSheet.headers,
+    mapping: { units: unitMapping(rows), groups: groupMapping, groupColumn: groupField ? parsedSheet.columns[groupField] : null },
     summary: {
       total: plan.length,
       create: plan.filter((p) => p.action === "CREATE").length,
       update: plan.filter((p) => p.action === "UPDATE").length,
+      keep: plan.filter((p) => p.action === "KEEP").length,
       skip: plan.filter((p) => p.action === "SKIP").length,
+      warnings: plan.filter((p) => p.warnings.length).length,
     },
+    reasons: reasonSummary(plan),
     rows: plan,
   };
 }
@@ -437,118 +845,181 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW" }) {
  * they do not want. An update never blanks a field the sheet left empty:
  * a missing column means "the sheet had nothing to say", not "set this to zero",
  * and a supplier list that omits reorder levels must not wipe the ones the
- * plant spent a year tuning.
+ * plant spent a year tuning. Nor does it change an item's unit.
+ *
+ * One item import runs at a time: two people sending the same new names at
+ * once would otherwise both see them as new and create each twice.
  */
-export async function commitItems({ buffer, sheet, defaultType = "RAW", rows: selected, sourceFilename, actor }) {
-  const preview = await previewItems({ buffer, sheet, defaultType });
-  const wanted = selected?.length ? new Set(selected.map(Number)) : null;
+export async function commitItems({ buffer, sheet, defaultType = "RAW", mapping, rows: selected, sourceFilename, actor }) {
+  return withLock("import:items", async () => {
+    const preview = await previewItems({ buffer, sheet, defaultType, mapping });
+    const wanted = selected?.length ? new Set(selected.map(Number)) : null;
 
-  const todo = preview.rows.filter(
-    (r) => r.action !== "SKIP" && (!wanted || wanted.has(r.row)),
-  );
-  if (!todo.length) throw badRequest("Nothing in that sheet is ready to import. Check the preview for what is blocking each row.");
-
-  const created = [];
-  const updated = [];
-
-  for (const r of todo) {
-    const set = {};
-    for (const [field, value] of Object.entries(r.fields)) {
-      if (value != null && value !== "") set[field] = value;
+    const todo = preview.rows.filter(
+      (r) => (r.action === "CREATE" || r.action === "UPDATE") && (!wanted || wanted.has(r.row)),
+    );
+    if (!todo.length) {
+      throw badRequest(
+        preview.summary.keep && !preview.summary.create && !preview.summary.update
+          ? "Every item in that sheet is already on the master with nothing to change."
+          : "Nothing in that sheet is ready to import. Check the preview for what is blocking each row.",
+      );
     }
 
-    if (r.action === "CREATE") {
-      const doc = await Item.create({
-        sku: r.sku.toUpperCase(),
-        name: r.name,
-        type: r.type,
-        uom: r.uom._id,
-        createdBy: actor?._id,
-        ...set,
-      });
-      created.push({ row: r.row, _id: doc._id, sku: doc.sku });
-    } else {
-      if (r.uom) set.uom = r.uom._id;
-      set.updatedBy = actor?._id;
-      await Item.updateOne({ _id: r.itemId }, { $set: set });
-      updated.push({ row: r.row, _id: r.itemId, sku: r.sku });
+    /* Codes for new items without one, reserved per group in one block each. */
+    const byGroup = new Map();
+    for (const r of todo) {
+      if (r.action !== "CREATE" || r.sku) continue;
+      const k = String(r.codeFrom._id);
+      byGroup.set(k, [...(byGroup.get(k) || []), r]);
     }
-  }
+    for (const [groupId, list] of byGroup) {
+      const { codes } = await reserveItemCodes(groupId, list.length);
+      list.forEach((r, i) => { r.newSku = codes[i]; });
+    }
 
-  const archived = await archiveSheet({
-    buffer,
-    filename: sourceFilename,
-    entityType: "Item",
-    actor,
-    notes: `${created.length} created, ${updated.length} updated`,
-  });
+    const created = [];
+    const updated = [];
 
-  await recordAudit({
-    action: "IMPORT",
-    module: "inventory",
-    entityType: "Item",
-    actor,
-    message:
-      `Item import from spreadsheet — ${created.length} created, ${updated.length} updated` +
-      (archived ? ` (source archived as ${archived._id})` : " (source sheet not archived)"),
-  });
+    for (const r of todo) {
+      const set = {};
+      for (const field of r.action === "UPDATE" ? r.changes : Object.keys(r.fields)) {
+        const value = r.fields[field];
+        if (value != null && value !== "") set[field] = value;
+      }
 
-  return { created, updated, skipped: preview.rows.filter((r) => r.action === "SKIP").length, archived: archived?._id };
+      if (r.action === "CREATE") {
+        const doc = await Item.create({
+          sku: (r.sku || r.newSku).toUpperCase(),
+          name: r.name,
+          type: r.type,
+          uom: r.uom._id,
+          ...(r.codeFrom ? { materialGroup: r.codeFrom._id } : {}),
+          ...(r.category ? { category: r.category } : {}),
+          createdBy: actor?._id,
+          ...set,
+        });
+        created.push({ row: r.row, _id: doc._id, sku: doc.sku });
+      } else {
+        set.updatedBy = actor?._id;
+        await Item.updateOne({ _id: r.itemId }, { $set: set });
+        updated.push({ row: r.row, _id: r.itemId, sku: r.sku });
+      }
+    }
+
+    const archived = await archiveSheet({
+      buffer,
+      filename: sourceFilename,
+      entityType: "Item",
+      actor,
+      notes: `${created.length} created, ${updated.length} updated (sheet "${preview.sheet}")`,
+    });
+
+    await recordAudit({
+      action: "IMPORT",
+      module: "inventory",
+      entityType: "Item",
+      actor,
+      message:
+        `Item import from spreadsheet (sheet "${preview.sheet}") — ${created.length} created, ${updated.length} updated, ${preview.summary.keep} already on the master` +
+        (archived ? ` (source archived as ${archived._id})` : " (source sheet not archived)"),
+    });
+
+    return {
+      created,
+      updated,
+      kept: preview.summary.keep,
+      skipped: preview.rows.filter((r) => r.action === "SKIP").length,
+      sheet: preview.sheet,
+      archived: archived?._id,
+    };
+  }, { ttlMs: 15 * 60_000, waitMs: 20_000, busyMessage: "Another item import is running — try again when it has finished." });
 }
 
 /* -------------------------------------------------------------------------- *
  * Opening stock
  * -------------------------------------------------------------------------- */
 
-/**
- * Has this item ever moved in this warehouse?
- *
- * The question the whole safety of this feature rests on. An item with a ledger
- * row has a history, and an opening balance posted behind a history is not an
- * opening balance — it is an undocumented adjustment that makes every valuation
- * since wrong. Asked per item per warehouse, not per plant, because a second
- * warehouse commissioned next year legitimately gets its own opening balance.
+/*
+ * Has this item ever moved in this warehouse? The question the whole safety of
+ * this feature rests on. An item with a ledger row has a history, and an
+ * opening balance posted behind a history is not an opening balance — it is an
+ * undocumented adjustment that makes every valuation since wrong. Asked per
+ * item per warehouse, not per plant, because a second warehouse commissioned
+ * next year legitimately gets its own opening balance.
  */
-async function hasHistory(itemId, warehouseId) {
-  const existing = await StockLedgerEntry.findOne({ item: itemId, warehouse: warehouseId })
-    .select("_id movementType")
-    .lean();
-  return existing || null;
-}
 
 /** Shows what an opening-stock import would post, changing nothing. */
-export async function previewOpeningStock({ buffer, sheet, warehouse: defaultWarehouse }) {
+export async function previewOpeningStock({ buffer, sheet, warehouse: defaultWarehouse, mapping }) {
   const parsedSheet = parseWorkbook(buffer, { sheet, mode: "opening" });
-  const rows = parsedSheet.rows.map((r, i) => readRow(r, parsedSheet.columns, i));
-  const matched = await matchRows(rows);
-
-  const warehouses = await Warehouse.find({ isActive: true }).select("code name").lean();
-  const byCode = new Map(warehouses.map((w) => [norm(w.code), w]));
+  const map = readMapping(mapping);
+  const [uoms, warehouses] = await Promise.all([
+    Uom.find({ isActive: true }).select("code name").lean(),
+    Warehouse.find({ isActive: true }).select("code name").lean(),
+  ]);
   const fallback = defaultWarehouse
     ? warehouses.find((w) => String(w._id) === String(defaultWarehouse))
     : null;
 
+  const rows = parsedSheet.rows.map((raw, i) => {
+    const r = readRow(raw, parsedSheet.columns, i);
+    r.unit = resolveUnit(r.uom, uoms, map.units);
+    r.uomCode = r.unit.uom?.code;
+    r.wh = r.warehouse ? resolveMaster(r.warehouse, warehouses, map.warehouses) : { record: fallback || null, via: fallback ? "DEFAULT" : null };
+    return r;
+  });
+  const matched = await matchRows(rows);
+
+  /* Every item × warehouse that already has ledger history, in one read — asked
+     row by row, an 872-line count sheet was 872 round trips per preview. */
+  const itemIds = [...new Set(matched.filter((r) => r.item).map((r) => String(r.item._id)))];
+  const whIds = [...new Set(matched.filter((r) => r.wh.record).map((r) => String(r.wh.record._id)))];
+  const histories = new Map();
+  if (itemIds.length && whIds.length) {
+    const seen = await StockLedgerEntry.aggregate([
+      { $match: { item: { $in: itemIds.map((id) => new mongoose.Types.ObjectId(id)) }, warehouse: { $in: whIds.map((id) => new mongoose.Types.ObjectId(id)) } } },
+      { $sort: { _id: 1 } },
+      { $group: { _id: { item: "$item", warehouse: "$warehouse" }, movementType: { $first: "$movementType" }, opening: { $max: { $cond: [{ $eq: ["$movementType", "OPENING"] }, 1, 0] } } } },
+    ]);
+    for (const h of seen) histories.set(`${h._id.item}:${h._id.warehouse}`, { movementType: h.opening ? "OPENING" : h.movementType });
+  }
+
+  const firstSeen = new Map();
   const plan = [];
   for (const r of matched) {
-    const problems = [];
+    const p = problemList();
 
-    if (!r.item) {
-      problems.push(
-        r.match === "AMBIGUOUS"
-          ? "Several items match this description — use the item code instead"
-          : "No such item on the master. Import the item list first.",
-      );
+    if (looksLikeNote(r.name)) p.add("NOTE", "A note in the register (a struck line, or a place with no item), not an item");
+    else if (!r.item) {
+      if (r.match === "AMBIGUOUS") p.add("AMBIGUOUS", "Several items match — use the item code instead");
+      else if (r.match === "PARTIAL_NAME") p.add("CLOSE", `Not on the master by this name — close to ${r.candidates[0].sku} "${r.candidates[0].name}". Stock is never posted to a guessed item; put the code in the sheet`);
+      else p.add("NOT_ON_MASTER", "No such item on the master. Import the item list first.");
     }
-    if (r.quantity == null) problems.push("No quantity on this row");
-    else if (r.quantity < 0) problems.push("Opening quantity cannot be negative");
+    if (r.uom && !r.unit.uom) {
+      p.add(r.unit.uncertain ? "UNIT_UNCERTAIN" : "UNIT_UNKNOWN", r.unit.uncertain
+        ? `Unit "${r.uom}" is marked uncertain — confirm it under "Units in the sheet"`
+        : `Unit "${r.uom}" is not on the unit master`);
+    } else if (r.item && r.unit.uom && r.item.uom && String(r.item.uom._id) !== String(r.unit.uom._id)) {
+      p.add("UNIT_MISMATCH", `The sheet counts in ${r.uom}; ${r.item.sku} is stocked in ${r.item.uom.code}`);
+    }
+    if (r.status && UNSETTLED.test(r.status)) p.add("UNSETTLED", `Marked "${r.status}" in the sheet — settle the count before posting it`);
 
-    const wh = r.warehouse ? byCode.get(norm(r.warehouse)) : fallback;
+    if (r.quantity == null) p.add("NO_QTY", "No quantity on this row");
+    else if (r.quantity < 0) p.add("NEGATIVE", "Opening quantity cannot be negative");
+    else if (r.quantity === 0) p.add("ZERO", "Zero — nothing to post");
+
+    const wh = r.wh.record;
     if (!wh) {
-      problems.push(
-        r.warehouse
-          ? `Unknown warehouse "${r.warehouse}"`
-          : "No warehouse on this row and none chosen for the import",
-      );
+      p.add("NO_WAREHOUSE", r.warehouse
+        ? `Warehouse "${r.warehouse}" is not on the master — choose it under "Stores in the sheet"`
+        : "No warehouse on this row and none chosen for the import");
+    }
+
+    /* The same item twice for one warehouse would be counted twice. */
+    if (r.item && wh) {
+      const k = `${r.item._id}:${wh._id}:${r.batchNo || ""}`;
+      if (firstSeen.has(k)) p.add("DUPLICATE", `Same item and warehouse as row ${firstSeen.get(k)} — it would be counted twice`);
+      else firstSeen.set(k, r.row);
     }
 
     /* The check that matters. Reported per row so the operator sees exactly
@@ -556,9 +1027,10 @@ export async function previewOpeningStock({ buffer, sheet, warehouse: defaultWar
        whole file. */
     let history = null;
     if (r.item && wh) {
-      history = await hasHistory(r.item._id, wh._id);
+      history = histories.get(`${r.item._id}:${wh._id}`) || null;
       if (history) {
-        problems.push(
+        p.add(
+          history.movementType === "OPENING" ? "ALREADY_OPENED" : "ALREADY_TRADING",
           history.movementType === "OPENING"
             ? "Opening stock has already been set for this item here"
             : "This item has already moved in this warehouse — post an adjustment, not an opening balance",
@@ -576,28 +1048,42 @@ export async function previewOpeningStock({ buffer, sheet, warehouse: defaultWar
       warehouse: wh ? { _id: wh._id, code: wh.code } : null,
       batchNo: r.batchNo || "",
       quantity: r.quantity,
+      uom: r.item?.uom?.code || r.uomCode || r.uom || "",
       rate: r.rate ?? 0,
       value: round((r.quantity || 0) * (r.rate ?? 0), 2),
       hasHistory: Boolean(history),
-      action: problems.length ? "SKIP" : "POST",
-      problems,
+      /* Only the history check can be overridden; every other problem is final. */
+      forceable: Boolean(history) && p.codes.every((c) => c === "ALREADY_OPENED" || c === "ALREADY_TRADING"),
+      action: p.list.length ? "SKIP" : "POST",
+      reason: p.codes[0] || null,
+      problems: p.list,
+      warnings: [],
     });
   }
 
   const postable = plan.filter((p) => p.action === "POST");
+  const storeValues = distinct(rows, (r) => r.warehouse).map(({ value, rows: n }) => {
+    const r = rows.find((x) => x.warehouse === value);
+    return { value, rows: n, warehouse: r.wh.record ? { _id: r.wh.record._id, code: r.wh.record.code, name: r.wh.record.name } : null, via: r.wh.via };
+  });
 
   return {
     sheet: parsedSheet.sheet,
     sheetNames: parsedSheet.sheetNames,
+    sheets: parsedSheet.sheets,
+    headerRow: parsedSheet.headerRow,
     columns: parsedSheet.columns,
     headers: parsedSheet.headers,
+    mapping: { units: unitMapping(rows), warehouses: storeValues, warehouseColumn: parsedSheet.columns.warehouse || null },
     summary: {
       total: plan.length,
       post: postable.length,
       skip: plan.length - postable.length,
+      zero: plan.filter((p) => p.reason === "ZERO").length,
       alreadyTrading: plan.filter((p) => p.hasHistory).length,
       totalValue: round(postable.reduce((s, p) => s + p.value, 0), 2),
     },
+    reasons: reasonSummary(plan),
     rows: plan,
   };
 }
@@ -619,21 +1105,23 @@ export async function commitOpeningStock({
   buffer,
   sheet,
   warehouse: defaultWarehouse,
+  mapping,
   rows: selected,
   asOf,
   force = false,
   sourceFilename,
   actor,
 }) {
-  const preview = await previewOpeningStock({ buffer, sheet, warehouse: defaultWarehouse });
+  const preview = await previewOpeningStock({ buffer, sheet, warehouse: defaultWarehouse, mapping });
   const wanted = selected?.length ? new Set(selected.map(Number)) : null;
 
   const todo = preview.rows.filter((r) => {
     if (wanted && !wanted.has(r.row)) return false;
     if (r.action === "POST") return true;
-    /* force only forgives the history check. A row with no item, no quantity or
-       no warehouse is not a judgement call — it is unpostable. */
-    return force && r.hasHistory && r.itemId && r.warehouse && r.quantity != null;
+    /* force only forgives the history check. A row with no item, no quantity, no
+       warehouse, a unit that differs or a repeat in the file is not a judgement
+       call — it is unpostable. */
+    return force && r.forceable;
   });
 
   if (!todo.length) {

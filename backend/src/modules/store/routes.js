@@ -258,6 +258,7 @@ router.post(
       buffer: req.file.buffer,
       sheet: req.body.sheet,
       defaultType: req.body.defaultType || "RAW",
+      mapping: req.body.mapping,
     })),
   ),
 );
@@ -275,6 +276,7 @@ router.post(
       buffer: req.file.buffer,
       sheet: req.body.sheet,
       defaultType: req.body.defaultType || "RAW",
+      mapping: req.body.mapping,
       rows: req.body.rows ? JSON.parse(req.body.rows) : undefined,
       sourceFilename: req.file.originalname,
       actor: req.user,
@@ -294,6 +296,7 @@ router.post(
       buffer: req.file.buffer,
       sheet: req.body.sheet,
       warehouse: req.body.warehouse,
+      mapping: req.body.mapping,
     })),
   ),
 );
@@ -316,6 +319,7 @@ router.post(
       buffer: req.file.buffer,
       sheet: req.body.sheet,
       warehouse: req.body.warehouse,
+      mapping: req.body.mapping,
       rows: req.body.rows ? JSON.parse(req.body.rows) : undefined,
       asOf: req.body.asOf,
       sourceFilename: req.file.originalname,
