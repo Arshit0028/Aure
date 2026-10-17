@@ -34,7 +34,7 @@ router.get('/', can('sales.proforma.view'), asyncRoute(async (req, res) => {
 
 router.get('/:id', can('sales.proforma.view'), load('ProformaInvoice', {
   populate: [
-    { path: 'customer', select: 'name code gstin email phone billingAddress shippingAddress' },
+    { path: 'customer', select: 'name code gstin email phone contactPerson billingAddress shippingAddress city state stateCode pincode country' },
     { path: 'quotation', select: 'number revisionNo grandTotal' },
     { path: 'lead', select: 'number companyName' },
     { path: 'lines.item', select: 'sku name hsnCode' },

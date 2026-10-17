@@ -61,7 +61,7 @@ router.get('/export', can('sales.order.export'), asyncRoute(async (req, res) => 
 
 router.get('/:id', can('sales.order.view'), load('SalesOrder', {
   populate: [
-    { path: 'customer', select: 'name code gstin email phone billingAddress shippingAddress creditHold' },
+    { path: 'customer', select: 'name code gstin email phone contactPerson billingAddress shippingAddress city state stateCode pincode country creditHold' },
     { path: 'lead', select: 'number companyName stage' },
     { path: 'quotation', select: 'number revisionNo grandTotal' },
     { path: 'proformaInvoice', select: 'number status advanceReceived grandTotal' },

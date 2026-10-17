@@ -175,6 +175,9 @@ const partyBase = {
 
 const customerSchema = makeSchema({
   ...partyBase,
+  /* GST state code (two digits): from the GSTIN when there is one, else set here for an
+     unregistered customer. The customer form always offered it; without the path it was dropped. */
+  stateCode: String,
   creditLimit: money(0),
   creditHold: { type: Boolean, default: false },
   outstanding: money(0),

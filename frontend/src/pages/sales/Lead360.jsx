@@ -155,6 +155,14 @@ export default function Lead360() {
                   {customer.gstin && <div><dt>GSTIN</dt><dd className="mono">{customer.gstin}</dd></div>}
                   {customer.email && <div><dt>Email</dt><dd><a href={`mailto:${customer.email}`}>{customer.email}</a></dd></div>}
                   {customer.phone && <div><dt>Phone</dt><dd>{customer.phone}</dd></div>}
+                  {(customer.billingAddress || customer.city) && (
+                    <div>
+                      <dt>Address</dt>
+                      <dd style={{ whiteSpace: 'pre-line' }}>
+                        {[customer.billingAddress, [customer.city, [customer.state, customer.pincode].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join('\n')}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt>Credit</dt>
                     <dd>

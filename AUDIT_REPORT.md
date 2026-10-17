@@ -1658,3 +1658,82 @@ On the local database, through the real API, with only the shop-floor steps simu
 1. Open WO/2026/00013 and enter the five conversions it asks for (or 1 where the BOM's unit was a slip).
 2. Press "Recalculate from BOM", then "Move to production".
 3. Run `npm run check:wo-requirements` to see any other work order in the same state. The command arrives with this update: `backend/package.json` from the previous ZIP was not applied on main.
+
+## 32. Lead address, "M/s." on the quotation, address on the customer master (reported)
+
+### "No route for GET /api/masters/users" and "/api/users" on the lead form
+- **Cause:** the Owner list on the lead form looked for the user list at three addresses in turn: `/masters/users`, `/users` and `/admin/users`.
+  - The first two did not exist, and every miss raised an error toast.
+  - The third needs admin rights, so for anyone except an administrator the Owner list was also empty.
+- **Fix:**
+  - New read-only `GET /masters/users`, open to anyone with sales, production, store, purchase or admin read access. It returns active users' name, e-mail and designation only.
+  - Looking for the list no longer raises toasts.
+
+### Address on the lead
+- **New Address card on the lead form,** placed before Contacts. Fields:
+  - building / street (required once any part of the address is filled);
+  - area / landmark;
+  - city;
+  - state (a list of the GST states);
+  - PIN code (6 digits, checked);
+  - country.
+- A GSTIN fills the state ("State taken from the GSTIN").
+- "Deliver to a different address" adds a second, delivery address. Without it, delivery is the same address.
+- The lead page shows the address on the customer card.
+- An address is optional. A lead saved without one behaves as before.
+
+### Address saved to the customer master
+- **Where it goes:** the street goes to the customer's address, with city, state, GST state code, PIN and country in their own fields. The delivery address goes to the customer's shipping address.
+- **When:**
+  - when the lead creates its customer (on save from the quotation form, or "convert");
+  - when it is linked to an existing customer;
+  - when the address is edited later on a lead that already has a customer.
+- **It only fills, never overwrites.**
+  - A field the customer master already holds is kept, even when the lead says something else.
+  - The address finance has set on the customer is the one invoices go to, and a lead edit must not quietly replace it.
+  - Each fill is on the customer's audit trail and on the lead's timeline ("Address saved to customer …").
+- **Customer screen:** the form now shows contact person, address, city, state, PIN, country and shipping address.
+- **GST state code now saved:** the customer master's GST state code was being dropped on save. The field was not declared, so the database discarded it. It is now saved.
+- **Fixed on the way: the lead's address could never have reached a customer.** The lead keeps an address as separate parts while the customer keeps text. Copying one into the other as it was would have made the database refuse the whole new customer. The parts are now mapped field by field.
+
+### "M/s." in front of the company name on the quotation
+- **Cause:** the quotation PDF put a fixed "M/s." in front of every customer's name.
+- **Why it is removed rather than made optional:**
+  - **For a person** it is wrong.
+  - **For a name that already carries it** it doubles ("M/s. M/s. …").
+  - **For a private or public limited company** it is not how the company writes its own name.
+  - The registered name exactly as on the customer master is what the GST invoice uses, so the quotation now matches it.
+  - Anyone who wants "M/s." for a firm can type it into that customer's name.
+- **The address on the PDF:** quotations, proformas and orders printed only the street line. They now also print city, state and PIN (and the country when not India). The customer's details are read with these fields on every document that prints them.
+
+### Fixed on the way: leads with the form's default source could not be saved
+- The lead form starts with source "Website". Its stage list also offers "Contacted" and "Negotiation".
+- The database's older list of allowed values had none of the three, so a lead saved with any of them was refused.
+- The allowed values now match the form. No existing lead changes.
+
+### Checked
+- **Unit tests:** 172 passed, including 8 new ones for addresses: state from code or name, PIN check, printable form, the fields filled on the customer, fill-only.
+- **Locally, through the API:**
+  - The user list for pickers returned 16 users.
+  - A new lead with an address created customer CUS/2026/00002 with:
+    - address "Plot 45, HPSIDC Industrial Area / Phase III";
+    - Baddi, Himachal Pradesh, state code 02, PIN 173205, India;
+    - contact person from the lead.
+  - A 5-digit PIN was refused with a clear message.
+  - A later address change on the lead left the customer's existing address as it was and reported what was kept.
+  - A lead whose customer had no address filled all seven fields.
+  - Leads with source Website and stages Contacted and Negotiation were saved (previously refused).
+- **The quotation PDF** showed the name without "M/s.", the full address with city, state and PIN, and the attention line.
+- **In the browser** (desktop and phone):
+  - no "No route" toasts;
+  - the Owner list loads;
+  - a GSTIN fills the state;
+  - a short PIN is refused;
+  - the lead was created and its page shows the address;
+  - no page or server errors, no sideways scroll.
+
+**Your steps:**
+1. Open the lead "Global Power Tech" and fill in its address. Its customer gets it, because the customer has none.
+2. Download QT/2026/00026 again: it prints without "M/s.", with the full address.
+   - A quotation already sent or locked keeps the PDF it was archived with. A new revision prints the new way.
+3. For customers created before this update, add city, state and PIN on the customer screen once. Every document uses them from then on.

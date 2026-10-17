@@ -63,7 +63,12 @@ function addPaths(schema, paths, label) {
  */
 
 function widenStatusEnum(Model, extra, label) {
-  const path = Model?.schema?.path("status");
+  return widenEnum(Model, "status", extra, label);
+}
+
+/** The same for any enum path (a lead's source and stage, for instance). */
+function widenEnum(Model, pathName, extra, label) {
+  const path = Model?.schema?.path(pathName);
   if (!path?.enumValues) return;
 
   const merged = [...new Set([...path.enumValues, ...extra])];
@@ -81,13 +86,13 @@ function widenStatusEnum(Model, extra, label) {
   path.validators.push({
     validator: (value) => value == null || allowed.has(value),
     message: (props) =>
-      `\`${props.value}\` is not a valid ${label} status. One of: ${merged.join(", ")}.`,
+      `\`${props.value}\` is not a valid ${label} ${pathName}. One of: ${merged.join(", ")}.`,
     type: "enum",
     enumValues: merged,
   });
 
   console.log(
-    `[sales-v2] ${label}.status enum widened to: ${merged.join(", ")}`,
+    `[sales-v2] ${label}.${pathName} enum widened to: ${merged.join(", ")}`,
   );
 }
 
@@ -184,6 +189,15 @@ export function applySalesUpgrade() {
     },
     "Lead",
   );
+
+  /*
+   * Lead source and stage existed on the base Lead schema with a short list (WEB, EXISTING …;
+   * NEW, QUALIFIED, QUOTED, WON, LOST), so addPaths skipped the v2 definitions above and the
+   * lead form's own values — WEBSITE (its default), WALK_IN, MARKETPLACE, CONTACTED,
+   * NEGOTIATION … — were refused: a new lead with the form's defaults could not be saved.
+   */
+  widenEnum(Lead, "source", ["WEBSITE", "REFERRAL", "COLD_CALL", "EXHIBITION", "EMAIL_CAMPAIGN", "WALK_IN", "EXISTING_CUSTOMER", "MARKETPLACE", "OTHER"], "Lead");
+  widenEnum(Lead, "stage", ["NEW", "CONTACTED", "QUALIFIED", "NEGOTIATION", "QUOTED", "WON", "LOST"], "Lead");
 
   Lead.schema.index({ owner: 1, stage: 1, nextFollowUpAt: 1 });
   Lead.schema.index({ customer: 1, createdAt: -1 });

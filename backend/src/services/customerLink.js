@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { customerFieldsFromLead, fillCustomerAddressFromLead } from './partyAddress.js';
 
 /**
  * Keeps a lead and its customer record in step.
@@ -45,7 +46,11 @@ async function nextCustomerCode() {
  * is a reconciliation problem nobody wants at invoice time.
  */
 export async function ensureCustomerForLead({ lead, actor, session }) {
-  if (lead.customer) return { customer: null, created: false, reason: 'already linked' };
+  if (lead.customer) {
+    /* Already linked: still give the customer the lead's address where it has none. */
+    const filled = await fillCustomerAddressFromLead({ lead, actor, session }).catch(() => ({ updated: [] }));
+    return { customer: null, created: false, reason: 'already linked', addressFilled: filled.updated };
+  }
 
   const Customer = mongoose.model('Customer');
   const name = lead.companyName || lead.title;
@@ -76,10 +81,11 @@ export async function ensureCustomerForLead({ lead, actor, session }) {
       gstin: lead.gstin,
       email: primary?.email || lead.email,
       phone: primary?.phone || lead.phone,
-      city: lead.city,
-      state: lead.state,
-      billingAddress: lead.billingAddress,
-      shippingAddress: lead.shippingAddress || lead.billingAddress,
+      contactPerson: primary?.name || lead.contactName,
+      /* Street, city, state, GST state code, PIN, country and the delivery address — in the
+         customer master's own fields. The lead keeps an address object; copying it into the
+         customer's text field as it was made Mongoose refuse the whole customer. */
+      ...customerFieldsFromLead(lead),
       // A prospect has not earned credit yet. Finance raises this deliberately.
       creditLimit: 0,
       salesOwner: lead.owner || actor?._id,
@@ -101,7 +107,11 @@ export async function ensureCustomerForLead({ lead, actor, session }) {
   );
   lead.customer = customer._id;
 
-  return { customer, created, reason: created ? 'created' : 'matched an existing customer' };
+  /* An existing customer matched by GSTIN or name: fill only what it is missing. */
+  let addressFilled = [];
+  if (!created) addressFilled = (await fillCustomerAddressFromLead({ lead, actor, session }).catch(() => ({ updated: [] }))).updated;
+
+  return { customer, created, addressFilled, reason: created ? 'created' : 'matched an existing customer' };
 }
 
 export default ensureCustomerForLead;
