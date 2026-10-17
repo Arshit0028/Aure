@@ -11,6 +11,7 @@ import {
 import { useResource } from "../../api/hooks.js";
 import WorkOrderTail from "../../components/WorkOrderTail.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import { ReconciliationBanner } from "../../components/MaterialCalc.jsx";
 import { attachEngineering, moveToProduction } from "../../api/workflowApi.js";
 import {
   PageHeader,
@@ -59,6 +60,8 @@ export default function WorkOrderEngineering() {
     entityType: "WorkOrder",
     entityId: id,
   });
+  /* The requirement recomputed from the locked BOM revision — what "Move to production" checks. */
+  const { data: recon, reload: reloadRecon } = useResource(`/workflow/work-orders/${id}/reconciliation`);
 
   const [bomId, setBomId] = useState("");
   const [packageId, setPackageId] = useState("");
@@ -199,7 +202,9 @@ export default function WorkOrderEngineering() {
     try {
       await moveToProduction(id, {});
       reload();
+      reloadRecon();
     } catch (err) {
+      reloadRecon();
       if (err.details?.blockers) setBlockers(err.details.blockers);
       else toast.error(err.message || "Could not move this work order");
     } finally {
@@ -259,6 +264,16 @@ export default function WorkOrderEngineering() {
             </ul>
           </div>
         </div>
+      )}
+
+      {/* Shown once a BOM is on: the store only ever sees a requirement that matches it. */}
+      {recon && wo.bom && (
+        <ReconciliationBanner
+          recon={recon}
+          workOrderId={id}
+          canRecalculate={mayEdit}
+          onChanged={() => { reload(); reloadRecon(); }}
+        />
       )}
 
       {ready && !alreadyMoved && (

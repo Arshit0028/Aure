@@ -1,0 +1,133 @@
+/*
+ * Material planning: order line splits, work-order material, reconciliation.
+ * Prefixed `mp-` (and `wf-` for the order board). Colours come from the design
+ * tokens (--line, --surface-*, --text-*) and the s- status tokens, so the dark
+ * theme carries over without overrides.
+ */
+
+/* ------------------------------ Order board ------------------------------ */
+
+.wf-plan {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-3, #E2E8F0);
+  overflow: hidden;
+  margin: 4px 0 2px auto;
+  max-width: 120px;
+}
+.wf-plan > span {
+  display: block;
+  height: 100%;
+  background: var(--s-good, #15803D);
+  border-radius: inherit;
+}
+.wf-wos { display: flex; flex-direction: column; gap: 4px; }
+.wf-wo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  text-decoration: none;
+  color: inherit;
+}
+.wf-wo:hover .mono { text-decoration: underline; }
+
+/* ------------------------------ KPIs & alerts ---------------------------- */
+
+.mp-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.mp-kpi {
+  border: 1px solid var(--line, #E2E8F0);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-1, #fff);
+}
+.mp-kpi__label { font-size: 11.5px; color: var(--text-2, #64748B); text-transform: uppercase; letter-spacing: .04em; }
+.mp-kpi__value { font-size: 20px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.mp-kpi__sub { font-size: 12px; color: var(--text-2, #64748B); }
+.mp-kpi--bad .mp-kpi__value { color: var(--s-bad); }
+.mp-kpi--good .mp-kpi__value { color: var(--s-good); }
+.mp-kpi--warn .mp-kpi__value { color: var(--s-warn); }
+
+.mp-alerts { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 6px; }
+.mp-alert {
+  display: flex; gap: 8px; align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border-left: 3px solid var(--s-info);
+  background: var(--s-info-bg);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.mp-alert svg { flex: none; margin-top: 2px; }
+.mp-alert--error { border-left-color: var(--s-bad); background: var(--s-bad-bg); }
+.mp-alert--warn { border-left-color: var(--s-warn); background: var(--s-warn-bg); }
+
+/* ------------------------------ Line & WO cards -------------------------- */
+
+.mp-line__head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; justify-content: space-between; }
+.mp-line__qty { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--text-2, #64748B); }
+.mp-bar { height: 6px; border-radius: 999px; background: var(--surface-3, #E2E8F0); overflow: hidden; margin: 8px 0 12px; }
+.mp-bar > span { display: block; height: 100%; background: var(--s-good, #15803D); }
+.mp-bar > span.is-over { background: var(--s-bad); }
+
+.mp-wos { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.mp-wo {
+  border: 1px solid var(--line, #E2E8F0);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-1, #fff);
+  display: flex; flex-direction: column; gap: 6px;
+  min-width: 0;
+}
+.mp-wo.is-open { border-color: var(--color-iris-500, #5140D4); box-shadow: 0 0 0 1px var(--color-iris-500, #5140D4) inset; }
+.mp-wo.is-blocked { border-color: var(--s-bad); }
+.mp-wo__top { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.mp-wo__chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.mp-wo__meta { font-size: 12.5px; color: var(--text-2, #64748B); display: flex; gap: 10px; flex-wrap: wrap; }
+.mp-wo__actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.mp-progress { display: flex; gap: 2px; height: 6px; border-radius: 999px; overflow: hidden; background: var(--surface-3, #E2E8F0); }
+.mp-progress > span { display: block; height: 100%; }
+.mp-progress .is-issued { background: var(--s-good); }
+.mp-progress .is-short { background: var(--s-bad); }
+
+/* --------------------------- Drill-down tables --------------------------- */
+
+.mp-table td, .mp-table th { white-space: nowrap; }
+.mp-table td:first-child { white-space: normal; min-width: 180px; }
+.mp-toggle {
+  background: none; border: 0; padding: 0; cursor: pointer; color: inherit;
+  display: inline-flex; align-items: center; gap: 4px; font: inherit; text-align: left;
+}
+.mp-toggle:focus-visible { outline: 2px solid var(--color-iris-500, #5140D4); outline-offset: 2px; border-radius: 4px; }
+.mp-sub td { background: var(--surface-2, #F8FAFC); white-space: normal; }
+.mp-calc { display: grid; gap: 6px; font-size: 13px; padding: 4px 0; }
+.mp-calc__steps { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; font-variant-numeric: tabular-nums; }
+.mp-calc__step { border: 1px solid var(--line, #E2E8F0); background: var(--surface-1, #fff); border-radius: 6px; padding: 2px 7px; }
+.mp-calc__step b { font-weight: 600; }
+.mp-calc__op { color: var(--text-3, #94A3B8); }
+.mp-calc__note { color: var(--text-2, #64748B); font-size: 12px; }
+.mp-moves { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; }
+
+.mp-remaining { font-weight: 600; }
+.mp-done { color: var(--s-good); }
+
+/* ------------------------------ Reconciliation --------------------------- */
+
+.mp-recon { border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; border: 1px solid var(--line, #E2E8F0); background: var(--surface-1, #fff); }
+.mp-recon--ok { border-color: #BBF7D0; background: var(--s-good-bg); }
+.mp-recon--bad { border-color: #FECACA; background: var(--s-bad-bg); }
+.mp-recon__head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13.5px; }
+.mp-recon ul { margin: 6px 0 0; padding-left: 20px; font-size: 13px; overflow-wrap: anywhere; }
+.mp-recon__notes { color: var(--text-2, #64748B); font-size: 12.5px; }
+.mp-recon__actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
+
+@media (max-width: 640px) {
+  .mp-wos { grid-template-columns: 1fr; }
+  .mp-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mp-kpi__value { font-size: 17px; }
+}

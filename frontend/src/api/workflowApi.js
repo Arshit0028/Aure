@@ -72,9 +72,11 @@ export const raiseRequisition = (workOrderId, body) =>
  * different events to a storekeeper and a generic "Saved" tells them nothing
  * about which way the stock went.
  */
-export const issueMaterial = (workOrderId, body) =>
+export const issueMaterial = (workOrderId, body, idempotencyKey) =>
   post(`/workflow/work-orders/${workOrderId}/issue-material`, body, {
     silent: true,
+    /* Same key for the same dialog: a retried or double-sent post is answered once. */
+    ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
   });
 
 export const listMaterialIssues = (workOrderId) =>

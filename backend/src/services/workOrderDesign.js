@@ -87,6 +87,11 @@ export function bomApprovalOf(wo) {
   if (bom && bom.status === "APPROVED" && versionMatches) {
     return { approved: true, via: "BOM_APPROVAL", at: bom.approval?.approvedAt || bom.activatedAt || null, bomStatus: bom.status };
   }
+  /* Superseded after it was approved: the work order stays on the revision it was raised on
+     (its revision is locked); a newer standard does not un-approve it. */
+  if (bom && bom.status === "OBSOLETE" && bom.version != null && Number(wo.bomVersion) === Number(bom.version) && (bom.approval?.approvedAt || bom.supersededBy || bom.activatedAt)) {
+    return { approved: true, via: "BOM_APPROVAL", at: bom.approval?.approvedAt || bom.activatedAt || null, bomStatus: bom.status, superseded: true };
+  }
   return {
     approved: false, via: null, at: null, bomStatus: bom?.status || null,
     reason: bom && bom.status === "APPROVED" && !versionMatches

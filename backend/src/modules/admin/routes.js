@@ -43,7 +43,27 @@ router.use('/plants', crudRouter({ model: Plant, module: 'admin', entityType: 'P
 router.use('/warehouses', crudRouter({ model: Warehouse, module: 'admin', entityType: 'Warehouse', searchable: ['code', 'name'], filters: ['type', 'plant'], populate: [{ path: 'plant', select: 'code name' }] }));
 router.use('/bins', crudRouter({ model: Bin, module: 'admin', entityType: 'Bin', searchable: ['code'], filters: ['warehouse'] }));
 router.use('/work-centers', crudRouter({ model: WorkCenter, module: 'admin', entityType: 'WorkCenter', searchable: ['code', 'name'] }));
-router.use('/uoms', crudRouter({ model: Uom, module: 'admin', entityType: 'Uom', searchable: ['code', 'name'] }));
+/*
+ * A unit's conversion is one level deep and positive: 1 GM = 0.001 KG (base KG).
+ * A unit that is its own base, a base that has a base of its own, or a factor
+ * of zero would give BOM explosions a wrong or meaningless factor
+ * (services/bomRequirement.js), so they are refused here.
+ */
+async function checkUomConversion(body, existing) {
+  const baseId = Object.hasOwn(body, 'baseUom') ? body.baseUom : existing?.baseUom;
+  const factor = Object.hasOwn(body, 'conversionToBase') ? body.conversionToBase : existing?.conversionToBase;
+  if (!baseId) return;
+  if (existing && String(baseId) === String(existing._id)) throw badRequest('A unit cannot be its own base unit.');
+  const base = await Uom.findById(baseId).select('code baseUom').lean();
+  if (!base) throw badRequest('That base unit does not exist.');
+  if (base.baseUom) throw badRequest(`${base.code} is itself converted to another unit — choose that unit as the base instead.`);
+  if (!(Number(factor) > 0)) throw badRequest(`Say how many ${base.code} one of this unit is (greater than zero).`);
+}
+router.use('/uoms', crudRouter({
+  model: Uom, module: 'admin', entityType: 'Uom', searchable: ['code', 'name'],
+  beforeCreate: (payload) => checkUomConversion(payload, null),
+  beforeUpdate: (existing, body) => checkUomConversion(body, existing),
+}));
 router.use('/taxes', crudRouter({ model: Tax, module: 'admin', entityType: 'Tax', searchable: ['code', 'name'] }));
 router.use('/number-series', crudRouter({ model: NumberSeries, module: 'admin', entityType: 'NumberSeries', searchable: ['documentType', 'prefix'] }));
 router.use('/fiscal-periods', crudRouter({ model: FiscalPeriod, module: 'admin', entityType: 'FiscalPeriod', searchable: ['name'] }));

@@ -20,6 +20,7 @@ import { renderPurchaseOrderPdf } from "../../services/pdf/purchaseOrderPdf.js";
 import { recordAudit } from "../../services/audit.js";
 import ea from "../../services/engineeringApproval.js";
 import { store as storeFile } from "../../services/salesFiles.js";
+import plan from "../../services/woMaterialPlan.js";
 
 /**
  * The order → production → store → purchase chain, as one router.
@@ -192,6 +193,19 @@ router.post(
   }),
 );
 
+/**
+ * The order's material plan: per line ordered / on work orders / left to plan;
+ * per work order its BOM revision, reconciliation and component figures; per
+ * item the demand across the order's work orders against stock pooled once.
+ */
+router.get(
+  "/orders/:id/material-plan",
+  reader,
+  asyncHandler(async (req, res) => {
+    ok(res, await plan.orderMaterialPlan(req.params.id));
+  }),
+);
+
 router.get(
   "/work-orders",
   reader,
@@ -308,6 +322,24 @@ router.post(
     created(res, await ea.sendDesignForWorkOrder({
       workOrderId: req.params.id, files, changeReason: req.body?.changeReason, actor: req.user,
     }));
+  }),
+);
+
+/** Every component recomputed from the locked BOM revision and compared (read-only). */
+router.get(
+  "/work-orders/:id/reconciliation",
+  reader,
+  asyncHandler(async (req, res) => {
+    ok(res, await plan.reconcileWorkOrder(req.params.id));
+  }),
+);
+
+/** Re-explode the locked revision onto a work order that drifted — nothing issued yet; logged. */
+router.post(
+  "/work-orders/:id/recalculate",
+  production(),
+  asyncHandler(async (req, res) => {
+    ok(res, await plan.recalculateFromBom({ workOrderId: req.params.id, reason: req.body?.reason, actor: req.user }));
   }),
 );
 

@@ -165,6 +165,7 @@ const RequisitionDetail = lazyPage(
 );
 const RfqList = lazyPage(() => import("./pages/workflow/RfqList.jsx"));
 const BomUpload = lazyPage(() => import("./pages/workflow/BomUpload.jsx"));
+const OrderMaterialPlan = lazyPage(() => import("./pages/workflow/OrderMaterialPlan.jsx"));
 /* The store's own screens. They sat under pages/workflow while they were being
    built, which was convenient and wrong — the workflow module is the
    cross-department chain, and these belong squarely to one desk. */
@@ -463,6 +464,12 @@ function AppRoutes() {
               <Route
                 path="workflow/orders/:orderId/lines/:lineId/bom"
                 element={<BomUpload />}
+              />
+              {/* One order's material: lines split into work orders, each work order's
+                  requirement against its locked BOM revision, consolidated by item. */}
+              <Route
+                path="workflow/orders/:id/materials"
+                element={<OrderMaterialPlan />}
               />
               {/* Store issues with no BOM behind them. Under /inventory rather
                   than /workflow: they belong to the store, not to the chain. */}

@@ -47,11 +47,15 @@ const SECTIONS = [
   },
   {
     key: 'uoms', title: 'Units of measure', url: '/admin/uoms', module: 'admin',
-    columns: [['code', 'Code'], ['name', 'Name'], ['decimals', 'Decimals']],
+    columns: [['code', 'Code'], ['name', 'Name'], ['decimals', 'Decimals'], ['conversionToBase', 'Factor to base']],
     form: [
       { name: 'code', label: 'Code', required: true },
       { name: 'name', label: 'Name' },
-      { name: 'decimals', label: 'Decimal places', type: 'number' }
+      { name: 'decimals', label: 'Decimal places', type: 'number' },
+      /* 1 GM = 0.001 KG: base KG, factor 0.001. BOM lines in GM then convert to stock held in KG.
+         Units with no shared base never convert — the BOM is refused rather than taken as 1:1. */
+      { name: 'baseUom', label: 'Base unit (for conversion)', type: 'lookup', source: '/admin/uoms', labelKey: 'code' },
+      { name: 'conversionToBase', label: 'How many base units one of this is', type: 'number' }
     ]
   },
   {

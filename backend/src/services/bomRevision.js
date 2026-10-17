@@ -139,14 +139,16 @@ export async function createRevision({ bom: bomId, item: itemId, changeReason, a
 
   /* An open draft already exists: revising again would leave two competing
      drafts and no way to say which is the real next version. */
+  /* PENDING_APPROVAL is the status a BOM sent for approval actually carries; "PENDING" alone
+     never matched, so a second revision could be started beside one with the approver. */
   const openDraft = await Bom.findOne({
     item: source.item,
-    status: { $in: ["DRAFT", "PENDING"] },
+    status: { $in: ["DRAFT", "PENDING", "PENDING_APPROVAL"] },
   }).select("code version status").lean();
 
   if (openDraft) {
     throw conflict(
-      `${openDraft.code} v${openDraft.version} is already ${openDraft.status.toLowerCase()} for this product. ` +
+      `${openDraft.code} v${openDraft.version} is already ${openDraft.status.toLowerCase().replace(/_/g, " ")} for this product. ` +
       `Finish or cancel that revision before starting another — two open revisions means nobody can say which one is next.`,
     );
   }
@@ -202,7 +204,7 @@ export function assertEditable(bom) {
       `so changing it now would silently restate material that has already been issued. Create a revision instead.`,
     );
   }
-  if (bom.status === "PENDING") {
+  if (bom.status === "PENDING" || bom.status === "PENDING_APPROVAL") {
     throw conflict(
       `${bom.code} v${bom.version} is with management for approval. Withdraw it before editing, or the approver is reading one thing and approving another.`,
     );
