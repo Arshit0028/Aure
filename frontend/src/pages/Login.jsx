@@ -42,7 +42,8 @@ export default function Login() {
       await signIn(email, password);
     } catch (err) {
       setError(
-        err?.message || "That e-mail / User ID and password didn't match. Try again.",
+        err?.message ||
+          "That e-mail / User ID and password didn't match. Try again.",
       );
     } finally {
       setBusy(false);
@@ -57,15 +58,17 @@ export default function Login() {
         <div className="absolute inset-0 bg-drafting" />
 
         <div className="relative flex items-center gap-3">
-          <span className="grid size-8 place-items-center rounded-[10px] bg-hero font-display text-[13px] font-extrabold text-white shadow-iris">
-            FE
-          </span>
+          <img
+            src="./nemr.jpg"
+            alt="NEMR ERP logo"
+            className="size-50 rounded-[40px] object-cover shadow-iris"
+          />
           <div>
             <div className="font-display text-[15px] font-bold text-white">
-              Factory ERP
+              NEMR ERP
             </div>
             <div className="font-mono text-[10px] tracking-wide text-white/55">
-              BADDI WORKS · PLANT 1
+              Empowering the nation
             </div>
           </div>
         </div>
