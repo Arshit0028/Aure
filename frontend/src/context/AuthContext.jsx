@@ -83,14 +83,15 @@ export function AuthProvider({ children }) {
   }, []);
 
   const signIn = useCallback(async (email, password) => {
-    const { data } = await post('/auth/login', { email, password });
+    /* Signing in is not "saving" anything: no success toast. */
+    const { data } = await post('/auth/login', { email, password }, { silent: true });
     setTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
     setUser(data.user);
     return data.user;
   }, []);
 
   const signOut = useCallback(async () => {
-    try { await post('/auth/logout'); } catch { /* the token may already be gone */ }
+    try { await post('/auth/logout', undefined, { silent: true }); } catch { /* the token may already be gone */ }
     clearTokens();
     setUser(null);
     setSalesKeys(null);

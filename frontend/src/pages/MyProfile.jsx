@@ -6,6 +6,7 @@ import { useResource } from "../api/hooks.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import UserAvatar from "../components/UserAvatar.jsx";
+import UpcomingHolidays from "../components/UpcomingHolidays.jsx";
 import "../styles/profile.css";
 
 /**
@@ -21,7 +22,6 @@ import "../styles/profile.css";
 const errText = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 const dmy = (d) => (d ? new Date(String(d).length === 10 ? `${d}T00:00:00+05:30` : d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "—");
-const dayName = (d) => new Date(`${d}T00:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "short", timeZone: "Asia/Kolkata" });
 const num = (v) => (Number.isInteger(v) ? String(v) : Number(v).toFixed(1));
 const STATUS_LABEL = { PENDING: "Waiting for approval", APPROVED: "Approved", REJECTED: "Rejected", CANCELLED: "Cancelled" };
 
@@ -259,6 +259,9 @@ export default function MyProfile() {
         </dl>
       </section>
 
+      {/* The company's coming holidays, directly under the profile — for everyone, on the rolls or not. */}
+      <UpcomingHolidays limit={6} />
+
       {!e && (
         <div className="pf-note">
           Your login is not on the employee rolls yet, so there is no leave to show. HR adds it under <strong>HR › Joining</strong>; your leave balance and leave form appear here after that.
@@ -274,19 +277,7 @@ export default function MyProfile() {
       {e && (
         <>
           <Balances balances={data.balances} leaveYear={data.leaveYear} />
-          <div className="pf-grid">
-            <ApplyLeave types={(types || []).filter((t) => t.isActive !== false)} balances={data.balances} onDone={reload} />
-            <section className="pf-card">
-              <div className="pf-card__head"><h2><CalendarDays size={16} /> Upcoming holidays</h2></div>
-              {!data.holidays.length ? <p className="pf-muted">No holidays listed ahead for {e.plant?.code || "your plant"}.</p> : (
-                <ul className="pf-holidays">
-                  {data.holidays.map((h) => (
-                    <li key={h.day}><span className="pf-holidays__date">{dmy(h.day)} <span className="pf-muted">{dayName(h.day)}</span></span><span>{h.name}</span></li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          </div>
+          <ApplyLeave types={(types || []).filter((t) => t.isActive !== false)} balances={data.balances} onDone={reload} />
           <Requests requests={data.requests} onChanged={reload} />
           <section className="pf-card">
             <div className="pf-card__head">

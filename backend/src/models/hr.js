@@ -164,6 +164,10 @@ const holidaySchema = new Schema({
   day: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
   name: { type: String, required: true, maxlength: 80 },
   kind: { type: String, enum: ['NATIONAL', 'FESTIVAL', 'OPTIONAL'], default: 'FESTIVAL' },
+  /* Departments the holiday applies to; empty = the whole plant. */
+  departments: [oid('Department')],
+  note: { type: String, maxlength: 200 },
+  updatedBy: oid('User'),
 }, { timestamps: true, collection: 'hr_holidays' });
 holidaySchema.index({ plant: 1, day: 1 }, { unique: true });
 

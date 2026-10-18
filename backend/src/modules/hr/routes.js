@@ -50,6 +50,8 @@ export function createHrRouter({ authenticate, requirePermission, service = hr }
   r.post('/me/profile/submit', self, json, run(async (req, res) => send(res, await joining.saveMyProfile({ actor: req.user, body: req.body || {}, submit: true }))));
   r.get('/leave-types', run(async (req, res) => send(res, await service.leaveTypes())));
   r.get('/holidays', run(async (req, res) => send(res, await service.listHolidays(req.query))));
+  /* The coming holidays for the dashboards — every signed-in user, within their plant scope. */
+  r.get('/holidays/upcoming', run(async (req, res) => send(res, await service.upcomingHolidays(req.query, req.user))));
   /* managers decide their team's leave; HR decides anyone's */
   r.post('/leave/:id/decision', json, run(async (req, res) => send(res, await service.decideLeave({ id: req.params.id, approve: req.body?.approve === true, note: req.body?.note }, req.user, { approveAll: has(req, 'hr.approve') }))));
   r.post('/leave/:id/cancel', json, run(async (req, res) => send(res, await service.cancelLeave({ id: req.params.id, reason: req.body?.reason }, req.user, { approveAll: has(req, 'hr.approve') }))));
@@ -102,7 +104,9 @@ export function createHrRouter({ authenticate, requirePermission, service = hr }
   r.post('/leave', can('hr.create'), json, run(async (req, res) => send(res, await service.applyLeave(req.body || {}, req.user), 201)));
   r.post('/leave-types', can('hr.approve'), json, run(async (req, res) => send(res, await service.saveLeaveType(req.body || {}, req.user))));
   r.post('/holidays', can('hr.update'), json, run(async (req, res) => send(res, await service.addHoliday(req.body || {}, req.user), 201)));
-  r.delete('/holidays/:id', can('hr.update'), run(async (req, res) => send(res, await service.removeHoliday(req.params.id, req.user))));
+  r.post('/holidays/bulk', can('hr.update'), json, run(async (req, res) => send(res, await service.addHolidays(req.body || {}, req.user), 201)));
+  r.patch('/holidays/:id', can('hr.update'), json, run(async (req, res) => send(res, await service.updateHoliday(req.params.id, req.body || {}, req.user))));
+  r.delete('/holidays/:id', can('hr.update'), run(async (req, res) => send(res, await service.removeHoliday(req.params.id, req.user, { everyPlant: req.query.everyPlant === '1' }))));
 
   // eslint-disable-next-line no-unused-vars
   r.use((err, req, res, next) => {

@@ -250,31 +250,152 @@ export async function revealBankAccount(id, actor) {
  * Holidays
  * ------------------------------------------------------------------------ */
 
-export async function listHolidays({ year, plant } = {}) {
+const HOLIDAY_KINDS = ['NATIONAL', 'FESTIVAL', 'OPTIONAL'];
+const DAY_RX = /^\d{4}-\d{2}-\d{2}$/;
+
+export async function listHolidays({ year, plant, from, to } = {}) {
   const f = {};
   if (year) f.day = { $gte: `${year}-01-01`, $lte: `${year}-12-31` };
+  if (DAY_RX.test(String(from || '')) || DAY_RX.test(String(to || ''))) {
+    f.day = { ...(DAY_RX.test(String(from || '')) ? { $gte: from } : {}), ...(DAY_RX.test(String(to || '')) ? { $lte: to } : {}) };
+  }
   if (isId(plant)) f.plant = oid(plant);
-  return Holiday.find(f).sort({ day: 1 }).populate('plant', 'code name').lean();
+  return Holiday.find(f).sort({ day: 1 }).populate('plant', 'code name').populate('departments', 'code name').lean();
 }
-export async function addHoliday({ day, name: n, kind, plants }, actor) {
+
+/**
+ * The company's coming holidays, for every signed-in user — the holiday master is the one
+ * source; the screens only read it. One entry per day and name, with the plants it applies to
+ * (the master keeps a row per plant). The plant scope decides what a person sees: their own
+ * plants, or every plant for management. A holiday limited to some departments is shown to
+ * people of those departments, to anyone not tied to a department, and to HR (hr.read).
+ */
+export async function upcomingHolidays({ days = 120, limit = 12, from } = {}, actor) {
+  const start = DAY_RX.test(String(from || '')) ? from : istDay();
+  const span = Math.min(Math.max(Number(days) || 120, 1), 400);
+  const end = new Date(Date.parse(`${start}T00:00:00Z`) + span * 864e5).toISOString().slice(0, 10);
+  const rows = await Holiday.find({ day: { $gte: start, $lte: end } }).sort({ day: 1 })
+    .populate('plant', 'code name').populate('departments', 'code name').lean();
+  const allPlants = await M('Plant').countDocuments({});
+  /* HR sees every holiday; anyone else, the ones for their department (or the whole plant). */
+  const seesAll = Boolean(actor?.permissionSet?.has?.('hr.read'));
+  const me = actor?._id && !seesAll ? await Employee.findOne({ user: actor._id }).select('department plant').lean().catch(() => null) : null;
+  const myDept = seesAll ? null : me?.department ? String(me.department) : actor?.department ? String(actor.department?._id || actor.department) : null;
+  const byKey = new Map();
+  for (const h of rows) {
+    const depts = (h.departments || []).filter(Boolean);
+    if (depts.length && myDept && !depts.some((d) => String(d._id) === myDept)) continue;
+    const k = `${h.day}|${h.name}`;
+    const g = byKey.get(k) || { day: h.day, name: h.name, kind: h.kind, note: h.note || null, plants: [], departments: depts.map((d) => ({ _id: d._id, code: d.code, name: d.name })), ids: [] };
+    if (h.plant) g.plants.push({ _id: h.plant._id, code: h.plant.code, name: h.plant.name });
+    g.ids.push(h._id);
+    byKey.set(k, g);
+  }
+  const today = istDay();
+  return [...byKey.values()].slice(0, Math.min(Number(limit) || 12, 60)).map((g) => ({
+    ...g,
+    allPlants: allPlants > 0 && g.plants.length >= allPlants,
+    weekday: new Date(`${g.day}T00:00:00Z`).toLocaleDateString('en-IN', { weekday: 'long', timeZone: 'UTC' }),
+    inDays: Math.round((Date.parse(`${g.day}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 864e5),
+  }));
+}
+
+/* Departments a holiday is limited to; each must be on the department master. */
+async function cleanDepartments(list) {
+  const ids = [...new Set((Array.isArray(list) ? list : []).filter(isId).map(String))];
+  if (!ids.length) return [];
+  const found = await M('Department').countDocuments({ _id: { $in: ids.map(oid) } });
+  if (found !== ids.length) throw bad('One of the departments is not on the department master.');
+  return ids.map(oid);
+}
+
+export async function addHoliday({ day, name: n, kind, plants, departments, note }, actor) {
   const d = asDay(day);
   const title = clean(n, 80);
   if (!title) throw bad('Name the holiday.');
+  if (kind && !HOLIDAY_KINDS.includes(kind)) throw bad(`Type must be one of ${HOLIDAY_KINDS.join(', ')}.`);
   const ids = (Array.isArray(plants) && plants.length ? plants : (await M('Plant').find({}).select('_id').lean()).map((p) => p._id)).filter(isId);
+  const set = { day: d, name: title, kind: kind || 'FESTIVAL', departments: await cleanDepartments(departments), updatedBy: actor?._id, ...(clean(note, 200) ? { note: clean(note, 200) } : {}) };
   let added = 0;
+  const existing = [];
+  const outside = [];
   for (const p of ids) {
-    const r = await Holiday.updateOne({ plant: oid(p), day: d }, { $setOnInsert: { plant: oid(p), day: d, name: title, kind: kind || 'FESTIVAL' } }, { upsert: true });
-    added += r.upsertedCount || 0;
+    try {
+      const r = await Holiday.updateOne({ plant: oid(p), day: d }, { $setOnInsert: { ...set, plant: oid(p) } }, { upsert: true });
+      added += r.upsertedCount || 0;
+      if (!r.upsertedCount) existing.push(String(p));
+    } catch (err) {
+      /* "All plants" from someone who manages only some: theirs are added, the others are not theirs to change. */
+      if (Number(err.status || err.statusCode) === 403) { outside.push(String(p)); continue; }
+      throw err;
+    }
   }
-  await audit({ action: 'CREATE', entityType: 'Holiday', entityNumber: d, actor, message: `Holiday ${d} ${title} for ${ids.length} plant(s)` });
-  return { added };
+  if (!added && existing.length) {
+    const had = await Holiday.find({ day: d, plant: { $in: existing.map(oid) } }).populate('plant', 'code').select('name plant').lean();
+    throw bad(`${d} is already a holiday${had.length ? ` (${[...new Set(had.map((h) => h.name))].join(', ')} — ${had.map((h) => h.plant?.code).filter(Boolean).join(', ')})` : ''}. Edit it instead of adding it again.`, 'HOLIDAY_EXISTS');
+  }
+  await audit({ action: 'CREATE', entityType: 'Holiday', entityNumber: d, actor, message: `Holiday ${d} ${title} for ${added} plant(s)${existing.length ? `; ${existing.length} already had a holiday that day` : ''}` });
+  return { added, alreadyHoliday: existing.length, notYourPlants: outside.length };
 }
-export async function removeHoliday(id, actor) {
+
+/**
+ * Edits a holiday: name, type, departments, note — and the date. `everyPlant` applies the
+ * change to the same holiday in every plant it is kept for (the master holds a row per plant).
+ */
+export async function updateHoliday(id, { name: n, kind, departments, note, day, everyPlant } = {}, actor) {
   if (!isId(id)) throw notFound('Holiday not found.');
+  const h = await Holiday.findById(id).lean();
+  if (!h) throw notFound('Holiday not found.');
+  const $set = { updatedBy: actor?._id };
+  if (n !== undefined) { const t = clean(n, 80); if (!t) throw bad('Name the holiday.'); $set.name = t; }
+  if (kind !== undefined) { if (!HOLIDAY_KINDS.includes(kind)) throw bad(`Type must be one of ${HOLIDAY_KINDS.join(', ')}.`); $set.kind = kind; }
+  if (departments !== undefined) $set.departments = await cleanDepartments(departments);
+  if (note !== undefined) $set.note = clean(note, 200) || '';
+  if (day !== undefined && day !== h.day) $set.day = asDay(day);
+  const filter = everyPlant ? { day: h.day, name: h.name } : { _id: h._id };
+  try {
+    const r = await Holiday.updateMany(filter, { $set });
+    await audit({ action: 'UPDATE', entityType: 'Holiday', entityNumber: h.day, actor, message: `Holiday ${h.day} ${h.name} edited${everyPlant ? ` in ${r.modifiedCount} plant(s)` : ''}: ${Object.keys($set).filter((k) => k !== 'updatedBy').join(', ')}` });
+    return { updated: r.modifiedCount };
+  } catch (err) {
+    if (err?.code === 11000) throw bad(`${$set.day} is already a holiday in one of these plants.`, 'HOLIDAY_EXISTS');
+    throw err;
+  }
+}
+/**
+ * A year's list at once — pasted from the company's holiday circular. Each row goes through
+ * addHoliday (same checks, same audit); a day that is already a holiday is reported, not added
+ * twice, so pasting the same list again changes nothing.
+ */
+export async function addHolidays({ rows, plants, departments } = {}, actor) {
+  if (!Array.isArray(rows) || !rows.length) throw bad('Paste at least one holiday.');
+  if (rows.length > 100) throw bad('At most 100 holidays at a time.');
+  const out = [];
+  for (const [i, row] of rows.entries()) {
+    try {
+      const r = await addHoliday({ day: row?.day, name: row?.name, kind: row?.kind, note: row?.note, plants, departments }, actor);
+      out.push({ row: i + 1, day: row?.day, name: row?.name, ...r, status: r.added ? 'ADDED' : 'SKIPPED' });
+    } catch (err) {
+      out.push({ row: i + 1, day: row?.day, name: row?.name, status: err.code === 'HOLIDAY_EXISTS' ? 'ALREADY' : 'ERROR', message: err.expose ? err.message : 'Could not be saved.' });
+    }
+  }
+  const count = (s) => out.filter((r) => r.status === s).length;
+  return { rows: out, added: count('ADDED'), already: count('ALREADY'), errors: count('ERROR') };
+}
+/** Removes a holiday from one plant, or (`everyPlant`) from every plant it is kept for. */
+export async function removeHoliday(id, actor, { everyPlant = false } = {}) {
+  if (!isId(id)) throw notFound('Holiday not found.');
+  if (everyPlant) {
+    const h = await Holiday.findById(id).lean();
+    if (!h) throw notFound('Holiday not found.');
+    const r = await Holiday.deleteMany({ day: h.day, name: h.name });
+    await audit({ action: 'DELETE', entityType: 'Holiday', entityNumber: h.day, actor, message: `Holiday removed: ${h.day} ${h.name} from ${r.deletedCount} plant(s)` });
+    return { ok: true, removed: r.deletedCount };
+  }
   const h = await Holiday.findOneAndDelete({ _id: oid(id) }).lean();
   if (!h) throw notFound('Holiday not found.');
   await audit({ action: 'DELETE', entityType: 'Holiday', entityNumber: h.day, actor, message: `Holiday removed: ${h.day} ${h.name}` });
-  return { ok: true };
+  return { ok: true, removed: 1 };
 }
 const holidayDays = async (plant, from, to) => (await Holiday.find({ plant, day: { $gte: from, $lte: to } }).select('day').lean()).map((h) => h.day);
 
@@ -566,6 +687,6 @@ export async function me(actor) {
 export default {
   istDay, daysBetween, leaveYearOf, leaveYearRange, countLeaveDays, entitlement, encrypt, decrypt,
   listEmployees, getEmployee, createEmployee, updateEmployee, changeStatus, revealBankAccount,
-  listHolidays, addHoliday, removeHoliday, dayRegister, markAttendance, fillFromProduction, monthSummary,
+  listHolidays, upcomingHolidays, addHoliday, addHolidays, updateHoliday, removeHoliday, dayRegister, markAttendance, fillFromProduction, monthSummary,
   leaveTypes, saveLeaveType, balances, applyLeave, decideLeave, cancelLeave, listLeave, adjustLeave, dashboard, me, DEFAULT_LEAVE_TYPES,
 };

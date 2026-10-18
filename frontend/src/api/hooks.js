@@ -23,6 +23,17 @@ export function useResource(
   /* Only the newest request may write to state. Without this, a slow page-1
      response that lands after page-2 overwrites the page you're looking at. */
   const requestId = useRef(0);
+  /* A live refresh never starts while a request is still out: it waits and runs once after it.
+     Each refresh used to take a new request id, so on a busy plant (an update every second or
+     two) every response arrived already superseded, and the dashboard tiles stayed skeletons. */
+  const busy = useRef(false);
+  const again = useRef(false);
+  const refreshRef = useRef(null);
+  const settle = (id) => {
+    if (id !== requestId.current) return;
+    busy.current = false;
+    if (again.current) { again.current = false; setTimeout(() => refreshRef.current?.(), 0); }
+  };
 
   useEffect(() => {
     /* StrictMode mounts, unmounts and remounts in dev. The ref survives that
@@ -38,6 +49,7 @@ export function useResource(
   const load = useCallback(async () => {
     if (skip || !url) return;
     const id = ++requestId.current;
+    busy.current = true;
     /*
      * No flashing: a reload, a new filter or the next page of the same list keeps what is on
      * screen (`refreshing`) and swaps the figures when they arrive, instead of blanking to a
@@ -63,6 +75,8 @@ export function useResource(
           ? { ...s, loading: false, refreshing: false, error: err }
           : { data: null, meta: null, loading: false, refreshing: false, error: err }));
       }
+    } finally {
+      settle(id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, key, skip, notifyError]);
@@ -74,13 +88,21 @@ export function useResource(
   /* Quiet re-read for live updates: no skeleton, and a failed refresh keeps what is on screen. */
   const refresh = useCallback(async () => {
     if (skip || !url) return;
+    if (busy.current) { again.current = true; return; }
     const id = ++requestId.current;
+    busy.current = true;
     try {
       const { data, meta } = await get(url, params, { silent: true });
       if (mounted.current && id === requestId.current) { shown.current = { url, key }; setState({ data, meta, loading: false, refreshing: false, error: null }); }
-    } catch { /* keep the current data */ }
+    } catch (err) {
+      /* Keep what is on screen — but a first load that never landed must not stay a skeleton. */
+      if (mounted.current && id === requestId.current) setState((s) => (s.loading ? { ...s, loading: false, refreshing: false, error: err } : s));
+    } finally {
+      settle(id);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, key, skip]);
+  refreshRef.current = refresh;
 
   useLive(live, refresh);
 

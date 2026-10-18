@@ -1,0 +1,67 @@
+/*
+ * The person's own corner of a dashboard: ProfileCard, and UpcomingHolidays directly under it.
+ * Design tokens only, so the dark theme carries over.
+ */
+
+.ms-card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; box-shadow: var(--shadow-xs); min-width: 0; }
+.ms-muted { color: var(--text-2); font-size: 12.5px; margin: 0; }
+.ms-link { display: inline-block; margin-top: 10px; font-size: 12.5px; color: var(--color-iris-600); text-decoration: none; }
+.ms-link:hover { text-decoration: underline; }
+
+/* Profile */
+.ms-profile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+.ms-profile__photo { border-radius: 50%; outline: none; }
+.ms-profile__photo:focus-visible { box-shadow: 0 0 0 2px var(--color-iris-500); }
+.ms-profile__name { font-weight: 700; font-size: 15px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-profile__role { color: var(--text-2); font-size: 12.5px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-profile__meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; font-size: 12px; color: var(--text-2); min-width: 0; }
+.ms-profile__meta span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.ms-profile__mail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+
+/* Holidays */
+.ms-hols__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.ms-hols__head h2 { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
+.ms-toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.ms-toggle button { border: 0; background: transparent; padding: 4px 8px; cursor: pointer; color: var(--text-2); display: grid; place-items: center; }
+.ms-toggle button.is-on { background: var(--color-iris-50); color: var(--color-iris-700); }
+.ms-toggle button:focus-visible { outline: 2px solid var(--color-iris-500); outline-offset: -2px; }
+
+.ms-hols__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.ms-hols__list li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); }
+.ms-hols__list li:first-child { border-top: 0; }
+.ms-hols__date { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); line-height: 1; }
+.ms-hols__date b { font-size: 16px; color: var(--text-1); }
+.ms-hols__date small { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-2); margin-top: -8px; }
+.ms-hols__list li.is-soon .ms-hols__date { background: var(--color-iris-50); border-color: var(--color-iris-200); }
+.ms-hols__list li.is-soon .ms-hols__date b { color: var(--color-iris-700); }
+.ms-hols__what { display: flex; flex-direction: column; min-width: 0; }
+.ms-hols__name { font-weight: 600; font-size: 13.5px; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-hols__sub { font-size: 11.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-hols__note { font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-hols__side { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.ms-hols__when { font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
+.ms-hols__list li.is-soon .ms-hols__when { color: var(--color-iris-700); font-weight: 600; }
+.ms-hols__skel { height: 44px; border-radius: 10px; background: var(--surface-2); animation: ms-pulse 1.2s ease-in-out infinite; }
+.ms-hols__picked { margin-top: 8px; font-size: 12.5px; display: flex; flex-direction: column; gap: 2px; min-height: 18px; }
+
+.ms-kind { font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); white-space: nowrap; }
+.ms-kind--national { background: var(--color-rose-50); color: var(--color-rose-600); border-color: var(--color-rose-200); }
+.ms-kind--festival { background: var(--color-amber-50); color: var(--color-amber-600); border-color: var(--color-amber-200); }
+
+/* A dashboard with the person's corner beside it */
+.ms-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px); gap: 14px; align-items: start; }
+.ms-aside { display: flex; flex-direction: column; gap: 12px; min-width: 0; position: sticky; top: 12px; }
+.ms-main { min-width: 0; }
+.ms-solo { display: flex; flex-direction: column; gap: 12px; max-width: 620px; min-width: 0; }
+.ms-main--grid { display: grid; gap: 16px; align-content: start; }
+@media (max-width: 1100px) {
+  .ms-split { grid-template-columns: minmax(0, 1fr); }
+  .ms-aside { position: static; order: -1; }
+}
+@media (max-width: 760px) {
+  .ms-profile { grid-template-columns: auto minmax(0, 1fr); }
+  .ms-profile__open { display: none; }
+}
+
+@keyframes ms-pulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .ms-hols__skel { animation: none; } }

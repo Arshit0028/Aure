@@ -3,6 +3,8 @@ import { LayoutDashboard, Users, CalendarCheck, Plane, CalendarDays, Settings, U
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useResource } from "../../api/hooks.js";
 import PlantSwitcher, { usePlantAccess, plantLabel } from "../../components/PlantSwitcher.jsx";
+import ProfileCard from "../../components/ProfileCard.jsx";
+import UpcomingHolidays from "../../components/UpcomingHolidays.jsx";
 import "../../styles/hr.css";
 import { Suspense } from "react";
 import { PageSwap } from "../../components/motion.jsx";
@@ -74,7 +76,12 @@ export function HrDashboard() {
   const { can } = useAuth();
   const plantAccess = usePlantAccess();
   const { data: d, loading } = useResource(can("hr.read") ? "/hr/dashboard" : null);
-  if (!can("hr.read")) return <div className="hr-page"><h1>Welcome</h1><p className="hr-muted">Your leave and holidays are under <Link to="/hr/me">My space</Link>.</p></div>;
+  if (!can("hr.read")) return (
+    <div className="hr-page">
+      <header className="hr-head"><div><h1>Welcome</h1><p className="hr-muted">Your leave and holidays are under <Link to="/hr/me">My space</Link>.</p></div></header>
+      <div className="ms-solo" aria-label="My space"><ProfileCard /><UpcomingHolidays limit={6} /></div>
+    </div>
+  );
   if (loading && !d) return <div className="hr-page"><div className="hr-skel" /></div>;
   if (!d) return null;
   const a = d.attendanceToday;
@@ -82,6 +89,8 @@ export function HrDashboard() {
     <div className="hr-page">
       <header className="hr-head"><div><h1>HR dashboard{plantAccess ? ` · ${plantLabel(plantAccess)}` : ""}</h1><p className="hr-muted">{new Date(`${d.today}T00:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p></div>
         <div className="hr-actions">{(can("hr.approve") || can("admin.update")) ? <Link className="btn btn--primary" to="/hr/joining?new=1"><UserPlus size={14} /> New joiner</Link> : <Link className="btn btn--primary" to="/hr/employees?new=1"><UserPlus size={14} /> Add employee</Link>}<Link className="btn" to="/hr/attendance">Mark today's attendance</Link></div></header>
+      <div className="ms-split">
+      <div className="ms-main ms-main--grid">
       <section className="hr-grid hr-grid--stats">
         <Stat label="Headcount" value={d.headcount} hint={d.onNotice ? `${d.onNotice} serving notice` : "on the rolls"} icon={Users} />
         <Stat label="Present today" value={a.PRESENT + a.HALF_DAY} hint={`${a.UNMARKED} not marked yet`} tone={a.UNMARKED ? "warn" : "ok"} icon={CalendarCheck} />
@@ -117,6 +126,10 @@ export function HrDashboard() {
         <div className="hr-card"><h2>By department</h2><Bars data={d.byDepartment} /></div>
         <div className="hr-card"><h2>By employment type</h2><Bars data={d.byType} /></div>
       </section>
+      </div>
+      {/* The person's corner: profile, and the coming holidays directly under it. */}
+      <aside className="ms-aside" aria-label="My space"><ProfileCard /><UpcomingHolidays limit={5} /></aside>
+      </div>
     </div>
   );
 }
