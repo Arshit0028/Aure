@@ -552,6 +552,12 @@ export const MODULES = [
             perm: "production.read",
           },
           {
+            to: "/production/boms/products",
+            label: "BOM status by product",
+            icon: Layers,
+            perm: "production.read",
+          },
+          {
             to: "/design/packages",
             label: "Design packages",
             icon: PencilRuler,

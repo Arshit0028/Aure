@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import express, { Router } from 'express';
 import multer from 'multer';
 import {
-  narrow, quotableProducts, buildableProducts, toPickerRow, FACETS, masterList, workbookToData, importCatalog, setProductStatus, draftCount,
+  narrow, quotableProducts, buildableProducts, toPickerRow, FACETS, masterList, workbookToData, importCatalog, setProductStatus, draftCount, BOM_STATES,
 } from '../../services/productCatalog.js';
 
 /**
@@ -25,14 +25,30 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
   const r = Router();
   const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 
-  /* ?for=bom — manufactured products (draft or active) with their BOM state, for the BOM editor. */
+  /*
+   * ?for=bom — every active, non-retired product with its BOM status, for the BOM editor and
+   * the BOM status list. &bomStatus=NOT_CREATED|DRAFT|PENDING_APPROVAL|APPROVED|OBSOLETE narrows
+   * it; bomCounts gives the count of each (after the other filters); &limit up to 1000.
+   */
   r.get('/filters', authenticate, requirePermission('sales.read', 'inventory.read', 'production.read', 'design.read'), run(async (req, res) => {
     const selected = Object.fromEntries(FACETS.map((f) => [f.key, typeof req.query[f.key] === 'string' && req.query[f.key] ? req.query[f.key].slice(0, 120) : null]).filter(([, v]) => v));
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 60) : '';
     const forBom = req.query.for === 'bom';
+    const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
     const { facets, products } = narrow(await (forBom ? loadBuildable() : load()), selected, q);
-    /* Drafts are not quotable; the picker says how many it is leaving out and why. */
-    res.json(envelope({ facets, total: products.length, products: products.slice(0, 200).map(toPickerRow), drafts: forBom ? 0 : await drafts().catch(() => 0) }));
+    if (!forBom) {
+      /* Drafts are not quotable; the picker says how many it is leaving out and why. */
+      res.json(envelope({ facets, total: products.length, products: products.slice(0, limit).map(toPickerRow), drafts: await drafts().catch(() => 0) }));
+      return;
+    }
+    const bomCounts = Object.fromEntries(BOM_STATES.map((st) => [st, 0]));
+    for (const p of products) bomCounts[p.bomState?.status || 'NOT_CREATED'] += 1;
+    const want = String(req.query.bomStatus || '').toUpperCase();
+    const list = BOM_STATES.includes(want) ? products.filter((p) => (p.bomState?.status || 'NOT_CREATED') === want) : products;
+    res.json(envelope({
+      facets, total: list.length, products: list.slice(0, limit).map(toPickerRow), drafts: 0,
+      bomCounts, all: products.length, notBuilt: products.filter((p) => !p.isManufactured).length,
+    }));
   }));
 
   r.get('/master', authenticate, requirePermission('inventory.read', 'sales.read', 'production.read'), run(async (req, res) => {

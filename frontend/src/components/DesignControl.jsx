@@ -411,7 +411,7 @@ export default function DesignControl({ workOrderId, onChanged }) {
           <Link
             className="btn btn--ghost btn--sm"
             style={{ marginTop: 10 }}
-            to={`/production/designs/${design.package._id}`}
+            to={`/design/packages/${design.package._id}`}
           >
             <GitBranch size={13} /> Revision history
           </Link>

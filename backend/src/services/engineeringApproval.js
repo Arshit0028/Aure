@@ -104,7 +104,8 @@ export async function reviseBomForWorkOrder({ workOrderId, changeReason, actor }
     throw conflict(`Material has already been issued against ${wo.number}. Use "Change for this order" on the BOM panel instead — a new version cannot replace a BOM that material was issued against.`);
   }
   const { createRevision } = await import('./bomRevision.js');
-  const revision = await createRevision({ bom: wo.bom, changeReason, actor });
+  /* The work order's own (possibly superseded) revision is the starting point here. */
+  const revision = await createRevision({ bom: wo.bom, changeReason, actor, fromSuperseded: true });
   const source = await M('Bom').findById(wo.bom).select('customer customerName customerCode salesOrder salesOrderNumber').lean();
   const tag = source?.customerName ? source : await customerTag(wo.salesOrder);
   await M('Bom').updateOne({ _id: revision._id }, {

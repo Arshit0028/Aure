@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ImageIcon, Search, X } from "lucide-react";
 import { api } from "../api/client.js";
 import ItemCell from "./ItemCell.jsx";
+import { BOM_STATUSES, BomStatusPill, bomStateDetail } from "./BomStatus.jsx";
 import "../styles/product-picker.css";
 
 /**
@@ -21,7 +22,8 @@ const inr = (v) => `₹${Number(v || 0).toLocaleString("en-IN", { maximumFractio
 
 /**
  * scope="quote" (default): saleable, active products with prices.
- * scope="bom": manufactured products (draft or active) with their BOM state.
+ * scope="bom": every active product (and finished-goods item) with its BOM status —
+ * Not created / Draft / Pending approval / Approved / Obsolete — and a filter by status.
  */
 export default function ProductPicker({ value, onPick, disabled, label = "Choose a product…", scope = "quote", heading = "Choose a product", autoOpen = false, trigger = true, onClose }) {
   const [open, setOpenState] = useState(autoOpen);
@@ -29,6 +31,7 @@ export default function ProductPicker({ value, onPick, disabled, label = "Choose
   const setOpen = (v) => { setOpenState(v); if (!v) onClose?.(); };
   const [sel, setSel] = useState({});
   const [q, setQ] = useState("");
+  const [bomStatus, setBomStatus] = useState("");
   const [state, setState] = useState({ loading: false, data: null, error: null });
   const seq = useRef(0);
 
@@ -38,14 +41,14 @@ export default function ProductPicker({ value, onPick, disabled, label = "Choose
     const t = setTimeout(async () => {
       setState((s) => ({ ...s, loading: true }));
       try {
-        const data = unwrap(await api.get("/product-catalog/filters", { params: { ...sel, q: q || undefined, for: scope === "bom" ? "bom" : undefined } }));
+        const data = unwrap(await api.get("/product-catalog/filters", { params: { ...sel, q: q || undefined, ...(scope === "bom" ? { for: "bom", bomStatus: bomStatus || undefined } : {}) } }));
         if (my === seq.current) setState({ loading: false, data, error: null });
       } catch (err) {
         if (my === seq.current) setState({ loading: false, data: null, error: err?.response?.data?.error?.message || err.message });
       }
     }, q ? 250 : 0);
     return () => clearTimeout(t);
-  }, [open, sel, q]);
+  }, [open, sel, q, bomStatus]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -97,6 +100,16 @@ export default function ProductPicker({ value, onPick, disabled, label = "Choose
               ))}
               {Object.keys(sel).length > 0 && <button type="button" className="pp-clear" onClick={() => setSel({})}>Clear filters</button>}
             </div>
+            {scope === "bom" && state.data?.bomCounts && (
+              <div className="pp-chips" role="group" aria-label="BOM status">
+                <button type="button" className={`pp-chip${bomStatus ? "" : " is-on"}`} onClick={() => setBomStatus("")}>All <b>{state.data.all}</b></button>
+                {BOM_STATUSES.map(([k, label]) => (
+                  <button key={k} type="button" className={`pp-chip${bomStatus === k ? " is-on" : ""}`} onClick={() => setBomStatus(bomStatus === k ? "" : k)} disabled={!state.data.bomCounts[k] && bomStatus !== k}>
+                    {label} <b>{state.data.bomCounts[k] || 0}</b>
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="pp-results">
               {state.error && <div className="pp-error" role="alert">{state.error}</div>}
               {!state.error && state.data && <div className="pp-count">{state.data.total} product{state.data.total === 1 ? "" : "s"}{state.data.total > products.length ? ` — showing ${products.length}; narrow the filters` : ""}</div>}
@@ -114,10 +127,16 @@ export default function ProductPicker({ value, onPick, disabled, label = "Choose
                       <td><ItemCell name={p.name} sku={p.sku} />{p.hasImage && <ImageIcon size={12} className="pp-img" aria-label="has a photo" />}</td>
                       <td className="pp-muted">{Object.values(p.specs || {}).join(" · ")}</td>
                       {scope === "bom" ? (
-                        <td className="pp-muted">
-                          {p.bom?.approved ? `v${p.bom.approved.version} approved` : "no approved BOM"}
-                          {p.bom?.latest && p.bom.latest.version !== p.bom?.approved?.version ? ` · v${p.bom.latest.version} ${String(p.bom.latest.status).toLowerCase().replace("_", " ")}` : ""}
-                          {p.productStatus === "DRAFT" ? " · product draft" : ""}
+                        <td>
+                          <BomStatusPill state={p.bom} />
+                          <div className="pp-muted">{bomStateDetail(p.bom)}</div>
+                          {(p.isProduct === false || (p.isProduct && !p.isManufactured) || p.productStatus === "DRAFT") && (
+                            <div className="pp-tags">
+                              {p.isProduct === false && <span className="pp-tag">not on the Product Master</span>}
+                              {p.isProduct && !p.isManufactured && <span className="pp-tag" title="Writing its BOM marks it 'Production builds'">Production builds: off</span>}
+                              {p.isProduct && p.productStatus === "DRAFT" && <span className="pp-tag">product draft</span>}
+                            </div>
+                          )}
                         </td>
                       ) : (
                         <td className="r pp-mono">{p.sellingPrice ? inr(p.sellingPrice) : <span className="pp-muted">price on request</span>}</td>
@@ -125,7 +144,7 @@ export default function ProductPicker({ value, onPick, disabled, label = "Choose
                       <td className="r"><button type="button" className="btn btn--primary btn--sm" onClick={() => pick(p)}>Use</button></td>
                     </tr>
                   ))}
-                  {!state.loading && state.data && !products.length && <tr><td colSpan={4} className="pp-muted">Nothing matches. Clear a filter.</td></tr>}
+                  {!state.loading && state.data && !products.length && <tr><td colSpan={4} className="pp-muted">{bomStatus ? "No product has that BOM status with these filters." : "Nothing matches. Clear a filter."}</td></tr>}
                 </tbody>
               </table>
             </div>

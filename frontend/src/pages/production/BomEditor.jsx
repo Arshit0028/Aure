@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useParams, Link } from "react-router-dom";
+import { useNavigate, useParams, Link, useLocation } from "react-router-dom";
 import { Plus, Trash2, Upload, Save } from "lucide-react";
 import { api } from "../../api/client.js";
 import { useToast } from "../../context/ToastContext.jsx";
@@ -7,6 +7,7 @@ import { PageHeader, Panel, Skeleton } from "../../components/primitives.jsx";
 import ItemSearch from "../../components/ItemSearch.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import ProductPicker from "../../components/ProductPicker.jsx";
+import { BomStatusPill, bomStateDetail } from "../../components/BomStatus.jsx";
 import { downloadXlsx } from "../../lib/downloadXlsx.js";
 import "../../styles/costing.css";
 
@@ -23,9 +24,11 @@ export default function BomEditor() {
   const { id } = useParams();
   const navigate = useNavigate();
   const toast = useToast();
+  /* Opened from "BOM status by product" with the product already chosen. */
+  const handed = useLocation().state?.product || null;
   const [loading, setLoading] = useState(Boolean(id));
   const [busy, setBusy] = useState(false);
-  const [product, setProduct] = useState(null);
+  const [product, setProduct] = useState(id ? null : handed);
   const [copyFrom, setCopyFrom] = useState("");
   const [boms, setBoms] = useState([]);
   const [f, setF] = useState({ code: "", quantity: "1", notes: "", components: [], operations: [] });
@@ -67,9 +70,11 @@ export default function BomEditor() {
       }));
       const bad = p.lines.filter((l) => !l.resolved);
       toast[bad.length ? "error" : "success"](bad.length ? `${p.lines.length - bad.length} rows matched; ${bad.length} not found on the Item master (${bad.slice(0, 5).map((l) => `row ${l.row} ${l.rawSku || l.rawName}${l.problems?.length ? ` (${l.problems.join(", ")})` : ""}`).join("; ")}) — fix the file or add them by hand.` : `${p.lines.length} components${p.routing?.length ? ` and ${p.routing.length} operations` : ""} read from the workbook`);
-    } catch (e) { toast.error(e.response?.data?.error?.message || e.message); }
+    } catch (e) { toast.error(e.message); }
     finally { setBusy(false); }
   };
+  /* A draft or a revision with the approver already exists: that one is edited, not a second started. */
+  const openBom = !id && product?.bom?.open && ["DRAFT", "PENDING_APPROVAL", "REJECTED"].includes(product.bom.open.status) ? product.bom.open : null;
   const save = async () => {
     setBusy(true);
     try {
@@ -79,14 +84,16 @@ export default function BomEditor() {
         components: f.components.map((c) => ({ item: c.item, quantity: Number(c.quantity), scrapPct: Number(c.scrapPct || 0), isCritical: c.isCritical })),
         operations: f.operations.map((o) => ({ ...o, seq: Number(o.seq), setupMinutes: Number(o.setupMinutes || 0), runMinutesPerUnit: Number(o.runMinutesPerUnit || 0), costPerHour: Number(o.costPerHour || 0) })),
       };
-      const doc = id ? unwrap(await api.put(`/bom-engineering/boms/${id}`, body)) : unwrap(await api.post("/bom-engineering/boms", body));
+      /* silent: the refusal is shown once, below, not twice (here and by the API client). */
+      const doc = id ? unwrap(await api.put(`/bom-engineering/boms/${id}`, body, { silent: true })) : unwrap(await api.post("/bom-engineering/boms", body, { silent: true }));
       toast.success(`${doc.code} v${doc.version} saved as draft — submit it for approval on the BOM page`);
       navigate(`/production/boms/${doc._id}`);
     } catch (e) {
-      const er = e.response?.data?.error;
-      toast.error(er?.message || e.message);
+      /* The API client rejects with { message, code, details } — there is no e.response. Reading
+         e.response here meant an open draft or identical BOM was never opened, only reported. */
+      toast.error(e.message);
       /* An open draft or an identical BOM already exists: open it instead of making another. */
-      if (["OPEN_DRAFT", "DUPLICATE_BOM"].includes(er?.code) && er?.details?.bomId) navigate(`/production/boms/${er.details.bomId}`);
+      if (["OPEN_DRAFT", "DUPLICATE_BOM"].includes(e.code) && e.details?.bomId) navigate(`/production/boms/${e.details.bomId}`);
     }
     finally { setBusy(false); }
   };
@@ -96,7 +103,7 @@ export default function BomEditor() {
     <>
       <PageHeader eyebrow="Production · Engineering" title={id ? `Edit ${number || "BOM"}` : "New bill of material"}
         subtitle="The product's standard BOM. A change for one customer's order is made on that work order instead."
-        actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || !product || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
+        actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || !product || Boolean(openBom) || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
       <Panel title="Product">
         {/* Group → product → rating → voltage → winding → construction, as on a quotation. */}
         {id ? (
@@ -114,10 +121,24 @@ export default function BomEditor() {
                 if (p.bom?.approved && !f.components.length) setCopyFrom(p.bom.approved._id);
               }}
             />
-            {product?.bom?.latest && (
+            {product?.bom && (
+              <div className="cr-small bom-state" style={{ marginTop: 8 }}>
+                <BomStatusPill state={product.bom} /> <span className="muted">{bomStateDetail(product.bom)}</span>
+              </div>
+            )}
+            {openBom ? (
+              <div className="banner banner--warn" style={{ marginTop: 8 }}>
+                {product.sku} already has v{openBom.version} {openBom.status === "PENDING_APPROVAL" ? "waiting for approval" : "in draft"}. One BOM is worked on at a time — continue that one instead of starting another.{" "}
+                <Link to={`/production/boms/${openBom._id}`}>Open v{openBom.version}</Link>
+              </div>
+            ) : product?.bom?.latest && (
               <div className="muted cr-small" style={{ marginTop: 6 }}>
-                {product.sku} already has {product.bom.approved ? `an approved BOM (v${product.bom.approved.version})` : `a BOM (v${product.bom.latest.version}, ${String(product.bom.latest.status).toLowerCase().replace("_", " ")})`}.
-                Saving creates v{product.bom.latest.version + 1} as a draft{copyFrom ? ", starting from the BOM chosen below" : ""}; the current one stays in use until the new one is approved and activated.
+                Saving creates v{product.bom.latest.version + 1} as a draft{copyFrom ? ", starting from the BOM chosen below" : ""}; {product.bom.approved ? "the current standard stays in use until the new one is approved and activated" : "it is used once approved"}.
+              </div>
+            )}
+            {product && product.isProduct && !product.isManufactured && !openBom && (
+              <div className="muted cr-small" style={{ marginTop: 6 }}>
+                {product.sku} is not marked "Production builds" on the Product Master yet. Saving its BOM marks it (logged), so a work order can be raised once the BOM is approved.
               </div>
             )}
           </>

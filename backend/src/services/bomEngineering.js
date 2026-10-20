@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { WoBomChange } from '../models/workOrderBom.js';
 import { recordAudit } from './audit.js';
 import { fingerprint, bomNumberFor, ensureBomNumber, findIdenticalBom, designNumberFor } from './bomNumbering.js';
+import { withLock } from './locks.js';
 
 /**
  * Bills of material, the way an engineered-to-order plant needs them.
@@ -87,10 +88,51 @@ async function itemsExist(ids) {
   return map;
 }
 
+/** Product Master states a new BOM may not be started for. */
+export const RETIRED_PRODUCT = ['DISCONTINUED', 'OBSOLETE'];
+
+/**
+ * Whether a new BOM may be started for this product: it is active, not retired on the
+ * Product Master, and has no BOM still in progress (one open draft per product — a second
+ * draft is how near-duplicate BOMs pile up). Used by every path that creates a BOM.
+ */
+export async function assertCanStartBom(product) {
+  if (!product) throw bad('That product is not on the Item master.');
+  if (product.isActive === false) throw bad(`${product.sku} is deactivated on the Item master — a BOM cannot be started for it.`);
+  if (RETIRED_PRODUCT.includes(product.productStatus)) {
+    throw bad(`${product.sku} is ${product.productStatus.toLowerCase()} on the Product Master — a new BOM cannot be started for it. Work orders already on its BOM keep it.`);
+  }
+  const open = await M('Bom').findOne({ item: product._id, status: { $in: ['DRAFT', 'PENDING_APPROVAL'] } }).select('number code version status').lean();
+  if (open) {
+    throw Object.assign(E(409, `${open.number || open.code} v${open.version} is still ${open.status === 'DRAFT' ? 'a draft' : 'waiting for approval'} for ${product.sku}. Edit that one instead of starting another.`, 'OPEN_DRAFT'), { details: { bomId: open._id } });
+  }
+}
+
+/**
+ * A product with a BOM is one production builds. A product imported without "Production
+ * builds" set is marked when its first BOM is written — logged — so a work order can be
+ * raised against it once the BOM is approved, without a second trip to the Product Master.
+ */
+export async function markBuilt(product, actor) {
+  if (!product?.isProduct || product.isManufactured) return false;
+  const r = await M('Item').updateOne({ _id: product._id, isManufactured: { $ne: true } }, { $set: { isManufactured: true } });
+  if (r.modifiedCount) {
+    await audit({ action: 'UPDATE', entityType: 'Item', entityId: product._id, entityNumber: product.sku, actor, message: `${product.sku} marked "Production builds" — a BOM was created for it` });
+  }
+  return Boolean(r.modifiedCount);
+}
+
 export async function createBom({ body = {}, actor }) {
-  const Bom = M('Bom');
   if (!isId(body.item)) throw bad('Choose the product this BOM makes.');
-  const product = await M('Item').findById(body.item).select('sku name uom').lean();
+  /* One at a time per product: two people pressing Save together must not make two drafts. */
+  return withLock(`bom:create:${S(body.item)}`, () => createBomUnlocked({ body, actor }), {
+    busyMessage: 'A BOM for this product is being saved right now — open the BOM list in a moment.',
+  });
+}
+
+async function createBomUnlocked({ body = {}, actor }) {
+  const Bom = M('Bom');
+  const product = await M('Item').findById(body.item).select('sku name uom isProduct isManufactured productStatus isActive').lean();
   if (!product) throw bad('That product is not on the Item master.');
   let components = body.components;
   let operations = body.operations;
@@ -105,10 +147,7 @@ export async function createBom({ body = {}, actor }) {
   const units = await itemsExist(clean.map((c) => c.item));
   clean.forEach((c) => { c.uom ||= units.get(S(c.item))?.uom; });
   /* No duplicates: one open draft per product, and never a copy of an existing version. */
-  const open = await Bom.findOne({ item: product._id, status: { $in: ['DRAFT', 'PENDING_APPROVAL'] } }).select('number code version status').lean();
-  if (open) {
-    throw Object.assign(E(409, `${open.number || open.code} v${open.version} is still ${open.status === 'DRAFT' ? 'a draft' : 'waiting for approval'} for ${product.sku}. Edit that one instead of starting another.`, 'OPEN_DRAFT'), { details: { bomId: open._id } });
-  }
+  await assertCanStartBom(product);
   const same = await findIdenticalBom({ item: product._id, components: clean });
   if (same) {
     throw Object.assign(E(409, `These components are identical to ${same.number || same.code} v${same.version} (${String(same.status).toLowerCase().replace('_', ' ')}). Nothing new to save.`, 'DUPLICATE_BOM'), { details: { bomId: same._id } });
@@ -124,7 +163,12 @@ export async function createBom({ body = {}, actor }) {
     importSource: body.importSource || (copied ? 'COPY' : 'MANUAL'),
     fingerprint: fingerprint(clean),
     createdBy: actor?._id,
+  }).catch((err) => {
+    /* (item, version) is unique: a version taken in the same instant is a conflict, not a 500. */
+    if (err?.code === 11000) throw conflict(`v${(last?.version || 0) + 1} of ${product.sku}'s BOM was saved a moment ago by someone else. Open the BOM list.`);
+    throw err;
   });
+  await markBuilt(product, actor);
   /* The family number: the product's existing BOM number, or the next of the plant. */
   const number = last?.number || await bomNumberFor({ item: product._id, plant: doc.plant });
   await Bom.collection.updateOne({ _id: doc._id }, { $set: { number } });
@@ -536,4 +580,4 @@ export async function profitReport({ status, limit = 200 } = {}) {
   };
 }
 
-export default { cleanComponents, cleanOperations, createBom, updateBom, previewUpload, compareToStandard, woBomView, proposeWoBom, decideWoBom, promoteToStandard, profitFigures, woInvoiceShare, woProfit, profitReport };
+export default { cleanComponents, cleanOperations, assertCanStartBom, markBuilt, createBom, updateBom, previewUpload, compareToStandard, woBomView, proposeWoBom, decideWoBom, promoteToStandard, profitFigures, woInvoiceShare, woProfit, profitReport };

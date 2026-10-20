@@ -66,12 +66,29 @@ router.use('/boms', crudRouter({
     { path: 'operations.workCenter', select: 'code name' },
     { path: 'operations.machine', select: 'code name' }
   ],
+  /* The same rules as Production › Bills of material › New BOM (services/bomEngineering.js):
+     an active, non-retired product, no BOM already in progress, never a copy of an existing one. */
   beforeCreate: async (payload) => {
-    if (!payload.version) {
-      const latest = await Bom.findOne({ item: payload.item }).sort({ version: -1 }).lean();
-      payload.version = (latest?.version || 0) + 1;
-    }
-    if (!payload.code) payload.code = `BOM-${payload.version}`;
+    const product = mongoose.isValidObjectId(String(payload.item || ''))
+      ? await Item.findById(payload.item).select('sku isProduct isManufactured productStatus isActive').lean()
+      : null;
+    if (!product) throw badRequest('Choose the product this BOM makes.');
+    const be = await import('../../services/bomEngineering.js');
+    await be.assertCanStartBom(product);
+    const { fingerprint, findIdenticalBom } = await import('../../services/bomNumbering.js');
+    const same = await findIdenticalBom({ item: product._id, components: payload.components || [] });
+    if (same) throw conflict(`These components are identical to ${same.number || same.code} v${same.version}. Nothing new to save.`, { bomId: same._id });
+    payload.fingerprint = fingerprint(payload.components || []);
+    /* A new BOM is a draft until it is approved, whatever the request says. */
+    payload.status = 'DRAFT';
+    payload.isDefault = false;
+    const latest = await Bom.findOne({ item: payload.item }).sort({ version: -1 }).lean();
+    payload.version = (latest?.version || 0) + 1;
+    if (!payload.code) payload.code = latest?.code || `BOM-${product.sku}`;
+  },
+  afterCreate: async (doc, req) => {
+    const product = await Item.findById(doc.item).select('sku isProduct isManufactured').lean();
+    await (await import('../../services/bomEngineering.js')).markBuilt(product, req.user);
   },
   /*
    * The rule the whole revision scheme rests on: an approved BOM is never
@@ -323,7 +340,10 @@ router.use('/boms', crudRouter({
 /* --------------------------------- Work orders --------------------------------- */
 
 router.post('/work-orders/from-bom', authenticate, requirePermission('production.create'), asyncHandler(async (req, res) => {
-  const { bomId, quantity, plannedStart, plannedEnd, salesOrder, priority, warehouseSource, warehouseTarget, designApprovalRequired } = req.body;
+  const { quantity, plannedStart, plannedEnd, salesOrder, priority, warehouseSource, warehouseTarget, designApprovalRequired } = req.body;
+  /* The BOM page has always sent `bom`; `bomId` is the documented name. Either works. */
+  const bomId = req.body.bomId || req.body.bom;
+  if (!mongoose.isValidObjectId(String(bomId || ''))) throw badRequest('Choose the BOM the work order is made from.');
   const bom = await Bom.findById(bomId).lean();
   if (!bom) throw badRequest('BOM not found');
   if (bom.status !== 'APPROVED') throw conflict('Only an approved BOM can drive a work order');

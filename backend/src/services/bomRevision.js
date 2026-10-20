@@ -124,7 +124,7 @@ export function diffComponents(before = [], after = []) {
  * approver reads first and the only part of the record that says *why*; a
  * revision chain of "v4, v5, v6" with no reasons is a chain nobody can audit.
  */
-export async function createRevision({ bom: bomId, item: itemId, changeReason, actor }) {
+export async function createRevision({ bom: bomId, item: itemId, changeReason, actor, fromSuperseded = false }) {
   if (!changeReason || String(changeReason).trim().length < 8) {
     throw badRequest(
       "A revision needs a reason — what changed and why. It is the first thing the approver reads, and a chain of revisions with no reasons cannot be audited later.",
@@ -136,6 +136,20 @@ export async function createRevision({ bom: bomId, item: itemId, changeReason, a
     : await Bom.findOne({ item: itemId, status: "APPROVED", isDefault: true }).sort({ version: -1 }).lean();
 
   if (!source) throw notFound("No BOM to revise. Create a standard BOM for this product first.");
+
+  /* The next revision starts from the current standard, never from one it replaced. A work
+     order revising the (older) revision it is locked on passes fromSuperseded. */
+  if (!fromSuperseded && ["OBSOLETE", "CANCELLED"].includes(source.status)) {
+    const current = await Bom.findOne({ item: source.item, status: "APPROVED", isDefault: true }).select("code version").lean();
+    throw Object.assign(conflict(
+      `${source.code} v${source.version} is ${source.status.toLowerCase()} — it was replaced${current ? ` by v${current.version}` : ""}. ` +
+      `Revise ${current ? `v${current.version}, the current standard,` : "the current standard"} instead.`,
+    ), { code: "OBSOLETE_REVISION", details: current ? { bomId: current._id } : undefined });
+  }
+  const product = await Item.findById(source.item).select("sku productStatus isActive").lean();
+  if (product && (product.isActive === false || ["DISCONTINUED", "OBSOLETE"].includes(product.productStatus))) {
+    throw conflict(`${product.sku} is ${product.isActive === false ? "deactivated" : product.productStatus.toLowerCase()} — a new BOM revision cannot be started for it.`);
+  }
 
   /* An open draft already exists: revising again would leave two competing
      drafts and no way to say which is the real next version. */
@@ -243,11 +257,33 @@ export async function revisionSummary(bomId) {
     productionStage: { $nin: ["COMPLETED", "CANCELLED"] },
   });
 
+  /* Every revision of the product, for the revisions screen (it reads `item` and `revisions`). */
+  const [product, chain] = await Promise.all([
+    Item.findById(bom.item).select("sku name").lean(),
+    Bom.find({ item: bom.item })
+      .sort({ version: -1 })
+      .select("code number version status isDefault changeReason supersedes supersededBy supersedesVersion supersededAt createdBy createdAt activatedBy activatedAt effectiveFrom approval components")
+      .populate("createdBy", "name")
+      .populate("activatedBy", "name")
+      .populate("approval.approvedBy", "name")
+      .lean(),
+  ]);
+  const revisions = chain.map(({ components, ...r }) => ({ ...r, componentCount: (components || []).length }));
+  const pick = (type) => changes.filter((c) => c.type === type);
+
   return {
     bom,
+    item: product,
+    revisions,
     previous: previous ? { _id: previous._id, code: previous.code, version: previous.version } : null,
     changeReason: bom.changeReason,
     changes,
+    /* The same changes grouped the way the "What changed" dialog lists them. */
+    diff: {
+      added: pick("ADDED").map((c) => ({ sku: c.sku, name: c.name, quantity: c.toQty })),
+      removed: pick("REMOVED").map((c) => ({ sku: c.sku, name: c.name, quantity: c.fromQty })),
+      changed: pick("CHANGED").map((c) => ({ sku: c.sku, name: c.name, from: c.fromQty, to: c.toQty })),
+    },
     changeCount: changes.length,
     openWorkOrders: affected,
     note: previous
@@ -316,8 +352,10 @@ export async function revisionHistory(itemId) {
   const rows = await Bom.find({ item: itemId })
     .sort({ version: -1 })
     .populate("createdBy", "name")
-    .populate("approvedBy", "name")
-    .select("code version status isDefault changeReason supersedesVersion createdBy createdAt approvedBy approvedAt activatedAt effectiveFrom components")
+    /* The approver is kept in approval.approvedBy — there is no top-level approvedBy, and
+       populating one threw, so this history never loaded. */
+    .populate("approval.approvedBy", "name")
+    .select("code version status isDefault changeReason supersedesVersion createdBy createdAt approval activatedAt effectiveFrom components")
     .lean();
 
   const product = await Item.findById(itemId).select("sku name").lean();
@@ -335,8 +373,8 @@ export async function revisionHistory(itemId) {
       componentCount: (r.components || []).length,
       createdBy: r.createdBy?.name || "",
       createdAt: r.createdAt,
-      approvedBy: r.approvedBy?.name || "",
-      approvedAt: r.approvedAt,
+      approvedBy: r.approval?.approvedBy?.name || "",
+      approvedAt: r.approval?.approvedAt,
       effectiveFrom: r.effectiveFrom,
     })),
   };

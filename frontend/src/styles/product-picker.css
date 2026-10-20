@@ -22,3 +22,15 @@
 .pp-img { margin-left: 6px; vertical-align: -1px; color: var(--cyan-700, #0e7490); }
 .pp-error { padding: 8px 12px; border-radius: 8px; background: var(--rose-50, #fff1f2); color: var(--rose-800, #9f1239); font-size: 13px; }
 .pp-note { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: var(--amber-50, #fffbeb); color: var(--amber-900, #78350f); font-size: 12px; }
+/* BOM status chips (scope="bom") */
+.pp-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px; border-bottom: 1px solid var(--line, #e2e8f0); }
+.pp-chip { border: 1px solid var(--line, #e2e8f0); background: var(--surface, #fff); color: var(--text-2, #475569); border-radius: 99px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.pp-chip b { font-variant-numeric: tabular-nums; color: var(--text-1, #0f172a); }
+.pp-chip.is-on { background: var(--color-iris-50, #eef0ff); border-color: var(--color-iris-200, #c7c2f5); color: var(--color-iris-700, #3b2fb0); font-weight: 600; }
+.pp-chip:disabled { opacity: .45; cursor: default; }
+.pp-chip:focus-visible { outline: 2px solid var(--color-iris-500, #5140d4); outline-offset: 1px; }
+.pp-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.pp-tag { font-size: 11px; padding: 0 6px; border-radius: 99px; background: var(--surface-2, #f1f5f9); color: var(--text-2, #475569); border: 1px solid var(--line, #e2e8f0); }
+@media (max-width: 640px) {
+  .bomcov-table th:nth-child(2), .bomcov-table td:nth-child(2) { display: none; }
+}

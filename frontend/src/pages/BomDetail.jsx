@@ -166,7 +166,7 @@ function WorkOrderDrawer({ open, onClose, bom, onCreated }) {
             setBusy(true);
             try {
               const r = await post('/production/work-orders/from-bom', {
-                bom: bom._id,
+                bomId: bom._id,
                 quantity: Number(form.quantity),
                 priority: form.priority,
                 plannedStart: form.plannedStart || undefined,

@@ -612,7 +612,7 @@ export const RESOURCES = {
       {
         key: "status",
         label: "Status",
-        options: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"],
+        options: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED", "OBSOLETE"],
       },
     ],
   },

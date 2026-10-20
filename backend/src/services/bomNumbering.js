@@ -56,10 +56,14 @@ export async function ensureBomNumber(bom) {
   return { ...doc, ...$set };
 }
 
-/** An existing BOM of this product with exactly these components (any status but rejected). */
+/**
+ * An existing BOM of this product with exactly these components — draft, waiting or approved.
+ * Rejected, obsolete and cancelled revisions are not offered: reusing one would put a
+ * replaced revision back in front of a work order.
+ */
 export async function findIdenticalBom({ item, components, excludeId }) {
   const fp = fingerprint(components);
-  const candidates = await M('Bom').find({ item, status: { $ne: 'REJECTED' }, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })
+  const candidates = await M('Bom').find({ item, status: { $nin: ['REJECTED', 'OBSOLETE', 'CANCELLED'] }, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })
     .select('number code version status fingerprint components isDefault').sort({ version: -1 }).lean();
   return candidates.find((b) => (b.fingerprint || fingerprint(b.components)) === fp) || null;
 }

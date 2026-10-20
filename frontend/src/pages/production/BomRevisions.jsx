@@ -183,7 +183,7 @@ export default function BomRevisions() {
                       {rev.activatedAt && (
                         <> · approved by {rev.activatedBy?.name || "management"} on {fmtDate(rev.activatedAt)}</>
                       )}
-                      {" · "}{rev.components?.length ?? 0} components
+                      {" · "}{rev.componentCount ?? rev.components?.length ?? 0} components
                     </div>
                   </div>
 
