@@ -26,9 +26,12 @@ import ItemCell from "./ItemCell.jsx";
  * what a purchase order to it may carry (GET /procurement/suppliers/:id/orderable-items).
  * The item then also carries `mapping` ({ lastRate, supplierItemCode, leadTimeDays }).
  */
+/* "Coat Chem Industries'", "Steel Traders India's" */
+const possessive = (name) => (/s$/i.test(String(name || "")) ? `${name}'` : `${name}'s`);
+
 export default function ItemPicker({ value, onChange, exclude = [], placeholder, autoFocus = false, invalid = false, supplier = null }) {
   const supplierId = supplier?._id || null;
-  placeholder ||= supplierId ? `Search ${supplier.name || "the supplier"}'s approved items…` : "Search item master by SKU or name…";
+  placeholder ||= supplierId ? `Search ${possessive(supplier.name || "the supplier")} approved items…` : "Search item master by SKU or name…";
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState([]);
@@ -177,7 +180,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
               ))}
             </div>
           )}
-          <div className="ip__hint">{busy && !rows.length ? (supplierId ? `Searching ${supplier.name || "the supplier"}'s approved items…` : "Searching the item master…") : `${total ? `${shown.length} of ${total} item${total === 1 ? "" : "s"}` : "No match"} · ${supplierId ? `approved for ${supplier.name || "this supplier"}` : "Item master only"}${rows.length < total ? " · scroll for more" : ""}`}</div>
+          <div className="ip__hint">{busy && !rows.length ? (supplierId ? `Searching ${possessive(supplier.name || "the supplier")} approved items…` : "Searching the item master…") : `${total ? `${shown.length} of ${total} item${total === 1 ? "" : "s"}` : "No match"} · ${supplierId ? `approved for ${supplier.name || "this supplier"}` : "Item master only"}${rows.length < total ? " · scroll for more" : ""}`}</div>
           {shown.map((r, i) => (
             <button type="button" key={r._id} data-i={i} role="option" aria-selected={i === active}
               className={`ip__opt${i === active ? " is-active" : ""}`}
@@ -197,7 +200,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
                   Approve it for the items it supplies on its page — <Link to={`/purchase/suppliers/${supplierId}`} onMouseDown={(e) => e.preventDefault()}>Purchase › Suppliers › {supplier.name || "supplier"} › Items</Link> — or choose a supplier that is approved for what you need.</span>
               </div>
             ) : supplierId ? (
-              <div className="ip__empty"><PackageSearch size={16} /> None of {supplier.name || "the supplier"}'s {approvedItems ?? ""} approved item{approvedItems === 1 ? "" : "s"} match{approvedItems === 1 ? "es" : ""} “{q}”{group ? " in this group" : ""}. An item it is not approved for cannot go on its PO.</div>
+              <div className="ip__empty"><PackageSearch size={16} /> None of {possessive(supplier.name || "the supplier")} {approvedItems ?? ""} approved item{approvedItems === 1 ? "" : "s"} match{approvedItems === 1 ? "es" : ""} “{q}”{group ? " in this group" : ""}. An item it is not approved for cannot go on its PO.</div>
             ) : (
               <div className="ip__empty"><PackageSearch size={16} /> Nothing on the item master matches “{q}”. Add it under Store › Item master first.</div>
             )

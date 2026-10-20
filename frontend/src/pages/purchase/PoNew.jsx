@@ -126,7 +126,7 @@ export default function PoNew() {
   const problems = [
     !head.supplier && "Choose the supplier.",
     unmappedPr.length > 0 && `${supplier?.name || "This supplier"} is not approved for ${unmappedPr.map((l) => l._label.split(" — ").pop()).join(", ")} — untick ${unmappedPr.length === 1 ? "it" : "them"}, choose a supplier approved for ${unmappedPr.length === 1 ? "it" : "them"}, or approve ${supplier?.name || "the supplier"} for ${unmappedPr.length === 1 ? "it" : "them"} on its page.`,
-    unmappedManual.length > 0 && `${unmappedManual.length} manual line${unmappedManual.length === 1 ? " was" : "s were"} picked for another supplier — pick the item again from ${supplier?.name || "this supplier"}'s approved items, or remove the line.`,
+    unmappedManual.length > 0 && `${unmappedManual.length} manual line${unmappedManual.length === 1 ? " was" : "s were"} picked for another supplier — pick the item again from the items ${supplier?.name || "this supplier"} is approved for, or remove the line.`,
     !lines.length && "Pick at least one requisition line or add a manual line.",
     lines.some((l) => !(l.rate > 0)) && "Every line needs a rate above zero.",
     lines.some((l) => !(l._qty > 0)) && "Every line needs a quantity above zero.",
