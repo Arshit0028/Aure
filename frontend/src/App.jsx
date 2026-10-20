@@ -74,6 +74,7 @@ const QuotationDetail = lazyPage(() => import("./pages/sales/QuotationDetail.jsx
 const QuotationForm = lazyPage(() => import("./pages/sales/QuotationForm.jsx"));
 const LeadForm = lazyPage(() => import("./pages/sales/LeadForm.jsx"));
 const FollowUpList = lazyPage(() => import("./pages/sales/FollowUpList.jsx"));
+const FollowUpCalendar = lazyPage(() => import("./pages/sales/FollowUpCalendar.jsx"));
 const ProformaForm = lazyPage(() => import("./pages/sales/ProformaForm.jsx"));
 const OrderForm = lazyPage(() => import("./pages/sales/OrderForm.jsx"));
 const HandoffDetail = lazyPage(() => import("./pages/sales/HandoffDetail.jsx"));
@@ -403,6 +404,7 @@ function AppRoutes() {
               <Route path="sales/leads/:id/edit" element={<LeadForm />} />
 
               <Route path="sales/followups" element={<FollowUpList />} />
+              <Route path="sales/followups/calendar" element={<FollowUpCalendar />} />
 
               <Route path="sales/quotations" element={<QuotationList />} />
               <Route path="sales/quotations/new" element={<QuotationForm />} />

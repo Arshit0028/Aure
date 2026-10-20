@@ -358,6 +358,10 @@ export const followUpsApi = {
   get: (id) => GET(`/sales/followups/${id}`),
   update: (id, body) => PATCH(`/sales/followups/${id}`, body),
   complete: (id, body) => POST(`/sales/followups/${id}/complete`, body),
+  reschedule: (id, body) => POST(`/sales/followups/${id}/reschedule`, body),
+  cancel: (id, reason) => POST(`/sales/followups/${id}/cancel`, { reason }),
+  calendar: (params) => GET(`/sales/followups/calendar${qs(params)}`),
+  summary: () => GET("/sales/followups/summary"),
   remove: (id) => DEL(`/sales/followups/${id}`),
 };
 

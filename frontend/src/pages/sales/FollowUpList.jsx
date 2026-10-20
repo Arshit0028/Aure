@@ -4,8 +4,10 @@ import { followUpsApi } from '../../api/salesApi.js';
 import useList from '../../components/sales/useList.js';
 import { Pager } from './LeadList.jsx';
 import {
-  StatusChip, useCan, day, ago, Skeleton, Empty, ErrorNote
+  StatusChip, useCan, dayTime, ago, Skeleton, Empty, ErrorNote
 } from '../../components/sales/primitives.jsx';
+import { CompleteFollowUpDialog, RescheduleDialog } from '../../components/sales/FollowUpDialogs.jsx';
+import '../../styles/followups.css';
 
 /**
  * The salesperson's working day: everything due, overdue or logged, across every lead.
@@ -15,14 +17,6 @@ import {
  * only moment anyone reliably remembers to book the next one.
  */
 
-const OUTCOMES = [
-  ['INTERESTED', 'Interested'],
-  ['NEEDS_QUOTE', 'Wants a quotation'],
-  ['CALL_BACK', 'Call back later'],
-  ['NO_RESPONSE', 'No response'],
-  ['NOT_INTERESTED', 'Not interested']
-];
-
 export default function FollowUpList() {
   const can = useCan();
   const [search] = useSearchParams();
@@ -30,6 +24,7 @@ export default function FollowUpList() {
     due: search.get('due') || undefined
   });
   const [completing, setCompleting] = useState(null);
+  const [moving, setMoving] = useState(null);
 
   const filters = [
     ['', 'Everything'],
@@ -45,6 +40,7 @@ export default function FollowUpList() {
           <p className="s-muted">{meta.total ?? 0} in view</p>
         </div>
         <div className="s-dash__range">
+          <Link className="btn btn--ghost btn--sm" to="/sales/followups/calendar">Calendar</Link>
           {filters.map(([value, label]) => (
             <button
               key={value}
@@ -101,16 +97,16 @@ export default function FollowUpList() {
               </thead>
               <tbody>
                 {data.map((f) => {
-                  const overdue = f.status === 'PLANNED' && new Date(f.scheduledAt) < new Date();
+                  const overdue = ['PLANNED', 'OVERDUE'].includes(f.status) && new Date(f.scheduledAt) < new Date();
                   return (
                     <tr key={f._id}>
                       <td className={overdue ? 's-late' : ''}>
-                        {day(f.scheduledAt)}
+                        {dayTime(f.scheduledAt)}
                         {overdue && <div className="s-muted">{ago(f.scheduledAt)}</div>}
                       </td>
                       <td>
-                        <div>{f.subject}</div>
-                        {f.notes && <div className="s-muted">{f.notes.slice(0, 80)}</div>}
+                        <div>{f.subject}{['HIGH', 'URGENT'].includes(f.priority) && <span className="fu-prio">{f.priority.toLowerCase()}</span>}</div>
+                        {(f.nextAction || f.notes) && <div className="s-muted">{(f.nextAction ? `Next: ${f.nextAction}` : f.notes).slice(0, 80)}</div>}
                       </td>
                       <td>
                         {f.lead && (
@@ -126,10 +122,11 @@ export default function FollowUpList() {
                       </td>
                       <td>{f.owner?.name || '—'}</td>
                       <td>
-                        {f.status === 'PLANNED' && can('sales.followup.edit') && (
-                          <button className="btn btn--ghost btn--sm" onClick={() => setCompleting(f)}>
-                            Complete
-                          </button>
+                        {['PLANNED', 'OVERDUE'].includes(f.status) && can('sales.followup.edit') && (
+                          <>
+                            <button className="btn btn--ghost btn--sm" onClick={() => setCompleting(f)}>Mark done</button>
+                            <button className="btn btn--ghost btn--sm" onClick={() => setMoving(f)}>Reschedule</button>
+                          </>
                         )}
                       </td>
                     </tr>
@@ -144,74 +141,19 @@ export default function FollowUpList() {
       <Pager meta={meta} onPage={setPage} />
 
       {completing && (
-        <CompleteDialog
+        <CompleteFollowUpDialog
           followUp={completing}
           onClose={() => setCompleting(null)}
           onDone={async () => { setCompleting(null); await reload(); }}
         />
       )}
-    </div>
-  );
-}
-
-function CompleteDialog({ followUp, onClose, onDone }) {
-  const [form, setForm] = useState({ outcome: 'INTERESTED', notes: '', nextFollowUpAt: '', nextSubject: '' });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
-
-  const submit = async (e) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await followUpsApi.complete(followUp._id, form);
-      await onDone();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="s-modal__backdrop" onClick={onClose}>
-      <div className="s-modal" onClick={(e) => e.stopPropagation()}>
-        <h3 className="s-modal__title">{followUp.subject}</h3>
-        <ErrorNote error={error} />
-        <form onSubmit={submit}>
-          <label className="s-field">
-            <span>How did it go?</span>
-            <select value={form.outcome} onChange={set('outcome')} required>
-              {OUTCOMES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          <label className="s-field">
-            <span>What was said</span>
-            <textarea rows={3} value={form.notes} onChange={set('notes')} autoFocus />
-          </label>
-
-          <div className="s-field__row">
-            <label className="s-field">
-              <span>Next follow-up</span>
-              <input type="date" value={form.nextFollowUpAt} onChange={set('nextFollowUpAt')} />
-            </label>
-            <label className="s-field">
-              <span>About what</span>
-              <input value={form.nextSubject} onChange={set('nextSubject')} placeholder="Optional" />
-            </label>
-          </div>
-          <p className="s-muted">
-            Leaving the date blank closes this one without scheduling anything further.
-          </p>
-
-          <div className="s-modal__actions">
-            <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn--primary" disabled={busy}>
-              {busy ? 'Saving…' : 'Complete'}
-            </button>
-          </div>
-        </form>
-      </div>
+      {moving && (
+        <RescheduleDialog
+          followUp={moving}
+          onClose={() => setMoving(null)}
+          onDone={async () => { setMoving(null); await reload(); }}
+        />
+      )}
     </div>
   );
 }

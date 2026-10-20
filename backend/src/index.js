@@ -35,6 +35,10 @@ async function start() {
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
 
+  /* Follow-up reminders, every five minutes (each reminder is claimed once, so several
+     processes are safe). The calendar screens also send any that are due when they load. */
+  import("./services/followUps.js").then((m) => m.startReminderTimer()).catch((err) => logger.warn({ err }, "follow-up reminders not started"));
+
   /* Live updates. Optional: if it cannot start, the ERP runs exactly as before. */
   await attachRealtime(server, { origins: String(env.clientOrigin || "").split(",").map((s) => s.trim()).filter(Boolean) })
     .catch((err) => logger.warn({ err }, "realtime channel not started — screens fall back to polling"));

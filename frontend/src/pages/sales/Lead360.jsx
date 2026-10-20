@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
-import { leadsApi, followUpsApi, quotationsApi } from '../../api/salesApi.js';
+import { leadsApi, quotationsApi } from '../../api/salesApi.js';
+import { ScheduleFollowUpDialog, CompleteFollowUpDialog, RescheduleDialog } from '../../components/sales/FollowUpDialogs.jsx';
+import '../../styles/followups.css';
 import LeadTimeline from '../../components/sales/LeadTimeline.jsx';
 import BusinessDocuments from '../../components/BusinessDocuments.jsx';
 import {
@@ -340,7 +342,7 @@ export default function Lead360() {
             {followUps.length === 0 ? (
               <p className="s-muted">Nothing logged yet. Every call and email belongs here.</p>
             ) : followUps.map((f) => {
-              const overdue = f.status === 'PLANNED' && new Date(f.scheduledAt) < new Date();
+              const overdue = ['PLANNED', 'OVERDUE'].includes(f.status) && new Date(f.scheduledAt) < new Date();
               return (
                 <div key={f._id} className="s-doc s-doc--flat">
                   <div className="s-doc__head">
@@ -349,16 +351,20 @@ export default function Lead360() {
                   </div>
                   <div className="s-doc__meta">
                     <span>{f.type?.toLowerCase().replace(/_/g, ' ')}</span>
-                    <span className={overdue ? 's-late' : ''}>· {day(f.completedAt || f.scheduledAt)}</span>
+                    <span className={overdue ? 's-late' : ''}>· {dayTime(f.completedAt || f.scheduledAt)}</span>
                     {overdue && <span className="s-chip s-chip--bad s-chip--sm">overdue</span>}
+                    {['HIGH', 'URGENT'].includes(f.priority) && <span className="s-chip s-chip--warn s-chip--sm">{f.priority.toLowerCase()}</span>}
                     {f.owner?.name && <span>· {f.owner.name}</span>}
-                    {f.status === 'PLANNED' && can('sales.followup.edit') && (
-                      <button className="btn btn--ghost btn--sm" onClick={() => setDialog({ type: 'complete', followUp: f })}>
-                        Complete
-                      </button>
+                    {['PLANNED', 'OVERDUE'].includes(f.status) && can('sales.followup.edit') && (
+                      <>
+                        <button className="btn btn--ghost btn--sm" onClick={() => setDialog({ type: 'complete', followUp: f })}>Mark done</button>
+                        <button className="btn btn--ghost btn--sm" onClick={() => setDialog({ type: 'reschedule', followUp: f })}>Reschedule</button>
+                      </>
                     )}
                   </div>
                   {f.notes && <p className="s-muted">{f.notes}</p>}
+                  {f.completionNotes && <p className="s-muted">{f.completionNotes}</p>}
+                  {f.nextAction && <p className="s-muted">Next: {f.nextAction}</p>}
                 </div>
               );
             })}
@@ -394,7 +400,11 @@ export default function Lead360() {
       </div>
 
       {dialog?.type === 'followup' && (
-        <FollowUpDialog leadId={id} lead={lead} onClose={() => setDialog(null)}
+        <ScheduleFollowUpDialog lead={{ ...lead, _id: id }} allowLog onClose={() => setDialog(null)}
+          onDone={async () => { setDialog(null); await load(); }} />
+      )}
+      {dialog?.type === 'reschedule' && (
+        <RescheduleDialog followUp={dialog.followUp} onClose={() => setDialog(null)}
           onDone={async () => { setDialog(null); await load(); }} />
       )}
       {dialog?.type === 'complete' && (
@@ -498,149 +508,6 @@ function Section({ title, count, action, children }) {
 /* ------------------------------------------------------------------ *
  * Dialogs — kept here because the point of this screen is not leaving it
  * ------------------------------------------------------------------ */
-
-const FOLLOWUP_TYPES = [['CALL', 'Call'], ['EMAIL', 'Email'], ['MEETING', 'Meeting'], ['SITE_VISIT', 'Site visit'], ['WHATSAPP', 'WhatsApp']];
-const OUTCOMES = [
-  ['INTERESTED', 'Interested'], ['NEEDS_QUOTE', 'Wants a quotation'],
-  ['CALL_BACK', 'Call back later'], ['NO_RESPONSE', 'No response'], ['NOT_INTERESTED', 'Not interested']
-];
-
-function FollowUpDialog({ leadId, lead, onClose, onDone }) {
-  const primary = (lead?.contacts || []).find((c) => c.isPrimary) || (lead?.contacts || [])[0];
-  const [mode, setMode] = useState('LOG');
-  const [form, setForm] = useState({
-    type: 'CALL', subject: '', notes: '',
-    scheduledAt: new Date().toISOString().slice(0, 10),
-    outcome: 'INTERESTED', contactName: primary?.name || ''
-  });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
-
-  const submit = async (e) => {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await leadsApi.addFollowUp(leadId, {
-        ...form,
-        status: mode === 'LOG' ? 'DONE' : 'PLANNED',
-        outcome: mode === 'LOG' ? form.outcome : 'PENDING',
-        completedAt: mode === 'LOG' ? new Date() : undefined
-      });
-      await onDone();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="s-modal__backdrop" onClick={onClose}>
-      <div className="s-modal" onClick={(e) => e.stopPropagation()}>
-        <h3 className="s-modal__title">Log a follow-up</h3>
-        <ErrorNote error={error} />
-
-        <div className="s-choices">
-          <label className={`s-choice ${mode === 'LOG' ? 's-choice--on' : ''}`}>
-            <input type="radio" checked={mode === 'LOG'} onChange={() => setMode('LOG')} />
-            Something that happened
-          </label>
-          <label className={`s-choice ${mode === 'PLAN' ? 's-choice--on' : ''}`}>
-            <input type="radio" checked={mode === 'PLAN'} onChange={() => setMode('PLAN')} />
-            Something to do later
-          </label>
-        </div>
-
-        <form onSubmit={submit}>
-          <div className="s-field__row">
-            <label className="s-field">
-              <span>Type</span>
-              <select value={form.type} onChange={set('type')}>
-                {FOLLOWUP_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-              </select>
-            </label>
-            <label className="s-field">
-              <span>{mode === 'LOG' ? 'When' : 'Due'}</span>
-              <input type="date" value={form.scheduledAt} onChange={set('scheduledAt')} required />
-            </label>
-          </div>
-          <label className="s-field">
-            <span>Subject</span>
-            <input value={form.subject} onChange={set('subject')} required autoFocus
-              placeholder={mode === 'LOG' ? 'Discussed pricing on the housings' : 'Chase the revised drawing'} />
-          </label>
-          {mode === 'LOG' && (
-            <label className="s-field">
-              <span>Outcome</span>
-              <select value={form.outcome} onChange={set('outcome')}>
-                {OUTCOMES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-              </select>
-            </label>
-          )}
-          <label className="s-field">
-            <span>Notes</span>
-            <textarea rows={3} value={form.notes} onChange={set('notes')} />
-          </label>
-          <div className="s-modal__actions">
-            <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn--primary" disabled={busy}>
-              {busy ? 'Saving…' : mode === 'LOG' ? 'Log it' : 'Schedule it'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-function CompleteFollowUpDialog({ followUp, onClose, onDone }) {
-  const [form, setForm] = useState({ outcome: 'INTERESTED', notes: '', nextFollowUpAt: '', nextSubject: '' });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
-
-  return (
-    <div className="s-modal__backdrop" onClick={onClose}>
-      <div className="s-modal" onClick={(e) => e.stopPropagation()}>
-        <h3 className="s-modal__title">{followUp.subject}</h3>
-        <ErrorNote error={error} />
-        <form onSubmit={async (e) => {
-          e.preventDefault();
-          setBusy(true);
-          try { await followUpsApi.complete(followUp._id, form); await onDone(); }
-          catch (err) { setError(err); } finally { setBusy(false); }
-        }}>
-          <label className="s-field">
-            <span>How did it go?</span>
-            <select value={form.outcome} onChange={set('outcome')} required>
-              {OUTCOMES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
-          </label>
-          <label className="s-field">
-            <span>What was said</span>
-            <textarea rows={3} value={form.notes} onChange={set('notes')} autoFocus />
-          </label>
-          <div className="s-field__row">
-            <label className="s-field">
-              <span>Next follow-up</span>
-              <input type="date" value={form.nextFollowUpAt} onChange={set('nextFollowUpAt')} />
-            </label>
-            <label className="s-field">
-              <span>About what</span>
-              <input value={form.nextSubject} onChange={set('nextSubject')} placeholder="Optional" />
-            </label>
-          </div>
-          <p className="s-muted">Leaving the date blank closes this one without scheduling anything further.</p>
-          <div className="s-modal__actions">
-            <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn--primary" disabled={busy}>{busy ? 'Saving…' : 'Complete'}</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
 
 function SendFromLeadDialog({ quotation, lead, customer, onClose, onDone }) {
   const primary = (lead?.contacts || []).find((c) => c.isPrimary) || (lead?.contacts || [])[0];
