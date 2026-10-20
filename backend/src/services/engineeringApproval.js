@@ -192,16 +192,35 @@ export async function sendDesignForWorkOrder({ workOrderId, files, changeReason,
 
 const LIVE_STAGES = { $nin: ['COMPLETED', 'CLOSED', 'CANCELLED'] };
 
+/** In production (or past it): material or output already booked against the drawing it is on. */
+const STARTED_STAGES = ['IN_PRODUCTION', 'INSPECTION', 'QC_PASSED', 'INVOICING'];
+const hasStarted = (wo) => STARTED_STAGES.includes(wo.productionStage) || Number(wo.producedQty || 0) > 0 || Boolean(wo.actualStart)
+  || (wo.components || []).some((c) => Number(c.issuedQty || 0) > 0);
+
+/** Puts one work order on a revision, keeping the move in its engineering history. */
+async function moveToRevision(wo, rev, actor, reason) {
+  await M('WorkOrder').updateOne({ _id: wo._id }, {
+    $set: {
+      designPackage: rev.package, designRevision: rev._id, designRevisionNo: rev.revisionNo,
+      designApprovedAt: new Date(), designApprovedBy: actor?._id, designApprovedRevisionNo: rev.revisionNo,
+    },
+    $unset: { pendingDesignRevision: 1, designUpdateAvailable: 1 },
+    $push: { engineeringHistory: { kind: 'DESIGN', ref: rev._id, label: rev.revisionNo, at: new Date(), by: actor?._id, reason } },
+  });
+  await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `Drawing ${wo.designRevisionNo ? `${wo.designRevisionNo} → ` : ''}${rev.revisionNo} — ${reason}` });
+}
+
 /**
- * An approved revision becomes the drawing of every live work order on its
- * design, and the package points at it. Safe to call more than once.
+ * An approved revision becomes the drawing of the live work orders on its design that have not
+ * started, and the package points at it. Safe to call more than once.
  *
- * Whichever screen approved it — Design packages, the Approvals inbox, or a
- * drawing sent from the work order — the result is the same. The inbox used to
- * clear only work orders that had asked for this revision, so a revision R02
- * raised on the design itself and approved from the inbox left its work orders
- * on R01 ("still showing Rev R01"), while the same approval from the Design
- * screen moved them. The revision it supersedes is marked SUPERSEDED here too.
+ * Whichever screen approved it — Design packages, the Approvals inbox, or a drawing sent from
+ * the work order — the result is the same (an inbox approval used to leave work orders on R01).
+ * A work order already in production — material issued, output booked, or past the floor —
+ * keeps the revision it is being built to: it is flagged "newer revision approved" (and its
+ * people told) and moves only when someone moves it (adoptApprovedRevision). Before, every live
+ * work order was moved, including ones half-built to the old drawing. The revision it
+ * supersedes is marked SUPERSEDED here too.
  */
 export async function afterDesignApproved(revisionId, actor) {
   const rev = await M('DesignRevision').findById(revisionId).select('package revisionNo status supersedes sequence').lean();
@@ -215,39 +234,56 @@ export async function afterDesignApproved(revisionId, actor) {
   const wos = await M('WorkOrder').find({
     $or: [{ pendingDesignRevision: rev._id }, { designPackage: rev.package }, { designRevision: { $in: siblings } }],
     productionStage: LIVE_STAGES,
-  }).select('_id number designRevisionNo designApprovedRevisionNo').lean();
+  }).select('_id number designRevision designRevisionNo designApprovedRevisionNo productionStage producedQty actualStart components.issuedQty pendingDesignRevision createdBy').lean();
   const cleared = [];
+  const kept = [];
   for (const wo of wos) {
-    await M('WorkOrder').updateOne({ _id: wo._id }, {
-      $set: {
-        designPackage: rev.package, designRevision: rev._id, designRevisionNo: rev.revisionNo,
-        designApprovedAt: new Date(), designApprovedBy: actor?._id, designApprovedRevisionNo: rev.revisionNo,
-      },
-      $unset: { pendingDesignRevision: 1 },
-    });
-    if (wo.designApprovedRevisionNo !== rev.revisionNo || wo.designRevisionNo !== rev.revisionNo) {
-      cleared.push(wo.number);
-      await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `Drawing ${wo.designRevisionNo ? `${wo.designRevisionNo} → ` : ''}${rev.revisionNo} (approved revision attached automatically)` });
+    if (String(wo.designRevision) === String(rev._id)) {
+      if (wo.designApprovedRevisionNo !== rev.revisionNo || wo.pendingDesignRevision) await moveToRevision(wo, rev, actor, 'approved revision attached');
+      continue;
     }
+    /* Asked for by this work order (sent from it) — its own request, so it moves. */
+    const requested = String(wo.pendingDesignRevision || '') === String(rev._id);
+    if (!requested && wo.designRevision && hasStarted(wo)) {
+      await M('WorkOrder').updateOne({ _id: wo._id }, { $set: { designUpdateAvailable: { revision: rev._id, revisionNo: rev.revisionNo, at: new Date() } } });
+      await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `Drawing ${rev.revisionNo} approved — ${wo.number} is in production on ${wo.designRevisionNo || 'its drawing'} and stays on it until moved on purpose` });
+      kept.push(wo.number);
+      continue;
+    }
+    await moveToRevision(wo, rev, actor, requested ? 'revision sent from this work order, approved' : 'approved revision attached (work order not started)');
+    cleared.push(wo.number);
   }
+  if (kept.length) {
+    /* Production is told, so moving them is a decision someone takes — not something that happens. */
+    try {
+      const { notify, usersWithPermission } = await import('./salesNotifications.js');
+      await notify({
+        recipients: await usersWithPermission('production.update'), module: 'production', severity: 'WARNING',
+        type: 'DESIGN_REVISION_WAITING', title: `Drawing ${rev.revisionNo} approved — ${kept.length} work order(s) in production stay on their drawing`,
+        body: `${kept.join(', ')} keep the revision they are being built to. Move one on its work order page if it should change.`,
+        entityType: 'DesignRevision', entityId: rev._id, entityNumber: rev.revisionNo, createdBy: actor,
+      });
+    } catch { /* the flag on each work order still shows it */ }
+  }
+  cleared.kept = kept;
   return cleared;
 }
 
 /**
- * Puts a work order on its design's newest approved revision — for work orders
- * left on an older one before afterDesignApproved covered every approval path.
+ * Puts a work order on its design's newest approved revision — on purpose, for one that was
+ * kept on its drawing because it was already in production (or left behind earlier).
  */
-export async function adoptApprovedRevision({ workOrder, actor }) {
+export async function adoptApprovedRevision({ workOrder, actor, reason }) {
   const wo = await M('WorkOrder').findById(workOrder).select('number designPackage designRevision designRevisionNo productionStage').lean();
   if (!wo) throw Object.assign(new Error('Work order not found.'), { status: 404, statusCode: 404, expose: true });
   if (['COMPLETED', 'CLOSED', 'CANCELLED'].includes(wo.productionStage)) throw Object.assign(new Error(`${wo.number} is ${String(wo.productionStage).toLowerCase()} — its drawing no longer changes.`), { status: 409, statusCode: 409, expose: true });
   let pkgId = wo.designPackage;
   if (!pkgId && wo.designRevision) pkgId = (await M('DesignRevision').findById(wo.designRevision).select('package').lean())?.package;
   if (!pkgId) throw Object.assign(new Error(`${wo.number} has no design attached.`), { status: 409, statusCode: 409, expose: true });
-  const latest = await M('DesignRevision').findOne({ package: pkgId, status: 'APPROVED' }).sort({ sequence: -1 }).select('_id revisionNo').lean();
+  const latest = await M('DesignRevision').findOne({ package: pkgId, status: 'APPROVED' }).sort({ sequence: -1 }).select('_id package revisionNo').lean();
   if (!latest) throw Object.assign(new Error('This design has no approved revision yet.'), { status: 409, statusCode: 409, expose: true });
   if (String(latest._id) === String(wo.designRevision)) return { workOrder: wo.number, revisionNo: latest.revisionNo, moved: false };
-  await afterDesignApproved(latest._id, actor);
+  await moveToRevision(wo, latest, actor, String(reason || '').trim() || 'moved to the newest approved revision on request');
   return { workOrder: wo.number, from: wo.designRevisionNo, revisionNo: latest.revisionNo, moved: true };
 }
 

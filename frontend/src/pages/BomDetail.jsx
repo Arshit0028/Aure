@@ -7,6 +7,7 @@ import { get, post } from '../api/client.js';
 import { StatusPill, useToast, fmt, Drawer, Field, Banner } from '../components/ui.jsx';
 import ApprovalTimeline from '../components/ApprovalTimeline.jsx';
 import ItemCell from '../components/ItemCell.jsx';
+import WhereUsed from '../components/WhereUsed.jsx';
 import { useAuth } from '../auth/AuthContext.jsx';
 
 export default function BomDetail() {
@@ -145,6 +146,14 @@ export default function BomDetail() {
           </table>
         </div>
       </div>
+
+      {/* Every work order on this product's BOM versions, now or earlier, and what stands behind it. */}
+      {bom.item?._id && (
+        <div className="card" style={{ marginTop: 16 }}>
+          <div className="card__head"><h2>Where used</h2></div>
+          <div className="card__body"><WhereUsed query={{ item: bom.item._id }} highlight={bom._id} /></div>
+        </div>
+      )}
 
       <WorkOrderDrawer open={drawer} onClose={() => setDrawer(false)} bom={bom} onCreated={(wo) => navigate(`/production/work-orders/${wo._id}`)} />
     </>

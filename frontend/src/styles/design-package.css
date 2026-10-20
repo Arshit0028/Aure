@@ -1,0 +1,6 @@
+/* Design package page (pages/DesignPackageDetail.jsx): revisions · drawing · approvals, stacked on narrow screens. */
+.dpkg-layout { grid-template-columns: minmax(200px, 0.6fr) minmax(0, 2fr) minmax(280px, 1fr); align-items: start; }
+.dpkg-layout > * { min-width: 0; }
+@media (max-width: 1100px) {
+  .dpkg-layout { grid-template-columns: minmax(0, 1fr); }
+}

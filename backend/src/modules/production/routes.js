@@ -339,6 +339,10 @@ router.use('/boms', crudRouter({
 
 /* --------------------------------- Work orders --------------------------------- */
 
+/* Where a BOM version or drawing revision has been used (services/whereUsed.js). */
+router.get('/where-used', authenticate, requirePermission('production.read', 'design.read'), asyncHandler(async (req, res) =>
+  ok(res, await (await import('../../services/whereUsed.js')).whereUsed(req.query))));
+
 router.post('/work-orders/from-bom', authenticate, requirePermission('production.create'), asyncHandler(async (req, res) => {
   const { quantity, plannedStart, plannedEnd, salesOrder, priority, warehouseSource, warehouseTarget, designApprovalRequired } = req.body;
   /* The BOM page has always sent `bom`; `bomId` is the documented name. Either works. */
@@ -987,7 +991,7 @@ router.post(
   authenticate,
   requirePermission('design.approve', 'design.update', 'production.approve'),
   asyncHandler(async (req, res) =>
-    ok(res, await (await import('../../services/engineeringApproval.js')).adoptApprovedRevision({ workOrder: req.params.id, actor: req.user })))
+    ok(res, await (await import('../../services/engineeringApproval.js')).adoptApprovedRevision({ workOrder: req.params.id, actor: req.user, reason: req.body?.reason })))
 );
 
 router.post(

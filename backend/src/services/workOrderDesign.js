@@ -399,8 +399,11 @@ export async function designUsage(packageId) {
     .sort({ sequence: -1 })
     .lean();
 
+  /* A work order keeps its customer as a reference — there is no customerName on it, so the
+     usage list showed no customer at all. */
   const workOrders = await WorkOrder.find({ designPackage: pkg._id })
-    .select("number productionStage designRevisionNo designApprovedAt customerName quantity requiredBy")
+    .select("number productionStage designRevisionNo designApprovedAt customer quantity requiredBy designUpdateAvailable")
+    .populate("customer", "name code")
     .sort({ createdAt: -1 })
     .limit(100)
     .lean();
@@ -430,7 +433,9 @@ export async function designUsage(packageId) {
       revisionNo: w.designRevisionNo,
       onCurrentRevision: w.designRevisionNo === currentNo,
       approved: Boolean(w.designApprovedAt),
-      customerName: w.customerName,
+      customerName: w.customer?.name || null,
+      /* A newer drawing was approved while this order was in production; it stays until moved. */
+      newerRevisionWaiting: w.designUpdateAvailable?.revisionNo || null,
       quantity: w.quantity,
       requiredBy: w.requiredBy,
     })),

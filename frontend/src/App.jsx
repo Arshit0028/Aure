@@ -119,6 +119,7 @@ const WoCostingDetail = lazyPage(() => import("./pages/costing/WoCosting.jsx").t
 const CostingRequestDetail = lazyPage(() => import("./pages/costing/CostingRequestDetail.jsx"));
 const BomEditor = lazyPage(() => import("./pages/production/BomEditor.jsx"));
 const BomCoverage = lazyPage(() => import("./pages/production/BomCoverage.jsx"));
+const WhereUsedPage = lazyPage(() => import("./pages/production/WhereUsedPage.jsx"));
 const Profitability = lazyPage(() => import("./pages/accounts/Profitability.jsx"));
 /* HR workspace — its own shell, outside the ERP modules. */
 const HrShell = lazyPage(() => import("./pages/hr/HrShell.jsx"));
@@ -580,6 +581,7 @@ function AppRoutes() {
 
               {/* ----------------------------- Production -------------------------- */}
               <Route path="production/boms/products" element={<BomCoverage />} />
+              <Route path="production/where-used" element={<WhereUsedPage />} />
               <Route path="production/boms/new" element={<BomEditor />} />
               <Route path="production/boms/:id/edit" element={<BomEditor />} />
               <Route path="production/boms" element={resource("boms")} />
