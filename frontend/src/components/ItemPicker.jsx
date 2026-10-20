@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Search, X, PackageSearch } from "lucide-react";
 import { get } from "../api/client.js";
@@ -20,8 +21,14 @@ import ItemCell from "./ItemCell.jsx";
  *
  * onChange receives the full item ({ _id, sku, name, uom, movingAverageCost, … })
  * or null when cleared.
+ *
+ * `supplier` ({ _id, name }): only the items approved for (mapped to) that supplier —
+ * what a purchase order to it may carry (GET /procurement/suppliers/:id/orderable-items).
+ * The item then also carries `mapping` ({ lastRate, supplierItemCode, leadTimeDays }).
  */
-export default function ItemPicker({ value, onChange, exclude = [], placeholder = "Search item master by SKU or name…", autoFocus = false, invalid = false }) {
+export default function ItemPicker({ value, onChange, exclude = [], placeholder, autoFocus = false, invalid = false, supplier = null }) {
+  const supplierId = supplier?._id || null;
+  placeholder ||= supplierId ? `Search ${supplier.name || "the supplier"}'s approved items…` : "Search item master by SKU or name…";
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState([]);
@@ -40,25 +47,36 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder 
   const [groups, setGroups] = useState([]);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
+  /* Supplier mode: how many items the supplier is approved for at all (0 → say how to fix it). */
+  const [approvedItems, setApprovedItems] = useState(null);
+  const [failed, setFailed] = useState(null);
   const PAGE = 30;
 
   const search = useCallback(async (text, grp, pg = 1) => {
     const id = ++reqId.current;
     setBusy(true);
     try {
-      const { data, meta } = await get("/masters/items", { q: text || undefined, isProduct: "false", isActive: "true", materialGroup: grp && grp !== "none" ? grp : undefined, limit: PAGE, page: pg, sort: "sku" }, { silent: true });
+      const { data, meta } = supplierId
+        ? await get(`/procurement/suppliers/${supplierId}/orderable-items`, { q: text || undefined, materialGroup: grp || undefined, limit: PAGE, page: pg }, { silent: true })
+        : await get("/masters/items", { q: text || undefined, isProduct: "false", isActive: "true", materialGroup: grp && grp !== "none" ? grp : undefined, limit: PAGE, page: pg, sort: "sku" }, { silent: true });
       if (id !== reqId.current) return;
       const list = Array.isArray(data) ? data : [];
       setRows((prev) => (pg === 1 ? list : [...prev, ...list.filter((x) => !prev.some((p) => p._id === x._id))]));
       setTotal(meta?.total ?? list.length);
+      if (supplierId && pg === 1) { setGroups(meta?.groups || []); setApprovedItems(meta?.approvedItems ?? null); }
+      setFailed(null);
       setPage(pg);
       if (pg === 1) setActive(0);
-    } catch {
-      if (id === reqId.current && pg === 1) { setRows([]); setTotal(0); }
+    } catch (e) {
+      /* Shown, not swallowed: "No match" for a refused or failed search sent people looking for items that exist. */
+      if (id === reqId.current && pg === 1) { setRows([]); setTotal(0); setFailed(e?.message || "The search failed."); }
     } finally {
       if (id === reqId.current) setBusy(false);
     }
-  }, []);
+  }, [supplierId]);
+
+  /* A different supplier is a different list: start again. */
+  useEffect(() => { setRows([]); setTotal(0); setGroup(""); setGroups([]); setApprovedItems(null); }, [supplierId]);
 
   /* Debounced search while open; a new search or group starts from the first page. */
   useEffect(() => {
@@ -67,11 +85,11 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder 
     return () => clearTimeout(t);
   }, [q, group, open, search]);
 
-  /* Group chips, loaded once when the list first opens. */
+  /* Group chips, loaded once when the list first opens (in supplier mode they come with the search). */
   useEffect(() => {
-    if (!open || groups.length) return;
+    if (!open || groups.length || supplierId) return;
     get("/masters/material-groups/summary", undefined, { silent: true }).then(({ data }) => setGroups(data?.groups || [])).catch(() => {});
-  }, [open, groups.length]);
+  }, [open, groups.length, supplierId]);
 
   const loadMore = () => { if (!busy && rows.length < total) search(q.trim(), group, page + 1); };
 
@@ -154,23 +172,35 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder 
               <button type="button" className={`ip__grp${!group ? " is-on" : ""}`} onClick={() => setGroup("")}>All</button>
               {groups.map((g) => (
                 <button type="button" key={g._id} className={`ip__grp${group === g._id ? " is-on" : ""}`} title={g.name} onClick={() => setGroup(g._id)}>
-                  <b>{g.code}</b> {g.name}
+                  <b>{g.code}</b> {g.name}{supplierId && g.count != null ? ` (${g.count})` : ""}
                 </button>
               ))}
             </div>
           )}
-          <div className="ip__hint">{busy && !rows.length ? "Searching the item master…" : `${total ? `${shown.length} of ${total} item${total === 1 ? "" : "s"}` : "No match"} · Item master only${rows.length < total ? " · scroll for more" : ""}`}</div>
+          <div className="ip__hint">{busy && !rows.length ? (supplierId ? `Searching ${supplier.name || "the supplier"}'s approved items…` : "Searching the item master…") : `${total ? `${shown.length} of ${total} item${total === 1 ? "" : "s"}` : "No match"} · ${supplierId ? `approved for ${supplier.name || "this supplier"}` : "Item master only"}${rows.length < total ? " · scroll for more" : ""}`}</div>
           {shown.map((r, i) => (
             <button type="button" key={r._id} data-i={i} role="option" aria-selected={i === active}
               className={`ip__opt${i === active ? " is-active" : ""}`}
               onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(r)}>
               <span style={{ gridColumn: "1 / -1", minWidth: 0 }}>
-                <ItemCell name={r.name} sku={r.sku} extra={`${r.materialGroup?.code ? `${r.materialGroup.code} · ` : ""}${r.uom?.code || ""}${r.movingAverageCost ? ` · ${fmtMoney(r.movingAverageCost)}` : ""}${r.type ? ` · ${String(r.type).toLowerCase()}` : ""}` || undefined} />
+                <ItemCell name={r.name} sku={r.sku} extra={`${r.materialGroup?.code ? `${r.materialGroup.code} · ` : ""}${r.uom?.code || ""}${r.mapping?.lastRate ? ` · last ${fmtMoney(r.mapping.lastRate)} from this supplier` : r.movingAverageCost ? ` · ${fmtMoney(r.movingAverageCost)}` : ""}${r.mapping?.supplierItemCode ? ` · their code ${r.mapping.supplierItemCode}` : ""}${r.type ? ` · ${String(r.type).toLowerCase()}` : ""}` || undefined} />
               </span>
             </button>
           ))}
           {!busy && !shown.length && (
-            <div className="ip__empty"><PackageSearch size={16} /> Nothing on the item master matches “{q}”. Add it under Store › Item master first.</div>
+            failed ? (
+              <div className="ip__empty" role="alert"><PackageSearch size={16} /> {failed}</div>
+            ) : supplierId && approvedItems === 0 ? (
+              <div className="ip__empty">
+                <PackageSearch size={16} />
+                <span>{supplier.name || "This supplier"} is not approved for any item yet, so nothing can be ordered from it.
+                  Approve it for the items it supplies on its page — <Link to={`/purchase/suppliers/${supplierId}`} onMouseDown={(e) => e.preventDefault()}>Purchase › Suppliers › {supplier.name || "supplier"} › Items</Link> — or choose a supplier that is approved for what you need.</span>
+              </div>
+            ) : supplierId ? (
+              <div className="ip__empty"><PackageSearch size={16} /> None of {supplier.name || "the supplier"}'s {approvedItems ?? ""} approved item{approvedItems === 1 ? "" : "s"} match{approvedItems === 1 ? "es" : ""} “{q}”{group ? " in this group" : ""}. An item it is not approved for cannot go on its PO.</div>
+            ) : (
+              <div className="ip__empty"><PackageSearch size={16} /> Nothing on the item master matches “{q}”. Add it under Store › Item master first.</div>
+            )
           )}
         </motion.div>,
         document.body,
