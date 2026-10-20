@@ -273,12 +273,12 @@ export default function QuotationDetail() {
               onClick={() =>
                 act(async () => {
                   const res = await quotationsApi.punchOrder(id, {});
+                  const held = res.meta?.heldBack || [];
                   navigate(`/sales/orders/${res.data._id}`, {
                     state: {
-                      flash: {
-                        tone: "good",
-                        message: `Punched from ${q.number}.`,
-                      },
+                      flash: res.meta?.confirmed
+                        ? { tone: "good", message: `Punched from ${q.number} and confirmed.` }
+                        : { tone: "warn", message: `Punched from ${q.number} and saved as a draft${held.length ? ` — ${held[0].message}` : "."}` },
                     },
                   });
                 })

@@ -88,8 +88,22 @@ router.get('/config/company-profile', can('sales.template.view'), asyncRoute(asy
   ok(res, await CompanyProfile.findOne({}).lean());
 }));
 
+/* The order-confirmation policy is a control, not a letterhead setting: its own route, admin only, logged. */
+router.get('/config/order-policy', can('sales.order.view'), asyncRoute(async (req, res) => {
+  ok(res, await (await import('../../../services/orderPolicy.js')).getOrderPolicy());
+}));
+router.put('/config/order-policy', asyncRoute(async (req, res) => {
+  const held = req.user?.permissionSet;
+  const { hasSalesPermission } = await import('../../../config/salesPermissions.js');
+  if (!(held?.has?.('admin.update') || hasSalesPermission(req.user, 'sales.admin'))) {
+    throw Object.assign(new Error('Only an administrator or the sales admin can change the order confirmation policy.'), { status: 403, statusCode: 403, expose: true, code: 'FORBIDDEN' });
+  }
+  ok(res, await (await import('../../../services/orderPolicy.js')).setOrderPolicy(req.body || {}, req.user));
+}));
+
 router.put('/config/company-profile', can('sales.template.edit'), asyncRoute(async (req, res) => {
-  const { _id, key, createdBy, createdAt, updatedAt, __v, ...changes } = req.body || {};
+  // eslint-disable-next-line no-unused-vars
+  const { _id, key, createdBy, createdAt, updatedAt, __v, orderPolicy, ...changes } = req.body || {};
   const profile = await CompanyProfile.findOneAndUpdate(
     { key: 'DEFAULT' },
     { $set: { ...changes, updatedBy: req.user._id } },

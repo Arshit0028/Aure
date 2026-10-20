@@ -414,6 +414,10 @@ export const ordersApi = {
   create: (body) => POST("/sales/orders", body),
   update: (id, body) => PATCH(`/sales/orders/${id}`, body),
   confirm: (id, body) => POST(`/sales/orders/${id}/confirm`, body),
+  confirmationCheck: (id) => GET(`/sales/orders/${id}/confirmation-check`),
+  submitForApproval: (id) => POST(`/sales/orders/${id}/submit`, {}),
+  policy: () => GET("/sales/config/order-policy"),
+  savePolicy: (body) => PUT("/sales/config/order-policy", body),
   cancel: (id, reason) => POST(`/sales/orders/${id}/cancel`, { reason }),
   remove: (id) => DEL(`/sales/orders/${id}`),
 

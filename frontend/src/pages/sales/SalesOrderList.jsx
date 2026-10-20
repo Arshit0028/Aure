@@ -1,5 +1,6 @@
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Link } from 'react-router-dom';
+import OrderPolicyCard from '../../components/sales/OrderPolicyCard.jsx';
 import { ordersApi } from '../../api/salesApi.js';
 import useList from '../../components/sales/useList.js';
 import { Pager } from './LeadList.jsx';
@@ -13,7 +14,8 @@ export default function SalesOrderList() {
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const { data, meta, loading, error, params, setFilter, setPage, reload } = useList(ordersApi.list, {
-    awaitingHandoff: search.get('awaitingHandoff') || undefined
+    awaitingHandoff: search.get('awaitingHandoff') || undefined,
+    documents: search.get('documents') || undefined
   });
 
   return (
@@ -29,6 +31,8 @@ export default function SalesOrderList() {
           </button>
         </Can>
       </header>
+
+      <OrderPolicyCard />
 
       <div className="s-filters">
         <input
@@ -54,6 +58,10 @@ export default function SalesOrderList() {
           <option value="PARTIALLY_DISPATCHED">Partly dispatched</option>
           <option value="DISPATCHED">Dispatched</option>
         </select>
+        <label className="s-check">
+          <input type="checkbox" checked={params.documents === 'pending'} onChange={(e) => setFilter('documents', e.target.checked ? 'pending' : '')} />
+          Pending documents
+        </label>
         <select value={params.invoiceStatus || ''} onChange={(e) => setFilter('invoiceStatus', e.target.value)}>
           <option value="">Any invoice state</option>
           <option value="NOT_INVOICED">Not invoiced</option>
@@ -66,7 +74,7 @@ export default function SalesOrderList() {
       {loading && !data.length ? <Skeleton rows={6} /> : null}
 
       {!loading && !data.length ? (
-        <Empty title="No orders match" hint="Orders arrive here when a quotation is accepted, or punch one directly." />
+        <Empty title="No orders match" hint={params.documents === 'pending' ? 'Every unconfirmed order has its customer PO or LOI on file.' : 'Orders arrive here when a quotation is accepted, or punch one directly.'} />
       ) : (
         <div className="card">
           <div className="card__body card__body--flush">
@@ -90,7 +98,10 @@ export default function SalesOrderList() {
                         {o.customerPoNumber && <div className="mono s-muted">PO {o.customerPoNumber}</div>}
                       </td>
                       <td>{o.customer?.name || '—'}</td>
-                      <td><StatusChip status={o.status} size="sm" /></td>
+                      <td>
+                        <StatusChip status={o.status} size="sm" />
+                        {o.pendingDocuments && <div><span className="s-chip s-chip--warn s-chip--sm" title="No customer PO or LOI on file yet — attach it on the order">pending documents</span></div>}
+                      </td>
                       <td>
                         {o.handoffStatus === 'FAILED'
                           ? <span className="s-chip s-chip--bad s-chip--sm">failed</span>

@@ -658,21 +658,33 @@ router.post(
     );
 
     /* Confirming here is optional but usual: a customer who has accepted is waiting, and a
-     * second click to release the same work to production adds nothing. */
+     * second click to release the same work to production adds nothing. It goes through the
+     * same check as the order's own Confirm (services/orderPolicy.js) — it used to confirm
+     * straight away, past the customer-PO gate and any approval the order needed. Held back,
+     * the order stays a draft (pending documents / approval) and the reason is returned. */
+    let confirmed = false;
+    let heldBack = [];
     if (req.body?.confirm !== false && result.created) {
-      const { confirmOrder } =
-        await import("../../../services/orderService.js");
-      await confirmOrder({
-        order: result.order,
-        actor: req.user,
-        reason: `Punched from ${req.doc.number}`,
-      });
+      const { confirmationCheck, carryCommitmentFromLead } = await import("../../../services/orderPolicy.js");
+      await carryCommitmentFromLead(result.order, req.user);
+      const check = await confirmationCheck(result.order);
+      if (check.canConfirm) {
+        const { confirmOrder } = await import("../../../services/orderService.js");
+        await confirmOrder({ order: result.order, actor: req.user, reason: `Punched from ${req.doc.number}` });
+        confirmed = true;
+      } else {
+        heldBack = check.blockers;
+      }
+    }
+    if (result.order?._id) {
+      const { reconcileLater } = await import("../../../services/salesOrderLifecycle.js");
+      reconcileLater(result.order._id, { actor: req.user, trigger: `punched from ${req.doc.number}` });
     }
 
     res.status(result.created ? 201 : 200).json({
       success: true,
       data: result.order,
-      meta: { created: result.created, confirmed: req.body?.confirm !== false },
+      meta: { created: result.created, confirmed, heldBack },
     });
   }),
 );

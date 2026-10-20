@@ -99,7 +99,16 @@ const companyProfileSchema = new Schema({
   /** Fallback sign-off when the sender has no designation of their own. */
   emailSignature: String,
   /** Seeds the advance percentage on a proforma raised from an accepted quotation. */
-  defaultAdvancePercent: { type: Number, default: 0 }
+  defaultAdvancePercent: { type: Number, default: 0 },
+  /** Confirming a sales order (services/orderPolicy.js). Changed only through /sales/config/order-policy. */
+  orderPolicy: {
+    requireCommitmentToConfirm: { type: Boolean, default: true },
+    /* Off by default: orders have been confirmed without being sent for approval. */
+    requireApprovalToConfirm: { type: Boolean, default: false },
+    note: String,
+    updatedBy: oid('User'),
+    updatedAt: Date
+  }
 }, { timestamps: true });
 
 /* ------------------------------------------------------------------ *

@@ -287,6 +287,11 @@ export async function updateOrder({ order, payload, actor, session }) {
   if (!['DRAFT'].includes(order.status)) {
     throw conflict(`${order.number} is ${order.status.toLowerCase()} — amend it with a change note rather than editing it.`);
   }
+  /* Confirmed orders keep status DRAFT until production moves them on, so the status alone let
+     a released order be edited under the plant's feet. */
+  if (order.confirmedAt) {
+    throw conflict(`${order.number} is confirmed and released to the plant — amend it with a change note rather than editing it.`);
+  }
   const before = snapshot(order);
   /* Status, approval, confirmation and the roll-ups are moved by their own actions, never by
      an edit — a PATCH carrying `status` must not walk a draft past the PO check. */

@@ -26,11 +26,14 @@ export const GATED_ROUTES = [
 
 export const gatePolicy = (env = process.env) => (String(env.SALES_PO_GATE || 'require').toLowerCase() === 'off' ? 'off' : 'require');
 
+/* The company's policy (Sales › order policy), with SALES_PO_GATE=off still overriding it. */
+const companyPolicy = async () => ((await (await import('../../services/orderPolicy.js')).getOrderPolicy()).requireCommitmentToConfirm ? 'require' : 'off');
+
 const refuse = (res, status, code, message, details) => res.status(status).json({ data: null, meta: null, error: { message, code, ...(details ? { details } : {}) } });
 
-export function createPoGate({ service = defaultService, policy = gatePolicy } = {}) {
+export function createPoGate({ service = defaultService, policy = companyPolicy } = {}) {
   return async function customerPoGate(req, res, next) {
-    if (policy() === 'off') return next();
+    if ((await policy()) === 'off') return next();
     const id = String(req.params?.id || '');
     if (!/^[a-f0-9]{24}$/i.test(id)) return next(); // the real handler answers malformed ids
 

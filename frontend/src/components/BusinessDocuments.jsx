@@ -84,6 +84,17 @@ const fmtDate = (d) =>
         year: "numeric",
       })
     : "";
+/* Upload history needs the time as well as the day: two versions are often filed the same day. */
+const fmtDateTime = (d) =>
+  d
+    ? new Date(d).toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "";
 const fmtSize = (n) =>
   n >= 1024 * 1024
     ? `${(n / 1024 / 1024).toFixed(1)} MB`
@@ -443,7 +454,7 @@ export default function BusinessDocuments({
             {d.file.name}, {fmtSize(d.file.size)}
           </span>
           <span>
-            added {fmtDate(d.uploadedAt)}
+            {d.version > 1 ? `v${d.version} · ` : ""}added {fmtDateTime(d.uploadedAt)}
             {d.uploadedByName ? ` by ${d.uploadedByName}` : ""}
           </span>
         </div>
@@ -463,7 +474,12 @@ export default function BusinessDocuments({
         )}
         {d.status === "VOIDED" && (
           <div className="bd-doc__note">
-            Voided {fmtDate(d.voidedAt)} by {d.voidedByName}: {d.voidReason}
+            Voided {fmtDateTime(d.voidedAt)} by {d.voidedByName}: {d.voidReason}
+          </div>
+        )}
+        {d.status === "SUPERSEDED" && (
+          <div className="bd-doc__note">
+            Replaced by a newer version{d.supersededAt ? ` on ${fmtDateTime(d.supersededAt)}` : ""}.
           </div>
         )}
         {d.file.flags

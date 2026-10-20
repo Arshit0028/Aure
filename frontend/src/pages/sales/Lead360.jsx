@@ -126,7 +126,7 @@ export default function Lead360() {
               disabled={busy}
               onClick={() => act(async () => {
                 const res = await quotationsApi.punchOrder(awaitingOrder[0].accepted._id, {});
-                navigate(`/sales/orders/${res.data._id}`);
+                navigate(`/sales/orders/${res.data._id}`, { state: { flash: res.meta?.confirmed ? { tone: 'good', message: 'Order punched and confirmed.' } : { tone: 'warn', message: `Order saved as a draft${res.meta?.heldBack?.length ? ` — ${res.meta.heldBack[0].message}` : '.'}` } } });
               }, 'Order punched.')}
             >
               Punch the order
@@ -228,8 +228,8 @@ export default function Lead360() {
                 busy={busy}
                 onPunch={() => act(async () => {
                   const res = await quotationsApi.punchOrder(chain.accepted._id, {});
-                  navigate(`/sales/orders/${res.data._id}`);
-                }, 'Order punched and confirmed.')}
+                  navigate(`/sales/orders/${res.data._id}`, { state: { flash: res.meta?.confirmed ? { tone: 'good', message: 'Order punched and confirmed.' } : { tone: 'warn', message: `Order saved as a draft${res.meta?.heldBack?.length ? ` — ${res.meta.heldBack[0].message}` : '.'}` } } });
+                }, 'Order punched.')}
                 onSend={() => setDialog({ type: 'send', quotation: chain.latest })}
               />
             ))}
