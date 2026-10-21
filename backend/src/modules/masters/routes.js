@@ -148,6 +148,23 @@ router.use('/items', crudRouter({
     if (body.materialGroup === '') body.materialGroup = null;
     for (const k of ['tax', 'preferredSupplier']) if (body[k] === '') body[k] = null;
     if (body.uom === '') delete body.uom; // the unit is required; a blank select leaves it unchanged
+    /*
+     * Owned elsewhere: the average cost by the stock ledger, the approved suppliers by the supplier-mapping
+     * step (procurement, supplierMap permission, audited), the costing stamp by an approved cost sheet.
+     * A form that sends them back unchanged is fine; a changed value is refused, not saved.
+     */
+    const plain = doc.toObject();
+    for (const f of ['movingAverageCost', 'approvedSuppliers', 'costedFromBom', 'costedAt', 'costedBy']) {
+      if (!Object.hasOwn(body, f)) continue;
+      const norm = (v) => JSON.stringify(v ?? null, (k, x) => (x && typeof x === 'object' && x._bsontype === 'ObjectId' ? String(x) : x));
+      const same = norm(body[f]) === norm(plain[f]) || (typeof plain[f] === 'number' && Number(body[f]) === plain[f]);
+      if (!same) {
+        throw badRequest(f === 'approvedSuppliers'
+          ? 'Approved suppliers are changed from the supplier\'s Items tab (Purchase → Suppliers), where the approval is recorded.'
+          : `${f} is set by ${f === 'movingAverageCost' ? 'stock postings' : 'an approved cost sheet'} — it cannot be edited here.`);
+      }
+      delete body[f];
+    }
   },
   populate: [{ path: 'uom', select: 'code' }, { path: 'tax', select: 'code rate' }, { path: 'materialGroup', select: 'code name' }],
   detailPopulate: [

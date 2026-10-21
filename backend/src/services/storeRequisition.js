@@ -282,19 +282,33 @@ export async function issueAgainst({ id, lines, warehouse, overrideReason, actor
       throw conflict(`${wo.number} is still with engineering — material is issued once engineering releases it. If stock is short, raise the PR for the shortfall now.`);
     }
     const { issueMaterial } = await ow();
+    /*
+     * The requisition's issued counts are written inside the issue's own transaction. They used to be saved
+     * after it: a failure between the two left the stock issued and the requisition still showing it open,
+     * so the next "Issue" sent the same material again.
+     */
+    let saved = null;
     const result = await issueMaterial({
       workOrderId: doc.workOrder,
       lines: toIssue.map(({ line, quantity }) => ({ component: line.component, item: line.item, quantity, remarks: `Against ${doc.number}` })),
       direction: 'ISSUE', overrideReason, warehouse: warehouse || doc.warehouse, actor,
+      onPosted: async ({ issue, session }) => {
+        const fresh = await StoreRequisition.findById(doc._id).session(session);
+        for (const { line, quantity } of toIssue) {
+          const l = fresh.lines.id(line._id);
+          l.issuedQty = r3(Number(l.issuedQty || 0) + quantity);
+        }
+        fresh.issues.push(issue._id);
+        if (issue.number) fresh.issueNumbers.push(issue.number);
+        fresh.status = smrStatusFromLines(fresh.lines);
+        await fresh.save({ session });
+        await recordAudit({ action: 'POST', module: 'inventory', entityType: 'StoreRequisition', entityId: fresh._id, entityNumber: fresh.number, actor, message: `Issued ${toIssue.map((t) => `${t.line.sku} ${t.quantity}`).join(', ')} on ${issue.number}` }, session);
+        saved = fresh;
+      },
     });
     const issue = result?.materialIssue;
-    for (const { line, quantity } of toIssue) line.issuedQty = r3(Number(line.issuedQty || 0) + quantity);
-    if (issue?._id) { doc.issues.push(issue._id); if (issue.number) doc.issueNumbers.push(issue.number); }
-    doc.status = smrStatusFromLines(doc.lines);
-    await doc.save();
-    await recordAudit({ action: 'POST', module: 'inventory', entityType: 'StoreRequisition', entityId: doc._id, entityNumber: doc.number, actor, message: `Issued ${toIssue.map((t) => `${t.line.sku} ${t.quantity}`).join(', ')}${issue?.number ? ` on ${issue.number}` : ''}` });
-    announceAsync('StoreRequisition.issued', doc.toObject(), { actor });
-    return { requisition: doc, materialIssue: issue ? { _id: issue._id, number: issue.number } : null };
+    announceAsync('StoreRequisition.issued', saved.toObject(), { actor });
+    return { requisition: saved, materialIssue: issue ? { _id: issue._id, number: issue.number } : null };
   }, { busyMessage: 'This requisition is being issued right now — refresh in a moment.' });
 }
 

@@ -21,6 +21,7 @@ import bi from "./bomIngest.js";
 import { announceAsync as notifyAsync } from "./notificationCentre.js";
 import { explodeBom, componentRows, problemText, quantityProblem, q6 } from "./bomRequirement.js";
 import { linePlan, planText, bomUsable, reconcileWorkOrder } from "./woMaterialPlan.js";
+import { componentFigures, syncConsumed, loadHoldings, chargedRate, drawDown } from "./woMaterialCost.js";
 
 /**
  * Order → Production → Store.
@@ -1605,6 +1606,9 @@ async function issueMaterialUnlocked({
   overrideReason,
   warehouse,
   actor,
+  /* Called inside the transaction once the issue is posted, so a caller's own record (a store requisition's
+     issued counts) commits or rolls back with the stock movement instead of being saved separately after it. */
+  onPosted,
 }) {
   if (!["ISSUE", "RETURN"].includes(direction))
     throw badRequest("Direction must be ISSUE or RETURN.");
@@ -1731,7 +1735,7 @@ async function issueMaterialUnlocked({
       if (left <= 0) return;
       const owed = q6(
         direction === "RETURN"
-          ? Number(c.issuedQty || 0) - Number(c.returnedQty || 0)
+          ? componentFigures(c).returnable
           : Number(c.requiredQty || 0) -
               Number(c.issuedQty || 0) +
               Number(c.returnedQty || 0),
@@ -1771,12 +1775,11 @@ async function issueMaterialUnlocked({
       );
 
     if (isReturn) {
-      const returnable = q6(
-        Number(comp.issuedQty || 0) - Number(comp.returnedQty || 0),
-      );
+      /* Wasted material is not with the job any more, so it cannot come back. */
+      const { returnable, wasted } = componentFigures(comp);
       if (line.quantity > returnable) {
         throw conflict(
-          `Only ${returnable} of that component was issued and not yet returned.`,
+          `Only ${returnable} of that component was issued and not yet returned${wasted ? ` (${wasted} recorded as wasted)` : ""}.`,
         );
       }
     } else {
@@ -1828,13 +1831,18 @@ async function issueMaterialUnlocked({
     for (const line of requested) {
       const comp = liveComponentOf(line);
       if (!comp) throw badRequest("One of the lines is not a component of this work order.");
-      if (isReturn && line.quantity > q6(Number(comp.issuedQty || 0) - Number(comp.returnedQty || 0))) {
-        throw conflict(`Only ${q6(Number(comp.issuedQty || 0) - Number(comp.returnedQty || 0))} of that component was issued and not yet returned.`);
+      if (isReturn && line.quantity > componentFigures(comp).returnable) {
+        throw conflict(`Only ${componentFigures(comp).returnable} of that component was issued and not yet returned.`);
       }
       if (!isReturn && !overrideReason && line.quantity > q6(Number(comp.requiredQty || 0) - Number(comp.issuedQty || 0) + Number(comp.returnedQty || 0))) {
         throw conflict(`Issuing ${line.quantity} exceeds what the BOM still asks for. Record a reason to proceed.`);
       }
     }
+
+    /* What the job holds of each component and what it was charged for it — returns are credited at that, not at
+       the store's current average (services/woMaterialCost.js). Read inside the attempt, like the counts, and
+       before this return's own document exists. */
+    const holdings = isReturn ? await loadHoldings(live, session) : null;
 
     const [issue] = await MaterialIssue.create(
       [
@@ -1883,11 +1891,14 @@ async function issueMaterialUnlocked({
         /* A return goes back to the batch it came from, which is why the
            screen asks for it. With no batch named it joins the unbatched pool
            rather than guessing at an origin. */
+        const held = holdings.get(String(liveComponentOf(line)?._id));
+        const rate = chargedRate(held, line.batchNo || "");
         const entry = await postMovementLine(
-          { ...context, direction: "IN", quantity: line.quantity },
+          { ...context, direction: "IN", quantity: line.quantity, ...(rate != null ? { unitCost: rate } : {}) },
           session,
         );
         lineValue = entry.value || 0;
+        drawDown(held, line.batchNo || "", line.quantity, lineValue);
         issue.lines[lineIndex].batchesUsed = [{ batchNo: line.batchNo || "", quantity: line.quantity, unitCost: entry.unitCost || 0 }];
       } else {
         /*
@@ -1933,12 +1944,10 @@ async function issueMaterialUnlocked({
         comp.returnedQty = q6(
           Number(comp.returnedQty || 0) + line.quantity,
         );
-      else {
-        comp.issuedQty = q6(Number(comp.issuedQty || 0) + line.quantity);
-        comp.consumedQty = q6(
-          Number(comp.consumedQty || 0) + line.quantity,
-        );
-      }
+      else comp.issuedQty = q6(Number(comp.issuedQty || 0) + line.quantity);
+      /* consumed = issued − returned − wasted. It used to go up with every issue and never come
+         down, so a return left the job "consuming" material that was back on the shelf. */
+      syncConsumed(comp);
     }
 
     live.materialCost = round2(Number(live.materialCost || 0) + cost);
@@ -1991,6 +2000,7 @@ async function issueMaterialUnlocked({
     await live.save({ session });
     /* The batches FIFO drew from, written back onto the issue document. */
     await issue.save(session ? { session } : {});
+    if (onPosted) await onPosted({ issue, session });
 
     await recordAudit(
       {

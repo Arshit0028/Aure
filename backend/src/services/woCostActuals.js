@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 import { applyBasis } from './costing.js';
 import woCosting from './woCosting.js';
+import { componentFigures } from './woMaterialCost.js';
+import { absorbedSoFar } from './woOutputCost.js';
 
 /**
  * Estimated vs actual cost of one work order — read-only.
@@ -51,7 +53,7 @@ async function actualMaterial(wo) {
 
 async function actualLabour(wo) {
   const entries = await M('ProductionEntry').find({ workOrder: wo._id, status: 'POSTED' })
-    .select('number date operationSeq machine operator runMinutes downtimeMinutes okQty scrapQty')
+    .select('number date operationSeq machine operator runMinutes downtimeMinutes okQty scrapQty runRate runRateSource runCost outputValue')
     .populate('machine', 'code name hourlyRate workCenter').populate('operator', 'name').sort({ date: 1 }).lean();
   const wcIds = new Set();
   for (const e of entries) if (e.machine?.workCenter) wcIds.add(S(e.machine.workCenter));
@@ -61,19 +63,22 @@ async function actualLabour(wo) {
   const opWc = new Map((wo.operations || []).map((op) => [Number(op.seq), S(op.workCenter)]));
   return entries.map((e) => {
     const hours = r4(Number(e.runMinutes || 0) / 60);
-    const rate = Number(e.machine?.hourlyRate || 0) || wcRate.get(S(e.machine?.workCenter)) || wcRate.get(opWc.get(Number(e.operationSeq))) || 0;
-    const source = e.machine?.hourlyRate ? 'machine' : wcRate.get(S(e.machine?.workCenter)) ? 'work centre' : wcRate.get(opWc.get(Number(e.operationSeq))) ? 'operation work centre' : null;
+    /* Entries posted since the rate was fixed at posting carry it; older ones are rated from today's masters. */
+    const stamped = e.runRate != null;
+    const rate = stamped ? Number(e.runRate) : Number(e.machine?.hourlyRate || 0) || wcRate.get(S(e.machine?.workCenter)) || wcRate.get(opWc.get(Number(e.operationSeq))) || 0;
+    const source = stamped ? (e.runRateSource || null) : e.machine?.hourlyRate ? 'machine' : wcRate.get(S(e.machine?.workCenter)) ? 'work centre' : wcRate.get(opWc.get(Number(e.operationSeq))) ? 'operation work centre' : null;
     return {
+      stamped, outputValue: e.outputValue ?? null,
       entry: e.number, date: e.date, operationSeq: e.operationSeq, machine: e.machine ? `${e.machine.code} — ${e.machine.name}` : null,
       operator: e.operator?.name || null, minutes: Number(e.runMinutes || 0), hours, rate: rate || null, rateSource: source,
-      amount: r2(hours * rate), okQty: e.okQty || 0, scrapQty: e.scrapQty || 0,
+      amount: stamped ? r2(e.runCost) : r2(hours * rate), okQty: e.okQty || 0, scrapQty: e.scrapQty || 0,
     };
   });
 }
 
 export async function actuals(woId) {
   const est = await woCosting.view(woId);
-  const wo = await M('WorkOrder').findById(est.workOrder._id).select('number quantity producedQty operations attachments productionStage').lean();
+  const wo = await M('WorkOrder').findById(est.workOrder._id).select('number quantity producedQty scrapQty operations attachments productionStage status components wastage materialCost operationCost fgValueAbsorbed shortClosedAt').lean();
   const [issued, labourLines] = await Promise.all([actualMaterial(wo), actualLabour(wo)]);
 
   /* Estimated buckets from the sheet. */
@@ -88,13 +93,22 @@ export async function actuals(woId) {
 
   /* Actual buckets. */
   const items = new Set([...issued.keys(), ...est.lines.map((l) => S(l.item))]);
-  const itemRows = await M('Item').find({ _id: { $in: [...items] } }).select('sku name').lean();
+  for (const c of wo.components || []) items.add(S(c.item));
+  const itemRows = await M('Item').find({ _id: { $in: [...items] } }).select('sku name lastPurchaseRate').lean();
   const itemOf = new Map(itemRows.map((i) => [S(i._id), i]));
   const materialLines = [...items].map((id) => {
     const e = est.lines.find((l) => S(l.item) === id);
     const a = issued.get(id) || { qty: 0, value: 0 };
     const estAmount = e?.amount ?? null;
+    /* The work order's own movement counts for this item (summed over duplicate BOM lines). */
+    const comps = (wo.components || []).filter((c) => S(c.item) === id);
+    const sum = (k) => r4(comps.reduce((t, c) => t + componentFigures(c)[k], 0));
+    const wasted = (wo.wastage || []).filter((w) => S(w.item) === id);
     return {
+      issuedQty: sum('issued'), returnedQty: sum('returned'), wastedQty: sum('wasted'), consumedQty: sum('consumed'), remainingQty: sum('remaining'),
+      wastedValue: r2(wasted.reduce((t, w) => t + Number(w.value || 0), 0)),
+      lastPurchaseRate: itemOf.get(id)?.lastPurchaseRate ?? null,
+      components: comps.map((c) => ({ _id: c._id, ...componentFigures(c) })),
       item: id, sku: e?.sku || itemOf.get(id)?.sku || '', name: e?.name || itemOf.get(id)?.name || '', uom: e?.uom || '',
       estQty: e?.qty ?? 0, estRate: e?.rate ?? null, estAmount,
       actualQty: a.qty, actualValue: a.value, actualRate: a.qty ? r2(a.value / a.qty) : null,
@@ -131,8 +145,30 @@ export async function actuals(woId) {
     ...audit.map((a) => ({ at: a.createdAt, by: a.actorName, action: a.action, note: a.message, source: 'audit' })),
   ].sort((a, b) => new Date(b.at) - new Date(a.at));
 
+  /*
+   * Reconciliation: the same money seen from each side. The work order's running cost (written by each posting)
+   * against the ledger, and what output has put into finished-goods stock against that cost. Differences are
+   * shown, never netted away.
+   */
+  const absorbed = await absorbedSoFar(wo);
+  const runningCost = r2(Number(wo.materialCost || 0) + Number(wo.operationCost || 0));
+  const reconciliation = {
+    material: { workOrder: r2(wo.materialCost), ledger: material, difference: r2(Number(wo.materialCost || 0) - material) },
+    labour: { workOrder: r2(wo.operationCost), entries: labour, difference: r2(Number(wo.operationCost || 0) - labour),
+      note: labourLines.some((l) => !l.stamped) ? 'Entries posted before rates were fixed at posting are rated from today\'s machine / work-centre masters here; the work order itself recorded what was sent at the time.' : null },
+    finishedGoods: {
+      cost: runningCost, absorbed, unabsorbed: r2(runningCost - absorbed),
+      perUnit: produced > 0 ? r2(absorbed / produced) : null,
+      note: produced >= qty || wo.shortClosedAt ? null : `${produced} of ${qty} built — the rest of the cost goes into stock with the units still to come.`,
+    },
+    wastage: { qty: r4((wo.wastage || []).reduce((t, w) => t + Number(w.quantity || 0), 0)), value: r2((wo.wastage || []).reduce((t, w) => t + Number(w.value || 0), 0)), entries: (wo.wastage || []).length },
+    valuation: 'FIFO by batch: each issue draws the oldest batch first at that batch\'s own cost (a moving average within the batch). Returns are credited at what the work order was charged.',
+  };
+
   return {
-    workOrder: { ...est.workOrder, producedQty: produced, stage: wo.productionStage },
+    reconciliation,
+    wastage: (wo.wastage || []).map((w) => ({ _id: w._id, item: S(w.item), sku: itemOf.get(S(w.item))?.sku || '', quantity: w.quantity, unitCost: w.unitCost, value: w.value, reason: w.reason, by: w.byName, at: w.at })).sort((a, b) => new Date(b.at) - new Date(a.at)),
+    workOrder: { ...est.workOrder, producedQty: produced, scrapQty: wo.scrapQty || 0, stage: wo.productionStage, status: wo.status, shortClosed: Boolean(wo.shortClosedAt) },
     sheetStatus: est.status,
     estimatedSource: est.final ? 'FINALISED' : 'LIVE',
     buckets: { material: bucket('material'), labour: bucket('labour'), overhead: bucket('overhead'), total: bucket('total') },

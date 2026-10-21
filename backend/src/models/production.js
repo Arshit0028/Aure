@@ -237,9 +237,12 @@ const workOrderSchema = makeSchema({
         item: { type: Schema.Types.ObjectId, ref: "Item" },
         uom: { type: Schema.Types.ObjectId, ref: "Uom" },
         requiredQty: Number,
+        /* issued: everything that ever went out (the audit figure, never reduced) · returned: came back to the store ·
+           wasted: lost on the floor, recorded with a reason (services/woMaterialCost.js) · consumed = issued − returned − wasted. */
         issuedQty: { type: Number, default: 0 },
         consumedQty: { type: Number, default: 0 },
         returnedQty: { type: Number, default: 0 },
+        wastedQty: { type: Number, default: 0 },
         /** Filled by the store's material check — a snapshot, not a live figure. */
         availableQty: { type: Number, default: 0 },
         shortageQty: { type: Number, default: 0 },
@@ -424,6 +427,24 @@ const workOrderSchema = makeSchema({
     materialCost: money(0),
     operationCost: money(0),
     totalCost: money(0),
+    /*
+     * What production postings have put into finished-goods stock so far. Output is valued at the cost not yet
+     * absorbed, shared over the units still to come, so the order's cost goes into stock once and only once.
+     * Unset on work orders posted before it was kept — worked out from their ledger at the next posting.
+     */
+    fgValueAbsorbed: Number,
+    /* Material lost on the floor: a reason each, valued at what the work order was charged for it. */
+    wastage: [{
+      component: { type: Schema.Types.ObjectId },
+      item: { type: Schema.Types.ObjectId, ref: "Item" },
+      quantity: Number,
+      unitCost: Number,
+      value: Number,
+      reason: String,
+      by: { type: Schema.Types.ObjectId, ref: "User" },
+      byName: String,
+      at: Date,
+    }],
     attachments: attachmentRef(),
     remarks: String,
     /*
@@ -556,6 +577,12 @@ const productionEntrySchema = makeSchema({
     okQty: { type: Number, default: 0 },
     scrapQty: { type: Number, default: 0 },
     reworkQty: { type: Number, default: 0 },
+    /* Set at posting, from the masters — never sent by the caller: run time × the machine's (else work centre's) hourly rate,
+       and the value this entry put into finished goods. */
+    runRate: Number,
+    runRateSource: String,
+    runCost: Number,
+    outputValue: Number,
     downtimeMinutes: { type: Number, default: 0 },
     downtimeReason: String,
     runMinutes: { type: Number, default: 0 },
