@@ -1960,3 +1960,211 @@ On the local database, through the real API, with only the shop-floor steps simu
 - **Unit tests:** 173 passed.
 
 **Your steps (after deploying):** on the Product Master either press **Make 147 quotable** and **Production builds 147** on the banner, or Import your NEMR list (or NEMR_Product_Import.xlsx) once more.
+
+## 37. ERP enhancements — sales, BOM, design, holidays, procurement, costing (master prompt)
+
+Audited first, then built on the existing modules and models. Every point below was checked on the local copy of the database:
+- through the API and in the browser at desktop (1366) and phone (390) widths;
+- where something was a bug, against the code before the change (the same requests sent to the old code) to show the difference.
+
+Test records were removed afterwards and number series put back.
+
+### 1. Sales follow-up calendar
+- **Calendar (Sales → Follow-up calendar):**
+  - Month, week and day views; filters for owner, status, priority and type; an overdue view.
+  - Today / this week / overdue counts (India time).
+- **Each follow-up:**
+  - Priority, a reminder (minutes before), next action, completion remarks.
+  - **Reschedule** keeps a history (from, to, why, who).
+  - **Done** needs remarks and records the outcome and next action; **cancel** needs a reason.
+- **Reminders:** sent once each (atomic claim), to the owner's notification bell.
+- **Server-enforced:** a generic edit can no longer mark a follow-up done or change its owner outside the user's scope. The lead's "next follow-up" is recomputed from the open follow-ups.
+- **Old vs new:**
+  - The old server accepted `PATCH {status:"DONE"}` with no remarks.
+  - The old server refused the "quote requested" outcome the screen sent.
+  - Both are fixed.
+
+### 2. Sales order without a customer PO
+- **Punching an order without a PO:**
+  - From a quotation or proforma, the order is saved as a draft marked **Pending documents**, not refused.
+  - The PO and other documents can be uploaded on the order later; versions are kept.
+- **Confirming:**
+  - Confirmation is checked on the server (`GET /sales/orders/:id/confirmation-check`). The order screen lists what is missing and disables Confirm until it is met.
+  - Orders have a "Pending documents" filter and chip.
+- **Company policy (Sales → orders, policy card — admin or sales admin only, audited with a reason):**
+  - "Customer PO (or another commitment document) required to confirm": **on** by default, as before.
+  - "Approval required to confirm": **off** by default — see *Decisions* below.
+  - Environment override for an emergency: `SALES_PO_GATE=off`.
+- **Old vs new:**
+  - Old code: a punch from an accepted quotation was **confirmed with no PO** (SO/2026/00016 in the test). New: held as pending documents.
+  - Old code: a confirmed order could still be edited. New: refused.
+
+### 3. Company holiday calendar
+- **Where it shows:** under the profile card on the main, Sales, HR and My profile dashboards, as a list or a compact calendar. Each user sees company-wide holidays plus their department's.
+- **HR → Holidays:**
+  - List and calendar.
+  - Edit; apply to every plant; departments (checked against the Department master).
+  - Paste a list (≤ 100 rows; duplicates reported as "already there").
+
+### 4. BOM product visibility and statuses
+- **The BOM product picker:**
+  - Lists every eligible product: active, not discontinued or obsolete, and a product or finished good or one that already has a BOM.
+  - Shows each product's BOM status: *not created*, *draft*, *pending approval*, *approved*, *obsolete*.
+  - Locally: 171 eligible — 146 not created, 4 draft, 21 approved.
+  - Previously, products not marked "Production builds" were missing.
+- **New page: Production → BOM status by product.**
+- **Server rules:**
+  - No second open draft for a product (the existing draft is offered instead).
+  - No identical BOM.
+  - A new BOM always starts as a draft.
+  - Concurrent creates are serialised. Old code: two at once → **500**. New: one created, the other told which BOM exists.
+  - Obsolete or cancelled revisions cannot be revised from.
+  - Retired products are refused.
+- **Also fixed:**
+  - "Create work order from BOM" failed with "BOM not found" when the screen sent `bomId`.
+  - BOM revision history returned 500.
+
+### 5. BOM and design usage history (where used)
+- **Engineering history on each work order:** every BOM or drawing it was on, with who, when and why.
+- **Stamped records:** material issues and production entries carry the BOM version and drawing revision they were made under.
+- **Where used** (BOM page, design package page, Production → BOM where used) lists, per version or revision:
+  - every work order on it now or earlier;
+  - customer, lead, quotation, sales order;
+  - production batches;
+  - who attached and approved it;
+  - search across all of these.
+- **Approving a new drawing:**
+  - Moves only work orders that have **not started**.
+  - Started ones keep their drawing and show "newer drawing Rxx approved — not moved".
+  - Production moves them with a reason, which is recorded. Nothing is replaced silently.
+- **Verified:** not-started work order moved, started one kept and flagged, adopt with a reason, history shown.
+
+### 6. Manual PO — supplier-approved items only
+- **Item picker:** with a supplier chosen, shows only that supplier's approved items (grouped and searchable, with last rate and their code). With none approved it says so and links to the supplier's Items tab.
+- **Server-enforced:** every PO line is checked on create, so a request with an unmapped item is refused (`SUPPLIER_NOT_MAPPED`, item list in the details).
+- **Old vs new:**
+  - Old code created a PO for an unmapped item (PO/2026/00041 in the test).
+  - A double submit created two POs (00039 / 00040). It is now locked to one.
+- **Also closed:** approved suppliers can no longer be changed through the generic item edit — only through the supplier mapping step (purchase permission, audited).
+
+### 7. Costing and financial controls
+
+**Defects found and fixed — before and after on the same throwaway work order (10 kg issued at 100; 4 kg returned while new stock sat at 150; 2 units built, 1 scrapped):**
+
+| Check | Before | After |
+|---|---|---|
+| Return of 4 kg credited at | the store's current average (150): work order material 400 for 6 kg used, store value 2,100 (200 that nobody paid for) | what the job was charged (100): material **600**, store **1,900** |
+| Consumed after the return | 10 (returns never reduced it) | **6** (issued − returned − wasted) |
+| Wastage | not recordable | 0.5 kg with a reason, valued at 50; more than the job holds is refused |
+| Labour rate | taken from the request (`costPerHour: 5000` accepted) | refused; rate from the machine / work-centre master (600 per hour, source recorded on the entry) |
+| Finished goods valued into stock | 3,100 against a work order cost of 5,400 (each booking used cost ÷ units so far, labour added after) | **600 + 1,200 = 1,800 = work order cost** |
+| Scrapped unit | posted into **quarantine** at 0 (3 units "to inspect", good units' cost diluted) | posted to the **scrap store**; quarantine holds the 2 good units at 900 |
+| `PATCH` work order `{materialCost:1, producedQty:0}` | saved | refused (409) |
+| `PATCH` a posted material issue or production entry | saved | refused (409) |
+| `PATCH` item `movingAverageCost` / `approvedSuppliers` | saved | refused |
+
+**Other defects found and fixed:**
+
+| Area | Before | After |
+|---|---|---|
+| Product cost sheet (BOM 1200 conveyor, 3 units) | per unit **8,207** — one unit's material divided by 3, run time never costed (it read fields the routing does not have) | per unit **30,007** — material for 3 converted to stock units, set-up once plus run time per unit at the routing / machine / work-centre rate |
+| Applying a cost sheet | any BOM, including drafts, with no audit | approved BOM only; reason required; audited with before/after standard cost and price |
+| Job "Issue available" double click | issued twice: ledger 4 kg out, stock balance only 2 — they disagreed | one issue, the second refused; ledger and balance agree |
+| Store requisition issue | requisition saved after the stock posting; a failure between them left it re-issuable | both in one transaction (a forced failure leaves nothing behind) |
+| Maintenance (MRO) return submitted twice | both posted — 6 returned against 4 issued | one posted, the second refused |
+
+**Added:**
+- **Per material on the work order costing page:** estimate, issued, returned, wasted (with value), consumed, still to issue, actual value and rate, last purchase rate. Each line has a **Record wastage** action (production, store or costing).
+- **Reconciliation:**
+  - Material on the work order against the stock ledger.
+  - Run time on the work order against the production entries.
+  - Cost against what went into finished goods (and what has not).
+  - Final cost per unit; wastage.
+  - All 60 local work orders reconcile (no differences).
+- **Cost close with variances (new collection `wo_cost_closes`):**
+  - Once production is complete or short-closed, variances are listed:
+    - material, labour and machine, overhead;
+    - per material, price and usage separately (they add up to the material variance);
+    - wastage, with the reasons recorded when it was booked;
+    - cost not absorbed into stock.
+  - Each one beyond tolerance needs a reason (more than ₹500 **and** more than 5% of its estimate; `COST_VARIANCE_TOLERANCE_AMOUNT` / `_PCT`).
+  - Submitted by costing, approved or rejected by **someone else** with costing approval.
+  - Approval is refused if the actual cost has moved since submission.
+  - Reopen needs a reason; every step is kept as history and in the audit log.
+  - One live close per work order, enforced by a database index as well.
+  - Verified in the browser: submit without reasons refused, submitter sees no Approve button, store refused, management approves on a phone, reopen.
+
+### Files changed
+- **Backend:**
+  - models `hr`, `production`, `salesCrm`, `woCostSheet`
+  - routes `businessDocuments/poGate`, `hr`, `masters`, `procurement`, `productCatalog`, `production`, `reports`, `sales/v2` (`index`, `followups`, `leads`, `orders`, `proforma`, `quotations`), `woCosting`
+  - services `bomEngineering`, `bomNumbering`, `bomRevision`, `costing`, `engineeringApproval`, `hr`, `mroReturns`, `orderService`, `orderWorkflow`, `productCatalog`, `purchaseOrders`, `salesJobWorkflow`, `storeRequisition`, `supplierItems`, `woCostActuals`, `workOrderDesign`
+  - new: `followUps`, `orderPolicy`, `whereUsed`, `woCostClose`, `woMaterialCost`, `woOutputCost`
+  - `index.js` (reminder timer)
+- **Frontend:**
+  - new components: `BomStatus`, `Calendar`, `CostClosePanel`, `ProfileCard`, `UpcomingHolidays`, `WhereUsed`, `sales/FollowUpDialogs`, `sales/OrderPolicyCard`
+  - new pages: `production/BomCoverage`, `production/WhereUsedPage`, `sales/FollowUpCalendar`
+  - changed pages: Dashboard, My profile, HR holidays, BOM editor / detail / revisions, cost sheet, work order costing, design package, new PO, follow-ups, Lead 360, quotation, sales orders, sales dashboard
+  - styles: `calendar`, `followups`, `myspace`, `where-used`, `design-package`, `costing`, `hr`, `sales`, `product-picker`
+- The complete list is in each ZIP's `CHANGED_FILES.txt`.
+
+### Database changes (no migration to run; nothing deleted or rewritten)
+- **New fields:**
+  - **Work order:** `engineeringHistory`, `designUpdateAvailable`, `fgValueAbsorbed`, `wastage[]`, `components.wastedQty`.
+  - **Material issue / production entry:** BOM and drawing stamp. Production entries also get `runRate`, `runRateSource`, `runCost`, `outputValue`.
+  - **Follow-up:** priority, reminder fields, next action, completion remarks, cancel reason, `rescheduled[]`.
+  - **Holiday:** departments, note.
+  - **Sales company profile:** `orderPolicy`.
+- **New collection:** `wo_cost_closes`.
+- **New indexes** (built automatically at start):
+  - work order `bom`, `designRevision`;
+  - follow-up `{owner, scheduledAt}`, `{status, reminderAt}`;
+  - cost close `{workOrder, version}` unique plus one live close per work order.
+- **Existing records:**
+  - Work orders posted before this change have their finished-goods value read from the ledger at the next posting.
+  - Issue lines without recorded batches are costed from the ledger.
+  - The stored `consumedQty` of old components corrects itself at the next movement; every screen already shows issued − returned − wasted.
+
+### Decisions to confirm (business logic)
+1. **Approval to confirm a sales order is a switch, off by default.**
+   - Your approval policies ("Sales order — standard" 0–5 lakh and "high value") would otherwise send every order for approval.
+   - Turn it on in the order policy card if that is wanted.
+2. **A punched order without a PO now waits as "Pending documents"** (while "PO required" is on) instead of being confirmed. This is the control asked for in point 2.
+3. **Started work orders keep their drawing** when a newer one is approved; production moves them with a reason.
+4. **Creating a BOM marks the product "Production builds".**
+5. **Valuation:**
+   - Issues draw FIFO by batch, each batch at its own cost (a moving average within a batch).
+   - The item field `valuationMethod` (moving average / FIFO / standard) exists in the database but nothing uses it and no screen shows it. Switching methods would revalue stock, so it was not changed.
+6. **What goes into finished-goods stock:**
+   - Material plus run time. Overhead and other cost-sheet heads stay on the costing page and the cost close; they are not put into stock value.
+   - Cost arriving after the last unit is booked (a late issue or return) is not pushed into stock already made. It shows as "not in stock" in the reconciliation and must be explained on the cost close.
+7. **Scrapped finished units** go to the plant's scrap store at no value (their cost stays with the good units). A plant without a scrap store records them on the entry only.
+
+### Limitations
+- **Routing rates:** the routing has one rate per hour (people and machine together), shown under manufacturing; the labour head stays 0 unless a plant splits it out.
+- **Old production entries:**
+  - Entries posted before this change keep the operation cost recorded at the time — zero, since the screens never sent a rate.
+  - The costing page shows the difference against today's masters.
+- **Approved suppliers still added automatically:**
+  - A posted GRN still adds its supplier to the item's approved list (existing behaviour).
+  - The item's "preferred supplier" field still counts as approved.
+- **Job issue refusal message:** names the item by its id (existing wording).
+
+### Tests
+- **Backend unit tests:** 193 passed, including:
+  - new: BOM status (6), follow-ups (5), costing / variances (9);
+  - return valuation, FIFO across batches, replay of returns and wastage, output absorption, variance split.
+- **Local end-to-end scripts:** every check above, with the before/after output kept. They run on throwaway records that are removed afterwards, and number series are restored.
+- **Browser:**
+  - Each feature at desktop and phone width.
+  - Final smoke of 15 screens × 2 widths: no script errors, no failed API calls, no sideways scrolling.
+- **Local test data from this round removed:**
+  - holidays, test BOMs (counter restored), test POs (series restored), follow-ups (series removed);
+  - two test sales orders cancelled through the app, so their quotations are back to Accepted;
+  - the stray job, the test PO document, a test note, the test company-profile record.
+
+**Your steps (after deploying):**
+1. Nothing to migrate.
+2. Optionally set `COST_VARIANCE_TOLERANCE_AMOUNT` / `COST_VARIANCE_TOLERANCE_PCT` on Render.
+3. Check the order policy card on Sales → Orders.
+4. Give machines or work centres an hourly rate, so run time is costed.
