@@ -50,3 +50,25 @@
 /* Work-order BOM controls above the Components table */
 .wob-bar { padding: 10px 16px; border-bottom: 1px solid var(--line, #e2e8f0); background: var(--surface-2, #f8fafc); }
 .wob-head { display: flex; gap: 6px; align-items: flex-start; }
+
+/* Work order cost close and reconciliation (components/CostClosePanel.jsx, pages/production/WoCostingView.jsx). */
+.wcc { display: grid; gap: 10px; min-width: 0; }
+.wcc-state { padding: 8px 10px; border-radius: 8px; background: var(--surface-2, #f8fafc); font-size: 13px; }
+.wcc-table td { vertical-align: top; }
+.wcc-total td { font-weight: 700; }
+.wcc-reason { width: 100%; min-width: 180px; }
+.wcc-reason.is-missing { border-color: var(--rose-700, #be123c); }
+.wcc-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.wcc-actions .input { flex: 1 1 240px; min-width: 0; }
+.wcc-versions summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.wcc-recon { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; }
+.wcc-recon > div { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--border, #e5e7eb); border-radius: 10px; }
+.wcc-recon span { font-size: 12px; color: var(--muted, #64748b); }
+.wcc-recon b { font-size: 16px; }
+.wcc-recon em { font-style: normal; font-size: 12px; }
+.wcc-mat td:first-child { min-width: 200px; }
+.wcc-mat td.num, .wcc-mat th.num { white-space: nowrap; }
+.wcc-wide { grid-column: 1 / -1; min-width: 0; }
+.wcc-mat th, .wcc-mat td { padding-left: 8px; padding-right: 8px; }
+.wcc-only-phone { display: none; }
+@media (max-width: 760px) { .wcc-only-phone { display: inline; } }
