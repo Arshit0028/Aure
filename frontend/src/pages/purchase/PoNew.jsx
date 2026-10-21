@@ -120,8 +120,13 @@ export default function PoNew() {
     return bad;
   }, [picked, groups]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /* Only items approved for the supplier can go on its PO (the server refuses the rest). */
+  const unmappedPr = head.supplier ? lines.filter((l) => !l._manual && !groupOf(l.item)?.approvedSuppliers.includes(head.supplier)) : [];
+  const unmappedManual = head.supplier ? manual.filter((m) => m.item && m.mappedTo !== head.supplier) : [];
   const problems = [
     !head.supplier && "Choose the supplier.",
+    unmappedPr.length > 0 && `${supplier?.name || "This supplier"} is not approved for ${unmappedPr.map((l) => l._label.split(" — ").pop()).join(", ")} — untick ${unmappedPr.length === 1 ? "it" : "them"}, choose a supplier approved for ${unmappedPr.length === 1 ? "it" : "them"}, or approve ${supplier?.name || "the supplier"} for ${unmappedPr.length === 1 ? "it" : "them"} on its page.`,
+    unmappedManual.length > 0 && `${unmappedManual.length} manual line${unmappedManual.length === 1 ? " was" : "s were"} picked for another supplier — pick the item again from the items ${supplier?.name || "this supplier"} is approved for, or remove the line.`,
     !lines.length && "Pick at least one requisition line or add a manual line.",
     lines.some((l) => !(l.rate > 0)) && "Every line needs a rate above zero.",
     lines.some((l) => !(l._qty > 0)) && "Every line needs a quantity above zero.",
@@ -165,7 +170,7 @@ export default function PoNew() {
     } catch (e) {
       setSaveErr(errText(e));
       /* The PR lines may have been ordered by someone else meanwhile: refresh what is open. */
-      if (e?.response?.status === 409) P2P.requisitionLines().then((r) => setGroups(r.data || [])).catch(() => {});
+      if (e?.status === 409) P2P.requisitionLines().then((r) => setGroups(r.data || [])).catch(() => {});
       requestKey.current = newKey();
     } finally { setBusy(false); }
   };
@@ -224,7 +229,7 @@ export default function PoNew() {
                     </label>
                     <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       {g.taxRate == null ? <span className="pc-tag pc-tag--bad">no GST on Item Master</span> : <span className="pc-tag">GST {g.taxRate}%{g.item.hsnSac ? ` · HSN ${g.item.hsnSac}` : ""}</span>}
-                      {!mapped && <span className="pc-tag pc-tag--warn" title="Map the supplier to this item on the supplier's page">not an approved supplier</span>}
+                      {!mapped && <span className="pc-tag pc-tag--bad" title="Only items the supplier is approved for can go on its PO">not approved for {supplier?.name || "this supplier"}</span>}
                     </span>
                   </div>
                   <AnimatePresence initial={false}>
@@ -261,11 +266,15 @@ export default function PoNew() {
             })}
           </Panel>
 
-          <Panel title="Manual lines (no requisition)" actions={<button className="btn btn--sm" onClick={() => setManual((m) => [...m, { key: newKey(), item: null, quantity: "", rate: "", discountPct: "" }])}><Plus size={13} /> Add line</button>}>
-            {!manual.length && <p className="muted" style={{ margin: 0 }}>Only when there is no PR — e.g. an urgent breakdown spare. A manual PO records why.</p>}
+          <Panel title="Manual lines (no requisition)" actions={<button className="btn btn--sm" disabled={!head.supplier} title={head.supplier ? undefined : "Choose the supplier first"} onClick={() => setManual((m) => [...m, { key: newKey(), item: null, quantity: "", rate: "", discountPct: "" }])}><Plus size={13} /> Add line</button>}>
+            {!manual.length && <p className="muted" style={{ margin: 0 }}>{head.supplier ? `Only when there is no PR — e.g. an urgent breakdown spare. A manual PO records why. Lines list only the items ${supplier?.name || "the supplier"} is approved for.` : "Choose the supplier first: a manual line lists only the items that supplier is approved for."}</p>}
             {manual.map((m, i) => (
               <div key={m.key} className="dsk-form-grid" style={{ alignItems: "end", borderTop: i ? "1px solid var(--border, #e5e7eb)" : 0, paddingTop: i ? 8 : 0 }}>
-                <Field label="Item *"><ItemPicker value={m.item} onChange={(it) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, item: it, rate: x.rate || String(it?.lastPurchaseRate || "") } : x)))} invalid={m.item && dupItems.includes(m.item._id)} /></Field>
+                <Field label="Item *" hint={m.item && head.supplier && m.mappedTo !== head.supplier ? `Not approved for ${supplier?.name || "this supplier"} — pick again` : undefined}>
+                  <ItemPicker supplier={supplier ? { _id: supplier._id, name: supplier.name } : null} value={m.item}
+                    onChange={(it) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, item: it, mappedTo: it ? head.supplier : undefined, rate: x.rate || String(it?.mapping?.lastRate || it?.lastPurchaseRate || "") } : x)))}
+                    invalid={Boolean(m.item && (dupItems.includes(m.item._id) || m.mappedTo !== head.supplier))} />
+                </Field>
                 <Field label="Quantity *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={m.quantity} onChange={(e) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, quantity: e.target.value } : x)))} /></Field>
                 <Field label="Rate (₹) *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={m.rate} onChange={(e) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, rate: e.target.value } : x)))} /></Field>
                 <Field label="Discount %"><TextInput type="number" min="0" max="100" step="any" inputMode="decimal" value={m.discountPct} onChange={(e) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, discountPct: e.target.value } : x)))} /></Field>

@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { salesApi } from '../../api/salesApi.js';
 import { StatusChip, compactMoney, money, Skeleton, ErrorNote } from '../../components/sales/primitives.jsx';
+import ProfileCard from '../../components/ProfileCard.jsx';
+import UpcomingHolidays from '../../components/UpcomingHolidays.jsx';
 
 /**
  * Sales dashboard.
@@ -57,6 +59,8 @@ export default function SalesDashboard() {
         </div>
       </header>
 
+      <div className="ms-split">
+      <div className="ms-main">
       {/* ------------------------------ Action queue ------------------------------ */}
       <section className="s-queue">
         <QueueTile
@@ -185,6 +189,10 @@ export default function SalesDashboard() {
             )}
           </div>
         </section>
+      </div>
+      </div>
+      {/* The person's corner: profile, and the coming holidays directly under it. */}
+      <aside className="ms-aside" aria-label="My space"><ProfileCard /><UpcomingHolidays limit={5} /></aside>
       </div>
     </div>
   );

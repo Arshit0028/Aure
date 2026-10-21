@@ -4,6 +4,9 @@ import { api } from "../../api/client.js";
 import { useResource } from "../../api/hooks.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
+import Calendar, { dayKey, viewRange } from "../../components/Calendar.jsx";
+import UpcomingHolidays from "../../components/UpcomingHolidays.jsx";
+import { parseHolidayList } from "./holidayList.js";
 
 /** Attendance, leave, holidays, leave types and self-service. */
 import { unwrap } from "../../api/client.js";
@@ -156,34 +159,201 @@ export function HrLeave() {
   );
 }
 
+const HOL_KINDS = [["NATIONAL", "National"], ["FESTIVAL", "Festival"], ["OPTIONAL", "Optional"]];
+const HOL_TONE = { NATIONAL: "bad", FESTIVAL: "warn", OPTIONAL: "neutral" };
+const groupHolidays = (rows) => {
+  const m = new Map();
+  for (const h of rows || []) {
+    const k = `${h.day}|${h.name}`;
+    const g = m.get(k) || { key: k, day: h.day, name: h.name, kind: h.kind, note: h.note || "", departments: h.departments || [], rows: [] };
+    g.rows.push(h);
+    m.set(k, g);
+  }
+  return [...m.values()];
+};
+const longDay = (day) => new Date(`${day}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", year: "numeric" });
+
 export function HrHolidays() {
   const { can } = useAuth();
   const toast = useToast();
+  const manage = can("hr.update");
   const [year, setYear] = useState(today().slice(0, 4));
-  const { data, reload } = useResource("/hr/holidays", { year });
+  const [view, setView] = useState("list");
+  const [cal, setCal] = useState({ date: new Date(), view: "month" });
+  const { data, loading, reload } = useResource("/hr/holidays", { year });
+  const range = viewRange(cal.date, cal.view);
+  const calTo = new Date(range.to.getTime() - 864e5);
+  const { data: calData, loading: calLoading, reload: reloadCal } = useResource(view === "calendar" ? "/hr/holidays" : null, { from: dayKey(range.from), to: dayKey(calTo) }, { skip: view !== "calendar" });
   const { data: ref } = useResource(can("hr.read") ? "/hr/reference" : null);
-  const [f, setF] = useState({ day: "", name: "", kind: "FESTIVAL", plants: [] });
-  const add = async () => { try { const r = unwrap(await api.post("/hr/holidays", f)); toast.success(`${r.added} added`); setF({ ...f, day: "", name: "" }); reload(); } catch (x) { toast.error(err(x)); } };
-  const remove = async (h) => { if (!window.confirm(`Remove ${h.name} (${h.day}) for ${h.plant?.code}?`)) return; try { await api.delete(`/hr/holidays/${h._id}`); reload(); } catch (x) { toast.error(err(x)); } };
-  const byDay = useMemo(() => { const m = new Map(); for (const h of data || []) { const k = `${h.day}|${h.name}`; m.set(k, [...(m.get(k) || []), h]); } return [...m.entries()]; }, [data]);
-  return (
-    <div className="hr-page">
-      <header className="hr-head"><div><h1>Holidays</h1><p className="hr-muted">Each plant's calendar. Holidays don't count as leave days and show on the attendance register.</p></div>
-        <input className="input" type="number" style={{ width: 100 }} value={year} onChange={(e) => setYear(e.target.value)} /></header>
-      {can("hr.update") && (
-        <div className="hr-card hr-inline">
-          <input className="input" type="date" value={f.day} onChange={(e) => setF({ ...f, day: e.target.value })} />
-          <input className="input" style={{ flex: 1 }} placeholder="Holiday" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
-          <select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="NATIONAL">National</option><option value="FESTIVAL">Festival</option><option value="OPTIONAL">Optional</option></select>
-          <select className="input" value={f.plants[0] || ""} onChange={(e) => setF({ ...f, plants: e.target.value ? [e.target.value] : [] })}><option value="">All plants</option>{ref?.plants?.map((p) => <option key={p._id} value={p._id}>{p.code}</option>)}</select>
-          <button className="btn btn--primary" disabled={!f.day || !f.name} onClick={add}><Plus size={14} /> Add</button>
+  const blank = { day: "", name: "", kind: "FESTIVAL", plants: [], departments: [], note: "" };
+  const [f, setF] = useState(blank);
+  const [edit, setEdit] = useState(null);
+  const [paste, setPaste] = useState(null);
+  const [pasteResult, setPasteResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const groups = useMemo(() => groupHolidays(data), [data]);
+  const calGroups = useMemo(() => groupHolidays(calData), [calData]);
+  const parsed = useMemo(() => (paste == null ? [] : parseHolidayList(paste)), [paste]);
+  const depts = ref?.departments || [];
+  const plants = ref?.plants || [];
+  const refresh = () => { reload(); if (view === "calendar") reloadCal(); };
+  const toggle = (list, id) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  const outcome = (r) => [
+    `${r.added} plant${r.added === 1 ? "" : "s"} added`,
+    r.alreadyHoliday ? `${r.alreadyHoliday} already had a holiday that day` : "",
+    r.notYourPlants ? `${r.notYourPlants} not in your plants` : "",
+  ].filter(Boolean).join(" · ");
+
+  const add = async () => {
+    setBusy(true);
+    try { const r = unwrap(await api.post("/hr/holidays", f)); toast.success(outcome(r)); setF({ ...blank, kind: f.kind, plants: f.plants, departments: f.departments }); refresh(); }
+    catch (x) { toast.error(err(x)); } finally { setBusy(false); }
+  };
+  const startEdit = (g) => setEdit({ key: g.key, id: g.rows[0]._id, day: g.day, name: g.name, kind: g.kind, note: g.note || "", departments: (g.departments || []).map((d) => String(d._id || d)), plants: g.rows.length });
+  const saveEdit = async () => {
+    setBusy(true);
+    try {
+      const r = unwrap(await api.patch(`/hr/holidays/${edit.id}`, { day: edit.day, name: edit.name, kind: edit.kind, note: edit.note, departments: edit.departments, everyPlant: true }));
+      toast.success(`Saved for ${r.updated} plant${r.updated === 1 ? "" : "s"}`); setEdit(null); refresh();
+    } catch (x) { toast.error(err(x)); } finally { setBusy(false); }
+  };
+  const removeOne = async (h) => { if (!window.confirm(`Remove ${h.name} (${h.day}) for ${h.plant?.code}?`)) return; try { await api.delete(`/hr/holidays/${h._id}`); refresh(); } catch (x) { toast.error(err(x)); } };
+  const removeAll = async (g) => {
+    if (!window.confirm(`Remove ${g.name} (${g.day}) from ${g.rows.length === 1 ? g.rows[0].plant?.code : `all ${g.rows.length} plants`}?`)) return;
+    try { const r = unwrap(await api.delete(`/hr/holidays/${g.rows[0]._id}`, { params: { everyPlant: "1" } })); toast.success(`Removed from ${r.removed} plant${r.removed === 1 ? "" : "s"}`); setEdit(null); refresh(); } catch (x) { toast.error(err(x)); }
+  };
+  const addList = async () => {
+    const rows = parsed.filter((r) => r.ok).map(({ day, name, kind }) => ({ day, name, kind }));
+    if (!rows.length) return;
+    setBusy(true);
+    try {
+      const r = unwrap(await api.post("/hr/holidays/bulk", { rows, plants: f.plants, departments: f.departments }));
+      setPasteResult(r);
+      toast.success(`${r.added} added${r.already ? ` · ${r.already} already on the calendar` : ""}${r.errors ? ` · ${r.errors} not added` : ""}`);
+      refresh();
+    } catch (x) { toast.error(err(x)); } finally { setBusy(false); }
+  };
+  const scope = (g) => (g.departments || []).map((d) => d.name || d.code).filter(Boolean).join(", ");
+
+  const editor = () => (
+    <div className="hr-hol-edit">
+      <input className="input" type="date" value={edit.day} onChange={(e) => setEdit({ ...edit, day: e.target.value })} aria-label="Date" />
+      <input className="input" style={{ flex: 1, minWidth: 160 }} value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} aria-label="Holiday" />
+      <select className="input" value={edit.kind} onChange={(e) => setEdit({ ...edit, kind: e.target.value })} aria-label="Type">{HOL_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+      <input className="input" style={{ flex: 1, minWidth: 160 }} placeholder="Note (optional)" value={edit.note} maxLength={200} onChange={(e) => setEdit({ ...edit, note: e.target.value })} aria-label="Note" />
+      {depts.length > 0 && (
+        <div className="hr-hol-depts" role="group" aria-label="Departments">
+          <span className="hr-small hr-muted">Departments:</span>
+          <button type="button" className={`hr-hol-dept${edit.departments.length ? "" : " is-on"}`} onClick={() => setEdit({ ...edit, departments: [] })}>All</button>
+          {depts.map((d) => <button key={d._id} type="button" className={`hr-hol-dept${edit.departments.includes(String(d._id)) ? " is-on" : ""}`} onClick={() => setEdit({ ...edit, departments: toggle(edit.departments, String(d._id)) })}>{d.name}</button>)}
         </div>
       )}
-      <div className="hr-card">{!byDay.length ? <p className="hr-empty">No holidays for {year}.</p> : (
-        <table className="hr-table"><thead><tr><th>Date</th><th>Holiday</th><th>Type</th><th>Plants</th></tr></thead>
-          <tbody>{byDay.map(([k, hs]) => <tr key={k}><td>{new Date(`${hs[0].day}T00:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short" })}</td><td>{hs[0].name}</td><td className="hr-small">{hs[0].kind.toLowerCase()}</td>
-            <td>{hs.map((h) => <span key={h._id} className="hr-chip">{h.plant?.code}{can("hr.update") && <button aria-label={`Remove for ${h.plant?.code}`} onClick={() => remove(h)}><Trash2 size={11} /></button>}</span>)}</td></tr>)}</tbody></table>
-      )}</div>
+      <div className="hr-actions">
+        <button className="btn btn--primary btn--sm" disabled={busy || !edit.day || !edit.name.trim()} onClick={saveEdit}><Save size={13} /> Save{edit.plants > 1 ? ` for ${edit.plants} plants` : ""}</button>
+        <button className="btn btn--sm" onClick={() => setEdit(null)}>Cancel</button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="hr-page">
+      <header className="hr-head"><div><h1>Holidays</h1><p className="hr-muted">The company holiday master. Every dashboard's "Upcoming holidays" reads from here; holidays don't count as leave days and show on the attendance register.</p></div>
+        <div className="hr-actions">
+          <div className="cal__views" role="tablist" aria-label="Show as">
+            {[["list", "List"], ["calendar", "Calendar"]].map(([v, l]) => <button key={v} type="button" role="tab" aria-selected={view === v} className={`cal__view${view === v ? " is-on" : ""}`} onClick={() => setView(v)}>{l}</button>)}
+          </div>
+          {view === "list" && <input className="input" type="number" style={{ width: 100 }} value={year} onChange={(e) => setYear(e.target.value)} aria-label="Year" />}
+          {manage && paste == null && <button className="btn" onClick={() => { setPaste(""); setPasteResult(null); }}>Paste a list</button>}
+        </div>
+      </header>
+
+      {manage && (
+        <div className="hr-card hr-hol-form">
+          <div className="hr-inline">
+            <input className="input" type="date" value={f.day} onChange={(e) => setF({ ...f, day: e.target.value })} aria-label="Date" />
+            <input className="input" style={{ flex: 1, minWidth: 160 }} placeholder="Holiday" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} aria-label="Holiday" />
+            <select className="input" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })} aria-label="Type">{HOL_KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+            <input className="input" style={{ flex: 1, minWidth: 140 }} placeholder="Note (optional)" maxLength={200} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} aria-label="Note" />
+            <button className="btn btn--primary" disabled={busy || !f.day || !f.name.trim()} onClick={add}><Plus size={14} /> Add</button>
+          </div>
+          <div className="hr-hol-depts" role="group" aria-label="Plants">
+            <span className="hr-small hr-muted">Plants:</span>
+            <button type="button" className={`hr-hol-dept${f.plants.length ? "" : " is-on"}`} onClick={() => setF({ ...f, plants: [] })}>{ref?.allPlants === false ? "All my plants" : "All plants"}</button>
+            {plants.map((p) => <button key={p._id} type="button" className={`hr-hol-dept${f.plants.includes(String(p._id)) ? " is-on" : ""}`} onClick={() => setF({ ...f, plants: toggle(f.plants, String(p._id)) })}>{p.code}</button>)}
+          </div>
+          {depts.length > 0 && (
+            <div className="hr-hol-depts" role="group" aria-label="Departments">
+              <span className="hr-small hr-muted">Departments:</span>
+              <button type="button" className={`hr-hol-dept${f.departments.length ? "" : " is-on"}`} onClick={() => setF({ ...f, departments: [] })}>All</button>
+              {depts.map((d) => <button key={d._id} type="button" className={`hr-hol-dept${f.departments.includes(String(d._id)) ? " is-on" : ""}`} onClick={() => setF({ ...f, departments: toggle(f.departments, String(d._id)) })}>{d.name}</button>)}
+            </div>
+          )}
+        </div>
+      )}
+
+      {manage && paste != null && (
+        <div className="hr-card">
+          <h2>Paste the year's holiday list</h2>
+          <p className="hr-small hr-muted">One holiday a line — date, holiday, type — copied from the holiday circular or a spreadsheet. Dates like 26-01-2026, 26/01/2026, 2026-01-26 or 26 Jan 2026. Type is National, Festival or Optional (Festival if left out). They go to the plants and departments chosen above. A day that is already a holiday is reported, not added twice.</p>
+          <textarea className="input hr-hol-paste" rows={6} value={paste} onChange={(e) => { setPaste(e.target.value); setPasteResult(null); }} placeholder={"26-01-2026\tRepublic Day\tNational\n15-08-2026\tIndependence Day\tNational"} aria-label="Holiday list" />
+          {parsed.length > 0 && (
+            <div className="hr-table-wrap" style={{ maxHeight: 280 }}>
+              <table className="hr-table"><thead><tr><th>#</th><th>Date</th><th>Holiday</th><th>Type</th><th /></tr></thead>
+                <tbody>{parsed.map((r) => {
+                  const res = pasteResult?.rows?.find((x) => x.day === r.day && x.name === r.name);
+                  return (
+                    <tr key={r.line} className={r.ok ? "" : "hr-hol-bad"}>
+                      <td className="hr-small">{r.line}</td>
+                      <td>{r.day ? longDay(r.day) : <span className="hr-warn-text">date not read</span>}</td>
+                      <td>{r.name || <span className="hr-warn-text">no name</span>}</td>
+                      <td className="hr-small">{r.kind.toLowerCase()}</td>
+                      <td className="hr-small">{res ? (res.status === "ADDED" ? "added" : res.status === "ALREADY" ? "already a holiday" : res.message || "not added") : r.ok ? "" : r.raw}</td>
+                    </tr>
+                  );
+                })}</tbody></table>
+            </div>
+          )}
+          <div className="hr-actions" style={{ marginTop: 10 }}>
+            <button className="btn btn--primary" disabled={busy || Boolean(pasteResult) || !parsed.some((r) => r.ok)} onClick={addList}><Plus size={14} /> Add {parsed.filter((r) => r.ok).length} holiday{parsed.filter((r) => r.ok).length === 1 ? "" : "s"}</button>
+            <button className="btn" onClick={() => { setPaste(null); setPasteResult(null); }}>Close</button>
+            {parsed.some((r) => !r.ok) && <span className="hr-small hr-warn-text">{parsed.filter((r) => !r.ok).length} line(s) could not be read and will be left out.</span>}
+          </div>
+        </div>
+      )}
+
+      {view === "calendar" ? (
+        <div className="hr-card">
+          <Calendar
+            date={cal.date}
+            view={cal.view}
+            onNavigate={(date, v) => setCal({ date, view: v })}
+            loading={calLoading}
+            events={calGroups.map((g) => ({ id: g.key, start: g.day, allDay: true, title: g.name, meta: [HOL_KINDS.find(([v]) => v === g.kind)?.[1], g.rows.map((h) => h.plant?.code).filter(Boolean).join(", "), scope(g), g.note].filter(Boolean).join(" · "), tone: HOL_TONE[g.kind] || "info", g }))}
+            onEvent={(e) => { if (manage) startEdit(e.g); }}
+            onSlot={manage ? (d) => { setF({ ...f, day: dayKey(d) }); window.scrollTo({ top: 0, behavior: "smooth" }); } : undefined}
+          />
+          {edit && <div style={{ marginTop: 12 }}>{editor()}</div>}
+          {manage && !edit && <p className="hr-small hr-muted" style={{ marginTop: 8 }}>Click a holiday to edit it, or an empty day to add one on that date.</p>}
+        </div>
+      ) : (
+        <div className="hr-card">{loading && !data ? <div className="hr-skel" /> : !groups.length ? (
+          <p className="hr-empty">{manage ? `No holidays for ${year} yet. Add them above one at a time, or paste the year's list.` : `HR has not published the ${year} holiday list yet.`}</p>
+        ) : (
+          <div className="hr-table-wrap"><table className="hr-table hr-hol-table"><thead><tr><th>Date</th><th>Holiday</th><th>Type</th><th>Plants</th><th>Departments</th>{manage && <th />}</tr></thead>
+            <tbody>{groups.map((g) => edit?.key === g.key ? (
+              <tr key={g.key}><td colSpan={manage ? 6 : 5}>{editor()}</td></tr>
+            ) : (
+              <tr key={g.key}>
+                <td className="hr-nowrap">{longDay(g.day)}</td>
+                <td>{g.name}{g.note && <div className="hr-small hr-muted">{g.note}</div>}</td>
+                <td><span className={`ms-kind ms-kind--${g.kind.toLowerCase()}`}>{HOL_KINDS.find(([v]) => v === g.kind)?.[1] || g.kind}</span></td>
+                <td>{g.rows.map((h) => <span key={h._id} className="hr-chip">{h.plant?.code}{manage && g.rows.length > 1 && <button aria-label={`Remove for ${h.plant?.code}`} onClick={() => removeOne(h)}><Trash2 size={11} /></button>}</span>)}</td>
+                <td className="hr-small">{scope(g) || "All"}</td>
+                {manage && <td className="hr-row-actions"><button className="btn btn--sm" onClick={() => startEdit(g)}>Edit</button><button className="btn btn--sm" aria-label={`Remove ${g.name}`} onClick={() => removeAll(g)}><Trash2 size={13} /></button></td>}
+              </tr>
+            ))}</tbody></table></div>
+        )}</div>
+      )}
     </div>
   );
 }
@@ -219,12 +389,14 @@ export function HrMe() {
   const { data: types } = useResource("/hr/leave-types");
   const toast = useToast();
   if (!data) return <div className="hr-page"><div className="hr-skel" /></div>;
-  if (!data.employee) return <div className="hr-page"><h1>My space</h1><p className="hr-muted">Your login is not linked to an employee record yet. Ask HR to link it.</p></div>;
+  if (!data.employee) return <div className="hr-page"><h1>My space</h1><p className="hr-muted">Your login is not linked to an employee record yet. Ask HR to link it.</p><div className="ms-solo"><UpcomingHolidays limit={6} /></div></div>;
   const e = data.employee;
   const cancel = async (l) => { try { await api.post(`/hr/me/leave/${l._id}/cancel`, { reason: "Cancelled by employee" }); toast.success("Cancelled"); reload(); } catch (x) { toast.error(err(x)); } };
   return (
     <div className="hr-page">
       <header className="hr-head"><div><h1>{e.name}</h1><p className="hr-muted"><span className="hr-mono">{e.code}</span> · {e.designation || "—"} · {e.department?.name || "—"} · {e.plant?.code}{e.reportingManager ? ` · reports to ${e.reportingManager.name}` : ""}</p></div></header>
+      {/* The coming holidays, directly under the person's details. */}
+      <UpcomingHolidays limit={6} />
       <div className="hr-grid hr-grid--stats">{data.balances.map((b) => <div key={b.type._id} className="hr-stat"><div className="hr-stat__label">{b.type.name}</div><div className="hr-stat__value">{b.type.paid ? b.available : b.used}</div><div className="hr-stat__hint">{b.type.paid ? `available of ${b.entitled + b.adjusted}` : "days taken"}{b.pending ? ` · ${b.pending} pending` : ""}</div></div>)}</div>
       <h2 className="hr-h2">Apply for leave</h2>
       <LeaveForm self types={types || []} employees={[]} onDone={reload} />

@@ -13,6 +13,8 @@
 .hr-user { padding: 4px 10px; font-size: 13px; } .hr-user small { display: block; opacity: .65; font-size: 11px; }
 .hr-main { min-width: 0; }
 .hr-page { padding: 22px 26px 40px; display: grid; gap: 16px; }
+/* Grid children may shrink: a wide table scrolls inside its card instead of widening the page. */
+.hr-page > * { min-width: 0; }
 .hr-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .hr-head h1 { margin: 0; font-size: 24px; display: flex; gap: 10px; align-items: center; }
 .hr-actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -101,3 +103,24 @@
 .hr-slip__grid dt { color: #64748b; font-size: 13px; }
 .hr-slip__grid dd { margin: 0; }
 .hr-slip__big { font-size: 18px; font-weight: 700; letter-spacing: .05em; }
+
+/* Holidays (HrHolidays) */
+.hr-hol-form { display: grid; gap: 10px; }
+.hr-hol-depts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.hr-hol-dept { border: 1px solid var(--line, #e5e7eb); background: var(--surface, #fff); color: var(--text-2, #64748b); border-radius: 99px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.hr-hol-dept.is-on { background: var(--color-iris-50, #eef0ff); border-color: var(--color-iris-200, #c7c2f5); color: var(--color-iris-700, #3b2fb0); font-weight: 600; }
+.hr-hol-dept:focus-visible { outline: 2px solid var(--color-iris-500, #5140d4); outline-offset: 1px; }
+.hr-hol-edit { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0; }
+.hr-hol-edit .hr-hol-depts { flex-basis: 100%; }
+.hr-hol-paste { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; margin-bottom: 10px; }
+.hr-hol-bad td { background: var(--color-amber-50, #fffbeb); }
+.hr-nowrap { white-space: nowrap; }
+@media (max-width: 640px) {
+  .hr-hol-table th:nth-child(5), .hr-hol-table td:nth-child(5) { display: none; }
+}
+.hr-hol-form .hr-inline > .input, .hr-hol-edit > .input { width: auto; flex: 1 1 160px; min-width: 0; }
+.hr-hol-form .hr-inline > input[type="date"], .hr-hol-edit > input[type="date"] { flex: 0 0 160px; }
+.hr-hol-form .hr-inline > select.input, .hr-hol-edit > select.input { flex: 0 0 130px; }
+@media (max-width: 640px) {
+  .hr-hol-form .hr-inline > .input, .hr-hol-edit > .input, .hr-hol-form .hr-inline > input[type="date"], .hr-hol-edit > input[type="date"], .hr-hol-form .hr-inline > select.input, .hr-hol-edit > select.input { flex: 1 1 100%; }
+}

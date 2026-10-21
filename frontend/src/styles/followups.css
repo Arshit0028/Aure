@@ -1,0 +1,52 @@
+/*
+ * Follow-up calendar (pages/sales/FollowUpCalendar.jsx) and the shared follow-up dialogs.
+ * Design tokens only, so the dark theme carries over.
+ */
+.fu-page { display: flex; flex-direction: column; gap: 14px; }
+.fu-summary { display: flex; flex-wrap: wrap; gap: 8px; }
+.fu-stat { border: 1px solid var(--line); background: var(--surface); color: var(--text-2); border-radius: 10px; padding: 8px 14px; font: inherit; font-size: 13px; cursor: pointer; display: inline-flex; gap: 6px; align-items: baseline; }
+.fu-stat b { font-size: 18px; color: var(--text-1); font-variant-numeric: tabular-nums; }
+.fu-stat--bad b { color: var(--color-rose-600); }
+.fu-stat--warn b { color: var(--color-amber-600); }
+.fu-stat.is-on { border-color: var(--color-rose-200); background: var(--color-rose-50); }
+.fu-stat:disabled { opacity: .6; cursor: default; }
+.fu-stat:focus-visible { outline: 2px solid var(--color-iris-500); outline-offset: 1px; }
+.fu-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.fu-filters .s-input { flex: 1 1 220px; min-width: 0; }
+.fu-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--text-2); }
+.fu-legend span { display: inline-flex; align-items: center; gap: 5px; }
+
+/* Detail panel */
+.fu-panel { position: fixed; top: 72px; right: 16px; bottom: 16px; width: min(400px, calc(100vw - 32px)); z-index: 55; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 18px 50px rgb(15 23 42 / .18); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+.fu-panel__head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.fu-panel__head h2 { margin: 2px 0 0; font-size: 16px; }
+.fu-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.fu-tag { font-size: 11.5px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); }
+.fu-tag--bad { background: var(--color-rose-50); border-color: var(--color-rose-200); color: var(--color-rose-600); }
+.fu-tag--warn { background: var(--color-amber-50); border-color: var(--color-amber-200); color: var(--color-amber-600); }
+.fu-tag--good { background: var(--color-emer-50); border-color: var(--color-emer-200); color: var(--color-emer-600); }
+.fu-tag--info { background: var(--color-iris-50); border-color: var(--color-iris-200); color: var(--color-iris-700); }
+.fu-tag--done { text-decoration: line-through; }
+.fu-facts { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 10px; margin: 0; font-size: 13px; }
+.fu-facts dt { color: var(--text-2); font-size: 12px; padding-top: 1px; }
+.fu-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.fu-facts dd svg { vertical-align: -2px; }
+.fu-pre { white-space: pre-wrap; }
+.fu-history h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-2); margin: 0 0 6px; }
+.fu-history ul { margin: 0; padding-left: 16px; font-size: 12.5px; color: var(--text-2); display: grid; gap: 4px; }
+.fu-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--line); }
+
+/* Lead search in the schedule dialog */
+.fu-lead { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 13.5px; }
+.fu-leadsearch ul { list-style: none; margin: 4px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 6px; max-height: 190px; overflow-y: auto; }
+.fu-leadsearch li button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; font: inherit; font-size: 13px; cursor: pointer; color: inherit; }
+.fu-leadsearch li button:hover, .fu-leadsearch li button:focus-visible { background: var(--surface-2); }
+.fu-leadsearch li + li { border-top: 1px solid var(--line); }
+
+/* Follow-up list */
+.fu-prio { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--color-amber-50); color: var(--color-amber-600); border: 1px solid var(--color-amber-200); margin-left: 6px; white-space: nowrap; }
+
+@media (max-width: 640px) {
+  .fu-panel { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 78vh; }
+  .s-modal .s-field__row { grid-template-columns: minmax(0, 1fr); }
+}

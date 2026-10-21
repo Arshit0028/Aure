@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { recordAudit } from './audit.js';
-import { badRequest, notFound } from '../utils/errors.js';
+import { AppError, badRequest, notFound } from '../utils/errors.js';
 
 /**
  * Which suppliers may supply which items (Item.approvedSuppliers).
@@ -49,18 +49,71 @@ export async function eligibleSuppliers(itemIds) {
   })).sort((a, b) => b.coversCount - a.coversCount || (b.rating || 0) - (a.rating || 0) || String(a.name).localeCompare(String(b.name)));
 }
 
-/** Throws naming each (item, supplier) pair that is not mapped. */
+/**
+ * Throws naming each (item, supplier) pair that is not mapped — code SUPPLIER_NOT_MAPPED,
+ * details.items listing them, so a screen can mark the lines.
+ */
 export async function assertMapped(pairs) {
   const map = await mappingFor(pairs.map((p) => p.item));
   const bad = pairs.filter((p) => !map.get(S(p.item))?.suppliers.has(S(p.supplier)));
   if (bad.length) {
     const sup = await M('Supplier').find({ _id: { $in: [...new Set(bad.map((b) => S(b.supplier)))] } }).select('name').lean();
     const nameOf = new Map(sup.map((x) => [S(x._id), x.name]));
-    throw badRequest(
-      `Not an approved supplier for: ${bad.slice(0, 6).map((b) => `${map.get(S(b.item))?.sku || 'item'} (${nameOf.get(S(b.supplier)) || 'supplier'})`).join(', ')}${bad.length > 6 ? ' …' : ''}. Map the supplier to the item on the Item Master or the supplier's page first.`,
-      { code: 'SUPPLIER_NOT_MAPPED' },
+    const sku = (b) => map.get(S(b.item))?.sku || 'an item not on the Item Master';
+    const list = (xs) => `${xs.slice(0, 6).join(', ')}${xs.length > 6 ? ` and ${xs.length - 6} more` : ''}`;
+    const one = sup.length === 1 ? sup[0].name : null;
+    throw new AppError(
+      one
+        ? `${one} is not an approved supplier for ${list(bad.map(sku))}. Only items mapped to ${one} can be ordered from it — map them on the supplier's page (Purchase › Suppliers › ${one} › Items), or order them from a supplier that is approved for them.`
+        : `Not an approved supplier for: ${list(bad.map((b) => `${sku(b)} (${nameOf.get(S(b.supplier)) || 'supplier'})`))}. Map the supplier to the item on the supplier's page first.`,
+      400, 'SUPPLIER_NOT_MAPPED',
+      { items: bad.map((b) => ({ item: S(b.item), sku: map.get(S(b.item))?.sku || null, supplier: S(b.supplier) })) },
     );
   }
+}
+
+/**
+ * The Item Master items a supplier may be ordered for — what a manual PO line can pick once the
+ * supplier is chosen. Active stock items (not Product Master products) mapped to the supplier
+ * (approvedSuppliers, or preferredSupplier), searchable and paged, with the group counts for the
+ * chips and the mapping's last rate and supplier code.
+ */
+export async function orderableItems(supplier, { q, materialGroup, page = 1, limit = 30 } = {}) {
+  if (!mongoose.isValidObjectId(S(supplier))) throw badRequest('Choose the supplier.');
+  const sup = await M('Supplier').findById(supplier).select('code name isActive').lean();
+  if (!sup) throw notFound('Supplier not found.');
+  const sid = new mongoose.Types.ObjectId(S(supplier));
+  const base = { isActive: { $ne: false }, isProduct: { $ne: true }, $or: [{ 'approvedSuppliers.supplier': sid }, { preferredSupplier: sid }] };
+  const filter = { ...base };
+  const text = String(q || '').trim().slice(0, 60);
+  if (text) {
+    const rx = new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    filter.$and = [{ $or: [{ sku: rx }, { name: rx }] }];
+  }
+  if (materialGroup === 'none') filter.materialGroup = null;
+  else if (mongoose.isValidObjectId(S(materialGroup))) filter.materialGroup = new mongoose.Types.ObjectId(S(materialGroup));
+  const size = Math.min(Math.max(Number(limit) || 30, 1), 100);
+  const pg = Math.max(Number(page) || 1, 1);
+  const [total, rows, byGroup] = await Promise.all([
+    M('Item').countDocuments(filter),
+    M('Item').find(filter).sort({ sku: 1 }).skip((pg - 1) * size).limit(size)
+      .select('sku name type uom materialGroup movingAverageCost hsnSac approvedSuppliers preferredSupplier')
+      .populate('uom', 'code name').populate('materialGroup', 'code name').lean(),
+    M('Item').aggregate([{ $match: base }, { $group: { _id: '$materialGroup', count: { $sum: 1 } } }]),
+  ]);
+  const groupDocs = await M('MaterialGroup').find({ _id: { $in: byGroup.map((g) => g._id).filter(Boolean) } }).select('code name').lean();
+  const gOf = new Map(groupDocs.map((g) => [S(g._id), g]));
+  const groups = byGroup.filter((g) => g._id && gOf.has(S(g._id)))
+    .map((g) => ({ _id: g._id, code: gOf.get(S(g._id)).code, name: gOf.get(S(g._id)).name, count: g.count }))
+    .sort((a, b) => String(a.code).localeCompare(String(b.code)));
+  const data = rows.map(({ approvedSuppliers, preferredSupplier, ...i }) => {
+    const a = (approvedSuppliers || []).find((x) => S(x.supplier) === S(sid));
+    return { ...i, mapping: { lastRate: a?.lastRate ?? null, supplierItemCode: a?.supplierItemCode || null, leadTimeDays: a?.leadTimeDays ?? null, isPreferred: Boolean(a?.isPreferred) || S(preferredSupplier) === S(sid) } };
+  });
+  return {
+    data,
+    meta: { total, page: pg, limit: size, groups, approvedItems: byGroup.reduce((t, g) => t + g.count, 0), supplier: { _id: sup._id, code: sup.code, name: sup.name } },
+  };
 }
 
 export async function mapSupplier({ item, supplier, supplierItemCode, leadTimeDays, isPreferred, actor }) {
@@ -123,4 +176,4 @@ export async function recordPurchase({ item, supplier, rate, date = new Date() }
   }
 }
 
-export default { mappingFor, eligibleSuppliers, assertMapped, mapSupplier, unmapSupplier, supplierItemsOf, recordPurchase };
+export default { mappingFor, eligibleSuppliers, assertMapped, orderableItems, mapSupplier, unmapSupplier, supplierItemsOf, recordPurchase };

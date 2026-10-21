@@ -192,9 +192,7 @@ export const PRODUCTION_STAGES = [
   "CANCELLED",
 ];
 
-export const WorkOrder = model(
-  "WorkOrder",
-  makeSchema({
+const workOrderSchema = makeSchema({
     number: { type: String, unique: true, required: true },
     item: {
       type: Schema.Types.ObjectId,
@@ -239,9 +237,12 @@ export const WorkOrder = model(
         item: { type: Schema.Types.ObjectId, ref: "Item" },
         uom: { type: Schema.Types.ObjectId, ref: "Uom" },
         requiredQty: Number,
+        /* issued: everything that ever went out (the audit figure, never reduced) · returned: came back to the store ·
+           wasted: lost on the floor, recorded with a reason (services/woMaterialCost.js) · consumed = issued − returned − wasted. */
         issuedQty: { type: Number, default: 0 },
         consumedQty: { type: Number, default: 0 },
         returnedQty: { type: Number, default: 0 },
+        wastedQty: { type: Number, default: 0 },
         /** Filled by the store's material check — a snapshot, not a live figure. */
         availableQty: { type: Number, default: 0 },
         shortageQty: { type: Number, default: 0 },
@@ -426,17 +427,102 @@ export const WorkOrder = model(
     materialCost: money(0),
     operationCost: money(0),
     totalCost: money(0),
+    /*
+     * What production postings have put into finished-goods stock so far. Output is valued at the cost not yet
+     * absorbed, shared over the units still to come, so the order's cost goes into stock once and only once.
+     * Unset on work orders posted before it was kept — worked out from their ledger at the next posting.
+     */
+    fgValueAbsorbed: Number,
+    /* Material lost on the floor: a reason each, valued at what the work order was charged for it. */
+    wastage: [{
+      component: { type: Schema.Types.ObjectId },
+      item: { type: Schema.Types.ObjectId, ref: "Item" },
+      quantity: Number,
+      unitCost: Number,
+      value: Number,
+      reason: String,
+      by: { type: Schema.Types.ObjectId, ref: "User" },
+      byName: String,
+      at: Date,
+    }],
     attachments: attachmentRef(),
     remarks: String,
-  }),
-);
+    /*
+     * The BOM versions and drawing revisions this work order has been on, in order — written
+     * by the save hook below and by services/engineeringApproval.js. A work order that moved
+     * from v1 to v2 is still found under v1 ("where used"), with when and why it moved.
+     */
+    engineeringHistory: [{
+      _id: false,
+      kind: { type: String, enum: ["BOM", "DESIGN"] },
+      ref: { type: Schema.Types.ObjectId },
+      label: String,
+      at: Date,
+      by: { type: Schema.Types.ObjectId, ref: "User" },
+      reason: String,
+    }],
+    /* A newer drawing was approved while this order was already in production: it stays on its
+       own revision until someone moves it on purpose (services/engineeringApproval.js). */
+    designUpdateAvailable: {
+      revision: { type: Schema.Types.ObjectId, ref: "DesignRevision" },
+      revisionNo: String,
+      at: Date,
+    },
+  });
+
+/*
+ * Every change of BOM or drawing is kept on the work order, whichever path made it. Appended
+ * with $push after the save (in the same session), never by rewriting the array — many paths
+ * load a work order with a few fields selected, and setting the array there would replace the
+ * history with one entry.
+ */
+workOrderSchema.pre("save", function noteEngineering() {
+  const by = this.updatedBy || this.createdBy;
+  const entries = [];
+  if (this.bom && (this.isNew || this.isModified("bom") || this.isModified("bomVersion"))) {
+    entries.push({ kind: "BOM", ref: this.bom, label: this.bomVersion != null ? `v${this.bomVersion}` : undefined, at: new Date(), by });
+  }
+  if (this.designRevision && (this.isNew || this.isModified("designRevision"))) {
+    entries.push({ kind: "DESIGN", ref: this.designRevision, label: this.designRevisionNo || undefined, at: new Date(), by });
+  }
+  this.$locals.engineering = entries;
+});
+workOrderSchema.post("save", async function recordEngineering(doc) {
+  const entries = doc.$locals?.engineering || [];
+  if (!entries.length) return;
+  doc.$locals.engineering = [];
+  const session = doc.$session?.() || null;
+  await doc.constructor.updateOne({ _id: doc._id }, { $push: { engineeringHistory: { $each: entries } } }, { session, skipPlantScope: true });
+});
+
+export const WorkOrder = model("WorkOrder", workOrderSchema);
 
 WorkOrder.schema.index({ productionStage: 1, priority: -1, requiredBy: 1 });
 WorkOrder.schema.index({ salesOrder: 1, salesOrderLine: 1 });
+/* "Where used": work orders by the BOM / drawing they are on. */
+WorkOrder.schema.index({ bom: 1 });
+WorkOrder.schema.index({ designRevision: 1 });
 
-export const MaterialIssue = model(
-  "MaterialIssue",
-  makeSchema({
+/* A posting records the BOM version and drawing its work order was on at that moment. */
+async function stampRevision() {
+  if (!this.isNew || !this.workOrder || this.bomVersion != null) return;
+  const wo = await mongoose.model("WorkOrder").findById(this.workOrder)
+    .select("bom bomVersion designRevision designRevisionNo").setOptions({ skipPlantScope: true }).lean();
+  if (!wo) return;
+  this.bom = wo.bom;
+  this.bomVersion = wo.bomVersion;
+  this.designRevision = wo.designRevision;
+  this.designRevisionNo = wo.designRevisionNo;
+}
+const revisionStamp = {
+  bom: { type: Schema.Types.ObjectId, ref: "Bom", index: true },
+  bomVersion: Number,
+  designRevision: { type: Schema.Types.ObjectId, ref: "DesignRevision", index: true },
+  designRevisionNo: String,
+};
+
+const materialIssueSchema = makeSchema({
+    ...revisionStamp,
     number: { type: String, unique: true, required: true },
     workOrder: {
       type: Schema.Types.ObjectId,
@@ -470,12 +556,12 @@ export const MaterialIssue = model(
     postedAt: Date,
     postedBy: { type: Schema.Types.ObjectId, ref: "User" },
     attachments: attachmentRef(),
-  }),
-);
+  });
+materialIssueSchema.pre("save", stampRevision);
+export const MaterialIssue = model("MaterialIssue", materialIssueSchema);
 
-export const ProductionEntry = model(
-  "ProductionEntry",
-  makeSchema({
+const productionEntrySchema = makeSchema({
+    ...revisionStamp,
     number: { type: String, unique: true, required: true },
     workOrder: {
       type: Schema.Types.ObjectId,
@@ -491,6 +577,12 @@ export const ProductionEntry = model(
     okQty: { type: Number, default: 0 },
     scrapQty: { type: Number, default: 0 },
     reworkQty: { type: Number, default: 0 },
+    /* Set at posting, from the masters — never sent by the caller: run time × the machine's (else work centre's) hourly rate,
+       and the value this entry put into finished goods. */
+    runRate: Number,
+    runRateSource: String,
+    runCost: Number,
+    outputValue: Number,
     downtimeMinutes: { type: Number, default: 0 },
     downtimeReason: String,
     runMinutes: { type: Number, default: 0 },
@@ -501,8 +593,9 @@ export const ProductionEntry = model(
     postedAt: Date,
     operatorComments: String,
     attachments: attachmentRef(),
-  }),
-);
+  });
+productionEntrySchema.pre("save", stampRevision);
+export const ProductionEntry = model("ProductionEntry", productionEntrySchema);
 
 export const JobCard = model(
   "JobCard",

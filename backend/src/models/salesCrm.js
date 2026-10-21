@@ -99,7 +99,16 @@ const companyProfileSchema = new Schema({
   /** Fallback sign-off when the sender has no designation of their own. */
   emailSignature: String,
   /** Seeds the advance percentage on a proforma raised from an accepted quotation. */
-  defaultAdvancePercent: { type: Number, default: 0 }
+  defaultAdvancePercent: { type: Number, default: 0 },
+  /** Confirming a sales order (services/orderPolicy.js). Changed only through /sales/config/order-policy. */
+  orderPolicy: {
+    requireCommitmentToConfirm: { type: Boolean, default: true },
+    /* Off by default: orders have been confirmed without being sent for approval. */
+    requireApprovalToConfirm: { type: Boolean, default: false },
+    note: String,
+    updatedBy: oid('User'),
+    updatedAt: Date
+  }
 }, { timestamps: true });
 
 /* ------------------------------------------------------------------ *
@@ -158,6 +167,18 @@ const followUpSchema = new Schema({
   contactEmail: String,
   status: { type: String, enum: ['PLANNED', 'DONE', 'OVERDUE', 'CANCELLED'], default: 'PLANNED', index: true },
   statusHistory: [statusEventSchema],
+  /* Calendar (services/followUps.js). Overdue is worked out from scheduledAt, not stored. */
+  priority: { type: String, enum: ['LOW', 'NORMAL', 'HIGH', 'URGENT'], default: 'NORMAL', index: true },
+  /** Remind the owner this many minutes before scheduledAt; reminderAt is derived and reset on reschedule. */
+  reminderMinutes: { type: Number, min: 0, max: 10080 },
+  reminderAt: Date,
+  reminderSentAt: Date,
+  /** The step agreed at the end of this one ("send revised drawing by Friday"). */
+  nextAction: { type: String, maxlength: 300 },
+  /** What was said when it was done — kept apart from the planning notes. */
+  completionNotes: { type: String, maxlength: 2000 },
+  cancelReason: { type: String, maxlength: 300 },
+  rescheduled: [{ _id: false, from: Date, to: Date, reason: String, by: oid('User'), byName: String, at: Date }],
   attachments: [attachmentRefSchema],
   createdBy: oid('User'),
   updatedBy: oid('User'),
@@ -167,6 +188,8 @@ const followUpSchema = new Schema({
 
 followUpSchema.index({ lead: 1, scheduledAt: -1 });
 followUpSchema.index({ owner: 1, status: 1, nextFollowUpAt: 1 });
+followUpSchema.index({ owner: 1, scheduledAt: 1 });
+followUpSchema.index({ status: 1, reminderAt: 1 });
 
 /* ------------------------------------------------------------------ *
  * Customer response — accept / reject / revision request

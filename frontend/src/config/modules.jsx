@@ -49,6 +49,7 @@ import {
   History,
   FileSpreadsheet,
   Settings,
+  CalendarDays,
 } from "lucide-react";
 
 /**
@@ -200,6 +201,12 @@ export const MODULES = [
             to: "/sales/leads",
             label: "Leads",
             icon: UserPlus,
+            perm: "sales.read",
+          },
+          {
+            to: "/sales/followups/calendar",
+            label: "Follow-up calendar",
+            icon: CalendarDays,
             perm: "sales.read",
           },
           {
@@ -548,6 +555,18 @@ export const MODULES = [
           {
             to: "/production/boms",
             label: "Bills of material",
+            icon: Layers,
+            perm: "production.read",
+          },
+          {
+            to: "/production/boms/products",
+            label: "BOM status by product",
+            icon: Layers,
+            perm: "production.read",
+          },
+          {
+            to: "/production/where-used",
+            label: "BOM where used",
             icon: Layers,
             perm: "production.read",
           },

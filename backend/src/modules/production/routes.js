@@ -29,6 +29,8 @@ import { recordAudit } from '../../services/audit.js';
 import { syncJobFromWorkOrders, createQcForCompletedWorkOrder } from '../../services/salesJobWorkflow.js';
 import { explodeBom, componentRows, problemText, quantityProblem, q6 } from '../../services/bomRequirement.js';
 import { linePlan, planText, bomUsable, reconcileWorkOrder } from '../../services/woMaterialPlan.js';
+import { componentFigures, syncConsumed, loadHoldings, chargedRate, drawDown } from '../../services/woMaterialCost.js';
+import { runRateFor, outputValue, absorbedSoFar, scrapStoreFor } from '../../services/woOutputCost.js';
 
 const router = Router();
 
@@ -66,12 +68,29 @@ router.use('/boms', crudRouter({
     { path: 'operations.workCenter', select: 'code name' },
     { path: 'operations.machine', select: 'code name' }
   ],
+  /* The same rules as Production › Bills of material › New BOM (services/bomEngineering.js):
+     an active, non-retired product, no BOM already in progress, never a copy of an existing one. */
   beforeCreate: async (payload) => {
-    if (!payload.version) {
-      const latest = await Bom.findOne({ item: payload.item }).sort({ version: -1 }).lean();
-      payload.version = (latest?.version || 0) + 1;
-    }
-    if (!payload.code) payload.code = `BOM-${payload.version}`;
+    const product = mongoose.isValidObjectId(String(payload.item || ''))
+      ? await Item.findById(payload.item).select('sku isProduct isManufactured productStatus isActive').lean()
+      : null;
+    if (!product) throw badRequest('Choose the product this BOM makes.');
+    const be = await import('../../services/bomEngineering.js');
+    await be.assertCanStartBom(product);
+    const { fingerprint, findIdenticalBom } = await import('../../services/bomNumbering.js');
+    const same = await findIdenticalBom({ item: product._id, components: payload.components || [] });
+    if (same) throw conflict(`These components are identical to ${same.number || same.code} v${same.version}. Nothing new to save.`, { bomId: same._id });
+    payload.fingerprint = fingerprint(payload.components || []);
+    /* A new BOM is a draft until it is approved, whatever the request says. */
+    payload.status = 'DRAFT';
+    payload.isDefault = false;
+    const latest = await Bom.findOne({ item: payload.item }).sort({ version: -1 }).lean();
+    payload.version = (latest?.version || 0) + 1;
+    if (!payload.code) payload.code = latest?.code || `BOM-${product.sku}`;
+  },
+  afterCreate: async (doc, req) => {
+    const product = await Item.findById(doc.item).select('sku isProduct isManufactured').lean();
+    await (await import('../../services/bomEngineering.js')).markBuilt(product, req.user);
   },
   /*
    * The rule the whole revision scheme rests on: an approved BOM is never
@@ -322,8 +341,15 @@ router.use('/boms', crudRouter({
 
 /* --------------------------------- Work orders --------------------------------- */
 
+/* Where a BOM version or drawing revision has been used (services/whereUsed.js). */
+router.get('/where-used', authenticate, requirePermission('production.read', 'design.read'), asyncHandler(async (req, res) =>
+  ok(res, await (await import('../../services/whereUsed.js')).whereUsed(req.query))));
+
 router.post('/work-orders/from-bom', authenticate, requirePermission('production.create'), asyncHandler(async (req, res) => {
-  const { bomId, quantity, plannedStart, plannedEnd, salesOrder, priority, warehouseSource, warehouseTarget, designApprovalRequired } = req.body;
+  const { quantity, plannedStart, plannedEnd, salesOrder, priority, warehouseSource, warehouseTarget, designApprovalRequired } = req.body;
+  /* The BOM page has always sent `bom`; `bomId` is the documented name. Either works. */
+  const bomId = req.body.bomId || req.body.bom;
+  if (!mongoose.isValidObjectId(String(bomId || ''))) throw badRequest('Choose the BOM the work order is made from.');
   const bom = await Bom.findById(bomId).lean();
   if (!bom) throw badRequest('BOM not found');
   if (bom.status !== 'APPROVED') throw conflict('Only an approved BOM can drive a work order');
@@ -391,6 +417,19 @@ router.use('/work-orders', crudRouter({
         ? String(cur ? new Date(cur).getTime() : '') === String(body[f] ? new Date(body[f]).getTime() : '')
         : String(cur?._id ?? cur ?? '') === String(body[f]?._id ?? body[f] ?? '');
       if (!same) throw conflict(`${f} is set by its own step (attach / approve / release / dispatch), not by editing the work order.`);
+      delete body[f];
+    }
+    /*
+     * Cost and the running counts are written by the postings that cause them (issue, return, wastage, output,
+     * release, dispatch). An edit used to be able to set them: {"materialCost":1,"producedQty":0} on a running
+     * work order was saved, and the next output posting valued finished goods from it.
+     */
+    const counted = ['materialCost', 'operationCost', 'totalCost', 'fgValueAbsorbed', 'producedQty', 'scrapQty', 'reworkQty',
+      'releasedToFgQty', 'dispatchedQty', 'wastage', 'engineeringHistory', 'designUpdateAvailable'];
+    for (const f of counted) {
+      if (!Object.hasOwn(body, f)) continue;
+      const same = JSON.stringify(body[f] ?? null) === JSON.stringify(doc.toObject()[f] ?? null) || Number(body[f]) === Number(doc[f]);
+      if (!same) throw conflict(`${f} is kept by the postings (issue, return, wastage, output, dispatch) — it cannot be edited.`);
       delete body[f];
     }
     if (Object.hasOwn(body, 'components')) {
@@ -546,6 +585,13 @@ router.use('/material-issues', crudRouter({
       throw conflict(`Material can only be issued to a released work order (this one is ${wo.status.toLowerCase()})`);
     }
     if (!payload.warehouse) payload.warehouse = wo.warehouseSource;
+    /* Cost is what the ledger posts, never what the caller sends. */
+    for (const l of payload.lines || []) { delete l.unitCost; delete l.batchesUsed; }
+  },
+  /* A posted issue is the record behind ledger entries: changing its lines afterwards makes the two disagree. */
+  beforeUpdate: async (doc, body = {}) => {
+    if (doc.status !== 'DRAFT') throw conflict(`${doc.number} is ${String(doc.status).toLowerCase()} — a posted issue is corrected with a return or a new issue, not edited.`);
+    for (const l of body.lines || []) { delete l.unitCost; delete l.batchesUsed; }
   },
   extend: (r) => {
     r.post('/:id/post', requirePermission('production.post', 'inventory.post'), idempotent, asyncHandler(async (req, res) => {
@@ -558,6 +604,8 @@ router.use('/material-issues', crudRouter({
 
         const isReturn = mi.direction === 'RETURN';
         let materialCost = 0;
+        /* Returns are credited at what the work order was charged for the material (services/woMaterialCost.js). */
+        const holdings = isReturn ? await loadHoldings(wo, session) : null;
 
         for (const line of mi.lines) {
           /*
@@ -573,6 +621,11 @@ router.use('/material-issues', crudRouter({
             twins.find((c) => round2(c.requiredQty - (c.issuedQty || 0) + (c.returnedQty || 0)) > 0) ||
             twins[0];
 
+          if (isReturn && (!comp || line.quantity > componentFigures(comp).returnable + 1e-9)) {
+            throw conflict(comp
+              ? `Only ${componentFigures(comp).returnable} of that component is with the work order to return.`
+              : 'A return has to be against a component of the work order.');
+          }
           if (!isReturn && comp) {
             const outstanding = round2(comp.requiredQty - (comp.issuedQty || 0) + (comp.returnedQty || 0));
             if (line.quantity > outstanding && !mi.overrideReason) {
@@ -583,26 +636,31 @@ router.use('/material-issues', crudRouter({
             }
           }
 
+          /* The caller's unitCost is not used: an issue goes out at the batch's cost, a return comes back at what the job was charged. */
+          const held = isReturn ? holdings.get(String(comp._id)) : null;
+          const rate = isReturn ? chargedRate(held, line.batchNo || '') : null;
           const entry = await postMovementLine({
             item: line.item,
             warehouse: mi.warehouse,
             batchNo: line.batchNo,
             direction: isReturn ? 'IN' : 'OUT',
             quantity: line.quantity,
-            unitCost: line.unitCost,
+            ...(rate != null ? { unitCost: rate } : {}),
             movementType: isReturn ? 'RETURN_IN' : 'PRODUCTION_CONSUME',
             referenceType: 'MaterialIssue', referenceId: mi._id, referenceNumber: mi.number,
             user: req.user, remarks: mi.overrideReason || line.remarks
           }, session);
+          if (isReturn) drawDown(held, line.batchNo || '', line.quantity, entry.value);
+          line.unitCost = entry.unitCost;
+          line.batchesUsed = [{ batchNo: line.batchNo || '', quantity: line.quantity, unitCost: entry.unitCost }];
+          if (comp && !line.component) line.component = comp._id;
 
           materialCost = round2(materialCost + entry.value * (isReturn ? -1 : 1));
 
           if (comp) {
             if (isReturn) comp.returnedQty = round2((comp.returnedQty || 0) + line.quantity);
-            else {
-              comp.issuedQty = round2((comp.issuedQty || 0) + line.quantity);
-              comp.consumedQty = round2((comp.consumedQty || 0) + line.quantity);
-            }
+            else comp.issuedQty = round2((comp.issuedQty || 0) + line.quantity);
+            syncConsumed(comp);
           }
         }
 
@@ -633,6 +691,12 @@ router.use('/entries', crudRouter({
   model: ProductionEntry, module: 'production', entityType: 'ProductionEntry',
   searchable: ['number'], filters: ['workOrder', 'machine', 'operator', 'status', 'shift'], numberField: 'number',
   populate: [{ path: 'workOrder', select: 'number item' }, { path: 'machine', select: 'code name' }],
+  /* Costs on an entry are set when it posts; a posted entry is the record behind stock and cost, so it is not edited. */
+  beforeCreate: async (payload) => { for (const f of ['runRate', 'runRateSource', 'runCost', 'outputValue']) delete payload[f]; },
+  beforeUpdate: async (doc, body = {}) => {
+    if (doc.status !== 'DRAFT') throw conflict(`${doc.number} is ${String(doc.status).toLowerCase()} — posted output is corrected with a new entry, not edited.`);
+    for (const f of ['runRate', 'runRateSource', 'runCost', 'outputValue']) delete body[f];
+  },
   extend: (r) => {
     /** Records output; the final operation moves finished goods into stock. */
     r.post('/:id/post', requirePermission('production.post'), idempotent, asyncHandler(async (req, res) => {
@@ -658,6 +722,11 @@ router.use('/entries', crudRouter({
           );
         }
 
+        /* The hourly rate comes from the machine / work centre master, not from whoever posts. */
+        if (req.body?.costPerHour != null && req.body.costPerHour !== '') {
+          throw badRequest('The hourly rate comes from the machine or work centre master — it cannot be sent with a posting.');
+        }
+
         const totalBooked = round2(wo.producedQty + pe.okQty);
         if (totalBooked > wo.quantity && !req.body.allowOverProduction) {
           throw conflict(`Booking ${pe.okQty} would take output to ${totalBooked} against an order quantity of ${wo.quantity}.`);
@@ -677,11 +746,20 @@ router.use('/entries', crudRouter({
         const lastSeq = wo.operations.length ? Math.max(...wo.operations.map((o) => o.seq)) : null;
         const isFinal = pe.isFinalOperation || lastSeq == null || pe.operationSeq === lastSeq;
 
+        /* Run time first, so this booking's own time is in the cost its output is valued at. */
+        const run = await runRateFor({ machine: pe.machine, operationSeq: pe.operationSeq, wo }, session);
+        const runCost = round2(((pe.runMinutes || 0) / 60) * run.rate);
+        wo.operationCost = round2((wo.operationCost || 0) + runCost);
+        pe.runRate = run.rate;
+        pe.runRateSource = run.source || undefined;
+        pe.runCost = runCost;
+
         let fgEntry = null;
         if (isFinal && pe.okQty > 0) {
-          const unitCost = wo.producedQty + pe.okQty > 0
-            ? round2((wo.materialCost + wo.operationCost) / (wo.producedQty + pe.okQty))
-            : 0;
+          /* The cost not yet in finished goods, shared over the units still to come (services/woOutputCost.js). */
+          const absorbed = await absorbedSoFar(wo, session);
+          const value = outputValue({ totalCost: (wo.materialCost || 0) + wo.operationCost, absorbed, ordered: wo.quantity, producedBefore: wo.producedQty, okQty: pe.okQty });
+          const unitCost = value / pe.okQty;
           /*
            * Output lands in quarantine, not in the finished goods store.
            *
@@ -706,25 +784,31 @@ router.use('/entries', crudRouter({
             referenceType: 'ProductionEntry', referenceId: pe._id, referenceNumber: pe.number,
             user: req.user, remarks: `Output for ${wo.number}`
           }, session);
+          pe.outputValue = fgEntry.value;
+          wo.fgValueAbsorbed = round2(absorbed + fgEntry.value);
         }
 
+        /* Scrapped units go to the scrap store at no value — never into quarantine, where they read as units
+           to inspect and diluted the good units' cost. No scrap store: counted on the entry, no stock posted. */
         if (pe.scrapQty > 0) {
-          await postMovementLine({
-            item: wo.item,
-            warehouse: pe.targetWarehouse || wo.warehouseTarget,
-            direction: 'IN',
-            quantity: pe.scrapQty,
-            unitCost: 0,
-            movementType: 'SCRAP',
-            referenceType: 'ProductionEntry', referenceId: pe._id, referenceNumber: pe.number,
-            user: req.user, remarks: `Scrap booked against ${wo.number}`
-          }, session);
+          const scrapStore = await scrapStoreFor(pe.plant || wo.plant, session);
+          if (scrapStore) {
+            await postMovementLine({
+              item: wo.item,
+              warehouse: scrapStore._id,
+              direction: 'IN',
+              quantity: pe.scrapQty,
+              unitCost: 0,
+              movementType: 'SCRAP',
+              referenceType: 'ProductionEntry', referenceId: pe._id, referenceNumber: pe.number,
+              user: req.user, remarks: `Scrap booked against ${wo.number}`
+            }, session);
+          }
         }
 
         wo.producedQty = round2(wo.producedQty + pe.okQty);
         wo.scrapQty = round2(wo.scrapQty + pe.scrapQty);
         wo.reworkQty = round2(wo.reworkQty + pe.reworkQty);
-        wo.operationCost = round2(wo.operationCost + ((pe.runMinutes || 0) / 60) * (req.body.costPerHour || 0));
         wo.status = wo.producedQty >= wo.quantity ? 'COMPLETED' : 'PARTIAL';
         if (wo.status === 'COMPLETED') wo.actualEnd = new Date();
         wo.totalCost = round2(wo.materialCost + wo.operationCost);
@@ -967,7 +1051,7 @@ router.post(
   authenticate,
   requirePermission('design.approve', 'design.update', 'production.approve'),
   asyncHandler(async (req, res) =>
-    ok(res, await (await import('../../services/engineeringApproval.js')).adoptApprovedRevision({ workOrder: req.params.id, actor: req.user })))
+    ok(res, await (await import('../../services/engineeringApproval.js')).adoptApprovedRevision({ workOrder: req.params.id, actor: req.user, reason: req.body?.reason })))
 );
 
 router.post(

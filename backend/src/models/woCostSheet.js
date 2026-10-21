@@ -55,3 +55,46 @@ const woCostSheetSchema = new Schema({
 
 export const WoCostSheet = mongoose.models.WoCostSheet || mongoose.model('WoCostSheet', woCostSheetSchema);
 export default WoCostSheet;
+
+/**
+ * A work order's cost close: actual against estimate when production is finished, every
+ * variance beyond tolerance explained, and a second person's approval (services/woCostClose.js).
+ * One live close (submitted or approved) per work order; a rejected or reopened one stays as
+ * history and the next is a new version. The snapshot is the figures as submitted.
+ */
+const varianceSchema = new Schema({
+  key: { type: String, required: true },
+  kind: { type: String, enum: ['BUCKET', 'PRICE', 'USAGE', 'UNPRICED', 'WASTAGE', 'ABSORPTION', 'TOTAL'], required: true },
+  label: String,
+  estimated: Number,
+  actual: Number,
+  variance: Number,
+  variancePct: Number,
+  needsReason: { type: Boolean, default: false },
+  reason: { type: String, maxlength: 500 },
+}, { _id: false });
+
+const woCostCloseSchema = new Schema({
+  workOrder: { ...oid('WorkOrder'), required: true, index: true },
+  woNumber: String,
+  plant: { ...oid('Plant'), index: true },
+  version: { type: Number, required: true },
+  status: { type: String, enum: ['SUBMITTED', 'APPROVED', 'REJECTED', 'REOPENED'], default: 'SUBMITTED', index: true },
+  tolerance: { pct: Number, amount: Number },
+  snapshot: Schema.Types.Mixed,
+  variances: { type: [varianceSchema], default: [] },
+  note: { type: String, maxlength: 1000 },
+  submittedBy: oid('User'),
+  submittedByName: String,
+  submittedAt: Date,
+  decidedBy: oid('User'),
+  decidedByName: String,
+  decidedAt: Date,
+  decisionNote: { type: String, maxlength: 1000 },
+  history: [{ action: String, by: oid('User'), byName: String, at: Date, note: String, _id: false }],
+}, { timestamps: true, collection: 'wo_cost_closes' });
+woCostCloseSchema.index({ workOrder: 1, version: 1 }, { unique: true });
+/* At most one live close per work order, enforced by the database as well as the service. */
+woCostCloseSchema.index({ workOrder: 1 }, { unique: true, name: 'one_live_close', partialFilterExpression: { status: { $in: ['SUBMITTED', 'APPROVED'] } } });
+
+export const WoCostClose = mongoose.models.WoCostClose || mongoose.model('WoCostClose', woCostCloseSchema);

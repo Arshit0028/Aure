@@ -1,5 +1,8 @@
+import mongoose from "mongoose";
 import { Bom, Item, StockBalance } from "../models/index.js";
-import { badRequest, notFound } from "../utils/errors.js";
+import { badRequest, conflict, notFound } from "../utils/errors.js";
+import { explodeBom } from "./bomRequirement.js";
+import { recordAudit } from "./audit.js";
 
 /**
  * What a product costs to make, and what it should therefore sell for.
@@ -84,15 +87,27 @@ async function rateFor(item, balances) {
 }
 
 /**
- * Rolls the BOM's components up into a material cost.
+ * Rolls the BOM's components up into a material cost for `quantity` units.
+ *
+ * Quantities come from the same engine that sizes a work order's material
+ * (services/bomRequirement.js): component quantity ÷ the BOM's output quantity ×
+ * the units costed, plus the line's scrap allowance, converted from the BOM
+ * line's unit to the item's stock unit — which is the unit its rate is in. This
+ * used to multiply the raw BOM figure by the rate: a BOM written for 10 units,
+ * or a line in metres for wire stocked in kilograms, was priced as if neither
+ * mattered, and the sheet then divided that by the quantity asked for.
  *
  * `scrapPct` on a component is included: if winding wastes six percent of the
  * copper, the product costs six percent more copper than the drawing says, and a
  * cost sheet that ignores that is understated on the single largest head.
+ *
+ * Unrounded: a work order rounds up to what the store can issue; a cost per unit
+ * should not carry that rounding.
  */
-export async function materialCost(bom) {
+export async function materialCost(bom, { quantity = 1 } = {}) {
   const components = bom.components || [];
   const ids = components.map((c) => c.item?._id || c.item).filter(Boolean);
+  const exploded = await explodeBom({ ...bom, components: components.map((c) => ({ ...c, item: c.item?._id || c.item })) }, quantity);
 
   const [items, balanceRows] = await Promise.all([
     Item.find({ _id: { $in: ids } })
@@ -114,15 +129,18 @@ export async function materialCost(bom) {
   let total = 0;
   const unpriced = [];
 
-  for (const c of components) {
+  const unconverted = [];
+  for (const [i, c] of components.entries()) {
     const item = byId.get(String(c.item?._id || c.item));
     const { rate, source } = await rateFor(item, balances);
+    const x = exploded.lines[i] || {};
 
-    /* Scrap allowance lifts the effective quantity, not the rate. */
-    const gross = round((c.quantity || 0) * (1 + (c.scrapPct || 0) / 100), 4);
-    const amount = round(gross * rate);
+    /* In the stock unit, for the quantity costed; scrap allowance lifts the quantity, not the rate. */
+    const qty = x.ok ? round(Number(x.exact?.inStock ?? x.grossQty ?? 0), 6) : null;
+    if (!x.ok) unconverted.push(`${item?.sku || "a component"} (${(exploded.problems.find((p) => p.bomLine === i)?.message || "cannot be scaled").replace(/\.$/, "")})`);
+    const amount = qty == null ? 0 : round(qty * rate);
 
-    if (rate === 0 && gross > 0) {
+    if (qty != null && rate === 0 && qty > 0) {
       unpriced.push(item?.sku || "unknown component");
     }
 
@@ -132,16 +150,21 @@ export async function materialCost(bom) {
       name: item?.name || c.description || "",
       uom: item?.uom?.code || "",
       bomQty: c.quantity || 0,
+      bomUom: x.bomUom?.code || null,
+      bomOutputQty: Number(bom.quantity || 1),
       scrapPct: c.scrapPct || 0,
-      effectiveQty: gross,
+      perUnitQty: x.ok ? round(Number(x.exact?.perUnit ?? x.perUnitQty ?? 0) * Number(x.uomFactor || 1) * (1 + (c.scrapPct || 0) / 100), 6) : null,
+      effectiveQty: qty,
+      uomVia: x.uomVia || null,
       rate: round(rate, 4),
       rateSource: source,
       amount,
+      problem: x.ok ? null : "UNIT",
     });
     total += amount;
   }
 
-  return { lines, total: round(total), unpriced };
+  return { lines, total: round(total), unpriced, unconverted };
 }
 
 /**
@@ -151,31 +174,54 @@ export async function materialCost(bom) {
  * people and scales with headcount, machine time is capacity and scales with
  * plant. A plant deciding whether to take an order needs them apart.
  */
-export function operationCost(bom, { quantity = 1 } = {}) {
+export async function operationCost(bom, { quantity = 1 } = {}) {
+  /*
+   * Set-up once for the quantity costed, run time per unit. This read `op.runMinutes` and
+   * `op.labourRatePerHour`, neither of which the BOM routing has (it is `runMinutesPerUnit` and one
+   * `costPerHour`), so run time was never costed and labour was always zero.
+   *
+   * Rate: the operation's own cost per hour, else its machine's hourly rate, else its work centre's —
+   * the same masters production postings are costed from (services/woOutputCost.js). The routing
+   * carries one rate per hour (people and machine together), shown under manufacturing; labour stays
+   * zero unless a plant splits it out.
+   */
   const ops = bom.operations || [];
-  let labour = 0;
+  const S = (v) => String(v?._id ?? v ?? "");
+  const machineIds = ops.map((o) => S(o.machine)).filter((v) => mongoose.isValidObjectId(v));
+  const machines = machineIds.length ? await mongoose.model("Machine").find({ _id: { $in: machineIds } }).select("code hourlyRate workCenter").lean() : [];
+  const wcIds = [...ops.map((o) => S(o.workCenter)), ...machines.map((m) => S(m.workCenter))].filter((v) => mongoose.isValidObjectId(v));
+  const wcs = wcIds.length ? await mongoose.model("WorkCenter").find({ _id: { $in: wcIds } }).select("code costPerHour").lean() : [];
+  const mOf = new Map(machines.map((m) => [S(m._id), m]));
+  const wOf = new Map(wcs.map((w) => [S(w._id), w]));
   let machine = 0;
   const lines = [];
+  const unrated = [];
 
   for (const op of ops) {
-    const minutes = ((op.setupMinutes || 0) / Math.max(quantity, 1)) + (op.runMinutes || 0);
-    const hours = minutes / 60;
-    const labourAmt = round(hours * (op.labourRatePerHour || 0));
-    const machineAmt = round(hours * (op.costPerHour || 0));
-
-    labour += labourAmt;
-    machine += machineAmt;
+    const m = mOf.get(S(op.machine));
+    const w = wOf.get(S(op.workCenter)) || wOf.get(S(m?.workCenter));
+    const [rate, rateSource] = Number(op.costPerHour) > 0 ? [Number(op.costPerHour), "routing"]
+      : Number(m?.hourlyRate) > 0 ? [Number(m.hourlyRate), `machine ${m.code}`]
+        : Number(w?.costPerHour) > 0 ? [Number(w.costPerHour), `work centre ${w.code}`] : [0, null];
+    const minutes = (op.setupMinutes || 0) + (op.runMinutesPerUnit || 0) * Math.max(quantity, 0);
+    const amount = round((minutes / 60) * rate);
+    if (minutes > 0 && !rate) unrated.push(op.name || `operation ${op.seq}`);
+    machine += amount;
     lines.push({
       seq: op.seq,
       name: op.name || op.operation,
       workCenter: op.workCenter,
       minutes: round(minutes, 2),
-      labour: labourAmt,
-      machine: machineAmt,
+      setupMinutes: op.setupMinutes || 0,
+      runMinutesPerUnit: op.runMinutesPerUnit || 0,
+      rate: round(rate, 2),
+      rateSource,
+      labour: 0,
+      machine: amount,
     });
   }
 
-  return { lines, labour: round(labour), machine: round(machine) };
+  return { lines, labour: 0, machine: round(machine), unrated };
 }
 
 /* -------------------------------------------------------------------------- *
@@ -222,8 +268,8 @@ export async function buildCostSheet({
 
   const product = await Item.findById(bom.item).select("sku name uom sellingPrice targetMarginPct").lean();
 
-  const mat = await materialCost(bom);
-  const ops = operationCost(bom, { quantity });
+  const mat = await materialCost(bom, { quantity });
+  const ops = await operationCost(bom, { quantity });
 
   /* Pass one: everything that does not depend on works cost. */
   const primary = additional
@@ -282,17 +328,24 @@ export async function buildCostSheet({
      */
     confidence: {
       unpricedComponents: mat.unpriced,
+      unconvertedComponents: mat.unconverted,
+      unratedOperations: ops.unrated,
       componentsPricedFromStock: mat.lines.filter((l) => l.rateSource === "MOVING_AVERAGE").length,
       componentsPricedFromStandard: mat.lines.filter((l) => l.rateSource === "STANDARD").length,
       componentsWithNoRate: mat.unpriced.length,
       hasRouting: (bom.operations || []).length > 0,
-      complete: mat.unpriced.length === 0 && (bom.operations || []).length > 0,
+      bomApproved: bom.status === "APPROVED",
+      complete: mat.unpriced.length === 0 && mat.unconverted.length === 0 && (bom.operations || []).length > 0,
       note:
-        mat.unpriced.length > 0
-          ? `${mat.unpriced.length} component(s) have no rate anywhere — ${mat.unpriced.slice(0, 4).join(", ")}${mat.unpriced.length > 4 ? "…" : ""}. They are counted at zero, so this total is understated.`
-          : (bom.operations || []).length === 0
-            ? "This BOM has no routing, so labour and machine time are zero. The total is materials only."
-            : "Every component priced and routing present.",
+        mat.unconverted.length > 0
+          ? `${mat.unconverted.length} component(s) cannot be converted to their stock unit — ${mat.unconverted.slice(0, 3).join("; ")}. They are left out, so this total is understated.`
+          : mat.unpriced.length > 0
+            ? `${mat.unpriced.length} component(s) have no rate anywhere — ${mat.unpriced.slice(0, 4).join(", ")}${mat.unpriced.length > 4 ? "…" : ""}. They are counted at zero, so this total is understated.`
+            : (bom.operations || []).length === 0
+              ? "This BOM has no routing, so labour and machine time are zero. The total is materials only."
+              : ops.unrated.length
+                ? `Every component priced. ${ops.unrated.length} operation(s) have no hourly rate on the routing, machine or work centre (${ops.unrated.slice(0, 3).join(", ")}), so their time is costed at zero.`
+                : "Every component priced and routing present.",
     },
   };
 }
@@ -309,11 +362,17 @@ export async function buildCostSheet({
  */
 export async function applyCostSheet({ sheet, actor, reason }) {
   if (!sheet?.product?._id) throw badRequest("That cost sheet has no product on it.");
+  /* A standard cost and price come from the BOM production builds — not a draft or a retired version. */
+  if (sheet.bom?.status !== "APPROVED") {
+    throw conflict(`BOM v${sheet.bom?.version ?? "?"} is ${String(sheet.bom?.status || "not approved").toLowerCase().replace(/_/g, " ")} — only an approved BOM can set the standard cost and price.`);
+  }
   if (!sheet.confidence?.complete) {
     throw badRequest(
       `This cost sheet is incomplete, so it cannot set a selling price. ${sheet.confidence?.note || ""}`,
     );
   }
+  if (String(reason || "").trim().length < 5) throw badRequest("Say why the standard cost and price are being set (at least 5 characters) — it is kept with the change.");
+  const before = await Item.findById(sheet.product._id).select("standardCost sellingPrice targetMarginPct").lean();
 
   await Item.updateOne(
     { _id: sheet.product._id },
@@ -329,6 +388,13 @@ export async function applyCostSheet({ sheet, actor, reason }) {
       },
     },
   );
+
+  await recordAudit({
+    action: "UPDATE", module: "costing", entityType: "Item", entityId: sheet.product._id, entityNumber: sheet.product.sku, actor,
+    before: { standardCost: before?.standardCost, sellingPrice: before?.sellingPrice, targetMarginPct: before?.targetMarginPct },
+    after: { standardCost: sheet.summary.unitCost, sellingPrice: sheet.summary.unitPrice, targetMarginPct: sheet.summary.markupPct },
+    message: `Standard cost ${before?.standardCost ?? 0} → ${sheet.summary.unitCost}, price ${before?.sellingPrice ?? 0} → ${sheet.summary.unitPrice} from BOM v${sheet.bom.version} (${sheet.quantity} unit(s) costed): ${String(reason).trim()}`,
+  });
 
   return {
     product: sheet.product.sku,

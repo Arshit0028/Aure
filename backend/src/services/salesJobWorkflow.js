@@ -3,6 +3,8 @@ import { SalesOrder, MaterialRequest, Bom, DesignPackage, DesignRevision, WorkOr
 import { nextNumber } from './numberSeries.js';
 import { availableQty, postMovementLine } from './stockService.js';
 import { recordAudit } from './audit.js';
+import { withLock } from './locks.js';
+import { withTransaction } from '../config/db.js';
 import { round2 } from '../utils/totals.js';
 import { conflict, badRequest, notFound } from '../utils/errors.js';
 import { explodeBom, componentRows, problemText, q6 } from './bomRequirement.js';
@@ -139,10 +141,22 @@ export async function planMaterials({ job, actor }) {
   return created;
 }
 
+/*
+ * One lock and one transaction per requirement. The lines used to post one by one with the requirement saved
+ * at the end and no lock: a failure part-way left stock issued that the requirement did not show, and a
+ * double click issued twice — both read the same outstanding quantity before either saved.
+ */
 export async function issueMaterial({ job, requirementId, lines, actor }) {
-  const req = await MaterialRequirement.findOne({ _id: requirementId, job: job._id });
-  if (!req) throw notFound('Material requirement not found for this job.');
   if (!job.warehouse) throw badRequest('Job has no issue warehouse.');
+  const out = await withLock(`job-issue:${requirementId}`, () => withTransaction((session) => issueMaterialOnce({ job, requirementId, lines, actor, session })),
+    { busyMessage: 'Material is being issued against this requirement right now — refresh in a moment.' });
+  await refreshMaterialAvailability(job._id);
+  return out;
+}
+
+async function issueMaterialOnce({ job, requirementId, lines, actor, session }) {
+  const req = await MaterialRequirement.findOne({ _id: requirementId, job: job._id }).session(session);
+  if (!req) throw notFound('Material requirement not found for this job.');
   const posted = [];
   for (const input of lines || []) {
     const line = req.lines.id(input.lineId);
@@ -152,7 +166,7 @@ export async function issueMaterial({ job, requirementId, lines, actor }) {
     if (!(qty > 0) || qty > outstanding) throw conflict(`Issue quantity for ${line.item} must be greater than zero and no more than ${outstanding}.`);
     const av = await availableQty(line.item, job.warehouse);
     if (qty > av.free) throw conflict(`Insufficient stock for material. Available ${av.free}, requested ${qty}.`);
-    const entry = await postMovementLine({ item: line.item, warehouse: job.warehouse, direction: 'OUT', quantity: qty, movementType: 'ISSUE', referenceType: 'Job', referenceId: job._id, referenceNumber: job.number, user: actor, remarks: `Store issue for ${job.number}` });
+    const entry = await postMovementLine({ item: line.item, warehouse: job.warehouse, direction: 'OUT', quantity: qty, movementType: 'ISSUE', referenceType: 'Job', referenceId: job._id, referenceNumber: job.number, user: actor, remarks: `Store issue for ${job.number}` }, session);
     posted.push(entry);
     line.issueQty = round2(line.issueQty + qty);
     line.availableQty = Math.max(0, av.free - qty);
@@ -160,8 +174,8 @@ export async function issueMaterial({ job, requirementId, lines, actor }) {
     line.status = line.shortfallQty === 0 ? 'ISSUED' : 'PARTIAL';
   }
   req.status = req.lines.every((l) => l.issueQty >= l.requiredQty) ? 'CLOSED' : req.lines.some((l) => l.issueQty > 0) ? 'PARTIAL' : req.status;
-  await req.save();
-  await refreshMaterialAvailability(job._id);
+  await req.save({ session });
+  await recordAudit({ action: 'POST', module: 'inventory', entityType: 'MaterialRequirement', entityId: req._id, entityNumber: req.number, actor, message: `Issued ${posted.length} line(s) for ${job.number}` }, session);
   return { requirement: req, ledgerEntries: posted.length };
 }
 

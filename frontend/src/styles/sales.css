@@ -675,3 +675,11 @@
 .s-addr__wide { grid-column: span 2; }
 @media (max-width: 900px) { .s-addr { grid-template-columns: 1fr 1fr; } .s-addr__wide { grid-column: 1 / -1; } }
 @media (max-width: 520px) { .s-addr { grid-template-columns: 1fr; } }
+
+/* Order confirmation policy (OrderPolicyCard) and the order's "not ready to confirm" reasons */
+.s-flash--warn { background: var(--s-warn-bg); color: var(--s-warn); border: 1px solid #FDE68A; }
+.s-policy { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-start; justify-content: space-between; padding: 10px 14px; margin-bottom: 14px; border: 1px solid var(--line, #E2E8F0); border-radius: 8px; background: var(--surface-2, #F8FAFC); font-size: 13px; }
+.s-policy__text { flex: 1 1 320px; min-width: 0; }
+.s-policy__form { flex-basis: 100%; display: grid; gap: 8px; }
+.s-policy__actions { display: flex; gap: 8px; justify-content: flex-end; }
+.s-reasons-list { margin: 6px 0 8px; padding-left: 18px; font-size: 13px; display: grid; gap: 3px; }

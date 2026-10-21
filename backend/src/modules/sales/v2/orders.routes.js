@@ -7,6 +7,7 @@ import { raiseHandoff } from '../../../services/handoffService.js';
 import { toCsv } from '../../../services/salesExport.js';
 import { audit } from '../../../services/salesAudit.js';
 import { submitForApproval, decide } from '../../../services/salesApprovals.js';
+import orderPolicy from '../../../services/orderPolicy.js';
 import {
   can, load, asyncRoute, buildQuery, paginate, softDelete, inTransaction,
   ok, created, badRequest, conflict, notFound
@@ -29,13 +30,24 @@ router.get('/', can('sales.order.view'), asyncRoute(async (req, res) => {
     spec.query.status = 'CONFIRMED';
     spec.query.handoffStatus = { $in: ['PENDING', 'FAILED'] };
   }
+  /* ?documents=pending — saved, not confirmed, and no customer PO / LOI on file yet. */
+  if (req.query.documents === 'pending') Object.assign(spec.query, await orderPolicy.pendingDocumentsFilter());
 
   const result = await paginate(SalesOrder(), spec, [
     { path: 'customer', select: 'name code' },
     { path: 'lead', select: 'number companyName' },
     { path: 'owner', select: 'name' }
   ], '-lines -terms -statusHistory');
-  ok(res, result.data, result.meta);
+  /* Each unconfirmed order says whether it is still waiting for the customer's documents. */
+  const open = result.data.filter((o) => !o.confirmedAt && o.status !== 'CANCELLED').map((o) => o._id);
+  const pending = await orderPolicy.withoutCommitment(open);
+  const rows = result.data.map((o) => ({ ...(o.toObject ? o.toObject() : o), pendingDocuments: pending.has(String(o._id)) }));
+  ok(res, rows, result.meta);
+}));
+
+/* What stands between the order and confirmation: documents, approval — plain reasons. */
+router.get('/:id/confirmation-check', can('sales.order.view'), load('SalesOrder'), asyncRoute(async (req, res) => {
+  ok(res, await orderPolicy.confirmationCheck(req.doc));
 }));
 
 router.get('/export', can('sales.order.export'), asyncRoute(async (req, res) => {
@@ -120,10 +132,11 @@ router.post('/:id/confirm', can('sales.order.convert'), load('SalesOrder'), asyn
    * — none can reach APPROVED without being sent for approval, and no screen does that. Only
    * an order actually sent for approval and not yet cleared is held here.
    */
-  const approval = req.doc.approval?.status;
-  if (approval === 'PENDING') throw conflict(`${req.doc.number} is waiting for approval — it can be confirmed once it is approved.`);
-  if (approval === 'REJECTED' || approval === 'CHANGES_REQUESTED') {
-    throw conflict(`${req.doc.number} was ${approval === 'REJECTED' ? 'rejected' : 'sent back for changes'} by the approver — it cannot be confirmed as it is.`);
+  /* Approval (and, behind the PO gate, the customer's documents): one check for every path. */
+  if (!req.doc.confirmedAt) {
+    const check = await orderPolicy.confirmationCheck(req.doc);
+    const held = check.blockers.find((b) => b.code.startsWith('APPROVAL') || b.code === 'CANCELLED');
+    if (held) throw Object.assign(conflict(held.message), { code: held.code });
   }
   const doc = await inTransaction((session) => os.confirmOrder({
     order: req.doc, actor: req.user, reason: req.body?.reason,

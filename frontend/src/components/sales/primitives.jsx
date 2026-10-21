@@ -144,7 +144,9 @@ const TONE = {
   PAID: 'good', DONE: 'good', INVOICED: 'good', CONVERTED: 'good', INTERESTED: 'good',
   REJECTED: 'bad', CANCELLED: 'bad', LOST: 'bad', FAILED: 'bad', NOT_INTERESTED: 'bad', BOUNCED: 'bad',
   /* Money against a quotation / order. */
-  NOT_RECEIVED: 'neutral', PARTLY_RECEIVED: 'warn', FULLY_RECEIVED: 'good', POSTED: 'good'
+  NOT_RECEIVED: 'neutral', PARTLY_RECEIVED: 'warn', FULLY_RECEIVED: 'good', POSTED: 'good',
+  /* An order's approval, beside its status. */
+  APPROVAL_PENDING: 'warn', APPROVAL_APPROVED: 'good', APPROVAL_REJECTED: 'bad', APPROVAL_CHANGES_REQUESTED: 'warn'
 };
 
 export function StatusChip({ status, size = 'md' }) {

@@ -312,19 +312,22 @@ router.get('/:id/followups', can('sales.followup.view'), load('Lead'), asyncRout
 }));
 
 router.post('/:id/followups', can('sales.followup.create'), load('Lead'), asyncRoute(async (req, res) => {
+  /* Only the fields a follow-up takes, checked (services/followUps.js) — not the whole request. */
+  const fu = (await import('../../../services/followUps.js')).default;
+  const clean = fu.cleanFollowUp(req.body || {}, { mode: 'create' });
   const doc = await FollowUp.create({
-    ...req.body,
+    ...clean,
     number: await nextNumber('FollowUp'),
     lead: req.doc._id,
     customer: req.doc.customer,
-    owner: req.body.owner || req.user._id,
+    owner: clean.owner || req.user._id,
+    reminderAt: clean.status === 'PLANNED' ? fu.reminderAtOf(clean.scheduledAt, clean.reminderMinutes) : undefined,
     createdBy: req.user._id
   });
 
-  await mongoose.model('Lead').updateOne({ _id: req.doc._id }, {
-    $inc: { followUpCount: 1 },
-    $set: { nextFollowUpAt: doc.nextFollowUpAt || doc.scheduledAt, lastActivityAt: new Date() }
-  });
+  await mongoose.model('Lead').updateOne({ _id: req.doc._id }, { $inc: { followUpCount: 1 } });
+  /* The lead's next follow-up is its earliest open one — logging a past call no longer sets it. */
+  await fu.refreshLeadNext(req.doc._id);
 
   await timeline.followUp({
     lead: req.doc._id, customer: req.doc.customer, action: doc.status === 'DONE' ? 'LOGGED' : 'PLANNED',

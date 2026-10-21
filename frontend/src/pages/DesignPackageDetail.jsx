@@ -9,6 +9,8 @@ import { ApprovalPanel } from '../components/ApprovalPanel.jsx';
 import { FileUpload } from '../components/FileUpload.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
+import WhereUsed from '../components/WhereUsed.jsx';
+import '../styles/design-package.css';
 
 export default function DesignPackageDetail() {
   const { id } = useParams();
@@ -71,7 +73,7 @@ export default function DesignPackageDetail() {
         }
       />
 
-      <div className="grid" style={{ gridTemplateColumns: 'minmax(200px, 0.6fr) minmax(0, 2fr) minmax(280px, 1fr)', alignItems: 'start' }}>
+      <div className="grid dpkg-layout">
         <Panel title="Revisions" padded={false}>
           {revisions.length === 0 && <div className="empty">No revisions yet.</div>}
           {revisions.map((r) => (
@@ -199,6 +201,11 @@ export default function DesignPackageDetail() {
             </dl>
           </Panel>
         </div>
+      </div>
+
+      {/* Every work order on this design's revisions, now or earlier, and what stands behind it. */}
+      <div style={{ marginTop: 16 }}>
+        <Panel title="Where used"><WhereUsed query={{ designPackage: id }} highlight={active?._id} /></Panel>
       </div>
 
       <Modal

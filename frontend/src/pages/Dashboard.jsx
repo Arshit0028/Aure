@@ -16,6 +16,8 @@ import {
   fmtDateTime,
 } from "../components/primitives.jsx";
 import { MODULES, HUE } from "../config/modules.jsx";
+import ProfileCard from "../components/ProfileCard.jsx";
+import UpcomingHolidays from "../components/UpcomingHolidays.jsx";
 
 /**
  * The plant dashboard.
@@ -275,7 +277,10 @@ export default function Dashboard() {
   const { user, can } = useAuth();
 
   const { data: kpis, loading } = useResource("/dashboard/kpis", null, { live: true });
-  const { data: activity } = useResource("/dashboard/activity", { limit: 10 }, { live: true });
+  /* Only for those allowed to read it: for everyone else the call was refused, raised an error
+     toast and wrote a DENY to the audit log — which itself broadcast a change to every admin. */
+  const seesActivity = can("admin.read", "reports.read");
+  const { data: activity } = useResource("/dashboard/activity", { limit: 10 }, { live: true, skip: !seesActivity });
 
   const seesPlant = can(
     "production.read",
@@ -316,7 +321,8 @@ export default function Dashboard() {
         subtitle="Live figures from the database. Every tile drills through to its records."
       />
 
-      <div className="stack" style={{ gap: 14 }}>
+      <div className="ms-split">
+        <div className="stack ms-main" style={{ gap: 14 }}>
         <NeedsAttention
           workOrders={workOrders}
           requisitions={requisitions}
@@ -360,46 +366,41 @@ export default function Dashboard() {
             ))}
         </div>
 
-        <div
-          className="grid"
-          style={{
-            gridTemplateColumns: "minmax(0, 1.4fr) minmax(300px, 1fr)",
-            alignItems: "start",
-            gap: 14,
-          }}
-        >
-          <div className="stack" style={{ gap: 14 }}>
-            <ModuleGrid />
+        <ModuleGrid />
 
-            {seesMachines && (machines || []).length > 0 && (
-              <Panel title="Machines" padded={false}>
-                <table className="grid-table">
-                  <thead>
-                    <tr>
-                      <th>Machine</th>
-                      <th>Work centre</th>
-                      <th>Status</th>
-                      <th>Next service</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {machines.slice(0, 8).map((m) => (
-                      <tr key={m._id}>
-                        <td className="cell-key mono">{m.code}</td>
-                        <td>{m.workCenter?.name || "—"}</td>
-                        <td>
-                          <StatusPill value={m.status} />
-                        </td>
-                        <td>{fmtDate(m.nextMaintenanceAt)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </Panel>
-            )}
-          </div>
+        {seesMachines && (machines || []).length > 0 && (
+          <Panel title="Machines" padded={false}>
+            <table className="grid-table">
+              <thead>
+                <tr>
+                  <th>Machine</th>
+                  <th>Work centre</th>
+                  <th>Status</th>
+                  <th>Next service</th>
+                </tr>
+              </thead>
+              <tbody>
+                {machines.slice(0, 8).map((m) => (
+                  <tr key={m._id}>
+                    <td className="cell-key mono">{m.code}</td>
+                    <td>{m.workCenter?.name || "—"}</td>
+                    <td>
+                      <StatusPill value={m.status} />
+                    </td>
+                    <td>{fmtDate(m.nextMaintenanceAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Panel>
+        )}
+        </div>
 
-          <Panel title="Recent activity" padded={false}>
+        {/* The person's corner: profile, the coming holidays directly under it, then activity. */}
+        <aside className="ms-aside" aria-label="My space">
+          <ProfileCard />
+          <UpcomingHolidays limit={4} />
+          {seesActivity && <Panel title="Recent activity" padded={false}>
             {(activity || []).length === 0 ? (
               <div style={{ padding: 20 }}>
                 <EmptyState
@@ -428,8 +429,8 @@ export default function Dashboard() {
                 ))}
               </ul>
             )}
-          </Panel>
-        </div>
+          </Panel>}
+        </aside>
       </div>
     </>
   );

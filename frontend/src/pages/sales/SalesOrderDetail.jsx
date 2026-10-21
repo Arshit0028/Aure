@@ -1,5 +1,5 @@
 import { Fragment, useState, useEffect } from "react";
-import { Link, useParams, useNavigate } from "react-router-dom";
+import { Link, useParams, useNavigate, useLocation } from "react-router-dom";
 import { ordersApi } from "../../api/salesApi.js";
 import DispatchDecision from "../../components/sales/DispatchDecision.jsx";
 import OrderPayments from "../../components/sales/OrderPayments.jsx";
@@ -34,16 +34,21 @@ export default function SalesOrderDetail() {
   const [handoffs, setHandoffs] = useState([]);
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [flash, setFlash] = useState(null);
+  /* A screen that punched this order may say how it went (confirmed, or held and why). */
+  const [flash, setFlash] = useState(useLocation().state?.flash || null);
+  /* What stands between this order and confirmation (services/orderPolicy.js). */
+  const [check, setCheck] = useState(null);
 
   const load = async () => {
     try {
-      const [res, hs] = await Promise.all([
+      const [res, hs, ck] = await Promise.all([
         ordersApi.get(id),
         ordersApi.handoffs(id).catch(() => ({ data: [] })),
+        ordersApi.confirmationCheck(id).catch(() => ({ data: null })),
       ]);
       setState({ loading: false, ...res.data });
       setHandoffs(hs.data || []);
+      setCheck(ck.data);
     } catch (error) {
       setState({ loading: false, error });
     }
@@ -107,6 +112,12 @@ export default function SalesOrderDetail() {
             {o.customerPoNumber && (
               <span className="mono">· PO {o.customerPoNumber}</span>
             )}
+            {!o.confirmedAt && o.status !== "CANCELLED" && check?.pendingDocuments && (
+              <span className="s-chip s-chip--warn s-chip--sm">pending documents</span>
+            )}
+            {o.approval?.status && o.approval.status !== "NOT_REQUIRED" && (
+              <StatusChip status={`APPROVAL_${o.approval.status}`} size="sm" />
+            )}
           </div>
         </div>
         <div className="s-quote__total">
@@ -149,8 +160,28 @@ export default function SalesOrderDetail() {
         </div>
       )}
 
+      {!o.confirmedAt && o.status !== "CANCELLED" && check && !check.canConfirm && check.blockers?.length > 0 && (
+        <div className="s-nudge s-nudge--warn">
+          <div>
+            <strong>{check.pendingDocuments && check.documents?.required ? "Saved — waiting for the customer's documents" : "Not ready to confirm yet"}</strong>
+            <ul className="s-reasons-list">
+              {check.blockers.map((b) => <li key={b.code}>{b.message}</li>)}
+            </ul>
+            {check.blockers.some((b) => b.code === "APPROVAL_REQUIRED") && can("sales.order.edit") && (
+              <button
+                className="btn btn--sm btn--primary"
+                disabled={busy}
+                onClick={() => act(() => ordersApi.submitForApproval(id), "Sent for approval.")}
+              >
+                Send for approval
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="s-actionbar">
-        {o.status === "DRAFT" && can("sales.order.edit") && (
+        {o.status === "DRAFT" && !o.confirmedAt && can("sales.order.edit") && (
           <button
             className="btn btn--ghost"
             onClick={() => navigate(`/sales/orders/${id}/edit`)}
@@ -164,7 +195,8 @@ export default function SalesOrderDetail() {
           can("sales.order.convert") && (
             <button
               className="btn btn--primary"
-              disabled={busy}
+              disabled={busy || (check && !check.canConfirm)}
+              title={check && !check.canConfirm ? check.blockers.map((b) => b.message).join("\n") : undefined}
               onClick={() =>
                 act(
                   () => ordersApi.confirm(id, {}),

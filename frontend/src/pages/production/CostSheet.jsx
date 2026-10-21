@@ -163,7 +163,7 @@ export default function CostSheet() {
                     <th>Component</th>
                     <th className="right">BOM qty</th>
                     <th className="right">Scrap</th>
-                    <th className="right">Effective</th>
+                    <th className="right" title="For the quantity costed, in the stock unit, scrap allowance included">Needed</th>
                     <th className="right">Rate</th>
                     <th>Source</th>
                     <th className="right">Amount</th>
@@ -175,9 +175,9 @@ export default function CostSheet() {
                       <td>
                         <ItemCell name={l.name} sku={l.sku} />
                       </td>
-                      <td className="right cell-num">{l.bomQty} {l.uom}</td>
+                      <td className="right cell-num">{l.bomQty} {l.bomUom || l.uom}{l.bomOutputQty > 1 ? <span className="muted"> / {l.bomOutputQty}</span> : null}</td>
                       <td className="right cell-num muted">{l.scrapPct ? `${l.scrapPct}%` : "—"}</td>
-                      <td className="right cell-num">{l.effectiveQty}</td>
+                      <td className="right cell-num">{l.effectiveQty == null ? <span className="pill pill--warn pill--tiny" title="The BOM line's unit cannot be converted to the stock unit">no unit conversion</span> : <>{l.effectiveQty} {l.uom}</>}</td>
                       <td className="right cell-num">{l.rate || <span className="muted">no rate</span>}</td>
                       <td>
                         <span className={`pill pill--${l.rateSource === "MOVING_AVERAGE" ? "ok" : l.rateSource === "NONE" ? "warn" : "neutral"} pill--tiny`}>
@@ -193,15 +193,15 @@ export default function CostSheet() {
           </Panel>
 
           {sheet.operations.lines.length > 0 && (
-            <Panel title="Labour and machine" padded={false}>
+            <Panel title="Routing time" padded={false}>
               <div className="table-wrap">
                 <table className="grid-table">
                   <thead>
                     <tr>
                       <th>Operation</th>
                       <th className="right">Minutes</th>
-                      <th className="right">Labour</th>
-                      <th className="right">Machine</th>
+                      <th className="right">Rate / hour</th>
+                      <th className="right">Cost</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -209,8 +209,8 @@ export default function CostSheet() {
                       <tr key={i}>
                         <td>{o.name}</td>
                         <td className="right cell-num">{o.minutes}</td>
-                        <td className="right cell-num">{fmtMoney(o.labour)}</td>
-                        <td className="right cell-num">{fmtMoney(o.machine)}</td>
+                        <td className="right cell-num">{o.rate ? <>{fmtMoney(o.rate)} <span className="muted mono-xs">{o.rateSource}</span></> : <span className="muted">no rate</span>}</td>
+                        <td className="right cell-num">{fmtMoney(Number(o.labour || 0) + Number(o.machine || 0))}</td>
                       </tr>
                     ))}
                   </tbody>

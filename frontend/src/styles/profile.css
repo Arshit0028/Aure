@@ -69,10 +69,6 @@
 .pf-pill--pending { background: var(--color-amber-50); color: var(--color-amber-600); }
 .pf-pill--rejected { background: var(--color-rose-50); color: var(--color-rose-600); }
 
-.pf-holidays { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.pf-holidays li { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding-bottom: 8px; border-bottom: 1px dashed var(--line); color: var(--text-1); }
-.pf-holidays li:last-child { border-bottom: 0; padding-bottom: 0; }
-.pf-holidays__date { font-weight: 600; white-space: nowrap; }
 
 @media (max-width: 900px) {
   .pf-hero { grid-template-columns: auto minmax(0, 1fr); }

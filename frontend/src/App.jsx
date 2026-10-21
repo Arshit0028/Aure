@@ -74,6 +74,7 @@ const QuotationDetail = lazyPage(() => import("./pages/sales/QuotationDetail.jsx
 const QuotationForm = lazyPage(() => import("./pages/sales/QuotationForm.jsx"));
 const LeadForm = lazyPage(() => import("./pages/sales/LeadForm.jsx"));
 const FollowUpList = lazyPage(() => import("./pages/sales/FollowUpList.jsx"));
+const FollowUpCalendar = lazyPage(() => import("./pages/sales/FollowUpCalendar.jsx"));
 const ProformaForm = lazyPage(() => import("./pages/sales/ProformaForm.jsx"));
 const OrderForm = lazyPage(() => import("./pages/sales/OrderForm.jsx"));
 const HandoffDetail = lazyPage(() => import("./pages/sales/HandoffDetail.jsx"));
@@ -117,6 +118,8 @@ const WoCosting = lazyPage(() => import("./pages/costing/WoCosting.jsx"));
 const WoCostingDetail = lazyPage(() => import("./pages/costing/WoCosting.jsx").then((m) => ({ default: m.WoCostingDetail })));
 const CostingRequestDetail = lazyPage(() => import("./pages/costing/CostingRequestDetail.jsx"));
 const BomEditor = lazyPage(() => import("./pages/production/BomEditor.jsx"));
+const BomCoverage = lazyPage(() => import("./pages/production/BomCoverage.jsx"));
+const WhereUsedPage = lazyPage(() => import("./pages/production/WhereUsedPage.jsx"));
 const Profitability = lazyPage(() => import("./pages/accounts/Profitability.jsx"));
 /* HR workspace — its own shell, outside the ERP modules. */
 const HrShell = lazyPage(() => import("./pages/hr/HrShell.jsx"));
@@ -402,6 +405,7 @@ function AppRoutes() {
               <Route path="sales/leads/:id/edit" element={<LeadForm />} />
 
               <Route path="sales/followups" element={<FollowUpList />} />
+              <Route path="sales/followups/calendar" element={<FollowUpCalendar />} />
 
               <Route path="sales/quotations" element={<QuotationList />} />
               <Route path="sales/quotations/new" element={<QuotationForm />} />
@@ -576,6 +580,8 @@ function AppRoutes() {
               />
 
               {/* ----------------------------- Production -------------------------- */}
+              <Route path="production/boms/products" element={<BomCoverage />} />
+              <Route path="production/where-used" element={<WhereUsedPage />} />
               <Route path="production/boms/new" element={<BomEditor />} />
               <Route path="production/boms/:id/edit" element={<BomEditor />} />
               <Route path="production/boms" element={resource("boms")} />

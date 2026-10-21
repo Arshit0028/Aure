@@ -156,9 +156,40 @@ export default function DesignControl({ workOrderId, onChanged }) {
 
   const rev = design.currentRevision;
   const others = (design.usedIn || []).filter((w) => String(w._id) !== String(workOrderId));
+  /* A newer drawing was approved while this order was in production: it stays on its own until moved here. */
+  const self = (design.usedIn || []).find((w) => String(w._id) === String(workOrderId));
+  const moveToNewer = async () => {
+    const reason = window.prompt(`Move this work order to drawing ${self.newerRevisionWaiting}? Say why — it is kept in the work order's history.`);
+    if (!reason || reason.trim().length < 3) return;
+    setBusy(true);
+    try {
+      await post(`/production/work-orders/${workOrderId}/design/adopt-approved`, { reason: reason.trim() });
+      toast.success(`Now on drawing ${self.newerRevisionWaiting}`);
+      await load();
+      onChanged?.();
+    } catch (err) {
+      toast.error(err.message || "That did not go through");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="stack">
+      {self?.newerRevisionWaiting && (
+        <div className="banner banner--warn" role="note">
+          <TriangleAlert size={15} aria-hidden="true" />
+          <div>
+            <strong>Drawing {self.newerRevisionWaiting} was approved while this order was in production.</strong>
+            <p style={{ margin: "3px 0 0" }}>
+              It stays on {self.revisionNo || "its drawing"} — the one it is being built to — until someone moves it.
+              {can("design.update", "design.approve", "production.approve") && (
+                <> <button type="button" className="btn btn--sm" disabled={busy} onClick={moveToNewer}>Move to {self.newerRevisionWaiting}</button></>
+              )}
+            </p>
+          </div>
+        </div>
+      )}
       <Panel
         title="Design control"
         actions={design.package && <span className="muted mono-xs">{design.package.code}</span>}
@@ -411,7 +442,7 @@ export default function DesignControl({ workOrderId, onChanged }) {
           <Link
             className="btn btn--ghost btn--sm"
             style={{ marginTop: 10 }}
-            to={`/production/designs/${design.package._id}`}
+            to={`/design/packages/${design.package._id}`}
           >
             <GitBranch size={13} /> Revision history
           </Link>

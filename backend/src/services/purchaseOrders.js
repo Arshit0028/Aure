@@ -4,6 +4,8 @@ import { recordAudit } from './audit.js';
 import { nextNumber } from './numberSeries.js';
 import { resolvePurchaseTax } from './purchaseTax.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
+import { assertMapped } from './supplierItems.js';
+import { withLock } from './locks.js';
 
 /**
  * Purchase orders — consolidated, traceable, taxed from the Item Master.
@@ -78,7 +80,16 @@ export async function openRequisitionLines({ item, q } = {}) {
  *   quantity?                                                            // manual line
  * }]
  */
-export async function createPurchaseOrder({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, freight = 0,
+export async function createPurchaseOrder(args = {}) {
+  /* The same request (requestKey) saved twice at once — a double click, a retry — makes one PO:
+     the second waits, then finds the first. The key check alone ran outside any lock. */
+  if (!args.requestKey) return createPurchaseOrderUnlocked(args);
+  return withLock(`po:create:${String(args.requestKey).slice(0, 80)}`, () => createPurchaseOrderUnlocked(args), {
+    busyMessage: 'This purchase order is already being saved — wait a moment and reload.',
+  });
+}
+
+async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, freight = 0,
   supplierQuotation, rfq, requestKey, actor, session: outer }) {
   if (requestKey) {
     const again = await M('PurchaseOrder').findOne({ requestKey: String(requestKey) }).lean();
@@ -97,6 +108,8 @@ export async function createPurchaseOrder({ supplier, lines = [], manualReason, 
     if (seen.has(S(l.item))) throw badRequest('An item appears on two lines — put it on one line; its requisitions stay listed as allocations.');
     seen.add(S(l.item));
   }
+  /* Every line, requisition or manual: only items approved for (mapped to) this supplier. */
+  await assertMapped(lines.map((l) => ({ item: l.item, supplier: sup._id })));
   const anyManual = lines.some((l) => !(l.allocations || []).length);
   if (anyManual && String(manualReason || '').trim().length < 5) {
     throw badRequest('A line without a purchase requisition makes this a manual PO — give the reason (at least 5 characters).');

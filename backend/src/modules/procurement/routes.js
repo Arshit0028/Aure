@@ -136,6 +136,11 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
 
   /* ---- Suppliers: 360, and the items each is approved for ---- */
   r.get('/suppliers/:id/360', can('supplierRead'), run(async (req, res) => res.json(envelope(await (await desk()).supplier360(req.params.id)))));
+  /* What a PO to this supplier may order: only the items mapped to it (?q, ?materialGroup, ?page, ?limit). */
+  r.get('/suppliers/:id/orderable-items', can('poRead'), run(async (req, res) => {
+    const out = await (await items()).orderableItems(req.params.id, { q: req.query.q, materialGroup: req.query.materialGroup, page: req.query.page, limit: req.query.limit });
+    res.json(envelope(out.data, out.meta));
+  }));
   r.get('/suppliers/:id/items', can('supplierRead'), run(async (req, res) => res.json(envelope(await (await items()).supplierItemsOf(req.params.id)))));
   r.post('/suppliers/:id/items', can('supplierMap'), json, run(async (req, res) => res.json(envelope(await (await items()).mapSupplier({ ...(req.body || {}), supplier: req.params.id, actor: req.user })))));
   r.post('/suppliers/:id/items/:item/remove', can('supplierMap'), json, run(async (req, res) => res.json(envelope(await (await items()).unmapSupplier({ supplier: req.params.id, item: req.params.item, reason: req.body?.reason, actor: req.user })))));

@@ -152,13 +152,13 @@ router.get('/qc-rejection', asyncHandler(async (req, res) => {
   ok(res, rows, { from, to });
 }));
 
+/* Approved and superseded (obsolete) versions: a replaced version still has the work orders that
+   were built to it, and leaving it out made its usage look like zero. One grouped count, not a
+   query per BOM. */
 router.get('/bom-usage', asyncHandler(async (req, res) => {
-  const boms = await Bom.find({ status: 'APPROVED' }).populate('item', 'sku name').lean();
-  const rows = [];
-  for (const b of boms) {
-    const wos = await WorkOrder.countDocuments({ bom: b._id });
-    rows.push({ bom: b.code, version: b.version, item: b.item?.sku, name: b.item?.name, components: b.components.length, workOrders: wos, estimatedCost: round2(b.estimatedMaterialCost + b.estimatedOperationCost) });
-  }
+  const boms = await Bom.find({ status: { $in: ['APPROVED', 'OBSOLETE'] } }).populate('item', 'sku name').lean();
+  const counts = new Map((await WorkOrder.aggregate([{ $match: { bom: { $in: boms.map((b) => b._id) } } }, { $group: { _id: '$bom', n: { $sum: 1 } } }])).map((x) => [String(x._id), x.n]));
+  const rows = boms.map((b) => ({ bom: b.code, number: b.number, version: b.version, status: b.status, item: b.item?.sku, name: b.item?.name, components: b.components.length, workOrders: counts.get(String(b._id)) || 0, estimatedCost: round2(b.estimatedMaterialCost + b.estimatedOperationCost) }));
   ok(res, rows.sort((a, b) => b.workOrders - a.workOrders));
 }));
 

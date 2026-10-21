@@ -174,28 +174,63 @@ export function narrow(products, selected = {}, q = '') {
  * Reading
  * ------------------------------------------------------------------------ */
 
-/** Saleable, active products with what the picker shows. */
+/** A product's BOM status, as the BOM screens show it. */
+export const BOM_STATES = ['NOT_CREATED', 'DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'OBSOLETE'];
+
 /**
- * Products a BOM can be written for: manufactured products of the Product
- * Master, draft or active (a BOM usually exists before the product is quotable),
- * each with its BOM state — latest version and the approved default.
+ * Pure: one product's BOM status from all its BOM versions. Tested.
+ *
+ *   APPROVED          an approved revision exists (the standard one — approved and default — first)
+ *   PENDING_APPROVAL  none approved; one is with the approver
+ *   DRAFT             none approved or pending; a draft (or a rejected one being reworked)
+ *   OBSOLETE          only replaced or cancelled revisions are left
+ *   NOT_CREATED       no BOM at all
+ *
+ * Alongside: the revision in progress (a draft or one waiting for approval), so "v3 approved,
+ * v4 waiting" is visible, and the latest version for numbering.
+ */
+export function bomStateOf(boms = []) {
+  const sorted = [...boms].sort((a, b) => Number(b.version || 0) - Number(a.version || 0));
+  const brief = (b) => (b ? { _id: b._id, version: b.version, status: b.status, code: b.code, number: b.number, isDefault: Boolean(b.isDefault) } : null);
+  const approvedAll = sorted.filter((b) => b.status === 'APPROVED');
+  const approved = approvedAll.find((b) => b.isDefault) || approvedAll[0] || null;
+  const pending = sorted.find((b) => b.status === 'PENDING_APPROVAL') || null;
+  const draft = sorted.find((b) => b.status === 'DRAFT' || b.status === 'REJECTED') || null;
+  const status = approved ? 'APPROVED' : pending ? 'PENDING_APPROVAL' : draft ? 'DRAFT' : sorted.length ? 'OBSOLETE' : 'NOT_CREATED';
+  return {
+    status,
+    latest: brief(sorted[0]),
+    approved: brief(approved),
+    open: brief(pending || draft),
+    versions: sorted.length,
+  };
+}
+
+/**
+ * What a BOM can be written for: every product on the Product Master that is active and not
+ * retired — draft or active, whether or not "Production builds" is ticked yet (writing its BOM
+ * ticks it; services/bomEngineering.js markBuilt) — plus finished-goods items and any item that
+ * already has a BOM, so a BOM made before the Product Master existed stays in view. Requiring
+ * the flag hid every product imported without it: the BOM picker showed three products of 147.
  */
 export async function buildableProducts() {
   const { Item, Bom } = mongoose.models;
-  const rows = await Item.find({ isProduct: true, isManufactured: true, productStatus: { $in: ['DRAFT', 'ACTIVE'] }, isActive: { $ne: false } })
-    .select('sku name description category subCategory specSheet specifications sellingPrice hsnSac uom tax primaryImage images productStatus')
+  const withBom = Bom ? await Bom.distinct('item') : [];
+  const rows = await Item.find({
+    isActive: { $ne: false },
+    productStatus: { $nin: ['DISCONTINUED', 'OBSOLETE'] },
+    $or: [{ isProduct: true }, { type: 'FG' }, { _id: { $in: withBom } }],
+  })
+    .select('sku name description category subCategory specSheet specifications sellingPrice hsnSac uom tax primaryImage images productStatus isManufactured isProduct type')
     .populate('uom', 'code name').populate('tax', 'code rate').sort({ category: 1, subCategory: 1, sku: 1 }).lean();
-  if (!Bom || !rows.length) return rows;
-  const boms = await Bom.find({ item: { $in: rows.map((r) => r._id) } }).select('item version status isDefault code number').sort({ version: -1 }).lean();
+  if (!rows.length) return rows;
+  const boms = Bom ? await Bom.find({ item: { $in: rows.map((r) => r._id) } }).select('item version status isDefault code number').lean() : [];
   const by = new Map();
-  for (const b of boms) {
-    const k = String(b.item);
-    const e = by.get(k) || { latest: null, approved: null };
-    if (!e.latest) e.latest = { _id: b._id, version: b.version, status: b.status, code: b.code, number: b.number };
-    if (!e.approved && b.status === 'APPROVED' && (b.isDefault || !e.approved)) e.approved = { _id: b._id, version: b.version, code: b.code, number: b.number };
-    by.set(k, e);
-  }
-  return rows.map((r) => ({ ...r, bomState: by.get(String(r._id)) || null }));
+  for (const b of boms) by.set(String(b.item), [...(by.get(String(b.item)) || []), b]);
+  /* Product Master products first (in catalogue order), then the older finished-goods items. */
+  return rows
+    .map((r) => ({ ...r, bomState: bomStateOf(by.get(String(r._id)) || []) }))
+    .sort((a, b) => Number(Boolean(b.isProduct)) - Number(Boolean(a.isProduct)));
 }
 
 export async function quotableProducts() {
@@ -218,7 +253,7 @@ export function toPickerRow(p) {
     tax: p.tax && typeof p.tax === 'object' ? { _id: p.tax._id, code: p.tax.code, rate: p.tax.rate } : null,
     taxRate: p.tax?.rate ?? null,
     hasImage: Boolean(p.primaryImage || p.images?.length),
-    ...(p.bomState !== undefined ? { bom: p.bomState, productStatus: p.productStatus } : {}),
+    ...(p.bomState !== undefined ? { bom: p.bomState, productStatus: p.productStatus, isManufactured: Boolean(p.isManufactured), isProduct: Boolean(p.isProduct), type: p.type } : {}),
   };
 }
 
@@ -458,4 +493,4 @@ async function setProductFlags({ ids, flags, actor, bad }) {
   return { updated: res.modifiedCount ?? affected.length, flags };
 }
 
-export default { buildableProducts, setProductStatus, draftCount, buildCatalog, narrow, quotableProducts, toPickerRow, ratingKva, transformerHsn, FACETS, specOf, GROUPS, groupOf, masterList, workbookToData, importCatalog };
+export default { buildableProducts, bomStateOf, BOM_STATES, setProductStatus, draftCount, buildCatalog, narrow, quotableProducts, toPickerRow, ratingKva, transformerHsn, FACETS, specOf, GROUPS, groupOf, masterList, workbookToData, importCatalog };
