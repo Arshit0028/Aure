@@ -2168,3 +2168,174 @@ Test records were removed afterwards and number series put back.
 2. Optionally set `COST_VARIANCE_TOLERANCE_AMOUNT` / `COST_VARIANCE_TOLERANCE_PCT` on Render.
 3. Check the order policy card on Sales → Orders.
 4. Give machines or work centres an hourly rate, so run time is costed.
+
+---
+
+## 38. Order-to-cash workflow from the plant flowchart, and the management dashboard
+
+**Asked for:**
+1. Fit the plant's order-to-cash flowchart (enquiry → quotation → PO → sales order → design → costing and management approval → freeze → production → quality → dispatch → invoice → payment → close) into the ERP, adjusting the existing workflow where the chart needs it.
+2. An admin dashboard with the data points of the reference image.
+
+Built on the existing modules: every existing document (lead, quotation, sales order, work order, BOM, drawing, inspection, shipment, invoice, receipt) is still where it was. Checked on the local copy of the database through the API, the unit tests and the browser.
+
+### 1. Gap analysis — flowchart against the ERP before this change
+| Verdict | Steps |
+|---|---|
+| **Already there** | Enquiry (lead), quotation and revision, sales order create / confirm, drawings, BOM, PR → PO → GRN, incoming QC and store entry, material issue, dispatch, tax invoice with GST split, receipt and allocation, ageing report |
+| **Partly there** | Receiving the PO (on the draft order only), "PO clear?" (only that a PO number exists), handover to design (implicit), costing (per work order only), margin (live figure only), freeze (= approval, not pinned per order), handover to production (three competing checks), MRP, manufacturing (no operation sequence check), final inspection (no packing), dispatch clearance, e-way bill (threshold bug), POD (optional), accounting |
+| **Missing** | Commercial review of the PO; PO clarification loop; technical review; technical clarification loop; costing and margin submitted to management; management approval with its two "no" paths (cost optimisation / customer revision → amendment); production planning and scheduling; stage inspection; rework loop; delivery challan and outward gate pass; payment follow-up and reminders; close sales order |
+
+### 2. The workflow — 49 stages with fixed codes
+One **order lifecycle** per sales order. Each stage's status is worked out from the documents that already exist (so nothing is entered twice), plus the new records listed below.
+
+| Phase | Codes | Stages |
+|---|---|---|
+| Sales & order intake | O2C-101 … 110 | Enquiry · quotation · accepted? · revise / close · receive PO · **commercial review** · **PO clear?** · **clarification loop** · create SO · **handover to Design** |
+| Engineering | O2C-201 … 206 | **Technical review** · **inputs complete?** · **technical clarification through Sales** · customer answer · final drawings · final BOM |
+| Costing, approval & release | O2C-301 … 309 | Product costing · order margin · **submit to management** · **management approval?** · **cost optimisation** · **customer revision?** · **amendment** · **freeze drawings and BOM** · **handover to Production** |
+| Planning & materials | O2C-401 … 407 | **Production plan and schedule** · MRP · material available? · PR · purchase and receipt · incoming QC · issue |
+| Production & quality | O2C-501 … 505 | Manufacturing · **stage inspection** · QC accepted? · **rework / rectification** · final inspection and **packing** |
+| Dispatch | O2C-601 … 605 | **Dispatch clearance** · **delivery challan / gate pass** · tax invoice and e-way bill · dispatch (**gate-out**) · POD |
+| Finance & closure | O2C-701 … 707 | Sales and GST accounting · inventory and receivables · **payment follow-up** · payment received? · **reminder and ageing** · receipt and adjustment · **close sales order** |
+
+Stages in **bold** are new steps or new checks.
+
+**New records:**
+- Commercial and technical reviews: checklists, each kept per round.
+- Clarifications (CLR): raised, sent, answered, closed.
+- Order amendments (SOA): a reason and a before/after for each field.
+- Costing rounds: cost and margin snapshot, management decision, and the next step on a "no".
+- Freeze: the BOM version and drawing revision pinned per work order.
+- Handovers: Sales → Design and Design → Production, each with an acknowledgement.
+- Work-order plan dates.
+- Rework orders (RWK).
+- On the shipment: packing list (PKL), clearance checklist, delivery challan (DC), outward gate pass (GPO) and gate-out.
+- Payment follow-ups, and payment reminders (RMD, three levels).
+- Closure or short-close of the order.
+
+### 3. What is now enforced — and how to switch it
+Gates apply only to orders confirmed after this went live. Older orders are tracked but never blocked mid-way.
+
+| Gate | Rule (refused with a message naming the stage code) |
+|---|---|
+| Confirm the order | PO on file, commercial review clear, no open commercial clarification |
+| Costing to management | Technical review complete; approved BOM and drawing on every work order; cost sheet finalised by Costing |
+| Management decision | Approve, or reject with the next step (cost optimisation or customer revision). Only `approvals.approve` may decide; Costing cannot |
+| Changes after approval | Engineering frozen: BOM change, a new work order or an amendment needs "reopen engineering" with a reason |
+| Move to production | Frozen, handed over to Production, and a planned start and end on the work order |
+| Next operation | An operation marked for inspection must have a passed stage inspection first. A failure opens a rework order, then re-inspection |
+| QC approval | Needs a passed final inspection. A failed final inspection opens rework |
+| Post the shipment | Dispatch clearance: automatic checks (sales released, approved, QC passed, no open rework, packed) plus a manual checklist (documents, marking, commercial, transport) |
+| Gate-out | Posted tax invoice for the shipment. E-way bill (12 digits) above ₹50,000 of consignment value, or a reason. A different vehicle needs a reason. Out once only |
+| POD | Only after gate-out |
+| Close the order | Fully delivered, invoiced and paid. Otherwise short-close with a reason, which needs `sales.approve` |
+
+**Switches** (Setup → Order workflow policy; admin only, with a reason, audited): commercial review, design handover, technical review before costing, final cost sheet, management approval before release, plan before production, stage inspection, dispatch controls, minimum margin %. `O2C_GATES=off` on the server turns every gate off in an emergency.
+
+### 4. Screens
+- **Overview → Order workflow:** every open order with its current stage, phase bar and attention flags. Search and filters are kept in the address.
+- **Per order (`/o2c/orders/:id`):**
+  - "Now at" with the stage that needs attention.
+  - The 7 phases and their stages, each with its evidence linked.
+  - "What you can do now", by department.
+  - Reviews and handovers, clarifications, costing rounds, amendments, plan and history.
+- **Sales order page:** a workflow card in the side panel.
+- **Department queues:**
+  - Sales: orders waiting on Sales.
+  - Costing: orders to cost.
+  - Quality: stage inspection and rework.
+  - Finance: receivables follow-up (ageing buckets, promises, reminders).
+- **Dispatch → shipment:** packing, clearance, challan and gate pass, invoice and gate-out in one panel.
+- **Gate → Outward:** shipments waiting to leave.
+
+### 5. Defects found and fixed on the way
+1. A booking on an intermediate operation was added to the work order's produced quantity, so an operation-10 booking marked the work order complete with nothing in finished goods, and the next operation could not be booked. Now only the final operation (or a work order without routing) counts as output.
+2. The e-way bill threshold compared the order's earlier invoices, so a first shipment was never asked for one. It now uses the consignment value of the shipment.
+3. Order line discounts (v2 orders) were ignored in order value and profit.
+4. The work-order close route skipped the dispatch-readiness check, and send-to-inspection skipped the completion check.
+5. Found by the browser smoke test of this round, in the new tracker screen: every order tracker page failed to load (it read a React event after the handler returned). Fixed and re-tested.
+
+### 6. Documented, not changed (business logic — needs your approval)
+- **No COGS journal on dispatch:** finished-goods cost is not moved to cost of goods sold when goods leave.
+- **The approval engine approves automatically when no approval policy applies,** and does not stop a maker approving their own document.
+- **Release without stock reservation:** moving a work order from "ready for production" to "released" does not reserve its stock.
+- **No customer-complaints register:** the dashboard says "not recorded in the ERP yet" instead of showing a number.
+- **App layout:** screens sit flush against the side menu (no page gutter), as they have since the first version. A shared 16–24 px gutter in the app shell would change every screen, so it is left for your decision.
+
+### 7. Management dashboard (Dashboard, for admin and management)
+Opens for users with `admin.read` or `approvals.approve`. Everyone else keeps the previous dashboard, which is also at **My desk** (`/?view=desk`).
+
+**Figures — each has its definition on hover and drills to its records:**
+
+| Tile / card | Definition |
+|---|---|
+| Order Book | Value still to invoice (excl. GST) on confirmed, open sales orders. Change: orders booked this month against the same days last month |
+| Sales (MTD) | Posted tax invoices dated this month, taxable value (excl. GST), against the same days last month |
+| Production Plan vs Actual | Work orders due to finish this month (planned finish, else required-by) and how many are built. The chart compares their quantity with good output booked this month, by product group |
+| On-Time Delivery | Shipments of the last 30 days dispatched on or before their committed date (line delivery date, else the order's delivery or promised date). Shipments with no committed date are left out |
+| Material Shortages | Distinct items short on open work orders. Critical = critical on the BOM. To order = not yet on an open PR or PO |
+| Receivables Due | Outstanding on posted tax invoices, and the overdue part. Change: what was owed 30 days ago, from the documents |
+| Quality Rejection | Quantity rejected or sent for rework at inspections this month, as a share of the quantity inspected |
+| Today's Attendance | Present, on duty or half day today, against employees active or on notice |
+| Sales Order Status | Open orders by where they stand: engineering, material, production, testing, ready, dispatched |
+| Order Value by Product | Order book by Product Master group (A Transformers … E Bus Ducts), else division, else product category. Products with none show as "Not grouped" |
+| Stock / Purchase / Quality / Dispatch / Finance / Maintenance | Counts and values from the stores, PR/RFQ/PO, inspections / NCR / rework, shipments and challans, invoices, bills, receipts and bank and cash ledger accounts, and machines and tickets |
+| Production Order Tracker | The 8 open orders due soonest, with workflow progress (stages done) and status: delayed / at risk / on track / ready / no date set |
+| Needs Your Attention | Approvals waiting, orders past their date, shortages, QC failures, overdue invoices, purchase approvals, breakdowns |
+
+**Safety:**
+- Read-only endpoint `GET /api/dashboard/overview`, behind a permission check.
+- All reads go through the models, so plant, division and ownership scoping apply.
+- Days and months follow India time.
+- Each query is capped at 8 seconds. A section that fails is reported and the rest still loads.
+- Results are cached per user and plant for 30 seconds, and the response is not stored by the browser.
+- Measured locally: about 0.85 s cold, 9 ms from cache. Admin and management get 200; sales and store get 403.
+
+**Visuals:**
+- Charts use a colour-blind-checked palette, separate light and dark steps, and a fixed colour per product group.
+- Every chart has a legend with values, hover tooltips and a table view.
+- Layout: KPI tiles 2 / 4 / 8 across; cards size to their own width; the tracker becomes cards on a phone.
+
+**What the local data shows:**
+- None of the local sales orders has a delivery date, so On-Time Delivery reads "—".
+- No work order has a planned finish this month, so Plan vs Actual reads "—".
+- Most order value is on test products with no Product Master group ("Not grouped").
+- These are true readings of the data, not errors: they fill in as orders carry delivery dates, work orders are planned, and products carry their group.
+
+### 8. Verification
+- **Backend unit tests:** 201 passed (new: dispatch clearance and logistics 3, dashboard 5).
+- **End-to-end on the local database, run again on fresh orders after all fixes — every check passed:**
+  - **Phase 1** (SO/2026/00023, WO/2026/00034): PO and commercial review gates, the clarification loops, a rejection followed by customer revision and amendment, approval, freeze, handover and plan. Each department is refused outside its role.
+  - **Phase 2** (SO/2026/00025, WO/2026/00036), 55 checks: the next operation is refused before stage inspection; a failed stage inspection goes to rework and re-inspection; a failed final inspection goes to rework, re-inspection and QC approval.
+  - **Phase 3** (SHP/2026/00023), 33 checks: packing, clearance, DC/2026/00004, GPO/2026/00004, INV/2026/00009 and the e-way bill. Gate-out is refused without the e-way bill, with an 11-digit one, with a different vehicle and no reason, by Accounts, and a second time. Then POD.
+  - **Phase 4**, 38 checks:
+    - Follow-ups and a promise to pay; bad promises refused (no date, more than outstanding, in the past).
+    - Reminder refused before the due date, and for Sales. Then reminders on the invoice, whose due date was backdated for the test and restored afterwards:
+      - RMD/2026/00004: its email failed locally because the mail sender is not verified on this machine.
+      - RMD/2026/00005: so a same-day retry was allowed, as a letter.
+      - A third reminder the same day was refused.
+    - Close refused while unpaid. Receipt RCP/2026/00025, then close; close again refused.
+    - SO/2026/00026 short-closed with a reason. Refused for a sales executive and without a reason.
+- **Browser:** 9 workflow screens × 2 (1366 light, 390 dark), each under the role that uses it: no script errors, no failed API calls, no sideways scrolling.
+  - Dashboard: desktop 1600 light, laptop 1280 dark, phone 390. Tooltips work; the tracker fits its card.
+
+### 9. Local test data (local database only, marked O2C-TEST)
+Left in place as evidence. Removing posted invoices, stock moves and ledger entries would be a destructive change. None of it is in the deployment.
+
+- **First run:**
+  - SO/2026/00017–00021, WO/2026/00031–00033, RWK/2026/00001–00004, SHP/2026/00020–00021, INV/2026/00008, RCP/2026/00024.
+  - BOM-PT-10000-33KV-CU v1/v2 and drawing revisions for PT-10000-33KV-CU.
+- **This run:**
+  - SO/2026/00022: a draft, stopped when the system correctly refused a reused customer PO number.
+  - SO/2026/00023 (at O2C-403).
+  - SO/2026/00024: the Shivalik test customer, stopped at invoicing because its GSTIN fails the check digit (customer master left unchanged).
+  - SO/2026/00025 (closed) and SO/2026/00026 (short-closed).
+  - WO/2026/00034–00036, QC/2026/00010–00017, RWK/2026/00005–00008, SHP/2026/00022–00023, PKL / DC / GPO 00003–00004, INV/2026/00009, RCP/2026/00025, RMD/2026/00004–00005.
+
+**Your steps (after deploying):**
+1. Nothing to migrate. Orders already confirmed are tracked, not gated.
+2. Review the switches on **Setup → Order workflow policy** (minimum margin %, which gates to use).
+3. Mark the routing operations that need stage inspection.
+4. Give users who check vehicles out the `gate.update` permission (the Gate Security role).
+5. To make the dashboard complete: delivery dates on sales orders, planned dates on work orders, and the Group on each product in Product Master.
