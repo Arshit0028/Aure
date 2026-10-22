@@ -72,6 +72,13 @@ export const DOC_TYPES = Object.freeze({
 
 export const STATUSES = ['ACTIVE', 'SUPERSEDED', 'VOIDED'];
 
+/**
+ * Technical documents on a sales order that the customer approves (GTP, GA drawing, …). Their
+ * approval status is the one thing that changes after upload — the file and its details never do.
+ */
+export const APPROVABLE_TYPES = ['GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET'];
+export const APPROVAL_STATUSES = ['REVIEWING', 'APPROVED', 'NOT_APPROVED'];
+
 /** Paths fixed at upload. Changing any of them is a new version, not an edit. */
 export const IMMUTABLE_PATHS = [
   'entityType', 'entityId', 'entityNumber', 'customer', 'plant', 'docType', 'reference', 'referenceKey',
@@ -154,6 +161,23 @@ const businessDocumentSchema = new Schema({
 
   /** Register number, per plant for company documents (NEMR001/DOC/0001). A new version keeps it. */
   docNumber: { type: String, maxlength: 40 },
+
+  /** Customer approval of a technical document on a sales order (APPROVABLE_TYPES); history kept. */
+  approval: {
+    status: { type: String, enum: APPROVAL_STATUSES },
+    remark: { type: String, trim: true, maxlength: 500 },
+    at: Date,
+    by: oid('User'),
+    byName: { type: String, maxlength: 120 },
+    history: [{
+      _id: false,
+      status: { type: String, enum: APPROVAL_STATUSES },
+      remark: { type: String, maxlength: 500 },
+      at: Date,
+      by: oid('User'),
+      byName: { type: String, maxlength: 120 },
+    }],
+  },
 }, { timestamps: true, collection: 'business_documents' });
 
 businessDocumentSchema.index({ entityType: 1, entityId: 1, status: 1, createdAt: -1 });

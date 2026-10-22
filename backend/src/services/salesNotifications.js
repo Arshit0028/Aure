@@ -44,7 +44,10 @@ export async function notify({ recipients, type, title, body, severity = 'INFO',
 export async function usersWithPermission(permissionKey) {
   const User = mongoose.model('User');
   const Role = mongoose.model('Role');
-  const roles = await Role.find({ permissions: { $in: [permissionKey, 'sales.admin'] } }).select('_id').lean();
+  /* Implied keys count: a costing task reaches the design team too (utils/permissions.js › IMPLIED). */
+  const { grantingKeys } = await import('../utils/permissions.js');
+  const keys = grantingKeys(permissionKey);
+  const roles = await Role.find({ permissions: { $in: [...keys, 'sales.admin'] } }).select('_id').lean();
   if (!roles.length) return [];
   /*
    * `roles`, plural. This queried `role` — a field the User schema does not
@@ -60,7 +63,7 @@ export async function usersWithPermission(permissionKey) {
     isActive: true,
     $or: [
       { roles: { $in: roles.map((r) => r._id) } },
-      { extraPermissions: { $in: [permissionKey, 'sales.admin'] } }
+      { extraPermissions: { $in: [...keys, 'sales.admin'] } }
     ],
     deniedPermissions: { $nin: [permissionKey] }
   }).select('_id name email').lean();

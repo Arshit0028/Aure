@@ -59,6 +59,10 @@ export const businessDocumentsApi = {
   void: (entityType, entityId, docId, reason) =>
     api.post(`${base(entityType, entityId)}/${encodeURIComponent(docId)}/void`, { reason }).then(unwrap),
 
+  /** Customer approval of a GTP / drawing / specification on a sales order: REVIEWING | APPROVED | NOT_APPROVED. */
+  setApproval: (entityType, entityId, docId, { status, remark }) =>
+    api.post(`${base(entityType, entityId)}/${encodeURIComponent(docId)}/approval`, { status, remark }).then(unwrap),
+
   commitment: (orderId) => api.get(`${base("SalesOrder", orderId)}/commitment`).then(unwrap),
 };
 

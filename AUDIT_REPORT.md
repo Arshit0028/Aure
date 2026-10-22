@@ -2403,3 +2403,88 @@ Left in place as evidence. Removing posted invoices, stock moves and ledger entr
 - **Checked:** light, dark and phone layouts as before; the server still returns the full data with or without a plant selected.
 
 **If the dashboard is still empty after this release:** try once with Brave Shields down for the site (lion icon → Shields off). If it shows then, a filter list is hiding something. Send me a screenshot either way.
+
+---
+
+## 41. Order workflow: step actions, Design does the costing, GTP and drawing approval on the sales order (requested)
+
+**Asked for, with your answers:**
+1. A proper way to complete each step. Completion stays **automatic**: a step turns done when its document exists.
+2. The order goes to Design with the GTP, drawing and other approved documents. The design engineer makes the design and BOM and finalises the actual cost, with the other costs.
+3. The **Costing & pricing** module becomes **Design**.
+4. Sales attaches the approved GTP and drawing on the sales order, with a badge: **Reviewing / Approved / Not approved**. The badge holds nothing back.
+
+### 1. A way to do each step (still completed by its document)
+- **Every open step** that is done on another screen now has a button to that screen, shown only to people whose role can do it. Where it can, the button names the exact document:
+  - O2C-205 / 206: the work order's drawing and BOM.
+  - O2C-301: the work order's cost sheet.
+  - O2C-402–404: the material check and shortage (raise PR).
+  - O2C-405: the requisition, then the purchase order.
+  - O2C-406: the goods receipt to inspect and post.
+  - O2C-407: material issue.
+  - O2C-501: production booking.
+  - O2C-502–504: stage inspection and rework.
+  - O2C-505: packing or final inspection.
+  - O2C-601 / 602 / 605: the shipment's clearance, challan and POD.
+  - O2C-603: tax invoice and e-way bill.
+  - O2C-604: gate-out.
+  - O2C-701–706: the invoice and receivables.
+- **The current step** shows the button in the "Now at" bar, for example "Raise the purchase order on MR/2026/00029", or the matching action for steps recorded on the order itself (reviews, handover, costing, approval, plan, close).
+- **Nothing is marked done by hand.** A step completes from the document made there.
+
+### 2. The order goes to Design with its documents
+- **Handover (O2C-110)** — on confirmation, or by Sales — records the order's PO, GTP, drawings, specification and datasheet, with each one's approval status at that moment.
+  - The history line, the O2C-110 line and Design's notification name them. Example: "with drawing (reviewing), GTP (approved), PO".
+- **The tracker's "Order documents" card** shows the current documents with their badges, and the design engineer can view or download each one.
+- **Read access:** Design (`design.read`) and the costing desk can now read the order's documents. Only Sales attaches documents and sets the status.
+
+### 3. Design does the costing; the module is now Design
+- **Permissions:** each design permission brings the matching costing one (read, update, approve, export), applied when a user's permissions are loaded. An explicit deny still wins. With this, the design engineer can:
+  - finalise the work-order cost sheet with its other cost heads;
+  - submit the order costing (O2C-301–303) to management;
+  - work the costing requests from Sales.
+
+  The design head (`design.approve`) also gets cost approval. No database change is needed; it works as soon as it is deployed.
+- **Workflow:** O2C-301–303 belong to **Design** (O2C-305 is Design / Sales). The board's old "Costing" filter shows Design's orders. Costing alerts now also reach the design team.
+- **Rail:** the module is **Design** — orders waiting on Design, design packages (drawings), bills of material, BOM status, costing requests, work-order costing and product prices.
+  - A page that two modules share opens in the first one the user can see, so planners who only read drawings still reach them.
+- **Two related fixes:**
+  - A screen listed in two menus used to open only with the first menu's permission. Costing requests were refused to Design for this reason. It now opens with either.
+  - The tracker's "Nothing for your desk" no longer shows when the current step is yours.
+
+### 4. GTP and drawing approval on the sales order (badge only)
+- **On upload** of a GTP, drawing, specification or datasheet, Sales chooses the customer's status. Reviewing is the default.
+- **Changing the status** is a button on each document. "Not approved" needs a remark. Every change is kept with who and when, and audited.
+- **The file itself never changes:** a revised drawing is uploaded as a new version, with its own status.
+- **Badges** show on each document and in a summary line at the top of the sales order's documents panel. Example: "GTP (2): Approved · Drawing (2): Not approved · Drawing: not attached".
+  - Per document type: Not approved wins, then Reviewing; Approved only when every file of that type is approved.
+
+### Verified (local)
+- **API:**
+  - Sales attaches with a status; a wrong status is refused; Design cannot attach or set a status; "Not approved" without a remark is refused.
+  - The status history is kept, and a PO has no status.
+  - Design and the costing desk read the order's documents.
+  - The design user now holds costing read/update but not approve. Design's costing submit is refused only by the business rule; Purchase is still refused by permission.
+  - The handover recorded the documents, and the O2C-110 line and history name them.
+  - Costing alerts reach design@factory.local.
+  - The old "Costing" filter matches Design (10 / 10 orders).
+  - Current-step links: SO/2026/00023 → WO/2026/00034 material; SO/AC80XY2 → MR/2026/00029; SO/2026/00024 → raise the tax invoice.
+- **Browser:**
+  - Sales set a drawing to Not approved and the badge and summary changed.
+  - Design saw the Design module, opened design packages and costing requests, saw and downloaded the order documents, and had "Finalise the actual cost…" under Design.
+  - Store's step button opened the work order's material screen. Purchase saw "Raise the purchase order on MR/2026/00029".
+  - The planner still opens design packages.
+  - Phone: no sideways scroll.
+- **Regression:**
+  - The tracker of every local order (51) opens.
+  - The earlier screen check (O2C screens × 2 widths) is clean.
+  - Backend unit tests: 206 passed (5 new). The frontend builds.
+- **Test data (local only, marked O2C-TEST):**
+  - GTP and drawing files attached to SO/2026/00023 and SO/2026/00011.
+  - SO/2026/00011 handed over to Design.
+  - Documents are never deleted (write-once), so they stay on record.
+
+**Your steps (after deploying):**
+1. Nothing to migrate.
+2. Design engineers get costing automatically through their design role. To keep a particular person out of costing, deny `costing.*` for them on the Access screen.
+3. Sales: attach the GTP and drawings on each order (Customer documents) with the customer's status. Update the badge as the customer answers.

@@ -44,7 +44,11 @@ function buildIndex() {
     for (const section of mod.sections || []) {
       for (const item of section.items || []) {
         if (!item.to || !item.perm) continue;
-        rules.push({ path: item.to, any: [].concat(item.perm) });
+        /* A screen listed in two modules (costing requests: Sales raises them, Design works them)
+           opens with either module's permission — not just the first one listed. */
+        const same = rules.find((r) => r.path === item.to);
+        if (same) same.any = [...new Set([...same.any, ...[].concat(item.perm)])];
+        else rules.push({ path: item.to, any: [].concat(item.perm) });
       }
     }
     /*

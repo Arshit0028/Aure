@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
-import { BusinessDocument, DOC_TYPES, normaliseReference } from '../../models/businessDocument.js';
+import { BusinessDocument, DOC_TYPES, normaliseReference, APPROVABLE_TYPES, APPROVAL_STATUSES } from '../../models/businessDocument.js';
 import { inspectFile, sanitizeFileName, TYPES } from './fileInspection.js';
 import { scanBuffer } from './malwareScan.js';
 import documentStore from './documentStore.js';
@@ -116,7 +116,9 @@ export const ENTITIES = Object.freeze({
     numberOf: (d) => d.number || 'sales order',
     closed: (d) => d.status === 'CANCELLED',
     permissions: {
-      read: ['sales.read', 'accounts.read'],
+      /* Design (and the costing desk) read the order's GTP, drawings and specification: the order
+         is handed to Design with them. Writing stays with Sales. */
+      read: ['sales.read', 'accounts.read', 'design.read', 'costing.read'],
       write: ['sales.create', 'sales.update'],
       void: ['sales.approve', 'sales.delete', 'admin.update'],
     },
@@ -215,6 +217,11 @@ function toDto(d, entityType, entityId) {
     supersedes: d.supersedes || null,
     supersededBy: d.supersededBy || null,
     supersededAt: d.supersededAt || null,
+    approvable: entityType === 'SalesOrder' && APPROVABLE_TYPES.includes(d.docType),
+    approval: d.approval?.status ? {
+      status: d.approval.status, remark: d.approval.remark || '', at: d.approval.at || null, byName: d.approval.byName || '',
+      history: (d.approval.history || []).map((h) => ({ status: h.status, remark: h.remark || '', at: h.at, byName: h.byName || '' })),
+    } : null,
     file: {
       name: d.file?.name,
       mimeType: d.file?.mimeType,
@@ -295,7 +302,16 @@ export function validateFields(cfg, raw = {}, { today = new Date() } = {}) {
     acknowledgeDuplicate: truthy(raw.acknowledgeDuplicate),
     duplicateReason: duplicateReason || undefined,
     syncHeader: truthy(raw.syncHeader),
+    approvalStatus: approvalStatusOf(raw.approvalStatus),
   };
+}
+
+/** A posted approval status, or undefined; anything else is refused. */
+function approvalStatusOf(raw) {
+  const v = clean(raw, 20).toUpperCase();
+  if (!v) return undefined;
+  if (!APPROVAL_STATUSES.includes(v)) throw badRequest('Approval status must be Reviewing, Approved or Not approved.', 'APPROVAL_INVALID');
+  return v;
 }
 
 /* ------------------------------------------------------------------------ *
@@ -470,6 +486,11 @@ async function commit({ entityType, cfg, parent, input, file, prepared, actor })
       uploadedBy: actor?._id,
       uploadedByName: actorName(actor),
       duplicateAck,
+      ...(entityType === 'SalesOrder' && APPROVABLE_TYPES.includes(input.docType) ? (() => {
+        const status = input.approvalStatus || 'REVIEWING';
+        const entry = { status, at: new Date(), by: actor?._id, byName: actorName(actor), remark: 'Attached' };
+        return { approval: { ...entry, history: [entry] } };
+      })() : {}),
       headerSync: header ? {
         action: header.action,
         previousNumber: header.action === 'REPLACED' ? parent.customerPoNumber : undefined,
@@ -605,6 +626,39 @@ export async function updateDocument({ entityType, entityId, docId, fields, acto
   return toDto(doc, entityType, String(parent._id));
 }
 
+/**
+ * The customer's verdict on a technical document of a sales order: reviewing, approved or not
+ * approved. Recorded with who and when, every change kept in the history. Badge only — it holds
+ * nothing back in the order workflow.
+ */
+export async function setApproval({ entityType, entityId, docId, status, remark, actor }) {
+  const { cfg, parent } = await loadParent(entityType, entityId);
+  if (entityType !== 'SalesOrder') throw badRequest('Approval status is kept on sales order documents only.', 'NOT_APPROVABLE');
+  if (!isId(String(docId || ''))) throw notFound('That document was not found.');
+  const next = approvalStatusOf(status);
+  if (!next) throw badRequest('Choose Reviewing, Approved or Not approved.', 'APPROVAL_REQUIRED');
+  const note = clean(remark, 500);
+  if (next === 'NOT_APPROVED' && note.length < 5) throw badRequest('Say what the customer did not approve (at least 5 characters).', 'REMARK_REQUIRED');
+
+  const doc = await BusinessDocument.findOne({ _id: oid(docId), entityType, entityId: parent._id }).lean();
+  if (!doc) throw notFound('That document was not found.');
+  if (!APPROVABLE_TYPES.includes(doc.docType)) throw badRequest(`${DOC_TYPES[doc.docType]} has no customer approval status.`, 'NOT_APPROVABLE');
+  if (doc.status !== 'ACTIVE') throw conflict(`This document is ${doc.status.toLowerCase()} — set the status on its current version.`, 'NOT_ACTIVE');
+  if (doc.approval?.status === next && (doc.approval?.remark || '') === note) return toDto(doc, entityType, String(parent._id));
+
+  const entry = { status: next, remark: note || undefined, at: new Date(), by: actor?._id, byName: actorName(actor) };
+  const res = await BusinessDocument.updateOne(
+    { _id: doc._id, status: 'ACTIVE' },
+    { $set: { 'approval.status': next, 'approval.remark': note || undefined, 'approval.at': entry.at, 'approval.by': entry.by, 'approval.byName': entry.byName }, $push: { 'approval.history': { $each: [entry], $slice: -50 } } },
+  );
+  if (!res.matchedCount) throw conflict('This document changed a moment ago. Refresh and try again.', 'NOT_ACTIVE');
+  const label = { REVIEWING: 'reviewing', APPROVED: 'approved', NOT_APPROVED: 'not approved' }[next];
+  await audit({ action: next === 'APPROVED' ? 'APPROVE' : next === 'NOT_APPROVED' ? 'REJECT' : 'UPDATE', entityType, entityId: parent._id, entityNumber: cfg.numberOf(parent), actor,
+    message: `${DOC_TYPES[doc.docType]} "${doc.title}" v${doc.version || 1}: customer ${label}${note ? ` — ${note}` : ''}` });
+  const after = await BusinessDocument.findById(doc._id).lean();
+  return toDto(after, entityType, String(parent._id));
+}
+
 export async function voidDocument({ entityType, entityId, docId, reason, actor }) {
   const { cfg, parent } = await loadParent(entityType, entityId);
   if (!isId(String(docId || ''))) throw notFound('That document was not found.');
@@ -720,6 +774,6 @@ export async function carryForward({ entityType, entityId, sourceId, fields = {}
 
 export default {
   ENTITIES, COMMITMENT_TYPES, entityConfig, loadParent, listDocuments, uploadDocument, updateDocument,
-  voidDocument, openDocumentFile, commitmentStatus, leadSuggestions, carryForward,
+  voidDocument, setApproval, openDocumentFile, commitmentStatus, leadSuggestions, carryForward,
   validateFields, decideHeaderSync, findPoDuplicates, isCommitted, maxBytes, httpError,
 };

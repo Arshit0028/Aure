@@ -231,18 +231,44 @@ export function closeClarification({ soId, clarificationId, note, withdraw = fal
  * O2C-110 — sales hands the confirmed order to design
  * -------------------------------------------------------------------------- */
 
+/* What goes to Design with the order: the customer's PO and the technical documents on it. */
+export const HANDOVER_DOC_TYPES = ['CUSTOMER_PO', 'PO_AMENDMENT', 'LOI', 'GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET'];
+const DOC_SHORT = { CUSTOMER_PO: 'PO', PO_AMENDMENT: 'PO amendment', LOI: 'LOI', GTP: 'GTP', DRAWING: 'Drawing', SPECIFICATION: 'Specification', DATASHEET: 'Datasheet' };
+const APPROVAL_WORD = { REVIEWING: 'reviewing', APPROVED: 'approved', NOT_APPROVED: 'not approved' };
+
+/** The order's current documents for Design (plant-scoped model read), newest first. */
+export async function orderDocuments(soId) {
+  const BD = mongoose.models.BusinessDocument;
+  if (!BD) return [];
+  return BD.find({ entityType: 'SalesOrder', entityId: soId, status: 'ACTIVE', docType: { $in: HANDOVER_DOC_TYPES } })
+    .select('docType title version reference approval.status approval.remark approval.at approval.byName file.name file.mimeType createdAt').sort({ createdAt: -1 }).lean();
+}
+
+/** "GTP approved · Drawing reviewing · PO" — for the history line and the notification. */
+export function documentsLine(docs = []) {
+  if (!docs.length) return 'no documents attached on the order';
+  return docs.map((d) => `${DOC_SHORT[d.docType] || d.docType}${(d.approvalStatus || d.approval?.status) ? ` ${APPROVAL_WORD[d.approvalStatus || d.approval?.status]}` : ''}`).join(' · ');
+}
+
+async function snapshotDocuments(soId) {
+  const docs = await orderDocuments(soId);
+  return docs.map((d) => ({ doc: d._id, docType: d.docType, title: d.title, version: d.version || 1, reference: d.reference || undefined, approvalStatus: d.approval?.status || undefined }));
+}
+
 /** Called by confirmOrder: the confirmed order goes to Design for technical review. */
 export async function onOrderConfirmed({ order, actor }) {
   const policy = await getPolicy();
   const lc = await ensureLifecycle(order, { newOrder: true });
   pushHistory(lc, 'SALES_ORDER', `${order.number} confirmed`, actor);
+  let docs = [];
   if (policy.designHandoverOnConfirm && !lc.designHandover?.at) {
-    Object.assign(lc.designHandover, { note: 'Handed over on confirmation', by: actor?._id, byName: nameOf(actor), at: new Date() });
-    pushHistory(lc, 'DESIGN_HANDOVER', 'Handed over to Design for technical review', actor);
+    docs = await snapshotDocuments(order._id);
+    Object.assign(lc.designHandover, { note: 'Handed over on confirmation', by: actor?._id, byName: nameOf(actor), at: new Date(), documents: docs });
+    pushHistory(lc, 'DESIGN_HANDOVER', `Handed over to Design for technical review — with ${documentsLine(docs)}`, actor);
   }
   await lc.save();
   if (lc.designHandover?.at) {
-    await tell('design.update', { order, title: `${order.number} handed over to Design`, body: `Technical review of the PO and specifications is due (O2C-201). ${order.customerPoNumber ? `Customer PO ${order.customerPoNumber}.` : ''}` });
+    await tell('design.update', { order, title: `${order.number} handed over to Design`, body: `Technical review of the PO and specifications is due (O2C-201). On the order: ${documentsLine(docs)}. ${order.customerPoNumber ? `Customer PO ${order.customerPoNumber}.` : ''}` });
   }
   return lc;
 }
@@ -253,11 +279,12 @@ export async function handOverToDesign({ soId, note, actor }) {
   return withOrderLock(so._id, async () => {
     const lc = await ensureLifecycle(so);
     if (lc.designHandover?.at) throw conflict(`${so.number} was handed over to Design on ${lc.designHandover.at.toISOString().slice(0, 10)}.`);
-    Object.assign(lc.designHandover, { note: txt(note, 1000) || undefined, by: actor?._id, byName: nameOf(actor), at: new Date() });
-    pushHistory(lc, 'DESIGN_HANDOVER', 'Handed over to Design for technical review', actor, note);
+    const docs = await snapshotDocuments(so._id);
+    Object.assign(lc.designHandover, { note: txt(note, 1000) || undefined, by: actor?._id, byName: nameOf(actor), at: new Date(), documents: docs });
+    pushHistory(lc, 'DESIGN_HANDOVER', `Handed over to Design for technical review — with ${documentsLine(docs)}`, actor, note);
     await lc.save();
-    await recordAudit({ action: 'UPDATE', module: 'sales', entityType: 'SalesOrder', entityId: so._id, entityNumber: so.number, actor, message: 'Handed over to Design' });
-    await tell('design.update', { order: so, title: `${so.number} handed over to Design`, body: 'Technical review of the PO and specifications is due (O2C-201).' });
+    await recordAudit({ action: 'UPDATE', module: 'sales', entityType: 'SalesOrder', entityId: so._id, entityNumber: so.number, actor, message: `Handed over to Design with ${documentsLine(docs)}` });
+    await tell('design.update', { order: so, title: `${so.number} handed over to Design`, body: `Technical review of the PO and specifications is due (O2C-201). On the order: ${documentsLine(docs)}.` });
     return lc;
   });
 }
@@ -292,7 +319,7 @@ export async function technicalReview({ soId, checklist, remarks, actor }) {
     if (outcome === 'CLEAR' && open.length) throw conflict(`Close the open technical clarification${open.length > 1 ? 's' : ''} (${open.map((c) => c.number).join(', ')}) before marking the technical inputs complete.`);
     const now = new Date();
     if (lc.designHandover?.at && !lc.designHandover.acknowledgedAt) Object.assign(lc.designHandover, { acknowledgedBy: actor?._id, acknowledgedByName: nameOf(actor), acknowledgedAt: now, acknowledgeNote: 'Acknowledged by the technical review' });
-    if (!lc.designHandover?.at) Object.assign(lc.designHandover, { note: 'Taken up by Design directly', by: actor?._id, byName: nameOf(actor), at: now, acknowledgedBy: actor?._id, acknowledgedByName: nameOf(actor), acknowledgedAt: now });
+    if (!lc.designHandover?.at) Object.assign(lc.designHandover, { note: 'Taken up by Design directly', by: actor?._id, byName: nameOf(actor), at: now, acknowledgedBy: actor?._id, acknowledgedByName: nameOf(actor), acknowledgedAt: now, documents: await snapshotDocuments(so._id) });
     const r = lc.technicalReview;
     r.round = (r.round || 0) + 1;
     Object.assign(r, { checklist: list, outcome, remarks: txt(remarks, 1000) || undefined, by: actor?._id, byName: nameOf(actor), at: now, status: outcome === 'CLEAR' ? 'CLEARED' : 'CLARIFICATION' });
@@ -453,7 +480,7 @@ export async function planProduction({ soId, workOrders = [], note, actor }) {
 }
 
 export default {
-  ensureLifecycle, pushHistory, tell, withOrderLock,
+  ensureLifecycle, pushHistory, tell, withOrderLock, orderDocuments, documentsLine,
   commercialReview, raiseClarification, sendClarification, recordClarificationResponse, closeClarification,
   onOrderConfirmed, handOverToDesign, acknowledgeDesignHandover, technicalReview,
   freezeEngineering, reopenEngineering, handOverToProduction, acknowledgeProductionHandover, planProduction,

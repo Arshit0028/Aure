@@ -575,7 +575,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
      sent to a wider group — should not leave the rail highlighting nothing. */
   const homeOf = visible[0]?.home;
 
-  const owner = moduleFor(location.pathname);
+  const owner = moduleFor(location.pathname, visible);
 
   /* Hiding a link does not stop anyone typing the URL. The server refuses the
      data either way, so nothing leaks — but what the user sees is a screen that
@@ -678,7 +678,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
         <main className="min-w-0 flex-1">
           {outOfReach ? (
             <NotYours
-              module={moduleFor(location.pathname)}
+              module={moduleFor(location.pathname, visible)}
               home={visible[0]?.home || "/"}
             />
           ) : (

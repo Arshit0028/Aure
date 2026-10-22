@@ -285,23 +285,39 @@ export const MODULES = [
   },
 
   {
+    /* The design department: drawings, BOMs and the order's costing and pricing (the design engineer
+       makes the design and BOM and finalises the actual cost). Id kept as "costing" so plant module
+       settings and bookmarks still point here. */
     id: "costing",
-    domains: ["costing"],
-    label: "Costing & pricing",
-    caption: "Cost sheets and prices for sales",
-    icon: Calculator,
+    domains: ["design", "costing"],
+    label: "Design",
+    caption: "Drawings, BOMs, costing and pricing",
+    icon: PencilRuler,
     hue: "iris",
-    home: "/costing/requests",
-    match: (p) => p.startsWith("/costing"),
-    /* Sales hold costing.create to raise requests; the rail entry is for the desk. */
-    visibleWith: ["costing.update", "costing.approve"],
+    home: "/o2c?department=Design",
+    match: (p) => p.startsWith("/costing") || p.startsWith("/design"),
+    /* Sales hold costing.create to raise requests; the rail entry is for the design desk. */
+    visibleWith: ["design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
     sections: [
       {
-        label: "Desk",
+        label: "Orders",
+        items: [
+          { to: "/o2c?department=Design", label: "Orders waiting on Design", icon: Workflow, perm: ["design.read", "costing.read"] },
+        ],
+      },
+      {
+        label: "Engineering",
+        items: [
+          { to: "/design/packages", label: "Design packages (drawings)", icon: PencilRuler, perm: "design.read" },
+          { to: "/production/boms", label: "Bills of material", icon: Layers, perm: ["production.read", "design.read"] },
+          { to: "/production/boms/products", label: "BOM status by product", icon: Layers, perm: ["production.read", "design.read"] },
+        ],
+      },
+      {
+        label: "Costing & pricing",
         items: [
           { to: "/costing/requests", label: "Costing requests", icon: Calculator, perm: "costing.read" },
           { to: "/costing/work-orders", label: "Work order costing", icon: Calculator, perm: "costing.read" },
-          { to: "/o2c?department=Costing", label: "Orders to cost", icon: Workflow, perm: "costing.read" },
           { to: "/masters/products", label: "Product prices", icon: ShoppingCart, perm: "costing.read" },
         ],
       },
@@ -922,7 +938,10 @@ export const flatNav = (modules = MODULES) =>
   );
 
 /** Which module owns a URL. Falls back to Overview so the rail is never blank. */
-export const moduleFor = (pathname) =>
+export const moduleFor = (pathname, visible) =>
+  /* A page two modules share (design packages: Design and Production) belongs to the first one
+     this user can see — so a planner who only reads drawings stays in Production. */
+  (visible && visible.find((m) => m.match(pathname))) ||
   MODULES.find((m) => m.match(pathname)) || MODULES[0];
 
 /**
