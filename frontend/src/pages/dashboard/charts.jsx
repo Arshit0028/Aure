@@ -13,7 +13,7 @@ export const SERIES = ["var(--viz-1)", "var(--viz-2)", "var(--viz-3)", "var(--vi
 
 function Tip({ tip }) {
   if (!tip) return null;
-  return <div className="ad-tip" role="status" style={{ left: tip.x, top: tip.y }}>{tip.content}</div>;
+  return <div className="mgd-tip" role="status" style={{ left: tip.x, top: tip.y }}>{tip.content}</div>;
 }
 
 /** Donut with the total in the middle; 2px surface gaps between segments. */
@@ -26,7 +26,7 @@ export function Donut({ segments = [], center, centerSub, label, format = (v) =>
   const gap = shown.length > 1 ? 2 : 0;
   let offset = 0;
   return (
-    <div className="ad-donut" style={{ width: size, height: size }}>
+    <div className="mgd-donut" style={{ width: size, height: size }}>
       <svg viewBox="0 0 168 168" width={size} height={size} role="img" aria-label={`${label}: ${segments.map((s) => `${s.label} ${format(s.value)}`).join(", ")}`}>
         <circle cx="84" cy="84" r={r} fill="none" stroke="var(--surface-3)" strokeWidth={w} />
         {total > 0 && shown.map((s) => {
@@ -44,7 +44,7 @@ export function Donut({ segments = [], center, centerSub, label, format = (v) =>
           return el;
         })}
       </svg>
-      <div className={`ad-donut__center${String(center).length > 7 ? " is-long" : ""}`} aria-hidden="true"><b>{center}</b><span>{centerSub}</span></div>
+      <div className={`mgd-donut__center${String(center).length > 7 ? " is-long" : ""}`} aria-hidden="true"><b>{center}</b><span>{centerSub}</span></div>
       <Tip tip={tip} />
     </div>
   );
@@ -52,12 +52,12 @@ export function Donut({ segments = [], center, centerSub, label, format = (v) =>
 
 export function Legend({ items = [], format = (v) => v, total }) {
   return (
-    <ul className="ad-legend">
+    <ul className="mgd-legend">
       {items.map((s) => (
         <li key={s.key} title={s.hint || undefined}>
-          <span className="ad-legend__sw" style={{ background: s.color }} aria-hidden="true" />
-          <span className="ad-legend__label">{s.onClick ? <button type="button" className="ad-linkish" onClick={s.onClick}>{s.label}</button> : s.label}</span>
-          <span className="ad-legend__val">{format(s.value)}{total ? <span className="ad-legend__pct"> ({total ? Math.round((s.value / total) * 100) : 0}%)</span> : null}</span>
+          <span className="mgd-legend__sw" style={{ background: s.color }} aria-hidden="true" />
+          <span className="mgd-legend__label">{s.onClick ? <button type="button" className="mgd-linkish" onClick={s.onClick}>{s.label}</button> : s.label}</span>
+          <span className="mgd-legend__val">{format(s.value)}{total ? <span className="mgd-legend__pct"> ({total ? Math.round((s.value / total) * 100) : 0}%)</span> : null}</span>
         </li>
       ))}
     </ul>
@@ -101,12 +101,12 @@ export function GroupedBars({ data = [], series = [], label, format = (v) => v }
   const y = (v) => T + plotH - (v / max) * plotH;
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * max);
   return (
-    <div className="ad-bars" ref={box}>
+    <div className="mgd-bars" ref={box}>
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label}: ${data.map((d) => `${d.label} ${series.map((s) => `${s.label} ${format(d[s.key])}`).join(", ")}`).join("; ")}`} preserveAspectRatio="xMidYMid meet">
         {ticks.map((t) => (
           <g key={t}>
-            <line x1={L} x2={W - R} y1={y(t)} y2={y(t)} className={t === 0 ? "ad-axis" : "ad-grid"} />
-            <text x={L - 6} y={y(t) + 3.5} textAnchor="end" className="ad-tick">{Number.isInteger(t) ? t : t.toFixed(1)}</text>
+            <line x1={L} x2={W - R} y1={y(t)} y2={y(t)} className={t === 0 ? "mgd-axis" : "mgd-grid"} />
+            <text x={L - 6} y={y(t) + 3.5} textAnchor="end" className="mgd-tick">{Number.isInteger(t) ? t : t.toFixed(1)}</text>
           </g>
         ))}
         {data.map((d, i) => {
@@ -127,7 +127,7 @@ export function GroupedBars({ data = [], series = [], label, format = (v) => v }
                   </g>
                 );
               })}
-              <text x={L + i * groupW + groupW / 2} y={H - B + 16} textAnchor="middle" className="ad-xlabel">{(() => { const fit = Math.max(4, Math.floor(groupW / 7)); return d.label.length > fit ? `${d.label.slice(0, fit - 1)}…` : d.label; })()}</text>
+              <text x={L + i * groupW + groupW / 2} y={H - B + 16} textAnchor="middle" className="mgd-xlabel">{(() => { const fit = Math.max(4, Math.floor(groupW / 7)); return d.label.length > fit ? `${d.label.slice(0, fit - 1)}…` : d.label; })()}</text>
             </g>
           );
         })}
@@ -140,7 +140,7 @@ export function GroupedBars({ data = [], series = [], label, format = (v) => v }
 /** The same numbers as a table — for screen readers, print and anyone who prefers it. */
 export function DataTable({ columns, rows, caption }) {
   return (
-    <div className="table-wrap"><table className="grid-table ad-datatable">
+    <div className="table-wrap"><table className="grid-table mgd-datatable">
       {caption && <caption className="sr-only">{caption}</caption>}
       <thead><tr>{columns.map((c) => <th key={c.key} className={c.num ? "num" : undefined}>{c.label}</th>)}</tr></thead>
       <tbody>{rows.map((r, i) => <tr key={r.key || i}>{columns.map((c) => <td key={c.key} className={c.num ? "num" : undefined}>{c.format ? c.format(r[c.key], r) : r[c.key]}</td>)}</tr>)}</tbody>

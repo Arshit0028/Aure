@@ -35,13 +35,13 @@ const fmtIstDay = (ymd) => { const [y, m, dd] = String(ymd || "").split("-").map
 /** A change, with the direction that is good for this figure. Arrow + words, never colour alone. */
 function Delta({ value, unit = "%", good = "up", suffix, quiet }) {
   if (value == null && quiet) return null;
-  if (value == null) return <span className="ad-delta is-flat" title={suffix ? `No figure to compare with (${suffix})` : "No figure to compare with"}><Minus size={12} aria-hidden="true" /> no earlier figure</span>;
-  if (value === 0) return <span className="ad-delta is-flat"><Minus size={12} aria-hidden="true" /> no change{suffix ? ` ${suffix}` : ""}</span>;
+  if (value == null) return <span className="mgd-delta is-flat" title={suffix ? `No figure to compare with (${suffix})` : "No figure to compare with"}><Minus size={12} aria-hidden="true" /> no earlier figure</span>;
+  if (value === 0) return <span className="mgd-delta is-flat"><Minus size={12} aria-hidden="true" /> no change{suffix ? ` ${suffix}` : ""}</span>;
   const up = value > 0;
   const better = good === "up" ? up : !up;
   const Icon = up ? ArrowUp : ArrowDown;
   return (
-    <span className={`ad-delta ${better ? "is-good" : "is-bad"}`}>
+    <span className={`mgd-delta ${better ? "is-good" : "is-bad"}`}>
       <Icon size={12} aria-hidden="true" /> {Math.abs(value)}{unit}<span className="sr-only">{up ? " up" : " down"}</span>{suffix ? ` ${suffix}` : ""}
     </span>
   );
@@ -51,15 +51,15 @@ function Kpi({ icon: Icon, tint, label, value, sub, delta, hint, to, bar, i, chi
   const reduce = useReducedMotion();
   const navigate = useNavigate();
   return (
-    <motion.button type="button" className="ad-kpi" title={hint} onClick={() => to && navigate(to)}
+    <motion.button type="button" className="mgd-kpi" title={hint} onClick={() => to && navigate(to)}
       initial={reduce ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: (i || 0) * 0.03, duration: 0.25 }}>
-      <span className={`ad-ic ad-ic--${tint}`} aria-hidden="true"><Icon size={20} /></span>
-      <span className="ad-kpi__body">
-        <span className="ad-kpi__label">{label}</span>
-        <span className="ad-kpi__value">{value}</span>
+      <span className={`mgd-ic mgd-ic--${tint}`} aria-hidden="true"><Icon size={20} /></span>
+      <span className="mgd-kpi__body">
+        <span className="mgd-kpi__label">{label}</span>
+        <span className="mgd-kpi__value">{value}</span>
         {delta}
-        {bar != null && <span className="ad-bar" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(100, bar))}%` }} /></span>}
-        {sub && <span className="ad-kpi__sub">{sub}</span>}
+        {bar != null && <span className="mgd-bar" aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(100, bar))}%` }} /></span>}
+        {sub && <span className="mgd-kpi__sub">{sub}</span>}
         {children}
       </span>
     </motion.button>
@@ -68,14 +68,14 @@ function Kpi({ icon: Icon, tint, label, value, sub, delta, hint, to, bar, i, chi
 
 function Card({ icon: Icon, title, to, extra, children, className = "", hint, tableToggle }) {
   return (
-    <section className={`ad-card ${className}`}>
-      <header className="ad-card__head">
-        <Icon size={17} aria-hidden="true" className="ad-card__icon" />
+    <section className={`mgd-card ${className}`}>
+      <header className="mgd-card__head">
+        <Icon size={17} aria-hidden="true" className="mgd-card__icon" />
         <h2 title={hint}>{title}</h2>
         {extra}
-        <span className="ad-card__actions">
+        <span className="mgd-card__actions">
           {tableToggle}
-          {to && <Link to={to} className="ad-viewall">View all</Link>}
+          {to && <Link to={to} className="mgd-viewall">View all</Link>}
         </span>
       </header>
       {children}
@@ -86,15 +86,15 @@ function Card({ icon: Icon, title, to, extra, children, className = "", hint, ta
 function Mini({ label, value, tone = "blue", icon: Icon, to, hint, note }) {
   const body = (
     <>
-      <span className="ad-mini__label">{label}</span>
-      <span className="ad-mini__row">
-        {Icon && <span className={`ad-mini__ic ad-ic--${tone}`} aria-hidden="true"><Icon size={14} /></span>}
-        <span className="ad-mini__value">{value}</span>
+      <span className="mgd-mini__label">{label}</span>
+      <span className="mgd-mini__row">
+        {Icon && <span className={`mgd-mini__ic mgd-ic--${tone}`} aria-hidden="true"><Icon size={14} /></span>}
+        <span className="mgd-mini__value">{value}</span>
       </span>
-      {note && <span className="ad-mini__note">{note}</span>}
+      {note && <span className="mgd-mini__note">{note}</span>}
     </>
   );
-  return to ? <Link to={to} className={`ad-mini ad-mini--${tone}`} title={hint}>{body}</Link> : <div className={`ad-mini ad-mini--${tone}`} title={hint}>{body}</div>;
+  return to ? <Link to={to} className={`mgd-mini mgd-mini--${tone}`} title={hint}>{body}</Link> : <div className={`mgd-mini mgd-mini--${tone}`} title={hint}>{body}</div>;
 }
 
 const STATE = {
@@ -121,13 +121,16 @@ export default function AdminDashboard() {
   const { data: d, loading, error, reload, refreshing } = useResource("/dashboard/overview", null, { live: ["SalesOrder", "WorkOrder", "Shipment", "SalesInvoice", "Inspection", "CustomerReceipt"] });
   const [tables, setTables] = useState({});
   const toggle = (k) => setTables((t) => ({ ...t, [k]: !t[k] }));
-  const TableBtn = ({ k }) => <button type="button" className="ad-iconbtn" aria-pressed={Boolean(tables[k])} onClick={() => toggle(k)} title={tables[k] ? "Show the chart" : "Show as a table"}><Table2 size={14} /><span className="sr-only">{tables[k] ? "Show the chart" : "Show as a table"}</span></button>;
+  const TableBtn = ({ k }) => <button type="button" className="mgd-iconbtn" aria-pressed={Boolean(tables[k])} onClick={() => toggle(k)} title={tables[k] ? "Show the chart" : "Show as a table"}><Table2 size={14} /><span className="sr-only">{tables[k] ? "Show the chart" : "Show as a table"}</span></button>;
 
   if (loading && !d) {
-    return <div className="ad"><Skeleton height={44} width={420} /><div className="ad-kpis" style={{ marginTop: 16 }}>{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} height={120} />)}</div><div className="ad-row3" style={{ marginTop: 14 }}>{[0, 1, 2].map((i) => <Skeleton key={i} height={260} />)}</div></div>;
+    return <div className="mgd"><Skeleton height={44} width={420} /><div className="mgd-kpis" style={{ marginTop: 16 }}>{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} height={120} />)}</div><div className="mgd-row3" style={{ marginTop: 14 }}>{[0, 1, 2].map((i) => <Skeleton key={i} height={260} />)}</div></div>;
   }
-  if (error && !d) return <div className="ad"><div className="ad-error" role="alert"><CircleAlert size={16} /> The dashboard could not be loaded: {error.message} <button className="btn btn--sm" onClick={reload}>Retry</button></div></div>;
-  if (!d) return null;
+  if (error && !d) return <div className="mgd"><div className="mgd-error" role="alert"><CircleAlert size={16} /> The dashboard could not be loaded: {error.message} <button className="btn btn--sm" onClick={reload}>Retry</button> <Link className="btn btn--sm" to="/?view=desk">Open my desk</Link></div></div>;
+  /* Never a blank page: an answer without the figures (an old server, a proxy page) says so. */
+  if (!d || typeof d !== "object" || !d.kpis) {
+    return <div className="mgd"><div className="mgd-error" role="alert"><CircleAlert size={16} /> The server answered without the dashboard figures — the API may not be updated to this release yet. <button className="btn btn--sm" onClick={reload}>Retry</button> <Link className="btn btn--sm" to="/?view=desk">Open my desk</Link></div></div>;
+  }
 
   const k = d.kpis || {};
   const ob = k.orderBook; const sm = k.salesMtd; const pr = k.production; const otd = k.onTimeDelivery; const sh = k.shortages; const ar = k.receivables; const qr = k.qualityRejection; const at = k.attendance;
@@ -137,21 +140,21 @@ export default function AdminDashboard() {
   const barSeries = [{ key: "planned", label: "Planned (due this month)", color: SERIES[0] }, { key: "actual", label: "Actual (good output this month)", color: SERIES[1] }];
 
   return (
-    <div className="ad">
-      <header className="ad-head">
+    <div className="mgd">
+      <header className="mgd-head">
         <div>
           <h1>Manufacturing ERP Dashboard</h1>
-          <p className="ad-sub">{(d.groups || []).length ? d.groups.join("  |  ") : "All product lines"}</p>
+          <p className="mgd-sub">{(d.groups || []).length ? d.groups.join("  |  ") : "All product lines"}</p>
         </div>
-        <div className="ad-head__right">
-          <span className="ad-date"><CalendarDays size={15} aria-hidden="true" /> {fmtIstDay(d.today)} (Today)</span>
-          <button type="button" className="ad-iconbtn" onClick={reload} disabled={refreshing} title="Refresh"><RefreshCw size={15} className={refreshing ? "ad-spin" : ""} /><span className="sr-only">Refresh</span></button>
-          <Link to="/?view=desk" className="ad-viewall">My desk</Link>
+        <div className="mgd-head__right">
+          <span className="mgd-date"><CalendarDays size={15} aria-hidden="true" /> {fmtIstDay(d.today)} (Today)</span>
+          <button type="button" className="mgd-iconbtn" onClick={reload} disabled={refreshing} title="Refresh"><RefreshCw size={15} className={refreshing ? "mgd-spin" : ""} /><span className="sr-only">Refresh</span></button>
+          <Link to="/?view=desk" className="mgd-viewall">My desk</Link>
         </div>
       </header>
-      {(d.sectionErrors || []).length > 0 && <div className="ad-error" role="status"><CircleAlert size={15} /> Some figures could not be computed just now: {d.sectionErrors.map((e) => e.section).join(", ")}. The rest are current.</div>}
+      {(d.sectionErrors || []).length > 0 && <div className="mgd-error" role="status"><CircleAlert size={15} /> Some figures could not be computed just now: {d.sectionErrors.map((e) => e.section).join(", ")}. The rest are current.</div>}
 
-      <div className="ad-kpis">
+      <div className="mgd-kpis">
         <Kpi i={0} icon={FileText} tint="blue" label="Order Book" value={inr(ob?.value)} hint={ob?.hint} to={ob?.link}
           delta={<Delta value={ob?.deltaPct} suffix="booked vs last month" />} sub={ob ? `${num(ob.orders)} orders to invoice` : "—"} />
         <Kpi i={1} icon={ChartColumn} tint="green" label="Sales (MTD)" value={inr(sm?.value)} hint={sm?.hint} to={sm?.link}
@@ -170,18 +173,18 @@ export default function AdminDashboard() {
           sub={at ? (at.marked ? `Present · ${pctTxt(at.pct)}` : "Not marked yet today") : "HR register not available"} />
       </div>
 
-      <div className="ad-row3">
+      <div className="mgd-row3">
         <Card icon={PieChart} title="Sales Order Status" to="/o2c" tableToggle={<TableBtn k="so" />} hint="Open confirmed orders by the least advanced of their work orders">
           {tables.so ? <DataTable caption="Sales order status" columns={[{ key: "label", label: "Stage" }, { key: "value", label: "Orders", num: true }, { key: "extra", label: "To invoice" }]} rows={soSegs} />
             : (
-              <div className="ad-donutrow">
+              <div className="mgd-donutrow">
                 <Donut label="Sales orders by stage" segments={soSegs} center={num(d.soStatus?.total)} centerSub="Orders" format={(v) => `${v} order${v === 1 ? "" : "s"}`} />
                 <Legend items={soSegs} total={d.soStatus?.total} format={num} />
               </div>
             )}
         </Card>
         <Card icon={Factory} title="Production Overview (This Month)" to="/workflow/work-orders" tableToggle={<TableBtn k="prod" />} hint={pr?.hint}>
-          {!bars.length ? <p className="ad-empty">No work order due this month and no output booked yet.</p>
+          {!bars.length ? <p className="mgd-empty">No work order due this month and no output booked yet.</p>
             : tables.prod ? <DataTable caption="Production planned vs actual" columns={[{ key: "label", label: "Product group" }, { key: "planned", label: "Planned", num: true }, { key: "actual", label: "Actual", num: true }]} rows={bars} />
               : (
                 <>
@@ -191,10 +194,10 @@ export default function AdminDashboard() {
               )}
         </Card>
         <Card icon={PieChart} title="Order Value by Product" to="/o2c" tableToggle={<TableBtn k="val" />} hint={d.orderValue?.hint}>
-          {!valSegs.length ? <p className="ad-empty">Nothing left to invoice on open orders.</p>
+          {!valSegs.length ? <p className="mgd-empty">Nothing left to invoice on open orders.</p>
             : tables.val ? <DataTable caption="Order value by product" columns={[{ key: "label", label: "Product group" }, { key: "value", label: "To invoice", num: true, format: inr }]} rows={valSegs} />
               : (
-                <div className="ad-donutrow">
+                <div className="mgd-donutrow">
                   <Donut label="Order book by product group" segments={valSegs} center={inr(d.orderValue?.total)} centerSub="Total" format={inr} />
                   <Legend items={valSegs} total={d.orderValue?.total} format={inr} />
                 </div>
@@ -202,16 +205,16 @@ export default function AdminDashboard() {
         </Card>
       </div>
 
-      <div className="ad-row3">
-        <Card icon={Boxes} title="Material Stock Status" to="/inventory/low-stock" hint={d.stock?.hint} extra={d.stock ? <span className="ad-card__meta">Total items <b>{num(d.stock.total)}</b></span> : null}>
-          <div className="ad-minis ad-minis--3">
+      <div className="mgd-row3">
+        <Card icon={Boxes} title="Material Stock Status" to="/inventory/low-stock" hint={d.stock?.hint} extra={d.stock ? <span className="mgd-card__meta">Total items <b>{num(d.stock.total)}</b></span> : null}>
+          <div className="mgd-minis mgd-minis--3">
             <Mini label="Low stock" value={num(d.stock?.low)} tone="amber" icon={CircleAlert} to="/inventory/low-stock" note="items" />
             <Mini label="Out of stock" value={num(d.stock?.out)} tone="red" icon={PackageX} to="/inventory/low-stock" note="items" />
             <Mini label="Normal stock" value={num(d.stock?.normal)} tone="green" icon={CheckCircle2} to="/inventory/balances" note="items" />
           </div>
         </Card>
         <Card icon={ShoppingCart} title="Purchase Status" to="/purchase/orders">
-          <div className="ad-minis">
+          <div className="mgd-minis">
             <Mini label="PR pending approval" value={num(d.purchase?.prPending)} tone="orange" to={d.purchase?.links?.prPending} />
             <Mini label="RFQ open" value={num(d.purchase?.rfqOpen)} tone="blue" to={d.purchase?.links?.rfqOpen} />
             <Mini label="PO pending approval" value={num(d.purchase?.poPending)} tone="red" to={d.purchase?.links?.poPending} />
@@ -219,19 +222,19 @@ export default function AdminDashboard() {
           </div>
         </Card>
         <Card icon={ShieldCheck} title="Quality & Testing" to="/quality/queue">
-          <div className="ad-minis">
+          <div className="mgd-minis">
             <Mini label="Inspection pending" value={num(d.quality?.inspectionPending)} tone="orange" to={d.quality?.links?.inspectionPending} hint="Inspections raised and not yet recorded" />
             <Mini label="NCR open" value={num(d.quality?.ncrOpen)} tone="red" to={d.quality?.links?.ncrOpen} />
             <Mini label="Testing pending" value={num(d.quality?.testingPending)} tone="blue" to={d.quality?.links?.testingPending} hint="Built work orders waiting for final inspection / QC approval" />
             <Mini label="Rework open" value={num(d.quality?.reworkOpen)} tone="amber" to={d.quality?.links?.reworkOpen} />
           </div>
-          {d.quality?.complaintsNote && <p className="ad-footnote" title={d.quality.complaintsNote}>Customer complaints: not recorded in the ERP yet.</p>}
+          {d.quality?.complaintsNote && <p className="mgd-footnote" title={d.quality.complaintsNote}>Customer complaints: not recorded in the ERP yet.</p>}
         </Card>
       </div>
 
-      <div className="ad-row3">
+      <div className="mgd-row3">
         <Card icon={Truck} title="Dispatch Status" to="/dispatch/desk" hint={d.dispatch?.hint}>
-          <div className="ad-minis">
+          <div className="mgd-minis">
             <Mini label="Ready for dispatch" value={num(d.dispatch?.ready)} tone="green" to={d.dispatch?.links?.ready} note="orders" />
             <Mini label="Clearance pending" value={num(d.dispatch?.clearancePending)} tone="orange" to={d.dispatch?.links?.clearancePending} note="shipments" />
             <Mini label="Awaiting invoice" value={num(d.dispatch?.awaitingInvoice)} tone="amber" to={d.dispatch?.links?.awaitingInvoice} note="challans" />
@@ -239,7 +242,7 @@ export default function AdminDashboard() {
           </div>
         </Card>
         <Card icon={Landmark} title="Finance Overview" to="/accounts/reports" hint={d.finance?.hint}>
-          <div className="ad-minis">
+          <div className="mgd-minis">
             <Mini label="Receivables" value={inr(d.finance?.receivables?.value)} tone="teal" to={d.finance?.links?.receivables} note={<Delta value={d.finance?.receivables?.deltaPct} good="down" quiet />} />
             <Mini label="Payables" value={inr(d.finance?.payables?.value)} tone="red" to={d.finance?.links?.payables} note={<Delta value={d.finance?.payables?.deltaPct} good="down" quiet />} />
             <Mini label="Today's collection" value={inr(d.finance?.collectionToday?.value)} tone="green" to={d.finance?.links?.collectionToday} note={<Delta value={d.finance?.collectionToday?.deltaPct} suffix="vs yesterday" quiet />} />
@@ -247,7 +250,7 @@ export default function AdminDashboard() {
           </div>
         </Card>
         <Card icon={Wrench} title="Maintenance" to="/maintenance/tickets" hint={d.maintenance?.hint}>
-          <div className="ad-minis">
+          <div className="mgd-minis">
             <Mini label="Breakdowns" value={num(d.maintenance?.breakdowns)} tone="red" to={d.maintenance?.links?.breakdowns} />
             <Mini label="PM due (7 days)" value={num(d.maintenance?.pmDue)} tone="orange" to={d.maintenance?.links?.pmDue} />
             <Mini label="Open tickets" value={num(d.maintenance?.openTickets)} tone="blue" to={d.maintenance?.links?.openTickets} />
@@ -256,23 +259,23 @@ export default function AdminDashboard() {
         </Card>
       </div>
 
-      <div className="ad-row2">
+      <div className="mgd-row2">
         <Card icon={ListChecks} title="Production Order Tracker" to="/o2c" hint="Open orders by committed delivery date; progress = order-to-cash steps done">
-          {!(d.tracker || []).length ? <p className="ad-empty">No open order.</p> : (
-            <div className="table-wrap"><table className="grid-table ad-tracker">
+          {!(d.tracker || []).length ? <p className="mgd-empty">No open order.</p> : (
+            <div className="table-wrap"><table className="grid-table mgd-tracker">
               <thead><tr><th>#</th><th>Order No. / Customer</th><th>Product</th><th className="num">Qty</th><th>Delivery Date</th><th>Progress</th><th>Status</th><th><span className="sr-only">Action</span></th></tr></thead>
               <tbody>{d.tracker.map((r, i) => {
                 const st = STATE[r.state] || STATE.NO_DATE;
                 return (
                   <tr key={r._id}>
                     <td data-label="#">{i + 1}</td>
-                    <td data-label="Order"><div className="mono-xs">{r.number}</div><div className="ad-ellipsis ad-muted ad-cust" title={r.customer || ""}>{r.customer || "—"}</div></td>
-                    <td data-label="Product" className="ad-prod" title={r.product}><div className="ad-ellipsis">{r.product}</div>{r.stage && <div className="ad-ellipsis ad-muted">{r.stage.code} · {r.stage.name}</div>}</td>
+                    <td data-label="Order"><div className="mono-xs">{r.number}</div><div className="mgd-ellipsis mgd-muted mgd-cust" title={r.customer || ""}>{r.customer || "—"}</div></td>
+                    <td data-label="Product" className="mgd-prod" title={r.product}><div className="mgd-ellipsis">{r.product}</div>{r.stage && <div className="mgd-ellipsis mgd-muted">{r.stage.code} · {r.stage.name}</div>}</td>
                     <td data-label="Qty" className="num">{num(r.quantity)}</td>
                     <td data-label="Delivery Date">{fmtDay(r.due)}</td>
-                    <td data-label="Progress">{r.progress == null ? "—" : <span className="ad-progress"><span className={`ad-bar ad-bar--${st.tone}`}><span style={{ width: `${r.progress}%` }} /></span><span className="mono-xs">{r.progress}%</span></span>}</td>
-                    <td data-label="Status"><span className={`ad-state ad-state--${st.tone}`}>{st.label}</span></td>
-                    <td><Link className="ad-viewbtn" to={r.link}>View</Link></td>
+                    <td data-label="Progress">{r.progress == null ? "—" : <span className="mgd-progress"><span className={`mgd-bar mgd-bar--${st.tone}`}><span style={{ width: `${r.progress}%` }} /></span><span className="mono-xs">{r.progress}%</span></span>}</td>
+                    <td data-label="Status"><span className={`mgd-state mgd-state--${st.tone}`}>{st.label}</span></td>
+                    <td><Link className="mgd-viewbtn" to={r.link}>View</Link></td>
                   </tr>
                 );
               })}</tbody>
@@ -280,18 +283,18 @@ export default function AdminDashboard() {
           )}
         </Card>
         <Card icon={BellRing} title="Needs Your Attention" to="/approvals">
-          <ul className="ad-attn">
+          <ul className="mgd-attn">
             {(d.attention || []).map((a) => (
               <li key={a.key} className={a.count ? `is-${a.tone}` : "is-clear"}>
-                <span className="ad-attn__dot" aria-hidden="true">{a.count ? <CircleAlert size={14} /> : <CheckCircle2 size={14} />}</span>
-                <span className="ad-attn__text">{a.count ? <><b>{a.key === "receivables" ? `${inr(a.amount)} on ${a.count}` : a.count}</b> {a.text}</> : <>No {a.text}</>}</span>
-                {a.count > 0 && <Link className="ad-viewbtn" to={a.link}>View</Link>}
+                <span className="mgd-attn__dot" aria-hidden="true">{a.count ? <CircleAlert size={14} /> : <CheckCircle2 size={14} />}</span>
+                <span className="mgd-attn__text">{a.count ? <><b>{a.key === "receivables" ? `${inr(a.amount)} on ${a.count}` : a.count}</b> {a.text}</> : <>No {a.text}</>}</span>
+                {a.count > 0 && <Link className="mgd-viewbtn" to={a.link}>View</Link>}
               </li>
             ))}
           </ul>
         </Card>
       </div>
-      <p className="ad-foot">Live figures, India time. Hover a tile for how it is counted. Updated {new Date(d.asOf).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}.</p>
+      <p className="mgd-foot">Live figures, India time. Hover a tile for how it is counted. Updated {new Date(d.asOf).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}.</p>
     </div>
   );
 }
