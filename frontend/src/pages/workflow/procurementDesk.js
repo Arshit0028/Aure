@@ -15,6 +15,25 @@ import { useLocation } from "react-router-dom";
  * RFQ, quotation and PO need purchase.*), so a hidden button is not the gate —
  * it only keeps each desk's screen to its own work.
  */
+/**
+ * The desk a requisition opened at the read-only address should go to, for someone who can act on it
+ * (null: stay read-only). Links from the bell, the work order, the board and the order tracker use
+ * /workflow/requisitions/:id; without this the store found no "Send for approval" there and the
+ * purchase desk no "Accept", so PRs stayed in draft.
+ *   - store (inventory.create / update): its desk while the PR is a draft or returned, or always if it
+ *     has no purchase rights;
+ *   - purchase (approve / update / create): the purchase desk — accept, return, reject, RFQ, PO.
+ */
+export function actionDeskFor(mr, can) {
+  if (!mr) return null;
+  const store = can("inventory.create", "inventory.update", "admin.update");
+  const purchase = can("purchase.approve", "purchase.update", "purchase.create", "admin.update");
+  const draft = ["DRAFT", "REJECTED"].includes(mr.status);
+  if (store && (draft || !purchase)) return "/inventory/purchase-requisitions";
+  if (purchase) return "/purchase/requests";
+  return null;
+}
+
 export function useProcurementDesk() {
   const { pathname } = useLocation();
   if (pathname.startsWith("/inventory")) {

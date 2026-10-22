@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { motion, useMotionValue, useTransform, animate } from "framer-motion";
 import { ArrowRight, TriangleAlert } from "lucide-react";
 import { useResource } from "../api/hooks.js";
@@ -18,6 +18,7 @@ import {
 import { MODULES, HUE } from "../config/modules.jsx";
 import ProfileCard from "../components/ProfileCard.jsx";
 import UpcomingHolidays from "../components/UpcomingHolidays.jsx";
+import AdminDashboard from "./dashboard/AdminDashboard.jsx";
 
 /**
  * The plant dashboard.
@@ -272,7 +273,18 @@ function ModuleGrid() {
  * Page
  * -------------------------------------------------------------------------- */
 
+/**
+ * Administrators and approvers (the cross-desk roles) land on the management dashboard;
+ * everyone else on their desk. ?view=desk shows the desk view to anyone.
+ */
 export default function Dashboard() {
+  const { can } = useAuth();
+  const [sp] = useSearchParams();
+  if (can("admin.read", "approvals.approve") && sp.get("view") !== "desk") return <AdminDashboard />;
+  return <DeskDashboard />;
+}
+
+function DeskDashboard() {
   const navigate = useNavigate();
   const { user, can } = useAuth();
 
@@ -319,6 +331,7 @@ export default function Dashboard() {
         eyebrow="Plant overview"
         title={`${greeting}, ${user?.name?.split(" ")[0] || "there"}`}
         subtitle="Live figures from the database. Every tile drills through to its records."
+        actions={can("admin.read", "approvals.approve") ? <Link className="btn btn-sm" to="/">Management dashboard</Link> : null}
       />
 
       <div className="ms-split">

@@ -333,6 +333,10 @@ export async function postShipment({ id, body = {}, actor }) {
   if (!first.salesOrder) throw conflict(`${first.number} is not against a sales order.`);
   const { assertApproved } = await import('./approvalEngine.js');
   await assertApproved({ entityType: 'Shipment', entityId: first._id });
+  /* Order-to-cash: packed and cleared before the challan (O2C-505 / 601). Under those controls
+     the challan is not the vehicle leaving — the gate checks it out with its invoice (O2C-604). */
+  const logistics = await import('./o2c/logistics.js');
+  const { controls } = await logistics.assertPostable(first);
 
   return withLock(`dispatch:so:${S(first.salesOrder)}`, async () => {
     const result = await withTransaction(async (session) => {
@@ -345,8 +349,15 @@ export async function postShipment({ id, body = {}, actor }) {
       if (position.blockers.length) throw conflict(position.blockers.join(' '), { code: 'NOT_READY', blockers: position.blockers });
 
       const so = await M('SalesOrder').findById(sh.salesOrder).select('number lines').session(session).lean();
-      const inv = await M('SalesInvoice').find({ salesOrder: sh.salesOrder, status: { $nin: ['CANCELLED', 'VOID'] } }).select('grandTotal').session(session).lean();
-      const v = validateDispatch({ ...sh.toObject(), ...body, mode: body.mode || sh.mode }, { invoiceTotal: inv.reduce((s, i) => s + (i.grandTotal || 0), 0) });
+      /*
+       * The e-way bill is judged on this consignment's value with GST.
+       *
+       * It compared the order's invoices raised so far — and a shipment is invoiced after it is
+       * posted, so the first shipment of every order read ₹0 and was never asked for one. Under
+       * the order-to-cash controls the e-way bill is checked at the gate instead, against the
+       * invoice, because the invoice now comes between the challan and the vehicle leaving.
+       */
+      const v = validateDispatch({ ...sh.toObject(), ...body, mode: body.mode || sh.mode }, { invoiceTotal: controls ? 0 : logistics.consignmentValue(so, sh.lines) });
 
       const lines = allocate(position, sh.lines.map((l) => ({ salesOrderLine: l.salesOrderLine, quantity: l.quantity })), { preferWorkOrder: sh.workOrder });
       const problems = [];
@@ -374,8 +385,10 @@ export async function postShipment({ id, body = {}, actor }) {
         lrNumber: v.lrNumber, lrDate: v.lrDate, ewayBillNumber: v.ewayBillNumber, ewayExemptReason: v.ewayExemptReason,
         freightCost: v.freightCost, packages: v.packages, remarks: v.remarks || sh.remarks,
         checklist: v.checklistLabels.map((label) => ({ label, done: true, by: actor?._id, at: now })),
-        dispatchedBy: actor?._id, dispatchedByName: actor?.name, stockMovements: movements, transitStatus: 'IN_TRANSIT',
-      }, $push: { tracking: { status: 'DISPATCHED', note: `Left on ${v.vehicleNumber}${v.lrNumber ? `, LR ${v.lrNumber}` : ''}`, at: now, by: actor?._id, byName: actor?.name } } }, { session });
+        dispatchedBy: actor?._id, dispatchedByName: actor?.name, stockMovements: movements, transitStatus: controls ? 'NOT_STARTED' : 'IN_TRANSIT',
+      }, $push: { tracking: controls
+        ? { status: 'CHALLAN_ISSUED', note: `Loaded on ${v.vehicleNumber}${v.lrNumber ? `, LR ${v.lrNumber}` : ''} — waiting for the tax invoice and gate-out`, at: now, by: actor?._id, byName: actor?.name }
+        : { status: 'DISPATCHED', note: `Left on ${v.vehicleNumber}${v.lrNumber ? `, LR ${v.lrNumber}` : ''}`, at: now, by: actor?._id, byName: actor?.name } } }, { session });
       if (upd.modifiedCount !== 1) throw conflict(`${sh.number} was dispatched by someone else a moment ago.`, { code: 'ALREADY_POSTED' });
 
       /* The order: delivered quantity per line and its delivery status. */
@@ -414,8 +427,26 @@ export async function postShipment({ id, body = {}, actor }) {
 
       return { shipment: { _id: sh._id, number: sh.number }, salesOrder: position.number, lines: lines.map((l) => ({ sku: l.sku, quantity: l.quantity })), closedWorkOrders: closed, complete: allDone };
     });
+    /* The delivery challan and outward gate pass numbers — taken once the posting has committed,
+       so a refused posting never leaves a gap in the challan series (O2C-602). */
+    try {
+      const fresh = await M('Shipment').findById(result.shipment._id).select('challanNumber gatePass').lean();
+      if (!fresh.challanNumber) {
+        const docs = await logistics.documentNumbers(fresh);
+        await M('Shipment').updateOne({ _id: result.shipment._id, challanNumber: { $exists: false } }, { $set: docs });
+        Object.assign(result.shipment, { challanNumber: docs.challanNumber, gatePassNumber: docs.gatePass.number });
+      }
+    } catch (err) {
+      console.error(`[dispatch] challan number for ${result.shipment.number} not assigned:`, err.message);
+    }
+    if (controls) {
+      try {
+        const { tell } = await import('./o2c/lifecycle.js');
+        await tell('accounts.create', { order: { _id: first.salesOrder, number: result.salesOrder }, title: `${result.shipment.number}: raise the tax invoice`, body: `Challan ${result.shipment.challanNumber || ''} issued — the goods leave the gate once the tax invoice (and the e-way bill above the limit) is ready (O2C-603).` });
+      } catch { /* the invoicing queue lists it */ }
+    }
     announceAsync('Shipment.dispatched', { _id: result.shipment._id, number: result.shipment.number, salesOrderNumber: result.salesOrder }, { actor });
-    return result;
+    return { ...result, awaitingGateOut: controls };
   }, { busyMessage: 'Another dispatch on this sales order is being posted — try again in a moment.' });
 }
 
@@ -457,6 +488,7 @@ export async function confirmDelivery({ id, body = {}, actor }) {
   const sh = await loadShipment(id);
   if (sh.status === 'COMPLETED') throw conflict(`${sh.number} is already confirmed delivered.`);
   if (sh.status !== 'POSTED') throw conflict(`${sh.number} has not left yet — it is ${sh.status.toLowerCase().replace(/_/g, ' ')}.`);
+  await (await import('./o2c/logistics.js')).assertDeliverable(sh);
   const name = String(body.receivedBy || body.name || '').trim().slice(0, 120);
   if (name.length < 2) throw badRequest('Enter who received the goods.');
   const at = body.deliveredAt ? new Date(body.deliveredAt) : new Date();

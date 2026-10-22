@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { lineValueOf } from './salesTotals.js';
 import { WoBomChange } from '../models/workOrderBom.js';
 import { recordAudit } from './audit.js';
 import { fingerprint, bomNumberFor, ensureBomNumber, findIdenticalBom, designNumberFor } from './bomNumbering.js';
@@ -300,6 +301,7 @@ export async function woBomView(woId) {
 export async function proposeWoBom({ woId, components = [], reason, source = 'MANUAL', actor }) {
   const wo = await loadWo(woId);
   if (CLOSED_WO.includes(wo.status)) throw conflict(`${wo.number} is ${wo.status.toLowerCase()}; its BOM can no longer change.`);
+  await (await import('./o2c/gates.js')).assertEngineeringOpen(wo._id, { changeOrder: true });
   const why = String(reason || '').trim();
   if (why.length < 5) throw bad('Say why this work order needs a different BOM (at least 5 characters).');
   if (await WoBomChange.exists({ workOrder: wo._id, status: 'PROPOSED' })) throw conflict('A change to this work order\'s BOM is already waiting for approval. Approve or reject it first.');
@@ -353,6 +355,7 @@ export async function decideWoBom({ changeId, approve, note, actor }) {
   const ch = await WoBomChange.findById(changeId).lean();
   if (!ch) throw notFound('Change not found.');
   if (ch.status !== 'PROPOSED') throw conflict(`This change was already ${ch.status.toLowerCase()}.`);
+  if (approve) await (await import('./o2c/gates.js')).assertEngineeringOpen(ch.workOrder, { changeOrder: true });
   if (process.env.WO_BOM_SELF_APPROVAL !== 'allow' && S(ch.proposedBy) === S(actor?._id)) {
     throw E(403, 'The person who proposed a BOM change cannot approve it. Ask the production manager or design approver.', 'MAKER_CHECKER');
   }
@@ -442,13 +445,22 @@ const rateOf = (item) => Number(item?.movingAverageCost) || Number(item?.standar
  * when this is the one live work order on that line — otherwise it is left
  * unattributed rather than guessed.
  */
+/** Net (after discount, before GST) price of one unit on a sales / invoice line — the rule of services/salesTotals.js. */
+function unitNetOf(l) {
+  if (!l) return 0;
+  const q = Number(l.quantity || 0);
+  if (q > 0) return lineValueOf(l) / q;
+  const p = Number(l.discountPercent ?? l.discountPct) || 0;
+  return Number(l.rate || 0) * (1 - p / 100);
+}
+
 export function woInvoiceShare({ woId, itemId, soLineId, soLines = [], invoices = [], shipments = new Map(), soleWoOnLine = false }) {
   let amount = 0; let quantity = 0; let unattributed = 0;
   const refs = new Set();
   for (const inv of invoices) {
     if (inv.woBilling?.workOrder) {
       if (S(inv.woBilling.workOrder) !== S(woId)) continue;
-      const lineSum = (inv.lines || []).reduce((t, l) => t + Number(l.quantity || 0) * Number(l.rate || 0) * (1 - Number(l.discountPct || 0) / 100), 0);
+      const lineSum = (inv.lines || []).reduce((t, l) => t + lineValueOf(l), 0);
       amount += Number(inv.taxableValue ?? inv.woBilling?.taxableValue ?? inv.subTotal ?? (lineSum || (Number(inv.grandTotal || 0) - Number(inv.taxTotal || 0))));
       const own = (inv.lines || []).filter((l) => !itemId || S(l.item) === S(itemId));
       quantity += (own.length ? own : inv.lines || []).reduce((t, l) => t + Number(l.quantity || 0), 0);
@@ -462,7 +474,7 @@ export function woInvoiceShare({ woId, itemId, soLineId, soLines = [], invoices 
       const sl = soLines.find((l) => S(l._id) === S(b.soLine));
       const il = inv.lines?.[i];
       const src = il && (!sl || S(il.item) === S(sl.item)) ? il : sl;
-      const net = Number(src?.rate || 0) * (1 - Number(src?.discountPct || 0) / 100);
+      const net = unitNetOf(src);
       const shipLines = (ship?.lines || []).filter((x) => S(x.salesOrderLine) === S(b.soLine));
       let q = null;
       if (shipLines.some((x) => x.allocations?.length)) {
@@ -511,7 +523,7 @@ export async function woProfit(woId) {
   if (wo.salesOrder && M('SalesOrder')) {
     const so = await M('SalesOrder').findById(wo.salesOrder).select('number lines customer').lean();
     soLine = so?.lines?.find((l) => S(l._id) === S(wo.salesOrderLine)) || so?.lines?.find((l) => S(l.item) === S(wo.item?._id || wo.item));
-    if (soLine) revenue = Number(soLine.rate) * (1 - Number(soLine.discountPct || 0) / 100) * Number(wo.quantity);
+    if (soLine) revenue = unitNetOf(soLine) * Number(wo.quantity);
   }
   /* Invoiced: what this work order's invoices bill, before GST (woInvoices). */
   const billing = await woInvoices(wo, soLine);

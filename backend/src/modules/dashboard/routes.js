@@ -4,7 +4,7 @@ import {
   SalesOrder, PurchaseOrder, ApprovalRequest, WorkOrder, StockBalance, Item,
   SalesInvoice, VendorBill, ProductionEntry, Machine, Inspection, BreakdownTicket, WorkCenter
 } from '../../models/index.js';
-import { authenticate, requirePermission } from '../../middleware/auth.js';
+import { authenticate, requirePermission, guard } from '../../middleware/auth.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { round2 } from '../../utils/totals.js';
 import { pendingForUser } from '../../services/approvalEngine.js';
@@ -121,6 +121,17 @@ router.get('/kpis', asyncHandler(async (req, res) => {
   ]);
 
   ok(res, tiles.filter(Boolean).flat(), { generatedAt: new Date().toISOString() });
+}));
+
+/**
+ * The management dashboard (services/dashboardOverview.js): every tile from live records, with
+ * how each was counted. Cross-desk only — it shows sales, finance, stock and HR side by side.
+ */
+router.get('/overview', guard('admin.read', 'approvals.approve', { allowMixedTiers: true, label: 'Management dashboard (read only)' }), asyncHandler(async (req, res) => {
+  const { overview } = await import('../../services/dashboardOverview.js');
+  const data = await overview({ user: req.user });
+  res.set('Cache-Control', 'private, no-store');
+  ok(res, data, { generatedAt: data.asOf });
 }));
 
 router.get('/machine-status', requirePermission('maintenance.read', 'production.read'), asyncHandler(async (req, res) => {

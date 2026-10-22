@@ -12,6 +12,17 @@ import { amountInWords } from './pdf/documentPdf.js';
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
+/**
+ * Before-GST value of one sales line — the rule computeSalesTotals applies below: a percentage
+ * discount (discountPercent, or discountPct on older lines) when one is set, else the discount
+ * amount. Shared so profit and costing read a line's value the way its totals were computed.
+ */
+export function lineValueOf(l) {
+  const gross = r2(Number(l?.quantity || 0) * Number(l?.rate || 0));
+  const p = Number(l?.discountPercent ?? l?.discountPct) || 0;
+  return r2(gross - (p ? r2((gross * p) / 100) : r2(l?.discountAmount || 0)));
+}
+
 export function splitGst({ taxableValue, taxRate, intraState, isExport }) {
   if (isExport || !taxRate) return { cgst: 0, sgst: 0, igst: 0, taxAmount: 0 };
   const total = r2((taxableValue * taxRate) / 100);

@@ -58,14 +58,19 @@ export async function renderDispatchNotePdf(id) {
     || (s.workOrder && (await M('WorkOrder').findById(s.workOrder).select('plant').lean())?.plant)
     || (s.salesOrder && (await M('SalesOrder').findById(s.salesOrder).select('plant').lean())?.plant)
     || (s.warehouse && (await M('Warehouse').findById(s.warehouse).select('plant').lean())?.plant);
-  const lh = await loadPlantLetterhead({ plant, documentLabel: s.number });
-  const doc = await createDocument(lh, { title: `Dispatch note ${s.number}` });
+  /* A shipment posted with a challan number prints as the delivery challan (O2C-602); older ones keep the dispatch note. */
+  const dc = s.challanNumber || null;
+  const docNo = dc || s.number;
+  const lh = await loadPlantLetterhead({ plant, documentLabel: docNo });
+  const doc = await createDocument(lh, { title: `${dc ? 'Delivery challan' : 'Dispatch note'} ${docNo}` });
   const x = doc.page.margins.left; const w = contentWidth(doc);
-  const top = () => drawHeader(doc, lh, { title: 'Dispatch Note', subtitle: s.number });
+  const top = () => drawHeader(doc, lh, { title: dc ? 'Delivery Challan' : 'Dispatch Note', subtitle: docNo });
   let y = top();
   y = kv(doc, x, y, w, [
+    ...(dc ? [['Challan no.', dc], ['Gate pass', s.gatePass?.number]] : []),
     ['Dispatch no.', s.number], ['Dispatched', fmtDate(s.dispatchedAt || s.date)], ['Customer', s.customer?.name],
-    ['Invoice', s.invoiceNumber], ['Sales order', s.salesOrderNumber], ['Work order', s.workOrderNumber],
+    ['Customer GSTIN', s.customer?.gstin], ['Packing list', s.packing?.packingListNo],
+    ['Invoice', s.salesInvoiceNumber || s.invoiceNumber], ['Sales order', s.salesOrderNumber], ['Work order', s.workOrderNumber],
     ['Mode', String(s.mode || 'TRANSPORTER').replace(/_/g, ' ').toLowerCase()], ['Transporter', s.transporter], ['Vehicle', s.vehicleNumber],
     ['LR no.', s.lrNumber], ['LR date', s.lrDate ? fmtDate(s.lrDate) : ''], ['E-way bill', s.ewayBillNumber || (s.ewayExemptReason ? `not required — ${s.ewayExemptReason}` : '')],
     ['Driver', [s.driverName, s.driverPhone].filter(Boolean).join(' · ')],
@@ -84,8 +89,8 @@ export async function renderDispatchNotePdf(id) {
     (s.checklist || []).map((c) => ({ label: c.label, done: c.done ? `✓ ${fmtDate(c.at)}` : '—' })), { onNewPage: top });
   if (s.remarks) { doc.font(FONT.REG).fontSize(7.6).fillColor(PALETTE.text).text(s.remarks, x, y, { width: w }); y = doc.y + 8; }
   signatures(doc, x, y + 6, w, ['Dispatched by', 'Security (out)', 'Driver', 'Received by customer']);
-  finalise(doc, lh, { documentNumber: s.number });
-  return { buffer: await toBuffer(doc), filename: `${String(s.number).replace(/\//g, '-')}.pdf` };
+  finalise(doc, lh, { documentNumber: docNo });
+  return { buffer: await toBuffer(doc), filename: `${String(docNo).replace(/\//g, '-')}.pdf` };
 }
 
 export default { renderGatePassPdf, renderDispatchNotePdf };

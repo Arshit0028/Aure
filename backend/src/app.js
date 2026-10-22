@@ -30,6 +30,7 @@ import { installDocumentCentre } from "./modules/billing/install.js";
 import { installShopfloor } from "./modules/shopfloor/install.js";
 import plantAccessRouter from "./modules/plantAccess/routes.js";
 import woCostingRouter from "./modules/woCosting/routes.js";
+import o2cRouter from "./modules/o2c/routes.js";
 import salesInvoicesRouter from "./modules/salesInvoices/routes.js";
 import quotationAnnexuresRouter from "./modules/quotationAnnexures/routes.js";
 import { installSalesLifecycle } from "./modules/salesLifecycle/install.js";
@@ -343,6 +344,11 @@ export function createApp() {
 
   /* Work-order cost: purchase states material rates, costing the other costs (/api/wo-costing). */
   app.use("/api/wo-costing", woCostingRouter);
+
+  /* Order-to-cash workflow (/api/o2c): stage codes, the order tracker and board, and the control
+     points between departments — PO review, design handover and technical review, costing to
+     management, freeze, production handover and plan (services/o2c). */
+  app.use("/api/o2c", o2cRouter);
 
   /* Plant access — which plants each user may see (Setup › Access). */
   app.use("/api/plant-access", plantAccessRouter);

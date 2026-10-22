@@ -2,6 +2,9 @@ import mongoose from 'mongoose';
 import { woProfit } from './bomEngineering.js';
 import { invoicedBySoLine } from './workOrderBilling.js';
 import { orderPayments } from './customerReceipts.js';
+import { lineValueOf } from './salesTotals.js';
+
+export { lineValueOf };
 
 /**
  * Profit by sales order — admin and finance only (permission profit.read).
@@ -37,7 +40,7 @@ export function taxableOf(inv) {
 
 /** Before-GST value of the order lines. */
 export function orderValueOf(so) {
-  return r2((so.lines || []).reduce((t, l) => t + Number(l.quantity || 0) * Number(l.rate || 0) * (1 - Number(l.discountPct || 0) / 100), 0));
+  return r2((so.lines || []).reduce((t, l) => t + lineValueOf(l), 0));
 }
 
 /** Pure: one order's figures from its value, invoices and work orders. Tested. */

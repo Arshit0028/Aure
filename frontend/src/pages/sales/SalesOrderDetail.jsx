@@ -5,6 +5,7 @@ import DispatchDecision from "../../components/sales/DispatchDecision.jsx";
 import OrderPayments from "../../components/sales/OrderPayments.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import OrderWorkflowCard from "../o2c/OrderWorkflowCard.jsx";
 import {
   StatusChip,
   Can,
@@ -372,6 +373,7 @@ export default function SalesOrderDetail() {
         </div>
 
         <div className="s-quote__rail">
+          <OrderWorkflowCard soId={id} />
           <section className="card">
             <div className="card__head">
               <h2>Where this came from</h2>

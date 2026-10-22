@@ -168,6 +168,8 @@ export async function sendToInspection({ workOrder, notes, actor, session }) {
       "quality needs to know what quantity it is inspecting.",
     );
   }
+  /* Every operation marked for inspection inspected and passed first (O2C-502) — this path skips the completion check. */
+  await (await import("./o2c/quality.js")).assertStageCleared(wo);
 
   wo.productionStage = "INSPECTION";
   wo.status = "COMPLETED";

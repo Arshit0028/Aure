@@ -50,8 +50,11 @@ export const EVENTS = {
   "MaterialRequest.submitted": {
     entityType: "MaterialRequest",
     subject: (d) => `${d.number} — purchase requisition awaiting your approval`,
+    /* Everyone who can decide it: the purchase desk reviews with purchase.update when no approval
+       policy applies (the decision route takes purchase.approve or purchase.update). Sending it to
+       purchase.approve alone left the purchase team untold, so submitted PRs sat unanswered. */
     recipients: (d, ctx) => ({
-      to: ["purchase.approve"],
+      to: ["purchase.approve", "purchase.update"],
       cc: [d.createdBy, ctx.actor?._id],
       exclude: [],
     }),
@@ -69,7 +72,7 @@ export const EVENTS = {
     ],
     action: (d) => ({
       label: "Review the requisition",
-      path: `/workflow/requisitions/${d._id}`,
+      path: `/workflow/requisitions/${d._id}`, // opens each reader's own desk (store or purchase)
     }),
   },
 
@@ -88,7 +91,7 @@ export const EVENTS = {
     ],
     action: (d) => ({
       label: "Open the requisition",
-      path: `/workflow/requisitions/${d._id}`,
+      path: `/workflow/requisitions/${d._id}`, // opens each reader's own desk (store or purchase)
     }),
   },
 

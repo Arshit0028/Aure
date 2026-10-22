@@ -245,6 +245,9 @@ async function buildOrder({ source, origin, extra, payload, actor, session }) {
 export async function confirmOrder({ order, actor, reason, session, autoHandoff = true }) {
   if (order.confirmedAt) return order;
   if (order.status === 'CANCELLED') throw conflict(`${order.number} is cancelled.`);
+  /* Order-to-cash: the customer PO is reviewed and clear before the order is created (O2C-106..109). */
+  const o2c = await import('./o2c/gates.js');
+  await o2c.assertConfirmable(order);
 
   order.confirmedAt = new Date();
   order.confirmedBy = actor._id;
@@ -275,6 +278,14 @@ export async function confirmOrder({ order, actor, reason, session, autoHandoff 
   } catch (err) {
     console.error('[sales] job creation failed for', order.number, err.message);
     throw err;
+  }
+
+  /* Sales hands the confirmed order to Design for technical review (O2C-110). Inside a transaction
+     the caller does this once it has committed (orders.routes.js), so the handover is never recorded
+     for a confirmation that was rolled back. */
+  if (!session) {
+    const { onOrderConfirmed } = await import('./o2c/lifecycle.js');
+    await onOrderConfirmed({ order, actor });
   }
 
   await audit({ action: 'CONFIRM', entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number, actor, message: reason });

@@ -154,6 +154,7 @@ export async function request(method, url, body, config = {}) {
 export const get = (url, params, config = {}) => request('get', url, undefined, { params, ...(config.silent ? { silent: true } : {}) });
 export const post = (url, body, config) => request('post', url, body, config);
 export const patch = (url, body) => request('patch', url, body);
+export const put = (url, body, config) => request('put', url, body, config);
 export const del = (url) => request('delete', url);
 
 export async function upload(url, formData, onProgress) {

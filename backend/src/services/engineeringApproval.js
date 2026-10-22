@@ -61,6 +61,7 @@ export async function sendBomForWorkOrder({ bomId, workOrderId, actor }) {
   if (!bom) throw notFound('BOM not found');
   const wo = await M('WorkOrder').findById(workOrderId).select('number salesOrder item pendingBom components').lean();
   if (!wo) throw notFound('Work order not found');
+  await (await import('./o2c/gates.js')).assertEngineeringOpen(workOrderId);
   if (S(bom.item) !== S(wo.item)) throw conflict('That BOM is for a different product than this work order.');
 
   const tag = await customerTag(wo.salesOrder);
@@ -98,6 +99,7 @@ export async function sendBomForWorkOrder({ bomId, workOrderId, actor }) {
 export async function reviseBomForWorkOrder({ workOrderId, changeReason, actor }) {
   const wo = await M('WorkOrder').findById(workOrderId).select('number bom pendingBom salesOrder components').lean();
   if (!wo) throw notFound('Work order not found');
+  await (await import('./o2c/gates.js')).assertEngineeringOpen(workOrderId);
   if (!wo.bom) throw conflict(`${wo.number} has no BOM attached yet — there is nothing to revise.`);
   if (wo.pendingBom) throw conflict(`${wo.number} already has a BOM revision in progress. Finish or send that one first.`);
   if ((wo.components || []).some((c) => Number(c.issuedQty || 0) > 0)) {
@@ -234,7 +236,7 @@ export async function afterDesignApproved(revisionId, actor) {
   const wos = await M('WorkOrder').find({
     $or: [{ pendingDesignRevision: rev._id }, { designPackage: rev.package }, { designRevision: { $in: siblings } }],
     productionStage: LIVE_STAGES,
-  }).select('_id number designRevision designRevisionNo designApprovedRevisionNo productionStage producedQty actualStart components.issuedQty pendingDesignRevision createdBy').lean();
+  }).select('_id number designRevision designRevisionNo designApprovedRevisionNo productionStage producedQty actualStart components.issuedQty pendingDesignRevision createdBy engineeringFrozen').lean();
   const cleared = [];
   const kept = [];
   for (const wo of wos) {
@@ -244,7 +246,8 @@ export async function afterDesignApproved(revisionId, actor) {
     }
     /* Asked for by this work order (sent from it) — its own request, so it moves. */
     const requested = String(wo.pendingDesignRevision || '') === String(rev._id);
-    if (!requested && wo.designRevision && hasStarted(wo)) {
+    /* Frozen with the order's approved costing (O2C-308): it keeps its drawing like one in production. */
+    if (wo.designRevision && (wo.engineeringFrozen?.at || (!requested && hasStarted(wo)))) {
       await M('WorkOrder').updateOne({ _id: wo._id }, { $set: { designUpdateAvailable: { revision: rev._id, revisionNo: rev.revisionNo, at: new Date() } } });
       await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `Drawing ${rev.revisionNo} approved — ${wo.number} is in production on ${wo.designRevisionNo || 'its drawing'} and stays on it until moved on purpose` });
       kept.push(wo.number);
@@ -277,6 +280,7 @@ export async function adoptApprovedRevision({ workOrder, actor, reason }) {
   const wo = await M('WorkOrder').findById(workOrder).select('number designPackage designRevision designRevisionNo productionStage').lean();
   if (!wo) throw Object.assign(new Error('Work order not found.'), { status: 404, statusCode: 404, expose: true });
   if (['COMPLETED', 'CLOSED', 'CANCELLED'].includes(wo.productionStage)) throw Object.assign(new Error(`${wo.number} is ${String(wo.productionStage).toLowerCase()} — its drawing no longer changes.`), { status: 409, statusCode: 409, expose: true });
+  await (await import('./o2c/gates.js')).assertEngineeringOpen(wo._id);
   let pkgId = wo.designPackage;
   if (!pkgId && wo.designRevision) pkgId = (await M('DesignRevision').findById(wo.designRevision).select('package').lean())?.package;
   if (!pkgId) throw Object.assign(new Error(`${wo.number} has no design attached.`), { status: 409, statusCode: 409, expose: true });

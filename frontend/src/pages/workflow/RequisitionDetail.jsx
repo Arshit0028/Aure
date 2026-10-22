@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { useProcurementDesk } from "./procurementDesk.js";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useProcurementDesk, actionDeskFor } from "./procurementDesk.js";
+import { useParams, Link, useNavigate, Navigate } from "react-router-dom";
 import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import {
@@ -82,6 +82,10 @@ export default function RequisitionDetail() {
   const { desk, rfqBase, readOnly } = useProcurementDesk();
 
   if (!mr) return <Skeleton height={340} />;
+
+  /* Opened from a link at the read-only address by someone who can act on it: their own desk. */
+  const actionDesk = readOnly ? actionDeskFor(mr, can) : null;
+  if (actionDesk) return <Navigate to={`${actionDesk}/${id}`} replace />;
 
   /* Store submits its own PR; Purchase approves it and buys against it (RFQ / PO);
      Plant flow only looks. The server enforces the same split. */

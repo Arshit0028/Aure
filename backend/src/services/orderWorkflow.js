@@ -558,6 +558,8 @@ async function openWorkOrderUnlocked({ orderId, lineId, payload = {}, actor }) {
   if (!order) throw notFound("Sales order not found");
   const readiness = floorReadiness(order);
   if (!readiness.ready) throw conflict(readiness.reason);
+  /* Order-to-cash: no new, uncosted work order once the order's costing is approved and frozen (O2C-308). */
+  await (await import("./o2c/gates.js")).assertCanOpenWorkOrder(order._id);
 
   // Plain array now that the document is lean — no DocumentArray helpers.
   const line = (order.lines || []).find(
@@ -741,6 +743,8 @@ export async function attachEngineering({
 }) {
   const wo = await WorkOrder.findById(workOrderId);
   if (!wo) throw notFound("Work order not found");
+  /* Frozen with the order's approved costing (O2C-308): no BOM or drawing change until reopened. */
+  await (await import("./o2c/gates.js")).assertEngineeringOpen(wo);
   /*
    * Picking an approved BOM / design by hand is only for a work order that has
    * none: once one was uploaded from the order or attached, changes go through
@@ -862,6 +866,10 @@ export async function attachEngineering({
 export async function moveToProduction({ workOrderId, actor, note }) {
   const wo = await WorkOrder.findById(workOrderId);
   if (!wo) throw notFound("Work order not found");
+  /* Order-to-cash: costing approved, drawings and BOM frozen, handed over and planned (O2C-304..401). */
+  if (!["MATERIAL_CHECK", "MATERIAL_SHORTAGE", "MATERIAL_READY", "IN_PRODUCTION"].includes(wo.productionStage)) {
+    await (await import("./o2c/gates.js")).assertReleasable(wo);
+  }
 
   const blockers = [];
   if (!wo.bom || !wo.components?.length)
@@ -1414,6 +1422,8 @@ async function raiseRequisitionUnlocked({
       "Engineering has not finished with this work order yet — its BOM may still change.",
     );
   }
+  /* Order-to-cash: material is planned and bought for a released order (O2C-401..404). */
+  await (await import("./o2c/gates.js")).assertReleasable(wo);
 
   const check = await materialCheck({
     workOrderId: wo._id,

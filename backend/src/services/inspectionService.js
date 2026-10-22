@@ -273,6 +273,12 @@ export async function recordResults({ inspection: id, results, acceptedQty, reje
   if (insp.referenceType === "WorkOrder") {
     const wo = await WorkOrder.findById(insp.referenceId).select("number itemName customerName quantity producedQty").lean();
     if (wo) announceAsync(insp.verdict === "FAIL" ? "Inspection.failed" : "Inspection.passed", { ...insp.toObject(), workOrder: wo }, { actor });
+    /* QC accepted? No → rework raised; a passed re-inspection closes its rework (O2C-503 / 504). */
+    try {
+      await (await import("./o2c/quality.js")).afterInspectionRecorded(insp._id, actor);
+    } catch (err) {
+      console.error(`[quality] rework follow-up after ${insp.number} failed:`, err.message);
+    }
   }
 
   return insp;

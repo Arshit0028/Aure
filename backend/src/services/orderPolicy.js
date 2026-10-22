@@ -97,6 +97,9 @@ export async function confirmationCheck(order) {
       blockers.push({ code: 'APPROVAL_REQUIRED', message: `${order.number} needs approval under "${approval.policy}" before it is confirmed — send it for approval.` });
     }
   }
+  /* Order-to-cash: the commercial review of the PO (O2C-106..108). */
+  const { confirmBlockers } = await import('./o2c/gates.js');
+  blockers.push(...await confirmBlockers(order));
   return { canConfirm: blockers.length === 0, confirmed: false, blockers, documents, approval, policy, pendingDocuments: !docs.hasCommitment };
 }
 

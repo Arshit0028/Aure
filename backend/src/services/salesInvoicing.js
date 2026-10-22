@@ -289,7 +289,7 @@ async function raiseLocked(soId, payload = {}, actor) {
   if (!customer) throw badRequest('The customer on this order no longer exists.');
   /* ---- The shipment being billed: quantities and transport come from it ---- */
   const pendingFirst = await pendingDraft(so);
-  if (!payload.shipment) throw badRequest('Choose the dispatched shipment this invoice is for. Invoices are raised after Dispatch records the goods leaving.');
+  if (!payload.shipment) throw badRequest('Choose the dispatched shipment this invoice is for. Invoices are raised from a shipment Dispatch has posted (its delivery challan issued).');
   const ship = (await uninvoicedShipments(so, { exceptInvoice: pendingFirst?._id })).find((x) => String(x._id) === String(payload.shipment));
   if (!ship) throw conflict('That shipment is not a dispatched, un-invoiced shipment of this order — it may have been invoiced a moment ago.');
   const requested = (ship.lines || []).filter((l) => Number(l.quantity) > 0).map((l) => ({ soLine: l.salesOrderLine, quantity: Number(l.quantity) }));
