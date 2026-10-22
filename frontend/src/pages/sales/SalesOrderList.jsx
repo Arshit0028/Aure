@@ -8,7 +8,8 @@ import {
   StatusChip, Can, money, day, Skeleton, Empty, ErrorNote
 } from '../../components/sales/primitives.jsx';
 
-const STATUSES = ['DRAFT', 'CONFIRMED', 'IN_PRODUCTION', 'DISPATCHED', 'COMPLETED', 'CANCELLED'];
+/* The states an order is actually written with (DISPATCHED / COMPLETED never are — dispatch is the separate dispatch-state filter). */
+const STATUSES = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'CONFIRMED', 'IN_PRODUCTION', 'READY', 'PARTIALLY_DELIVERED', 'DELIVERED', 'CLOSED', 'CANCELLED'];
 
 export default function SalesOrderList() {
   const navigate = useNavigate();

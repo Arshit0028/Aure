@@ -103,6 +103,7 @@ export const MODULES = [
     match: (p) =>
       p === "/" ||
       p.startsWith("/approvals") ||
+      p.startsWith("/o2c") ||
       p.startsWith("/copilot") ||
       p.startsWith("/reports") ||
       p.startsWith("/profile"),
@@ -117,6 +118,13 @@ export const MODULES = [
             perm: "approvals.read",
             badge: "approvals",
             tone: "warn",
+          },
+          {
+            /* Order to cash, O2C-101 … 707: every open order and the desk it waits on. */
+            to: "/o2c",
+            label: "Order workflow",
+            icon: Workflow,
+            perm: ["sales.read", "design.read", "production.read", "costing.read", "accounts.read", "quality.read", "dispatch.read", "inventory.read", "purchase.read", "admin.read"],
           },
           {
             to: "/reports",
@@ -222,6 +230,12 @@ export const MODULES = [
             perm: "sales.read",
           },
           {
+            to: "/o2c?department=Sales",
+            label: "Orders waiting on Sales",
+            icon: Workflow,
+            perm: "sales.read",
+          },
+          {
             to: "/costing/requests",
             label: "Costing requests",
             icon: Calculator,
@@ -287,6 +301,7 @@ export const MODULES = [
         items: [
           { to: "/costing/requests", label: "Costing requests", icon: Calculator, perm: "costing.read" },
           { to: "/costing/work-orders", label: "Work order costing", icon: Calculator, perm: "costing.read" },
+          { to: "/o2c?department=Costing", label: "Orders to cost", icon: Workflow, perm: "costing.read" },
           { to: "/masters/products", label: "Product prices", icon: ShoppingCart, perm: "costing.read" },
         ],
       },
@@ -611,6 +626,12 @@ export const MODULES = [
             icon: FileWarning,
             perm: "quality.read",
           },
+          {
+            to: "/quality/rework",
+            label: "Stage inspection & rework",
+            icon: RefreshCw,
+            perm: ["quality.read", "production.read"],
+          },
         ],
       },
     ],
@@ -702,6 +723,12 @@ export const MODULES = [
             perm: "accounts.read",
           },
           {
+            to: "/accounts/receivables",
+            label: "Receivables follow-up",
+            icon: Wallet,
+            perm: ["accounts.read", "sales.read"],
+          },
+          {
             to: "/accounts/journals",
             label: "Journal entries",
             icon: BookOpen,
@@ -764,6 +791,12 @@ export const MODULES = [
             to: "/admin/approval-policies",
             label: "Approval policies",
             icon: Workflow,
+            perm: "admin.read",
+          },
+          {
+            to: "/admin/o2c-policy",
+            label: "Order workflow policy",
+            icon: Route,
             perm: "admin.read",
           },
           {

@@ -146,7 +146,8 @@ export function GateOutward() {
   const act = async (fn, ok) => { setBusy(true); try { await fn(); toast.success(ok); load(); } catch (e) { toast.error(err(e)); } finally { setBusy(false); } };
   return (
     <div className="hr-page">
-      <header className="hr-head"><div><h1>Outward</h1><p className="hr-muted">Approved gate passes leaving, and returnable material coming back.</p></div></header>
+      <header className="hr-head"><div><h1>Outward</h1><p className="hr-muted">Dispatches leaving on their delivery challan, approved gate passes leaving, and returnable material coming back.</p></div></header>
+      <GateShipments />
       <div className="hr-card">
         <div className="hr-toolbar">{[["WAITING", "Waiting to leave"], ["RGP_OUT", "Returnable — out"], ["ALL", "History"]].map(([k, l]) => <button key={k} className={`chip${view === k ? " is-on" : ""}`} onClick={() => setView(k)}>{l}</button>)}</div>
         <div className="hr-table-wrap"><table className="hr-table">
@@ -168,6 +169,59 @@ export function GateOutward() {
         </table></div>
         {!rows.length && <p className="hr-muted" style={{ padding: 14 }}>Nothing here.</p>}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Dispatches waiting at the gate (O2C-604): a delivery challan is issued; the vehicle leaves only
+ * with the posted tax invoice and, above the e-way bill limit, the e-way bill. No prices.
+ */
+function GateShipments() {
+  const toast = useToast();
+  const { can } = useAuth();
+  const [rows, setRows] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState(null);
+  const load = () => api.get("/o2c/gate/shipments").then((r) => setRows(unwrap(r) || [])).catch(() => setRows([]));
+  useEffect(() => { load(); }, []);
+  const out = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/o2c/shipments/${form.id}/gate-out`, { vehicleNumber: form.vehicleNumber, ewayBillNumber: form.ewayBillNumber || undefined, ewayExemptReason: form.ewayExemptReason || undefined, remarks: form.remarks || undefined });
+      toast.success(`${form.challan} out`); setForm(null); load();
+    } catch (e) { toast.error(err(e)); } finally { setBusy(false); }
+  };
+  if (!rows.length) return null;
+  return (
+    <div className="hr-card" style={{ marginBottom: 14 }}>
+      <div className="hr-toolbar"><strong>Dispatches on a delivery challan — waiting to leave</strong></div>
+      <div className="hr-table-wrap"><table className="hr-table">
+        <thead><tr><th>Challan / gate pass</th><th>To</th><th>Goods</th><th>Vehicle</th><th>Invoice · e-way bill</th><th /></tr></thead>
+        <tbody>{rows.map((g) => (
+          <tr key={g._id}>
+            <td className="mono-xs">{g.challanNumber || g.number}<div className="hr-muted hr-small">{g.gatePassNumber || ""} · {g.number}</div></td>
+            <td>{g.customer || "—"}<div className="hr-muted hr-small">{g.salesOrderNumber}</div></td>
+            <td className="hr-small">{g.lines.map((l) => `${l.item} × ${l.quantity}`).join("; ")}{g.packages ? ` · ${g.packages} package(s)` : ""}</td>
+            <td><strong>{g.vehicleNumber || "—"}</strong><div className="hr-muted hr-small">{[g.transporter, g.driverName, g.lrNumber ? `LR ${g.lrNumber}` : ""].filter(Boolean).join(" · ")}</div></td>
+            <td className="hr-small">{g.invoiceNumber || "no invoice yet"}{g.ewayBillNumber ? ` · EWB ${g.ewayBillNumber}` : g.ewayExemptReason ? " · no EWB needed" : ""}
+              {!g.canLeave && <div style={{ color: "#b45309" }}>{g.blockers.join(" ")}</div>}</td>
+            <td>{can("gate.update", "dispatch.update") && <button className="btn btn--sm" disabled={busy} onClick={() => setForm({ id: g._id, challan: g.challanNumber || g.number, expected: g.vehicleNumber || "", vehicleNumber: g.vehicleNumber || "", ewayBillNumber: g.ewayBillNumber || "", ewayExemptReason: "", remarks: "" })}>Check out</button>}</td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+      {form && (
+        <div className="hr-form" style={{ padding: 12 }}>
+          <div className="hr-grid">
+            <label className="hr-field"><span>Vehicle at the gate</span><input className="input" value={form.vehicleNumber} onChange={(e) => setForm({ ...form, vehicleNumber: e.target.value.toUpperCase() })} /></label>
+            <label className="hr-field"><span>E-way bill no. (12 digits)</span><input className="input" inputMode="numeric" value={form.ewayBillNumber} onChange={(e) => setForm({ ...form, ewayBillNumber: e.target.value })} /></label>
+            {!form.ewayBillNumber && <label className="hr-field"><span>No e-way bill because…</span><input className="input" value={form.ewayExemptReason} onChange={(e) => setForm({ ...form, ewayExemptReason: e.target.value })} /></label>}
+            <label className="hr-field"><span>{form.expected && form.vehicleNumber.replace(/\s+/g, "") !== form.expected ? `Why not ${form.expected}? (10+ characters)` : "Remarks (seal no., etc.)"}</span><input className="input" value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} /></label>
+          </div>
+          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}><button className="btn" onClick={() => setForm(null)}>Cancel</button>
+            <button className="btn btn--primary" disabled={busy || !form.vehicleNumber} onClick={out}>Let {form.challan} out</button></div>
+        </div>
+      )}
     </div>
   );
 }

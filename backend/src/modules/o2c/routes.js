@@ -90,7 +90,8 @@ async function tracker(soId) {
   const out = await deriveOrder(soId);
   if (!out) throw notFound('Sales order not found.');
   const lc = await OrderLifecycle.findOne({ salesOrder: soId }).lean();
-  return { ...out, lifecycle: lc };
+  const customer = out.order.customer ? await mongoose.model('Customer').findById(out.order.customer).select('name code').lean() : null;
+  return { ...out, order: { ...out.order, customer: customer || out.order.customer }, lifecycle: lc };
 }
 const thenTracker = (fn) => run(async (req, res) => { await fn(req); send(res, await tracker(id(req))); });
 

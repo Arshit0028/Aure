@@ -9,6 +9,7 @@ import { PageHeader, Panel, StatusPill, Skeleton, Modal, Field, TextInput, TextA
 import { FileUpload } from "../../components/FileUpload.jsx";
 import PrintButton from "../../components/PrintButton.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import ShipmentControls from "../o2c/ShipmentControls.jsx";
 import "../../styles/dispatch.css";
 
 /**
@@ -47,10 +48,10 @@ export default function ShipmentDetail() {
         subtitle={`${s.salesOrderNumber || s.workOrderNumber || ""} · ${s.customer?.name || ""} · ${q3(total)} unit${total === 1 ? "" : "s"}`}
         actions={<div className="dsk-actions">
           {mayWrite && ["DRAFT", "REJECTED"].includes(s.status) && s.salesOrder && <button className="btn btn--primary" disabled={busy} onClick={() => run(() => post(`/dispatch/desk/shipments/${s._id}/submit`, {}, { notify: "Sent for approval" }))}><Send size={14} /> Send for approval</button>}
-          {mayWrite && s.status === "APPROVED" && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("post")}><Truck size={14} /> Dispatch now</button>}
+          {mayWrite && s.status === "APPROVED" && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("post")}><Truck size={14} /> {s.clearance?.at ? "Issue the delivery challan" : "Dispatch now"}</button>}
           {mayWrite && s.status === "POSTED" && <button className="btn" disabled={busy} onClick={() => setModal("track")}><MapPin size={14} /> Update tracking</button>}
           {mayWrite && s.status === "POSTED" && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("deliver")}><PackageCheck size={14} /> Confirm delivery</button>}
-          {["POSTED", "COMPLETED"].includes(s.status) && <PrintButton path={`shipments/${s._id}`} label="Dispatch note" />}
+          {["POSTED", "COMPLETED"].includes(s.status) && <PrintButton path={`shipments/${s._id}`} label={s.challanNumber ? "Delivery challan" : "Dispatch note"} />}
           {mayWrite && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"].includes(s.status) && <button className="btn btn--ghost" disabled={busy} onClick={() => setModal("cancel")}><X size={14} /> Cancel plan</button>}
         </div>} />
 
@@ -67,6 +68,7 @@ export default function ShipmentDetail() {
       {s.status === "CANCELLED" && <div className="dsk-blockers" role="note"><p><CircleAlert size={13} /> Cancelled {fmtDateTime(s.cancelledAt)} — {s.cancelReason}</p></div>}
 
       <div className="dsk-detail-grid">
+        {s.salesOrder && !closed && <ShipmentControls s={s} onChanged={reload} />}
         <Panel title="Goods">
           <div className="table-wrap"><table className="grid-table dsk-table">
             <thead><tr><th>Product</th><th>From work order(s)</th><th className="num">Quantity</th></tr></thead>

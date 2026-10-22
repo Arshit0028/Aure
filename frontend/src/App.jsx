@@ -106,6 +106,12 @@ const WorkOrderEngineering = lazyPage(
   () => import("./pages/workflow/WorkOrderEngineering.jsx"),
 );
 const QualityQueue = lazyPage(() => import("./pages/quality/QualityQueue.jsx"));
+/* Order to cash: the board, one order's tracker, rework and stage inspection, receivables follow-up, policy. */
+const O2cBoard = lazyPage(() => import("./pages/o2c/O2cBoard.jsx"));
+const O2cTracker = lazyPage(() => import("./pages/o2c/O2cTracker.jsx"));
+const ReworkDesk = lazyPage(() => import("./pages/o2c/ReworkDesk.jsx"));
+const Receivables = lazyPage(() => import("./pages/o2c/Receivables.jsx"));
+const O2cPolicy = lazyPage(() => import("./pages/o2c/O2cPolicy.jsx"));
 const InspectionDetail = lazyPage(
   () => import("./pages/quality/InspectionDetail.jsx"),
 );
@@ -429,6 +435,8 @@ function AppRoutes() {
               <Route path="sales/orders" element={<SalesOrderList />} />
               <Route path="sales/orders/new" element={<OrderForm />} />
               <Route path="sales/orders/:id" element={<SalesOrderDetail />} />
+              <Route path="o2c" element={<O2cBoard />} />
+              <Route path="o2c/orders/:id" element={<O2cTracker />} />
               <Route path="sales/orders/:id/edit" element={<OrderForm />} />
 
               <Route path="sales/handoffs" element={<HandoffBoard />} />
@@ -615,6 +623,7 @@ function AppRoutes() {
               />
               {/* Registered before :id — "queue" is otherwise read as an inspection id. */}
               <Route path="quality/queue" element={<QualityQueue />} />
+              <Route path="quality/rework" element={<ReworkDesk />} />
               <Route
                 path="quality/inspections/:id"
                 element={<InspectionDetail />}
@@ -638,6 +647,8 @@ function AppRoutes() {
               <Route path="accounts/expenses" element={resource("expenses")} />
               <Route path="accounts/wo-billing" element={<Navigate to="/accounts/sales-invoices" replace />} />
               <Route path="accounts/sales-invoices" element={<SalesInvoices />} />
+              <Route path="accounts/receivables" element={<Receivables />} />
+              <Route path="admin/o2c-policy" element={<O2cPolicy />} />
               <Route path="accounts/receipts" element={<ReceiptsRegister />} />
               <Route path="accounts/reports" element={<FinancialReports />} />
               <Route
