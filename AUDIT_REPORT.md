@@ -2380,3 +2380,26 @@ Left in place as evidence. Removing posted invoices, stock moves and ledger entr
 - The notification path also never numbers its log rows, while the number must be unique. After the first row, every internal email fails, whatever its type.
 - Only the email fails; the bell is unaffected.
 - Fixing it would start emails for all these events to staff inboxes. `NOTIFY_ENABLED=false` would still switch them off.
+
+---
+
+## 40. Order tracker "Cannot read properties of null (reading 'closure')" and a blank management dashboard (reported, production)
+
+**Order tracker:**
+- **Cause:** orders confirmed before go-live have no workflow (lifecycle) record, so the server sends `lifecycle: null`. The tracker read it with a default that only replaces a missing value, not `null`.
+- **Missed in testing:** the earlier checks opened only new test orders, which all have the record.
+- **Reproduced:** on the previous build with local order SO/2026/00011 — the same message.
+- **Fixed:** the tracker treats a missing record as empty.
+- **Verified:** the tracker of every local sales order (51), opened on the production build — none failed.
+
+**Blank management dashboard:**
+- **Ad-block hazard, confirmed:** the dashboard's style names began with `ad-` ("admin dashboard"). The standard ad-block list (EasyList, used by Brave Shields, uBlock Origin and AdBlock) hides `.ad-card`, `.ad-head`, `.ad-bar` and `.ad-grid` on every site.
+  - Old build with the list applied (13,630 rules): the dashboard header and all 11 cards were hidden; only the KPI tiles remained.
+  - All names now use `mgd-`. None of the dashboard's or order-to-cash screens' 125 class names matches any rule in EasyList, uBlock filters, AdGuard base, Fanboy or Brave's lists.
+  - New build with the same rules: header, 11 cards and 8 tiles all shown.
+- **Second cause, not confirmed:** your page was completely empty — no tiles and no loading placeholders. That fits either more rules than EasyList hiding the whole container, or a successful reply with no figures, which the screen used to draw as nothing. Production cannot be reached from this environment to check which.
+  - **Fixed:** a reply without figures now shows "The server answered without the dashboard figures…" with **Retry** and **Open my desk**, instead of a blank page.
+  - **Tested:** by making the server answer with a web page instead of the figures.
+- **Checked:** light, dark and phone layouts as before; the server still returns the full data with or without a plant selected.
+
+**If the dashboard is still empty after this release:** try once with Brave Shields down for the site (lion icon → Shields off). If it shows then, a filter list is hiding something. Send me a screenshot either way.

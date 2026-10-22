@@ -27,7 +27,9 @@ export default function O2cTracker() {
   if (error && !t) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "This order could not be loaded."}</div>;
   if (!t) return null;
 
-  const { order, lifecycle: lc = {}, current } = t;
+  const { order, current } = t;
+  /* Orders confirmed before go-live have no lifecycle record: the server sends null, which a default does not replace. */
+  const lc = t.lifecycle || {};
   const base = `/o2c/orders/${id}`;
   const act = (url, body, notify, method = post) => run(() => method(url, body, { notify }), { close: () => setDlg(null) });
   const confirmed = Boolean(order.confirmedAt);
