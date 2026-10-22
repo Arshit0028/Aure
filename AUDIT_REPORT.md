@@ -2339,3 +2339,44 @@ Left in place as evidence. Removing posted invoices, stock moves and ledger entr
 3. Mark the routing operations that need stage inspection.
 4. Give users who check vehicles out the `gate.update` permission (the Gate Security role).
 5. To make the dashboard complete: delivery dates on sales orders, planned dates on work orders, and the Group on each product in Product Master.
+
+---
+
+## 39. Purchase requisition stays in Draft — not submitted, not accepted by Purchase (reported)
+
+**What was wrong (local database):**
+- The server side worked: a requisition goes Draft → submitted (waiting on Purchase) → accepted, returned or rejected.
+- But every PR raised from a work order (6) and 2 of the 3 raised from a store requisition had never been submitted.
+
+**Cause:**
+1. **Links opened a page with no buttons.** The requisition page shows its actions only at the store address (`/inventory/purchase-requisitions/…`: *Send for approval*) and the purchase address (`/purchase/requests/…`: *Accept / Return / Reject*). Most links open the view-only address `/workflow/requisitions/…`, where nobody gets a button:
+   - the PR link on the work order;
+   - the bell / email "awaiting your approval";
+   - the plant-flow board, the dashboard, the order tracker and the PO page.
+2. **The purchase team was never told.** The "submitted" alert went only to `purchase.approve` (Plant head, Management, Purchase manager). The PURCHASE role accepts PRs with `purchase.update`, so it never got the alert.
+
+**Fix (who may do what is unchanged — the server already enforces it):**
+- Opening a requisition at the view-only address takes anyone who can act on it to their own desk:
+  - the store, while it is a draft or returned (or always, without purchase rights);
+  - Purchase and approving managers.
+  - Everyone else keeps the view-only page.
+- The "submitted" alert now goes to everyone who can decide it (`purchase.approve` or `purchase.update`).
+
+**Verified (local):**
+- **API**, store raises → Purchase cannot submit (403) → submitted → store cannot accept its own PR (403) → return without a reason refused (400) → returned → resubmitted → accepted.
+- **Browser, by role, from the link:**
+  - store lands on its desk with *Send for approval*;
+  - Purchase and Management land on the purchase desk with *Accept / Return / Reject*;
+  - the production planner stays view-only.
+- **Clicked through:** a draft sent for approval by the store and accepted by Purchase. It then offered *Raise enquiry / Purchase order*.
+- **Bell:** the submit alert reached the purchase team (before: only admin and management).
+- **Tests:** backend unit tests 201 passed; frontend build clean.
+- **Test data:** test requisitions MR/2026/00033–00035 were cancelled afterwards through the app.
+
+**Existing drafts:** your stuck PRs stay as they are. The store can now open each one from any link and send it for approval.
+
+**Found, not changed — needs your decision:** internal email notifications are not being sent.
+- The email log accepts only sales documents and the PO, so 35 of the 45 notification types are refused: requisitions, work orders, approvals, GRN, BOM, inspections, shipments and others.
+- The notification path also never numbers its log rows, while the number must be unique. After the first row, every internal email fails, whatever its type.
+- Only the email fails; the bell is unaffected.
+- Fixing it would start emails for all these events to staff inboxes. `NOTIFY_ENABLED=false` would still switch them off.
