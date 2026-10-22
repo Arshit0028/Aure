@@ -48,7 +48,7 @@ export function validateDispatch(body = {}, { invoiceTotal = 0, checklist = DEFA
   if (eway && !/^\d{12}$/.test(eway)) throw E(400, 'An e-way bill number has 12 digits.', 'EWAY');
   const ewayReason = clean(body.ewayExemptReason, 200);
   if (!eway && invoiceTotal > EWAY_THRESHOLD() && ewayReason.length < 5) {
-    throw E(400, `The invoice is above ₹${EWAY_THRESHOLD().toLocaleString('en-IN')} — enter the e-way bill number, or the reason none is needed.`, 'EWAY');
+    throw E(400, `The consignment is worth ₹${Number(invoiceTotal).toLocaleString('en-IN')} with GST, above ₹${EWAY_THRESHOLD().toLocaleString('en-IN')} — enter the e-way bill number, or the reason none is needed.`, 'EWAY');
   }
   const ticked = new Set((body.checklist || []).filter((c) => c && c.done).map((c) => c.label));
   const missing = checklist.filter((l) => !ticked.has(l));

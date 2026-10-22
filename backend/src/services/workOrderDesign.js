@@ -218,6 +218,7 @@ export async function packageFor(workOrder, { actor, session } = {}) {
 export async function linkPackage({ workOrder, packageId, actor, session }) {
   const wo = await WorkOrder.findById(workOrder);
   if (!wo) throw notFound("Work order not found");
+  await (await import("./o2c/gates.js")).assertEngineeringOpen(wo);
   if (["COMPLETED", "CLOSED", "CANCELLED"].includes(wo.productionStage)) {
     throw conflict(`${wo.number} is ${wo.productionStage.toLowerCase()} — its design is history now.`);
   }
@@ -282,6 +283,7 @@ export async function attachDesign({ workOrder, files = [], changeReason, actor,
 
   const wo = await WorkOrder.findById(workOrder).populate("item", "sku name");
   if (!wo) throw notFound("Work order not found");
+  await (await import("./o2c/gates.js")).assertEngineeringOpen(wo);
   if (["COMPLETED", "CANCELLED"].includes(wo.productionStage)) {
     throw conflict(`${wo.number} is ${wo.productionStage.toLowerCase()} — its design is history now.`);
   }
@@ -456,6 +458,7 @@ export async function designUsage(packageId) {
 export async function approveDesign({ workOrder, comments, actor, session }) {
   const wo = await WorkOrder.findById(workOrder);
   if (!wo) throw notFound("Work order not found");
+  await (await import("./o2c/gates.js")).assertEngineeringOpen(wo);
   if (!wo.designRevision) {
     throw conflict(`${wo.number} has no design attached yet — there is nothing to approve.`);
   }
@@ -515,6 +518,7 @@ export async function approveDesign({ workOrder, comments, actor, session }) {
 export async function approveBom({ workOrder, comments, actor, session }) {
   const wo = await WorkOrder.findById(workOrder);
   if (!wo) throw notFound("Work order not found");
+  await (await import("./o2c/gates.js")).assertEngineeringOpen(wo);
   if (!(wo.components || []).length) {
     throw conflict(`${wo.number} has no BOM attached — there is nothing to approve.`);
   }
@@ -612,6 +616,8 @@ export async function releaseReadiness(workOrderId) {
  * than trusted from the screen — a button can be disabled, a POST cannot.
  */
 export async function releaseToProduction({ workOrder, notes, actor, session }) {
+  /* Order-to-cash: Design releases only what management approved and froze (O2C-304..309); the plan follows. */
+  await (await import("./o2c/gates.js")).assertReleasable(workOrder, { plan: false });
   const readiness = await releaseReadiness(workOrder);
   if (!readiness.canRelease) {
     throw conflict(

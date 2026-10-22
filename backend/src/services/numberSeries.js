@@ -36,6 +36,12 @@ const DEFAULTS = {
   Shipment: "SHP",
   DesignPackage: "DSG",
   StoreRequisition: "SMR",
+  OrderClarification: "CLR",
+  SalesOrderAmendment: "SOA",
+  ReworkOrder: "RWK",
+  OutwardGatePass: "GPO",
+  PackingList: "PKL",
+  PaymentReminder: "RMD",
 };
 
 function resetKey(policy, date) {

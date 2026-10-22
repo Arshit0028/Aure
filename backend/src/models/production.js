@@ -227,6 +227,11 @@ const workOrderSchema = makeSchema({
     requiredBy: Date,
     plannedStart: Date,
     plannedEnd: Date,
+    /* Set by the order's production plan (services/o2c/lifecycle.js — planning & scheduling). */
+    planSequence: Number,
+    planWorkCenter: { type: Schema.Types.ObjectId, ref: "WorkCenter" },
+    plannedAt: Date,
+    plannedBy: { type: Schema.Types.ObjectId, ref: "User" },
     actualStart: Date,
     actualEnd: Date,
     warehouseSource: { type: Schema.Types.ObjectId, ref: "Warehouse" },
@@ -461,6 +466,18 @@ const workOrderSchema = makeSchema({
       by: { type: Schema.Types.ObjectId, ref: "User" },
       reason: String,
     }],
+    /*
+     * Drawings and BOM frozen for the sales order once management approved its costing and margin
+     * (services/o2c). While set, the BOM and drawing of this work order do not change — not by
+     * hand and not by a newer approval — until the order's engineering is reopened with a reason.
+     */
+    engineeringFrozen: {
+      at: Date,
+      by: { type: Schema.Types.ObjectId, ref: "User" },
+      byName: String,
+      bomVersion: Number,
+      designRevisionNo: String,
+    },
     /* A newer drawing was approved while this order was already in production: it stays on its
        own revision until someone moves it on purpose (services/engineeringApproval.js). */
     designUpdateAvailable: {

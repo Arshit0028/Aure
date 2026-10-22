@@ -99,7 +99,7 @@ async function resolveShift(value) {
 async function loadWo(id) {
   if (!mongoose.isValidObjectId(id)) throw notFound('Work order not found');
   const wo = await M('WorkOrder').findById(id)
-    .select('number quantity producedQty scrapQty reworkQty status productionStage operations item plant warehouseTarget actualStart shortClosedAt shortCloseReason')
+    .select('number quantity producedQty scrapQty reworkQty status productionStage operations item plant warehouseTarget actualStart shortClosedAt shortCloseReason salesOrder')
     .populate('item', 'sku name uom')
     .lean();
   if (!wo) throw notFound('Work order not found');
@@ -194,25 +194,31 @@ export async function createEntry(workOrderId, body = {}, actor) {
     throw badRequest(`${wo.item?.name || 'This item'} is counted in ${unit || 'whole units'} — book whole numbers.`);
   }
 
-  /* Count unposted drafts as already claimed, so two operators booking at once
-     cannot each book the last unit. */
-  const drafts = await M('ProductionEntry').find({ workOrder: wo._id, status: { $nin: ['POSTED', 'CANCELLED'] } })
-    .select('okQty').lean();
-  const claimed = r3((Number(wo.producedQty) || 0) + drafts.reduce((s, e) => s + (Number(e.okQty) || 0), 0));
-  const left = r3(Math.max(0, (Number(wo.quantity) || 0) - claimed));
-  if (okQty > left) {
-    throw conflict(
-      `${wo.number} is for ${wo.quantity}; ${wo.producedQty || 0} booked` +
-      `${drafts.length ? ` and ${r3(claimed - (wo.producedQty || 0))} in unposted entries` : ''}. ` +
-      `At most ${left} more good unit${left === 1 ? '' : 's'} can be booked.`,
-    );
-  }
-
   const lastOp = finalOperation(wo);
   const opSeq = body.operationSeq != null && body.operationSeq !== '' ? Number(body.operationSeq) : lastOp?.seq;
   if (opSeq != null && (wo.operations || []).length && !wo.operations.some((o) => Number(o.seq) === opSeq)) {
     throw badRequest(`Operation ${opSeq} is not on this work order's routing.`);
   }
+  const isFinal = !lastOp || opSeq === lastOp.seq;
+
+  /* Count unposted drafts as already claimed, so two operators booking at once
+     cannot each book the last unit. The work order's output is the final
+     operation's; an earlier operation is capped on its own count. */
+  const drafts = (await M('ProductionEntry').find({ workOrder: wo._id, status: { $nin: ['POSTED', 'CANCELLED'] } })
+    .select('okQty operationSeq isFinalOperation').lean())
+    .filter((e) => (isFinal ? (e.isFinalOperation || !lastOp || e.operationSeq == null || e.operationSeq === lastOp.seq) : e.operationSeq === opSeq));
+  const done = isFinal ? (Number(wo.producedQty) || 0) : Number(wo.operations.find((o) => Number(o.seq) === opSeq)?.completedQty || 0);
+  const claimed = r3(done + drafts.reduce((s, e) => s + (Number(e.okQty) || 0), 0));
+  const left = r3(Math.max(0, (Number(wo.quantity) || 0) - claimed));
+  if (okQty > left) {
+    throw conflict(
+      `${wo.number} is for ${wo.quantity}; ${done} booked${isFinal ? '' : ` on operation ${opSeq}`}` +
+      `${drafts.length ? ` and ${r3(claimed - done)} in unposted entries` : ''}. ` +
+      `At most ${left} more good unit${left === 1 ? '' : 's'} can be booked${isFinal ? '' : ' on this operation'}.`,
+    );
+  }
+  /* Stage inspection: an earlier operation marked for inspection must have passed it (O2C-502). */
+  if (opSeq != null) await (await import('./o2c/quality.js')).assertStageCleared(wo, { beforeSeq: opSeq });
 
   const shift = await resolveShift(body.shift);
   const date = body.date ? new Date(body.date) : new Date();
@@ -288,6 +294,9 @@ export async function deleteDraft(entryId, actor) {
  */
 export async function completionCheck(workOrderId, { shortClose, reason } = {}, actor) {
   const wo = await loadWo(workOrderId);
+  /* Every operation marked for inspection inspected and passed before the work order is complete (O2C-502). */
+  const staged = await (await import('./o2c/quality.js')).stageBlockers(wo);
+  if (staged.length) return { allowed: false, message: `${wo.number} cannot be completed yet: ${staged.join(' ')}` };
   const ordered = Number(wo.quantity) || 0;
   const produced = Number(wo.producedQty) || 0;
 

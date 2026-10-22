@@ -502,6 +502,8 @@ router.use('/work-orders', crudRouter({
       if (!wo) throw notFound('Work order not found');
       if (wo.status === 'RELEASED') throw conflict('This work order is already released');
       if (wo.status !== 'APPROVED') throw conflict(`Work order is ${wo.status.toLowerCase()} — it must be approved before release`);
+      /* Order-to-cash: costing approved, engineering frozen, handed over and planned (O2C-304..401). */
+      await (await import('../../services/o2c/gates.js')).assertReleasable(wo);
 
       const blockers = [];
 
@@ -558,9 +560,18 @@ router.use('/work-orders', crudRouter({
       ok(res, wo);
     }));
 
+    /*
+     * This route answers POST /work-orders/:id/close (the CRUD router is mounted before the
+     * guarded close further down, which therefore never ran). It closed any work order — mid-build,
+     * unshipped — with no check. The guarded close's readiness rule now applies here too.
+     */
     r.post('/:id/close', requirePermission('production.post'), asyncHandler(async (req, res) => {
       const wo = await WorkOrder.findById(req.params.id);
       if (!wo) throw notFound('Work order not found');
+      if (wo.status !== 'CANCELLED') {
+        const readiness = await woh.dispatchReadiness(wo._id);
+        if (!readiness.canDispatch) throw conflict(`${wo.number} cannot be closed yet:\n  · ${readiness.blockers.join('\n  · ')}`, { blockers: readiness.blockers });
+      }
       await releaseReservation('WorkOrder', wo._id);
       wo.status = 'CLOSED';
       wo.actualEnd = wo.actualEnd || new Date();
@@ -727,12 +738,30 @@ router.use('/entries', crudRouter({
           throw badRequest('The hourly rate comes from the machine or work centre master — it cannot be sent with a posting.');
         }
 
-        const totalBooked = round2(wo.producedQty + pe.okQty);
+        const lastSeq = wo.operations.length ? Math.max(...wo.operations.map((o) => o.seq)) : null;
+        const isFinal = pe.isFinalOperation || lastSeq == null || pe.operationSeq === lastSeq;
+        const op = wo.operations.find((o) => o.seq === pe.operationSeq);
+
+        /*
+         * Only the final operation's good output is the work order's output.
+         *
+         * Every posting used to add to producedQty, so on a two-operation routing
+         * booking operation 10 for the full quantity marked the work order
+         * COMPLETED with nothing in finished goods, and operation 20 could then
+         * not be booked at all ("would take output to 4 against 2"). An earlier
+         * operation's output is counted on that operation; the order quantity
+         * still caps it. An entry naming no operation counts as output, as before.
+         */
+        const isOutput = isFinal || pe.operationSeq == null;
+        const totalBooked = round2((isOutput ? wo.producedQty : (op?.completedQty || 0)) + pe.okQty);
         if (totalBooked > wo.quantity && !req.body.allowOverProduction) {
-          throw conflict(`Booking ${pe.okQty} would take output to ${totalBooked} against an order quantity of ${wo.quantity}.`);
+          throw conflict(isOutput
+            ? `Booking ${pe.okQty} would take output to ${totalBooked} against an order quantity of ${wo.quantity}.`
+            : `Booking ${pe.okQty} would take operation ${pe.operationSeq} to ${totalBooked} against an order quantity of ${wo.quantity}.`);
         }
 
-        const op = wo.operations.find((o) => o.seq === pe.operationSeq);
+        /* Stage inspection: an earlier operation marked for inspection must have passed it (O2C-502). */
+        if (pe.operationSeq != null) await (await import('../../services/o2c/quality.js')).assertStageCleared(wo, { beforeSeq: pe.operationSeq });
         if (op) {
           op.completedQty = round2((op.completedQty || 0) + pe.okQty);
           op.actualMinutes = round2((op.actualMinutes || 0) + (pe.runMinutes || 0));
@@ -742,9 +771,6 @@ router.use('/entries', crudRouter({
           if (op.completedQty >= wo.quantity) { op.status = 'DONE'; op.completedAt = new Date(); }
           else op.status = 'IN_PROGRESS';
         }
-
-        const lastSeq = wo.operations.length ? Math.max(...wo.operations.map((o) => o.seq)) : null;
-        const isFinal = pe.isFinalOperation || lastSeq == null || pe.operationSeq === lastSeq;
 
         /* Run time first, so this booking's own time is in the cost its output is valued at. */
         const run = await runRateFor({ machine: pe.machine, operationSeq: pe.operationSeq, wo }, session);
@@ -806,11 +832,13 @@ router.use('/entries', crudRouter({
           }
         }
 
-        wo.producedQty = round2(wo.producedQty + pe.okQty);
         wo.scrapQty = round2(wo.scrapQty + pe.scrapQty);
         wo.reworkQty = round2(wo.reworkQty + pe.reworkQty);
-        wo.status = wo.producedQty >= wo.quantity ? 'COMPLETED' : 'PARTIAL';
-        if (wo.status === 'COMPLETED') wo.actualEnd = new Date();
+        if (isOutput) {
+          wo.producedQty = round2(wo.producedQty + pe.okQty);
+          wo.status = wo.producedQty >= wo.quantity ? 'COMPLETED' : 'PARTIAL';
+          if (wo.status === 'COMPLETED') wo.actualEnd = new Date();
+        }
         wo.totalCost = round2(wo.materialCost + wo.operationCost);
         await wo.save({ session });
 
@@ -829,6 +857,8 @@ router.use('/entries', crudRouter({
         if (out.workOrder.status === 'COMPLETED') await createQcForCompletedWorkOrder(out.workOrder, req.user);
         await syncJobFromWorkOrders(out.workOrder.job, req.user);
       }
+      /* An operation marked for inspection now done: its stage inspection goes to quality (O2C-502). */
+      try { out.stageInspections = await (await import('../../services/o2c/quality.js')).raiseDueStageInspections(out.workOrder._id, req.user); } catch (err) { console.error('[quality] stage inspection not raised:', err.message); }
       ok(res, out);
     }));
   }

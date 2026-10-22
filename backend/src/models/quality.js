@@ -61,6 +61,11 @@ export const Inspection = model('Inspection', makeSchema({
   referenceType: { type: String, enum: ['Grn', 'WorkOrder', 'ProductionEntry', 'SalesReturn'] },
   referenceId: { type: Schema.Types.ObjectId, index: true },
   referenceNumber: String,
+  /* Stage (IN_PROCESS) inspections: the routing operation they inspect (services/o2c/quality.js). */
+  operationSeq: Number,
+  operationName: String,
+  /* A re-inspection after rework: the rework order whose result it is. */
+  reworkOrder: { type: Schema.Types.ObjectId, ref: 'ReworkOrder', index: true },
   batchNo: String,
   date: { type: Date, default: Date.now },
   inspectedQty: Number,
@@ -123,4 +128,40 @@ export const Ncr = model('Ncr', makeSchema({
   closedAt: Date,
   status: docStatusField('DRAFT'),
   attachments: attachmentRef()
+}));
+
+/**
+ * Rework / rectification after a stage or final inspection failed (O2C-504).
+ *
+ * Raised automatically when an inspection on a work order is recorded FAIL (or PARTIAL with
+ * quantity for rework or rejected). Production records what was done; that raises the
+ * re-inspection; a passing re-inspection closes it, a failing one opens the next round.
+ */
+export const ReworkOrder = model('ReworkOrder', makeSchema({
+  number: { type: String, unique: true, required: true },
+  workOrder: { type: Schema.Types.ObjectId, ref: 'WorkOrder', required: true, index: true },
+  woNumber: String,
+  salesOrder: { type: Schema.Types.ObjectId, ref: 'SalesOrder', index: true },
+  item: { type: Schema.Types.ObjectId, ref: 'Item' },
+  stage: { type: String, enum: ['IN_PROCESS', 'FINAL'], required: true },
+  operationSeq: Number,
+  operationName: String,
+  inspection: { type: Schema.Types.ObjectId, ref: 'Inspection', required: true, index: true },
+  inspectionNumber: String,
+  round: { type: Number, default: 1 },
+  previous: { type: Schema.Types.ObjectId, ref: 'ReworkOrder' },
+  quantity: Number,
+  defects: [{ _id: false, characteristic: String, observed: Number, remarks: String }],
+  instructions: String,
+  status: { type: String, enum: ['OPEN', 'IN_PROGRESS', 'AWAITING_REINSPECTION', 'CLOSED', 'CANCELLED'], default: 'OPEN', index: true },
+  startedBy: { type: Schema.Types.ObjectId, ref: 'User' }, startedAt: Date,
+  actionTaken: String, rootCause: String,
+  doneBy: { type: Schema.Types.ObjectId, ref: 'User' }, doneByName: String, doneAt: Date,
+  reinspection: { type: Schema.Types.ObjectId, ref: 'Inspection' },
+  reinspectionNumber: String,
+  closedAt: Date, closeNote: String,
+  cancelledBy: { type: Schema.Types.ObjectId, ref: 'User' }, cancelReason: String,
+  /* When rework does not go ahead: scrapped, or accepted as is (quality's concession). */
+  disposition: { type: String, enum: ['SCRAP', 'USE_AS_IS'] },
+  history: [{ _id: false, event: String, by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: String, at: Date, note: String }],
 }));

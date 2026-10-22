@@ -68,6 +68,29 @@ export const Shipment = model('Shipment', makeSchema({
   }],
   cancelledAt: Date,
   cancelReason: String,
+
+  /* ---- Order-to-cash control points (services/o2c/logistics.js) ----
+     O2C-505 packing, O2C-601 dispatch clearance, O2C-602 delivery challan and
+     outward gate pass (numbered when the shipment is posted), O2C-604 gate-out. */
+  packing: {
+    packingListNo: String, note: String,
+    by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: String, at: Date,
+  },
+  clearance: {
+    status: { type: String, enum: ['CLEARED'] },
+    checks: [{ _id: false, key: String, label: String, result: { type: String, enum: ['OK', 'NOT_OK', 'NA'] }, remark: String, auto: Boolean }],
+    note: String,
+    by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: String, at: Date,
+  },
+  challanNumber: { type: String, index: true },
+  gatePass: { number: String, at: Date },
+  gateOut: {
+    at: Date, vehicleNumber: String, remarks: String,
+    by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: String,
+  },
+  /* Written by the invoicing service when Finance raises the tax invoice for this shipment. */
+  salesInvoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' },
+  salesInvoiceNumber: String,
 }));
 
 Shipment.schema.index({ requestKey: 1 }, { unique: true, partialFilterExpression: { requestKey: { $type: 'string' } } });

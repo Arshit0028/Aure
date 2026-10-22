@@ -138,10 +138,16 @@ router.post('/:id/confirm', can('sales.order.convert'), load('SalesOrder'), asyn
     const held = check.blockers.find((b) => b.code.startsWith('APPROVAL') || b.code === 'CANCELLED');
     if (held) throw Object.assign(conflict(held.message), { code: held.code });
   }
+  const wasConfirmed = Boolean(req.doc.confirmedAt);
   const doc = await inTransaction((session) => os.confirmOrder({
     order: req.doc, actor: req.user, reason: req.body?.reason,
     autoHandoff: req.body?.autoHandoff !== false, session
   }));
+  /* Committed: Sales hands the order to Design (O2C-110). */
+  if (!wasConfirmed && doc.confirmedAt) {
+    const { onOrderConfirmed } = await import('../../../services/o2c/lifecycle.js');
+    await onOrderConfirmed({ order: doc, actor: req.user });
+  }
   ok(res, doc, { handoffStatus: doc.handoffStatus });
 }));
 
