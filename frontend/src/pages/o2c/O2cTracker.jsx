@@ -88,7 +88,12 @@ export default function O2cTracker() {
             const stages = t.stages.filter((s) => s.phase === p.key);
             const isOpen = open[p.key] ?? (p.status !== "DONE" || stages.some((s) => s.code === current.code));
             return (
-              <details key={p.key} className="o2c-phase" open={isOpen} onToggle={(e) => setOpen((o) => ({ ...o, [p.key]: e.currentTarget.open }))}>
+              <details key={p.key} className="o2c-phase" open={isOpen} onToggle={(e) => {
+                /* Read the element now: React clears currentTarget once the handler returns, and the
+                   toggle event also fires on mount for an open <details>. */
+                const now = e.currentTarget.open;
+                setOpen((o) => (o[p.key] === now ? o : { ...o, [p.key]: now }));
+              }}>
                 <summary>
                   <span className="o2c-code">{p.code}xx</span>
                   <span className="o2c-phase__name">{p.name}</span>
