@@ -2488,3 +2488,115 @@ Left in place as evidence. Removing posted invoices, stock moves and ledger entr
 1. Nothing to migrate.
 2. Design engineers get costing automatically through their design role. To keep a particular person out of costing, deny `costing.*` for them on the Access screen.
 3. Sales: attach the GTP and drawings on each order (Customer documents) with the customer's status. Update the badge as the customer answers.
+
+## 42. Department dashboards for every module, and the Management Command Center (requested)
+
+**Asked for:** professional, data-driven dashboards for every ERP module of NEMR Industries, one consistent layout, each with:
+- 5–8 KPIs, a monthly trend, status and category analysis, plan vs actual where it applies;
+- recent transactions, pending approvals, delays, critical alerts and a "Needs your attention" panel;
+- filters (date, plant, department, product, customer / vendor, status);
+- drill-down from every figure, with search, filter, pagination and export;
+- the plant's workflows shown end to end, and a central Management Command Center.
+
+Every figure must come from the ERP's own transactions, nothing hard-coded, and no existing workflow may change.
+
+### What was built
+**22 dashboards** (Dashboards in the rail, or `/dashboards`), each opened with the read permission of its department:
+
+| Group | Dashboards |
+|---|---|
+| Management | **Management Command Center**, Reports & activity |
+| Sales & customers | Sales, Leads & CRM, Quotations, Sales orders, Customers, After-sales service |
+| Supply chain | Purchase, Vendors, Inventory & stores |
+| Production & engineering | Production, Production planning (PPC), Engineering & design, Projects |
+| Quality & dispatch | Quality, Dispatch |
+| Finance | Finance, Expenses |
+| People & plant | HR & payroll, Maintenance, Assets |
+
+**Every dashboard has the same layout:**
+1. Header with period, refresh, export and print.
+2. Tabs to the other dashboards of its group.
+3. One filter row: period (this month / quarter / financial year, last 6 or 12 months, custom dates), working plant, and that dashboard's own filters (customer, vendor, product, material group, store, machine, department, status).
+4. The KPI row, each KPI with its change against the same days one period earlier.
+5. **Needs your attention**: counts that open their records, critical first.
+6. **The department's workflow** as a strip of steps, each with its count.
+7. Monthly trend (line chart) beside **plan vs actual**.
+8. Status and category breakdowns.
+9. Lists: pending approvals (with how many wait on you), delayed items, recent transactions, critical alerts.
+10. A note saying plainly what the ERP does not record yet.
+
+**Workflows shown, as you described them:**
+- **Command Center:** Lead → Quotation → Sales order → Engineering → BOM → Purchase → Material receipt → Quality → Production → Testing → Dispatch → Invoice → Payment → After-sales. Below it, every department's two most telling figures, linking to its dashboard.
+- **Production:** Material → Core cutting → Winding → Assembly → Oil filling / vacuum → Testing → Painting → Packing → Dispatch.
+  - On the floor, the step is the work order's first routing operation not yet done, matched by its name. The rule is shown on the dashboard.
+  - A work order with no routing counts under Assembly.
+- **Purchase:** Requisition → Approval → RFQ → Vendor quotes → Comparison → Purchase order → Material awaited → At the gate → Incoming QC → Invoice → Payment.
+- **Quality:** Incoming → In-process → Final testing → Rework → NCR → CAPA → Supplier quality → Customer complaints.
+- **Dispatch:** QC passed → Packing → Clearance → Challan → Invoice / e-way bill → Gate-out → In transit → Delivered (POD).
+- **Finance:** Invoiced → Receivable → Collected → Vendor bills → Payable → Paid. Also: income, expenses, net profit, cash and bank, net cash flow, receivable and payable ageing, GST output vs input.
+- **Engineering:** orders at each Design step (O2C-201 … 309).
+- **Projects:** every open order by order-to-cash phase, with its progress and delivery status.
+- **PPC:** work-order stages, work-centre load against capacity, and orders not yet planned, slipping, or short of material.
+
+**Drill-down from everything.** Every KPI, workflow step, chart segment, trend point, plan-vs-actual bar and list opens the records behind it on one page. That page has:
+- search;
+- sorting by column;
+- 25 / 50 / 100 rows per page;
+- CSV export (up to 5,000 rows; each export is recorded in the activity log).
+
+A row opens the record itself (sales order, PO, GRN, work order, inspection, shipment, employee …). Filters stay in the address, so a view can be bookmarked or shared, and its drill-downs carry the same filters.
+
+### How the figures are made (no hard-coded values)
+- **One engine** (`backend/src/services/dashboards/`) with one drill-down per kind of record (orders, invoices, POs, work orders, inspections, NCRs, shipments, journal entries, employees, machines …).
+  - A KPI's count is computed with the **same query** its drill-down opens, so the number on a card is the number of rows behind it.
+  - Checked automatically for all **357** counts on the 22 dashboards: **0 mismatches**.
+- **Scoping:** every read goes through the ERP's scoped models, so plant, division and owner visibility apply exactly as on the list screens.
+- **Reused rules**, so the dashboards agree with the screens you already use:
+  - the order book and order stages use the management dashboard's rules;
+  - project progress and order steps use the order-to-cash workflow's own derivation;
+  - money figures come from posted documents and the posted ledger.
+- **Permissions:**
+  - A dashboard opens only with its department's read permission. A drill-down additionally needs permission for its records.
+  - Figures a person may not open are shown without a link, never with a refusal.
+  - Finance figures appear on the HR, Assets and Command Center dashboards only for people with Finance read (on the Command Center, also admins).
+- **Held for one minute** per person, plant and filter set. Refresh reads them again. Each section runs on its own, so a slow one is reported and the rest still shows.
+- **No data is changed.** Read-only endpoints only:
+  - `GET /api/dashboards`
+  - `GET /api/dashboards/:id`
+  - `GET /api/dashboards/:id/drill/:key` (`?format=csv` for export)
+- **No workflow changed.** The only edits to existing code:
+  - the management dashboard's open-order list is now exported for reuse;
+  - the shared bar chart can open a drill-down on click;
+  - the rail has a Dashboards entry per module.
+
+### What the ERP does not record yet (said on the dashboards, not guessed)
+- **Not in the ERP at all:**
+  - customer complaints and service tickets (After-sales reads service jobs from warranty / replacement / repair gate passes);
+  - payroll runs (HR shows labour cost booked in the ledger);
+  - a fixed-asset register (Assets reads the fixed-asset ledger accounts and the machine master);
+  - cost-centre budgets — all are 0, so budget vs actual appears only once one is set.
+- **In the ERP but not filled in on the local data**, so the figure shows "—" or 0:
+  - expected dates on POs (needed for vendor on-time);
+  - committed dates on most sales orders (needed for on-time delivery and the "delayed" views);
+  - expense postings in the ledger.
+
+### Verified (local, live database)
+- **Figures against the database:** recomputed directly in MongoDB, outside the app — orders booked, revenue, collections, receivables, POs raised, payables, stock value, WIP, open NCRs, cash and bank, income, headcount, machines, open leads, pending approvals. **All equal** to the dashboards.
+- **Roles:** 14 roles (admin, management, sales, purchase, store, accounts, planner, operator, quality, design, maintenance, dispatch, HR, costing).
+  - Each sees only its dashboards; others answer 403.
+  - Every drill-down each one is offered opens: **0 failures**.
+  - Run alone, back to back, the role check twice hit the API's own rate limit (HTTP 429). That is the existing protection, not a dashboard error; the screens retry it.
+- **Browser** (desktop, plus phone 390 px in dark mode):
+  - all 22 dashboards render with no page overflow;
+  - a KPI opens its 41 orders, then sort, search (5 of 41), CSV export, row-to-record and paging (page 2 of 63) all work;
+  - the period and customer filters work;
+  - a Command Center flow step opens its work orders;
+  - Purchase sees only its dashboards and is refused politely on HR;
+  - no script errors.
+- **Tests:** backend unit tests **216 passed** (10 new: periods in India time, comparison periods, filter validation, ageing buckets, the production-flow rule, drill parameter validation, permissions). The frontend builds.
+  - The new tests caught one bug before release: "Core and **coil** assembly" was being counted as oil filling. Fixed.
+
+**Your steps (after deploying):**
+1. Nothing to migrate. Deploy the backend and frontend together.
+2. The figures fill in as the records do. Set expected dates on POs, committed dates on sales orders, and cost-centre budgets to light up on-time delivery, vendor on-time and budget vs actual.
+3. Management: open **Command Center** under Overview. Everyone else: the Dashboard entry in their module, or **All dashboards**.

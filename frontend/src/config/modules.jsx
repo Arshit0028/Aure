@@ -52,6 +52,9 @@ import {
   CalendarDays,
 } from "lucide-react";
 
+/** A module also owns its department dashboards (/dashboards/:id), so the rail stays on it there. */
+const dash = (...ids) => (p) => ids.some((id) => p === `/dashboards/${id}` || p.startsWith(`/dashboards/${id}/`));
+
 /**
  * The application's modules, what lives inside each, and who sees them.
  *
@@ -106,11 +109,16 @@ export const MODULES = [
       p.startsWith("/o2c") ||
       p.startsWith("/copilot") ||
       p.startsWith("/reports") ||
-      p.startsWith("/profile"),
+      p.startsWith("/profile") ||
+      p === "/dashboards" ||
+      dash("command", "reports")(p),
     sections: [
       {
         items: [
           { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
+          /* The whole plant on one screen, for management; and every department's dashboard. */
+          { to: "/dashboards/command", label: "Command Center", icon: Gauge, perm: ["admin.read", "approvals.approve"] },
+          { to: "/dashboards", label: "All dashboards", icon: ChartNoAxesColumn, end: true },
           {
             to: "/approvals",
             label: "Approvals",
@@ -200,8 +208,12 @@ export const MODULES = [
     icon: ShoppingCart,
     hue: "cyan",
     home: "/sales/orders",
-    match: (p) => p.startsWith("/sales"),
+    match: (p) => p.startsWith("/sales") || dash("sales", "crm", "quotations", "orders", "customers", "service")(p),
     sections: [
+      {
+        label: "Dashboards",
+        items: [{ to: "/dashboards/sales", label: "Sales dashboards", icon: ChartNoAxesColumn, perm: "sales.read" }],
+      },
       {
         label: "Pipeline",
         items: [
@@ -278,10 +290,10 @@ export const MODULES = [
     icon: Contact,
     hue: "iris",
     home: "/hr",
-    match: (p) => p.startsWith("/hr"),
+    match: (p) => p.startsWith("/hr") || dash("hr")(p),
     /* Opens the HR workspace — its own shell. */
     visibleWith: ["hr.read"],
-    sections: [{ label: "People", items: [{ to: "/hr", label: "HR workspace", icon: Contact, perm: "hr.read" }] }],
+    sections: [{ label: "People", items: [{ to: "/hr", label: "HR workspace", icon: Contact, perm: "hr.read" }, { to: "/dashboards/hr", label: "HR dashboard", icon: ChartNoAxesColumn, perm: "hr.read" }] }],
   },
 
   {
@@ -295,13 +307,14 @@ export const MODULES = [
     icon: PencilRuler,
     hue: "iris",
     home: "/o2c?department=Design",
-    match: (p) => p.startsWith("/costing") || p.startsWith("/design"),
+    match: (p) => p.startsWith("/costing") || p.startsWith("/design") || dash("engineering")(p),
     /* Sales hold costing.create to raise requests; the rail entry is for the design desk. */
     visibleWith: ["design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
     sections: [
       {
         label: "Orders",
         items: [
+          { to: "/dashboards/engineering", label: "Design dashboard", icon: ChartNoAxesColumn, perm: ["design.read", "costing.read", "production.read"] },
           { to: "/o2c?department=Design", label: "Orders waiting on Design", icon: Workflow, perm: ["design.read", "costing.read"] },
         ],
       },
@@ -332,11 +345,12 @@ export const MODULES = [
     icon: Truck,
     hue: "amber",
     home: "/purchase/orders",
-    match: (p) => p.startsWith("/purchase"),
+    match: (p) => p.startsWith("/purchase") || dash("purchase", "vendors")(p),
     sections: [
       {
         label: "Buying",
         items: [
+          { to: "/dashboards/purchase", label: "Purchase dashboards", icon: ChartNoAxesColumn, perm: "purchase.read" },
           {
             to: "/purchase/requests",
             label: "Purchase requisitions",
@@ -408,11 +422,12 @@ export const MODULES = [
     icon: Boxes,
     hue: "amber",
     home: "/inventory/balances",
-    match: (p) => p.startsWith("/inventory"),
+    match: (p) => p.startsWith("/inventory") || dash("inventory")(p),
     sections: [
       {
         label: "Stock",
         items: [
+          { to: "/dashboards/inventory", label: "Stores dashboard", icon: ChartNoAxesColumn, perm: "inventory.read" },
           {
             to: "/inventory/balances",
             label: "Stock on hand",
@@ -542,11 +557,12 @@ export const MODULES = [
       "design.update",
       "design.approve",
     ],
-    match: (p) => p.startsWith("/production") || p.startsWith("/design"),
+    match: (p) => p.startsWith("/production") || p.startsWith("/design") || dash("production", "ppc", "projects", "engineering")(p),
     sections: [
       {
         label: "Shop floor",
         items: [
+          { to: "/dashboards/production", label: "Production dashboards", icon: ChartNoAxesColumn, perm: "production.read" },
           {
             to: "/production/flow",
             label: "Plant flow",
@@ -620,10 +636,11 @@ export const MODULES = [
     icon: ShieldCheck,
     hue: "rose",
     home: "/quality/inspections",
-    match: (p) => p.startsWith("/quality"),
+    match: (p) => p.startsWith("/quality") || dash("quality")(p),
     sections: [
       {
         items: [
+          { to: "/dashboards/quality", label: "Quality dashboard", icon: ChartNoAxesColumn, perm: "quality.read" },
           {
             to: "/quality/queue",
             label: "Awaiting inspection",
@@ -667,11 +684,12 @@ export const MODULES = [
       "dispatch.create",
       "dispatch.update",
     ],
-    match: (p) => p.startsWith("/maintenance") || p.startsWith("/dispatch"),
+    match: (p) => p.startsWith("/maintenance") || p.startsWith("/dispatch") || dash("maintenance", "assets", "dispatch")(p),
     sections: [
       {
         label: "Maintenance",
         items: [
+          { to: "/dashboards/maintenance", label: "Maintenance dashboards", icon: ChartNoAxesColumn, perm: "maintenance.read" },
           {
             to: "/maintenance/machines",
             label: "Machines",
@@ -689,6 +707,7 @@ export const MODULES = [
       {
         label: "Dispatch",
         items: [
+          { to: "/dashboards/dispatch", label: "Dispatch dashboard", icon: ChartNoAxesColumn, perm: "dispatch.read" },
           {
             to: "/dispatch/desk",
             label: "Dispatch desk",
@@ -714,10 +733,11 @@ export const MODULES = [
     icon: Landmark,
     hue: "emerald",
     home: "/accounts/reports",
-    match: (p) => p.startsWith("/accounts"),
+    match: (p) => p.startsWith("/accounts") || dash("finance", "expenses")(p),
     sections: [
       {
         items: [
+          { to: "/dashboards/finance", label: "Finance dashboards", icon: ChartNoAxesColumn, perm: "accounts.read" },
           { to: "/accounts/profitability", label: "Profit by sales order", icon: TrendingUp, perm: "profit.read" },
           {
             to: "/accounts/reports",

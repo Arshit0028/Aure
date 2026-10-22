@@ -89,7 +89,7 @@ function useWidth(fallback = 520) {
   return [ref, w];
 }
 
-export function GroupedBars({ data = [], series = [], label, format = (v) => v }) {
+export function GroupedBars({ data = [], series = [], label, format = (v) => v, onSelect }) {
   const [tip, setTip] = useState(null);
   const [box, W] = useWidth();
   const H = 220; const L = 34; const B = 34; const T = 10; const R = 8;
@@ -121,7 +121,8 @@ export function GroupedBars({ data = [], series = [], label, format = (v) => v }
                   <g key={s.key}>
                     {h > 0 && <path d={topRounded(x, y(v), barW, h, 4)} fill={s.color} />}
                     {/* hit target bigger than the mark */}
-                    <rect x={x - 2} y={T} width={barW + 4} height={plotH} fill="transparent"
+                    <rect x={x - 2} y={T} width={barW + 4} height={plotH} fill="transparent" style={onSelect ? { cursor: "pointer" } : undefined}
+                      onClick={onSelect ? () => onSelect(d, s) : undefined}
                       onMouseEnter={(e) => { const b = e.currentTarget.ownerSVGElement.getBoundingClientRect(); setTip({ x: e.clientX - b.left + 10, y: e.clientY - b.top - 10, content: <><b>{d.label}</b><br />{s.label}: {format(v)}</> }); }}
                       onMouseLeave={() => setTip(null)} />
                   </g>

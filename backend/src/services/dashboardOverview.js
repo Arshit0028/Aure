@@ -164,7 +164,7 @@ export async function payableAsOf(asOf) {
 }
 
 /** Open confirmed orders with their value still to invoice (excl. GST), work orders and categories. */
-async function openOrders({ catOf }) {
+export async function openOrders({ catOf }) {
   const sos = await timed(M('SalesOrder').find({
     deletedAt: null, status: { $in: OPEN_SO_STATUS },
     /* Confirmed: an approved order not yet confirmed is not in the order book. */
@@ -199,7 +199,7 @@ async function openOrders({ catOf }) {
       const unit = qty ? lineValueOf(l) / qty : 0;
       const pending = Math.max(0, qty - (billed.get(S(l._id)) || 0));
       const item = items.get(S(l.item));
-      return { qty, pendingValue: r2(unit * pending), cat: catOf(item), label: item ? `${item.sku || ''}${item.name ? ` — ${item.name}` : ''}` : (l.productName || l.description || 'Line') };
+      return { item: S(l.item), qty, pendingValue: r2(unit * pending), cat: catOf(item), label: item ? `${item.sku || ''}${item.name ? ` — ${item.name}` : ''}` : (l.productName || l.description || 'Line') };
     });
     return { so, lines, pendingValue: r2(lines.reduce((t, l) => t + l.pendingValue, 0)), wos: wosBySo.get(S(so._id)) || [], bucket: orderBucket(so, wosBySo.get(S(so._id)) || []), due: committedDate(so) };
   });
