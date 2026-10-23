@@ -2600,3 +2600,33 @@ A row opens the record itself (sales order, PO, GRN, work order, inspection, shi
 1. Nothing to migrate. Deploy the backend and frontend together.
 2. The figures fill in as the records do. Set expected dates on POs, committed dates on sales orders, and cost-centre budgets to light up on-time delivery, vendor on-time and budget vs actual.
 3. Management: open **Command Center** under Overview. Everyone else: the Dashboard entry in their module, or **All dashboards**.
+
+## 43. "No route for GET /api/dashboards" on the live site (reported, production)
+
+**What you saw:** on aure-xi.vercel.app every dashboard said "There is no such dashboard" or "The dashboards could not be listed", under a stack of "No route for GET /api/dashboards…" toasts.
+
+**Cause.** The web app (Vercel) is on round 42, but the API it talks to (Render, erp-qhwk.onrender.com) is still on an earlier release. "No route for …" is the API's own not-found reply, and the dashboards' API exists only from round 42.
+- Vercel deploys on every push. The Render service deploys only when you start it: the repository's blueprint has `autoDeploy: false`, "release deliberately (Manual Deploy)".
+- Your `main` branch on GitHub has the round-42 backend (commits NEW_CHANGES and MISSED_FILE). It has **one wrong file**:
+  - In NEW_CHANGES, the new `dashboards/routes.js` was uploaded into `backend/src/modules/dashboard/` (singular, the existing management-dashboard API), replacing that file.
+  - The plural folder was then added in MISSED_FILE.
+- I rebuilt `main` exactly as it is on GitHub and started it in production mode:
+  - the new dashboards answer;
+  - but `/api/dashboard/overview`, `/kpis`, `/machine-status` and `/activity` answer "There is no such dashboard". So once deployed as it is, everyone's home dashboard (`/`) would break.
+- With that one file put back, every route answers: the 22 dashboards and the home dashboard's four.
+
+**Fixed in the app (so this is never cryptic again):** when the server answers "No route for …", the dashboard pages now say so plainly: *"The server is still on an earlier release — the dashboards' part of the API is not on it yet. Deploy this release's backend, then refresh this page."*
+- The same applies on the hub, the dashboards and the drill-down page, with a Retry button.
+- Those requests no longer raise a toast as well, so there is no stack of red toasts.
+
+**Verified (local):**
+- `main` as on GitHub: home-dashboard routes broken (as above).
+- `main` plus the restored file: all routes 200.
+- An old-release API (round 41) with the new web app: the message shows on the hub, a dashboard and a drill-down, with 0 toasts.
+- The full dashboard browser suite against the current API still passes, and the frontend builds.
+
+**Your steps:**
+1. **On GitHub (`main`), put back `backend/src/modules/dashboard/routes.js`.** Upload it from the fix ZIP. Its paths start at the repository root, so drop the `backend` and `frontend` folders on the repository root. Do not merge them into each other.
+2. Also upload the four frontend files from the same ZIP. Optional, but this is what explains a not-yet-deployed API on screen.
+3. **On Render:** open the service → **Manual Deploy → Deploy latest commit**. Wait for **"Deploy live"** in Events. If it says "Deploy failed", the log shows why; send it to me.
+4. Check: https://erp-qhwk.onrender.com/api/dashboards in a browser should answer **"Sign in to continue"** (401), not "No route". Then refresh aure-xi.vercel.app/dashboards.

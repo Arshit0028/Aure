@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { Skeleton } from "../../components/primitives.jsx";
+import { apiMissing, API_MISSING_TEXT } from "./parts.jsx";
 import "../../styles/admin-dashboard.css";
 import "../../styles/dashboards.css";
 
@@ -15,7 +16,7 @@ const ICONS = { Gauge, TrendingUp, Users, FileText, ClipboardList, Building2, Li
 const ORDER = ["Management", "Sales & customers", "Supply chain", "Production & engineering", "Quality & dispatch", "Finance", "People & plant"];
 
 export default function DashboardHub() {
-  const { data, loading, error, reload } = useResource("/dashboards", null);
+  const { data, loading, error, reload } = useResource("/dashboards", null, { quiet: true });
   const [q, setQ] = useState("");
   const groups = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -41,7 +42,7 @@ export default function DashboardHub() {
         </label>
       </header>
       {loading && !data ? <div className="dsh-hub">{Array.from({ length: 9 }).map((_, i) => <Skeleton key={i} height={96} />)}</div> : null}
-      {error && !data ? <div className="mgd-error" role="alert"><CircleAlert size={16} aria-hidden="true" /> The dashboards could not be listed: {error.message} <button className="btn btn--sm" onClick={reload}>Retry</button></div> : null}
+      {error && !data ? <div className="mgd-error" role="alert"><CircleAlert size={16} aria-hidden="true" /> {apiMissing(error) ? API_MISSING_TEXT : `The dashboards could not be listed: ${error.message}`} <button className="btn btn--sm" onClick={reload}>Retry</button></div> : null}
       {data && !data.length && <p className="dsh-empty dsh-empty--big">No dashboard is part of your role yet. An administrator can add the read permission for your department on the Roles screen.</p>}
       {groups.map(([group, items]) => (
         <section key={group} className="dsh-hubgroup" aria-labelledby={`g-${group}`}>

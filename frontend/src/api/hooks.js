@@ -7,7 +7,7 @@ import { onRealtime, isEditing } from "./realtime.js";
 export function useResource(
   url,
   params,
-  { skip = false, notifyError = false, errorTitle, live = false } = {},
+  { skip = false, notifyError = false, errorTitle, live = false, quiet = false } = {},
 ) {
   const [state, setState] = useState({
     data: null,
@@ -63,7 +63,8 @@ export function useResource(
       : { data: null, meta: null, loading: true, refreshing: false, error: null }));
     try {
       /* Unchanged behaviour: a failed load shows the usual error toast (get used to ignore this third argument). */
-      const { data, meta } = await get(url, params);
+      /* `quiet`: the screen shows the error itself, so no toast as well. */
+      const { data, meta } = await get(url, params, quiet ? { silent: true } : undefined);
       if (mounted.current && id === requestId.current) {
         shown.current = { url, key };
         setState({ data, meta, loading: false, refreshing: false, error: null });
@@ -79,7 +80,7 @@ export function useResource(
       settle(id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, key, skip, notifyError]);
+  }, [url, key, skip, notifyError, quiet]);
 
   useEffect(() => {
     load();
