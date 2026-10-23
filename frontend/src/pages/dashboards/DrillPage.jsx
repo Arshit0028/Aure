@@ -4,7 +4,7 @@ import { ArrowLeft, Download, Search, ChevronLeft, ChevronRight, ArrowUpDown, Ar
 import { useResource, useDebounced } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
 import { Skeleton } from "../../components/primitives.jsx";
-import { Cell, day } from "./parts.jsx";
+import { Cell, day, apiMissing, API_MISSING_TEXT } from "./parts.jsx";
 import "../../styles/admin-dashboard.css";
 import "../../styles/dashboards.css";
 
@@ -45,7 +45,7 @@ export default function DrillPage() {
   useEffect(() => { if ((params.get("search") || "") !== search) set({ search, page: "" }); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [search]);
 
   const query = { ...base, page, limit, ...(sort ? { sort, dir } : {}), ...(search ? { search } : {}) };
-  const { data: d, loading, error, refreshing } = useResource(`/dashboards/${id}/drill/${key}`, query);
+  const { data: d, loading, error, refreshing } = useResource(`/dashboards/${id}/drill/${key}`, query, { quiet: true });
 
   const download = async () => {
     setBusy(true);
@@ -70,7 +70,7 @@ export default function DrillPage() {
       <div className="mgd dsh">
         <div className={refused ? "dsh-refused" : "mgd-error"} role="alert">
           {refused ? <ShieldOff size={18} aria-hidden="true" /> : <CircleAlert size={16} aria-hidden="true" />}
-          <span>{refused ? "These records belong to another desk — they are not part of your role." : `The list could not be loaded: ${error.message}`}</span>
+          <span>{refused ? "These records belong to another desk — they are not part of your role." : apiMissing(error) ? API_MISSING_TEXT : `The list could not be loaded: ${error.message}`}</span>
           <Link className="btn btn--sm" to={back}>Back to the dashboard</Link>
         </div>
       </div>

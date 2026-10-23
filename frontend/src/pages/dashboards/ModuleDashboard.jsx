@@ -4,7 +4,7 @@ import { RefreshCw, Download, Printer, CircleAlert, ShieldOff, CalendarDays, Fil
 import { useResource } from "../../api/hooks.js";
 import { Skeleton } from "../../components/primitives.jsx";
 import PlantSwitcher from "../../components/PlantSwitcher.jsx";
-import { KpiCard, Attention, FlowStrip, TrendCard, PlanActualCard, BreakdownCard, ListCard, Departments, Notes, drillHref } from "./parts.jsx";
+import { KpiCard, Attention, FlowStrip, TrendCard, PlanActualCard, BreakdownCard, ListCard, Departments, Notes, drillHref, apiMissing, API_MISSING_TEXT } from "./parts.jsx";
 import "../../styles/admin-dashboard.css";
 import "../../styles/dashboards.css";
 
@@ -95,8 +95,8 @@ export default function ModuleDashboard() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const query = useMemo(() => Object.fromEntries(QUERY_KEYS.filter((k) => params.get(k)).map((k) => [k, params.get(k)])), [params]);
-  const { data: d, loading, error, reload, refreshing } = useResource(`/dashboards/${id}`, query);
-  const { data: cat } = useResource("/dashboards", null);
+  const { data: d, loading, error, reload, refreshing } = useResource(`/dashboards/${id}`, query, { quiet: true });
+  const { data: cat } = useResource("/dashboards", null, { quiet: true });
   const meta = (cat || []).find((c) => c.id === id);
 
   const setParam = (patch) => {
@@ -122,8 +122,8 @@ export default function ModuleDashboard() {
       <div className="mgd dsh">
         <div className={refused ? "dsh-refused" : "mgd-error"} role="alert">
           {refused ? <ShieldOff size={18} aria-hidden="true" /> : <CircleAlert size={16} aria-hidden="true" />}
-          <span>{refused ? "This dashboard belongs to another desk — it is not part of your role." : error.status === 404 ? "There is no such dashboard." : `The dashboard could not be loaded: ${error.message}`}</span>
-          {!refused && error.status !== 404 && <button className="btn btn--sm" onClick={reload}>Retry</button>}
+          <span>{refused ? "This dashboard belongs to another desk — it is not part of your role." : apiMissing(error) ? API_MISSING_TEXT : error.status === 404 ? "There is no such dashboard." : `The dashboard could not be loaded: ${error.message}`}</span>
+          {!refused && (error.status !== 404 || apiMissing(error)) && <button className="btn btn--sm" onClick={reload}>Retry</button>}
           <Link className="btn btn--sm" to="/dashboards">All dashboards</Link>
         </div>
       </div>

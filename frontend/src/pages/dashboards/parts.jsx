@@ -29,6 +29,13 @@ export const day = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2
 const dayTime = (d) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", ...IST }) : "—");
 const mins = (n) => { if (n == null) return "—"; const v = Math.round(Number(n)); return v >= 120 ? `${num(v / 60, 1)} h` : `${v} min`; };
 
+/**
+ * The server answered "No route for …": the web app is newer than the API it talks to (the
+ * backend of this release is not deployed yet). Said plainly, instead of "no such dashboard".
+ */
+export const apiMissing = (error) => error?.code === "NOT_FOUND" && /^No route for /.test(error?.message || "");
+export const API_MISSING_TEXT = "The server is still on an earlier release — the dashboards' part of the API is not on it yet. Deploy this release's backend, then refresh this page.";
+
 /** One formatter per value kind the API declares (kpi.format, column.format, chart.format). */
 export function fmt(value, format, { compact = true } = {}) {
   if (value == null || value === "") return "—";
