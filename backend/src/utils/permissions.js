@@ -470,6 +470,33 @@ export function expand(permissions = []) {
   return set;
 }
 
+/*
+ * The design department does the costing and pricing: the design engineer makes the design and the
+ * BOM and finalises the order's actual cost (with the other cost heads), and the design head approves
+ * it. So each design permission brings the matching costing one, wherever costing is checked — order
+ * costing (O2C-301…303), the work-order cost sheet and the costing requests from Sales.
+ * Applied when a user's permissions are resolved, before explicit denies: denying costing.* still wins.
+ */
+export const IMPLIED = Object.freeze({
+  "design.read": ["costing.read"],
+  "design.update": ["costing.update"],
+  "design.approve": ["costing.approve"],
+  "design.export": ["costing.export"],
+});
+
+/** Every key that grants `permission`: itself plus the ones that imply it (costing.update ← design.update). */
+export function grantingKeys(permission) {
+  return [permission, ...Object.entries(IMPLIED).filter(([, grants]) => grants.includes(permission)).map(([held]) => held)];
+}
+
+/** The set with every implied permission added (mutates and returns it). */
+export function withImplied(set) {
+  for (const [held, grants] of Object.entries(IMPLIED)) {
+    if (set.has(held)) for (const g of grants) set.add(g);
+  }
+  return set;
+}
+
 export const hasPermission = (userPerms, needed) =>
   expand(userPerms).has(needed);
 

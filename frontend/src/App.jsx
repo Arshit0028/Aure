@@ -109,6 +109,9 @@ const QualityQueue = lazyPage(() => import("./pages/quality/QualityQueue.jsx"));
 /* Order to cash: the board, one order's tracker, rework and stage inspection, receivables follow-up, policy. */
 const O2cBoard = lazyPage(() => import("./pages/o2c/O2cBoard.jsx"));
 const O2cTracker = lazyPage(() => import("./pages/o2c/O2cTracker.jsx"));
+const DashboardHub = lazyPage(() => import("./pages/dashboards/DashboardHub.jsx"));
+const ModuleDashboard = lazyPage(() => import("./pages/dashboards/ModuleDashboard.jsx"));
+const DrillPage = lazyPage(() => import("./pages/dashboards/DrillPage.jsx"));
 const ReworkDesk = lazyPage(() => import("./pages/o2c/ReworkDesk.jsx"));
 const Receivables = lazyPage(() => import("./pages/o2c/Receivables.jsx"));
 const O2cPolicy = lazyPage(() => import("./pages/o2c/O2cPolicy.jsx"));
@@ -437,6 +440,10 @@ function AppRoutes() {
               <Route path="sales/orders/:id" element={<SalesOrderDetail />} />
               <Route path="o2c" element={<O2cBoard />} />
               <Route path="o2c/orders/:id" element={<O2cTracker />} />
+              {/* Department dashboards: the hub, one dashboard per module, the records behind each figure. */}
+              <Route path="dashboards" element={<DashboardHub />} />
+              <Route path="dashboards/:id" element={<ModuleDashboard />} />
+              <Route path="dashboards/:id/drill/:key" element={<DrillPage />} />
               <Route path="sales/orders/:id/edit" element={<OrderForm />} />
 
               <Route path="sales/handoffs" element={<HandoffBoard />} />

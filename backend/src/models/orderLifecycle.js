@@ -135,7 +135,15 @@ export const OrderLifecycle = model('OrderLifecycle', makeSchema({
   commercialReview: review,
   technicalReview: review,
   clarifications: [clarification],
-  designHandover: handover,
+  /* The order goes to Design with its documents: what was on file (and its customer approval) at the handover. */
+  designHandover: {
+    ...handover,
+    documents: [{
+      _id: false,
+      doc: oid('BusinessDocument'), docType: String, title: String, version: Number, reference: String,
+      approvalStatus: { type: String, enum: ['REVIEWING', 'APPROVED', 'NOT_APPROVED'] },
+    }],
+  },
 
   costing: {
     status: { type: String, enum: ['NOT_SUBMITTED', 'SUBMITTED', 'APPROVED', 'REJECTED'], default: 'NOT_SUBMITTED', index: true },

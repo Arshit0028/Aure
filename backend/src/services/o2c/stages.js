@@ -53,11 +53,13 @@ export const STAGES = [
   T('O2C-206', 'FINAL_BOM', 'Prepare Final Bill of Material', 'Design', { phase: 'ENGINEERING', next: 'O2C-301' }),
 
   /* ------------------------------ 3. Costing, approval & release -------------------------- */
-  T('O2C-301', 'PRODUCT_COSTING', 'Prepare Detailed Product Costing', 'Costing', { phase: 'COSTING', next: 'O2C-302' }),
-  T('O2C-302', 'ORDER_MARGIN', 'Calculate Order Margin', 'Costing', { phase: 'COSTING', source: 'RECORD', next: 'O2C-303' }),
-  T('O2C-303', 'SUBMIT_TO_MANAGEMENT', 'Submit Costing and Margin to Management', 'Costing', { phase: 'COSTING', source: 'RECORD', next: 'O2C-304' }),
+  /* Costing is the design department's: the design engineer finalises the actual cost (BOM, cost
+     sheet and the other cost heads) and submits it with the margin. */
+  T('O2C-301', 'PRODUCT_COSTING', 'Prepare Detailed Product Costing', 'Design', { phase: 'COSTING', next: 'O2C-302' }),
+  T('O2C-302', 'ORDER_MARGIN', 'Calculate Order Margin', 'Design', { phase: 'COSTING', source: 'RECORD', next: 'O2C-303' }),
+  T('O2C-303', 'SUBMIT_TO_MANAGEMENT', 'Submit Costing and Margin to Management', 'Design', { phase: 'COSTING', source: 'RECORD', next: 'O2C-304' }),
   D('O2C-304', 'MANAGEMENT_APPROVAL', 'Management Approval?', 'Management', 'O2C-308', 'O2C-305', { phase: 'COSTING', source: 'RECORD' }),
-  L('O2C-305', 'COST_OPTIMISATION', 'Cost Optimization / Commercial Review', 'Costing / Sales', { phase: 'COSTING', source: 'RECORD', next: 'O2C-306' }),
+  L('O2C-305', 'COST_OPTIMISATION', 'Cost Optimization / Commercial Review', 'Design / Sales', { phase: 'COSTING', source: 'RECORD', next: 'O2C-306' }),
   D('O2C-306', 'CUSTOMER_REVISION', 'Customer Revision Required?', 'Management / Sales', 'O2C-307', 'O2C-205', { phase: 'COSTING', source: 'RECORD' }),
   L('O2C-307', 'SALES_AMENDMENT', 'Sales Negotiation / Amendment', 'Sales', { phase: 'COSTING', source: 'RECORD', next: 'O2C-201' }),
   T('O2C-308', 'FREEZE', 'Freeze Drawings and Final BOM', 'Design', { phase: 'COSTING', source: 'RECORD', next: 'O2C-309' }),

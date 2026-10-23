@@ -13,6 +13,7 @@ import { DOC_TYPES } from '../../models/businessDocument.js';
  *   POST   /api/business-documents/:entityType/:entityId/carry-forward      file a lead document on its order
  *   PATCH  /api/business-documents/:entityType/:entityId/:docId             title / notes
  *   POST   /api/business-documents/:entityType/:entityId/:docId/void        void with a reason (kept on record)
+ *   POST   /api/business-documents/SalesOrder/:entityId/:docId/approval   customer approval of a GTP / drawing (badge)
  *   GET    /api/business-documents/:entityType/:entityId/:docId/file        the file (?inline=1 for PDF / images)
  *   GET    /api/business-documents/SalesOrder/:entityId/commitment          PO / LOI on file?
  *
@@ -175,6 +176,11 @@ export function createBusinessDocumentsRouter({
   router.patch('/:entityType/:entityId/:docId', authenticate, allow('write'), json, run(async (req, res) => {
     const body = req.body || {};
     res.json(envelope(await service.updateDocument({ ...ids(req), docId: req.params.docId, fields: { title: body.title, notes: body.notes }, actor: req.user })));
+  }));
+
+  /* The customer's approval of a GTP / drawing / specification on a sales order (badge only). */
+  router.post('/:entityType/:entityId/:docId/approval', authenticate, allow('write'), json, run(async (req, res) => {
+    res.json(envelope(await service.setApproval({ ...ids(req), docId: req.params.docId, status: req.body?.status, remark: req.body?.remark, actor: req.user })));
   }));
 
   router.post('/:entityType/:entityId/:docId/void', authenticate, allow('void'), json, run(async (req, res) => {

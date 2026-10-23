@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, CircleAlert } from "lucide-react";
+import { ArrowLeft, ArrowRight, CircleAlert, Download, Eye } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { post, put } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, StatusPill, fmtDate, fmtDateTime, fmtMoney, fmtNum } from "../../components/primitives.jsx";
 import { StageStatus, Answer, ChecklistDialog, TextDialog, useRunner, words } from "./common.jsx";
+import { ApprovalBadge } from "../../components/BusinessDocuments.jsx";
+import { downloadDocument, openDocument } from "../../api/businessDocumentsApi.js";
 import { RaiseClarificationDialog, SendClarificationDialog, ResponseDialog, CloseClarificationDialog, AmendDialog, CostingDialog, DecisionDialog, PlanDialog, ClosureDialog, roundLabel } from "./dialogs.jsx";
 
 /**
@@ -47,7 +49,7 @@ export default function O2cTracker() {
     if (can("sales.update")) {
       if (!confirmed) add("Sales", lc.commercialReview?.status === "CLEARED" ? "Review the PO again (O2C-106)" : "Commercial review of the customer PO (O2C-106)", () => setDlg({ k: "commercial" }));
       if (!confirmed) add("Sales", "Raise a commercial clarification (O2C-108)", () => setDlg({ k: "raise", type: "COMMERCIAL" }));
-      if (confirmed && !lc.designHandover?.at) add("Sales", "Hand the order over to Design (O2C-110)", () => setDlg({ k: "note", url: `${base}/design-handover`, title: "Hand over to Design", label: "Handover note", notify: "Handed over to Design" }));
+      if (confirmed && !lc.designHandover?.at) add("Sales", "Hand the order over to Design (O2C-110)", () => setDlg({ k: "note", url: `${base}/design-handover`, title: "Hand over to Design", label: "Handover note", notify: "Handed over to Design", intro: handoverIntro(t.documents) }));
       if (confirmed && costing !== "APPROVED" && !frozen) add("Sales", "Amend the order (O2C-307)", () => setDlg({ k: "amend" }));
       if (confirmed) add("Sales", "Close the sales order (O2C-707)", () => setDlg({ k: "close" }));
     }
@@ -59,7 +61,8 @@ export default function O2cTracker() {
       if (frozen && !lc.productionHandover?.at) add("Design", "Hand over to Production (O2C-309)", () => setDlg({ k: "note", url: `${base}/production-handover`, title: "Hand over to Production", label: "Handover note", notify: "Handed over to Production" }));
     }
     if (frozen && can("design.approve", "approvals.approve")) add("Design", "Reopen engineering…", () => setDlg({ k: "note", url: `${base}/engineering/reopen`, title: "Reopen frozen engineering", label: "Reason", min: 10, field: "reason", danger: true, notify: "Engineering reopened", intro: "Unfreezes the drawings and BOM, withdraws the approved costing and resets the production handover and plan. Refused once any work order has moved to production." }), "danger");
-    if (can("costing.update") && confirmed && ["NOT_SUBMITTED", "REJECTED"].includes(costing)) add("Costing", "Cost the order and submit to management (O2C-301)", () => setDlg({ k: "costing" }));
+    /* Design finalises the actual cost (BOM, cost sheet and the other cost heads) and submits it. */
+    if (can("costing.update", "design.update") && confirmed && ["NOT_SUBMITTED", "REJECTED"].includes(costing)) add("Design", "Finalise the actual cost and submit to management (O2C-301)", () => setDlg({ k: "costing" }));
     if (can("approvals.approve") && costing === "SUBMITTED") add("Management", "Decide on the costing and margin (O2C-304)", () => setDlg({ k: "decide" }));
     if (can("production.update")) {
       if (lc.productionHandover?.at && !lc.productionHandover?.acknowledgedAt) add("Production", "Acknowledge the handover (O2C-309)", () => act(`${base}/production-handover/acknowledge`, {}, "Handover acknowledged"));
@@ -79,6 +82,12 @@ export default function O2cTracker() {
         <span>Now at <span className="o2c-code">{current.code}</span> <span className="o2c-now__code">{current.name}</span></span>
         <StageStatus status={current.status} />
         <span className="o2c-muted">Waiting on {current.department}{current.summary ? ` — ${current.summary}` : ""}</span>
+        {!closed && !cancelled && (() => {
+          /* The way to do the current step: its screen (the step completes when the document is made there), or the matching action here. */
+          if (current.go && can(...current.go.perm)) return <Link className="btn btn--primary o2c-now__go" to={current.go.href}>{current.go.label} <ArrowRight size={14} aria-hidden="true" /></Link>;
+          const here = actions.find((a) => a.label.includes(`(${current.code})`));
+          return here ? <button type="button" className="btn btn--primary o2c-now__go" disabled={busy} onClick={here.onClick}>{here.label.replace(/\s*\(O2C-\d+\)$/, "")}</button> : null;
+        })()}
       </div>
       {t.attention.length > 0 && (
         <div className="o2c-note" role="note"><b>Needs attention:</b> {t.attention.map((a) => `${a.code} ${a.name}${a.summary ? ` (${a.summary})` : ""}`).join(" · ")}</div>
@@ -112,6 +121,9 @@ export default function O2cTracker() {
                       {(s.evidence || []).length > 0 && (
                         <span className="o2c-stage__ev">{s.evidence.map((e) => <Link key={`${e.href}${e.label}`} to={e.href} title={e.kind}>{e.label}</Link>)}</span>
                       )}
+                      {s.go && !closed && !cancelled && can(...s.go.perm) && (
+                        <span className="o2c-stage__go"><Link to={s.go.href}>{s.go.label} <ArrowRight size={12} aria-hidden="true" /></Link></span>
+                      )}
                     </li>
                   ))}
                 </ol>
@@ -123,7 +135,9 @@ export default function O2cTracker() {
         <div>
           <Panel title="What you can do now">
             {closed ? <p className="o2c-ok">This order is {lc.closure?.status === "SHORT_CLOSED" ? "short-closed" : "closed"}{lc.closure?.byName ? ` by ${lc.closure.byName}` : ""}{lc.closure?.at ? ` on ${fmtDate(lc.closure.at)}` : ""}{lc.closure?.reason ? ` — ${lc.closure.reason}` : ""}.</p>
-              : !actions.length ? <p className="o2c-muted">Nothing for your desk at this stage. The order is waiting on {current.department}.</p>
+              : !actions.length ? (current.go && can(...current.go.perm)
+                ? <p className="o2c-muted">The current step is yours: <Link to={current.go.href}>{current.go.label}</Link>. It completes on its own when that is done.</p>
+                : <p className="o2c-muted">Nothing for your desk at this stage. The order is waiting on {current.department}.</p>)
                 : <div className="o2c-actions">{groups.map((g) => (
                   <div key={g} className="o2c-actions">
                     <div className="o2c-actions__group">{g}</div>
@@ -132,6 +146,8 @@ export default function O2cTracker() {
                 ))}</div>}
             {!t.enforced && !closed && <p className="o2c-muted o2c-small">This order was confirmed before the workflow went live: its steps are shown from its documents and nothing blocks it mid-way.</p>}
           </Panel>
+
+          <OrderDocuments docs={t.documents || []} orderId={order._id} handedOver={lc.designHandover} />
 
           <Reviews lc={lc} />
 
@@ -213,6 +229,47 @@ export default function O2cTracker() {
       {dlg?.k === "close" && <ClosureDialog soId={id} canClose={can("sales.update")} canShortClose={can("sales.approve")} busy={busy} onClose={() => setDlg(null)}
         onCloseOrder={(b) => act(`${base}/close`, b, "Sales order closed")} onShortClose={(b) => act(`${base}/short-close`, b, "Sales order short-closed")} />}
     </>
+  );
+}
+
+/** "Goes with: GTP approved · Drawing reviewing" — what the handover sends Design. */
+const SHORT = { CUSTOMER_PO: "PO", PO_AMENDMENT: "PO amendment", LOI: "Letter of intent", GTP: "GTP", DRAWING: "Drawing", SPECIFICATION: "Specification", DATASHEET: "Datasheet" };
+const WORD = { REVIEWING: "reviewing", APPROVED: "approved", NOT_APPROVED: "not approved" };
+function handoverIntro(docs = []) {
+  const missing = ["GTP", "DRAWING"].filter((k) => !docs.some((d) => d.docType === k)).map((k) => SHORT[k]);
+  const list = docs.map((d) => `${SHORT[d.docType] || d.docType}${d.approval?.status ? ` (${WORD[d.approval.status]})` : ""}`).join(" · ");
+  return `Goes to Design with: ${list || "no documents on the order yet"}.${missing.length ? ` Not attached: ${missing.join(", ")} — attach them on the sales order (Customer documents) if the customer has sent them.` : ""}`;
+}
+
+/** The order's PO and technical documents, with the customer's approval: what Design works from. */
+function OrderDocuments({ docs, orderId, handedOver }) {
+  const [busy, setBusy] = useState(null);
+  const fileAction = async (d, how) => {
+    setBusy(`${how}:${d._id}`);
+    try { await (how === "view" ? openDocument(d) : downloadDocument(d)); } finally { setBusy(null); }
+  };
+  return (
+    <Panel title="Order documents">
+      {!docs.length ? <p className="o2c-muted o2c-small">No PO, GTP or drawing on the order yet. Sales attaches them on the sales order (Customer documents).</p> : (
+        <ul className="o2c-list">
+          {docs.map((d) => (
+            <li key={d._id}>
+              <div className="o2c-list__head">
+                <b>{SHORT[d.docType] || d.docType}{d.version > 1 ? ` v${d.version}` : ""}</b>
+                {d.approval?.status && <ApprovalBadge status={d.approval.status} />}
+                <span className="o2c-doc-tools">
+                  {d.file?.previewable && <button type="button" className="btn btn--ghost btn--sm" title="View" aria-label={`View ${d.title}`} disabled={busy === `view:${d._id}`} onClick={() => fileAction(d, "view")}><Eye size={14} /></button>}
+                  <button type="button" className="btn btn--ghost btn--sm" title="Download" aria-label={`Download ${d.title}`} disabled={busy === `download:${d._id}`} onClick={() => fileAction(d, "download")}><Download size={14} /></button>
+                </span>
+              </div>
+              <div className="o2c-muted o2c-small">{d.title}{d.reference ? ` · No. ${d.reference}` : ""}{d.approval?.remark && d.approval.remark !== "Attached" ? ` — ${d.approval.remark}` : ""}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {handedOver?.at && <p className="o2c-muted o2c-small">Handed to Design on {fmtDate(handedOver.at)} with {(handedOver.documents || []).length ? handedOver.documents.map((d) => `${SHORT[d.docType] || d.docType}${d.approvalStatus ? ` (${WORD[d.approvalStatus]})` : ""}`).join(", ") : "no documents recorded"}.</p>}
+      <Link className="o2c-small" to={`/sales/orders/${orderId}`}>All documents on the sales order</Link>
+    </Panel>
   );
 }
 

@@ -35,9 +35,12 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export async function usersWithPermission(permission) {
   if (!permission) return [];
 
+  /* Implied keys count too: costing.update is also held through design.update (utils/permissions.js › IMPLIED). */
+  const { grantingKeys } = await import("../../utils/permissions.js");
+  const keys = grantingKeys(permission);
   const roles = await Role.find({
     /* "purchase.*" grants purchase.approve as much as the literal key does. */
-    $or: [{ permissions: permission }, { permissions: "*" }, { permissions: `${String(permission).split(".")[0]}.*` }],
+    $or: [{ permissions: { $in: keys } }, { permissions: "*" }, ...keys.map((k) => ({ permissions: `${String(k).split(".")[0]}.*` }))],
   })
     .select("_id")
     .lean();
@@ -47,7 +50,7 @@ export async function usersWithPermission(permission) {
     deletedAt: null,
     $or: [
       { roles: { $in: roles.map((r) => r._id) } },
-      { extraPermissions: permission },
+      { extraPermissions: { $in: keys } },
     ],
   })
     .select("name email roles extraPermissions deniedPermissions department")

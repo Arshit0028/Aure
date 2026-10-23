@@ -17,7 +17,7 @@ export const STAGE_LABEL = {
   DONE: "Done", IN_PROGRESS: "In progress", ATTENTION: "Needs attention", WAITING: "Waiting",
   NOT_TAKEN: "Not needed", NOT_APPLICABLE: "Not applicable", SKIPPED: "Not recorded",
 };
-export const DEPARTMENTS = ["Sales", "Design", "Costing", "Management", "Production", "Store", "Purchase", "Quality", "Dispatch", "Accounts"];
+export const DEPARTMENTS = ["Sales", "Design", "Management", "Production", "Store", "Purchase", "Quality", "Dispatch", "Accounts"];
 export const words = (s) => String(s || "").toLowerCase().replace(/_/g, " ");
 
 export function StageStatus({ status }) {

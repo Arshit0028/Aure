@@ -162,7 +162,8 @@ export function deriveOne(ctx, so, policy) {
   else set('O2C-109', { status: cr.outcome === 'CLEAR' && !openOf(cc).length ? 'IN_PROGRESS' : 'WAITING', summary: cr.outcome === 'CLEAR' ? 'PO cleared — confirm the order' : 'After the PO is reviewed and clear', evidence: [L.order(so)] });
 
   const dh = lc?.designHandover || {};
-  if (dh.at) set('O2C-110', { status: 'DONE', at: dh.at, by: dh.byName, summary: `Handed over${dh.acknowledgedAt ? `; Design acknowledged ${ymd(dh.acknowledgedAt)}` : '; awaiting Design'}` });
+  const withDocs = (dh.documents || []).length ? ` with ${dh.documents.map((d) => `${{ CUSTOMER_PO: 'PO', PO_AMENDMENT: 'PO amendment', LOI: 'LOI', GTP: 'GTP', DRAWING: 'drawing', SPECIFICATION: 'specification', DATASHEET: 'datasheet' }[d.docType] || d.docType}${d.approvalStatus ? ` (${{ REVIEWING: 'reviewing', APPROVED: 'approved', NOT_APPROVED: 'not approved' }[d.approvalStatus]})` : ''}`).join(', ')}` : '';
+  if (dh.at) set('O2C-110', { status: 'DONE', at: dh.at, by: dh.byName, summary: `Handed over${withDocs}${dh.acknowledgedAt ? `; Design acknowledged ${ymd(dh.acknowledgedAt)}` : '; awaiting Design'}` });
   else if (confirmed) set('O2C-110', enforced ? { status: 'ATTENTION', summary: 'Hand the order over to Design' } : { status: 'SKIPPED', summary: 'Confirmed before the workflow went live' });
 
   /* ----------------------------- 2. Engineering ---------------------------- */
@@ -384,13 +385,76 @@ export function deriveOne(ctx, so, policy) {
     const done = counted.filter((s) => s.status === 'DONE').length;
     return { ...p, done, total: counted.length, attention: mine.some((s) => s.status === 'ATTENTION'), status: counted.length && done === counted.length ? 'DONE' : mine.some((s) => ACTIVE_STATUS.includes(s.status)) ? 'IN_PROGRESS' : 'WAITING' };
   });
+  if (!cancelled && !closed) addGoLinks(ctx, so, stages, wos);
   return {
     order: { _id: so._id, number: so.number, customer: so.customer, date: so.date, status: so.status, confirmedAt: so.confirmedAt, grandTotal: so.grandTotal, customerPoNumber: so.customerPoNumber },
     enforced, enrolment: lc?.enrolment || (enforced ? 'NEW_ORDER' : 'CONFIRMED_BEFORE_GO_LIVE'),
-    current: { code: current.code, name: current.name, department: current.department, status: current.status, summary: current.summary },
+    current: { code: current.code, name: current.name, department: current.department, status: current.status, summary: current.summary, go: current.go || null },
     attention: stages.filter((s) => s.status === 'ATTENTION').map((s) => ({ code: s.code, name: s.name, summary: s.summary })),
     phases, stages,
   };
+}
+
+/*
+ * The way to do each open step: the screen where its department makes the document that completes it
+ * (`go`: label, address, the permissions that may act). Completion stays automatic — the step turns
+ * done when that document exists. Steps recorded on the order itself (reviews, handovers, costing,
+ * approval, plan, close) are done from the tracker's own actions, so they get no link here.
+ */
+const OPEN_STEP = new Set(['IN_PROGRESS', 'ATTENTION', 'WAITING']);
+function addGoLinks(ctx, so, stages, wos) {
+  const soId = S(so._id);
+  const woIds = new Set(wos.map((w) => S(w._id)));
+  const prs = ctx.prs.filter((p) => woIds.has(S(p.workOrder)) || S(p.salesOrder) === soId);
+  const prIds = new Set(prs.map((p) => S(p._id)));
+  const pos = ctx.pos.filter((p) => woIds.has(S(p.workOrder)) || S(p.salesOrder) === soId || prIds.has(S(p.materialRequest)) || (p.materialRequests || []).some((x) => prIds.has(S(x))));
+  const poIds = new Set(pos.map((p) => S(p._id)));
+  const grns = ctx.grns.filter((g) => poIds.has(S(g.purchaseOrder)) || woIds.has(S(g.workOrder)) || S(g.salesOrder) === soId);
+  const ships = ctx.shipments.get(soId) || [];
+  const invs = ctx.invoices.get(soId) || [];
+  const firstWo = (test) => wos.find(test) || wos[0];
+  const woEng = (w) => (w ? `/workflow/work-orders/${w._id}` : '/production/work-orders');
+  const DESIGN = ['design.create', 'design.update'];
+  const go = {
+    'O2C-102': { label: 'Prepare the quotation', href: '/sales/quotations', perm: ['sales.create', 'sales.update'] },
+    'O2C-103': { label: 'Record the customer\'s decision on the quotation', href: '/sales/quotations', perm: ['sales.update'] },
+    'O2C-105': { label: 'Attach the customer PO on the sales order', href: `/sales/orders/${soId}`, perm: ['sales.create', 'sales.update'] },
+    'O2C-109': { label: 'Confirm the sales order', href: `/sales/orders/${soId}`, perm: ['sales.update', 'sales.approve'] },
+    'O2C-205': (() => { const w = firstWo((x) => !drawingStands(x, ctx.revs.get(S(x.designRevision)))); return { label: w ? `Upload / approve the drawing on ${w.number}` : 'Open the work order for this order', href: woEng(w), perm: w ? DESIGN : ['production.create'] }; })(),
+    'O2C-206': (() => { const w = firstWo((x) => !bomOk(ctx.boms.get(S(x.bom)), x)); return { label: w ? `Attach the approved BOM to ${w.number}` : 'Open the work order for this order', href: woEng(w), perm: w ? [...DESIGN, 'production.update'] : ['production.create'] }; })(),
+    'O2C-301': (() => { const w = firstWo((x) => !(ctx.sheets.get(S(x._id)) || []).some((c) => c.finalisedAt)); return w ? { label: `Finalise ${w.number}'s cost sheet (BOM and other costs)`, href: `/costing/work-orders/${w._id}`, perm: ['costing.update', 'design.update'] } : null; })(),
+    'O2C-402': (() => { const w = firstWo((x) => !x.materialCheckedAt); return w ? { label: `Check material for ${w.number}`, href: `/workflow/work-orders/${w._id}/material`, perm: ['inventory.update', 'production.update'] } : null; })(),
+    'O2C-403': (() => { const w = firstWo((x) => (x.components || []).some((c) => Number(c.shortageQty) > 0)); return w ? { label: `See what is short on ${w.number}`, href: `/workflow/work-orders/${w._id}/material`, perm: ['inventory.update', 'inventory.create'] } : null; })(),
+    'O2C-404': (() => { const w = firstWo((x) => (x.components || []).some((c) => Number(c.shortageQty) > 0)); return w ? { label: `Raise the purchase requisition for ${w.number}`, href: `/workflow/work-orders/${w._id}/material`, perm: ['inventory.create', 'inventory.update'] } : null; })(),
+    'O2C-405': (() => {
+      const pr = prs.find((x) => !['ORDERED', 'CLOSED'].includes(x.procurementStatus));
+      if (pr) return { label: `Raise the purchase order on ${pr.number}`, href: `/purchase/requests/${pr._id}`, perm: ['purchase.create', 'purchase.update', 'purchase.approve'] };
+      const po = pos.find((x) => !['CLOSED', 'RECEIVED', 'COMPLETED'].includes(x.status));
+      return po ? { label: `Follow up ${po.number} with the supplier`, href: `/purchase/orders/${po._id}`, perm: ['purchase.update'] } : { label: 'Open purchase requisitions', href: '/purchase/requests', perm: ['purchase.create', 'purchase.update'] };
+    })(),
+    'O2C-406': (() => { const g = grns.find((x) => x.status !== 'POSTED'); return g ? { label: `Inspect and post ${g.number}`, href: `/purchase/grns/${g._id}`, perm: ['quality.update', 'inventory.update', 'purchase.update'] } : { label: 'Receive the material (goods receipt)', href: '/purchase/grns', perm: ['purchase.update', 'inventory.update'] }; })(),
+    'O2C-407': { label: 'Issue material to production', href: '/inventory/issues', perm: ['inventory.update', 'inventory.post'] },
+    'O2C-501': (() => { const w = firstWo((x) => !BUILT.includes(x.productionStage)); return w ? { label: `Book production on ${w.number}`, href: `/production/work-orders/${w._id}`, perm: ['production.update', 'production.post'] } : null; })(),
+    'O2C-502': { label: 'Record the stage inspection', href: '/quality/rework', perm: ['quality.update'] },
+    'O2C-503': { label: 'Record the stage inspection', href: '/quality/rework', perm: ['quality.update'] },
+    'O2C-504': { label: 'Rectify and send for re-inspection', href: '/quality/rework', perm: ['production.update', 'quality.update'] },
+    'O2C-505': (() => { const sh = ships.find((x) => !x.packing?.at); return sh ? { label: `Pack ${sh.number}`, href: `/dispatch/desk/shipments/${sh._id}`, perm: ['dispatch.update', 'quality.update'] } : { label: 'Record the final inspection', href: '/quality/inspections', perm: ['quality.update'] }; })(),
+    'O2C-601': (() => { const sh = ships.find((x) => x.clearance?.status !== 'CLEARED'); return sh ? { label: `Clear ${sh.number} for dispatch`, href: `/dispatch/desk/shipments/${sh._id}`, perm: ['dispatch.update'] } : { label: 'Plan the shipment', href: '/dispatch/desk', perm: ['dispatch.create', 'dispatch.update'] }; })(),
+    'O2C-602': (() => { const sh = ships.find((x) => !x.challanNumber); return sh ? { label: `Issue the delivery challan for ${sh.number}`, href: `/dispatch/desk/shipments/${sh._id}`, perm: ['dispatch.update'] } : { label: 'Open the dispatch desk', href: '/dispatch/desk', perm: ['dispatch.update'] }; })(),
+    'O2C-603': { label: 'Raise the tax invoice and e-way bill', href: '/accounts/sales-invoices', perm: ['accounts.create', 'accounts.update'] },
+    'O2C-604': { label: 'Check the vehicle out at the gate', href: '/gate/outward', perm: ['gate.update', 'dispatch.update'] },
+    'O2C-605': (() => { const sh = ships.find((x) => !x.deliveredAt && !x.acknowledgement); return sh ? { label: `Record delivery (POD) for ${sh.number}`, href: `/dispatch/desk/shipments/${sh._id}`, perm: ['dispatch.update'] } : null; })(),
+    'O2C-701': invs[0] ? { label: `Check ${invs[0].number} is posted`, href: L.invoice(invs[0]).href, perm: ['accounts.update', 'accounts.post'] } : { label: 'Raise the tax invoice', href: '/accounts/sales-invoices', perm: ['accounts.create', 'accounts.update'] },
+    'O2C-702': invs[0] ? { label: `Check ${invs[0].number} is posted`, href: L.invoice(invs[0]).href, perm: ['accounts.update', 'accounts.post'] } : { label: 'Raise the tax invoice', href: '/accounts/sales-invoices', perm: ['accounts.create', 'accounts.update'] },
+    'O2C-703': { label: 'Follow up the payment', href: '/accounts/receivables', perm: ['accounts.update', 'sales.update'] },
+    'O2C-704': { label: 'Follow up the payment', href: '/accounts/receivables', perm: ['accounts.update', 'sales.update'] },
+    'O2C-705': { label: 'Send a payment reminder', href: '/accounts/receivables', perm: ['accounts.update'] },
+    'O2C-706': { label: 'Record the receipt', href: '/sales/receipts', perm: ['accounts.create', 'accounts.update'] },
+  };
+  for (const s of stages) {
+    const g = go[s.code];
+    if (g && OPEN_STEP.has(s.status)) s.go = g;
+  }
 }
 
 /** One order: stages, phases, current step, and the lifecycle record (for its actions). */

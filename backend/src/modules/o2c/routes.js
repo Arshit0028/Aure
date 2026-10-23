@@ -61,6 +61,7 @@ const sales = guard('sales.update', { label: 'O2C sales step' });
 const salesOrDesign = guard('sales.update', 'design.update', { label: 'O2C clarification' });
 const design = guard('design.update', { label: 'O2C design step' });
 const designApprover = guard('design.approve', 'approvals.approve', { label: 'O2C reopen engineering' });
+/* Design does the costing: design.update brings costing.update (utils/permissions.js › IMPLIED). */
 const costingDesk = guard('costing.update', { label: 'O2C costing submit' });
 const management = guard('approvals.approve', { label: 'O2C management approval' });
 const planner = guard('production.update', { label: 'O2C production planning' });
@@ -91,7 +92,14 @@ async function tracker(soId) {
   if (!out) throw notFound('Sales order not found.');
   const lc = await OrderLifecycle.findOne({ salesOrder: soId }).lean();
   const customer = out.order.customer ? await mongoose.model('Customer').findById(out.order.customer).select('name code').lean() : null;
-  return { ...out, order: { ...out.order, customer: customer || out.order.customer }, lifecycle: lc };
+  /* The order's PO and technical documents with their customer approval — what Design works from. */
+  const documents = (await life.orderDocuments(soId).catch(() => [])).map((d) => ({
+    _id: d._id, docType: d.docType, title: d.title, version: d.version || 1, reference: d.reference || null,
+    file: { name: d.file?.name || 'document', mimeType: d.file?.mimeType || '', previewable: /^(application\/pdf|image\/)/.test(d.file?.mimeType || '') },
+    url: `/api/business-documents/SalesOrder/${soId}/${d._id}/file`,
+    approval: d.approval?.status ? { status: d.approval.status, remark: d.approval.remark || '', at: d.approval.at || null, byName: d.approval.byName || '' } : null,
+  }));
+  return { ...out, order: { ...out.order, customer: customer || out.order.customer }, lifecycle: lc, documents };
 }
 const thenTracker = (fn) => run(async (req, res) => { await fn(req); send(res, await tracker(id(req))); });
 
@@ -115,7 +123,11 @@ router.get('/orders', read, run(async (req, res) => {
   const customers = new Map((await mongoose.model('Customer').find({ _id: { $in: custIds } }).select('name code').lean()).map((c) => [String(c._id), c]));
   rows = rows.map((r) => ({ ...r, order: { ...r.order, customer: customers.get(String(r.order.customer)) || null }, stages: undefined }));
   if (req.query.stage) rows = rows.filter((r) => r.current.code === req.query.stage || r.current.code.startsWith(`${req.query.stage}`));
-  if (req.query.department) rows = rows.filter((r) => String(r.current.department).toLowerCase().includes(String(req.query.department).toLowerCase()));
+  if (req.query.department) {
+    /* Costing became the design department's job: an old "Costing" filter (bookmark) means Design. */
+    const dep = String(req.query.department).toLowerCase() === 'costing' ? 'design' : String(req.query.department).toLowerCase();
+    rows = rows.filter((r) => String(r.current.department).toLowerCase().includes(dep));
+  }
   if (req.query.attention === 'true') rows = rows.filter((r) => r.attention.length);
   const counts = {};
   for (const r of rows) counts[r.current.code] = (counts[r.current.code] || 0) + 1;

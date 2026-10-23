@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BadgeCheck,
   Ban,
   CheckCircle2,
   Download,
@@ -61,6 +62,21 @@ const EMPTY = {
     "No documents for this plant yet. Attach its GST certificate, PAN, ISO, licences and the rest — each gets a register number in this plant's own sequence and a reminder before it expires.",
 };
 const NEEDS_NUMBER = ["CUSTOMER_PO", "PO_AMENDMENT"];
+/* Technical documents the customer approves (sales orders): a badge, nothing held back. */
+const APPROVABLE = ["GTP", "DRAWING", "SPECIFICATION", "DATASHEET"];
+const APPROVAL = { REVIEWING: "Reviewing", APPROVED: "Approved", NOT_APPROVED: "Not approved" };
+const SHORT_TYPE = { GTP: "GTP", DRAWING: "Drawing", SPECIFICATION: "Specification", DATASHEET: "Datasheet" };
+/** One status per document type: not approved wins, then reviewing; approved only when every file is. */
+function approvalOf(docs) {
+  if (!docs.length) return null;
+  if (docs.some((d) => d.approval?.status === "NOT_APPROVED")) return "NOT_APPROVED";
+  if (docs.every((d) => d.approval?.status === "APPROVED")) return "APPROVED";
+  return "REVIEWING";
+}
+export function ApprovalBadge({ status, prefix }) {
+  if (!status) return null;
+  return <span className={`bd-tag bd-approval bd-approval--${status.toLowerCase()}`}>{prefix ? `${prefix}: ` : ""}{APPROVAL[status] || status}</span>;
+}
 const NEEDS_DATE = ["CUSTOMER_PO", "PO_AMENDMENT", "LOI"];
 const SHOWS_AMOUNT = ["CUSTOMER_PO", "PO_AMENDMENT", "LOI"];
 const FLAG_TEXT = {
@@ -108,6 +124,7 @@ const blankForm = (docType = "") => ({
   title: "",
   notes: "",
   supersedes: null,
+  approvalStatus: "REVIEWING",
 });
 
 export default function BusinessDocuments({
@@ -135,6 +152,7 @@ export default function BusinessDocuments({
   const [conflict, setConflict] = useState(null); // a 409 the user can resolve
   const [voiding, setVoiding] = useState(null); // { doc, reason }
   const [editing, setEditing] = useState(null); // { doc, title, notes }
+  const [approving, setApproving] = useState(null); // { doc, status, remark }
   const [showHistory, setShowHistory] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef(null);
@@ -298,6 +316,7 @@ export default function BusinessDocuments({
           title: form.title.trim(),
           notes: form.notes.trim(),
           supersedes: form.supersedes?._id,
+          ...(entityType === "SalesOrder" && APPROVABLE.includes(form.docType) ? { approvalStatus: form.approvalStatus } : {}),
           ...extra,
         },
         { onProgress: setProgress },
@@ -341,6 +360,25 @@ export default function BusinessDocuments({
   };
 
   /* -------------------------------------------------- void, edit, files */
+
+  const saveApproval = async () => {
+    if (approving.status === "NOT_APPROVED" && approving.remark.trim().length < 5) {
+      setError("Say what the customer did not approve (at least 5 characters).");
+      return;
+    }
+    setBusy(`approval:${approving.doc._id}`);
+    setError(null);
+    try {
+      await docsApi.setApproval(entityType, entityId, approving.doc._id, { status: approving.status, remark: approving.remark.trim() });
+      const label = APPROVAL[approving.status].toLowerCase();
+      setApproving(null);
+      await changed(`${approving.doc.title}: customer ${label}.`);
+    } catch (err) {
+      setError((await errorOf(err)).message);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const confirmVoid = async () => {
     if (!voiding || voiding.reason.trim().length < 5) {
@@ -418,6 +456,7 @@ export default function BusinessDocuments({
           {d.version > 1 && (
             <span className="bd-tag bd-tag--muted">Version {d.version}</span>
           )}
+          {d.approvable && d.status === "ACTIVE" && <ApprovalBadge status={d.approval?.status || "REVIEWING"} />}
           {d.status !== "ACTIVE" && (
             <span className="bd-tag bd-tag--muted">
               {d.status === "VOIDED" ? "Voided" : "Replaced"}
@@ -459,6 +498,32 @@ export default function BusinessDocuments({
           </span>
         </div>
         {d.notes && <div className="bd-doc__note">{d.notes}</div>}
+        {d.approvable && d.approval?.at && (
+          <div className="bd-doc__note">
+            Customer {APPROVAL[d.approval.status].toLowerCase()}{d.approval.remark && d.approval.remark !== "Attached" ? `: ${d.approval.remark}` : ""} — {d.approval.byName || "—"}, {fmtDateTime(d.approval.at)}
+          </div>
+        )}
+        {approving?.doc._id === d._id && (
+          <div className="bd-inline">
+            <fieldset className="bd-field bd-approval-pick">
+              <legend>Customer approval</legend>
+              {Object.entries(APPROVAL).map(([k, label]) => (
+                <label key={k} className={approving.status === k ? "is-on" : ""}>
+                  <input type="radio" name={`appr-${d._id}`} value={k} checked={approving.status === k} onChange={() => setApproving({ ...approving, status: k })} /> {label}
+                </label>
+              ))}
+            </fieldset>
+            <label className="bd-field">
+              <span>{approving.status === "NOT_APPROVED" ? "What the customer did not approve" : "Remark (optional)"}</span>
+              <textarea rows={2} maxLength={500} value={approving.remark} onChange={(e) => setApproving({ ...approving, remark: e.target.value })}
+                placeholder={approving.status === "APPROVED" ? "e.g. Approved by customer letter dated …" : approving.status === "NOT_APPROVED" ? "e.g. Tap changer position to be revised" : "e.g. Sent for approval on …"} />
+            </label>
+            <div className="bd-actions">
+              <button type="button" className="btn btn--primary btn--sm" disabled={busy === `approval:${d._id}`} onClick={saveApproval}>Save status</button>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setApproving(null)}>Cancel</button>
+            </div>
+          </div>
+        )}
         {d.duplicateAck && (
           <div className="bd-doc__note bd-doc__note--warn">
             Same PO also on{" "}
@@ -606,6 +671,21 @@ export default function BusinessDocuments({
             >
               <Pencil size={14} />
             </button>
+            {d.approvable && (
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                title="Set the customer's approval"
+                aria-label={`Set the customer's approval of ${d.title}`}
+                onClick={() => {
+                  setEditing(null);
+                  setVoiding(null);
+                  setApproving({ doc: d, status: d.approval?.status || "REVIEWING", remark: "" });
+                }}
+              >
+                <BadgeCheck size={14} />
+              </button>
+            )}
             <button
               type="button"
               className="btn btn--ghost btn--sm"
@@ -692,6 +772,19 @@ export default function BusinessDocuments({
             </div>
           ))}
 
+        {entityType === "SalesOrder" && data && (
+          <div className="bd-approvals" role="status" aria-label="Customer approval of technical documents">
+            <span className="bd-approvals__label">Customer approval</span>
+            {["GTP", "DRAWING", "SPECIFICATION", "DATASHEET"].map((t) => {
+              const docs = activeAll.filter((d) => d.docType === t);
+              const st = approvalOf(docs);
+              if (!st && !["GTP", "DRAWING"].includes(t)) return null;
+              return st
+                ? <ApprovalBadge key={t} status={st} prefix={`${SHORT_TYPE[t]}${docs.length > 1 ? ` (${docs.length})` : ""}`} />
+                : <span key={t} className="bd-tag bd-tag--muted">{SHORT_TYPE[t]}: not attached</span>;
+            })}
+          </div>
+        )}
         {notice && (
           <div className="bd-notice" role="status">
             {notice}
@@ -777,6 +870,14 @@ export default function BusinessDocuments({
                   onChange={setField("validUntil")}
                 />
               </label>
+              {entityType === "SalesOrder" && APPROVABLE.includes(form.docType) && (
+                <label className="bd-field">
+                  <span>Customer approval</span>
+                  <select value={form.approvalStatus} onChange={setField("approvalStatus")}>
+                    {Object.entries(APPROVAL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                  </select>
+                </label>
+              )}
               {SHOWS_AMOUNT.includes(form.docType) && (
                 <label className="bd-field">
                   <span>Value, INR (optional)</span>

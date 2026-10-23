@@ -15,6 +15,7 @@ import filesRoutes from "./files/routes.js";
 import aiRoutes from "./ai/routes.js";
 import profileRoutes from "./profile/routes.js";
 import dashboardRoutes from "./dashboard/routes.js";
+import dashboardsRoutes from "./dashboards/routes.js";
 import reportsRoutes from "./reports/routes.js";
 import storeRoutes from "./store/routes.js";
 import notificationRoutes from "./notifications/routes.js";
@@ -45,6 +46,8 @@ apiRouter.use("/ai", aiRoutes);
 /* My profile: the signed-in person's own login, photo, leave (no permission needed). */
 apiRouter.use("/me", profileRoutes);
 apiRouter.use("/dashboard", dashboardRoutes);
+/* Department dashboards: one engine, every module (services/dashboards). */
+apiRouter.use("/dashboards", dashboardsRoutes);
 apiRouter.use("/reports", reportsRoutes);
 
 /**

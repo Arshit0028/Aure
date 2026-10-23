@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { User } from '../models/index.js';
 import { cachedUser } from '../services/authCache.js';
-import { expand, ALL_PERMISSIONS } from '../utils/permissions.js';
+import { expand, withImplied, ALL_PERMISSIONS } from '../utils/permissions.js';
 import { unauthorized, forbidden } from '../utils/errors.js';
 import { logger } from '../config/logger.js';
 import { guard, guardAll, tierOf } from './authz.js';
@@ -38,7 +38,8 @@ export async function loadUserWithPermissions(userId) {
   const user = await User.findById(userId).populate('roles').populate('department', 'name code').lean();
   if (!user || !user.isActive) return null;
   const rolePerms = (user.roles || []).flatMap((r) => r.permissions || []);
-  const set = expand([...rolePerms, ...(user.extraPermissions || [])]);
+  /* Design does the costing: design.X brings costing.X (utils/permissions.js › IMPLIED). */
+  const set = withImplied(expand([...rolePerms, ...(user.extraPermissions || [])]));
   for (const denied of user.deniedPermissions || []) set.delete(denied);
   user.permissionSet = set;
   user.permissions = Array.from(set);

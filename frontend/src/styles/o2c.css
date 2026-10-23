@@ -40,6 +40,12 @@
 .o2c-stage__summary { grid-column: 2 / 4; font-size: 13px; color: var(--text-2); }
 .o2c-stage__ev { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; }
 .o2c-stage__ev a { text-decoration: underline; text-underline-offset: 2px; }
+/* The way to do an open step: the screen where it is done (the step completes from the document made there). */
+.o2c-stage__go { grid-column: 2 / 4; font-size: 12.5px; }
+.o2c-stage__go a { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--accent); text-decoration: none; }
+.o2c-stage__go a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.o2c-now__go { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; min-height: 38px; }
+.o2c-doc-tools { margin-left: auto; display: inline-flex; gap: 4px; }
 .o2c-answer { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-left: 6px; }
 .o2c-answer.yes { background: var(--color-emer-50); color: var(--color-emer-700, var(--color-emer-600)); }
 .o2c-answer.no { background: var(--color-amber-50); color: var(--color-amber-700, var(--color-amber-600)); }
@@ -84,7 +90,8 @@
   .o2c-table td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
   .o2c-stage { grid-template-columns: 62px minmax(0, 1fr); }
   .o2c-stage > :nth-child(3) { grid-column: 2; }
-  .o2c-stage__summary, .o2c-stage__ev { grid-column: 1 / 3; }
+  .o2c-stage__summary, .o2c-stage__ev, .o2c-stage__go { grid-column: 1 / 3; }
+  .o2c-now__go { margin-left: 0; width: 100%; justify-content: center; }
 }
 @media (prefers-reduced-motion: reduce) { .o2c-phase, .o2c-chip, .o2c-tile { transition: none; } }
 
