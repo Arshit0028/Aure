@@ -45,6 +45,8 @@ export function entity(spec) {
       /* A month picked on a trend replaces the period: the view's own date field decides what falls in it. */
       if (p.month) { const { start, end } = monthRange(p.month); ctx = { ...ctx, period: { ...ctx.period, from: start, to: end } }; }
       const parts = [spec.base || {}];
+      /* Row-level reach a drill applies for every view (e.g. approvals: only those you are named on). */
+      if (spec.scope) parts.push((await spec.scope(ctx)) || {});
       const view = views[p.view] || views.all;
       if (view?.match) parts.push(await view.match(ctx, p));
       /* The dashboard's own filters carry into its drill-downs unless the drill sets its own. */
@@ -1019,6 +1021,8 @@ const APPROVAL_LINKS = {
 };
 export const approvals = entity({
   title: 'Approvals', model: 'ApprovalRequest', perms: ['approvals.read', 'approvals.approve', 'admin.read'],
+  /* Approvers see the requests they are named on (Setup › Approval configuration); an administrator sees all. */
+  scope: async (ctx) => (await import('../approvalEngine.js')).approverScope(ctx.user),
   select: 'module entityType entityId entityNumber amount requestedBy currentStep steps.order steps.name steps.dueAt status createdAt closedAt', populate: [{ path: 'requestedBy', select: 'name' }],
   search: ['entityNumber', 'entityType'], sort: { createdAt: 1 },
   columns: [col('number', 'Document', 'text', { sort: 'entityNumber' }), col('type', 'Type'), col('module', 'Module', 'status'), col('amount', 'Amount', 'money', { sort: 'amount' }), col('by', 'Requested by'), col('since', 'Waiting since', 'date', { sort: 'createdAt' }), col('days', 'Days waiting', 'days'), col('step', 'Step'), col('sla', 'Past its SLA', 'status')],

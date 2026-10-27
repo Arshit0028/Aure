@@ -3,7 +3,7 @@ import { ApprovalRequest } from '../../models/index.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { asyncHandler, ok, parseQuery, paginate } from '../../utils/http.js';
 import { notFound } from '../../utils/errors.js';
-import { actOnRequest, pendingForUser, overdueRequests } from '../../services/approvalEngine.js';
+import { actOnRequest, pendingForUser, overdueRequests, approverScope, canSeeRequest } from '../../services/approvalEngine.js';
 
 const router = Router();
 router.use(authenticate);
@@ -15,8 +15,14 @@ const POPULATE = [
   { path: 'history.by', select: 'name' }
 ];
 
+/*
+ * Approvers see the requests they are named on (and the ones they raised) — never the whole
+ * company's queue. Only an administrator (admin.approve) lists everything. See approverScope.
+ */
 router.get('/', requirePermission('approvals.read'), asyncHandler(async (req, res) => {
   const q = parseQuery(req, { searchable: ['entityNumber'], allowed: ['module', 'entityType', 'entityId', 'status'] });
+  const scope = await approverScope(req.user);
+  if (scope) q.filter = q.filter.$or ? { $and: [q.filter, scope] } : { ...q.filter, ...scope };
   const result = await paginate(ApprovalRequest, q, POPULATE);
   ok(res, result.data, result.meta);
 }));
@@ -28,13 +34,14 @@ router.get('/my-queue', requirePermission('approvals.read'), asyncHandler(async 
 }));
 
 router.get('/overdue', requirePermission('approvals.read'), asyncHandler(async (req, res) => {
-  const rows = await overdueRequests();
+  const rows = await overdueRequests(req.user);
   ok(res, rows, { count: rows.length });
 }));
 
 router.get('/:id', requirePermission('approvals.read'), asyncHandler(async (req, res) => {
   const request = await ApprovalRequest.findById(req.params.id).populate(POPULATE).lean();
-  if (!request) throw notFound('Approval request not found');
+  /* Not named on it and cannot read its document: the same answer as a request that does not exist. */
+  if (!request || !(await canSeeRequest(req.user, request))) throw notFound('Approval request not found');
   ok(res, request);
 }));
 

@@ -90,6 +90,8 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
 
   const meta = [
     ['PO no.', po.number],
+    /* An amended order says so: the supplier works to the latest revision (history in the ERP). */
+    ['Amendment', po.revision ? `A${po.revision}${po.amendedAt ? ` of ${new Date(po.amendedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : ''} — supersedes earlier copies` : null],
     ['PO date', fmtDate(po.date || po.createdAt)],
     ['Delivery by', fmtDate(po.expectedDate || po.deliveryDate)],
     ['Requisition', obj(po.materialRequest).number],

@@ -147,6 +147,8 @@ const HrMe = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ defau
 const HrAccess = lazyPage(() => import("./pages/hr/HrAccess.jsx"));
 const HrJoining = lazyPage(() => import("./pages/hr/HrJoining.jsx"));
 const RecordVisibility = lazyPage(() => import("./pages/admin/RecordVisibility.jsx"));
+const ApprovalConfig = lazyPage(() => import("./pages/admin/ApprovalConfig.jsx"));
+const PoAmendments = lazyPage(() => import("./pages/finance/PoAmendments.jsx"));
 const DivisionAccess = lazyPage(() => import("./pages/admin/DivisionAccess.jsx"));
 const ReceiptForm = lazyPage(() => import("./pages/finance/ReceiptForm.jsx"));
 const ReceiptsRegister = lazyPage(() => import("./pages/finance/ReceiptsRegister.jsx"));
@@ -663,6 +665,7 @@ function AppRoutes() {
               <Route path="accounts/receivables" element={<Receivables />} />
               <Route path="admin/o2c-policy" element={<O2cPolicy />} />
               <Route path="accounts/receipts" element={<ReceiptsRegister />} />
+              <Route path="accounts/po-amendments" element={<PoAmendments />} />
               <Route path="accounts/reports" element={<FinancialReports />} />
               <Route
                 path="accounts/receivable-aging"
@@ -683,6 +686,7 @@ function AppRoutes() {
                 path="admin/approval-policies"
                 element={resource("approvalPolicies")}
               />
+              <Route path="admin/approval-config" element={<ApprovalConfig />} />
               <Route path="admin/masters" element={<PlantSetup />} />
               <Route path="admin/audit" element={resource("auditLog")} />
               {/* Company defaults retired: plant documents hold each plant's letterhead,

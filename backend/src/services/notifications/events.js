@@ -265,8 +265,10 @@ export const EVENTS = {
      * Management is NOT copied here: a request being raised is routine, and a
      * plant head copied on every one stops reading any of them.
      */
+    /* The current step's assigned approvers (Setup › Approval configuration). When nobody holds
+       the step (a role with no active user), the administrator is told instead. */
     recipients: (d, ctx) => ({
-      to: [`${d.module}.approve`, "admin.approve"],
+      to: ctx.approvers?.length ? ctx.approvers : ["admin.approve"],
       cc: [ctx.actor?._id],
       exclude: [],
     }),
@@ -287,7 +289,7 @@ export const EVENTS = {
     /* The next approver, and whoever raised it. Not management: a middle step
        of a three-step chain is not an outcome. */
     recipients: (d, ctx) => ({
-      to: [`${d.module}.approve`],
+      to: ctx.approvers?.length ? ctx.approvers : ["admin.approve"],
       cc: [d.requestedBy, ctx.actor?._id],
       exclude: [],
     }),
@@ -661,6 +663,21 @@ Object.assign(EVENTS, {
     recipients: (d) => ({ to: ["purchase.read", "inventory.read"], cc: [d.createdBy] }),
     intro: () => "The purchase order was cancelled. Anything still needed must be ordered again.",
     action: (d) => ({ label: "Open the order", path: `/purchase/orders/${d._id}` }),
+  },
+
+  /* A management user amended an approved PO (services/procurement/poAmendment.js). The buyer and
+     the purchase managers act on it with the supplier; Finance is told because bills are matched
+     against the amended order; the other authorised amenders are kept informed. */
+  "PurchaseOrder.amended": {
+    entityType: "PurchaseOrder", inAppOnly: true, priority: "HIGH",
+    subject: (d) => `${d.amendment?.label || d.number} — purchase order amended (${(d.amendment?.impact?.grandTotal || 0) >= 0 ? "+" : ""}${fmtMoneyPlain(d.amendment?.impact?.grandTotal || 0)})`,
+    recipients: (d, ctx) => ({
+      to: [d.createdBy, "purchase.approve"].filter(Boolean),
+      cc: ["accounts.approve", "accounts.post", ...(ctx.authorised || [])],
+      exclude: [],
+    }),
+    intro: (d, ctx) => `Amended by ${ctx.actor?.name || "management"}: total ${fmtMoneyPlain(d.amendment?.before?.grandTotal)} → ${fmtMoneyPlain(d.amendment?.after?.grandTotal)}. Reason: ${ctx.comment || d.amendment?.reason || "—"}. Bills are matched against the amended order; the original is kept in its history.`,
+    action: (d) => ({ label: "Open the order", path: `/purchase/orders/${d._id}?tab=amendments` }),
   },
 
   "Bom.revised": {

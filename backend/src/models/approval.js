@@ -69,3 +69,24 @@ export const ApprovalRequest = model('ApprovalRequest', makeSchema({
 }));
 
 ApprovalRequest.schema.index({ entityType: 1, entityId: 1, status: 1 });
+
+/*
+ * Company-wide control settings kept by key — e.g. "po.amendment.authorisers", the management
+ * users explicitly allowed to amend a purchase order after goods are received. Every change
+ * keeps who, when, the list it set and why.
+ */
+export const AppSetting = model('AppSetting', makeSchema({
+  key: { type: String, required: true, unique: true, trim: true },
+  users: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+  value: Schema.Types.Mixed,
+  reason: String,
+  history: [{
+    _id: false,
+    at: { type: Date, default: Date.now },
+    by: { type: Schema.Types.ObjectId, ref: 'User' },
+    byName: String,
+    users: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    names: [String],
+    reason: String,
+  }],
+}));

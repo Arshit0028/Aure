@@ -341,6 +341,10 @@ export const PurchaseOrder = model(
       enum: ["NOT_BILLED", "PARTIAL", "BILLED"],
       default: "NOT_BILLED",
     },
+    /** Amendments after approval (services/procurement/poAmendment.js): 0 = as approved. */
+    revision: { type: Number, default: 0 },
+    amendedAt: Date,
+    amendedBy: { type: Schema.Types.ObjectId, ref: "User" },
     /** Bookkeeping for the printed order, so re-prints are traceable. */
     pdfGeneratedAt: Date,
     pdfGeneratedBy: { type: Schema.Types.ObjectId, ref: "User" },

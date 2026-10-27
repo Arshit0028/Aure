@@ -89,8 +89,8 @@ export async function submitForApproval({ module, entityType, entityId, entityNu
     actor: requester, message: `Submitted for approval under policy ${policy.name || policy._id}`
   }, session);
 
-  /* The approver has to know it is waiting on them. */
-  announceAsync('Approval.requested', request, { actor: requester });
+  /* The approver has to know it is waiting on them — the step's own approvers, nobody else. */
+  announceAsync('Approval.requested', request, { actor: requester, approvers: await stepApprovers(request) });
 
   return {
     required: true,
@@ -210,7 +210,7 @@ export async function actOnRequest({ requestId, action, user, comment, isAdminOv
   announceAsync(
     TERMINAL.includes(request.status) ? 'Approval.decided' : 'Approval.stepPassed',
     request,
-    { actor: user, comment, action },
+    { actor: user, comment, action, approvers: TERMINAL.includes(request.status) ? [] : await stepApprovers(request) },
   );
 
   return { request, decided: TERMINAL.includes(request.status), state };
@@ -251,10 +251,90 @@ export async function pendingForUser(user, { module } = {}) {
   });
 }
 
-export async function overdueRequests() {
-  return ApprovalRequest.find({ status: 'PENDING' }).lean().then((rows) =>
+export async function overdueRequests(user) {
+  const scope = user ? await approverScope(user) : null;
+  return ApprovalRequest.find({ status: 'PENDING', ...(scope || {}) }).lean().then((rows) =>
     rows.filter((r) => {
       const step = r.steps.find((s) => s.order === r.currentStep);
       return step?.dueAt && step.dueAt < new Date();
     }));
+}
+
+/*
+ * Who sees which approval requests.
+ *
+ * An approver sees the requests they are named on — as the user of a step, through the role of
+ * a step, or as the head of a step's department — and the requests they raised. Nothing else:
+ * Setup › Approval configuration assigns approvers per document type, and that assignment is
+ * what the inbox, the list, the overdue view and a single request read from. Only an
+ * administrator (admin.approve) sees every request.
+ *
+ * A step for a department head names the department; its head decides, and a department with no
+ * head on record falls back to its members (the same rule canActOnStep uses).
+ */
+const oidOf = (v) => new mongoose.Types.ObjectId(String(v?._id || v));
+
+export async function approverScope(user) {
+  if (!user) return { _id: null };
+  if (user.permissionSet?.has?.('admin.approve')) return null;
+  const uid = oidOf(user._id);
+  const roleIds = (user.roles || []).filter(Boolean).map(oidOf);
+  const deptIds = (await Department.find({ head: uid }).select('_id').lean()).map((d) => d._id);
+  const own = user.department?._id || user.department;
+  if (own && mongoose.isValidObjectId(String(own))) {
+    const d = await Department.findById(own).select('head').lean();
+    if (d && !d.head) deptIds.push(d._id);
+  }
+  return {
+    $or: [
+      { requestedBy: uid },
+      { steps: { $elemMatch: { approverType: 'USER', user: uid } } },
+      ...(roleIds.length ? [{ steps: { $elemMatch: { approverType: 'ROLE', role: { $in: roleIds } } } }] : []),
+      ...(deptIds.length ? [{ steps: { $elemMatch: { approverType: 'DEPARTMENT_HEAD', department: { $in: deptIds } } } }] : []),
+    ],
+  };
+}
+
+/** Pure: is this request one the user is named on (or raised)? Mirrors approverScope for a loaded request. */
+export function namedOn(request, user, { headOf = [] } = {}) {
+  const uid = String(user?._id || '');
+  if (!uid) return false;
+  if (String(request.requestedBy?._id || request.requestedBy || '') === uid) return true;
+  const roles = new Set((user.roles || []).map((r) => String(r?._id || r)));
+  const heads = new Set(headOf.map(String));
+  return (request.steps || []).some((s) => (s.approverType === 'USER' && String(s.user?._id || s.user || '') === uid)
+    || (s.approverType === 'ROLE' && roles.has(String(s.role?._id || s.role || '')))
+    || (s.approverType === 'DEPARTMENT_HEAD' && heads.has(String(s.department?._id || s.department || ''))));
+}
+
+/**
+ * Whether the user may read one request: an administrator; someone named on it (approver or
+ * requester); or someone who may read the document it belongs to — the approval trail shows on
+ * the document's own page for everyone who can open that document.
+ */
+export async function canSeeRequest(user, request) {
+  if (!user || !request) return false;
+  if (user.permissionSet?.has?.('admin.approve')) return true;
+  const scope = await approverScope(user);
+  if (scope && await ApprovalRequest.exists({ _id: request._id, ...scope })) return true;
+  const read = `${request.module}.read`;
+  return Boolean(user.permissionSet?.has?.(read));
+}
+
+/** The users who may decide the current step — the people an approval request is addressed to. */
+export async function stepApprovers(request) {
+  const step = (request?.steps || []).find((s) => s.order === request.currentStep);
+  if (!step) return [];
+  if (step.approverType === 'USER') return step.user ? [String(step.user?._id || step.user)] : [];
+  if (step.approverType === 'ROLE' && step.role) {
+    const users = await User.find({ roles: oidOf(step.role), isActive: { $ne: false }, deletedAt: null }).select('_id').lean();
+    return users.map((u) => String(u._id));
+  }
+  if (step.approverType === 'DEPARTMENT_HEAD' && step.department) {
+    const dept = await Department.findById(step.department).select('head').lean();
+    if (dept?.head) return [String(dept.head)];
+    const users = await User.find({ department: oidOf(step.department), isActive: { $ne: false }, deletedAt: null }).select('_id').lean();
+    return users.map((u) => String(u._id));
+  }
+  return [];
 }

@@ -80,7 +80,7 @@ export default function RequisitionDetail() {
 
   const navigate = useNavigate();
   const toast = useToast();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const { desk, rfqBase, readOnly } = useProcurementDesk();
   /* "submit" | "assign": the buyer picker (AssignBuyer). */
   const [picking, setPicking] = useState(null);
@@ -100,15 +100,19 @@ export default function RequisitionDetail() {
     (desk === "purchase" && can("purchase.approve", "admin.update")) ||
     (desk === "store" && can("inventory.create", "inventory.update", "admin.update") && mr.status === "PENDING_APPROVAL" && (mr.procurementStatus || "NOT_STARTED") === "NOT_STARTED")
   );
-  /* The purchase desk accepts, returns or rejects the store's PR (server: purchase.approve | purchase.update). */
-  const mayDecide = desk === "purchase" && can(
+  /* The purchase desk accepts, returns or rejects the store's PR: the purchase team (purchase.approve |
+     purchase.update) or the buyer it is assigned to. No approval chain applies to requisitions. */
+  const assignedToMe = Boolean(mr.assignment?.to) && String(mr.assignment.to?._id || mr.assignment.to) === String(user?.id || user?._id || "");
+  const mayDecide = desk === "purchase" && (can(
     "purchase.approve",
     "purchase.update",
     "admin.update",
-  );
+  ) || (assignedToMe && can("purchase.create")));
   const pricing = mr.pricing || null;
   const priceOf = (lineId) => pricing?.lines?.find((p) => String(p.line) === String(lineId));
-  const deskReview = !mr.approval?.requestId && mr.review?.state;
+  /* Requisitions are reviewed on the purchase desk. One sent before that (still holding an approval request)
+     is decided there too; only a requisition approved in the old chain shows its approval trail. */
+  const deskReview = Boolean(mr.review?.state) || !mr.approval?.requestId || mr.status === "PENDING_APPROVAL";
   const mayBuy = desk === "purchase" && can("purchase.create", "purchase.update", "admin.update");
 
   const approved = mr.status === "APPROVED";
@@ -256,9 +260,7 @@ export default function RequisitionDetail() {
 
       {mr.status === "PENDING_APPROVAL" && (
         <div className="banner tone-warn" style={{ marginBottom: 14 }}>
-          {deskReview
-            ? "Waiting on the purchase desk to accept, return or reject it. Nothing is ordered until it is accepted."
-            : "Waiting on approval. Purchasing cannot commit against this requisition until it clears — not by enquiry, and not by order."}
+          {`Waiting on the purchase desk${mr.assignment?.toName ? ` (assigned to ${mr.assignment.toName})` : ""} to accept, return or reject it. Nothing is ordered until it is accepted.`}
         </div>
       )}
       {mr.review?.state === "RETURNED" && isDraft && (
@@ -468,12 +470,12 @@ export default function RequisitionDetail() {
             {deskReview ? (
               <dl className="kv">
                 <dt>State</dt>
-                <dd><StatusPill value={mr.review.state} /></dd>
+                <dd><StatusPill value={mr.review?.state || (mr.status === "PENDING_APPROVAL" ? "PENDING" : mr.status)} /></dd>
                 <dt>By</dt>
-                <dd>{mr.review.byName || (mr.review.state === "PENDING" ? "waiting on purchase" : "—")}</dd>
+                <dd>{mr.review?.byName || (mr.status === "PENDING_APPROVAL" ? (mr.assignment?.toName ? `waiting on ${mr.assignment.toName}` : "waiting on purchase") : "—")}</dd>
                 <dt>When</dt>
-                <dd>{mr.review.at ? fmtDate(mr.review.at) : "—"}</dd>
-                {mr.review.comment && (<><dt>Comment</dt><dd>{mr.review.comment}</dd></>)}
+                <dd>{mr.review?.at ? fmtDate(mr.review.at) : "—"}</dd>
+                {mr.review?.comment && (<><dt>Comment</dt><dd>{mr.review.comment}</dd></>)}
               </dl>
             ) : (
               <ApprovalPanel

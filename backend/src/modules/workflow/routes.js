@@ -628,10 +628,11 @@ router.post(
  */
 router.post(
   "/requisitions/:id/decision",
-  /* The purchase desk reviews: accept, reject or return to the store. Where an
-     approval policy applies, the engine still checks the approver of the step. */
+  /* The purchase desk reviews: accept, reject or return to the store — the purchase team, or
+     the buyer it is assigned to (a buyer holding purchase.create; the service checks the
+     assignment). No approval chain applies to requisitions. */
   ...withPolicy(
-    guard("purchase.approve", "purchase.update"),
+    guard("purchase.approve", "purchase.update", "purchase.create"),
     [notRequester("createdBy"), notRequester("raisedBy")],
     { load: (req) => MaterialRequest.findById(req.params.id).lean() },
   ),
