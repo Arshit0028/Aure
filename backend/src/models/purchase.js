@@ -168,6 +168,23 @@ const materialRequestSchema = makeSchema({
     approval: approvalStateField(),
     submittedAt: Date,
     submittedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    /**
+     * The purchase employee who works this requisition. The store picks them when it submits; the
+     * purchase manager may reassign. Visibility follows: the assignee is added to `sharedWith`, so a
+     * buyer whose record visibility is "own" still sees what is assigned to them.
+     */
+    assignment: {
+      to: { type: Schema.Types.ObjectId, ref: "User", index: true },
+      toName: String,
+      by: { type: Schema.Types.ObjectId, ref: "User" },
+      byName: String,
+      at: Date,
+      note: String,
+    },
+    assignmentHistory: {
+      type: [{ _id: false, to: { type: Schema.Types.ObjectId, ref: "User" }, toName: String, by: { type: Schema.Types.ObjectId, ref: "User" }, byName: String, at: Date, note: String }],
+      default: undefined,
+    },
     attachments: attachmentRef(),
     remarks: String,
   });

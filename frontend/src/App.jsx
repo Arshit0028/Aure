@@ -108,7 +108,11 @@ const WorkOrderEngineering = lazyPage(
 const QualityQueue = lazyPage(() => import("./pages/quality/QualityQueue.jsx"));
 /* Order to cash: the board, one order's tracker, rework and stage inspection, receivables follow-up, policy. */
 const O2cBoard = lazyPage(() => import("./pages/o2c/O2cBoard.jsx"));
-const O2cTracker = lazyPage(() => import("./pages/o2c/O2cTracker.jsx"));
+const ControlTower = lazyPage(() => import("./pages/o2c/ControlTower.jsx"));
+const DesignDesk = lazyPage(() => import("./pages/design/DesignDesk.jsx"));
+const DesignJob = lazyPage(() => import("./pages/design/DesignJob.jsx"));
+const ProductionHandovers = lazyPage(() => import("./pages/production/Handovers.jsx"));
+const ShopfloorWorkOrders = lazyPage(() => import("./pages/production/ShopfloorWorkOrders.jsx"));
 const DashboardHub = lazyPage(() => import("./pages/dashboards/DashboardHub.jsx"));
 const ModuleDashboard = lazyPage(() => import("./pages/dashboards/ModuleDashboard.jsx"));
 const DrillPage = lazyPage(() => import("./pages/dashboards/DrillPage.jsx"));
@@ -200,6 +204,7 @@ const QuotationComparison = lazyPage(
 const CompanyDocuments = lazyPage(() => import("./pages/admin/CompanyDocuments.jsx"));
 const MailCentre = lazyPage(() => import("./pages/admin/MailCentre.jsx"));
 const TermsTemplates = lazyPage(() => import("./pages/admin/TermsTemplates.jsx"));
+const QuotationTerms = lazyPage(() => import("./pages/sales/TermsTemplates.jsx"));
 const PlantDocuments = lazyPage(() => import("./pages/admin/PlantDocuments.jsx"));
 /* Procure-to-pay: consolidated PO, GRN from gate entry, matched vendor bills, supplier payments, supplier 360. */
 const PoNew = lazyPage(() => import("./pages/purchase/PoNew.jsx"));
@@ -439,7 +444,7 @@ function AppRoutes() {
               <Route path="sales/orders/new" element={<OrderForm />} />
               <Route path="sales/orders/:id" element={<SalesOrderDetail />} />
               <Route path="o2c" element={<O2cBoard />} />
-              <Route path="o2c/orders/:id" element={<O2cTracker />} />
+              <Route path="o2c/orders/:id" element={<ControlTower />} />
               {/* Department dashboards: the hub, one dashboard per module, the records behind each figure. */}
               <Route path="dashboards" element={<DashboardHub />} />
               <Route path="dashboards/:id" element={<ModuleDashboard />} />
@@ -601,10 +606,8 @@ function AppRoutes() {
               <Route path="production/boms/:id/edit" element={<BomEditor />} />
               <Route path="production/boms" element={resource("boms")} />
               <Route path="production/boms/:id" element={<BomDetail />} />
-              <Route
-                path="production/work-orders"
-                element={resource("workOrders")}
-              />
+              <Route path="production/work-orders" element={<ShopfloorWorkOrders />} />
+              <Route path="production/handovers" element={<ProductionHandovers />} />
               <Route
                 path="production/work-orders/:id"
                 element={<WorkOrderDetail />}
@@ -617,6 +620,9 @@ function AppRoutes() {
               <Route path="production/mrp" element={<MrpPlanner />} />
 
               {/* ------------------------------- Design ---------------------------- */}
+              <Route path="sales/terms-templates" element={<QuotationTerms />} />
+              <Route path="design" element={<DesignDesk />} />
+              <Route path="design/orders/:id" element={<DesignJob />} />
               <Route path="design/packages" element={<DesignPackages />} />
               <Route
                 path="design/packages/:id"

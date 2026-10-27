@@ -162,7 +162,7 @@ export function CostingDialog({ soId, busy, onClose, onSubmit }) {
   const [p, setP] = useState(null);
   const [manual, setManual] = useState({});
   const [note, setNote] = useState("");
-  useEffect(() => { get(`/o2c/orders/${soId}/costing`, undefined, { silent: true }).then(({ data }) => setP(data)).catch(() => setP({ lines: [], blockers: ["The costing could not be loaded."] })); }, [soId]);
+  useEffect(() => { get(`/design/orders/${soId}/costing`, undefined, { silent: true }).then(({ data }) => setP(data)).catch(() => setP({ lines: [], blockers: ["The costing could not be loaded."] })); }, [soId]);
   if (!p) return <Modal open onClose={onClose} title="Order costing"><Skeleton height={200} /></Modal>;
   const manualCosts = Object.fromEntries(Object.entries(manual).filter(([, v]) => v?.cost !== "" && v?.cost != null).map(([k, v]) => [k, { cost: Number(v.cost), note: String(v.note || "").trim() }]));
   const manualLines = (p.lines || []).filter((l) => !(l.workOrders || []).length).map((l) => l.salesOrderLine);
@@ -209,21 +209,14 @@ export function DecisionDialog({ round, busy, onClose, onSubmit }) {
 
 /* --------------------------------- Plan --------------------------------- */
 
-export function PlanDialog({ soId, planned = [], busy, onClose, onSubmit }) {
-  const [wos, setWos] = useState(null);
-  const [rows, setRows] = useState({});
+/** Plans the work orders given (Production's handover inbox: those on this person's shop floors). */
+export function PlanDialog({ workOrders = [], planned = [], busy, onClose, onSubmit }) {
+  const wos = workOrders.map((w) => ({ workOrder: w._id, number: w.number, quantity: w.quantity }));
+  const [rows, setRows] = useState(() => Object.fromEntries(wos.map((w, i) => {
+    const p = planned.find((x) => String(x.workOrder) === String(w.workOrder)) || {};
+    return [w.workOrder, { plannedStart: ymd(p.plannedStart), plannedEnd: ymd(p.plannedEnd), sequence: p.sequence ?? i + 1, note: p.note || "" }];
+  })));
   const [note, setNote] = useState("");
-  useEffect(() => {
-    get(`/o2c/orders/${soId}/costing`, undefined, { silent: true }).then(({ data }) => {
-      const list = (data?.lines || []).flatMap((l) => l.workOrders || []);
-      setWos(list);
-      setRows(Object.fromEntries(list.map((w, i) => {
-        const p = planned.find((x) => String(x.workOrder) === String(w.workOrder)) || {};
-        return [w.workOrder, { plannedStart: ymd(p.plannedStart), plannedEnd: ymd(p.plannedEnd), sequence: p.sequence ?? i + 1, note: p.note || "" }];
-      })));
-    }).catch(() => setWos([]));
-  }, [soId]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!wos) return <Modal open onClose={onClose} title="Production plan"><Skeleton height={140} /></Modal>;
   const complete = wos.length > 0 && wos.every((w) => rows[w.workOrder]?.plannedStart && rows[w.workOrder]?.plannedEnd && rows[w.workOrder].plannedEnd >= rows[w.workOrder].plannedStart);
   const set = (id, k, v) => setRows({ ...rows, [id]: { ...rows[id], [k]: v } });
   return (
@@ -253,7 +246,7 @@ export function PlanDialog({ soId, planned = [], busy, onClose, onSubmit }) {
 export function ClosureDialog({ soId, canClose, canShortClose, busy, onClose, onCloseOrder, onShortClose }) {
   const [v, setV] = useState(null);
   const [text, setText] = useState("");
-  useEffect(() => { get(`/o2c/orders/${soId}/closure`, undefined, { silent: true }).then(({ data }) => setV(data)).catch(() => setV({ checks: [] })); }, [soId]);
+  useEffect(() => { get(`/sales/order-flow/${soId}/closure`, undefined, { silent: true }).then(({ data }) => setV(data)).catch(() => setV({ checks: [] })); }, [soId]);
   if (!v) return <Modal open onClose={onClose} title="Close the sales order"><Skeleton height={160} /></Modal>;
   const short = v.canShortClose && !v.canClose;
   return (

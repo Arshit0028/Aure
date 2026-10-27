@@ -20,6 +20,11 @@ async function start() {
   if (logins === 0) {
     logger.warn(`Database "${mongoose.connection.name}" has no users. If your data is elsewhere, copy it first (backend/scripts/migrate-to-atlas.sh) — do not run the seed on a live company database.`);
   }
+  /* Quotation terms templates: unique per (code, version) so a template can be revised. */
+  await import("./services/quotationTerms.js")
+    .then((m) => m.ensureTemplateIndexes())
+    .then((r) => { if (r.dropped) logger.info({ dropped: r.dropped }, "terms templates: unique index moved to (code, version)"); })
+    .catch((err) => logger.warn({ err }, "terms templates: index check skipped"));
   const txn = await supportsTransactions();
   if (!txn) {
     logger.warn(

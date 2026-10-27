@@ -592,8 +592,24 @@ export default function QuotationDetail() {
             <section className="card">
               <div className="card__head">
                 <h2>Terms</h2>
+                {q.termsTemplateCode && <span className="s-muted" style={{ fontSize: 12.5 }}>from {q.termsTemplateCode} v{q.termsTemplateVersion || 1}</span>}
               </div>
               <div className="card__body">
+                {(q.termsDeviations || []).length > 0 && (
+                  <div className="s-nudge s-nudge--warn" role="note" style={{ marginBottom: 10 }}>
+                    <div>
+                      <strong>{q.termsDeviations.length} difference{q.termsDeviations.length > 1 ? "s" : ""} from the approved terms</strong>
+                      <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+                        {q.termsDeviations.map((d, i) => (
+                          <li key={i}>
+                            {{ VALUE: "Value", HEADLINE: "Headline term reworded", CLAUSE_EDITED: "Clause reworded", CLAUSE_ADDED: "Special clause added", CLAUSE_REMOVED: "Optional clause left out" }[d.kind] || d.kind}: {d.label}
+                            {d.kind === "VALUE" ? ` — standard ${d.standard}, offered ${d.offered}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
                 {q.paymentTerms && (
                   <p>
                     <strong>Payment.</strong> {q.paymentTerms}

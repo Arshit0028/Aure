@@ -23,7 +23,7 @@ export default function Receivables() {
   const search = sp.get("search") || "";
   const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
   const typing = useRef(null);
-  const { data, meta, loading, error, reload } = useResource("/o2c/receivables", { bucket: bucket || undefined, due: due ? "true" : undefined, search: search || undefined }, { live: ["SalesInvoice", "CustomerReceipt"] });
+  const { data, meta, loading, error, reload } = useResource("/accounts/receivables", { bucket: bucket || undefined, due: due ? "true" : undefined, search: search || undefined }, { live: ["SalesInvoice", "CustomerReceipt"] });
   const [openId, setOpenId] = useState(null);
   const rows = data || [];
   const totals = meta?.totals || {};
@@ -72,7 +72,7 @@ export default function Receivables() {
 
 function InvoiceDrawer({ id, onClose, onChanged }) {
   const { can } = useAuth();
-  const { data: v, loading, reload } = useResource(`/o2c/receivables/invoices/${id}`);
+  const { data: v, loading, reload } = useResource(`/accounts/receivables/invoices/${id}`);
   const { busy, run } = useRunner(() => { reload(); onChanged(); });
   const [mode, setMode] = useState(null);
   const inv = v?.invoice;
@@ -87,8 +87,8 @@ function InvoiceDrawer({ id, onClose, onChanged }) {
             {can("accounts.update") && <button className="btn" disabled={busy || !overdue} title={overdue ? "" : "Not overdue yet"} onClick={() => setMode("remind")}><Send size={14} /> Send a reminder</button>}
             {inv.salesOrderNumber && <Link className="btn btn--ghost" to={`/o2c/orders/${inv.salesOrder}`}>Order workflow</Link>}
           </div>
-          {mode === "follow" && <FollowUpForm v={v} busy={busy} onCancel={() => setMode(null)} onSubmit={(b) => run(() => post(`/o2c/receivables/invoices/${id}/follow-ups`, b, { notify: "Follow-up recorded" }), { close: () => setMode(null) })} />}
-          {mode === "remind" && <ReminderForm inv={inv} busy={busy} onCancel={() => setMode(null)} onSubmit={(b) => run(() => post(`/o2c/receivables/invoices/${id}/reminder`, b, { notify: "Reminder recorded" }), { close: () => setMode(null) })} />}
+          {mode === "follow" && <FollowUpForm v={v} busy={busy} onCancel={() => setMode(null)} onSubmit={(b) => run(() => post(`/accounts/receivables/invoices/${id}/follow-ups`, b, { notify: "Follow-up recorded" }), { close: () => setMode(null) })} />}
+          {mode === "remind" && <ReminderForm inv={inv} busy={busy} onCancel={() => setMode(null)} onSubmit={(b) => run(() => post(`/accounts/receivables/invoices/${id}/reminder`, b, { notify: "Reminder recorded" }), { close: () => setMode(null) })} />}
           <h3 style={{ margin: "12px 0 6px" }}>History</h3>
           {!v.history.length ? <p className="o2c-muted">No follow-up yet.</p> : (
             <ul className="o2c-list">{v.history.map((h) => (

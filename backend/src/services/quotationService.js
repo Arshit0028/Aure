@@ -1,7 +1,6 @@
 import mongoose from "mongoose";
 import {
   CompanyProfile,
-  TermsTemplate,
   CustomerResponse,
 } from "../models/salesCrm.js";
 import {
@@ -10,6 +9,7 @@ import {
   copyCommercials,
 } from "./salesTotals.js";
 import { revisionNumber } from "./salesNumbering.js";
+import { applyTermsToPayload } from "./quotationTerms.js";
 import { nextNumber } from "./numberSeries.js";
 import pm from "./productMaster.js";
 import { conflict, badRequest } from "../utils/errors.js";
@@ -102,6 +102,16 @@ export function assertEditable(quote) {
   return true;
 }
 
+/** The template, values and recorded deviations a revision or duplicate carries over with the clauses. */
+const termsCarry = (source) => ({
+  warrantyTerms: source.warrantyTerms,
+  termsTemplate: source.termsTemplate,
+  termsTemplateCode: source.termsTemplateCode,
+  termsTemplateVersion: source.termsTemplateVersion,
+  termsValues: source.termsValues,
+  termsDeviations: (source.termsDeviations || []).map((d) => (d.toObject ? d.toObject() : d)),
+});
+
 /** Freezes a revision. Called on send and on customer acceptance, whichever comes first. */
 export function lockQuotation(quote, reason, actor) {
   if (quote.isLocked) return quote;
@@ -120,19 +130,10 @@ export function lockQuotation(quote, reason, actor) {
 export async function createQuotation({ payload, actor, session }) {
   const Quotation = Q();
 
-  if (payload.termsTemplate) {
-    const template = await TermsTemplate.findById(payload.termsTemplate).lean();
-    if (template) {
-      payload.terms = (template.clauses || []).map((c, i) => ({
-        heading: c.heading,
-        body: c.body,
-        sortOrder: c.sortOrder ?? i,
-      }));
-      payload.paymentTerms = payload.paymentTerms || template.paymentTerms;
-      payload.deliveryTerms = payload.deliveryTerms || template.deliveryTerms;
-      payload.warrantyTerms = payload.warrantyTerms || template.warrantyTerms;
-    }
-  }
+  /* Terms from an approved template, rendered with this quotation's values and copied on
+     (services/quotationTerms.js): out-of-range values, a dropped mandatory clause or a reworded
+     fixed clause are refused; every other difference is recorded as a deviation. */
+  await applyTermsToPayload(payload);
 
   if (!payload.bankAccount) {
     const profile = await CompanyProfile.findOne({})
@@ -232,8 +233,8 @@ export async function duplicateQuotation({
   const Quotation = Q();
 
   const doc = new Quotation({
-    ...copyCommercials(source, {}),
-    ...payload,
+    ...copyCommercials(source, termsCarry(source)),
+    ...(await applyTermsToPayload({ ...payload }, { current: source })),
     number: await nextNumber("Quotation"),
     revisionNo: 0,
     isLatestRevision: true,
@@ -310,6 +311,7 @@ export async function updateQuotation({ quote, payload, actor, session }) {
   /* Same rule on edit. A line added to a draft after creation goes through the
      master exactly as one added at creation does. */
   if (payload.lines?.length) payload.lines = await pm.hydrateLines(payload.lines);
+  await applyTermsToPayload(payload, { current: quote });
 
   const immutable = [
     "number",
@@ -401,11 +403,10 @@ export async function createRevision({
   const revision = new Quotation({
     ...copyCommercials(source, {
       validUntil: new Date(Date.now() + 30 * 864e5),
-      warrantyTerms: source.warrantyTerms,
-      termsTemplate: source.termsTemplate,
+      ...termsCarry(source),
       internalNotes: source.internalNotes,
     }),
-    ...(changes || {}),
+    ...(changes ? await applyTermsToPayload({ ...changes }, { current: source }) : {}),
     number: revisionNumber(source.number, revisionNo),
     rootQuotation: root,
     revisionNo,

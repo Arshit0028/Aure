@@ -189,7 +189,7 @@ export async function afterInspectionRecorded(inspectionId, actor) {
   try {
     const { tell } = await import('./lifecycle.js');
     const so = wo.salesOrder ? await M('SalesOrder').findById(wo.salesOrder).select('number').lean() : null;
-    await tell('production.update', { order: so, title: `${rw.number}: rework on ${wo.number}`, body: `${insp.number} ${String(insp.verdict).toLowerCase()}: ${rw.defects.map((d) => d.characteristic).join('; ') || 'see the inspection'}. Rectify and record it (O2C-504).`, severity: 'WARNING' });
+    await tell('production.update', { order: so, title: `${rw.number}: rework on ${wo.number}`, body: `${insp.number} ${String(insp.verdict).toLowerCase()}: ${rw.defects.map((d) => d.characteristic).join('; ') || 'see the inspection'}. Rectify and record it (O2C-504).`, severity: 'WARNING', link: '/quality/rework' });
   } catch { /* listed on the rework queue */ }
   return { raised: rw.number };
 }

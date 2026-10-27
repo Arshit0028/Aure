@@ -151,7 +151,7 @@ export function copyCommercials(from, overrides = {}) {
     otherCharges: from.otherCharges || 0,
     paymentTerms: from.paymentTerms,
     deliveryTerms: from.deliveryTerms,
-    terms: (from.terms || []).map((t) => ({ heading: t.heading, body: t.body, sortOrder: t.sortOrder })),
+    terms: (from.terms || []).map((t) => ({ heading: t.heading, body: t.body, sortOrder: t.sortOrder, key: t.key, mandatory: t.mandatory, source: t.source })),
     bankAccount: from.bankAccount,
     notes: from.notes,
     ...overrides

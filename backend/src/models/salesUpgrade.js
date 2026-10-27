@@ -257,7 +257,16 @@ export function applySalesUpgrade() {
       paymentTerms: String,
       deliveryTerms: String,
       warrantyTerms: String,
-      terms: [{ heading: String, body: String, sortOrder: Number }],
+      /* `key` and `source` tie a clause to its template clause (services/quotationTerms.js). */
+      terms: [{ heading: String, body: String, sortOrder: Number, key: String, mandatory: Boolean, source: { type: String, enum: ['TEMPLATE', 'EDITED', 'ADDED'] } }],
+      /** The values filled into the template's variables (advance %, delivery weeks …). */
+      termsValues: mongoose.Schema.Types.Mixed,
+      /** Where this quotation's terms differ from the approved template — what an approver reviews. */
+      termsDeviations: [{
+        _id: false,
+        kind: { type: String, enum: ['VALUE', 'HEADLINE', 'CLAUSE_EDITED', 'CLAUSE_ADDED', 'CLAUSE_REMOVED'] },
+        key: String, label: String, standard: String, offered: String,
+      }],
       /*
        * SalesTermsTemplate, not TermsTemplate. salesCrm.js registers that model under a Sales
        * prefix to avoid colliding with a model this repo may already own; a ref naming the

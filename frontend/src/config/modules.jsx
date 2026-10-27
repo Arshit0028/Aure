@@ -50,6 +50,8 @@ import {
   FileSpreadsheet,
   Settings,
   CalendarDays,
+  RadioTower,
+  Inbox,
 } from "lucide-react";
 
 /** A module also owns its department dashboards (/dashboards/:id), so the rail stays on it there. */
@@ -128,10 +130,10 @@ export const MODULES = [
             tone: "warn",
           },
           {
-            /* Order to cash, O2C-101 … 707: every open order and the desk it waits on. */
+            /* SO control tower (read-only): every sales order's journey from receipt to closure. */
             to: "/o2c",
-            label: "Order workflow",
-            icon: Workflow,
+            label: "SO control tower",
+            icon: RadioTower,
             perm: ["sales.read", "design.read", "production.read", "costing.read", "accounts.read", "quality.read", "dispatch.read", "inventory.read", "purchase.read", "admin.read"],
           },
           {
@@ -242,8 +244,15 @@ export const MODULES = [
             perm: "sales.read",
           },
           {
-            to: "/o2c?department=Sales",
-            label: "Orders waiting on Sales",
+            /* Approved terms & conditions templates every quotation takes its terms from. */
+            to: "/sales/terms-templates",
+            label: "Quotation terms",
+            icon: ScrollText,
+            perm: ["sales.read", "admin.read"],
+          },
+          {
+            to: "/o2c?journey=SO_RECEIVED",
+            label: "Orders at the Sales stage",
             icon: Workflow,
             perm: "sales.read",
           },
@@ -303,10 +312,10 @@ export const MODULES = [
     id: "costing",
     domains: ["design", "costing"],
     label: "Design",
-    caption: "Drawings, BOMs, costing and pricing",
+    caption: "Design, BOM, drawings and the order's cost",
     icon: PencilRuler,
     hue: "iris",
-    home: "/o2c?department=Design",
+    home: "/design",
     match: (p) => p.startsWith("/costing") || p.startsWith("/design") || dash("engineering")(p),
     /* Sales hold costing.create to raise requests; the rail entry is for the design desk. */
     visibleWith: ["design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
@@ -314,8 +323,9 @@ export const MODULES = [
       {
         label: "Orders",
         items: [
+          /* The design desk: SO → handover → technical review → BOM → drawings → final cost → approval → handover to Production. */
+          { to: "/design", label: "Design desk", icon: PencilRuler, perm: "design.read", end: true },
           { to: "/dashboards/engineering", label: "Design dashboard", icon: ChartNoAxesColumn, perm: ["design.read", "costing.read", "production.read"] },
-          { to: "/o2c?department=Design", label: "Orders waiting on Design", icon: Workflow, perm: ["design.read", "costing.read"] },
         ],
       },
       {
@@ -545,19 +555,14 @@ export const MODULES = [
     icon: Factory,
     hue: "teal",
     home: "/production/work-orders",
-    /* Design sits inside Production in the rail because that is who opens it, so
-       a design engineer — who holds no production permission beyond read — must
-       still reach the module. */
+    /* Design is its own module (Design desk); Production starts where Design hands an order over. */
     visibleWith: [
       "production.create",
       "production.update",
       "production.post",
       "production.approve",
-      "design.create",
-      "design.update",
-      "design.approve",
     ],
-    match: (p) => p.startsWith("/production") || p.startsWith("/design") || dash("production", "ppc", "projects", "engineering")(p),
+    match: (p) => p.startsWith("/production") || dash("production", "ppc", "projects")(p),
     sections: [
       {
         label: "Shop floor",
@@ -570,8 +575,16 @@ export const MODULES = [
             perm: "production.read",
           },
           {
+            /* Orders Design has frozen and handed over: receive, plan and schedule (O2C-309 / 401). */
+            to: "/production/handovers",
+            label: "Handovers from Design",
+            icon: Inbox,
+            perm: "production.read",
+          },
+          {
+            /* By shop floor: HT Panel | LT Panel | Transformer | Medical Equipment | Other. */
             to: "/production/work-orders",
-            label: "Work orders",
+            label: "Shop-floor work orders",
             icon: Factory,
             perm: "production.read",
             badge: "workOrders",
@@ -616,12 +629,6 @@ export const MODULES = [
             label: "BOM where used",
             icon: Layers,
             perm: "production.read",
-          },
-          {
-            to: "/design/packages",
-            label: "Design packages",
-            icon: PencilRuler,
-            perm: "design.read",
           },
         ],
       },

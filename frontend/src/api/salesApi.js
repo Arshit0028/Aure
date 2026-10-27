@@ -481,6 +481,23 @@ export const salesApi = {
   permissions: () => GET("/sales/config/permissions"),
 };
 
+/* Quotation terms templates: draft → submit → approve (another person) → revise / retire. */
+export const termsApi = {
+  list: (params) => GET(`/sales/config/terms-templates${qs(params)}`),
+  get: (id) => GET(`/sales/config/terms-templates/${id}`),
+  standard: () => GET("/sales/config/terms-templates/standard"),
+  usable: (params) => GET(`/sales/config/terms-templates/usable${qs(params)}`),
+  preview: (id, values) => POST(`/sales/config/terms-templates/${id}/preview`, { values }),
+  create: (body) => POST("/sales/config/terms-templates", body),
+  update: (id, body) => PUT(`/sales/config/terms-templates/${id}`, body),
+  submit: (id) => POST(`/sales/config/terms-templates/${id}/submit`, {}),
+  approve: (id, makeDefault) => POST(`/sales/config/terms-templates/${id}/approve`, { makeDefault }),
+  reject: (id, reason) => POST(`/sales/config/terms-templates/${id}/reject`, { reason }),
+  revise: (id, changeReason) => POST(`/sales/config/terms-templates/${id}/revise`, { changeReason }),
+  makeDefault: (id) => POST(`/sales/config/terms-templates/${id}/default`, {}),
+  retire: (id, reason) => POST(`/sales/config/terms-templates/${id}/retire`, { reason }),
+};
+
 /**
  * Public — no auth header, used by the customer decision page.
  *

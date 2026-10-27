@@ -4,53 +4,15 @@ import { get, post, patch } from "../../api/client.js";
 import { useToast } from "../../context/ToastContext.jsx";
 
 /* Groups and products of the NEMR product list (suggestions; any value is accepted). */
-const NEMR_GROUPS = [
-  "Transformer",
-  "Compact Sub-Station",
-  "MV (HT) Panel",
-  "LV (LT) Panel",
-  "Bus Duct",
-];
+const NEMR_GROUPS = ["Transformer", "Compact Sub-Station", "MV (HT) Panel", "LV (LT) Panel", "Bus Duct", "Medical Equipment"];
 const NEMR_PRODUCTS = {
-  Transformer: [
-    "Power Transformer",
-    "Distribution Transformer",
-    "Inverter Duty Transformer",
-    "Furnace Duty Transformer",
-    "Servo Stabiliser",
-  ],
+  "Transformer": ["Power Transformer", "Distribution Transformer", "Inverter Duty Transformer", "Furnace Duty Transformer", "Servo Stabiliser"],
   "Compact Sub-Station": ["Compact Sub-Station", "Portable Sub-Station"],
-  "MV (HT) Panel": [
-    "C&R Panels for Substation upto 220kV",
-    "33kV MV Panel",
-    "11kV MV Panel",
-    "33kV Kiosk",
-    "11kV Kiosk",
-    "11kV LBS Panel",
-    "Metering Cubicle",
-  ],
-  "LV (LT) Panel": [
-    "Main LT Panel",
-    "DG Sync. Panel",
-    "DG AMF Panel",
-    "PCC Panel",
-    "MCC Panel",
-    "Lighting Control Panel",
-    "Fire Protection Panel",
-    "Distribution Panel",
-    "Bay Marshalling Kiosk",
-    "Junction Boxes",
-    "800V Solar DB Panels",
-  ],
+  "MV (HT) Panel": ["C&R Panels for Substation upto 220kV", "33kV MV Panel", "11kV MV Panel", "33kV Kiosk", "11kV Kiosk", "11kV LBS Panel", "Metering Cubicle"],
+  "LV (LT) Panel": ["Main LT Panel", "DG Sync. Panel", "DG AMF Panel", "PCC Panel", "MCC Panel", "Lighting Control Panel", "Fire Protection Panel", "Distribution Panel", "Bay Marshalling Kiosk", "Junction Boxes", "800V Solar DB Panels"],
   "Bus Duct": ["Air Insulated Busduct", "Sandwich Type Busduct"],
 };
-import {
-  Modal,
-  Field,
-  TextInput,
-  TextArea,
-  Select,
-} from "../../components/primitives.jsx";
+import { Modal, Field, TextInput, TextArea, Select } from "../../components/primitives.jsx";
 
 /**
  * Adding and editing a product.
@@ -106,18 +68,12 @@ export default function ProductForm({ product, onClose, onSaved }) {
 
   useEffect(() => {
     Promise.all([get("/masters/uoms"), get("/masters/taxes")])
-      .then(([u, t]) => {
-        setUoms(u.data || []);
-        setTaxes(t.data || []);
-      })
+      .then(([u, t]) => { setUoms(u.data || []); setTaxes(t.data || []); })
       .catch(() => setRefsFailed(true));
   }, []);
 
   useEffect(() => {
-    if (!product) {
-      setForm(EMPTY);
-      return;
-    }
+    if (!product) { setForm(EMPTY); return; }
     setForm({
       ...EMPTY,
       ...product,
@@ -131,11 +87,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
   const set = (patchObj) => setForm((f) => ({ ...f, ...patchObj }));
 
   const setSpec = (i, patchObj) =>
-    set({
-      specSheet: form.specSheet.map((s, idx) =>
-        idx === i ? { ...s, ...patchObj } : s,
-      ),
-    });
+    set({ specSheet: form.specSheet.map((s, idx) => (idx === i ? { ...s, ...patchObj } : s)) });
 
   const save = async () => {
     setError(null);
@@ -163,8 +115,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
         ...form,
         sku: form.sku.trim().toUpperCase(),
         name: form.name.trim(),
-        sellingPrice:
-          form.sellingPrice === "" ? undefined : Number(form.sellingPrice),
+        sellingPrice: form.sellingPrice === "" ? undefined : Number(form.sellingPrice),
         specSheet: form.specSheet.filter((s) => s.label?.trim()),
         tax: form.tax || undefined,
         /* Created from the Product Master, so it belongs to the Product
@@ -177,11 +128,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
       if (isEdit) await patch(`/masters/items/${product._id}`, payload);
       else await post("/masters/items", payload);
 
-      toast.success(
-        isEdit
-          ? "Product updated"
-          : `${payload.sku} added to the Product Master`,
-      );
+      toast.success(isEdit ? "Product updated" : `${payload.sku} added to the Product Master`);
       onSaved?.();
     } catch (err) {
       setError(err.message || "Could not save the product");
@@ -197,9 +144,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
       title={isEdit ? `Edit ${product.sku}` : "Add a product"}
       footer={
         <>
-          <button className="btn btn--ghost" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
+          <button className="btn btn--ghost" onClick={onClose} disabled={busy}>Cancel</button>
           <button className="btn btn--primary" onClick={save} disabled={busy}>
             {busy ? "Saving…" : isEdit ? "Save changes" : "Add product"}
           </button>
@@ -207,24 +152,17 @@ export default function ProductForm({ product, onClose, onSaved }) {
       }
     >
       <div className="stack">
-        {error && (
-          <div className="banner banner--alert" role="alert">
-            {error}
-          </div>
-        )}
+        {error && <div className="banner banner--alert" role="alert">{error}</div>}
 
         {refsFailed && (
           <div className="banner banner--warn" role="note">
-            Could not load units and tax rates. You can still fill in the rest,
-            but the product needs a unit before it can be saved.
+            Could not load units and tax rates. You can still fill in the rest, but the product
+            needs a unit before it can be saved.
           </div>
         )}
 
         <section className="form-row">
-          <Field
-            label="Product code"
-            hint="Unique. Used on quotations and work orders."
-          >
+          <Field label="Product code" hint="Unique. Used on quotations and work orders.">
             <TextInput
               value={form.sku}
               onChange={(e) => set({ sku: e.target.value })}
@@ -242,10 +180,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
         </section>
 
         <section className="form-row">
-          <Field
-            label="Who can use it"
-            hint="Both are off by default — a product nobody marked saleable is invisible to Sales."
-          >
+          <Field label="Who can use it" hint="Both are off by default — a product nobody marked saleable is invisible to Sales.">
             <div className="flag-row">
               <label>
                 <input
@@ -269,45 +204,20 @@ export default function ProductForm({ product, onClose, onSaved }) {
             <Select
               value={form.productStatus}
               onChange={(e) => set({ productStatus: e.target.value })}
-              options={STATUSES.map((s) => ({
-                value: s,
-                label: s[0] + s.slice(1).toLowerCase(),
-              }))}
+              options={STATUSES.map((s) => ({ value: s, label: s[0] + s.slice(1).toLowerCase() }))}
             />
           </Field>
         </section>
 
         <section className="form-row">
           {/* Group and product as in the NEMR product list — the Product Master's tabs and the quotation filters use them. */}
-          <Field
-            label="Group"
-            hint="Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel or Bus Duct."
-          >
-            <TextInput
-              list="pm-groups"
-              value={form.category}
-              onChange={(e) => set({ category: e.target.value })}
-            />
-            <datalist id="pm-groups">
-              {NEMR_GROUPS.map((g) => (
-                <option key={g} value={g} />
-              ))}
-            </datalist>
+          <Field label="Group" hint="Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel, Bus Duct or Medical Equipment.">
+            <TextInput list="pm-groups" value={form.category} onChange={(e) => set({ category: e.target.value })} />
+            <datalist id="pm-groups">{NEMR_GROUPS.map((g) => <option key={g} value={g} />)}</datalist>
           </Field>
-          <Field
-            label="Product"
-            hint="e.g. Distribution Transformer, 33kV MV Panel."
-          >
-            <TextInput
-              list="pm-products"
-              value={form.subCategory}
-              onChange={(e) => set({ subCategory: e.target.value })}
-            />
-            <datalist id="pm-products">
-              {(NEMR_PRODUCTS[form.category] || []).map((g) => (
-                <option key={g} value={g} />
-              ))}
-            </datalist>
+          <Field label="Product" hint="e.g. Distribution Transformer, 33kV MV Panel.">
+            <TextInput list="pm-products" value={form.subCategory} onChange={(e) => set({ subCategory: e.target.value })} />
+            <datalist id="pm-products">{(NEMR_PRODUCTS[form.category] || []).map((g) => <option key={g} value={g} />)}</datalist>
           </Field>
         </section>
 
@@ -323,30 +233,19 @@ export default function ProductForm({ product, onClose, onSaved }) {
             <Select
               value={form.uom}
               onChange={(e) => set({ uom: e.target.value })}
-              options={uoms.map((u) => ({
-                value: u._id,
-                label: `${u.code} — ${u.name}`,
-              }))}
+              options={uoms.map((u) => ({ value: u._id, label: `${u.code} — ${u.name}` }))}
             />
           </Field>
         </section>
 
         <section className="form-row">
-          <Field label="HSN / SAC">
-            <TextInput
-              value={form.hsnSac}
-              onChange={(e) => set({ hsnSac: e.target.value })}
-            />
-          </Field>
+          <Field label="HSN / SAC"><TextInput value={form.hsnSac} onChange={(e) => set({ hsnSac: e.target.value })} /></Field>
           <Field label="GST">
             <Select
               value={form.tax}
               onChange={(e) => set({ tax: e.target.value })}
               placeholder="No tax"
-              options={taxes.map((t) => ({
-                value: t._id,
-                label: `${t.code} — ${t.rate}%`,
-              }))}
+              options={taxes.map((t) => ({ value: t._id, label: `${t.code} — ${t.rate}%` }))}
             />
           </Field>
         </section>
@@ -355,28 +254,14 @@ export default function ProductForm({ product, onClose, onSaved }) {
           label="Selling price"
           hint="Type it here, or derive it from the BOM on the Costing & pricing tab."
         >
-          <TextInput
-            numeric
-            value={form.sellingPrice}
-            onChange={(e) => set({ sellingPrice: e.target.value })}
-          />
+          <TextInput numeric value={form.sellingPrice} onChange={(e) => set({ sellingPrice: e.target.value })} />
         </Field>
 
-        <Field
-          label="Description"
-          hint="Printed on quotations under the product name."
-        >
-          <TextArea
-            rows={2}
-            value={form.description}
-            onChange={(e) => set({ description: e.target.value })}
-          />
+        <Field label="Description" hint="Printed on quotations under the product name.">
+          <TextArea rows={2} value={form.description} onChange={(e) => set({ description: e.target.value })} />
         </Field>
 
-        <Field
-          label="Specifications"
-          hint="Free text the customer reads — ratings, cooling, tap changer, winding."
-        >
+        <Field label="Specifications" hint="Free text the customer reads — ratings, cooling, tap changer, winding.">
           <TextArea
             rows={3}
             value={form.specifications}
@@ -392,23 +277,11 @@ export default function ProductForm({ product, onClose, onSaved }) {
           <div className="stack">
             {form.specSheet.map((s, i) => (
               <div className="spec-row" key={i}>
-                <TextInput
-                  value={s.label || ""}
-                  placeholder="Rating"
-                  onChange={(e) => setSpec(i, { label: e.target.value })}
-                />
-                <TextInput
-                  value={s.value || ""}
-                  placeholder="1000 kVA"
-                  onChange={(e) => setSpec(i, { value: e.target.value })}
-                />
+                <TextInput value={s.label || ""} placeholder="Rating" onChange={(e) => setSpec(i, { label: e.target.value })} />
+                <TextInput value={s.value || ""} placeholder="1000 kVA" onChange={(e) => setSpec(i, { value: e.target.value })} />
                 <button
                   className="btn btn--ghost btn--sm"
-                  onClick={() =>
-                    set({
-                      specSheet: form.specSheet.filter((_, idx) => idx !== i),
-                    })
-                  }
+                  onClick={() => set({ specSheet: form.specSheet.filter((_, idx) => idx !== i) })}
                   aria-label="Remove this row"
                 >
                   <Trash2 size={13} />
@@ -418,11 +291,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
             <div className="spec-row">
               <button
                 className="btn btn--ghost btn--sm"
-                onClick={() =>
-                  set({
-                    specSheet: [...form.specSheet, { label: "", value: "" }],
-                  })
-                }
+                onClick={() => set({ specSheet: [...form.specSheet, { label: "", value: "" }] })}
               >
                 <Plus size={13} /> Add a row
               </button>
@@ -430,24 +299,12 @@ export default function ProductForm({ product, onClose, onSaved }) {
               <button
                 className="btn btn--ghost btn--sm"
                 onClick={() => {
-                  const have = new Set(
-                    form.specSheet.map((x) =>
-                      String(x.label || "").toLowerCase(),
-                    ),
-                  );
-                  const add = [
-                    "Rating",
-                    "Voltage ratio",
-                    "Winding",
-                    "Construction",
-                  ]
-                    .filter((l) => !have.has(l.toLowerCase()))
-                    .map((label) => ({ label, value: "" }));
+                  const have = new Set(form.specSheet.map((x) => String(x.label || "").toLowerCase()));
+                  const add = ["Rating", "Voltage ratio", "Winding", "Construction"].filter((l) => !have.has(l.toLowerCase())).map((label) => ({ label, value: "" }));
                   set({ specSheet: [...form.specSheet, ...add] });
                 }}
               >
-                <Plus size={13} /> Add filter fields (rating, voltage, winding,
-                construction)
+                <Plus size={13} /> Add filter fields (rating, voltage, winding, construction)
               </button>
             </div>
           </div>

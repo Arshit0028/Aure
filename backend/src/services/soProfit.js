@@ -3,6 +3,7 @@ import { woProfit } from './bomEngineering.js';
 import { invoicedBySoLine } from './workOrderBilling.js';
 import { orderPayments } from './customerReceipts.js';
 import { lineValueOf } from './salesTotals.js';
+import { OrderLifecycle } from '../models/orderLifecycle.js';
 
 export { lineValueOf };
 
@@ -18,7 +19,12 @@ export { lineValueOf };
  *                 the order value (part of an order invoiced against the cost of
  *                 all of it would read as a loss)
  *   planned cost  Σ the work orders' planned cost (cost sheet, else BOM at rates)
+ *   design cost   the cost Design finalised for the order and management approved (the order's
+ *                 latest approved costing round, O2C-301 … 304) — the baseline the order is
+ *                 judged against; a round still awaiting approval is shown as such, not as baseline
+ *   expected      revenue − design cost, and its margin %
  *   actual cost   Σ the work orders' material issued + labour booked
+ *   variance      actual cost − design cost (positive = over the design cost), once cost is booked
  *   profit        revenue − actual cost, once any cost is booked
  *   money         received, invoice balance and still to collect (receipts)
  *
@@ -43,8 +49,20 @@ export function orderValueOf(so) {
   return r2((so.lines || []).reduce((t, l) => t + lineValueOf(l), 0));
 }
 
-/** Pure: one order's figures from its value, invoices and work orders. Tested. */
-export function soFigures({ orderValue, invoiced, fullyInvoiced, workOrders = [] }) {
+/** The order's design-finalised cost from its lifecycle record: the latest approved costing round. */
+export function designBaselineOf(lc) {
+  const rounds = lc?.costing?.rounds || [];
+  const approved = [...rounds].reverse().find((r) => r.status === 'APPROVED');
+  if (approved) return { totalCost: r2(approved.totalCost), basis: 'APPROVED', round: approved.round, at: approved.decidedAt || null, byName: approved.decidedByName || null };
+  const waiting = [...rounds].reverse().find((r) => r.status === 'SUBMITTED');
+  if (waiting) return { totalCost: r2(waiting.totalCost), basis: 'AWAITING_APPROVAL', round: waiting.round, at: waiting.submittedAt || null, byName: waiting.submittedByName || null };
+  return null;
+}
+
+const DONE_WO = ['COMPLETED', 'CLOSED'];
+
+/** Pure: one order's figures from its value, invoices, work orders and design baseline. Tested. */
+export function soFigures({ orderValue, invoiced, fullyInvoiced, workOrders = [], design = null }) {
   const onInvoice = invoiced > 0 && fullyInvoiced;
   const revenue = r2(onInvoice ? invoiced : orderValue);
   const planned = r2(workOrders.reduce((t, w) => t + Number(w.plannedCost || 0), 0));
@@ -56,6 +74,13 @@ export function soFigures({ orderValue, invoiced, fullyInvoiced, workOrders = []
     plannedCost: planned, plannedProfit: r2(revenue - planned), plannedMarginPct: pct(revenue - planned, revenue),
     actualCost: actual, costStarted: started > 0, costedWorkOrders: started,
     profit: started > 0 ? r2(revenue - actual) : null, marginPct: started > 0 ? pct(revenue - actual, revenue) : null,
+    /* Against the design-finalised cost (only an approved round is a baseline). */
+    designCost: design ? r2(design.totalCost) : null, designBasis: design?.basis || null, designRound: design?.round ?? null,
+    expectedProfit: design?.basis === 'APPROVED' ? r2(revenue - design.totalCost) : null,
+    expectedMarginPct: design?.basis === 'APPROVED' ? pct(revenue - design.totalCost, revenue) : null,
+    costComplete: workOrders.length > 0 && workOrders.every((w) => DONE_WO.includes(w.status)),
+    costVariance: design?.basis === 'APPROVED' && started > 0 ? r2(actual - design.totalCost) : null,
+    costVariancePct: design?.basis === 'APPROVED' && started > 0 ? pct(actual - design.totalCost, design.totalCost) : null,
   };
 }
 
@@ -86,12 +111,15 @@ export async function soProfit(soId) {
     const m = await orderPayments(so._id);
     money = { received: m.received, invoiceBalance: m.invoiceBalance, toCollect: m.toCollectOnOrder, advanceUnapplied: m.advanceUnapplied, awaitingFinance: m.awaitingFinance };
   } catch { money = null; }
+  const lc = await OrderLifecycle.findOne({ salesOrder: so._id }).select('costing.rounds').lean();
+  const design = designBaselineOf(lc);
   return {
     salesOrder: { _id: so._id, number: so.number, date: so.date, status: so.status, billingStatus: so.billingStatus, customer: so.customer, grandTotal: r2(so.grandTotal) },
     invoices: invoices.map((i) => ({ _id: i._id, number: i.number, date: i.date, status: i.status, taxable: taxableOf(i), total: r2(i.grandTotal), paid: r2(i.amountPaid || 0), balance: r2(i.outstanding ?? i.grandTotal), shipmentNumber: i.soBilling?.shipmentNumber || null, workOrderNumber: i.woBilling?.workOrderNumber || null })),
     workOrders,
     money,
-    ...soFigures({ orderValue: orderValueOf(so), invoiced: invoices.reduce((t, i) => t + taxableOf(i), 0), fullyInvoiced, workOrders }),
+    design,
+    ...soFigures({ orderValue: orderValueOf(so), invoiced: invoices.reduce((t, i) => t + taxableOf(i), 0), fullyInvoiced, workOrders, design }),
   };
 }
 
@@ -123,6 +151,10 @@ export async function soProfitReport({ status, limit = 200 } = {}) {
     totals: {
       orders: shown.length, orderValue: sum((r) => r.orderValue), invoiced: sum((r) => r.invoiced), revenue: sum((r) => r.revenue),
       plannedCost: sum((r) => r.plannedCost), plannedProfit: sum((r) => r.plannedProfit),
+      /* Design baseline: orders with an approved design cost only. */
+      designCost: sum((r) => (r.designBasis === 'APPROVED' ? r.designCost : 0)),
+      designOrders: shown.filter((r) => r.designBasis === 'APPROVED').length,
+      costVariance: sum((r) => r.costVariance),
       actualCost: sum((r) => r.actualCost),
       /* Actual profit covers only orders with cost booked; the rest would read as 100% profit. */
       profit: costed.length ? r2(costedRevenue - costedActual) : null, marginPct: pct(costedRevenue - costedActual, costedRevenue),
@@ -133,4 +165,4 @@ export async function soProfitReport({ status, limit = 200 } = {}) {
   };
 }
 
-export default { taxableOf, orderValueOf, soFigures, soProfit, soProfitReport };
+export default { taxableOf, orderValueOf, soFigures, designBaselineOf, soProfit, soProfitReport };

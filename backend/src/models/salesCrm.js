@@ -116,11 +116,32 @@ const companyProfileSchema = new Schema({
  * ------------------------------------------------------------------ */
 
 const termsTemplateSchema = new Schema({
-  code: { type: String, required: true, unique: true, index: true },
+  /* Unique per version, not alone: v2 of TC-STD shares its code with v1 (index below). */
+  code: { type: String, required: true, index: true },
   name: { type: String, required: true },
   appliesTo: [{ type: String, enum: ['Quotation', 'ProformaInvoice', 'SalesOrder'] }],
-  /** Numbered clauses printed under "Terms & Conditions" on the PDF. */
-  clauses: [{ heading: String, body: String, sortOrder: Number }],
+  description: String,
+  /** Product Master groups (A–F) this template is the default for (services/quotationTerms.js). */
+  productGroups: [String],
+  /**
+   * Numbered clauses printed under "Terms & Conditions" on the PDF. `key` ties a clause on a
+   * quotation back to its template clause, so a change made on the quotation is recorded as a
+   * deviation. `mandatory`: it cannot be left off a quotation. `editable`: Sales may word it
+   * differently on a quotation (recorded as a deviation); a fixed clause prints as approved.
+   * Bodies may use {{terms.<variable>}}, {{plant.*}} and {{doc.*}} placeholders.
+   */
+  clauses: [{ key: String, category: String, heading: String, body: String, sortOrder: Number, mandatory: Boolean, editable: { type: Boolean, default: true } }],
+  /**
+   * The values a quotation fills in — advance %, delivery weeks, warranty months … — each with
+   * the standard value and the range Sales may offer without breaking the template. Offering a
+   * value other than the standard is recorded on the quotation as a deviation.
+   */
+  variables: [{
+    _id: false,
+    key: { type: String, required: true }, label: String,
+    type: { type: String, enum: ['number', 'percent', 'days', 'weeks', 'months', 'text'], default: 'number' },
+    default: Schema.Types.Mixed, min: Number, max: Number, help: String,
+  }],
   /** The three headline terms, kept separate because they print above the clause list. */
   paymentTerms: String,
   deliveryTerms: String,
@@ -137,11 +158,21 @@ const termsTemplateSchema = new Schema({
   supersedes: oid('SalesTermsTemplate'),
   changeReason: String,
   status: { type: String, enum: ['DRAFT', 'PENDING', 'APPROVED'], default: 'DRAFT', index: true },
+  submittedBy: oid('User'),
+  submittedAt: Date,
   approvedBy: oid('User'),
   approvedAt: Date,
+  /** Sent back by the approver: the reason stays on the draft until it is submitted again. */
+  rejection: { by: oid('User'), byName: String, at: Date, reason: String },
+  /** Retired templates are never offered for new quotations; quotations issued under them keep their copy. */
+  retiredAt: Date,
+  retiredBy: oid('User'),
+  createdBy: oid('User'),
   /** Terms negotiated with one customer, offered ahead of the general default. */
   customer: oid('Customer', { index: true })
 }, { timestamps: true });
+
+termsTemplateSchema.index({ code: 1, version: 1 }, { unique: true, name: 'code_version_unique' });
 
 /* ------------------------------------------------------------------ *
  * Follow-up — the call/meeting/task layer on a Lead

@@ -111,7 +111,8 @@ export default function ProductMaster() {
    */
   /*
    * Every product, with its group (the sheets of the NEMR product list:
-   * A Transformer, B Compact Sub-Station, C MV panel, D LV panel, E Bus duct)
+   * A Transformer, B Compact Sub-Station, C MV panel, D LV panel, E Bus duct,
+   * F Medical equipment)
    * and its filter values. One request, not capped at a page.
    */
   const { data: rows, loading, reload: refresh } = useResource("/product-catalog/master");

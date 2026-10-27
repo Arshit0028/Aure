@@ -31,6 +31,7 @@ import { installShopfloor } from "./modules/shopfloor/install.js";
 import plantAccessRouter from "./modules/plantAccess/routes.js";
 import woCostingRouter from "./modules/woCosting/routes.js";
 import o2cRouter from "./modules/o2c/routes.js";
+import { installOrderFlow } from "./modules/orderFlow/routes.js";
 import salesInvoicesRouter from "./modules/salesInvoices/routes.js";
 import quotationAnnexuresRouter from "./modules/quotationAnnexures/routes.js";
 import { installSalesLifecycle } from "./modules/salesLifecycle/install.js";
@@ -345,10 +346,13 @@ export function createApp() {
   /* Work-order cost: purchase states material rates, costing the other costs (/api/wo-costing). */
   app.use("/api/wo-costing", woCostingRouter);
 
-  /* Order-to-cash workflow (/api/o2c): stage codes, the order tracker and board, and the control
-     points between departments — PO review, design handover and technical review, costing to
-     management, freeze, production handover and plan (services/o2c). */
+  /* Order-to-cash control tower (/api/o2c): read-only — the SO journey, board and consolidated view. */
   app.use("/api/o2c", o2cRouter);
+
+  /* Each department's own work on a sales order, at its own path: Sales (/api/sales/order-flow),
+     Design (/api/design/orders), Production (/api/production/handovers), Quality, Dispatch and
+     Accounts (receivables). Before apiRouter so these paths are claimed first (services/o2c). */
+  installOrderFlow(app);
 
   /* Plant access — which plants each user may see (Setup › Access). */
   app.use("/api/plant-access", plantAccessRouter);

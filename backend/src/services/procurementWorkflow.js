@@ -45,9 +45,15 @@ export async function listRequisitions({
   workOrder,
   source,
   search,
+  assigned,
+  actor,
   limit = 50,
 } = {}) {
   const filter = {};
+  /* assigned=me (my assigned requisitions), none (not yet assigned) or a user id. */
+  if (assigned === "me" && actor?._id) filter["assignment.to"] = actor._id;
+  else if (assigned === "none") filter["assignment.to"] = null;
+  else if (assigned && /^[a-f0-9]{24}$/i.test(String(assigned))) filter["assignment.to"] = assigned;
   if (status) filter.status = { $in: String(status).split(",") };
   if (procurementStatus)
     filter.procurementStatus = { $in: String(procurementStatus).split(",") };
@@ -383,9 +389,11 @@ export async function fillEstimatedRates(doc) {
   for (const l of need) l.estimatedRate = rateOf.get(String(asId(l.item))) || 0;
 }
 
-export async function submitRequisition({ id, actor }) {
+export async function submitRequisition({ id, actor, assignTo, note }) {
   const doc = await MaterialRequest.findById(id);
   if (!doc) throw notFound("Purchase requisition not found");
+  /* The store names the purchase employee who will work it (validated before anything is saved). */
+  const buyer = assignTo ? await buyerFor(assignTo, doc) : null;
   if (!doc.lines?.length)
     throw conflict("There is nothing on this requisition to approve.");
   if (!["DRAFT", "REJECTED"].includes(doc.status)) {
@@ -401,6 +409,7 @@ export async function submitRequisition({ id, actor }) {
   );
   doc.submittedAt = new Date();
   doc.submittedBy = actor?._id;
+  if (buyer) applyAssignment(doc, buyer, actor, note);
   await doc.save();
 
   // Banded approval policies match on value, so the estimate has to be on the
@@ -510,6 +519,77 @@ export async function decideRequisition({ id, action, comment, actor }) {
   }
 
   return { requisition: out.doc, approvalStatus: out.request.status };
+}
+
+/* -------------------------------------------------------------------------- *
+ * Assignment: the purchase employee who works a requisition
+ * -------------------------------------------------------------------------- */
+
+const BUYER_KEYS = ["purchase.update", "purchase.create"];
+
+/**
+ * The purchase employees a requisition can be assigned to: active users whose role (or a direct
+ * grant) gives purchase.update or purchase.create — not administrators through the "*" grant —
+ * who work in the requisition's plant (or in every plant).
+ */
+export async function listBuyers({ plant } = {}) {
+  const { Role, User } = await import("../models/index.js");
+  const roles = await Role.find({ permissions: { $in: [...BUYER_KEYS, "purchase.*"] } }).select("_id name code").lean();
+  const users = await User.find({
+    isActive: { $ne: false },
+    deletedAt: null,
+    $or: [{ roles: { $in: roles.map((r) => r._id) } }, { extraPermissions: { $in: BUYER_KEYS } }],
+  }).select("name email roles plants deniedPermissions").populate("roles", "name code").sort({ name: 1 }).lean();
+  return users
+    .filter((u) => !BUYER_KEYS.every((k) => (u.deniedPermissions || []).includes(k)))
+    .filter((u) => !plant || !(u.plants || []).length || u.plants.some((p) => String(p) === String(plant)))
+    .map((u) => ({ _id: u._id, name: u.name, email: u.email, roles: (u.roles || []).map((r) => r.name || r.code) }));
+}
+
+async function buyerFor(userId, doc) {
+  if (!/^[a-f0-9]{24}$/i.test(String(userId || ""))) throw badRequest("Choose the purchase employee to assign it to.");
+  const buyers = await listBuyers({ plant: doc.plant });
+  const buyer = buyers.find((b) => String(b._id) === String(userId));
+  if (!buyer) throw badRequest("That person is not a purchase employee of this plant — choose someone from the purchase team.");
+  return buyer;
+}
+
+function applyAssignment(doc, buyer, actor, note) {
+  const prev = doc.assignment?.to ? String(doc.assignment.to) : null;
+  const at = new Date();
+  doc.assignment = { to: buyer._id, toName: buyer.name, by: actor?._id, byName: actor?.name, at, note: note ? String(note).trim().slice(0, 300) : undefined };
+  doc.assignmentHistory = [...(doc.assignmentHistory || []), { to: buyer._id, toName: buyer.name, by: actor?._id, byName: actor?.name, at, note: note ? String(note).trim().slice(0, 300) : undefined }];
+  /* Visibility: the assignee sees it (record visibility "own" includes what is shared with you); the previous assignee no longer does. */
+  const shared = (doc.sharedWith || []).map(String).filter((u) => u !== prev || u === String(doc.owner) || u === String(doc.createdBy));
+  if (!shared.includes(String(buyer._id))) shared.push(String(buyer._id));
+  doc.sharedWith = shared;
+  return prev;
+}
+
+/**
+ * Assigns (or reassigns) a requisition to a purchase employee. The purchase manager
+ * (purchase.approve) may do it at any time before it is closed; the store only while it waits for
+ * purchase's review (pending approval, nothing bought yet).
+ */
+export async function assignRequisition({ id, userId, note, actor }) {
+  const doc = await MaterialRequest.findById(id);
+  if (!doc) throw notFound("Purchase requisition not found");
+  if (["CANCELLED", "CLOSED", "COMPLETED"].includes(doc.status)) throw conflict(`${doc.number} is ${String(doc.status).toLowerCase()} — there is nothing to assign.`);
+  if (["DRAFT", "REJECTED"].includes(doc.status)) throw conflict(`${doc.number} is not with purchase — the store picks the buyer when it sends it.`);
+  const manager = actor?.permissionSet?.has?.("purchase.approve") || actor?.permissionSet?.has?.("admin.update");
+  /* The store may correct its choice only while the requisition waits for purchase's review. */
+  if (!manager && (doc.status !== "PENDING_APPROVAL" || (doc.procurementStatus && doc.procurementStatus !== "NOT_STARTED"))) {
+    throw conflict(`Purchase has already taken up ${doc.number}; only the purchase manager can reassign it now.`);
+  }
+  const buyer = await buyerFor(userId, doc);
+  if (String(doc.assignment?.to || "") === String(buyer._id)) return getRequisition(doc._id);
+  const prev = applyAssignment(doc, buyer, actor, note);
+  await doc.save();
+  await recordAudit({ action: "UPDATE", module: "purchase", entityType: "MaterialRequest", entityId: doc._id, entityNumber: doc.number, actor,
+    message: `${prev ? "Reassigned" : "Assigned"} to ${buyer.name}${note ? ` — ${String(note).trim().slice(0, 200)}` : ""}` });
+  const view = await getRequisition(doc._id);
+  notifyAsync("MaterialRequest.assigned", view, { actor, comment: note, moduleLabel: "Purchase" });
+  return view;
 }
 
 /** The gate every downstream document passes through. */
@@ -1404,6 +1484,8 @@ export default {
   updateRequisition,
   cancelRequisition,
   submitRequisition,
+  listBuyers,
+  assignRequisition,
   decideRequisition,
   createRfq,
   listRfqs,

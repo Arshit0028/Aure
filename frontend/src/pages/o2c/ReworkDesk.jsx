@@ -51,7 +51,7 @@ export default function ReworkDesk() {
 
 function ReworkList({ status, search }) {
   const { can } = useAuth();
-  const { data, loading, error, reload } = useResource("/o2c/rework", { status, search: search || undefined }, { live: ["Inspection", "WorkOrder"] });
+  const { data, loading, error, reload } = useResource("/quality/rework", { status, search: search || undefined }, { live: ["Inspection", "WorkOrder"] });
   const { busy, run } = useRunner(reload);
   const [dlg, setDlg] = useState(null);
   const rows = data || [];
@@ -73,7 +73,7 @@ function ReworkList({ status, search }) {
               <td data-label="Status"><StatusPill value={words(r.status)} tone={TONE[r.status]} /><div className="o2c-muted o2c-small">{fmtDateTime(r.updatedAt || r.createdAt)}</div></td>
               <td data-label="">
                 <div className="dsk-actions">
-                  {r.status === "OPEN" && can("production.update") && <button className="btn btn--sm" disabled={busy} onClick={() => run(() => post(`/o2c/rework/${r._id}/start`, {}, { notify: `${r.number} started` }))}>Start</button>}
+                  {r.status === "OPEN" && can("production.update") && <button className="btn btn--sm" disabled={busy} onClick={() => run(() => post(`/quality/rework/${r._id}/start`, {}, { notify: `${r.number} started` }))}>Start</button>}
                   {["OPEN", "IN_PROGRESS"].includes(r.status) && can("production.update") && <button className="btn btn--sm btn--primary" disabled={busy} onClick={() => setDlg({ k: "done", r })}>Rectification done</button>}
                   {!["CLOSED", "CANCELLED"].includes(r.status) && can("quality.approve") && <button className="btn btn--sm btn--ghost" disabled={busy} onClick={() => setDlg({ k: "cancel", r })}>Scrap / accept as is</button>}
                 </div>
@@ -82,8 +82,8 @@ function ReworkList({ status, search }) {
           ))}</tbody>
         </table></div>
       )}
-      {dlg?.k === "done" && <DoneDialog r={dlg.r} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/o2c/rework/${dlg.r._id}/complete`, b, { notify: "Rectification recorded — re-inspection raised for quality" }), { close: () => setDlg(null) })} />}
-      {dlg?.k === "cancel" && <CancelDialog r={dlg.r} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/o2c/rework/${dlg.r._id}/cancel`, b, { notify: `${dlg.r.number} cancelled` }), { close: () => setDlg(null) })} />}
+      {dlg?.k === "done" && <DoneDialog r={dlg.r} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/quality/rework/${dlg.r._id}/complete`, b, { notify: "Rectification recorded — re-inspection raised for quality" }), { close: () => setDlg(null) })} />}
+      {dlg?.k === "cancel" && <CancelDialog r={dlg.r} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/quality/rework/${dlg.r._id}/cancel`, b, { notify: `${dlg.r.number} cancelled` }), { close: () => setDlg(null) })} />}
     </Panel>
   );
 }
@@ -117,7 +117,7 @@ function CancelDialog({ r, busy, onClose, onSubmit }) {
 function StageQueue() {
   const { can } = useAuth();
   const navigate = useNavigate();
-  const { data, loading, error, reload } = useResource("/o2c/quality/stage-queue", null, { live: ["Inspection", "WorkOrder", "ProductionEntry"] });
+  const { data, loading, error, reload } = useResource("/quality/stage-queue", null, { live: ["Inspection", "WorkOrder", "ProductionEntry"] });
   const { busy, run } = useRunner(reload);
   if (error && !data) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The stage queue could not be loaded."}</div>;
   const open = data?.open || [];
@@ -133,7 +133,7 @@ function StageQueue() {
                 <td data-label="Work order"><Link to={`/workflow/work-orders/${d.workOrder}`}>{d.number}</Link><div className="o2c-muted o2c-small">{d.salesOrderNumber || ""}</div></td>
                 <td data-label="Operation">{d.operationSeq} — {d.operationName || "unnamed"} <span className="o2c-muted o2c-small">({words(d.status)})</span></td>
                 <td data-label="Done" className="num">{fmtNum(d.completedQty, 3)}</td>
-                <td data-label="">{can("quality.update") && <button className="btn btn--sm btn--primary" disabled={busy} onClick={() => run(async () => { const { data: x } = await post("/o2c/quality/stage-inspections", { workOrderId: d.workOrder, operationSeq: d.operationSeq }, { notify: "Stage inspection raised" }); if (x?._id) navigate(`/quality/inspections/${x._id}`); })}>Raise inspection</button>}</td>
+                <td data-label="">{can("quality.update") && <button className="btn btn--sm btn--primary" disabled={busy} onClick={() => run(async () => { const { data: x } = await post("/quality/stage-inspections", { workOrderId: d.workOrder, operationSeq: d.operationSeq }, { notify: "Stage inspection raised" }); if (x?._id) navigate(`/quality/inspections/${x._id}`); })}>Raise inspection</button>}</td>
               </tr>
             ))}</tbody>
           </table></div>

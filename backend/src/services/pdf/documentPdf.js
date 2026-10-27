@@ -87,15 +87,19 @@ function customerParty(c = {}, heading, which = 'billing') {
 function termsOf(doc) {
   const clauses = [];
   const push = (heading, body) => { if (hasText(body)) clauses.push({ heading, text: String(body).trim() }); };
-
-  push('Price basis', doc.priceBasis);
-  push('Payment', doc.paymentTerms);
-  push('Delivery', doc.deliveryTerms || doc.deliveryPeriod);
-  push('Freight', doc.freightTerms);
-  push('Warranty', doc.warrantyTerms || doc.warranty);
-  push('Validity', doc.validityTerms);
-
   const src = doc.termsSnapshot?.clauses || doc.terms?.clauses || (Array.isArray(doc.terms) ? doc.terms : null);
+  /* A template clause on the same subject (key PAYMENT, or the heading "Payment") already says it in
+     full — the headline term is not printed twice. */
+  const covered = new Set((src || []).flatMap((t) => (t && typeof t === 'object' ? [String(t.key || '').toUpperCase(), String(t.heading || t.title || '').toUpperCase()] : [])));
+  const headline = (heading, key, body) => { if (!covered.has(key) && !covered.has(heading.toUpperCase())) push(heading, body); };
+
+  headline('Price basis', 'PRICES', doc.priceBasis);
+  headline('Payment', 'PAYMENT', doc.paymentTerms);
+  headline('Delivery', 'DELIVERY', doc.deliveryTerms || doc.deliveryPeriod);
+  headline('Freight', 'FREIGHT', doc.freightTerms);
+  headline('Warranty', 'WARRANTY', doc.warrantyTerms || doc.warranty);
+  headline('Validity', 'VALIDITY', doc.validityTerms);
+
   for (const t of src || []) {
     if (typeof t === 'string') push(undefined, t);
     else push(t.heading || t.title, t.text ?? t.body ?? t.content);
@@ -228,6 +232,8 @@ async function quotationView(doc, lh) {
       amountInWords: wordsFor(doc.grandTotal, doc.currency || 'INR'),
     },
     terms: termsList.map((t) => ({ heading: t.heading || '', text: t.text })),
+    /* Which approved template and version the terms came from (services/quotationTerms.js). */
+    termsRef: doc.termsTemplateCode ? `${doc.termsTemplateCode} v${doc.termsTemplateVersion || 1}${(doc.termsDeviations || []).length ? ' (amended)' : ''}` : null,
     notes: [text(doc.specialNotes), text(doc.notes)].filter(Boolean).join('\n\n'),
     technical,
     annexures,

@@ -58,6 +58,15 @@ function expand(keys, all) {
   return out;
 }
 
+/* Production shop floors by Product Master group (backend services/shopfloors.js). */
+const SHOPFLOORS = [
+  { key: 'HT_PANEL', label: 'HT Panel' },
+  { key: 'LT_PANEL', label: 'LT Panel' },
+  { key: 'TRANSFORMER', label: 'Transformer' },
+  { key: 'MEDICAL', label: 'Medical Equipment' },
+  { key: 'OTHER', label: 'Other' },
+];
+
 export default function AccessControl() {
   const { user: me, can } = useAuth();
   const mayEdit = can('admin.update');
@@ -82,6 +91,10 @@ export default function AccessControl() {
   const [draftPlants, setDraftPlants] = useState(new Set());
   const [draftDefault, setDraftDefault] = useState('');
   const [savingPlants, setSavingPlants] = useState(false);
+
+  /* Production shop floors (services/shopfloors.js): empty = every floor. */
+  const [draftFloors, setDraftFloors] = useState(new Set());
+  const [savingFloors, setSavingFloors] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -115,6 +128,26 @@ export default function AccessControl() {
     setReason('');
     setFlash(null);
   }, [selected]);
+
+  useEffect(() => { if (selected) setDraftFloors(new Set(selected.shopfloors || [])); }, [selected]);
+  const floorsChanged = useMemo(() => {
+    if (!selected) return false;
+    const was = new Set(selected.shopfloors || []);
+    return was.size !== draftFloors.size || [...draftFloors].some((f) => !was.has(f));
+  }, [selected, draftFloors]);
+  const saveFloors = async () => {
+    setSavingFloors(true);
+    setFlash(null);
+    try {
+      const { data } = await post(`/admin/users/${selected._id}/shopfloors`, { shopfloors: [...draftFloors], reason: reason.trim() || undefined });
+      setPeople((list) => (list || []).map((p) => (String(p._id) === String(selected._id) ? { ...p, shopfloors: data.shopfloors } : p)));
+      setFlash({ tone: 'ok', text: `Shop floors for ${selected.name}: ${data.shopfloors.length ? data.shopfloors.map((k) => SHOPFLOORS.find((f) => f.key === k)?.label || k).join(', ') : 'every floor'}.` });
+    } catch (err) {
+      setFlash({ tone: 'alert', text: err.message || 'Shop floors were not saved.' });
+    } finally {
+      setSavingFloors(false);
+    }
+  };
 
   const currentPlantAccess = selected ? plantAccess[String(selected._id)] || null : null;
   useEffect(() => {
@@ -504,6 +537,36 @@ export default function AccessControl() {
                       {savingPlants ? 'Saving…' : 'Save plant access'}
                     </button>
                     {!draftAll && draftPlants.size === 0 && <span className="muted">Pick at least one plant, or All plants.</span>}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {(rolePermissions.has('production.read') || rolePermissions.has('production.update') || (selected.shopfloors || []).length > 0) && (
+              <section className="access-roles">
+                <h3 className="access-roles__title">Shop floors</h3>
+                <p className="muted access-roles__lede">
+                  Which production floors this person works. Their work-order queue and the handovers from Design show
+                  only these floors' product groups. None picked means every floor; production managers always see every floor.
+                </p>
+                <div className="access-roles__list">
+                  {SHOPFLOORS.map((f) => {
+                    const on = draftFloors.has(f.key);
+                    return (
+                      <button key={f.key} type="button" className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`} disabled={!mayEdit} aria-pressed={on}
+                        onClick={() => { if (!mayEdit) return; const n = new Set(draftFloors); if (n.has(f.key)) n.delete(f.key); else n.add(f.key); setDraftFloors(n); }}>
+                        <Factory size={12} aria-hidden="true" /> {f.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {mayEdit && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10 }}>
+                    <button className="btn btn--primary" onClick={saveFloors} disabled={!floorsChanged || savingFloors || editingSelf}>
+                      <Factory size={14} aria-hidden="true" />
+                      {savingFloors ? 'Saving…' : 'Save shop floors'}
+                    </button>
+                    {draftFloors.size === 0 && <span className="muted">Every floor.</span>}
                   </div>
                 )}
               </section>

@@ -17,7 +17,7 @@ export default function ShipmentControls({ s, onChanged }) {
   const [view, setView] = useState(null);
   const [dlg, setDlg] = useState(null);
   const { busy, run } = useRunner(() => { onChanged?.(); loadView(); });
-  const loadView = () => get(`/o2c/shipments/${s._id}/clearance`, undefined, { silent: true }).then(({ data }) => setView(data)).catch(() => setView(null));
+  const loadView = () => get(`/dispatch/shipments/${s._id}/clearance`, undefined, { silent: true }).then(({ data }) => setView(data)).catch(() => setView(null));
   useEffect(() => { if (s.salesOrder) loadView(); }, [s._id, s.status, s.packing?.at, s.clearance?.at]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!s.salesOrder) return null;
   const controls = view?.controlsApply;
@@ -43,11 +43,11 @@ export default function ShipmentControls({ s, onChanged }) {
         {desk && s.status === "APPROVED" && !s.clearance?.at && view && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg("clear")}>Dispatch clearance…</button>}
         {gate && s.status === "POSTED" && !s.gateOut?.at && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg("gate")}>Check out at the gate…</button>}
       </div>
-      {dlg === "pack" && <PackingDialog s={s} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/o2c/shipments/${s._id}/packing`, b, { notify: "Packing recorded" }), { close: () => setDlg(null) })} />}
+      {dlg === "pack" && <PackingDialog s={s} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/dispatch/shipments/${s._id}/packing`, b, { notify: "Packing recorded" }), { close: () => setDlg(null) })} />}
       {dlg === "clear" && view && <ChecklistDialog title={`Dispatch clearance — ${s.number}`} intro="The system checks come first; then confirm the desk's own checks. Not applicable needs a reason."
         items={view.checks} naNeedsRemark remarksLabel="Note" confirmLabel="Clear for dispatch" busy={busy} onClose={() => setDlg(null)}
-        onSubmit={({ checklist, remarks }) => run(() => post(`/o2c/shipments/${s._id}/clearance`, { checks: checklist, note: remarks }, { notify: "Cleared for dispatch" }), { close: () => setDlg(null) })} />}
-      {dlg === "gate" && <GateOutDialog s={s} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/o2c/shipments/${s._id}/gate-out`, b, { notify: "Checked out at the gate" }), { close: () => setDlg(null) })} />}
+        onSubmit={({ checklist, remarks }) => run(() => post(`/dispatch/shipments/${s._id}/clearance`, { checks: checklist, note: remarks }, { notify: "Cleared for dispatch" }), { close: () => setDlg(null) })} />}
+      {dlg === "gate" && <GateOutDialog s={s} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/dispatch/shipments/${s._id}/gate-out`, b, { notify: "Checked out at the gate" }), { close: () => setDlg(null) })} />}
     </Panel>
   );
 }

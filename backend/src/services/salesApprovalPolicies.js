@@ -298,6 +298,14 @@ export const POLICY_CONDITIONS = {
     op: "gt",
     value: 15,
   },
+  /* Opt-in: an administrator who adds an approval policy with this exact name (Setup › approval
+     policies, Quotation) sends every quotation whose terms differ from the approved template to
+     that policy's approvers. Nothing changes until such a policy exists. */
+  "Quotation — non-standard terms": {
+    field: "termsDeviated",
+    op: "eq",
+    value: true,
+  },
   "Sales order — customer on credit hold": {
     field: "customerOnCreditHold",
     op: "eq",

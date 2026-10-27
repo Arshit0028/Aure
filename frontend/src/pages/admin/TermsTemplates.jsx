@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { Plus, Save, Archive, ArrowUp, ArrowDown, Trash2, Star } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
@@ -15,7 +16,8 @@ import PlaceholderHelp from "../../components/PlaceholderHelp.jsx";
  * issued keeps the clauses it was printed with, and the version number on the
  * template says which revision a document took.
  *
- * Quotation and proforma terms stay in the Sales module's own library.
+ * Quotation terms have their own library with approval and versions: Sales › Quotation terms
+ * (/sales/terms-templates).
  */
 
 const MODULE_LABELS = {
@@ -118,6 +120,7 @@ export default function TermsTemplates() {
         eyebrow="Administration"
         title="Terms and conditions"
         subtitle="Standard terms per document type. Each document copies its terms when raised, so later edits never rewrite an issued document."
+        actions={<Link className="btn" to="/sales/terms-templates">Quotation terms (Sales)</Link>}
       />
 
       <div className="dc-terms">

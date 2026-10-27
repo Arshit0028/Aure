@@ -4,6 +4,7 @@ import { Lock } from "lucide-react";
 import { salesApi, fetchReference, leadsApi } from "../../api/salesApi.js";
 import { money, Skeleton, ErrorNote } from "./primitives.jsx";
 import LineItems, { lineFigures } from "./LineItems.jsx";
+import TermsBuilder from "./TermsBuilder.jsx";
 import { riseV, staggerV } from "../../theme/motion.js";
 
 /**
@@ -103,7 +104,8 @@ export default function DocumentForm({
     ]).then(([c, i, t]) => {
       setCustomers(c);
       setItems(i);
-      setTemplates(Array.isArray(t.data) ? t.data : []);
+      /* Only approved terms go on a document; a draft template is somebody's work in progress. */
+      setTemplates(Array.isArray(t.data) ? t.data.filter((x) => x.status === "APPROVED" && x.isActive !== false) : []);
     });
   }, []);
 
@@ -455,6 +457,9 @@ export default function DocumentForm({
             <h2>Terms</h2>
           </div>
           <div className="card__body">
+            {kind === "QUOTATION" ? (
+              <TermsBuilder form={form} setForm={setForm} isNew={!initial?._id} />
+            ) : (<>
             <label className="s-field">
               <span>Apply a template</span>
               <select
@@ -487,6 +492,7 @@ export default function DocumentForm({
                 onChange={set("deliveryTerms")}
               />
             </label>
+            </>)}
             <label className="s-field">
               <span>Notes to the customer</span>
               <textarea
