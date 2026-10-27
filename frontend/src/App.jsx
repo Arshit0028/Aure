@@ -1,5 +1,6 @@
 import { lazy, Suspense, Component, useEffect, useState } from "react";
 import { MotionRoot } from "./components/motion.jsx";
+import { SpeedInsights } from "@vercel/speed-insights/react";
 
 /* Every screen's code is fetched once, quietly, after sign-in (see PreloadScreens), so opening a
    screen for the first time does not wait on the network. */
@@ -736,6 +737,7 @@ export default function App() {
           </AuthProvider>
         </ToastProvider>
       </MotionRoot>
+      <SpeedInsights />
     </BrowserRouter>
   );
 }
