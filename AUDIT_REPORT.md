@@ -2630,3 +2630,167 @@ A row opens the record itself (sales order, PO, GRN, work order, inspection, shi
 2. Also upload the four frontend files from the same ZIP. Optional, but this is what explains a not-yet-deployed API on screen.
 3. **On Render:** open the service → **Manual Deploy → Deploy latest commit**. Wait for **"Deploy live"** in Events. If it says "Deploy failed", the log shows why; send it to me.
 4. Check: https://erp-qhwk.onrender.com/api/dashboards in a browser should answer **"Sign in to continue"** (401), not "No route". Then refresh aure-xi.vercel.app/dashboards.
+
+## 44. Department-wise workflow: SO control tower, Design desk, Production shop floors, requisition assignment (requested)
+
+**What you asked for:** stop combining O2C, Design, Production, Quality, Store, Purchase, Dispatch and Finance in one module. O2C only tracks; each department works in its own module, on one common sales-order id.
+
+**Decisions taken (your answers):**
+- Work orders are still opened when the order is confirmed, but Production does not see them until Design hands the order over. Work orders already released or on the floor stay visible.
+- New Product Master group **F – Medical Equipment**. Shop floors: C → HT Panel, D → LT Panel, A → Transformer, F → Medical Equipment, B / E / ungrouped → Other.
+- Shop floors are assigned per user on **Setup › Access**. Production managers (production.approve) and admins see every floor; a user with no floor assigned sees every floor.
+- A buyer sees the requisitions assigned to them plus their own (record visibility). The purchase manager and admin see all. The store picks the buyer when it sends the requisition; the purchase manager may reassign.
+
+**1. O2C becomes the SO control tower (read-only)**
+- **Board** (`/o2c`, "SO control tower"): every order with its stage on an eight-stage journey, **SO received → Design → Production → Quality → Dispatch → Invoice → Payment → Closed**, with counts per stage.
+- **One order** (`/o2c/orders/:id`), every panel read from the department's own records:
+  - the journey: each stage's status, department, person and dates;
+  - sales order details;
+  - Design: design no., BOM no. and version, drawing revision and files, technical review, freeze, handover, and the **design finalised cost**;
+  - work orders with shop floor, built quantity, stage and plan;
+  - inspections and **PDI / test reports**;
+  - dispatch papers: packing list, challan, gate pass, transporter, vehicle, **LR/GR**, **e-way bill**, documents;
+  - invoices, receipts, outstanding and overdue;
+  - **cost and margin** (Finance and management only);
+  - all documents in one list; the 49 detailed steps; the status history.
+- There are no action buttons. Each stage links to the department screen where the work is done.
+- **Backend:** `/api/o2c` now only reads (`/orders`, `/orders/:id`, `/orders/:id/tower`, `/process`, plus the policy settings). Every write moved to its department:
+
+  | Department | Path | Work |
+  |---|---|---|
+  | Sales | `/api/sales/order-flow/:id/…` | PO review, clarifications, design handover, amendment, closure |
+  | Design | `/api/design/orders…` | desk, job, receive, technical review, costing submit / decision, freeze, reopen, production handover |
+  | Production | `/api/production/handovers…`, `/api/production/floor/work-orders` | receive handover, plan, shop-floor queue |
+  | Quality | `/api/quality/stage-queue`, `/stage-inspections`, `/rework…` | stage inspection and rework |
+  | Dispatch | `/api/dispatch/shipments/:sid/packing`, `/clearance`, `/gate-out`, `/api/dispatch/gate/shipments` | packing, clearance, gate-out |
+  | Accounts | `/api/accounts/receivables…` | payment follow-up, reminders |
+
+  The rules themselves (gates, locks, audit, notifications) are unchanged, in `services/o2c`. In-app notices now open the department's screen, not the tracker.
+
+**2. Design is its own module**
+- **Design desk** (`/design`) lists orders by step: new from Sales → technical review → BOM → drawings → finalise cost → awaiting approval → freeze → hand over → handed to Production.
+- **Design job** (`/design/orders/:id`) covers:
+  - receive the order and read the customer PO, GTP and drawings;
+  - technical review and technical clarifications (Sales takes them to the customer);
+  - BOM and drawing per work order;
+  - finalise the cost and submit it; management approves or sends it back from the same page;
+  - freeze; hand over to Production; reopen (design approver).
+- The Design rail entry opens the desk. Design is no longer inside Production.
+- The **approved design cost is the profitability baseline**.
+
+**3. Production**
+- **Handovers from Design** (`/production/handovers`): receive the handover, then plan and schedule the work orders, per shop floor.
+- **Shop-floor work orders** (`/production/work-orders`) has tabs **HT Panel | LT Panel | Transformer | Medical Equipment | Other**.
+  - A work order of a sales order appears once Design has handed the order over.
+  - These stay visible regardless: work orders already released or on the floor, stock work orders, orders confirmed before the workflow went live, and every order while the release gate is switched off.
+  - A user kept to some floors sees only those floors. They are refused (403) if they open another floor's work order by its address.
+- Material issue, production entries, WIP, completion and sending to Quality are unchanged, on the work order.
+
+**4. Quality → Dispatch → Finance**
+- PDI reports are uploaded on the inspection, as before. They appear on the tower.
+- Dispatch papers are recorded on the shipment, as before. They appear on the tower.
+- **Profit by sales order** now shows, per order and in total: revenue → design finalised cost (approved baseline) → actual cost → cost variance → actual profit → margin %, plus expected profit and margin from the design cost.
+  - A cost still awaiting management is shown as such and is never used as the baseline.
+
+**5. Store → Purchase**
+- **Store:** "Send to purchase" picks the purchase employee, with a note for them. The assignee is told at once.
+- **Buyer:** opens on **My assigned**. The assignee is added to the requisition's sharing, so a buyer whose record visibility is "own" still sees it, and a previous assignee loses it.
+- **Purchase manager / admin:** see every requisition, have a **Not assigned** tab and an **Assign / Reassign** button. Every change is audited.
+- The store may correct its choice only while the requisition waits for purchase's review.
+
+**Verified (local database):**
+- **Requisition assignment (API, purchase role set to "own" for the test, then restored):** 24 checks.
+  - Allowed: the assignee sees it under My assigned and is notified; the store may reassign while pending.
+  - Refused: a buyer assigning, assigning to a non-purchase user, the store reassigning after acceptance.
+  - Reassigning: the old assignee loses it (404); the history holds 3 entries.
+  - Browser: the store's picker, the buyer's My assigned tab, and the admin's column and buttons, at desktop and phone width.
+- **Order to production on the new department paths:** 84 checks on a new order, including:
+  - O2C refuses writes (404);
+  - the order is under Design's "New from Sales", then "Technical review";
+  - before the handover the work order is not in Production (counted as "with Design"); after it, it is in the queue and in the inbox as New;
+  - a planner kept to another floor neither sees it nor opens it (403); after the floors are restored, they open it again;
+  - the tower shows 8 stages, design no., BOM no., the drawing and the approved design cost, and hides cost from Sales;
+  - the board filters by stage.
+- **Production → quality:** 55 checks.
+- **Dispatch:** the dispatch steps passed through the new Dispatch paths (packing, clearance, challan, gate-out). The chain then stopped at invoicing on a **test-data** problem: the old test customer's GSTIN has a wrong check digit, and the ERP correctly refuses to invoice it. Later reruns stopped earlier, because repeated runs had used up the local raw-material stock.
+- **Receivables:** checked directly on an open local invoice — the queue and detail answer, follow-up rules are enforced (400), a follow-up is recorded (201), the store is refused a reminder (403), and the old `/o2c` path is gone (404).
+- **Browser:** board, tower, Design desk, design job, handovers, shop-floor queue, the sales order's journey card, the tower as Sales (cost hidden) and Setup › Access (Shop floors). Desktop and phone width: no script errors, no failed API calls, no sideways scroll.
+- **Tests:** backend unit tests pass (6 new: journey roll-up, design step, shop floors, profit against the design baseline). The frontend builds.
+
+**Local test data created:**
+- New test sales orders (SO/2026/00027 onwards) and their work orders.
+- Test requisitions MR/2026/00036–40, all cancelled.
+- Three test buyer users (`buyer2.*@factory.local`), deactivated.
+- One follow-up note on INV/2026/00002.
+
+## 45. Quotation terms & conditions templates (requested)
+
+**What was there:**
+- The sales module had a terms-template collection with versions and approval fields, but **no screen to manage it**.
+- The quotation form's "Apply a template" listed every active template, drafts included, and the clauses it copied were not shown or editable.
+- A latent bug: templates were unique on their code alone, so revising any template failed with a duplicate-key error.
+
+**What it is now (Sales › Quotation terms, `/sales/terms-templates`):**
+- **A template has three parts:**
+  - **Headline terms:** payment, delivery, warranty.
+  - **Variables** the quotation fills in. Each has a standard value and an allowed range, e.g. advance 30 % (0–100), delivery 8 weeks (1–104), warranty 12 / 18 months, LD 0.5 % a week up to 5 %, interest 18 % a year, free storage 15 days, price basis.
+  - **Numbered clauses**, each *mandatory* or optional and *fixed* or editable.
+- **Placeholders:**
+  - `{{terms.x}}` is filled from the quotation's values.
+  - `{{plant.*}}`, `{{bank.*}}` and `{{doc.*}}` are filled from the quotation's plant when it prints.
+  - A template using an unknown `{{terms.x}}` is refused.
+- **Maker–checker lifecycle, every step in the audit log:**
+  - draft → **submit** (approvers are notified) → **approve** by Sales management (sales.approve) or admin, and **never by the person who drafted or submitted it**;
+  - **send back** with a reason;
+  - an approved template is never edited: **revise** creates v2, which needs its own approval, and approving it retires v1;
+  - **retire**; **make default**.
+- **Which template a new quotation starts with:** the customer's own template, then the default for the product group of the quotation's lines (A–F), then the general default. Approved and active only.
+- **On the quotation form**, the recommended template is applied to a new quotation. Sales then:
+  - fills the values (out-of-range values are flagged and refused by the server);
+  - may reword an editable clause, leave out an optional one or add a special clause;
+  - cannot drop a mandatory clause or reword a fixed one.
+  - Every difference is listed live, saved on the quotation as **terms deviations**, and shown on the quotation for the approver.
+- **What a quotation keeps:** the rendered terms are **copied** onto it, with the template code and version. Later revisions of the template never change it. Revisions and duplicates of the quotation carry them over.
+- **Approval routing for deviations (optional, off until you switch it on):** an approval policy named exactly **"Quotation — non-standard terms"** (Quotation) sends every quotation with deviations to that policy's approvers. Quotations without deviations are unaffected.
+- **PDF:**
+  - Annexure B reads e.g. "Terms TC-STD v1 (amended)".
+  - The headline payment / delivery / warranty is not printed twice when a clause already covers it.
+  - Plant placeholders are filled.
+
+**The standard template (TC-STD) — a starting point, not yet in force:**
+- 20 clauses: prices, taxes and duties, payment, delayed payment, delivery, drawings and approvals, inspection and testing, packing, freight / insurance / unloading, erection and commissioning, warranty, liquidated damages, readiness and storage, risk and title, force majeure, cancellation, limitation of liability, governing law and jurisdiction, validity, placing the order.
+- 12 variables.
+- It is written for supplying transformers, HT/LT panels and equipment from your works. **Have your commercial / legal person review the wording and values before approving it.**
+- Nothing is written to your database at deploy (apart from the index fix below). The template exists only once someone clicks **Start from the standard terms**, saves and submits it, and another person approves it.
+
+**One-time index fix (automatic, at API start):** the unique index on `salestermstemplates.code` moves to `(code, version)` so templates can be revised. Only the index changes; no template is touched.
+
+**Verified (local):**
+- **API checks:**
+  - draft created as DRAFT whatever the request says;
+  - edits allowed only while a draft;
+  - submit;
+  - sales executive refused approval (403); self-approval refused (403); send back needs a reason; approve as default;
+  - recommended template for a customer and product;
+  - preview, and out-of-range values refused (400);
+  - quotation creation copies 20 keyed clauses with code and version, and records one deviation for 40 % advance;
+  - dropping the LD clause and rewording the tax clause refused (400);
+  - reworded, added and removed clauses recorded;
+  - an edit not touching the terms keeps them;
+  - PDF names the template and prints the values;
+  - revise to v2 at 40 % standard and approve: v1 retired, the old quotation still on v1, a new quotation on v2 with no deviation, retired v1 refused for new quotations (409).
+- **Browser (desktop and phone):** the library; a new quotation with the template auto-applied, the payment term re-rendered at 45 %, the deviation listed and 140 % flagged; editing an issued quotation (v1 "as issued", 4 deviations, mandatory / fixed / reworded / special tags); the quotation's deviation panel. No errors, no sideways scroll.
+- **Tests:** 8 new unit tests (template validation, values and ranges, rendering, deviations, mandatory and fixed clauses). Backend unit tests **230 passed**. The frontend builds.
+
+**Your steps (after deploying):**
+1. Sales › **Quotation terms** → **Start from the standard terms**. Review every clause and value; adjust the wording and ranges to your policy. Save, then **Submit for approval**.
+2. A sales manager or admin (not the drafter) opens it and approves it **as the default**.
+3. New quotations take it automatically. For a customer with negotiated terms, make a template "Only for this customer"; for a product group, tick its group.
+4. Optional: add the approval policy "Quotation — non-standard terms" if quotations with deviations must be approved before sending.
+
+**Deploying rounds 44–45 (backend first):**
+1. If not done yet: put back `backend/src/modules/dashboard/routes.js` on `main` (§43). It is also in this ZIP.
+2. Upload the ZIP's `backend` and `frontend` folders onto the repository root.
+3. Delete `frontend/src/pages/o2c/O2cTracker.jsx` on `main` (replaced by `ControlTower.jsx`).
+4. **Render → Manual Deploy → Deploy latest commit.** Wait for "Deploy live". The log shows "terms templates: unique index moved to (code, version)" once.
+5. Then let Vercel deploy the frontend. The old O2C write paths are gone, so a new web app talking to an old API would get "No route" on the department actions until Render is deployed.
