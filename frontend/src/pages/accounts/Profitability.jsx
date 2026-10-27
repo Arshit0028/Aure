@@ -29,11 +29,13 @@ export default function Profitability() {
   return (
     <>
       <PageHeader eyebrow="Finance" title="Profit by sales order"
-        subtitle="Revenue is the sales order's invoices before GST (the order value until it is fully invoiced). Cost is every work order made for the order. Visible to admin and finance only." />
+        subtitle="Per sales order: revenue → design finalised cost → actual cost → cost variance → actual profit → margin. Revenue is the order's invoices before GST (the order value until fully invoiced); the design cost is what Design finalised and management approved; actual cost is every work order made for the order." />
       {t && (
         <div className="ps-grid" style={{ marginBottom: 12 }}>
           <div className="ps-stat"><dt>Revenue</dt><dd>{fmtMoney(t.revenue)}</dd><div className="muted cr-small">invoiced {fmtMoney(t.invoiced)} of {fmtMoney(t.orderValue)}</div></div>
+          <div className="ps-stat"><dt>Design finalised cost</dt><dd>{fmtMoney(t.designCost)}</dd><div className="muted cr-small">approved baseline on {t.designOrders} order(s)</div></div>
           <div className="ps-stat"><dt>Actual cost</dt><dd>{fmtMoney(t.actualCost)}</dd><div className="muted cr-small">planned {fmtMoney(t.plannedCost)}</div></div>
+          <div className="ps-stat"><dt>Cost variance</dt><dd className={t.costVariance > 0 ? "cr-late" : ""}>{t.costVariance > 0 ? "+" : ""}{fmtMoney(t.costVariance)}</dd><div className="muted cr-small">actual − design cost, where both exist</div></div>
           <div className="ps-stat"><dt>Profit</dt><dd className={t.profit < 0 ? "cr-late" : ""}>{t.profit == null ? "—" : fmtMoney(t.profit)}</dd>{t.notStartedOrders > 0 && <div className="muted cr-small">{t.notStartedOrders} order(s) with no cost booked yet not counted</div>}</div>
           <div className="ps-stat"><dt>Margin</dt><dd>{pctText(t.marginPct)}</dd></div>
           <div className="ps-stat"><dt>Planned profit</dt><dd className={t.plannedProfit < 0 ? "cr-late" : ""}>{fmtMoney(t.plannedProfit)}</dd></div>
@@ -66,7 +68,8 @@ export default function Profitability() {
                     <span title={r.revenueBasis === "INVOICED" ? "Fully invoiced — revenue is the invoices" : `Order value until fully invoiced (invoiced so far ${fmtMoney(r.invoiced)})`}>
                       Revenue <b>{fmtMoney(r.revenue)}</b> <span className="muted cr-small">{r.revenueBasis === "INVOICED" ? "invoiced" : `order · ${fmtMoney(r.invoiced)} invoiced`}</span>
                     </span>
-                    <span>Cost <b>{fmtMoney(r.actualCost)}</b> <span className="muted cr-small">planned {fmtMoney(r.plannedCost)}</span></span>
+                    <span>Design cost <b>{r.designCost != null ? fmtMoney(r.designCost) : "—"}</b> <span className="muted cr-small">{r.designBasis === "APPROVED" ? "approved" : r.designBasis === "AWAITING_APPROVAL" ? "awaiting approval" : "not finalised"}</span></span>
+                    <span>Actual <b>{fmtMoney(r.actualCost)}</b>{r.costVariance != null && <span className={`muted cr-small${r.costVariance > 0 ? " cr-late" : ""}`}> {r.costVariance > 0 ? "+" : ""}{fmtMoney(r.costVariance)} vs design</span>}</span>
                     {r.profit == null
                       ? <span className="pill">no cost booked yet · planned {pctText(r.plannedMarginPct)}</span>
                       : r.workOrders.every((w) => ["COMPLETED", "CLOSED"].includes(w.status))
@@ -79,7 +82,10 @@ export default function Profitability() {
                     <div className="ps-grid" style={{ margin: "6px 0 10px" }}>
                       <div className="ps-stat"><dt>Order value</dt><dd>{fmtMoney(r.orderValue)}</dd><div className="muted cr-small">before GST</div></div>
                       <div className="ps-stat"><dt>Invoiced</dt><dd>{fmtMoney(r.invoiced)}</dd><div className="muted cr-small">{r.fullyInvoiced ? "fully invoiced" : "not fully invoiced"}</div></div>
-                      <div className="ps-stat"><dt>Planned profit</dt><dd className={r.plannedProfit < 0 ? "cr-late" : ""}>{fmtMoney(r.plannedProfit)}</dd><div className="muted cr-small">{pctText(r.plannedMarginPct)}</div></div>
+                      <div className="ps-stat"><dt>Design finalised cost</dt><dd>{r.designCost != null ? fmtMoney(r.designCost) : "—"}</dd><div className="muted cr-small">{r.designBasis === "APPROVED" ? `approved · round ${r.designRound}` : r.designBasis === "AWAITING_APPROVAL" ? "awaiting management" : "not finalised by Design yet"}</div></div>
+                      <div className="ps-stat"><dt>Expected profit</dt><dd className={r.expectedProfit < 0 ? "cr-late" : ""}>{r.expectedProfit != null ? fmtMoney(r.expectedProfit) : "—"}</dd><div className="muted cr-small">revenue − design cost · {pctText(r.expectedMarginPct)}</div></div>
+                      <div className="ps-stat"><dt>Cost variance</dt><dd className={r.costVariance > 0 ? "cr-late" : ""}>{r.costVariance != null ? `${r.costVariance > 0 ? "+" : ""}${fmtMoney(r.costVariance)}` : "—"}</dd><div className="muted cr-small">{r.costVariancePct != null ? `${pctText(r.costVariancePct)} of the design cost${r.costComplete ? "" : " (to date)"}` : "after cost is booked against an approved design cost"}</div></div>
+                      <div className="ps-stat"><dt>Planned profit</dt><dd className={r.plannedProfit < 0 ? "cr-late" : ""}>{fmtMoney(r.plannedProfit)}</dd><div className="muted cr-small">work orders' planned cost · {pctText(r.plannedMarginPct)}</div></div>
                       <div className="ps-stat"><dt>Received</dt><dd>{fmtMoney(r.money?.received)}</dd><div className="muted cr-small">to collect {fmtMoney(r.money?.toCollect)}{r.money?.awaitingFinance > 0 ? ` · ${fmtMoney(r.money.awaitingFinance)} awaiting Finance` : ""}</div></div>
                     </div>
                     <h4 className="cr-small" style={{ margin: "4px 0" }}>Invoices on this order</h4>

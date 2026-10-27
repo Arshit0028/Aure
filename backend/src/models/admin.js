@@ -54,6 +54,9 @@ const userSchema = makeSchema({
   deniedPermissions: { type: [String], default: [] },
   department: { type: Schema.Types.ObjectId, ref: 'Department' },
   plants: [{ type: Schema.Types.ObjectId, ref: 'Plant' }],
+  /* Production shop floors this person works (services/shopfloors.js): HT_PANEL, LT_PANEL,
+     TRANSFORMER, MEDICAL, OTHER. Empty = every floor. Production managers always see every floor. */
+  shopfloors: { type: [String], default: undefined },
   avatar: { type: Schema.Types.ObjectId, ref: 'FileAsset' },
   /* The photo's address, kept beside it so the menu can show it without a lookup (My profile). */
   avatarUrl: String,

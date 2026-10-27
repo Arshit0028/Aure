@@ -1,0 +1,96 @@
+/* SO control tower and the department desks (Design, Production handovers). Prefix twr-. Mobile-first. */
+
+/* Eight-stage journey: a row of steps that wraps to two rows of four on a phone. */
+.twr-journey { list-style: none; margin: 0 0 14px; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 980px) { .twr-journey { grid-template-columns: repeat(8, minmax(0, 1fr)); } }
+.twr-step { position: relative; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 10px 10px 9px; min-width: 0; }
+.twr-step__top { display: flex; align-items: center; gap: 6px; }
+.twr-step__dot { flex: none; width: 22px; height: 22px; border-radius: 999px; display: inline-grid; place-items: center; background: var(--surface-3); color: var(--text-2); }
+.twr-step__label { font-weight: 650; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.twr-step__meta { margin-top: 4px; font-size: 12px; color: var(--text-2); line-height: 1.35; overflow-wrap: anywhere; }
+.twr-step.is-DONE .twr-step__dot { background: var(--color-emer-600); color: #fff; }
+.twr-step.is-IN_PROGRESS .twr-step__dot { background: var(--color-cyan-600); color: #fff; }
+.twr-step.is-ATTENTION .twr-step__dot { background: var(--color-amber-600); color: #fff; }
+.twr-step.is-SKIPPED .twr-step__dot { background: var(--surface-3); color: var(--text-3, var(--text-2)); }
+.twr-step.is-current { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.twr-step__status { font-size: 11.5px; font-weight: 600; }
+
+/* Mini journey for tables: eight short bars. */
+.twr-dots { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; min-width: 128px; }
+.twr-dots > span { height: 7px; border-radius: 3px; background: var(--surface-3); }
+.twr-dots > span.is-DONE { background: var(--color-emer-600); }
+.twr-dots > span.is-IN_PROGRESS { background: var(--color-cyan-600); }
+.twr-dots > span.is-ATTENTION { background: var(--color-amber-600); }
+.twr-dots > span.is-current { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* "Now" banner */
+.twr-now { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 12px 14px; border-radius: 10px; background: var(--surface-2); margin: 0 0 14px; }
+.twr-now__stage { font-weight: 700; font-size: 15px; }
+.twr-now__go { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+
+/* Panels */
+.twr-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (min-width: 1100px) { .twr-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.twr-span { grid-column: 1 / -1; }
+.twr-facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin: 0; }
+@media (min-width: 560px) { .twr-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 18px; } }
+.twr-fact { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 13.5px; min-width: 0; }
+.twr-fact > dt { color: var(--text-2); flex: none; }
+.twr-fact > dd { margin: 0; text-align: right; font-weight: 550; overflow-wrap: anywhere; min-width: 0; }
+.twr-sub { font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-2); margin: 14px 0 6px; }
+.twr-sub:first-child { margin-top: 0; }
+.twr-muted { color: var(--text-2); }
+.twr-small { font-size: 12.5px; }
+.twr-empty { color: var(--text-2); font-size: 13px; margin: 4px 0; }
+.twr-links { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; }
+.twr-links a { text-decoration: underline; text-underline-offset: 2px; }
+
+/* Money waterfall: revenue → design cost → actual cost → variance → profit → margin */
+.twr-money { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 720px) { .twr-money { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.twr-money > li { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.twr-money__label { font-size: 12px; color: var(--text-2); }
+.twr-money__value { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.twr-money__note { font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
+.twr-money .is-bad .twr-money__value { color: var(--color-amber-700, var(--color-amber-600)); }
+.twr-money .is-good .twr-money__value { color: var(--color-emer-700, var(--color-emer-600)); }
+
+/* Compact tables inside panels fold into cards on a phone. */
+.twr-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.twr-table th { text-align: left; font-size: 11.5px; font-weight: 700; color: var(--text-2); text-transform: uppercase; letter-spacing: .03em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.twr-table td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.twr-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 719px) {
+  .twr-table thead { display: none; }
+  .twr-table tr { display: block; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin: 0 0 8px; }
+  .twr-table td { display: flex; justify-content: space-between; gap: 10px; border: 0; padding: 3px 0; text-align: right; }
+  .twr-table td::before { content: attr(data-label); color: var(--text-2); text-align: left; font-weight: 500; }
+  .twr-table td.num { text-align: right; }
+}
+
+/* Detailed steps (read-only) */
+.twr-steps { list-style: none; margin: 0; padding: 0; }
+.twr-steps > li { display: grid; grid-template-columns: 70px minmax(0, 1fr) auto; gap: 2px 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.twr-steps > li.is-current { box-shadow: inset 3px 0 0 var(--color-amber-500); padding-left: 6px; }
+.twr-steps__summary { grid-column: 2 / 4; color: var(--text-2); font-size: 12.5px; }
+.twr-history { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 13px; }
+
+/* Desks (Design, Production handovers): tabs with counts, then rows. */
+.twr-tabs { display: flex; gap: 6px; overflow-x: auto; padding: 0 0 4px; margin: 0 0 12px; scrollbar-width: thin; }
+.twr-tab { flex: none; border: 1px solid var(--line); background: var(--surface); color: inherit; border-radius: 999px; padding: 6px 12px; font-size: 13px; min-height: 36px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.twr-tab b { font-variant-numeric: tabular-nums; font-weight: 700; background: var(--surface-2); border-radius: 999px; padding: 0 7px; font-size: 12px; }
+.twr-tab.is-on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+.twr-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.twr-cards { display: grid; gap: 10px; }
+.twr-card { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 12px 14px; display: grid; gap: 8px; }
+.twr-card__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.twr-card__title { font-weight: 700; font-size: 15px; }
+.twr-card__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.twr-card__actions .btn { min-height: 38px; }
+
+/* Design job: the steps as a vertical list of sections */
+.twr-flow { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.twr-flow > li { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 12.5px; background: var(--surface); }
+.twr-flow > li.is-DONE { border-color: var(--color-emer-600); }
+.twr-flow > li.is-current { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+.twr-section { scroll-margin-top: 80px; }

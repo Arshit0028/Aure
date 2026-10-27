@@ -1,0 +1,296 @@
+import express, { Router } from 'express';
+import mongoose from 'mongoose';
+import { authenticate } from '../../middleware/auth.js';
+import { guard } from '../../middleware/authz.js';
+import { TECHNICAL_CHECKLIST, COMMERCIAL_CHECKLIST } from '../../services/o2c/stages.js';
+import life from '../../services/o2c/lifecycle.js';
+import costing from '../../services/o2c/costing.js';
+import { amendOrder } from '../../services/o2c/amend.js';
+import quality from '../../services/o2c/quality.js';
+import logistics from '../../services/o2c/logistics.js';
+import finance from '../../services/o2c/finance.js';
+import { tracker } from '../../services/o2c/tracker.js';
+import { controlTower } from '../../services/o2c/journey.js';
+import { designQueue, designStepOf, productionInbox } from '../../services/o2c/queues.js';
+import { SHOPFLOORS } from '../../services/shopfloors.js';
+import { badRequest, notFound } from '../../utils/errors.js';
+
+/**
+ * Each department's own work on a sales order — mounted under that department's path. The O2C
+ * control tower (/api/o2c) only reads; every change to an order is made here, by its desk, and the
+ * tower picks it up from the same records.
+ *
+ *   Sales       /api/sales/order-flow/:id/…      commercial review, clarifications, design handover,
+ *                                                 amendment, closure                    O2C-106 … 110, 307, 707
+ *   Design      /api/design/orders                the design desk (queue by step)
+ *               /api/design/orders/:id            the design job: handover, review, BOM, drawings, cost
+ *               /api/design/orders/:id/…          acknowledge, technical review, clarification, costing,
+ *                                                 freeze, reopen, handover to Production O2C-110 … 309
+ *               /api/design/orders/:id/costing/decision   management (approvals.approve)     O2C-304
+ *   Production  /api/production/handovers         orders handed over, by shop floor
+ *               /api/production/floor/work-orders  the shop-floor queue: handed-over work orders by floor
+ *               /api/production/handovers/:id/acknowledge · PUT /:id/plan                     O2C-309, 401
+ *   Quality     /api/quality/stage-queue · /stage-inspections · /rework…                      O2C-502 … 504
+ *   Dispatch    /api/dispatch/shipments/:sid/packing | clearance | gate-out · /gate/shipments O2C-505 … 604
+ *   Accounts    /api/accounts/receivables…        payment follow-up and reminders           O2C-703 … 705
+ *
+ * The rules themselves (gates, locks, audit, notifications) live in services/o2c and are the same
+ * whichever screen calls them.
+ */
+
+const json = express.json({ limit: '256kb' });
+const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+const send = (res, data, meta = null) => res.json({ data, meta, error: null });
+const id = (req) => { if (!mongoose.isValidObjectId(req.params.id)) throw notFound('Sales order not found.'); return req.params.id; };
+const can = (req) => (p) => Boolean(req.user?.permissionSet?.has(p));
+const thenTracker = (fn) => run(async (req, res) => { await fn(req); send(res, await tracker(id(req))); });
+/** What this person may see of the order's money (profit and the design cost). */
+export const seeOf = (req) => {
+  const has = can(req);
+  return {
+    profit: has('profit.read') || has('approvals.approve'),
+    /* As on costing requests: the costing desk (Design), management and finance — not Sales' costing.read. */
+    designCost: has('profit.read') || has('approvals.approve') || has('costing.update') || has('costing.approve') || has('design.update'),
+  };
+};
+
+/* ---------------------------------- Sales ---------------------------------- */
+
+export const salesFlow = Router();
+{
+  const r = salesFlow;
+  const read = guard('sales.read', { label: 'Sales order flow read' });
+  const sales = guard('sales.update', { label: 'Sales order step' });
+  const salesOrDesign = guard('sales.update', 'design.update', { label: 'Order clarification' });
+  const shortCloser = guard('sales.approve', { label: 'Short-close order' });
+  r.use(authenticate);
+  r.get('/checklists', read, run(async (req, res) => send(res, { commercialChecklist: COMMERCIAL_CHECKLIST, technicalChecklist: TECHNICAL_CHECKLIST })));
+  r.get('/:id', read, run(async (req, res) => send(res, await tracker(id(req)))));
+  r.post('/:id/commercial-review', sales, json, thenTracker((req) => life.commercialReview({ soId: id(req), checklist: req.body?.checklist, remarks: req.body?.remarks, actor: req.user })));
+  r.post('/:id/clarifications', salesOrDesign, json, thenTracker((req) => life.raiseClarification({ soId: id(req), type: req.body?.type, subject: req.body?.subject, question: req.body?.question, actor: req.user, can: can(req) })));
+  r.post('/:id/clarifications/:cid/send', sales, json, thenTracker((req) => life.sendClarification({ soId: id(req), clarificationId: req.params.cid, via: req.body?.via, note: req.body?.note, actor: req.user })));
+  r.post('/:id/clarifications/:cid/response', sales, json, thenTracker((req) => life.recordClarificationResponse({ soId: id(req), clarificationId: req.params.cid, response: req.body?.response, documentId: req.body?.documentId, actor: req.user })));
+  r.post('/:id/clarifications/:cid/close', salesOrDesign, json, thenTracker((req) => life.closeClarification({ soId: id(req), clarificationId: req.params.cid, note: req.body?.note, withdraw: req.body?.withdraw === true, actor: req.user, can: can(req) })));
+  r.post('/:id/design-handover', sales, json, thenTracker((req) => life.handOverToDesign({ soId: id(req), note: req.body?.note, actor: req.user })));
+  r.post('/:id/amend', sales, json, run(async (req, res) => {
+    if (!req.body || typeof req.body.changes !== 'object') throw badRequest('Send the changes to make: { changes: { lines:[{lineId, quantity, rate, discountPercent}], deliveryDate, paymentTerms, … }, reason }.');
+    await amendOrder({ soId: id(req), changes: req.body.changes, reason: req.body.reason, customerReference: req.body.customerReference, actor: req.user });
+    send(res, await tracker(id(req)));
+  }));
+  r.get('/:id/closure', read, run(async (req, res) => send(res, await finance.closureView(id(req)))));
+  r.post('/:id/close', sales, json, run(async (req, res) => { await finance.closeOrder({ soId: id(req), mode: 'CLOSE', reason: req.body?.note, actor: req.user, can: can(req) }); send(res, await tracker(id(req))); }));
+  r.post('/:id/short-close', shortCloser, json, run(async (req, res) => { await finance.closeOrder({ soId: id(req), mode: 'SHORT_CLOSE', reason: req.body?.reason, actor: req.user, can: can(req) }); send(res, await tracker(id(req))); }));
+}
+
+/* ---------------------------------- Design --------------------------------- */
+
+export const designFlow = Router();
+{
+  const r = designFlow;
+  /* design.read: Design, the costing desk, management, the floor reading drawings — not Sales' costing.read. */
+  const read = guard('design.read', { label: 'Design desk read' });
+  const design = guard('design.update', { label: 'Design step' });
+  const designApprover = guard('design.approve', 'approvals.approve', { label: 'Reopen engineering' });
+  /* Design does the costing: design.update brings costing.update (utils/permissions.js › IMPLIED). */
+  const costingDesk = guard('costing.update', { label: 'Costing submit' });
+  const management = guard('approvals.approve', { label: 'Management approval of the order cost' });
+  const designOrSales = guard('sales.update', 'design.update', { label: 'Order clarification' });
+  r.use(authenticate);
+  r.get('/', read, run(async (req, res) => {
+    const out = await designQueue({ tab: req.query.tab || undefined, search: req.query.search, limit: req.query.limit, see: seeOf(req) });
+    send(res, out.rows, { counts: out.counts, tabs: out.tabs, count: out.rows.length });
+  }));
+  r.get('/:id', read, run(async (req, res) => {
+    const t = await tracker(id(req));
+    const tower = await controlTower(id(req), { see: seeOf(req) });
+    send(res, {
+      order: tower.order, design: tower.design, documents: t.documents, lifecycle: t.lifecycle, enforced: t.enforced,
+      step: designStepOf(t, t.lifecycle), current: t.current, attention: t.attention,
+      stages: t.stages.filter((s) => { const n = Number(s.code.slice(4)); return n >= 110 && n <= 309; }),
+      technicalChecklist: TECHNICAL_CHECKLIST, sees: tower.sees,
+    });
+  }));
+  r.post('/:id/acknowledge', design, json, thenTracker((req) => life.acknowledgeDesignHandover({ soId: id(req), note: req.body?.note, actor: req.user })));
+  r.post('/:id/technical-review', design, json, thenTracker((req) => life.technicalReview({ soId: id(req), checklist: req.body?.checklist, remarks: req.body?.remarks, actor: req.user })));
+  r.post('/:id/clarifications', designOrSales, json, thenTracker((req) => life.raiseClarification({ soId: id(req), type: 'TECHNICAL', subject: req.body?.subject, question: req.body?.question, actor: req.user, can: can(req) })));
+  r.post('/:id/clarifications/:cid/close', designOrSales, json, thenTracker((req) => life.closeClarification({ soId: id(req), clarificationId: req.params.cid, note: req.body?.note, withdraw: req.body?.withdraw === true, actor: req.user, can: can(req) })));
+  r.get('/:id/costing', read, run(async (req, res) => send(res, await costing.preview(id(req)))));
+  r.post('/:id/costing/submit', costingDesk, json, run(async (req, res) => send(res, await costing.submit({ soId: id(req), note: req.body?.note, manualCosts: req.body?.manualCosts, actor: req.user }))));
+  r.post('/:id/costing/decision', management, json, run(async (req, res) => send(res, await costing.decide({ soId: id(req), decision: req.body?.decision, note: req.body?.note, nextStep: req.body?.nextStep, actor: req.user }))));
+  r.post('/:id/freeze', design, json, thenTracker((req) => life.freezeEngineering({ soId: id(req), note: req.body?.note, actor: req.user })));
+  r.post('/:id/reopen', designApprover, json, thenTracker((req) => life.reopenEngineering({ soId: id(req), reason: req.body?.reason, actor: req.user })));
+  r.post('/:id/production-handover', design, json, thenTracker((req) => life.handOverToProduction({ soId: id(req), note: req.body?.note, actor: req.user })));
+}
+
+/* -------------------------------- Production ------------------------------- */
+
+export const productionFlow = Router();
+{
+  const r = productionFlow;
+  const read = guard('production.read', { label: 'Production handovers read' });
+  const planner = guard('production.update', { label: 'Production planning' });
+  r.use(authenticate);
+  r.get('/', read, run(async (req, res) => {
+    const out = await productionInbox({ tab: req.query.tab || 'NEW', floor: req.query.floor || undefined, search: req.query.search, user: req.user });
+    send(res, out.rows, { counts: out.counts, tabs: out.tabs, floors: out.floors, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), count: out.rows.length });
+  }));
+  r.post('/:id/acknowledge', planner, json, thenTracker((req) => life.acknowledgeProductionHandover({ soId: id(req), note: req.body?.note, actor: req.user })));
+  r.put('/:id/plan', planner, json, thenTracker((req) => life.planProduction({ soId: id(req), workOrders: req.body?.workOrders, note: req.body?.note, actor: req.user })));
+}
+
+/**
+ * The shop-floor work-order queue (/api/production/floor/work-orders?floor=&status=open|done|all).
+ *
+ * Production sees a sales order's work orders once Design has handed the order over (O2C-309).
+ * Work orders already released or on the floor stay visible whatever the handover (they were
+ * there before the gate), and so do work orders for stock, orders confirmed before the workflow
+ * went live and every order when the release gate is switched off (Setup › Order workflow).
+ * Each person sees their own shop floors (Setup › Access); managers see every floor.
+ */
+export const productionFloor = Router();
+{
+  const r = productionFloor;
+  const read = guard('production.read', { label: 'Shop-floor queue read' });
+  r.use(authenticate);
+  r.get('/work-orders', read, run(async (req, res) => {
+    const { shopfloorOf, floorsFor, SHOPFLOOR_KEYS } = await import('../../services/shopfloors.js');
+    const { OrderLifecycle } = await import('../../models/orderLifecycle.js');
+    const { getPolicy } = await import('../../services/o2c/policy.js');
+    const mine = floorsFor(req.user);
+    const floor = req.query.floor && SHOPFLOOR_KEYS.includes(req.query.floor) ? req.query.floor : null;
+    if (floor && mine && !mine.includes(floor)) throw Object.assign(new Error('That shop floor is not one of yours — ask an administrator to add it on Setup › Access.'), { status: 403, statusCode: 403, expose: true, code: 'FORBIDDEN' });
+    const status = ['open', 'done', 'all'].includes(req.query.status) ? req.query.status : 'open';
+    const q = { status: status === 'open' ? { $nin: ['CANCELLED', 'COMPLETED', 'CLOSED'] } : status === 'done' ? { $in: ['COMPLETED', 'CLOSED'] } : { $ne: 'CANCELLED' } };
+    if (req.query.search) {
+      const rx = new RegExp(String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      q.$or = [{ number: rx }, { salesOrderNumber: rx }, { customerPoNumber: rx }];
+    }
+    const wos = await mongoose.model('WorkOrder').find(q)
+      .select('number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
+      .populate('item', 'sku name category specSheet').populate('customer', 'name').sort({ priority: -1, requiredBy: 1, createdAt: -1 }).limit(status === 'open' ? 600 : 300).lean();
+    const soIds = [...new Set(wos.map((w) => String(w.salesOrder || '')).filter(Boolean))];
+    const lcs = new Map((soIds.length ? await OrderLifecycle.find({ salesOrder: { $in: soIds } }).select('salesOrder enforced productionHandover').lean() : []).map((l) => [String(l.salesOrder), l]));
+    const policy = await getPolicy();
+    const ON_FLOOR = ['RELEASED', 'IN_PROGRESS', 'PARTIAL', 'COMPLETED', 'CLOSED'];
+    const BUILT_OR_BUILDING = ['IN_PRODUCTION', 'COMPLETED', 'INSPECTION', 'QC_PASSED', 'INVOICING', 'CLOSED'];
+    const handedOver = (w) => {
+      if (!w.salesOrder || !policy.managementApprovalBeforeRelease) return true;
+      if (ON_FLOOR.includes(w.status) || BUILT_OR_BUILDING.includes(w.productionStage)) return true;
+      const lc = lcs.get(String(w.salesOrder));
+      return !lc || !lc.enforced || Boolean(lc.productionHandover?.at);
+    };
+    const visible = [];
+    let waitingOnDesign = 0;
+    for (const w of wos) {
+      if (handedOver(w)) visible.push(w);
+      else if (!mine || mine.includes(shopfloorOf(w.item).key)) waitingOnDesign += 1;
+    }
+    const withFloor = visible.map((w) => ({ w, f: shopfloorOf(w.item) })).filter(({ f }) => !mine || mine.includes(f.key));
+    const counts = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, withFloor.filter(({ f }) => f.key === k).length]));
+    counts.ALL = withFloor.length;
+    const rows = withFloor.filter(({ f }) => !floor || f.key === floor).map(({ w, f }) => ({
+      _id: w._id, number: w.number, item: w.item ? { _id: w.item._id, sku: w.item.sku, name: w.item.name } : null, shopfloor: f.key, shopfloorLabel: f.label,
+      salesOrder: w.salesOrder || null, salesOrderNumber: w.salesOrderNumber || null, customer: w.customer?.name || null,
+      quantity: w.quantity, producedQty: w.producedQty || 0, scrapQty: w.scrapQty || 0, status: w.status, productionStage: w.productionStage, materialStatus: w.materialStatus,
+      priority: w.priority, plannedStart: w.plannedStart || null, plannedEnd: w.plannedEnd || null, requiredBy: w.requiredBy || null, actualStart: w.actualStart || null, sentToQualityAt: w.sentToInspectionAt || null,
+      handedOverAt: w.salesOrder ? lcs.get(String(w.salesOrder))?.productionHandover?.at || null : null,
+    }));
+    send(res, rows, { counts, floors: mine, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), waitingOnDesign, count: rows.length });
+  }));
+}
+
+/** A person kept to some shop floors cannot open another floor's work order by its address. */
+async function floorGuard(req, res, next) {
+  try {
+    const { floorsFor, shopfloorOf } = await import('../../services/shopfloors.js');
+    const mine = floorsFor(req.user);
+    if (!mine || !mongoose.isValidObjectId(req.params.id)) return next();
+    const wo = await mongoose.model('WorkOrder').findById(req.params.id).select('item').populate('item', 'category specSheet').lean();
+    if (!wo || mine.includes(shopfloorOf(wo.item).key)) return next();
+    return res.status(403).json({ data: null, meta: null, error: { code: 'FORBIDDEN', message: 'This work order is on another shop floor. Ask an administrator to add that floor to your access on Setup › Access.' } });
+  } catch (err) { return next(err); }
+}
+
+/* ---------------------------------- Quality -------------------------------- */
+
+export const qualityFlow = Router();
+{
+  const r = qualityFlow;
+  const qualityRead = guard('quality.read', 'production.read', { label: 'Stage inspection read' });
+  const qualityDesk = guard('quality.update', { label: 'Stage inspection' });
+  const qualityApprover = guard('quality.approve', { label: 'Rework disposition' });
+  const floor = guard('production.update', { label: 'Rework' });
+  const rid = (req) => { if (!mongoose.isValidObjectId(req.params.rid)) throw notFound('Rework order not found.'); return req.params.rid; };
+  /* Shares /api/quality (/api/dispatch) with the module router: authenticate per route, not for the whole prefix. */
+  r.get('/stage-queue', authenticate, qualityRead, run(async (req, res) => send(res, await quality.stageQueue({ limit: Math.min(Number(req.query.limit) || 100, 300) }))));
+  r.post('/stage-inspections', authenticate, qualityDesk, json, run(async (req, res) => {
+    const out = await quality.openStageInspection({ workOrderId: req.body?.workOrderId, operationSeq: req.body?.operationSeq, actor: req.user });
+    res.status(out.created ? 201 : 200);
+    send(res, { _id: out.inspection._id, number: out.inspection.number, created: out.created, alreadyPassed: Boolean(out.alreadyPassed) });
+  }));
+  r.get('/rework', authenticate, qualityRead, run(async (req, res) => {
+    const rows = await quality.reworkList({ status: req.query.status || 'OPEN', search: req.query.search, limit: req.query.limit });
+    send(res, rows, { count: rows.length });
+  }));
+  r.get('/rework/:rid', authenticate, qualityRead, run(async (req, res) => {
+    const rw = await mongoose.model('ReworkOrder').findById(rid(req)).populate('item', 'sku name').lean();
+    if (!rw) throw notFound('Rework order not found.');
+    send(res, rw);
+  }));
+  r.post('/rework/:rid/start', authenticate, floor, json, run(async (req, res) => send(res, await quality.startRework({ id: rid(req), actor: req.user }))));
+  r.post('/rework/:rid/complete', authenticate, floor, json, run(async (req, res) => send(res, await quality.completeRework({ id: rid(req), actionTaken: req.body?.actionTaken, rootCause: req.body?.rootCause, actor: req.user }))));
+  r.post('/rework/:rid/cancel', authenticate, qualityApprover, json, run(async (req, res) => send(res, await quality.cancelRework({ id: rid(req), reason: req.body?.reason, disposition: req.body?.disposition, actor: req.user }))));
+}
+
+/* --------------------------------- Dispatch -------------------------------- */
+
+export const dispatchFlow = Router();
+{
+  const r = dispatchFlow;
+  const dispatchRead = guard('dispatch.read', 'sales.read', 'gate.read', 'accounts.read', { label: 'Dispatch read' });
+  const dispatchDesk = guard('dispatch.update', { label: 'Dispatch step' });
+  const gateDesk = guard('gate.update', 'dispatch.update', { label: 'Gate-out' });
+  const sid = (req) => { if (!mongoose.isValidObjectId(req.params.sid)) throw notFound('Shipment not found.'); return req.params.sid; };
+  /* Shares /api/quality (/api/dispatch) with the module router: authenticate per route, not for the whole prefix. */
+  r.post('/shipments/:sid/packing', authenticate, dispatchDesk, json, run(async (req, res) => send(res, await logistics.recordPacking({ shipmentId: sid(req), packages: req.body?.packages, note: req.body?.note, actor: req.user }))));
+  r.get('/shipments/:sid/clearance', authenticate, dispatchRead, run(async (req, res) => send(res, await logistics.clearanceView(sid(req)))));
+  r.post('/shipments/:sid/clearance', authenticate, dispatchDesk, json, run(async (req, res) => send(res, await logistics.clearShipment({ shipmentId: sid(req), checks: req.body?.checks, note: req.body?.note, actor: req.user }))));
+  r.get('/gate/shipments', authenticate, guard('gate.read', 'dispatch.read', { label: 'Gate read' }), run(async (req, res) => {
+    const rows = await logistics.gateQueue({ limit: req.query.limit });
+    send(res, rows, { count: rows.length });
+  }));
+  r.post('/shipments/:sid/gate-out', authenticate, gateDesk, json, run(async (req, res) => send(res, await logistics.gateOut({ shipmentId: sid(req), vehicleNumber: req.body?.vehicleNumber, ewayBillNumber: req.body?.ewayBillNumber, ewayExemptReason: req.body?.ewayExemptReason, remarks: req.body?.remarks, actor: req.user }))));
+}
+
+/* --------------------------------- Accounts -------------------------------- */
+
+export const receivablesFlow = Router();
+{
+  const r = receivablesFlow;
+  const receivablesRead = guard('accounts.read', 'sales.read', { label: 'Receivables' });
+  const followUpDesk = guard('accounts.update', 'sales.update', { label: 'Payment follow-up' });
+  const reminderDesk = guard('accounts.update', { label: 'Payment reminder' });
+  const iid = (req) => { if (!mongoose.isValidObjectId(req.params.iid)) throw notFound('Invoice not found.'); return req.params.iid; };
+  r.use(authenticate);
+  r.get('/', receivablesRead, run(async (req, res) => {
+    const out = await finance.followUpQueue({ bucket: req.query.bucket, customer: req.query.customer, search: req.query.search, due: req.query.due, limit: req.query.limit });
+    send(res, out.rows, { count: out.rows.length, totals: out.totals, buckets: out.buckets, outstanding: out.outstanding, dueToday: out.dueToday });
+  }));
+  r.get('/invoices/:iid', receivablesRead, run(async (req, res) => send(res, await finance.invoiceFollowUps(iid(req)))));
+  r.post('/invoices/:iid/follow-ups', followUpDesk, json, run(async (req, res) => { res.status(201); send(res, await finance.recordFollowUp({ invoiceId: iid(req), body: req.body || {}, actor: req.user })); }));
+  r.post('/invoices/:iid/reminder', reminderDesk, json, run(async (req, res) => { res.status(201); send(res, await finance.sendReminder({ invoiceId: iid(req), body: req.body || {}, actor: req.user })); }));
+}
+
+/** Mount every department's order work at its own path (before the module routers). */
+export function installOrderFlow(app) {
+  app.use('/api/sales/order-flow', salesFlow);
+  app.use('/api/design/orders', designFlow);
+  app.use('/api/production/handovers', productionFlow);
+  app.use('/api/production/floor', productionFloor);
+  app.get('/api/production/work-orders/:id', authenticate, floorGuard);
+  app.use('/api/quality', qualityFlow);
+  app.use('/api/dispatch', dispatchFlow);
+  app.use('/api/accounts/receivables', receivablesFlow);
+}
+
+export default { installOrderFlow, salesFlow, designFlow, productionFlow, productionFloor, qualityFlow, dispatchFlow, receivablesFlow, seeOf };

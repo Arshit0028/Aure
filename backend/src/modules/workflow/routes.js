@@ -513,9 +513,34 @@ router.get(
       workOrder: req.query.workOrder,
       source: req.query.source,
       search: req.query.search || req.query.q,
+      assigned: req.query.assigned,
+      actor: req.user,
       limit: req.query.limit,
     });
     ok(res, rows, { count: rows.length });
+  }),
+);
+
+/** The purchase employees a requisition can be assigned to (in its plant). */
+router.get(
+  "/requisitions/buyers",
+  requirePermission("purchase.read", "inventory.read"),
+  asyncHandler(async (req, res) => {
+    let plant = null;
+    if (/^[a-f0-9]{24}$/i.test(String(req.query.requisition || ""))) plant = (await MaterialRequest.findById(req.query.requisition).select("plant").lean())?.plant || null;
+    ok(res, await pw.listBuyers({ plant }));
+  }),
+);
+
+/**
+ * Assign or reassign a requisition to a purchase employee: the purchase manager
+ * (purchase.approve) at any time, the store (inventory.create / update) until purchase has started.
+ */
+router.post(
+  "/requisitions/:id/assign",
+  requirePermission("purchase.approve", "inventory.create", "inventory.update", "admin.update"),
+  asyncHandler(async (req, res) => {
+    ok(res, await pw.assignRequisition({ id: req.params.id, userId: req.body?.userId, note: req.body?.note, actor: req.user }));
   }),
 );
 
@@ -575,6 +600,8 @@ router.post(
   asyncHandler(async (req, res) => {
     const out = await pw.submitRequisition({
       id: req.params.id,
+      assignTo: req.body?.assignTo,
+      note: req.body?.note,
       actor: req.user,
     });
     ok(res, out.requisition, { approvalRequired: out.approvalRequired });

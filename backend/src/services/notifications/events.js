@@ -49,20 +49,24 @@ export const EVENTS = {
 
   "MaterialRequest.submitted": {
     entityType: "MaterialRequest",
-    subject: (d) => `${d.number} — purchase requisition awaiting your approval`,
+    subject: (d) => (d.assignment?.to
+      ? `${d.number} — purchase requisition assigned to you for review`
+      : `${d.number} — purchase requisition awaiting your approval`),
     /* Everyone who can decide it: the purchase desk reviews with purchase.update when no approval
        policy applies (the decision route takes purchase.approve or purchase.update). Sending it to
        purchase.approve alone left the purchase team untold, so submitted PRs sat unanswered. */
-    recipients: (d, ctx) => ({
-      to: ["purchase.approve", "purchase.update"],
-      cc: [d.createdBy, ctx.actor?._id],
-      exclude: [],
-    }),
+    /* Assigned to a buyer: that buyer acts, the purchase manager is kept informed. Unassigned: the
+       whole desk (the manager assigns it). */
+    recipients: (d, ctx) => (d.assignment?.to
+      ? { to: [String(d.assignment.to?._id || d.assignment.to)], cc: ["purchase.approve", d.createdBy, ctx.actor?._id], exclude: [] }
+      : { to: ["purchase.approve", "purchase.update"], cc: [d.createdBy, ctx.actor?._id], exclude: [] }),
     attach: "MaterialRequest",
-    intro: (d) =>
-      `A purchase requisition has been sent for approval. Nothing can be ordered against it until it clears.`,
+    intro: (d) => (d.assignment?.to
+      ? `The store has sent a purchase requisition to ${d.assignment.toName || "a buyer"}. It is in My assigned requisitions; nothing can be ordered against it until it is reviewed.`
+      : `A purchase requisition has been sent for approval. Nothing can be ordered against it until it clears.`),
     facts: (d) => [
       line("Requisition", d.number),
+      line("Assigned to", d.assignment?.toName),
       line("Raised against", d.workOrderNumber),
       line("For sales order", d.salesOrder?.number),
       line("Lines", String(d.lines?.length || 0)),
@@ -76,6 +80,20 @@ export const EVENTS = {
     }),
   },
 
+  "MaterialRequest.assigned": {
+    entityType: "MaterialRequest",
+    subject: (d) => `${d.number} — purchase requisition assigned to you`,
+    recipients: (d) => ({ to: [String(d.assignment?.to?._id || d.assignment?.to || "")].filter(Boolean), cc: [d.createdBy] }),
+    attach: "MaterialRequest",
+    intro: (d) => `${d.assignment?.byName || "The store"} assigned this purchase requisition to you. It is in My assigned requisitions on the purchase desk.`,
+    facts: (d) => [
+      line("Requisition", d.number),
+      line("Raised against", d.workOrderNumber),
+      line("Estimated value", fmtMoneyPlain(d.estimatedValue)),
+      line("Needed by", fmtDatePlain(d.requiredBy)),
+      line("Note", d.assignment?.note),
+    ],
+  },
   "MaterialRequest.approved": {
     entityType: "MaterialRequest",
     subject: (d) => `${d.number} approved — ready to purchase`,

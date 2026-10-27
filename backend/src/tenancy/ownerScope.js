@@ -35,6 +35,16 @@ export const MODULES = {
   costing: 'Costing — costing requests',
 };
 export const LEVELS = ['OWN', 'TEAM', 'ALL'];
+/**
+ * Records a module's approver sees in full, whatever their visibility level: the purchase manager
+ * (purchase.approve) sees every requisition — assigned to anyone or to no one — to assign and
+ * oversee them. Everything else keeps the rule above.
+ */
+export const APPROVER_SEES_ALL = { MaterialRequest: 'purchase.approve' };
+const approverSeesAll = (name) => {
+  const key = APPROVER_SEES_ALL[name];
+  return Boolean(key && getStore()?.req?.user?.permissionSet?.has?.(key));
+};
 const RANK = { OWN: 0, TEAM: 1, ALL: 2 };
 const ALWAYS_ALL = () => String(process.env.VISIBILITY_ALL_ROLES || 'ADMIN,MANAGEMENT').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
 const QUERY_OPS = ['find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace', 'countDocuments', 'count', 'distinct', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'replaceOne'];
@@ -144,11 +154,13 @@ export function install(name, schema) {
 
   schema.pre(QUERY_OPS, { document: false, query: true }, async function ownerQuery() {
     if (this.getOptions?.().skipOwnerScope) return;
+    if (approverSeesAll(name)) return;
     const cond = await scopeFor(module);
     if (cond) { this.$accessScoped = true; this.and([cond]); }
   });
   schema.pre('aggregate', async function ownerAggregate() {
     if (this.options?.skipOwnerScope) return;
+    if (approverSeesAll(name)) return;
     const cond = await scopeFor(module);
     if (!cond) return;
     const first = this.pipeline()[0];

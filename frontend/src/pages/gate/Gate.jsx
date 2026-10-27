@@ -183,12 +183,12 @@ function GateShipments() {
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState(null);
-  const load = () => api.get("/o2c/gate/shipments").then((r) => setRows(unwrap(r) || [])).catch(() => setRows([]));
+  const load = () => api.get("/dispatch/gate/shipments").then((r) => setRows(unwrap(r) || [])).catch(() => setRows([]));
   useEffect(() => { load(); }, []);
   const out = async () => {
     setBusy(true);
     try {
-      await api.post(`/o2c/shipments/${form.id}/gate-out`, { vehicleNumber: form.vehicleNumber, ewayBillNumber: form.ewayBillNumber || undefined, ewayExemptReason: form.ewayExemptReason || undefined, remarks: form.remarks || undefined });
+      await api.post(`/dispatch/shipments/${form.id}/gate-out`, { vehicleNumber: form.vehicleNumber, ewayBillNumber: form.ewayBillNumber || undefined, ewayExemptReason: form.ewayExemptReason || undefined, remarks: form.remarks || undefined });
       toast.success(`${form.challan} out`); setForm(null); load();
     } catch (e) { toast.error(err(e)); } finally { setBusy(false); }
   };

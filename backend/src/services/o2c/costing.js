@@ -127,7 +127,7 @@ export async function submit({ soId, note, manualCosts, actor }) {
     await lc.save();
     await recordAudit({ action: 'SUBMIT', module: 'costing', entityType: 'SalesOrder', entityId: p.order._id, entityNumber: p.order.number, actor,
       message: `Costing round ${n} to management: value ${p.totals.orderValue}, cost ${p.totals.totalCost}, margin ${p.totals.marginPct ?? '—'}%${p.totals.belowMinimum ? ` (below the ${p.totals.minMarginPct}% minimum)` : ''}` });
-    await tell('approvals.approve', { order: p.order, title: `${p.order.number}: costing and margin for approval`, body: `Margin ${p.totals.marginPct ?? '—'}% on ${p.totals.orderValue}${p.totals.belowMinimum ? ` — below the ${p.totals.minMarginPct}% minimum` : ''}. Approve or send back (O2C-304).`, severity: p.totals.belowMinimum ? 'WARNING' : 'INFO' });
+    await tell('approvals.approve', { order: p.order, title: `${p.order.number}: costing and margin for approval`, body: `Margin ${p.totals.marginPct ?? '—'}% on ${p.totals.orderValue}${p.totals.belowMinimum ? ` — below the ${p.totals.minMarginPct}% minimum` : ''}. Approve or send back (O2C-304).`, severity: p.totals.belowMinimum ? 'WARNING' : 'INFO', link: `/design/orders/${p.order._id}` });
     return preview(soId);
   });
 }

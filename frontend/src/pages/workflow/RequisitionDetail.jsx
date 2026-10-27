@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { useProcurementDesk, actionDeskFor } from "./procurementDesk.js";
 import { useParams, Link, useNavigate, Navigate } from "react-router-dom";
-import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers } from "lucide-react";
+import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers, UserCheck } from "lucide-react";
+import AssignBuyer from "./AssignBuyer.jsx";
 import { useResource } from "../../api/hooks.js";
 import {
-  submitRequisition,
   decideRequisition,
   createRfq,
   createPurchaseOrder,
@@ -46,6 +46,8 @@ import ItemCell from "../../components/ItemCell.jsx";
  * fake enquiries to satisfy the software.
  */
 
+const isDraftOf = (mr) => ["DRAFT", "REJECTED"].includes(mr.status);
+
 export default function RequisitionDetail() {
   const { id } = useParams();
   const {
@@ -80,6 +82,8 @@ export default function RequisitionDetail() {
   const toast = useToast();
   const { can } = useAuth();
   const { desk, rfqBase, readOnly } = useProcurementDesk();
+  /* "submit" | "assign": the buyer picker (AssignBuyer). */
+  const [picking, setPicking] = useState(null);
 
   if (!mr) return <Skeleton height={340} />;
 
@@ -90,6 +94,12 @@ export default function RequisitionDetail() {
   /* Store submits its own PR; Purchase approves it and buys against it (RFQ / PO);
      Plant flow only looks. The server enforces the same split. */
   const maySubmit = desk === "store" && can("inventory.create", "inventory.update", "admin.update");
+  /* Assign / reassign the buyer: the purchase manager any time it is open; the store while it waits for purchase's review. */
+  const open = !["CANCELLED", "CLOSED", "COMPLETED"].includes(mr.status);
+  const mayAssign = open && !isDraftOf(mr) && (
+    (desk === "purchase" && can("purchase.approve", "admin.update")) ||
+    (desk === "store" && can("inventory.create", "inventory.update", "admin.update") && mr.status === "PENDING_APPROVAL" && (mr.procurementStatus || "NOT_STARTED") === "NOT_STARTED")
+  );
   /* The purchase desk accepts, returns or rejects the store's PR (server: purchase.approve | purchase.update). */
   const mayDecide = desk === "purchase" && can(
     "purchase.approve",
@@ -178,7 +188,8 @@ export default function RequisitionDetail() {
             ? `Against ${mr.workOrder.number}`
             : mr.source?.toLowerCase().replace(/_/g, " ")) +
           (mr.salesOrder?.number ? ` · for ${mr.salesOrder.number}` : "") +
-          (mr.requiredBy ? ` · needed ${fmtDate(mr.requiredBy)}` : "")
+          (mr.requiredBy ? ` · needed ${fmtDate(mr.requiredBy)}` : "") +
+          (mr.assignment?.toName ? ` · assigned to ${mr.assignment.toName}` : (isDraft ? "" : " · not yet assigned to a buyer"))
         }
         actions={
           <>
@@ -188,9 +199,14 @@ export default function RequisitionDetail() {
               <button
                 className="btn btn-signal"
                 disabled={busy}
-                onClick={() => run(() => submitRequisition(id))}
+                onClick={() => setPicking("submit")}
               >
-                <Send size={14} /> Send for approval
+                <Send size={14} /> Send to purchase
+              </button>
+            )}
+            {mayAssign && (
+              <button className="btn btn-ghost" disabled={busy} onClick={() => setPicking("assign")}>
+                <UserCheck size={14} /> {mr.assignment?.toName ? "Reassign" : "Assign to buyer"}
               </button>
             )}
             {mr.status === "PENDING_APPROVAL" && mayDecide && (
@@ -696,6 +712,7 @@ export default function RequisitionDetail() {
           />
         </Field>
       </Modal>
+      <AssignBuyer mr={mr} mode={picking || "assign"} open={Boolean(picking)} onClose={() => setPicking(null)} onDone={reload} />
     </>
   );
 }

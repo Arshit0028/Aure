@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useProcurementDesk } from "./procurementDesk.js";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Plus, Trash2, Send, RefreshCw } from "lucide-react";
+import { Plus, Trash2, Send, RefreshCw, UserCheck } from "lucide-react";
+import AssignBuyer from "./AssignBuyer.jsx";
 import { useResource } from "../../api/hooks.js";
 import { get, post } from "../../api/client.js";
 import ItemPicker from "../../components/ItemPicker.jsx";
@@ -55,6 +56,13 @@ const emptyLine = () => ({
   remarks: "",
 });
 
+/* Purchase desk: whose requisitions. A buyer starts on their own; the manager sees every one. */
+const ASSIGNED = [
+  { key: "me", label: "My assigned" },
+  { key: "", label: "All I can see" },
+  { key: "none", label: "Not assigned", manager: true },
+];
+
 export default function RequisitionList() {
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
@@ -72,9 +80,18 @@ export default function RequisitionList() {
     lines: [emptyLine()],
   });
   const [cancelling, setCancelling] = useState(null);
+  /* { mr, mode: "submit" | "assign" } — the buyer picker. */
+  const [picking, setPicking] = useState(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const { can } = useAuth();
+  /* Only the store raises, submits and cancels purchase requisitions. */
+  const { desk, prBase } = useProcurementDesk();
+  const manager = can("purchase.approve", "admin.update");
+  const [assigned, setAssigned] = useState(null);
+  /* A buyer opens on My assigned; the purchase manager and the store on everything they can see. */
+  const assignedNow = assigned ?? (desk === "purchase" && !manager ? "me" : "");
   const {
     data: rows,
     loading,
@@ -82,6 +99,7 @@ export default function RequisitionList() {
   } = useResource("/workflow/requisitions", {
     status: status || undefined,
     search: search || undefined,
+    assigned: desk === "purchase" ? assignedNow || undefined : undefined,
     limit: 100,
   }, { live: ["MaterialRequest", "PurchaseOrder"] });
   const { data: warehouses } = useResource(
@@ -92,10 +110,6 @@ export default function RequisitionList() {
 
   const navigate = useNavigate();
   const toast = useToast();
-  const { can } = useAuth();
-
-  /* Only the store raises, submits and cancels purchase requisitions. */
-  const { desk, prBase } = useProcurementDesk();
   const mayCreate = desk === "store" && can("inventory.create", "inventory.update", "admin.update");
   const mayCancel = desk === "store" && can("inventory.update", "inventory.cancel", "admin.update");
 
@@ -177,22 +191,6 @@ export default function RequisitionList() {
     }
   };
 
-  const submitOne = async (mr) => {
-    setBusy(true);
-    try {
-      await post(
-        `/workflow/requisitions/${mr._id}/submit`,
-        {},
-        { notify: `${mr.number} sent for approval` },
-      );
-      reload();
-    } catch (err) {
-      toast.error(err.message || "Could not submit");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const doCancel = async () => {
     setBusy(true);
     try {
@@ -244,6 +242,15 @@ export default function RequisitionList() {
         }
       />
 
+      {desk === "purchase" && (
+        <div className="tabs" style={{ marginBottom: 8 }} role="tablist" aria-label="Whose requisitions">
+          {ASSIGNED.filter((a) => !a.manager || manager).map((a) => (
+            <button key={a.key || "all"} role="tab" aria-selected={assignedNow === a.key} className={`tab${assignedNow === a.key ? " active" : ""}`} style={{ display: "inline-flex", alignItems: "center", gap: 4 }} onClick={() => setAssigned(a.key)}>
+              {a.key === "me" && <UserCheck size={13} aria-hidden="true" />}{a.label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="tabs" style={{ marginBottom: 14 }}>
         {FILTERS.map((f) => (
           <button
@@ -288,6 +295,7 @@ export default function RequisitionList() {
                     <th className="right">Estimated</th>
                     <th>Approval</th>
                     <th>Procurement</th>
+                    <th>Assigned to</th>
                     <th>Needed by</th>
                     <th className="right">Action</th>
                   </tr>
@@ -343,6 +351,14 @@ export default function RequisitionList() {
                             .replace(/_/g, " ")}
                         </span>
                       </td>
+                      <td>
+                        {mr.assignment?.toName ? <span>{mr.assignment.toName}</span> : <span className="muted">Not assigned</span>}
+                        {manager && desk === "purchase" && !["DRAFT", "REJECTED", "CANCELLED", "CLOSED", "COMPLETED"].includes(mr.status) && (
+                          <button className="btn btn-sm btn-ghost" style={{ marginLeft: 6 }} onClick={() => setPicking({ mr, mode: "assign" })} title={mr.assignment?.toName ? "Reassign" : "Assign"}>
+                            <UserCheck size={12} /> {mr.assignment?.toName ? "Reassign" : "Assign"}
+                          </button>
+                        )}
+                      </td>
                       <td>{fmtDate(mr.requiredBy)}</td>
                       <td className="right">
                         <div
@@ -354,7 +370,7 @@ export default function RequisitionList() {
                               <button
                                 className="btn btn-sm btn-signal"
                                 disabled={busy}
-                                onClick={() => submitOne(mr)}
+                                onClick={() => setPicking({ mr, mode: "submit" })}
                               >
                                 <Send size={12} /> Submit
                               </button>
@@ -389,6 +405,8 @@ export default function RequisitionList() {
           )}
         </Panel>
       )}
+
+      <AssignBuyer mr={picking?.mr} mode={picking?.mode} open={Boolean(picking)} onClose={() => setPicking(null)} onDone={reload} />
 
       {/* ------------------------------- Create ------------------------------- */}
       <Modal

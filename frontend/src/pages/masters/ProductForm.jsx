@@ -4,7 +4,7 @@ import { get, post, patch } from "../../api/client.js";
 import { useToast } from "../../context/ToastContext.jsx";
 
 /* Groups and products of the NEMR product list (suggestions; any value is accepted). */
-const NEMR_GROUPS = ["Transformer", "Compact Sub-Station", "MV (HT) Panel", "LV (LT) Panel", "Bus Duct"];
+const NEMR_GROUPS = ["Transformer", "Compact Sub-Station", "MV (HT) Panel", "LV (LT) Panel", "Bus Duct", "Medical Equipment"];
 const NEMR_PRODUCTS = {
   "Transformer": ["Power Transformer", "Distribution Transformer", "Inverter Duty Transformer", "Furnace Duty Transformer", "Servo Stabiliser"],
   "Compact Sub-Station": ["Compact Sub-Station", "Portable Sub-Station"],
@@ -211,7 +211,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
 
         <section className="form-row">
           {/* Group and product as in the NEMR product list — the Product Master's tabs and the quotation filters use them. */}
-          <Field label="Group" hint="Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel or Bus Duct.">
+          <Field label="Group" hint="Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel, Bus Duct or Medical Equipment.">
             <TextInput list="pm-groups" value={form.category} onChange={(e) => set({ category: e.target.value })} />
             <datalist id="pm-groups">{NEMR_GROUPS.map((g) => <option key={g} value={g} />)}</datalist>
           </Field>

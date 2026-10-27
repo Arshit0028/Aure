@@ -267,6 +267,7 @@ export const GROUPS = [
   { letter: 'C', name: 'MV (HT) Panel' },
   { letter: 'D', name: 'LV (LT) Panel' },
   { letter: 'E', name: 'Bus Duct' },
+  { letter: 'F', name: 'Medical Equipment' },
 ];
 const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 

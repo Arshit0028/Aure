@@ -57,8 +57,17 @@ export function pushHistory(lc, key, event, actor, note) {
   lc.history.push({ code: codeOf(key) || key, event, note: note ? txt(note, 500) : undefined, by: actor?._id, byName: nameOf(actor), at: new Date() });
 }
 
+/* Where a notice opens: the screen of the department that acts on it (the SO control tower only tracks). */
+const DESK_LINK = {
+  'design.update': (id) => `/design/orders/${id}`,
+  'costing.update': (id) => `/design/orders/${id}`,
+  'sales.update': (id) => `/sales/orders/${id}`,
+  'production.update': () => '/production/handovers',
+  'quality.update': () => '/quality/rework',
+};
+
 /** Best-effort in-app notice to everyone holding a permission (and the order owner). */
-export async function tell(permission, { title, body, order, severity = 'INFO', type = 'O2C', extra = [] }) {
+export async function tell(permission, { title, body, order, severity = 'INFO', type = 'O2C', extra = [], link }) {
   try {
     const { notify, usersWithPermission } = await import('../salesNotifications.js');
     const to = [...(permission ? await usersWithPermission(permission) : []), ...extra].filter(Boolean);
@@ -66,7 +75,7 @@ export async function tell(permission, { title, body, order, severity = 'INFO', 
     await notify({
       recipients: to, type, title, body, severity, module: 'sales',
       entityType: 'SalesOrder', entityId: order?._id, entityNumber: order?.number,
-      link: order?._id ? `/o2c/orders/${order._id}` : undefined,
+      link: link || (order?._id ? (DESK_LINK[permission]?.(order._id) || `/o2c/orders/${order._id}`) : undefined),
     });
   } catch { /* the tracker still shows the step as waiting */ }
 }
