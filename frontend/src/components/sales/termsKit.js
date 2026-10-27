@@ -22,14 +22,32 @@ export const DEVIATION = {
 
 export const statusOf = (t) => (t?.isActive === false ? "RETIRED" : t?.status || "DRAFT");
 
-/** The standard value of each variable, or the given one. */
+/** Values worked out from another variable — mirrors DERIVED in backend/services/quotationTerms.js. */
+export const DERIVED = {
+  balancePct: { from: "advancePct", label: "Balance % (100 − advance)", calc: (v) => Math.round((100 - Number(v.advancePct)) * 100) / 100 },
+};
+
+/** The values with the derived ones worked out again (a template's own variable of that name wins). */
+export function withDerived(template, values) {
+  const out = { ...values };
+  const own = new Set((template?.variables || []).map((v) => v.key));
+  for (const [k, d] of Object.entries(DERIVED)) {
+    if (own.has(k) || !own.has(d.from)) continue;
+    const from = out[d.from];
+    if (from === undefined || from === null || from === "" || Number.isNaN(Number(from))) delete out[k];
+    else out[k] = d.calc(out);
+  }
+  return out;
+}
+
+/** The standard value of each variable, or the given one, plus the derived values. */
 export function valuesOf(template, given = {}) {
   const out = {};
   for (const v of template?.variables || []) {
     const raw = given?.[v.key];
     out[v.key] = raw === undefined || raw === null || raw === "" ? v.default : raw;
   }
-  return out;
+  return withDerived(template, out);
 }
 
 export function fillTerms(text, values = {}) {

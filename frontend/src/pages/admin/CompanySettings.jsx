@@ -131,7 +131,7 @@ export default function CompanySettings() {
     const p = data.profile || {};
     setProfile({
       legalName: p.legalName || "", tradeName: p.tradeName || "", tagline: p.tagline || "",
-      gstin: p.gstin || "", pan: p.pan || "", cin: p.cin || "",
+      gstin: p.gstin || "", pan: p.pan || "", cin: p.cin || "", tan: p.tan || "",
       phone: p.phone || "", email: p.email || "", website: p.website || "",
       signatoryName: p.signatoryName || "", signatoryDesignation: p.signatoryDesignation || "",
       pdfAccentColor: p.pdfAccentColor || "",
@@ -226,6 +226,7 @@ export default function CompanySettings() {
               </Field>
               <Field label="PAN"><input readOnly={ro} value={profile.pan} maxLength={10} onChange={(e) => setP({ pan: e.target.value.toUpperCase() })} /></Field>
               <Field label="CIN"><input readOnly={ro} value={profile.cin} onChange={(e) => setP({ cin: e.target.value.toUpperCase() })} /></Field>
+              <Field label="TAN"><input readOnly={ro} value={profile.tan} maxLength={10} onChange={(e) => setP({ tan: e.target.value.toUpperCase() })} /></Field>
             </div>
             <div className="dc-grid dc-grid--wide">
               <Field label="Address line 1"><input readOnly={ro} value={profile.address.line1} onChange={(e) => setA({ line1: e.target.value })} /></Field>

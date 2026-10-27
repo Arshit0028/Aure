@@ -32,7 +32,7 @@ const profileModel = () => {
 /** Fields the settings screen may write on the profile. Anything else is ignored. */
 const PROFILE_FIELDS = [
   'legalName', 'tradeName', 'tagline',
-  'gstin', 'pan', 'cin', 'phone', 'email', 'website',
+  'gstin', 'pan', 'cin', 'tan', 'phone', 'email', 'website',
   'signatoryName', 'signatoryDesignation', 'pdfAccentColor',
 ];
 const ADDRESS_FIELDS = ['line1', 'line2', 'city', 'state', 'stateCode', 'pincode', 'country'];
@@ -251,6 +251,7 @@ export async function loadCompanyLetterhead() {
       gstin: p.gstin,
       pan: p.pan,
       cin: p.cin,
+      tan: p.tan,
       phone: p.phone,
       email: p.email,
       website: p.website,

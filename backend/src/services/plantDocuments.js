@@ -98,7 +98,7 @@ export async function getProfile(plantId) {
   };
 }
 
-const EDITABLE = ['legalName', 'tradeName', 'tagline', 'gstin', 'pan', 'cin', 'phone', 'email', 'website',
+const EDITABLE = ['legalName', 'tradeName', 'tagline', 'gstin', 'pan', 'cin', 'tan', 'phone', 'email', 'website',
   'signatoryName', 'signatoryDesignation', 'address', 'bankAccounts', 'presentation', 'invoice', 'titles', 'isActive'];
 
 export async function saveProfile(plantId, body = {}, actor) {
@@ -165,7 +165,7 @@ export async function initialiseFromCompany(plantId, actor) {
   await PlantDocumentProfile.create({
     plant: id,
     legalName: c?.legalName, tradeName: c?.tradeName, tagline: c?.tagline,
-    address: c?.address || {}, gstin: c?.gstin, pan: c?.pan, cin: c?.cin,
+    address: c?.address || {}, gstin: c?.gstin, pan: c?.pan, cin: c?.cin, tan: c?.tan,
     phone: c?.phone, email: c?.email, website: c?.website,
     signatoryName: c?.signatoryName, signatoryDesignation: c?.signatoryDesignation,
     bankAccounts: (c?.bankAccounts || []).map(({ label, accountName, bankName, branch, accountNumber, ifsc, swift, isDefault }) =>
@@ -269,7 +269,7 @@ function shape(profile, assets, plant) {
     profileVersion: p.version,
     company: {
       legalName: p.legalName, tradeName: p.tradeName, tagline: p.tagline,
-      address: p.address || {}, gstin: p.gstin, pan: p.pan, cin: p.cin,
+      address: p.address || {}, gstin: p.gstin, pan: p.pan, cin: p.cin, tan: p.tan,
       phone: p.phone, email: p.email, website: p.website,
       signatoryName: p.signatoryName, signatoryDesignation: p.signatoryDesignation,
       bank: (p.bankAccounts || []).find((b) => b.isDefault) || (p.bankAccounts || [])[0] || null,

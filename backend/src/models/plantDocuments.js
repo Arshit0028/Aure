@@ -130,6 +130,8 @@ const plantDocumentProfileSchema = new Schema(
     gstin: { type: String, trim: true, uppercase: true, match: /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/ },
     pan: { type: String, trim: true, uppercase: true, match: /^[A-Z]{5}[0-9]{4}[A-Z]$/ },
     cin: { type: String, trim: true, uppercase: true, maxlength: 21 },
+    /* Tax deduction account number, printed where terms say {{plant.tan}} (e.g. the purchase-order clause). */
+    tan: { type: String, trim: true, uppercase: true, match: [/^[A-Z]{4}[0-9]{5}[A-Z]$/, 'TAN is 4 letters, 5 digits and a letter, e.g. PTLN13386C.'] },
     phone: { type: String, trim: true, maxlength: 40 },
     email: { type: String, trim: true, lowercase: true, maxlength: 120 },
     website: { type: String, trim: true, maxlength: 120 },
