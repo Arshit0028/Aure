@@ -24,6 +24,7 @@ import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PoReceiptPosition, PoInvoiceMatching } from "../components/ProcurementPanels.jsx";
+import { PoAmendmentPanel } from "../components/purchase/PoAmendments.jsx";
 import ItemCell from "../components/ItemCell.jsx";
 
 export default function PurchaseOrderDetail() {
@@ -152,7 +153,7 @@ export default function PurchaseOrderDetail() {
       )}
       <PageHeader
         eyebrow="Purchase order"
-        title={po.number}
+        title={po.revision ? `${po.number} · A${po.revision}` : po.number}
         subtitle={`${po.supplier?.name || ""} · expected ${fmtDate(po.expectedDate)}`}
         actions={
           <>
@@ -279,6 +280,8 @@ export default function PurchaseOrderDetail() {
           <PoReceiptPosition poId={id} onChanged={reload} />
           {/* Supplier invoice matched against this PO and its posted GRNs. */}
           <PoInvoiceMatching poId={id} onChanged={reload} />
+          {/* Amendments after approval: the original, every revision and its money difference, linked GRNs, bills and payments. */}
+          {["APPROVED", "PARTIAL", "COMPLETED", "CLOSED"].includes(po.status) && <div id="amendments"><PoAmendmentPanel key={po.revision || 0} poId={id} onChanged={reload} /></div>}
 
           <Panel title="Attachments">
             <FileUpload

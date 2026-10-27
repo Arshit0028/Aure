@@ -12,7 +12,7 @@ import { submitDocument, decideDocument } from "./documentFlow.js";
 import { recordAudit } from "./audit.js";
 import { withTransaction } from "../config/db.js";
 import { computeTotals, round2 } from "../utils/totals.js";
-import { badRequest, conflict, notFound } from "../utils/errors.js";
+import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 /* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
 import { announceAsync as notifyAsync } from "./notificationCentre.js";
 
@@ -412,28 +412,19 @@ export async function submitRequisition({ id, actor, assignTo, note }) {
   if (buyer) applyAssignment(doc, buyer, actor, note);
   await doc.save();
 
-  // Banded approval policies match on value, so the estimate has to be on the
-  // document before it is submitted — not after.
-  const out = await submitDocument({
-    doc,
-    module: "purchase",
-    entityType: "MaterialRequest",
-    amountField: "estimatedValue",
-    user: actor,
-  });
-
   /*
-   * With no approval policy the engine approves at once. A purchase requisition
-   * is still Purchase's to review — accept, reject or return to the store — so
-   * it waits on the purchase desk instead of approving itself.
+   * A purchase requisition is reviewed by the purchase desk — the assigned buyer or the
+   * purchase team accepts, returns or rejects it — and is never put through an approval chain.
+   * An approval rule for requisitions (e.g. a management "critical approval") used to be applied
+   * here and held routine PRs until management signed them off; Purchase is the desk that
+   * decides them (Setup › Approval configuration says so).
    */
-  if (!out.required) {
-    await MaterialRequest.updateOne({ _id: doc._id }, {
-      $set: { status: "PENDING_APPROVAL", "approval.status": "PENDING", review: { desk: "PURCHASE", state: "PENDING", at: new Date() } },
-      $unset: { "approval.approvedBy": 1, "approval.approvedAt": 1 },
-    });
-    out.doc.status = "PENDING_APPROVAL";
-  }
+  const now = new Date();
+  const res = await MaterialRequest.updateOne({ _id: doc._id, status: { $in: ["DRAFT", "REJECTED"] } }, {
+    $set: { status: "PENDING_APPROVAL", approval: { status: "PENDING" }, review: { desk: "PURCHASE", state: "PENDING", at: now }, updatedBy: actor?._id },
+  });
+  if (res.modifiedCount !== 1) throw conflict(`${doc.number} was sent a moment ago — reload.`);
+  const out = { required: false, doc: await MaterialRequest.findById(doc._id) };
 
   await recordAudit({
     action: "SUBMIT",
@@ -442,9 +433,7 @@ export async function submitRequisition({ id, actor, assignTo, note }) {
     entityId: doc._id,
     entityNumber: doc.number,
     actor,
-    message: out.required
-      ? "Sent to purchase for approval"
-      : "Sent to the purchase desk for review",
+    message: `Sent to the purchase desk for review${doc.assignment?.toName ? ` — assigned to ${doc.assignment.toName}` : ""}`,
   });
 
   /* Fired after the audit write, not before: the mail says "this happened", and
@@ -455,10 +444,14 @@ export async function submitRequisition({ id, actor, assignTo, note }) {
 }
 
 /**
- * Purchase's decision on a requisition: ACCEPT (approve), REJECT (reason), or
- * RETURN to the store for changes (reason). With an approval policy the engine
- * decides (APPROVE / REJECT / REQUEST_CHANGES); without one the purchase desk
- * review is decided here directly.
+ * Purchase's decision on a requisition: ACCEPT, REJECT (reason) or RETURN to the store for
+ * changes (reason). Decided on the purchase desk by the purchase team (purchase.update /
+ * purchase.approve) or by the buyer it is assigned to — never by an approval chain, and never by
+ * the person who raised it.
+ *
+ * A requisition sent before requisitions left the approval engine may still have an open
+ * approval request (a "critical approval" by management, say). Purchase decides it here all the
+ * same, and that request is closed with a note, so it leaves the approvers' queues.
  */
 export async function decideRequisition({ id, action, comment, actor }) {
   const doc = await MaterialRequest.findById(id);
@@ -468,57 +461,41 @@ export async function decideRequisition({ id, action, comment, actor }) {
   if (!act) throw badRequest("Decide with ACCEPT, REJECT or RETURN.");
   if (act !== "APPROVE" && String(comment || "").trim().length < 5) throw badRequest(act === "REJECT" ? "Give the reason for rejecting (at least 5 characters)." : "Say what the store has to change (at least 5 characters).");
   if (String(doc.createdBy) === String(actor?._id) && !actor?.permissionSet?.has?.("admin.update")) throw conflict("You raised this requisition — someone else on the purchase desk reviews it.");
+  const perms = actor?.permissionSet;
+  const team = Boolean(perms?.has?.("purchase.approve") || perms?.has?.("purchase.update") || perms?.has?.("admin.update"));
+  const assignee = Boolean(doc.assignment?.to) && String(doc.assignment.to) === String(actor?._id);
+  if (!team && !assignee) throw forbidden(`${doc.number} is reviewed by the purchase team${doc.assignment?.toName ? ` or ${doc.assignment.toName}, the buyer it is assigned to` : ""}.`);
+  if (doc.status !== "PENDING_APPROVAL") throw conflict(`${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")} — there is nothing to decide.`);
 
-  if (!doc.approval?.requestId) {
-    if (doc.status !== "PENDING_APPROVAL") throw conflict(`${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")} — there is nothing to decide.`);
-    const next = act === "APPROVE" ? "APPROVED" : act === "REJECT" ? "REJECTED" : "DRAFT";
-    const now = new Date();
-    const res = await MaterialRequest.updateOne({ _id: doc._id, status: "PENDING_APPROVAL" }, { $set: {
-      status: next,
-      "approval.status": act === "APPROVE" ? "APPROVED" : act === "REJECT" ? "REJECTED" : "CHANGES_REQUESTED",
-      ...(act === "APPROVE" ? { "approval.approvedBy": actor?._id, "approval.approvedAt": now } : {}),
-      ...(act === "REJECT" ? { "approval.rejectedBy": actor?._id, "approval.rejectedAt": now } : {}),
-      review: { desk: "PURCHASE", state: a === "RETURN" || act === "REQUEST_CHANGES" ? "RETURNED" : act === "APPROVE" ? "ACCEPTED" : "REJECTED", by: actor?._id, byName: actor?.name, at: now, comment: String(comment || "").trim().slice(0, 500) },
-    } });
-    if (res.modifiedCount !== 1) throw conflict(`${doc.number} was decided by someone else a moment ago — reload.`);
-    await recordAudit({ action: act === "APPROVE" ? "APPROVE" : act === "REJECT" ? "REJECT" : "RETURN", module: "purchase", entityType: "MaterialRequest", entityId: doc._id, entityNumber: doc.number, actor,
-      message: act === "APPROVE" ? `Accepted by purchase${comment ? ` — ${comment}` : ""}` : act === "REJECT" ? `Rejected by purchase — ${comment}` : `Returned to the store — ${comment}` });
-    const view = await getRequisition(doc._id);
-    notifyAsync(act === "APPROVE" ? "MaterialRequest.approved" : act === "REJECT" ? "MaterialRequest.rejected" : "MaterialRequest.returned", view, { actor, comment, moduleLabel: "Purchase" });
-    return { requisition: view, approvalStatus: next };
+  const now = new Date();
+  const res = await MaterialRequest.updateOne({ _id: doc._id, status: "PENDING_APPROVAL" }, { $set: {
+    status: act === "APPROVE" ? "APPROVED" : act === "REJECT" ? "REJECTED" : "DRAFT",
+    "approval.status": act === "APPROVE" ? "APPROVED" : act === "REJECT" ? "REJECTED" : "CHANGES_REQUESTED",
+    ...(act === "APPROVE" ? { "approval.approvedBy": actor?._id, "approval.approvedAt": now } : {}),
+    ...(act === "REJECT" ? { "approval.rejectedBy": actor?._id, "approval.rejectedAt": now } : {}),
+    review: { desk: "PURCHASE", state: act === "REQUEST_CHANGES" ? "RETURNED" : act === "APPROVE" ? "ACCEPTED" : "REJECTED", by: actor?._id, byName: actor?.name, at: now, comment: String(comment || "").trim().slice(0, 500) },
+  } });
+  if (res.modifiedCount !== 1) throw conflict(`${doc.number} was decided by someone else a moment ago — reload.`);
+
+  /* An approval request left open from before: closed, with the reason, so no approver acts on it. */
+  if (doc.approval?.requestId) {
+    const { ApprovalRequest } = await import("../models/index.js");
+    const closed = await ApprovalRequest.updateOne({ _id: doc.approval.requestId, status: "PENDING" }, {
+      $set: { status: "CANCELLED", closedAt: now },
+      $push: { history: { action: "CANCEL", by: actor?._id, byName: actor?.name, at: now, comment: `Purchase requisitions are reviewed by the purchase desk — ${a === "ACCEPT" || a === "APPROVE" ? "accepted" : a === "REJECT" ? "rejected" : "returned"} by ${actor?.name || "purchase"}` } },
+    });
+    if (closed.modifiedCount) {
+      await recordAudit({ action: "CANCEL", module: "purchase", entityType: "MaterialRequest", entityId: doc._id, entityNumber: doc.number, actor,
+        message: "Open approval request closed — purchase requisitions are reviewed by the purchase desk, not an approval chain" });
+    }
   }
 
-  action = act;
-  const out = await decideDocument({
-    doc,
-    module: "purchase",
-    entityType: "MaterialRequest",
-    action,
-    comment,
-    user: actor,
-  });
-
-  await recordAudit({
-    action: String(action).toUpperCase(),
-    module: "purchase",
-    entityType: "MaterialRequest",
-    entityId: doc._id,
-    entityNumber: doc.number,
-    actor,
-    message: comment,
-  });
-
-  if (out.doc.status === "APPROVED" || out.doc.status === "REJECTED" || (out.doc.status === "DRAFT" && action === "REQUEST_CHANGES")) {
-    notifyAsync(
-      out.doc.status === "APPROVED"
-        ? "MaterialRequest.approved"
-        : out.doc.status === "DRAFT" ? "MaterialRequest.returned" : "MaterialRequest.rejected",
-      await getRequisition(doc._id),
-      { actor, comment, moduleLabel: "Purchase" },
-    );
-  }
-
-  return { requisition: out.doc, approvalStatus: out.request.status };
+  const word = act === "APPROVE" ? "Accepted" : act === "REJECT" ? "Rejected" : "Returned to the store";
+  await recordAudit({ action: act === "APPROVE" ? "APPROVE" : act === "REJECT" ? "REJECT" : "RETURN", module: "purchase", entityType: "MaterialRequest", entityId: doc._id, entityNumber: doc.number, actor,
+    message: `${word} by ${team ? "purchase" : "the assigned buyer"}${comment ? ` — ${String(comment).trim().slice(0, 300)}` : ""}` });
+  const view = await getRequisition(doc._id);
+  notifyAsync(act === "APPROVE" ? "MaterialRequest.approved" : act === "REJECT" ? "MaterialRequest.rejected" : "MaterialRequest.returned", view, { actor, comment, moduleLabel: "Purchase" });
+  return { requisition: view, approvalStatus: act === "APPROVE" ? "APPROVED" : act === "REJECT" ? "REJECTED" : "DRAFT" };
 }
 
 /* -------------------------------------------------------------------------- *

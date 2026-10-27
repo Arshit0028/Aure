@@ -11,6 +11,7 @@ import maintenanceRoutes from "./maintenance/routes.js";
 import dispatchRoutes from "./dispatch/routes.js";
 import accountsRoutes from "./accounts/routes.js";
 import approvalsRoutes from "./approvals/routes.js";
+import approvalConfigRoutes from "./approvalConfig/routes.js";
 import filesRoutes from "./files/routes.js";
 import aiRoutes from "./ai/routes.js";
 import profileRoutes from "./profile/routes.js";
@@ -41,6 +42,7 @@ apiRouter.use("/maintenance", maintenanceRoutes);
 apiRouter.use("/dispatch", dispatchRoutes);
 apiRouter.use("/accounts", accountsRoutes);
 apiRouter.use("/approvals", approvalsRoutes);
+apiRouter.use("/approval-config", approvalConfigRoutes);
 apiRouter.use("/files", filesRoutes);
 apiRouter.use("/ai", aiRoutes);
 /* My profile: the signed-in person's own login, photo, leave (no permission needed). */

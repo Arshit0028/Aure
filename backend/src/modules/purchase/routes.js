@@ -58,13 +58,10 @@ router.use('/material-requests', crudRouter({
   beforeUpdate: async (doc, body) => { await draftsOnly('Requisition')(doc); if (body.lines) await assertItemMasterLines(body.lines); mrValue(body); },
   extend: (r) => {
     r.post('/:id/submit', requirePermission('inventory.create', 'inventory.update'), asyncHandler(async (req, res) => {
-      const doc = await MaterialRequest.findById(req.params.id);
-      if (!doc) throw notFound('Material request not found');
-      /* A requisition has no grandTotal; its value is estimatedValue. Reading grandTotal made every
-         value-banded approval policy see ₹0 and route by the lowest band. */
-      if (!(doc.estimatedValue > 0)) { mrValue(doc); }
-      const out = await submitDocument({ doc, module: 'purchase', entityType: 'MaterialRequest', amountField: 'estimatedValue', user: req.user });
-      ok(res, out.doc, { approvalRequired: out.required });
+      /* The same path as the workflow screen: the purchase desk reviews it — no approval chain. */
+      const { submitRequisition } = await import('../../services/procurementWorkflow.js');
+      const out = await submitRequisition({ id: req.params.id, assignTo: req.body?.assignTo, note: req.body?.note, actor: req.user });
+      ok(res, out.requisition, { approvalRequired: false });
     }));
   }
 }));

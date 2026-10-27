@@ -279,6 +279,12 @@ export const NAV = [
         perm: "accounts.read",
       },
       {
+        to: "/accounts/po-amendments",
+        label: "PO amendments",
+        icon: Receipt,
+        perm: "accounts.read",
+      },
+      {
         to: "/purchase/bills",
         label: "Vendor bills",
         icon: Receipt,
@@ -321,8 +327,8 @@ export const NAV = [
         perm: "admin.read",
       },
       {
-        to: "/admin/approval-policies",
-        label: "Approval policies",
+        to: "/admin/approval-config",
+        label: "Approval configuration",
         icon: CheckSquare,
         perm: "admin.read",
       },

@@ -18,3 +18,4 @@ export * from "./gateEntry.js";
 export * from "./storeRequisition.js";
 export * from "./orderLifecycle.js";
 export * from "./receivables.js";
+export * from "./poAmendment.js";

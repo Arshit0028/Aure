@@ -2862,3 +2862,171 @@ A row opens the record itself (sales order, PO, GRN, work order, inspection, shi
 **Noticed, not changed:**
 - The template prints validity as "7 days" (a number), where your text has "07 days".
 - The plant screen's quotation narrative (greeting, about, capabilities) is not in the server's list of editable plant fields, so it is not saved. This predates this round; say if you want it fixed.
+
+## 47. Approvals, PR processing and PO amendments with Finance visibility (requested)
+
+**Asked for:**
+1. Assign specific approvers to document types, and show approvers only what is assigned to them.
+2. Routine purchase requisitions without "Critical Approval" — Purchase or the assigned buyer accepts them.
+3. Only explicitly authorised Management users amend POs after receipt: with a reason, validated, as a new revision, keeping the original.
+4. Finance sees the complete amendment history with the money differences and the linked GRNs, bills, payments and journals, and cannot amend unless separately authorised.
+5. Everything audited and notified.
+6. Tested against misuse and against damage to posted records.
+
+**What was there before:**
+- Approval rules existed (ApprovalPolicy), but they were edited on a raw admin grid.
+- **Every user held `approvals.read`, so the approvals list, a single request and the "Approvals waiting" dashboard list showed the whole company's queue to anyone.** "Needs your approval" went to everyone with the module's approve permission, not to the step's approver.
+- A purchase requisition went through any approval rule configured for it (in production, a "Critical approval" rule). It then waited for Management, whom the purchase desk could not overrule.
+- Purchase orders could not be amended after approval at all.
+- Returned PRs were never in the audit log: the log refused the action name RETURN, silently.
+
+### 1. Setup › Approval configuration (`/admin/approval-config`)
+- **One card per document type:**
+  - Purchase order, vendor bill, journal entry, expense, quotation, sales order, work order release, BOM, BOM download, design revision, store requisition, MRO issue, gate pass, shipment.
+  - Each card shows its value bands and the approver chain.
+- **Edit** (admin.update):
+  - Value bands (from / up to), each with up to 5 steps.
+  - A step is **a specific person**, **everyone in a role**, or **the head of a department**. Sales can also use **the requester's manager**.
+  - Each step has the hours allowed to decide.
+- **Checks on save:**
+  - A person must be active and able to approve that module (`<module>.approve` or `approvals.approve`).
+  - Bands may not overlap.
+  - Nobody may be on two steps.
+  - A reason is required, and the change is audited with before → after.
+- Rules taken off are switched off, not deleted. Sales rules keep their own fields (conditions, auto-approve), because only the approvers are written.
+- Changes apply to documents sent from now on. Requests already waiting keep their approvers.
+- **Approvers see only their own requests, enforced by the server:**
+  - `/approvals` (list), `/approvals/overdue` and the dashboard's approvals list show only requests where the user is named on a step (as the person, through the role, or as department head) or that they raised. An administrator (admin.approve) sees all.
+  - A single request opens for those people, or for someone who can read the document it belongs to, because the approval trail shows on the document's own page. Anyone else gets 404.
+  - Acting on a request was already limited to the step's approver.
+  - "Needs your approval" and "step passed" now go **only to the step's approvers**: the person, the role's members, or the department head. If nobody holds the step, the administrator is told.
+- The old "Approval policies" grid is still reachable at its address for an administrator. The menu now opens Approval configuration.
+
+### 2. Purchase requisitions: the purchase desk decides
+- **Business rule changed, as requested:** a submitted PR **never** enters an approval chain. It waits on the purchase desk, where the **purchase team** (purchase.update / purchase.approve) **or the buyer it is assigned to** accepts it, returns it with a reason, or rejects it with a reason. The person who raised it still cannot decide it.
+- Approval rules configured for requisitions (e.g. "Critical approval") are no longer applied. The configuration page lists them as "no longer applied".
+- **PRs already stuck in the old chain:**
+  - The purchase desk accepts, returns or rejects them as usual.
+  - The old request is then closed, with a note and an audit entry, so it leaves Management's queue.
+  - Nothing has to be done by hand.
+- The older submit route (`/purchase/material-requests/:id/submit`) uses the same desk path.
+- Returns are now in the audit log (action RETURN).
+
+### 3. PO amendments — management authority, original kept
+- **Who:**
+  - Only users on the **PO amendment authority** list (Setup › Approval configuration). Each must be a management user (Administrator, Plant head, Management).
+  - Anyone else — e.g. a Finance head — can be added only with **"authorise separately"** ticked. Changes need a reason and are audited.
+  - The check is repeated on every amendment.
+  - An administrator is *not* authorised implicitly; they must be on the list too.
+  - **Purchase and Finance cannot amend** unless listed.
+- **What can change:**
+  - Per line: quantity, rate, discount and GST rate. Also the expected date.
+  - Not the supplier or items. New items need a new PO.
+- **Quantity:**
+  - Never below what is received, in process (gate / QC / to post), closed or billed.
+  - A reduction gives the requisition quantity back to its requisitions.
+  - An increase beyond the requisitions is allowed and shown.
+- **Price on a line with goods already received:**
+  - The received / in-process / closed quantity **stays at the price it was received at**. The rest moves to a **new line at the new price**.
+  - So stock valuation, posted GRNs, posted bills and payments never change.
+  - A price change with nothing left to receive is refused: a difference on the supplier's invoice is settled on the bill, where accounts accepts it with a reason (existing feature).
+- **Kept:**
+  - The PO keeps its number and its lines keep their ids, so GRNs, bills and payments stay linked. The PO's revision number goes up (A1, A2 …).
+  - Each amendment is an **unchangeable record**: the order before and after, line by line; the money difference (taxable value, GST, CGST/SGST/IGST, total, %); reason; date; amended and approved by; the requisition quantity released; and the GRNs, bills, billed / paid amounts as they stood at that moment.
+  - The first record's "before" is the **original order**.
+- **The PO PDF** prints "Amendment A2 of <date> — supersedes earlier copies".
+- **Safety:**
+  - A preview first. Saving needs the revision you saw, so the second of two simultaneous amendments is refused.
+  - A request key makes a double-click return the same amendment.
+  - The PO, the amendment record and the requisition release are written in one transaction.
+  - A cancel-remaining request waiting on the PO must be decided first.
+  - Only approved / part-received / received POs can be amended (not drafts, cancelled or closed).
+- **Notification** (bell): the buyer who raised the PO and the purchase approvers; Finance (accounts.approve / accounts.post) and the other authorised amenders are copied.
+
+### 4. Finance visibility
+- **On the PO page, "Amendments" panel** (Purchase, Finance and management can read it):
+  - original vs current total and the change;
+  - billed / paid / payable;
+  - every amendment with its reason, date, approver, line table (strike-through old → new, difference in red / green) and money table.
+  - It also links the **GRNs** (value), **vendor bills** (status, total, paid, accepted difference), **payments** (amount on this order, UTR) and **journal entries** behind them.
+- **Finance › PO amendments** (`/accounts/po-amendments`):
+  - every amendment, newest first;
+  - before, after, difference, GST difference, reason, who, and receipt / billing state at the time;
+  - totals added and taken off;
+  - search by PO and filter by date.
+
+### New / changed APIs
+| Method | Path | Who |
+|---|---|---|
+| GET | `/api/approval-config` | admin.read |
+| PUT | `/api/approval-config/document-types/:documentType` `{ rules, reason }` | admin.update |
+| PUT | `/api/approval-config/po-amendment-authority` `{ users, separatelyAuthorise, reason }` | admin.update |
+| GET | `/api/procurement/po-amendment-authority/me` | signed in |
+| GET | `/api/procurement/purchase-orders/:id/amendments` | purchase.read / accounts.read / admin.read |
+| POST | `/api/procurement/purchase-orders/:id/amendments/preview` | authorised amenders |
+| POST | `/api/procurement/purchase-orders/:id/amendments` `{ baseRevision, changes, expectedDate?, reason, requestKey }` | authorised amenders |
+| GET | `/api/procurement/po-amendments` | purchase.read / accounts.read / admin.read |
+| changed | `/api/approvals`, `/approvals/overdue`, `/approvals/:id` | scoped to the user (above) |
+| changed | `POST /api/workflow/requisitions/:id/decision` | purchase team, or the assigned buyer (purchase.create + assigned) |
+
+**Schema (additive; nothing removed):**
+- New `AppSetting` (company setting by key, with history).
+- New `PurchaseOrderAmendment`.
+- `PurchaseOrder` gains `revision`, `amendedAt` and `amendedBy`.
+- The audit log allows the actions AMEND and RETURN.
+
+### Verified (local database)
+- **Unit tests:**
+  - 13 new (amendment planning: floor, split, allocations, GST override, legacy POs, refusals; approval-rule validation; approver visibility).
+  - Backend **245 passed**. The frontend builds.
+- **Live API (102 checks, all passing):**
+  - **Configuration:**
+    - Accounts cannot read it; Management can read but not change it.
+    - Refused: no reason, a buyer as approver, overlapping bands, rules for requisitions.
+    - Saved with a named approver, and audited.
+  - **Purchase requisitions:**
+    - A "Critical approval" rule for requisitions is in place, and a submitted PR still goes straight to the desk with no approval request.
+    - Quality and the raiser cannot decide it.
+    - The assigned buyer accepts.
+    - A PR stuck in the old chain is accepted by Purchase; its request closes with a note and leaves Management's queue.
+    - Return without a reason → 400; with one → logged.
+  - **PO approval visibility:**
+    - The named approver and the administrator list the request.
+    - Accounts and Sales do not; Sales opening it → 404; the store (can read POs) opens it from the PO page.
+    - "Needs your approval" went to the named approver only.
+    - The buyer and Accounts cannot decide it; the named approver approves.
+  - **Amendments on a part-received, part-billed, part-paid PO:**
+    - The buyer, Accounts and the (unlisted) administrator are refused (403).
+    - Quantity below received → 400; a new price on a fully received line → 400; GST above 40% → 400.
+    - Preview shows the split and saves nothing.
+    - No revision → 400; a stale revision → 409; a short reason → 400; a pending cancel request → 409.
+    - A1 saved; the same submit again returns A1; two at once → one saved, one refused.
+    - **Stock ledger, journals, the posted GRN, the posted bill and the payment are byte-for-byte unchanged.**
+    - A reduction gave 1 back to the requisition (6 → 5).
+    - A GRN on the new line was valued at the new price; the bill on it matched the three-way check.
+  - **Finance:**
+    - The history shows the original, three amendments, 2 GRNs, 2 bills, 1 payment and 2 journals.
+    - The list has all amendments.
+    - The buyer and Accounts were notified.
+    - Each amendment is in the audit log.
+    - Accounts still cannot amend.
+- **Browser, 1440 px and 390 px**, as administrator, Management, Accounts, buyer and Sales:
+  - configuration page and both editors;
+  - amend → preview → save from the PO page;
+  - history and links;
+  - Finance list;
+  - no amend button for Accounts or the buyer;
+  - Sales inbox shows "Involving you".
+  - No page errors, no sideways scroll. On phones the amend form shows each line as a card.
+- **Local test data:** PRs MR/2026/00041–00046 and POs PO/2026/00038–00039 with their receipts, bills and payments were created on the local database only. The test "Critical approval" rules are switched off.
+
+### Your steps after deploying (Render first, then Vercel)
+1. **Setup › Approval configuration → Purchase-order amendments → Change who may amend.** Tick the management user(s) who may amend, give the reason and save. Until then nobody can amend.
+2. On the same page, check the approvers per document. Replace a role with a named person where only that person should see and approve — e.g. "Purchase order up to ₹2 lakh: <MD>".
+3. Requisitions held in your "Critical approval": the purchase desk opens each and accepts, returns or rejects it.
+
+### Not changed
+- Approving a document, and posting GRNs, bills and payments, work as before.
+- Quotations and sales orders keep their own approval inbox; their approvers are now editable here too.
+- Supplier, items and freight on a PO cannot be amended (raise a new PO or settle on the bill).
+- The amendment notification is in-app only. Internal email is still off until you decide on §39's email point.

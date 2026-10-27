@@ -772,6 +772,12 @@ export const MODULES = [
             perm: ["accounts.read", "sales.read"],
           },
           {
+            to: "/accounts/po-amendments",
+            label: "PO amendments",
+            icon: FileText,
+            perm: ["accounts.read", "purchase.read"],
+          },
+          {
             to: "/accounts/journals",
             label: "Journal entries",
             icon: BookOpen,
@@ -831,8 +837,8 @@ export const MODULES = [
         label: "Plant",
         items: [
           {
-            to: "/admin/approval-policies",
-            label: "Approval policies",
+            to: "/admin/approval-config",
+            label: "Approval configuration",
             icon: Workflow,
             perm: "admin.read",
           },

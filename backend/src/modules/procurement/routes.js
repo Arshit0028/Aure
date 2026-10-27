@@ -22,6 +22,11 @@ import * as defaultPosition from '../../services/procurement/poPosition.js';
  *   POST /invoice-matches/:id/cancel               { reason }
  *   POST /invoice-matches/:id/link-bill            { vendorBillId }
  *   GET  /reports/grir                             GR/IR — received vs invoiced, per PO
+ *   GET  /po-amendment-authority/me                may the signed-in user amend POs?
+ *   GET  /purchase-orders/:id/amendments           original, current, every amendment, linked GRNs / bills / payments / journals
+ *   POST /purchase-orders/:id/amendments/preview   { changes: [{ line, quantity?, rate?, discountPct?, taxRate? }], expectedDate?, reason }
+ *   POST /purchase-orders/:id/amendments           same + { baseRevision, requestKey }   (authorised management users only)
+ *   GET  /po-amendments                            ?supplier=&from=&to=&q=   every amendment (Finance)
  */
 
 const P = {
@@ -46,6 +51,9 @@ const P = {
   billOverride: ['accounts.approve', 'admin.update'],
   supplierRead: ['purchase.read', 'accounts.read'],
   supplierMap: ['purchase.update', 'purchase.approve', 'inventory.update'],
+  /* Reading a PO's amendments (Purchase, Finance, management). Amending is checked against the
+     explicit authority list in Setup › Approval configuration, whatever permissions one holds. */
+  amendRead: ['purchase.read', 'accounts.read', 'admin.read'],
 };
 
 export const envelope = (data, meta = null) => ({ data, meta, error: null });
@@ -144,6 +152,17 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   r.get('/suppliers/:id/items', can('supplierRead'), run(async (req, res) => res.json(envelope(await (await items()).supplierItemsOf(req.params.id)))));
   r.post('/suppliers/:id/items', can('supplierMap'), json, run(async (req, res) => res.json(envelope(await (await items()).mapSupplier({ ...(req.body || {}), supplier: req.params.id, actor: req.user })))));
   r.post('/suppliers/:id/items/:item/remove', can('supplierMap'), json, run(async (req, res) => res.json(envelope(await (await items()).unmapSupplier({ supplier: req.params.id, item: req.params.item, reason: req.body?.reason, actor: req.user })))));
+
+  /* ---- PO amendments: management-authorised, after receipt too; original kept; history for Finance ---- */
+  const amend = () => import('../../services/procurement/poAmendment.js');
+  r.get('/po-amendment-authority/me', run(async (req, res) => res.json(envelope(await (await import('../../services/approvalConfig.js')).amendmentAuthority(req.user)))));
+  r.get('/po-amendments', can('amendRead'), run(async (req, res) => res.json(envelope(await (await amend()).listAmendments({ supplier: req.query.supplier, from: req.query.from, to: req.query.to, q: req.query.q, limit: req.query.limit })))));
+  r.get('/purchase-orders/:id/amendments', can('amendRead'), run(async (req, res) => res.json(envelope(await (await amend()).amendmentHistory(req.params.id)))));
+  r.post('/purchase-orders/:id/amendments/preview', can('amendRead'), json, run(async (req, res) => res.json(envelope(await (await amend()).previewAmendment({ id: req.params.id, changes: req.body?.changes, expectedDate: req.body?.expectedDate, reason: req.body?.reason, actor: req.user })))));
+  r.post('/purchase-orders/:id/amendments', can('amendRead'), json, run(async (req, res) => {
+    const out = await (await amend()).amendPurchaseOrder({ id: req.params.id, baseRevision: req.body?.baseRevision, changes: req.body?.changes, expectedDate: req.body?.expectedDate, reason: req.body?.reason, requestKey: req.body?.requestKey, actor: req.user });
+    res.status(out.duplicate ? 200 : 201).json(envelope(out.amendment, { duplicate: out.duplicate }));
+  }));
 
   r.use(errorHandler('procurement'));
   return r;

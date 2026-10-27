@@ -5,6 +5,7 @@ import { Inbox, Clock } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
 import { PageHeader, Panel, StatusPill, EmptyState, TableSkeleton, fmtDateTime, fmtMoney } from '../components/primitives.jsx';
 import { ApprovalPanel } from '../components/ApprovalPanel.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 
 const DETAIL_ROUTE = {
   SalesOrder: (id) => `/sales/orders/${id}`,
@@ -18,6 +19,7 @@ const DETAIL_ROUTE = {
 
 export default function Approvals() {
   const [tab, setTab] = useState('mine');
+  const { can } = useAuth();
   const { data: mine, loading: loadingMine, reload: reloadMine } = useResource('/approvals/my-queue', null, { live: true });
   const { data: all, meta, loading: loadingAll, reload: reloadAll } = useResource('/approvals', { status: 'PENDING', limit: 50 }, { live: true });
   const { data: overdue } = useResource('/approvals/overdue');
@@ -33,7 +35,7 @@ export default function Approvals() {
       <PageHeader
         eyebrow="Workflow"
         title="Approvals"
-        subtitle="Decisions are recorded against the document and the audit trail in the same request."
+        subtitle="You see the requests you are named on as an approver (Setup › Approval configuration) and the ones you raised. Decisions are recorded against the document and the audit trail in the same request."
       />
 
       <div className="tabs">
@@ -41,7 +43,7 @@ export default function Approvals() {
           Waiting on you {mine?.length ? `(${mine.length})` : ''}
         </button>
         <button className={`tab ${tab === 'all' ? 'active' : ''}`} onClick={() => setTab('all')}>
-          All pending {meta?.total ? `(${meta.total})` : ''}
+          {can('admin.approve') ? 'All pending' : 'Involving you'} {meta?.total ? `(${meta.total})` : ''}
         </button>
         <button className={`tab ${tab === 'overdue' ? 'active' : ''}`} onClick={() => setTab('overdue')}>
           Past SLA {overdue?.length ? `(${overdue.length})` : ''}
