@@ -244,6 +244,13 @@ export const MODULES = [
             perm: "sales.read",
           },
           {
+            /* Approved terms & conditions templates every quotation takes its terms from. */
+            to: "/sales/terms-templates",
+            label: "Quotation terms",
+            icon: ScrollText,
+            perm: ["sales.read", "admin.read"],
+          },
+          {
             to: "/o2c?journey=SO_RECEIVED",
             label: "Orders at the Sales stage",
             icon: Workflow,

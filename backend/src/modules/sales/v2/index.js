@@ -10,10 +10,10 @@ import attachments from './attachments.routes.js';
 import dashboard from './dashboard.routes.js';
 import portal from './portal.routes.js';
 import jobWorkflow from './jobWorkflow.routes.js';
-import { CompanyProfile, TermsTemplate } from '../../../models/salesCrm.js';
+import { CompanyProfile } from '../../../models/salesCrm.js';
 import { SALES_PERMISSIONS, SALES_ROLE_PRESETS } from '../../../config/salesPermissions.js';
 import { can, asyncRoute, ok, HttpError } from './guards.js';
-import terms from '../../../services/salesTerms.js';
+import qterms from '../../../services/quotationTerms.js';
 
 /**
  * Mounts the sales v2 API.
@@ -112,65 +112,79 @@ router.put('/config/company-profile', can('sales.template.edit'), asyncRoute(asy
   ok(res, profile);
 }));
 
+/* ------------------------- Quotation terms templates ------------------------ *
+ * services/quotationTerms.js — draft → submit → approve (another person) → revise / retire, every
+ * step audited. A quotation copies the approved template's rendered terms; later revisions never
+ * change a quotation already issued.
+ * --------------------------------------------------------------------------- */
+
 router.get('/config/terms-templates', can('sales.template.view'), asyncRoute(async (req, res) => {
-  ok(res, await TermsTemplate.find({ isActive: { $ne: false } }).sort('name').lean());
+  ok(res, await qterms.listTemplates({ status: req.query.status, includeRetired: req.query.includeRetired === 'true', search: req.query.search }));
 }));
 
-/*
- * Approval state is owned by /approve and versioning by /revise. A plain write
- * that could set `status: "APPROVED"`, or rewrite an approved template in place,
- * skipped the sign-off this lifecycle exists for.
- */
-const TEMPLATE_LIFECYCLE = ['_id', 'status', 'approvedBy', 'approvedAt', 'version', 'supersedes', 'isDefault', 'createdBy', 'createdAt', 'updatedAt', '__v'];
-const templateChanges = (body = {}) => Object.fromEntries(Object.entries(body).filter(([k]) => !TEMPLATE_LIFECYCLE.includes(k)));
-
-router.post('/config/terms-templates', can('sales.template.edit'), asyncRoute(async (req, res) => {
-  const doc = await TermsTemplate.create({ ...templateChanges(req.body), createdBy: req.user._id });
-  res.status(201).json({ success: true, data: doc });
+/** The standard template's content, to start a new draft from. */
+router.get('/config/terms-templates/standard', can('sales.template.view'), asyncRoute(async (req, res) => {
+  ok(res, { ...qterms.STANDARD_TEMPLATE, variableTypes: qterms.VARIABLE_TYPES, categories: qterms.CLAUSE_CATEGORIES, groups: qterms.GROUP_LETTERS });
 }));
 
-router.put('/config/terms-templates/:id', can('sales.template.edit'), asyncRoute(async (req, res) => {
-  if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, 'That terms template does not exist.');
-  const current = await TermsTemplate.findById(req.params.id).select('status code version').lean();
-  if (!current) throw new HttpError(404, 'That terms template does not exist.');
-  if (current.status === 'APPROVED') {
-    throw new HttpError(409, `${current.code || 'This template'} v${current.version || 1} is approved and cannot be edited directly — revise it instead.`);
-  }
-  ok(res, await TermsTemplate.findByIdAndUpdate(req.params.id, { $set: templateChanges(req.body) }, { new: true, runValidators: true }));
-}));
-
-/* ------------------------- Terms template lifecycle ------------------------ */
-
-/*
- * An approved template is never edited in place. Documents issued under it
- * claim it said something, and editing rewrites that claim — so a change is a
- * new version carrying its own approval, and every quotation keeps the frozen
- * copy it went out with.
- */
-router.post('/config/terms-templates/:id/revise', can('sales.template.edit'), asyncRoute(async (req, res) => {
-  const next = await terms.reviseTemplate({
-    id: req.params.id,
-    changes: req.body.changes || {},
-    changeReason: req.body.changeReason,
-    actor: req.user
-  });
-  res.status(201).json({ success: true, data: next });
-}));
-
-router.post('/config/terms-templates/:id/approve', can('sales.template.approve', 'sales.admin'), asyncRoute(async (req, res) => {
-  ok(res, await terms.approveTemplate({
-    id: req.params.id,
-    makeDefault: req.body.makeDefault !== false,
-    actor: req.user
-  }));
+/** Approved templates a quotation may use, and the one recommended for its customer and products. */
+router.get('/config/terms-templates/usable', can('sales.template.view', 'sales.quotation.create', 'sales.quotation.edit'), asyncRoute(async (req, res) => {
+  const items = String(req.query.items || '').split(',').filter(Boolean).map((item) => ({ item }));
+  const groups = await qterms.groupsOfLines(items);
+  ok(res, await qterms.usableTemplates({ customer: req.query.customer || null, groups }));
 }));
 
 /** Which template would apply to a given customer, before anything is issued. */
 router.get('/config/terms-templates/resolve', can('sales.template.view'), asyncRoute(async (req, res) => {
-  ok(res, await terms.resolveTemplate({
-    customer: req.query.customer,
-    documentType: req.query.documentType || 'Quotation'
-  }));
+  const out = await qterms.usableTemplates({ customer: req.query.customer || null });
+  ok(res, out.templates.find((t) => String(t._id) === String(out.recommended)) || null);
+}));
+
+router.get('/config/terms-templates/:id', can('sales.template.view'), asyncRoute(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, 'That terms template does not exist.');
+  ok(res, await qterms.getTemplate(req.params.id));
+}));
+
+router.post('/config/terms-templates/:id/preview', can('sales.template.view', 'sales.quotation.create', 'sales.quotation.edit'), asyncRoute(async (req, res) => {
+  ok(res, await qterms.previewTemplate(req.params.id, req.body?.values || {}));
+}));
+
+router.post('/config/terms-templates', can('sales.template.edit'), asyncRoute(async (req, res) => {
+  res.status(201).json({ success: true, data: await qterms.createTemplate(req.body || {}, req.user) });
+}));
+
+/* A draft only: approval state is owned by /submit, /approve and /reject, versions by /revise. */
+router.put('/config/terms-templates/:id', can('sales.template.edit'), asyncRoute(async (req, res) => {
+  ok(res, await qterms.updateDraft(req.params.id, req.body || {}, req.user));
+}));
+
+router.post('/config/terms-templates/:id/submit', can('sales.template.edit'), asyncRoute(async (req, res) => {
+  ok(res, await qterms.submitTemplate(req.params.id, req.user));
+}));
+
+router.post('/config/terms-templates/:id/approve', can('sales.template.approve', 'sales.admin'), asyncRoute(async (req, res) => {
+  ok(res, await qterms.approveTemplate(req.params.id, { makeDefault: req.body?.makeDefault === true, actor: req.user }));
+}));
+
+router.post('/config/terms-templates/:id/reject', can('sales.template.approve', 'sales.admin'), asyncRoute(async (req, res) => {
+  ok(res, await qterms.rejectTemplate(req.params.id, { reason: req.body?.reason, actor: req.user }));
+}));
+
+/*
+ * An approved template is never edited in place. Documents issued under it claim it said
+ * something, and editing rewrites that claim — so a change is a new version carrying its own
+ * approval, and every quotation keeps the copy it went out with.
+ */
+router.post('/config/terms-templates/:id/revise', can('sales.template.edit'), asyncRoute(async (req, res) => {
+  res.status(201).json({ success: true, data: await qterms.reviseTemplate(req.params.id, { changeReason: req.body?.changeReason, actor: req.user }) });
+}));
+
+router.post('/config/terms-templates/:id/default', can('sales.template.approve', 'sales.admin'), asyncRoute(async (req, res) => {
+  ok(res, await qterms.setDefault(req.params.id, req.user));
+}));
+
+router.post('/config/terms-templates/:id/retire', can('sales.template.approve', 'sales.admin'), asyncRoute(async (req, res) => {
+  ok(res, await qterms.retireTemplate(req.params.id, { reason: req.body?.reason, actor: req.user }));
 }));
 
 /** The permission matrix, so the admin screen renders from the source of truth. */

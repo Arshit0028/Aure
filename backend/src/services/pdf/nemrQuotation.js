@@ -303,7 +303,7 @@ function terms(doc, v, letter) {
   if (!v.terms.length && !has(v.notes)) return false;
   doc.addPage();
   const W = doc.page.width;
-  let y = pageTitle(doc, 'Terms & conditions', { eyebrow: `Annexure ${letter}`, size: 20 });
+  let y = pageTitle(doc, 'Terms & conditions', { eyebrow: `Annexure ${letter}${v.termsRef ? ` · Terms ${v.termsRef}` : ''}`, size: 20 });
   const nW = 26;
   const hW = 130;
   const bW = W - 2 * M - nW - hW;

@@ -70,6 +70,9 @@ export function policyFacts(doc, extra = {}) {
       gross > 0 ? (Number(plain.discountTotal || 0) / gross) * 100 : 0,
     lineCount: (plain.lines || []).length,
     isRevision: Number(plain.revisionNo || 0) > 0,
+    /* Terms that differ from the approved template (services/quotationTerms.js). */
+    termsDeviated: (plain.termsDeviations || []).length > 0,
+    termsDeviationCount: (plain.termsDeviations || []).length,
     ...extra,
   };
 }

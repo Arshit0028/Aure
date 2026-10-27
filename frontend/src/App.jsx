@@ -204,6 +204,7 @@ const QuotationComparison = lazyPage(
 const CompanyDocuments = lazyPage(() => import("./pages/admin/CompanyDocuments.jsx"));
 const MailCentre = lazyPage(() => import("./pages/admin/MailCentre.jsx"));
 const TermsTemplates = lazyPage(() => import("./pages/admin/TermsTemplates.jsx"));
+const QuotationTerms = lazyPage(() => import("./pages/sales/TermsTemplates.jsx"));
 const PlantDocuments = lazyPage(() => import("./pages/admin/PlantDocuments.jsx"));
 /* Procure-to-pay: consolidated PO, GRN from gate entry, matched vendor bills, supplier payments, supplier 360. */
 const PoNew = lazyPage(() => import("./pages/purchase/PoNew.jsx"));
@@ -619,6 +620,7 @@ function AppRoutes() {
               <Route path="production/mrp" element={<MrpPlanner />} />
 
               {/* ------------------------------- Design ---------------------------- */}
+              <Route path="sales/terms-templates" element={<QuotationTerms />} />
               <Route path="design" element={<DesignDesk />} />
               <Route path="design/orders/:id" element={<DesignJob />} />
               <Route path="design/packages" element={<DesignPackages />} />
