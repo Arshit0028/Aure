@@ -1,11 +1,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { STANDARD_TEMPLATE, normaliseTemplate, resolveValues, renderTemplate, reconcile, fillTerms } from '../../src/services/quotationTerms.js';
+import { STANDARD_TEMPLATE, STANDARD_TEMPLATES, normaliseTemplate, resolveValues, renderTemplate, reconcile, fillTerms } from '../../src/services/quotationTerms.js';
 
-const tpl = { ...normaliseTemplate(STANDARD_TEMPLATE), version: 1 };
+/* The extended template (20 clauses, legal ones included) carries the deviation tests; NEMR's own is checked below. */
+const tpl = { ...normaliseTemplate(STANDARD_TEMPLATES.EXTENDED), version: 1 };
+const nemr = { ...normaliseTemplate(STANDARD_TEMPLATE), version: 1 };
 
-test('the standard template is valid: every {{terms.x}} has a variable, every clause has text', () => {
-  assert.equal(tpl.code, 'TC-STD');
+test('NEMR standard terms: the ten clauses in order, with the standard values', () => {
+  assert.equal(nemr.code, 'TC-STD');
+  assert.deepEqual(nemr.clauses.map((c) => c.key), ['PAYMENT', 'FREIGHT', 'PACKAGING', 'DELIVERY', 'WARRANTY', 'VALIDITY', 'INSTALLATION', 'PURCHASE_ORDER', 'INSURANCE', 'BANK_DETAILS']);
+  for (const k of ['PAYMENT', 'FREIGHT', 'DELIVERY', 'WARRANTY', 'VALIDITY', 'PURCHASE_ORDER', 'BANK_DETAILS']) assert.ok(nemr.clauses.find((c) => c.key === k).mandatory, `${k} is mandatory`);
+  for (const k of ['PURCHASE_ORDER', 'BANK_DETAILS']) assert.equal(nemr.clauses.find((c) => c.key === k).editable, false, `${k} is fixed`);
+  const r = renderTemplate(nemr, resolveValues(nemr, {}));
+  const body = (k) => r.clauses.find((c) => c.key === k).body;
+  assert.equal(body('PAYMENT'), '50% advance along with order & the balance 50% against Proforma Invoice before dispatch of the Material.');
+  assert.equal(body('FREIGHT'), 'Ex-Works, Solan, Freight Extra as Actual.');
+  assert.equal(body('DELIVERY'), '12-15 days from the date of Order/advance payment.');
+  assert.match(body('WARRANTY'), /^12 Month from date of delivery against any Manufacturing assembly defect only\. Consumables like HRC Fuses/);
+  assert.equal(body('VALIDITY'), 'This offer is valid for 7 days or till the switchgear price revision.');
+  assert.match(body('PURCHASE_ORDER'), /\{\{plant\.legalName\}\}[\s\S]*\{\{plant\.gstin\}\}[\s\S]*\{\{plant\.tan\}\}/);
+  assert.match(body('BANK_DETAILS'), /\{\{bank\.name\}\}[\s\S]*\{\{bank\.accountNumber\}\}[\s\S]*\{\{bank\.ifsc\}\}/);
+});
+
+test('NEMR standard terms: the balance follows the advance', () => {
+  const v = resolveValues(nemr, { advancePct: 40 });
+  assert.equal(v.balancePct, 60);
+  assert.match(renderTemplate(nemr, v).paymentTerms, /^40% advance along with order & the balance 60%/);
+  assert.equal(resolveValues(nemr, { advancePct: 100 }).balancePct, 0);
+  const out = reconcile(nemr, v, undefined);
+  assert.deepEqual(out.deviations.map((d) => `${d.kind}:${d.key}`), ['VALUE:advancePct'], 'only the advance is a deviation, not the balance worked out from it');
+  assert.throws(() => reconcile(nemr, v, renderTemplate(nemr, v).clauses.map((c) => (c.key === 'BANK_DETAILS' ? { ...c, body: 'Pay into any account.' } : c))), /fixed clause/);
+});
+
+test('the extended template is valid: every {{terms.x}} has a variable, every clause has text', () => {
+  assert.equal(tpl.code, 'TC-EXT');
   assert.ok(tpl.clauses.length >= 15);
   assert.ok(tpl.clauses.filter((c) => c.mandatory).every((c) => c.body));
   for (const k of ['PAYMENT', 'DELIVERY', 'WARRANTY', 'LD', 'JURISDICTION', 'VALIDITY', 'LIABILITY']) {

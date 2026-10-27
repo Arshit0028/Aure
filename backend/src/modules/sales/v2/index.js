@@ -124,7 +124,14 @@ router.get('/config/terms-templates', can('sales.template.view'), asyncRoute(asy
 
 /** The standard template's content, to start a new draft from. */
 router.get('/config/terms-templates/standard', can('sales.template.view'), asyncRoute(async (req, res) => {
-  ok(res, { ...qterms.STANDARD_TEMPLATE, variableTypes: qterms.VARIABLE_TYPES, categories: qterms.CLAUSE_CATEGORIES, groups: qterms.GROUP_LETTERS });
+  const kind = String(req.query.kind || 'NEMR').toUpperCase();
+  const tpl = qterms.STANDARD_TEMPLATES[kind] || qterms.STANDARD_TEMPLATE;
+  ok(res, {
+    ...tpl, kind: qterms.STANDARD_TEMPLATES[kind] ? kind : 'NEMR',
+    kinds: Object.entries(qterms.STANDARD_TEMPLATES).map(([k, t]) => ({ kind: k, code: t.code, name: t.name, clauses: t.clauses.length })),
+    derived: Object.entries(qterms.DERIVED).map(([key, d]) => ({ key, from: d.from, label: d.label })),
+    variableTypes: qterms.VARIABLE_TYPES, categories: qterms.CLAUSE_CATEGORIES, groups: qterms.GROUP_LETTERS,
+  });
 }));
 
 /** Approved templates a quotation may use, and the one recommended for its customer and products. */
@@ -163,7 +170,7 @@ router.post('/config/terms-templates/:id/submit', can('sales.template.edit'), as
 }));
 
 router.post('/config/terms-templates/:id/approve', can('sales.template.approve', 'sales.admin'), asyncRoute(async (req, res) => {
-  ok(res, await qterms.approveTemplate(req.params.id, { makeDefault: req.body?.makeDefault === true, actor: req.user }));
+  ok(res, await qterms.approveTemplate(req.params.id, { makeDefault: req.body?.makeDefault === true, selfApprovalReason: req.body?.selfApprovalReason, actor: req.user }));
 }));
 
 router.post('/config/terms-templates/:id/reject', can('sales.template.approve', 'sales.admin'), asyncRoute(async (req, res) => {

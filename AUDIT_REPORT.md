@@ -2794,3 +2794,71 @@ A row opens the record itself (sales order, PO, GRN, work order, inspection, shi
 3. Delete `frontend/src/pages/o2c/O2cTracker.jsx` on `main` (replaced by `ControlTower.jsx`).
 4. **Render → Manual Deploy → Deploy latest commit.** Wait for "Deploy live". The log shows "terms templates: unique index moved to (code, version)" once.
 5. Then let Vercel deploy the frontend. The old O2C write paths are gone, so a new web app talking to an old API would get "No route" on the department actions until Render is deployed.
+
+## 46. NEMR standard terms, admin self-approval, TAN on the print (requested, production)
+
+**Reported:** on the live site, the administrator drafted TC-STD v1 and could not approve it. The screen said "You drafted or submitted this template — another approver signs it off", and there is no other approver. NEMR's own ten terms were supplied to become the standard.
+
+**What changed:**
+- **The standard terms are now NEMR's ten terms (TC-STD):**
+  - The clauses, in order: payment, freight, packaging, delivery, warranty, validity, installation / testing / commissioning, purchase order, insurance, bank details.
+  - Five values a quotation may change, each with a standard: advance 50 % (0–100), freight "Ex-Works, Solan, Freight Extra as Actual", delivery "12-15 days", warranty 12 months (0–60), validity 7 days (1–90).
+  - **The balance is worked out, not typed.** `{{terms.balancePct}}` = 100 − advance. A 40 % advance prints "40% advance along with order & the balance 60% …". Only the advance counts as a deviation, not the balance worked out from it.
+  - **Purchase order and bank details are mandatory and fixed.** They print the plant's legal name, address, GSTIN and TAN, and its default bank account (name, branch, account number, IFSC), from Setup › Plant documents. They are not typed into the template, so a bank change is made once on the plant.
+  - The earlier 20-clause text (with LD, force majeure, liability, jurisdiction and other legal clauses) is still offered as **"Extended terms" (TC-EXT)**.
+- **Start from / replace with the standard:**
+  - "Start from the standard terms" asks which standard to use: NEMR's (10 clauses) or Extended (20).
+  - A draft has **Replace with standard terms**. It replaces the variables, headline terms and clauses, and keeps the code, customer and product groups. Nothing is saved until "Save draft".
+- **Admin self-approval with a reason (maker–checker kept):**
+  - The drafter or submitter still cannot approve, with one exception: a user holding `admin.update` may approve their own template by giving a reason of at least 10 characters.
+  - The template records it as self-approved, with the reason. The audit log reads "… approved — self-approved by an administrator: <reason>". The approved banner shows it too.
+  - Anyone else approving their own template is still refused (403), with or without a reason.
+- **TAN is stored:**
+  - The Plants screen already had a TAN box, but the server dropped what was typed in it, so `{{plant.tan}}` could never print.
+  - TAN is now a field on the plant profile (format checked, e.g. PTLN13386C) and on the company profile, with a TAN box on Company settings.
+
+**Not changed:**
+- Quotations already issued keep the terms they went out with.
+- Approval of a quotation with deviations works as before.
+- Deploying writes nothing to the database. The new terms take effect only after the steps below.
+
+**Verified (local):**
+- **API:**
+  - The standard defaults to NEMR (10 clauses); the Extended kind has 20.
+  - The production situation, replayed:
+    - The admin drafts with the old content and submits it.
+    - Approving their own without a reason → 400.
+    - The admin sends it back, replaces the content with NEMR's and submits again.
+    - Approving with a 5-character reason → 400; with a proper reason → approved, marked self-approved, audit row written.
+  - A non-admin approving their own (management user, service-level) → 403 even with a reason.
+  - TC-STD revised to the NEMR terms and approved by another person: not marked self-approved.
+  - Plant TAN: a bad TAN is refused (400); a good one is saved.
+  - Quotations:
+    - With the standard values: 10 clauses, no deviation, "50% … balance 50%".
+    - At 40 %: "40% … balance 60%", one deviation.
+    - Rewording the bank clause is refused (400).
+  - The PDF prints the ten terms, "TAN No: PTLN13386C" and the bank lines, with no unfilled placeholder.
+- **Browser, 1440 px and 390 px (30 checks):**
+  - The standard-choice dialog.
+  - Replace → Extended → NEMR in a draft.
+  - The preview fills the balance.
+  - Approve stays disabled until the reason has 10 characters, then shows "Approve as administrator"; the approved banner shows the reason.
+  - A new quotation starts on TC-STD; 40 % gives 60 % balance.
+  - No page errors, no sideways scroll.
+- **Tests:** unit tests updated (Extended) and extended (NEMR wording, balance, fixed bank clause). Backend **232 passed**. The frontend builds.
+
+**Your steps (after deploying, Render first, then Vercel):**
+1. **Fill in the plant profile.** Setup › Plant documents › your plant:
+   - legal name "NEMR Industries Private Limited";
+   - address Khasra No. 168-171, Vill. Bir Palasi, P.O. Manjholi, Tehsil Nalagarh, Distt. Solan, HP 174101;
+   - GSTIN 02AAGCN9428C1ZP; TAN PTLN13386C;
+   - a default bank account: Punjab National Bank, Baddi-Solan, 4131008700008082, PUNB0413100.
+   
+   Anything left empty prints as its `{{placeholder}}`, so a gap is visible rather than wrong.
+2. Sales › Quotation terms › TC-STD v1 (waiting for approval) → **Send back** with a note, e.g. "Replace with NEMR terms".
+3. In the draft: **Replace with standard terms** → NEMR → **Save draft** → **Submit for approval**.
+4. **Approve** → give the reason (e.g. "Only administrator; terms agreed with the MD") → tick **Make it the default** → **Approve as administrator**.
+
+**Noticed, not changed:**
+- The template prints validity as "7 days" (a number), where your text has "07 days".
+- The plant screen's quotation narrative (greeting, about, capabilities) is not in the server's list of editable plant fields, so it is not saved. This predates this round; say if you want it fixed.

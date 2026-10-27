@@ -88,3 +88,10 @@
   .tc-actions .btn { flex: 1 1 auto; justify-content: center; }
   .tc-clause__head > .tc-cat { flex: 1 1 140px; }
 }
+
+/* Choosing which standard terms to start from */
+.tc-standard-kinds { display: grid; gap: 8px; margin-top: 10px; }
+.tc-kind { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; font-size: 13px; }
+.tc-kind.is-on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.tc-kind input { margin-top: 2px; }
+.tc-kind small { display: block; margin-top: 2px; }

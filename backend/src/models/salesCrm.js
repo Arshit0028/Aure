@@ -86,6 +86,7 @@ const companyProfileSchema = new Schema({
   gstin: String,
   pan: String,
   cin: String,
+  tan: String,
   msmeNumber: String,
   phone: String,
   altPhone: String,
@@ -162,6 +163,9 @@ const termsTemplateSchema = new Schema({
   submittedAt: Date,
   approvedBy: oid('User'),
   approvedAt: Date,
+  /** Approved by the administrator who drafted or submitted it (no one else could); the reason is kept. */
+  selfApproved: Boolean,
+  selfApprovalReason: String,
   /** Sent back by the approver: the reason stays on the draft until it is submitted again. */
   rejection: { by: oid('User'), byName: String, at: Date, reason: String },
   /** Retired templates are never offered for new quotations; quotations issued under them keep their copy. */

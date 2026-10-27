@@ -41,12 +41,47 @@ export const CLAUSE_CATEGORIES = ['Commercial', 'Delivery', 'Technical', 'Warran
 export const GROUP_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
 /* -------------------------------------------------------------------------- *
- * The standard template (a starting point — reviewed and approved before use)
+ * Standard templates (starting points — reviewed and approved before use)
  * -------------------------------------------------------------------------- */
 
-export const STANDARD_TEMPLATE = Object.freeze({
+/**
+ * NEMR's own terms of sale, as used on its quotations. The values a salesperson changes from
+ * quotation to quotation are variables; company and bank details print from the quotation's plant
+ * profile ({{plant.*}}, {{bank.*}}), so a quotation from another plant never carries this plant's
+ * GSTIN or account.
+ */
+const NEMR_TEMPLATE = Object.freeze({
   code: 'TC-STD',
-  name: 'Standard terms — transformers, panels and equipment',
+  name: 'NEMR standard terms',
+  description: 'NEMR Industries standard terms of sale for quotations.',
+  appliesTo: ['Quotation'],
+  paymentTerms: '{{terms.advancePct}}% advance along with order & the balance {{terms.balancePct}}% against Proforma Invoice before dispatch of the Material.',
+  deliveryTerms: '{{terms.deliveryPeriod}} from the date of Order/advance payment.',
+  warrantyTerms: '{{terms.warrantyMonths}} Month from date of delivery against any Manufacturing assembly defect only.',
+  variables: [
+    { key: 'advancePct', label: 'Advance along with order', type: 'percent', default: 50, min: 0, max: 100, help: 'The balance (100 − advance) is worked out for you.' },
+    { key: 'freight', label: 'Freight', type: 'text', default: 'Ex-Works, Solan, Freight Extra as Actual' },
+    { key: 'deliveryPeriod', label: 'Delivery period', type: 'text', default: '12-15 days', help: 'e.g. 12-15 days, 4-6 weeks' },
+    { key: 'warrantyMonths', label: 'Warranty from date of delivery', type: 'months', default: 12, min: 0, max: 60 },
+    { key: 'validityDays', label: 'Offer validity', type: 'days', default: 7, min: 1, max: 90 },
+  ],
+  clauses: [
+    ['PAYMENT', 'Commercial', 'Payment terms', '{{terms.advancePct}}% advance along with order & the balance {{terms.balancePct}}% against Proforma Invoice before dispatch of the Material.', true, true],
+    ['FREIGHT', 'Delivery', 'Freight', '{{terms.freight}}.', true, true],
+    ['PACKAGING', 'Delivery', 'Packaging', 'Material is packed in standard plastic foil. In case hard packaging is needed the charges will be extra at actual.', false, true],
+    ['DELIVERY', 'Delivery', 'Delivery', '{{terms.deliveryPeriod}} from the date of Order/advance payment.', true, true],
+    ['WARRANTY', 'Warranty', 'Warranty', '{{terms.warrantyMonths}} Month from date of delivery against any Manufacturing assembly defect only. Consumables like HRC Fuses, contactors, auxiliary contacts & coils are not covered under warranty.', true, true],
+    ['VALIDITY', 'Commercial', 'Validity', 'This offer is valid for {{terms.validityDays}} days or till the switchgear price revision.', true, true],
+    ['INSTALLATION', 'Technical', 'Installation, testing and commissioning', 'Installation, Testing & Commissioning will be in customer scope, however support will be provided subject to mutual agreement. Extra charges will be applicable for on-site technical support as per man day basis.', false, true],
+    ['PURCHASE_ORDER', 'Legal', 'Purchase order', 'In favour of: {{plant.legalName}}\nAddress: {{plant.address}}\nGST No: {{plant.gstin}}, TAN No: {{plant.tan}}', true, false],
+    ['INSURANCE', 'Delivery', 'Insurance', 'Transit insurance if required, to be arranged by the customer at their cost.', false, true],
+    ['BANK_DETAILS', 'Commercial', 'Bank details', 'Bank Name: {{bank.name}}, Branch: {{bank.branch}}\nBank Account No: {{bank.accountNumber}}, RTGS/NEFT IFSC: {{bank.ifsc}}', true, false],
+  ].map(([key, category, heading, body, mandatory, editable], i) => ({ key, category, heading, body, mandatory, editable, sortOrder: i + 1 })),
+});
+
+const EXTENDED_TEMPLATE = Object.freeze({
+  code: 'TC-EXT',
+  name: 'Extended terms — transformers, panels and equipment (with legal clauses)',
   description: 'General terms of sale for supply of transformers, HT/LT panels and electrical / medical equipment from our works.',
   appliesTo: ['Quotation'],
   paymentTerms: '{{terms.advancePct}}% advance with the purchase order; balance {{terms.balanceMode}}.',
@@ -88,6 +123,19 @@ export const STANDARD_TEMPLATE = Object.freeze({
     ['VALIDITY', 'Commercial', 'Validity', 'This offer is valid until {{doc.validUntil}}. Prices, delivery and these terms are binding only on our written acceptance of the purchase order.', true, false],
     ['ORDER', 'Legal', 'Placing the order', 'Purchase orders are to be placed on {{plant.legalName}}, GSTIN {{plant.gstin}}, quoting our quotation {{doc.number}}. These terms prevail over any terms in the customer\'s purchase order unless we agree otherwise in writing.', true, false],
   ].map(([key, category, heading, body, mandatory, editable], i) => ({ key, category, heading, body, mandatory, editable, sortOrder: i + 1 })),
+});
+
+
+/** The starting points offered on the template screen; NEMR's own terms are the standard. */
+export const STANDARD_TEMPLATES = Object.freeze({ NEMR: NEMR_TEMPLATE, EXTENDED: EXTENDED_TEMPLATE });
+export const STANDARD_TEMPLATE = NEMR_TEMPLATE;
+
+/**
+ * Values worked out from a variable, usable as {{terms.x}} without being variables themselves:
+ * the balance is always what the advance leaves, so the two can never disagree on a quotation.
+ */
+export const DERIVED = Object.freeze({
+  balancePct: { from: 'advancePct', label: 'Balance % (100 − advance)', calc: (v) => Math.round((100 - Number(v.advancePct)) * 100) / 100 },
 });
 
 /* -------------------------------------------------------------------------- *
@@ -143,8 +191,9 @@ export function normaliseTemplate(body = {}, { partial = false } = {}) {
     if (!out.clauses.length) problems.push('Add at least one clause.');
   }
 
-  /* Every {{terms.x}} used must be a variable of the template. */
+  /* Every {{terms.x}} used must be a variable of the template (or worked out from one). */
   const vars = new Set((out.variables || body.variables || []).map((v) => v.key));
+  for (const [k, d] of Object.entries(DERIVED)) if (vars.has(d.from)) vars.add(k);
   const texts = [out.paymentTerms, out.deliveryTerms, out.warrantyTerms, ...(out.clauses || []).map((c) => `${c.heading} ${c.body}`)].filter(Boolean).join(' ');
   if (out.variables || out.clauses) {
     const used = [...texts.matchAll(/\{\{\s*terms\.([a-zA-Z0-9_]+)\s*\}\}/g)].map((m) => m[1]);
@@ -169,6 +218,7 @@ export function resolveValues(template, given = {}) {
     values[v.key] = n;
   }
   if (problems.length) throw badRequest(`These terms are outside what ${template.code} v${template.version ?? 1} allows: ${problems.join(' ')} Ask Sales management to approve a template that covers them.`, { problems });
+  for (const [k, d] of Object.entries(DERIVED)) if (values[d.from] != null && !(k in values)) values[k] = d.calc(values);
   return values;
 }
 
@@ -389,28 +439,36 @@ export async function submitTemplate(id, actor) {
 }
 
 /**
- * Approves a submitted template — never by the person who drafted or submitted it. The new
- * version supersedes the earlier approved version of the same code (which is retired), and
- * becomes the default for its audience when asked.
+ * Approves a submitted template — by someone other than the person who drafted or submitted it.
+ * An administrator may approve their own (a company with one administrator has no one else), but
+ * only with a reason, which is kept on the template and in the audit log. The new version
+ * supersedes the earlier approved version of the same code (which is retired), and becomes the
+ * default for its audience when asked.
  */
-export async function approveTemplate(id, { makeDefault = false, actor } = {}) {
+export async function approveTemplate(id, { makeDefault = false, selfApprovalReason, actor } = {}) {
   const t = await load(id);
   if (t.status === 'APPROVED') throw conflict(`${t.code} v${t.version} is already approved.`);
   if (t.status !== 'PENDING') throw conflict(`Submit ${t.code} v${t.version} for approval first.`);
-  if ([S(t.createdBy), S(t.submittedBy)].includes(S(actor?._id))) throw forbidden('You drafted or submitted this template — another approver signs it off.');
+  const own = [S(t.createdBy), S(t.submittedBy)].includes(S(actor?._id));
+  const why = txt(selfApprovalReason, 500);
+  if (own) {
+    const admin = actor?.permissionSet?.has?.('admin.update') || actor?.permissionSet?.has?.('*');
+    if (!admin) throw forbidden('You drafted or submitted this template — another approver (a sales manager or an administrator) signs it off.');
+    if (why.length < 10) throw badRequest('You drafted or submitted this template. As an administrator you may approve it yourself — say why (at least 10 characters); it is kept on the template and in the audit log.');
+  }
   normaliseTemplate(t.toObject());
   const previous = await TermsTemplate.find({ code: t.code, status: 'APPROVED', isActive: { $ne: false }, _id: { $ne: t._id } });
   const wasDefault = previous.some((p) => p.isDefault);
   for (const p of previous) Object.assign(p, { isActive: false, isDefault: false, retiredAt: new Date(), retiredBy: actor?._id });
   await Promise.all(previous.map((p) => p.save()));
-  Object.assign(t, { status: 'APPROVED', approvedBy: actor?._id, approvedAt: new Date(), rejection: undefined });
+  Object.assign(t, { status: 'APPROVED', approvedBy: actor?._id, approvedAt: new Date(), rejection: undefined, selfApproved: own, selfApprovalReason: own ? why : undefined });
   if (makeDefault || wasDefault) {
     const scope = t.customer ? { customer: t.customer } : { $or: [{ customer: null }, { customer: { $exists: false } }] };
     await TermsTemplate.updateMany({ ...scope, _id: { $ne: t._id } }, { $set: { isDefault: false } });
     t.isDefault = true;
   }
   await t.save();
-  await audit(actor, t, 'APPROVE', `${t.code} v${t.version} approved${t.isDefault ? ' as the default' : ''}${previous.length ? `; v${previous.map((p) => p.version).join(', v')} superseded` : ''}`);
+  await audit(actor, t, 'APPROVE', `${t.code} v${t.version} approved${t.isDefault ? ' as the default' : ''}${previous.length ? `; v${previous.map((p) => p.version).join(', v')} superseded` : ''}${own ? ` — self-approved by an administrator: ${why}` : ''}`);
   return t.toObject();
 }
 
@@ -485,7 +543,7 @@ export async function ensureTemplateIndexes() {
 
 export default {
   ensureTemplateIndexes,
-  STANDARD_TEMPLATE, VARIABLE_TYPES, CLAUSE_CATEGORIES, GROUP_LETTERS,
+  STANDARD_TEMPLATE, STANDARD_TEMPLATES, DERIVED, VARIABLE_TYPES, CLAUSE_CATEGORIES, GROUP_LETTERS,
   normaliseTemplate, resolveValues, fillTerms, renderTemplate, reconcile,
   groupsOfLines, usableTemplates, applyTermsToPayload,
   listTemplates, getTemplate, createTemplate, updateDraft, submitTemplate, approveTemplate, rejectTemplate, reviseTemplate, retireTemplate, setDefault, previewTemplate,

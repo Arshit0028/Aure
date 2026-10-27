@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Pencil, Trash2, Plus, RotateCcw, Lock, ShieldCheck, TriangleAlert } from "lucide-react";
 import { termsApi } from "../../api/salesApi.js";
-import { UNIT, DEVIATION, valuesOf, render, rangeProblem } from "./termsKit.js";
+import { UNIT, DEVIATION, valuesOf, withDerived, render, rangeProblem } from "./termsKit.js";
 import "../../styles/terms.css";
 
 /**
@@ -75,7 +75,7 @@ export default function TermsBuilder({ form, setForm, isNew }) {
   /* Changing a value re-renders what still reads as the template; reworded text is kept. */
   const setValue = (key, raw) => {
     const prev = render(current, values);
-    const nextValues = { ...values, [key]: raw };
+    const nextValues = withDerived(current, { ...values, [key]: raw });
     const next = render(current, nextValues);
     const prevByKey = new Map(prev.clauses.map((c) => [c.key, c]));
     const nextByKey = new Map(next.clauses.map((c) => [c.key, c]));
