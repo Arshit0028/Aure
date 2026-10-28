@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { leadsApi } from '../../api/salesApi.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 import useList from '../../components/sales/useList.js';
 import {
   StatusChip, Can, compactMoney, day, ago, Skeleton, Empty, ErrorNote
@@ -10,6 +12,14 @@ const STAGES = ['NEW', 'CONTACTED', 'QUALIFIED', 'NEGOTIATION', 'WON', 'LOST'];
 export default function LeadList() {
   const navigate = useNavigate();
   const { data, meta, loading, error, params, setFilter, setPage, reload } = useList(leadsApi.list, { sort: '-lastActivityAt' });
+  /* Employee filter: administrators and management only (admin.read); the server enforces it too. */
+  const { can } = useAuth();
+  const mayFilterEmployee = can('admin.read');
+  const [owners, setOwners] = useState([]);
+  useEffect(() => {
+    if (!mayFilterEmployee) return;
+    leadsApi.owners().then((r) => setOwners(r.data || [])).catch(() => setOwners([]));
+  }, [mayFilterEmployee]);
 
   return (
     <div className="page s-list">
@@ -34,6 +44,12 @@ export default function LeadList() {
           <option value="">All stages</option>
           {STAGES.map((s) => <option key={s} value={s}>{s.toLowerCase()}</option>)}
         </select>
+        {mayFilterEmployee && (
+          <select aria-label="Employee" value={params.owner || ''} onChange={(e) => setFilter('owner', e.target.value)}>
+            <option value="">All employees</option>
+            {owners.map((o) => <option key={o._id} value={o._id}>{o.name}{o.active ? '' : ' (inactive)'} · {o.leads}</option>)}
+          </select>
+        )}
         <label className="s-check">
           <input type="checkbox" checked={params.overdue === 'true'} onChange={(e) => setFilter('overdue', e.target.checked ? 'true' : '')} />
           Overdue follow-up only

@@ -43,10 +43,38 @@ router.use('/cost-centers', crudRouter({
   model: CostCenter, module: 'accounts', entityType: 'CostCenter', searchable: ['code', 'name']
 }));
 
+/*
+ * An expense may be booked to a sales order or one of its work orders (a work order brings its
+ * order); once posted it counts in that order's cost (services/orderCosting.js). The link is
+ * fixed at posting — moving a posted expense would move cost between orders.
+ */
+const expenseLink = async (v) => {
+  const { serviceTarget } = await import('../../services/purchaseOrders.js');
+  const t = await serviceTarget({ salesOrder: v.salesOrder || undefined, workOrder: v.workOrder || undefined });
+  return { salesOrder: t.salesOrder || null, workOrder: t.workOrder || null };
+};
+/* The open sales orders / work orders an expense can be booked to (the expense form's lists). */
+router.get('/cost-targets/:kind(sales-orders|work-orders)', authenticate, requirePermission('accounts.read', 'accounts.create'), asyncHandler(async (req, res) => {
+  ok(res, await (await import('../../services/orderCosting.js')).costTargets(req.params.kind, { q: req.query.q }));
+}));
+
 router.use('/expenses', crudRouter({
   model: Expense, module: 'accounts', entityType: 'Expense',
-  searchable: ['number', 'description', 'category'], filters: ['status', 'account', 'costCenter'],
+  searchable: ['number', 'description', 'category'], filters: ['status', 'account', 'costCenter', 'salesOrder', 'workOrder'],
+  populate: [{ path: 'salesOrder', select: 'number' }, { path: 'workOrder', select: 'number' }],
   numberField: 'number',
+  beforeCreate: async (payload) => {
+    if (payload.salesOrder || payload.workOrder) Object.assign(payload, await expenseLink(payload));
+    else { delete payload.salesOrder; delete payload.workOrder; }
+  },
+  beforeUpdate: async (existing, body) => {
+    if (!('salesOrder' in body) && !('workOrder' in body)) return;
+    const next = { salesOrder: 'salesOrder' in body ? body.salesOrder : existing.salesOrder, workOrder: 'workOrder' in body ? body.workOrder : existing.workOrder };
+    const same = String(next.salesOrder || '') === String(existing.salesOrder || '') && String(next.workOrder || '') === String(existing.workOrder || '');
+    if (same) { delete body.salesOrder; delete body.workOrder; return; }
+    if (existing.status === 'POSTED') throw conflict(`${existing.number} is posted — its order link is part of that order's cost. Reverse it and book a new expense instead.`);
+    Object.assign(body, await expenseLink(next));
+  },
   extend: (r) => {
     r.post('/:id/submit', requirePermission('accounts.create'), asyncHandler(async (req, res) => {
       const doc = await Expense.findById(req.params.id);

@@ -123,8 +123,8 @@ router.post('/orders', authenticate, guard('purchase.create', { label: 'PO again
 
 router.use('/orders', crudRouter({
   model: PurchaseOrder, module: 'purchase', entityType: 'PurchaseOrder',
-  searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus'],
-  populate: [{ path: 'supplier', select: 'code name' }],
+  searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus', 'poType'],
+  populate: [{ path: 'supplier', select: 'code name' }, { path: 'salesOrder', select: 'number' }, { path: 'workOrder', select: 'number' }],
   detailPopulate: [{ path: 'lines.item', select: 'sku name uom' }],
   numberField: 'number',
   beforeCreate: async (payload) => {
@@ -210,6 +210,7 @@ router.use('/grns', crudRouter({
       const po = await PurchaseOrder.findById(payload.purchaseOrder).lean();
       if (!po) throw badRequest('Purchase order not found');
       if (po.status !== 'APPROVED' && po.status !== 'PARTIAL') throw conflict('Receive only against an approved purchase order');
+      if (po.poType === 'SERVICE') throw conflict(`${po.number} is a service PO — record the service completion on the PO instead of a goods receipt.`);
       payload.supplier = po.supplier;
       payload.job = po.job;
       payload.salesOrder = po.salesOrder;
@@ -225,6 +226,7 @@ router.use('/grns', crudRouter({
         const grn = await Grn.findById(req.params.id).session(session);
         if (!grn) throw notFound('GRN not found');
         assertReadyToPost(grn, 'GRN');
+        if (grn.kind === 'SERVICE') throw conflict(`${grn.number} is a service completion — it never moves stock.`);
         if (grn.qcStatus === 'PENDING') throw conflict('Inspection is still pending on this GRN');
 
         const entries = [];
@@ -349,9 +351,16 @@ router.use('/bills', crudRouter({
           Account.findOne({ code: '1400' }).session(session).lean()
         ]);
         if (!ap || !inventoryAcc) throw badRequest(`Chart of accounts is missing ${[!ap && 'Trade payables (2000)', !inventoryAcc && 'Inventory (1300)'].filter(Boolean).join(' and ')}. Add it with Finance › Chart of accounts › Standard accounts.`);
+        /* A service PO's bill is an expense (job work, installation …), never inventory: 5250, else Factory overheads 5200. */
+        const servicePo = bill.purchaseOrder ? (await PurchaseOrder.findById(bill.purchaseOrder).select('poType').session(session).lean())?.poType === 'SERVICE' : false;
+        let costAcc = inventoryAcc;
+        if (servicePo) {
+          costAcc = (await Account.findOne({ code: '5250' }).session(session).lean()) || (await Account.findOne({ code: '5200' }).session(session).lean());
+          if (!costAcc) throw badRequest('Chart of accounts is missing Job work and service charges (5250) — a service bill has nowhere to post. Add it with Finance › Chart of accounts › Standard accounts.');
+        }
 
         const lines = [
-          { account: inventoryAcc._id, debit: round2(bill.subTotal), credit: 0, narration: `Bill ${bill.number}` },
+          { account: costAcc._id, debit: round2(bill.subTotal), credit: 0, narration: `Bill ${bill.number}${servicePo ? ' — services' : ''}` },
           { account: ap._id, debit: 0, credit: bill.grandTotal, party: bill.supplier, partyType: 'Supplier', narration: 'Trade payable' }
         ];
         if (bill.taxTotal > 0) {
@@ -361,11 +370,11 @@ router.use('/bills', crudRouter({
         /* Freight and other charges on the supplier's invoice are part of the landed cost (they were left
            out before, so a bill with freight posted out of balance and was refused). */
         const charges = round2(Number(bill.freight || 0) + Number(bill.otherCharges || 0));
-        if (charges > 0) lines.push({ account: inventoryAcc._id, debit: charges, credit: 0, narration: 'Freight / other charges (landed cost)' });
+        if (charges > 0) lines.push({ account: costAcc._id, debit: charges, credit: 0, narration: 'Freight / other charges (landed cost)' });
         /* The difference accounts accepted between the supplier's invoice total and the computed total. */
         const adj = round2(bill.match?.adjustment || 0);
-        if (adj) lines.push({ account: inventoryAcc._id, debit: adj > 0 ? adj : 0, credit: adj < 0 ? -adj : 0, narration: `Accepted invoice difference — ${bill.match?.overrideReason || 'accepted by accounts'}` });
-        if (bill.roundOff) lines.push({ account: inventoryAcc._id, debit: bill.roundOff > 0 ? bill.roundOff : 0, credit: bill.roundOff < 0 ? -bill.roundOff : 0, narration: 'Round off' });
+        if (adj) lines.push({ account: costAcc._id, debit: adj > 0 ? adj : 0, credit: adj < 0 ? -adj : 0, narration: `Accepted invoice difference — ${bill.match?.overrideReason || 'accepted by accounts'}` });
+        if (bill.roundOff) lines.push({ account: costAcc._id, debit: bill.roundOff > 0 ? bill.roundOff : 0, credit: bill.roundOff < 0 ? -bill.roundOff : 0, narration: 'Round off' });
 
         const je = await postJournal({
           date: bill.date, type: 'PURCHASE', lines,

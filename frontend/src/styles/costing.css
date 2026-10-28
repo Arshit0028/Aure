@@ -72,3 +72,42 @@
 .wcc-mat th, .wcc-mat td { padding-left: 8px; padding-right: 8px; }
 .wcc-only-phone { display: none; }
 @media (max-width: 760px) { .wcc-only-phone { display: inline; } }
+
+/* Finance › Profit by sales order — order costing (oc-): buckets, missing data, the documents behind the cost. */
+.oc-wrap { display: grid; gap: 8px; margin: 4px 0 12px; }
+.oc-cap { caption-side: top; text-align: left; font-size: 12px; font-weight: 700; color: var(--text-2, #475569); padding: 0 0 6px; }
+.oc-buckets td:first-child { min-width: 180px; }
+.oc-buckets tr.is-strong td { border-top: 1px solid var(--line, #e5e7eb); }
+.oc-over { color: var(--color-rose-700, #be123c); }
+.oc-under { color: var(--color-emer-700, #047857); }
+.oc-note { margin: 0; }
+.oc-ok { margin: 0; color: var(--color-emer-700, #047857); }
+.oc-missing { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.oc-missing li { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; padding: 6px 9px; border-radius: 8px; background: var(--surface-2, #f1f5f9); color: var(--text-2, #475569); }
+.oc-missing li.is-warn { background: var(--color-amber-50, #fffbeb); color: var(--color-amber-800, #92400e); }
+.oc-missing svg { flex: 0 0 auto; margin-top: 2px; }
+.oc-code { text-transform: capitalize; margin-right: 4px; }
+.oc-flag { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--color-amber-50, #fffbeb); color: var(--color-amber-800, #92400e); }
+.oc-docs { display: grid; gap: 12px; margin-top: 8px; }
+.oc-docs h4 { margin: 0; }
+.oc-docs h5 { margin: 0 0 6px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-2, #64748b); }
+.oc-wo { border: 1px solid var(--line, #e5e7eb); border-radius: 10px; padding: 8px 10px; display: grid; gap: 6px; margin-bottom: 8px; min-width: 0; }
+.oc-wo__head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.oc-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 6px; margin: 0; }
+.oc-kv div { min-width: 0; }
+.oc-kv dt { font-size: 11px; color: var(--text-2, #64748b); }
+.oc-kv dd { margin: 0; font-variant-numeric: tabular-nums; font-size: 13px; }
+.oc-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.oc-chip { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; border: 1px solid var(--line, #e5e7eb); border-radius: 999px; padding: 1px 8px; background: var(--surface-2, #f8fafc); }
+.oc-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
+.oc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.oc-list li { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+.oc-list li b { margin-left: auto; font-variant-numeric: tabular-nums; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oc-missing li.is-warn, :root:not([data-theme="light"]) .oc-flag { background: #3b2a06; color: #fcd34d; }
+  :root:not([data-theme="light"]) .oc-over { color: #fda4af; }
+  :root:not([data-theme="light"]) .oc-under, :root:not([data-theme="light"]) .oc-ok { color: #6ee7b7; }
+}
+:root[data-theme="dark"] .oc-missing li.is-warn, :root[data-theme="dark"] .oc-flag { background: #3b2a06; color: #fcd34d; }
+:root[data-theme="dark"] .oc-over { color: #fda4af; }
+:root[data-theme="dark"] .oc-under, :root[data-theme="dark"] .oc-ok { color: #6ee7b7; }

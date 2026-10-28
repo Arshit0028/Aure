@@ -311,6 +311,16 @@ export const PurchaseOrder = model(
     materialRequests: [{ type: Schema.Types.ObjectId, ref: "MaterialRequest", index: true }],
     /** A PO raised without any requisition, and why. */
     manual: { type: Boolean, default: false },
+    /*
+     * MATERIAL (goods, received at the gate into stock) or SERVICE (job work, installation, testing,
+     * transport … — Service Item Master lines, completed rather than received, never stocked). A
+     * service PO carries the Service PO terms from Setup, copied onto it when it is raised, and may
+     * name the sales order / work order the service is for, so its cost lands on that order.
+     */
+    poType: { type: String, enum: ["MATERIAL", "SERVICE"], default: "MATERIAL", index: true },
+    termsTitle: String,
+    termsTemplate: { type: Schema.Types.ObjectId, ref: "DocumentTermsTemplate" },
+    termsVersion: Number,
     manualReason: String,
     workOrder: { type: Schema.Types.ObjectId, ref: "WorkOrder", index: true },
     salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder", index: true },
@@ -382,6 +392,11 @@ const grnSchema = makeSchema({
     /** The gate entry this receipt was made from (Purchase creates the GRN from its number). */
     gateEntry: { type: Schema.Types.ObjectId, ref: "GateEntry", index: true },
     gateEntryNumber: String,
+    /** SERVICE: a service completion against a service PO — accepted work, billable, no stock movement. */
+    kind: { type: String, enum: ["MATERIAL", "SERVICE"], default: "MATERIAL", index: true },
+    serviceReference: String,
+    completedOn: Date,
+    requestKey: String,
     lines: [
       {
         item: { type: Schema.Types.ObjectId, ref: "Item", required: true },

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { Send, PackagePlus, Download, ExternalLink, Mail } from "lucide-react";
+import { Send, PackagePlus, Download, ExternalLink, Mail, Wrench } from "lucide-react";
 import EmailComposer from "../components/EmailComposer.jsx";
 import { api } from "../api/client.js";
 import { useResource } from "../api/hooks.js";
@@ -25,7 +25,9 @@ import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PoReceiptPosition, PoInvoiceMatching } from "../components/ProcurementPanels.jsx";
 import { PoAmendmentPanel } from "../components/purchase/PoAmendments.jsx";
+import { ServiceCompletionPanel, ServiceTermsPanel } from "../components/purchase/ServiceCompletions.jsx";
 import ItemCell from "../components/ItemCell.jsx";
+import "../styles/procurement.css";
 
 export default function PurchaseOrderDetail() {
   const { id } = useParams();
@@ -58,6 +60,8 @@ export default function PurchaseOrderDetail() {
   const { can } = useAuth();
 
   if (!po) return <Skeleton height={300} />;
+  /* A service PO: completed on this page, never received at the gate. */
+  const service = po.poType === "SERVICE";
 
   /* An unapproved order still prints, watermarked. A buyer walking a paper copy
      to an approver is a real thing, and blocking it only moves the work into
@@ -152,7 +156,7 @@ export default function PurchaseOrderDetail() {
         />
       )}
       <PageHeader
-        eyebrow="Purchase order"
+        eyebrow={service ? <span className="spo-badge"><Wrench size={12} /> Service purchase order</span> : "Purchase order"}
         title={po.revision ? `${po.number} · A${po.revision}` : po.number}
         subtitle={`${po.supplier?.name || ""} · expected ${fmtDate(po.expectedDate)}`}
         actions={
@@ -167,7 +171,7 @@ export default function PurchaseOrderDetail() {
                 <Send size={14} /> Submit for approval
               </button>
             )}
-            {["APPROVED", "PARTIAL"].includes(po.status) &&
+            {!service && ["APPROVED", "PARTIAL"].includes(po.status) &&
               can("purchase.create", "inventory.post") && (
                 <button
                   className="btn btn-signal"
@@ -211,13 +215,8 @@ export default function PurchaseOrderDetail() {
         }
       />
 
-      <div
-        className="grid"
-        style={{
-          gridTemplateColumns: "minmax(0, 2fr) minmax(300px, 1fr)",
-          alignItems: "start",
-        }}
-      >
+      {/* Two columns on a desk, one on a phone (styles/procurement.css). */}
+      <div className="grid po-detail-grid">
         <div className="stack">
           <Panel title="Order lines" padded={false}>
             <div className="table-wrap">
@@ -226,7 +225,7 @@ export default function PurchaseOrderDetail() {
                   <tr>
                     <th>Item</th>
                     <th className="right">Ordered</th>
-                    <th className="right">Received</th>
+                    <th className="right">{service ? "Completed" : "Received"}</th>
                     <th className="right">Rate</th>
                     <th className="right">Tax</th>
                     <th className="right">Line total</th>
@@ -276,12 +275,16 @@ export default function PurchaseOrderDetail() {
             </div>
           </Panel>
 
+          {/* Service PO: the work recorded as completed (what the bill is built from) and the terms it carries. */}
+          {service && <ServiceCompletionPanel po={po} onChanged={reload} />}
           {/* Where every unit is (gate, QC, received, short-closed) and the money check. */}
           <PoReceiptPosition poId={id} onChanged={reload} />
           {/* Supplier invoice matched against this PO and its posted GRNs. */}
           <PoInvoiceMatching poId={id} onChanged={reload} />
           {/* Amendments after approval: the original, every revision and its money difference, linked GRNs, bills and payments. */}
           {["APPROVED", "PARTIAL", "COMPLETED", "CLOSED"].includes(po.status) && <div id="amendments"><PoAmendmentPanel key={po.revision || 0} poId={id} onChanged={reload} /></div>}
+
+          {service && <ServiceTermsPanel po={po} />}
 
           <Panel title="Attachments">
             <FileUpload
@@ -304,6 +307,8 @@ export default function PurchaseOrderDetail() {
           </Panel>
           <Panel title="Order detail">
             <dl className="kv">
+              <dt>Type</dt>
+              <dd>{service ? "Service (no stock)" : "Material"}</dd>
               <dt>Supplier</dt>
               <dd>{po.supplier?.name}</dd>
               <dt>Ordered</dt>
@@ -320,6 +325,12 @@ export default function PurchaseOrderDetail() {
               <dd>
                 <StatusPill value={po.billingStatus} />
               </dd>
+              {po.manualReason && (
+                <>
+                  <dt>{service ? "Why" : "Manual, because"}</dt>
+                  <dd>{po.manualReason}</dd>
+                </>
+              )}
               {po.approvedAt && (
                 <>
                   <dt>Approved</dt>
@@ -333,7 +344,7 @@ export default function PurchaseOrderDetail() {
             po.workOrder ||
             po.salesOrder ||
             po.supplierQuotation) && (
-            <Panel title="Where this came from">
+            <Panel title={service ? "Service for" : "Where this came from"}>
               <dl className="kv">
                 {po.materialRequest && (
                   <>

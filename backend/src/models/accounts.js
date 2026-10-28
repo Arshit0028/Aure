@@ -68,6 +68,9 @@ export const Expense = model('Expense', makeSchema({
   taxAmount: money(0),
   vendor: { type: Schema.Types.ObjectId, ref: 'Supplier' },
   description: String,
+  /** Booked to an order (optional): once posted it counts in that order's cost and profit. */
+  salesOrder: { type: Schema.Types.ObjectId, ref: 'SalesOrder', index: true },
+  workOrder: { type: Schema.Types.ObjectId, ref: 'WorkOrder', index: true },
   status: docStatusField('DRAFT'),
   approval: approvalStateField(),
   journalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },

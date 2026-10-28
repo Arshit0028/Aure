@@ -13,6 +13,8 @@ import * as svc from '../../services/bomEngineering.js';
  *   GET   /api/bom-engineering/template                    blank Excel import format (?workOrder= | ?product=)
  *   GET   /api/bom-engineering/work-orders/:id/profit       revenue, planned and actual cost, profit — profit.read only
  *   GET   /api/bom-engineering/profit?status=OPEN|DONE|ALL  the same for every work order — profit.read only
+ *   GET   /api/bom-engineering/profit/sales-orders/:id/costing  one order's cost by bucket, estimated vs actual,
+ *                                                          its documents and missing data — profit.read only
  */
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 10 } }).single('file');
 
@@ -55,6 +57,7 @@ export function createBomEngineeringRouter({ authenticate, requirePermission, se
   /* Profit by sales order: the order's invoices against the cost of all its work orders. */
   r.get('/profit/sales-orders', can('profit.read'), run(async (req, res) => send(res, await (await import('../../services/soProfit.js')).soProfitReport(req.query))));
   r.get('/profit/sales-orders/:id', can('profit.read'), run(async (req, res) => send(res, await (await import('../../services/soProfit.js')).soProfit(req.params.id))));
+  r.get('/profit/sales-orders/:id/costing', can('profit.read'), run(async (req, res) => send(res, await (await import('../../services/orderCosting.js')).orderCosting(req.params.id))));
 
   // eslint-disable-next-line no-unused-vars
   r.use((err, req, res, next) => {

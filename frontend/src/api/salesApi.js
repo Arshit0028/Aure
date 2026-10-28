@@ -339,6 +339,8 @@ const DEL = (url, params) => call(api.delete(`${url}${qs(params || {})}`));
 
 export const leadsApi = {
   list: (params) => GET(`/sales/leads${qs(params)}`),
+  /* Administrators and management only (the server refuses everyone else). */
+  owners: () => GET("/sales/leads/owners"),
   get: (id) => GET(`/sales/leads/${id}`),
   create: (body) => POST("/sales/leads", body),
   update: (id, body) => PATCH(`/sales/leads/${id}`, body),

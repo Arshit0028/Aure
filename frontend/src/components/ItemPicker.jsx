@@ -25,13 +25,14 @@ import ItemCell from "./ItemCell.jsx";
  * `supplier` ({ _id, name }): only the items approved for (mapped to) that supplier —
  * what a purchase order to it may carry (GET /procurement/suppliers/:id/orderable-items).
  * The item then also carries `mapping` ({ lastRate, supplierItemCode, leadTimeDays }).
+ * `itemType` ("SERVICE"), with `supplier`: only that supplier's service items (a service PO).
  */
 /* "Coat Chem Industries'", "Steel Traders India's" */
 const possessive = (name) => (/s$/i.test(String(name || "")) ? `${name}'` : `${name}'s`);
 
-export default function ItemPicker({ value, onChange, exclude = [], placeholder, autoFocus = false, invalid = false, supplier = null }) {
+export default function ItemPicker({ value, onChange, exclude = [], placeholder, autoFocus = false, invalid = false, supplier = null, itemType = null }) {
   const supplierId = supplier?._id || null;
-  placeholder ||= supplierId ? `Search ${possessive(supplier.name || "the supplier")} approved items…` : "Search item master by SKU or name…";
+  placeholder ||= supplierId ? `Search ${possessive(supplier.name || "the supplier")} approved ${itemType === "SERVICE" ? "services" : "items"}…` : "Search item master by SKU or name…";
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState([]);
@@ -60,7 +61,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
     setBusy(true);
     try {
       const { data, meta } = supplierId
-        ? await get(`/procurement/suppliers/${supplierId}/orderable-items`, { q: text || undefined, materialGroup: grp || undefined, limit: PAGE, page: pg }, { silent: true })
+        ? await get(`/procurement/suppliers/${supplierId}/orderable-items`, { q: text || undefined, materialGroup: grp || undefined, type: itemType || undefined, limit: PAGE, page: pg }, { silent: true })
         : await get("/masters/items", { q: text || undefined, isProduct: "false", isActive: "true", materialGroup: grp && grp !== "none" ? grp : undefined, limit: PAGE, page: pg, sort: "sku" }, { silent: true });
       if (id !== reqId.current) return;
       const list = Array.isArray(data) ? data : [];
@@ -76,10 +77,10 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
     } finally {
       if (id === reqId.current) setBusy(false);
     }
-  }, [supplierId]);
+  }, [supplierId, itemType]);
 
   /* A different supplier is a different list: start again. */
-  useEffect(() => { setRows([]); setTotal(0); setGroup(""); setGroups([]); setApprovedItems(null); }, [supplierId]);
+  useEffect(() => { setRows([]); setTotal(0); setGroup(""); setGroups([]); setApprovedItems(null); }, [supplierId, itemType]);
 
   /* Debounced search while open; a new search or group starts from the first page. */
   useEffect(() => {
@@ -196,7 +197,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
             ) : supplierId && approvedItems === 0 ? (
               <div className="ip__empty">
                 <PackageSearch size={16} />
-                <span>{supplier.name || "This supplier"} is not approved for any item yet, so nothing can be ordered from it.
+                <span>{supplier.name || "This supplier"} is not approved for any {itemType === "SERVICE" ? "service (Item Master type Service)" : "item"} yet, so nothing can be ordered from it.
                   Approve it for the items it supplies on its page — <Link to={`/purchase/suppliers/${supplierId}`} onMouseDown={(e) => e.preventDefault()}>Purchase › Suppliers › {supplier.name || "supplier"} › Items</Link> — or choose a supplier that is approved for what you need.</span>
               </div>
             ) : supplierId ? (

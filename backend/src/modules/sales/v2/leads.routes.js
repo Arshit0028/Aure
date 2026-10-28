@@ -17,17 +17,35 @@ function cleanAddresses(body) {
 import { toCsv } from '../../../services/salesExport.js';
 import {
   can, load, asyncRoute, buildQuery, paginate, softDelete,
-  ok, created, badRequest, conflict
+  ok, created, badRequest, conflict, forbidden
 } from './guards.js';
 
 const router = Router();
 const Lead = () => mongoose.model('Lead');
+
+/*
+ * The employee filter (leads of one or more salespeople) is for administrators and management
+ * only — admin.read, which Administrator, Plant head and Management hold. Anyone else sending it
+ * is refused rather than quietly ignored, so a hand-made URL cannot be mistaken for a filtered
+ * list. Their own reach (own / team records) is unchanged either way.
+ */
+export const mayFilterByEmployee = (user) => Boolean(user?.permissionSet?.has?.('admin.read') || user?.permissionSet?.has?.('admin.approve'));
+function employeeFilter(req) {
+  const raw = req.query.owner ?? req.query.employee;
+  delete req.query.employee;
+  if (raw === undefined || raw === null || raw === '') { delete req.query.owner; return; }
+  if (!mayFilterByEmployee(req.user)) throw forbidden('Filtering leads by employee is for administrators and management.');
+  const ids = String(raw).split(',').map((v) => v.trim()).filter(Boolean);
+  if (!ids.length || ids.length > 50 || !ids.every((v) => /^[a-f0-9]{24}$/i.test(v))) throw badRequest('Choose the employee(s) from the list.');
+  req.query.owner = ids.join(',');
+}
 
 /* ------------------------------------------------------------------ *
  * Leads — CRUD
  * ------------------------------------------------------------------ */
 
 router.get('/', can('sales.lead.view'), asyncRoute(async (req, res) => {
+  employeeFilter(req);
   const spec = buildQuery(req, {
     searchable: ['number', 'title', 'companyName', 'contactName', 'gstin', 'tags'],
     allowed: ['stage', 'owner', 'source', 'priority', 'customer', 'industry'],
@@ -47,7 +65,17 @@ router.get('/', can('sales.lead.view'), asyncRoute(async (req, res) => {
   ok(res, result.data, result.meta);
 }));
 
+/** The employees the filter offers: everyone who owns a lead, with how many they own. */
+router.get('/owners', can('sales.lead.view'), asyncRoute(async (req, res) => {
+  if (!mayFilterByEmployee(req.user)) throw forbidden('Filtering leads by employee is for administrators and management.');
+  const owning = await Lead().aggregate([{ $match: { deletedAt: null, owner: { $ne: null } } }, { $group: { _id: '$owner', leads: { $sum: 1 } } }]);
+  const counts = new Map(owning.map((o) => [String(o._id), o.leads]));
+  const users = await mongoose.model('User').find({ _id: { $in: owning.map((o) => o._id) } }).select('name email isActive').sort({ name: 1 }).lean();
+  ok(res, users.map((u) => ({ _id: u._id, name: u.name, email: u.email, active: u.isActive !== false, leads: counts.get(String(u._id)) || 0 })));
+}));
+
 router.get('/export', can('sales.lead.export'), asyncRoute(async (req, res) => {
+  employeeFilter(req);
   const spec = buildQuery(req, {
     searchable: ['number', 'title', 'companyName', 'contactName'],
     allowed: ['stage', 'owner', 'source', 'priority', 'customer'],

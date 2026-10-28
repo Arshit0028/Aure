@@ -29,6 +29,8 @@ export const DOCUMENT_KINDS = [
   'SALES_INVOICE',
   'DELIVERY_CHALLAN',
   'PURCHASE_ORDER',
+  /* Service purchase orders keep their own terms (Setup › Terms templates), never the material PO's. */
+  'SERVICE_PURCHASE_ORDER',
   'RFQ',
   'REQUISITION',
   'WORK_ORDER',

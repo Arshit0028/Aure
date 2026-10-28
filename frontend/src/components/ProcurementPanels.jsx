@@ -28,7 +28,11 @@ const STATE = {
   SHORT_CLOSED: ["Short-closed", "p2p-chip--info"], NOT_BILLED: ["Not invoiced", "p2p-chip--muted"], BILLED: ["Fully invoiced", "p2p-chip--ok"],
   MATCHED: ["Matched", "p2p-chip--ok"], ON_HOLD: ["On hold", "p2p-chip--bad"], APPROVED: ["Hold approved", "p2p-chip--warn"], BOOKED: ["Booked", "p2p-chip--ok"], CANCELLED: ["Cancelled", "p2p-chip--muted"],
 };
-const Chip = ({ s }) => <span className={`p2p-chip ${STATE[s]?.[1] || ""}`}>{STATE[s]?.[0] || s}</span>;
+/* Billing shares PARTIAL with receipt; `billing` gives it its own words. */
+const Chip = ({ s, billing = false }) => {
+  const [label, tone] = billing && s === "PARTIAL" ? ["Partly invoiced", "p2p-chip--warn"] : STATE[s] || [s, ""];
+  return <span className={`p2p-chip ${tone}`}>{label}</span>;
+};
 
 function useLoad(url) {
   const [state, setState] = useState({ loading: true, data: null, error: null });
@@ -80,7 +84,7 @@ export function PoReceiptPosition({ poId, onChanged }) {
     <section className="card p2p-card">
       <div className="card__head p2p-head">
         <h2>Receipts and closure</h2>
-        <div className="p2p-row"><Chip s={p.receiptState} /><Chip s={p.billingState} /></div>
+        <div className="p2p-row"><Chip s={p.receiptState} /><Chip s={p.billingState} billing /></div>
       </div>
       <div className="card__body">
         <div className="p2p-scroll">

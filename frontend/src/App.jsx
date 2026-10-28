@@ -1,6 +1,5 @@
 import { lazy, Suspense, Component, useEffect, useState } from "react";
 import { MotionRoot } from "./components/motion.jsx";
-import { SpeedInsights } from "@vercel/speed-insights/react";
 
 /* Every screen's code is fetched once, quietly, after sign-in (see PreloadScreens), so opening a
    screen for the first time does not wait on the network. */
@@ -211,6 +210,7 @@ const QuotationTerms = lazyPage(() => import("./pages/sales/TermsTemplates.jsx")
 const PlantDocuments = lazyPage(() => import("./pages/admin/PlantDocuments.jsx"));
 /* Procure-to-pay: consolidated PO, GRN from gate entry, matched vendor bills, supplier payments, supplier 360. */
 const PoNew = lazyPage(() => import("./pages/purchase/PoNew.jsx"));
+const ServicePoNew = lazyPage(() => import("./pages/purchase/ServicePoNew.jsx"));
 const GrnFromGate = lazyPage(() => import("./pages/purchase/GrnFromGate.jsx"));
 const VendorBill = lazyPage(() => import("./pages/purchase/VendorBill.jsx"));
 const SupplierPayments = lazyPage(() => import("./pages/purchase/SupplierPayments.jsx"));
@@ -531,6 +531,8 @@ function AppRoutes() {
               />
               <Route path="purchase/suppliers/:id" element={<Supplier360 />} />
               <Route path="purchase/orders/new" element={<PoNew />} />
+              <Route path="purchase/service-orders/new" element={<ServicePoNew />} />
+              <Route path="purchase/service-orders" element={resource("servicePurchaseOrders")} />
               {/* Purchase works on the store's requisitions (approve, RFQ, PO) and runs RFQs. */}
               <Route path="purchase/requests" element={<RequisitionList />} />
               <Route path="purchase/requests/:id" element={<RequisitionDetail />} />
@@ -741,7 +743,6 @@ export default function App() {
           </AuthProvider>
         </ToastProvider>
       </MotionRoot>
-      <SpeedInsights />
     </BrowserRouter>
   );
 }

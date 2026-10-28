@@ -76,7 +76,8 @@ async function actualLabour(wo) {
   });
 }
 
-export async function actuals(woId) {
+/* `brief`: the figures only (no attachments or history) — for order costing over many work orders. */
+export async function actuals(woId, { brief = false } = {}) {
   const est = await woCosting.view(woId);
   const wo = await M('WorkOrder').findById(est.workOrder._id).select('number quantity producedQty scrapQty operations attachments productionStage status components wastage materialCost operationCost fgValueAbsorbed shortClosedAt').lean();
   const [issued, labourLines] = await Promise.all([actualMaterial(wo), actualLabour(wo)]);
@@ -134,11 +135,11 @@ export async function actuals(woId) {
   };
 
   /* Attachments: the work order's own and those filed against its costing. */
-  const files = await M('FileAsset').find({ $or: [{ entityType: 'WorkOrder', entityId: wo._id }, { entityType: 'WoCost', entityId: wo._id }] })
+  const files = brief ? [] : await M('FileAsset').find({ $or: [{ entityType: 'WorkOrder', entityId: wo._id }, { entityType: 'WoCost', entityId: wo._id }] })
     .select('originalName secureUrl mimeType bytes entityType createdAt uploadedBy').populate('uploadedBy', 'name').sort({ createdAt: -1 }).lean();
 
   /* History: the sheet's own steps plus the audit trail of costing actions on this work order. */
-  const audit = M('AuditEvent') ? await M('AuditEvent').find({ entityId: wo._id, $or: [{ module: 'costing' }, { entityType: 'WoCostSheet' }, { message: /cost/i }] })
+  const audit = !brief && M('AuditEvent') ? await M('AuditEvent').find({ entityId: wo._id, $or: [{ module: 'costing' }, { entityType: 'WoCostSheet' }, { message: /cost/i }] })
     .sort({ createdAt: -1 }).limit(60).select('action message actorName createdAt').lean() : [];
   const history = [
     ...(est.history || []).map((h) => ({ at: h.at, by: h.byName, action: h.action, note: h.note, source: 'sheet' })),

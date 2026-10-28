@@ -90,7 +90,7 @@ export async function createPurchaseOrder(args = {}) {
 }
 
 async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, freight = 0,
-  supplierQuotation, rfq, requestKey, actor, session: outer }) {
+  supplierQuotation, rfq, requestKey, actor, session: outer, poType = 'MATERIAL', salesOrder, workOrder }) {
   if (requestKey) {
     const again = await M('PurchaseOrder').findOne({ requestKey: String(requestKey) }).lean();
     if (again) return again;
@@ -110,6 +110,10 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
   }
   /* Every line, requisition or manual: only items approved for (mapped to) this supplier. */
   await assertMapped(lines.map((l) => ({ item: l.item, supplier: sup._id })));
+  const service = String(poType || 'MATERIAL').toUpperCase() === 'SERVICE';
+  if (!['MATERIAL', 'SERVICE'].includes(String(poType || 'MATERIAL').toUpperCase())) throw badRequest('A purchase order is MATERIAL or SERVICE.');
+  const serviceFor = service ? await serviceTarget({ salesOrder, workOrder }) : {};
+  if (service) await assertServiceLines(lines);
   const anyManual = lines.some((l) => !(l.allocations || []).length);
   if (anyManual && String(manualReason || '').trim().length < 5) {
     throw badRequest('A line without a purchase requisition makes this a manual PO — give the reason (at least 5 characters).');
@@ -150,6 +154,8 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     const whId = warehouse || built.find((b) => b.warehouse)?.warehouse;
     const tax = await resolvePurchaseTax({ lines: built, supplier: sup, plant, warehouse: whId, actor, freight });
     const firstMr = mrs[0];
+    /* A service PO takes the Service PO terms from Setup (copied now, so a later edit of the template never changes it). */
+    const terms = service ? await serviceTerms() : null;
     const doc = {
       number: await nextNumber('PurchaseOrder'),
       supplier: sup._id, supplierQuotation, rfq,
@@ -163,8 +169,13 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       supplyType: tax.supplyType, supplierStateCode: tax.supplierStateCode, deliveryStateCode: tax.deliveryStateCode,
       cgstTotal: tax.cgstTotal, sgstTotal: tax.sgstTotal, igstTotal: tax.igstTotal,
       status: 'DRAFT', requestKey: requestKey ? String(requestKey).slice(0, 80) : undefined,
-      remarks: remarks || (mrs.length ? `Against ${mrs.map((m) => m.number).join(', ')}` : `Manual PO — ${String(manualReason).trim()}`),
+      remarks: remarks || (service ? `Service PO — ${String(manualReason).trim()}` : mrs.length ? `Against ${mrs.map((m) => m.number).join(', ')}` : `Manual PO — ${String(manualReason).trim()}`),
       createdBy: actor?._id,
+      ...(service ? {
+        poType: 'SERVICE', manual: true,
+        salesOrder: serviceFor.salesOrder || undefined, workOrder: serviceFor.workOrder || undefined, job: serviceFor.job || undefined,
+        ...(terms ? { terms: terms.clauses.map((c, i) => ({ heading: c.heading, body: c.text, sortOrder: i + 1 })), termsTitle: terms.title, termsTemplate: terms.template, termsVersion: terms.version } : {}),
+      } : {}),
     };
     const [po] = await M('PurchaseOrder').create([doc], { session });
 
@@ -186,12 +197,75 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     const overrides = tax.lines.filter((l) => l.taxSource === 'OVERRIDE');
     await recordAudit({
       action: 'CREATE', module: 'purchase', entityType: 'PurchaseOrder', entityId: po._id, entityNumber: po.number, actor,
-      message: `${po.manual ? `Manual PO (${doc.manualReason})` : `Against ${mrs.map((m) => m.number).join(', ')}`} — ${po.lines.length} line(s), ${tax.supplyType === 'INTRA' ? 'CGST+SGST' : tax.supplyType === 'INTER' ? 'IGST' : 'GST'} ${tax.taxTotal}, total ${tax.grandTotal}`
+      message: `${service ? `Service PO (${doc.manualReason})${serviceFor.label ? ` for ${serviceFor.label}` : ''}${terms ? `, terms ${terms.code} v${terms.version}` : ', no Service PO terms set up'}` : po.manual ? `Manual PO (${doc.manualReason})` : `Against ${mrs.map((m) => m.number).join(', ')}`} — ${po.lines.length} line(s), ${tax.supplyType === 'INTRA' ? 'CGST+SGST' : tax.supplyType === 'INTER' ? 'IGST' : 'GST'} ${tax.taxTotal}, total ${tax.grandTotal}`
         + (overrides.length ? `. Tax overridden: ${overrides.map((o) => `${o.hsnSac || ''} ${o.itemTaxRate ?? '—'}% → ${o.taxRate}% (${o.taxOverrideReason})`).join('; ')}` : ''),
     }, session);
     return po.toObject();
   };
   return outer ? run(outer) : withTransaction(run);
+}
+
+/* ------------------------------------------------------------------------ *
+ * Service purchase orders
+ * ------------------------------------------------------------------------ */
+
+/** Service PO lines are Item Master items of type SERVICE (job work, installation, testing, transport …). */
+export async function assertServiceLines(lines = []) {
+  if (lines.some((l) => (l.allocations || []).length)) throw badRequest('A service PO is raised by hand, like a manual PO — it does not take requisition lines.');
+  const items = await M('Item').find({ _id: { $in: lines.map((l) => oid(l.item)) } }).select('sku name type').lean();
+  const bad = items.filter((i) => i.type !== 'SERVICE');
+  if (bad.length) throw badRequest(`A service PO is for services only — ${bad.map((i) => `${i.sku} ${i.name} is ${String(i.type || 'not a service').toLowerCase()}`).join('; ')}. Raise goods on a material PO, or set the item type to Service in the Item Master.`, { code: 'NOT_SERVICE' });
+}
+
+/** The sales order / work order a service PO is for (optional); a work order brings its sales order. */
+export async function serviceTarget({ salesOrder, workOrder } = {}) {
+  const out = {};
+  if (workOrder) {
+    if (!mongoose.isValidObjectId(S(workOrder))) throw badRequest('Choose the work order from the list.');
+    const wo = await M('WorkOrder').findById(workOrder).select('number status salesOrder job').lean();
+    if (!wo) throw notFound('That work order does not exist.');
+    if (wo.status === 'CANCELLED') throw conflict(`${wo.number} is cancelled.`);
+    out.workOrder = wo._id; out.job = wo.job || undefined; out.label = wo.number;
+    if (wo.salesOrder) out.salesOrder = wo.salesOrder;
+  }
+  if (salesOrder) {
+    if (!mongoose.isValidObjectId(S(salesOrder))) throw badRequest('Choose the sales order from the list.');
+    const so = await M('SalesOrder').findById(salesOrder).select('number status').lean();
+    if (!so) throw notFound('That sales order does not exist.');
+    if (['CANCELLED', 'REJECTED'].includes(so.status)) throw conflict(`${so.number} is ${so.status.toLowerCase()}.`);
+    if (out.salesOrder && S(out.salesOrder) !== S(so._id)) throw badRequest(`That work order is for another sales order, not ${so.number}.`);
+    out.salesOrder = so._id; out.label = out.label ? `${so.number} / ${out.label}` : so.number;
+  }
+  return out;
+}
+
+/**
+ * Sales orders and work orders a service PO can be raised for (by number, customer or product),
+ * so the buyer can link it without Sales or Production access. Open orders only.
+ */
+export async function serviceTargets({ q } = {}) {
+  const text = String(q || '').trim().slice(0, 40);
+  const rx = text ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+  const [customers, items] = rx ? await Promise.all([
+    M('Customer').find({ name: rx }).select('_id').limit(50).lean(),
+    M('Item').find({ $or: [{ sku: rx }, { name: rx }] }).select('_id').limit(50).lean(),
+  ]) : [[], []];
+  const soFilter = { status: { $nin: ['CANCELLED', 'REJECTED', 'CLOSED'] } };
+  if (rx) soFilter.$or = [{ number: rx }, { customer: { $in: customers.map((c) => c._id) } }];
+  const sos = await M('SalesOrder').find(soFilter).select('number status customer date').populate('customer', 'name').sort({ _id: -1 }).limit(15).lean();
+  const woFilter = { status: { $nin: ['CANCELLED', 'CLOSED'] } };
+  if (rx) woFilter.$or = [{ number: rx }, { item: { $in: items.map((i) => i._id) } }, { salesOrder: { $in: sos.map((o) => o._id) } }];
+  const wos = await M('WorkOrder').find(woFilter).select('number status item quantity salesOrder').populate('item', 'sku name').populate('salesOrder', 'number').sort({ _id: -1 }).limit(15).lean();
+  return {
+    salesOrders: sos.map((o) => ({ _id: o._id, number: o.number, status: o.status, customer: o.customer?.name || null, date: o.date })),
+    workOrders: wos.map((w) => ({ _id: w._id, number: w.number, status: w.status, item: w.item ? { sku: w.item.sku, name: w.item.name } : null, quantity: w.quantity, salesOrder: w.salesOrder ? { _id: w.salesOrder._id, number: w.salesOrder.number } : null })),
+  };
+}
+
+/** The default Service PO terms from Setup › Terms templates, or null when none is set up. */
+export async function serviceTerms() {
+  const { snapshot } = await import('./termsLibrary.js');
+  return snapshot('SERVICE_PURCHASE_ORDER').catch(() => null);
 }
 
 /** Re-derives a requisition's line statuses and procurement status from its quantities. */
@@ -265,4 +339,4 @@ export async function reclaimLineFromRequisitions(po, line, qty, session) {
   return r3(qty - left);
 }
 
-export default { openRequisitionLines, createPurchaseOrder, refreshRequisition, releaseLineToRequisitions, reclaimLineFromRequisitions };
+export default { openRequisitionLines, createPurchaseOrder, refreshRequisition, releaseLineToRequisitions, reclaimLineFromRequisitions, assertServiceLines, serviceTarget, serviceTargets, serviceTerms };

@@ -334,10 +334,11 @@ export const RESOURCES = {
       { ...money("grandTotal"), header: "Total" },
       { ...status("receiptStatus"), header: "Receipt" },
       { ...status("billingStatus"), header: "Billing" },
-      { key: "manual", header: "Source", render: (r) => (r.manual ? "Manual" : (r.materialRequests || []).length > 1 ? `${r.materialRequests.length} PRs` : r.materialRequest || (r.materialRequests || []).length ? "PR" : "—") },
+      { key: "manual", header: "Source", render: (r) => (r.poType === "SERVICE" ? "Service" : r.manual ? "Manual" : (r.materialRequests || []).length > 1 ? `${r.materialRequests.length} PRs` : r.materialRequest || (r.materialRequests || []).length ? "PR" : "—") },
       status(),
     ],
     filters: [
+      { key: "poType", label: "Types", options: ["MATERIAL", "SERVICE"] },
       {
         key: "status",
         label: "Status",
@@ -351,6 +352,34 @@ export const RESOURCES = {
           "CANCELLED",
         ],
       },
+    ],
+  },
+
+  /* Service POs: the same orders (one collection), only poType SERVICE — job work, installation, testing … */
+  servicePurchaseOrders: {
+    title: "Service purchase orders",
+    eyebrow: "Purchase",
+    url: "/purchase/orders",
+    module: "purchase",
+    defaultQuery: { poType: "SERVICE" },
+    subtitle: "Orders for work, not goods. They carry the Service PO terms from Setup, are completed on the order (no gate, no stock), then billed and paid as usual.",
+    createPath: "/purchase/service-orders/new",
+    createLabel: "New service PO",
+    createPermissions: ["purchase.create"],
+    detailPath: (r) => `/purchase/orders/${r._id}`,
+    columns: [
+      { key: "number", header: "Number", mono: true },
+      { key: "supplier.name", header: "Supplier" },
+      { ...date("date"), header: "Date" },
+      { ...date("expectedDate"), header: "Due" },
+      { key: "for", header: "For", render: (r) => [r.salesOrder?.number, r.workOrder?.number].filter(Boolean).join(" / ") || "—" },
+      { ...money("grandTotal"), header: "Total" },
+      { ...status("receiptStatus"), header: "Completed" },
+      { ...status("billingStatus"), header: "Billing" },
+      status(),
+    ],
+    filters: [
+      { key: "status", label: "Status", options: ["DRAFT", "PENDING_APPROVAL", "APPROVED", "PARTIAL", "COMPLETED", "REJECTED", "CANCELLED"] },
     ],
   },
 
@@ -916,12 +945,16 @@ export const RESOURCES = {
       { ...date("date"), header: "Date" },
       { key: "category", header: "Category" },
       { key: "description", header: "Description" },
+      { key: "order", header: "For order", render: (r) => [r.salesOrder?.number, r.workOrder?.number].filter(Boolean).join(" / ") || "—" },
       { ...money("amount"), header: "Amount" },
       status(),
     ],
     form: [
       { name: "date", label: "Date", type: "date" },
       { name: "category", label: "Category" },
+      /* Optional: book it to an order — once posted it counts in that order's cost and profit. */
+      { name: "salesOrder", label: "For sales order (optional)", type: "lookup", source: "/accounts/cost-targets/sales-orders", labelKey: "label", hint: "Counts in the order's cost once posted. Freight on shipments and service POs are counted already — don't book them here too." },
+      { name: "workOrder", label: "For work order (optional)", type: "lookup", source: "/accounts/cost-targets/work-orders", labelKey: "label", hint: "A work order brings its sales order." },
       {
         name: "account",
         label: "Expense account",

@@ -29,6 +29,12 @@ export const P2P = {
   supplier360: (id) => get(`/procurement/suppliers/${id}/360`, undefined, { silent: true }),
   mapItem: (supplierId, body) => post(`/procurement/suppliers/${supplierId}/items`, body, { silent: true }),
   unmapItem: (supplierId, itemId, reason) => post(`/procurement/suppliers/${supplierId}/items/${itemId}/remove`, { reason }, { silent: true }),
+  /* Service POs: the Service PO terms from Setup, the SO / WO to link, and completing the work. */
+  serviceTerms: () => get("/procurement/service-terms", undefined, { silent: true }),
+  serviceTargets: (q) => get("/procurement/service-targets", { q: q || undefined }, { silent: true }),
+  serviceCompletions: (poId) => get(`/procurement/service-orders/${poId}/completions`, undefined, { silent: true }),
+  recordCompletion: (poId, body) => post(`/procurement/service-orders/${poId}/completions`, body, { silent: true }),
+  reverseCompletion: (grnId, reason) => post(`/procurement/service-completions/${grnId}/reverse`, { reason }, { silent: true }),
 };
 
 export const MATCH_TONE = { MATCHED: "ok", OVERRIDDEN: "warn", EXCEPTION: "bad", NOT_CHECKED: "muted" };
