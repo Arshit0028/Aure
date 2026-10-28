@@ -409,12 +409,14 @@ export async function promoteToStandard({ woId, reason, actor }) {
  * ------------------------------------------------------------------------ */
 
 /** Pure: revenue, cost and profit. Tested. */
-export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct = 0, plannedOverheadAmount = null, fullyInvoiced = true }) {
+export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct = 0, plannedOverheadAmount = null, actualOverheadAmount = null, fullyInvoiced = true }) {
   const oh = (x) => r2((x * overheadPct) / 100);
   /* A finalised work-order cost states its own overheads, so the flat % is not added on top. */
   const plannedOh = plannedOverheadAmount != null ? r2(plannedOverheadAmount) : oh(plannedMaterial + plannedLabour);
   const planned = r2(plannedMaterial + plannedLabour + plannedOh);
-  const actual = r2(actualMaterial + actualLabour + oh(actualMaterial + actualLabour));
+  /* Likewise the actual: the cost sheet's heads applied to actual cost when it has them (services/orderCosting.js). */
+  const actualOh = actualOverheadAmount != null ? r2(actualOverheadAmount) : oh(actualMaterial + actualLabour);
+  const actual = r2(actualMaterial + actualLabour + actualOh);
   /* Invoiced value once the whole work order is billed; until then the order value —
      two units invoiced out of ten set against the cost of ten would read as a loss. */
   const onInvoice = invoiced > 0 && fullyInvoiced;
@@ -428,7 +430,7 @@ export function profitFigures({ revenue, invoiced, plannedMaterial, plannedLabou
      * "profit = revenue, margin 100%" would be read as a real result. Profit
      * and margin stay empty (started: false) until the first cost lands.
      */
-    actual: { material: r2(actualMaterial), labour: r2(actualLabour), overhead: oh(actualMaterial + actualLabour), total: actual, started: actual > 0, profit: actual > 0 ? r2(basis - actual) : null, marginPct: actual > 0 ? margin(actual) : null },
+    actual: { material: r2(actualMaterial), labour: r2(actualLabour), overhead: actualOh, total: actual, started: actual > 0, profit: actual > 0 ? r2(basis - actual) : null, marginPct: actual > 0 ? margin(actual) : null },
   };
 }
 
@@ -512,7 +514,11 @@ async function woInvoices(wo, soLine) {
   return woInvoiceShare({ woId: wo._id, itemId: wo.item?._id || wo.item, soLineId: soLine?._id, soLines: so?.lines || [], invoices, shipments, soleWoOnLine });
 }
 
-export async function woProfit(woId) {
+/*
+ * `actual`: the work order's actual buckets when the caller already has them (order costing reads
+ * every work order of a sales order once). Without it they are read here, the same way.
+ */
+export async function woProfit(woId, { actual = null } = {}) {
   const wo = await M('WorkOrder').findById(woId).populate('item', 'sku name').lean();
   if (!wo) throw notFound('Work order not found.');
   const overheadPct = Math.max(0, Number(process.env.PROFIT_OVERHEAD_PCT) || 0);
@@ -535,17 +541,21 @@ export async function woProfit(woId) {
   const bom = wo.bom ? await M('Bom').findById(wo.bom).select('operations').lean() : null;
   const opRate = (seq) => Number(bom?.operations?.find((o) => o.seq === seq)?.costPerHour || 0);
   const plannedLabour = (wo.operations || []).reduce((s, o) => s + (Number(o.plannedMinutes || 0) / 60) * opRate(o.seq), 0);
-  const actualLabour = (wo.operations || []).reduce((s, o) => s + (Number(o.actualMinutes || 0) / 60) * opRate(o.seq), 0);
 
-  /* Actual material: what the store issued to it at the cost of the batches issued, less returns. */
-  let actualMaterial = 0;
-  if (M('MaterialIssue') && M('StockLedgerEntry')) {
-    const issues = await M('MaterialIssue').find({ workOrder: wo._id }).select('_id').lean();
-    if (issues.length) {
-      const entries = await M('StockLedgerEntry').find({ referenceType: 'MaterialIssue', referenceId: { $in: issues.map((i) => i._id) } }).select('direction value').lean();
-      actualMaterial = entries.reduce((s, e) => s + (e.direction === 'OUT' ? 1 : -1) * Number(e.value || 0), 0);
-    }
-  }
+  /*
+   * Actual cost: the WO costing page's own figures — material issued (material issues and store
+   * requisitions) at the ledger's batch cost net of returns; labour as posted on production entries
+   * (the rate fixed at posting — what the work order and finished goods carry); overheads from the
+   * cost sheet's heads, else the flat PROFIT_OVERHEAD_PCT. It used to re-rate routing minutes at the
+   * BOM's operation rate and leave store requisitions out, so this panel and the costing page could
+   * disagree on the same work order.
+   */
+  const act = actual || (await (async () => {
+    const [{ actuals }, { woBuckets, freightOnOrder }] = await Promise.all([import('./woCostActuals.js'), import('./orderCosting.js')]);
+    return woBuckets(await actuals(wo._id, { brief: true }), { overheadPct, freightOn: await freightOnOrder(wo.salesOrder, [wo._id]) }).actual;
+  })());
+  const actualMaterial = act.material;
+  const actualLabour = act.labour;
   /* Planned cost from the costing desk when it has finalised this work order's cost. */
   const { finalCost } = await import('./woCosting.js');
   const fc = await finalCost(wo._id);
@@ -561,7 +571,7 @@ export async function woProfit(woId) {
     soLine: soLine ? { rate: soLine.rate, discountPct: soLine.discountPct || 0, costingNumber: soLine.costingNumber || null } : null,
     overheadPct,
     invoicing: { quantity: billing.quantity, invoices: billing.invoices, ofQuantity: Number(wo.quantity) || 0 },
-    ...profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, overheadPct, ...costed, fullyInvoiced: billing.quantity >= (Number(wo.quantity) || 0) - 0.0005 }),
+    ...profitFigures({ revenue, invoiced, plannedMaterial, plannedLabour, actualMaterial, actualLabour, actualOverheadAmount: act.overhead, overheadPct, ...costed, fullyInvoiced: billing.quantity >= (Number(wo.quantity) || 0) - 0.0005 }),
     materialIssuedPct: (costed.plannedMaterial ?? plannedMaterial) > 0 ? r2((actualMaterial / (costed.plannedMaterial ?? plannedMaterial)) * 100) : null,
   };
 }

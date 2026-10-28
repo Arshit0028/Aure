@@ -102,6 +102,10 @@ export async function createGateEntry({ payload = {}, actor }) {
         `${po.number} is ${String(po.status).toLowerCase().replace(/_/g, " ")}. Material should not be accepted against an order that has not been approved — check with the buyer before letting the vehicle in.`,
       );
     }
+    /* Services are completed on the PO by Purchase, not received at the gate. */
+    if (po.poType === "SERVICE") {
+      throw conflict(`${po.number} is a service PO — nothing is received at the gate for it. Purchase records the service completion on the PO.`);
+    }
     if (po.receiptStatus === "RECEIVED") {
       throw conflict(
         `Everything on ${po.number} has already been received. This delivery is either a duplicate or against a different order.`,

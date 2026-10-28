@@ -78,12 +78,14 @@ export async function assertMapped(pairs) {
  * (approvedSuppliers, or preferredSupplier), searchable and paged, with the group counts for the
  * chips and the mapping's last rate and supplier code.
  */
-export async function orderableItems(supplier, { q, materialGroup, page = 1, limit = 30 } = {}) {
+/* `type: 'SERVICE'` narrows to Service Item Master lines (what a service PO may carry). */
+export async function orderableItems(supplier, { q, materialGroup, type, page = 1, limit = 30 } = {}) {
   if (!mongoose.isValidObjectId(S(supplier))) throw badRequest('Choose the supplier.');
   const sup = await M('Supplier').findById(supplier).select('code name isActive').lean();
   if (!sup) throw notFound('Supplier not found.');
   const sid = new mongoose.Types.ObjectId(S(supplier));
   const base = { isActive: { $ne: false }, isProduct: { $ne: true }, $or: [{ 'approvedSuppliers.supplier': sid }, { preferredSupplier: sid }] };
+  if (String(type || '').toUpperCase() === 'SERVICE') base.type = 'SERVICE';
   const filter = { ...base };
   const text = String(q || '').trim().slice(0, 60);
   if (text) {

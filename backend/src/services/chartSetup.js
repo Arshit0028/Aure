@@ -51,6 +51,8 @@ export const STANDARD_CHART = [
   ['5000', 'Cost of materials consumed', 'EXPENSE', {}, false],
   ['5100', 'Wages and direct labour', 'EXPENSE', {}, false],
   ['5200', 'Factory overheads', 'EXPENSE', {}, false],
+  /* Service purchase orders (job work, installation, testing …) are booked here, not to inventory. */
+  ['5250', 'Job work and service charges', 'EXPENSE', {}, false],
   ['5300', 'Repairs and maintenance', 'EXPENSE', {}, false],
   ['5400', 'Freight outward', 'EXPENSE', {}, false],
   ['5500', 'Administrative expenses', 'EXPENSE', {}, false],

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Plus, Save, Archive, ArrowUp, ArrowDown, Trash2, Star } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
@@ -24,6 +24,7 @@ const MODULE_LABELS = {
   SALES_INVOICE: "Tax invoice",
   DELIVERY_CHALLAN: "Delivery challan",
   PURCHASE_ORDER: "Purchase order",
+  SERVICE_PURCHASE_ORDER: "Service purchase order",
   RFQ: "Request for quotation",
   REQUISITION: "Purchase requisition",
   WORK_ORDER: "Work order",
@@ -41,7 +42,9 @@ export default function TermsTemplates() {
   const { can } = useAuth();
   const editable = can("admin.update");
 
-  const [module, setModule] = useState("SALES_INVOICE");
+  /* ?module=SERVICE_PURCHASE_ORDER opens that document type (linked from the service PO page). */
+  const [params] = useSearchParams();
+  const [module, setModule] = useState(MODULE_LABELS[params.get("module")] ? params.get("module") : "SALES_INVOICE");
   const [showRetired, setShowRetired] = useState(false);
   const { data, loading, reload } = useResource(`/settings/terms?module=${module}&includeInactive=${showRetired}`);
   const templates = useMemo(() => (Array.isArray(data) ? data : []), [data]);

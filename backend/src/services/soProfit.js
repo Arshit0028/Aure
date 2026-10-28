@@ -4,6 +4,7 @@ import { invoicedBySoLine } from './workOrderBilling.js';
 import { orderPayments } from './customerReceipts.js';
 import { lineValueOf } from './salesTotals.js';
 import { OrderLifecycle } from '../models/orderLifecycle.js';
+import { orderCostParts, missingData } from './orderCosting.js';
 
 export { lineValueOf };
 
@@ -23,7 +24,10 @@ export { lineValueOf };
  *                 latest approved costing round, O2C-301 … 304) — the baseline the order is
  *                 judged against; a round still awaiting approval is shown as such, not as baseline
  *   expected      revenue − design cost, and its margin %
- *   actual cost   Σ the work orders' material issued + labour booked
+ *   actual cost   Σ the work orders' actual cost (material issued, labour posted, overheads — the WO
+ *                 costing page's figures) + the order's direct costs: service POs for the order or
+ *                 its work orders, outward freight on its shipments, posted expenses booked to it
+ *                 (services/orderCosting.js — estimated vs actual by bucket, and what is missing)
  *   variance      actual cost − design cost (positive = over the design cost), once cost is booked
  *   profit        revenue − actual cost, once any cost is booked
  *   money         received, invoice balance and still to collect (receipts)
@@ -61,18 +65,23 @@ export function designBaselineOf(lc) {
 
 const DONE_WO = ['COMPLETED', 'CLOSED'];
 
-/** Pure: one order's figures from its value, invoices, work orders and design baseline. Tested. */
-export function soFigures({ orderValue, invoiced, fullyInvoiced, workOrders = [], design = null }) {
+/**
+ * Pure: one order's figures from its value, invoices, work orders and design baseline. Tested.
+ *   direct     the order's costs outside its work orders (actual): { services, freight, expenses }
+ *   committed  their estimate: the service POs' order value
+ */
+export function soFigures({ orderValue, invoiced, fullyInvoiced, workOrders = [], design = null, direct = {}, committed = 0 }) {
   const onInvoice = invoiced > 0 && fullyInvoiced;
   const revenue = r2(onInvoice ? invoiced : orderValue);
-  const planned = r2(workOrders.reduce((t, w) => t + Number(w.plannedCost || 0), 0));
-  const actual = r2(workOrders.reduce((t, w) => t + Number(w.actualCost || 0), 0));
-  const started = workOrders.filter((w) => Number(w.actualCost || 0) > 0).length;
+  const directCost = r2(Number(direct.services || 0) + Number(direct.freight || 0) + Number(direct.expenses || 0));
+  const planned = r2(workOrders.reduce((t, w) => t + Number(w.plannedCost || 0), 0) + Number(committed || 0));
+  const actual = r2(workOrders.reduce((t, w) => t + Number(w.actualCost || 0), 0) + directCost);
+  const started = workOrders.filter((w) => Number(w.actualCost || 0) > 0).length + (directCost > 0 ? 1 : 0);
   return {
     orderValue: r2(orderValue), invoiced: r2(invoiced), fullyInvoiced: Boolean(fullyInvoiced && invoiced > 0),
     revenue, revenueBasis: onInvoice ? 'INVOICED' : 'ORDER',
     plannedCost: planned, plannedProfit: r2(revenue - planned), plannedMarginPct: pct(revenue - planned, revenue),
-    actualCost: actual, costStarted: started > 0, costedWorkOrders: started,
+    actualCost: actual, directCost, costStarted: started > 0, costedWorkOrders: workOrders.filter((w) => Number(w.actualCost || 0) > 0).length,
     profit: started > 0 ? r2(revenue - actual) : null, marginPct: started > 0 ? pct(revenue - actual, revenue) : null,
     /* Against the design-finalised cost (only an approved round is a baseline). */
     designCost: design ? r2(design.totalCost) : null, designBasis: design?.basis || null, designRound: design?.round ?? null,
@@ -86,7 +95,8 @@ export function soFigures({ orderValue, invoiced, fullyInvoiced, workOrders = []
 
 const LIVE_SO = { $nin: ['DRAFT', 'CANCELLED', 'REJECTED'] };
 
-export async function soProfit(soId) {
+/* `withParts`: also return the documents behind the cost (services/orderCosting.js drill-down). */
+export async function soProfit(soId, { withParts = false } = {}) {
   const so = await M('SalesOrder').findById(soId).populate('customer', 'name code').lean();
   if (!so) throw Object.assign(new Error('Sales order not found.'), { status: 404, statusCode: 404, expose: true, code: 'NOT_FOUND' });
   /* Through the collection: soBilling / woBilling live there, outside the schema. */
@@ -96,9 +106,12 @@ export async function soProfit(soId) {
   const billed = await invoicedBySoLine(so);
   const fullyInvoiced = (so.lines || []).length > 0 && (so.lines || []).every((l) => (billed.get(S(l._id)) || 0) >= Number(l.quantity || 0) - 0.0005);
   const wos = await M('WorkOrder').find({ salesOrder: so._id, status: { $ne: 'CANCELLED' } }).select('_id').sort({ createdAt: 1 }).lean();
+  /* Every work order's actual buckets and the order's direct costs, read once. */
+  const parts = await orderCostParts(so._id);
+  const actualOf = new Map(parts.workOrders.map((w) => [S(w._id), w.actual]));
   const workOrders = [];
   for (const w of wos) {
-    const p = await woProfit(w._id);
+    const p = await woProfit(w._id, { actual: actualOf.get(S(w._id)) || null });
     workOrders.push({
       _id: p.workOrder._id, number: p.workOrder.number, status: p.workOrder.status, quantity: p.workOrder.quantity, producedQty: p.workOrder.producedQty,
       item: p.workOrder.item, lineValue: r2(p.revenue), plannedSource: p.plannedSource,
@@ -109,17 +122,30 @@ export async function soProfit(soId) {
   let money = null;
   try {
     const m = await orderPayments(so._id);
-    money = { received: m.received, invoiceBalance: m.invoiceBalance, toCollect: m.toCollectOnOrder, advanceUnapplied: m.advanceUnapplied, awaitingFinance: m.awaitingFinance };
+    money = { received: m.received, invoiceBalance: m.invoiceBalance, toCollect: m.toCollectOnOrder, advanceUnapplied: m.advanceUnapplied, awaitingFinance: m.awaitingFinance, ...(withParts ? { receipts: m.receipts } : {}) };
   } catch { money = null; }
   const lc = await OrderLifecycle.findOne({ salesOrder: so._id }).select('costing.rounds').lean();
   const design = designBaselineOf(lc);
+  const invoicedTaxable = invoices.reduce((t, i) => t + taxableOf(i), 0);
+  const direct = { services: parts.services.actual, freight: parts.freight.total, expenses: parts.expenses.total };
+  const costing = {
+    buckets: parts.buckets,
+    wastage: { value: r2(parts.workOrders.reduce((t, w) => t + Number(w.wastage?.value || 0), 0)), note: 'Already inside material — shown, not added.' },
+    services: { estimated: parts.services.estimated, actual: parts.services.actual, unbilled: parts.services.unbilled, orders: parts.services.rows.length, open: parts.services.open },
+    freight: { total: parts.freight.total, shipments: parts.freight.rows.length },
+    expenses: { total: parts.expenses.total, count: parts.expenses.rows.length },
+    overheadBasis: [...new Set(parts.workOrders.map((w) => w.overheadBasis))],
+    missing: missingData({ so, workOrders: parts.workOrders, design, services: parts.services, freight: parts.freight, fullyInvoiced, invoiced: invoicedTaxable, money }),
+    ...(withParts ? { parts } : {}),
+  };
   return {
     salesOrder: { _id: so._id, number: so.number, date: so.date, status: so.status, billingStatus: so.billingStatus, customer: so.customer, grandTotal: r2(so.grandTotal) },
     invoices: invoices.map((i) => ({ _id: i._id, number: i.number, date: i.date, status: i.status, taxable: taxableOf(i), total: r2(i.grandTotal), paid: r2(i.amountPaid || 0), balance: r2(i.outstanding ?? i.grandTotal), shipmentNumber: i.soBilling?.shipmentNumber || null, workOrderNumber: i.woBilling?.workOrderNumber || null })),
     workOrders,
     money,
     design,
-    ...soFigures({ orderValue: orderValueOf(so), invoiced: invoices.reduce((t, i) => t + taxableOf(i), 0), fullyInvoiced, workOrders, design }),
+    costing,
+    ...soFigures({ orderValue: orderValueOf(so), invoiced: invoicedTaxable, fullyInvoiced, workOrders, design, direct, committed: parts.services.estimated }),
   };
 }
 
@@ -161,6 +187,9 @@ export async function soProfitReport({ status, limit = 200 } = {}) {
       costedOrders: costed.length, notStartedOrders: shown.length - costed.length,
       received: sum((r) => r.money?.received), toCollect: sum((r) => r.money?.toCollect),
       stockCost: r2(forStock.reduce((t, w) => t + w.actualCost, 0)),
+      /* The order-level costs inside actual cost, and how many orders have cost data missing. */
+      servicesCost: sum((r) => r.costing?.services?.actual), freightCost: sum((r) => r.costing?.freight?.total), expensesCost: sum((r) => r.costing?.expenses?.total),
+      ordersMissingCost: shown.filter((r) => (r.costing?.missing || []).some((m) => m.severity === 'warn')).length,
     },
   };
 }

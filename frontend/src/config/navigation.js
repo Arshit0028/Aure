@@ -130,6 +130,12 @@ export const NAV = [
         perm: "purchase.read",
       },
       {
+        to: "/purchase/service-orders",
+        label: "Service purchase orders",
+        icon: Wrench,
+        perm: "purchase.read",
+      },
+      {
         to: "/purchase/grns",
         label: "Goods receipts",
         icon: Package,

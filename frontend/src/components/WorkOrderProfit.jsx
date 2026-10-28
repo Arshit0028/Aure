@@ -7,9 +7,10 @@ import { Panel, Skeleton, fmtMoney } from "./primitives.jsx";
  * Profit on one work order — admin and finance only (profit.read; the server
  * refuses everyone else). Revenue is the sales-order line (net of discount,
  * before GST), or what has been invoiced once invoices exist. Planned cost is
- * the work order's own BOM at today's rates plus routing; actual cost is what
- * the store issued to it (at the cost of the batches issued, less returns)
- * plus booked operation time.
+ * the work order's cost sheet when finalised, else its BOM at today's rates
+ * plus routing; actual cost is the WO costing page's: material issued at batch
+ * cost less returns, labour as posted on production entries, and overheads
+ * from the cost sheet's heads (else the flat overhead %).
  */
 export default function WorkOrderProfit({ woId }) {
   const { can } = useAuth();
@@ -33,7 +34,7 @@ export default function WorkOrderProfit({ woId }) {
         <tbody>
           {row("Material", fmtMoney(p.planned.material), fmtMoney(p.actual.material))}
           {row("Labour / machine", fmtMoney(p.planned.labour), fmtMoney(p.actual.labour))}
-          {p.overheadPct > 0 && row(`Overhead ${p.overheadPct}%`, fmtMoney(p.planned.overhead), fmtMoney(p.actual.overhead))}
+          {(p.planned.overhead > 0 || p.actual.overhead > 0) && row("Overheads", fmtMoney(p.planned.overhead), fmtMoney(p.actual.overhead))}
           {row("Total cost", fmtMoney(p.planned.total), fmtMoney(p.actual.total), true)}
           {row("Profit", <span className={tone(p.planned.marginPct)}>{fmtMoney(p.planned.profit)}</span>, <span className={tone(p.actual.marginPct)}>{p.actual.profit == null ? "no cost booked yet" : fmtMoney(p.actual.profit)}</span>, true)}
           {row("Margin", p.planned.marginPct == null ? "—" : `${p.planned.marginPct}%`, p.actual.marginPct == null ? "—" : `${p.actual.marginPct}%`, true)}

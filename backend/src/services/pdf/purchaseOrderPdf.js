@@ -69,9 +69,10 @@ async function termsOf(po) {
   const clauses = [];
   if (Number(po.paymentTermDays)) clauses.push({ heading: 'Payment', text: `${po.paymentTermDays} days from the date of accepted receipt.` });
   if (hasText(po.deliveryTerms)) clauses.push({ heading: 'Delivery', text: String(po.deliveryTerms) });
-  if (own.length) return { title: 'Terms and conditions', clauses: [...clauses, ...own] };
+  if (own.length) return { title: po.termsTitle || 'Terms and conditions', clauses: [...clauses, ...own] };
 
-  const lib = await termsSnapshot('PURCHASE_ORDER', po.termsTemplate || null).catch(() => null);
+  /* A service PO prints the Service PO terms only — never the material PO's. */
+  const lib = await termsSnapshot(po.poType === 'SERVICE' ? 'SERVICE_PURCHASE_ORDER' : 'PURCHASE_ORDER', po.termsTemplate || null).catch(() => null);
   if (lib) return { title: lib.title, clauses: [...clauses, ...lib.clauses] };
   return clauses.length ? { title: 'Terms and conditions', clauses } : null;
 }
@@ -128,7 +129,7 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
   ].filter(Boolean).join('\n');
 
   return renderCommercialDocument(lh, {
-    title: lh.settings.titles?.PURCHASE_ORDER || 'PURCHASE ORDER',
+    title: po.poType === 'SERVICE' ? (lh.settings.titles?.SERVICE_PURCHASE_ORDER || 'SERVICE ORDER') : (lh.settings.titles?.PURCHASE_ORDER || 'PURCHASE ORDER'),
     number: po.number,
     meta,
     parties: [supplierParty(supplier), deliverTo(lh, obj(po.warehouse))],

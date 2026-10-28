@@ -105,7 +105,8 @@ export async function checkGateEntry({ purchaseOrder, lines = [] }) {
 /** Approved POs that still have something receivable — for the gate entry form. */
 export async function openOrdersForGate({ supplier, search, limit = 50 } = {}) {
   const PO = M('PurchaseOrder');
-  const filter = { status: { $in: [...RECEIVABLE_PO_STATUSES, 'COMPLETED'] }, procurementState: { $nin: ['RECEIVED', 'SHORT_CLOSED'] } };
+  /* Service POs are completed by Purchase (service completion), never received at the gate. */
+  const filter = { status: { $in: [...RECEIVABLE_PO_STATUSES, 'COMPLETED'] }, procurementState: { $nin: ['RECEIVED', 'SHORT_CLOSED'] }, poType: { $ne: 'SERVICE' } };
   if (supplier && isId(supplier)) filter.supplier = oid(supplier);
   if (search) filter.number = new RegExp(String(search).slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
   const pos = await PO.find(filter).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 50, 200))
@@ -157,6 +158,7 @@ async function receiveFromGateEntryUnlocked({ id, warehouse, lines = [], actor }
 
   const { po, position } = await positionOf(gate.purchaseOrder);
   if (['CANCELLED', 'CLOSED'].includes(po.status)) throw conflict(`${po.number} is ${po.status.toLowerCase()}.`, 'PO_NOT_RECEIVABLE');
+  if (po.poType === 'SERVICE') throw conflict(`${po.number} is a service PO — its work is recorded as a service completion on the PO, not received into stock.`, 'SERVICE_PO');
 
   const input = new Map(lines.map((l) => [S(l.gateEntryLine), l]));
   const grnLines = [];

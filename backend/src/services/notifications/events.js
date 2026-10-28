@@ -657,6 +657,15 @@ Object.assign(EVENTS, {
     action: (d) => ({ label: "Open the GRN", path: `/purchase/grns/${d._id}` }),
   },
 
+  /* Purchase recorded the work done on a service PO — billable by accounts (services/procurement/serviceCompletion.js). */
+  "Grn.serviceCompleted": {
+    entityType: "Grn", inAppOnly: true,
+    subject: (d) => `${d.number} — service completed on ${d.poNumber || "a service PO"}, ready to bill`,
+    recipients: (d) => ({ to: ["accounts.create", "accounts.post"], cc: ["purchase.approve", d.createdBy] }),
+    intro: (d) => `Work accepted${d.serviceReference ? ` (supplier reference ${d.serviceReference})` : ""}. Bill it from the PO's receipts; nothing goes into stock.`,
+    action: (d) => ({ label: "Open the PO", path: `/purchase/orders/${d.purchaseOrder}` }),
+  },
+
   "PurchaseOrder.cancelled": {
     entityType: "PurchaseOrder", inAppOnly: true,
     subject: (d) => `${d.number} cancelled`,

@@ -3030,3 +3030,257 @@ A row opens the record itself (sales order, PO, GRN, work order, inspection, shi
 - Quotations and sales orders keep their own approval inbox; their approvers are now editable here too.
 - Supplier, items and freight on a PO cannot be amended (raise a new PO or settle on the bill).
 - The amendment notification is in-app only. Internal email is still off until you decide on §39's email point.
+
+## 48. Leads employee filter, separate Service PO, order costing & profit, SO-to-payment test (requested)
+
+**Asked for:**
+1. An employee filter on Leads, for Admin and Management only, enforced on the screen and on the server.
+2. A dedicated **Service PO** in Purchase, separate from the material PO. It follows the manual-PO procedure and carries its own Service PO terms, kept in Setup and applied to service POs only.
+3. Costing and profit across SO → WO → material issue → production → QC → dispatch → invoice → payment:
+   - material, purchase, wastage, labour / overheads and other linked expenses;
+   - estimated vs actual cost, sales value, gross profit, margin, per order;
+   - costs linked to SO, WO, PO, issues and invoices;
+   - no duplicate cost entries, and missing cost data clearly shown.
+4. A thorough test of the whole SO-to-payment flow, and fixes for what it finds.
+
+**What was there before (inspected first):**
+- **Leads:** the list accepted `?owner=` from anyone who could read leads. There was no employee filter on screen.
+- **Service work:** it could only be bought on an ordinary PO, which:
+  - was received at the gate into stock;
+  - had its bill debited to Inventory (1300);
+  - carried the material PO terms.
+- **Profit by sales order** counted only the work orders' cost. Freight on shipments, service work and order expenses were left out.
+- **Two different "actual cost" figures for the same work order:**
+  - The Profitability page and the WO profit panel re-rated routing minutes at the BOM operation's rate, and left store requisitions out.
+  - The WO costing page used the labour as posted on production entries (the figure finished goods are valued at) and included requisitions.
+- **Expenses** could not be booked to an order.
+
+### 1. Leads: employee filter (Admin / Management)
+- **Server:**
+  - `GET /sales/leads?owner=<id>[,<id>…]` (alias `employee`) and the lead export accept the filter only from **admin.read / admin.approve** holders (Administrator, Plant head, Management). Anyone else gets **403**. Before, it was quietly accepted.
+  - Ids must come from the list; up to 50 at once.
+  - `GET /sales/leads/owners` lists the employees who own leads, with their counts. Admin and Management only.
+- **Screen:** an **Employee** drop-down ("name · leads") on Leads, shown only to those users.
+- A salesperson's own reach is unchanged: they still see only their own or their team's leads.
+
+### 2. Separate Service PO
+- **Types:**
+  - A PO is now **Material** (default; every existing PO) or **Service**.
+  - A GRN is **Material** or **Service** (a service completion).
+  - Item Master type **Service** marks the services.
+- **Purchase › Service purchase orders** (`/purchase/service-orders`): the list of service POs, with what each is *for* (SO / WO) and its completed and billed status. **New service PO** opens `/purchase/service-orders/new`. It follows the manual-PO procedure:
+  - **Supplier:** only the services that supplier is approved for (the item picker shows Item Master type Service only).
+  - **Lines:** quantity, rate and discount.
+  - **GST:** from the Item Master (server preview); an override needs purchase approval and a reason.
+  - **Reason:** required.
+  - **Saved as a draft,** then submitted and approved like any PO.
+  - **Retries:** a retried submit returns the same PO (request key).
+- **Optional link to a sales order or work order:**
+  - Picked from open SOs / WOs, which Purchase can search without Sales or Production rights.
+  - A WO brings its SO; a WO of another SO is refused.
+  - The cost then lands on that order (§3).
+- **Service PO terms (Setup › Terms templates › "Service purchase order"):**
+  - A new document type, separate from "Purchase order".
+  - The default template is **copied onto the service PO when it is raised**, with its title and version. Later edits change future service POs only.
+  - The PDF is titled **SERVICE ORDER** and prints those terms.
+  - Material POs keep their own terms.
+  - With no template set up, the new-PO page says so and links to Setup.
+- **No gate, no stock.** The server refuses each of these on a service PO:
+  - a gate entry for it;
+  - a GRN against it from the gate or directly;
+  - posting a service GRN as goods.
+  - It is also left out of the gate's open-order list.
+- **Service completion on the PO page** (Purchase, purchase.create / update):
+  - **Record completion:** quantity per line (never more than pending), the supplier's job-sheet / completion-certificate reference, and the date (not in the future).
+  - It is kept as a posted receipt of kind SERVICE with **no stock movement**. A lock and a request key stop duplicates.
+  - The PO's receipt status, billing from receipts at PO rate, the three-way match, GR/IR and payments then work unchanged.
+  - Accounts is notified that the work is ready to bill.
+  - **Reverse** (purchase approver, with a reason) only while no bill or invoice match uses it. Once billed, use a debit note.
+- **Bill posting:** a service PO's bill debits **5250 Job work and service charges** (else 5200 Factory overheads), never Inventory. Material bills are unchanged (1300). 5250 is a new standard account: Finance › Chart of accounts › Standard accounts adds it (insert-only).
+- **PO page:**
+  - Service badge, "Service for" SO / WO, the terms panel, the "Work completed" panel and its dialog.
+  - No "Receive at the gate" on a service PO.
+  - The purchase-order list has a **Types** filter.
+- **Fixed on the way:**
+  - The PO page was two fixed columns, so on a phone its main column was 74 px wide. It now stacks below 960 px.
+  - The billing chip read "Partly received"; it now says "Partly invoiced".
+
+### 3. Order costing & profit
+**One actual cost everywhere.** For each work order, actual cost is now the **WO costing page's own figure**:
+- **Material:** issued at the stock ledger's batch cost, net of returns. Material issues and store requisitions both count.
+- **Labour:** run time on **posted** production entries at the rate fixed when posted (machine, else work centre).
+- **Overheads:** the cost sheet's heads on actual cost; with no heads, the existing flat `PROFIT_OVERHEAD_PCT`.
+
+The WO profit panel, Finance › Profit by sales order and the O2C tower all use it, so the pages agree.
+
+**Order buckets** (`services/orderCosting.js`, read-only, before GST):
+
+| Bucket | Estimated | Actual |
+|---|---|---|
+| Material | WO cost sheets | issued to the WOs at batch cost, net of returns |
+| Labour / machine | WO cost sheets | posted production run cost |
+| Overheads | WO cost sheets | sheet heads on actual (transport head replaced by actual freight when shipments carry freight) |
+| Services | service POs' order value (approved) | completed work at PO rate, or the bill once billed (billed + GR/IR, read once per PO) |
+| Freight | — | outward freight on dispatched / delivered shipments |
+| Order expenses | — | **posted** expenses booked to the SO or its WO |
+
+**Profit.** Revenue is the invoices before GST once fully invoiced, else the order value (unchanged). Actual profit = revenue − actual cost, with the margin. The approved design cost stays the baseline: expected profit and variance against it.
+
+**No double counting:**
+- **Material POs** for the order are listed for traceability only ("counted when issued to the work order").
+- **A service** is counted once, from its PO position. Paying the supplier changes nothing.
+- **Draft service POs** are not counted.
+- **Wastage** is shown as a memo; it is already inside issued material.
+- **A posted expense** cannot be moved to another order.
+
+**Missing cost data, named per order:**
+- warning:
+  - `NO_WORK_ORDER`, `NO_DESIGN_COST`, `DESIGN_COST_NOT_APPROVED`
+  - `MATERIAL_NOT_ISSUED`, `ZERO_COST_ISSUE`
+  - `UNRATED_LABOUR` (time with no machine / work-centre rate), `NO_LABOUR_BOOKED`
+- information:
+  - `NO_COST_SHEET`, `SERVICE_OPEN`, `SERVICE_NOT_BILLED`
+  - `NO_FREIGHT_RECORDED`, `NOT_INVOICED` / `PARTLY_INVOICED`, `UNPAID`
+
+**Finance › Profit by sales order** (profit.read only):
+- New totals: services · freight · expenses, and the number of orders with cost data missing.
+- Each order row shows a "cost gap" flag where data is missing.
+- An opened order shows:
+  - the **cost-by-bucket table** (estimated / actual / variance), wastage memo and actual profit;
+  - **what is missing**;
+  - **the documents behind the cost**, loaded on demand (`GET /bom-engineering/profit/sales-orders/:id/costing`):
+    - each WO's issues with values, production entries (minutes, ok / scrap) and QC inspections with verdicts;
+    - service and material POs and how each is counted;
+    - shipments with freight, order expenses and receipts.
+
+**Expenses** gained optional "For sales order" / "For work order" fields:
+- Lists of open orders (accounts.read) feed them.
+- A WO of another SO is refused.
+- The link is fixed once the expense is posted.
+
+**Effect on figures:** profit now includes freight on shipments, service POs and order expenses, and labour as posted. On the local data, freight alone adds ₹1,08,000 across orders. Profits read lower than before, and more completely.
+
+### 4. Tests (all on the local database; numbers are from this run)
+- **Backend unit tests: 252 of 252 pass.**
+  - 7 new tests for order costing:
+    - bucket rules (sheet heads / flat % / none);
+    - the transport head replaced by freight;
+    - wastage memo and zero-cost / unrated detection;
+    - bucket table;
+    - profit with direct costs and old defaults;
+    - the WO profit overhead;
+    - missing-data codes.
+- **Leads + Service PO, live API: 69 of 69 checks.** It is re-runnable.
+  - The filter:
+    - admin and management see it; sales gets 403 on list, alias, export and owners;
+    - a bad id → 400;
+    - counts match.
+  - The Service PO:
+    - Setup terms;
+    - a service item mapped to the supplier, with a picker of services only;
+    - refused: a raw material, no reason, a WO of another SO, the store raising it;
+    - terms copied (4 clauses, v1), GST 18%, a retry returns the same PO;
+    - completion on a draft → 409;
+    - approval;
+    - gate entry and GRN refused (409);
+    - completion refused when over pending, with no reference, with a future date, or by Accounts;
+    - 6 of 10 recorded; the retry is the same record; no stock ledger or balance;
+    - position 6 / 4;
+    - a mistaken completion reversed by an approver (Accounts 403, no reason 400, twice 409);
+    - Accounts notified.
+  - The bill:
+    - debits **5250 ₹720 + GST input**, never 1300, and balances;
+    - reversing a billed completion → 409;
+    - paid in full.
+  - Lists and type filter; PDF "SERVICE ORDER" with the terms; audit entries.
+- **SO → payment end to end: 115 of 115 checks** (SO/2026/00035, WO/2026/00045):
+  - **SO:** order 2 × ₹2,75,000 → taxable ₹5,50,000, GST ₹99,000, total ₹6,49,000; confirmed. At intake the costing flags no WO and no design cost; Sales cannot read the costing (403).
+  - **Design:** technical review, WO and BOM, drawing approved, cost sheet finalised, design cost approved, frozen, handed over, planned, released.
+  - **Short of stock → bought:**
+    - PR from the WO shortfall, accepted by the buyer, material PO, gate, GRN (QC), posted.
+    - Stock came in at ₹400, and the material PO is listed as "counted when issued" — not added.
+  - **Issue:**
+    - 3 ledger OUT entries worth ₹5,920; balances fell by exactly the quantities.
+    - Material actual = ledger value.
+    - A second issue → 409, with no new ledger entry.
+  - **Service PO for the WO (8 × ₹150):**
+    - Draft: not counted.
+    - Approved: estimate ₹1,200.
+    - Completed, unbilled: ₹1,200 at PO rate, flagged.
+    - Billed: ₹1,200 once.
+    - Paying the supplier: unchanged.
+  - **Production:**
+    - Op 10 from the shop floor with no machine → rate 0, **flagged UNRATED_LABOUR (120 min)**. The stage inspection was raised and passed.
+    - Op 20 on ASY-01 → ₹350/h × 90 min = ₹525.
+    - WO completed; finished goods in at ₹6,445.
+    - The WO panel, order costing and WO costing page show the same ₹5,920 + ₹525.
+  - **QC:** final inspection passed, QC approved, PDI filed; inspections linked under the WO in the costing.
+  - **Dispatch and invoice:**
+    - Clearance; challan posted with **freight ₹18,000**; finished goods out of stock (qty 2).
+    - Invoice INV/2026/00010: taxable ₹5,50,000, IGST ₹99,000, total ₹6,49,000. The GST split adds up and the journal balances.
+    - Raising it twice → 409.
+    - Gate-out with e-way bill; POD.
+    - Revenue switches to invoiced; unpaid flagged.
+  - **Expense:**
+    - A WO of another SO → 400.
+    - ₹5,000 travel booked to the SO: draft not counted; posted counted once; moving it after posting → 409.
+  - **Payment:**
+    - Over-allocation → 400.
+    - Receipt of ₹6,49,000 posted: invoice outstanding 0, received = total, UNPAID cleared.
+    - SO closed.
+  - **Final figures:**
+    - Actual cost **₹30,645** = 5,920 material + 525 labour + 0 overheads + 1,200 service + 18,000 freight + 5,000 expense.
+    - Profit **₹5,19,355 (94.43 %)**.
+    - Variance vs the approved design cost ₹5,920.
+    - The Profitability report and the O2C tower show the same figures.
+    - All 13 journals of the run balance.
+- **Browser, 1440 px and 390 px: 60 of 60 checks.**
+  - **Leads:**
+    - Management: the filter and its request return only that employee's leads.
+    - Sales: no filter.
+  - **Service POs:**
+    - The list.
+    - New service PO: Setup terms shown, services-only picker, WO search, server GST preview ₹708, raised as a service PO with the terms and no gate button.
+    - The completion dialog (pending preset, needs the reference).
+    - The PO page stacks on a phone.
+    - The r47 amendment panel still shows on a material PO.
+    - Types filter.
+  - **Finance › Profit:** bucket table, missing data, documents.
+  - **Expense form:** order fields.
+  - **Setup:** terms page opens on "Service purchase order".
+  - No page errors and no sideways scroll at either width.
+- **Regression:** round 47 approvals / PR desk / PO amendment API test **101 of 101**. A material bill still debits Inventory 1300.
+- **Frontend production build:** passes.
+
+**Found and not changed (for your decision):**
+- **Unrated shop-floor time.** Production booked from the WO's shop-floor screen carries no machine. With no work centre on the BOM routing operations, its time is costed at zero (now flagged as UNRATED_LABOUR). Locally, 6 orders show it. To fix it in the data, put a work centre (with a cost per hour) on the routing operations, or book on a machine from Production › Entries.
+- **The confirm response is out of date.** Its body returns the order's `status` as it was before confirming. The order is saved as CONFIRMED and the screen reloads it, so nothing is visible to users.
+
+**Local test data** (local database only):
+- **Sales orders:**
+  - SO/2026/00032–00035 (00035 is the full run; 00032–00034 stopped early while the test was being fixed);
+  - WO/2026/00042–00045.
+- **Purchasing:**
+  - service POs PO/2026/00040–00042, 00044, 00046–00050; material POs 00043, 00045, 00051;
+  - their completions, receipts, bills and payments.
+- **Finance documents:** INV/2026/00010, SHP/2026/00026, EXP/2026/00002, RCP/2026/00026.
+- **Masters and setup:**
+  - item SVC-PLATING-JW (service, GST 18%), approved for Coat Chem Industries;
+  - the "NEMR service order terms" template;
+  - account 5250 added locally;
+  - GST 18% set on the test items ACY5Z66-STEEL / PAINT / BOLT.
+
+### Your steps after deploying (Render first, then Vercel)
+1. **Finance › Chart of accounts › Standard accounts** → create the missing ones. This adds 5250 Job work and service charges; until then, service bills post to 5200.
+2. **Setup › Terms templates → "Service purchase order"** → add your service-order terms and set them as default. Service POs raised before that carry no terms (the new-PO page warns).
+3. **Store › Item master:** add your services (type **Service**, SAC and GST). Then **Purchase › Suppliers › Items** → approve each supplier for the services it provides.
+4. **Production:** give routing operations a work centre with a cost per hour, or book time on machines. Otherwise labour shows as unrated in profit.
+5. Profit figures now include freight, service POs and order expenses. Review Finance › Profit by sales order after deploying.
+
+### Not changed
+- Material POs and their gate, GRN, QC, billing (Inventory 1300) and payment flow.
+- PR desk, approvals and PO amendments (round 47).
+- Revenue rules: invoices once fully invoiced, else the order value.
+- The design-cost baseline and its approval.
+- Stock valuation (FIFO by batch), finished-goods absorption and how production posts labour cost.
+- A salesperson's own lead reach.

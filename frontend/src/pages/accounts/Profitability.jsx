@@ -1,19 +1,23 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronDown } from "lucide-react";
+import { AlertTriangle, ChevronDown } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtMoney, fmtDate } from "../../components/primitives.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import { CostBuckets, CostDocuments } from "../../components/finance/OrderCosting.jsx";
 import "../../styles/dispatch.css";
+import "../../styles/costing.css";
 
 /**
  * Profit by sales order — admin and finance only (profit.read).
  *
  * The customer is invoiced on the sales order, so revenue is the order's
  * invoices (before GST) — the order value until every line is invoiced. The
- * cost is every work order made for the order, added up. Open an order to see
- * its invoices, its work orders' costs and the money received.
+ * cost is every work order made for the order (material, labour, overheads —
+ * the WO costing page's figures) plus the order's service POs, freight and
+ * expenses. Open an order for its cost by bucket (estimated vs actual), what is
+ * missing, its invoices, work orders and the documents behind every figure.
  */
 const pctText = (v) => (v == null ? "—" : `${v}%`);
 
@@ -29,7 +33,7 @@ export default function Profitability() {
   return (
     <>
       <PageHeader eyebrow="Finance" title="Profit by sales order"
-        subtitle="Per sales order: revenue → design finalised cost → actual cost → cost variance → actual profit → margin. Revenue is the order's invoices before GST (the order value until fully invoiced); the design cost is what Design finalised and management approved; actual cost is every work order made for the order." />
+        subtitle="Per sales order: revenue → design finalised cost → actual cost → cost variance → actual profit → margin. Revenue is the order's invoices before GST (the order value until fully invoiced); the design cost is what Design finalised and management approved; actual cost is the order's work orders (material issued, labour posted, overheads) plus its service POs, freight and expenses." />
       {t && (
         <div className="ps-grid" style={{ marginBottom: 12 }}>
           <div className="ps-stat"><dt>Revenue</dt><dd>{fmtMoney(t.revenue)}</dd><div className="muted cr-small">invoiced {fmtMoney(t.invoiced)} of {fmtMoney(t.orderValue)}</div></div>
@@ -40,6 +44,8 @@ export default function Profitability() {
           <div className="ps-stat"><dt>Margin</dt><dd>{pctText(t.marginPct)}</dd></div>
           <div className="ps-stat"><dt>Planned profit</dt><dd className={t.plannedProfit < 0 ? "cr-late" : ""}>{fmtMoney(t.plannedProfit)}</dd></div>
           <div className="ps-stat"><dt>Received</dt><dd>{fmtMoney(t.received)}</dd><div className="muted cr-small">to collect {fmtMoney(t.toCollect)}</div></div>
+          <div className="ps-stat"><dt>Services · freight · expenses</dt><dd>{fmtMoney((t.servicesCost || 0) + (t.freightCost || 0) + (t.expensesCost || 0))}</dd><div className="muted cr-small">{fmtMoney(t.servicesCost)} · {fmtMoney(t.freightCost)} · {fmtMoney(t.expensesCost)} — inside actual cost</div></div>
+          <div className="ps-stat"><dt>Cost data missing</dt><dd className={t.ordersMissingCost > 0 ? "cr-late" : ""}>{t.ordersMissingCost ?? 0}</dd><div className="muted cr-small">order(s) — open one to see what</div></div>
         </div>
       )}
       <Panel padded={false}>
@@ -61,7 +67,9 @@ export default function Profitability() {
                     <ChevronDown size={16} className={`dsk-chev${isOpen ? " is-open" : ""}`} aria-hidden="true" />
                     <span>
                       <b className="mono-xs">{r.salesOrder.number}</b> <span className="dsk-order__cust">{r.salesOrder.customer?.name}</span>
-                      <div className="muted cr-small">{r.workOrders.length} work order{r.workOrders.length === 1 ? "" : "s"} · {r.invoices.length} invoice{r.invoices.length === 1 ? "" : "s"} · {fmtDate(r.salesOrder.date)}</div>
+                      <div className="muted cr-small">{r.workOrders.length} work order{r.workOrders.length === 1 ? "" : "s"} · {r.invoices.length} invoice{r.invoices.length === 1 ? "" : "s"} · {fmtDate(r.salesOrder.date)}
+                        {(() => { const n = (r.costing?.missing || []).filter((m) => m.severity === "warn").length; return n ? <> · <span className="oc-flag" title={(r.costing.missing || []).filter((m) => m.severity === "warn").map((m) => m.message).join("\n")}><AlertTriangle size={11} aria-hidden="true" /> {n} cost gap{n === 1 ? "" : "s"}</span></> : null; })()}
+                      </div>
                     </span>
                   </button>
                   <span className="dsk-order__meta">
@@ -87,7 +95,9 @@ export default function Profitability() {
                       <div className="ps-stat"><dt>Cost variance</dt><dd className={r.costVariance > 0 ? "cr-late" : ""}>{r.costVariance != null ? `${r.costVariance > 0 ? "+" : ""}${fmtMoney(r.costVariance)}` : "—"}</dd><div className="muted cr-small">{r.costVariancePct != null ? `${pctText(r.costVariancePct)} of the design cost${r.costComplete ? "" : " (to date)"}` : "after cost is booked against an approved design cost"}</div></div>
                       <div className="ps-stat"><dt>Planned profit</dt><dd className={r.plannedProfit < 0 ? "cr-late" : ""}>{fmtMoney(r.plannedProfit)}</dd><div className="muted cr-small">work orders' planned cost · {pctText(r.plannedMarginPct)}</div></div>
                       <div className="ps-stat"><dt>Received</dt><dd>{fmtMoney(r.money?.received)}</dd><div className="muted cr-small">to collect {fmtMoney(r.money?.toCollect)}{r.money?.awaitingFinance > 0 ? ` · ${fmtMoney(r.money.awaitingFinance)} awaiting Finance` : ""}</div></div>
+                      <div className="ps-stat"><dt>Actual profit</dt><dd className={r.profit < 0 ? "cr-late" : ""}>{r.profit != null ? fmtMoney(r.profit) : "—"}</dd><div className="muted cr-small">revenue − actual cost · {pctText(r.marginPct)}{r.costComplete ? "" : " (to date)"}</div></div>
                     </div>
+                    <CostBuckets row={r} />
                     <h4 className="cr-small" style={{ margin: "4px 0" }}>Invoices on this order</h4>
                     {r.invoices.length ? (
                       <div className="table-wrap"><table className="grid-table compact">
@@ -121,6 +131,7 @@ export default function Profitability() {
                         ))}</tbody>
                       </table></div>
                     ) : <p className="muted cr-small">No work order raised for this order.</p>}
+                    <CostDocuments soId={id} />
                   </div>
                 )}
               </li>
