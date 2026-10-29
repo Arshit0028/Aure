@@ -646,7 +646,11 @@ export async function sendQuotation({
     force: !quote.pdfFile,
     watermark: null,
   });
-  const buffer = pdf.buffer || (await fileService.readBuffer(pdf.fileId));
+  /* The copy the customer receives leaves locked and registered (pdf/protect.js). */
+  const { protectPdf } = await import("./pdf/protect.js");
+  const buffer = await protectPdf(pdf.buffer || (await fileService.readBuffer(pdf.fileId)), {
+    kind: "QUOTATION", number: quote.number, plant: quote.plant, actor, channel: "EMAIL",
+  });
 
   const attachments = [
     {

@@ -996,6 +996,8 @@ export const RESOURCES = {
     eyebrow: "Administration",
     url: "/admin/users",
     module: "admin",
+    /* The starting password goes sealed (lib/passwordSeal.js, purpose "user-password"). */
+    sealPasswords: "user-password",
     columns: [
       { key: "name", header: "Name" },
       { key: "email", header: "Email", mono: true },

@@ -162,7 +162,9 @@ export async function sendProforma({ proforma, to, cc, subject, body, actor, fil
   if (proforma.status === 'CANCELLED') throw conflict(`${proforma.number} is cancelled.`);
 
   const pdf = await generatePdf({ proforma, actor, fileService, archive: true });
-  const buffer = pdf.buffer;
+  /* The copy the customer receives leaves locked and registered (pdf/protect.js). */
+  const { protectPdf } = await import('./pdf/protect.js');
+  const buffer = await protectPdf(pdf.buffer, { kind: 'PROFORMA_INVOICE', number: proforma.number, plant: proforma.plant, actor, channel: 'EMAIL' });
   const customer = await mongoose.model('Customer').findById(proforma.customer).lean();
 
   const vars = {

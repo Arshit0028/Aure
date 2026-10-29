@@ -424,10 +424,12 @@ router.get(
       .populate("owner", "name email phone designation")
       .lean();
 
-    const { buffer } = await buildQuotationPdf({
+    const { protectPdf } = await import("../../../services/pdf/protect.js");
+    const built = await buildQuotationPdf({
       quotation: populated,
       watermark: req.doc.isLocked ? undefined : "PREVIEW",
     });
+    const buffer = await protectPdf(built.buffer, { kind: "QUOTATION", number: req.doc.number, plant: req.doc.plant, actor: req.user });
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(
@@ -469,8 +471,11 @@ router.get(
   load("Quotation"),
   asyncRoute(async (req, res) => {
     const result = await qs.generatePdf({ quote: req.doc, actor: req.user });
-    const buffer =
-      result.buffer || (await fileService.readBuffer(result.fileId));
+    const { protectPdf } = await import("../../../services/pdf/protect.js");
+    const buffer = await protectPdf(
+      result.buffer || (await fileService.readBuffer(result.fileId)),
+      { kind: "QUOTATION", number: req.doc.number, plant: req.doc.plant, actor: req.user },
+    );
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(

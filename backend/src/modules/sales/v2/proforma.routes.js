@@ -64,7 +64,8 @@ router.patch('/:id', can('sales.proforma.edit'), load('ProformaInvoice'), asyncR
 
 router.get('/:id/pdf', can('sales.proforma.view'), load('ProformaInvoice'), asyncRoute(async (req, res) => {
   const result = await pi.generatePdf({ proforma: req.doc, actor: req.user, fileService });
-  const buffer = result.buffer || await fileService.readBuffer(result.fileId);
+  const { protectPdf } = await import('../../../services/pdf/protect.js');
+  const buffer = await protectPdf(result.buffer || await fileService.readBuffer(result.fileId), { kind: 'PROFORMA_INVOICE', number: req.doc.number, plant: req.doc.plant, actor: req.user });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${String(req.doc.number).replace(/[/\\]/g, '-')}.pdf"`);
   res.send(buffer);

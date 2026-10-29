@@ -894,7 +894,10 @@ router.get(
       po.status === "COMPLETED" ||
       Boolean(po.approvedAt);
 
-    const buffer = await renderPurchaseOrderPdf(po, { draft: !isApproved });
+    const { protectPdf } = await import("../../services/pdf/protect.js");
+    const buffer = await protectPdf(await renderPurchaseOrderPdf(po, { draft: !isApproved }), {
+      kind: po.poType === "SERVICE" ? "SERVICE_PURCHASE_ORDER" : "PURCHASE_ORDER", number: po.number, plant: po.plant, actor: req.user,
+    });
 
     if (isApproved) {
       await PurchaseOrder.updateOne(

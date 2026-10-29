@@ -45,6 +45,7 @@ const MODULE_LABEL = {
   production: "Production",
   inventory: "Store",
   quality: "Quality",
+  design: "Design",
   dispatch: "Dispatch",
   accounts: "Finance",
   admin: "Administration",

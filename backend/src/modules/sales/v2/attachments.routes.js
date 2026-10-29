@@ -222,8 +222,12 @@ router.get('/:entityType/:entityId/package/download', can('sales.attachment.view
     basePdf = built?.buffer || built;
   }
 
+  const { protectPdf } = await import('../../../services/pdf/protect.js');
+  const meta = { number: doc.number, plant: doc.plant, actor: req.user, channel: 'PACKAGE' };
   if (mode === 'merge') {
     const out = await pkg.mergePackage({ basePdf, doc, categories });
+    /* The merged package is our document: it leaves locked and registered. */
+    out.buffer = await protectPdf(out.buffer, { ...meta, kind: req.params.entityType === 'Quotation' ? 'QUOTATION_PACKAGE' : String(req.params.entityType).toUpperCase() });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${doc.number || 'package'}.pdf"`);
     res.setHeader('Content-Length', out.buffer.length);
@@ -232,6 +236,8 @@ router.get('/:entityType/:entityId/package/download', can('sales.attachment.view
     return res.end(out.buffer);
   }
 
+  /* In a zip only our own document is locked; the attached files go in as they were uploaded. */
+  if (basePdf) basePdf = await protectPdf(basePdf, { ...meta, kind: 'QUOTATION' });
   const out = await pkg.zipPackage({ basePdf, doc, number: doc.number, categories });
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', `attachment; filename="${doc.number || 'package'}.zip"`);

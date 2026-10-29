@@ -75,7 +75,8 @@ router.get(
     /* The invoice names its plant; only that plant's header can print on it. */
     const view = await billing.invoiceView(req.params.id);
     const lh = await loadLetterhead({ plant: view.plant, documentLabel: view.number });
-    const buf = await renderTaxInvoice(lh, view, { copies: Number(req.query.copies) || 1 });
+    const { protectPdf } = await import('../../services/pdf/protect.js');
+    const buf = await protectPdf(await renderTaxInvoice(lh, view, { copies: Number(req.query.copies) || 1 }), { kind: 'SALES_INVOICE', number: view.number, plant: view.plant, actor: req.user });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Length', buf.length);
     res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${pdfName(view.number)}"`);

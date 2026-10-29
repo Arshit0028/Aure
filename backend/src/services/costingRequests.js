@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { CostingRequest, COST_HEAD_KEYS } from '../models/costing.js';
 import { nextNumber } from './numberSeries.js';
 import { recordAudit } from './audit.js';
+import { announceAsync } from './notificationCentre.js';
 
 /**
  * Costing & pricing.
@@ -48,6 +49,9 @@ async function load(id) {
   return doc;
 }
 const log = (doc, actor, action, text) => doc.history.push({ by: actor?._id, byName: name(actor), action, text });
+/* Each hand-off tells the other side (notifications/events.js). The bell groups the desk's under
+   Design and the salesperson's under Sales. */
+const tell = (event, doc, actor, extra = {}) => announceAsync(`CostingRequest.${event}`, doc, { actor, ...extra });
 const latest = (doc) => (doc.versions?.length ? doc.versions[doc.versions.length - 1] : null);
 
 /* ------------------------------------------------------------------------ *
@@ -93,6 +97,7 @@ export async function createRequest({ body = {}, actor }) {
   log(doc, actor, 'SUBMITTED', doc.notes);
   await doc.save();
   await audit({ action: 'CREATE', entityId: doc._id, entityNumber: doc.number, actor, message: `Costing requested: ${doc.quantity} × ${doc.productName}${doc.customerName ? ` for ${doc.customerName}` : ''}` });
+  tell('submitted', doc.toObject(), actor, { module: 'design' });
   return doc.toObject();
 }
 
@@ -104,6 +109,7 @@ export async function requestRevision({ id, reason, actor }) {
   doc.status = 'REVISION_REQUESTED';
   log(doc, actor, 'REVISION_REQUESTED', why);
   await doc.save();
+  tell('revisionRequested', doc.toObject(), actor, { module: 'design', comment: why });
   return doc.toObject();
 }
 
@@ -135,12 +141,14 @@ export async function addComment({ id, text, actor }) {
 export async function takeRequest({ id, actor }) {
   const doc = await load(id);
   if (!['SUBMITTED', 'REVISION_REQUESTED', 'IN_PROGRESS'].includes(doc.status)) throw conflict(`${doc.number} is ${doc.status.toLowerCase().replace('_', ' ')}.`);
+  const newHands = S(doc.assignedTo) !== S(actor?._id) || doc.status !== 'IN_PROGRESS';
   doc.status = 'IN_PROGRESS';
   doc.assignedTo = actor?._id;
   doc.assignedToName = name(actor);
   doc.assignedAt = new Date();
   log(doc, actor, 'TAKEN', null);
   await doc.save();
+  if (newHands) tell('taken', doc.toObject(), actor, { module: 'sales' });
   return doc.toObject();
 }
 
@@ -153,6 +161,7 @@ export async function rejectRequest({ id, reason, actor }) {
   doc.closedReason = why;
   log(doc, actor, 'REJECTED', why);
   await doc.save();
+  tell('rejected', doc.toObject(), actor, { module: 'sales' });
   return doc.toObject();
 }
 
@@ -183,7 +192,8 @@ export function computeManual({ heads = [], markupPct = 0, minimumPrice }) {
  */
 export async function saveVersion({ id, body = {}, actor }) {
   const doc = await load(id);
-  if (['SUBMITTED', 'REVISION_REQUESTED'].includes(doc.status)) { doc.status = 'IN_PROGRESS'; doc.assignedTo ||= actor?._id; doc.assignedToName ||= name(actor); }
+  const picked = ['SUBMITTED', 'REVISION_REQUESTED'].includes(doc.status);
+  if (picked) { doc.status = 'IN_PROGRESS'; doc.assignedTo ||= actor?._id; doc.assignedToName ||= name(actor); }
   if (doc.status !== 'IN_PROGRESS') throw conflict(`${doc.number} is ${doc.status.toLowerCase().replace('_', ' ')}; costing can no longer change.`);
 
   let v;
@@ -220,6 +230,7 @@ export async function saveVersion({ id, body = {}, actor }) {
   if (prev && !prev.sent) doc.versions[doc.versions.length - 1] = version; else doc.versions.push(version);
   log(doc, actor, 'COSTED_DRAFT', `v${number}: cost ₹${v.unitCost} · price ₹${v.unitPrice} · floor ₹${v.minimumPrice}`);
   await doc.save();
+  if (picked) tell('taken', doc.toObject(), actor, { module: 'sales' });
   return doc.toObject();
 }
 
@@ -244,7 +255,10 @@ export async function sendToSales({ id, applyToProduct = false, actor }) {
   doc.markModified('versions');
   await doc.save();
   await audit({ action: 'UPDATE', entityId: doc._id, entityNumber: doc.number, actor, message: `Costing v${v.version} sent to sales: cost ₹${v.unitCost}, price ₹${v.unitPrice}, floor ₹${v.minimumPrice}` });
-  return doc.toObject();
+  /* What Sales is told carries the price and the floor only — never the cost (same rule as the API's redaction). */
+  const out = doc.toObject();
+  tell('sent', { ...out, versions: undefined, history: undefined, sent: { unitPrice: v.unitPrice, minimumPrice: v.minimumPrice, validUntil: v.validUntil, approvedByName: v.approvedByName } }, actor, { module: 'sales', severity: 'SUCCESS' });
+  return out;
 }
 
 /* ------------------------------------------------------------------------ *

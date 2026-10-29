@@ -39,7 +39,8 @@ router.get('/:id', authenticate, requirePermission(...READ), asyncHandler(async 
 router.get('/:id/pdf', authenticate, requirePermission(...READ), asyncHandler(async (req, res) => {
   const view = await si.invoiceView(req.params.id);
   const lh = await loadLetterhead({ plant: view.plant, documentLabel: view.number });
-  const buf = await renderTaxInvoice(lh, view, { copies: Number(req.query.copies) || 1 });
+  const { protectPdf } = await import('../../services/pdf/protect.js');
+  const buf = await protectPdf(await renderTaxInvoice(lh, view, { copies: Number(req.query.copies) || 1 }), { kind: 'SALES_INVOICE', number: view.number, plant: view.plant, actor: req.user });
   const name = `${String(view.number || 'invoice').replace(/[^A-Za-z0-9_-]+/g, '-')}.pdf`;
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Length', buf.length);

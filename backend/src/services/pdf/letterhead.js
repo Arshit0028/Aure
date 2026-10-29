@@ -173,7 +173,43 @@ export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
   doc.font(FONT.REG);
   /* One look for every document: the quotation's navy, unless PDF_BRAND=plant. */
   if (process.env.PDF_BRAND !== 'plant' && lh?.settings) lh.settings.accentColor = PALETTE.navy;
+  /* The logo as a watermark behind the content of every page — drawn as each page opens. */
+  const logo = await watermarkLogo(lh?.logo);
+  const mark = () => drawWatermark(doc, logo);
+  doc.on('pageAdded', mark);
+  mark();
   return doc;
+}
+
+/* The plant's logo, else the company logo (Setup › Company): every document carries one. */
+let companyLogo = { at: 0, data: null };
+export async function watermarkLogo(plantLogo) {
+  if (plantLogo) return plantLogo;
+  if (Date.now() - companyLogo.at < 60 * 1000) return companyLogo.data;
+  try {
+    const { readBrandAsset } = await import('../companySettings.js');
+    const a = await readBrandAsset('LOGO');
+    companyLogo = { at: Date.now(), data: a?.data ? (Buffer.isBuffer(a.data) ? a.data : Buffer.from(a.data.buffer || a.data)) : null };
+  } catch { companyLogo = { at: Date.now(), data: null }; }
+  return companyLogo.data;
+}
+
+/*
+ * The logo watermark: centred, faint, behind whatever the page draws next. PDF_WATERMARK sets the
+ * strength (opacity 0–0.3, default 0.07) or "off". The cursor is put back, so the layout never moves.
+ */
+export function drawWatermark(doc, logo) {
+  if (!logo || String(process.env.PDF_WATERMARK || '').toLowerCase() === 'off') return;
+  const raw = Number(process.env.PDF_WATERMARK);
+  const opacity = Number.isFinite(raw) && raw > 0 && raw <= 0.3 ? raw : 0.07;
+  const { x, y } = doc;
+  const side = Math.min(doc.page.width, doc.page.height) * 0.62;
+  try {
+    doc.save().opacity(opacity)
+      .image(logo, (doc.page.width - side) / 2, (doc.page.height - side) / 2, { fit: [side, side], align: 'center', valign: 'center' })
+      .restore();
+  } catch { /* a bad logo never costs the page */ }
+  doc.x = x; doc.y = y;
 }
 
 export const contentWidth = (doc) => doc.page.width - doc.page.margins.left - doc.page.margins.right;
@@ -243,9 +279,7 @@ export function finalise(doc, lh, { documentNumber } = {}) {
     const savedBottom = doc.page.margins.bottom;
     doc.page.margins.bottom = 0;
 
-    if (lh.logo && process.env.PDF_WATERMARK !== 'off') {
-      try { doc.save().opacity(0.03).image(lh.logo, doc.page.width / 2 - 130, doc.page.height / 2 - 110, { fit: [260, 260] }).opacity(1).restore(); } catch { /* never cost the page */ }
-    }
+    /* The logo watermark is behind the content already (drawWatermark, as each page opened). */
     triRule(doc, x, y, w, 1.8);
     doc.font(FONT.HEAD).fontSize(6.6).fillColor(PALETTE.navy).text(String(lh.company?.legalName || '').toUpperCase(), x, y + 6, { width: w - 150, lineBreak: false, characterSpacing: 0.8 });
     const left = [s.footerText, s.jurisdiction].filter(Boolean).join('  ·  ') || 'This is a computer-generated document.';

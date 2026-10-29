@@ -14,6 +14,8 @@ import crypto from "node:crypto";
 import { env } from "./config/env.js";
 import { logger } from "./config/logger.js";
 import { apiRouter } from "./modules/index.js";
+import { sealedSecrets } from "./services/passwordSeal.js";
+import documentVerifyRouter from "./modules/documentVerify/routes.js";
 import { apiLimiter } from "./middleware/rateLimit.js";
 import { authenticate } from "./middleware/auth.js";
 import { coverageSentinel } from "./middleware/authz.js";
@@ -234,6 +236,11 @@ export function createApp() {
   app.use("/api", noStore);
   /* Failed sign-ins and wrong current passwords, per account (refresh and logout are not guessable). */
   app.use("/api/auth", (req, res, next) => (req.method === "POST" && /^\/(login|change-password)\/?$/.test(req.path) ? authLimiter(req, res, next) : next()));
+  /* Passwords arrive sealed from the browser (services/passwordSeal.js): opened here, before any
+     route reads them — the User ID lookup, the login check, change-password and the admin user form. */
+  app.use("/api/auth/login", sealedSecrets({ purpose: "login", fields: ["password"] }));
+  app.use("/api/auth/change-password", sealedSecrets({ purpose: "change-password", fields: ["currentPassword", "newPassword"] }));
+  app.use("/api/admin/users", sealedSecrets({ purpose: "user-password", fields: ["password"] }));
 
   /* ---------------------------------------------------------------------------
      Sales module v2.
@@ -356,6 +363,9 @@ export function createApp() {
 
   /* Plant access — which plants each user may see (Setup › Access). */
   app.use("/api/plant-access", plantAccessRouter);
+
+  /* Verify document: is this PDF exactly what the ERP issued? Public; compares bytes only (pdf/protect.js). */
+  app.use("/api/document-verify", documentVerifyRouter);
 
   /* Product images, datasheets and drawings — before apiRouter, which owns the rest of /api/masters. */
   app.use("/api/masters/products/:id/media", productMediaRouter);

@@ -332,7 +332,7 @@ function LineSheet({ open, editing, kind, currency, customer, onClose, onChangeP
                 </div>
               )}
               {offers && offers.length === 0 && !listPrice && (
-                <p className="s-muted li-hint">No list price and no costing for this product yet — type the rate, or <a href={`/costing/requests?new=1&product=${itemId}&qty=${draft.quantity || 1}${customer ? `&customer=${customer}` : ""}`} target="_blank" rel="noreferrer">ask the costing desk</a>.</p>
+                <p className="s-muted li-hint">No list price and no costing for this product yet — type the rate, or <a href={`/sales/costing-requests?new=1&product=${itemId}&qty=${draft.quantity || 1}${customer ? `&customer=${customer}` : ""}`} target="_blank" rel="noreferrer">ask the costing desk</a>.</p>
               )}
 
               <div className="li-grid li-grid--3">

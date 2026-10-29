@@ -5,7 +5,8 @@ import { get } from '../api/client.js';
 import { useNavigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
-import { post, patch } from '../api/client.js';
+import { post, patch, baseURL } from '../api/client.js';
+import { sendSealed } from '../lib/passwordSeal.js';
 import { DataTable } from '../components/DataTable.jsx';
 import { Drawer, Field, PageHeader, Select, TextArea, TextInput } from '../components/primitives.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -206,8 +207,13 @@ export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly 
   const save = async () => {
     setBusy(true);
     try {
-      if (record?._id) await patch(`${config.url}/${record._id}`, values);
-      else await post(config.url, values);
+      /* A form that sets a password (the user's starting password) sends it sealed (lib/passwordSeal.js). */
+      const secretNames = config.sealPasswords ? (config.form || []).filter((f) => f.type === 'password' && values[f.name]).map((f) => f.name) : [];
+      const write = (body) => (record?._id ? patch(`${config.url}/${record._id}`, body) : post(config.url, body));
+      if (secretNames.length) {
+        const rest = Object.fromEntries(Object.entries(values).filter(([k]) => !secretNames.includes(k)));
+        await sendSealed(Object.fromEntries(secretNames.map((k) => [k, values[k]])), config.sealPasswords, (secret) => write({ ...rest, ...secret }), { base: baseURL });
+      } else await write(values);
       toast.success(`${config.title.replace(/s$/, '')} saved`);
       setValues({});
       onSaved?.();

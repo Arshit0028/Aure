@@ -18,7 +18,9 @@
 .cr-facts dd { margin: 2px 0 0; }
 .cr-wide { grid-column: 1 / -1; }
 .cr-pre { white-space: pre-wrap; }
-.cr-answer { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; margin-bottom: 14px; border-radius: 12px; background: var(--emerald-50, #ecfdf5); border: 1px solid var(--emerald-200, #a7f3d0); color: var(--emerald-900, #064e3b); }
+.cr-answer { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; padding: 12px 14px; margin-bottom: 14px; border-radius: 12px; background: var(--emerald-50, #ecfdf5); border: 1px solid var(--emerald-200, #a7f3d0); color: var(--emerald-900, #064e3b); }
+.cr-answer > div { flex: 1 1 14rem; min-width: 0; }
+.cr-answer__cta { margin-left: auto; flex-shrink: 0; align-self: center; }
 .cr-ask, .cr-send { padding: 12px 14px; margin-bottom: 14px; border-radius: 12px; background: var(--surface-2, #f8fafc); border: 1px solid var(--line, #e2e8f0); display: grid; gap: 8px; }
 .cr-send { background: var(--color-iris-50, #f5f3ff); border-color: var(--color-iris-200, #ddd6fe); }
 .cr-check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
