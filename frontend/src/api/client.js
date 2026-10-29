@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { notify, VERB_MESSAGES } from '../lib/notify.js';
 
-const baseURL = import.meta.env.VITE_API_BASE_URL || '/api';
+export const baseURL = import.meta.env.VITE_API_BASE_URL || '/api';
 
 export const api = axios.create({ baseURL, timeout: 45000 });
 

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, Calculator, CheckCircle2, MessageSquare, Send } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Calculator, CheckCircle2, FilePlus2, MessageSquare, Send } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -8,7 +8,7 @@ import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, fmtMoney } from "../../components/primitives.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import PriceSummary from "../../components/PriceSummary.jsx";
-import { CostingPill } from "./CostingRequests.jsx";
+import { CostingPill, costingBase } from "./CostingRequests.jsx";
 import "../../styles/costing.css";
 
 const HEADS = [
@@ -20,8 +20,10 @@ const day = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit"
 const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-export default function CostingRequestDetail() {
+export default function CostingRequestDetail({ side = "desk" }) {
   const { id } = useParams();
+  const sales = side === "sales";
+  const base = costingBase(side);
   const { can } = useAuth();
   const toast = useToast();
   const { data: r, loading, reload } = useResource(`/costing/requests/${id}`);
@@ -41,17 +43,20 @@ export default function CostingRequestDetail() {
   const last = versions[versions.length - 1];
   const sent = versions.find((v) => v.version === r.sentVersion);
   const open = ["SUBMITTED", "IN_PROGRESS", "REVISION_REQUESTED"].includes(r.status);
-  const desk = can("costing.update");
+  /* On the Sales screen the desk's tools stay with the desk; someone who holds both opens it there. */
+  const desk = !sales && can("costing.update");
+  const approver = !sales && can("costing.approve");
 
   return (
     <>
       <PageHeader
-        eyebrow="Costing & pricing"
+        eyebrow={sales ? "Sales · costing request" : "Costing & pricing"}
         title={`${r.number} · ${r.productName}`}
         subtitle={`${r.quantity} ${r.uom || ""}${r.customerName ? ` for ${r.customerName}` : ""} · asked by ${r.requestedByName} on ${day(r.createdAt)}${r.requiredBy ? ` · needed by ${day(r.requiredBy)}` : ""}`}
         actions={
           <>
-            <Link className="btn btn--ghost" to="/costing/requests"><ArrowLeft size={14} /> All requests</Link>
+            <Link className="btn btn--ghost" to={base}><ArrowLeft size={14} /> All requests</Link>
+            {sales && open && (can("costing.update") || can("costing.approve")) && <Link className="btn btn--ghost" to={`/costing/requests/${id}`}>Open on the costing desk</Link>}
             {desk && open && String(r.assignedTo || "") === "" && <button className="btn btn--primary" disabled={busy} onClick={() => act("take", "take", null, "It's yours")}>Take it</button>}
             {desk && open && <button className="btn btn--ghost" onClick={() => setAsk({ kind: "reject", text: "" })}>Reject</button>}
             {can("costing.create") && ["COSTED", "ACCEPTED"].includes(r.status) && <button className="btn btn--ghost" onClick={() => setAsk({ kind: "revise", text: "" })}>Ask for a revision</button>}
@@ -84,6 +89,9 @@ export default function CostingRequestDetail() {
             <div><strong>Recommended {fmtMoney(sent.unitPrice)}</strong> per unit · floor {fmtMoney(sent.minimumPrice)}{sent.validUntil ? ` · valid until ${day(sent.validUntil)}` : ""}{sent.unitCost != null && ` · cost ${fmtMoney(sent.unitCost)} (markup ${sent.markupPct}%)`}</div>
             <div className="muted cr-small">Version {sent.version}, approved by {sent.approvedByName} on {day(sent.sentAt)}.{sent.appliedToProduct ? " Also set as the Product Master price." : ""} To quote it: on the quotation line choose this product, then <strong>Costing</strong> → use {r.number}.</div>
           </div>
+          {sales && can("sales.create") && (
+            <Link className="btn btn--primary btn--sm cr-answer__cta" to={`/sales/quotations/new${r.lead ? `?lead=${r.lead}` : ""}`}><FilePlus2 size={14} /> New quotation</Link>
+          )}
         </div>
       )}
       {r.status === "REJECTED" && <div className="banner banner--warn">Rejected: {r.closedReason}</div>}
@@ -103,11 +111,11 @@ export default function CostingRequestDetail() {
 
           {desk && (open || (last && !last.sent)) && <CostEditor request={r} last={last} onSaved={reload} />}
 
-          {last && !last.sent && can("costing.approve") && r.status === "IN_PROGRESS" && (
+          {last && !last.sent && approver && r.status === "IN_PROGRESS" && (
             <SendBox request={r} version={last} busy={busy} onSend={(applyToProduct) => act("send", "send", { applyToProduct }, `${r.number} sent to sales`)} />
           )}
 
-          {versions.length > 0 && (can("costing.update") || can("costing.approve")) && (
+          {versions.length > 0 && !sales && (can("costing.update") || can("costing.approve")) && (
             <Panel title="Costing versions" padded={false}>
               <div className="table-wrap">
                 <table className="grid-table">

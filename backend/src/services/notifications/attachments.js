@@ -222,6 +222,20 @@ const SPECS = {
  * and the emailed copy can never diverge — there is only one of them.
  */
 export async function buildAttachment(entityType, doc) {
+  const att = await buildPlainAttachment(entityType, doc);
+  if (!att?.content) return att;
+  /* What goes out by e-mail leaves locked and registered, like a download (pdf/protect.js). */
+  try {
+    const { protectPdf } = await import("../pdf/protect.js");
+    const KIND = { PurchaseOrder: "PURCHASE_ORDER", MaterialRequest: "REQUISITION", WorkOrder: "WORK_ORDER", Grn: "GRN", VendorBill: "VENDOR_BILL", StoreRequisition: "STORE_REQUISITION", MroIssue: "MRO_ISSUE" };
+    att.content = await protectPdf(att.content, { kind: KIND[entityType] || entityType, number: String(att.filename || "").replace(/\.pdf$/i, ""), channel: "EMAIL" });
+  } catch (err) {
+    console.error(`[notify] could not protect ${entityType} PDF:`, err.message);
+  }
+  return att;
+}
+
+async function buildPlainAttachment(entityType, doc) {
   try {
     const id = doc?._id || doc;
     if (!mongoose.isValidObjectId(String(id))) return null;

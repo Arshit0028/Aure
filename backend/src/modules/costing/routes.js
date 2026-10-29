@@ -34,6 +34,8 @@ export function createCostingRouter({ authenticate, requirePermission, service =
     ...d,
     versions: (d.versions || []).filter((v) => v.sent).map(({ heads, unitCost, markupPct, confidenceNote, ...v }) => v),
     sent: d.sent ? { ...d.sent, unitCost: undefined } : d.sent,
+    /* The desk's "Costing saved" line spells out the cost; Sales keeps the line, not the figures. */
+    ...(d.history ? { history: d.history.map((h) => (h.action === 'COSTED_DRAFT' ? { ...h, text: null } : h)) } : {}),
   });
 
   r.get('/requests', can('costing.read'), run(async (req, res) => send(res, (await service.listRequests({ ...req.query, actor: req.user })).map((d) => redactRequest(req, d)))));

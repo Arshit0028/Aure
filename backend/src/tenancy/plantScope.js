@@ -91,6 +91,8 @@ const SHARED = new Set([
   /* company-wide documents and settings */
   'CompanyProfile', 'SalesCompanyProfile', 'DocumentSettings', 'BrandAsset',
   'TermsTemplate', 'SalesTermsTemplate', 'DocumentTermsTemplate', 'Setting', 'Settings', 'AppSetting',
+  /* the register of issued PDFs: checked by anyone holding a copy, without a plant */
+  'DocumentIssue',
   /* addressed to a recipient already; filtering by plant would hide a person's own mail */
   'Notification', 'SalesNotification', 'EmailLog', 'EmailTemplate',
   /* sequencing and infrastructure */

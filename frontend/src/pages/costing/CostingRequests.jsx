@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Calculator, Plus, Search, X } from "lucide-react";
+import { Calculator, CheckCircle2, Plus, Search, X } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
 import { fetchReference } from "../../api/salesApi.js";
@@ -37,32 +37,56 @@ const VIEWS = [
   { key: "CLOSED", label: "Rejected / cancelled" },
   { key: "ALL", label: "All" },
 ];
+/* The same requests seen from Sales: sent, being costed, received back. */
+const SALES_VIEWS = [
+  { key: "ALL", label: "All" },
+  { key: "OPEN", label: "With the costing desk" },
+  { key: "DONE", label: "Received back" },
+  { key: "CLOSED", label: "Rejected / cancelled" },
+];
 
-export default function CostingRequests() {
+/** Where a request opens: Sales keeps its own screens under /sales; the costing desk (Design) works them under /costing. */
+export const costingBase = (side) => (side === "sales" ? "/sales/costing-requests" : "/costing/requests");
+
+export default function CostingRequests({ side = "desk" }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { can } = useAuth();
-  const [view, setView] = useState("OPEN");
+  const sales = side === "sales";
+  const base = costingBase(side);
+  const [view, setView] = useState(sales ? "ALL" : "OPEN");
   const [mine, setMine] = useState(false);
   const [q, setQ] = useState("");
   const [creating, setCreating] = useState(params.get("new") === "1");
   const { data, loading, reload } = useResource("/costing/requests", { status: view, mine: mine ? "1" : undefined, q: q || undefined });
   const rows = Array.isArray(data) ? data : [];
+  const back = rows.filter((r) => r.status === "COSTED");
 
   return (
     <>
       <PageHeader
-        eyebrow="Costing & pricing"
+        eyebrow={sales ? "Sales" : "Costing & pricing"}
         title="Costing requests"
-        subtitle="Sales asks what a product will cost and sell for; the costing desk answers with a cost sheet, a recommended price and a floor."
+        subtitle={sales
+          ? "Send a product to the costing desk, follow it while it is costed, and quote from the price that comes back."
+          : "Sales asks what a product will cost and sell for; the costing desk answers with a cost sheet, a recommended price and a floor."}
         actions={can("costing.create") && (
           <button className="btn btn--primary" onClick={() => setCreating(true)}><Plus size={14} /> New request</button>
         )}
       />
+      {sales && back.length > 0 && (
+        <div className="cr-answer" role="status">
+          <CheckCircle2 size={18} aria-hidden="true" />
+          <div>
+            <strong>{back.length === 1 ? `${back[0].number} has come back costed` : `${back.length} costings have come back`}</strong> — ready to quote.
+            <div className="muted cr-small">On the quotation line choose the product, then <strong>Costing</strong> → use the request number.</div>
+          </div>
+        </div>
+      )}
       <Panel padded={false}>
         <div className="queue-bar">
           <div className="queue-views">
-            {VIEWS.map((v) => (
+            {(sales ? SALES_VIEWS : VIEWS).map((v) => (
               <button key={v.key} className={`chip${view === v.key ? " is-on" : ""}`} onClick={() => setView(v.key)} aria-pressed={view === v.key}>{v.label}</button>
             ))}
             <button className={`chip${mine ? " is-on" : ""}`} onClick={() => setMine((m) => !m)} aria-pressed={mine}>Mine</button>
@@ -73,7 +97,7 @@ export default function CostingRequests() {
           </div>
         </div>
         {loading && !data && <div className="stack" style={{ padding: 16 }}>{[0, 1, 2, 3].map((i) => <Skeleton key={i} height={40} />)}</div>}
-        {data && !rows.length && <EmptyState title="No costing requests here" body={view === "OPEN" ? "Nothing waiting for the costing desk." : "Try another view."} />}
+        {data && !rows.length && <EmptyState title="No costing requests here" body={sales && view === "ALL" ? "Use New request to ask the costing desk for a price." : view === "OPEN" ? "Nothing waiting for the costing desk." : "Try another view."} />}
         {rows.length > 0 && (
           <div className="table-wrap">
             <table className="grid-table">
@@ -85,7 +109,7 @@ export default function CostingRequests() {
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r._id} className="is-clickable" onClick={() => navigate(`/costing/requests/${r._id}`)}>
+                  <tr key={r._id} className="is-clickable" onClick={() => navigate(`${base}/${r._id}`)}>
                     <td>
                       <div className="mono-xs">{r.number}</div>
                       <div className="muted cr-small">{r.requestedByName} · {day(r.createdAt)}{r.priority === "URGENT" ? " · " : ""}{r.priority === "URGENT" && <strong className="cr-urgent">Urgent</strong>}</div>
@@ -110,7 +134,7 @@ export default function CostingRequests() {
         <NewRequest
           prefill={{ product: params.get("product"), productLabel: params.get("productLabel"), customer: params.get("customer"), quantity: params.get("qty") }}
           onClose={() => { setCreating(false); if (params.get("new")) setParams({}); }}
-          onCreated={(doc) => { reload(); navigate(`/costing/requests/${doc._id}`); }}
+          onCreated={(doc) => { reload(); navigate(`${base}/${doc._id}`); }}
         />
       )}
     </>

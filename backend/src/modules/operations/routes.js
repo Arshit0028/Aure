@@ -24,11 +24,14 @@ import * as dispatch from '../../services/dispatchFlow.js';
 export function installOperations(app, { authenticate, requirePermission }) {
   const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   const send = (res, data, status = 200) => res.status(status).json({ data, meta: null, error: null });
-  const pdf = (res, { buffer, filename }, inline = true) => {
+  /* Every printed document leaves locked and registered (services/pdf/protect.js). */
+  const pdf = async (res, { buffer, filename, number }, inline = true, req = null, kind = null) => {
+    const { protectPdf } = await import('../../services/pdf/protect.js');
+    const out = await protectPdf(buffer, { kind, number: number || String(filename || '').replace(/\.pdf$/i, ''), actor: req?.user });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${filename}"`);
     res.setHeader('Cache-Control', 'private, no-store');
-    res.send(buffer);
+    res.send(out);
   };
   const err = (tag) => (e, req, res, next) => { // eslint-disable-line no-unused-vars
     const status = Number(e.status || e.statusCode) || (/^(CastError|BSONError)$/.test(e.name) ? 400 : 500);
@@ -72,10 +75,11 @@ export function installOperations(app, { authenticate, requirePermission }) {
 
   const p = Router();
   p.use(authenticate);
-  p.get('/shipments/:id', requirePermission('dispatch.read', 'production.read', 'sales.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderDispatchNotePdf(req.params.id), req.query.download !== '1')));
-  p.get('/gate-passes/:id', requirePermission('inventory.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderGatePassPdf(req.params.id), req.query.download !== '1')));
+  p.get('/shipments/:id', requirePermission('dispatch.read', 'production.read', 'sales.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderDispatchNotePdf(req.params.id), req.query.download !== '1', req, 'DELIVERY_CHALLAN')));
+  p.get('/gate-passes/:id', requirePermission('inventory.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderGatePassPdf(req.params.id), req.query.download !== '1', req, 'GATE_PASS')));
   /* Internal documents in the quotation's layout (pdf/internalDocuments.js). */
-  const internal = (type, ...perms) => [requirePermission(...perms), run(async (req, res) => pdf(res, await (await import('../../services/pdf/internalDocuments.js')).renderInternal(type, req.params.id), req.query.download !== '1'))];
+  const KIND = { MaterialRequest: 'REQUISITION', WorkOrder: 'WORK_ORDER', Grn: 'GRN', VendorBill: 'VENDOR_BILL', StoreRequisition: 'STORE_REQUISITION', MroIssue: 'MRO_ISSUE' };
+  const internal = (type, ...perms) => [requirePermission(...perms), run(async (req, res) => pdf(res, await (await import('../../services/pdf/internalDocuments.js')).renderInternal(type, req.params.id), req.query.download !== '1', req, KIND[type] || type))];
   p.get('/requisitions/:id', ...internal('MaterialRequest', 'purchase.read', 'inventory.read'));
   p.get('/work-orders/:id', ...internal('WorkOrder', 'production.read', 'inventory.read'));
   p.get('/grns/:id', ...internal('Grn', 'purchase.read', 'inventory.read'));

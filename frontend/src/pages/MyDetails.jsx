@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { KeyRound, UserRound, CheckCircle2, LogOut, ArrowLeft } from "lucide-react";
-import { api, setTokens } from "../api/client.js";
+import { api, setTokens, baseURL } from "../api/client.js";
+import { sendSealed } from "../lib/passwordSeal.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { Banner, Button, Field, TextInput } from "../components/ui.jsx";
 
@@ -66,7 +67,8 @@ function PasswordStep() {
     if (f.next === f.current) return setError("Choose a password different from the temporary one.");
     setBusy(true);
     try {
-      const res = await api.post("/auth/change-password", { currentPassword: f.current, newPassword: f.next }, { silent: true });
+      /* Both passwords go sealed, never as themselves (lib/passwordSeal.js). */
+      const res = await sendSealed({ currentPassword: f.current, newPassword: f.next }, "change-password", (secret) => api.post("/auth/change-password", secret, { silent: true }), { base: baseURL });
       /* The server ends every older session on a password change and hands this one a fresh pair. */
       const fresh = res?.data?.data;
       if (fresh?.accessToken) setTokens(fresh);

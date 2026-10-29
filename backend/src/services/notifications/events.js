@@ -762,6 +762,71 @@ Object.assign(EVENTS, {
     action: () => ({ label: "Open low stock", path: "/inventory/low-stock" }),
   },
 
+  /* --------------------------- Costing requests ---------------------------
+     Sales asks, the costing desk (Design) answers, Sales receives it back. Each hand-off tells
+     the other side; the link opens the reader's own screen — the desk's under /costing, the
+     salesperson's under /sales — so nobody is moved into another department's module.
+     In-app (bell + live push) only: EmailLog does not accept internal document types yet, so
+     an e-mail here would be refused like the requisition / work-order ones (AUDIT_REPORT §49). */
+
+  "CostingRequest.submitted": {
+    entityType: "CostingRequest", inAppOnly: true,
+    subject: (d) => `${d.number} — costing asked for ${d.quantity} × ${d.productName}${d.priority === "URGENT" ? " (urgent)" : ""}`,
+    recipients: (d) => ({ to: ["costing.update"], cc: d.assignedTo ? [d.assignedTo] : [] }),
+    intro: (d) => `${d.requestedByName || "Sales"} needs the cost and a price${d.customerName ? ` for ${d.customerName}` : ""}${d.requiredBy ? ` by ${fmtDatePlain(d.requiredBy)}` : ""}.`,
+    facts: (d) => [
+      line("Request", d.number),
+      line("Product", [d.productCode, d.productName].filter(Boolean).join(" — ")),
+      line("Quantity", `${d.quantity} ${d.uom || ""}`.trim()),
+      line("Customer", d.customerName),
+      line("Customer's target price", d.targetPrice ? fmtMoneyPlain(d.targetPrice) : null),
+      line("Needed by", fmtDatePlain(d.requiredBy)),
+      line("Priority", d.priority),
+    ],
+    action: (d) => ({ label: "Cost it", path: `/costing/requests/${d._id}` }),
+  },
+
+  "CostingRequest.revisionRequested": {
+    entityType: "CostingRequest", inAppOnly: true,
+    subject: (d) => `${d.number} — sales asked for a revised costing`,
+    recipients: (d) => ({ to: d.assignedTo ? [d.assignedTo] : ["costing.update"], cc: d.assignedTo ? ["costing.approve"] : [] }),
+    intro: (d, ctx) => `${ctx.actor?.name || d.requestedByName || "Sales"} sent the costing back${ctx.comment ? `: ${ctx.comment}` : "."}`,
+    facts: (d) => [line("Request", d.number), line("Product", d.productName), line("Quantity", `${d.quantity} ${d.uom || ""}`.trim()), line("Customer", d.customerName)],
+    action: (d) => ({ label: "Revise the costing", path: `/costing/requests/${d._id}` }),
+  },
+
+  "CostingRequest.taken": {
+    entityType: "CostingRequest", inAppOnly: true,
+    subject: (d) => `${d.number} — ${d.assignedToName || "the costing desk"} is costing it`,
+    recipients: (d) => ({ to: [d.requestedBy] }),
+    intro: (d) => `${d.quantity} × ${d.productName}${d.customerName ? ` for ${d.customerName}` : ""} is being costed. You will be told when the price comes back.`,
+    action: (d) => ({ label: "Open the request", path: `/sales/costing-requests/${d._id}` }),
+  },
+
+  "CostingRequest.sent": {
+    entityType: "CostingRequest", inAppOnly: true,
+    subject: (d) => `${d.number} costed — recommended ${fmtMoneyPlain(d.sent?.unitPrice)} per unit`,
+    recipients: (d) => ({ to: [d.requestedBy] }),
+    intro: (d) => `The costing desk has sent back ${d.quantity} × ${d.productName}${d.customerName ? ` for ${d.customerName}` : ""}. Quote from it: on the quotation line choose this product, then Costing → ${d.number}.`,
+    facts: (d) => [
+      line("Request", d.number),
+      line("Recommended price", fmtMoneyPlain(d.sent?.unitPrice)),
+      line("Floor price (lowest to quote)", fmtMoneyPlain(d.sent?.minimumPrice)),
+      line("Valid until", fmtDatePlain(d.sent?.validUntil)),
+      line("Approved by", d.sent?.approvedByName),
+    ],
+    action: (d) => ({ label: "Open the costing", path: `/sales/costing-requests/${d._id}` }),
+  },
+
+  "CostingRequest.rejected": {
+    entityType: "CostingRequest", inAppOnly: true,
+    subject: (d) => `${d.number} could not be costed`,
+    recipients: (d) => ({ to: [d.requestedBy] }),
+    intro: (d) => `The costing desk rejected the request: ${d.closedReason || "no reason given"}.`,
+    facts: (d) => [line("Request", d.number), line("Product", d.productName), line("Quantity", `${d.quantity} ${d.uom || ""}`.trim())],
+    action: (d) => ({ label: "Open the request", path: `/sales/costing-requests/${d._id}` }),
+  },
+
   /* ------------------------------- Dispatch ------------------------------- */
 
   "DeliveryChallan.posted": {

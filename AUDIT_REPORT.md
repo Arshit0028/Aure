@@ -3284,3 +3284,171 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 - The design-cost baseline and its approval.
 - Stock valuation (FIFO by batch), finished-goods absorption and how production posts labour cost.
 - A salesperson's own lead reach.
+
+## 49. Costing requests stay in Sales, issued documents watermarked and locked, passwords never in the request (requested)
+
+**Asked for:**
+1. "When I click the costing request, it redirects me to the design module." Sales should send the costing request, have it costed, and receive it back.
+2. Every document (quotations, POs and the rest) with the company logo as a watermark in the background. If someone edits a document in another app, the watermark should come to the front. The documents should not be editable in other apps.
+3. Passwords stored as hashes; "my password is showing on request payload in the browser".
+
+**What was there before (inspected first):**
+- **Costing requests:** the Sales rail item "Costing requests" pointed at `/costing/requests`, the costing desk's own screen, so the rail switched to Design. Neither side was told about anything: no notification when a request was raised, taken, costed, rejected or sent back.
+- **Issued PDFs:** ordinary PDFs any editor could change, with no record of what had been issued. The letterhead drew a 3 % logo overlay on top of the content.
+- **Passwords:** stored as argon2id hashes (all 26 accounts; no plain password field anywhere). But sign-in, change-password, the first-sign-in "Set your password" page and the admin user form sent the password as a JSON field (`"password": "…"`), so it showed in the browser's Network tab.
+- **Login page in production:** pre-filled `admin@factory.local` / `Admin@12345`, listed the seeded accounts and printed the seed password for anyone who opened it.
+
+### 1. Costing requests: Sales sends → the desk costs → Sales receives it back
+- **Sales' own screens:**
+  - `/sales/costing-requests` and `/sales/costing-requests/:id`, in the Sales module (the rail stays on Sales).
+  - The Sales rail item, the "ask the costing desk" link on a quotation line and the costing link in Selling rates now open these.
+  - Views: **All · With the costing desk · Received back · Rejected / cancelled**, plus **Mine** and search.
+  - **New request** (product or free description, quantity, customer, needed by, target price, priority, specification, notes) opens the request on the Sales screen.
+- **Received back:**
+  - The request shows **Recommended ₹… per unit · floor ₹… · valid until**, who approved it, and how to quote it.
+  - A **New quotation** button (with the lead, when the request has one).
+  - The list says how many costings have come back and are ready to quote.
+- **Sales still sees no cost.** Price and floor only, as before. **Fixed on the way:** the desk's "Costing saved" history line spelt out the cost ("v1: cost ₹104000 …") to Sales. Sales now sees the line without the figures; the desk still sees them.
+- **On the Sales screen the desk's tools stay with the desk** (take, cost sheet, send, versions). A user who holds both sees "Open on the costing desk".
+- **The costing desk is unchanged:** `/costing/requests` in Design, with the same actions and permissions.
+- **Notifications:** bell plus live push; the link opens the reader's own screen.
+
+| When | Who is told | Link opens |
+|---|---|---|
+| Sales sends a request | the costing desk (costing.update) | `/costing/requests/:id` (Design) |
+| The desk takes it (or starts costing it) | the salesperson who asked | `/sales/costing-requests/:id` |
+| The costing is approved and sent | the salesperson: "costed — recommended ₹… per unit" (price and floor only, never the cost) | `/sales/costing-requests/:id` |
+| The desk rejects it | the salesperson, with the reason | `/sales/costing-requests/:id` |
+| Sales asks for a revision | whoever costed it, with the reason | `/costing/requests/:id` (Design) |
+
+- **In-app only, no e-mail.** E-mail for internal documents is blocked by an existing gap (see "Needs your decision").
+
+### 2. Issued documents: logo watermark behind, locked against editing, verifiable
+**Logo watermark in the background:**
+- Every PDF the ERP lays out draws the logo first on each page, centred and faint, so it sits behind the content. That covers PO, service PO, quotation, proforma, tax invoice, delivery challan, gate pass, requisition, GRN, vendor bill, work order, store requisition and MRO slip.
+- It uses the plant's logo, else the company logo (Setup › Company › Logo).
+- `PDF_WATERMARK` sets the strength (0–0.3, default 0.07) or `off`.
+- The old 3 % overlay on top is gone.
+
+**Locked against editing:**
+- Every PDF leaving the ERP (download, e-mail attachment, quotation package or ZIP) is encrypted (AES-128) with a random owner password nobody is told.
+- It opens, reads and prints in any viewer. Changing, annotating, form filling, page assembly and copying text out are switched off; copying can be allowed with `PDF_ALLOW_COPY=on`.
+- **Tested:** LibreOffice Draw refuses to open the issued PO for editing ("source file could not be loaded"). `pdfinfo` reports `print:yes copy:no change:no addNotes:no algorithm:AES`.
+
+**Verify ID and register:**
+- Every page gets a footer line: "Original issued by <company> through Aure ERP – Verify ID XXXXX-XXXXX at <app>/verify".
+- The SHA-256 of the exact file handed out is kept with that ID (new `document_issues` register, shared across plants), along with its type, number, channel and who issued it.
+- Each download is its own registered copy.
+
+**Verify document page:**
+- A public page at `/verify`, linked from the login page.
+- Anyone (a supplier, a customer, an auditor) chooses the PDF and optionally types the Verify ID:
+  - **The original:** green "Genuine — this is the original", with document type, number, issue date and channel. Never amounts or who issued it.
+  - **Anything else:** red **"Not genuine"**. The company logo watermark comes to the front with a NOT GENUINE stamp over the details. With the Verify ID it says "changed after it was issued" and names the document it claims to be.
+- The server only compares the file's SHA-256: the upload is not opened, parsed or kept. Limits are 25 MB and 20 checks a minute per address (`VERIFY_RATE_LIMIT`).
+
+**What a PDF cannot do (tested, so it is said plainly):**
+- A PDF cannot notice that another program is editing it and change its own look. A hidden "edited" layer was built and tried: LibreOffice keeps it hidden even after the lock is removed.
+- And the lock has limits. Anyone must be able to open the file without a password, so a tool that ignores permissions can remove the lock. Tested with `pypdf`: it decrypted the issued PO and saved an unlocked copy.
+- That is why the register exists. The Verify page answered that unlocked copy with **Not genuine — changed after it was issued (PO/2026/00039)**.
+- So the protection is: the lock stops ordinary editing, and the Verify page exposes any copy that was edited or re-saved anyway, with the watermark in front.
+
+**Issued quotations keep their archived copy.** A locked or issued quotation is served from the copy archived when it was issued, by design: a frozen revision prints the same every time. Such quotations (for example QT/2026/00005) get the lock and Verify ID at download, but no watermark. New quotations and drafts carry it (checked: QT/2026/00027, logo on every page).
+
+**Switches:**
+- `PDF_PROTECT=off` turns off the lock, footer line and register.
+- `APP_BASE_URL` sets the address printed in the footer (else the first `CLIENT_ORIGIN`).
+
+**Fixed on the way:** the tax invoice printed the unit as a database reference ("6acbb5973ef1754f773475e9") in its UOM column. All 11 stored invoice lines that carry a unit hold the reference. The print now shows the unit's code (NOS, MTR). Stored invoices are not changed.
+
+### 3. Passwords never travel as themselves
+**How it works:**
+1. The browser asks for a seal: `GET /api/auth/seal` returns the server's public key and a one-time challenge.
+2. It encrypts the password(s) and the challenge to that key with WebCrypto (ECDH P-256 → HKDF-SHA256 → AES-256-GCM). The seal is bound to what it is for: login, change-password or a user's starting password.
+3. It sends only `"sealed": "v1.…"`.
+
+**Why a seal and not a hash computed in the browser:** a browser-side hash becomes a permanent stand-in for the password: whoever copies it from the request can sign in with it for good. It would also have needed every stored password migrated.
+
+**What the seal gives:**
+- It **opens once and expires in two minutes**: a copied request replayed is refused ("That sign-in was already used").
+- A seal for one form does not open another.
+- A changed byte is refused.
+
+**What the server does:**
+- It opens the seal before any route reads the fields.
+- Sign-in by e-mail or User ID, change-password and the admin user form then work exactly as before.
+- Passwords are still stored only as argon2id hashes.
+- Nothing is kept in the browser: localStorage holds only the session tokens (`ferp.access`, `ferp.refresh`).
+
+**Where it applies:**
+- Sign-in.
+- Change password, including the first-sign-in "Set your password" page.
+- Admin › Users new user and password reset (starting password).
+- HR joining and reset-password generate the temporary password on the server and show it once on the joining slip, as before. Nothing is typed, so nothing is sent.
+
+**Keys and switches:**
+- The key comes from `PASSWORD_SEAL_SECRET`, or from `JWT_ACCESS_SECRET` when that is unset, so every API instance answers the same seal. No new setting is required.
+- `PASSWORD_PLAIN_TRANSPORT=off` refuses passwords sent unsealed. The default is on, so API scripts and a browser still holding the previous page keep working. Turn it off once this frontend is live.
+
+**Deploy order does not matter:**
+- If the page is live before the API (Vercel deploys on push, Render on your manual deploy), the API answers 404 for the seal. Only then does the page sign in the old way.
+- Any other failure to get a seal stops the sign-in rather than sending the password.
+
+**Login page:** the seeded accounts list, the seed password and the pre-filled admin sign-in now appear only in local development, or with `VITE_SHOW_DEMO_LOGINS=on` on Vercel. Checked: the production build contains neither the password nor the list.
+
+### Needs your decision (not changed)
+1. **Internal e-mails are refused by the e-mail log.** `EmailLog.entityType` accepts only Quotation, ProformaInvoice, SalesOrder, SalesInvoice, Lead, PurchaseOrder and User.
+   - The catalogue's e-mails for **purchase requisitions, RFQs, work orders, BOMs, inspections, delivery challans, approval requests and low-stock items** are therefore refused and never sent. Checked by validating each type.
+   - The in-app bell is unaffected.
+   - Widening the list is a one-line change, but production would then start e-mailing those desks (once SMTP is set). Say if you want it.
+2. **The signature image is public.** `GET /api/settings/company/assets/SIGNATURE`, like the logo, is served without sign-in so image tags can load it.
+   - The logo should stay public (the Verify page uses it).
+   - Restricting the signature would need the Setup preview to load it differently. Say if you want it.
+
+### Tests (local database, all run, all passed unless stated)
+- **Backend unit suite:** 263/263, including 11 new ones on the seal (open, replay, wrong purpose, tampering, expiry, key change, plain-off, old-API fallback).
+- **PDFs:** 18/18.
+  - PO, invoice, GRN and quotation: encrypted with the right permissions, carrying the Verify ID, registered with the exact SHA-256.
+  - Verify page: genuine / one byte changed / with its ID / never issued / not a PDF / over 25 MB.
+  - LibreOffice refuses to edit the PO.
+  - Plus the `pypdf` unlock check above.
+- **Verify page in the browser:** 16/16 at 1440 px and 390 px (genuine, altered, altered with ID, no sideways scroll, login link).
+- **Costing round trip (API):** 23/23, covering:
+  - every hand-off and who is told, and the links;
+  - no cost in messages or the Sales view;
+  - repeat-take not notified twice;
+  - no e-mail attempted;
+  - Sales cannot take or send.
+- **Costing in the browser:** 16/16.
+  - Sales rail → Costing requests stays in Sales; send; the desk costs it; Sales sees it come back.
+  - The bell entry opens the Sales screen.
+  - Phone width; the desk still works it in Design.
+- **Sealed passwords (live API):** 15/15, plus User ID sign-in.
+- **Sealed passwords (browser):** 9/9. The request bodies of sign-in, new user and first-sign-in password change were captured: none carries a password. Nothing in storage.
+- **Regression (Round 48 suites):** service PO all passed; browser 60/60. SO-to-payment ran 114 checks, all passed.
+  - Its 115th check ("…= the WO costing page") only runs when that page returns its cost buckets, and in this run it did not run.
+  - Run directly afterwards it passed: ₹5,920 material + ₹525 labour on both the WO costing page and the order costing for SO/2026/00036.
+- **Frontend production build:** succeeds.
+
+**Local test data** (local database only):
+- **Costing requests:** COS/2026/00001–00004 (00001–00002 rejected, 00003–00004 costed).
+- **Users:** two test users created through the sealed forms, then deactivated (not deleted).
+- **Documents:** `document_issues` rows for the downloads.
+- **Company logo:** the local company logo was set to a generated test logo.
+- **Round 48 suites re-run:** SO/2026/00036, WO/2026/00046 and their documents.
+
+### Your steps after deploying (Render, then Vercel; either order works)
+1. Render installs the new dependency `@cantoo/pdf-lib` with the existing `npm ci`; nothing to do.
+2. **Setup › Company › Logo:** upload your logo if it is not there. It is the watermark on every document and the logo on the Verify page.
+3. **Optional:** set `APP_BASE_URL` on Render to your Vercel address so the footer prints the exact verify link (else the first `CLIENT_ORIGIN` is used).
+4. **Optional, once everyone is on the new page:** `PASSWORD_PLAIN_TRANSPORT=off` on Render.
+5. **Optional:** `VITE_SHOW_DEMO_LOGINS=on` on Vercel only if you want the demo accounts back on the login page.
+
+### Not changed
+- The costing desk's screens, permissions, cost sheet, approval and the Product Master price option.
+- How quotations quote from a costing.
+- The content and layout of every document (only the watermark behind and the footer verify line are added).
+- Archived issued quotations.
+- Uploaded files (customer POs, datasheets): never locked or altered.
+- Password rules, hashing (argon2id), sessions, sign-in rate limits and the User ID sign-in.
+- Stored invoices.

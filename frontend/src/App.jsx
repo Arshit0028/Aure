@@ -88,6 +88,7 @@ const HandoffBoard = lazyPage(() => import("./pages/sales/HandoffBoard.jsx"));
 /* Tax invoices against sales orders — a real screen; the generic resource
    table pointed at an /api/sales/invoices route that never existed. */
 const SalesInvoices = lazyPage(() => import("./pages/finance/SalesInvoices.jsx"));
+const VerifyDocument = lazyPage(() => import("./pages/VerifyDocument.jsx"));
 const CustomerDecision = lazyPage(
   () => import("./pages/portal/CustomerDecision.jsx"),
 );
@@ -368,6 +369,9 @@ function AppRoutes() {
               element={<CustomerDecision />}
             />
 
+            {/* Verify document: public as well — a supplier or customer checks the PDF they were sent. */}
+            <Route path="/verify" element={<VerifyDocument />} />
+
             {/*
               Two gates, not one. `Protected` answers "is anyone signed in";
               `RequirePermission` answers "may this person be on this path", and
@@ -591,6 +595,9 @@ function AppRoutes() {
               <Route path="purchase/wo-costing" element={<WoCosting />} />
               <Route path="purchase/wo-costing/:id" element={<WoCostingDetail />} />
               <Route path="costing/requests/:id" element={<CostingRequestDetail />} />
+              {/* Sales raises, follows and receives costing requests on its own screens (the desk works them above). */}
+              <Route path="sales/costing-requests" element={<CostingRequests side="sales" />} />
+              <Route path="sales/costing-requests/:id" element={<CostingRequestDetail side="sales" />} />
               <Route path="accounts/profitability" element={<Profitability />} />
               <Route path="masters/products/:id" element={<ProductDetail />} />
               <Route path="production/flow" element={<PlantFlow />} />

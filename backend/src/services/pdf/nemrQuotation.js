@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveFonts } from './letterhead.js';
+import { resolveFonts, drawWatermark, watermarkLogo } from './letterhead.js';
 
 /**
  * The NEMR quotation, as the sales team sends it.
@@ -428,7 +428,9 @@ export async function renderNemrQuotation(view, { insertPages = 0 } = {}) {
   });
   registerFonts(doc);
 
-  const furnish = () => header(doc, view);
+  /* Each page opens with the logo watermark behind its content, then the header. */
+  const markLogo = await watermarkLogo(view.logo);
+  const furnish = () => { drawWatermark(doc, markLogo); header(doc, view); };
   doc.on('pageAdded', furnish);
   furnish();
 

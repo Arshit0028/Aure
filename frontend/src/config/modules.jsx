@@ -257,7 +257,8 @@ export const MODULES = [
             perm: "sales.read",
           },
           {
-            to: "/costing/requests",
+            /* Sales' own screen: raising, following and receiving costings never leaves Sales. */
+            to: "/sales/costing-requests",
             label: "Costing requests",
             icon: Calculator,
             perm: "costing.create",

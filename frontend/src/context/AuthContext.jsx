@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { get, post, setTokens, clearTokens, hasSession } from '../api/client.js';
+import { get, post, setTokens, clearTokens, hasSession, baseURL } from '../api/client.js';
+import { sendSealed } from '../lib/passwordSeal.js';
 import { startRealtime } from '../api/realtime.js';
 
 /**
@@ -83,8 +84,8 @@ export function AuthProvider({ children }) {
   }, []);
 
   const signIn = useCallback(async (email, password) => {
-    /* Signing in is not "saving" anything: no success toast. */
-    const { data } = await post('/auth/login', { email, password }, { silent: true });
+    /* Signing in is not "saving" anything: no success toast. The password goes sealed, never as itself (lib/passwordSeal.js). */
+    const { data } = await sendSealed({ password }, 'login', (secret) => post('/auth/login', { email, ...secret }, { silent: true }), { base: baseURL });
     setTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
     setUser(data.user);
     return data.user;

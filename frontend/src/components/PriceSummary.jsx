@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { TrendingUp } from "lucide-react";
 import { useResource } from "../api/hooks.js";
 import { Panel, Skeleton, fmtMoney } from "./primitives.jsx";
@@ -14,6 +14,8 @@ const day = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit"
 
 export default function PriceSummary({ itemId, compact = false }) {
   const { data: s, loading } = useResource(itemId ? `/costing/products/${itemId}/price-summary` : null);
+  /* Seen from Sales, the costing opens on Sales' own screen rather than the costing desk's. */
+  const costingPath = useLocation().pathname.startsWith("/sales") ? "/sales/costing-requests" : "/costing/requests";
   if (loading && !s) return <Panel title="Selling rates"><Skeleton height={80} /></Panel>;
   if (!s) return null;
   const o = s.orders;
@@ -23,7 +25,7 @@ export default function PriceSummary({ itemId, compact = false }) {
     <Panel title={<><TrendingUp size={15} /> Selling rates</>}>
       <dl className="ps-grid">
         <Stat label="List price" value={s.product.listPrice ? fmtMoney(s.product.listPrice) : "not set"} />
-        <Stat label="Latest costing" value={s.latestCosting ? fmtMoney(s.latestCosting.unitPrice) : "—"} hint={s.latestCosting ? <>floor {fmtMoney(s.latestCosting.minimumPrice)} · <Link to={`/costing/requests/${s.latestCosting._id}`}>{s.latestCosting.number}</Link></> : null} />
+        <Stat label="Latest costing" value={s.latestCosting ? fmtMoney(s.latestCosting.unitPrice) : "—"} hint={s.latestCosting ? <>floor {fmtMoney(s.latestCosting.minimumPrice)} · <Link to={`${costingPath}/${s.latestCosting._id}`}>{s.latestCosting.number}</Link></> : null} />
         <Stat label="Sold — average" value={o ? fmtMoney(o.avg) : "no orders yet"} hint={o ? `${o.deals} order(s), ${o.qty} units` : null} />
         <Stat label="Sold — range" value={o ? `${fmtMoney(o.min)} – ${fmtMoney(o.max)}` : "—"} />
         <Stat label="Last sold" value={o ? fmtMoney(o.last.rate) : "—"} hint={o ? `${o.last.number} · ${day(o.last.date)}` : null} />

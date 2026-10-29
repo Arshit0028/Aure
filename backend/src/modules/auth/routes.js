@@ -8,6 +8,7 @@ import { validate } from '../../middleware/validate.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { unauthorized, badRequest } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
+import { issueSeal } from '../../services/passwordSeal.js';
 
 const router = Router();
 
@@ -40,6 +41,10 @@ const publicUser = (user) => ({
   department: user.department, mustChangePassword: user.mustChangePassword,
   avatarUrl: user.avatarUrl || null
 });
+
+/* The key and one-time challenge the browser seals a password with (services/passwordSeal.js). The
+   seal is opened before this router (app.js), so /login and /change-password read the fields as before. */
+router.get('/seal', (req, res) => ok(res, issueSeal()));
 
 router.post('/login', authIpLimiter, validate({ body: loginSchema }), asyncHandler(async (req, res) => {
   const { email, password } = req.body;

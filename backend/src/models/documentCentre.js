@@ -156,4 +156,30 @@ termsTemplateSchema.index(
 
 export const DocumentTermsTemplate = register('DocumentTermsTemplate', termsTemplateSchema);
 
-export default { DocumentSettings, BrandAsset, DocumentTermsTemplate, DOCUMENT_KINDS, BRAND_ASSET_KINDS };
+/* -------------------------------------------------------------------------- *
+ * Issued documents — every PDF the ERP hands out (download, e-mail, package).
+ *
+ * The file leaves the server locked against editing (services/pdf/protect.js) and its SHA-256
+ * is kept here with the verify ID printed in its footer. Verify document (/verify) compares a
+ * copy someone holds against this register: the same bytes are the original; anything else was
+ * changed or re-made after it was issued. Insert-only.
+ * -------------------------------------------------------------------------- */
+const documentIssueSchema = new Schema(
+  {
+    issueId: { type: String, required: true, unique: true },
+    sha256: { type: String, required: true, index: true },
+    kind: String,
+    number: { type: String, index: true },
+    plant: { type: Schema.Types.ObjectId, ref: 'Plant' },
+    channel: { type: String, enum: ['DOWNLOAD', 'EMAIL', 'PACKAGE'], default: 'DOWNLOAD' },
+    issuedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    issuedByName: String,
+    bytes: Number,
+    pages: Number,
+  },
+  { timestamps: true, collection: 'document_issues' },
+);
+
+export const DocumentIssue = register('DocumentIssue', documentIssueSchema);
+
+export default { DocumentSettings, BrandAsset, DocumentTermsTemplate, DocumentIssue, DOCUMENT_KINDS, BRAND_ASSET_KINDS };

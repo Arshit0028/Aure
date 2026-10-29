@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, ShieldCheck } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import {
   Banner,
@@ -19,6 +20,12 @@ const FLOWS = [
   "DESIGN REVISION → REVIEW → FREEZE → WORK ORDER RELEASE",
 ];
 
+/* The seeded demo accounts and their shared password are shown — and the form pre-filled — only in
+   local development, or where VITE_SHOW_DEMO_LOGINS=on. A live login page never prints a password:
+   the condition is a build-time constant, so a production build drops the list and the password. */
+const SHOW_DEMO = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_LOGINS === "on";
+const DEMO_PASSWORD = "Admin@12345";
+
 const DEMO = [
   ["admin@factory.local", "Everything"],
   ["management@factory.local", "Approver"],
@@ -29,8 +36,8 @@ const DEMO = [
 
 export default function Login() {
   const { signIn } = useAuth();
-  const [email, setEmail] = useState("admin@factory.local");
-  const [password, setPassword] = useState("Admin@12345");
+  const [email, setEmail] = useState(SHOW_DEMO ? "admin@factory.local" : "");
+  const [password, setPassword] = useState(SHOW_DEMO ? DEMO_PASSWORD : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -113,6 +120,7 @@ export default function Login() {
 
       {/* ---- Right: the form ---- */}
       <section className="grid place-items-center p-6 sm:p-8">
+        <div className="flex w-[min(25rem,100%)] flex-col items-center">
         <motion.div
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
@@ -174,6 +182,7 @@ export default function Login() {
             </Button>
           </form>
 
+          {SHOW_DEMO && (<>
           <hr className="my-5 border-line" />
 
           <Eyebrow className="mb-1">Seeded accounts</Eyebrow>
@@ -184,7 +193,7 @@ export default function Login() {
                 type="button"
                 onClick={() => {
                   setEmail(mail);
-                  setPassword("Admin@12345");
+                  setPassword(DEMO_PASSWORD);
                 }}
                 className="group flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-iris-50"
               >
@@ -198,9 +207,17 @@ export default function Login() {
             ))}
           </div>
           <p className="mt-2.5 px-2 text-[11.5px] text-tertiary">
-            Seed password: <span className="font-mono">Admin@12345</span>
+            Seed password: <span className="font-mono">{DEMO_PASSWORD}</span>
           </p>
+          </>)}
         </motion.div>
+        <Link
+          to="/verify"
+          className="mt-4 inline-flex items-center gap-1.5 text-[12px] font-medium text-secondary transition-colors hover:text-iris-700"
+        >
+          <ShieldCheck className="size-3.5" /> Received a document from us? Verify it
+        </Link>
+        </div>
       </section>
     </div>
   );

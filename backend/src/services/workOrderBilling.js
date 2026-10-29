@@ -753,6 +753,12 @@ export async function invoiceView(invoiceId) {
   const itemIds = (inv.lines || []).map((l) => l.item).filter(Boolean);
   const items = itemIds.length ? await M('Item').find({ _id: { $in: itemIds } }).select('sku name hsnCode hsn uom').lean() : [];
   const itemOf = (id) => items.find((i) => String(i._id) === String(id));
+  /* Lines carry the unit as the sales order / item had it — a Uom reference. The print shows its
+     code (NOS, MTR), never the reference itself; a unit already stored as text is kept as it is. */
+  const isRef = (u) => /^[a-f0-9]{24}$/i.test(String(u || ''));
+  const uomRefs = [...new Set((inv.lines || []).map((l) => String(l.uom || itemOf(l.item)?.uom || '')).filter(isRef))];
+  const uomCodes = uomRefs.length ? new Map((await M('Uom').find({ _id: { $in: uomRefs } }).select('code').lean()).map((u) => [String(u._id), u.code])) : new Map();
+  const uomOf = (l, it) => { const u = l.uom || it?.uom || ''; return isRef(u) ? (uomCodes.get(String(u)) || '') : String(u); };
 
   const plant = b.plant || inv.plant || null;
   const companyCode = b.companyStateCode || (await companyStateCode(plant, inv.number));
@@ -765,7 +771,7 @@ export async function invoiceView(invoiceId) {
     const it = itemOf(l.item);
     return {
       description: l.description || it?.name || '', sku: it?.sku, hsn: l.hsnCode || it?.hsnCode || it?.hsn || '',
-      qty: Number(l.quantity) || 0, uom: l.uom || it?.uom || '', rate: Number(l.rate) || 0,
+      qty: Number(l.quantity) || 0, uom: uomOf(l, it), rate: Number(l.rate) || 0,
       discountPct: Number(l.discountPct) || 0, taxRate: Number(l.taxRate) || 0,
     };
   }), supplyType);
