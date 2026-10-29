@@ -41,7 +41,9 @@ export function table(doc, x, y, w, columns, rows, { onNewPage } = {}) {
   };
   head();
   rows.forEach((r, i) => {
-    const h = Math.max(18, ...columns.map((c) => doc.font(FONT.REG).fontSize(7.6).heightOfString(String(r[c.key] ?? ''), { width: c.w - 12 }) + 9));
+    /* Measured in the font the cell is drawn in: a bold column wraps sooner, and measuring it in
+       the regular face let a long description spill into the row below. */
+    const h = Math.max(18, ...columns.map((c) => doc.font(c.bold ? FONT.BOLD : FONT.REG).fontSize(7.6).heightOfString(String(r[c.key] ?? ''), { width: c.w - 12 }) + 9));
     if (y + h > bottomLimit(doc) - 40) { doc.addPage(); y = onNewPage(); head(); }
     if (i % 2) doc.save().rect(x, y, w, h).fill(PALETTE.light).restore();
     let cx = x;

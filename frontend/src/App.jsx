@@ -190,6 +190,8 @@ const OrderMaterialPlan = lazyPage(() => import("./pages/workflow/OrderMaterialP
    cross-department chain, and these belong squarely to one desk. */
 const MroIssueList = lazyPage(() => import("./pages/store/MroIssueList.jsx"));
 const GatePassList = lazyPage(() => import("./pages/store/GatePassList.jsx"));
+const OverdueReturns = lazyPage(() => import("./pages/store/OverdueReturns.jsx"));
+const DeliveryChallans = lazyPage(() => import("./pages/finance/DeliveryChallans.jsx"));
 const GateEntryList = lazyPage(() => import("./pages/store/GateEntryList.jsx"));
 const QuotationComparison = lazyPage(
   () => import("./pages/workflow/QuotationComparison.jsx"),
@@ -507,6 +509,10 @@ function AppRoutes() {
                   than /workflow: they belong to the store, not to the chain. */}
               <Route path="inventory/mro-issues" element={<MroIssueList />} />
               <Route path="inventory/gate-passes" element={<GatePassList />} />
+              {/* Overdue returnable gate passes: the Store's and Finance's own paths, one screen. */}
+              <Route path="inventory/overdue-returns" element={<OverdueReturns side="store" />} />
+              <Route path="accounts/overdue-returns" element={<OverdueReturns side="finance" />} />
+              <Route path="accounts/delivery-challans" element={<DeliveryChallans />} />
               <Route
                 path="inventory/gate-entries"
                 element={<GateEntryList />}

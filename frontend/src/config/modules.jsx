@@ -17,6 +17,7 @@ import {
   Receipt,
   Landmark,
   Truck,
+  AlarmClock,
   ClipboardList,
   PackageCheck,
   FileStack,
@@ -520,6 +521,13 @@ export const MODULES = [
             icon: DoorOpen,
             perm: "inventory.read",
           },
+          {
+            /* Returnable passes past their date: reminders, escalations, settings. */
+            to: "/inventory/overdue-returns",
+            label: "Overdue returns",
+            icon: AlarmClock,
+            perm: "inventory.read",
+          },
         ],
       },
       {
@@ -770,6 +778,19 @@ export const MODULES = [
             to: "/accounts/receipts",
             label: "Receipts",
             icon: Receipt,
+            perm: "accounts.read",
+          },
+          {
+            /* Challans for gate passes, invoices, orders or by hand (no stock movement). */
+            to: "/accounts/delivery-challans",
+            label: "Delivery challans",
+            icon: Truck,
+            perm: ["accounts.read", "dispatch.read", "inventory.read", "sales.read"],
+          },
+          {
+            to: "/accounts/overdue-returns",
+            label: "Overdue returns (RGP)",
+            icon: AlarmClock,
             perm: "accounts.read",
           },
           {

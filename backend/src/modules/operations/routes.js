@@ -76,7 +76,9 @@ export function installOperations(app, { authenticate, requirePermission }) {
   const p = Router();
   p.use(authenticate);
   p.get('/shipments/:id', requirePermission('dispatch.read', 'production.read', 'sales.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderDispatchNotePdf(req.params.id), req.query.download !== '1', req, 'DELIVERY_CHALLAN')));
-  p.get('/gate-passes/:id', requirePermission('inventory.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderGatePassPdf(req.params.id), req.query.download !== '1', req, 'GATE_PASS')));
+  p.get('/gate-passes/:id', requirePermission('inventory.read', 'accounts.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderGatePassPdf(req.params.id), req.query.download !== '1', req, 'GATE_PASS')));
+  /* Finance delivery challans (services/deliveryChallans.js); ?copies=1 prints the original only. */
+  p.get('/delivery-challans/:id', requirePermission('accounts.read', 'dispatch.read', 'inventory.read', 'sales.read'), run(async (req, res) => pdf(res, await (await import('../../services/pdf/storeDocuments.js')).renderDeliveryChallanPdf(req.params.id, { copies: req.query.copies }), req.query.download !== '1', req, 'DELIVERY_CHALLAN')));
   /* Internal documents in the quotation's layout (pdf/internalDocuments.js). */
   const KIND = { MaterialRequest: 'REQUISITION', WorkOrder: 'WORK_ORDER', Grn: 'GRN', VendorBill: 'VENDOR_BILL', StoreRequisition: 'STORE_REQUISITION', MroIssue: 'MRO_ISSUE' };
   const internal = (type, ...perms) => [requirePermission(...perms), run(async (req, res) => pdf(res, await (await import('../../services/pdf/internalDocuments.js')).renderInternal(type, req.params.id), req.query.download !== '1', req, KIND[type] || type))];

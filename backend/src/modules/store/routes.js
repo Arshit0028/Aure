@@ -442,6 +442,34 @@ router.get(
   }),
 );
 
+/** Overdue returns: every RGP still out, how late, what is pending, reminders and escalations. Store and Accounts. */
+router.get(
+  "/gate-passes/overdue-dashboard",
+  requirePermission("inventory.read", "accounts.read"),
+  asyncHandler(async (req, res) => {
+    const { overdueDashboard } = await import("../../services/gatePassReminders.js");
+    ok(res, await overdueDashboard({ q: req.query.q }));
+  }),
+);
+
+/** Return due-date defaults and reminder intervals. Read by Store and Accounts; changed by the store manager or Setup. */
+router.get(
+  "/gate-passes/reminder-settings",
+  requirePermission("inventory.read", "accounts.read"),
+  asyncHandler(async (req, res) => {
+    const { settingsView } = await import("../../services/gatePassReminders.js");
+    ok(res, await settingsView());
+  }),
+);
+router.put(
+  "/gate-passes/reminder-settings",
+  requirePermission("inventory.approve", "admin.update"),
+  asyncHandler(async (req, res) => {
+    const { saveSettings } = await import("../../services/gatePassReminders.js");
+    ok(res, await saveSettings({ value: req.body?.settings || {}, reason: req.body?.reason, actor: req.user }));
+  }),
+);
+
 router.get(
   "/gate-passes/:id",
   reader,
@@ -453,6 +481,7 @@ router.get(
 router.post(
   "/gate-passes",
   requirePermission("inventory.create", "inventory.update"),
+  idempotent,
   asyncHandler(async (req, res) => {
     created(
       res,
@@ -511,9 +540,55 @@ router.post(
         lines: req.body?.lines,
         documentNo: req.body?.documentNo,
         remarks: req.body?.remarks,
+        requestKey: req.body?.requestKey || req.headers["idempotency-key"],
         actor: req.user,
       }),
     );
+  }),
+);
+
+/**
+ * Cancels a pass. Before posting: nothing moved. Posted but still inside the gate: the outward
+ * movement is reversed batch for batch — that reversal moves stock, so it takes inventory.cancel.
+ */
+router.post(
+  "/gate-passes/:id/cancel",
+  requirePermission("inventory.update", "inventory.cancel"),
+  idempotent,
+  asyncHandler(async (req, res) => {
+    const gp = await si.getGatePass(req.params.id);
+    if (gp.status === "POSTED" && !req.user?.permissionSet?.has?.("inventory.cancel"))
+      throw Object.assign(new Error(`${gp.number} is posted — cancelling it reverses the stock movement, which needs the store manager (inventory.cancel).`), { status: 403, statusCode: 403, expose: true, code: "FORBIDDEN" });
+    ok(res, await si.cancelGatePass({ id: req.params.id, reason: req.body?.reason, actor: req.user }));
+  }),
+);
+
+/** Moves the expected return date, agreed with the party. Reminders restart from the new date. */
+router.post(
+  "/gate-passes/:id/return-date",
+  requirePermission("inventory.update"),
+  asyncHandler(async (req, res) => {
+    ok(res, await si.extendReturnDate({ id: req.params.id, expectedReturnDate: req.body?.expectedReturnDate, reason: req.body?.reason, actor: req.user }));
+  }),
+);
+
+/** Reminders, returns and closing of one pass — its escalation history. */
+router.get(
+  "/gate-passes/:id/history",
+  requirePermission("inventory.read", "accounts.read"),
+  asyncHandler(async (req, res) => {
+    const { passHistory } = await import("../../services/gatePassReminders.js");
+    ok(res, await passHistory(req.params.id));
+  }),
+);
+
+/** Sends an overdue reminder now (at most one an hour per pass). */
+router.post(
+  "/gate-passes/:id/remind",
+  requirePermission("inventory.update", "accounts.update"),
+  asyncHandler(async (req, res) => {
+    const { remindNow } = await import("../../services/gatePassReminders.js");
+    ok(res, await remindNow({ id: req.params.id, note: req.body?.note, actor: req.user }));
   }),
 );
 

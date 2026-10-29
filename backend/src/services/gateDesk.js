@@ -3,6 +3,7 @@ import { withoutOwnerScope } from '../tenancy/ownerScope.js';
 import { withoutDivisionScope } from '../tenancy/divisionScope.js';
 import { currentPlantScope } from '../tenancy/plantScope.js';
 import { recordAudit } from './audit.js';
+import { startOfPlantDay } from './gatePassReminders.js';
 
 /**
  * Gate security desk — what the gate does, and nothing else.
@@ -47,8 +48,10 @@ export async function dashboard() {
   const [onSite, inToday, passesOut, rgpDue] = await desk(() => Promise.all([
     M('GateEntry').countDocuments({ gateStatus: { $in: ['OPEN', 'RECEIVED'] } }),
     M('GateEntry').countDocuments({ createdAt: { $gte: since } }),
-    M('GatePass').countDocuments({ status: { $in: ['APPROVED', 'POSTED'] }, exitedAt: null }),
-    M('GatePass').countDocuments({ type: 'RGP', exitedAt: { $ne: null }, returnedInAt: null, expectedReturnDate: { $lt: new Date() } }),
+    /* Same as the outward list: only a pass the store has posted can leave. */
+    M('GatePass').countDocuments({ status: 'POSTED', exitedAt: null }),
+    /* Out of the gate and still not back in the store's books, past the plant day it was due (as on Overdue returns). */
+    M('GatePass').countDocuments({ type: 'RGP', status: 'POSTED', returnStatus: { $in: ['PENDING', 'PARTIAL'] }, exitedAt: { $ne: null }, expectedReturnDate: { $lt: startOfPlantDay(new Date()) } }),
   ]));
   /* Which gate this is: the plant(s) in scope — what the guard is assigned, narrowed to the working plant. */
   const scope = await currentPlantScope();
@@ -109,7 +112,10 @@ export function passView(p) {
   };
 }
 export async function outward({ view = 'WAITING' } = {}) {
-  const f = view === 'WAITING' ? { status: { $in: ['APPROVED', 'POSTED'] }, $or: [{ exitedAt: null }, { exitedAt: { $exists: false } }] }
+  /* Waiting to leave = posted by the store (stock already out of the books). An approved pass the
+     store has not posted is not offered: letting it out would leave the stock showing material that
+     has gone. */
+  const f = view === 'WAITING' ? { status: 'POSTED', $or: [{ exitedAt: null }, { exitedAt: { $exists: false } }] }
     : view === 'RGP_OUT' ? { type: 'RGP', exitedAt: { $ne: null }, $or: [{ returnedInAt: null }, { returnedInAt: { $exists: false } }] } : {};
   const rows = await desk(() => M('GatePass').find(f).populate('lines.item', 'name').populate('lines.uom', 'code').sort({ createdAt: -1 }).limit(200).lean());
   return rows.map(passView);
@@ -117,8 +123,12 @@ export async function outward({ view = 'WAITING' } = {}) {
 export async function passExit({ id, body = {}, actor }) {
   const p = await desk(() => M('GatePass').findById(id).lean());
   if (!p) throw E(404, 'Gate pass not found.', 'NOT_FOUND');
-  if (!['APPROVED', 'POSTED'].includes(p.status)) throw E(409, `${p.number} is ${String(p.status).toLowerCase()} — only an approved gate pass may leave.`, 'NOT_APPROVED');
-  if (p.exitedAt) throw E(409, `${p.number} already left at ${new Date(p.exitedAt).toLocaleString('en-IN')}.`, 'ALREADY');
+  if (p.status !== 'POSTED') {
+    throw E(409, p.status === 'APPROVED'
+      ? `${p.number} is approved but the store has not issued it yet — the stock still shows it in the store. Ask the store to post it, then let it out.`
+      : `${p.number} is ${String(p.status).toLowerCase().replace(/_/g, ' ')} — only a gate pass the store has issued may leave.`, p.status === 'APPROVED' ? 'NOT_ISSUED' : 'NOT_APPROVED');
+  }
+  if (p.exitedAt) throw E(409, `${p.number} already left at ${new Date(p.exitedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}.`, 'ALREADY');
   const vehicle = String(body.vehicleNumber || p.vehicleNumber || '').toUpperCase().replace(/\s+/g, '');
   if (!vehicle) throw E(400, 'Record the vehicle number.', 'VEHICLE');
   await M('GatePass').collection.updateOne({ _id: p._id, exitedAt: { $in: [null, undefined] } }, { $set: { exitedAt: new Date(), exitVehicle: vehicle, exitBy: actor?._id || null, exitRemarks: String(body.remarks || '').slice(0, 300) } });

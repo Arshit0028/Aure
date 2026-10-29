@@ -87,6 +87,7 @@ const MODULE_OF = {
   VendorBill: "accounts",
   StockLedgerEntry: "inventory",
   Item: "inventory",
+  GatePass: "inventory",
   CostingRequest: "design",
   User: "admin",
 };

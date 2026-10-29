@@ -1,6 +1,6 @@
 import { api as __api } from "../../api/client.js";
 import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Plus,
   Trash2,
@@ -10,6 +10,8 @@ import {
   Ban,
   RefreshCw,
   ArrowLeftRight,
+  XCircle,
+  History,
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { post } from "../../api/client.js";
@@ -33,6 +35,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 
 import { useStoreAccess } from "./storeAccess.js";
 import ItemCell from "../../components/ItemCell.jsx";
+import ItemPicker from "../../components/ItemPicker.jsx";
 /**
  * Gate passes: material leaving the premises.
  *
@@ -88,9 +91,24 @@ const TABS = [
   { key: "all", label: "Everything", params: {} },
 ];
 
+/* One key per form (create) or per click (post, receive, cancel): the server applies it once. */
+const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+const once = () => ({ silent: true, headers: { "Idempotency-Key": newKey() } });
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+
+/** Free stock of one item in the chosen store, beside the quantity being typed. */
+function FreeStock({ item, warehouse, qty }) {
+  const { data } = useResource(item && warehouse ? `/inventory/availability/${item}` : null, { warehouse }, { skip: !item || !warehouse });
+  if (!item || !warehouse) return <span className="muted">—</span>;
+  if (!data) return <span className="muted">…</span>;
+  const short = Number(qty || 0) > Number(data.free || 0);
+  return <span className={short ? "tone-risk" : "muted"} title={`On hand ${fmtNum(data.quantity)}, reserved ${fmtNum(data.reserved)}`}>{fmtNum(data.free)} free{short ? " — not enough" : ""}</span>;
+}
+
 const emptyLine = () => ({
   key: Math.random().toString(36).slice(2),
   item: "",
+  picked: null,
   quantity: "",
   declaredValue: "",
   remarks: "",
@@ -101,6 +119,9 @@ export default function GatePassList() {
   const [creating, setCreating] = useState(null); // 'RGP' | 'NRGP'
   const [returning, setReturning] = useState(null);
   const [writingOff, setWritingOff] = useState(null);
+  const [cancelling, setCancelling] = useState(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [historyOf, setHistoryOf] = useState(null);
   const [reason, setReason] = useState("");
   const [returnQty, setReturnQty] = useState({});
   const [busy, setBusy] = useState(false);
@@ -115,6 +136,7 @@ export default function GatePassList() {
     transporter: "",
     purposeNote: "",
     lines: [emptyLine()],
+    requestKey: newKey(),
   });
 
   const active = TABS.find((t) => t.key === tab);
@@ -123,11 +145,6 @@ export default function GatePassList() {
     loading,
     reload,
   } = useResource("/store/gate-passes", { ...active.params, limit: 100 });
-  const { data: items } = useResource(
-    "/masters/items",
-    { limit: 200 },
-    { skip: !creating },
-  );
   const { data: warehouses } = useResource(
     "/masters/warehouses",
     { limit: 50 },
@@ -138,6 +155,9 @@ export default function GatePassList() {
     { limit: 200 },
     { skip: !creating },
   );
+  const { data: reminderSettings } = useResource("/store/gate-passes/reminder-settings", undefined, { skip: creating !== "RGP" });
+  const { data: history } = useResource(historyOf ? `/store/gate-passes/${historyOf._id}/history` : null, undefined, { skip: !historyOf });
+  const defaultDays = reminderSettings?.settings?.defaultReturnDays?.[form.reason || "OTHER"];
   const { data: detail } = useResource(
     returning ? `/store/gate-passes/${returning._id}` : null,
     undefined,
@@ -151,6 +171,7 @@ export default function GatePassList() {
   const mayRaise = access.mayRaiseGatePass;
   const mayPost = access.mayPostGatePass;
   const mayWriteOff = access.mayWriteOffGatePass;
+  const mayCancel = (g) => g.cancellable && (g.status === "POSTED" ? access.mayCancelPostedGatePass : access.mayCancelGatePass);
 
   const overdueCount = useMemo(
     () => (rows || []).filter((r) => r.isOverdue).length,
@@ -188,6 +209,7 @@ export default function GatePassList() {
       transporter: "",
       purposeNote: "",
       lines: [emptyLine()],
+      requestKey: newKey(),
     });
   };
 
@@ -217,6 +239,7 @@ export default function GatePassList() {
           transporter: form.transporter || undefined,
           purposeNote: form.purposeNote || undefined,
           lines,
+          requestKey: form.requestKey,
         },
         { silent: true },
       );
@@ -241,12 +264,21 @@ export default function GatePassList() {
 
       await post(
         `/store/gate-passes/${returning._id}/return`,
-        { lines },
-        { silent: true },
+        { lines, requestKey: newKey() },
+        once(),
       );
       setReturning(null);
       setReturnQty({});
       toast.success("Return received and stock updated");
+    });
+
+  const doCancel = () =>
+    run(async () => {
+      await post(`/store/gate-passes/${cancelling._id}/cancel`, { reason: cancelReason }, once());
+      const reversed = cancelling.status === "POSTED";
+      setCancelling(null);
+      setCancelReason("");
+      toast.success(reversed ? "Cancelled — the stock movement was reversed" : "Cancelled — nothing had moved");
     });
 
   const doWriteOff = () =>
@@ -305,7 +337,8 @@ export default function GatePassList() {
               past the return date.
             </strong>{" "}
             The material is still on the plant's books and not in the plant.
-            Chase it, or write the pass off with a reason.
+            Chase it, or write the pass off with a reason.{" "}
+            <Link to="/inventory/overdue-returns">Open overdue returns</Link> for reminders and escalations.
           </div>
         </div>
       )}
@@ -417,8 +450,11 @@ export default function GatePassList() {
                             className="s-chip s-chip--sm s-chip--bad"
                             style={{ marginLeft: 6 }}
                           >
-                            overdue
+                            overdue {g.daysOverdue} d
                           </span>
+                        )}
+                        {g.deliveryChallanNumber && (
+                          <div className="muted" style={{ fontSize: 11 }}>DC {g.deliveryChallanNumber}</div>
                         )}
                       </td>
                       <td>
@@ -432,8 +468,16 @@ export default function GatePassList() {
                       <td className="right">
                         <div
                           className="row"
-                          style={{ gap: 6, justifyContent: "flex-end" }}
+                          style={{ gap: 6, justifyContent: "flex-end", flexWrap: "wrap" }}
                         >
+                          <button className="btn btn-sm btn-ghost" title="History: returns, reminders, cancellation" onClick={() => setHistoryOf(g)}>
+                            <History size={12} />
+                          </button>
+                          {mayCancel(g) && (
+                            <button className="btn btn-sm btn-ghost" title={g.status === "POSTED" ? "Cancel — reverses the stock movement" : "Cancel"} onClick={() => { setCancelling(g); setCancelReason(""); }}>
+                              <XCircle size={12} /> Cancel
+                            </button>
+                          )}
                           {g.status === "DRAFT" && mayRaise && (
                             <button
                               className="btn btn-sm btn-signal"
@@ -463,7 +507,7 @@ export default function GatePassList() {
                                     post(
                                       `/store/gate-passes/${g._id}/post`,
                                       {},
-                                      { silent: true },
+                                      once(),
                                     ),
                                   "Posted — material has left",
                                 )
@@ -569,7 +613,11 @@ export default function GatePassList() {
           {creating === "RGP" && (
             <Field
               label="Expected back"
-              hint="Required. A pass with no date to chase is never chased."
+              hint={form.expectedReturnDate
+                ? "Reminders go to Store and Accounts once this date passes."
+                : defaultDays
+                  ? `Leave blank: due back in ${defaultDays} days for this reason (${fmtDate(addDays(new Date(), defaultDays))}). Set in Overdue returns › Settings.`
+                  : "Leave blank to use the reason's default return days."}
             >
               <TextInput
                 type="date"
@@ -631,6 +679,7 @@ export default function GatePassList() {
             <tr>
               <th>Item</th>
               <th className="right">Qty</th>
+              <th className="right">In store</th>
               <th className="right">Declared value</th>
               <th>Note</th>
               <th />
@@ -639,14 +688,13 @@ export default function GatePassList() {
           <tbody>
             {form.lines.map((l) => (
               <tr key={l.key}>
-                <td style={{ minWidth: 190 }}>
-                  <Select
-                    value={l.item}
-                    onChange={(e) => setLine(l.key, { item: e.target.value })}
-                    options={(items || []).map((i) => ({
-                      value: i._id,
-                      label: `${i.sku} — ${i.name}`,
-                    }))}
+                <td style={{ minWidth: 240 }}>
+                  {/* Searches the whole item master — a fixed list of the newest 200 left most items out. */}
+                  <ItemPicker
+                    includeProducts
+                    value={l.picked}
+                    onChange={(it) => setLine(l.key, { item: it?._id || "", picked: it })}
+                    exclude={form.lines.filter((x) => x.key !== l.key && x.item).map((x) => String(x.item))}
                   />
                 </td>
                 <td className="right">
@@ -661,6 +709,9 @@ export default function GatePassList() {
                       setLine(l.key, { quantity: e.target.value })
                     }
                   />
+                </td>
+                <td className="right" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
+                  <FreeStock item={l.item} warehouse={form.warehouse} qty={l.quantity} />
                 </td>
                 <td className="right">
                   <input
@@ -814,6 +865,66 @@ export default function GatePassList() {
             })}
           </tbody>
         </table>
+      </Modal>
+
+      {/* ------------------------------- Cancel ------------------------------- */}
+      <Modal
+        open={Boolean(cancelling)}
+        onClose={() => setCancelling(null)}
+        title={`Cancel ${cancelling?.number || ""}`}
+        footer={
+          <>
+            <button className="btn" onClick={() => setCancelling(null)}>Keep it</button>
+            <button className="btn btn-danger" disabled={busy || cancelReason.trim().length < 5} onClick={doCancel}>
+              {cancelling?.status === "POSTED" ? "Cancel and reverse stock" : "Cancel pass"}
+            </button>
+          </>
+        }
+      >
+        <p className="hint" style={{ marginTop: 0 }}>
+          {cancelling?.status === "POSTED"
+            ? "This pass is posted but has not left the gate. Cancelling puts the stock back — the same batches, quantities and costs that went out — and any delivery challan issued for it is cancelled too."
+            : "Nothing has moved yet, so nothing is reversed. A pending approval is withdrawn."}
+        </p>
+        <Field label="Reason (at least 5 characters)">
+          <TextArea rows={3} value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="Job worker postponed; material not sent." />
+        </Field>
+      </Modal>
+
+      {/* ------------------------------- History ------------------------------ */}
+      <Modal open={Boolean(historyOf)} onClose={() => setHistoryOf(null)} title={`History — ${historyOf?.number || ""}`}
+        footer={<button className="btn" onClick={() => setHistoryOf(null)}>Close</button>}>
+        {!history ? <Skeleton height={120} /> : (
+          <div className="stack" style={{ gap: 12 }}>
+            <div className="muted" style={{ fontSize: 13 }}>
+              {history.party} · {String(history.status).toLowerCase().replace(/_/g, " ")}
+              {history.type === "RGP" && history.expectedReturnDate ? ` · due back ${fmtDate(history.expectedReturnDate)}${history.overdue ? ` (overdue ${history.daysOverdue} d)` : ""}` : ""}
+              {history.deliveryChallanNumber ? ` · DC ${history.deliveryChallanNumber}` : ""}
+            </div>
+            {history.cancelledAt && <div className="banner tone-risk">Cancelled {fmtDate(history.cancelledAt)} by {history.cancelledBy || "—"}: {history.cancelReason}</div>}
+            {history.writeOffReason && <div className="banner tone-warn">Written off: {history.writeOffReason}</div>}
+            {history.pending?.length > 0 && (
+              <div>
+                <div className="eyebrow">Still out</div>
+                {history.pending.map((l) => <div key={l.line} style={{ fontSize: 13 }}>{l.sku} — {l.name}: <strong>{fmtNum(l.outstanding)}</strong> of {fmtNum(l.quantity)} {l.uom}</div>)}
+              </div>
+            )}
+            <div>
+              <div className="eyebrow">Returns</div>
+              {history.returns?.length ? history.returns.map((r, i) => (
+                <div key={i} style={{ fontSize: 13 }}>{fmtDate(r.date)} · {r.lines.reduce((s, l) => s + Number(l.quantity || 0), 0)} received{r.documentNo ? ` · ${r.documentNo}` : ""}{r.receivedBy ? ` · ${r.receivedBy}` : ""}</div>
+              )) : <div className="muted" style={{ fontSize: 13 }}>None yet.</div>}
+            </div>
+            <div>
+              <div className="eyebrow">Reminders and escalations</div>
+              {history.reminders?.length ? history.reminders.map((r, i) => (
+                <div key={i} style={{ fontSize: 13 }}>
+                  {fmtDate(r.at)} · {r.note && !r.daysOverdue ? r.note : `${r.escalated ? "Escalated" : "Reminder"} — ${r.daysOverdue} d overdue, ${fmtNum(r.pendingQty)} still out, ${r.recipients} told`} · {r.byName || (r.kind === "AUTO" ? "Automatic" : "")}
+                </div>
+              )) : <div className="muted" style={{ fontSize: 13 }}>No reminders sent.</div>}
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* ------------------------------ Write off ----------------------------- */}

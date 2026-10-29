@@ -43,6 +43,8 @@ async function start() {
   /* Follow-up reminders, every five minutes (each reminder is claimed once, so several
      processes are safe). The calendar screens also send any that are due when they load. */
   import("./services/followUps.js").then((m) => m.startReminderTimer()).catch((err) => logger.warn({ err }, "follow-up reminders not started"));
+  /* Overdue returnable gate passes: Store and Accounts reminded at the configured interval. */
+  import("./services/gatePassReminders.js").then((m) => m.startGatePassReminderTimer()).catch((err) => logger.warn({ err }, "gate pass reminders not started"));
 
   /* Live updates. Optional: if it cannot start, the ERP runs exactly as before. */
   await attachRealtime(server, { origins: String(env.clientOrigin || "").split(",").map((s) => s.trim()).filter(Boolean) })

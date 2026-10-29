@@ -141,6 +141,20 @@ const gatePassLine = new Schema(
     declaredValue: money(0),
     condition: String,
     remarks: String,
+    /**
+     * What actually left, batch by batch (FIFO, or the batch named on the line), written when
+     * the pass posts. A return goes back into these batches at these costs, and a cancelled
+     * pass reverses exactly these — never a re-priced or re-picked quantity.
+     */
+    allocations: [
+      {
+        _id: false,
+        batchNo: { type: String, default: "" },
+        quantity: Number,
+        unitCost: Number,
+        returnedQty: { type: Number, default: 0 },
+      },
+    ],
   },
   { _id: true },
 );
@@ -216,6 +230,9 @@ export const GatePass = model(
      * premises for two years and turning up in a stock count as missing.
      */
     expectedReturnDate: { type: Date, index: true },
+    /** ENTERED by the store, or DEFAULT — worked out from the reason's return days in settings. */
+    returnDueSource: { type: String, enum: ["ENTERED", "DEFAULT"] },
+    returnDays: Number,
     returnStatus: {
       type: String,
       enum: ["NOT_APPLICABLE", "PENDING", "PARTIAL", "RETURNED", "WRITTEN_OFF"],
@@ -241,11 +258,60 @@ export const GatePass = model(
         receivedBy: { type: Schema.Types.ObjectId, ref: "User" },
         documentNo: String,
         remarks: String,
+        /** The screen's key for this one return: a retried or double-sent return is applied once. */
+        requestKey: String,
       },
     ],
     closedAt: Date,
     closedBy: { type: Schema.Types.ObjectId, ref: "User" },
     writeOffReason: String,
+
+    /**
+     * Cancelled: before posting, nothing moved; after posting but before the gate let it out,
+     * the outward movement is reversed batch for batch (`reversedAt`). Once it has left the gate
+     * it is received back or written off instead.
+     */
+    cancelledAt: Date,
+    cancelledBy: { type: Schema.Types.ObjectId, ref: "User" },
+    cancelReason: String,
+    reversedAt: Date,
+
+    /** The delivery challan issued for this pass (Finance), linked rather than re-keyed. */
+    deliveryChallan: { type: Schema.Types.ObjectId, ref: "DeliveryChallan" },
+    deliveryChallanNumber: String,
+
+    /**
+     * Overdue-return reminders (services/gatePassReminders.js). `nextAt` is claimed with one
+     * atomic update per reminder, so two server processes never send the same one; `stoppedAt`
+     * is set the moment the pass is returned, written off or cancelled.
+     */
+    reminder: {
+      count: { type: Number, default: 0 },
+      level: { type: Number, default: 0 },
+      lastAt: Date,
+      nextAt: { type: Date, index: true },
+      stoppedAt: Date,
+      stopReason: String,
+    },
+    reminderLog: [
+      {
+        _id: false,
+        at: { type: Date, default: Date.now },
+        kind: { type: String, enum: ["AUTO", "MANUAL"], default: "AUTO" },
+        level: Number,
+        escalated: Boolean,
+        daysOverdue: Number,
+        pendingQty: Number,
+        pendingValue: Number,
+        recipients: Number,
+        by: { type: Schema.Types.ObjectId, ref: "User" },
+        byName: String,
+        note: String,
+      },
+    ],
+
+    /** The screen's key for this pass: the same form sent twice creates one pass, not two. */
+    requestKey: String,
 
     status: docStatusField("DRAFT"),
     approval: approvalStateField(),
@@ -257,6 +323,10 @@ export const GatePass = model(
 );
 
 GatePass.schema.index({ type: 1, returnStatus: 1, expectedReturnDate: 1 });
+GatePass.schema.index(
+  { createdBy: 1, requestKey: 1 },
+  { unique: true, partialFilterExpression: { requestKey: { $type: "string" } }, name: "uniq_gatepass_request" },
+);
 GatePass.schema.index({ status: 1, date: -1 });
 
 /** Reasons offered per type, so the form never presents SCRAP_SALE on an RGP. */

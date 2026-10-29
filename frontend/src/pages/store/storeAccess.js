@@ -78,6 +78,13 @@ export function useStoreAccess() {
     mayRaiseGatePass: write,
     mayPostGatePass: post,
     mayWriteOffGatePass: approve,
+    /* Cancelling a draft / approved pass is paperwork (keeper); cancelling a posted one reverses
+       the stock movement — store manager only (inventory.cancel), like the server. */
+    mayCancelGatePass: write || can("inventory.cancel"),
+    mayCancelPostedGatePass: can("inventory.cancel"),
+    mayMoveReturnDate: can("inventory.update"),
+    mayRemind: can("inventory.update", "accounts.update"),
+    mayEditReminderSettings: can("inventory.approve", "admin.update"),
     mayRaiseMro: write,
     mayIssueMro: post,
     mayApproveMro: can("inventory.approve", "approvals.approve"),
