@@ -44,6 +44,19 @@ const line = (label, value) => (value ? `${label}: ${value}` : null);
  */
 const MANAGEMENT = ["admin.read"];
 
+/* What is still out on an overdue returnable gate pass, for its reminders. */
+const pendingText = (d) => (d.pending || []).slice(0, 6).map((l) => `${l.sku || l.name} × ${l.outstanding}${l.uom ? ` ${l.uom}` : ""}${l.returned ? ` (of ${l.quantity}, ${l.returned} back)` : ""}`).join("; ") + ((d.pending || []).length > 6 ? `; +${d.pending.length - 6} more` : "");
+const gatePassOverdueText = (d) =>
+  `${d.partyName} has not returned material sent on ${d.number}. Due back ${fmtDatePlain(d.dueDate)} — ${d.daysOverdue} day${d.daysOverdue === 1 ? "" : "s"} overdue. Still out: ${pendingText(d)}${d.pendingValue ? ` (book value ${fmtMoneyPlain(d.pendingValue)})` : ""}.`;
+const gatePassOverdueFacts = (d) => [
+  line("Gate pass", d.number),
+  line("Party", d.partyName),
+  line("Still out", pendingText(d)),
+  line("Due date", fmtDatePlain(d.dueDate)),
+  line("Overdue by", `${d.daysOverdue} day(s)`),
+  line("Reminder", d.reminderNo ? `No. ${d.reminderNo}${d.escalated ? " — escalated" : ""}` : null),
+];
+
 export const EVENTS = {
   /* ----------------------------- Requisition ----------------------------- */
 
@@ -825,6 +838,46 @@ Object.assign(EVENTS, {
     intro: (d) => `The costing desk rejected the request: ${d.closedReason || "no reason given"}.`,
     facts: (d) => [line("Request", d.number), line("Product", d.productName), line("Quantity", `${d.quantity} ${d.uom || ""}`.trim())],
     action: (d) => ({ label: "Open the request", path: `/sales/costing-requests/${d._id}` }),
+  },
+
+  /* ---------------------- Returnable gate passes overdue ----------------------
+     Sent by services/gatePassReminders.js at the configured interval. Store and Accounts each get
+     the link to their own screen; after the configured number of reminders the managers and
+     management are told as well. One unread row per pass per reader: a later reminder refreshes
+     it (days overdue, what is still out) rather than stacking copies. In-app only, like the other
+     internal hand-offs (EmailLog does not take internal document types — AUDIT_REPORT §49). */
+
+  "GatePass.returnOverdue": {
+    entityType: "GatePass", inAppOnly: true,
+    subject: (d) => `${d.number} — return overdue by ${d.daysOverdue} day${d.daysOverdue === 1 ? "" : "s"} · ${d.partyName}`,
+    recipients: () => ({ to: ["inventory.post"] }),
+    intro: (d) => gatePassOverdueText(d),
+    facts: (d) => gatePassOverdueFacts(d),
+    action: (d) => ({ label: "Open overdue returns", path: `/inventory/overdue-returns?pass=${d._id}` }),
+  },
+  "GatePass.returnOverdueAccounts": {
+    entityType: "GatePass", inAppOnly: true,
+    subject: (d) => `${d.number} — returnable material overdue by ${d.daysOverdue} day${d.daysOverdue === 1 ? "" : "s"} · ${d.partyName}`,
+    recipients: () => ({ to: ["accounts.post"] }),
+    intro: (d) => gatePassOverdueText(d),
+    facts: (d) => gatePassOverdueFacts(d),
+    action: (d) => ({ label: "Open overdue returns", path: `/accounts/overdue-returns?pass=${d._id}` }),
+  },
+  "GatePass.returnEscalated": {
+    entityType: "GatePass", inAppOnly: true, priority: "HIGH",
+    subject: (d) => `Escalated: ${d.number} still not back — ${d.daysOverdue} days overdue, reminder ${d.reminderNo}`,
+    recipients: () => ({ to: ["inventory.approve"], cc: ["admin.read"] }),
+    intro: (d) => `${gatePassOverdueText(d)} ${d.reminderNo - 1} reminder(s) have gone to the store and accounts without the return being received.`,
+    facts: (d) => gatePassOverdueFacts(d),
+    action: (d) => ({ label: "Open overdue returns", path: `/inventory/overdue-returns?pass=${d._id}` }),
+  },
+  "GatePass.returnEscalatedAccounts": {
+    entityType: "GatePass", inAppOnly: true, priority: "HIGH",
+    subject: (d) => `Escalated: ${d.number} still not back — ${d.daysOverdue} days overdue, reminder ${d.reminderNo}`,
+    recipients: () => ({ to: ["accounts.approve"] }),
+    intro: (d) => `${gatePassOverdueText(d)} ${d.reminderNo - 1} reminder(s) have gone to the store and accounts without the return being received.`,
+    facts: (d) => gatePassOverdueFacts(d),
+    action: (d) => ({ label: "Open overdue returns", path: `/accounts/overdue-returns?pass=${d._id}` }),
   },
 
   /* ------------------------------- Dispatch ------------------------------- */

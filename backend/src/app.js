@@ -16,6 +16,7 @@ import { logger } from "./config/logger.js";
 import { apiRouter } from "./modules/index.js";
 import { sealedSecrets } from "./services/passwordSeal.js";
 import documentVerifyRouter from "./modules/documentVerify/routes.js";
+import deliveryChallansRouter from "./modules/deliveryChallans/routes.js";
 import { apiLimiter } from "./middleware/rateLimit.js";
 import { authenticate } from "./middleware/auth.js";
 import { coverageSentinel } from "./middleware/authz.js";
@@ -366,6 +367,8 @@ export function createApp() {
 
   /* Verify document: is this PDF exactly what the ERP issued? Public; compares bytes only (pdf/protect.js). */
   app.use("/api/document-verify", documentVerifyRouter);
+  /* Finance › Delivery challans: manual, or linked to a gate pass, invoice or sales order (round 50). */
+  app.use("/api/delivery-challans", deliveryChallansRouter);
 
   /* Product images, datasheets and drawings — before apiRouter, which owns the rest of /api/masters. */
   app.use("/api/masters/products/:id/media", productMediaRouter);

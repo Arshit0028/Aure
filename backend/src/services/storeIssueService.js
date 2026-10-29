@@ -8,7 +8,7 @@ import {
   GATE_PASS_REASONS,
 } from "../models/index.js";
 import { nextNumber } from "./numberSeries.js";
-import { availableQty, postMovementLine } from "./stockService.js";
+import { availableQty, postMovementLine, issueFifo } from "./stockService.js";
 import { withTransaction } from "../config/db.js";
 import { submitDocument, decideDocument } from "./documentFlow.js";
 import { recordAudit } from "./audit.js";
@@ -310,7 +310,68 @@ export async function getMroIssue(id) {
 
 /* ========================================================================== *
  * Gate pass
+ *
+ * Stock is right at every step (round 50):
+ *   create / submit   checked against free stock less what other passes waiting to post already
+ *                     claim on the same item and store — two passes cannot both be promised the
+ *                     last ten units. Same item on two lines is checked as one quantity.
+ *   post              claimed with one atomic status change inside the transaction, then drawn
+ *                     FIFO across batches (the batch named on the line first) — never below zero,
+ *                     whatever ALLOW_NEGATIVE_STOCK says. Two clicks post once.
+ *   return            re-read inside the transaction, so two returns at once cannot bring back
+ *                     more than went out; goes back into the batches it left, at their cost.
+ *   cancel            before posting: nothing moved, nothing to undo. Posted but not yet out of
+ *                     the gate: the outward movement is reversed batch for batch. Out of the gate:
+ *                     refused — receive it back, or write it off.
+ *   one form, one pass  the screen sends a request key; the same key from the same person returns
+ *                     the pass already created instead of a second one.
  * ========================================================================== */
+
+const GP_WAITING = ["PENDING_APPROVAL", "APPROVED"];
+const toId = (v) => new mongoose.Types.ObjectId(String(asId(v)));
+
+/** Quantities other passes (submitted or approved, not yet posted) already claim, by item. */
+async function claimedByOtherPasses(itemIds, warehouse, excludeId) {
+  const rows = await GatePass.aggregate([
+    { $match: { warehouse: toId(warehouse), status: { $in: GP_WAITING }, "lines.item": { $in: itemIds.map(toId) }, ...(excludeId ? { _id: { $ne: toId(excludeId) } } : {}) } },
+    { $unwind: "$lines" },
+    { $match: { "lines.item": { $in: itemIds.map(toId) } } },
+    { $group: { _id: "$lines.item", qty: { $sum: "$lines.quantity" }, passes: { $addToSet: "$number" } } },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), r]));
+}
+
+/** Pure: lines summed per item (and the batch, when one is named). Tested. */
+export function demandByItem(lines = []) {
+  const m = new Map();
+  for (const l of lines) {
+    const key = String(asId(l.item));
+    const e = m.get(key) || { item: key, quantity: 0, batches: new Set() };
+    e.quantity = round2(e.quantity + Number(l.quantity || 0));
+    if (l.batchNo) e.batches.add(l.batchNo);
+    m.set(key, e);
+  }
+  return [...m.values()];
+}
+
+/** Refuses a pass whose lines are not covered by free stock in that store, after other passes' claims. */
+async function assertPassCovered(lines, warehouse, excludeId) {
+  const demand = demandByItem(lines);
+  const claimed = await claimedByOtherPasses(demand.map((d) => d.item), warehouse, excludeId);
+  const items = new Map((await Item.find({ _id: { $in: demand.map((d) => d.item) } }).select("sku name").lean()).map((i) => [String(i._id), i]));
+  for (const d of demand) {
+    const stock = await availableQty(d.item, warehouse);
+    const other = claimed.get(d.item);
+    const free = round2(stock.free - Number(other?.qty || 0));
+    if (d.quantity > free) {
+      const it = items.get(d.item);
+      throw conflict(
+        `Not enough free stock of ${it?.sku || "an item"}${it?.name ? ` (${it.name})` : ""} in this store: ${round2(stock.free)} free${other ? `, ${round2(other.qty)} already on ${other.passes.join(", ")} waiting to post` : ""} — ${Math.max(0, free)} can go, ${d.quantity} asked.`,
+        { itemId: d.item, sku: it?.sku, available: round2(stock.free), claimedByOthers: round2(other?.qty || 0), requested: d.quantity },
+      );
+    }
+  }
+}
 
 export async function createGatePass({ payload = {}, actor }) {
   const type = payload.type;
@@ -318,6 +379,13 @@ export async function createGatePass({ payload = {}, actor }) {
     throw badRequest(
       "A gate pass must be RGP (returnable) or NRGP (non-returnable).",
     );
+
+  /* One form, one pass: a retried or double-sent create returns the pass it already made. */
+  const requestKey = payload.requestKey ? String(payload.requestKey).slice(0, 80) : undefined;
+  if (requestKey && actor?._id) {
+    const existing = await GatePass.findOne({ createdBy: actor._id, requestKey });
+    if (existing) return existing;
+  }
 
   const reason = payload.reason;
   if (!GATE_PASS_REASONS[type].includes(reason)) {
@@ -330,13 +398,16 @@ export async function createGatePass({ payload = {}, actor }) {
     );
   }
 
-  const lines = (payload.lines || []).filter(
-    (l) => l.item && Number(l.quantity) > 0,
-  );
+  const raw = payload.lines || [];
+  if (raw.some((l) => l.item && (!Number.isFinite(Number(l.quantity)) || Number(l.quantity) < 0)))
+    throw badRequest("Quantities must be numbers of zero or more.");
+  const lines = raw.filter((l) => l.item && Number(l.quantity) > 0);
   if (!lines.length)
     throw badRequest("A gate pass needs at least one item with a quantity.");
   if (!payload.warehouse)
     throw badRequest("Pick the store the material leaves from.");
+  const store = await Warehouse.findById(payload.warehouse).select("code type isActive").lean();
+  if (!store) throw badRequest("That store does not exist.");
 
   const party = payload.party || {};
   if (!party.supplier && !party.customer && !party.name) {
@@ -345,54 +416,86 @@ export async function createGatePass({ payload = {}, actor }) {
     );
   }
 
-  /* An RGP with no date to chase is how a fixture ends up living at a job
-     worker's premises for two years and surfacing in a stock count as missing. */
-  if (type === "RGP" && !payload.expectedReturnDate) {
-    throw badRequest(
-      "A returnable gate pass needs an expected return date. Somebody has to chase it.",
-    );
+  /* Services are not material: nothing of theirs can leave through the gate. */
+  const masters = await Item.find({ _id: { $in: lines.map((l) => asId(l.item)) } }).select("sku type").lean();
+  const service = masters.find((i) => i.type === "SERVICE");
+  if (service) throw badRequest(`${service.sku} is a service — only material goes out on a gate pass.`);
+
+  /* The return date: entered, or worked out from the reason's return days (settings). */
+  const date = payload.date ? new Date(payload.date) : new Date();
+  let expectedReturnDate;
+  let returnDueSource;
+  let returnDays;
+  if (type === "RGP") {
+    const { getSettings, defaultDueDate, startOfPlantDay } = await import("./gatePassReminders.js");
+    if (payload.expectedReturnDate) {
+      expectedReturnDate = new Date(payload.expectedReturnDate);
+      if (Number.isNaN(expectedReturnDate.getTime())) throw badRequest("The expected return date is not a date.");
+      if (expectedReturnDate < startOfPlantDay(date)) throw badRequest("The expected return date is before the pass date.");
+      returnDueSource = "ENTERED";
+      returnDays = Math.round((startOfPlantDay(expectedReturnDate) - startOfPlantDay(date)) / 86_400_000);
+    } else {
+      const due = defaultDueDate(date, reason, await getSettings());
+      expectedReturnDate = due.date;
+      returnDays = due.days;
+      returnDueSource = "DEFAULT";
+    }
   }
 
+  await assertPassCovered(lines, payload.warehouse);
   const priced = await priceLines(lines);
 
-  const doc = await GatePass.create({
-    number: await nextNumber(
-      type === "RGP" ? "ReturnableGatePass" : "NonReturnableGatePass",
-    ),
-    type,
-    date: payload.date || new Date(),
-    warehouse: payload.warehouse,
-    party: {
-      supplier: party.supplier || undefined,
-      customer: party.customer || undefined,
-      name: party.name,
-      address: party.address,
-      gstin: party.gstin,
-      contact: party.contact,
-    },
-    reason,
-    purposeNote: payload.purposeNote,
-    workOrder: payload.workOrder || undefined,
-    salesOrder: payload.salesOrder || undefined,
-    purchaseOrder: payload.purchaseOrder || undefined,
-    ncr: payload.ncr || undefined,
-    vehicleNumber: payload.vehicleNumber,
-    driverName: payload.driverName,
-    transporter: payload.transporter,
-    lines: priced.map((l) => ({
-      ...l,
-      declaredValue: round2(l.declaredValue ?? l.value),
-    })),
-    totalValue: round2(priced.reduce((s, l) => s + l.value, 0)),
-    totalDeclaredValue: round2(
-      priced.reduce((s, l) => s + Number(l.declaredValue ?? l.value), 0),
-    ),
-    expectedReturnDate: type === "RGP" ? payload.expectedReturnDate : undefined,
-    returnStatus: type === "RGP" ? "PENDING" : "NOT_APPLICABLE",
-    status: "DRAFT",
-    remarks: payload.remarks,
-    createdBy: actor?._id,
-  });
+  let doc;
+  try {
+    doc = await GatePass.create({
+      number: await nextNumber(
+        type === "RGP" ? "ReturnableGatePass" : "NonReturnableGatePass",
+      ),
+      type,
+      date,
+      warehouse: payload.warehouse,
+      party: {
+        supplier: party.supplier || undefined,
+        customer: party.customer || undefined,
+        name: party.name,
+        address: party.address,
+        gstin: party.gstin,
+        contact: party.contact,
+      },
+      reason,
+      purposeNote: payload.purposeNote,
+      workOrder: payload.workOrder || undefined,
+      salesOrder: payload.salesOrder || undefined,
+      purchaseOrder: payload.purchaseOrder || undefined,
+      ncr: payload.ncr || undefined,
+      vehicleNumber: payload.vehicleNumber,
+      driverName: payload.driverName,
+      transporter: payload.transporter,
+      lines: priced.map((l) => ({
+        ...l,
+        declaredValue: round2(l.declaredValue ?? l.value),
+      })),
+      totalValue: round2(priced.reduce((s, l) => s + l.value, 0)),
+      totalDeclaredValue: round2(
+        priced.reduce((s, l) => s + Number(l.declaredValue ?? l.value), 0),
+      ),
+      expectedReturnDate,
+      returnDueSource,
+      returnDays,
+      returnStatus: type === "RGP" ? "PENDING" : "NOT_APPLICABLE",
+      status: "DRAFT",
+      remarks: payload.remarks,
+      requestKey,
+      createdBy: actor?._id,
+    });
+  } catch (err) {
+    /* The same form sent twice at the same instant: the second insert hits the request-key index. */
+    if (err?.code === 11000 && requestKey) {
+      const existing = await GatePass.findOne({ createdBy: actor?._id, requestKey });
+      if (existing) return existing;
+    }
+    throw err;
+  }
 
   await recordAudit({
     action: "CREATE",
@@ -401,7 +504,7 @@ export async function createGatePass({ payload = {}, actor }) {
     entityId: doc._id,
     entityNumber: doc.number,
     actor,
-    message: `${type} — ${reason.toLowerCase().replace(/_/g, " ")}, ${priced.length} line(s)`,
+    message: `${type} — ${reason.toLowerCase().replace(/_/g, " ")}, ${priced.length} line(s)${type === "RGP" ? `, due back ${expectedReturnDate.toISOString().slice(0, 10)}${returnDueSource === "DEFAULT" ? ` (${returnDays} days for ${reason.toLowerCase().replace(/_/g, " ")})` : ""}` : ""}`,
   });
 
   return doc;
@@ -412,8 +515,10 @@ export async function submitGatePass({ id, actor }) {
   if (!doc) throw notFound("Gate pass not found");
   if (!doc.lines?.length)
     throw conflict("There is nothing on this pass to approve.");
+  if (doc.status !== "DRAFT")
+    throw conflict(`${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")} — only a draft is sent for approval.`);
 
-  await assertAvailable(doc.lines, doc.warehouse);
+  await assertPassCovered(doc.lines, doc.warehouse, doc._id);
 
   const out = await submitDocument({
     doc,
@@ -460,29 +565,39 @@ export async function decideGatePass({ id, action, comment, actor }) {
   return { gatePass: out.doc, approvalStatus: out.request.status };
 }
 
-/** Material physically leaves. Both types move it out; only NRGP consumes it. */
+/** Material physically leaves. Both types move it out; only NRGP consumes it. Posts once. */
 export async function postGatePass({ id, actor }) {
-  const doc = await GatePass.findById(id);
-  if (!doc) throw notFound("Gate pass not found");
-  if (doc.status === "POSTED") return doc;
-  if (doc.status !== "APPROVED") {
+  const first = await GatePass.findById(id).lean();
+  if (!first) throw notFound("Gate pass not found");
+  if (first.status === "POSTED" || first.postedAt) return GatePass.findById(id);
+  if (first.status !== "APPROVED") {
     throw conflict(
-      `${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")}. Only an approved pass can be posted.`,
+      `${first.number} is ${String(first.status).toLowerCase().replace(/_/g, " ")}. Only an approved pass can be posted.`,
     );
   }
-
-  await assertAvailable(doc.lines, doc.warehouse);
+  /* A clear refusal before any write; the ledger checks again, inside the transaction. */
+  await assertPassCovered(first.lines, first.warehouse, first._id);
 
   return withTransaction(async (session) => {
+    const now = new Date();
+    /* The claim: one atomic status change. A second click, a retry, or another process finds it
+       already POSTED and gets the posted pass back without touching the ledger. */
+    const claim = await GatePass.updateOne(
+      { _id: first._id, status: "APPROVED", postedAt: null },
+      { $set: { status: "POSTED", postedAt: now, postedBy: actor?._id } },
+      { session },
+    );
+    const doc = await GatePass.findById(first._id).session(session);
+    if (!claim.modifiedCount) return doc;
+
     for (const line of doc.lines) {
-      await postMovementLine(
+      /* FIFO across batches (the line's batch first). Never below zero for a gate pass. */
+      const out = await issueFifo(
         {
           item: asId(line.item),
           warehouse: doc.warehouse,
-          batchNo: line.batchNo,
-          direction: "OUT",
           quantity: line.quantity,
-          unitCost: line.unitCost,
+          batchNo: line.batchNo || undefined,
           /* An RGP is a transfer out — the plant still owns it. An NRGP is a real
            issue, and never comes back. Different movement types so the stock
            report can tell "out on a pass" from "gone". */
@@ -493,17 +608,24 @@ export async function postGatePass({ id, actor }) {
           user: actor,
           remarks:
             `${doc.type} ${doc.reason.toLowerCase().replace(/_/g, " ")} — ${doc.party?.name || ""}`.trim(),
+          allowNegative: false,
         },
         session,
       );
+      line.allocations = out.entries.map((e) => ({
+        batchNo: e.batchNo || "",
+        quantity: e.quantity,
+        unitCost: e.unitCost,
+        returnedQty: 0,
+      }));
+      /* The pass carries what actually left: its book value at issue cost. */
+      line.value = round2(out.totalValue);
+      line.unitCost = line.quantity > 0 ? round2(out.totalValue / line.quantity) : line.unitCost;
     }
-
-    doc.status = "POSTED";
-    doc.postedAt = new Date();
-    doc.postedBy = actor?._id;
+    doc.totalValue = round2(doc.lines.reduce((s, l) => s + Number(l.value || 0), 0));
     if (doc.type === "NRGP") {
       doc.returnStatus = "NOT_APPLICABLE";
-      doc.closedAt = new Date();
+      doc.closedAt = now;
       doc.closedBy = actor?._id;
     }
     await doc.save({ session });
@@ -516,13 +638,26 @@ export async function postGatePass({ id, actor }) {
         entityId: doc._id,
         entityNumber: doc.number,
         actor,
-        message: `${doc.type} posted — material has left the premises`,
+        message: `${doc.type} posted — ${doc.lines.length} line(s), value ${doc.totalValue}; stock out of ${doc.lines.map((l) => (l.allocations || []).map((a) => `${a.batchNo || "unbatched"} × ${a.quantity}`).join(" + ")).join("; ")}`,
       },
       session,
     );
 
     return doc;
   });
+}
+
+/** Pure: splits a returned quantity across the batches that left, oldest first. Tested. */
+export function returnAllocation(allocations = [], quantity) {
+  let remaining = round2(quantity);
+  const out = [];
+  for (const [i, a] of allocations.entries()) {
+    if (remaining <= 0) break;
+    const room = round2(Number(a.quantity || 0) - Number(a.returnedQty || 0));
+    const take = round2(Math.min(room, remaining));
+    if (take > 0) { out.push({ index: i, batchNo: a.batchNo || "", quantity: take, unitCost: a.unitCost }); remaining = round2(remaining - take); }
+  }
+  return { parts: out, unplaced: remaining };
 }
 
 /**
@@ -542,69 +677,83 @@ export async function receiveGatePassReturn({
   lines,
   documentNo,
   remarks,
+  requestKey,
   actor,
 }) {
-  const doc = await GatePass.findById(id);
-  if (!doc) throw notFound("Gate pass not found");
-  if (doc.type !== "RGP")
-    throw conflict(
-      "Only a returnable gate pass takes returns. An NRGP is closed when it is posted.",
-    );
-  if (doc.status !== "POSTED")
-    throw conflict(
-      "This pass has not been posted, so nothing has left to come back.",
-    );
-  if (doc.returnStatus === "RETURNED")
-    throw conflict(`${doc.number} is already fully returned.`);
-
   const requested = (lines || [])
     .map((l) => ({ ...l, quantity: round2(Number(l.quantity || 0)) }))
     .filter((l) => l.quantity > 0);
+  if ((lines || []).some((l) => !Number.isFinite(Number(l.quantity || 0)) || Number(l.quantity || 0) < 0))
+    throw badRequest("Returned quantities must be numbers of zero or more.");
   if (!requested.length)
     throw badRequest("Enter a quantity on at least one line.");
-
-  for (const line of requested) {
-    const source =
-      doc.lines.id(line.gatePassLine) ||
-      doc.lines.find((l) => String(asId(l.item)) === String(line.item));
-    if (!source)
-      throw badRequest("One of the returned lines is not on this gate pass.");
-
-    const outstanding = round2(
-      Number(source.quantity) - Number(source.returnedQty || 0),
-    );
-    if (line.quantity > outstanding) {
-      throw conflict(
-        `Only ${outstanding} of that line is still out on ${doc.number}.`,
-      );
-    }
-    line._source = source;
-  }
+  const key = requestKey ? String(requestKey).slice(0, 80) : null;
 
   return withTransaction(async (session) => {
+    /* Read inside the transaction: a second return running at the same moment conflicts here
+       and retries against the quantities this one leaves — it cannot bring back more than went out. */
+    const doc = await GatePass.findById(id).session(session);
+    if (!doc) throw notFound("Gate pass not found");
+    if (key && (doc.returns || []).some((r) => r.requestKey === key)) return doc; // the same return, sent again
+    if (doc.type !== "RGP")
+      throw conflict(
+        "Only a returnable gate pass takes returns. An NRGP is closed when it is posted.",
+      );
+    if (doc.status !== "POSTED")
+      throw conflict(
+        doc.status === "CLOSED" ? `${doc.number} is closed — ${doc.returnStatus === "WRITTEN_OFF" ? "written off" : "everything on it is back"}.`
+          : "This pass has not been posted, so nothing has left to come back.",
+      );
+
+    /* Per line, everything asked for on this return together. */
+    const perLine = new Map();
+    for (const line of requested) {
+      const source =
+        doc.lines.id(line.gatePassLine) ||
+        doc.lines.find((l) => String(asId(l.item)) === String(line.item));
+      if (!source)
+        throw badRequest("One of the returned lines is not on this gate pass.");
+      const e = perLine.get(String(source._id)) || { source, total: 0 };
+      e.total = round2(e.total + line.quantity);
+      perLine.set(String(source._id), e);
+      line._source = source;
+    }
+    for (const { source, total } of perLine.values()) {
+      const outstanding = round2(Number(source.quantity) - Number(source.returnedQty || 0));
+      if (total > outstanding)
+        throw conflict(`Only ${outstanding} of that line is still out on ${doc.number}; ${total} entered.`);
+    }
+
+    const now = new Date();
     for (const line of requested) {
       const source = line._source;
-
-      if (line.condition !== "SCRAPPED") {
-        await postMovementLine(
-          {
-            item: asId(source.item),
-            warehouse: doc.warehouse,
-            batchNo: source.batchNo,
-            direction: "IN",
-            quantity: line.quantity,
-            /* Back at the cost it left at. Revaluing on return would let a long
-             plating job quietly restate the stock account. */
-            unitCost: source.unitCost,
-            movementType: "GATE_PASS_IN",
-            referenceType: "GatePass",
-            referenceId: doc._id,
-            referenceNumber: doc.number,
-            user: actor,
-            remarks: `Returned against ${doc.number}${line.condition === "DAMAGED" ? " (damaged)" : ""}`,
-          },
-          session,
-        );
+      /* Back into the batches it left from, at the cost it left at. Passes posted before
+         allocations were recorded come back the way they went: the line's own batch and cost. */
+      const allocs = source.allocations?.length ? source.allocations : [{ batchNo: source.batchNo || "", quantity: source.quantity, unitCost: source.unitCost, returnedQty: source.returnedQty || 0 }];
+      const split = returnAllocation(allocs, line.quantity);
+      for (const part of split.parts) {
+        if (line.condition !== "SCRAPPED") {
+          await postMovementLine(
+            {
+              item: asId(source.item),
+              warehouse: doc.warehouse,
+              batchNo: part.batchNo,
+              direction: "IN",
+              quantity: part.quantity,
+              /* Back at the cost it left at. Revaluing on return would let a long
+               plating job quietly restate the stock account. */
+              unitCost: part.unitCost,
+              movementType: "GATE_PASS_IN",
+              referenceType: "GatePass",
+              referenceId: doc._id,
+              referenceNumber: doc.number,
+              user: actor,
+              remarks: `Returned against ${doc.number}${line.condition === "DAMAGED" ? " (damaged)" : ""}${documentNo ? ` · ${documentNo}` : ""}`,
+            },
+            session,
+          );
+        }
+        if (source.allocations?.length) source.allocations[part.index].returnedQty = round2(Number(source.allocations[part.index].returnedQty || 0) + part.quantity);
       }
 
       source.returnedQty = round2(
@@ -613,7 +762,7 @@ export async function receiveGatePassReturn({
     }
 
     doc.returns.push({
-      date: new Date(),
+      date: now,
       lines: requested.map((l) => ({
         gatePassLine: l._source._id,
         item: asId(l._source.item),
@@ -624,6 +773,7 @@ export async function receiveGatePassReturn({
       receivedBy: actor?._id,
       documentNo,
       remarks,
+      requestKey: key || undefined,
     });
 
     const fullyBack = doc.lines.every(
@@ -632,10 +782,15 @@ export async function receiveGatePassReturn({
     const anyBack = doc.lines.some((l) => Number(l.returnedQty || 0) > 0);
     doc.returnStatus = fullyBack ? "RETURNED" : anyBack ? "PARTIAL" : "PENDING";
     if (fullyBack) {
-      doc.closedAt = new Date();
+      doc.closedAt = now;
       doc.closedBy = actor?._id;
       doc.status = "CLOSED";
+      /* Back in full: its overdue reminders stop. */
+      doc.set("reminder.stoppedAt", now);
+      doc.set("reminder.stopReason", "RETURNED");
+      doc.set("reminder.nextAt", null);
     }
+    doc.markModified("lines");
     await doc.save({ session });
 
     await recordAudit(
@@ -646,7 +801,7 @@ export async function receiveGatePassReturn({
         entityId: doc._id,
         entityNumber: doc.number,
         actor,
-        message: `Return received — ${doc.returnStatus.toLowerCase()}`,
+        message: `Return received — ${requested.map((l) => `${l.quantity}${l.condition && l.condition !== "GOOD" ? ` ${l.condition.toLowerCase()}` : ""}`).join(", ")}; ${doc.returnStatus.toLowerCase()}`,
       },
       session,
     );
@@ -667,16 +822,18 @@ export async function writeOffGatePass({ id, reason, actor }) {
   if (!doc) throw notFound("Gate pass not found");
   if (doc.type !== "RGP")
     throw conflict("Only a returnable pass can be written off.");
+  if (doc.status !== "POSTED")
+    throw conflict(`${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")} — only a posted pass with material still out can be written off.`);
   if (doc.returnStatus === "RETURNED")
     throw conflict("Everything on this pass has already come back.");
-  if (!reason) throw badRequest("Record why this material is not coming back.");
+  if (!reason || String(reason).trim().length < 5) throw badRequest("Record why this material is not coming back (at least 5 characters).");
 
-  doc.returnStatus = "WRITTEN_OFF";
-  doc.writeOffReason = reason;
-  doc.closedAt = new Date();
-  doc.closedBy = actor?._id;
-  doc.status = "CLOSED";
-  await doc.save();
+  const now = new Date();
+  const claim = await GatePass.updateOne(
+    { _id: doc._id, status: "POSTED", returnStatus: { $in: ["PENDING", "PARTIAL"] } },
+    { $set: { returnStatus: "WRITTEN_OFF", writeOffReason: String(reason).trim().slice(0, 500), closedAt: now, closedBy: actor?._id, status: "CLOSED", "reminder.stoppedAt": now, "reminder.stopReason": "WRITTEN_OFF", "reminder.nextAt": null } },
+  );
+  if (!claim.modifiedCount) throw conflict(`${doc.number} changed a moment ago — reload it.`);
 
   await recordAudit({
     action: "CANCEL",
@@ -688,6 +845,116 @@ export async function writeOffGatePass({ id, reason, actor }) {
     message: `Written off: ${reason}`,
   });
 
+  return GatePass.findById(doc._id);
+}
+
+/**
+ * Cancels a pass.
+ *
+ *   Draft, waiting for approval or approved   nothing has moved: the pass is cancelled (a pending
+ *                                             approval request is withdrawn with it).
+ *   Posted, still inside the gate             the outward movement is reversed — the same batches,
+ *                                             quantities and costs back in — then cancelled.
+ *   Left the gate, or anything returned       refused: the material is out there. Receive it back
+ *                                             or write it off instead.
+ */
+export async function cancelGatePass({ id, reason, actor }) {
+  const why = String(reason || "").trim().slice(0, 500);
+  if (why.length < 5) throw badRequest("Say why the gate pass is cancelled (at least 5 characters).");
+  const first = await GatePass.findById(id).lean();
+  if (!first) throw notFound("Gate pass not found");
+  if (first.status === "CANCELLED") return GatePass.findById(id);
+  if (["CLOSED", "REJECTED"].includes(first.status))
+    throw conflict(`${first.number} is ${first.status.toLowerCase()} — there is nothing left to cancel.`);
+  if (first.exitedAt)
+    throw conflict(`${first.number} left the gate on ${new Date(first.exitedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} — it cannot be cancelled. ${first.type === "RGP" ? "Receive the material back, or write the pass off." : "The material has gone."}`);
+  if ((first.lines || []).some((l) => Number(l.returnedQty || 0) > 0))
+    throw conflict(`Material has already come back against ${first.number} — receive the rest, or write it off.`);
+
+  const posted = first.status === "POSTED";
+  const out = await withTransaction(async (session) => {
+    const now = new Date();
+    const claim = await GatePass.updateOne(
+      { _id: first._id, status: first.status, exitedAt: null },
+      { $set: { status: "CANCELLED", cancelledAt: now, cancelledBy: actor?._id, cancelReason: why, returnStatus: first.type === "RGP" ? first.returnStatus : "NOT_APPLICABLE", "reminder.stoppedAt": now, "reminder.stopReason": "CANCELLED", "reminder.nextAt": null, ...(posted ? { reversedAt: now } : {}) }, $unset: { deliveryChallan: "", deliveryChallanNumber: "" } },
+      { session },
+    );
+    if (!claim.modifiedCount) throw conflict(`${first.number} changed a moment ago — reload it.`);
+    const doc = await GatePass.findById(first._id).session(session);
+
+    if (posted) {
+      for (const line of doc.lines) {
+        const allocs = line.allocations?.length ? line.allocations : [{ batchNo: line.batchNo || "", quantity: line.quantity, unitCost: line.unitCost }];
+        for (const a of allocs) {
+          if (!(Number(a.quantity) > 0)) continue;
+          await postMovementLine(
+            {
+              item: asId(line.item),
+              warehouse: doc.warehouse,
+              batchNo: a.batchNo || "",
+              direction: "IN",
+              quantity: a.quantity,
+              unitCost: a.unitCost,
+              movementType: doc.type === "RGP" ? "GATE_PASS_IN" : "RETURN_IN",
+              referenceType: "GatePass",
+              referenceId: doc._id,
+              referenceNumber: doc.number,
+              user: actor,
+              remarks: `Cancelled ${doc.number} before it left the gate — outward movement reversed: ${why}`,
+            },
+            session,
+          );
+        }
+      }
+    }
+    if (first.status === "PENDING_APPROVAL" && first.approval?.requestId) {
+      await mongoose.models.ApprovalRequest.updateOne({ _id: first.approval.requestId, status: "PENDING" }, { $set: { status: "CANCELLED", updatedBy: actor?._id } }, { session });
+    }
+    await recordAudit(
+      {
+        action: "CANCEL",
+        module: "inventory",
+        entityType: "GatePass",
+        entityId: doc._id,
+        entityNumber: doc.number,
+        actor,
+        message: `Cancelled${posted ? " — stock movement reversed" : ""}: ${why}`,
+      },
+      session,
+    );
+    return doc;
+  });
+
+  /* The challan issued for it (Finance) is cancelled with it — it described a movement that did not happen. */
+  if (first.deliveryChallan) {
+    await mongoose.models.DeliveryChallan?.updateOne({ _id: first.deliveryChallan, status: { $ne: "CANCELLED" } }, { $set: { status: "CANCELLED", cancelledAt: new Date(), cancelReason: `Gate pass ${first.number} cancelled: ${why}` }, $unset: { activeKey: "" } }).catch(() => {});
+  }
+  return out;
+}
+
+/** Moves the expected return date (agreed with the party). Reminders start again from the new date. */
+export async function extendReturnDate({ id, expectedReturnDate, reason, actor }) {
+  const why = String(reason || "").trim().slice(0, 300);
+  if (why.length < 5) throw badRequest("Say why the return date moves (at least 5 characters).");
+  const doc = await GatePass.findById(id);
+  if (!doc) throw notFound("Gate pass not found");
+  if (doc.type !== "RGP") throw conflict("Only a returnable pass has a return date.");
+  if (!["DRAFT", "PENDING_APPROVAL", "APPROVED", "POSTED"].includes(doc.status) || !["PENDING", "PARTIAL"].includes(doc.returnStatus))
+    throw conflict(`${doc.number} is ${String(doc.status).toLowerCase()} — its return date no longer matters.`);
+  const next = new Date(expectedReturnDate);
+  if (Number.isNaN(next.getTime())) throw badRequest("The new return date is not a date.");
+  const { startOfPlantDay } = await import("./gatePassReminders.js");
+  if (next < startOfPlantDay(doc.date)) throw badRequest("The new return date is before the pass date.");
+  const before = doc.expectedReturnDate;
+  doc.expectedReturnDate = next;
+  doc.returnDueSource = "ENTERED";
+  /* A new date is a new promise: the reminder count starts again, the history stays. */
+  doc.set("reminder.count", 0);
+  doc.set("reminder.level", 0);
+  doc.set("reminder.nextAt", null);
+  doc.reminderLog.push({ at: new Date(), kind: "MANUAL", level: 0, escalated: false, by: actor?._id, byName: actor?.name || actor?.email, note: `Return date moved from ${before ? new Date(before).toISOString().slice(0, 10) : "—"} to ${next.toISOString().slice(0, 10)}: ${why}` });
+  await doc.save();
+  await recordAudit({ action: "UPDATE", module: "inventory", entityType: "GatePass", entityId: doc._id, entityNumber: doc.number, actor, message: `Return date ${before ? new Date(before).toISOString().slice(0, 10) : "—"} → ${next.toISOString().slice(0, 10)}: ${why}` });
   return doc;
 }
 
@@ -699,6 +966,7 @@ export async function listGatePasses({
   search,
   limit = 50,
 } = {}) {
+  const { daysOverdue, isOverdue, startOfPlantDay } = await import("./gatePassReminders.js");
   const filter = {};
   if (type) filter.type = type;
   if (status) filter.status = { $in: String(status).split(",") };
@@ -710,11 +978,12 @@ export async function listGatePasses({
       "i",
     );
 
-  /* The list this screen exists for: returnable passes past their date. */
+  /* The list this screen exists for: returnable passes past their date (plant days). */
   if (overdue === "true" || overdue === true) {
     filter.type = "RGP";
+    filter.status = "POSTED";
     filter.returnStatus = { $in: ["PENDING", "PARTIAL"] };
-    filter.expectedReturnDate = { $lt: new Date() };
+    filter.expectedReturnDate = { $lt: startOfPlantDay(new Date()) };
   }
 
   const rows = await GatePass.find(filter)
@@ -723,16 +992,16 @@ export async function listGatePasses({
     .populate("party.supplier", "code name")
     .populate("party.customer", "code name")
     .populate("warehouse", "code name")
+    .populate("lines.item", "sku name")
+    .populate("lines.uom", "code")
     .lean();
 
-  const now = Date.now();
+  const now = new Date();
   return rows.map((r) => ({
     ...r,
-    isOverdue:
-      r.type === "RGP" &&
-      ["PENDING", "PARTIAL"].includes(r.returnStatus) &&
-      r.expectedReturnDate &&
-      new Date(r.expectedReturnDate).getTime() < now,
+    reminderLog: undefined,
+    isOverdue: isOverdue(r, now),
+    daysOverdue: r.type === "RGP" && r.expectedReturnDate ? daysOverdue(r.expectedReturnDate, now) : null,
     outstandingQty: round2(
       (r.lines || []).reduce(
         (s, l) =>
@@ -740,6 +1009,8 @@ export async function listGatePasses({
         0,
       ),
     ),
+    /* What the screen may offer: cancel only while nothing is out of the gate or back. */
+    cancellable: !["CANCELLED", "CLOSED", "REJECTED"].includes(r.status) && !r.exitedAt && !(r.lines || []).some((l) => Number(l.returnedQty || 0) > 0),
   }));
 }
 
@@ -752,10 +1023,17 @@ export async function getGatePass(id) {
     .populate("warehouse", "code name")
     .populate("workOrder", "number")
     .populate("postedBy", "name")
+    .populate("cancelledBy", "name")
     .populate("returns.receivedBy", "name")
     .lean();
   if (!doc) throw notFound("Gate pass not found");
-  return doc;
+  const { daysOverdue, isOverdue } = await import("./gatePassReminders.js");
+  return {
+    ...doc,
+    isOverdue: isOverdue(doc),
+    daysOverdue: doc.type === "RGP" && doc.expectedReturnDate ? daysOverdue(doc.expectedReturnDate) : null,
+    cancellable: !["CANCELLED", "CLOSED", "REJECTED"].includes(doc.status) && !doc.exitedAt && !(doc.lines || []).some((l) => Number(l.returnedQty || 0) > 0),
+  };
 }
 
 export default {
@@ -771,6 +1049,10 @@ export default {
   postGatePass,
   receiveGatePassReturn,
   writeOffGatePass,
+  cancelGatePass,
+  extendReturnDate,
   listGatePasses,
   getGatePass,
+  demandByItem,
+  returnAllocation,
 };

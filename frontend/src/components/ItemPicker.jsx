@@ -26,11 +26,13 @@ import ItemCell from "./ItemCell.jsx";
  * what a purchase order to it may carry (GET /procurement/suppliers/:id/orderable-items).
  * The item then also carries `mapping` ({ lastRate, supplierItemCode, leadTimeDays }).
  * `itemType` ("SERVICE"), with `supplier`: only that supplier's service items (a service PO).
+ * `includeProducts`: finished products too (a gate pass can send a product out on approval
+ * or to an exhibition); by default only the item master's non-product items.
  */
 /* "Coat Chem Industries'", "Steel Traders India's" */
 const possessive = (name) => (/s$/i.test(String(name || "")) ? `${name}'` : `${name}'s`);
 
-export default function ItemPicker({ value, onChange, exclude = [], placeholder, autoFocus = false, invalid = false, supplier = null, itemType = null }) {
+export default function ItemPicker({ value, onChange, exclude = [], placeholder, autoFocus = false, invalid = false, supplier = null, itemType = null, includeProducts = false }) {
   const supplierId = supplier?._id || null;
   placeholder ||= supplierId ? `Search ${possessive(supplier.name || "the supplier")} approved ${itemType === "SERVICE" ? "services" : "items"}…` : "Search item master by SKU or name…";
   const [q, setQ] = useState("");
@@ -62,7 +64,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
     try {
       const { data, meta } = supplierId
         ? await get(`/procurement/suppliers/${supplierId}/orderable-items`, { q: text || undefined, materialGroup: grp || undefined, type: itemType || undefined, limit: PAGE, page: pg }, { silent: true })
-        : await get("/masters/items", { q: text || undefined, isProduct: "false", isActive: "true", materialGroup: grp && grp !== "none" ? grp : undefined, limit: PAGE, page: pg, sort: "sku" }, { silent: true });
+        : await get("/masters/items", { q: text || undefined, isProduct: includeProducts ? undefined : "false", isActive: "true", materialGroup: grp && grp !== "none" ? grp : undefined, limit: PAGE, page: pg, sort: "sku" }, { silent: true });
       if (id !== reqId.current) return;
       const list = Array.isArray(data) ? data : [];
       setRows((prev) => (pg === 1 ? list : [...prev, ...list.filter((x) => !prev.some((p) => p._id === x._id))]));
@@ -77,7 +79,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
     } finally {
       if (id === reqId.current) setBusy(false);
     }
-  }, [supplierId, itemType]);
+  }, [supplierId, itemType, includeProducts]);
 
   /* A different supplier is a different list: start again. */
   useEffect(() => { setRows([]); setTotal(0); setGroup(""); setGroups([]); setApprovedItems(null); }, [supplierId, itemType]);

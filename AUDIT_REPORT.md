@@ -3452,3 +3452,192 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 - Uploaded files (customer POs, datasheets): never locked or altered.
 - Password rules, hashing (argon2id), sessions, sign-in rate limits and the User ID sign-in.
 - Stored invoices.
+
+## 50. RGP / NRGP stock accuracy, Finance delivery challans, overdue-return reminders (requested)
+
+**Asked for:**
+1. Validate available stock (item, store, quantity) before an RGP/NRGP; no negative stock, double issues or concurrent over-allocation; correct stock on issue, return, partial return and cancellation.
+2. No duplicates: reuse the existing gate pass, delivery challan, stock and notification modules; unique numbers; protection against double submission; idempotent stock postings; link documents instead of copying them.
+3. Secure, professional PDFs for RGP/NRGP and the delivery challan (numbers, party, quantities, dates, authorisation, signature fields).
+4. A delivery challan option in Finance: manual, or linked to an existing SO, dispatch, invoice or RGP/NRGP.
+5. Overdue-return reminders to Store and Accounts at configurable intervals, without duplicates, stopping on return or cancellation; an overdue-returns dashboard with escalation history.
+
+**What was there before (inspected first):**
+- **Gate passes** (Store › Gate passes, `GatePass`): raise → submit → approve → post → receive returns / write off. Posting moved stock with one OUT per line.
+- **Delivery challans:** issued only by dispatch, as the shipment's `challanNumber` in the DC series. A `DeliveryChallan` model existed but nothing used it. Finance had no challan screen.
+- **Reminders:** none. "Overdue" was worked out on the list by comparing against the current clock time.
+- **Gate pass PDF:** a short form (no batches, no returned/still-out columns, no authorisation trail).
+
+### Defects reproduced before fixing (local DB, on the old code)
+| | What was done | Old result | Now |
+|---|---|---|---|
+| A | NRGP of scrap held only in batches (GRN/2026/00001 × 10) | refused "Available 0": the post looked for stock without a batch | posts FIFO across batches (GRN/2026/00001 × 4) |
+| B | Post clicked twice on RET/2026/00005 | **two** OUT rows of 2 (stock down by 4) | one claim inside a transaction → one OUT |
+| C | Two returns of the last pieces sent at the same moment | HTTP 500 (write conflict) | one goes through, the other gets a clear 409 |
+| D | The same form sent twice | two passes | one pass per request key (form or Idempotency-Key header) |
+| E | Gate "let out" an approved pass the store had not posted | allowed: the material left while the stock still showed it in the store | refused: "approved but the store has not issued it yet…" |
+
+### 1. Stock validation and correct movements
+- **Checked against free stock** on create, submit and post. Free stock is what is in the store minus what other approved passes still waiting to post have claimed. The refusal names the SKU, the free quantity, the passes holding the rest, what can go, and what was asked.
+- **Service items are refused** (only material goes out on a gate pass). Bad quantities, a missing store and a return date before the pass date are refused too.
+- **Post** is one atomic claim (APPROVED → POSTED inside a transaction). It then issues FIFO across batches with negative stock not allowed, and records on each line which batches left and at what cost. A retried or concurrent post moves stock once.
+- **Returns** go back into the same batches at the cost they left at, so value out equals value in. Rules for a return:
+  - Several returns may come in for one pass: partly back stays PARTIAL and is still chased.
+  - More than is still out is refused.
+  - A return retried with the same key is applied once.
+  - SCRAPPED at the party closes the line without restocking; DAMAGED comes back marked as such.
+  - Fully back → RETURNED / CLOSED, and its reminders stop.
+- **Cancel** (new):
+  - **Draft, pending or approved:** cancels with nothing to undo, and its claim on stock is released.
+  - **Posted and still inside the gate:** the stock comes back in full (same batches, same value), with "Cancelled … outward movement reversed" in the ledger. This needs the store manager (`inventory.cancel`); the store desk gets 403.
+  - **Refused** once the pass has left the gate or anything has come back; receive the rest or write it off instead.
+  - Cancelling twice changes nothing more. A linked delivery challan is cancelled with the pass.
+- **Write-off** needs a reason of at least five characters and stops reminders.
+- **Gate:** the outward list, the "waiting to leave" tile and "let out" now take only **posted** passes. The gate's "RGP overdue" tile counts only passes still out in the store's books, past the plant day they were due.
+- **Return date:** left blank, it is set from the reason's default days (Setup below). Before, a blank date was refused. An entered date is kept and marked as entered.
+- **Moving the return date** (`inventory.update`, with a reason) restarts the reminder count and keeps the history.
+- **Gate pass form:** items are now picked with the searchable item picker (whole item master, products included). The old list showed only the newest 200 of 1,084 items, so most items could not be chosen. The line shows the free stock in that store as it is typed.
+
+### 2. No duplicates
+- **Request keys:** create, post, return, cancel and challan create/issue accept an Idempotency-Key; the form sends one per submission. There is a unique index per user on the key (`uniq_gatepass_request`, `uniq_dc_request`).
+- **One live challan per source:** a unique partial index on `activeKey` (`GP:<id>`, `INV:<id>`; `one_live_dc_per_source`).
+- **A challan that already exists is pointed at, not re-issued.** A pass that already has one, an invoice raised from a dispatch, or the dispatch itself gets "This already has delivery challan DC/… — print that one".
+- **Numbers:** Finance challans use the same DC series as dispatch, so numbers never collide.
+- **Reminders** are claimed with one atomic update per pass, so any number of API processes send one reminder. The unread bell row for the same reader and pass is refreshed (with a repeat count), not duplicated.
+
+### 3. PDFs (locked and registered, as in §49)
+- **RGP / NRGP:**
+  - Header block: number, date, type, purpose, store, status, expected return (with days overdue), linked DC / WO / SO / PO.
+  - Boxes for "Issued to" (address, GSTIN) and Transport.
+  - Lines: item with batches, HSN, quantity, UOM, returned, still out, value. Then totals and the returns received.
+  - An ownership note for RGP; a cancellation note with a CANCELLED stamp.
+  - Authorisation trail: prepared, approved, issued (stock out), gate out, each with who and when.
+  - Signatures: prepared by (stores), authorised signatory for the company, security (gate out), receiver's signature, date and seal.
+- **Delivery challan:**
+  - Three copies: Original for consignee, Duplicate for transporter, Triplicate for consignor.
+  - Consignor and consignee with GSTIN and state; lines with HSN, quantity, rate and value; total, also in words.
+  - Transport and e-way bill fields.
+  - "Not a tax invoice" declaration, authorisation and signatures.
+  - DRAFT and CANCELLED copies are stamped.
+- **Both** are locked against editing, carry the Verify ID and are registered, so the Verify page says genuine.
+- **Fixed on the way:** in the shared PDF table, a bold first column could overlap the next row (its height was measured in the regular font).
+
+### 4. Finance › Delivery challans (new)
+- **Screen:** `/accounts/delivery-challans`, in the Finance rail. Views: All / Draft / Issued / Cancelled, a source filter and search.
+- **Who may use it:**
+  - Accounts creates and issues (`accounts.create` / `accounts.update`).
+  - Accounts, Dispatch, Store and Sales may read.
+  - Cancelling an issued challan needs `accounts.cancel` or `accounts.approve`; its number is kept.
+- **New challan:**
+  - **Manual:** customer or supplier from the masters, or a party typed in; lines with HSN and rate; GSTIN format checked.
+  - **From a gate pass (RGP/NRGP):** carries the party, lines and return date.
+  - **From a sales order:** limited to ordered − dispatched by posted shipments − other live challans, per line.
+  - **From an invoice or a dispatch:** if it already has a challan, it is pointed at.
+- **Issue** is atomic: DRAFT → issued, once. It links back to the gate pass (`deliveryChallanNumber`) and to the invoice when that has none.
+- **A challan never moves stock.** The detail says where stock moved ("Stock moved by gate pass RET/…" or "No stock movement").
+- **Print:** the original, or all three copies.
+
+### 5. Overdue returns: reminders, dashboard, escalation
+- **Rule** (Setup in the dashboard; store manager `inventory.approve` or `admin.update` may change it; saved with its history):
+  - Default return days per reason: job work 30, repair 15, calibration 15, plating 15, trial 30, exhibition 30, loan 30, other 15.
+  - First reminder 0 days after the due date, i.e. the day after it.
+  - Repeat every 3 days.
+  - Escalate after 2 reminders.
+  - On / off.
+- **Who is told** (bell and live push, in-app only):
+
+| Reminder | Store | Accounts |
+|---|---|---|
+| Overdue | `inventory.post` holders, link to `/inventory/overdue-returns?pass=…` | `accounts.post` holders, link to `/accounts/overdue-returns?pass=…` |
+| Escalated (the 3rd reminder on) | also `inventory.approve`, with management (`admin.read`) copied, priority HIGH | also `accounts.approve` |
+
+- **The message:** "R50 Job Worker has not returned material sent on RET/2026/00086. Due back 19 Oct 2026 — 10 days overdue. Still out: RM-MS-SHEET-3 × 3 KG (book value ₹204.00)." It carries the number, party, items, pending quantities, due date and days overdue. Days are counted in plant days (Asia/Kolkata).
+- **Stops for good** when the material is back in full, written off or the pass is cancelled.
+- **Remind now** (Store `inventory.update` or Accounts `accounts.update`): only for an overdue pass, at most one an hour.
+- **The timer** runs inside the API every 15 minutes (`GATEPASS_REMINDER_EVERY_MIN`; `GATEPASS_REMINDERS=off` stops it). Several instances are safe.
+- **Dashboard:** Store › Overdue returns and Finance › Overdue returns (RGP); same data, each in its own module.
+  - Tiles: overdue, escalated, due this week, value overdue, oldest.
+  - The rule in words, and the views: overdue / escalated / due this week / all out on RGP.
+  - Rows show what is still out, the due date, days late and reminders sent (last / next).
+  - Overdue by party, and a "Reminders and escalations" history that keeps closed passes.
+  - Per pass: history, Remind now, Move date (Store).
+
+### Tests (local database; all run, all passed)
+- **Backend unit suite:** 273/273, including 10 new ones:
+  - `test/store/gatePassReturns.test.js` (7): due dates, plant days, the reminder filter, return split across batches, settings validation, demand per item.
+  - `test/finance/deliveryChallans.test.js` (3): line rules.
+- **Live API** (`api50`): 64/64.
+  1. **Stock validation:** free-stock refusals, claims by waiting passes, service items, dates.
+  2. **One form, one pass; one click, one movement:** three concurrent posts → one movement; batches and costs recorded.
+  3. **Partial returns:** idempotent keys, concurrent returns (200/409), over-return refused, value out = value in, scrapped.
+  4. **Cancellations:** permission, full reversal, double cancel, after gate exit, partly returned, write-off, draft.
+  5. **Batched NRGP:** FIFO, reversal into the same batches, its challan cancelled with it.
+  6. **Reminders:**
+     - Store and Accounts each told, with the content above.
+     - No duplicate on re-run; four parallel processes → exactly one reminder; bell row refreshed.
+     - Escalation on the 3rd; pending quantity updated after a partial return.
+     - Remind now, once an hour; stop on full return; history.
+  7. **Move date, settings and dashboard:** permissions, validation, history, new defaults applied.
+  8. **Delivery challans:** from a pass; duplicate refused; issue once with no stock moved; invoice and dispatch challans pointed at; SO quantity limit; manual idempotent; GSTIN; Sales read-only; manager-only cancel; both PDFs checked (locked, content, registered).
+  9. **Permissions:** HR has no access; Sales reads only; Accounts reads the dashboard but cannot raise or cancel a pass.
+- **Browser** (`ui50`): 22/22 at 1440 px and 390 px.
+  - Store raises an RGP by searching an older item: free stock shown, default due-date hint, request key sent.
+  - Submit; Post (one movement); no Cancel for the store desk; History.
+  - Overdue returns opens in Store; settings are read-only for the store desk.
+  - Admin cancels the posted pass from the screen.
+  - Finance › Delivery challans in Finance: an existing challan is offered; a new one is drafted from a pass, issued and printed (PDF 200).
+  - Finance › Overdue returns in Finance; no sideways scroll on three pages at 390 px; no script errors.
+- **Stock reconciliation after all runs:** for every item and store the gate passes touched, ledger total = balance (RM-MS-SHEET-3 1,184; RM-BEARING-6204 10), and no negative rows.
+  - Every cancelled pass nets to zero.
+  - Every returned pass nets to zero, except 1 kg per run deliberately scrapped at the party.
+- **Regression (rounds 48–49):**
+  - Round 49 PDFs 18/18, sealed passwords 15/15, costing requests 23/23.
+  - Verify page 16/16, sealed sign-in 9/9, costing in the browser 16/16.
+  - Round 48: service PO all passed, SO-to-payment 114/114, browser 60/60.
+- **Frontend production build:** succeeds.
+
+**Fixed while testing:**
+- A dispatch's own challan was not recognised for a Finance challan (an invoice raised from a dispatch could get a second challan).
+- The escalation history dropped closed passes.
+- A cancelled pass's PDF still showed "still out".
+- The reminder log counted days against the wall clock instead of the run's clock.
+- Refusal messages printed server (UTC) time instead of plant time.
+- The gate desk tiles counted approved-but-unposted passes.
+
+**Local test data** (local database only; nothing deleted):
+- **Gate passes:** RET/2026/00005–00122 and NRGP/2026/00002–00006 (plus NON/2026/00001). All are closed or cancelled (62 closed, 55 cancelled).
+- **Correction on RET/2026/00005:** a correcting IN of 2 kg RM-MS-SHEET-3 at ₹68, posted against the pass with its reason and an audit entry. It undoes the double OUT from reproduction B.
+- **RET/2026/00006:** the gate exit the old code recorded for the never-posted pass (reproduction E) was cleared, with the old time kept in its remarks and an audit entry. The pass was then cancelled; it had moved no stock.
+- **Delivery challans:** DC/2026/00009–00033 (Finance; 7 issued, 12 cancelled).
+- **Notifications:** 196 GatePass bell rows for the local store and accounts users.
+- **Stock:** 14 kg RM-MS-SHEET-3 went out on test passes that were written off or scrapped at the party; the stock shows that, through the normal ledger.
+- **Not touched:** RET/2026/00001 (draft) and RET/2026/00002 (posted, Sharma Repair Works), which predate this round.
+
+### Your steps after deploying (Render manual deploy, Vercel deploys on push)
+1. Render: **Manual Deploy**. No new dependency. Indexes are created at start-up: one live challan per source, request keys, `reminder.nextAt`.
+2. The reminder timer starts with the API. To hold it until you have looked at the rule, set `GATEPASS_REMINDERS=off` on Render, then remove it.
+3. **Store › Overdue returns › Settings** (store manager or admin): check the default return days, the interval and the escalation count.
+4. **Roles:** escalations go to holders of `inventory.approve` (store manager) and `accounts.approve` (accounts manager), with `admin.read` copied. Make sure those people hold them. Cancelling a posted pass needs `inventory.cancel`.
+
+### Behaviour changes to know about
+- An approved pass can no longer leave the gate until the store has posted it.
+- A blank return date on an RGP is now filled from the reason instead of being refused.
+- The store desk (`inventory.post` without `inventory.cancel`) cannot cancel a posted pass. That reverses stock, so it is the store manager's.
+
+### Needs your decision (not changed)
+1. **Finance challans against a sales order do not reduce the dispatch desk's open quantity.**
+   - A challan is checked against ordered − dispatched − other challans. But the dispatch desk still counts only shipments, so goods sent on a Finance SO challan could be dispatched again.
+   - Making dispatch subtract them changes the dispatch quantity rule. Say if you want it.
+2. **Existing number prefixes:**
+   - Existing series keep their prefix: locally RET/… for RGP. The NRGP series was created during this round's tests and now reads NRGP/…
+   - New series default to RGP/… and NRGP/… (the service had been falling back to RET/NON).
+   - If production prints RET/NON, rename them in Setup › Number series if you prefer; numbering continues.
+3. **E-mail for reminders** is not sent: the e-mail log refuses gate passes (as for the other internal documents in §49). Reminders are in-app only.
+4. **Gate check-in of returns is single-shot.** The gate records one "back in" per pass. The store's receive (which moves stock) handles any number of partial returns, but the gate's own log notes only the first trip. Recording every trip at the gate changes the gate workflow.
+
+### Not changed
+- How gate passes are raised, approved and received (apart from the rules above).
+- The dispatch challan and its print.
+- Stock valuation method, item master, approvals configuration.
+- The notification centre and its channels.
+- Unrelated modules.

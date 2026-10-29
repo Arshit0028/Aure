@@ -116,23 +116,67 @@ export const SalesOrder = model('SalesOrder', makeSchema({
   remarks: String
 }));
 
+/**
+ * Delivery challan raised in Finance (services/deliveryChallans.js).
+ *
+ * The dispatch desk's challan is the posted shipment itself (Shipment.challanNumber, same DC
+ * number series), so this document is for everything else: a challan for material leaving on a
+ * returnable / non-returnable gate pass (job work, repair), one for an invoice or a sales order,
+ * or a manual one. It never moves stock — the gate pass or the shipment did that — and it links to
+ * its source rather than copying it into a second record:
+ *   - one live challan per gate pass and per invoice (`activeKey`, unique while not cancelled);
+ *   - a shipment or an invoice that already carries a dispatch challan is pointed at, not re-issued;
+ *   - a sales order's lines cannot be challaned beyond what is ordered less dispatched and less
+ *     other live challans.
+ * The model existed unused (customer and store were required); nothing was ever written to it.
+ */
+export const DC_SOURCES = ['MANUAL', 'SALES_ORDER', 'SHIPMENT', 'SALES_INVOICE', 'GATE_PASS'];
+export const DC_PURPOSES = ['SUPPLY', 'JOB_WORK', 'REPAIR', 'SUPPLY_ON_APPROVAL', 'STOCK_TRANSFER', 'SAMPLE', 'EXHIBITION', 'RETURN_TO_PARTY', 'OTHER'];
 export const DeliveryChallan = model('DeliveryChallan', makeSchema({
   number: { type: String, unique: true, required: true },
-  salesOrder: { type: Schema.Types.ObjectId, ref: 'SalesOrder', index: true },
-  customer: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
   date: { type: Date, default: Date.now },
-  warehouse: { type: Schema.Types.ObjectId, ref: 'Warehouse', required: true },
+  source: { type: String, enum: DC_SOURCES, default: 'MANUAL', index: true },
+  purpose: { type: String, enum: DC_PURPOSES, default: 'SUPPLY' },
+  returnable: { type: Boolean, default: false },
+  expectedReturnDate: Date,
+
+  /* Consignee. A customer or supplier from the masters where there is one. */
+  customer: { type: Schema.Types.ObjectId, ref: 'Customer' },
+  supplier: { type: Schema.Types.ObjectId, ref: 'Supplier' },
+  party: { name: String, address: String, gstin: String, stateCode: String, contact: String },
+
+  /* Links — the documents this challan is for. */
+  salesOrder: { type: Schema.Types.ObjectId, ref: 'SalesOrder', index: true },
+  salesOrderNumber: String,
+  shipment: { type: Schema.Types.ObjectId, ref: 'Shipment' },
+  shipmentNumber: String,
+  salesInvoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice', index: true },
+  salesInvoiceNumber: String,
+  gatePass: { type: Schema.Types.ObjectId, ref: 'GatePass', index: true },
+  gatePassNumber: String,
+  /** "GP:<id>" / "INV:<id>" while the challan is live: one live challan per gate pass or invoice. */
+  activeKey: String,
+
+  warehouse: { type: Schema.Types.ObjectId, ref: 'Warehouse' },
   lines: [{
     item: { type: Schema.Types.ObjectId, ref: 'Item' },
+    sku: String,
+    description: String,
+    hsn: String,
+    uom: String,
     salesOrderLine: Schema.Types.ObjectId,
+    gatePassLine: Schema.Types.ObjectId,
     quantity: Number,
     batchNo: String,
     serialNo: String,
-    rate: Number
+    rate: Number,
+    value: Number,
   }],
+  totalValue: { type: Number, default: 0 },
   vehicleNumber: String,
   transporter: String,
   lrNumber: String,
+  lrDate: Date,
   ewayBillNumber: String,
   packingSlipNo: String,
   checklist: [{ label: String, done: Boolean, remarks: String }],
@@ -140,9 +184,17 @@ export const DeliveryChallan = model('DeliveryChallan', makeSchema({
   acknowledgedAt: Date,
   status: docStatusField('DRAFT'),
   postedAt: Date,
+  postedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  cancelledAt: Date,
+  cancelledBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  cancelReason: String,
+  /** The screen's key for this challan: the same form sent twice creates one challan. */
+  requestKey: String,
   attachments: attachmentRef(),
   remarks: String
 }));
+DeliveryChallan.schema.index({ activeKey: 1 }, { unique: true, partialFilterExpression: { activeKey: { $type: 'string' } }, name: 'one_live_dc_per_source' });
+DeliveryChallan.schema.index({ createdBy: 1, requestKey: 1 }, { unique: true, partialFilterExpression: { requestKey: { $type: 'string' } }, name: 'uniq_dc_request' });
 
 export const SalesInvoice = model('SalesInvoice', makeSchema({
   number: { type: String, unique: true, required: true },

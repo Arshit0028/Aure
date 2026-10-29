@@ -22,6 +22,11 @@ const DEFAULTS = {
   Mro: "MRO",
   Rgp: "RGP",
   Nrgp: "NRGP",
+  /* The keys the gate pass service actually asks for. Without them a new series fell back to the
+     first three letters — RET/… and NON/… on a printed pass. An existing series keeps its prefix
+     (Setup › Number series can rename it); numbering continues either way. */
+  ReturnableGatePass: "RGP",
+  NonReturnableGatePass: "NRGP",
   StockMovement: "STK",
   CycleCount: "CC",
   JournalEntry: "JV",
