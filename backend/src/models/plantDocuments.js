@@ -91,6 +91,42 @@ const invoiceSchema = new Schema(
 export const NUMBERED_KINDS = ['SALES_INVOICE', 'DELIVERY_CHALLAN', 'PURCHASE_ORDER'];
 
 /*
+ * The plant's own narrative text (Setup › Plant documents › Document text):
+ * an opening letter, an "about the company" block and a closing. Each block
+ * says which documents print it. Nothing chosen yet means the quotation only —
+ * what it always printed — so a profile saved before the choice existed prints
+ * as it did.
+ *
+ * `default: undefined` on the arrays keeps "never chosen" (absent) apart from
+ * "chosen: none" (an empty list).
+ */
+export const NARRATIVE_DOCUMENTS = ['QUOTATION', 'PROFORMA_INVOICE', 'SALES_INVOICE', 'DELIVERY_CHALLAN', 'PURCHASE_ORDER'];
+export const NARRATIVE_SECTIONS = ['opening', 'about', 'closing'];
+const paragraphs = (max) => ({
+  type: [{ type: String, trim: true, maxlength: 3000 }],
+  default: undefined,
+  validate: [(v) => !v || v.length <= max, `At most ${max} paragraphs.`],
+});
+const printOnList = { type: [{ type: String, enum: NARRATIVE_DOCUMENTS }], default: undefined };
+const narrativeSchema = new Schema(
+  {
+    greetingTitle: { type: String, trim: true, maxlength: 160 },
+    greeting: paragraphs(12),
+    summary: { type: String, trim: true, maxlength: 3000 },
+    aboutTitle: { type: String, trim: true, maxlength: 160 },
+    about: paragraphs(12),
+    capabilitiesTitle: { type: String, trim: true, maxlength: 160 },
+    capabilities: paragraphs(30),
+    closing: paragraphs(12),
+    printOn: {
+      type: new Schema({ opening: printOnList, about: printOnList, closing: printOnList }, { _id: false }),
+      default: undefined,
+    },
+  },
+  { _id: false },
+);
+
+/*
  * One series definition. The printed number is
  *     <prefix><FY>/<sequence padded>      e.g.  NLG/2627/00001
  * FY is the Indian financial year (April–March) as four digits.
@@ -147,6 +183,8 @@ const plantDocumentProfileSchema = new Schema(
 
     presentation: { type: presentationSchema, default: () => ({}) },
     invoice: { type: invoiceSchema, default: () => ({}) },
+    /* Kept under its first name: quotations read it as their narrative pages. */
+    quotationContent: { type: narrativeSchema, default: undefined },
     titles: { type: Map, of: String, default: {} }, // per DOCUMENT_KINDS title override
 
     /* Plant-scoped document numbering, keyed by NUMBERED_KINDS. */
@@ -229,4 +267,4 @@ plantNumberCounterSchema.index({ plant: 1, kind: 1, fy: 1 }, { unique: true });
 
 export const PlantNumberCounter = register('PlantNumberCounter', plantNumberCounterSchema);
 
-export default { PlantDocumentProfile, PlantBrandAsset, PlantNumberCounter, REQUIRED_PROFILE_FIELDS, PLANT_ASSET_KINDS, NUMBERED_KINDS };
+export default { PlantDocumentProfile, PlantBrandAsset, PlantNumberCounter, REQUIRED_PROFILE_FIELDS, PLANT_ASSET_KINDS, NUMBERED_KINDS, NARRATIVE_DOCUMENTS, NARRATIVE_SECTIONS };

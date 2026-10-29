@@ -1813,3 +1813,11 @@
 .item-summary dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .item-summary dd.is-missing { color: var(--color-rose-600, #e11d48); }
 .batch-cell { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+
+/* One page gutter for every screen in the shell. Screens used to sit flush against the
+   sidebar and the right edge (nothing gave them a margin); the few that padded themselves
+   (HR, My profile) now take this one instead, so every page lines up. */
+.shell-main { padding: 20px 28px 48px; }
+@media (max-width: 1023px) { .shell-main { padding: 16px 20px 40px; } }
+@media (max-width: 640px) { .shell-main { padding: 14px 16px 32px; } }
+.shell-main .hr-page, .shell-main .pf-page { padding: 0 0 8px; }

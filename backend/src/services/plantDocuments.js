@@ -11,6 +11,7 @@ import { DocumentSettings, BrandAsset } from '../models/documentCentre.js';
 import { recordAudit } from './audit.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { allowedPlantIds, assertPlantAccess, withoutPlantScope } from '../tenancy/plantScope.js';
+import { cleanNarrative } from './pdf/quotationContent.js';
 
 /**
  * Plant document profiles, and the one function every PDF renderer uses to
@@ -98,8 +99,10 @@ export async function getProfile(plantId) {
   };
 }
 
+/* quotationContent was missing from this list (and from the schema), so the screen's text was
+   dropped on every save while the save still said "Saved" and raised the version. */
 const EDITABLE = ['legalName', 'tradeName', 'tagline', 'gstin', 'pan', 'cin', 'tan', 'phone', 'email', 'website',
-  'signatoryName', 'signatoryDesignation', 'address', 'bankAccounts', 'presentation', 'invoice', 'titles', 'isActive'];
+  'signatoryName', 'signatoryDesignation', 'address', 'bankAccounts', 'presentation', 'invoice', 'titles', 'isActive', 'quotationContent'];
 
 export async function saveProfile(plantId, body = {}, actor) {
   const id = oid(plantId);
@@ -115,6 +118,10 @@ export async function saveProfile(plantId, body = {}, actor) {
     if (body[key] === undefined) continue;
     if (key === 'presentation' || key === 'invoice' || key === 'address') {
       doc.set(key, { ...(doc.get(key)?.toObject?.() || {}), ...body[key] });
+    } else if (key === 'quotationContent') {
+      let clean;
+      try { clean = cleanNarrative(body.quotationContent); } catch (err) { throw badRequest(err.message); }
+      doc.set('quotationContent', clean && Object.keys(clean).length ? clean : undefined);
     } else if (key === 'bankAccounts') {
       const banks = (body.bankAccounts || []).map((b) => ({ ...b }));
       if (banks.length && !banks.some((b) => b.isDefault)) banks[0].isDefault = true;
@@ -283,6 +290,8 @@ function shape(profile, assets, plant) {
       showSignature: inv.showSignature, showHsnSummary: inv.showHsnSummary,
       titles: p.titles instanceof Map ? Object.fromEntries(p.titles) : p.titles || {},
     },
+    /* The plant's narrative text and which documents print each block (pdf/quotationContent.js). */
+    quotationContent: p.quotationContent || {},
     logo: byKind.LOGO || null,
     signature: byKind.SIGNATURE || null,
     stamp: byKind.STAMP || null,

@@ -328,6 +328,48 @@ export function drawKeyValueGrid(doc, x, y, width, pairs, { columns = 3, labelCo
 }
 
 /** Terms block. Returns the y below it, adding pages as needed. */
+/**
+ * One of the plant's narrative blocks (Setup › Plant documents › Document text) on a
+ * document other than the quotation: an optional heading, paragraphs, an optional bullet
+ * list. `block` comes from pdf/quotationContent.narrativeFor(); null draws nothing.
+ * Breaks to a new page (with the document's own header, via onNewPage) before a paragraph
+ * that would not fit.
+ */
+export function drawNarrative(doc, lh, block, y, { onNewPage } = {}) {
+  if (!block) return y;
+  const x = doc.page.margins.left;
+  const w = contentWidth(doc);
+  const ensure = (h) => {
+    if (y + h > bottomLimit(doc)) { doc.addPage(); y = onNewPage ? onNewPage() : doc.page.margins.top; }
+  };
+  if (block.title) {
+    ensure(30);
+    doc.font(FONT.BOLD).fontSize(8.5).fillColor(lh.settings.accentColor).text(block.title, x, y, { width: w });
+    y = doc.y + 3;
+  }
+  for (const p of block.paras || []) {
+    const h = doc.font(FONT.REG).fontSize(7.6).heightOfString(p, { width: w, lineGap: 1.2 });
+    ensure(h + 4);
+    doc.font(FONT.REG).fontSize(7.6).fillColor('#3A4250').text(p, x, y, { width: w, lineGap: 1.2 });
+    y = doc.y + 4;
+  }
+  if (block.list?.length) {
+    if (block.listTitle) {
+      ensure(24);
+      doc.font(FONT.BOLD).fontSize(7.8).fillColor('#0E2557').text(block.listTitle, x, y, { width: w });
+      y = doc.y + 2;
+    }
+    for (const item of block.list) {
+      const h = doc.font(FONT.REG).fontSize(7.6).heightOfString(item, { width: w - 12 });
+      ensure(h + 3);
+      doc.save().circle(x + 3, y + 4, 1.4).fill(lh.settings.accentColor).restore();
+      doc.font(FONT.REG).fontSize(7.6).fillColor('#3A4250').text(item, x + 12, y, { width: w - 12 });
+      y = doc.y + 2;
+    }
+  }
+  return y + 6;
+}
+
 export function drawTerms(doc, lh, terms, y, { onNewPage, values } = {}) {
   if (!terms?.clauses?.length) return y;
   /* {{plant.gstin}}, {{bank.ifsc}} … filled from THIS document's plant, so a

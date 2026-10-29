@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
-import { createDocument, drawHeader, finalise, toBuffer, contentWidth, bottomLimit, FONT, fmtDate, fmtQty, fmtMoney, PALETTE } from './letterhead.js';
+import { createDocument, drawHeader, drawNarrative, finalise, toBuffer, contentWidth, bottomLimit, FONT, fmtDate, fmtQty, fmtMoney, PALETTE } from './letterhead.js';
+import { narrativeFor } from './quotationContent.js';
+import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
 import { loadPlantLetterhead } from '../plantDocuments.js';
 
 /**
@@ -150,6 +152,8 @@ export async function renderDeliveryChallanPdf(id, { copies = 3 } = {}) {
   const total = (dc.lines || []).reduce((s, l) => s + Number(l.value || 0), 0);
   const totalQty = (dc.lines || []).reduce((s, l) => s + Number(l.quantity || 0), 0);
   const { amountInWords } = await import('./letterhead.js');
+  /* The plant's own text, where Setup › Plant documents ticks it for delivery challans. */
+  const story = narrativeFor(lh.quotationContent, 'DELIVERY_CHALLAN', (t) => fillPlaceholders(t, placeholderValues(lh, { number: dc.number, date: dc.date })));
 
   for (let c = 0; c < n; c += 1) {
     if (c) doc.addPage();
@@ -174,6 +178,7 @@ export async function renderDeliveryChallanPdf(id, { copies = 3 } = {}) {
     const boxBottom = Math.max(l1, l2) + 6;
     doc.save().rect(x, boxTop, half, boxBottom - boxTop).rect(x + half + 12, boxTop, half, boxBottom - boxTop).lineWidth(0.5).strokeColor(PALETTE.line).stroke().restore();
     y = boxBottom + 10;
+    y = drawNarrative(doc, lh, story.opening, y, { onNewPage: top });
 
     const fixed = 26 + 56 + 50 + 38 + 66 + 76;
     y = table(doc, x, y, w, [
@@ -195,6 +200,8 @@ export async function renderDeliveryChallanPdf(id, { copies = 3 } = {}) {
       : `This is a delivery challan, not a tax invoice. ${DC_PURPOSE[dc.purpose] || 'Goods'}${dc.returnable ? `; the goods remain the property of ${company.legalName} and are to be returned by ${fmtDate(dc.expectedReturnDate)} quoting this challan${dc.gatePassNumber ? ` and gate pass ${dc.gatePassNumber}` : ''}` : ''}. We certify that the particulars given above are true and correct.`;
     doc.font(FONT.REG).fontSize(7.2).fillColor(dc.status === 'CANCELLED' ? '#C0392B' : PALETTE.muted).text(declaration, x, y, { width: w }); y = doc.y + 8;
     if (dc.remarks) { doc.font(FONT.REG).fontSize(7.4).fillColor(PALETTE.text).text(`Remarks: ${dc.remarks}`, x, y, { width: w }); y = doc.y + 8; }
+    y = drawNarrative(doc, lh, story.about, y, { onNewPage: top });
+    y = drawNarrative(doc, lh, story.closing, y, { onNewPage: top });
     y = authorisation(doc, x, y, w, [['Prepared by', who(dc.createdBy?.name, dc.createdAt)], ['Issued by', dc.postedAt ? who(dc.postedBy?.name, dc.postedAt) : 'Not issued'], ['Status', dc.status === 'POSTED' ? 'Issued' : String(dc.status || '').toLowerCase()]]);
     signatures(doc, x, y + 4, w, ['Prepared by', `Authorised signatory\nFor ${company.legalName}`, 'Transporter / driver', 'Received in good condition:\nsignature, date & seal']);
   }
@@ -231,6 +238,9 @@ export async function renderDispatchNotePdf(id) {
     ['Driver', [s.driverName, s.driverPhone].filter(Boolean).join(' · ')],
   ]);
   if (s.customer?.address) { doc.font(FONT.REG).fontSize(7.4).fillColor(PALETTE.muted).text(`Deliver to: ${s.customer.address}`, x, y, { width: w }); y = doc.y + 10; }
+  /* A dispatch that prints as the delivery challan carries the same text as one. */
+  const story = dc ? narrativeFor(lh.quotationContent, 'DELIVERY_CHALLAN', (t) => fillPlaceholders(t, placeholderValues(lh, { number: docNo, date: s.dispatchedAt || s.date }))) : {};
+  y = drawNarrative(doc, lh, story.opening, y, { onNewPage: top });
   const goods = (s.lines || []).length
     ? s.lines.map((l, i) => ({ n: i + 1, what: `${l.sku || ''} — ${l.name || ''}`, from: (l.allocations || []).map((a) => `${a.workOrderNumber || ''} × ${fmtQty(a.quantity)}`).join(', '), qty: fmtQty(l.quantity) }))
     : [{ n: 1, what: `${s.product?.sku || ''} — ${s.product?.name || ''}`, from: s.workOrderNumber || '', qty: fmtQty(s.product?.quantity || 0) }];
@@ -243,6 +253,8 @@ export async function renderDispatchNotePdf(id) {
   y = table(doc, x, y, w, [{ key: 'label', label: 'Dispatch check', w: w - 90 }, { key: 'done', label: 'Done', w: 90, align: 'center' }],
     (s.checklist || []).map((c) => ({ label: c.label, done: c.done ? `✓ ${fmtDate(c.at)}` : '—' })), { onNewPage: top });
   if (s.remarks) { doc.font(FONT.REG).fontSize(7.6).fillColor(PALETTE.text).text(s.remarks, x, y, { width: w }); y = doc.y + 8; }
+  y = drawNarrative(doc, lh, story.about, y, { onNewPage: top });
+  y = drawNarrative(doc, lh, story.closing, y, { onNewPage: top });
   signatures(doc, x, y + 6, w, ['Dispatched by', 'Security (out)', 'Driver', 'Received by customer']);
   finalise(doc, lh, { documentNumber: docNo });
   return { buffer: await toBuffer(doc), filename: `${String(docNo).replace(/\//g, '-')}.pdf` };
