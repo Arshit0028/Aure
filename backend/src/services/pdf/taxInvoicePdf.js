@@ -1,8 +1,9 @@
 import {
   FONT, createDocument, drawHeader, finalise, toBuffer, contentWidth, bottomLimit,
-  drawKeyValueGrid, drawTerms, fmtMoney, fmtQty, fmtDate, fmtDateTime, amountInWords,
+  drawKeyValueGrid, drawTerms, drawNarrative, fmtMoney, fmtQty, fmtDate, fmtDateTime, amountInWords,
 } from './letterhead.js';
-import { placeholderValues } from './plantPlaceholders.js';
+import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
+import { narrativeFor } from './quotationContent.js';
 
 /**
  * GST tax invoice.
@@ -115,6 +116,10 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
   doc.save().rect(x, top, half, partyBottom - top).rect(x + half, top, half, partyBottom - top)
     .lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
   y = partyBottom + 8;
+
+  /* The plant's own text, where Setup › Plant documents ticks it for tax invoices. */
+  const story = narrativeFor(lh.quotationContent, 'SALES_INVOICE', (t) => fillPlaceholders(t, placeholderValues(lh, { number: v.number, date: v.date })));
+  y = drawNarrative(doc, lh, story.opening, y, { onNewPage: header });
 
   /* --------------------------------------------------------------- lines */
   const cols = layoutColumns(w);
@@ -231,6 +236,9 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
     y += 8;
   }
 
+  /* The closing sits just above the signature. */
+  y = drawNarrative(doc, lh, story.closing, y, { onNewPage: header });
+
   /* ------------------------------------------------ bank + signature band */
   const bank = lh.company.bank;
   const bandH = 86;
@@ -279,6 +287,7 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
 
   /* --------------------------------------------------------------- terms */
   y = drawTerms(doc, lh, v.terms, y, { onNewPage: header, values: placeholderValues(lh, { number: v.number, date: v.date }) });
+  y = drawNarrative(doc, lh, story.about, y, { onNewPage: header });
 
   if (v.remarks) {
     if (y + 24 > bottomLimit(doc)) { doc.addPage(); y = header(); }

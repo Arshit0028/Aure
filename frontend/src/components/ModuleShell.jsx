@@ -1,6 +1,6 @@
 import UserAvatar from "./UserAvatar.jsx";
 import { PageSwap } from "./motion.jsx";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
 import PlantSwitcher from "./PlantSwitcher.jsx";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -13,7 +13,10 @@ import {
   Sun,
   Moon,
   ChevronLeft,
+  ChevronDown,
   Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { cn } from "../lib/cn.js";
@@ -71,11 +74,38 @@ export function useTheme() {
   };
 }
 
+/* --- Sidebar: collapsible on wide screens, remembered on this browser ------- */
+const SIDEBAR_KEY = "erp-sidebar";
+const DESKTOP = "(min-width: 1024px)"; // Tailwind lg — below it the sidebar is a drawer
+export const SIDEBAR_SHORTCUT = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || "") ? "⌘B" : "Ctrl+B";
+
+function useIsDesktop() {
+  const [desktop, setDesktop] = useState(() => typeof window !== "undefined" && Boolean(window.matchMedia?.(DESKTOP).matches));
+  useEffect(() => {
+    const m = window.matchMedia?.(DESKTOP);
+    if (!m) return undefined;
+    const on = () => setDesktop(m.matches);
+    m.addEventListener?.("change", on);
+    return () => m.removeEventListener?.("change", on);
+  }, []);
+  return desktop;
+}
+
+function useSidebarCollapsed() {
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return window.localStorage?.getItem(SIDEBAR_KEY) === "collapsed"; } catch { return false; }
+  });
+  useEffect(() => {
+    try { window.localStorage?.setItem(SIDEBAR_KEY, collapsed ? "collapsed" : "expanded"); } catch { /* storage blocked */ }
+  }, [collapsed]);
+  return [collapsed, setCollapsed];
+}
+
 /* -------------------------------------------------------------------------- *
  * Module rail
  * -------------------------------------------------------------------------- */
 
-function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose }) {
+function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sidebarHidden, onShowSidebar }) {
   const navigate = useNavigate();
 
   /* One number per module so the rail can say "something needs you in Purchase"
@@ -149,7 +179,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose }) {
 
               {/* Label on hover — the rail is icon-only, and an unlabelled icon
                   grid is a memory test. */}
-              <span className="pointer-events-none absolute left-full z-50 ml-2 hidden whitespace-nowrap rounded-md bg-ink-900 px-2 py-1 text-[11px] font-medium text-white shadow-md group-hover:block">
+              <span className="pointer-events-none absolute left-full z-50 ml-2 hidden whitespace-nowrap rounded-md bg-ink-900 px-2 py-1 text-[11px] font-medium text-white shadow-md group-hover:block group-focus-visible:block">
                 {m.label}
               </span>
             </button>
@@ -158,6 +188,23 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose }) {
       </nav>
 
       <div className="mt-1 flex shrink-0 flex-col items-center gap-1 border-t border-white/8 pt-3">
+        {/* Collapsed: the way back sits where the sidebar was, as well as in the header. */}
+        {sidebarHidden && (
+          <button
+            type="button"
+            onClick={onShowSidebar}
+            aria-label="Show sidebar"
+            aria-controls="module-sidebar"
+            aria-expanded="false"
+            title={`Show sidebar (${SIDEBAR_SHORTCUT})`}
+            className="group relative mb-1 grid size-10 place-items-center rounded-xl text-white/70 outline-none ring-white/60 transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-2"
+          >
+            <PanelLeftOpen className="size-[18px]" />
+            <span className="pointer-events-none absolute left-full z-50 ml-2 hidden whitespace-nowrap rounded-md bg-ink-900 px-2 py-1 text-[11px] font-medium text-white shadow-md group-hover:block group-focus-visible:block">
+              Show sidebar · {SIDEBAR_SHORTCUT}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => { navigate("/profile"); onClose?.(); }}
@@ -223,17 +270,41 @@ function SideLink({ item, counts, hue, onNavigate }) {
   );
 }
 
-function ModuleSidebar({ module, counts, onNavigate }) {
+function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
   const hue = HUE[module.hue] || HUE.iris;
 
+  /* The width animates and the content keeps its own width, so labels never re-wrap while it
+     moves. Collapsed, it is inert: out of the tab order and hidden from screen readers. */
   return (
-    <div className="flex h-full w-56 shrink-0 flex-col border-r border-line surface">
+    <div
+      id="module-sidebar"
+      inert={hidden}
+      className={cn(
+        "h-full shrink-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none",
+        hidden ? "w-0" : "w-56",
+      )}
+    >
+    <div className="flex h-full w-56 flex-col border-r border-line surface">
       <div className="px-3.5 pb-3 pt-4">
         <div className="flex items-center gap-2">
           <span className={cn("size-2 rounded-full", hue.dot)} />
-          <span className="font-display text-[15px] font-bold text-primary">
+          <span className="min-w-0 flex-1 truncate font-display text-[15px] font-bold text-primary">
             {module.label}
           </span>
+          {onCollapse && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={onCollapse}
+              aria-label="Collapse sidebar"
+              aria-controls="module-sidebar"
+              aria-expanded="true"
+              title={`Collapse sidebar (${SIDEBAR_SHORTCUT})`}
+              className="-mr-1.5 hidden text-tertiary hover:text-primary lg:inline-flex"
+            >
+              <PanelLeftClose />
+            </Button>
+          )}
         </div>
         <p className="mt-0.5 pl-4 text-[11.5px] leading-snug text-tertiary">
           {module.caption}
@@ -263,6 +334,85 @@ function ModuleSidebar({ module, counts, onNavigate }) {
         ))}
       </nav>
     </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- *
+ * Module menu — the sidebar's screens from the header, while the sidebar is collapsed
+ * -------------------------------------------------------------------------- */
+
+function ModuleMenu({ module, current }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef(null);
+  const button = useRef(null);
+  const items = useMemo(() => module.sections.flatMap((s) => s.items.map((i) => ({ ...i, section: s.label }))), [module]);
+  const location = useLocation();
+  useEffect(() => { setOpen(false); }, [location.pathname]);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (!wrap.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const focusItem = (i) => wrap.current?.querySelectorAll('[role="menuitem"]')[i]?.focus();
+  const onMenuKey = (e) => {
+    const links = [...(wrap.current?.querySelectorAll('[role="menuitem"]') || [])];
+    const at = links.indexOf(document.activeElement);
+    if (e.key === "Escape") { e.preventDefault(); setOpen(false); button.current?.focus(); }
+    if (e.key === "ArrowDown") { e.preventDefault(); links[(at + 1) % links.length]?.focus(); }
+    if (e.key === "ArrowUp") { e.preventDefault(); links[(at - 1 + links.length) % links.length]?.focus(); }
+    if (e.key === "Home") { e.preventDefault(); links[0]?.focus(); }
+    if (e.key === "End") { e.preventDefault(); links[links.length - 1]?.focus(); }
+    if (e.key === "Tab") setOpen(false);
+  };
+  return (
+    <div ref={wrap} className="relative">
+      <button
+        ref={button}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => { setOpen((o) => !o); setTimeout(() => focusItem(0), 0); }}
+        onKeyDown={(e) => { if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setTimeout(() => focusItem(0), 0); } }}
+        className="flex h-7 items-center gap-1 rounded-md px-1.5 text-xs text-secondary outline-none transition-colors hover:bg-ink-50 hover:text-primary focus-visible:ring-2 focus-visible:ring-iris-300"
+      >
+        {module.label}
+        <ChevronDown className="size-3.5 opacity-70" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label={`${module.label} screens`}
+          onKeyDown={onMenuKey}
+          className="absolute left-0 top-full z-40 mt-1.5 max-h-[70vh] w-64 overflow-y-auto rounded-xl border border-line surface p-1.5 shadow-lg"
+        >
+          {items.map((i, idx) => {
+            const Icon = i.icon;
+            const showHead = i.section && i.section !== items[idx - 1]?.section;
+            return (
+              <div key={i.to}>
+                {showHead && <div className="px-2.5 pb-1 pt-2 font-display text-[10px] font-bold uppercase tracking-[0.13em] text-tertiary">{i.section}</div>}
+                <NavLink
+                  to={i.to}
+                  end={i.end}
+                  role="menuitem"
+                  tabIndex={-1}
+                  aria-current={current === i.label ? "page" : undefined}
+                  className={cn(
+                    "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] outline-none transition-colors focus-visible:bg-iris-50 focus-visible:text-iris-700",
+                    current === i.label ? "bg-iris-50 font-semibold text-iris-700" : "text-primary hover:bg-ink-50",
+                  )}
+                >
+                  <Icon className="size-4 shrink-0 opacity-70" />
+                  <span className="truncate">{i.label}</span>
+                </NavLink>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -277,6 +427,9 @@ function Topbar({
   theme,
   onToggleTheme,
   canGoBack,
+  sidebarHidden,
+  onShowSidebar,
+  module,
 }) {
   const navigate = useNavigate();
 
@@ -291,6 +444,22 @@ function Topbar({
       >
         <Menu />
       </Button>
+
+      {/* Collapsed sidebar: the way back, at the left of every header. */}
+      {sidebarHidden && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={onShowSidebar}
+          aria-label="Show sidebar"
+          aria-controls="module-sidebar"
+          aria-expanded="false"
+          title={`Show sidebar (${SIDEBAR_SHORTCUT})`}
+          className="hidden lg:inline-flex"
+        >
+          <PanelLeftOpen />
+        </Button>
+      )}
 
       {canGoBack && (
         <Button
@@ -308,15 +477,20 @@ function Topbar({
         {crumbs.map((c, i) => (
           <span key={c} className="flex items-center gap-1.5">
             {i > 0 && <span className="text-tertiary">/</span>}
-            <span
-              className={
-                i === crumbs.length - 1
-                  ? "font-semibold text-primary"
-                  : undefined
-              }
-            >
-              {c}
-            </span>
+            {/* Sidebar collapsed: the module crumb opens its screens. */}
+            {i === 0 && sidebarHidden && module && crumbs.length > 1 ? (
+              <ModuleMenu module={module} current={crumbs[crumbs.length - 1]} />
+            ) : (
+              <span
+                className={
+                  i === crumbs.length - 1
+                    ? "font-semibold text-primary"
+                    : undefined
+                }
+              >
+                {c}
+              </span>
+            )}
           </span>
         ))}
       </nav>
@@ -538,6 +712,22 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
   const { theme, toggle } = useTheme();
   const location = useLocation();
 
+  /* Collapsing applies on wide screens only; below lg the sidebar is a drawer and always full. */
+  const desktop = useIsDesktop();
+  const [collapsed, setCollapsed] = useSidebarCollapsed();
+  const sidebarHidden = desktop && collapsed;
+  const [announce, setAnnounce] = useState("");
+  const toggleSidebar = useCallback(() => {
+    setAnnounce(collapsed ? "Sidebar shown" : "Sidebar collapsed");
+    setCollapsed(!collapsed);
+  }, [collapsed, setCollapsed]);
+  const showSidebar = useCallback(() => {
+    setCollapsed(false);
+    setAnnounce("Sidebar shown");
+    /* Hand focus to the screen list the user just asked for. */
+    setTimeout(() => document.querySelector('#module-sidebar a[aria-current="page"], #module-sidebar a')?.focus(), 230);
+  }, [setCollapsed]);
+
   /**
    * Permission filter.
    *
@@ -620,18 +810,33 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
         e.preventDefault();
         setCmdOpen((o) => !o);
       }
+      /* Ctrl/⌘+B: the sidebar (a drawer on narrow screens). Left alone inside rich-text editors. */
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b" && !e.target?.isContentEditable) {
+        e.preventDefault();
+        if (window.matchMedia?.(DESKTOP).matches) toggleSidebar();
+        else setNavOpen((o) => !o);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [toggleSidebar]);
 
   return (
     <div className="flex min-h-dvh">
-      {/* Navigation — fixed drawer below lg, sticky pair above it. */}
+      <a
+        href="#main-content"
+        className="sr-only rounded-lg bg-ink-900 px-3 py-2 text-[13px] font-semibold text-white focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-80"
+      >
+        Skip to main content
+      </a>
+      <div className="sr-only" role="status" aria-live="polite">{announce}</div>
+
+      {/* Navigation — fixed drawer below lg, sticky pair above it. Above lg it sits under
+          dialogs (z-60/61) so a modal dims it and is never cut off by it. */}
       <div
         className={cn(
           "fixed inset-y-0 left-0 z-62 flex transition-transform duration-300",
-          "lg:sticky lg:top-0 lg:h-dvh lg:translate-x-0",
+          "lg:sticky lg:top-0 lg:z-30 lg:h-dvh lg:translate-x-0",
           navOpen ? "translate-x-0 shadow-lg" : "-translate-x-full",
         )}
       >
@@ -642,11 +847,15 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
           user={user}
           onSignOut={onSignOut}
           onClose={() => setNavOpen(false)}
+          sidebarHidden={sidebarHidden}
+          onShowSidebar={showSidebar}
         />
         <ModuleSidebar
           module={active}
           counts={counts}
           onNavigate={() => setNavOpen(false)}
+          hidden={sidebarHidden}
+          onCollapse={desktop ? toggleSidebar : undefined}
         />
         <Button
           variant="ghost"
@@ -674,8 +883,11 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
           theme={theme}
           onToggleTheme={toggle}
           canGoBack={location.pathname !== "/"}
+          sidebarHidden={sidebarHidden}
+          onShowSidebar={showSidebar}
+          module={active}
         />
-        <main className="min-w-0 flex-1">
+        <main id="main-content" tabIndex={-1} className="shell-main min-w-0 flex-1 outline-none">
           {outOfReach ? (
             <NotYours
               module={moduleFor(location.pathname, visible)}

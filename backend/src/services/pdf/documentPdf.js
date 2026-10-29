@@ -3,7 +3,7 @@ import { pickPlant } from '../plantDocuments.js';
 import mongoose from 'mongoose';
 import { renderCommercialDocument, wordsFor } from './commercialDocument.js';
 import { renderNemrQuotation } from './nemrQuotation.js';
-import { quotationContent } from './quotationContent.js';
+import { quotationContent, narrativeFor } from './quotationContent.js';
 import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
 import { readWorkbook, mergePdfAnnexures } from './annexureMerge.js';
 
@@ -348,6 +348,10 @@ export async function renderSalesPdf({ kind = 'QUOTATION', doc, watermark, profi
     bank: showBank ? bank : null,
     signatory: {},
     watermark: wm,
+    /* The plant's own text, where Setup › Plant documents ticks it for proforma invoices. */
+    narrative: k.startsWith('PROFORMA')
+      ? narrativeFor(lh.quotationContent, 'PROFORMA_INVOICE', (t) => fillPlaceholders(t, placeholderValues(lh, doc)))
+      : null,
   });
 }
 

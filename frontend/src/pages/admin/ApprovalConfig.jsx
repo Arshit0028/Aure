@@ -140,7 +140,7 @@ function RulesEditor({ type, cfg, onClose, onSaved }) {
 
   return (
     <Modal open onClose={onClose} width={900} title={`Approvers — ${type.label}`}
-      footer={<><button type="button" className="btn" onClick={onClose}>Back</button><button type="button" className="btn btn-signal" disabled={busy || reason.trim().length < 5} onClick={save}>Save approvers</button></>}>
+      footer={<>{reason.trim().length < 5 && <span className="pa-at" style={{ marginRight: "auto", alignSelf: "center" }}>To save, say why the approvers are changing (at the end of the form).</span>}<button type="button" className="btn" onClick={onClose}>Back</button><button type="button" className="btn btn-signal" disabled={busy || reason.trim().length < 5} onClick={save}>Save approvers</button></>}>
       <div className="ac-editor">
         <p className="muted" style={{ margin: 0 }}>Each rule covers a value band{type.amount ? ` (${type.amount.toLowerCase()})` : ""}; its steps approve in order. Leave “up to” empty for “and above”. A rule taken off is switched off, not deleted. Documents already waiting keep their approvers.</p>
         {rules.map((r, i) => (
@@ -209,7 +209,7 @@ function AuthorityEditor({ cfg, onClose, onSaved }) {
   };
   return (
     <Modal open onClose={onClose} width={640} title="Who may amend purchase orders"
-      footer={<><button type="button" className="btn" onClick={onClose}>Back</button><button type="button" className="btn btn-signal" disabled={busy || reason.trim().length < 10} onClick={save}>Save authority</button></>}>
+      footer={<>{reason.trim().length < 10 && <span className="pa-at" style={{ marginRight: "auto", alignSelf: "center" }}>To save, give the reason (10 characters or more).</span>}<button type="button" className="btn" onClick={onClose}>Back</button><button type="button" className="btn btn-signal" disabled={busy || reason.trim().length < 10} onClick={save}>Save authority</button></>}>
       <div className="ac-editor">
         <div className="ac-note"><ShieldCheck size={15} aria-hidden="true" /><span>Management users only. Someone outside management (Finance, Purchase) can be added only with “authorise separately” ticked — Finance cannot amend unless you do that.</span></div>
         <div className="ac-people" role="group" aria-label="People">

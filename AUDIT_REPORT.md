@@ -3641,3 +3641,133 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 - Stock valuation method, item master, approvals configuration.
 - The notification centre and its channels.
 - Unrelated modules.
+
+## 51. Plant document text that saves and prints where chosen; collapsible sidebar; layout review (requested)
+
+**Asked for:**
+1. "When I add text and save it, it disappears." The text should print on the quotation and, where needed, other documents, with a choice of which documents print it (Setup › Plant documents, the quotation narrative fields).
+2. A collapsible sidebar with an accessible way to reopen it, and a review of the frontend towards an enterprise-level UI/UX.
+
+### 1. Why the text disappeared (reproduced on the local DB first)
+- **What happened:** the save answered 200 "Saved", raised the profile version (your NILS002 showed v6), and stored nothing. The form then reloaded empty.
+- **Three missing links, all in the backend:**
+  1. The plant profile schema (`models/plantDocuments.js`) had no `quotationContent` field, so Mongoose silently dropped it.
+  2. The save's allowed-field list (`services/plantDocuments.js`, `EDITABLE`) left it out.
+  3. The letterhead handed to the PDF renderers (`shape()`) never carried it. Quotations therefore always printed the default NEMR wording, whatever was typed.
+- **Reproduction:**
+  - Before: PUT of a profile with text → 200, version 3 → 4, and the stored document had no text.
+  - After the fix: the same PUT stores and returns every field.
+
+### 2. Document text: three blocks, each printed where you tick it
+**The tab:** Setup › Plant documents › **Document text** (was "Quotation pages"). It has three cards:
+
+| Block | Fields | On the quotation | On other documents |
+|---|---|---|---|
+| Opening letter | heading, greeting, commercial summary | cover page | above the item table |
+| About the company | heading, about, capabilities heading (new on screen), key capabilities | its own page | after the terms |
+| Closing | closing paragraphs | last page, above the signature | just above the signature |
+
+- **Print on**, per block: Quotation, Proforma invoice, Tax invoice, Delivery challan, Purchase order. Ticking "Delivery challan" covers both the Finance challan and a dispatch that prints as a delivery challan. Ticking "Purchase order" covers material and service orders.
+- **Each card says what will happen,** for example "Prints on Quotation, Proforma invoice". When a block is ticked for a document but empty, it warns that the document will print nothing for it.
+- **Never chosen = quotation only.** That is what every profile printed before. Existing profiles and documents print exactly as they did until you change something.
+- **The standard wording stays a quotation's.** On the quotation, a blank field keeps the standard NEMR wording. Other documents print only what you write, so an invoice never says "we are pleased to submit our quotation".
+- **Untick Quotation on a block and the quotation leaves it out altogether.** For example, no About page; or no greeting, while the commercial summary heading and annexure list stay.
+- **Placeholders** such as `{{plant.shortName}}` and `{{doc.number}}` are filled from the printing document's own plant and number.
+- **Validation:** an unknown document is refused (400, naming it) rather than dropped. Only Setup (`admin.update`) may change the text; Sales gets 403.
+- **Unsaved changes:**
+  - A sticky bar at the foot of the form, "Unsaved changes … Discard / Save plant profile", so a long form can be saved without scrolling back up.
+  - The browser warns before leaving with unsaved changes; switching plant asks first.
+  - Saving shows a confirmation with the new version.
+- **Issued quotations keep the copy they were issued with** (as in §49). New text applies to documents printed from now on.
+
+### 3. Collapsible sidebar and the shell
+**Collapse** (wide screens):
+- A "Collapse sidebar" button in the sidebar header, or **Ctrl+B / ⌘B**.
+- The page gains the sidebar's 224 px (1,152 → 1,376 px at 1440).
+- The choice is remembered on that browser.
+
+**Reopen, three ways:**
+- "Show sidebar" at the left of the header.
+- The same button at the foot of the module rail, where the sidebar was.
+- Ctrl+B / ⌘B.
+
+**While collapsed:**
+- The module name in the header (e.g. "Setup ▾") opens a menu of that module's screens: arrow keys, Home/End, Esc, current screen marked.
+- The rail and the command palette (⌘K) still switch modules.
+
+**Accessibility:**
+- The folded sidebar is inert: out of the tab order and hidden from screen readers.
+- The buttons carry `aria-expanded` and `aria-controls`.
+- A polite live region says "Sidebar collapsed" / "Sidebar shown".
+- Reopening puts focus on the screen list.
+- Rail labels now also show on keyboard focus, not only on hover.
+- A "Skip to main content" link is the first Tab stop.
+- Width animation respects reduced-motion settings.
+
+**Phones and tablets:** the sidebar stays a drawer (hamburger) and always opens full, whatever was chosen on a desktop.
+
+### 4. Layout review: what was fixed
+- **Dialogs opened under the side menu.** On wide screens the navigation sat at z-index 62, above every dialog (60/61). A dialog wider than the space beside the menu was cut off on its left, and the menu was not dimmed. Your Approvers — Purchase order screenshot shows this; so did Finance › Delivery challans.
+  - Now the navigation sits below dialogs on wide screens. Checked: the dialog's left edge is on top, and the rail and sidebar are dimmed under the backdrop.
+- **No page had a margin.** Every screen sat flush against the sidebar and the right edge: measured 0 px on 26 of 28 screens. The header "Save" button touched the window edge.
+  - Now one responsive gutter is applied to every screen: 28 px on desktop, 20 px on tablet, 16 px on phone.
+  - HR and My profile, which padded themselves, line up with the rest.
+  - Re-measured: 28 px on both sides on every shell screen; no sideways scroll at 390 px.
+- **"Save approvers" was greyed out with no explanation** (it needs a reason, which sits at the end of a long dialog). The footer now says "To save, say why the approvers are changing (at the end of the form)". "Who may amend purchase orders" got the same.
+
+### Tests (local database; all run, all passed)
+- **Backend unit suite:** 278/278, including 5 new tests (`test/business-documents/documentText.test.js`):
+  - save cleaning and refusal;
+  - never chosen = quotation;
+  - standard wording only on the quotation;
+  - blocks per document;
+  - printer and model agree on the document list.
+- **Document text through the API and the PDFs** (`pdf51`): 18/18.
+  - Saved and kept; stored in the database; version up once; unknown document refused; Sales 403.
+  - With blocks ticked differently, the text in each PDF was checked:
+    - quotation QT/2026/00027 has all blocks, placeholders filled;
+    - proforma PRO/2026/00008 has opening and closing, no about;
+    - tax invoice INV/2026/00012 has opening and closing on each of 2 copies;
+    - purchase order PO/2026/00060 has about, capabilities and closing, no opening;
+    - delivery challan DC/2026/00032 and dispatch challan DC/2026/00030 have the closing only.
+  - Taken off the quotation: no About page and no greeting (not even the standard wording).
+  - Nothing written: the quotation keeps the standard wording and the invoice prints none of it.
+  - Pages were also looked at as images: cover, invoice and PO placement.
+- **Browser** (`ui51`): 29/29 at 1440 px and 390 px:
+  - three blocks; type, tick, save from the bar; reload keeps text and tick; Discard;
+  - collapse frees 224 px and the sidebar is inert; two reopen buttons; screen-reader announcement;
+  - module menu with arrow keys; collapsed state remembered after reload; Show sidebar returns focus;
+  - wide dialog on top with the navigation dimmed; Save hint; Ctrl+B both ways;
+  - Skip link; phone drawer full despite the desktop choice; no sideways scroll; no script errors.
+- **Regression:** all passed.
+
+| Round | Suite | Result |
+|---|---|---|
+| 50 | API | 64/64 |
+| 50 | Browser (its last step now raises its own posted pass when none is left) | 22/22 |
+| 49 | PDFs (incl. LibreOffice refuses to edit) | 18/18 |
+| 49 | Sealed passwords | 15/15 |
+| 49 | Costing requests | 23/23 |
+| 49 | Verify page | 16/16 |
+| 49 | Sealed sign-in | 9/9 |
+| 49 | Costing in the browser | 16/16 |
+| 48 | SO-to-payment | 114/114 |
+| 48 | Service PO | all passed |
+| 48 | Browser | 60/60 |
+
+- **Frontend production build:** succeeds.
+
+**Local test data:**
+- **PLANT1's document text:** set and changed by the tests, then put back to none, as it was before this round.
+- **Gate pass:** the round-50 browser test raised and posted one RGP ("R50 UI DC Platers", 1 kg RM-MS-SHEET-3) and issued a delivery challan for it.
+
+### Your steps after deploying
+1. Render: Manual Deploy. Vercel deploys on push. No new settings or packages.
+2. **Setup › Plant documents › Document text** for each plant: type the text again (what was typed before was never stored), tick where each block prints, and save. The sticky bar confirms with the new version.
+3. Print a draft quotation (and any document you ticked) to check.
+
+### Not changed
+- The quotation's page layout and its standard wording.
+- Every other document's layout when nothing is ticked for it (the default).
+- Issued quotations' archived copies.
+- Navigation structure, module permissions and the command palette.

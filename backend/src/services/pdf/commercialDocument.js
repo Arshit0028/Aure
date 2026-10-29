@@ -1,6 +1,6 @@
 import {
   FONT, PALETTE, createDocument, drawHeader, finalise, toBuffer, contentWidth, bottomLimit,
-  drawKeyValueGrid, drawTerms, fmtMoney, fmtQty, amountInWords,
+  drawKeyValueGrid, drawTerms, drawNarrative, fmtMoney, fmtQty, amountInWords,
 } from './letterhead.js';
 import { placeholderValues } from './plantPlaceholders.js';
 
@@ -122,6 +122,9 @@ export async function renderCommercialDocument(lh, spec) {
     y = bottom + 8;
   }
 
+  /* The plant's opening letter, when it is ticked for this document (Setup › Plant documents › Document text). */
+  y = drawNarrative(doc, lh, spec.narrative?.opening, y, { onNewPage: header });
+
   /* Lines */
   const cols = layout(w);
   y = tableHead(doc, lh, cols, x, y);
@@ -201,6 +204,10 @@ export async function renderCommercialDocument(lh, spec) {
 
   /* Terms */
   y = drawTerms(doc, lh, spec.terms, y, { onNewPage: header, values: placeholderValues(lh, { number: spec.number, date: spec.date, validUntil: spec.validUntil }) });
+
+  /* About the company, then the closing, just above the signature. */
+  y = drawNarrative(doc, lh, spec.narrative?.about, y, { onNewPage: header });
+  y = drawNarrative(doc, lh, spec.narrative?.closing, y, { onNewPage: header });
 
   /* Bank + signature band */
   const bandH = 80;

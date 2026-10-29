@@ -2,6 +2,8 @@ import { loadLetterhead } from '../companySettings.js';
 import { pickPlant } from '../plantDocuments.js';
 import { snapshot as termsSnapshot } from '../termsLibrary.js';
 import { renderCommercialDocument } from './commercialDocument.js';
+import { narrativeFor } from './quotationContent.js';
+import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
 
 /**
  * Purchase order PDF.
@@ -149,6 +151,8 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     bank: null,
     signatory: { designation: 'Authorised signatory — Purchase' },
     watermark: draft ? 'NOT APPROVED' : null,
+    /* The plant's own text, where Setup › Plant documents ticks it for purchase orders. */
+    narrative: narrativeFor(lh.quotationContent, 'PURCHASE_ORDER', (t) => fillPlaceholders(t, placeholderValues(lh, { number: po.number, date: po.date }))),
   });
 }
 

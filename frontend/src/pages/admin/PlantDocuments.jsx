@@ -3,6 +3,7 @@ import { Building2, Landmark, PenLine, LayoutTemplate, ImageUp, Save, Trash2, Pl
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
+import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader } from "../../components/primitives.jsx";
 import "../../styles/document-centre.css";
 import PlaceholderHelp from "../../components/PlaceholderHelp.jsx";
@@ -34,10 +35,27 @@ const TABS = [
   { key: "layout", label: "Header & footer", icon: LayoutTemplate },
   { key: "assets", label: "Logo, signature, stamp", icon: ImageUp },
   { key: "numbering", label: "Numbering", icon: Hash },
-  { key: "quotation", label: "Quotation pages", icon: ScrollText },
+  { key: "quotation", label: "Document text", icon: ScrollText },
 ];
 
 import { unwrap } from "../../api/client.js";
+
+/* The documents that may carry the plant's text — kept in step with
+   backend/src/services/pdf/quotationContent.js (NARRATIVE_DOCUMENTS). */
+const NARRATIVE_DOCS = [
+  ["QUOTATION", "Quotation"],
+  ["PROFORMA_INVOICE", "Proforma invoice"],
+  ["SALES_INVOICE", "Tax invoice"],
+  ["DELIVERY_CHALLAN", "Delivery challan"],
+  ["PURCHASE_ORDER", "Purchase order"],
+];
+const SECTIONS = [
+  { key: "opening", title: "Opening letter", where: "Quotation: the cover page. Other documents: above the item table." },
+  { key: "about", title: "About the company", where: "Quotation: its own page. Other documents: after the terms." },
+  { key: "closing", title: "Closing", where: "Quotation: the last page, above the signature. Other documents: just above the signature." },
+];
+const defaultPrintOn = () => ({ opening: ["QUOTATION"], about: ["QUOTATION"], closing: ["QUOTATION"] });
+const SECTION_FIELDS = { opening: ["greeting", "summary"], about: ["about", "capabilities"], closing: ["closing"] };
 const errorText = (err) => {
   const body = err?.response?.data || {};
   return body.error?.message || body.message || err?.message || "Could not save.";
@@ -69,7 +87,7 @@ function blankProfile() {
     bankAccounts: [],
     presentation: { headerLayout: "LOGO_LEFT", showLogo: true, showGstin: true, showPan: true, showCin: false, showContact: true, headerNote: "", accentColor: "#4338CA", footerText: "", jurisdiction: "", showPageNumbers: true },
     invoice: { copies: COPY_OPTIONS, declaration: "", showBank: true, showSignature: true, showHsnSummary: true },
-    quotationContent: { greetingTitle: "", greeting: "", summary: "", aboutTitle: "", about: "", capabilitiesTitle: "", capabilities: "", closing: "" },
+    quotationContent: { greetingTitle: "", greeting: "", summary: "", aboutTitle: "", about: "", capabilitiesTitle: "", capabilities: "", closing: "", printOn: defaultPrintOn() },
     isActive: true,
   };
 }
@@ -91,6 +109,8 @@ function fromServer(p) {
       about: toParas(p.quotationContent?.about),
       capabilities: toLines(p.quotationContent?.capabilities),
       closing: toParas(p.quotationContent?.closing),
+      /* Never chosen → the quotation only (what a profile printed before the choice existed). */
+      printOn: Object.fromEntries(SECTIONS.map(({ key }) => [key, p.quotationContent?.printOn?.[key] ?? ["QUOTATION"]])),
     },
   };
 }
@@ -103,6 +123,7 @@ const contentForSave = (qc = {}) => ({
   about: fromParas(qc.about),
   capabilities: fromLines(qc.capabilities),
   closing: fromParas(qc.closing),
+  printOn: qc.printOn || defaultPrintOn(),
 });
 
 /* Paragraph lists are edited as text: a blank line separates paragraphs. */
@@ -248,8 +269,107 @@ function NumberingTab({ plantId, editable }) {
   );
 }
 
+/*
+ * Document text — the plant's own opening letter, "about the company" and closing, and for
+ * each block the documents that print it. The quotation falls back to the standard wording
+ * for a blank field; every other document prints only what is written here.
+ */
+function PrintOn({ section, value, onChange, ro }) {
+  const on = value || [];
+  const toggle = (k, checked) => onChange(NARRATIVE_DOCS.map(([d]) => d).filter((d) => (d === k ? checked : on.includes(d))));
+  return (
+    <fieldset className="dc-printon" disabled={ro} aria-describedby={`where-${section.key}`}>
+      <legend>Print on</legend>
+      <div className="dc-printon__chips">
+        {NARRATIVE_DOCS.map(([k, label]) => (
+          <label key={k} className="dc-chip" data-on={on.includes(k) || undefined}>
+            <input type="checkbox" checked={on.includes(k)} onChange={(e) => toggle(k, e.target.checked)} />
+            <span>{label}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+function NarrativeTab({ qc, setQc, ro }) {
+  const filled = (key) => SECTION_FIELDS[key].some((f) => String(qc[f] || "").trim());
+  const status = (key) => {
+    const on = qc.printOn?.[key] || [];
+    const others = on.filter((d) => d !== "QUOTATION").map((d) => NARRATIVE_DOCS.find(([k]) => k === d)?.[1]);
+    if (!on.length) return { tone: "muted", text: "Not printed on any document." };
+    if (!filled(key)) {
+      return others.length
+        ? { tone: "warn", text: `Nothing written yet — ${others.join(", ")} will print nothing for this block${on.includes("QUOTATION") ? "; the quotation uses the standard wording" : ""}.` }
+        : { tone: "muted", text: "Blank — the quotation prints the standard wording." };
+    }
+    return { tone: "ok", text: `Prints on ${on.map((d) => NARRATIVE_DOCS.find(([k]) => k === d)?.[1]).join(", ")}.` };
+  };
+  const field = (k) => ({ readOnly: ro, value: qc[k] || "", onChange: (e) => setQc({ [k]: e.target.value }) });
+  const card = (section, body) => {
+    const st = status(section.key);
+    return (
+      <section className="card dc-story" aria-labelledby={`story-${section.key}`}>
+        <div className="card__body">
+          <header className="dc-story__head">
+            <div>
+              <h3 id={`story-${section.key}`}>{section.title}</h3>
+              <p id={`where-${section.key}`} className="dc-step__meta">{section.where}</p>
+            </div>
+            <span className={`dc-story__status dc-story__status--${st.tone}`} role="status">{st.text}</span>
+          </header>
+          <PrintOn section={section} value={qc.printOn?.[section.key]} ro={ro}
+            onChange={(list) => setQc({ printOn: { ...(qc.printOn || defaultPrintOn()), [section.key]: list } })} />
+          {body}
+        </div>
+      </section>
+    );
+  };
+  return (
+    <div className="dc-panel">
+      <div className="card"><div className="card__body">
+        <div className="dc-step__meta" style={{ marginTop: 0 }}>
+          The plant's own text, in three blocks. Tick where each block prints. Separate paragraphs with a blank line.
+          On the quotation a blank field keeps the standard wording; other documents print only what you write.
+          Saved text applies to documents printed from now on — an issued quotation keeps the copy it was issued with.
+        </div>
+        <PlaceholderHelp />
+      </div></div>
+      {card(SECTIONS[0], (
+        <>
+          <div className="dc-grid dc-grid--wide">
+            <Field label="Heading"><input {...field("greetingTitle")} placeholder="Greetings from NEMR" maxLength={160} /></Field>
+          </div>
+          <div className="dc-grid dc-grid--wide">
+            <Field label="Greeting"><textarea rows={5} {...field("greeting")} /></Field>
+            <Field label="Commercial summary"><textarea rows={5} {...field("summary")} maxLength={3000} /></Field>
+          </div>
+        </>
+      ))}
+      {card(SECTIONS[1], (
+        <>
+          <div className="dc-grid dc-grid--wide">
+            <Field label="Heading"><input {...field("aboutTitle")} placeholder="About NEMR" maxLength={160} /></Field>
+            <Field label="Capabilities heading"><input {...field("capabilitiesTitle")} placeholder="Key capabilities" maxLength={160} /></Field>
+          </div>
+          <div className="dc-grid dc-grid--wide">
+            <Field label="About the company"><textarea rows={6} {...field("about")} /></Field>
+            <Field label="Key capabilities" hint="One per line."><textarea rows={6} {...field("capabilities")} /></Field>
+          </div>
+        </>
+      ))}
+      {card(SECTIONS[2], (
+        <div className="dc-grid dc-grid--wide">
+          <Field label="Closing"><textarea rows={5} {...field("closing")} /></Field>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function PlantDocuments() {
   const { can } = useAuth();
+  const toast = useToast();
   const editable = can("admin.update");
   const ro = !editable;
 
@@ -270,6 +390,17 @@ export default function PlantDocuments() {
 
   useEffect(() => { if (data) setP(fromServer(data.profile)); }, [data]);
 
+  /* Unsaved changes: compared with what the server holds, so typing and undoing is not "changed". */
+  const baseline = useMemo(() => (data?.profile ? JSON.stringify(fromServer(data.profile)) : null), [data]);
+  const dirty = Boolean(p) && (blankStarted || (baseline != null && JSON.stringify(p) !== baseline));
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  const discard = () => { setP(fromServer(data?.profile)); setSaved(null); setError(null); if (blankStarted) setBlankStarted(false); };
+
   const refreshAll = () => { reload(); reloadList(); };
   const set = (patch) => { setSaved(null); setP((x) => ({ ...x, ...patch })); };
   const setIn = (key, patch) => set({ [key]: { ...p[key], ...patch } });
@@ -279,7 +410,9 @@ export default function PlantDocuments() {
     setSaving(true); setError(null);
     try {
       const out = unwrap(await api.put(`/settings/plants/${plantId}/profile`, { ...p, quotationContent: contentForSave(p.quotationContent) }));
-      setSaved(out?.missing?.length ? `Saved. Still needed before documents can print: ${out.missing.join(", ")}.` : "Saved. Documents from this plant use it immediately.");
+      const msg = out?.missing?.length ? `Saved. Still needed before documents can print: ${out.missing.join(", ")}.` : "Saved. Documents from this plant use it immediately.";
+      setSaved(msg);
+      toast.success(`${current?.plant.code || "Plant"} profile saved (v${out?.profile?.version ?? ""}).`);
       setBlankStarted(false);
       refreshAll();
     } catch (err) { setError(errorText(err)); } finally { setSaving(false); }
@@ -312,7 +445,11 @@ export default function PlantDocuments() {
           <aside className="dc-list">
             {list.map((row) => (
               <button key={row.plant._id} aria-current={String(row.plant._id) === plantId}
-                onClick={() => { setPlantId(String(row.plant._id)); setSaved(null); setError(null); setBlankStarted(false); }}>
+                onClick={() => {
+                  if (String(row.plant._id) === plantId) return;
+                  if (dirty && !window.confirm(`Discard the unsaved changes to ${current?.plant.code || "this plant"}?`)) return;
+                  setPlantId(String(row.plant._id)); setSaved(null); setError(null); setBlankStarted(false);
+                }}>
                 <strong>{row.plant.code} — {row.plant.name}</strong>
                 <small>
                   {!row.hasProfile ? "No document profile"
@@ -477,28 +614,17 @@ export default function PlantDocuments() {
                 )}
 
                 {tab === "quotation" && (
-                  <div className="card"><div className="card__body">
-                    <div className="dc-step__meta">
-                      The narrative pages of this plant's quotations. Leave a field blank to keep the standard wording.
-                      Separate paragraphs with a blank line.
+                  <NarrativeTab qc={p.quotationContent} ro={ro} setQc={(patch) => setIn("quotationContent", patch)} />
+                )}
+
+                {editable && dirty && !["assets", "numbering"].includes(tab) && (
+                  <div className="dc-savebar" role="region" aria-label="Unsaved changes">
+                    <span><strong>Unsaved changes</strong> to {current?.plant.code || "this plant"}'s profile.</span>
+                    <div className="dc-savebar__actions">
+                      <button className="btn btn--ghost" onClick={discard} disabled={saving}>Discard</button>
+                      <button className="btn btn--primary" onClick={save} disabled={saving}><Save size={14} /> {saving ? "Saving…" : "Save plant profile"}</button>
                     </div>
-                    <PlaceholderHelp />
-                    <div className="dc-grid dc-grid--wide">
-                      <Field label="Greeting heading"><input readOnly={ro} value={p.quotationContent.greetingTitle || ""} placeholder="Greetings from NEMR" onChange={(e) => setIn("quotationContent", { greetingTitle: e.target.value })} /></Field>
-                      <Field label="About heading"><input readOnly={ro} value={p.quotationContent.aboutTitle || ""} placeholder="About NEMR" onChange={(e) => setIn("quotationContent", { aboutTitle: e.target.value })} /></Field>
-                    </div>
-                    <div className="dc-grid dc-grid--wide">
-                      <Field label="Greeting"><textarea rows={5} readOnly={ro} value={p.quotationContent.greeting || ""} onChange={(e) => setIn("quotationContent", { greeting: e.target.value })} /></Field>
-                      <Field label="Commercial summary"><textarea rows={5} readOnly={ro} value={p.quotationContent.summary || ""} onChange={(e) => setIn("quotationContent", { summary: e.target.value })} /></Field>
-                    </div>
-                    <div className="dc-grid dc-grid--wide">
-                      <Field label="About the company"><textarea rows={6} readOnly={ro} value={p.quotationContent.about || ""} onChange={(e) => setIn("quotationContent", { about: e.target.value })} /></Field>
-                      <Field label="Key capabilities" hint="One per line."><textarea rows={6} readOnly={ro} value={p.quotationContent.capabilities || ""} onChange={(e) => setIn("quotationContent", { capabilities: e.target.value })} /></Field>
-                    </div>
-                    <div className="dc-grid dc-grid--wide">
-                      <Field label="Closing"><textarea rows={5} readOnly={ro} value={p.quotationContent.closing || ""} onChange={(e) => setIn("quotationContent", { closing: e.target.value })} /></Field>
-                    </div>
-                  </div></div>
+                  </div>
                 )}
 
                 {tab === "numbering" && (data?.profile
