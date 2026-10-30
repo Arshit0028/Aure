@@ -193,6 +193,33 @@ export async function availableQty(item, warehouse, batchNo) {
   return { quantity: round(quantity), reserved: round(reserved), free: round(quantity - reserved) };
 }
 
+/**
+ * availableQty for many items at once — the same figures (every batch, usable stores when no
+ * warehouse is named), from one stock read instead of two queries per item. Map item id → figures.
+ */
+export async function availableQtyMany(items, warehouse) {
+  const ids = [...new Set((items || []).map((i) => String(i)))];
+  const out = new Map(ids.map((id) => [id, { quantity: 0, reserved: 0, free: 0 }]));
+  if (!ids.length) return out;
+  const filter = { item: { $in: ids } };
+  if (warehouse) filter.warehouse = warehouse;
+  else {
+    const Warehouse = mongoose.models.Warehouse;
+    const unusable = Warehouse ? await Warehouse.find({ type: { $in: UNUSABLE_STORE_TYPES } }).select('_id').lean() : [];
+    if (unusable.length) filter.warehouse = { $nin: unusable.map((w) => w._id) };
+  }
+  const sums = new Map();
+  for (const r of await StockBalance.find(filter).lean()) {
+    const k = String(r.item);
+    const a = sums.get(k) || { quantity: 0, reserved: 0 };
+    a.quantity += r.quantity;
+    a.reserved += r.reserved || 0;
+    sums.set(k, a);
+  }
+  for (const [k, a] of sums) out.set(k, { quantity: round(a.quantity), reserved: round(a.reserved), free: round(a.quantity - a.reserved) });
+  return out;
+}
+
 export async function reserveStock({ item, warehouse, quantity, referenceType, referenceId, referenceNumber }, session = null) {
   const bal = await loadBalance(item, warehouse, '', session);
   bal.reserved = round((bal.reserved || 0) + quantity);

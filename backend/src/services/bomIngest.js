@@ -1,7 +1,7 @@
 import XLSX from "xlsx";
 import mongoose from "mongoose";
 import { Item, Uom, Bom, WorkOrder } from "../models/index.js";
-import { availableQty } from "./stockService.js";
+import { availableQtyMany } from "./stockService.js";
 import { nextNumber } from "./numberSeries.js";
 import { recordAudit } from "./audit.js";
 import { round2 } from "../utils/totals.js";
@@ -376,8 +376,7 @@ export async function previewBom({
     : [];
   const overrideById = new Map(overrideItems.map((i) => [String(i._id), i]));
 
-  const lines = [];
-  for (const r of matched) {
+  const lines = matched.map((r) => {
     const forced = overrides[r.row]
       ? overrideById.get(String(overrides[r.row]))
       : null;
@@ -391,39 +390,41 @@ export async function previewBom({
         }
       : r.item;
     const match = forced ? "MAPPED_BY_HAND" : r.match;
+    return { ...r, item, match, resolved: Boolean(item) && r.quantity > 0 };
+  });
 
-    const line = {
-      ...r,
-      item,
-      match,
-      resolved: Boolean(item) && r.quantity > 0,
-    };
+  /* The same exact scaling the work order will get (services/bomRequirement.js), so
+     "For N" here is the figure the store will be asked for — unit conversion included.
+     A unit that does not convert to the item's stock unit is a row to fix, not a 1:1.
+     One explosion and one stock read for the whole sheet: each line's result depends only
+     on that line, and per-line calls (four database round trips a row) made a 100-line
+     BOM take most of a minute against a hosted database. */
+  const toScale = lines.filter((l) => l.resolved);
+  const exploded = toScale.length
+    ? (await explodeBom({ quantity: 1, components: toScale.map((l) => ({ item: l.item._id, quantity: l.quantity, uom: l.uom || undefined, scrapPct: l.scrapPct || 0 })) }, Number(quantity || 1))).lines
+    : [];
+  const scaledOf = new Map(toScale.map((l, i) => [l, exploded[i] || {}]));
+  const stockOf = await availableQtyMany(toScale.filter((l) => scaledOf.get(l).ok).map((l) => l.item._id), warehouse);
 
-    if (line.resolved) {
-      /* The same exact scaling the work order will get (services/bomRequirement.js), so
-         "For N" here is the figure the store will be asked for — unit conversion included.
-         A unit that does not convert to the item's stock unit is a row to fix, not a 1:1. */
-      const scaled = (await explodeBom({ quantity: 1, components: [{ item: item._id, quantity: r.quantity, uom: r.uom || undefined, scrapPct: r.scrapPct || 0 }] }, Number(quantity || 1))).lines[0] || {};
-      if (!scaled.ok) {
-        line.resolved = false;
-        line.match = "UOM_NO_CONVERSION";
-        line.message = `The sheet says ${r.rawUom || "a unit"}, the item is stocked in ${item.uom || "another unit"}, and there is no conversion between them. Set one in Plant setup › Units of measure, or correct the sheet.`;
-        lines.push(line);
-        continue;
-      }
-      const required = scaled.requiredQty;
-      const stock = await availableQty(item._id, warehouse);
-      line.perUnitQty = q6(r.quantity * (1 + (r.scrapPct || 0) / 100));
-      line.perUnitStockQty = scaled.uomFactor === 1 ? undefined : scaled.perUnitQty * scaled.uomFactor;
-      line.roundingQty = scaled.roundingQty || 0;
-      line.requiredQty = required;
-      line.onHandQty = round2(stock.quantity);
-      line.freeQty = round2(Math.max(0, stock.free));
-      line.shortageQty = round2(
-        Math.max(0, required - Math.max(0, stock.free)),
-      );
+  for (const line of toScale) {
+    const scaled = scaledOf.get(line);
+    if (!scaled.ok) {
+      line.resolved = false;
+      line.match = "UOM_NO_CONVERSION";
+      line.message = `The sheet says ${line.rawUom || "a unit"}, the item is stocked in ${line.item.uom || "another unit"}, and there is no conversion between them. Set one in Plant setup › Units of measure, or correct the sheet.`;
+      continue;
     }
-    lines.push(line);
+    const required = scaled.requiredQty;
+    const stock = stockOf.get(String(line.item._id));
+    line.perUnitQty = q6(line.quantity * (1 + (line.scrapPct || 0) / 100));
+    line.perUnitStockQty = scaled.uomFactor === 1 ? undefined : scaled.perUnitQty * scaled.uomFactor;
+    line.roundingQty = scaled.roundingQty || 0;
+    line.requiredQty = required;
+    line.onHandQty = round2(stock.quantity);
+    line.freeQty = round2(Math.max(0, stock.free));
+    line.shortageQty = round2(
+      Math.max(0, required - Math.max(0, stock.free)),
+    );
   }
 
   const resolved = lines.filter((l) => l.resolved);
