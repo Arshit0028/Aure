@@ -609,7 +609,7 @@ const PARTIAL_MIN = 6;
  */
 export async function matchRows(parsed, { codeOnly = false, master = null } = {}) {
   const items = await Item.find({ isActive: true })
-    .select("sku name type uom category subCategory reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost sellingPrice specifications specSheet tax isProduct isSaleable isManufactured productStatus")
+    .select("sku name type uom materialGroup category subCategory reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost sellingPrice specifications specSheet tax isProduct isSaleable isManufactured productStatus")
     .populate("uom", "code")
     .lean();
   return matchAgainst(parsed, items, { codeOnly, master });
@@ -836,6 +836,10 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
     }
 
     const willCreate = !r.item && (confirmedNew || !["AMBIGUOUS", "PARTIAL_NAME", "OTHER_MASTER"].includes(r.match));
+    /* The sheet's own Material Group column, for any material row — not only the
+       new rows that take a code from it. A row that brings its own code, or an
+       item already on the master with no group yet, is filed in it too. */
+    const sheetGroup = !asProducts && r.group ? resolveMaster(r.group, groups, map.groups).record : null;
     let codeFrom = null;
     if (willCreate) {
       if (!r.sku && asProducts) {
@@ -895,6 +899,12 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
           leadTimeDays: r.leadTimeDays,
           standardCost: r.rate,
         };
+    if (r.item && !asProducts && sheetGroup) {
+      if (!r.item.materialGroup) fields.materialGroup = sheetGroup._id;
+      else if (String(r.item.materialGroup) !== String(sheetGroup._id)) {
+        warnings.push(`On the master ${r.item.sku} is in another material group; the sheet says ${sheetGroup.code} — its group is not changed by an import (use "Set group" on the Item Master)`);
+      }
+    }
     const same = (k, v) => (k === "specSheet"
       ? JSON.stringify((r.item.specSheet || []).map((x) => [x.label, x.value])) === JSON.stringify(v.map((x) => [x.label, x.value]))
       : String(r.item[k] ?? "") === String(v));
@@ -931,6 +941,8 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
       uom: resolvedUom ? { _id: resolvedUom._id, code: resolvedUom.code } : null,
       sheetUom: r.uom || "",
       codeFrom,
+      /* The group a new row is filed in: its code series, or the sheet's group when it brings its own code. */
+      groupId: willCreate ? (codeFrom?._id || sheetGroup?._id || null) : null,
       groupValue: willCreate && !r.sku ? groupKey(r) : null,
       itemId: r.item?._id || null,
       fields,
@@ -1031,7 +1043,7 @@ export async function commitItems({ buffer, sheet, defaultType = "RAW", mapping,
           name: r.name,
           type: r.type,
           uom: r.uom._id,
-          ...(r.codeFrom ? { materialGroup: r.codeFrom._id } : {}),
+          ...(r.groupId ? { materialGroup: r.groupId } : {}),
           ...(r.category ? { category: r.category } : {}),
           /* Product Master rows: on the master, saleable, in the status chosen for the import. */
           ...(r.product

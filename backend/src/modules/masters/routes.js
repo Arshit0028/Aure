@@ -119,6 +119,38 @@ router.post('/items/bulk-tax', authenticate, requirePermission('inventory.update
   ok(res, { matched: out.matchedCount, updated: out.modifiedCount, tax: t });
 }));
 
+/**
+ * Files many Item Master rows into a material group at once — by default the
+ * ones with no group yet, optionally narrowed by text in the code, description
+ * or category. Without `apply` it only counts, so the screen can say how many
+ * before anything changes. Only the group is set: item codes stay as they are,
+ * because they are already on stock ledger rows and documents. Products are
+ * never touched. Audited with the count and the scope.
+ */
+router.post('/items/bulk-group', authenticate, requirePermission('inventory.update'), asyncHandler(async (req, res) => {
+  const { materialGroup, from = 'none', q, apply = false } = req.body || {};
+  if (!mongoose.isValidObjectId(String(materialGroup || ''))) throw badRequest('Choose the material group to put the items in.');
+  const target = await mongoose.model('MaterialGroup').findById(materialGroup).select('code name isActive').lean();
+  if (!target || target.isActive === false) throw badRequest('That material group does not exist or is inactive.');
+  const filter = { ...MATERIALS };
+  if (from === 'none') filter.materialGroup = null;
+  else if (mongoose.isValidObjectId(String(from))) {
+    if (String(from) === String(materialGroup)) throw badRequest('The items are already in that group.');
+    filter.materialGroup = from;
+  } else throw badRequest('Say which items: those with no group, or those of one group.');
+  const text = String(q || '').trim();
+  if (text) {
+    const rx = new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    filter.$or = [{ sku: rx }, { name: rx }, { category: rx }];
+  }
+  if (!apply) return ok(res, { matched: await Item.countDocuments(filter), group: target });
+  const out = await Item.updateMany(filter, { $set: { materialGroup: target._id, updatedBy: req.user._id } });
+  const { recordAudit } = await import('../../services/audit.js');
+  await recordAudit({ action: 'UPDATE', module: 'inventory', entityType: 'Item', entityNumber: 'BULK', actor: req.user,
+    message: `Material group ${target.code} set on ${out.modifiedCount} item(s) — from ${from === 'none' ? 'no group' : `group ${from}`}${text ? `, matching "${text}"` : ''}` });
+  ok(res, { matched: out.matchedCount, updated: out.modifiedCount, group: target });
+}));
+
 router.get('/items/next-code', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) =>
   ok(res, await previewItemCode(req.query.group))));
 
@@ -146,6 +178,12 @@ const itemResource = ({ scope = null, withExtras = false } = {}) => crudRouter({
   scope,
   searchable: ['sku', 'name', 'category'],
   filters: ['sku', 'type', 'category', 'isActive', 'isProduct', 'isSaleable', 'isManufactured', 'productStatus', 'materialGroup'],
+  /* The "No group" tab asks for materialGroup=none: items whose group is not set (null or missing). */
+  listFilter: (filter) => {
+    if (filter.materialGroup === 'none') filter.materialGroup = null;
+    else if (filter.materialGroup && !mongoose.isValidObjectId(String(filter.materialGroup))) throw badRequest('Unknown material group.');
+    return filter;
+  },
   /*
    * No code typed and a material group chosen → the next code in that group's
    * series (RM-TRF-0550 after RM-TRF-0549). A typed code is kept as it is.

@@ -96,6 +96,8 @@ export function crudRouter({
    * reads and writes outside it are "not found", and creates are put into it.
    */
   scope = null,
+  /** Adjusts a list query's filter before it runs (e.g. a "none" choice meaning "not set"). */
+  listFilter = null,
   extend
 }) {
   const router = Router();
@@ -108,6 +110,7 @@ export function crudRouter({
 
   router.get('/', guard(`${module}.read`, { label }), asyncHandler(async (req, res) => {
     const q = parseQuery(req, { searchable, allowed: filters });
+    if (listFilter) q.filter = listFilter(q.filter, req) || q.filter;
     if (scope) q.filter = { ...q.filter, ...scope.filter };
     const result = await paginate(model, q, populate);
     ok(res, result.data, result.meta);

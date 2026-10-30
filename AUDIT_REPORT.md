@@ -3873,3 +3873,47 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 - **Stock and documents:** stock, BOMs, quotations, work orders and every document keep pointing at the same records.
 - **Other screens:** stock, issue, dispatch and quality pickers still see both masters, because both hold stock.
 - **BOM editor product list:** it still also lists Item Master rows of type FG or with a BOM, so existing BOMs are not hidden.
+
+## 53b. Items with no material group: the "No group" tab, Set group, imports that file items (requested)
+
+**What you saw:**
+- The Item Master's **No group** tab (857 items) showed "This list could not load — Invalid materialGroup".
+- Those items needed a group without being deleted.
+
+**Causes:**
+- **The tab's request.** It asks the list for `materialGroup=none`, and the list tried to read "none" as a group id. This was a fault from before, not new; it only showed once you had ungrouped items.
+- **Why the items had no group.** The item import never put a material group on:
+  - an item that was already on the master (it was kept as it was);
+  - a new row that brought its own Item Code (only rows that took a generated code got the group).
+
+  So items from earlier imports stayed ungrouped even when the sheet had a Material Group column.
+
+### What changed
+- **The "No group" tab** lists the items whose group is not set. An unknown group in the address is a clear "Unknown material group".
+- **Set group** (new button on the Item Master, beside Set GST):
+  - **Which items:** those with no group (the default) or those of one group, optionally narrowed by text in the code, description or category (e.g. "MCCB").
+  - **Count first:** it shows how many would move before anything changes.
+  - **What changes:** only the group is set. Item codes stay as they are, because they are already on ledger rows and documents. Nothing is deleted, and products are never touched.
+  - **Audit:** the count and the scope are recorded in the audit log.
+  - **Endpoint:** `POST /masters/items/bulk-group`.
+- **Item import:**
+  - **Existing item with no group:** the import now files it in the sheet's Material Group.
+  - **Existing item in another group:** it is never moved by an import; the preview warns and points to Set group.
+  - **New row with its own code:** it is filed in the sheet's group too.
+
+### Tested
+- **Live API** (`grp53`): 21/21.
+  - The tab loads, lists only ungrouped items, and its count matches the tab.
+  - A nonsense group is refused clearly.
+  - The preview counts only the matching ungrouped items and changes nothing.
+  - Apply moves exactly those items and keeps their codes; no other item moves.
+  - Products are never counted; moving a group into itself is refused.
+  - Import: fills an empty group, keeps an existing one with a warning, and files a new coded row.
+- **Browser** (`ui53b`): 7/7. The No group tab loads; Set group shows "2 items would move", moves them, and keeps their codes; no script errors.
+- **Backend suite:** 287/287. **Frontend production build:** succeeds.
+- **Local test data:** the test rows (R53B-…, R53C-…) were deleted.
+
+### Your steps after deploying
+1. Open **Item Master › No group**. It now lists the 857 items.
+2. **Fastest:** import the item master workbook again (Store › Import / export › Items). Every existing item that has no group is put in the sheet's Material Group, and nothing else changes. Or use **Set group**: for example, "With no group", containing "MCCB", put in PNL; then the next word.
+3. Whatever is left in No group can be filed with Set group, without a filter, into one group.
