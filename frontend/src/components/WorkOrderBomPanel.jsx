@@ -69,7 +69,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
       }
       const bad = p.lines.filter((l) => !l.resolved);
       setEdit({ source: "UPLOAD", reason: "", rows: p.lines.filter((l) => l.resolved).map((l) => ({ item: l.item._id, sku: l.item.sku, name: l.item.name, requiredQty: String(l.requiredQty) })) });
-      if (bad.length) toast.error(`${bad.length} row(s) could not be matched to the Item master: ${bad.slice(0, 5).map((l) => l.rawSku || l.rawName).join(", ")} — add them by hand.`);
+      if (bad.length) toast.error(`${bad.length} row(s) not taken: ${bad.slice(0, 5).map((l) => `${l.rawSku || l.rawName}${l.problems?.length ? ` (${l.problems.join(", ")})` : ""}`).join("; ")} — fix the file or add them by hand.`);
     } catch (err) { toast.error(err.response?.data?.error?.message || err.message); }
     finally { setBusy(false); }
   };
