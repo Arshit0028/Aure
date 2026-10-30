@@ -6,6 +6,7 @@ import {
 } from "../components/primitives.jsx";
 import ItemCell from "../components/ItemCell.jsx";
 import BulkTaxButton from "../components/BulkTaxButton.jsx";
+import BulkGroupButton from "../components/BulkGroupButton.jsx";
 import StandardChartButton from "../components/StandardChartButton.jsx";
 import ItemRecordSummary from "../components/ItemRecordSummary.jsx";
 
@@ -457,7 +458,12 @@ export const RESOURCES = {
     groupTabs: true,
     /* Click a row to open the item; with inventory.update it can be edited (GST, HSN, reorder …). */
     editable: true,
-    headerExtra: ({ query, reload, can }) => (can("inventory.update", "admin.update") ? <BulkTaxButton group={query.materialGroup && query.materialGroup !== "none" ? query.materialGroup : ""} onDone={reload} /> : null),
+    headerExtra: ({ query, reload, can }) => (can("inventory.update", "admin.update") ? (
+      <>
+        <BulkGroupButton from={query.materialGroup || "none"} onDone={reload} />
+        <BulkTaxButton group={query.materialGroup && query.materialGroup !== "none" ? query.materialGroup : ""} onDone={reload} />
+      </>
+    ) : null),
     recordExtra: (r) => <ItemRecordSummary item={r} />,
     columns: [
       { key: "name", header: "Item", render: (r) => <ItemCell item={r} /> },
