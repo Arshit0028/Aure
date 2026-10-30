@@ -3971,3 +3971,62 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 - **Scratch database, round 52 only:** all 10 BOMs are taken in full by name (the codes fall back).
 - **Backend tests:** production, masters and order costing, 53/53. **Frontend production build:** succeeds.
 - **Local ERP database:** read-only use; unchanged.
+
+## 55. BOM prices from Excel, exact BOM costing, and other charges by Design / costing (requested)
+
+### What was asked
+"Prices of the BOM are not coming when I read it from Excel when creating a BOM of a product. Add the prices; I want exact pricing of the BOM, plus other charges if defined by the design and costing team." The screenshot showed the BOM page's Rolled-up cost at ₹0.00 for every head and "—" in the Cost column.
+
+### What was wrong
+- **The BOM page showed ₹0.00 whatever the prices.** `GET /production/boms/:id/cost` sent `{ material, operation, total, breakdown }`. The page reads `materialCost`, `operationCost`, `unitCost` and `components[].lineCost`. So Material and Total always fell back to 0, and every Cost cell showed "—".
+- **Prices were dropped.** Reading a BOM from Excel took items and quantities only. A BOM line had nowhere to hold a price, and the cost used only each item's moving-average or standard cost.
+- **Other charges were not kept.** Charges could be typed on the product cost sheet each time, but were not saved.
+
+### What changed
+- **BOM line price.**
+  - `components[].rate` (₹ per the item's stock unit) is new on the BOM.
+  - "Read from Excel" takes it from a `Rate` / `Production Std Cost` / `Unit price` column. A `Total…` or `Amount` column is never taken as a rate.
+  - The editor shows it as an editable Rate (₹) column, with the line amount and a total.
+  - It is saved with the draft, written to and read back from "Export to Excel", added to the blank BOM format, and kept by a new version.
+  - It is not part of the recipe: the duplicate-BOM fingerprint ignores it.
+- **BOM cost.**
+  - `services/costing.js` `bomRolledUp` returns what the page reads, per unit made.
+  - Each line is costed at the BOM's own rate first. A line without one uses the item's rate: moving average, then standard, then last purchase. A line with no rate anywhere is counted at zero and named.
+  - The same order of rates now applies on the product cost sheet built from that BOM, so the two agree.
+- **Other charges.**
+  - `Bom.costHeads` is new: labour, manufacturing, overhead, transport, packing, testing, other — the work-order cost sheet's heads.
+  - Each charge is a ₹ amount, a % of material, or a % of works cost. Two passes, as on the cost sheet, so the order they are entered in does not matter.
+  - Set from the BOM page's "Other charges" (`PUT /production/boms/:id/cost-heads`, `design.update` or `costing.update`), on any version that is not retired. Audited, and carried to the next version.
+  - The product cost sheet page starts from the charges saved on the BOM.
+- **BOM page.**
+  - The components table shows Rate (and whether it is the BOM's, the average purchase cost or the standard cost) and Cost.
+  - Rolled-up cost shows Material, Operations, each charge, and Total per unit, with a line saying how many lines were priced from the BOM and how many from the item.
+  - Its tables now use the app's table style. The `data` class they used has no CSS, which ran the columns together.
+
+### Not changed
+- The amount used to route a BOM's approval (`estimatedMaterialCost` at submit) is unchanged, so the approval workflow is unchanged.
+- A work order's planned cost and its cost sheet (purchase rates, costing heads) and its actual cost from issues are unchanged.
+
+### Verification
+- **Unit tests:** `test/production/bomPricing.test.js`, 8 tests:
+  - the Rate column is read, and Amount / Total are not;
+  - "1,450.00" and "₹ 85" are read as numbers;
+  - the charges use two passes;
+  - the heads a BOM may carry;
+  - line-rate checks.
+- **Scratch database with the 200 kVA alu BOM** (`check55`): 16/16.
+  - 85 priced lines carry their price into the saved BOM.
+  - Material = the file's own lines at their prices (₹2,85,145.50) + the one line the BOM leaves unpriced (Insulating varnish 0.5 L × the item's ₹400) = ₹2,85,345.50.
+  - With labour ₹5,000, transport ₹3,000 and 10% overhead on works cost, the total is ₹3,22,680.05, and the product cost sheet agrees.
+  - An unknown head is refused, and the change is audited.
+  - Export → read back keeps every price, and a new version keeps the prices and charges.
+- **Browser on the local ERP** (`ui55`): 11/11.
+  - Read from Excel fills Rate (100, 1250.5, empty) and the editor total ₹3,951.50.
+  - Save draft keeps the prices.
+  - The BOM page shows ₹4,151.50 (one line at the item's ₹50), then ₹4,676.65 after Labour ₹100 + Overhead 10% of works cost.
+  - No script errors. Test rows were removed.
+- **Backend suite:** 299/299. **Frontend production build:** succeeds.
+
+### Your steps after deploying (Render Manual Deploy; Vercel builds itself)
+1. Open each BOM you made already, choose **Edit components**, then **Read from Excel** with the same file (the files you have already carry the Rate column), then **Save draft**. A BOM already approved takes its prices in its next version.
+2. Design / costing: on the BOM page, **Other charges**: labour, overhead, transport, packing, testing as ₹ or %. The total per unit updates at once.

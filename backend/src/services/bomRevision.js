@@ -178,6 +178,8 @@ export async function createRevision({ bom: bomId, item: itemId, changeReason, a
     version: nextVersion,
     components: source.components,
     operations: source.operations,
+    /* The other charges Design / costing set go with the recipe to its next version. */
+    costHeads: source.costHeads || [],
     quantity: source.quantity,
     uom: source.uom,
     status: "DRAFT",

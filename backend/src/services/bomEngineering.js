@@ -61,8 +61,12 @@ export function cleanComponents(list = [], { productId } = {}) {
     if (!(quantity > 0) || !Number.isFinite(quantity)) throw bad(`Row ${i + 1}: quantity must be more than zero.`);
     const scrapPct = Number(c.scrapPct || 0);
     if (!(scrapPct >= 0 && scrapPct < 100)) throw bad(`Row ${i + 1}: scrap % must be between 0 and 99.`);
+    /* The BOM's own price, ₹ per the item's stock unit; empty means "use the item's rate". */
+    const rate = c.rate === '' || c.rate == null ? undefined : Number(c.rate);
+    if (rate !== undefined && !(Number.isFinite(rate) && rate >= 0)) throw bad(`Row ${i + 1}: rate must be zero or more.`);
     return {
       item: oid(item), quantity: r3(quantity), uom: isId(c.uom) ? oid(c.uom) : undefined, scrapPct,
+      ...(rate !== undefined ? { rate: Math.round(rate * 10000) / 10000 } : {}),
       isCritical: Boolean(c.isCritical), remarks: c.remarks ? String(c.remarks).slice(0, 200) : undefined,
       operationSeq: Number.isFinite(Number(c.operationSeq)) && c.operationSeq !== '' && c.operationSeq != null ? Number(c.operationSeq) : undefined,
     };
@@ -159,6 +163,8 @@ async function createBomUnlocked({ body = {}, actor }) {
     item: product._id, version: (last?.version || 0) + 1, kind: body.kind === 'ENGINEERING' ? 'ENGINEERING' : 'MANUFACTURING',
     quantity: Number(body.quantity) > 0 ? Number(body.quantity) : 1, uom: product.uom,
     components: clean, operations: cleanOperations(operations), isDefault: false, status: 'DRAFT',
+    /* A new version keeps the other charges Design / costing set on the one it was copied from. */
+    ...(copied?.costHeads?.length ? { costHeads: copied.costHeads } : {}),
     notes: body.notes ? String(body.notes).slice(0, 2000) : undefined,
     changeReason: body.changeReason || (copied ? `Copied from ${copied.code} v${copied.version}` : 'New BOM'),
     importSource: body.importSource || (copied ? 'COPY' : 'MANUAL'),
@@ -245,6 +251,8 @@ export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
       row: l.row, rawSku: l.rawSku, rawName: l.rawName, match: l.match, resolved: l.resolved,
       item: l.item ? { _id: l.item._id, sku: l.item.sku, name: l.item.name, uom: l.item.uom } : null,
       quantity: l.quantity, scrapPct: l.scrapPct || 0, requiredQty: l.requiredQty,
+      /* The sheet's own price for the line (Rate / Production Std Cost column), if it has one. */
+      rate: l.rate ?? null,
       problems: l.resolved ? [] : [whyUnmatched(l)],
     })),
   };

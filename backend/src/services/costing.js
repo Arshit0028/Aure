@@ -35,6 +35,8 @@ import { recordAudit } from "./audit.js";
  *
  * ── Material rate, in order of preference ─────────────────────────────────
  *
+ *   0. the BOM line's own rate                     the price Design put on the BOM
+ *                                                   (read from its Excel, or typed)
  *   1. moving average cost from the ledger        what it actually costs today
  *   2. standard cost on the item                  what engineering budgeted
  *   3. last purchase rate                         better than nothing
@@ -75,7 +77,9 @@ export const BASIS = ["AMOUNT", "PCT_OF_MATERIAL", "PCT_OF_WORKS_COST"];
  * -------------------------------------------------------------------------- */
 
 /** The best rate available for a component, and where it came from. */
-async function rateFor(item, balances) {
+async function rateFor(item, balances, line) {
+  /* The BOM's own price for the line — what Design costed it at — before anything the item says. */
+  if (Number(line?.rate) > 0) return { rate: Number(line.rate), source: "BOM" };
   if (!item) return { rate: 0, source: "NONE" };
 
   const held = balances.get(String(item._id));
@@ -132,7 +136,7 @@ export async function materialCost(bom, { quantity = 1 } = {}) {
   const unconverted = [];
   for (const [i, c] of components.entries()) {
     const item = byId.get(String(c.item?._id || c.item));
-    const { rate, source } = await rateFor(item, balances);
+    const { rate, source } = await rateFor(item, balances, c);
     const x = exploded.lines[i] || {};
 
     /* In the stock unit, for the quantity costed; scrap allowance lifts the quantity, not the rate. */
@@ -330,6 +334,7 @@ export async function buildCostSheet({
       unpricedComponents: mat.unpriced,
       unconvertedComponents: mat.unconverted,
       unratedOperations: ops.unrated,
+      componentsPricedFromBom: mat.lines.filter((l) => l.rateSource === "BOM").length,
       componentsPricedFromStock: mat.lines.filter((l) => l.rateSource === "MOVING_AVERAGE").length,
       componentsPricedFromStandard: mat.lines.filter((l) => l.rateSource === "STANDARD").length,
       componentsWithNoRate: mat.unpriced.length,
@@ -404,4 +409,111 @@ export async function applyCostSheet({ sheet, actor, reason }) {
   };
 }
 
-export default { COST_HEADS, BASIS, materialCost, operationCost, buildCostSheet, applyCostSheet };
+/* -------------------------------------------------------------------------- *
+ * A BOM's own cost — the BOM page
+ * -------------------------------------------------------------------------- */
+
+/** The heads Design / costing may set on a BOM: every head but material, as on a work order's cost sheet. */
+export const BOM_HEADS = COST_HEADS.filter((h) => h.key !== "material").map(({ key, label }) => ({ key, label }));
+
+/**
+ * Pure: the other charges on top of material and operations, in two passes like the cost sheet —
+ * amounts and % of material first, works cost, then % of works cost — so the order they were
+ * typed in never changes the answer. Exported for tests.
+ */
+export function chargesOn({ material = 0, operations = 0, heads = [] }) {
+  const amountOf = new Map();
+  const first = heads.filter((h) => h.basis !== "PCT_OF_WORKS_COST");
+  first.forEach((h) => amountOf.set(h, applyBasis(h, { material, worksCost: 0 })));
+  const worksCost = round(material + operations + first.reduce((t, h) => t + amountOf.get(h), 0));
+  const second = heads.filter((h) => h.basis === "PCT_OF_WORKS_COST");
+  second.forEach((h) => amountOf.set(h, applyBasis(h, { material, worksCost })));
+  const lines = heads.map((h) => ({ ...h, amount: amountOf.get(h) }));
+  return {
+    heads: lines,
+    otherCharges: round(lines.reduce((t, h) => t + h.amount, 0)),
+    worksCost,
+    totalCost: round(worksCost + second.reduce((t, h) => t + amountOf.get(h), 0)),
+  };
+}
+
+/**
+ * What one unit made from this BOM costs: each line at the BOM's own rate (else the item's),
+ * the routing, and the other charges set on the BOM. Read-only.
+ */
+export async function bomRolledUp(bomId) {
+  if (!mongoose.isValidObjectId(String(bomId))) throw notFound("BOM not found");
+  const bom = await Bom.findById(bomId).populate("components.item", "sku name").lean();
+  if (!bom) throw notFound("BOM not found");
+  const mat = await materialCost(bom, { quantity: 1 });
+  const ops = await operationCost(bom, { quantity: 1 });
+  const operations = round(ops.labour + ops.machine);
+  const charges = chargesOn({ material: mat.total, operations, heads: bom.costHeads || [] });
+  const fromBom = mat.lines.filter((l) => l.rateSource === "BOM").length;
+  return {
+    bom: { _id: bom._id, code: bom.code, version: bom.version, status: bom.status, makes: Number(bom.quantity || 1) },
+    components: (bom.components || []).map((c, i) => {
+      const l = mat.lines[i] || {};
+      return {
+        item: c.item ? { _id: c.item._id, sku: c.item.sku, name: c.item.name } : null,
+        quantity: c.quantity, scrapPct: c.scrapPct || 0, isCritical: Boolean(c.isCritical), operationSeq: c.operationSeq,
+        grossQuantity: l.effectiveQty, uom: l.uom, bomRate: c.rate ?? null,
+        rate: l.rate, rateSource: l.rateSource, lineCost: l.problem ? null : l.amount, problem: l.problem,
+      };
+    }),
+    materialCost: mat.total,
+    operationCost: operations,
+    heads: charges.heads,
+    otherCharges: charges.otherCharges,
+    /* Kept for screens that read the earlier names. */
+    overheadCost: charges.otherCharges,
+    worksCost: charges.worksCost,
+    unitCost: charges.totalCost,
+    pricing: {
+      fromBom,
+      fromItem: mat.lines.filter((l) => ["MOVING_AVERAGE", "STANDARD", "LAST_PURCHASE"].includes(l.rateSource)).length,
+      unpriced: mat.unpriced,
+      unconverted: mat.unconverted,
+      unratedOperations: ops.unrated,
+    },
+    material: mat.total, operation: operations, total: charges.totalCost,
+  };
+}
+
+/**
+ * Design / costing: the other charges on a BOM, per unit made. The list sent replaces the one
+ * held (a head at zero is dropped). Not part of the recipe, so it can be set on an approved BOM;
+ * a retired one is left as it was. Audited.
+ */
+export async function setBomCostHeads({ bomId, heads, actor }) {
+  if (!mongoose.isValidObjectId(String(bomId))) throw notFound("BOM not found");
+  if (!Array.isArray(heads)) throw badRequest("Send the other charges as a list.");
+  const bom = await Bom.findById(bomId);
+  if (!bom) throw notFound("BOM not found");
+  if (bom.status === "OBSOLETE") throw conflict(`${bom.code} v${bom.version} is retired; set the charges on the version in use.`);
+  const labelOf = new Map(BOM_HEADS.map((h) => [h.key, h.label]));
+  const seen = new Set();
+  const clean = [];
+  for (const h of heads) {
+    if (!labelOf.has(h?.key)) throw badRequest(`"${h?.key}" is not a cost head. Use one of: ${[...labelOf.keys()].join(", ")}.`);
+    if (seen.has(h.key)) throw badRequest(`${labelOf.get(h.key)} is listed twice — give it once.`);
+    seen.add(h.key);
+    const basis = h.basis || "AMOUNT";
+    if (!BASIS.includes(basis)) throw badRequest("Basis must be AMOUNT, PCT_OF_MATERIAL or PCT_OF_WORKS_COST.");
+    const value = Number(h.value || 0);
+    if (!Number.isFinite(value) || value < 0 || (basis !== "AMOUNT" && value > 1000)) throw badRequest(`${labelOf.get(h.key)}: enter an amount or percentage of zero or more.`);
+    if (value === 0) continue;
+    clean.push({ key: h.key, label: labelOf.get(h.key), basis, value: round(value, 4), note: String(h.note || "").slice(0, 300), by: actor?._id, byName: actor?.name || actor?.email || "", at: new Date() });
+  }
+  const before = (bom.costHeads || []).map((h) => `${h.key} ${h.basis} ${h.value}`).join("; ");
+  bom.costHeads = clean;
+  bom.updatedBy = actor?._id;
+  await bom.save();
+  await recordAudit({
+    action: "UPDATE", module: "production", entityType: "Bom", entityId: bom._id, entityNumber: `${bom.number || bom.code} v${bom.version}`, actor,
+    message: `Other charges: ${clean.map((h) => `${h.label} ${h.basis === "AMOUNT" ? `₹${h.value}` : `${h.value}% of ${h.basis === "PCT_OF_MATERIAL" ? "material" : "works cost"}`}`).join("; ") || "none"} (were: ${before || "none"})`,
+  });
+  return bomRolledUp(bom._id);
+}
+
+export default { COST_HEADS, BASIS, BOM_HEADS, materialCost, operationCost, buildCostSheet, applyCostSheet, chargesOn, bomRolledUp, setBomCostHeads };

@@ -57,6 +57,25 @@ const bomComponent = new Schema(
     operationSeq: Number,
     isCritical: { type: Boolean, default: false },
     remarks: String,
+    /* The BOM's own price for this line, ₹ per the item's stock unit — read from the BOM sheet
+       or typed by Design. The BOM is costed at it; a line without one takes the item's rate
+       (services/costing.js). Not part of the recipe: the fingerprint ignores it. */
+    rate: { type: Number, min: 0 },
+  },
+  { _id: false },
+);
+
+/* Other charges on a BOM, as Design / costing state them (the work-order cost sheet's heads). */
+const bomCostHead = new Schema(
+  {
+    key: { type: String, required: true },
+    label: String,
+    basis: { type: String, enum: ["AMOUNT", "PCT_OF_MATERIAL", "PCT_OF_WORKS_COST"], default: "AMOUNT" },
+    value: { type: Number, default: 0, min: 0 },
+    note: { type: String, maxlength: 300 },
+    by: { type: Schema.Types.ObjectId, ref: "User" },
+    byName: String,
+    at: Date,
   },
   { _id: false },
 );
@@ -125,6 +144,8 @@ export const Bom = model(
     approval: approvalStateField(),
     estimatedMaterialCost: money(0),
     estimatedOperationCost: money(0),
+    /* Per unit made; set from the BOM page by Design or costing, on any version that is not retired. */
+    costHeads: { type: [bomCostHead], default: [] },
     /*
      * Where this BOM came from, for recognising it in the list: the customer
      * (name and code) and sales order of the order it was uploaded for, and the

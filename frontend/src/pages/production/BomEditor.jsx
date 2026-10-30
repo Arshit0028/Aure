@@ -20,6 +20,8 @@ import "../../styles/costing.css";
  */
 import { unwrap } from "../../api/client.js";
 
+const money = (n) => Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 export default function BomEditor() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -43,13 +45,17 @@ export default function BomEditor() {
       setNumber(b.number || null);
       setF({
         code: b.code, quantity: String(b.quantity || 1), notes: b.notes || "",
-        components: (b.components || []).map((c) => ({ item: c.item?._id || c.item, sku: c.item?.sku, name: c.item?.name, quantity: String(c.quantity), scrapPct: String(c.scrapPct || 0), isCritical: Boolean(c.isCritical) })),
+        components: (b.components || []).map((c) => ({ item: c.item?._id || c.item, sku: c.item?.sku, name: c.item?.name, quantity: String(c.quantity), scrapPct: String(c.scrapPct || 0), isCritical: Boolean(c.isCritical), rate: c.rate != null ? String(c.rate) : "" })),
         operations: (b.operations || []).map((o) => ({ ...o })),
       });
     }).catch((e) => toast.error(e.message)).finally(() => setLoading(false));
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const setRow = (i, k, v) => setF((x) => ({ ...x, components: x.components.map((c, j) => (j === i ? { ...c, [k]: v } : c)) }));
+  /* Qty × the BOM's own rate, as on the BOM sheet; no rate → no amount here (the BOM page uses the item's). */
+  const lineAmount = (c) => (c.rate === "" || c.rate == null || !Number.isFinite(Number(c.rate)) ? null : Number(c.quantity || 0) * Number(c.rate));
+  const priced = f.components.filter((c) => lineAmount(c) != null).length;
+  const bomTotal = f.components.reduce((t, c) => t + (lineAmount(c) || 0), 0);
   const setOp = (i, k, v) => setF((x) => ({ ...x, operations: x.operations.map((o, j) => (j === i ? { ...o, [k]: v } : o)) }));
   const fromExcel = async (file) => {
     const fd = new FormData();
@@ -65,7 +71,7 @@ export default function BomEditor() {
       if (p.template?.kind === "ORDER") toast.error("This file is one work order's BOM. Import it on that work order, not as the product's standard BOM.");
       setF((x) => ({
         ...x,
-        components: p.lines.filter((l) => l.resolved).map((l) => ({ item: l.item._id, sku: l.item.sku, name: l.item.name, quantity: String(l.quantity), scrapPct: String(l.scrapPct || 0), isCritical: Boolean(l.isCritical) })),
+        components: p.lines.filter((l) => l.resolved).map((l) => ({ item: l.item._id, sku: l.item.sku, name: l.item.name, quantity: String(l.quantity), scrapPct: String(l.scrapPct || 0), isCritical: Boolean(l.isCritical), rate: l.rate != null ? String(l.rate) : "" })),
         operations: p.routing?.length ? p.routing : x.operations,
       }));
       const bad = p.lines.filter((l) => !l.resolved);
@@ -81,7 +87,7 @@ export default function BomEditor() {
       const body = {
         item: product?._id, code: f.code || undefined, quantity: Number(f.quantity) || 1, notes: f.notes,
         copyFrom: !id && copyFrom && !f.components.length ? copyFrom : undefined,
-        components: f.components.map((c) => ({ item: c.item, quantity: Number(c.quantity), scrapPct: Number(c.scrapPct || 0), isCritical: c.isCritical })),
+        components: f.components.map((c) => ({ item: c.item, quantity: Number(c.quantity), scrapPct: Number(c.scrapPct || 0), isCritical: c.isCritical, rate: c.rate === "" || c.rate == null ? undefined : Number(c.rate) })),
         operations: f.operations.map((o) => ({ ...o, seq: Number(o.seq), setupMinutes: Number(o.setupMinutes || 0), runMinutesPerUnit: Number(o.runMinutesPerUnit || 0), costPerHour: Number(o.costPerHour || 0) })),
       };
       /* silent: the refusal is shown once, below, not twice (here and by the API client). */
@@ -154,21 +160,31 @@ export default function BomEditor() {
       </Panel>
       <Panel title={`Components (${f.components.length})`} padded={false}>
         <div className="cr-row" style={{ padding: "8px 16px" }}>
-          <div style={{ flex: 1 }}><ItemSearch onPick={(it) => !f.components.some((c) => c.item === it._id) && setF({ ...f, components: [...f.components, { item: it._id, sku: it.sku, name: it.name, quantity: "1", scrapPct: "0", isCritical: false }] })} /></div>
+          <div style={{ flex: 1 }}><ItemSearch onPick={(it) => !f.components.some((c) => c.item === it._id) && setF({ ...f, components: [...f.components, { item: it._id, sku: it.sku, name: it.name, quantity: "1", scrapPct: "0", isCritical: false, rate: "" }] })} /></div>
           <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/template${product?._id ? `?product=${product._id}` : ""}`, "BOM-format.xlsx").catch((e) => toast.error(e.message))}>Download format</button>
           <label className="btn btn--ghost btn--sm" style={{ cursor: "pointer" }}><Upload size={13} /> Read from Excel
             <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) fromExcel(x); }} /></label>
         </div>
         <table className="grid-table">
-          <thead><tr><th>Item</th><th className="right">Qty per unit</th><th className="right">Scrap %</th><th>Critical</th><th /></tr></thead>
+          <thead><tr><th>Item</th><th className="right">Qty per unit</th><th className="right">Scrap %</th><th className="right" title="The BOM's own price, ₹ per the item's unit. Empty: the item's rate is used.">Rate (₹)</th><th className="right">Amount (₹)</th><th>Critical</th><th /></tr></thead>
           <tbody>{f.components.map((c, i) => (
             <tr key={c.item}>
               <td><ItemCell name={c.name} sku={c.sku} /></td>
               <td className="right"><input className="input num-input" style={{ width: 100 }} inputMode="decimal" value={c.quantity} onChange={(e) => setRow(i, "quantity", e.target.value)} /></td>
               <td className="right"><input className="input num-input" style={{ width: 70 }} inputMode="decimal" value={c.scrapPct} onChange={(e) => setRow(i, "scrapPct", e.target.value)} /></td>
+              <td className="right"><input className="input num-input" style={{ width: 100 }} inputMode="decimal" aria-label={`Rate of ${c.sku}`} placeholder="item's" value={c.rate ?? ""} onChange={(e) => setRow(i, "rate", e.target.value)} /></td>
+              <td className="right num">{lineAmount(c) == null ? "—" : money(lineAmount(c))}</td>
               <td><input type="checkbox" checked={c.isCritical} onChange={(e) => setRow(i, "isCritical", e.target.checked)} /></td>
               <td><button className="btn btn--ghost btn--sm" aria-label={`Remove ${c.sku}`} onClick={() => setF({ ...f, components: f.components.filter((_, j) => j !== i) })}><Trash2 size={13} /></button></td>
             </tr>))}</tbody>
+          {f.components.length > 0 && (
+            <tfoot><tr>
+              <td colSpan={4} className="right muted cr-small">
+                At the rates above{priced < f.components.length ? ` (${f.components.length - priced} line${f.components.length - priced === 1 ? " without a rate takes" : "s without a rate take"} the item's rate on the BOM page)` : ""}
+              </td>
+              <td className="right num"><strong>{money(bomTotal)}</strong></td><td colSpan={2} />
+            </tr></tfoot>
+          )}
         </table>
       </Panel>
       <Panel title="Routing (operations)" padded={false}>
