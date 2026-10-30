@@ -3917,3 +3917,57 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 1. Open **Item Master › No group**. It now lists the 857 items.
 2. **Fastest:** import the item master workbook again (Store › Import / export › Items). Every existing item that has no group is put in the sheet's Material Group, and nothing else changes. Or use **Set group**: for example, "With no group", containing "MCCB", put in PNL; then the next word.
 3. Whatever is left in No group can be filed with Set group, without a filter, into one group.
+
+## 54. Price-list and TRF BOM import; BOM upload says why a row is not taken (requested)
+
+### What was asked
+- An item import master for the 34 items on the price list of 29-10-2026, plus every item in the 10 TRF BOMs, with the BOMs ready to upload.
+- The BOM prices carried into the Item Master.
+- The 200 kVA BOM upload said "81 rows matched; 5 not found on the Item master" (Cotton tape, Crepe tape 25 mm, Arcing horn, GI nut 1/2", GI washer 1/2").
+
+### Data delivered (no code)
+- **Import master:** 244 rows.
+  - 33 new price-list items (Panel parts).
+  - 168 new BOM items (Transformer).
+  - 43 items already on the master.
+- **Rates:**
+  - The Rate column becomes each item's standard cost.
+  - For BOM items, the rate is the BOM's most-used Production Std Cost.
+  - The only change the import makes to an existing item is that rate.
+- **BOMs:** the 10 BOMs are in the ERP's own format (one sheet "BOM": Item code, Item name, Qty per unit, UOM, Scrap %, Remarks, Rate, Amount).
+  - Every name is exactly as on the master, and every unit is the item's own unit.
+  - Each "Instructions" sheet holds the material total. That total reconciles with the source sheet, except where GRAMS was read as kg (315, 500 and 630 kVA).
+
+### Why the 5 rows were not taken
+- **Same name in several units.** The live master was first loaded from the Raw Material Stock Register. The register lists some items under one name in several units, and each became an item:
+  - Cotton tape: T-0106 ROLL, TN-0016 KG, TN-0017 BUNDLE.
+  - Crepe tape 25 mm: T-0107 ROLL, TN-0018 BUNDLE.
+  - GI nut 1/2": T-0054 KG, TN-0005 NOS.
+  - GI washer 1/2": T-0064 KG, TN-0007 NOS.
+
+  The BOM upload matches by name. With several items of that name it rightly does not guess (AMBIGUOUS).
+- **Unit.** Arcing horn is TN-0028 in NOS on the live master; the BOM line said SET (UOM_NO_CONVERSION).
+- **Misleading message.** The editor reported all of these as "not found on the Item master".
+- **Reproduced:** scratch database loaded register → round 52 → round 54, with the register Refs as item codes. The 200 kVA file gave exactly 81 taken and the same 5 rows.
+
+### Fix
+- **Data:**
+  - Those 5 BOM lines now carry the live item code (T-0106, T-0107, T-0054, T-0064, TN-0028).
+  - The Arcing horn line has no unit, so it takes TN-0028's own unit.
+  - An upload matches a code before a name, and falls back to the name when the code is not on the master. The files therefore work on any master.
+- **Code (message only; matching is unchanged):**
+  - `backend/src/services/bomEngineering.js`: new `whyUnmatched(line)`. `previewUpload` returns `problems` for each row that is not taken: the items that share the name, with code and unit; the two units that do not convert; no quantity; or not on the master.
+  - `frontend/src/pages/production/BomEditor.jsx` and `frontend/src/components/WorkOrderBomPanel.jsx`: the toast says "N not taken (reason)" instead of "not found on the Item master".
+  - `backend/test/production/bomUpload.test.js`: 4 tests.
+
+### Not changed (needs approval)
+- **Unit tie-break.** The BOM upload could pick, among items with the same name, the one in the file's unit. The item import already does this. It would change which item a BOM consumes, so it is proposed, not made.
+
+### Verification
+- **Scratch database, live history** (register with T/TN codes → round 52 → round 54):
+  - All 10 BOMs are taken in full (5 lines by code each, the rest by exact name) and saved as drafts.
+  - All 235 rates land on the right items (T-0054 KG ₹110; TN-0005 NOS untouched).
+  - ERP material cost for each BOM equals the file's "At Item Master rates" figure, with no component unpriced.
+- **Scratch database, round 52 only:** all 10 BOMs are taken in full by name (the codes fall back).
+- **Backend tests:** production, masters and order costing, 53/53. **Frontend production build:** succeeds.
+- **Local ERP database:** read-only use; unchanged.

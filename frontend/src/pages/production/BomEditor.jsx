@@ -69,7 +69,7 @@ export default function BomEditor() {
         operations: p.routing?.length ? p.routing : x.operations,
       }));
       const bad = p.lines.filter((l) => !l.resolved);
-      toast[bad.length ? "error" : "success"](bad.length ? `${p.lines.length - bad.length} rows matched; ${bad.length} not found on the Item master (${bad.slice(0, 5).map((l) => `row ${l.row} ${l.rawSku || l.rawName}${l.problems?.length ? ` (${l.problems.join(", ")})` : ""}`).join("; ")}) — fix the file or add them by hand.` : `${p.lines.length} components${p.routing?.length ? ` and ${p.routing.length} operations` : ""} read from the workbook`);
+      toast[bad.length ? "error" : "success"](bad.length ? `${p.lines.length - bad.length} rows matched; ${bad.length} not taken (${bad.slice(0, 5).map((l) => `row ${l.row} ${l.rawSku || l.rawName}${l.problems?.length ? ` (${l.problems.join(", ")})` : ""}`).join("; ")}) — fix the file or add them by hand.` : `${p.lines.length} components${p.routing?.length ? ` and ${p.routing.length} operations` : ""} read from the workbook`);
     } catch (e) { toast.error(e.message); }
     finally { setBusy(false); }
   };

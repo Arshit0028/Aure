@@ -205,6 +205,23 @@ export async function updateBom({ id, body = {}, actor }) {
   return bom.toObject();
 }
 
+/**
+ * Why a row of an uploaded BOM was not taken, in words a store person can act on.
+ * The screens used to say "not found on the Item master" for every one of them,
+ * which hid the two common causes: several items with the same name (one per
+ * unit, as a stock register often has), and a unit that does not convert.
+ */
+export function whyUnmatched(l) {
+  if (l.resolved) return null;
+  if (l.match === 'AMBIGUOUS') {
+    const list = (l.candidates || []).map((c) => `${c.sku} (${c.uom || 'no unit'})`).join(', ');
+    return `${(l.candidates || []).length > 1 ? `${l.candidates.length} items` : 'several items'} have this name${list ? `: ${list}` : ''} — put the item code in the file`;
+  }
+  if (l.match === 'UOM_NO_CONVERSION') return `the file says ${l.rawUom || 'no unit'}, ${l.item?.sku || 'the item'} is in ${l.item?.uom || 'another unit'} — correct the unit or leave it empty`;
+  if (l.match === 'INVALID_QTY') return 'no quantity';
+  return 'not on the Item master';
+}
+
 /** Reads an Excel BOM through the existing matcher (bomIngest) — nothing is saved. */
 export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
   const { parseTemplate, resolveTemplate } = await import('./bomExcel.js');
@@ -228,6 +245,7 @@ export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
       row: l.row, rawSku: l.rawSku, rawName: l.rawName, match: l.match, resolved: l.resolved,
       item: l.item ? { _id: l.item._id, sku: l.item.sku, name: l.item.name, uom: l.item.uom } : null,
       quantity: l.quantity, scrapPct: l.scrapPct || 0, requiredQty: l.requiredQty,
+      problems: l.resolved ? [] : [whyUnmatched(l)],
     })),
   };
 }
