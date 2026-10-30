@@ -445,13 +445,13 @@ export const RESOURCES = {
     /*
      * Materials and stock items — the complement of the Product Master.
      *
-     * One collection, two screens. A storekeeper maintaining reorder levels on
+     * One collection, two masters. A storekeeper maintaining reorder levels on
      * copper strip and a sales engineer writing a transformer specification are
-     * doing unrelated work on unrelated rows, and showing each of them the
-     * other's list was the whole complaint.
+     * doing unrelated work on unrelated rows. /masters/materials is the Item
+     * Master only, enforced by the server: products never appear in this list,
+     * cannot be opened or edited from it, and a row added here is a material.
      */
-    defaultQuery: { isProduct: false },
-    url: "/masters/items",
+    url: "/masters/materials",
     module: "inventory",
     /* Raw-material group tabs (Transformer, Assets …) with item counts. */
     groupTabs: true,

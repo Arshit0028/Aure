@@ -607,23 +607,43 @@ const PARTIAL_MIN = 6;
  * ready to create". On an opening-stock import it means "this row names
  * something that does not exist", which is a problem to show, never to guess at.
  */
-export async function matchRows(parsed, { codeOnly = false } = {}) {
+export async function matchRows(parsed, { codeOnly = false, master = null } = {}) {
   const items = await Item.find({ isActive: true })
     .select("sku name type uom category subCategory reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost sellingPrice specifications specSheet tax isProduct isSaleable isManufactured productStatus")
     .populate("uom", "code")
     .lean();
+  return matchAgainst(parsed, items, { codeOnly, master });
+}
+
+/**
+ * The matching itself, on rows already read — pure, so it can be tested.
+ *
+ * `master` is the catalogue the import belongs to: "materials" (Item Master),
+ * "products" (Product Master), or null for both (opening stock — a finished
+ * transformer holds stock as much as copper strip does). A row that names a
+ * row of the other master is OTHER_MASTER: never matched, never created as a
+ * second record of the same thing. Codes are looked up across both, because a
+ * code identifies one row in the whole collection.
+ */
+export function matchAgainst(parsed, items, { codeOnly = false, master = null } = {}) {
+  const inMaster = (i) => !master || (master === "products") === (i.isProduct === true);
+  const mine = items.filter(inMaster);
+  const theirs = master ? items.filter((i) => !inMaster(i)) : [];
 
   const bySku = new Map(items.map((i) => [key(i.sku), i]));
   const byName = new Map();
-  for (const i of items) byName.set(nameKey(i.name), [...(byName.get(nameKey(i.name)) || []), i]);
+  for (const i of mine) byName.set(nameKey(i.name), [...(byName.get(nameKey(i.name)) || []), i]);
+  const theirNames = new Map(theirs.map((i) => [nameKey(i.name), i]));
   const brief = (list) => list.slice(0, 5).map((i) => ({ _id: i._id, sku: i.sku, name: i.name, uom: i.uom?.code }));
+  const elsewhere = (r, i, via) => ({ ...r, item: null, match: "OTHER_MASTER", via, candidates: brief([i]) });
 
   return parsed.map((r) => {
     if (r.sku) {
-      const exact = items.find((i) => i.sku === r.sku.toUpperCase());
-      if (exact) return { ...r, item: exact, match: "EXACT_SKU" };
-      const normalised = bySku.get(key(r.sku));
-      if (normalised) return { ...r, item: normalised, match: "NORMALISED" };
+      const exact = items.find((i) => i.sku === r.sku.toUpperCase()) || bySku.get(key(r.sku));
+      if (exact) {
+        if (!inMaster(exact)) return elsewhere(r, exact, "code");
+        return { ...r, item: exact, match: exact.sku === r.sku.toUpperCase() ? "EXACT_SKU" : "NORMALISED" };
+      }
       /* A product's code is its identity: another item of the same name is not it. */
       if (codeOnly) return { ...r, item: null, match: "UNMATCHED" };
     }
@@ -635,14 +655,16 @@ export async function matchRows(parsed, { codeOnly = false } = {}) {
         if (byUnit.length === 1) return { ...r, item: byUnit[0], match: "EXACT_NAME" };
         return { ...r, item: null, match: "AMBIGUOUS", candidates: brief(same) };
       }
+      const other = theirNames.get(nameKey(r.name));
+      if (other) return elsewhere(r, other, "name");
       /* A row that names its own code is a new item, not a near-miss of another
          one: "MSP" is inside "MS pipe 50mm". */
       if (r.sku) return { ...r, item: null, match: "UNMATCHED" };
-      const mine = nameKey(r.name);
-      const partial = items.filter((i) => {
-        const theirs = nameKey(i.name);
-        if (Math.min(theirs.length, mine.length) < PARTIAL_MIN) return false;
-        return theirs.includes(mine) || mine.includes(theirs);
+      const own = nameKey(r.name);
+      const partial = mine.filter((i) => {
+        const their = nameKey(i.name);
+        if (Math.min(their.length, own.length) < PARTIAL_MIN) return false;
+        return their.includes(own) || own.includes(their);
       });
       if (partial.length) {
         return { ...r, item: null, match: partial.length === 1 ? "PARTIAL_NAME" : "AMBIGUOUS", candidates: brief(partial) };
@@ -665,6 +687,7 @@ function problemList() {
 
 const REASONS = {
   NO_ID: "No item code or description",
+  OTHER_MASTER: "Belongs to the other master (Item Master / Product Master) — not changed by this import",
   NOTE: "Notes in the register (struck lines), not items",
   UNIT_UNCERTAIN: "Unit marked uncertain (e.g. \"Nos?\") — choose it above",
   UNIT_UNKNOWN: "Unit not on the unit master — choose it above, or add it",
@@ -764,7 +787,7 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
     r.specSheet = asProducts ? specSheetOf(raw, parsedSheet.headers) : [];
     return r;
   });
-  const matched = await matchRows(rows, { codeOnly: asProducts });
+  const matched = await matchRows(rows, { codeOnly: asProducts, master: asProducts ? "products" : "materials" });
 
   /* New items with no code take the next code in a material group's series —
      chosen per value of the sheet's group column, or of its store column. */
@@ -789,9 +812,22 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
       );
     }
     /* A person can say "this is a different item" — then it is created, never matched by guess. */
-    const confirmedNew = map.asNew.has(r.row) && ["AMBIGUOUS", "PARTIAL_NAME"].includes(r.match);
+    /* Only by name: a code that is already the other master's is that row, not a new one. */
+    const otherByName = r.match === "OTHER_MASTER" && r.via === "name";
+    const confirmedNew = map.asNew.has(r.row) && (["AMBIGUOUS", "PARTIAL_NAME"].includes(r.match) || otherByName);
+    const here = asProducts ? "Product Master" : "Item Master";
+    const there = asProducts ? "Item Master" : "Product Master";
     if (confirmedNew) {
-      warnings.push(`Created as a new item — the master has a similar one: ${r.candidates.slice(0, 2).map((c) => `${c.sku} "${c.name}"`).join(", ")}`);
+      warnings.push(otherByName
+        ? `Created in the ${here} — the ${there} has ${r.candidates[0].sku} with the same name; they stay two separate records`
+        : `Created as a new item — the master has a similar one: ${r.candidates.slice(0, 2).map((c) => `${c.sku} "${c.name}"`).join(", ")}`);
+    } else if (r.match === "OTHER_MASTER") {
+      const c = r.candidates[0];
+      p.add("OTHER_MASTER", r.via === "code"
+        ? (asProducts
+          ? `${c.sku} is a raw material in the Item Master — move it with "Add from Item Master" on the Product Master, or give the product its own code`
+          : `${c.sku} is a product in the Product Master — this import only changes the Item Master; edit or import products from the Product Master`)
+        : `The ${there} already has ${c.sku} "${c.name}" — this import does not touch the ${there}. If this is a different ${asProducts ? "product" : "material"}, create it as a new one`);
     } else if (r.match === "AMBIGUOUS") {
       p.add("AMBIGUOUS", `Several items on the master are called this (${r.candidates.map((c) => `${c.sku} ${c.uom || ""}`.trim()).join(", ")}) — put the item code in the sheet, or create it as a new item`);
     } else if (r.match === "PARTIAL_NAME") {
@@ -799,7 +835,7 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
       p.add("CLOSE", `Close to ${c.sku} "${c.name}" on the master — if it is the same item put ${c.sku} in the sheet; if not, create it as a new item`);
     }
 
-    const willCreate = !r.item && (confirmedNew || !["AMBIGUOUS", "PARTIAL_NAME"].includes(r.match));
+    const willCreate = !r.item && (confirmedNew || !["AMBIGUOUS", "PARTIAL_NAME", "OTHER_MASTER"].includes(r.match));
     let codeFrom = null;
     if (willCreate) {
       if (!r.sku && asProducts) {
@@ -868,18 +904,12 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
       : [];
     /* What the sheet says about sales, production and status — applied when the cell says something. */
     const manufactured = r.manufactured ?? (readType(r.type, defaultType) === "FG");
+    /* Only products reach here: a raw material named by code is OTHER_MASTER above, never moved by an import. */
     if (asProducts && r.item) {
-      if (!r.item.isProduct) {
-        /* An item found by its code but not yet on the Product Master joins it ready to use,
-           as a product created by the import would be. Before, it joined with sales and
-           production off and in draft, and each had to be switched on by hand. */
-        Object.assign(fields, { isProduct: true, isSaleable: r.saleable ?? true, isManufactured: manufactured, productStatus: readStatus(r.status, status), isActive: true });
-      } else {
-        if (r.saleable != null) fields.isSaleable = r.saleable;
-        if (r.manufactured != null) fields.isManufactured = r.manufactured;
-        if (readStatus(r.status, null)) fields.productStatus = readStatus(r.status, null);
-      }
-      for (const k of ["isProduct", "isSaleable", "isManufactured", "productStatus", "isActive"]) {
+      if (r.saleable != null) fields.isSaleable = r.saleable;
+      if (r.manufactured != null) fields.isManufactured = r.manufactured;
+      if (readStatus(r.status, null)) fields.productStatus = readStatus(r.status, null);
+      for (const k of ["isSaleable", "isManufactured", "productStatus"]) {
         if (k in fields && String(r.item[k] ?? "") !== String(fields[k]) && !changes.includes(k)) changes.push(k);
       }
     }
@@ -889,6 +919,8 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
       sku: r.sku || r.item?.sku || "",
       name: r.name || r.item?.name || "",
       match: r.match,
+      /* OTHER_MASTER: "code" (that row itself) or "name" (a different row may be meant). */
+      via: r.via || null,
       candidates: r.candidates,
       action: p.list.length ? "SKIP" : willCreate ? "CREATE" : changes.length ? "UPDATE" : "KEEP",
       reason: p.codes[0] || null,

@@ -235,12 +235,20 @@ export default function ProductMaster() {
     );
     if (!sku?.trim()) return;
     try {
-      const { data } = await api.get("/masters/items", { params: { search: sku.trim(), limit: 5 } });
-      const match = (data?.data || []).find(
-        (i) => i.sku?.toUpperCase() === sku.trim().toUpperCase(),
-      );
+      /* Exact code, Item Master only. (It used to send `search`, which the list
+         ignores, and so only ever looked at the five newest items.) */
+      const code = sku.trim().toUpperCase();
+      const [{ data }, { data: already }] = await Promise.all([
+        api.get("/masters/materials", { params: { sku: code, limit: 1 } }),
+        api.get("/masters/product-master", { params: { sku: code, limit: 1 } }),
+      ]);
+      if ((already?.data || []).length) {
+        toast.error(`${code} is already in the Product Master.`);
+        return;
+      }
+      const match = (data?.data || [])[0];
       if (!match) {
-        toast.error(`No item with the code ${sku.trim()}. Check the Item Master.`);
+        toast.error(`No item with the code ${code} in the Item Master.`);
         return;
       }
       await post(`/masters/items/${match._id}/catalogue`, { isProduct: true });
@@ -341,7 +349,7 @@ export default function ProductMaster() {
     if (!mayEdit) return;
     setSaving(`${item._id}:${field}`);
     try {
-      await patch(`/masters/items/${item._id}`, { [field]: !item[field] });
+      await patch(`/masters/product-master/${item._id}`, { [field]: !item[field] });
       refresh();
     } catch (err) {
       toast.error(err.message || "Could not update that product");
@@ -654,6 +662,8 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
   const [file, setFile] = useState(initialFile);
   const [status, setStatus] = useState("ACTIVE");
   const [ready, setReady] = useState(true);
+  /* Codes the list shares with raw materials in the Item Master move only when ticked. */
+  const [move, setMove] = useState(false);
   const [preview, setPreview] = useState(initialPreview);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -665,10 +675,11 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
       if (file) form.append("file", file);
       form.append("status", status);
       form.append("ready", String(ready));
+      form.append("move", String(move));
       const res = await api.post(`/product-catalog/import${apply ? "?apply=1" : ""}`, form, { headers: { "Content-Type": "multipart/form-data" } });
       const out = res.data?.data ?? res.data;
       if (apply) {
-        toast.success(`${out.created} products created${out.updated ? `, ${out.updated} updated` : ""}${out.failed?.length ? `, ${out.failed.length} failed` : ""}`);
+        toast.success(`${out.created} products created${out.updated ? `, ${out.updated} updated` : ""}${out.skippedInItemMaster ? `, ${out.skippedInItemMaster} left in the Item Master` : ""}${out.failed?.length ? `, ${out.failed.length} failed` : ""}`);
         if (out.failed?.length) setPreview(out); else onDone();
       } else setPreview(out);
     } catch (err) {
@@ -709,6 +720,17 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
                 </span>
               </label>
             )}
+            {preview.notProduct > 0 && (
+              <label className="pm-ready">
+                <input type="checkbox" checked={move} onChange={(e) => setMove(e.target.checked)} />
+                <span>
+                  <strong>{preview.notProduct}</strong> code{preview.notProduct === 1 ? " on the list is" : "s on the list are"} raw material{preview.notProduct === 1 ? "" : "s"} in
+                  the Item Master ({(preview.inItemMaster || []).slice(0, 6).join(", ")}{preview.notProduct > 6 ? ", …" : ""}).
+                  Move {preview.notProduct === 1 ? "it" : "them"} into the Product Master — stock and history stay with {preview.notProduct === 1 ? "it" : "them"}.
+                  Left unticked, {preview.notProduct === 1 ? "it stays" : "they stay"} in the Item Master and {preview.notProduct === 1 ? "is" : "are"} skipped.
+                </span>
+              </label>
+            )}
             <table className="grid-table pm-preview">
               <thead><tr><th>Group</th><th>Product</th><th className="right">In list</th><th className="right">New</th></tr></thead>
               <tbody>
@@ -717,7 +739,7 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
             </table>
             <p className="muted">
               {preview.total} products · <strong>{preview.toCreate} new</strong> · unit {preview.unit} · GST {preview.gst ?? "—"}%
-              {preview.notProduct ? ` · ${preview.notProduct} existing code(s) will be added to the Product Master` : ""}
+              {preview.notProduct ? ` · ${preview.notProduct} code(s) in the Item Master ${move ? "will move to the Product Master" : "skipped"}` : ""}
             </p>
 
             {preview.others?.length > 0 && (
@@ -730,11 +752,11 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
         )}
         <div className="pm-modal__actions">
           <button className="btn btn--ghost" onClick={() => send(false)} disabled={busy}>{busy && !preview ? "Reading…" : "Preview"}</button>
-          <button className="btn btn--primary" onClick={() => send(true)} disabled={busy || !preview || (!preview.toCreate && !preview.notProduct && !(ready && preview.notReady))}>
+          <button className="btn btn--primary" onClick={() => send(true)} disabled={busy || !preview || (!preview.toCreate && !(move && preview.notProduct) && !(ready && preview.notReady))}>
             {busy && preview
               ? "Working…"
               : preview
-                ? [preview.toCreate ? `Create ${preview.toCreate} products` : "", ready && preview.notReady ? `make ${preview.notReady} ready` : ""].filter(Boolean).join(" and ").replace(/^m/, "M") || "Nothing to do"
+                ? [preview.toCreate ? `Create ${preview.toCreate} products` : "", move && preview.notProduct ? `move ${preview.notProduct} from the Item Master` : "", ready && preview.notReady ? `make ${preview.notReady} ready` : ""].filter(Boolean).join(" and ").replace(/^[mM]/, (c) => c.toUpperCase()) || "Nothing to do"
                 : "Create"}
           </button>
         </div>

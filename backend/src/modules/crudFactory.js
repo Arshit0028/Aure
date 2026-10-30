@@ -90,25 +90,34 @@ export function crudRouter({
   softDelete = true,
   /** Fields this resource may legitimately set despite being on the protected list. */
   writableProtectedFields = [],
+  /**
+   * A fixed slice of the collection this resource is, enforced here rather than
+   * by the caller's query: `{ filter, onCreate, outside }`. Lists only return it,
+   * reads and writes outside it are "not found", and creates are put into it.
+   */
+  scope = null,
   extend
 }) {
   const router = Router();
   const type = entityType || model.modelName;
   const label = `crudRouter(${type})`;
+  const inScope = (id) => (scope ? model.findOne({ _id: id, ...scope.filter }) : model.findById(id));
+  const missing = () => notFound(scope?.outside || `${type} not found`);
 
   router.use(authenticate);
 
   router.get('/', guard(`${module}.read`, { label }), asyncHandler(async (req, res) => {
     const q = parseQuery(req, { searchable, allowed: filters });
+    if (scope) q.filter = { ...q.filter, ...scope.filter };
     const result = await paginate(model, q, populate);
     ok(res, result.data, result.meta);
   }));
 
   router.get('/:id', guard(`${module}.read`, { label }), asyncHandler(async (req, res) => {
-    let query = model.findById(req.params.id);
+    let query = inScope(req.params.id);
     for (const pop of [...populate, ...detailPopulate]) query = query.populate(pop);
     const doc = await query.lean();
-    if (!doc) throw notFound(`${type} not found`);
+    if (!doc) throw missing();
     ok(res, doc);
   }));
 
@@ -116,6 +125,7 @@ export function crudRouter({
     assertNoProtectedFields(req.body, { entityType: type, allow: writableProtectedFields });
 
     const payload = { ...req.body, createdBy: req.user._id };
+    if (scope?.onCreate) scope.onCreate(payload);
     if (numberField && !payload[numberField]) payload[numberField] = await nextNumber(type);
     if (beforeCreate) await beforeCreate(payload, req);
     const doc = await model.create(payload);
@@ -131,8 +141,8 @@ export function crudRouter({
   router.patch('/:id', guard(`${module}.update`, { label }), asyncHandler(async (req, res) => {
     assertNoProtectedFields(req.body, { entityType: type, allow: writableProtectedFields });
 
-    const existing = await model.findById(req.params.id);
-    if (!existing) throw notFound(`${type} not found`);
+    const existing = await inScope(req.params.id);
+    if (!existing) throw missing();
     const before = existing.toObject();
     if (beforeUpdate) await beforeUpdate(existing, req.body, req);
     Object.assign(existing, req.body, { updatedBy: req.user._id });
@@ -147,8 +157,8 @@ export function crudRouter({
   }));
 
   router.delete('/:id', guard(`${module}.delete`, { label }), asyncHandler(async (req, res) => {
-    const existing = await model.findById(req.params.id);
-    if (!existing) throw notFound(`${type} not found`);
+    const existing = await inScope(req.params.id);
+    if (!existing) throw missing();
     if (beforeDelete) await beforeDelete(existing, req);
     if (softDelete) {
       existing.isActive = false;

@@ -3771,3 +3771,105 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 - Every other document's layout when nothing is ticked for it (the default).
 - Issued quotations' archived copies.
 - Navigation structure, module permissions and the command palette.
+
+## 53. Item Master and Product Master kept apart by the server (requested)
+
+**What you saw:** Atlas shows raw materials and products together in the `items` collection.
+
+**What was actually wrong** (found while tracing every place the two meet):
+
+| Where | What could happen |
+|---|---|
+| Item Master screen | Hid products only because the screen asked for `isProduct=false`. The API itself returned both masters. |
+| Any edit | `PATCH /masters/items/:id` with `isProduct` silently moved a row between the masters, skipping the BOM and saleability checks. |
+| Item import | Matched rows by name or code across both masters, so a raw-material sheet could update a product. |
+| Product import (sheet) | A raw-material code on a product sheet quietly turned that material into a product. |
+| NEMR product list import | Any listed code that was a raw material was moved into the Product Master without being asked. |
+| "Add from Item Master" | Looked the code up with a parameter the list ignores. It only ever checked the five newest items, so it usually said "no item with that code". |
+| Products | There was no button to send a wrongly filed product back to the Item Master. |
+
+**Why one collection stays.** A BOM line, stock balance, ledger row, quotation line, work order and dispatch all point at one Item (38 links across 14 modules). A finished transformer is stocked and issued like any other row. You chose full separation in the app: no data moved, no migration.
+
+### What changed
+
+**Three item APIs** (`backend/src/modules/masters/routes.js`):
+
+| Route | What it covers |
+|---|---|
+| `/masters/materials` | Item Master only. |
+| `/masters/product-master` | Product Master only. |
+| `/masters/items` | Every stock item, for stock, issue, dispatch and quality screens. |
+
+- The two scoped routes are enforced on the server (`scope` in `crudFactory.js`):
+  - a list never returns the other master's rows, even if the caller asks for them;
+  - opening or editing the other master's row returns "not found";
+  - a new row lands in the master it was sent to, whatever the body says.
+- On all three routes, an ordinary edit cannot move a row between the masters (`keepCatalogue` in `services/catalogues.js`). The refusal names the right button.
+
+**Moving a row** is now two explicit, checked actions:
+- **"Add from Item Master"** on the Product Master:
+  - finds the exact code in the Item Master;
+  - says so if the code is already a product.
+- **"Move to Item Master"** on the product page (new). It is refused while the product has a BOM or is still saleable, and the reason is shown.
+
+**Imports** (`stockIngest.js` `matchAgainst`, `productCatalog.js`):
+- **Item import:**
+  - matches materials only;
+  - a product's code or name is held as "Belongs to the other master" and never updated or duplicated;
+  - a name-only clash can be confirmed as a different material ("They are different items — create them").
+- **Product sheet import:** a raw-material code is held, not converted.
+- **NEMR product list:**
+  - the preview lists the codes that sit in the Item Master;
+  - they move only when "Move them into the Product Master" is ticked;
+  - otherwise they are skipped and counted.
+- **Opening stock:** unchanged. Both masters hold stock.
+
+**Views in the database** (Atlas):
+- The API creates two read-only views on `items` when it starts:
+  - `item_master` (isProduct not true);
+  - `product_master` (isProduct true).
+- They store nothing, so nothing is moved or copied.
+- If the database user may not create them, the API logs a warning and runs as before.
+
+**Check command:** `npm run check:masters` (read-only).
+- Counts each master and lists names that appear in both, and raw materials marked saleable.
+- `-- --views` creates the views straight away.
+
+**Screens:**
+- The Item Master list and its item picker use `/materials`.
+- Product create, edit and toggles use `/product-master`.
+
+### Tested
+- **Unit** (`test/masters/catalogues.test.js`): 9/9. The full backend suite passes, 287/287.
+- **Live API** (`api53`): 25/25.
+  - The two masters add up exactly: 935 + 149 = 1,084.
+  - Asking the materials list for products returns none.
+  - Cross-master opens and edits are refused, and neither row moves.
+  - A product saved back unchanged still saves.
+  - A row created in the Item Master is a material even when the body says product; a product without a code is refused.
+  - Item import holds a product's code and name; a confirmed name clash is created as a new material; a product's code can never be created again as a material.
+  - Product import holds a material's code.
+  - The views exist and split the collection exactly.
+- **NEMR list on a throwaway database** (`nemr53`): 5/5.
+  - The listed code that is a material is skipped without the tick.
+  - It moves, as the same record, with the tick.
+  - Nothing is duplicated.
+- **Browser** (`ui53`): 11/11.
+  - The Item Master shows no product codes.
+  - "Add from Item Master" finds a code, and says when it is already a product.
+  - "Move to Item Master" works, and is refused with the reason for a saleable product.
+  - The import preview offers the move unticked.
+- **Frontend production build:** succeeds.
+
+**Local test data:** the test rows ("R53 separation check item", "R53 UI move test") were deleted. PT-3150-33KV-CU was briefly made a material for the preview test and put back.
+
+### Your steps after deploying
+1. Render: Manual Deploy. Vercel deploys on push.
+2. In Atlas, `item_master` and `product_master` appear beside `items` after the first start. Or run `npm run check:masters -- --views` on the Render shell.
+3. Run `npm run check:masters`. If it lists names in both masters or saleable raw materials, fix them with the two buttons above.
+
+### Not changed
+- **Your data:** no rows moved and no migration.
+- **Stock and documents:** stock, BOMs, quotations, work orders and every document keep pointing at the same records.
+- **Other screens:** stock, issue, dispatch and quality pickers still see both masters, because both hold stock.
+- **BOM editor product list:** it still also lists Item Master rows of type FG or with a BOM, so existing BOMs are not hidden.

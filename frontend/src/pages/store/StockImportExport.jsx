@@ -218,7 +218,8 @@ function StockImportExportScreen() {
         : show === "check" ? r.warnings?.length
           : true);
   /* Rows held only because they resemble an item already on the master, by reason. */
-  const similarRows = (code) => (preview?.rows || []).filter((r) => r.action === "SKIP" && r.reason === code && r.problems.length === 1).map((r) => r.row);
+  /* Rows held only because a similar row exists — on this master, or by name on the other one. */
+  const similarRows = (code) => (preview?.rows || []).filter((r) => r.action === "SKIP" && r.reason === code && r.problems.length === 1 && (code !== "OTHER_MASTER" || r.via === "name")).map((r) => r.row);
 
   return (
     <>
@@ -385,7 +386,7 @@ function StockImportExportScreen() {
                   {preview.reasons.map((x) => (
                     <li key={x.code}>
                       <span className="import-reasons__count">{x.count}</span> {x.label}
-                      {mode === "items" && ["CLOSE", "AMBIGUOUS"].includes(x.code) && similarRows(x.code).length > 0 && (
+                      {mode === "items" && ["CLOSE", "AMBIGUOUS", "OTHER_MASTER"].includes(x.code) && similarRows(x.code).length > 0 && (
                         <button className="btn btn--ghost btn--sm" disabled={busy} onClick={() => createAsNew(similarRows(x.code))}>
                           They are different items — create {similarRows(x.code).length === 1 ? "it" : "them"}
                         </button>
