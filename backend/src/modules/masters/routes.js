@@ -9,6 +9,7 @@ import { badRequest } from '../../utils/errors.js';
 import costing from '../../services/costing.js';
 import pm from '../../services/productMaster.js';
 import { availableQty } from '../../services/stockService.js';
+import { MATERIALS, PRODUCTS, keepCatalogue } from '../../services/catalogues.js';
 
 const router = Router();
 
@@ -126,10 +127,25 @@ router.use('/material-groups', crudRouter({
   searchable: ['code', 'name'], filters: ['isActive'],
 }));
 
-router.use('/items', crudRouter({
+/*
+ * One Item resource, mounted three ways:
+ *
+ *   /items           every stock item, both masters — for stock, issue, dispatch and
+ *                    quality screens, where a finished transformer and copper strip
+ *                    are both things on the shelf
+ *   /materials       the Item Master only (raw materials, consumables, spares)
+ *   /product-master  the Product Master only
+ *
+ * The two scoped mounts are enforced here: their lists never return the other
+ * master's rows, a read or edit of one is "not found", and a create lands in the
+ * master it was sent to whatever the body says. On every mount, an ordinary edit
+ * cannot move a row between the masters — that is /items/:id/catalogue below.
+ */
+const itemResource = ({ scope = null, withExtras = false } = {}) => crudRouter({
   model: Item, module: 'inventory', entityType: 'Item',
+  scope,
   searchable: ['sku', 'name', 'category'],
-  filters: ['type', 'category', 'isActive', 'isProduct', 'isSaleable', 'isManufactured', 'productStatus', 'materialGroup'],
+  filters: ['sku', 'type', 'category', 'isActive', 'isProduct', 'isSaleable', 'isManufactured', 'productStatus', 'materialGroup'],
   /*
    * No code typed and a material group chosen → the next code in that group's
    * series (RM-TRF-0550 after RM-TRF-0549). A typed code is kept as it is.
@@ -145,6 +161,7 @@ router.use('/items', crudRouter({
     }
   },
   beforeUpdate: async (doc, body) => {
+    keepCatalogue(doc, body);
     if (body.materialGroup === '') body.materialGroup = null;
     for (const k of ['tax', 'preferredSupplier']) if (body[k] === '') body[k] = null;
     if (body.uom === '') delete body.uom; // the unit is required; a blank select leaves it unchanged
@@ -173,7 +190,7 @@ router.use('/items', crudRouter({
     { path: 'datasheets', select: 'filename url mimeType size' },
     { path: 'drawings', select: 'filename url mimeType size' }
   ],
-  extend: (r) => {
+  extend: withExtras ? (r) => {
     r.get('/:id/availability', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) =>
       ok(res, await availableQty(req.params.id, req.query.warehouse))));
 
@@ -186,7 +203,15 @@ router.use('/items', crudRouter({
      */
     r.get('/:id/production-readiness', authenticate, requirePermission('sales.read', 'production.read'), asyncHandler(async (req, res) =>
       ok(res, await pm.canRaiseWorkOrder(req.params.id))));
-  }
+  } : undefined,
+});
+
+router.use('/items', itemResource({ withExtras: true }));
+router.use('/materials', itemResource({
+  scope: { filter: MATERIALS, onCreate: (p) => { p.isProduct = false; }, outside: 'Not in the Item Master — products are on the Product Master.' },
+}));
+router.use('/product-master', itemResource({
+  scope: { filter: PRODUCTS, onCreate: (p) => { p.isProduct = true; }, outside: 'Not in the Product Master — raw materials are on the Item Master.' },
 }));
 
 /**

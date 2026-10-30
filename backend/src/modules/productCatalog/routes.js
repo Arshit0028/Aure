@@ -64,7 +64,9 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
     const status = String(req.query.status || req.body?.status || 'ACTIVE').toUpperCase() === 'DRAFT' ? 'DRAFT' : 'ACTIVE';
     /* Listed products already on the master are made ready for sales and production too, unless switched off. */
     const ready = String(req.query.ready ?? req.body?.ready ?? 'true') !== 'false';
-    res.json(envelope({ source: req.file ? req.file.originalname : 'NEMR product list (bundled)', ...(await importCatalog({ data, apply, status, ready, actor: req.user })) }));
+    /* Codes already in the Item Master move only when the person ticks it. */
+    const move = String(req.query.move ?? req.body?.move ?? 'false') === 'true';
+    res.json(envelope({ source: req.file ? req.file.originalname : 'NEMR product list (bundled)', ...(await importCatalog({ data, apply, status, ready, move, actor: req.user })) }));
   }));
 
   /* Bulk status: { ids: [...], status: 'ACTIVE' | 'DRAFT' | 'DISCONTINUED' | 'OBSOLETE' } */

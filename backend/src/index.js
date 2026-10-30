@@ -25,6 +25,11 @@ async function start() {
     .then((m) => m.ensureTemplateIndexes())
     .then((r) => { if (r.dropped) logger.info({ dropped: r.dropped }, "terms templates: unique index moved to (code, version)"); })
     .catch((err) => logger.warn({ err }, "terms templates: index check skipped"));
+  /* Read-only views item_master / product_master on `items`, so the database shows the two masters apart. */
+  await import("./services/catalogues.js")
+    .then((m) => m.ensureCatalogueViews(mongoose.connection.db, { warn: (msg) => logger.warn(msg) }))
+    .then((done) => { if (done.length) logger.info({ views: done }, "master views ready"); })
+    .catch((err) => logger.warn({ err }, "master views: check skipped"));
   const txn = await supportsTransactions();
   if (!txn) {
     logger.warn(

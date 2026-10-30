@@ -12,6 +12,7 @@ import {
   Plus,
   Trash2,
   Download,
+  ArrowDownToLine,
 } from "lucide-react";
 import { get, post } from "../../api/client.js";
 import PriceSummary from "../../components/PriceSummary.jsx";
@@ -55,8 +56,10 @@ export default function ProductDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { can } = useAuth();
+  const toast = useToast();
   const [tab, setTab] = useState("overview");
   const [editing, setEditing] = useState(false);
+  const [moving, setMoving] = useState(false);
 
   const { data, loading, reload: refresh } = useResource(`/masters/products/${id}`);
   const product = data?.product;
@@ -69,6 +72,22 @@ export default function ProductDetail() {
       </div>
     );
   }
+
+  /* A row filed in the wrong master goes back to the Item Master here. The server
+     refuses while it has a BOM or is still saleable — it says which. */
+  const moveToItemMaster = async () => {
+    if (!window.confirm(`Move ${product.sku} to the Item Master?\n\nIt keeps its code, stock and history; it simply stops being a product. Refused while it has a BOM or Sales can still quote it.`)) return;
+    setMoving(true);
+    try {
+      await post(`/masters/items/${product._id}/catalogue`, { isProduct: false }, { silent: true });
+      toast.success(`${product.sku} moved to the Item Master`);
+      navigate("/masters/products");
+    } catch (err) {
+      toast.error(err.message || "Could not move it");
+    } finally {
+      setMoving(false);
+    }
+  };
 
   if (!product) {
     return (
@@ -91,6 +110,11 @@ export default function ProductDetail() {
             <button className="btn btn--ghost" onClick={() => navigate("/masters/products")}>
               <ArrowLeft size={14} /> Back
             </button>
+            {can("inventory.update") && (
+              <button className="btn btn--ghost" onClick={moveToItemMaster} disabled={moving} title="For a row filed in the wrong master">
+                <ArrowDownToLine size={14} /> {moving ? "Moving…" : "Move to Item Master"}
+              </button>
+            )}
             {can("inventory.update") && (
               <button className="btn btn--primary" onClick={() => setEditing(true)}>
                 <Pencil size={14} /> Edit product

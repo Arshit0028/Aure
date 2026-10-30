@@ -118,15 +118,14 @@ export default function ProductForm({ product, onClose, onSaved }) {
         sellingPrice: form.sellingPrice === "" ? undefined : Number(form.sellingPrice),
         specSheet: form.specSheet.filter((s) => s.label?.trim()),
         tax: form.tax || undefined,
-        /* Created from the Product Master, so it belongs to the Product
-           Master. The Item Master's own Add form does not set this, which is
-           what keeps copper strip off this screen. */
-        isProduct: true,
       };
       delete payload._id;
+      /* /masters/product-master is the Product Master only: the server puts a new
+         row there and will not open or edit a raw material through it. */
+      delete payload.isProduct;
 
-      if (isEdit) await patch(`/masters/items/${product._id}`, payload);
-      else await post("/masters/items", payload);
+      if (isEdit) await patch(`/masters/product-master/${product._id}`, payload);
+      else await post("/masters/product-master", payload);
 
       toast.success(isEdit ? "Product updated" : `${payload.sku} added to the Product Master`);
       onSaved?.();

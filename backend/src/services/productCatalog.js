@@ -366,7 +366,12 @@ const isReady = (i, status) => i.isProduct && i.isSaleable && i.isManufactured &
 /* A product someone has retired is left as it is. */
 const RETIRED = ['DISCONTINUED', 'OBSOLETE'];
 
-export async function importCatalog({ data, apply = false, status = 'ACTIVE', update = false, ready = true, actor } = {}) {
+/**
+ * `move`: a listed code that is a raw material in the Item Master moves into the
+ * Product Master only when asked. Left alone, it is listed under `inItemMaster`
+ * and skipped — an import never quietly takes a row out of the other master.
+ */
+export async function importCatalog({ data, apply = false, status = 'ACTIVE', update = false, ready = true, move = false, actor } = {}) {
   const catalog = buildCatalog(data);
   const { Item, Uom, Tax } = mongoose.models;
   const unscoped = { skipPlantScope: true };
@@ -390,8 +395,11 @@ export async function importCatalog({ data, apply = false, status = 'ACTIVE', up
   const summary = {
     total: catalog.length, toCreate: catalog.length - existing.size, existing: existing.size,
     notProduct: existingRows.filter((i) => !i.isProduct).length,
+    inItemMaster: existingRows.filter((i) => !i.isProduct).map((i) => i.sku),
+    move,
+    skippedInItemMaster: 0,
     /* Listed codes already here that Sales cannot quote or Production cannot build yet. */
-    notReady: existingRows.filter((i) => !RETIRED.includes(i.productStatus) && !isReady(i, status)).length,
+    notReady: existingRows.filter((i) => i.isProduct && !RETIRED.includes(i.productStatus) && !isReady(i, status)).length,
     ready,
     status, unit: nos.code, gst: gst18 ? gst18.rate : null,
     groups: Object.values(groups), others: others.map((o) => ({ sku: o.sku, name: o.name, category: o.category, status: o.productStatus })),
@@ -402,6 +410,7 @@ export async function importCatalog({ data, apply = false, status = 'ACTIVE', up
   for (const p of catalog) {
     try {
       const had = existing.get(p.sku);
+      if (had && !had.isProduct && !move) { summary.skippedInItemMaster += 1; continue; }
       if (had) {
         const $set = {};
         if (!had.isProduct) $set.isProduct = true; // earlier imports missed the Product Master flag

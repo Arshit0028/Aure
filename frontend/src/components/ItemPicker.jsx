@@ -9,7 +9,8 @@ import ItemCell from "./ItemCell.jsx";
 
 /**
  * Searchable item picker over the ITEM MASTER (raw materials and stock items,
- * `isProduct: false`) — never the Product Master.
+ * GET /masters/materials, which the server keeps to the Item Master) — never the
+ * Product Master.
  *
  *   type to search SKU or description (debounced, server-side, 20 at a time)
  *   ↑ / ↓ to move, Enter to pick, Esc to close, × to clear
@@ -64,7 +65,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
     try {
       const { data, meta } = supplierId
         ? await get(`/procurement/suppliers/${supplierId}/orderable-items`, { q: text || undefined, materialGroup: grp || undefined, type: itemType || undefined, limit: PAGE, page: pg }, { silent: true })
-        : await get("/masters/items", { q: text || undefined, isProduct: includeProducts ? undefined : "false", isActive: "true", materialGroup: grp && grp !== "none" ? grp : undefined, limit: PAGE, page: pg, sort: "sku" }, { silent: true });
+        : await get(includeProducts ? "/masters/items" : "/masters/materials", { q: text || undefined, isActive: "true", materialGroup: grp && grp !== "none" ? grp : undefined, limit: PAGE, page: pg, sort: "sku" }, { silent: true });
       if (id !== reqId.current) return;
       const list = Array.isArray(data) ? data : [];
       setRows((prev) => (pg === 1 ? list : [...prev, ...list.filter((x) => !prev.some((p) => p._id === x._id))]));
