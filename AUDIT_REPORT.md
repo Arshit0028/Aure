@@ -4030,3 +4030,21 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 ### Your steps after deploying (Render Manual Deploy; Vercel builds itself)
 1. Open each BOM you made already, choose **Edit components**, then **Read from Excel** with the same file (the files you have already carry the Rate column), then **Save draft**. A BOM already approved takes its prices in its next version.
 2. Design / costing: on the BOM page, **Other charges**: labour, overhead, transport, packing, testing as ₹ or %. The total per unit updates at once.
+
+## 55b. "Read from Excel" takes a long time (requested)
+
+### Cause
+- **One set of database calls per line.** The BOM upload preview (`bomIngest.previewBom`, behind the BOM editor's "Read from Excel", the order BOM upload and the work-order BOM panel) made 4 calls for every row:
+  - 2 for the unit-exact scaling (`explodeBom`: items, units);
+  - 2 for the stock on hand (`availableQty`: unusable stores, stock balances).
+- **Measured** on a copy of the live history (2,427 items), with the old code: the 1000 kVA BOM (107 lines) made 431 calls. Locally that is 0.4 s. Between Render and Atlas every call waits a network round trip, so at 60–150 ms per call it is about 26–65 seconds.
+
+### Fix (results unchanged)
+- `previewBom` scales every taken line in one `explodeBom` call. `explode()` works line by line, so a line's result does not depend on the others.
+- It reads stock once for all items with the new `stockService.availableQtyMany`. That function applies `availableQty`'s own rules: every batch, and only usable stores when no warehouse is named.
+- A read now makes 7 calls however many lines the sheet has. The single-item `availableQty` is unchanged for its other callers.
+
+### Verification
+- **Old and new on all 10 TRF BOM files:** identical output for every line (match, item, quantity, rate, required quantity, taken, problems). Calls per file went from 335–431 to 7.
+- **Backend suite:** 299/299.
+- **Note:** on Render's free plan the first request after the service has slept also waits for it to start (often 30–60 s); that is the hosting, not this code.
