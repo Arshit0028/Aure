@@ -87,10 +87,25 @@ export default function CostSheet() {
     [bomId, quantity, heads, marginPct],
   );
 
+  /* Start from the other charges Design / costing saved on the BOM, when it has any. */
+  const [seeded, setSeeded] = useState(false);
   useEffect(() => {
-    compute();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let live = true;
+    setSeeded(false);
+    get(`/production/boms/${bomId}`, undefined, { silent: true })
+      .then((r) => {
+        const saved = r.data?.costHeads || [];
+        if (live && saved.length) setHeads(saved.map((h) => ({ key: h.key, label: h.label, basis: h.basis, value: h.value })));
+      })
+      .catch(() => {})
+      .finally(() => { if (live) setSeeded(true); });
+    return () => { live = false; };
   }, [bomId]);
+
+  useEffect(() => {
+    if (seeded) compute();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bomId, seeded]);
 
   const publish = async () => {
     setPublishing(true);

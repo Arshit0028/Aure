@@ -81,7 +81,22 @@ const COLUMNS = {
   uom: ["uom", "unit", "units", "unitofmeasure", "measure"],
   scrapPct: ["scrap", "scrappct", "scrapper", "wastage", "wastagepct"],
   remarks: ["remarks", "remark", "note", "notes", "comment"],
+  /* The BOM's own price per unit — last, so every other column is claimed first. "Total …"
+     and "Amount" headers are line values, not rates, and are never taken. */
+  rate: ["rate", "unitrate", "rateperunit", "productionstdcost", "stdcost", "standardcost", "unitcost", "unitprice", "price"],
 };
+
+/** A line value ("Total", "Amount") is not a rate, however its header is worded. */
+const NOT_A_RATE = /^(total|amount|value|linevalue)/;
+
+/** "1,450.00", "₹ 85", 85 → a rate; empty, text or negative → null (the item's rate is used). */
+export function readRate(v) {
+  if (v === "" || v == null) return null;
+  const s = String(v).replace(/[^0-9.\-]/g, "");
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 10000) / 10000 : null;
+}
 
 /**
  * Maps the sheet's headers onto our fields.
@@ -98,6 +113,7 @@ function detectColumns(headers) {
     for (const header of headers) {
       if (used.has(header)) continue;
       const h = norm(header);
+      if (field === "rate" && NOT_A_RATE.test(h)) continue;
       const alias =
         aliases.find((a) => h === a) || aliases.find((a) => h.includes(a));
       if (!alias) continue;
@@ -180,6 +196,7 @@ export async function matchRows(rows, columns) {
           0
         : 0,
       remarks: columns.remarks ? String(row[columns.remarks] || "").trim() : "",
+      rate: columns.rate ? readRate(row[columns.rate]) : null,
     }))
     .filter((r) => r.rawSku || r.rawName);
 

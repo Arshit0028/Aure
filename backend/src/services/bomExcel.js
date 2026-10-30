@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import { ensureBomNumber } from './bomNumbering.js';
+import { readRate } from './bomIngest.js';
 
 /**
  * BOM ⇄ Excel, round trip.
@@ -49,6 +50,7 @@ export function buildWorkbook({ head, columns, lines, routing }) {
 const STD_COLUMNS = [
   { key: 'line', label: 'Line', width: 6 }, { key: 'sku', label: 'Item code', width: 18 }, { key: 'name', label: 'Item name (for reading)', width: 42 }, { key: 'uom', label: 'UOM', width: 8 },
   { key: 'quantity', label: 'Qty per unit', width: 13 }, { key: 'scrapPct', label: 'Scrap %', width: 9 }, { key: 'critical', label: 'Critical (Y/N)', width: 13 }, { key: 'remarks', label: 'Remarks', width: 30 },
+  { key: 'rate', label: 'Rate (₹)', width: 12 },
 ];
 const ORDER_COLUMNS = [
   { key: 'line', label: 'Line', width: 6 }, { key: 'sku', label: 'Item code', width: 18 }, { key: 'name', label: 'Item name (for reading)', width: 42 }, { key: 'uom', label: 'UOM', width: 8 },
@@ -62,7 +64,7 @@ export async function exportBom(bomId) {
   const buffer = buildWorkbook({
     head: { number, version: bom.version, kind: 'STANDARD', sku: bom.item?.sku, name: bom.item?.name, makes: bom.quantity || 1 },
     columns: STD_COLUMNS,
-    lines: (bom.components || []).map((c) => ({ sku: c.item?.sku, name: c.item?.name, uom: c.uom?.code || '', quantity: c.quantity, scrapPct: c.scrapPct || 0, critical: c.isCritical ? 'Y' : 'N', remarks: c.remarks || '' })),
+    lines: (bom.components || []).map((c) => ({ sku: c.item?.sku, name: c.item?.name, uom: c.uom?.code || '', quantity: c.quantity, scrapPct: c.scrapPct || 0, critical: c.isCritical ? 'Y' : 'N', remarks: c.remarks || '', rate: c.rate ?? '' })),
     routing: bom.operations || [],
   });
   return { buffer, filename: `${String(number).replace(/\//g, '-')}-v${bom.version}.xlsx` };
@@ -105,6 +107,8 @@ export function parseTemplate(buffer) {
       row: i + 1, sku: sku.toUpperCase(), name: String(r[col('Item name (for reading)')] ?? '').trim(),
       quantity: Number(r[qtyCol]), scrapPct: kind === 'STANDARD' ? Number(r[col('Scrap %')] || 0) : 0,
       critical: kind === 'STANDARD' ? /^y/i.test(String(r[col('Critical (Y/N)')] || '')) : false, remarks: String(r[col('Remarks')] ?? '').trim(),
+      /* A file exported before the Rate column existed simply has none. */
+      rate: kind === 'STANDARD' && col('Rate (₹)') >= 0 ? readRate(r[col('Rate (₹)')]) : null,
     });
   }
   const rws = wb.Sheets.Routing ? XLSX.utils.sheet_to_json(wb.Sheets.Routing, { header: 1, defval: '' }).slice(1).filter((r) => String(r[1] || '').trim()) : [];
@@ -132,7 +136,7 @@ export async function resolveTemplate(t) {
     return {
       row: l.row, rawSku: l.sku, rawName: l.name, match: item ? 'EXACT_CODE' : 'NONE', resolved: ok, problems,
       item: item ? { _id: item._id, sku: item.sku, name: item.name, uom: item.uom?.code || null } : null,
-      quantity: l.quantity, scrapPct: l.scrapPct, isCritical: l.critical, remarks: l.remarks,
+      quantity: l.quantity, scrapPct: l.scrapPct, isCritical: l.critical, remarks: l.remarks, rate: l.rate ?? null,
       requiredQty: t.kind === 'ORDER' ? l.quantity : null,
     };
   });
@@ -144,12 +148,12 @@ export async function resolveTemplate(t) {
  * importer (services/bomIngest.js) reads, so the same file works on the order
  * BOM upload, the work-order BOM panel and the standard BOM editor.
  */
-export const FORMAT_HEADERS = ['Item code', 'Item name', 'Qty per unit', 'UOM', 'Scrap %', 'Remarks'];
+export const FORMAT_HEADERS = ['Item code', 'Item name', 'Qty per unit', 'UOM', 'Scrap %', 'Remarks', 'Rate (₹)'];
 
 /** Pure: the format workbook (exported for tests). `items` fills the reference sheet. */
 export function buildFormatWorkbook({ product = null, workOrder = null, items = [] } = {}) {
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, sheetFrom([FORMAT_HEADERS], [18, 42, 13, 8, 9, 30]), 'BOM');
+  XLSX.utils.book_append_sheet(wb, sheetFrom([FORMAT_HEADERS], [18, 42, 13, 8, 9, 30, 12]), 'BOM');
   XLSX.utils.book_append_sheet(wb, sheetFrom([
     ['How to fill this format'],
     [product ? `Product: ${product.sku} — ${product.name}` : 'Product: the item this BOM makes'],
@@ -158,13 +162,13 @@ export function buildFormatWorkbook({ product = null, workOrder = null, items = 
     ['1. One row per material on the BOM sheet. Keep the header row exactly as it is, on row 1.'],
     ['2. Item code must be a code from the Item master (see the "Item codes" sheet). Item name is for reading only.'],
     ['3. Qty per unit is the quantity for ONE finished unit — the ERP multiplies it by the order / work-order quantity.'],
-    ['4. Scrap % is optional (e.g. 2 for 2%). UOM and Remarks are optional.'],
+    ['4. Scrap % is optional (e.g. 2 for 2%). UOM and Remarks are optional. Rate is optional: the BOM\'s own price per unit, used to cost the BOM (empty = the item\'s rate).'],
     ['5. Upload it on the order\'s BOM upload, the work order\'s "Upload this order\'s BOM", or Bills of material › Read from Excel.'],
     ['6. Nothing is saved until you review the preview; an order BOM still goes for approval as before.'],
     [''],
     ['Example row:'],
     FORMAT_HEADERS,
-    ['CRGO-0.27', 'CRGO steel 0.27 mm', 2.5, 'KG', 2, 'Core'],
+    ['CRGO-0.27', 'CRGO steel 0.27 mm', 2.5, 'KG', 2, 'Core', 180],
   ], [110]), 'Instructions');
   XLSX.utils.book_append_sheet(wb, sheetFrom([
     ['Item code', 'Item name', 'UOM', 'Type'],

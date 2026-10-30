@@ -1,9 +1,9 @@
 import { Link } from 'react-router-dom';
 import { downloadXlsx } from '../lib/downloadXlsx.js';
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Send, Check, X, Factory, Calculator } from 'lucide-react';
-import { get, post } from '../api/client.js';
+import { Send, Check, X, Factory, Calculator, Pencil } from 'lucide-react';
+import { get, post, put } from '../api/client.js';
 import { StatusPill, useToast, fmt, Drawer, Field, Banner } from '../components/ui.jsx';
 import ApprovalTimeline from '../components/ApprovalTimeline.jsx';
 import ItemCell from '../components/ItemCell.jsx';
@@ -17,6 +17,7 @@ export default function BomDetail() {
   const [cost, setCost] = useState(null);
   const [approval, setApproval] = useState(null);
   const [drawer, setDrawer] = useState(false);
+  const [charges, setCharges] = useState(false);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
   const { can } = useAuth();
@@ -80,8 +81,8 @@ export default function BomDetail() {
         <div className="card">
           <div className="card__head"><h2>Components</h2></div>
           <div className="table-wrap">
-            <table className="data">
-              <thead><tr><th>Item</th><th className="right">Qty</th><th className="right">Scrap %</th><th className="right">Gross</th><th className="right">Cost</th><th>Op</th></tr></thead>
+            <table className="data grid-table">
+              <thead><tr><th>Item</th><th className="right">Qty</th><th className="right">Scrap %</th><th className="right">Gross</th><th className="right">Rate</th><th className="right">Cost</th><th>Op</th></tr></thead>
               <tbody>
                 {(cost?.components || bom.components).map((c, i) => (
                   <tr key={i}>
@@ -92,6 +93,10 @@ export default function BomDetail() {
                     <td className="right num">{fmt.number(c.quantity, 3)}</td>
                     <td className="right num">{fmt.number(c.scrapPct, 1)}</td>
                     <td className="right num">{fmt.number(c.grossQuantity ?? c.quantity, 3)}</td>
+                    <td className="right num" title={RATE_FROM[c.rateSource] || ''}>
+                      {c.rate > 0 ? fmt.money(c.rate) : '—'}
+                      {c.rateSource && c.rateSource !== 'NONE' && <span className="muted" style={{ display: 'block', fontSize: 10.5 }}>{RATE_TAG[c.rateSource]}</span>}
+                    </td>
                     <td className="right num">{c.lineCost != null ? fmt.money(c.lineCost) : '—'}</td>
                     <td className="mono">{c.operationSeq ?? '—'}</td>
                   </tr>
@@ -103,17 +108,37 @@ export default function BomDetail() {
 
         <div>
           <div className="card">
-            <div className="card__head"><Calculator size={15} /><h2>Rolled-up cost</h2></div>
+            <div className="card__head">
+              <Calculator size={15} /><h2>Rolled-up cost</h2>
+              {bom.status !== 'OBSOLETE' && (can('design.update') || can('costing.update')) && (
+                <button className="btn btn--ghost btn--sm" style={{ marginLeft: 'auto' }} onClick={() => setCharges(true)}><Pencil size={13} /> Other charges</button>
+              )}
+            </div>
             <div className="card__body">
               <dl className="kv">
-                <dt>Material</dt><dd className="num">{fmt.money(cost?.materialCost ?? bom.estimatedMaterialCost)}</dd>
-                <dt>Operations</dt><dd className="num">{fmt.money(cost?.operationCost ?? bom.estimatedOperationCost)}</dd>
-                <dt>Overhead</dt><dd className="num">{fmt.money(cost?.overheadCost ?? 0)}</dd>
+                <dt>Material</dt><dd className="num">{fmt.money(cost?.materialCost ?? 0)}</dd>
+                <dt>Operations</dt><dd className="num">{fmt.money(cost?.operationCost ?? 0)}</dd>
+                {(cost?.heads || []).map((h) => (
+                  <Fragment key={h.key}>
+                    <dt title={h.note || ''}>{h.label}{h.basis !== 'AMOUNT' && <span className="muted"> · {fmt.number(h.value, 2)}% of {h.basis === 'PCT_OF_MATERIAL' ? 'material' : 'works cost'}</span>}</dt>
+                    <dd className="num">{fmt.money(h.amount)}</dd>
+                  </Fragment>
+                ))}
+                {!(cost?.heads || []).length && <><dt>Other charges</dt><dd className="num muted">none set</dd></>}
                 <dt style={{ fontWeight: 600, color: 'var(--text)' }}>Total per unit</dt>
                 <dd className="num" style={{ fontWeight: 600 }}>{fmt.money(cost?.unitCost ?? 0)}</dd>
               </dl>
-              <p className="mono" style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 10 }}>
-                Material uses each item's current moving-average cost, so this moves as purchase prices move.
+              {cost?.pricing && (
+                <p style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 10 }}>
+                  {cost.pricing.fromBom} line{cost.pricing.fromBom === 1 ? '' : 's'} at the BOM's own rate
+                  {cost.pricing.fromItem ? `, ${cost.pricing.fromItem} at the item's rate` : ''}
+                  {cost.pricing.unpriced?.length ? `, ${cost.pricing.unpriced.length} with no rate anywhere (${cost.pricing.unpriced.slice(0, 3).join(', ')}${cost.pricing.unpriced.length > 3 ? '…' : ''}) — counted at zero` : ''}
+                  {cost.pricing.unconverted?.length ? `; ${cost.pricing.unconverted.length} left out: unit does not convert` : ''}.
+                </p>
+              )}
+              <p className="mono" style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 6 }}>
+                Per {bom.item?.sku ? `${bom.item.sku} ` : ''}unit made. A line is costed at the BOM's own rate (from its Excel or the editor); a line without one at the item's
+                average purchase cost, else its standard cost. Other charges are set by Design / costing.
               </p>
             </div>
           </div>
@@ -128,7 +153,7 @@ export default function BomDetail() {
       <div className="card" style={{ marginTop: 16 }}>
         <div className="card__head"><h2>Routing</h2></div>
         <div className="table-wrap">
-          <table className="data">
+          <table className="data grid-table">
             <thead><tr><th>Seq</th><th>Operation</th><th>Work centre</th><th className="right">Setup (min)</th><th className="right">Run / unit</th><th className="right">Rate / hr</th><th>QC</th></tr></thead>
             <tbody>
               {bom.operations.map((op) => (
@@ -156,7 +181,73 @@ export default function BomDetail() {
       )}
 
       <WorkOrderDrawer open={drawer} onClose={() => setDrawer(false)} bom={bom} onCreated={(wo) => navigate(`/production/work-orders/${wo._id}`)} />
+      <ChargesDrawer open={charges} onClose={() => setCharges(false)} bom={bom} heads={cost?.heads || []} onSaved={(c) => { setCost(c); setCharges(false); }} />
     </>
+  );
+}
+
+const RATE_TAG = { BOM: 'BOM rate', MOVING_AVERAGE: 'avg purchase', STANDARD: 'standard', LAST_PURCHASE: 'last purchase' };
+const RATE_FROM = {
+  BOM: "The BOM's own price for this line",
+  MOVING_AVERAGE: 'No BOM rate: the average purchase cost of the item',
+  STANDARD: "No BOM rate: the item's standard cost",
+  LAST_PURCHASE: 'No BOM rate: the last purchase rate of the item',
+};
+
+/* The heads a BOM can carry — the same as a work order's cost sheet (services/costing.js BOM_HEADS). */
+const CHARGE_HEADS = [
+  { key: 'labour', label: 'Labour' },
+  { key: 'manufacturing', label: 'Manufacturing / machine' },
+  { key: 'overhead', label: 'Factory overhead' },
+  { key: 'transport', label: 'Transport / freight' },
+  { key: 'packing', label: 'Packing' },
+  { key: 'testing', label: 'Testing & certification' },
+  { key: 'other', label: 'Other' },
+];
+const BASES = [
+  { value: 'AMOUNT', label: '₹ per unit' },
+  { value: 'PCT_OF_MATERIAL', label: '% of material' },
+  { value: 'PCT_OF_WORKS_COST', label: '% of works cost' },
+];
+
+/** Design / costing: the other charges on this BOM, per unit made. Empty or zero = not charged. */
+function ChargesDrawer({ open, onClose, bom, heads, onSaved }) {
+  const [rows, setRows] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  useEffect(() => {
+    if (!open) return;
+    const held = new Map(heads.map((h) => [h.key, h]));
+    setRows(CHARGE_HEADS.map((h) => ({ ...h, basis: held.get(h.key)?.basis || 'AMOUNT', value: held.has(h.key) ? String(held.get(h.key).value) : '', note: held.get(h.key)?.note || '' })));
+  }, [open, heads]);
+  const set = (i, k, v) => setRows((x) => x.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  return (
+    <Drawer open={open} title="Other charges" subtitle={`${bom.number || bom.code} v${bom.version} · per unit made`} onClose={onClose}
+      footer={<>
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn btn--primary" disabled={busy} onClick={async () => {
+          setBusy(true);
+          try {
+            const r = await put(`/production/boms/${bom._id}/cost-heads`, { heads: rows.filter((h) => Number(h.value) > 0).map((h) => ({ key: h.key, basis: h.basis, value: Number(h.value), note: h.note })) });
+            toast.success('Other charges saved');
+            onSaved(r.data);
+          } catch (e) { toast.error(e); } finally { setBusy(false); }
+        }}>Save</button>
+      </>}>
+      <Banner tone="info">Added to the material and routing cost. A % of works cost is applied after the others, so the order does not matter.</Banner>
+      <div style={{ height: 12 }} />
+      {rows.map((h, i) => (
+        <div key={h.key} style={{ display: 'grid', gridTemplateColumns: 'minmax(120px,1fr) 130px 110px', gap: 8, alignItems: 'end', marginBottom: 10 }}>
+          <Field label={h.label}><input className="input" placeholder="Note (optional)" value={h.note} onChange={(e) => set(i, 'note', e.target.value)} /></Field>
+          <Field label="Basis">
+            <select className="select" aria-label={`${h.label} basis`} value={h.basis} onChange={(e) => set(i, 'basis', e.target.value)}>
+              {BASES.map((b) => <option key={b.value} value={b.value}>{b.label}</option>)}
+            </select>
+          </Field>
+          <Field label={h.basis === 'AMOUNT' ? '₹' : '%'}><input className="input num" inputMode="decimal" aria-label={`${h.label} value`} value={h.value} onChange={(e) => set(i, 'value', e.target.value)} /></Field>
+        </div>
+      ))}
+    </Drawer>
   );
 }
 

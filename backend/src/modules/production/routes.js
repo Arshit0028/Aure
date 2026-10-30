@@ -320,22 +320,16 @@ router.use('/boms', crudRouter({
       ok(res, { imported: components.length, rejected: errors, bom }, { fileName: req.file.originalname, totalRows: rows.length });
     }));
 
-    r.get('/:id/cost', requirePermission('production.read'), asyncHandler(async (req, res) => {
-      const bom = await Bom.findById(req.params.id).lean();
-      if (!bom) throw notFound('BOM not found');
-      const items = await Item.find({ _id: { $in: bom.components.map((c) => c.item) } }).select('sku name movingAverageCost standardCost').lean();
-      const costMap = new Map(items.map((i) => [String(i._id), i.movingAverageCost || i.standardCost || 0]));
-      const est = estimateBomCost(bom, costMap);
-      ok(res, {
-        ...est,
-        total: round2(est.material + est.operation),
-        breakdown: bom.components.map((c) => {
-          const it = items.find((i) => String(i._id) === String(c.item));
-          const unitCost = costMap.get(String(c.item)) || 0;
-          return { sku: it?.sku, name: it?.name, quantity: c.quantity, scrapPct: c.scrapPct, unitCost, extended: round2(unitCost * c.quantity * (1 + (c.scrapPct || 0) / 100)) };
-        })
-      });
-    }));
+    /* The BOM page's cost: each line at the BOM's own rate (else the item's), routing, and the
+       other charges Design / costing set on it — per unit made (services/costing.js). It used to
+       send { material, total, breakdown } to a page that reads materialCost / unitCost / lineCost,
+       so it always showed ₹0.00. */
+    r.get('/:id/cost', requirePermission('production.read'), asyncHandler(async (req, res) =>
+      ok(res, await costing.bomRolledUp(req.params.id))));
+
+    /* Design / costing: the other charges on this BOM — labour, overhead, transport, packing, testing… */
+    r.put('/:id/cost-heads', requirePermission('design.update', 'costing.update'), asyncHandler(async (req, res) =>
+      ok(res, await costing.setBomCostHeads({ bomId: req.params.id, heads: req.body?.heads, actor: req.user }))));
   }
 }));
 
