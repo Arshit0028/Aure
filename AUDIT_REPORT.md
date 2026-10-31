@@ -4048,3 +4048,36 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 - **Old and new on all 10 TRF BOM files:** identical output for every line (match, item, quantity, rate, required quantity, taken, problems). Calls per file went from 335–431 to 7.
 - **Backend suite:** 299/299.
 - **Note:** on Render's free plan the first request after the service has slept also waits for it to start (often 30–60 s); that is the hosting, not this code.
+
+## 56. Material shortage not showing on the dashboard (requested)
+
+### What was seen
+- **The work order:** WO/2026/00020's material check showed 86 of 86 lines short, ₹2,85,895.50, with "Checked: not yet".
+- **The dashboard:** the Manufacturing ERP Dashboard showed "Material Shortages: 0 Items".
+
+### Cause
+- **The dashboards counted saved figures only.** They counted the shortages saved on a work order by the store's last "Re-check stock" (or by "Move to production"): `components.shortageQty`, and the `MATERIAL_SHORTAGE` stage.
+- **The work order page and the WO shortages page work it out live.** They compute it each time they are opened, from what is still to issue against free stock and open requests (`materialCheck`, persist: false).
+- **So unchecked work orders counted as 0.** A work order the store had not checked yet counted as nothing short, and a stale check kept counting after stock arrived.
+- **Every shortage figure was affected:**
+  - the main dashboard card and its action line;
+  - "Short for work orders" (Inventory & stores, Command Center);
+  - "Short of material" / "Work orders short of material" (Production, PPC, Supply, Command Center);
+  - their drill-down lists.
+
+### Fix
+- **One live calculation.** `storeRequisition.liveShortages()` runs each open work order's own material check (persist: false; the same work orders as the WO shortages page).
+  - It is read-only: checking never saves or moves anything, so the store's workflow is unchanged.
+  - It checks eight work orders at a time and caches the result for 30 seconds per plant scope.
+- **The main dashboard card uses it.** Critical (marked on the BOM) and To order (not on an open requisition or PO) keep their rules. The card links to Store › WO shortages.
+- **The drill views use it.** The `shortage` views on stock and work orders take their ids from it, so every dashboard tile and drill-down shows the same numbers as the work order page.
+- **Faster material check.** It now reads stock and FIFO batches once per work order, not once per line (`stockService.availableQtyMany`, new `fifo.batchesForMany`). Before, about 4 database calls a line made a large work order's check slow, and any dashboard built on it.
+
+### Verification (local ERP, read-only)
+- **Material check output:** identical before and after for all 58 open work orders, including the 72 lines that show FIFO batches.
+- **Dashboard shortages:**
+  - Before (saved figures): 4 items on 9 work orders.
+  - Now (live): 14 items on 13 work orders, equal to the WO shortages page item for item. 6 of those work orders had no saved shortage.
+- **Through the dashboards' own code:** the main card shows 14 items (to order 11), and both drill views give 14 items and 13 work orders.
+- **Cost:** about 7 database calls per open work order, run in parallel; a repeat within 30 seconds comes from the cache.
+- **Backend suite:** 299/299.

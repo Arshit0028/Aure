@@ -419,8 +419,11 @@ export function shortfall({ open = 0, free = 0, onPr = 0 }) {
  * Shortage list
  * ------------------------------------------------------------------------ */
 
+/* The work orders the store checks material for: a BOM attached, not yet done. */
+const shortageScope = () => ({ productionStage: { $nin: ACTIVE_STAGES_EXCLUDED }, status: { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED'] }, bom: { $exists: true, $ne: null }, 'components.0': { $exists: true } });
+
 export async function shortageList({ search, onlyShort = true, limit = 60 } = {}) {
-  const f = { productionStage: { $nin: ACTIVE_STAGES_EXCLUDED }, status: { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED'] }, bom: { $exists: true, $ne: null }, 'components.0': { $exists: true } };
+  const f = shortageScope();
   if (search) {
     const rx = new RegExp(String(search).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     f.$or = [{ number: rx }, { salesOrderNumber: rx }];
@@ -454,6 +457,55 @@ export async function shortageList({ search, onlyShort = true, limit = 60 } = {}
     });
   }
   return { workOrders: out, totals: { workOrders: out.length, shortLines: out.reduce((s, w) => s + w.shortLines, 0) }, skipped };
+}
+
+/**
+ * What is short right now on open work orders — each work order's own material check
+ * (persist: false), the figures its page and the WO shortages page show. The dashboards read
+ * the figures saved by the store's last "Re-check stock", so a work order nobody had checked
+ * yet counted as nothing short. Cached for a few seconds per plant scope: every dashboard tile
+ * asks for the same answer.
+ * → { workOrderIds, items: Map(itemId → { critical, workOrders: Set(number), shortQty }), checked, skipped }
+ */
+export async function liveShortages({ limit = 200 } = {}) {
+  const { currentPlantScope } = await import('../tenancy/plantScope.js');
+  const { remember } = await import('./shortCache.js');
+  const scope = await currentPlantScope().catch(() => null);
+  const key = `shortages:live:${scope ? scope.ids.map(String).sort().join(',') : 'all'}:${limit}`;
+  return remember(key, 30_000, async () => {
+    const wos = await M('WorkOrder').find(shortageScope()).sort({ requiredBy: 1, createdAt: 1 }).limit(Math.min(Number(limit) || 200, 500))
+      .select('_id number components._id components.isCritical').lean();
+    const { materialCheck } = await ow();
+    const items = new Map();
+    const workOrderIds = [];
+    let checked = 0;
+    const skipped = [];
+    /* Read-only checks, eight at a time: each is a handful of round trips, and one after another
+       they made the first dashboard load wait on every open work order in turn. */
+    const results = new Array(wos.length);
+    for (let i = 0; i < wos.length; i += 8) {
+      await Promise.all(wos.slice(i, i + 8).map((wo, j) => materialCheck({ workOrderId: wo._id, persist: false, withBatches: false, notify: false })
+        .then((check) => { results[i + j] = { check }; }, (err) => { results[i + j] = { err }; })));
+    }
+    for (const [n, wo] of wos.entries()) {
+      const { check, err } = results[n];
+      if (err) { skipped.push({ workOrder: wo.number, reason: err.message }); continue; }
+      checked += 1;
+      const critical = new Map((wo.components || []).map((c) => [String(c._id), Boolean(c.isCritical)]));
+      const short = (check.rows || []).filter((r) => r.shortageQty > 0);
+      if (!short.length) continue;
+      workOrderIds.push(wo._id);
+      for (const r of short) {
+        const k = String(r.item?._id);
+        const cur = items.get(k) || { critical: false, workOrders: new Set(), shortQty: 0 };
+        cur.critical = cur.critical || critical.get(String(r.componentId)) || false;
+        cur.workOrders.add(wo.number);
+        cur.shortQty = r3(cur.shortQty + Number(r.shortageQty));
+        items.set(k, cur);
+      }
+    }
+    return { workOrderIds, items, checked, skipped };
+  });
 }
 
 /** item → [{ warehouseId, code, name, free }] for every store holding free stock (all batches). */

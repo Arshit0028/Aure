@@ -298,16 +298,13 @@ export async function computeOverview({ user, now = new Date() } = {}) {
   });
 
   const shortages = await section('shortages', async () => {
-    const wos = await timed(M('WorkOrder').find({ status: { $nin: ['CANCELLED', 'COMPLETED', 'CLOSED'] }, productionStage: { $nin: ['CANCELLED', ...BUILT] }, 'components.shortageQty': { $gt: 0 } })
-      .select('number components.item components.shortageQty components.isCritical').limit(2000).lean());
-    const items = new Map();
-    for (const w of wos) for (const c of w.components || []) {
-      if (!(Number(c.shortageQty) > 0)) continue;
-      const k = S(c.item);
-      const cur = items.get(k) || { critical: false, workOrders: new Set() };
-      cur.critical = cur.critical || Boolean(c.isCritical); cur.workOrders.add(w.number);
-      items.set(k, cur);
-    }
+    /* Live: each open work order's own material check, as its page and the WO shortages page
+       show it. This counted only the figures saved by the store's last "Re-check stock", so a
+       work order nobody had checked yet — WO/2026/00020, 86 lines short — showed 0 here. */
+    const { liveShortages } = await import('./storeRequisition.js');
+    const live = await liveShortages();
+    const items = live.items;
+    const wos = live.workOrderIds;
     const ids = [...items.keys()];
     const [prs, pos] = ids.length ? await Promise.all([
       timed(M('MaterialRequest').find({ status: { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED', 'REJECTED'] }, 'lines.item': { $in: ids } }).select('lines.item lines.status').lean()),
@@ -315,7 +312,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
     ]) : [[], []];
     const covered = new Set([...prs.flatMap((p) => (p.lines || []).filter((l) => l.status !== 'CANCELLED').map((l) => S(l.item))), ...pos.flatMap((p) => (p.lines || []).map((l) => S(l.item)))]);
     return { items: ids.length, critical: [...items.values()].filter((v) => v.critical).length, toOrder: ids.filter((k) => !covered.has(k)).length, workOrders: wos.length,
-      hint: 'Distinct items short on open work orders (from the store\'s material check). Critical = marked critical on the BOM; to order = not yet on an open requisition or purchase order.', link: '/workflow/work-orders?stage=MATERIAL_SHORTAGE' };
+      hint: 'Distinct items short on open work orders right now: what each work order still needs against free stock and open requests, as on its material check. Critical = marked critical on the BOM; to order = not yet on an open requisition or purchase order.', link: '/inventory/shortages' };
   });
 
   const receivables = await section('receivables', async () => {
@@ -479,7 +476,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
     return [
       { key: 'approvals', count: mine.length, text: 'documents waiting on your approval', link: '/approvals', tone: 'warn' },
       { key: 'delayed', count: delayed.length, text: 'orders past their committed delivery date', link: '/o2c', tone: 'alert' },
-      { key: 'shortage', count: shortages?.items || 0, text: 'material items short on open work orders', link: '/workflow/work-orders?stage=MATERIAL_SHORTAGE', tone: 'warn' },
+      { key: 'shortage', count: shortages?.items || 0, text: 'material items short on open work orders', link: '/inventory/shortages', tone: 'warn' },
       { key: 'quality', count: (quality?.ncrOpen || 0) + (quality?.reworkOpen || 0), text: 'QC failures in rework / NCRs open', link: '/quality/rework', tone: 'alert' },
       { key: 'receivables', count: receivables?.overdueInvoices || 0, amount: receivables?.overdue || 0, text: 'invoices overdue for payment', link: '/accounts/receivables?due=true', tone: 'alert' },
       { key: 'purchase', count: (purchase?.poPending || 0) + (purchase?.prPending || 0), text: 'purchase orders / requisitions awaiting approval', link: '/purchase/orders', tone: 'warn' },
