@@ -150,13 +150,13 @@ export async function soProfit(soId, { withParts = false } = {}) {
 }
 
 export async function soProfitReport({ status, limit = 200 } = {}) {
+  /* No pre-filter on the order's stored billingStatus: invoicing does not keep it current (the integrity
+     check reports the drift), so filtering on it hid every fully invoiced order from "Fully invoiced". */
   const f = { status: LIVE_SO };
-  if (status === 'OPEN') f.billingStatus = { $ne: 'BILLED' };
-  else if (status === 'DONE') f.billingStatus = 'BILLED';
   const sos = await M('SalesOrder').find(f).sort({ date: -1, createdAt: -1 }).limit(Math.min(Number(limit) || 200, 500)).select('_id').lean();
   const rows = [];
   for (const s of sos) rows.push(await soProfit(s._id));
-  /* "Done" is decided on the invoices themselves, not only the stored billing status. */
+  /* "Done" is decided on the invoices themselves. */
   const shown = status === 'DONE' ? rows.filter((r) => r.fullyInvoiced) : status === 'OPEN' ? rows.filter((r) => !r.fullyInvoiced) : rows;
 
   /* Work orders with no sales order: cost only. */

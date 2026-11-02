@@ -4081,3 +4081,93 @@ The WO profit panel, Finance › Profit by sales order and the O2C tower all use
 - **Through the dashboards' own code:** the main card shows 14 items (to order 11), and both drill views give 14 items and 13 work orders.
 - **Cost:** about 7 database calls per open work order, run in parallel; a repeat within 30 seconds comes from the cache.
 - **Backend suite:** 299/299.
+
+## 57. Navigation stays in the module you are working in; order-to-dispatch with costing re-checked (requested)
+
+### What was seen
+- **The example:** Production › Cost analysis opened the page inside Design. The rail, breadcrumb and sidebar all switched to Design, and the person lost their place in Production.
+- **Cause:** each address belonged to exactly one module (`moduleFor`: the first module whose `match()` fits). A page offered by two modules always opened in the first one, whatever the person had clicked.
+- **How wide it was:**
+  - **6 sidebar links opened another module:**
+    - Sales › Orders at the Sales stage;
+    - Design › Bills of material;
+    - Design › BOM status;
+    - Design › Product prices;
+    - Store › Product Master;
+    - Production › Cost analysis.
+  - **66 links inside pages crossed modules,** e.g. a work order from Finance or Quality, a sales order from the control tower, or a requisition from Store.
+  - **29 link/role cases showed "This page belongs to … (not yours)".** In these, a role could open the page through its own module, but the page was attributed to a module that role cannot see.
+
+### Recommendation: the module follows the person
+A page that the module you are in offers opens in that module. Another desk's record opens in that desk's module. "Not yours" appears only when no module you can use offers the page. In order:
+1. **The module you clicked from.** The rail, sidebar, command palette and dashboard cards record which module a link came from. Production › Cost analysis therefore opens in Production, with breadcrumb "Production / Cost analysis".
+2. **The module you are in, if it offers the page.** A module offers a page if it is in its sidebar, under one of its sidebar pages, or on its new `uses` list. `uses` is the short list of other desks' records the module routinely opens. For example:
+   - Finance uses work orders and receipts;
+   - Quality and Production use the work-order desk;
+   - Store uses a work order's material check;
+   - Purchase uses requisitions and RFQs.
+3. **Otherwise the page's own module,** as before. A sales order opened from Purchase opens in Sales, and Back returns to Purchase.
+- **The choice is remembered per browser tab,** so a reload keeps the module.
+- **Display only.** Access is unchanged: `RequirePermission` (by address) and the server still decide who may open what. No route, permission, business rule or workflow changed.
+
+### Fix
+- `frontend/src/config/modules.jsx`:
+  - a `uses` list on overview, workflow, sales, costing, purchase, store, production, quality and finance;
+  - `offers(module, path)`;
+  - `pickModule(path, { chosen, current, visible })`.
+- `frontend/src/components/ModuleShell.jsx`:
+  - the rail, logo, sidebar links and module menu pass the module they belong to;
+  - the shell resolves the module with `pickModule` and keeps the current one in `sessionStorage` (`fe.module`);
+  - "not yours" names the page's own module.
+- `frontend/src/components/CommandPalette.jsx`: a result opens in the module it is listed under.
+- `frontend/src/pages/Dashboard.jsx`: a module card opens that module.
+
+### Order to dispatch, with costing
+- **The end-to-end run (e2e48): 114 passed, 0 failed.** It ran the full chain on the local ERP:
+  - sales order → design handover, BOM and design cost;
+  - requisition → PO → GRN → issue, plus a service PO;
+  - production → QC → packing → dispatch clearance → DC and outward gate pass, freight ₹18,000;
+  - invoice: GST, journal, duplicate refused;
+  - gate-out with e-way bill → POD → expense → payment → close.
+- **Costing on that order (SO/2026/00039, WO/2026/00049):**
+  - actual cost ₹30,645 = material 5,920 + 525 + service 1,200 + freight 18,000 + expense 5,000;
+  - profit ₹5,19,355 (94.43%);
+  - 13 journals balanced.
+- **The same figures in the browser,** through the new navigation:
+  - SO control tower;
+  - Finance › Profit by sales order;
+  - the work order opened from Finance stays in Finance;
+  - Design › Work-order costing stays in Design.
+- **One defect found and fixed: Profit by sales order › "Fully invoiced" always showed 0 orders.**
+  - **Cause:** the report pre-filtered on the sales order's stored `billingStatus`. Invoicing never updates that field; the integrity check already reports the drift. Every fully invoiced order is still NOT_BILLED, so the pre-filter removed them before the report's own invoice-based test ran.
+  - **Fix:** the pre-filter is removed in `backend/src/services/soProfit.js`. "Fully invoiced" and "Not fully invoiced" are decided on the invoices, as the code already intended.
+  - **Now:** All 53 = Not fully invoiced 39 + Fully invoiced 14. The page shows 14 orders, SO/2026/00039 among them.
+  - This is read-only and changes no figure.
+- **Not changed (needs your approval).** Keeping the sales order's own `billingStatus` current when an invoice is posted would change what invoicing writes. Nothing else reads the field today.
+- **A cost gap shown correctly.** On the test orders: "1 production entry (120 min) with no machine or work-centre hourly rate — that time is not costed." This is master data (the machine has no hourly rate), not a code fault.
+- **Older O2C scripts (e2e2/3/4) are outdated, not failing on a defect.** Later rounds moved their actions:
+  - commercial review to `/sales/order-flow`;
+  - technical review, plan, freeze and costing to the Design and costing desks.
+
+  The stage-inspection rework branch was therefore not re-run in this round.
+- **Cleanup:** one of those scripts left a draft test order, SO/2026/00040 (customer PO O2C-TEST-PO-MVZIZPU8). It was archived through the app's own draft archive, with a reason and an audit entry. Nothing was hard-deleted.
+
+### Verification
+- **Navigation rule on the real config:** 22/22.
+- **Browser, 11/11:**
+  - Production › Cost analysis stays in Production, also after a reload;
+  - Design BOM pages stay in Design;
+  - Store and Design › Product Master stay in their module;
+  - Store › material check stays in Store;
+  - a sales order from Purchase opens in Sales, and Back returns to Purchase;
+  - no script errors.
+- **Browser costing check: 6/6.**
+- **"Not yours" cases: 29 → 18.** The 18 left are genuine missing read permissions, not navigation:
+  - roles without `sales.read` opening a sales order: production operator, design approver, quality, maintenance;
+  - dispatch and accounts without `production.read` opening a work order;
+  - the admin-only terms page.
+- **Frontend build:** passes.
+- **Backend suite:** 299/299.
+
+### Note for later
+- Profit by sales order takes about 5–6 seconds for 53 orders, because it costs one order at a time. It is correct; making it faster is a separate change.

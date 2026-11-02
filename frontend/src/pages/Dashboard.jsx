@@ -242,6 +242,7 @@ function ModuleGrid() {
             <Link
               key={m.id}
               to={m.home}
+              state={{ module: m.id }}
               className="s-stat"
               style={{ padding: 12, textDecoration: "none" }}
             >

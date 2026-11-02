@@ -24,7 +24,7 @@ export function CommandPalette({ open, onClose }) {
   const onKeyDown = (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); setCursor((c) => Math.min(c + 1, options.length - 1)); }
     if (e.key === 'ArrowUp') { e.preventDefault(); setCursor((c) => Math.max(c - 1, 0)); }
-    if (e.key === 'Enter' && options[cursor]) { navigate(options[cursor].to); onClose(); }
+    if (e.key === 'Enter' && options[cursor]) { navigate(options[cursor].to, { state: { module: options[cursor].moduleId } }); onClose(); }
     if (e.key === 'Escape') onClose();
   };
 
@@ -58,7 +58,7 @@ export function CommandPalette({ open, onClose }) {
                       key={o.to}
                       className={`palette-item ${i === cursor ? 'active' : ''}`}
                       onMouseEnter={() => setCursor(i)}
-                      onClick={() => { navigate(o.to); onClose(); }}
+                      onClick={() => { navigate(o.to, { state: { module: o.moduleId } }); onClose(); }}
                     >
                       <Icon size={15} className="muted" />
                       <span>{o.label}</span>
