@@ -26,8 +26,14 @@ import {
   HUE,
   flatNav,
   moduleFor,
+  pickModule,
   visibleModules,
 } from "../config/modules.jsx";
+
+/* The module the person is working in, kept for the tab so a reload stays there too. */
+const MODULE_KEY = "fe.module";
+const readModule = () => { try { return sessionStorage.getItem(MODULE_KEY); } catch { return null; } };
+const keepModule = (id) => { try { sessionStorage.setItem(MODULE_KEY, id); } catch { /* storage blocked: the tab just forgets */ } };
 
 /**
  * The shell: a module rail, a module sidebar, and the page.
@@ -121,7 +127,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
   return (
     <div className="flex h-full w-16 shrink-0 flex-col items-center gap-1 bg-rail py-3">
       <button
-        onClick={() => navigate("/")}
+        onClick={() => navigate("/", { state: { module: "overview" } })}
         aria-label="Factory ERP home"
         className="mb-2 grid size-9 shrink-0 place-items-center rounded-[11px] bg-hero font-display text-[13px] font-extrabold text-white shadow-iris"
       >
@@ -139,7 +145,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
             <button
               key={m.id}
               onClick={() => {
-                navigate(m.home);
+                navigate(m.home, { state: { module: m.id } });
                 onClose?.();
               }}
               title={`${m.label} — ${m.caption}`}
@@ -232,7 +238,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
  * Module sidebar
  * -------------------------------------------------------------------------- */
 
-function SideLink({ item, counts, hue, onNavigate }) {
+function SideLink({ item, moduleId, counts, hue, onNavigate }) {
   const Icon = item.icon;
   const count = item.badge ? counts?.[item.badge] : undefined;
 
@@ -240,6 +246,7 @@ function SideLink({ item, counts, hue, onNavigate }) {
     <NavLink
       to={item.to}
       end={item.end}
+      state={{ module: moduleId }}
       onClick={onNavigate}
       className={({ isActive }) =>
         cn(
@@ -324,6 +331,7 @@ function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
                 <SideLink
                   key={item.to}
                   item={item}
+                  moduleId={module.id}
                   counts={counts}
                   hue={hue}
                   onNavigate={onNavigate}
@@ -396,6 +404,7 @@ function ModuleMenu({ module, current }) {
                 <NavLink
                   to={i.to}
                   end={i.end}
+                  state={{ module: module.id }}
                   role="menuitem"
                   tabIndex={-1}
                   aria-current={current === i.label ? "page" : undefined}
@@ -765,7 +774,16 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
      sent to a wider group — should not leave the rail highlighting nothing. */
   const homeOf = visible[0]?.home;
 
-  const owner = moduleFor(location.pathname, visible);
+  /* The module follows the person, not the address (config/modules.jsx pickModule): the one they
+     chose, else the one they are in when it offers the page, else the page's owner. It used to be
+     the address alone, so Production › Cost analysis (/costing/analysis) opened in Design, and a
+     store's material check (/workflow/…/material) in Plant flow — or behind "not part of your
+     access" for someone whose rail has no Plant flow. */
+  const [currentId, setCurrentId] = useState(readModule);
+  const owner = useMemo(
+    () => pickModule(location.pathname, { chosen: location.state?.module, current: currentId, visible }),
+    [location.pathname, location.state, currentId, visible],
+  );
 
   /* Hiding a link does not stop anyone typing the URL. The server refuses the
      data either way, so nothing leaks — but what the user sees is a screen that
@@ -778,6 +796,11 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
     () => visible.find((m) => m.id === owner.id) || visible[0] || owner,
     [owner, visible],
   );
+  useEffect(() => {
+    if (outOfReach) return;
+    if (active.id !== currentId) setCurrentId(active.id);
+    keepModule(active.id);
+  }, [active.id, currentId, outOfReach]);
 
   const crumbs = useMemo(() => {
     const item = active.sections
@@ -890,7 +913,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
         <main id="main-content" tabIndex={-1} className="shell-main min-w-0 flex-1 outline-none">
           {outOfReach ? (
             <NotYours
-              module={moduleFor(location.pathname, visible)}
+              module={owner}
               home={visible[0]?.home || "/"}
             />
           ) : (

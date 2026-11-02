@@ -74,6 +74,35 @@ export async function batchesFor(item, warehouse, { includeEmpty = false, sessio
     .sort(fifoOrder);
 }
 
+/**
+ * batchesFor for many items in one store — the same lists in the same order, from two
+ * reads instead of two per item (a work order's material check lists every component).
+ */
+export async function batchesForMany(items, warehouse) {
+  const ids = [...new Set((items || []).map((i) => String(i)))];
+  const out = new Map(ids.map((id) => [id, []]));
+  if (!ids.length || !warehouse) return out;
+  const balances = await StockBalance.find({ item: { $in: ids }, warehouse, quantity: { $gt: 0 } }).lean();
+  if (!balances.length) return out;
+  const stocked = [...new Map(balances.map((b) => [String(b.item), b.item])).values()];
+  const firstReceipts = await StockLedgerEntry.aggregate([
+    { $match: { item: { $in: stocked }, warehouse: balances[0].warehouse, direction: "IN" } },
+    { $group: { _id: { item: "$item", batch: { $ifNull: ["$batchNo", ""] } }, firstAt: { $min: "$postedAt" } } },
+  ]);
+  const ageOf = new Map(firstReceipts.map((r) => [`${r._id.item}|${r._id.batch || ""}`, r.firstAt]));
+  for (const b of balances) {
+    out.get(String(b.item)).push({
+      batchNo: b.batchNo || "",
+      quantity: round(b.quantity),
+      avgCost: b.avgCost,
+      valuation: b.valuation,
+      receivedAt: ageOf.get(`${b.item}|${b.batchNo || ""}`) || null,
+    });
+  }
+  for (const list of out.values()) list.sort(fifoOrder);
+  return out;
+}
+
 /** Issue order: earliest first receipt first; batches with no receipt date last, by batch number. */
 export function fifoOrder(a, b) {
   if (a.receivedAt && b.receivedAt) return new Date(a.receivedAt) - new Date(b.receivedAt);

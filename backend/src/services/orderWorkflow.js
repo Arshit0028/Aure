@@ -11,7 +11,7 @@ import {
   Warehouse,
 } from "../models/index.js";
 import { nextNumber } from "./numberSeries.js";
-import { availableQty, postMovementLine, issueFifo } from "./stockService.js";
+import { availableQty, availableQtyMany, postMovementLine, issueFifo } from "./stockService.js";
 import { withTransaction } from "../config/db.js";
 import { recordAudit } from "./audit.js";
 import { round2 } from "../utils/totals.js";
@@ -1160,19 +1160,20 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
    * line takes from what the lines before it left, so 10 in stock covers
    * 5 + 1 + 3 once — not 10 for every line.
    */
-  const stockOf = new Map();
+  /* One stock read for every component (same figures as availableQty, item by item) — the
+     per-line reads made a 100-line work order's check, and every dashboard built on it, slow. */
+  const stockOf = await availableQtyMany(wo.components.map((c) => asId(c.item)), wo.warehouseSource);
+  const fifoAll = withBatches && wo.warehouseSource ? await (await import("./fifo.js")).batchesForMany(wo.components.map((c) => asId(c.item)), wo.warehouseSource) : null;
   const fifoOf = new Map();
   const freeLeft = new Map();
   const requestedLeft = new Map();
   for (const comp of wo.components) {
     const key = String(asId(comp.item));
     const item = itemMap.get(key);
-    if (!stockOf.has(key)) stockOf.set(key, await availableQty(asId(comp.item), wo.warehouseSource));
     const stock = stockOf.get(key);
     /* The batches an issue from this store would draw, oldest first (FIFO). */
-    if (withBatches && wo.warehouseSource && !fifoOf.has(key)) {
-      const { batchesFor } = await import("./fifo.js");
-      fifoOf.set(key, (await batchesFor(asId(comp.item), wo.warehouseSource)).slice(0, 3).map((b) => ({ batchNo: b.batchNo || "", quantity: b.quantity, receivedAt: b.receivedAt })));
+    if (fifoAll && !fifoOf.has(key)) {
+      fifoOf.set(key, (fifoAll.get(key) || []).slice(0, 3).map((b) => ({ batchNo: b.batchNo || "", quantity: b.quantity, receivedAt: b.receivedAt })));
     }
 
     const required = round2(Number(comp.requiredQty || 0));

@@ -83,6 +83,9 @@ export const OPEN_QT = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT', 'REVISI
 export const OPEN_PO = ['APPROVED', 'RELEASED', 'PARTIAL'];
 export const BUILT = ['COMPLETED', 'INSPECTION', 'QC_PASSED', 'INVOICING', 'CLOSED'];
 export const OPEN_WO = { status: { $nin: ['CANCELLED', 'CLOSED'] }, productionStage: { $nin: ['CANCELLED', 'CLOSED'] } };
+/* Shortages as each work order's material check computes them now (services/storeRequisition.js),
+   not the figures saved by the store's last check — shared and briefly cached. */
+const liveShort = async () => (await import('../storeRequisition.js')).liveShortages();
 export const OPEN_NCR = { status: { $nin: ['CLOSED', 'CANCELLED', 'COMPLETED'] } };
 export const OPEN_RW = ['OPEN', 'IN_PROGRESS', 'AWAITING_REINSPECTION'];
 export const BILL_LIVE = ['POSTED', 'PARTIAL', 'CLOSED'];
@@ -517,7 +520,7 @@ export const stock = entity({
       const st = await stockByItem({ warehouse: p.warehouse || ctx.filters.warehouse }); const cut = ago(ctx, 90);
       return { _id: { $in: [...st.entries()].filter(([, s]) => s.qty > 0 && (!s.last || s.last < cut)).map(([k]) => oid(k)).slice(0, 5000) } };
     } },
-    shortage: { title: 'Items short on open work orders', match: async () => ({ _id: { $in: await M('WorkOrder').distinct('components.item', { ...OPEN_WO, productionStage: { $nin: ['CANCELLED', ...BUILT] }, 'components.shortageQty': { $gt: 0 } }).maxTimeMS(8000) } }) },
+    shortage: { title: 'Items short on open work orders', hint: 'Right now: what each open work order still needs against free stock and open requests, as on its material check.', match: async () => ({ _id: { $in: [...(await liveShort()).items.keys()].map(oid) } }) },
   },
   by: { material: (v) => ({ materialGroup: oid(v) }), type: (v) => ({ type: v }), item: (v) => ({ _id: oid(v) }), warehouse: () => ({}) },
   prepare: async (docs, ctx) => stockByItem({ warehouse: ctx.params?.warehouse || ctx.filters.warehouse }),
@@ -613,7 +616,7 @@ export const workOrders = entity({
     floor: { title: 'Work orders in production', hint: 'Material check to the end of the floor; not yet built.', match: () => ({ ...OPEN_WO, productionStage: { $in: ['MATERIAL_CHECK', 'MATERIAL_SHORTAGE', 'MATERIAL_READY', 'IN_PRODUCTION'] } }) },
     engineering: { title: 'Work orders in engineering', match: () => ({ ...OPEN_WO, productionStage: { $in: ['ORDER_RECEIVED', 'ENGINEERING', 'READY_FOR_PRODUCTION'] } }) },
     delayed: { title: 'Work orders past their planned finish or required-by date', hint: 'Not yet built; planned finish (else required-by) before today.', match: (ctx) => ({ ...OPEN_WO, productionStage: { $nin: ['CANCELLED', ...BUILT] }, $or: [{ plannedEnd: { $lt: ctx.period.today } }, { plannedEnd: null, requiredBy: { $lt: ctx.period.today } }] }) },
-    shortage: { title: 'Work orders short of material', match: () => ({ ...OPEN_WO, productionStage: { $nin: ['CANCELLED', ...BUILT] }, $or: [{ productionStage: 'MATERIAL_SHORTAGE' }, { 'components.shortageQty': { $gt: 0 } }] }) },
+    shortage: { title: 'Work orders short of material', hint: 'Right now, as on each work order\'s material check — whether or not the store has run it yet.', match: async () => ({ ...OPEN_WO, _id: { $in: (await liveShort()).workOrderIds } }) },
     unplanned: { title: 'Released work orders with no plan', hint: 'No planned start or finish date.', match: () => ({ ...OPEN_WO, productionStage: { $nin: ['CANCELLED', ...BUILT, 'ORDER_RECEIVED', 'ENGINEERING'] }, plannedStart: null }) },
     planned: { title: 'Work orders planned to finish in the period', match: (ctx) => ({ status: { $ne: 'CANCELLED' }, $or: [inPeriod(ctx, 'plannedEnd'), { plannedEnd: null, ...inPeriod(ctx, 'requiredBy') }] }) },
     completed: { title: 'Work orders built in the period', hint: 'Reached completed or later, by the date production finished (else last update).', match: (ctx) => ({ productionStage: { $in: BUILT }, $or: [inPeriod(ctx, 'actualEnd'), { actualEnd: null, ...inPeriod(ctx, 'updatedAt') }] }) },

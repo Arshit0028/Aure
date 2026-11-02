@@ -115,6 +115,8 @@ export const MODULES = [
       p.startsWith("/profile") ||
       p === "/dashboards" ||
       dash("command", "reports")(p),
+    /* The SO control tower opens the order it lists here. */
+    uses: ["/sales/orders"],
     sections: [
       {
         items: [
@@ -168,6 +170,8 @@ export const MODULES = [
       "purchase.approve",
     ],
     match: (p) => p.startsWith("/workflow"),
+    /* A work order's engineering, material and planning screens open its BOM, drawings and store requisitions here. */
+    uses: ["/production/boms", "/production/work-orders", "/design/packages", "/inventory/purchase-requisitions"],
     sections: [
       {
         label: "The chain",
@@ -212,6 +216,8 @@ export const MODULES = [
     hue: "cyan",
     home: "/sales/orders",
     match: (p) => p.startsWith("/sales") || dash("sales", "crm", "quotations", "orders", "customers", "service")(p),
+    /* A costing request Sales raised, and the shipment of an order. */
+    uses: ["/costing/requests", "/dispatch/shipments"],
     sections: [
       {
         label: "Dashboards",
@@ -321,6 +327,8 @@ export const MODULES = [
     match: (p) => p.startsWith("/costing") || p.startsWith("/design") || dash("engineering")(p),
     /* Sales hold costing.create to raise requests; the rail entry is for the design desk. */
     visibleWith: ["design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
+    /* A design job opens its work order and its order. */
+    uses: ["/workflow/work-orders", "/production/work-orders", "/o2c/orders"],
     sections: [
       {
         label: "Orders",
@@ -358,6 +366,8 @@ export const MODULES = [
     hue: "amber",
     home: "/purchase/orders",
     match: (p) => p.startsWith("/purchase") || dash("purchase", "vendors")(p),
+    /* Purchase works the requisitions and RFQs raised on work orders. */
+    uses: ["/workflow/requisitions", "/workflow/rfqs"],
     sections: [
       {
         label: "Buying",
@@ -441,6 +451,8 @@ export const MODULES = [
     hue: "amber",
     home: "/inventory/balances",
     match: (p) => p.startsWith("/inventory") || dash("inventory")(p),
+    /* The store's own material check and issue for a work order, and the requisitions it raises. */
+    uses: [(p) => /^\/workflow\/work-orders\/[^/]+\/material(\/|$)/.test(p), "/workflow/requisitions"],
     sections: [
       {
         label: "Stock",
@@ -578,6 +590,8 @@ export const MODULES = [
       "production.approve",
     ],
     match: (p) => p.startsWith("/production") || dash("production", "ppc", "projects")(p),
+    /* The full work order page and its drawings. */
+    uses: ["/workflow/work-orders", "/design/packages"],
     sections: [
       {
         label: "Shop floor",
@@ -659,6 +673,8 @@ export const MODULES = [
     hue: "rose",
     home: "/quality/inspections",
     match: (p) => p.startsWith("/quality") || dash("quality")(p),
+    /* The rework desk opens the work order being reworked. */
+    uses: ["/workflow/work-orders"],
     sections: [
       {
         items: [
@@ -756,6 +772,8 @@ export const MODULES = [
     hue: "emerald",
     home: "/accounts/reports",
     match: (p) => p.startsWith("/accounts") || dash("finance", "expenses")(p),
+    /* A receipt opened from an invoice or the receipts list, and the work order behind a profitability line. */
+    uses: ["/sales/receipts", "/production/work-orders"],
     sections: [
       {
         items: [
@@ -997,6 +1015,40 @@ export const flatNav = (modules = MODULES) =>
       s.items.map((i) => ({ ...i, module: m.label, moduleId: m.id })),
     ),
   );
+
+/**
+ * True when a module offers this page: one of its own screens (or a page under one — a BOM
+ * opened from Bills of material), or a page it works with that lives at another address (its
+ * `uses` list: the store's material check under /workflow, Production's work order page).
+ */
+export function offers(module, pathname) {
+  const p = String(pathname || "/").split("?")[0].replace(/\/+$/, "") || "/";
+  const under = (to) => {
+    const t = String(to).split("?")[0].replace(/\/+$/, "") || "/";
+    return t === "/" ? p === "/" : p === t || p.startsWith(`${t}/`);
+  };
+  return (module?.sections || []).some((s) => s.items.some((i) => (i.end ? p === String(i.to).split("?")[0] : under(i.to)))) ||
+    (module?.uses || []).some((u) => (typeof u === "function" ? u(p) : under(u)));
+}
+
+/**
+ * The module a page is shown in. The module follows the person, not the address:
+ *   1. the module they chose — the rail, a sidebar link, the command palette, a dashboard card;
+ *   2. else the module they are in, when it offers the page — so Production › Cost analysis
+ *      stays in Production, and a BOM opened from Design stays in Design;
+ *   3. else the module that owns the address (another desk's record: a sales order opened
+ *      from a purchase order opens in Sales).
+ * Presentation only: who may see what is decided by the server and RequirePermission.
+ */
+export function pickModule(pathname, { chosen, current, visible } = {}) {
+  const list = visible || MODULES;
+  const find = (id) => (id ? list.find((m) => m.id === id) : null);
+  const picked = find(chosen);
+  if (picked && (offers(picked, pathname) || picked.match(pathname))) return picked;
+  const here = find(current);
+  if (here && (offers(here, pathname) || here.match(pathname))) return here;
+  return moduleFor(pathname, visible);
+}
 
 /** Which module owns a URL. Falls back to Overview so the rail is never blank. */
 export const moduleFor = (pathname, visible) =>
