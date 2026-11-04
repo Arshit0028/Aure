@@ -21,7 +21,7 @@ import { badRequest, conflict, notFound } from '../utils/errors.js';
  * instead of breaking the quotation download later.
  */
 
-const LOCKED = ['SENT', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'CONVERTED', 'CANCELLED', 'REVISED', 'SUPERSEDED'];
+const LOCKED = ['SENT', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'PARTIALLY_ORDERED', 'CONVERTED', 'CANCELLED', 'REVISED', 'SUPERSEDED'];
 const MAX_ANNEXURES = 10;
 
 async function loadQuotation(id) {

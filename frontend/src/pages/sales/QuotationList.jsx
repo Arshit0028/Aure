@@ -6,7 +6,7 @@ import {
   StatusChip, LockBadge, Can, money, day, Skeleton, Empty, ErrorNote
 } from '../../components/sales/primitives.jsx';
 
-const STATUSES = ['DRAFT', 'SENT', 'ACCEPTED', 'REJECTED', 'REVISION_REQUESTED', 'CONVERTED', 'CANCELLED'];
+const STATUSES = ['DRAFT', 'SENT', 'ACCEPTED', 'REJECTED', 'REVISION_REQUESTED', 'PARTIALLY_ORDERED', 'CONVERTED', 'CANCELLED'];
 
 export default function QuotationList() {
   const navigate = useNavigate();

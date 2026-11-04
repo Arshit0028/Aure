@@ -85,9 +85,9 @@ router.get('/dashboard', can('sales.report.view'), asyncRoute(async (req, res) =
 
   const quotations = byKey(quotationStats);
   const sentCount = Object.entries(quotations)
-    .filter(([k]) => ['SENT', 'ACCEPTED', 'REJECTED', 'CONVERTED', 'REVISION_REQUESTED'].includes(k))
+    .filter(([k]) => ['SENT', 'ACCEPTED', 'REJECTED', 'PARTIALLY_ORDERED', 'CONVERTED', 'REVISION_REQUESTED'].includes(k))
     .reduce((s, [, v]) => s + v.count, 0);
-  const wonCount = (quotations.ACCEPTED?.count || 0) + (quotations.CONVERTED?.count || 0);
+  const wonCount = (quotations.ACCEPTED?.count || 0) + (quotations.PARTIALLY_ORDERED?.count || 0) + (quotations.CONVERTED?.count || 0);
 
   ok(res, {
     period: { days, since },

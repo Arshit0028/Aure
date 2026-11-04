@@ -31,13 +31,36 @@ export async function createFromQuotation({ quote, response, actor, advancePerce
   });
   if (existing) return { proforma: existing, created: false };
 
-  if (quote.customerDecision !== 'ACCEPTED') {
-    throw conflict(`${quote.number} has not been accepted by the customer — a proforma cannot be raised against it.`);
+  /*
+   * A PI asks for the advance; it does not record the customer's acceptance and does not lock
+   * the quotation — Sales can still change or revise it. Placing the order is what accepts and
+   * locks it (quotations.routes.js punch-order).
+   */
+  if (['CANCELLED', 'REJECTED'].includes(quote.status) || quote.customerDecision === 'REJECTED') {
+    throw conflict(`${quote.number} is ${String(quote.status).toLowerCase()} — a proforma cannot be raised against it.`);
   }
+  if (['CONVERTED', 'PARTIALLY_ORDERED'].includes(quote.status)) {
+    throw conflict(`${quote.number} already has orders against it — ask for the advance on the order instead.`);
+  }
+  const { assertCurrentRevision, ensureRooted } = await import('./quotationChain.js');
+  await ensureRooted(quote, session);
+  await assertCurrentRevision(quote, 'raise a proforma against');
+
+  /* Billing and delivery address: the quotation's, else the lead's (its delivery address, else
+     its address), else the customer master's. Sales can change the delivery address on the PI. */
+  const { resolveDelivery, resolveBilling } = await import('./quotationOrders.js');
+  const [lead, customer] = await Promise.all([
+    quote.lead ? mongoose.model('Lead').findById(quote.lead._id || quote.lead).select('billingAddress shippingAddress').session(session || null).lean() : null,
+    mongoose.model('Customer').findById(quote.customer._id || quote.customer).select('billingAddress shippingAddress city state stateCode pincode country').session(session || null).lean(),
+  ]);
+  const delivery = resolveDelivery({ quote, lead, customer });
+  const billing = resolveBilling({ quote, lead, customer });
 
   const profile = await CompanyProfile.findOne({}).lean();
   const doc = new ProformaInvoice({
     ...copyCommercials(quote),
+    ...(billing ? { billingAddress: billing } : {}),
+    ...(delivery ? { shippingAddress: delivery.address, shippingAddressFrom: delivery.source } : {}),
     number: await nextNumber('ProformaInvoice'),
     date: new Date(),
     validUntil: new Date(Date.now() + 1000 * 60 * 60 * 24 * 15),
@@ -53,7 +76,7 @@ export async function createFromQuotation({ quote, response, actor, advancePerce
   });
 
   computeSalesTotals(doc, { companyStateCode: await companyState() });
-  pushStatus(doc, 'DRAFT', { by: actor, reason: `Auto-created on acceptance of ${quote.number}` });
+  pushStatus(doc, 'DRAFT', { by: actor, reason: response ? `Auto-created on acceptance of ${quote.number}` : `Raised from ${quote.number}` });
   await doc.save({ session });
 
   await mongoose.model('Quotation').updateOne({ _id: quote._id }, { $set: { proformaInvoice: doc._id } }, session ? { session } : {});
@@ -63,8 +86,8 @@ export async function createFromQuotation({ quote, response, actor, advancePerce
 
   await timeline.proforma({
     lead: doc.lead, customer: doc.customer, action: 'CREATED',
-    title: `Proforma ${doc.number} raised automatically`,
-    body: `From accepted quotation ${quote.number}${doc.advanceAmount ? ` · advance due ${doc.advanceAmount.toFixed(2)}` : ''}`,
+    title: response ? `Proforma ${doc.number} raised automatically` : `Proforma ${doc.number} raised`,
+    body: `From ${response || quote.customerDecision === 'ACCEPTED' ? 'accepted ' : ''}quotation ${quote.number}${doc.advanceAmount ? ` · advance due ${doc.advanceAmount.toFixed(2)}` : ''}`,
     entityType: 'ProformaInvoice', entityId: doc._id, entityNumber: doc.number,
     badge: 'DRAFT', amount: doc.grandTotal, actor, isSystem: true, session
   });
@@ -72,13 +95,13 @@ export async function createFromQuotation({ quote, response, actor, advancePerce
     recipients: [doc.owner, quote.createdBy].filter(Boolean),
     type: 'PROFORMA_CREATED', severity: 'SUCCESS',
     title: `Proforma ${doc.number} ready`,
-    body: `Auto-generated from ${quote.number}. Review and send for the advance.`,
+    body: `${response ? 'Auto-generated' : 'Raised'} from ${quote.number}. Review the delivery address and send it for the advance.`,
     entityType: 'ProformaInvoice', entityId: doc._id, entityNumber: doc.number,
     link: `/sales/proforma/${doc._id}`, lead: doc.lead
   });
   await audit({
     action: 'CREATE', entityType: 'ProformaInvoice', entityId: doc._id, entityNumber: doc.number,
-    actor, message: `Auto-created from ${quote.number}`, after: snapshot(doc)
+    actor, message: `${response ? 'Auto-created' : 'Raised'} from ${quote.number}`, after: snapshot(doc)
   });
 
   return { proforma: doc, created: true };
@@ -111,14 +134,50 @@ export async function updateProforma({ proforma, payload, actor, session }) {
     throw conflict(`${proforma.number} is ${proforma.status.toLowerCase()} and can no longer be edited.`);
   }
   const before = snapshot(proforma);
+  const { cleanDeliveryAddress } = await import('./quotationOrders.js');
   for (const [key, value] of Object.entries(payload)) {
-    if (['number', 'origin', 'createdBy', 'approval', 'salesOrder'].includes(key)) continue;
+    if (['number', 'origin', 'createdBy', 'approval', 'salesOrder', 'quotation', 'rootQuotation', 'status'].includes(key)) continue;
+    if (key === 'shippingAddress') {
+      const next = cleanDeliveryAddress(value) || undefined;
+      if (JSON.stringify(next ?? null) !== JSON.stringify(proforma.shippingAddress ?? null)) {
+        proforma.shippingAddress = next;
+        proforma.shippingAddressFrom = 'EDITED';
+      }
+      continue;
+    }
+    if (key === 'shippingAddressFrom') continue;
+    if (key === 'billingAddress') { proforma.billingAddress = cleanDeliveryAddress(value, 'Billing address') || undefined; continue; }
     proforma[key] = value;
   }
   proforma.updatedBy = actor._id;
   computeSalesTotals(proforma, { companyStateCode: await companyState() });
   await proforma.save({ session });
   await audit({ action: 'UPDATE', entityType: 'ProformaInvoice', entityId: proforma._id, entityNumber: proforma.number, actor, before, after: snapshot(proforma) });
+  return proforma;
+}
+
+/**
+ * Where the goods go, changed on the PI. Allowed until the order is placed — it is not a money
+ * figure, so a PI already paid against can still be corrected — and the order placed from the
+ * quotation takes it.
+ */
+export async function setDeliveryAddress({ proforma, address, actor, session }) {
+  if (['CANCELLED', 'CONVERTED'].includes(proforma.status)) {
+    throw conflict(`${proforma.number} is ${proforma.status.toLowerCase()} — ${proforma.status === 'CONVERTED' ? 'change the address on the sales order' : 'its address cannot change'}.`);
+  }
+  const { cleanDeliveryAddress } = await import('./quotationOrders.js');
+  const { formatAddress } = await import('./partyAddress.js');
+  const before = formatAddress(proforma.shippingAddress);
+  const next = cleanDeliveryAddress(address);
+  if (!next) throw conflict('Give the delivery address — at least the building / street.');
+  proforma.shippingAddress = next;
+  proforma.shippingAddressFrom = 'EDITED';
+  proforma.updatedBy = actor._id;
+  await proforma.save({ session });
+  await audit({
+    action: 'UPDATE', entityType: 'ProformaInvoice', entityId: proforma._id, entityNumber: proforma.number, actor,
+    message: `Delivery address changed${before ? ` from "${before.replace(/\n/g, ', ')}"` : ''} to "${formatAddress(next).replace(/\n/g, ', ')}"`,
+  });
   return proforma;
 }
 
@@ -242,6 +301,6 @@ export async function cancelProforma({ proforma, reason, actor, session }) {
 }
 
 export default {
-  createFromQuotation, createManual, updateProforma,
+  createFromQuotation, createManual, updateProforma, setDeliveryAddress,
   generatePdf, sendProforma, recordPayment, cancelProforma
 };

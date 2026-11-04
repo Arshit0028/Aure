@@ -213,7 +213,7 @@ const crm = {
 const quotationsDash = {
   id: 'quotations', title: 'Quotations', subtitle: 'Quoted value, win rate, validity and approvals', group: 'Sales & customers', icon: 'FileText',
   perms: SALES_PERMS, filters: ['customer', 'item', 'status'],
-  statuses: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT', 'REVISION_REQUESTED', 'ACCEPTED', 'CONVERTED', 'REJECTED', 'EXPIRED'].map((v) => ({ value: v, label: words(v) })),
+  statuses: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'SENT', 'REVISION_REQUESTED', 'ACCEPTED', 'PARTIALLY_ORDERED', 'CONVERTED', 'REJECTED', 'EXPIRED'].map((v) => ({ value: v, label: words(v) })),
   drills: { quotations, approvals: salesApprovals, orders },
   async build(ctx) {
     const prev = previous(ctx);
@@ -235,15 +235,16 @@ const quotationsDash = {
       ];
     });
     const flow = await ctx.safe('flow', async () => {
-      const [draft, appr, sent, accepted, converted] = await Promise.all([
+      const [draft, appr, sent, accepted, partial, converted] = await Promise.all([
         countOf(ctx, quotations, { view: 'notSent' }), countOf(ctx, quotations, { view: 'pendingApproval' }), countOf(ctx, quotations, { view: 'awaiting' }),
-        countOf(ctx, quotations, { view: 'won', status: 'ACCEPTED' }), countOf(ctx, quotations, { view: 'won', status: 'CONVERTED' }),
+        countOf(ctx, quotations, { view: 'won', status: 'ACCEPTED' }), countOf(ctx, quotations, { view: 'won', status: 'PARTIALLY_ORDERED' }), countOf(ctx, quotations, { view: 'won', status: 'CONVERTED' }),
       ]);
       return { title: 'Quotation flow', hint: 'Open quotations at each step now; accepted and converted in the period.', steps: [
         step('draft', 'Not sent', draft, drill('quotations', { view: 'notSent' })),
         step('approval', 'Approval', appr, drill('quotations', { view: 'pendingApproval' })),
         step('sent', 'With customer', sent, drill('quotations', { view: 'awaiting' })),
         step('accepted', 'Accepted', accepted, drill('quotations', { view: 'won', status: 'ACCEPTED' })),
+        step('partial', 'Partly ordered', partial, drill('quotations', { view: 'won', status: 'PARTIALLY_ORDERED' })),
         step('converted', 'Sales order', converted, drill('quotations', { view: 'won', status: 'CONVERTED' })),
       ] };
     });
@@ -251,7 +252,7 @@ const quotationsDash = {
       title: 'Quoted and won each month', format: 'money',
       series: [
         { key: 'quoted', label: 'Quoted', model: 'Quotation', match: { deletedAt: null, isLatestRevision: { $ne: false } }, date: 'date', value: QT_VALUE, drill: drill('quotations', { view: 'all' }) },
-        { key: 'won', label: 'Won', model: 'Quotation', match: { deletedAt: null, isLatestRevision: { $ne: false }, $or: [{ customerDecision: 'ACCEPTED' }, { status: { $in: ['ACCEPTED', 'CONVERTED'] } }] }, date: 'date', value: QT_VALUE, drill: drill('quotations', { view: 'won' }) },
+        { key: 'won', label: 'Won', model: 'Quotation', match: { deletedAt: null, isLatestRevision: { $ne: false }, $or: [{ customerDecision: 'ACCEPTED' }, { status: { $in: ['ACCEPTED', 'PARTIALLY_ORDERED', 'CONVERTED'] } }] }, date: 'date', value: QT_VALUE, drill: drill('quotations', { view: 'won' }) },
       ],
     }));
     const breakdowns = (await Promise.all([

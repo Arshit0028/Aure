@@ -4171,3 +4171,122 @@ A page that the module you are in offers opens in that module. Another desk's re
 
 ### Note for later
 - Profit by sales order takes about 5–6 seconds for 53 orders, because it costs one order at a time. It is correct; making it faster is a separate change.
+
+## 58. Delivery address from the lead to the PI and the order; the quotation locks at the order, not the PI; part orders (requested)
+
+### What was asked
+- **Address:** the delivery address comes from the lead into the PI, can be changed on the PI, and shows on the sales order.
+- **Lock:** creating a PI must not lock the quotation. Entering the sales order locks it. A quotation that is only partly ordered stays open.
+- **Part orders:** a clear, industry-standard screen for placing part orders from a quotation.
+
+### What was there
+- **Addresses:** no quotation, PI or sales order in the local data carried an address (0 of 31 quotations, 8 PIs, 65 orders). Only the lead (4 of 15) and the customer master had one. The PI PDF's "Ship to" came from the customer master.
+- **PI and the lock:**
+  - "Create PI" on a quotation not yet accepted recorded the customer's acceptance, and acceptance freezes the quotation. The dialog said "the quotation is locked as accepted".
+  - No quotation had ever been emailed from the ERP, so every locked quotation in the data was locked by Create PI or Accept.
+- **Orders:** one order per quotation. Punching marked the whole quotation CONVERTED even when the order took part of it. A second order was refused with "already punched into an order".
+
+### What changed
+**1. The PI does not lock the quotation.**
+- A PI is raised from a quotation whether or not it is accepted. It records no acceptance and does not freeze the quotation, which can still be edited or revised.
+- It is refused only on a cancelled or rejected quotation, a superseded revision, or one that already has orders.
+- Payments recorded on such a PI go against its quotation all the same. The receipt service accepts the PI's quotation before acceptance, and posting works. The order placed later takes the money.
+
+**2. The order is where the quotation is accepted and locked.**
+- "Create order" on a quotation the customer has not accepted yet records the acceptance in the same step. The screen asks how they confirmed (phone, email reply, in person).
+- Only someone who may record acceptance (`sales.quotation.accept`) can do this.
+- "Accept quotation" on its own is unchanged.
+
+**3. Part orders (`services/quotationOrders.js`).**
+- **Balance per line:** each order line names the quotation line it came from (`lines.quotationLine`). Balance = quoted − what live (not cancelled) orders hold. Orders punched before this round took the whole quotation and count as such.
+- **Quotation status:**
+  - ACCEPTED: nothing ordered yet;
+  - **PARTIALLY_ORDERED** (new): some ordered, the balance is open for further orders;
+  - CONVERTED: everything ordered, or the balance closed. Closed for orders.
+- **The PI** converts only when nothing is left to order.
+- **Discounts and charges:**
+  - an amount discount is shared by quantity;
+  - freight, packing and other charges are shared by value and can be changed on the order;
+  - the order that completes the balance takes exactly what is left, so the orders add up to the quotation to the paisa.
+- **Refused, with the numbers:**
+  - more than the balance, e.g. "4 asked, but only 3 of the 5 quoted are left to order (2 already ordered)";
+  - a line not on the quotation;
+  - an order with nothing chosen;
+  - any order on a fully ordered or closed quotation.
+- **Cancelling an order** gives its quantities back. The quotation returns to PARTIALLY_ORDERED or ACCEPTED, and the PI opens again.
+- **Editing a draft order** cannot push a line past what the quotation has left. Reducing it frees the rest.
+- **Close balance (short close):** Sales closes the rest with a reason when the customer won't order it. The quotation is then CONVERTED. "Open the balance again" undoes it, and both are audited.
+- **No revising in place:** a quotation with orders against it is not revised; amend the orders, or close the balance and quote afresh.
+- **Double clicks:** a key sent with each order screen returns the same order on a double click or retry (database check plus the idempotency middleware).
+- **Receipts across part orders:**
+  - money on one part order's page stays with that order;
+  - the money position counts every part order, and the quotation value while the balance is open.
+
+**4. Delivery address.**
+- **PI:** takes the quotation's address, else the lead's delivery address, else the lead's address, else the customer master's. It remembers which (`shippingAddressFrom`).
+  - **Deliver to** card on the PI page with **Change**. The PIN and state are checked as on the lead. The change is audited and allowed until the order is placed, even on a paid PI.
+  - The PI PDF prints it as "Ship to".
+- **Order:**
+  - the order screen starts from the PI's address (else the lead's, else the customer's) and can change it for this order;
+  - the order stores it;
+  - **Deliver to** card on the order page, changeable while the order is a draft;
+  - older orders show the lead's or customer's address, labelled as such.
+
+**5. The order screen (industry standard).**
+- **One row per quotation line:** Quoted, Ordered, Balance, **Order now** (the balance by default), Rate, Value now.
+- **Quick buttons:** "Order everything left" and "Clear".
+- **A live summary:**
+  - this order (lines, units, value);
+  - what stays open on the quotation, or "this completes the quotation; it closes for orders".
+- **The rest of the screen:** charges, the delivery address, customer PO number and date, delivery date, and "Confirm now". The confirmation check is unchanged.
+- **Phone width:** each line becomes a card, with nothing cut off.
+- **Where it opens:** from the quotation ("Create order" / "Order the balance"), from the PI ("Create sales order"), and from the lead's "Create order" (which opens the quotation with the screen up).
+
+**6. Around it.**
+- **Quotation page:**
+  - "Partly ordered — 2 of 7 units on SO/…" with **Order the balance** and **Close balance**;
+  - "balance open" instead of the lock badge;
+  - ordered / open under each line's quantity;
+  - an **Orders from this quotation** card (part 1, 2 …);
+  - "Fully ordered — closed for orders" once done.
+- **Order page:** "part N of M orders" and "N units still open on the quotation".
+- **PI page:**
+  - the orders placed so far;
+  - a notice when the quotation's total has changed since the PI.
+- **Lists and dashboards:**
+  - the quotation list filter;
+  - the sales funnel, with a new "Partly ordered" step;
+  - won counts, drill-downs and the O2C tower count partly ordered quotations as won.
+- **Display fix:** the item column on quotation, PI and order line tables keeps a readable width, and the table scrolls instead of cutting off the last columns. This was already the case before this round.
+
+### Not changed
+- **Locks on emailed and accepted quotations:** an emailed quotation is still locked (the customer holds that copy). An accepted one is still frozen.
+- **Order confirmation:** the customer-PO gate and the confirmation check are unchanged.
+- **Invoices and delivery challans:** they still print "Ship to" from the customer master. Using the order's delivery address there would change the tax documents and e-way bill, so it needs your approval.
+- **Receipts on part orders:** money received against the quotation before any order still goes to the first order punched from it, as before.
+
+### Verification
+- **Unit tests** (`test/sales/quotationOrders.test.js`, 11): balance maths, status, a closed balance, legacy orders, discount and charge sharing to the paisa, refusals, and the delivery-address order.
+- **Backend suite:** 310/310.
+- **API run on a scratch copy of the local ERP:** 35 checks, all passed; the last rerun did 34, because the one-click check had no unused accepted quotation left in the copy. A lead with an address → a quotation with 5 transformers (amount discount) + 2 panels (10%), freight and other charges:
+  - **PI:** it does not lock (editable, PENDING) and carries the lead's address. The address was changed on the PI; a wrong PIN is refused. ₹1,00,000 was received and **posted** on the PI before acceptance and shows on the PI.
+  - **Part order:** 2 of 5 transformers. It accepted and locked the quotation but left it PARTIALLY_ORDERED with a balance of 3 + 2. Its discount was ₹20,000 (2/5 of ₹50,000) and it delivers to the PI's address.
+  - **Guards:** the same click sent twice returned the same order. Over-ordering was refused. The PI payment carried to the order.
+  - **Balance order:** quotation CONVERTED, PI CONVERTED. The two orders add up to the quotation: taxable ₹24,86,000, discount ₹54,000, freight ₹50,000, other ₹1,000. A third order was refused.
+  - **Cancel and edit:** cancelling order 2 → PARTIALLY_ORDERED, balance 3 + 2, PI open again. Editing order 1 above the quotation was refused; down to 1 freed the rest.
+  - **Close balance** → closed, and orders refused. **Reopen** → partly ordered. **Revise** → refused.
+  - **One-click order** on an older accepted quotation still orders all of it.
+  - **PI PDF:** "Ship to: Site 4, Substation yard, Near toll plaza, Nalagarh, Himachal Pradesh, 174101".
+- **Browser on the same copy:** 14/14 passed, with no script errors:
+  - PI dialog;
+  - PI deliver-to from the lead, then changed;
+  - order screen from the PI;
+  - over-balance flagged;
+  - part order;
+  - order page deliver-to and open units;
+  - quotation partly ordered;
+  - order the balance;
+  - fully ordered;
+  - phone width.
+- **Frontend build:** passes.
+- The scratch database was dropped afterwards; the local ERP data was not touched.

@@ -1,7 +1,10 @@
 import { useState, useEffect } from 'react';
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
-import { proformaApi } from '../../api/salesApi.js';
+import { proformaApi, quotationsApi } from '../../api/salesApi.js';
 import ProformaPayments from '../../components/sales/ProformaPayments.jsx';
+import PlaceOrderDialog from '../../components/sales/PlaceOrderDialog.jsx';
+import { AddressText } from '../../components/sales/AddressFields.jsx';
+import DeliveryAddressDialog from '../../components/sales/DeliveryAddressDialog.jsx';
 import {
   StatusChip, Can, useCan, money, day, dayTime, Skeleton, ErrorNote, ReasonDialog
 } from '../../components/sales/primitives.jsx';
@@ -29,7 +32,25 @@ export default function ProformaDetail() {
   if (state.loading) return <div className="page"><Skeleton rows={7} /></div>;
   if (state.error) return <div className="page"><ErrorNote error={state.error} onRetry={load} /></div>;
 
-  const { proforma: p, emails = [] } = state;
+  const { proforma: p, emails = [], delivery, ordering } = state;
+  /* A PI raised from a quotation places its orders through the quotation (part orders, balance, lock). */
+  const viaQuotation = Boolean(p.quotation?._id);
+  const canOrder = can('sales.order.punch') && p.status !== 'CANCELLED' && (viaQuotation
+    ? Boolean(ordering?.open) && !['CANCELLED', 'REJECTED'].includes(p.quotation.status)
+    : !p.salesOrder && ['SENT', 'PAID', 'PARTIALLY_PAID', 'DRAFT'].includes(p.status));
+  const canChangeAddress = can('sales.proforma.edit') && !['CANCELLED', 'CONVERTED'].includes(p.status);
+  const quoteMoved = viaQuotation && Math.abs(Number(p.quotation.grandTotal || 0) - Number(p.grandTotal || 0)) > 0.5;
+  const openOrderDialog = async () => {
+    setBusy(true);
+    try {
+      const res = await quotationsApi.get(p.quotation._id);
+      setDialog({ type: 'order', quotation: res.data.quotation, ordering: res.data.ordering, delivery: res.data.delivery });
+    } catch (err) {
+      setFlash({ tone: 'bad', message: err.message });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const act = async (fn, message) => {
     setBusy(true);
@@ -81,13 +102,13 @@ export default function ProformaDetail() {
           </button>
         )}
 
-        {!p.salesOrder && ['SENT', 'PAID', 'PARTIALLY_PAID', 'DRAFT'].includes(p.status) && can('sales.order.punch') && (
+        {canOrder && (
           <button className="btn btn--success" disabled={busy}
-            onClick={() => act(async () => {
+            onClick={() => (viaQuotation ? openOrderDialog() : act(async () => {
               const res = await proformaApi.punchOrder(id, {});
               navigate(`/sales/orders/${res.data._id}`);
-            })}>
-            Punch sales order
+            }))}>
+            {ordering?.anyOrdered ? 'Order the balance' : 'Create sales order'}
           </button>
         )}
         <a className="btn btn--ghost" href={proformaApi.pdfUrl(id)} target="_blank" rel="noreferrer">View PDF</a>
@@ -97,6 +118,15 @@ export default function ProformaDetail() {
           )}
         </Can>
       </div>
+
+      {quoteMoved && (
+        <div className="s-nudge s-nudge--warn">
+          <div>
+            <strong>{p.quotation.number} has changed since this PI</strong>
+            <p>The quotation now totals {money(p.quotation.grandTotal, p.currency)}; this PI shows {money(p.grandTotal, p.currency)}. Edit the PI if the customer should pay against the new figures — the order is placed from the quotation.</p>
+          </div>
+        </div>
+      )}
 
       {/* Payments the customer makes against this PI: kept as receipts against its quotation,
           carried to the order and adjusted on the final invoice. */}
@@ -152,6 +182,24 @@ export default function ProformaDetail() {
 
         <div className="s-quote__rail">
           <section className="card">
+            <div className="card__head">
+              <h2>Deliver to</h2>
+              {canChangeAddress && <button className="btn btn--sm btn--ghost" onClick={() => setDialog({ type: 'address' })}>{delivery?.address ? 'Change' : 'Add'}</button>}
+            </div>
+            <div className="card__body">
+              <AddressText value={delivery?.address} />
+              <p className="s-muted" style={{ margin: '8px 0 0', fontSize: 12.5 }}>
+                {delivery?.source === 'PROFORMA'
+                  ? delivery.from === 'EDITED' ? 'Changed on this PI — the order placed from it delivers here.'
+                    : `Taken from the ${delivery.from === 'CUSTOMER' ? 'customer master' : delivery.from === 'QUOTATION' ? 'quotation' : `lead${p.lead?.number ? ` ${p.lead.number}` : ''}`} when the PI was raised — change it here if the goods go elsewhere; the order delivers here.`
+                  : delivery?.source === 'LEAD' ? `From the lead${p.lead?.number ? ` ${p.lead.number}` : ''} — change it here if the goods go elsewhere.`
+                    : delivery?.source === 'CUSTOMER' ? 'From the customer master — change it here if the goods go elsewhere.'
+                      : 'Add where the goods should go.'}
+              </p>
+            </div>
+          </section>
+
+          <section className="card">
             <div className="card__head"><h2>Emails<span className="s-section__count">{emails.length}</span></h2></div>
             <div className="card__body">
               {emails.length === 0 ? <p className="s-muted">Not sent yet.</p> : (
@@ -169,7 +217,25 @@ export default function ProformaDetail() {
             </div>
           </section>
 
-          {p.salesOrder && (
+          {viaQuotation && ordering?.anyOrdered ? (
+            <section className="card">
+              <div className="card__head"><h2>Orders<span className="s-section__count">{ordering.orders.length}</span></h2></div>
+              <div className="card__body">
+                <p className="s-muted" style={{ marginTop: 0 }}>
+                  {ordering.state === 'PARTIAL' ? `${ordering.orderedUnits} of ${ordering.quotedUnits} units ordered — the balance is open on ${p.quotation.number}.`
+                    : ordering.state === 'CLOSED' ? `Balance closed on ${p.quotation.number}.` : `${p.quotation.number} is fully ordered.`}
+                </p>
+                <ul className="s-ordered" style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+                  {ordering.orders.map((o) => (
+                    <li key={o._id} className="s-ordered__row">
+                      <Link className="mono" to={`/sales/orders/${o._id}`}>{o.number}</Link>
+                      <span className="num s-muted">{money(o.grandTotal, p.currency)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+          ) : p.salesOrder && (
             <section className="card">
               <div className="card__head"><h2>Converted</h2></div>
               <div className="card__body">
@@ -186,6 +252,27 @@ export default function ProformaDetail() {
         onClose={() => setDialog(null)}
         onConfirm={(reason) => act(() => proformaApi.cancel(id, reason), 'Cancelled.')}
       />
+
+      {dialog?.type === 'order' && (
+        <PlaceOrderDialog
+          quotation={dialog.quotation}
+          ordering={dialog.ordering}
+          delivery={dialog.delivery}
+          onClose={() => setDialog(null)}
+          onPlaced={(res) => navigate(`/sales/orders/${res.data._id}`, {
+            state: { flash: { tone: res.meta?.confirmed ? 'good' : 'warn', message: `${res.data.number} placed from ${dialog.quotation.number}${res.meta?.confirmed ? ' and confirmed' : res.meta?.heldBack?.length ? ` and saved as a draft — ${res.meta.heldBack[0].message}` : ' as a draft'}.` } },
+          })}
+        />
+      )}
+      {dialog?.type === 'address' && (
+        <DeliveryAddressDialog
+          title={`Deliver to — ${p.number}`}
+          initial={delivery?.address}
+          busy={busy}
+          onClose={() => setDialog(null)}
+          onSave={(address) => act(() => proformaApi.setDeliveryAddress(id, address), 'Delivery address saved.')}
+        />
+      )}
 
       {dialog?.type === 'send' && (
         <SendPiDialog proforma={p} busy={busy} onClose={() => setDialog(null)}

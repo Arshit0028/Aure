@@ -35,7 +35,9 @@ export default function QuotationPayments({ quotationId }) {
         {p && (
           <>
             <div className="s-stats s-pay__stats">
-              <Stat label="Quotation value" value={money(p.quotationValue)} sub={p.salesOrder && p.orderValue !== p.quotationValue ? `Order ${money(p.orderValue)}` : `${p.quotation.number}${p.quotation.revisionNo ? ` · Rev-${p.quotation.revisionNo}` : ""}`} />
+              <Stat label="Quotation value" value={money(p.quotationValue)} sub={(p.salesOrders || []).length > 1 || (p.salesOrder && p.orderValue == null)
+                ? `${(p.salesOrders || [p.salesOrder]).length} order(s) ${money((p.salesOrders || [p.salesOrder]).reduce((t, o) => t + Number(o.value || 0), 0))}${p.quotation.status === "PARTIALLY_ORDERED" ? " · balance open" : ""}`
+                : p.salesOrder && p.orderValue !== p.quotationValue ? `Order ${money(p.orderValue)}` : `${p.quotation.number}${p.quotation.revisionNo ? ` · Rev-${p.quotation.revisionNo}` : ""}`} />
               <Stat label="Received" value={money(p.received)} tone={p.received > 0 ? "good" : undefined} sub={p.awaitingFinance > 0 ? `+ ${money(p.awaitingFinance)} waiting for Finance` : "posted by Finance"} />
               <Stat label="Adjusted on invoices" value={money(p.adjusted)} sub={p.advanceHeld > 0 ? `${money(p.advanceHeld)} held as advance` : "nothing held"} />
               <Stat label="Balance receivable" value={money(p.balanceReceivable)} tone={p.balanceReceivable > 0 ? undefined : "good"} sub={p.advanceDue > 0 ? `Advance still due ${money(p.advanceDue)}` : p.proforma ? `Proforma ${p.proforma.number}` : ""} />
@@ -46,7 +48,9 @@ export default function QuotationPayments({ quotationId }) {
               <li><span className="mono">{p.quotation.number}</span> accepted{p.quotation.decisionAt ? ` ${day(p.quotation.decisionAt)}` : ""}</li>
               {p.proforma && <li><Link className="mono" to={`/sales/proforma/${p.proforma._id}`}>{p.proforma.number}</Link></li>}
               <li>{p.receipts.filter((r) => r.status !== "CANCELLED").length} receipt(s)</li>
-              <li>{p.salesOrder ? <Link to={`/sales/orders/${p.salesOrder._id}`}>{p.salesOrder.number}</Link> : <span className="s-muted">order not punched yet</span>}</li>
+              <li>{(p.salesOrders || []).length > 1
+                ? p.salesOrders.map((o, i) => <span key={o._id}>{i ? ", " : ""}<Link to={`/sales/orders/${o._id}`}>{o.number}</Link></span>)
+                : p.salesOrder ? <Link to={`/sales/orders/${p.salesOrder._id}`}>{p.salesOrder.number}</Link> : <span className="s-muted">order not punched yet</span>}</li>
               <li>{p.invoices.length ? `${p.invoices.length} invoice(s)` : <span className="s-muted">not invoiced yet</span>}</li>
             </ol>
 

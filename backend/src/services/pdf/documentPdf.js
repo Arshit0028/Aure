@@ -335,7 +335,10 @@ export async function renderSalesPdf({ kind = 'QUOTATION', doc, watermark, profi
     meta,
     parties: [
       customerParty(customer, k === 'QUOTATION' ? 'Quoted to' : 'Billed to'),
-      customer.shippingAddress ? customerParty(customer, 'Ship to', 'shipping') : null,
+      /* The document's own delivery address (a PI or order Sales set it on), else the customer's. */
+      doc.shippingAddress && (typeof doc.shippingAddress === 'string' ? doc.shippingAddress.trim() : doc.shippingAddress.line1)
+        ? customerParty({ ...customer, shippingAddress: doc.shippingAddress, ...(doc.shippingAddress?.stateCode ? { stateCode: doc.shippingAddress.stateCode } : {}) }, 'Ship to', 'shipping')
+        : customer.shippingAddress ? customerParty(customer, 'Ship to', 'shipping') : null,
     ],
     lines: linesOf(doc),
     totals,

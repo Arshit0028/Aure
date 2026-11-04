@@ -683,3 +683,60 @@
 .s-policy__form { flex-basis: 100%; display: grid; gap: 8px; }
 .s-policy__actions { display: flex; gap: 8px; justify-content: flex-end; }
 .s-reasons-list { margin: 6px 0 8px; padding-left: 18px; font-size: 13px; display: grid; gap: 3px; }
+
+/* ------------------------------------------------------------------ *
+ * Part orders from a quotation (PlaceOrderDialog) and delivery addresses
+ * ------------------------------------------------------------------ */
+.s-modal--order { max-width: 980px; }
+.s-order__head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
+.s-order__head > div:first-child { flex: 1 1 420px; min-width: 0; }
+.s-order__head p { margin: -6px 0 12px; font-size: 13px; }
+.s-order__quick { display: flex; gap: 6px; flex-wrap: wrap; }
+.s-order__tablewrap { overflow-x: auto; border: 1px solid var(--line, #E2E8F0); border-radius: 8px; }
+.s-order__table { margin: 0; }
+.s-order__table th, .s-order__table td { vertical-align: middle; }
+.s-order__item { font-weight: 600; font-size: 13.5px; }
+.s-order__now { width: 120px; }
+.s-order__qty { width: 96px; padding: 6px 8px; text-align: right; font: inherit; font-variant-numeric: tabular-nums; border: 1px solid var(--line, #E2E8F0); border-radius: 6px; background: var(--panel, #fff); }
+.s-order__qty:focus { outline: 2px solid var(--s-info); outline-offset: 1px; }
+.s-order__qty[aria-invalid="true"] { border-color: var(--s-bad); }
+.s-order__err { font-size: 11.5px; margin-top: 2px; }
+.s-order__on td { background: var(--s-info-bg); }
+.s-order__done td { color: var(--muted); }
+.s-order__summary { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin: 12px 0; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--line, #E2E8F0); background: var(--surface-2, #F8FAFC); }
+.s-order__summary > div { display: grid; gap: 2px; min-width: 0; }
+.s-order__summary span { font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.s-order__summary strong { font-size: 14px; font-variant-numeric: tabular-nums; }
+.s-order__summary small { font-size: 12px; }
+.s-order__summary--all { border-color: #BBF7D0; background: var(--s-good-bg); }
+.s-order__box { border: 1px solid var(--line, #E2E8F0); border-radius: 8px; padding: 10px 14px 4px; margin: 0 0 12px; }
+.s-order__box legend { padding: 0 6px; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.s-order__addr { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px 16px; padding-bottom: 8px; }
+.s-order__addrside { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; font-size: 12.5px; }
+.s-addrtext { display: grid; font-style: normal; font-size: 13.5px; line-height: 1.45; }
+.s-ordered { display: grid; gap: 8px; }
+.s-ordered__row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 13.5px; }
+.s-bar { height: 6px; border-radius: 99px; background: var(--s-neutral-bg); overflow: hidden; }
+.s-bar > i { display: block; height: 100%; background: var(--s-good); border-radius: inherit; }
+@media (max-width: 720px) {
+  .s-order__summary { grid-template-columns: 1fr; }
+  .s-order__table thead { display: none; }
+  .s-order__table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; padding: 10px 12px; border-bottom: 1px solid var(--line, #E2E8F0); }
+  .s-order__table td { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 0; border: 0; text-align: left; min-width: 0; font-size: 13px; }
+  .s-order__table td[data-label="Order now"] { grid-column: 1 / -1; padding-top: 6px; }
+  .s-order__table td[data-label="Value now"] { grid-column: 1 / -1; }
+  .s-order__tablewrap { overflow-x: visible; }
+  .s-order__table td::before { content: attr(data-label); font-size: 11.5px; color: var(--muted); }
+  .s-order__table td[data-label="#"] { display: none; }
+  .s-order__table td[data-label="Item"] { grid-column: 1 / -1; display: block; }
+  .s-order__table td[data-label="Item"]::before { content: none; }
+  .s-order__now { width: auto; }
+  .s-order__addrside { align-items: flex-start; }
+}
+.s-nudge__actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.s-qtyline { display: grid; justify-items: end; margin-top: 3px; font-size: 11.5px; line-height: 1.35; color: var(--muted); white-space: nowrap; }
+.s-qtyline strong { color: var(--s-info); font-weight: 600; }
+/* Quotation / PI / order line tables: the item name keeps a readable width and the table scrolls
+   sideways instead of cutting off the last columns. */
+.s-quote__grid .card__body--flush { overflow-x: auto; }
+.s-quote__grid .s-table td:nth-child(2) { min-width: 180px; }

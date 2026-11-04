@@ -10,6 +10,7 @@ import { timeline } from './leadTimeline.js';
 import { audit, snapshot, pushStatus } from './salesAudit.js';
 import { notify } from './salesNotifications.js';
 import { linkQuotationReceipts, unlinkOrderReceipts } from './customerReceipts.js';
+import qo from './quotationOrders.js';
 
 /**
  * Sales orders: punching, confirmation, and the links back to the lead.
@@ -59,10 +60,33 @@ export async function punchFromQuotation({ quote, payload = {}, actor, session }
     throw conflict(`${quote.number} has not been accepted by the customer — an order can only be punched from an accepted quotation.`);
   }
 
-  if (quote.salesOrder) {
-    const existing = await SO().findById(quote.salesOrder);
-    if (existing && existing.status !== 'CANCELLED') return { order: existing, created: false };
+  /* The same click sent twice (a double-click, a retry on a slow line) returns the order it made. */
+  const requestKey = String(payload.requestKey || '').trim().slice(0, 80) || null;
+  if (requestKey) {
+    const again = await SO().findOne({ quotation: quote._id, punchRequestKey: requestKey }).session(session || null);
+    if (again) return { order: again, created: false };
   }
+
+  /* A quotation is ordered in parts: each order takes some lines, or some of a line's
+     quantity, up to what is left (services/quotationOrders.js). */
+  const position = await qo.loadPosition(quote, session);
+  if (!position.open) {
+    throw conflict(position.state === 'CLOSED'
+      ? `${quote.number}'s balance was closed (${position.balanceClosed?.reason || 'no reason given'}) — open it again to order more.`
+      : `${quote.number} is fully ordered on ${position.orders.map((o) => o.number).join(', ')} — nothing is left to order.`);
+  }
+  const plan = qo.planOrder({ quote, position, request: payload.lines, charges: payload.charges || {} });
+
+  /* Where the goods go: what Sales set in the order dialog, else the PI's (Sales may have
+     changed it there), else the quotation's, the lead's, the customer master's. */
+  const [proforma, lead, customer] = await Promise.all([
+    quote.proformaInvoice ? ProformaInvoice.findById(quote.proformaInvoice).select('shippingAddress billingAddress status').session(session || null).lean() : null,
+    quote.lead ? mongoose.model('Lead').findById(quote.lead).select('billingAddress shippingAddress').session(session || null).lean() : null,
+    mongoose.model('Customer').findById(quote.customer).select('billingAddress shippingAddress city state stateCode pincode country').session(session || null).lean(),
+  ]);
+  const chosen = qo.cleanDeliveryAddress(payload.shippingAddress);
+  const delivery = chosen ? { address: chosen } : qo.resolveDelivery({ proforma, quote, lead, customer });
+  const billing = (proforma?.billingAddress) || qo.resolveBilling({ quote, lead, customer });
 
   const order = await buildOrder({
     source: quote,
@@ -76,44 +100,67 @@ export async function punchFromQuotation({ quote, payload = {}, actor, session }
       customerPoNumber: payload.customerPoNumber || quote.customerPoNumber,
       customerPoDate: payload.customerPoDate || quote.customerPoDate,
       proformaInvoice: quote.proformaInvoice,
+      quotationLinesTracked: true,
+      ...(requestKey ? { punchRequestKey: requestKey } : {}),
+      ...plan.charges,
+      ...(delivery?.address ? { shippingAddress: delivery.address } : {}),
+      ...(billing ? { billingAddress: billing } : {}),
       // Carried so production and store see the same drawings the customer approved.
       attachments: (quote.attachments || []).map((a) => {
         const { _id, ...rest } = (a.toObject ? a.toObject() : a);
         return rest;
       })
     },
-    payload, actor, session
+    payload: { ...payload, lines: plan.lines },
+    actor, session
   });
 
-  await mongoose.model('Quotation').updateOne({ _id: quote._id }, {
-    $set: { salesOrder: order._id, status: 'CONVERTED' },
-    $push: {
-      statusHistory: {
-        from: quote.status, to: 'CONVERTED', at: new Date(),
-        by: actor._id, byName: actor.name, reason: `Order ${order.number} punched`
-      }
-    }
-  }, session ? { session } : {});
+  const after = await qo.syncQuotationOrders({
+    quoteId: quote._id, actor, session,
+    reason: `Order ${order.number} punched${plan.takesAll ? (position.anyOrdered ? ' for the balance' : '') : ' for part of it'}`,
+  });
 
-  if (quote.proformaInvoice) {
-    await ProformaInvoice.updateOne({ _id: quote.proformaInvoice }, { $set: { salesOrder: order._id, status: 'CONVERTED' } }, session ? { session } : {});
-  }
-
-  /* Money already received against the quotation now belongs to the order too. */
+  /* Money already received against the quotation now belongs to the order too (the first order
+     punched from it takes it; its invoices adjust it). */
   await linkQuotationReceipts({ order, actor, session });
 
+  const partNo = after?.orders?.length || 1;
   await timeline.order({
     lead: order.lead, customer: order.customer, action: 'PUNCHED',
-    title: `Sales order ${order.number} punched from ${quote.number}`,
-    body: `Revision ${quote.revisionNo} · ${order.customerPoNumber ? `customer PO ${order.customerPoNumber}` : 'no customer PO recorded'}`,
+    title: `Sales order ${order.number} punched from ${quote.number}${after?.state === 'PARTIAL' || partNo > 1 ? ` (part order ${partNo})` : ''}`,
+    body: [
+      `Revision ${quote.revisionNo}`,
+      order.customerPoNumber ? `customer PO ${order.customerPoNumber}` : 'no customer PO recorded',
+      after ? qo.describe(after) : null,
+    ].filter(Boolean).join(' · '),
     entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number,
     badge: order.status, amount: order.grandTotal, actor, session
   });
 
-  return { order, created: true };
+  return { order, created: true, position: after };
 }
 
 export async function punchFromProforma({ proforma, payload = {}, actor, session }) {
+  /* A PI raised from a quotation orders through it, so the balance, the part orders and the
+     lock all follow the quotation — with the PI's delivery address. */
+  if (proforma.quotation) {
+    const quote = await mongoose.model('Quotation').findById(proforma.quotation._id || proforma.quotation).session(session || null);
+    if (quote) {
+      if (quote.customerDecision !== 'ACCEPTED') {
+        const { recordCustomerResponse } = await import('./quotationService.js');
+        await recordCustomerResponse({
+          quote, action: 'ACCEPTED', channel: 'INTERNAL', actor, session,
+          comments: `Accepted when the order was placed from proforma ${proforma.number}`,
+          poNumber: payload.customerPoNumber, poDate: payload.customerPoDate,
+        });
+      }
+      return punchFromQuotation({
+        quote,
+        payload: { ...payload, shippingAddress: payload.shippingAddress || proforma.shippingAddress || undefined },
+        actor, session,
+      });
+    }
+  }
   if (proforma.salesOrder) {
     const existing = await SO().findById(proforma.salesOrder);
     if (existing && existing.status !== 'CANCELLED') return { order: existing, created: false };
@@ -313,9 +360,15 @@ export async function updateOrder({ order, payload, actor, session }) {
     if (SERVER_OWNED.includes(key)) continue;
     order[key] = value;
   }
+  if (Object.hasOwn(payload, 'shippingAddress')) order.shippingAddress = qo.cleanDeliveryAddress(payload.shippingAddress) || undefined;
   order.updatedBy = actor._id;
   computeSalesTotals(order, { companyStateCode: await companyState() });
+  /* A line taken from the quotation cannot grow past what the quotation has left for it. */
+  await qo.assertWithinQuotation(order, session);
   await order.save({ session });
+  if (order.quotation && order.quotationLinesTracked) {
+    await qo.syncQuotationOrders({ quoteId: order.quotation, actor, session, reason: `Order ${order.number} edited` });
+  }
   await audit({ action: 'UPDATE', entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number, actor, before, after: snapshot(order) });
   return order;
 }
@@ -363,21 +416,27 @@ export async function releaseQuotation({ order, actor, reason, session }) {
   const at = new Date();
   const why = `Order ${order.number} cancelled${reason ? `: ${reason}` : ''}`;
   const Quotation = mongoose.model('Quotation');
-  const quotes = await Quotation.find({ salesOrder: order._id }).select('number status lead customer').session(session || null).lean();
-  for (const q of quotes) {
-    const to = q.status === 'CONVERTED' ? 'ACCEPTED' : q.status;
-    await Quotation.updateOne({ _id: q._id, salesOrder: order._id }, {
-      $unset: { salesOrder: 1 }, $set: { status: to },
-      $push: { statusHistory: { from: q.status, to, at, by: actor?._id, byName: actor?.name, reason: `${why} — free to punch again or revise` } },
-    }, opt);
-    await audit({ action: 'UPDATE', entityType: 'Quotation', entityId: q._id, entityNumber: q.number, actor, message: `${why}; the quotation is free again` });
+  /* The quotation it was punched from, and any that still point at it. Each is brought back in
+     step with the orders it has left: free again (ACCEPTED), or still partly ordered. */
+  const ids = new Map();
+  if (order.quotation) ids.set(String(order.quotation._id || order.quotation), true);
+  for (const q of await Quotation.find({ salesOrder: order._id }).select('_id').session(session || null).lean()) ids.set(String(q._id), true);
+  let count = 0;
+  for (const id of ids.keys()) {
+    const q = await Quotation.findById(id).select('number status lead customer proformaInvoice').session(session || null).lean();
+    if (!q) continue;
+    const position = await qo.syncQuotationOrders({ quoteId: q._id, actor, session, reason: `${why} — its quantities are free to order again` });
+    count += 1;
+    const left = position?.orders?.length || 0;
+    await audit({ action: 'UPDATE', entityType: 'Quotation', entityId: q._id, entityNumber: q.number, actor, message: `${why}; ${left ? `still on ${left} other order(s)` : 'the quotation is free again'}` });
     await timeline.quotation({
-      lead: q.lead, customer: q.customer, action: 'RELEASED', title: `${q.number} is free again`,
-      body: `${why}. A new order can be punched from it; receipts against it carry to that order.`,
-      entityType: 'Quotation', entityId: q._id, entityNumber: q.number, badge: to, actor, session,
+      lead: q.lead, customer: q.customer, action: 'RELEASED', title: left ? `${q.number}: ${order.number}'s quantities are free again` : `${q.number} is free again`,
+      body: `${why}. ${left ? 'The cancelled quantities can be ordered again.' : 'A new order can be punched from it; receipts against it carry to that order.'}`,
+      entityType: 'Quotation', entityId: q._id, entityNumber: q.number, badge: left ? 'PARTIALLY_ORDERED' : 'ACCEPTED', actor, session,
     });
   }
-  const proformas = await ProformaInvoice.find({ salesOrder: order._id }).select('number status sentAt').session(session || null).lean();
+  /* A PI punched straight into this order with no quotation behind it. */
+  const proformas = await ProformaInvoice.find({ salesOrder: order._id, quotation: null }).select('number status sentAt').session(session || null).lean();
   for (const pf of proformas) {
     const to = pf.status === 'CONVERTED' ? (pf.sentAt ? 'SENT' : 'DRAFT') : pf.status;
     await ProformaInvoice.updateOne({ _id: pf._id, salesOrder: order._id }, {
@@ -385,7 +444,7 @@ export async function releaseQuotation({ order, actor, reason, session }) {
       $push: { statusHistory: { from: pf.status, to, at, by: actor?._id, byName: actor?.name, reason: why } },
     }, opt);
   }
-  return { quotations: quotes.length, proformas: proformas.length };
+  return { quotations: count, proformas: proformas.length };
 }
 
 /**
@@ -396,10 +455,11 @@ export async function freeIfOrderCancelled({ quote, actor, session }) {
   if (!quote?.salesOrder) return false;
   const so = await SO().findById(quote.salesOrder._id || quote.salesOrder).select('number status').session(session || null).lean();
   if (so && so.status !== 'CANCELLED') return false;
-  if (so) await releaseQuotation({ order: so, actor, reason: 'cancelled earlier', session });
-  else await mongoose.model('Quotation').updateOne({ _id: quote._id }, { $unset: { salesOrder: 1 } }, session ? { session } : {});
-  quote.salesOrder = undefined;
-  if (quote.status === 'CONVERTED') quote.status = 'ACCEPTED';
+  const position = await qo.syncQuotationOrders({ quoteId: quote._id, actor, session, reason: `Order ${so?.number || ''} was cancelled earlier`.trim() });
+  if (!position) return false;
+  const fresh = await mongoose.model('Quotation').findById(quote._id).select('salesOrder status').session(session || null).lean();
+  quote.salesOrder = fresh?.salesOrder || undefined;
+  quote.status = fresh?.status || quote.status;
   return true;
 }
 

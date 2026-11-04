@@ -124,12 +124,10 @@ export default function Lead360() {
             <button
               className="btn btn--sm btn--primary"
               disabled={busy}
-              onClick={() => act(async () => {
-                const res = await quotationsApi.punchOrder(awaitingOrder[0].accepted._id, {});
-                navigate(`/sales/orders/${res.data._id}`, { state: { flash: res.meta?.confirmed ? { tone: 'good', message: 'Order punched and confirmed.' } : { tone: 'warn', message: `Order saved as a draft${res.meta?.heldBack?.length ? ` — ${res.meta.heldBack[0].message}` : '.'}` } } });
-              }, 'Order punched.')}
+              /* The order screen on the quotation: the whole quotation or part of it, delivery address, charges. */
+              onClick={() => navigate(`/sales/quotations/${awaitingOrder[0].accepted._id}`, { state: { placeOrder: true } })}
             >
-              Punch the order
+              Create order
             </button>
           )}
         </div>
@@ -226,10 +224,7 @@ export default function Lead360() {
                 chain={chain}
                 can={can}
                 busy={busy}
-                onPunch={() => act(async () => {
-                  const res = await quotationsApi.punchOrder(chain.accepted._id, {});
-                  navigate(`/sales/orders/${res.data._id}`, { state: { flash: res.meta?.confirmed ? { tone: 'good', message: 'Order punched and confirmed.' } : { tone: 'warn', message: `Order saved as a draft${res.meta?.heldBack?.length ? ` — ${res.meta.heldBack[0].message}` : '.'}` } } });
-                }, 'Order punched.')}
+                onPunch={() => navigate(`/sales/quotations/${chain.accepted._id}`, { state: { placeOrder: true } })}
                 onSend={() => setDialog({ type: 'send', quotation: chain.latest })}
               />
             ))}

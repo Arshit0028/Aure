@@ -339,6 +339,9 @@ const proformaInvoiceSchema = new Schema({
   origin: { type: String, enum: ['AUTO_FROM_QUOTATION', 'MANUAL'], default: 'AUTO_FROM_QUOTATION' },
   billingAddress: Schema.Types.Mixed,
   shippingAddress: Schema.Types.Mixed,
+  /* Where the delivery address came from (LEAD / QUOTATION / CUSTOMER), or EDITED once Sales
+     changed it on the PI — so the PI page can say which. */
+  shippingAddressFrom: String,
   placeOfSupply: String,
   customerGstin: String,
   currency: { type: String, default: 'INR' },

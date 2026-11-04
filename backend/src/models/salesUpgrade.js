@@ -329,7 +329,16 @@ export function applySalesUpgrade() {
       customerPoDate: Date,
 
       proformaInvoice: oid("ProformaInvoice"),
+      /* The first live order punched from it. A quotation can be ordered in parts: every order
+         points back with `quotation`, and services/quotationOrders.js works out the balance. */
       salesOrder: oid("SalesOrder"),
+      /* The balance was closed by Sales — the customer will not order the rest (short close). */
+      orderBalanceClosed: {
+        at: Date,
+        by: oid("User"),
+        byName: String,
+        reason: String,
+      },
 
       owner: oid("User", { index: true }),
       statusHistory: [statusEventSchema],
@@ -356,7 +365,7 @@ export function applySalesUpgrade() {
 
   widenStatusEnum(
     Quotation,
-    ["SENT", "ACCEPTED", "REVISION_REQUESTED", "EXPIRED", "CONVERTED"],
+    ["SENT", "ACCEPTED", "REVISION_REQUESTED", "EXPIRED", "PARTIALLY_ORDERED", "CONVERTED"],
     "Quotation",
   );
 
@@ -477,6 +486,11 @@ export function applySalesUpgrade() {
       },
       punchedAt: Date,
       punchedBy: oid("User"),
+      /* Punched line by line from its quotation (part orders): its lines name the quotation
+         lines they took, and the quotation's balance is worked out from them. */
+      quotationLinesTracked: Boolean,
+      /* The key the order dialog sent, so a repeated click returns this order, not a second one. */
+      punchRequestKey: { type: String, index: true, sparse: true },
       customerPoDate: Date,
       customerPoFile: oid("FileAsset"),
 
