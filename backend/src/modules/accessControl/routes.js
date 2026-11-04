@@ -27,6 +27,10 @@ export function installAccessControl(app, { authenticate, requirePermission }) {
   /* Plant isolation: who works where, records without a plant, the strict switch. */
   r.get('/plants', read, run(async (req, res) => send(res, await plants.overview())));
   r.post('/plants/strict', write, json, run(async (req, res) => send(res, await plants.setStrict({ on: Boolean(req.body?.on), reason: req.body?.reason, actor: req.user }))));
+  /* Records with no plant (invisible to people assigned to a plant): preview, then give them one. */
+  r.post('/plants/backfill', write, json, run(async (req, res) => send(res, await plants.assignMissingPlants({
+    apply: req.body?.apply === true, defaultPlant: req.body?.defaultPlant || null, reason: req.body?.reason, actor: req.user,
+  }))));
   r.use((e, req, res, next) => { // eslint-disable-line no-unused-vars
     const status = Number(e.status || e.statusCode) || (/^(CastError|BSONError)$/.test(e.name) ? 400 : 500);
     if (status >= 500 && !e.expose) console.error('[access]', req.originalUrl, e);

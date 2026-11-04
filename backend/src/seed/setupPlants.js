@@ -64,7 +64,7 @@ async function main() {
     const out = await backfillPlants({ apply: APPLY, defaultPlant: def });
     console.log(`\nRecords without a plant${APPLY ? '' : ' (REPORT — add --apply)'}:`);
     if (!out.length) console.log('  none');
-    for (const r of out) console.log(`  ${r.model.padEnd(22)} ${r.missing} → ${r.set} ${APPLY ? 'set' : 'can be set'}${r.unresolved.length ? ` · ${r.unresolved.length} unresolved (${r.unresolved.slice(0, 4).join(', ')}) — add --default <plant>` : ''}`);
+    for (const r of out) console.log(`  ${r.model.padEnd(22)} ${r.missing} → ${r.set} ${APPLY ? 'set' : 'can be set'}${r.unresolved.length ? ` · ${r.unresolvedCount ?? r.unresolved.length} unresolved (${r.unresolved.slice(0, 4).join(', ')}) — add --default <plant>` : ''}`);
     console.log('');
     return;
   }

@@ -48,8 +48,9 @@ import { UserPlantAccess } from '../models/userPlantAccess.js';
  * When a record is created without a plant, it takes the plant of what it
  * references — its work order, sales order, purchase order, requisition,
  * warehouse, or the entity an audit line is about — and only failing that,
- * the user's home plant (Setup › Access). A restricted user can never create
- * a record in a plant they are not assigned to.
+ * the user's home plant (Setup › Access), or the company's only plant when it
+ * has just one. A restricted user can never create a record in a plant they
+ * are not assigned to.
  *
  * ── Rollout ───────────────────────────────────────────────────────────────
  *
@@ -69,6 +70,10 @@ ownerScope.useDenialLog(divisionScope.installDenialLog);
 const STRICT = () => process.env.PLANT_SCOPE_STRICT === 'true' || Boolean(divisionScope.cachedPolicy()?.plantStrict);
 const ALWAYS_ALL_ROLES = () => String(process.env.VISIBILITY_ALL_ROLES || 'ADMIN,MANAGEMENT').split(',').map((r) => r.trim().toUpperCase());
 const list = (v) => new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean));
+/** Whether a person with no plant assignment sees nothing (production) — for screens that say so. */
+export const strictPlantScope = () => STRICT();
+/** Roles never restricted by plant (administrators, management). */
+export const unrestrictedRoles = () => ALWAYS_ALL_ROLES();
 
 /* -------------------------------------------------------------------------- *
  * Classification
@@ -273,6 +278,24 @@ export async function assertPlantAccess(plantId, what = 'This record') {
  * Deriving a record's plant
  * -------------------------------------------------------------------------- */
 
+/*
+ * The company's only plant, when it has exactly one (cached a minute). A record with nothing to
+ * inherit from, created by someone without a home plant (administrators and management see every
+ * plant and usually have none), used to be saved with NO plant — and with strict plant access that
+ * record is invisible to everyone assigned to the plant: a manual PO or a requisition raised by
+ * management never reached Purchase. With one plant there is no other place it could belong.
+ */
+let sole = { at: 0, id: null };
+export async function solePlant() {
+  if (Date.now() - sole.at < 60_000) return sole.id;
+  const Plant = mongoose.models.Plant;
+  if (!Plant) return null;
+  const rows = await Plant.find({}).select('_id').limit(2).setOptions({ skipPlantScope: true }).lean();
+  sole = { at: Date.now(), id: rows.length === 1 ? rows[0]._id : null };
+  return sole.id;
+}
+export const forgetSolePlant = () => { sole = { at: 0, id: null }; };
+
 const unscoped = (q) => q.setOptions({ skipPlantScope: true });
 
 async function plantOfRef(modelName, id) {
@@ -422,7 +445,7 @@ function install(name, schema, mode) {
       const named = update.plant || update.$set?.plant || update.$setOnInsert?.plant || inFilter;
       if (!named) {
         const a = await access();
-        const home = c?.s.default || a?.home || null;
+        const home = c?.s.default || a?.home || (await solePlant()) || null;
         if (home) this.setUpdate({ ...update, $setOnInsert: { ...(update.$setOnInsert || {}), plant: home } });
       }
     }
@@ -444,7 +467,7 @@ function install(name, schema, mode) {
     if (byPlant) {
       if (!this.plant && this.isNew) {
         const a = await access();
-        this.plant = (await derivePlant(name, this)) || a?.home || undefined;
+        this.plant = (await derivePlant(name, this)) || a?.home || (await solePlant()) || undefined;
       } else if (this.plant && (this.isNew || this.isModified('plant') || STRICT_PARENTS.some((p) => this.isModified?.(p)))) {
         /* Accuracy, not only isolation: it must agree with its own work order / PO. */
         const parent = await strictParent(name, this);
@@ -476,7 +499,7 @@ function install(name, schema, mode) {
       const c = await condition();
       for (const d of [].concat(docs || [])) {
         if (byPlant) {
-          if (!d.plant) d.plant = (await derivePlant(name, d)) || a?.home || undefined;
+          if (!d.plant) d.plant = (await derivePlant(name, d)) || a?.home || (await solePlant()) || undefined;
           else {
             const parent = await strictParent(name, d);
             if (parent && String(parent.plant) !== String(d.plant)) throw mismatch(name, parent, d.plant);
@@ -536,5 +559,5 @@ export function scopedModels() {
 
 export default {
   plantContext, withoutPlantScope, currentPlantScope, assignedPlantScope, narrowToSelected, allowedPlantIds, assertPlantAccess,
-  invalidatePlantScope, scopedModels, derivePlant, MODES, STRICT_PARENTS,
+  invalidatePlantScope, scopedModels, derivePlant, solePlant, MODES, STRICT_PARENTS,
 };

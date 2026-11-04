@@ -4394,3 +4394,119 @@ Purchase › Suppliers had no import. Add one that reads the purchase team's sup
   - Blank payment days are stored as "the PO's terms".
 - **Frontend build:** passes.
 - The scratch database was dropped; the local ERP's 4 suppliers were not touched.
+
+## 60. Purchase lists empty for everyone except Admin and Management (requested)
+
+### What was asked
+Purchase users could not see POs or PRs they had not created themselves, not even PRs assigned to them. Only the Admin and Management IDs saw the data. Check the whole purchase module and refine the flow.
+
+### Why it happened
+What a person sees is decided by four checks: permission, plant, division, and record ownership. Permissions, divisions and ownership were fine. The **plant** check hid everything, for two reasons.
+
+**1. Nobody had a plant.**
+- Production runs with `PLANT_SCOPE_STRICT=true` (render.yaml): a person with no plant assignment sees no plant's records.
+- No user in the ERP had a plant assignment. The Users form has no plant field, and the plant list kept on the user record is only a display copy.
+- Admin and Management are exempt by role, so only they saw anything.
+- On a copy of the local ERP with strict on, Purchase, Store and Accounts saw 0 of 53 PRs, 0 of 53 POs, 0 of 50 GRNs, 0 of 41 bills, 0 RFQs and 0 cancel requests.
+- The Purchase user had **15 PRs assigned** to them, all invisible for this reason.
+
+**2. Most records had no plant.**
+- A new record takes the plant of what it references (work order, PO, requisition, store), else its creator's home plant.
+- Admin and Management have no home plant. So what they raise from scratch, such as manual POs and requisitions, was saved with no plant.
+- In the local data: all 53 POs, 45 of 53 PRs, the RFQ, 47 of 65 SOs and 57 of 88 WOs. 6,565 records in all.
+- So even after people were given the plant, Purchase saw 8 PRs and 0 POs.
+
+**Also:**
+- The Access screen showed these people as "All plants (not assigned)", which is only true while strict is off.
+- Plant setup has a check that refuses to turn strict on until every person and record has a plant. It never ran, because the server turns strict on directly.
+- Its fix for records was a shell command (`setupPlants.js --backfill`). Render's web service has no shell for it.
+
+### What changed
+**1. Setup › Access**
+- **People without a plant:** a panel lists the active people who see nothing for this reason. It has the plant pre-chosen when the company has one, and an "Assign to N people" button.
+  - Your own access is skipped, as everywhere: another administrator changes it.
+  - Each person's change is audited.
+- **The roster:**
+  - "No plant — sees no plant records" in red while strict is on;
+  - "No plant (account disabled)" for disabled accounts.
+- **Records without a plant:** the count by type, with "Give them a plant on Plant setup".
+- **API:**
+  - `GET /api/plant-access/status` (admin.read);
+  - `POST /api/plant-access/bulk` (admin.update).
+
+**2. Setup › Plant setup › Plants: "Give these records a plant…"**
+- **Preview first:** how many of each type, and which plant they get. Applying needs management or an administrator, takes a reason, and is audited.
+- **Only empty plants are filled.** Nothing that already has a plant moves.
+- **One plant:** every record gets it.
+- **Several plants:** each record takes the plant of its work order, PO, requisition or store, else a plant chosen there. Stores are left alone.
+- **Same logic as `setupPlants.js --backfill`,** which no longer stops at 5,000 rows.
+- **API:** `POST /api/access/plants/backfill`.
+
+**3. New records.**
+- In a company with one plant, a record with nothing to inherit from now gets that plant instead of none, even when its creator has no home plant. This stops the problem coming back.
+- With several plants this is unchanged: the home plant comes from Setup › Access.
+
+**4. New users.**
+- Setup › Users › New has **Plants** and **All plants**.
+- Left empty in a one-plant company, the plant is given automatically.
+- An unknown plant is refused before the user is saved, so nobody is created half set up.
+
+**5. Banner.**
+- A signed-in person with no plant sees "Your account has no plant assigned", with what that hides and whom to ask.
+- Before, they just saw empty lists.
+
+**6. Record visibility (only if "own records" is switched on; it is not today).**
+- The purchase manager (`purchase.approve`) sees every RFQ, supplier quotation and PO, as they already did for requisitions.
+- Before, under "own" they saw only their own POs and those waiting for their approval.
+
+### Not changed
+- **Strict plant access stays on.**
+- **Role permissions are unchanged.** The purchase manager still cannot raise a PO (separation of duties: buyers raise, the manager approves).
+- **Record visibility for Store and Accounts:** if "own records" is ever switched on, Store and Accounts would see only POs they created. Give them "All" for purchase in Setup › Record visibility. That is a policy choice, so it is left to you.
+- **Live data:** nothing in the live ERP was changed. The two steps below are for an administrator to run.
+
+### On the live ERP after deploying
+1. Render: Manual Deploy. Vercel deploys itself.
+2. Setup › Access: **Assign to N people**.
+3. Setup › Plant setup › Plants: **Give these records a plant…**, enter a reason, then apply.
+4. Sign in as a buyer: check My assigned and Purchase orders.
+
+### Verification
+- **Backend suite:** 316/316. **Frontend build:** passes.
+- **API on a scratch copy of the local ERP with strict on: 29/29.**
+  - **Before:** Purchase, Store and Accounts saw 0 in every purchase list.
+  - **Status:** it lists the 14 people with no plant, and not Admin or Management. A purchase user gets 403 on status, bulk and backfill.
+  - **Bulk assign:**
+    - refused with nobody chosen, no plant, or an unknown plant;
+    - 14 assigned and the administrator's own account skipped;
+    - running it twice leaves one plant each.
+  - **New users:**
+    - one created with no plant gets the plant;
+    - one with an unknown plant is refused and not created;
+    - "All plants" works.
+  - **Backfill:**
+    - 6,565 records found;
+    - the preview changed nothing;
+    - refused without a reason;
+    - applied 6,565 with 0 left, and an audit entry;
+    - a second run finds nothing.
+  - **New records:** a requisition Admin raised afterwards carries the plant, and Purchase sees it. A new buyer sees all 53 POs.
+  - **After, every role** (Admin, Management, Purchase, Store, Accounts, Planner) saw:
+    - 54 PRs, 53 POs, 20 service POs;
+    - 50 GRNs, 41 bills;
+    - the RFQ and 9 cancel requests.
+
+    Purchase has its 15 assigned PRs.
+  - **With "own records" on:** a purchase manager sees all 53 POs and 54 PRs, and the buyer keeps its 15 assigned PRs.
+- **Browser: 20/20, with no script errors.**
+  - the no-plant banner;
+  - both Access panels;
+  - bulk assign;
+  - roster labels;
+  - Plant setup preview and apply;
+  - the buyer's POs, 0 → a full first page;
+  - My assigned (15);
+  - Store's GRNs and Accounts' bills;
+  - the new-user plant fields;
+  - Plant setup at phone width.
+- **Clean-up:** the scratch database was dropped. The local ERP was not touched: it still has 0 plant assignments and 53 POs without a plant, the same as production. The two steps above fix it too.

@@ -2,7 +2,7 @@ import UserAvatar from "./UserAvatar.jsx";
 import { PageSwap } from "./motion.jsx";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
-import PlantSwitcher from "./PlantSwitcher.jsx";
+import PlantSwitcher, { usePlantAccess } from "./PlantSwitcher.jsx";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -911,6 +911,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
           module={active}
         />
         <main id="main-content" tabIndex={-1} className="shell-main min-w-0 flex-1 outline-none">
+          <NoPlantBanner />
           {outOfReach ? (
             <NotYours
               module={owner}
@@ -945,6 +946,26 @@ function ContentSkeleton() {
       <div className="mb-5 h-7 w-56 animate-pulse rounded-lg bg-[var(--surface-2)]" />
       <div className="grid gap-3">
         {[0, 1, 2, 3, 4].map((i) => <div key={i} className="h-11 animate-pulse rounded-xl bg-[var(--surface-2)]" />)}
+      </div>
+    </div>
+  );
+}
+
+/*
+ * A person with no plant assigned sees no plant record at all (strict plant access): every
+ * requisition, PO, goods receipt, bill, work order and sales order list is empty, with nothing
+ * to say why. Said here, on every page, until an administrator assigns the plant.
+ */
+function NoPlantBanner() {
+  const me = usePlantAccess();
+  if (!me || me.allPlants || (me.plants || []).length) return null;
+  return (
+    <div className="banner banner--alert" role="alert" style={{ margin: "12px 16px 0" }}>
+      <strong>Your account has no plant assigned</strong>
+      <div>
+        So every list that belongs to a plant — purchase requisitions, purchase orders, goods
+        receipts, bills, work orders, sales orders — shows nothing for you. Ask an administrator to
+        assign your plant in Setup › Access (Plants).
       </div>
     </div>
   );

@@ -1,11 +1,12 @@
 import { Router } from 'express';
+import { recordsWithoutPlant } from '../../services/plantIsolation.js';
 import mongoose from 'mongoose';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { badRequest, notFound } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
 import { UserPlantAccess } from '../../models/userPlantAccess.js';
-import { invalidatePlantScope, currentPlantScope, assignedPlantScope, withoutPlantScope } from '../../tenancy/plantScope.js';
+import { invalidatePlantScope, currentPlantScope, assignedPlantScope, withoutPlantScope, strictPlantScope, unrestrictedRoles } from '../../tenancy/plantScope.js';
 
 /**
  * /api/plant-access — which plants each person may see.
@@ -58,23 +59,23 @@ router.get('/users/:id', authenticate, requirePermission('admin.read'), asyncHan
   ok(res, await UserPlantAccess.findOne({ user: req.params.id }).lean());
 }));
 
-/* PUT is the REST verb; POST is accepted too so screens using the shared
-   post() helper need no client change. Same handler, same checks. */
-const saveAccess = asyncHandler(async (req, res) => {
-  const userId = req.params.id;
-  if (!mongoose.isValidObjectId(userId)) throw notFound('User not found');
-  if (String(userId) === String(req.user._id)) {
-    throw Object.assign(new Error('Your own plant access has to be changed by a different administrator.'), { status: 403, statusCode: 403, expose: true });
-  }
-  const User = mongoose.models.User;
-  if (User && !(await User.exists({ _id: userId }))) throw notFound('User not found');
-
-  const allPlants = Boolean(req.body?.allPlants);
-  const plants = allPlants ? [] : ids(req.body?.plants);
+/**
+ * Sets one person's plant access — the single write path (this screen, the bulk assign below and
+ * a new user's plants on Setup › Users). Same checks everywhere: plants exist, a restricted
+ * administrator hands out only their own plants, nobody changes their own, one audit line each.
+ */
+/*
+ * Whether the signed-in administrator may grant these plants: they exist, and a granter restricted
+ * to some plants hands out only those. Also used before a new user is saved (Setup › Users), so a
+ * grant that would be refused stops the user being created without plants.
+ */
+export async function checkPlantGrant({ allPlants: all, plants: list, defaultPlant: wanted }) {
+  const allPlants = Boolean(all);
+  const plants = allPlants ? [] : ids(list);
   /* Restricted users: default must be one of theirs (schema enforces).
      All-plants users: an optional home plant for records they create. */
-  const requested = req.body?.defaultPlant && mongoose.isValidObjectId(req.body.defaultPlant) ? String(req.body.defaultPlant) : null;
-  const defaultPlant = allPlants ? requested || undefined : requested || plants[0];
+  const requested = wanted && mongoose.isValidObjectId(wanted) ? String(wanted) : null;
+  const defaultPlant = allPlants ? requested || undefined : (requested && plants.includes(requested) ? requested : plants[0]);
   if (allPlants && defaultPlant) {
     const exists = await withoutPlantScope(() => Plant().exists({ _id: defaultPlant }));
     if (!exists) throw badRequest('The home plant does not exist.');
@@ -92,6 +93,18 @@ const saveAccess = asyncHandler(async (req, res) => {
     const outside = plants.filter((p) => !granter.ids.some((g) => String(g) === p));
     if (outside.length) throw Object.assign(new Error('You can only assign plants you are assigned to yourself.'), { status: 403, statusCode: 403, expose: true });
   }
+  return { allPlants, plants, defaultPlant };
+}
+
+export async function applyPlantAccess({ userId, allPlants: all, plants: list, defaultPlant: wanted, reason, actor }) {
+  if (!mongoose.isValidObjectId(String(userId || ''))) throw notFound('User not found');
+  if (String(userId) === String(actor?._id)) {
+    throw Object.assign(new Error('Your own plant access has to be changed by a different administrator.'), { status: 403, statusCode: 403, expose: true });
+  }
+  const User = mongoose.models.User;
+  if (User && !(await User.exists({ _id: userId }))) throw notFound('User not found');
+
+  const { allPlants, plants, defaultPlant } = await checkPlantGrant({ allPlants: all, plants: list, defaultPlant: wanted });
 
   const before = await UserPlantAccess.findOne({ user: userId }).lean();
   let doc = await UserPlantAccess.findOne({ user: userId });
@@ -100,8 +113,8 @@ const saveAccess = asyncHandler(async (req, res) => {
   doc.allPlants = allPlants;
   doc.plants = plants;
   doc.defaultPlant = defaultPlant;
-  doc.reason = req.body?.reason ? String(req.body.reason).slice(0, 300) : undefined;
-  doc.updatedBy = req.user._id;
+  doc.reason = reason ? String(reason).slice(0, 300) : undefined;
+  doc.updatedBy = actor?._id;
   try {
     await doc.save();
   } catch (err) {
@@ -109,18 +122,68 @@ const saveAccess = asyncHandler(async (req, res) => {
     throw err;
   }
   invalidatePlantScope(userId);
+  /* users.plants is the copy HR and the profile show — kept equal to what the runtime reads. */
+  if (User) await User.updateOne({ _id: userId }, { $set: { plants: allPlants ? [] : plants } }).catch(() => {});
 
-  const all = await plantList();
-  const label = (list) => (list || []).map((id) => all.find((p) => String(p._id) === String(id))?.code || id).join(', ') || '—';
+  const every = await plantList();
+  const label = (l) => (l || []).map((id) => every.find((p) => String(p._id) === String(id))?.code || id).join(', ') || '—';
   await recordAudit({
-    action: 'UPDATE', module: 'admin', entityType: 'UserPlantAccess', entityId: doc._id, entityNumber: String(userId), actor: req.user,
-    message: `Plant access: ${before ? (before.allPlants ? 'all plants' : label(before.plants)) : 'none (legacy: all)'} → ` +
+    action: 'UPDATE', module: 'admin', entityType: 'UserPlantAccess', entityId: doc._id, entityNumber: String(userId), actor,
+    message: `Plant access: ${before ? (before.allPlants ? 'all plants' : label(before.plants)) : `none (${strictPlantScope() ? 'saw no plant records' : 'legacy: all'})`} → ` +
       `${allPlants ? 'all plants' : label(plants)}${defaultPlant ? `; default ${label([defaultPlant])}` : ''}` +
       `${doc.reason ? ` — ${doc.reason}` : ''}`,
   });
+  return doc.toObject();
+}
 
-  ok(res, doc.toObject());
+/* PUT is the REST verb; POST is accepted too so screens using the shared
+   post() helper need no client change. Same handler, same checks. */
+const saveAccess = asyncHandler(async (req, res) => {
+  ok(res, await applyPlantAccess({ userId: req.params.id, ...req.body, actor: req.user }));
 });
+
+/**
+ * Who would see nothing. With strict plant access (production), a person with no plant
+ * assignment sees no plant record at all — requisitions, POs, GRNs, bills, work orders, sales
+ * orders — and nothing on the screen says why. Administrators and management are exempt.
+ */
+router.get('/status', authenticate, requirePermission('admin.read'), asyncHandler(async (req, res) => {
+  const User = mongoose.models.User;
+  const [users, rows, every] = await Promise.all([
+    User.find({ isActive: { $ne: false } }).select('name email roles').populate('roles', 'code name').lean(),
+    UserPlantAccess.find().select('user').lean(),
+    plantList(),
+  ]);
+  const has = new Set(rows.map((r) => String(r.user)));
+  const exempt = (u) => (u.roles || []).some((r) => unrestrictedRoles().includes(String(r?.code || '').toUpperCase()));
+  const noAccess = users.filter((u) => !has.has(String(u._id)) && !exempt(u))
+    .map((u) => ({ _id: u._id, name: u.name, email: u.email, roles: (u.roles || []).map((r) => r.name || r.code) }));
+  /* Records with no plant are hidden from everyone assigned to a plant, however well people are assigned. */
+  const missing = await recordsWithoutPlant();
+  ok(res, {
+    strict: strictPlantScope(), plants: every, activeUsers: users.length, noAccess, exemptRoles: unrestrictedRoles(),
+    recordsWithoutPlant: missing.reduce((a, m) => a + m.withoutPlant, 0), recordsWithoutPlantBy: missing,
+  });
+}));
+
+/** The same plants for many people at once (e.g. everyone the status above lists). */
+router.post('/bulk', authenticate, requirePermission('admin.update'), asyncHandler(async (req, res) => {
+  const people = ids(req.body?.users);
+  if (!people.length) throw badRequest('Choose the people to assign.');
+  if (!req.body?.allPlants && !ids(req.body?.plants).length) throw badRequest('Choose at least one plant, or All plants.');
+  const done = [];
+  const skipped = [];
+  for (const userId of people) {
+    if (String(userId) === String(req.user._id)) { skipped.push({ user: userId, reason: 'your own access is changed by another administrator' }); continue; }
+    try {
+      await applyPlantAccess({ userId, allPlants: req.body.allPlants, plants: req.body.plants, defaultPlant: req.body.defaultPlant, reason: req.body.reason || 'Assigned in bulk (Setup › Access)', actor: req.user });
+      done.push(userId);
+    } catch (e) {
+      skipped.push({ user: userId, reason: e.message });
+    }
+  }
+  ok(res, { assigned: done.length, skipped });
+}));
 
 router.put('/users/:id', authenticate, requirePermission('admin.update'), saveAccess);
 router.post('/users/:id', authenticate, requirePermission('admin.update'), saveAccess);

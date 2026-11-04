@@ -1071,6 +1071,20 @@ export const RESOURCES = {
       },
       { name: "employeeCode", label: "Employee code" },
       { name: "phone", label: "Phone" },
+      /* Plant access is set here only when the user is created (afterCreate saves it as their
+         plant access); later changes are made in Setup › Access › Plants. With strict plant
+         access a user without a plant sees no plant records, and with one plant the server
+         assigns it when none is ticked. */
+      {
+        name: "accessPlants",
+        label: "Plants",
+        type: "multilookup",
+        source: "/plant-access/plants",
+        labelFormat: (p) => [p.code, p.name].filter(Boolean).join(" · "),
+        createOnly: true,
+        hint: "The plants whose records this person works on. Leave empty when the company has one plant; it is assigned automatically.",
+      },
+      { name: "accessAllPlants", label: "All plants", type: "boolean", createOnly: true, hint: "Sees every plant (for people who work across plants)." },
     ],
   },
 

@@ -38,9 +38,13 @@ export const LEVELS = ['OWN', 'TEAM', 'ALL'];
 /**
  * Records a module's approver sees in full, whatever their visibility level: the purchase manager
  * (purchase.approve) sees every requisition — assigned to anyone or to no one — to assign and
- * oversee them. Everything else keeps the rule above.
+ * oversee them, and every RFQ, supplier quotation and purchase order the team raises (under OWN
+ * they saw only their own and those waiting for approval, so the team's POs were invisible to the
+ * person who signs them off). Everything else keeps the rule above.
  */
-export const APPROVER_SEES_ALL = { MaterialRequest: 'purchase.approve' };
+export const APPROVER_SEES_ALL = {
+  MaterialRequest: 'purchase.approve', Rfq: 'purchase.approve', SupplierQuotation: 'purchase.approve', PurchaseOrder: 'purchase.approve',
+};
 const approverSeesAll = (name) => {
   const key = APPROVER_SEES_ALL[name];
   return Boolean(key && getStore()?.req?.user?.permissionSet?.has?.(key));
