@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
-import { ArrowLeft, CircleAlert, Plus, Star, Trash2 } from "lucide-react";
+import { ArrowLeft, CircleAlert, Eye, EyeOff, Pencil, Plus, Star, Trash2 } from "lucide-react";
+import { RecordDrawer } from "../ResourcePage.jsx";
+import { RESOURCES } from "../../config/resources.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
@@ -10,6 +12,7 @@ import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, Table
 import { P2P, MATCH_LABEL, errText } from "./p2p.js";
 import "../../styles/dispatch.css";
 import "../../styles/procurement.css";
+import "../../styles/supplierImport.css";
 
 /**
  * Purchase › Supplier 360.
@@ -36,6 +39,8 @@ export default function Supplier360() {
   const [tab, setTab] = useState("items");
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const mayEdit = can("purchase.update", "admin.update");
   const load = () => P2P.supplier360(id).then((r) => { setD(r.data); setErr(null); }).catch((e) => setErr(errText(e)));
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -49,7 +54,19 @@ export default function Supplier360() {
       <Link to="/purchase/suppliers" className="dsk-back muted"><ArrowLeft size={14} /> Suppliers</Link>
       <PageHeader eyebrow="Supplier 360" title={s.name}
         subtitle={[s.code, s.gstin ? `GSTIN ${s.gstin}` : "no GSTIN", s.city, s.paymentTermDays != null ? `${s.paymentTermDays} days credit` : null].filter(Boolean).join(" · ")}
-        actions={s.isActive === false ? <span className="pill pill--muted">Inactive</span> : null} />
+        actions={<>
+          {s.isActive === false && <span className="pill pill--muted">Inactive</span>}
+          {mayEdit && <button className="btn" onClick={() => setEditing(true)}><Pencil size={14} /> Edit details</button>}
+        </>} />
+
+      <SupplierProfile s={s} />
+      <RecordDrawer
+        open={editing}
+        record={s}
+        config={RESOURCES.suppliers}
+        onClose={() => setEditing(false)}
+        onSaved={() => { setEditing(false); load(); }}
+      />
 
       <div className="pc-kpis">
         <Kpi label="Open PO commitment" value={p.openPoCommitment} hint="Still to be delivered, incl. GST — not owed yet" cls="is-commit" />
@@ -178,5 +195,40 @@ function UnmapItem({ item, supplierId, onClose, onDone }) {
       <Field label="Reason *"><TextArea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
       {err && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {err}</div>}
     </Modal>
+  );
+}
+
+/** Who the supplier is and how to pay them: contact, GST, MSME, TDS, terms and bank (masked). */
+function SupplierProfile({ s }) {
+  const [reveal, setReveal] = useState(false);
+  const place = [s.city, s.state, s.pincode].filter(Boolean).join(", ");
+  const terms = [s.paymentTerms, s.paymentTermDays != null && !/\d+\s*days/i.test(s.paymentTerms || "") ? `${s.paymentTermDays} days` : null, s.advancePercent ? `${s.advancePercent}% advance` : null].filter(Boolean).join(" · ");
+  const items = [
+    ["Contact", [s.contactPerson, s.phone, s.alternatePhone].filter(Boolean).join(" · ")],
+    ["E-mail", s.email],
+    ["Address", [s.billingAddress, place].filter(Boolean).join(", ")],
+    ["GSTIN / PAN", [s.gstin || "Unregistered", s.pan].filter(Boolean).join(" · ")],
+    ["MSME", [s.msmeCategory, s.udyamNumber].filter(Boolean).join(" · ")],
+    ["TDS section", s.tdsSection],
+    ["Payment terms", terms],
+    ["Delivery time", s.deliveryLeadTime],
+    ["Buyer", s.buyerName],
+    ["Bank", s.bankAccountNumber || s.bankIfsc ? (
+      <span className="s360-bank">
+        {s.bankName || "Bank"} · <span className="mono-xs">{reveal ? s.bankAccountNumber : `•••• ${String(s.bankAccountNumber || "").slice(-4)}`}</span>{s.bankIfsc ? <> · <span className="mono-xs">{s.bankIfsc}</span></> : null}
+        {s.bankAccountNumber && <button className="btn btn--ghost btn--sm" onClick={() => setReveal((v) => !v)} aria-label={reveal ? "Hide account number" : "Show account number"}>{reveal ? <EyeOff size={13} /> : <Eye size={13} />}</button>}
+      </span>
+    ) : null],
+    ["Notes", s.notes],
+  ].filter(([, v]) => v);
+  if (!items.length) return null;
+  return (
+    <section className="s360-profile" aria-label="Supplier details">
+      {items.map(([k, v]) => (
+        <div key={k} className={k === "Address" || k === "Notes" ? "is-wide" : ""}>
+          <dt>{k}</dt><dd>{v}</dd>
+        </div>
+      ))}
+    </section>
   );
 }

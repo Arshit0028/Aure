@@ -9,6 +9,7 @@ import BulkTaxButton from "../components/BulkTaxButton.jsx";
 import BulkGroupButton from "../components/BulkGroupButton.jsx";
 import StandardChartButton from "../components/StandardChartButton.jsx";
 import ItemRecordSummary from "../components/ItemRecordSummary.jsx";
+import SupplierImportButton, { MSME_CATEGORIES, TDS_SECTIONS } from "../components/SupplierImportButton.jsx";
 
 /**
  * Declarative config for the list screens that follow the standard
@@ -271,28 +272,48 @@ export const RESOURCES = {
     module: "purchase",
     subtitle: "Open a supplier for its 360: approved items, POs, receipts, bills, payments and what is owed.",
     detailPath: (r) => `/purchase/suppliers/${r._id}`,
+    /* Import the supplier list from Excel — the old system's export as it is (services/supplierIngest.js). */
+    headerExtra: () => <SupplierImportButton />,
+    filters: [
+      { key: "msmeCategory", label: "MSME categories", options: MSME_CATEGORIES },
+      { key: "tdsSection", label: "TDS sections", options: TDS_SECTIONS },
+    ],
     columns: [
       { key: "code", header: "Code", mono: true },
       { key: "name", header: "Name" },
-      { key: "city", header: "City" },
+      { key: "city", header: "City", render: (r) => [r.city, r.state && r.state !== r.city ? r.state : null].filter(Boolean).join(", ") || "—" },
       { key: "gstin", header: "GSTIN", mono: true },
+      { key: "msmeCategory", header: "MSME", render: (r) => (r.msmeCategory ? String(r.msmeCategory).replace(/^MSME-/, "") : "—") },
+      { key: "paymentTerms", header: "Terms", render: (r) => r.paymentTerms || (r.paymentTermDays != null ? `${r.paymentTermDays} days` : "—") },
       { ...qty("rating", 1), header: "Rating" },
       { ...qty("onTimeDeliveryPct", 0), header: "On time %" },
       { ...money("outstanding"), header: "Outstanding" },
     ],
     form: [
-      { name: "code", label: "Supplier code", required: true },
+      { name: "code", label: "Supplier code", required: true, hint: "Keep the old system's code (e.g. V000410) so bills and records match." },
       { name: "name", label: "Name", required: true },
-      { name: "gstin", label: "GSTIN" },
-      { name: "email", label: "Email", type: "email" },
+      { name: "gstin", label: "GSTIN", hint: "State, GST state code and PAN are read from it. Leave blank for an unregistered supplier." },
+      { name: "pan", label: "PAN" },
+      { name: "contactPerson", label: "Contact person" },
       { name: "phone", label: "Phone" },
-      { name: "city", label: "City" },
-      {
-        name: "paymentTermDays",
-        label: "Payment terms (days)",
-        type: "number",
-      },
+      { name: "alternatePhone", label: "Alternate phone" },
+      { name: "email", label: "Email", type: "email" },
       { name: "billingAddress", label: "Address", type: "textarea" },
+      { name: "city", label: "City" },
+      { name: "state", label: "State", hint: "Only needed without a GSTIN." },
+      { name: "pincode", label: "PIN code" },
+      { name: "msmeCategory", label: "MSME category", type: "select", options: MSME_CATEGORIES, hint: "Micro and small enterprises must be paid within 45 days (MSMED Act)." },
+      { name: "udyamNumber", label: "Udyam number" },
+      { name: "tdsSection", label: "TDS section", type: "select", options: TDS_SECTIONS },
+      { name: "paymentTerms", label: "Payment terms", hint: "As agreed, e.g. 45 Days from the Date of Invoice, 100% Advance, As Per PO." },
+      { name: "paymentTermDays", label: "Payment days", type: "number", hint: "Days a bill is due in. Blank: the PO's terms apply." },
+      { name: "advancePercent", label: "Advance %", type: "number" },
+      { name: "deliveryLeadTime", label: "Delivery time (TAT)" },
+      { name: "buyerName", label: "Buyer" },
+      { name: "bankAccountNumber", label: "Bank account no." },
+      { name: "bankIfsc", label: "IFSC" },
+      { name: "bankName", label: "Bank", hint: "Read from the IFSC when blank." },
+      { name: "notes", label: "Notes", type: "textarea" },
     ],
   },
 

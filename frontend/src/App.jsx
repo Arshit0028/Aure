@@ -218,6 +218,7 @@ const GrnFromGate = lazyPage(() => import("./pages/purchase/GrnFromGate.jsx"));
 const VendorBill = lazyPage(() => import("./pages/purchase/VendorBill.jsx"));
 const SupplierPayments = lazyPage(() => import("./pages/purchase/SupplierPayments.jsx"));
 const Supplier360 = lazyPage(() => import("./pages/purchase/Supplier360.jsx"));
+const SupplierImport = lazyPage(() => import("./pages/purchase/SupplierImport.jsx"));
 
 
 /* -----------------------------------------------------------------------------
@@ -539,6 +540,7 @@ function AppRoutes() {
                 path="purchase/suppliers"
                 element={resource("suppliers")}
               />
+              <Route path="purchase/suppliers/import" element={<SupplierImport />} />
               <Route path="purchase/suppliers/:id" element={<Supplier360 />} />
               <Route path="purchase/orders/new" element={<PoNew />} />
               <Route path="purchase/service-orders/new" element={<ServicePoNew />} />
