@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { MODES, derivePlant } from '../tenancy/plantScope.js';
+import { MODES, derivePlant, solePlant, forgetSolePlant } from '../tenancy/plantScope.js';
 import { invalidateAccess, loadAccess } from '../tenancy/divisionScope.js';
 import { recordAudit } from './audit.js';
 import { UserPlantAccess } from '../models/userPlantAccess.js';
@@ -54,12 +54,10 @@ export async function overview() {
   }
   const { policy } = await loadAccess();
   const unassigned = usersWithoutPlant(users, acc, codesOf);
-  const missing = [];
-  for (const name of plantModels()) {
-    const n = await mongoose.models[name].collection.countDocuments({ $or: [{ plant: null }, { plant: { $exists: false } }] });
-    if (n) missing.push({ model: name, withoutPlant: n });
-  }
+  const missing = await recordsWithoutPlant();
+  const sole = await solePlant();
   return {
+    onePlant: Boolean(sole),
     strict: process.env.PLANT_SCOPE_STRICT === 'true' || Boolean(policy?.plantStrict), strictFromEnv: process.env.PLANT_SCOPE_STRICT === 'true',
     plants: plants.map((p) => ({
       _id: p._id, code: p.code, name: p.name, city: p.city || p.address?.city || '', gstin: p.gstin || '',
@@ -71,13 +69,23 @@ export async function overview() {
   };
 }
 
+/** Plant-held records with no plant, by collection — people assigned to a plant cannot see these. */
+export async function recordsWithoutPlant() {
+  const missing = [];
+  for (const name of plantModels()) {
+    const n = await mongoose.models[name].collection.countDocuments({ $or: [{ plant: null }, { plant: { $exists: false } }] });
+    if (n) missing.push({ model: name, withoutPlant: n });
+  }
+  return missing;
+}
+
 export async function setStrict({ on, reason, actor }) {
   if (!isAdmin(actor)) throw E(403, 'Only management or an administrator can change plant isolation.', 'NOT_ACCESS_ADMIN');
   const why = String(reason || '').trim();
   if (why.length < 5) throw E(400, 'Give the reason (at least 5 characters).', 'REASON');
   if (on) {
     const o = await overview();
-    if (!o.ready) throw E(409, `Not ready: ${o.unassigned.length} active user(s) have no plant (they would see nothing), ${o.documentsWithoutPlant.reduce((a, d) => a + d.withoutPlant, 0)} record(s) have no plant. Assign people on Setup › Access and run src/seed/setupPlants.js.`, 'NOT_READY', o);
+    if (!o.ready) throw E(409, `Not ready: ${o.unassigned.length} active user(s) have no plant (they would see nothing), ${o.documentsWithoutPlant.reduce((a, d) => a + d.withoutPlant, 0)} record(s) have no plant. Assign people on Setup › Access, and give the records a plant on Setup › Plant setup › Plants.`, 'NOT_READY', o);
   }
   await db().collection('accesspolicy').updateOne({ _id: 'policy' }, { $set: { plantStrict: Boolean(on), plantStrictChangedAt: new Date(), plantStrictChangedBy: actor?._id || null } }, { upsert: true });
   invalidateAccess();
@@ -109,22 +117,77 @@ export async function guardPlantIdentity(plantId, body = {}) {
   if (posted) throw E(409, `${plant.code}'s ${changing.join(' and ')} appear on posted invoices and cannot be changed here. A new GSTIN means a new plant registration — create a new plant.`, 'PLANT_IDENTITY_LOCKED');
 }
 
+const NO_PLANT = { $or: [{ plant: null }, { plant: { $exists: false } }] };
+/* Parents before children, so a child can inherit from a parent placed in the same run. */
+const PARENTS_FIRST = ['SalesOrder', 'Quotation', 'Lead', 'WorkOrder', 'MaterialRequest', 'Rfq', 'RFQ', 'PurchaseOrder', 'Grn', 'GRN',
+  'ProductionEntry', 'Inspection', 'Shipment', 'DeliveryChallan', 'SalesInvoice', 'VendorBill', 'JournalEntry'];
+const rank = (n) => { const i = PARENTS_FIRST.indexOf(n); return i < 0 ? 99 : i; };
+
+/**
+ * Records with no plant, given one. Only empty plants are filled — a record that has a plant is
+ * never moved. With ONE plant in the company every record belongs to it (nothing to derive). With
+ * several, each takes the plant of what it references (its work order, PO, requisition, warehouse
+ * …), else `defaultPlant`; warehouses are then left to Setup › Plant setup (bulk-assigning them
+ * would hand one plant's stock to another). Report only unless `apply`.
+ */
 export async function backfillPlants({ apply = false, defaultPlant = null } = {}) {
+  forgetSolePlant();
+  const sole = await solePlant();
+  const fallback = defaultPlant || sole;
   const out = [];
-  for (const name of plantModels()) {
+  for (const name of plantModels().sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))) {
+    if (name === 'Warehouse' && !sole) continue;
     const col = mongoose.models[name].collection;
-    const rows = await col.find({ $or: [{ plant: null }, { plant: { $exists: false } }] }).limit(5000).toArray();
-    if (!rows.length) continue;
-    let set = 0; const unresolved = [];
-    for (const r of rows) {
-      const p = (await derivePlant(name, r).catch(() => null)) || defaultPlant;
-      if (!p) { unresolved.push(r.number || r.code || S(r._id)); continue; }
-      if (apply) await col.updateOne({ _id: r._id }, { $set: { plant: new mongoose.Types.ObjectId(S(p)) } });
-      set += 1;
+    const missing = await col.countDocuments(NO_PLANT);
+    if (!missing) continue;
+    if (sole && (!defaultPlant || S(defaultPlant) === S(sole))) {
+      if (apply) await col.updateMany(NO_PLANT, { $set: { plant: new mongoose.Types.ObjectId(S(sole)) } });
+      out.push({ model: name, missing, set: missing, unresolved: [], unresolvedCount: 0 });
+      continue;
     }
-    out.push({ model: name, missing: rows.length, set, unresolved });
+    let set = 0; let unresolvedCount = 0; const unresolved = []; const ops = [];
+    for await (const r of col.find(NO_PLANT)) {
+      const p = (await derivePlant(name, r).catch(() => null)) || fallback;
+      if (!p) { unresolvedCount += 1; if (unresolved.length < 20) unresolved.push(r.number || r.code || S(r._id)); continue; }
+      ops.push({ updateOne: { filter: { _id: r._id, ...NO_PLANT }, update: { $set: { plant: new mongoose.Types.ObjectId(S(p)) } } } });
+      set += 1;
+      if (apply && ops.length >= 500) await col.bulkWrite(ops.splice(0), { ordered: false });
+    }
+    if (apply && ops.length) await col.bulkWrite(ops, { ordered: false });
+    out.push({ model: name, missing, set, unresolved, unresolvedCount });
   }
   return out;
 }
 
-export default { overview, setStrict, guardPlantDelete, guardPlantIdentity, backfillPlants, usersWithoutPlant };
+/**
+ * Setup › Plant setup › "Give these records a plant": the same backfill as
+ * `node src/seed/setupPlants.js --backfill`, from the screen (Render has no shell). A preview first;
+ * applying needs management or an administrator and a reason, and is audited.
+ */
+export async function assignMissingPlants({ apply = false, defaultPlant = null, reason, actor } = {}) {
+  if (apply && !isAdmin(actor)) throw E(403, 'Only management or an administrator can give records a plant.', 'NOT_ACCESS_ADMIN');
+  const why = String(reason || '').trim();
+  if (apply && why.length < 5) throw E(400, 'Give the reason (at least 5 characters).', 'REASON');
+  let def = null;
+  if (defaultPlant) {
+    if (!mongoose.isValidObjectId(String(defaultPlant))) throw E(400, 'Unknown plant.', 'BAD_PLANT');
+    def = await db().collection('plants').findOne({ _id: new mongoose.Types.ObjectId(String(defaultPlant)) }, { projection: { code: 1, name: 1 } });
+    if (!def) throw E(400, 'Unknown plant.', 'BAD_PLANT');
+  }
+  const results = await backfillPlants({ apply: Boolean(apply), defaultPlant: def?._id || null });
+  const sole = await solePlant();
+  const soleDoc = sole ? await db().collection('plants').findOne({ _id: sole }, { projection: { code: 1, name: 1 } }) : null;
+  const total = results.reduce((a, r) => a + r.missing, 0);
+  const set = results.reduce((a, r) => a + r.set, 0);
+  if (apply && set) {
+    await recordAudit({ action: 'UPDATE', module: 'security', entityType: 'Plant', entityNumber: (def || soleDoc)?.code || 'plants',
+      message: `Gave ${set} record(s) with no plant a plant (${results.filter((r) => r.set).map((r) => `${r.model} ${r.set}`).join(', ')}) — ${why}`,
+      ...(actor?._id ? { actor } : { actorName: actor?.name || 'system' }) }).catch(() => {});
+  }
+  return {
+    applied: Boolean(apply), onePlant: Boolean(sole), fallback: def || soleDoc || null,
+    total, set, left: total - set, results,
+  };
+}
+
+export default { overview, setStrict, guardPlantDelete, guardPlantIdentity, backfillPlants, assignMissingPlants, usersWithoutPlant };

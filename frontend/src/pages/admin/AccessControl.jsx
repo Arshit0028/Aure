@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { get, post } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { PageHeader, Panel, EmptyState, Skeleton, Field, TextArea } from '../../components/primitives.jsx';
@@ -91,6 +92,12 @@ export default function AccessControl() {
   const [draftPlants, setDraftPlants] = useState(new Set());
   const [draftDefault, setDraftDefault] = useState('');
   const [savingPlants, setSavingPlants] = useState(false);
+  /* Who has no plant at all — with strict plant access they see no plant records (GET /plant-access/status). */
+  const [plantStatus, setPlantStatus] = useState(null);
+  const [bulkPlants, setBulkPlants] = useState(new Set());
+  const [bulkAll, setBulkAll] = useState(false);
+  const [bulkPeople, setBulkPeople] = useState(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   /* Production shop floors (services/shopfloors.js): empty = every floor. */
   const [draftFloors, setDraftFloors] = useState(new Set());
@@ -112,6 +119,7 @@ export default function AccessControl() {
     Promise.all([get('/plant-access/plants'), get('/plant-access/users')])
       .then(([p, a]) => { setPlants(p.data || []); setPlantAccess(a.data || {}); })
       .catch(() => { /* plant access is additive; the rest of the screen still works */ });
+    loadPlantStatus();
   }, []);
 
   const selected = useMemo(
@@ -159,8 +167,41 @@ export default function AccessControl() {
   }, [selected, plantAccess]);
 
   const plantCode = (id) => plants.find((p) => String(p._id) === String(id))?.code || '—';
-  const plantSummary = (a) => (!a ? 'All plants (not assigned)' : a.allPlants ? 'All plants'
-    : (a.plants || []).map(plantCode).join(', ') || 'No plant');
+  const exemptRole = (person) => (person?.roles || []).some((r) => (plantStatus?.exemptRoles || ['ADMIN', 'MANAGEMENT']).includes(String(r.code || '').toUpperCase()));
+  /* Without an assignment a person sees every plant only while strict plant access is off;
+     with it on (production) they see none — the label used to say "All plants" either way. */
+  const plantSummary = (a, person) => (!a
+    ? (exemptRole(person) ? 'All plants (admin / management)' : person?.isActive === false ? 'No plant (account disabled)' : plantStatus?.strict ? 'No plant — sees no plant records' : 'All plants (not assigned)')
+    : a.allPlants ? 'All plants'
+      : (a.plants || []).map(plantCode).join(', ') || 'No plant');
+  /* Flagged red only for people who can sign in: a disabled account sees nothing anyway. */
+  const noPlant = (a, person) => !exemptRole(person) && person?.isActive !== false && (!a ? Boolean(plantStatus?.strict) : !a.allPlants && !(a.plants || []).length);
+
+  function loadPlantStatus() {
+    get('/plant-access/status').then((r) => {
+      setPlantStatus(r.data);
+      setBulkPeople(new Set((r.data?.noAccess || []).map((u) => String(u._id)).filter((id) => id !== String(me?._id))));
+      if ((r.data?.plants || []).length === 1) setBulkPlants(new Set([String(r.data.plants[0]._id)]));
+    }).catch(() => {});
+  }
+
+  const bulkAssign = async () => {
+    setBulkBusy(true);
+    setFlash(null);
+    try {
+      const { data } = await post('/plant-access/bulk', {
+        users: [...(bulkPeople || [])], allPlants: bulkAll, plants: bulkAll ? [] : [...bulkPlants], reason: 'Assigned in bulk (Setup › Access)',
+      });
+      const a = await get('/plant-access/users');
+      setPlantAccess(a.data || {});
+      loadPlantStatus();
+      setFlash({ tone: data.skipped?.length ? 'warn' : 'ok', text: `Plant access given to ${data.assigned} ${data.assigned === 1 ? 'person' : 'people'}.${data.skipped?.length ? ` ${data.skipped.length} skipped: ${data.skipped.map((x) => x.reason).join('; ')}` : ''}` });
+    } catch (err) {
+      setFlash({ tone: 'alert', text: err.message || 'Plant access was not saved.' });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const plantsChanged = useMemo(() => {
     if (!selected) return false;
@@ -192,7 +233,8 @@ export default function AccessControl() {
         reason: reason.trim() || undefined,
       });
       setPlantAccess((prev) => ({ ...prev, [String(selected._id)]: data }));
-      setFlash({ tone: 'ok', text: `Plant access updated for ${selected.name}: ${plantSummary(data)}.` });
+      loadPlantStatus();
+      setFlash({ tone: 'ok', text: `Plant access updated for ${selected.name}: ${plantSummary(data, selected)}.` });
     } catch (err) {
       setFlash({ tone: 'alert', text: err.message || 'Plant access was not saved.' });
     } finally {
@@ -320,6 +362,71 @@ export default function AccessControl() {
         subtitle="What each person can do, and where that permission came from."
       />
 
+      {mayEdit && plantStatus?.strict && (plantStatus.noAccess || []).length > 0 && (
+        <section className="access-bulk" aria-label="People without a plant">
+          <div className="access-bulk__head">
+            <strong>{plantStatus.noAccess.length} {plantStatus.noAccess.length === 1 ? 'person has' : 'people have'} no plant assigned</strong>
+            <span className="muted">
+              With strict plant access on, they see no plant records — requisitions, purchase orders, goods receipts, bills,
+              work orders, sales orders — which is why those lists look empty for everyone except Admin and Management.
+            </span>
+          </div>
+          <div className="access-bulk__row">
+            <span className="muted">Give them</span>
+            <button type="button" className={`pill ${bulkAll ? 'pill--info' : 'pill--neutral'} access-role`} aria-pressed={bulkAll} onClick={() => setBulkAll((v) => !v)}>
+              <Globe size={12} aria-hidden="true" /> All plants
+            </button>
+            {!bulkAll && (plantStatus.plants || []).map((pl) => {
+              const on = bulkPlants.has(String(pl._id));
+              return (
+                <button key={pl._id} type="button" className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`} aria-pressed={on}
+                  onClick={() => { const n = new Set(bulkPlants); if (n.has(String(pl._id))) n.delete(String(pl._id)); else n.add(String(pl._id)); setBulkPlants(n); }}>
+                  {pl.code} <span className="muted">{pl.name}</span>
+                </button>
+              );
+            })}
+            <button type="button" className="btn btn--primary btn--sm" disabled={bulkBusy || !(bulkPeople?.size) || (!bulkAll && !bulkPlants.size)} onClick={bulkAssign}>
+              {bulkBusy ? 'Assigning…' : `Assign to ${bulkPeople?.size || 0} ${bulkPeople?.size === 1 ? 'person' : 'people'}`}
+            </button>
+          </div>
+          <details className="access-bulk__who">
+            <summary>Who ({plantStatus.noAccess.length})</summary>
+            <ul>
+              {plantStatus.noAccess.map((u) => {
+                const self = String(u._id) === String(me?._id);
+                return (
+                  <li key={u._id}>
+                    <label>
+                      <input type="checkbox" disabled={self} checked={!self && Boolean(bulkPeople?.has(String(u._id)))}
+                        onChange={(e) => { const n = new Set(bulkPeople || []); if (e.target.checked) n.add(String(u._id)); else n.delete(String(u._id)); setBulkPeople(n); }} />
+                      <span>{u.name}</span> <span className="muted">{u.email} · {(u.roles || []).join(', ') || 'no role'}{self ? ' · you (another administrator sets yours)' : ''}</span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        </section>
+      )}
+
+      {plantStatus?.strict && plantStatus.recordsWithoutPlant > 0 && (
+        <section className="access-bulk" aria-label="Records without a plant">
+          <div className="access-bulk__head">
+            <strong>{plantStatus.recordsWithoutPlant.toLocaleString('en-IN')} record{plantStatus.recordsWithoutPlant === 1 ? ' has' : 's have'} no plant</strong>
+            <span className="muted">
+              People assigned to a plant see only that plant's records, so these stay hidden from them however their plants are set
+              ({(plantStatus.recordsWithoutPlantBy || []).slice(0, 4).map((m) => `${m.model.replace(/([a-z])([A-Z])/g, '$1 $2')} ${m.withoutPlant}`).join(', ')}
+              {(plantStatus.recordsWithoutPlantBy || []).length > 4 ? ' …' : ''}).
+            </span>
+          </div>
+          {mayEdit && (
+            <div className="access-bulk__row">
+              <Link className="btn btn--primary btn--sm" to="/admin/masters">Give them a plant on Plant setup</Link>
+            </div>
+          )}
+        </section>
+      )}
+
       <div className="access-layout">
         {/* ── Roster ────────────────────────────────────────────────── */}
         <Panel title="People" padded={false}>
@@ -358,7 +465,7 @@ export default function AccessControl() {
                   <span className="access-person__name">{p.name}</span>
                   <span className="access-person__meta">
                     {(p.roles || []).map((r) => r.name || r.code).join(', ') || 'No role'}
-                    {plants.length > 0 && <> · {plantSummary(plantAccess[String(p._id)])}</>}
+                    {plants.length > 0 && <> · <span className={noPlant(plantAccess[String(p._id)], p) ? 'access-noplant' : undefined}>{plantSummary(plantAccess[String(p._id)], p)}</span></>}
                   </span>
                   {(p.extraPermissions?.length > 0 || p.deniedPermissions?.length > 0) && (
                     <span className="pill pill--warn pill--tiny">
@@ -472,7 +579,9 @@ export default function AccessControl() {
                 <p className="muted access-roles__lede">
                   What this person can see and act in. Enforced on the server for every screen,
                   report and export — records from other plants do not exist for them.
-                  {!currentPlantAccess && ' Not assigned yet: until strict mode is on they still see every plant.'}
+                  {!currentPlantAccess && !exemptRole(selected) && (plantStatus?.strict
+                    ? <strong className="access-noplant"> Not assigned: with strict plant access on, they see no plant records at all until a plant is chosen here.</strong>
+                    : ' Not assigned yet: until strict mode is on they still see every plant.')}
                 </p>
                 <div className="access-roles__list">
                   <button

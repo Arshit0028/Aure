@@ -241,7 +241,7 @@ export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly 
       {record && config.recordExtra?.(record)}
       <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className="field-row">
-          {config.form.map((f) => (
+          {config.form.filter((f) => !(record?._id && f.createOnly)).map((f) => (
             <FormField key={f.name} field={{ ...f, locked: Boolean(record?._id && f.lockOnEdit) }} value={values[f.name]} values={values} onChange={(v) => set(f.name, v)} />
           ))}
         </div>
@@ -306,7 +306,7 @@ function FormField({ field, value, values = {}, onChange }) {
                 checked={selected.includes(o._id)}
                 onChange={(e) => onChange(e.target.checked ? [...selected, o._id] : selected.filter((x) => x !== o._id))}
               />
-              {o[field.labelKey] || o.name}
+              {field.labelFormat ? field.labelFormat(o) : (o[field.labelKey] || o.name)}
             </label>
           ))}
         </div>

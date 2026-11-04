@@ -11,6 +11,8 @@ import { ALL_PERMISSIONS, ROLE_TEMPLATES, MODULES, ACTIONS, MODULE_META, ACTION_
 import { TIERS } from '../../middleware/authz.js';
 import { recordAudit } from '../../services/audit.js';
 import { badRequest, forbidden } from '../../utils/errors.js';
+import { applyPlantAccess, checkPlantGrant } from '../plantAccess/routes.js';
+import { withoutPlantScope, forgetSolePlant } from '../../tenancy/plantScope.js';
 
 const router = Router();
 
@@ -19,11 +21,36 @@ router.use('/users', crudRouter({
   searchable: ['name', 'email', 'employeeCode'],
   filters: ['department', 'isActive'],
   populate: [{ path: 'roles', select: 'code name' }, { path: 'department', select: 'code name' }],
-  beforeCreate: async (payload) => {
+  beforeCreate: async (payload, req) => {
     if (!payload.password) throw badRequest('A starting password is required');
     payload.passwordHash = await argon2.hash(payload.password);
     payload.mustChangePassword = true;
     delete payload.password;
+    /* Plants chosen on the form are saved as plant access after the user exists (afterCreate). */
+    req.newUserPlants = { allPlants: payload.accessAllPlants === true || payload.accessAllPlants === 'true', plants: [].concat(payload.accessPlants || []).filter(Boolean) };
+    delete payload.accessAllPlants;
+    delete payload.accessPlants;
+    /* Refused before the user is saved, so nobody is created half-set-up. */
+    if (req.newUserPlants.allPlants || req.newUserPlants.plants.length) await checkPlantGrant(req.newUserPlants);
+  },
+  /*
+   * A new user gets their plants now. Without an assignment, strict plant access (production)
+   * shows them no requisition, PO, GRN, bill, work order or sales order — which looked like
+   * "only admin and management can see anything". With one plant in the company, that plant is
+   * given when none was chosen; with several, Setup › Access lists who still needs one.
+   */
+  afterCreate: async (doc, req) => {
+    const want = req.newUserPlants || {};
+    if (want.allPlants || (want.plants || []).length) {
+      /* Checked in beforeCreate, so this does not fail after the user exists. */
+      await applyPlantAccess({ userId: doc._id, allPlants: want.allPlants, plants: want.plants, reason: 'Set when the user was created (Setup › Users)', actor: req.user });
+      return;
+    }
+    const active = await withoutPlantScope(() => Plant.find({ isActive: { $ne: false } }).select('_id').limit(2).lean());
+    if (active.length !== 1) return;
+    /* Best effort: if this administrator may not hand out that plant, the person is listed on Setup › Access instead. */
+    await applyPlantAccess({ userId: doc._id, plants: [String(active[0]._id)], reason: "The company's only plant, given when the user was created", actor: req.user })
+      .catch((e) => console.warn('[users] plant not assigned on create:', e.message));
   },
   beforeUpdate: async (doc, body) => {
     if (body.password) {
@@ -39,7 +66,8 @@ router.use('/users', crudRouter({
 
 router.use('/roles', crudRouter({ model: Role, module: 'admin', entityType: 'Role', searchable: ['code', 'name'] }));
 router.use('/departments', crudRouter({ model: Department, module: 'admin', entityType: 'Department', searchable: ['code', 'name'] }));
-router.use('/plants', crudRouter({ model: Plant, module: 'admin', entityType: 'Plant', searchable: ['code', 'name'] }));
+/* A second plant ends "the company's only plant" (tenancy/plantScope.js solePlant) at once. */
+router.use('/plants', crudRouter({ model: Plant, module: 'admin', entityType: 'Plant', searchable: ['code', 'name'], afterCreate: () => forgetSolePlant() }));
 router.use('/warehouses', crudRouter({ model: Warehouse, module: 'admin', entityType: 'Warehouse', searchable: ['code', 'name'], filters: ['type', 'plant'], populate: [{ path: 'plant', select: 'code name' }] }));
 router.use('/bins', crudRouter({ model: Bin, module: 'admin', entityType: 'Bin', searchable: ['code'], filters: ['warehouse'] }));
 router.use('/work-centers', crudRouter({ model: WorkCenter, module: 'admin', entityType: 'WorkCenter', searchable: ['code', 'name'] }));

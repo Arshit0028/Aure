@@ -945,6 +945,29 @@
   .access-diff .is-add::before { content: "+"; color: var(--color-emer-600); }
   .access-diff .is-remove::before { content: "−"; color: var(--color-rose-600); }
 
+  /* --- People with no plant (strict plant access) ------------------------ */
+
+  .access-noplant { color: var(--color-rose-600); font-weight: 500; }
+  .access-bulk {
+    display: grid;
+    gap: 10px;
+    margin: 0 0 16px;
+    padding: 12px 16px;
+    border: 1px solid var(--color-rose-200, #fecdd3);
+    border-left: 3px solid var(--color-rose-500, #f43f5e);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .access-bulk__head { display: grid; gap: 3px; font-size: 13px; color: var(--text-1); }
+  .access-bulk__head .muted { font-size: 12.5px; max-width: 90ch; }
+  .access-bulk__row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12.5px; }
+  .access-bulk__row .btn { margin-left: auto; }
+  .access-bulk__who { font-size: 12.5px; }
+  .access-bulk__who summary { cursor: pointer; color: var(--text-2); width: max-content; }
+  .access-bulk__who ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; max-height: 240px; overflow-y: auto; }
+  .access-bulk__who label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; cursor: pointer; }
+  .access-bulk__who input { margin: 0; align-self: center; }
+
   /* --- Refusal ------------------------------------------------------------ */
 
   .refusal { display: grid; place-items: center; min-height: 58vh; padding: 32px 20px; }
@@ -968,6 +991,7 @@
     .access-roster { max-height: 300px; }
     .access-commit { flex-direction: column; }
     .access-commit__actions { width: 100%; justify-content: flex-end; }
+    .access-bulk__row .btn { margin-left: 0; width: 100%; justify-content: center; }
   }
 
   @media (prefers-reduced-motion: reduce) {
