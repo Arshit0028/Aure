@@ -15,7 +15,7 @@ import { badRequest, conflict, notFound } from '../../utils/errors.js';
 import { round2 } from '../../utils/totals.js';
 import { nextNumber } from '../../services/numberSeries.js';
 import { withTransaction } from '../../config/db.js';
-import { postMovementLine, availableQty, reserveStock, releaseReservation } from '../../services/stockService.js';
+import { postMovementLine, postOutbound, consumeReservation, availableQty, reserveStock, releaseReservation } from '../../services/stockService.js';
 import fg from '../../services/finishedGoods.js';
 import wod from '../../services/workOrderDesign.js';
 import woh from '../../services/workOrderHandoff.js';
@@ -644,20 +644,21 @@ router.use('/material-issues', crudRouter({
           /* The caller's unitCost is not used: an issue goes out at the batch's cost, a return comes back at what the job was charged. */
           const held = isReturn ? holdings.get(String(comp._id)) : null;
           const rate = isReturn ? chargedRate(held, line.batchNo || '') : null;
-          const entry = await postMovementLine({
-            item: line.item,
-            warehouse: mi.warehouse,
-            batchNo: line.batchNo,
-            direction: isReturn ? 'IN' : 'OUT',
-            quantity: line.quantity,
-            ...(rate != null ? { unitCost: rate } : {}),
+          const ctx = {
+            item: line.item, warehouse: mi.warehouse, batchNo: line.batchNo, quantity: line.quantity,
             movementType: isReturn ? 'RETURN_IN' : 'PRODUCTION_CONSUME',
             referenceType: 'MaterialIssue', referenceId: mi._id, referenceNumber: mi.number,
             user: req.user, remarks: mi.overrideReason || line.remarks
-          }, session);
+          };
+          /* An issue draws FIFO across batches (or the named batch), like the workflow issue screens. */
+          const outs = isReturn
+            ? [await postMovementLine({ ...ctx, direction: 'IN', ...(rate != null ? { unitCost: rate } : {}) }, session)]
+            : await postOutbound(ctx, session);
+          const entry = { value: round2(outs.reduce((a, e) => a + (e.value || 0), 0)), unitCost: line.quantity ? round2(outs.reduce((a, e) => a + (e.value || 0), 0) / line.quantity) : 0 };
           if (isReturn) drawDown(held, line.batchNo || '', line.quantity, entry.value);
+          else await consumeReservation({ referenceType: 'WorkOrder', referenceId: wo._id, item: line.item, quantity: line.quantity }, session);
           line.unitCost = entry.unitCost;
-          line.batchesUsed = [{ batchNo: line.batchNo || '', quantity: line.quantity, unitCost: entry.unitCost }];
+          line.batchesUsed = outs.map((e) => ({ batchNo: e.batchNo || '', quantity: e.quantity, unitCost: e.unitCost }));
           if (comp && !line.component) line.component = comp._id;
 
           materialCost = round2(materialCost + entry.value * (isReturn ? -1 : 1));

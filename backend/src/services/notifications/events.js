@@ -762,17 +762,28 @@ Object.assign(EVENTS, {
     action: (d) => ({ label: "Open the requisition", path: `/inventory/requisitions/${d._id}` }),
   },
 
+  /* Raised after an issue takes available stock below the level (services/stockAlerts.js). */
   "Item.belowReorder": {
-    entityType: "Item",
-    subject: (d) => `${d.sku} is at or below its reorder level`,
-    recipients: () => ({ to: ["purchase.create"], cc: ["inventory.read"] }),
+    entityType: "Item", inAppOnly: true,
+    subject: (d) => `${d.sku} is ${d.onHand <= 0 ? "out of stock" : "below its reorder level"}`,
+    /* Purchase raises the requisition; the store desk (who post stock) is copied — not everyone who can read stock. */
+    recipients: () => ({ to: ["purchase.create"], cc: ["inventory.post"] }),
     intro: () => "Stock has fallen to the reorder level. A requisition may be needed before it affects a work order.",
     facts: (d) => [
       line("Item", `${d.sku} — ${d.name}`),
       line("On hand", String(d.onHand)),
       line("Reorder at", String(d.reorderLevel)),
     ],
-    action: () => ({ label: "Open low stock", path: "/inventory/low-stock" }),
+    action: () => ({ label: "Open low stock", path: "/inventory/balances?filter=low" }),
+  },
+
+  /* The stock check (Store › Stock on hand) found something the ledger does not support. */
+  "Stock.discrepancy": {
+    entityType: "StockCheck", inAppOnly: true,
+    subject: () => "Stock check: balances need attention",
+    recipients: () => ({ to: ["inventory.approve", "inventory.post"], cc: ["admin.read"] }),
+    intro: (d) => `${d.summary || `${d.issues} difference(s)`}. Nothing was changed — review and correct with a posted, reasoned adjustment.`,
+    action: () => ({ label: "Open the stock check", path: "/inventory/balances?check=1" }),
   },
 
   /* --------------------------- Costing requests ---------------------------

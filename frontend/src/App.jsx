@@ -36,8 +36,6 @@ import BomDetail from "./pages/BomDetail.jsx";
 import DesignPackageDetail from "./pages/DesignPackageDetail.jsx";
 import {
   StockLedger,
-  StockBalances,
-  LowStock,
   ReorderSuggestions,
   MrpPlanner,
 } from "./pages/StockScreens.jsx";
@@ -47,6 +45,8 @@ import Copilot from "./pages/Copilot.jsx";
 const MyProfile = lazyPage(() => import("./pages/MyProfile.jsx"));
 import Notifications from "./pages/Notifications.jsx";
 import PlantSetup from "./pages/PlantSetup.jsx";
+import StockOnHand from "./pages/store/StockOnHand.jsx";
+import StockMovementForm from "./pages/store/StockMovementForm.jsx";
 import AccessControl from "./pages/admin/AccessControl.jsx";
 import DesignPackages from "./pages/DesignPackages.jsx";
 import NotFound from "./pages/NotFound.jsx";
@@ -574,13 +574,15 @@ function AppRoutes() {
               {/* ------------------------------- Store ----------------------------- */}
               <Route path="inventory/items" element={resource("items")} />
               <Route path="inventory/material-groups" element={resource("materialGroups")} />
-              <Route path="inventory/balances" element={<StockBalances />} />
+              <Route path="inventory/balances" element={<StockOnHand />} />
+              <Route path="inventory/movements/new" element={<StockMovementForm />} />
               <Route path="inventory/ledger" element={<StockLedger />} />
               <Route
                 path="inventory/movements"
                 element={resource("movements")}
               />
-              <Route path="inventory/low-stock" element={<LowStock />} />
+              {/* Low stock is a filter of Stock on hand now — one definition of "low" everywhere. */}
+              <Route path="inventory/low-stock" element={<Navigate to="/inventory/balances?filter=low" replace />} />
               {/* The store's front door onto work-order material. The screen it
                   leads to lives under workflow/ and is unchanged — what was
                   missing was a way for a storekeeper to find it. */}

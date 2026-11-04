@@ -6,12 +6,18 @@ import { recordAudit } from './audit.js';
 
 const round = (n, d = 4) => Number(Number(n || 0).toFixed(d));
 
+/*
+ * The balance row for (item, store, batch), created at zero when it does not exist yet. One atomic
+ * upsert: the first receipt of a batch posted twice at once used to race find-then-create, and the
+ * second insert failed on the unique key instead of adding to the row the first one made.
+ */
 async function loadBalance(item, warehouse, batchNo = '', session) {
   const key = { item, warehouse, batchNo: batchNo || '' };
   let bal = await StockBalance.findOne(key).session(session);
   if (!bal) {
-    const [created] = await StockBalance.create([{ ...key, quantity: 0, valuation: 0, avgCost: 0 }], session ? { session } : {});
-    bal = created;
+    await StockBalance.updateOne(key, { $setOnInsert: { ...key, quantity: 0, reserved: 0, valuation: 0, avgCost: 0 } }, { upsert: true, session })
+      .catch((e) => { if (e?.code !== 11000) throw e; });
+    bal = await StockBalance.findOne(key).session(session);
   }
   return bal;
 }
@@ -149,9 +155,53 @@ export async function postMovementLine({
   // Keep the item's moving average in sync for costing and reporting.
   if (direction === 'IN') {
     await Item.updateOne({ _id: item }, { $set: { movingAverageCost: avgCost } }, { session });
+  } else if (process.env.NODE_ENV !== 'test') {
+    /* Once the issue is committed: tell purchase and the store if it took the item below its reorder level. */
+    const [{ afterCommit }, { checkReorderAsync }] = await Promise.all([import('./realtime.js'), import('./stockAlerts.js')]);
+    afterCommit(session, () => checkReorderAsync(item));
   }
 
   return entry;
+}
+
+/**
+ * Takes stock out of a store. A named batch is taken from exactly that batch; with no batch named
+ * it draws FIFO across the batches (issueFifo). Receipts are batched (a GRN line's batch defaults
+ * to the GRN number), so posting an unnamed OUT against the unnamed batch refused stock that was
+ * plainly there — transfers, adjustments, purchase returns and counts all did. Returns the ledger
+ * entries, one per batch drawn, each with the batch and the cost it left at.
+ */
+export async function postOutbound(line, session = null) {
+  if (line.batchNo) return [await postMovementLine({ ...line, direction: 'OUT' }, session)];
+  const out = await issueFifo({ ...line }, session);
+  return out.entries;
+}
+
+/**
+ * Material issued against a work order uses up its reservation (made at release). Without this the
+ * reservation stayed at its full size until the work order closed, so stock already issued was
+ * still counted as reserved and "free" stock was under-stated by the same amount a second time.
+ */
+export async function consumeReservation({ referenceType = 'WorkOrder', referenceId, item, quantity }, session = null) {
+  let left = round(quantity);
+  if (!(left > 0) || !referenceId) return 0;
+  const rows = await StockReservation.find({ referenceType, referenceId, item, status: 'ACTIVE' }).sort({ createdAt: 1 }).session(session);
+  let used = 0;
+  for (const r of rows) {
+    if (!(left > 0)) break;
+    const open = round(r.quantity - (r.consumed || 0));
+    if (!(open > 0)) continue;
+    const take = Math.min(open, left);
+    r.consumed = round((r.consumed || 0) + take);
+    if (r.consumed >= r.quantity - 1e-9) r.status = 'CONSUMED';
+    await r.save({ session });
+    const bal = await loadBalance(r.item, r.warehouse, '', session);
+    bal.reserved = round(Math.max(0, (bal.reserved || 0) - take));
+    await bal.save({ session });
+    left = round(left - take);
+    used = round(used + take);
+  }
+  return used;
 }
 
 export async function postMovement(lines, context, session = null) {
