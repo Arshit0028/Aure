@@ -507,22 +507,51 @@ async function postPayment(pay, user, idempotencyKey, session) {
 router.use('/returns', crudRouter({
   model: PurchaseReturn, module: 'purchase', entityType: 'PurchaseReturn',
   searchable: ['number'], filters: ['supplier', 'status'], numberField: 'number',
+  /* A posted return is on the stock ledger. */
+  beforeUpdate: async (doc) => { if (doc.status && doc.status !== 'DRAFT') throw conflict(`${doc.number} is ${String(doc.status).toLowerCase()} — it can no longer be edited.`); },
+  beforeDelete: async (doc) => { if (doc.status && doc.status !== 'DRAFT') throw conflict(`${doc.number} is ${String(doc.status).toLowerCase()} — it can no longer be removed.`); },
   extend: (r) => {
     r.post('/:id/post', requirePermission('inventory.post'), idempotent, asyncHandler(async (req, res) => {
       const out = await withTransaction(async (session) => {
         const doc = await PurchaseReturn.findById(req.params.id).session(session);
         if (!doc) throw notFound('Purchase return not found');
         assertReadyToPost(doc, 'purchase return');
+        if (!doc.lines.length) throw badRequest('This return has no lines.');
+        const grn = doc.grn ? await Grn.findById(doc.grn).session(session).lean() : null;
+        if (doc.grn && !grn) throw badRequest('The goods receipt on this return was not found.');
+        if (grn && grn.status !== 'POSTED') throw conflict(`${grn.number} is not posted — only received goods can be returned.`);
         for (const line of doc.lines) {
-          await postMovementLine({
-            item: line.item, warehouse: doc.warehouse, batchNo: line.batchNo,
-            direction: 'OUT', quantity: line.quantity, unitCost: line.rate,
+          if (!(Number(line.quantity) > 0)) throw badRequest('Every return line needs a quantity.');
+          /* Against a GRN: never more than it received of the item, less what earlier returns took back. */
+          let preferBatch = line.batchNo || '';
+          if (grn) {
+            const received = (grn.lines || []).filter((l) => String(l.item) === String(line.item));
+            if (!received.length) throw conflict(`That item is not on ${grn.number}.`);
+            const got = received.reduce((a, l) => a + Number(l.acceptedQty ?? l.receivedQty ?? 0), 0);
+            const earlier = await PurchaseReturn.find({ grn: grn._id, status: 'POSTED', _id: { $ne: doc._id } }).session(session).lean();
+            const back = earlier.reduce((a, r) => a + (r.lines || []).filter((l) => String(l.item) === String(line.item)).reduce((b, l) => b + Number(l.quantity || 0), 0), 0);
+            const sameDoc = doc.lines.filter((l) => String(l.item) === String(line.item)).reduce((b, l) => b + Number(l.quantity || 0), 0);
+            if (round2(back + sameDoc) > round2(got) + 0.0005) throw conflict(`${grn.number} received ${round2(got)} of this item and ${round2(back)} has already gone back — ${round2(sameDoc)} more cannot be returned.`);
+            if (!preferBatch) preferBatch = received[0].batchNo || '';
+          }
+          /* Out of the receipt's own batch first (it is what came from this supplier), then FIFO. */
+          const { issueFifo } = await import('../../services/stockService.js');
+          await issueFifo({
+            item: line.item, warehouse: doc.warehouse, batchNo: preferBatch || undefined, quantity: line.quantity,
             movementType: 'RETURN_OUT', referenceType: 'PurchaseReturn', referenceId: doc._id,
             referenceNumber: doc.number, user: req.user, remarks: line.reason
-          }, session);
+          }, session).catch(async (e) => {
+            /* The receipt's batch has nothing left: take it FIFO from what is there. */
+            if (preferBatch && !line.batchNo && /has no stock of this item/.test(e?.message || '')) {
+              return issueFifo({ item: line.item, warehouse: doc.warehouse, quantity: line.quantity, movementType: 'RETURN_OUT', referenceType: 'PurchaseReturn', referenceId: doc._id, referenceNumber: doc.number, user: req.user, remarks: line.reason }, session);
+            }
+            throw e;
+          });
         }
         doc.status = 'POSTED';
         await doc.save({ session });
+        await recordAudit({ action: 'POST', module: 'purchase', entityType: 'PurchaseReturn', entityId: doc._id, entityNumber: doc.number, actor: req.user,
+          message: `Returned ${doc.lines.length} line(s) to the supplier${grn ? ` against ${grn.number}` : ''}` }, session);
         return doc;
       });
       ok(res, out);

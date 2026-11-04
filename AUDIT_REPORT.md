@@ -4510,3 +4510,194 @@ What a person sees is decided by four checks: permission, plant, division, and r
   - the new-user plant fields;
   - Plant setup at phone width.
 - **Clean-up:** the scratch database was dropped. The local ERP was not touched: it still has 0 plant assignments and 53 POs without a plant, the same as production. The two steps above fix it too.
+
+## 61. Store module audit: stock accuracy, Stock on Hand, transfers, adjustments, counts (requested)
+
+### What was asked
+Audit the whole Store module end to end:
+- item master, groups, UOM;
+- GRN and receipts;
+- issues, including work-order issues;
+- shortages and PRs;
+- transfers, returns, RGP/NRGP, adjustments and reconciliation.
+
+Also asked for:
+- a Stock on Hand screen with Zero / Low / Negative / Available / All;
+- stock that reconciles exactly, with no duplicates, no negatives and no concurrency errors;
+- Store notifications and user-wise history;
+- real testing with passed, failed, fixed and unresolved results.
+
+Discrepancies must never be hidden.
+
+### The data first (read only, local ERP)
+Every balance was recomputed from the ledger.
+- **Item × store × batch:** all 873 balances equal the sum of their ledger rows, in quantity and in value.
+- **Balances below zero:** none.
+- **Running balance:** the chain is unbroken across all 1,833 ledger rows.
+- **Reservations:** no active reservations, and no reserved figure disagrees.
+- **One double post (RET/2026/00005):** the R50 double click, already corrected with a traceable entry.
+- **One orphan:** 34 units in FG are held for an item that no longer exists in the masters. They come from dispatch test fixtures of 13 Oct whose item was later removed. The ledger agrees with the balance. It is left as it is and reported by the new stock check.
+
+### Defects confirmed on the unchanged code
+The same 24 scenarios ran on the code before this round and after it, each on its own copy of the local ERP.
+
+| # | Defect (before) | Shown by |
+|---|---|---|
+| 1 | **A transfer lost its value.** Stock left at ₹1,450 and arrived at ₹0; the receipt was booked at the destination's own average. | 10 bearings RM → QUAR: out ₹1,450, in ₹0 |
+| 2 | **Transfers, issues and write-downs only used the unnamed batch.** Receipts are batched (a GRN line's batch is the GRN number), so batched stock was refused, or the wrong batch was used. | Purchase return took from the unnamed batch, not the GRN's |
+| 3 | **An adjustment could drive stock below zero.** | Write-down took RM-MS-SHEET-3 from 1,181 to −500 |
+| 4 | **An adjustment needed no reason.** | Posted with none |
+| 5 | **A posted movement could be edited or deleted**, so the document no longer matched its ledger rows. | PATCH and DELETE returned 200 |
+| 6 | **An applied stock count could be edited.** | PATCH returned 200 |
+| 7 | **A count saved without its system figure posted the counted quantity as the difference** (counted − 0). | Count of −503 posted −503 |
+| 8 | **A purchase return could exceed what the GRN received.** | Returned 5 against a GRN of 2 |
+| 9 | **Material issued to a work order stayed reserved until the work order closed**, so free stock was counted short twice. | Code: no issue path consumed the reservation |
+| 10 | **`Item.belowReorder` was defined but never raised**, and no alert existed for stock discrepancies. | Code |
+| 11 | **Items with no stock at all never appeared** on Stock on hand (118 of 935 materials). There was no item-wise view and no Zero / Negative filter. | Screen |
+| 12 | **No screen could create a transfer, adjustment or stock count.** Movements could only be listed and posted. | Screen |
+| 13 | **A refused save crashed the page** ("Objects are not valid as a React child") on screens that pass the error to the toast (30 places). | Browser |
+
+**Held up already, before the fix:**
+- **Concurrency:** 8 simultaneous issues against 5 in stock let exactly 5 through and refused 3, never going below zero.
+- **Double posting:** the same movement posted twice at once landed once.
+- **GRN:** a GRN cannot be posted twice, and over-receipt against the PO is refused at the gate.
+
+### What changed
+**1. Stock postings** (`services/stockService.js`, `modules/inventory/routes.js`)
+
+*Taking stock out*
+- A named batch is taken from exactly that batch; otherwise stock is drawn first-in, first-out across batches (`postOutbound`).
+- This now applies to transfers, issues, write-downs, counts and the legacy material-issue post.
+
+*Transfers*
+- A transfer arrives in the same batches, at the same cost, as it left.
+- A transfer must go to a different store.
+
+*Adjustments*
+- An adjustment needs a reason of at least 5 characters.
+- A write-down never goes below zero.
+
+*Stock counts*
+- A count records the system figure when it is created.
+- An applied count posts only the differences, first-in, first-out, never below zero.
+
+*Locks and records*
+- Posted movements, counts and purchase returns cannot be edited or deleted. A correction is a new movement.
+- Every post writes an audit line: movements, counts, and purchase returns (new).
+- The balance row is created with an atomic upsert, so two first receipts of a batch at once no longer fail on the unique key.
+
+*Create and post together*
+- New: `POST /inventory/movements/post-new` and `/inventory/cycle-counts/apply-new` create and post in one transaction. A refused post leaves nothing behind.
+
+**2. Purchase returns**
+- Taken from the GRN's own batch first, then first-in, first-out.
+- Never more than the GRN received, less earlier returns.
+- Only against a posted GRN.
+
+**3. Reservations**
+- Material issued to a work order consumes its reservation, in both the work-order issue screen and the legacy post. Free stock stays right.
+
+**4. Stock on Hand** (Store › Stock on hand, `/inventory/balances`)
+- **One row per item, for every active item.** An item with nothing in stock shows as Zero.
+- **Five filters with counts:** All, Available, Zero stock (exactly 0 available), Low stock (below reorder level), Negative (a balance below 0, or more reserved than there is). Every item is in exactly one of Available / Zero / Negative.
+- **Columns:**
+  - on hand, reserved, available;
+  - reorder level, on order (approved POs not yet received);
+  - issued, value at moving average;
+  - stores, last moved.
+- **Tools:**
+  - search, store, group, Item Master or Products, sort;
+  - CSV export of the current filter;
+  - the batch FIFO view kept as a second tab.
+- **Item drawer:**
+  - every figure;
+  - each store and batch;
+  - reservations;
+  - the movement history, with who, the reference and the balance after;
+  - a check that the item's balances equal its ledger.
+- **Stock check button** (`GET /inventory/reconciliation`), read only. It compares every balance with its ledger (quantity and value) and also reports:
+  - negatives;
+  - reserved beyond stock;
+  - reserved totals against open reservations;
+  - ledger rows without a balance;
+  - stock for items no longer in the masters.
+
+  Nothing is changed. A difference is corrected with a posted, reasoned adjustment or count.
+- **Low stock link:** the old link now opens this screen filtered to Low.
+
+**5. Transfer / adjust / count** (`/inventory/movements/new`, also "New" on Movements)
+- **Three kinds:** Transfer (from, to, batch or FIFO), Adjustment (add or remove, reason required, cost for additions) and Physical count (counted quantity against system).
+- **Live help on each line:**
+  - the store's figure;
+  - "Only N in this store" before posting;
+  - the difference a count will post.
+- **Buttons:**
+  - **Post now:** creates and posts in one transaction.
+  - **Save as draft:** saves without posting.
+- **Phone width:** lines become cards.
+
+**6. Notifications** (in-app; an unread one is not repeated)
+- **Item.belowReorder:** raised after an issue takes an item's available stock below its reorder level. It goes to Purchase (`purchase.create`) and the store desk (`inventory.post`).
+- **Stock.discrepancy:** raised when the stock check finds something. It goes to the store manager and store desk, with management copied.
+- **Already reaching Store:** shortages, GRNs received and QC-decided, requisitions to issue, and overdue gate-pass returns.
+
+**7. Error messages**
+- `toast.error` shows the server's message when it is handed an error object, instead of crashing the page.
+
+### Workflow coverage
+| Process | This round |
+|---|---|
+| Stock on hand, ledger, batches | Rebuilt and tested (API and browser) |
+| GRN through the gate (partial, repeat, over-receipt) | Tested end to end: gate entry → GRN → QC → post |
+| Issue (movement), transfer, adjustment, physical count | Fixed and tested (API and browser) |
+| Purchase return | Fixed and tested (API; there is no screen yet) |
+| Work-order issue: reservation consumption | Fixed. Tested at service level in real transactions; the issue screen's code path is the same call |
+| Concurrent issues, double post | Tested (8 parallel issues against 5 in stock; two clicks on one post) |
+| Notifications (reorder, discrepancy) | Tested (scratch copy) |
+| Permissions (store, purchase, sales) | Tested |
+| RGP/NRGP, MRO issue/return, store requisitions, opening import, shortages → PR | Unchanged. Already first-in, first-out and transactional (rounds 8, 35 and 50). Reconciled in the data check above, not re-run |
+
+### Test results
+**Passed**
+- **Unit tests:** 7 new (`test/store/stockOnHand.test.js`). The backend suite is **323/323**.
+- **Store scenarios, fixed code: 24/24.**
+  - Unchanged code: 12 of 24.
+  - The other 12 are the defects above, or checks that depend on them. Each one fails on the old code and passes on the new.
+- **Stock on Hand, check, alerts, permissions: 18/18.**
+- **Reservations, service level: 4/4.**
+- **Browser: 17/17, with no script errors.**
+  - filters and counts;
+  - the old Low stock link;
+  - the item drawer and history;
+  - the stock check;
+  - CSV export;
+  - the batch view;
+  - transfer, refused write-off (no draft left) and count from the form;
+  - phone width.
+- **Frontend build:** passes.
+
+**Failed and corrected during the round** (test or code, then re-run)
+- **Receipt test data:** the existing open POs were already held at the gate, so the receipt test now uses a freshly approved PO.
+- **False mismatch:** the stock check flagged the orphan as a mismatch; it is now its own category.
+- **Reorder alert audience:** it reached 15 people, and is now limited to purchasing and the store desk.
+- **Leftover draft:** a refused write-off left a draft, because the store user may not delete. This led to the create-and-post endpoints.
+- **Page crash:** the toast crash found in the browser run was fixed.
+
+**Clean-up**
+- Scratch databases and the baseline worktree were removed.
+- The local ERP is unchanged: 1,833 ledger rows, 873 balances, 1 movement.
+
+### Unresolved risks
+- **Concurrency depends on MongoDB transactions.** They are present on Atlas and on the local replica set. On a standalone Mongo, parallel posts would not be serialised.
+- **Reservations made before this change keep their full size until their work order closes.** Run the stock check on production after deploying, and look at released work orders that have had material issued.
+- **Different "low" definitions.** The old `/inventory/low-stock` count (admin dashboard) and Purchase's reorder suggestions still use "on hand at or below reorder, all stores". Stock on Hand uses "available below reorder". They can differ. They were left as they are because they drive Purchase.
+- **Purchase returns have no screen yet.** The API is fixed.
+- **Physical counts are one-step.** There is no multi-day count sheet that freezes stock.
+- **The orphan in the local data** (34 units for a removed item) remains until someone decides how to treat it.
+
+### Not changed
+- **Rules kept:**
+  - receipts still come through the gate;
+  - negative stock stays off (`ALLOW_NEGATIVE_STOCK` defaults to false, and production does not set it);
+  - FIFO costing, approval flows and role permissions are as they were.
+- **No balance was edited.** The only data changes were made by posted test movements on scratch copies.

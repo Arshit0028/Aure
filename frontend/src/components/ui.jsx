@@ -1145,7 +1145,9 @@ export function ToastProvider({ children, max = 4 }) {
       push,
       dismiss,
       success: (title, body) => push({ tone: "ok", title, body }),
-      error: (title, body) => push({ tone: "risk", title, body }),
+      /* 30 screens pass the caught error itself; rendering an Error object crashed the page
+         ("Objects are not valid as a React child"). Show what the server said instead. */
+      error: (title, body) => push({ tone: "risk", title: typeof title === "string" ? title : (title?.response?.data?.error?.message || title?.message || "That did not work."), body }),
       warn: (title, body) => push({ tone: "warn", title, body }),
       info: (title, body) => push({ tone: "info", title, body }),
     }),

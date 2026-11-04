@@ -594,6 +594,8 @@ export const RESOURCES = {
     module: "inventory",
     subtitle:
       "Receipts, issues, transfers and adjustments. Posting writes the ledger.",
+    createPath: "/inventory/movements/new",
+    createLabel: "Transfer / adjust / count",
     columns: [
       { key: "number", header: "Number", mono: true },
       { ...status("type"), header: "Type" },

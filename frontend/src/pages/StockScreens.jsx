@@ -72,7 +72,8 @@ export function StockLedger() {
   );
 }
 
-export function StockBalances() {
+/* The batch view: each batch in each store, FIFO order. Also shown inside Stock on hand (embedded). */
+export function StockBalances({ embedded = false } = {}) {
   const [warehouse, setWarehouse] = useState('');
   const [group, setGroup] = useState('');
   const { data, loading, reload } = useResource('/inventory/balances', { warehouse: warehouse || undefined, group: group || undefined }, { live: ['StockLedgerEntry', 'Grn', 'MaterialIssue', 'StoreRequisition', 'inventory'] });
@@ -94,11 +95,13 @@ export function StockBalances() {
 
   return (
     <>
-      <PageHeader
-        eyebrow="Store"
-        title="Stock on hand"
-        subtitle={`${data?.length || 0} item-warehouse balances${group ? ' in this group' : ''} · ${fmtMoney(totalValue)} at moving average`}
-      />
+      {embedded
+        ? <p className="muted" style={{ margin: '0 0 8px', fontSize: 13 }}>{`${data?.length || 0} batch balances${group ? ' in this group' : ''} · ${fmtMoney(totalValue)} at moving average`}</p>
+        : <PageHeader
+          eyebrow="Store"
+          title="Stock by batch"
+          subtitle={`${data?.length || 0} item-warehouse balances${group ? ' in this group' : ''} · ${fmtMoney(totalValue)} at moving average`}
+        />}
       <GroupTabs value={group} onChange={(g) => { setGroup(g || ''); setQ((x) => ({ ...x, page: 1 })); }} />
       <DataTable
         columns={[
