@@ -7,6 +7,8 @@ import { punchFromProforma } from '../../../services/orderService.js';
 import { emailHistory } from '../../../services/salesEmail.js';
 import { audit } from '../../../services/salesAudit.js';
 import fileService from '../../../services/salesFiles.js';
+import qo from '../../../services/quotationOrders.js';
+import { idempotent } from '../../../middleware/idempotency.js';
 import {
   can, load, asyncRoute, buildQuery, paginate, softDelete, inTransaction,
   ok, created, badRequest, conflict
@@ -35,8 +37,8 @@ router.get('/', can('sales.proforma.view'), asyncRoute(async (req, res) => {
 router.get('/:id', can('sales.proforma.view'), load('ProformaInvoice', {
   populate: [
     { path: 'customer', select: 'name code gstin email phone contactPerson billingAddress shippingAddress city state stateCode pincode country' },
-    { path: 'quotation', select: 'number revisionNo grandTotal' },
-    { path: 'lead', select: 'number companyName' },
+    { path: 'quotation', select: 'number revisionNo grandTotal status customerDecision isLocked updatedAt' },
+    { path: 'lead', select: 'number companyName billingAddress shippingAddress' },
     { path: 'lines.item', select: 'sku name hsnCode' },
     { path: 'lines.uom', select: 'code' },
     { path: 'owner', select: 'name email' },
@@ -49,7 +51,18 @@ router.get('/:id', can('sales.proforma.view'), load('ProformaInvoice', {
       ? mongoose.models.ApprovalRequest?.findById(req.doc.approval.request).populate('history.by', 'name').lean()
       : null
   ]);
-  ok(res, { proforma: req.doc, emails, approval });
+  /* Where the goods go (the PI's own address, else the lead's, else the customer's), and how
+     far the quotation behind it has been ordered — the PI page places orders through it. */
+  const p = req.doc;
+  const delivery = qo.resolveDelivery({ own: p.shippingAddress, lead: p.lead, customer: p.customer });
+  const ordering = p.quotation?._id ? await qo.loadPosition(p.quotation._id).catch(() => null) : null;
+  ok(res, { proforma: p, emails, approval, delivery: delivery ? { ...delivery, source: p.shippingAddress ? 'PROFORMA' : delivery.source, from: p.shippingAddress ? (p.shippingAddressFrom || null) : delivery.source } : null, ordering });
+}));
+
+/** Where the goods go — changed on the PI; the order placed from its quotation takes it. */
+router.put('/:id/delivery-address', can('sales.proforma.edit'), load('ProformaInvoice'), asyncRoute(async (req, res) => {
+  const doc = await inTransaction((session) => pi.setDeliveryAddress({ proforma: req.doc, address: req.body?.address, actor: req.user, session }));
+  ok(res, doc);
 }));
 
 router.post('/', can('sales.proforma.create'), asyncRoute(async (req, res) => {
@@ -103,7 +116,7 @@ router.post('/:id/payment', can('sales.proforma.edit', 'sales.invoice.create'), 
   res.status(201).json({ success: true, data: receipt });
 }));
 
-router.post('/:id/punch-order', can('sales.order.create'), load('ProformaInvoice'), asyncRoute(async (req, res) => {
+router.post('/:id/punch-order', can('sales.order.create'), idempotent, load('ProformaInvoice'), asyncRoute(async (req, res) => {
   const result = await inTransaction((session) => punchFromProforma({
     proforma: req.doc, payload: req.body || {}, actor: req.user, session
   }));

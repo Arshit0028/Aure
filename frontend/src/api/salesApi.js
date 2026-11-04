@@ -326,6 +326,9 @@ export function stripEmptyRefs(value) {
 const GET = (url) => call(api.get(url));
 const POST = (url, body) =>
   call(api.post(url, body === undefined ? body : stripEmptyRefs(body)));
+/* A post that must not run twice: the same key on a repeated click returns the first answer. */
+const POST_ONCE = (url, body, key) =>
+  call(api.post(url, body === undefined ? body : stripEmptyRefs(body), key ? { headers: { "Idempotency-Key": key } } : undefined));
 const PATCH = (url, body) =>
   call(api.patch(url, body === undefined ? body : stripEmptyRefs(body)));
 const PUT = (url, body) =>
@@ -393,6 +396,10 @@ export const quotationsApi = {
   respond: (id, body) => POST(`/sales/quotations/${id}/response`, body),
   toProforma: (id, body) => POST(`/sales/quotations/${id}/proforma`, body),
   punchOrder: (id, body) => POST(`/sales/quotations/${id}/punch-order`, body),
+  /* Part orders: { lines: [{ quotationLine, quantity }], charges, shippingAddress, acceptance, requestKey, … } */
+  placeOrder: (id, body) => POST_ONCE(`/sales/quotations/${id}/punch-order`, body, body?.requestKey),
+  closeBalance: (id, reason) => POST(`/sales/quotations/${id}/close-balance`, { reason }),
+  reopenBalance: (id) => POST(`/sales/quotations/${id}/reopen-balance`, {}),
 
   cancel: (id, reason) => POST(`/sales/quotations/${id}/cancel`, { reason }),
   exportUrl: (params) => `/api/sales/quotations/export${qs(params)}`,
@@ -407,6 +414,7 @@ export const proformaApi = {
   send: (id, body) => POST(`/sales/proforma/${id}/send`, body),
   payment: (id, body) => POST(`/sales/proforma/${id}/payment`, body),
   punchOrder: (id, body) => POST(`/sales/proforma/${id}/punch-order`, body),
+  setDeliveryAddress: (id, address) => PUT(`/sales/proforma/${id}/delivery-address`, { address }),
   cancel: (id, reason) => POST(`/sales/proforma/${id}/cancel`, { reason }),
 };
 

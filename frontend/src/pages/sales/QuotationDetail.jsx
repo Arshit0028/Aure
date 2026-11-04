@@ -7,6 +7,7 @@ import AnnexureManager from "../../components/sales/AnnexureManager.jsx";
 import QuotationAnnexures from "../../components/QuotationAnnexures.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import QuotationPayments from "../../components/sales/QuotationPayments.jsx";
+import PlaceOrderDialog from "../../components/sales/PlaceOrderDialog.jsx";
 import {
   StatusChip,
   LockBadge,
@@ -88,6 +89,11 @@ export default function QuotationDetail() {
       setFlash(location.state.flash);
       navigate(location.pathname, { replace: true, state: {} });
     }
+    /* Another screen (the lead, the PI) sent the person here to place an order. */
+    if (location.state?.placeOrder) {
+      setDialog({ type: "order" });
+      navigate(location.pathname, { replace: true, state: {} });
+    }
   }, [location.state, location.pathname, navigate]);
 
   if (state.loading)
@@ -110,6 +116,8 @@ export default function QuotationDetail() {
     responses = [],
     annexures,
     editable,
+    ordering,
+    delivery,
   } = state;
 
   /**
@@ -159,6 +167,10 @@ export default function QuotationDetail() {
      (the server frees it on the first such action). */
   const liveOrder = q.salesOrder && q.salesOrder.status !== "CANCELLED" ? q.salesOrder : null;
   const dead = q.status === "CANCELLED" || (q.status === "CONVERTED" && Boolean(liveOrder));
+  /* Part orders (services/quotationOrders.js): quoted / ordered / balance per line. A quotation
+     with a balance stays open for further orders; fully ordered or closed, it is done. */
+  const pos = ordering || { state: "NONE", open: true, anyOrdered: false, lines: [], orders: [] };
+  const partly = pos.state === "PARTIAL";
 
   const canEdit = editable && !newerRevision && can("sales.quotation.edit");
   const canSend = isCurrentRevision && !dead && can("sales.quotation.send");
@@ -172,20 +184,24 @@ export default function QuotationDetail() {
     q.customerDecision === "PENDING" &&
     !dead &&
     can("sales.quotation.accept");
+  /* Placing the order accepts a quotation not accepted yet — that is the step that locks it. */
   const canPunch =
-    q.customerDecision === "ACCEPTED" &&
-    !liveOrder &&
-    can("sales.order.punch");
-  /* Proforma invoice (PI) for the advance: one per revision. Creating it on a quotation not yet
-     accepted records the acceptance too — a PI asks for money against what the customer agreed. */
+    pos.open &&
+    q.status !== "CANCELLED" &&
+    can("sales.order.punch") &&
+    (q.customerDecision === "ACCEPTED" ||
+      (q.customerDecision === "PENDING" && isCurrentRevision && can("sales.quotation.accept")));
+  /* Proforma invoice (PI) for the advance: one per revision. It neither accepts nor locks the
+     quotation — it can still be edited or revised until the order is placed. */
   const hasPi = Boolean(q.proformaInvoice);
   const canCreatePi =
     !hasPi &&
     isCurrentRevision &&
-    q.status !== "CANCELLED" &&
-    !liveOrder &&
-    (q.customerDecision === "ACCEPTED" || canRespond) &&
+    !["CANCELLED", "REJECTED"].includes(q.status) &&
+    q.customerDecision !== "REJECTED" &&
+    !pos.anyOrdered &&
     can("sales.proforma.create");
+  const orderLabel = pos.anyOrdered ? "Order the balance" : "Create order";
   const expired =
     q.validUntil &&
     new Date(q.validUntil) < new Date() &&
@@ -217,7 +233,7 @@ export default function QuotationDetail() {
             {q.customerDecision !== "PENDING" && (
               <StatusChip status={q.customerDecision} />
             )}
-            <LockBadge quotation={q} />
+            {partly ? <span className="s-chip s-chip--info s-chip--sm">balance open</span> : <LockBadge quotation={q} />}
             <span>{q.customer?.name}</span>
             <span>· {day(q.date || q.createdAt)}</span>
             {q.owner?.name && <span>· {q.owner.name}</span>}
@@ -256,59 +272,65 @@ export default function QuotationDetail() {
         </div>
       )}
 
-      {q.customerDecision === "ACCEPTED" && !liveOrder && (
+      {q.customerDecision === "ACCEPTED" && !pos.anyOrdered && (
         <div className="s-nudge s-nudge--good">
           <div>
             <strong>The customer accepted this revision</strong>
             <p>
-              Punching the order copies everything across and releases the work
-              to production and store.
+              Create the order for all of it, or for the part the customer is ordering now —
+              anything left stays open on the quotation for a later order.
               {q.salesOrder && !liveOrder && ` Order ${q.salesOrder.number} was cancelled — a new order can be punched; money received against this quotation carries to it.`}
             </p>
           </div>
           {canPunch && (
-            <button
-              className="btn btn--sm btn--success"
-              disabled={busy}
-              onClick={() =>
-                act(async () => {
-                  const res = await quotationsApi.punchOrder(id, {});
-                  const held = res.meta?.heldBack || [];
-                  navigate(`/sales/orders/${res.data._id}`, {
-                    state: {
-                      flash: res.meta?.confirmed
-                        ? { tone: "good", message: `Punched from ${q.number} and confirmed.` }
-                        : { tone: "warn", message: `Punched from ${q.number} and saved as a draft${held.length ? ` — ${held[0].message}` : "."}` },
-                    },
-                  });
-                })
-              }
-            >
+            <button className="btn btn--sm btn--success" disabled={busy} onClick={() => setDialog({ type: "order" })}>
               Create order
             </button>
           )}
         </div>
       )}
 
-      {liveOrder && (
+      {partly && (
         <div className="s-nudge s-nudge--info">
           <div>
-            <strong>Converted to order {q.salesOrder.number}</strong>
+            <strong>Partly ordered — {pos.orderedUnits} of {pos.quotedUnits} units on {pos.orders.map((o) => o.number).join(", ")}</strong>
             <p>
-              {q.salesOrder.handoffStatus &&
-                `Handoff ${String(q.salesOrder.handoffStatus).toLowerCase().replace(/_/g, " ")}`}
-              {q.salesOrder.dispatchStatus &&
-                ` · dispatch ${String(q.salesOrder.dispatchStatus).toLowerCase().replace(/_/g, " ")}`}
-              {q.salesOrder.invoiceStatus &&
-                ` · ${String(q.salesOrder.invoiceStatus).toLowerCase().replace(/_/g, " ")}`}
+              The balance ({pos.balanceUnits} unit{pos.balanceUnits === 1 ? "" : "s"}, {money(pos.balanceValue, q.currency)} before GST) stays open:
+              order it when the customer confirms, or close the balance if they will not.
             </p>
           </div>
-          <Link
-            className="btn btn--sm btn--primary"
-            to={`/sales/orders/${q.salesOrder._id}`}
-          >
-            Open the order
-          </Link>
+          <div className="s-nudge__actions">
+            {canPunch && <button className="btn btn--sm btn--success" disabled={busy} onClick={() => setDialog({ type: "order" })}>Order the balance</button>}
+            {can("sales.order.punch") && <button className="btn btn--sm btn--ghost" disabled={busy} onClick={() => setDialog({ type: "close-balance" })}>Close balance</button>}
+          </div>
+        </div>
+      )}
+
+      {(pos.state === "FULL" || pos.state === "CLOSED") && (
+        <div className="s-nudge s-nudge--info">
+          <div>
+            <strong>
+              {pos.state === "FULL"
+                ? `Fully ordered${pos.orders.length > 1 ? ` on ${pos.orders.length} orders` : ""} — closed for orders`
+                : "Balance closed — no more orders from this quotation"}
+            </strong>
+            <p>
+              {pos.state === "CLOSED" && pos.balanceClosed
+                ? `${pos.balanceClosed.byName || "Sales"} closed the balance on ${day(pos.balanceClosed.at)}: ${pos.balanceClosed.reason}. `
+                : ""}
+              {pos.orders.map((o) => o.number).join(", ")}
+              {liveOrder?.handoffStatus && pos.orders.length === 1 && ` · handoff ${String(liveOrder.handoffStatus).toLowerCase().replace(/_/g, " ")}`}
+              {liveOrder?.dispatchStatus && pos.orders.length === 1 && ` · dispatch ${String(liveOrder.dispatchStatus).toLowerCase().replace(/_/g, " ")}`}
+            </p>
+          </div>
+          <div className="s-nudge__actions">
+            {pos.state === "CLOSED" && can("sales.order.punch") && (
+              <button className="btn btn--sm btn--ghost" disabled={busy} onClick={() => act(() => quotationsApi.reopenBalance(id), "The balance is open again.")}>Open the balance again</button>
+            )}
+            {pos.orders.length === 1 && (
+              <Link className="btn btn--sm btn--primary" to={`/sales/orders/${pos.orders[0]._id}`}>Open the order</Link>
+            )}
+          </div>
         </div>
       )}
 
@@ -324,7 +346,7 @@ export default function QuotationDetail() {
         </div>
       )}
 
-      {q.isLocked && !dead && (
+      {q.isLocked && !dead && !pos.anyOrdered && (
         <div className="s-nudge s-nudge--info">
           <div>
             <strong>
@@ -374,14 +396,9 @@ export default function QuotationDetail() {
           <button
             className="btn btn--success"
             disabled={busy}
-            onClick={() =>
-              act(async () => {
-                const res = await quotationsApi.punchOrder(id, {});
-                navigate(`/sales/orders/${res.data._id}`);
-              })
-            }
+            onClick={() => setDialog({ type: "order" })}
           >
-            Create order
+            {orderLabel}
           </button>
         )}
 
@@ -482,6 +499,18 @@ export default function QuotationDetail() {
                       </td>
                       <td className="right num">
                         {line.quantity} {line.uom?.code || ""}
+                        {/* Part orders: how much of this line is ordered and what is still open. */}
+                        {pos.anyOrdered && (() => {
+                          const p = pos.lines.find((x) => String(x._id) === String(line._id));
+                          if (!p) return null;
+                          return (
+                            <div className="s-qtyline">
+                              {p.balance > 0
+                                ? <>{p.ordered ? <span>{p.ordered} ordered</span> : null}<strong>{p.balance} open</strong></>
+                                : <span className="s-chip s-chip--good s-chip--sm">ordered</span>}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="right num">
                         {money(line.rate, q.currency)}
@@ -567,6 +596,38 @@ export default function QuotationDetail() {
               </dl>
             </div>
           </section>
+
+          {pos.anyOrdered && (
+            <section className="card">
+              <div className="card__head">
+                <h2>Orders from this quotation<span className="s-section__count">{pos.orders.length}</span></h2>
+                <span className="s-muted" style={{ fontSize: 12.5 }}>{pos.orderedUnits} of {pos.quotedUnits} units ordered</span>
+              </div>
+              <div className="card__body">
+                <div className="s-bar" aria-hidden="true"><i style={{ width: `${pos.quotedUnits ? Math.min(100, (pos.orderedUnits / pos.quotedUnits) * 100) : 0}%` }} /></div>
+                <ul className="s-ordered" style={{ listStyle: "none", padding: 0, margin: "12px 0 0" }}>
+                  {pos.orders.map((o, i) => (
+                    <li key={o._id} className="s-ordered__row">
+                      <span>
+                        <span className="s-muted">Part {i + 1} · </span>
+                        <Link className="mono" to={`/sales/orders/${o._id}`}>{o.number}</Link>
+                        <span className="s-muted"> · {day(o.date)}{o.confirmed ? " · confirmed" : " · draft"}</span>
+                      </span>
+                      <span className="s-muted">
+                        {o.wholeQuotation
+                          ? "the whole quotation"
+                          : o.lines.map((l) => {
+                              const p = pos.lines.find((x) => String(x._id) === String(l.quotationLine));
+                              return `${p?.name || "line"} × ${l.quantity}`;
+                            }).join(" · ")}
+                        <span className="num"> · {money(o.grandTotal, q.currency)}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+          )}
 
           <section className="card">
             <div className="card__head">
@@ -847,21 +908,43 @@ export default function QuotationDetail() {
           onClose={() => setDialog(null)}
           onSubmit={(form) =>
             act(async () => {
-              /* Accepted already: just the PI. Otherwise the acceptance and the PI, in one step. */
-              const res = q.customerDecision === "ACCEPTED"
-                ? await quotationsApi.toProforma(id, { advancePercent: form.advancePercent })
-                : await quotationsApi.respond(id, {
-                  action: "ACCEPTED", channel: form.channel, revisionNo: q.revisionNo ?? 0,
-                  autoProforma: true, advancePercent: form.advancePercent,
-                  poNumber: form.poNumber || undefined, poDate: form.poDate || undefined,
-                  comments: form.comments || undefined,
-                });
+              /* A PI does not accept or lock the quotation: that happens when the order is placed. */
+              const res = await quotationsApi.toProforma(id, { advancePercent: form.advancePercent });
               const piId = res?.meta?.proformaInvoice || res?.data?._id;
               if (piId) navigate(`/sales/proforma/${piId}`, { state: { flash: { tone: "good", message: "Proforma invoice created. Email it to the customer; record their payments on it." } } });
             })
           }
         />
       )}
+      {dialog?.type === "order" && (
+        <PlaceOrderDialog
+          quotation={q}
+          ordering={pos}
+          delivery={delivery}
+          onClose={() => setDialog(null)}
+          onPlaced={(res) => {
+            const held = res.meta?.heldBack || [];
+            const after = res.meta?.ordering;
+            const left = after && after.state === "PARTIAL" ? ` ${after.balanceUnits} unit(s) stay open on ${q.number}.` : "";
+            navigate(`/sales/orders/${res.data._id}`, {
+              state: {
+                flash: res.meta?.confirmed
+                  ? { tone: "good", message: `${res.data.number} placed from ${q.number} and confirmed.${left}` }
+                  : { tone: res.meta?.created === false ? "good" : "warn", message: `${res.data.number} placed from ${q.number}${held.length ? ` and saved as a draft — ${held[0].message}` : " as a draft."}${left}` },
+              },
+            });
+          }}
+        />
+      )}
+      <ReasonDialog
+        open={dialog?.type === "close-balance"}
+        title={`Close the balance of ${q.number}`}
+        label="Why will the rest not be ordered?"
+        confirmLabel="Close balance"
+        busy={busy}
+        onClose={() => setDialog(null)}
+        onConfirm={(reason) => act(() => quotationsApi.closeBalance(id, reason), `${q.number} is closed for orders.`)}
+      />
       {dialog?.type === "respond" && (
         <RespondDialog
           quotation={q}
@@ -911,10 +994,9 @@ function SendDialog({ quotation, annexures, busy, onClose, onSend }) {
  * and revision requests are handled elsewhere in the lead, not on this document.
  * ------------------------------------------------------------------ */
 
-/** Proforma invoice for the advance. On a quotation not yet accepted it records the acceptance too. */
+/** Proforma invoice for the advance. It copies the quotation and the lead's delivery address; it does not lock the quotation. */
 function CreatePiDialog({ quotation, busy, onClose, onSubmit }) {
-  const accepted = quotation.customerDecision === "ACCEPTED";
-  const [form, setForm] = useState({ advancePercent: "", channel: "INTERNAL", poNumber: "", poDate: "", comments: "" });
+  const [form, setForm] = useState({ advancePercent: "" });
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const pct = form.advancePercent === "" ? null : Number(form.advancePercent);
   const bad = pct != null && (!(pct >= 0) || pct > 100);
@@ -924,41 +1006,26 @@ function CreatePiDialog({ quotation, busy, onClose, onSubmit }) {
       <div className="s-modal s-modal--wide" role="dialog" aria-modal="true" aria-labelledby="pi-title" onClick={(e) => e.stopPropagation()}>
         <h3 className="s-modal__title" id="pi-title">Create proforma invoice for {quotation.number}</h3>
         <p className="s-muted">
-          The PI copies this quotation ({money(quotation.grandTotal, quotation.currency)}) and asks for the advance.
-          Email it from the PI page; every payment the customer makes is recorded on the PI and carried to the order
-          and the final invoice.
+          The PI copies this quotation ({money(quotation.grandTotal, quotation.currency)}) and the lead's delivery address,
+          and asks for the advance. Check or change the delivery address on the PI, then email it; every payment the customer
+          makes is recorded on the PI and carried to the order and the final invoice.
         </p>
-        {!accepted && (
-          <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
-            <div>
-              <strong>This also records the customer's acceptance of {quotation.number}</strong>
-              <p>A PI asks for money against what the customer agreed, so the quotation is locked as accepted — any later change becomes a revision.</p>
-            </div>
+        <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
+          <div>
+            <strong>The quotation stays open</strong>
+            <p>Creating a PI does not lock {quotation.number}{quotation.isLocked ? "" : " — you can still edit or revise it"}. It is locked when the order is placed.</p>
           </div>
-        )}
+        </div>
         <form onSubmit={(e) => { e.preventDefault(); if (!busy && !bad) onSubmit({ ...form, advancePercent: pct ?? undefined }); }}>
           <div className="s-pay__form">
             <label className="s-field"><span>Advance %</span>
               <input inputMode="decimal" value={form.advancePercent} onChange={set("advancePercent")} placeholder="company default" aria-invalid={bad || undefined} autoFocus />
               <small className={bad ? "s-pay__bad" : "s-muted"}>{bad ? "Between 0 and 100." : advance ? `Advance asked: ${money(advance, quotation.currency)}` : "Blank uses the company default."}</small>
             </label>
-            {!accepted && (
-              <>
-                <label className="s-field"><span>How did the customer confirm?</span>
-                  <select value={form.channel} onChange={set("channel")}>
-                    <option value="PHONE">Phone call</option>
-                    <option value="EMAIL_REPLY">Email reply</option>
-                    <option value="INTERNAL">Meeting or in person</option>
-                  </select>
-                </label>
-                <label className="s-field"><span>Customer PO no. (optional)</span><input value={form.poNumber} onChange={set("poNumber")} /></label>
-                <label className="s-field"><span>PO date</span><input type="date" value={form.poDate} onChange={set("poDate")} /></label>
-              </>
-            )}
           </div>
           <div className="s-modal__actions">
             <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn--primary" disabled={busy || bad}>{busy ? "Creating…" : accepted ? "Create PI" : "Accept and create PI"}</button>
+            <button type="submit" className="btn btn--primary" disabled={busy || bad}>{busy ? "Creating…" : "Create PI"}</button>
           </div>
         </form>
       </div>

@@ -71,7 +71,7 @@ export default function QuotationAnnexures({ quotationId: idProp }) {
         </div>
 
         {locked && (
-          <div className="dc-note"><Lock size={13} style={{ verticalAlign: "-2px" }} /> {data.quotation.number} has been {String(data.quotation.status).toLowerCase()} — its annexures are frozen. Create a revision to change them.</div>
+          <div className="dc-note"><Lock size={13} style={{ verticalAlign: "-2px" }} /> {data.quotation.number} {data.quotation.status === "PARTIALLY_ORDERED" ? "is partly ordered" : `has been ${String(data.quotation.status).toLowerCase().replace(/_/g, " ")}`} — its annexures are frozen{data.quotation.status === "PARTIALLY_ORDERED" ? " (the orders carry them)" : ". Create a revision to change them"}.</div>
         )}
 
         {list.length > 0 && (

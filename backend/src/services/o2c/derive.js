@@ -122,7 +122,7 @@ export function deriveOne(ctx, so, policy) {
 
   const root = S(so.rootQuotation || so.quotation);
   const quotes = root ? ctx.quotes.filter((q) => S(q.rootQuotation) === root || S(q._id) === root).sort((a, b) => (a.revisionNo || 0) - (b.revisionNo || 0)) : [];
-  const accepted = quotes.find((q) => q.customerDecision === 'ACCEPTED' || ['ACCEPTED', 'CONVERTED'].includes(q.status));
+  const accepted = quotes.find((q) => q.customerDecision === 'ACCEPTED' || ['ACCEPTED', 'PARTIALLY_ORDERED', 'CONVERTED'].includes(q.status));
   if (quotes.length) {
     const latest = quotes.at(-1);
     set('O2C-102', { status: 'DONE', at: quotes[0].createdAt, summary: `${quotes.length} version(s); latest ${latest.number}`, evidence: quotes.map(L.quotation) });

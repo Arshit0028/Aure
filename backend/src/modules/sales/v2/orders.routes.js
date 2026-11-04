@@ -74,8 +74,8 @@ router.get('/export', can('sales.order.export'), asyncRoute(async (req, res) => 
 router.get('/:id', can('sales.order.view'), load('SalesOrder', {
   populate: [
     { path: 'customer', select: 'name code gstin email phone contactPerson billingAddress shippingAddress city state stateCode pincode country creditHold' },
-    { path: 'lead', select: 'number companyName stage' },
-    { path: 'quotation', select: 'number revisionNo grandTotal' },
+    { path: 'lead', select: 'number companyName stage billingAddress shippingAddress' },
+    { path: 'quotation', select: 'number revisionNo grandTotal status lines freightCharges packingCharges otherCharges orderBalanceClosed' },
     { path: 'proformaInvoice', select: 'number status advanceReceived grandTotal' },
     { path: 'lines.item', select: 'sku name hsnCode' },
     { path: 'lines.uom', select: 'code' },
@@ -88,7 +88,26 @@ router.get('/:id', can('sales.order.view'), load('SalesOrder', {
   const approval = approvalRequestId
     ? await mongoose.models.ApprovalRequest?.findById(approvalRequestId).populate('history.by', 'name').lean()
     : null;
-  ok(res, { order: req.doc, approval });
+  /* Where it is going: the order's own delivery address, else (orders punched before it was
+     recorded) the lead's, else the customer master's — and which part of its quotation it is. */
+  const o = req.doc;
+  const { default: qo } = await import('../../../services/quotationOrders.js');
+  const d = qo.resolveDelivery({ own: o.shippingAddress, lead: o.lead, customer: o.customer });
+  const delivery = d ? { ...d, source: o.shippingAddress ? 'ORDER' : d.source } : null;
+  let fromQuotation = null;
+  if (o.quotation?._id) {
+    const position = await qo.loadPosition(o.quotation.toObject ? o.quotation.toObject() : o.quotation).catch(() => null);
+    if (position) {
+      const idx = position.orders.findIndex((x) => String(x._id) === String(o._id));
+      fromQuotation = {
+        _id: o.quotation._id, number: o.quotation.number, status: o.quotation.status, state: position.state,
+        partNo: idx >= 0 ? idx + 1 : null, orders: position.orders.map((x) => ({ _id: x._id, number: x.number, status: x.status, grandTotal: x.grandTotal })),
+        balanceUnits: position.balanceUnits, quotedUnits: position.quotedUnits, orderedUnits: position.orderedUnits,
+        lines: position.lines.map((l) => ({ _id: l._id, name: l.name, quoted: l.quoted, ordered: l.ordered, balance: l.balance, onThisOrder: (o.lines || []).filter((x) => String(x.quotationLine || '') === String(l._id)).reduce((t, x) => t + Number(x.quantity || 0), 0) })),
+      };
+    }
+  }
+  ok(res, { order: o, approval, delivery, fromQuotation });
 }));
 
 /** Manual order punching — a customer PO with no preceding quotation. */

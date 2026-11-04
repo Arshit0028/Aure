@@ -51,7 +51,10 @@ const salesLine = new Schema({
      the line onto revisions, proformas and the sales order. */
   costingRequest: { type: Schema.Types.ObjectId, ref: 'CostingRequest' },
   costingNumber: String,
-  costingVersion: Number
+  costingVersion: Number,
+  /* On a sales order: the quotation line it was ordered from, so a quotation can be ordered
+     in parts and its balance worked out (services/quotationOrders.js). */
+  quotationLine: { type: Schema.Types.ObjectId }
 }, { _id: true });
 
 const totals = {

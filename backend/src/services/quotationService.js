@@ -389,7 +389,9 @@ export async function createRevision({
   }
   if (source.salesOrder) {
     throw conflict(
-      `${source.number} has already been converted to an order — amend the order instead of revising the quotation.`,
+      source.status === "PARTIALLY_ORDERED"
+        ? `${source.number} is partly ordered — amend its orders, or close the balance and quote the rest afresh, instead of revising it.`
+        : `${source.number} has already been converted to an order — amend the order instead of revising the quotation.`,
     );
   }
 

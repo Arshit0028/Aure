@@ -139,7 +139,7 @@ const TONE = {
   NEW: 'info', QUALIFIED: 'info', SENT: 'info', OPENED: 'info', ACKNOWLEDGED: 'info',
   IN_PROGRESS: 'info', PARTIALLY_INVOICED: 'info', PARTIAL: 'info', NEGOTIATION: 'info',
   PENDING_APPROVAL: 'warn', CHANGES_REQUESTED: 'warn', REVISION_REQUESTED: 'warn',
-  PARTIALLY_PAID: 'warn', OVERDUE: 'warn', URGENT: 'warn', HIGH: 'warn',
+  PARTIALLY_PAID: 'warn', PARTIALLY_ORDERED: 'info', OVERDUE: 'warn', URGENT: 'warn', HIGH: 'warn',
   APPROVED: 'good', ACCEPTED: 'good', CONFIRMED: 'good', COMPLETED: 'good', WON: 'good',
   PAID: 'good', DONE: 'good', INVOICED: 'good', CONVERTED: 'good', INTERESTED: 'good',
   REJECTED: 'bad', CANCELLED: 'bad', LOST: 'bad', FAILED: 'bad', NOT_INTERESTED: 'bad', BOUNCED: 'bad',

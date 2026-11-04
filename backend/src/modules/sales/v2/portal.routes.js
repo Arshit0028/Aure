@@ -63,7 +63,7 @@ router.get('/portal/quotation/:token', asyncRoute(async (req, res) => {
     ...quote,
     canRespond: quote.customerDecision === 'PENDING'
       && quote.isLatestRevision
-      && !['CANCELLED', 'CONVERTED'].includes(quote.status)
+      && !['CANCELLED', 'PARTIALLY_ORDERED', 'CONVERTED'].includes(quote.status)
       && (!quote.validUntil || new Date(quote.validUntil) >= new Date()),
     expired: quote.validUntil ? new Date(quote.validUntil) < new Date() : false
   });

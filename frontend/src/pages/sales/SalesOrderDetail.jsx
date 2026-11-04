@@ -6,6 +6,8 @@ import OrderPayments from "../../components/sales/OrderPayments.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import OrderWorkflowCard from "../o2c/OrderWorkflowCard.jsx";
+import { AddressText } from "../../components/sales/AddressFields.jsx";
+import DeliveryAddressDialog from "../../components/sales/DeliveryAddressDialog.jsx";
 import {
   StatusChip,
   Can,
@@ -71,7 +73,9 @@ export default function SalesOrderDetail() {
       </div>
     );
 
-  const { order: o } = state;
+  const { order: o, delivery, fromQuotation: fq } = state;
+  /* The delivery address is the order's own; a draft can still change it (a confirmed order is amended). */
+  const canChangeAddress = can("sales.order.edit") && o.status === "DRAFT" && !o.confirmedAt;
 
   const act = async (fn, message) => {
     setBusy(true);
@@ -373,6 +377,25 @@ export default function SalesOrderDetail() {
         </div>
 
         <div className="s-quote__rail">
+          <section className="card">
+            <div className="card__head">
+              <h2>Deliver to</h2>
+              {canChangeAddress && (
+                <button className="btn btn--sm btn--ghost" onClick={() => setDialog({ type: "address" })}>
+                  {delivery?.source === "ORDER" ? "Change" : "Set"}
+                </button>
+              )}
+            </div>
+            <div className="card__body">
+              <div style={{ fontWeight: 600, marginBottom: 2 }}>{o.customer?.name}</div>
+              <AddressText value={delivery?.address} />
+              {delivery && delivery.source !== "ORDER" && (
+                <p className="s-muted" style={{ margin: "8px 0 0", fontSize: 12.5 }}>
+                  Not recorded on the order — this is the {delivery.source === "LEAD" ? "lead's" : "customer master's"} address.
+                </p>
+              )}
+            </div>
+          </section>
           <OrderWorkflowCard soId={id} />
           <section className="card">
             <div className="card__head">
@@ -390,6 +413,12 @@ export default function SalesOrderDetail() {
                       >
                         {o.quotation.number}
                       </Link>
+                      {fq && fq.orders.length > 1 && (
+                        <div className="s-muted" style={{ fontSize: 12.5 }}>part {fq.partNo || "?"} of {fq.orders.length} orders</div>
+                      )}
+                      {fq?.state === "PARTIAL" && (
+                        <div className="s-muted" style={{ fontSize: 12.5 }}>{fq.balanceUnits} unit{fq.balanceUnits === 1 ? "" : "s"} still open on the quotation</div>
+                      )}
                     </dd>
                   </div>
                 )}
@@ -481,6 +510,15 @@ export default function SalesOrderDetail() {
         </div>
       </div>
 
+      {dialog?.type === "address" && (
+        <DeliveryAddressDialog
+          title={`Deliver to — ${o.number}`}
+          initial={delivery?.address}
+          busy={busy}
+          onClose={() => setDialog(null)}
+          onSave={(address) => act(() => ordersApi.update(id, { shippingAddress: address }), "Delivery address saved.")}
+        />
+      )}
       <ReasonDialog
         open={dialog?.type === "cancel"}
         title={`Cancel ${o.number}`}

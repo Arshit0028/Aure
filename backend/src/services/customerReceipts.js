@@ -146,28 +146,47 @@ const QUOTE_FIELDS = 'number revisionNo rootQuotation customer lead status custo
  * Whichever revision is named, the chain's accepted revision is used: a customer pays
  * for what they accepted.
  */
-export async function acceptedQuotation(quotationId, session = null) {
+export async function acceptedQuotation(quotationId, session = null, { allowPending = false } = {}) {
   if (!mongoose.isValidObjectId(String(quotationId || ''))) throw E(404, 'Quotation not found.', 'QUOTATION');
   const Q = M('Quotation');
   const named = await Q.findById(quotationId).select(QUOTE_FIELDS).session(session).lean();
   if (!named) throw E(404, 'Quotation not found.', 'QUOTATION');
   const root = named.rootQuotation || named._id;
   const chain = await Q.find({ $or: [{ rootQuotation: root }, { _id: root }] }).select(QUOTE_FIELDS).session(session).lean();
-  const quote = chain
-    .filter((q) => q.customerDecision === 'ACCEPTED' && q.status !== 'CANCELLED' && !q.deletedAt)
-    .sort((a, b) => (Number(b.revisionNo) || 0) - (Number(a.revisionNo) || 0))[0];
+  const live = (q) => q.status !== 'CANCELLED' && !q.deletedAt;
+  const newest = (a, b) => (Number(b.revisionNo) || 0) - (Number(a.revisionNo) || 0);
+  let quote = chain.filter((q) => q.customerDecision === 'ACCEPTED' && live(q)).sort(newest)[0];
+  /* Paid against a PI before the customer's acceptance is recorded (a PI no longer accepts or
+     locks the quotation): the money is the quotation's all the same — the PI's revision, else
+     the newest live one — and the order placed from it takes it. */
+  if (!quote && allowPending) quote = (live(named) && named.customerDecision !== 'REJECTED' ? named : null) || chain.filter((q) => live(q) && q.customerDecision !== 'REJECTED').sort(newest)[0];
   if (!quote) throw E(409, `${named.number} has not been accepted by the customer. Receipts and advances are recorded against the accepted quotation.`, 'NOT_ACCEPTED');
   const chainIds = chain.map((q) => q._id);
-  const order = await M('SalesOrder').findOne({ $or: [{ rootQuotation: root }, { quotation: { $in: chainIds } }], status: { $nin: ['CANCELLED', 'REJECTED'] } })
+  /* A quotation can be ordered in parts: every live order from the chain, newest first. */
+  const orders = await M('SalesOrder').find({ $or: [{ rootQuotation: root }, { quotation: { $in: chainIds } }], status: { $nin: ['CANCELLED', 'REJECTED'] } })
     .select('number status grandTotal customer quotation rootQuotation lead createdAt').sort({ createdAt: -1 }).session(session).lean();
+  const order = orders[0] || null;
   const lead = quote.lead ? await M('Lead').findById(quote.lead).select('number title companyName').session(session).lean() : null;
-  return { quote, named, root, chainIds, order, lead };
+  return { quote, named, root, chainIds, order, orders, lead };
 }
 
-/** Receipts that belong to a quotation chain (and, once punched, to its order). */
-const chainFilter = ({ root, chainIds, order }) => ({
-  $or: [{ rootQuotation: root }, { quotation: { $in: chainIds } }, ...(order ? [{ salesOrder: order._id }] : [])],
-});
+/**
+ * The value money is received against: the quotation's until it is ordered; the orders' once
+ * it is (they may have been amended) — every part order together, and while the balance is
+ * still open, the quotation's unless the orders already come to more.
+ */
+export function contractOrderValue({ quote, orders = [] }) {
+  if (!orders.length) return null;
+  const sum = r2(orders.reduce((t, o) => t + Number(o.grandTotal || 0), 0));
+  if (quote?.status === 'PARTIALLY_ORDERED') return sum > Number(quote.grandTotal || 0) ? sum : null;
+  return sum;
+}
+
+/** Receipts that belong to a quotation chain (and, once punched, to its orders). */
+const chainFilter = ({ root, chainIds, order, orders }) => {
+  const ids = (orders || (order ? [order] : [])).map((o) => o._id);
+  return { $or: [{ rootQuotation: root }, { quotation: { $in: chainIds } }, ...(ids.length ? [{ salesOrder: { $in: ids } }] : [])] };
+};
 const chainLabel = ({ quote, order }) => (order ? `${order.number} (from ${quote.number})` : quote.number);
 const inr = (n) => `₹${r2(n).toLocaleString('en-IN')}`;
 
@@ -175,7 +194,7 @@ const inr = (n) => `₹${r2(n).toLocaleString('en-IN')}`;
 async function assertRecordable({ chain, amount, exceptId = null, session = null }) {
   const receipts = await M('CustomerReceipt').find({ ...chainFilter(chain), status: { $ne: 'CANCELLED' }, ...(exceptId ? { _id: { $ne: exceptId } } : {}) })
     .select('amount status allocations').session(session).lean();
-  const m = quotationMoney({ quotationValue: chain.quote.grandTotal, orderValue: chain.order ? chain.order.grandTotal : null, receipts });
+  const m = quotationMoney({ quotationValue: chain.quote.grandTotal, orderValue: contractOrderValue(chain), receipts });
   if (r2(amount) > m.recordable + 0.5) {
     throw E(409, `${chainLabel(chain)} is worth ${inr(m.contractValue)}. ${inr(m.received)} is received${m.awaitingFinance > 0 ? ` and ${inr(m.awaitingFinance)} is waiting for Finance to post` : ''}, so at most ${inr(m.recordable)} more can be recorded against it.`, 'OVER_QUOTATION', { recordable: m.recordable, contractValue: m.contractValue });
   }
@@ -345,9 +364,11 @@ export async function createReceipt({ body = {}, actor, post = false }) {
     if (o?.quotation || o?.rootQuotation) body = { ...body, quotation: o.quotation || o.rootQuotation };
   }
   if (body.quotation) {
-    chain = await acceptedQuotation(body.quotation);
+    chain = await acceptedQuotation(body.quotation, null, { allowPending: Boolean(pi) });
     if (body.customer && S(body.customer) !== S(chain.quote.customer)) throw E(400, `${chain.quote.number} belongs to a different customer.`, 'CUSTOMER');
-    body = { ...body, customer: chain.quote.customer, salesOrder: chain.order?._id || undefined };
+    /* Recorded on one part order's page: it stays that order's money. Otherwise the newest order. */
+    const named = body.salesOrder && (chain.orders || []).find((o) => S(o._id) === S(body.salesOrder));
+    body = { ...body, customer: chain.quote.customer, salesOrder: named?._id || chain.order?._id || undefined };
   }
   if (body.salesOrder && !body.customer) {
     so = await orderFor(body.salesOrder);
@@ -416,7 +437,7 @@ export async function updateReceipt({ id, body = {}, actor }) {
   const head = cleanHeader({ ...r.toObject(), ...body });
   const openNow = await openInvoices(r.customer);
   const s = settle({ amount: body.amount ?? r.amount, allocations: body.allocations ?? r.allocations, invoices: r.salesOrder ? openNow.filter((i) => S(i.salesOrder) === S(r.salesOrder)) : r.rootQuotation ? [] : openNow, autoAllocate: false });
-  if (r.rootQuotation) await assertRecordable({ chain: await acceptedQuotation(r.quotation || r.rootQuotation), amount: s.amount, exceptId: r._id });
+  if (r.rootQuotation) await assertRecordable({ chain: await acceptedQuotation(r.quotation || r.rootQuotation, null, { allowPending: Boolean(r.proformaInvoice) }), amount: s.amount, exceptId: r._id });
   if (head.referenceNo !== r.referenceNo) await assertNewReference({ customer: r.customer, referenceNo: head.referenceNo, exceptId: r._id });
   Object.assign(r, head, { amount: s.amount, allocations: s.allocations, updatedBy: actor?._id });
   if (body.bankAccount !== undefined) {
@@ -464,7 +485,7 @@ async function postCore(r, actor, session) {
   /* Re-check against the invoices as they stand now (another receipt may have settled them). */
   settle({ amount: r.amount, allocations: pending, invoices: await openInvoices(r.customer, session) });
   /* Against a quotation: still accepted, and still not more than is left to receive on it. */
-  if (r.rootQuotation) await assertRecordable({ chain: await acceptedQuotation(r.quotation || r.rootQuotation, session), amount: r.amount, exceptId: r._id, session });
+  if (r.rootQuotation) await assertRecordable({ chain: await acceptedQuotation(r.quotation || r.rootQuotation, session, { allowPending: Boolean(r.proformaInvoice) }), amount: r.amount, exceptId: r._id, session });
   const bank = await resolveMoneyAccount(r.bankAccount, { session, purpose: 'the money came into' });
   const receivable = await receivableAccount(session);
   const advance = r.rootQuotation ? await customerAdvanceAccount(session) : null;
@@ -729,20 +750,20 @@ export async function orderPayments(soId) {
  * the order punched from it, every receipt (cancelled ones too — the trail), the order's
  * invoices with the advance adjusted on each and the net the customer pays, and the totals.
  */
-export async function quotationPosition(quotationId) {
-  const chain = await acceptedQuotation(quotationId);
-  const { quote, order, lead } = chain;
+export async function quotationPosition(quotationId, { allowPending = false } = {}) {
+  const chain = await acceptedQuotation(quotationId, null, { allowPending });
+  const { quote, order, orders = [], lead } = chain;
   const receipts = await M('CustomerReceipt').find(chainFilter(chain))
     .select('number date mode referenceNo amount status allocations purpose salesOrderNumber quotationNumber proformaNumber journalEntry cancelReason postedAt createdAt')
     .populate('journalEntry', 'number').populate('allocations.adjustmentJournal', 'number').sort({ date: 1, number: 1 }).lean();
-  const invoices = order
-    ? await M('SalesInvoice').find({ salesOrder: order._id, status: { $nin: ['CANCELLED', 'VOID', 'DRAFT'] } }).select('number date dueDate status grandTotal amountPaid outstanding').sort({ date: 1 }).lean()
+  const invoices = orders.length
+    ? await M('SalesInvoice').find({ salesOrder: { $in: orders.map((o) => o._id) }, status: { $nin: ['CANCELLED', 'VOID', 'DRAFT'] } }).select('number date dueDate status grandTotal amountPaid outstanding').sort({ date: 1 }).lean()
     : [];
   const [customer, proforma] = await Promise.all([
     M('Customer').findById(quote.customer).select('name gstin').lean(),
     M('ProformaInvoice').findOne({ $or: [{ quotation: quote._id }, ...(quote.proformaInvoice ? [{ _id: quote.proformaInvoice }] : [])], status: { $ne: 'CANCELLED' } }).select('number status advanceAmount advancePercent grandTotal').sort({ createdAt: -1 }).lean(),
   ]);
-  const money = quotationMoney({ quotationValue: quote.grandTotal, orderValue: order ? order.grandTotal : null, receipts, invoices });
+  const money = quotationMoney({ quotationValue: quote.grandTotal, orderValue: contractOrderValue(chain), receipts, invoices });
   const invNo = new Map(invoices.map((i) => [S(i._id), i.number]));
   const onInvoice = (id) => receipts.filter((rc) => rc.status === 'POSTED').flatMap((rc) => (rc.allocations || [])
     .filter((a) => S(a.invoice) === S(id) && a.appliedAt && !a.reversedAt).map((a) => ({ ...a, receipt: rc.number })));
@@ -751,6 +772,7 @@ export async function quotationPosition(quotationId) {
     customer: customer ? { _id: customer._id, name: customer.name, gstin: customer.gstin || null } : null,
     quotation: { _id: quote._id, number: quote.number, revisionNo: quote.revisionNo || 0, status: quote.status, decisionAt: quote.decisionAt || null, value: r2(quote.grandTotal || 0) },
     salesOrder: order ? { _id: order._id, number: order.number, status: order.status, value: r2(order.grandTotal || 0) } : null,
+    salesOrders: orders.map((o) => ({ _id: o._id, number: o.number, status: o.status, value: r2(o.grandTotal || 0) })),
     proforma: proforma ? { _id: proforma._id, number: proforma.number, status: proforma.status, total: r2(proforma.grandTotal || 0), advanceAmount: r2(proforma.advanceAmount || 0), advancePercent: proforma.advancePercent || 0 } : null,
     ...money,
     advanceDue: proforma && proforma.advanceAmount > 0 ? r2(Math.max(0, proforma.advanceAmount - money.received)) : null,
@@ -789,7 +811,7 @@ export async function proformaPosition(proformaId) {
   let money;
   if (pi.quotation) {
     try {
-      money = await quotationPosition(pi.quotation);
+      money = await quotationPosition(pi.quotation, { allowPending: true });
     } catch (e) {
       if (e.code !== 'NOT_ACCEPTED') throw e;
       money = null;

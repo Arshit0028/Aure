@@ -9,6 +9,9 @@ import {
 } from "../../../services/annexureService.js";
 import { createFromQuotation } from "../../../services/proformaService.js";
 import { punchFromQuotation } from "../../../services/orderService.js";
+import qo from "../../../services/quotationOrders.js";
+import { idempotent } from "../../../middleware/idempotency.js";
+import { hasSalesPermission } from "../../../config/salesPermissions.js";
 import { emailHistory } from "../../../services/salesEmail.js";
 import { audit } from "../../../services/salesAudit.js";
 import { toCsv } from "../../../services/salesExport.js";
@@ -217,6 +220,12 @@ router.get(
       );
     }
 
+    /* Part orders: per line quoted / ordered / balance, and where an order would deliver to. */
+    const [ordering, delivery] = await Promise.all([
+      qo.loadPosition(req.doc.toObject()),
+      orderDeliveryDefault(req.doc),
+    ]);
+
     ok(res, {
       quotation,
       revisions: state.chain,
@@ -224,6 +233,8 @@ router.get(
       responses,
       annexures: describeMerge(req.doc),
       editable: qs.isEditable(req.doc) && state.isCurrent,
+      ordering,
+      delivery,
     });
   }),
 );
@@ -633,34 +644,58 @@ router.post(
   }),
 );
 
-/** One click from an accepted quotation to a firm order. */
+/**
+ * Places an order from the quotation — the whole of it, or part (some lines, or part of a
+ * line's quantity; services/quotationOrders.js keeps the balance). A quotation the customer has
+ * not accepted yet is accepted here, in the same step: placing the order is what locks it.
+ *
+ * Body: { lines?: [{ quotationLine, quantity }], charges?, shippingAddress?, customerPoNumber?,
+ *         customerPoDate?, deliveryDate?, requestKey?, confirm?, acceptance?: { channel, comments } }
+ */
 router.post(
   "/:id/punch-order",
   can("sales.order.punch"),
+  idempotent,
   load("Quotation"),
   asyncRoute(async (req, res) => {
-    if (req.doc.customerDecision !== "ACCEPTED") {
+    const body = req.body || {};
+    if (req.doc.customerDecision !== "ACCEPTED" && !body.acceptance) {
       throw conflict(
         `${req.doc.number} has not been accepted yet — record the acceptance first.`,
       );
     }
+    if (req.doc.customerDecision !== "ACCEPTED") {
+      if (!hasSalesPermission(req.user, "sales.quotation.accept")) {
+        throw conflict("You can place orders but not record a customer's acceptance — ask Sales to accept the quotation first.");
+      }
+      await ensureRooted(req.doc);
+      await assertCurrentRevision(req.doc, "place an order from");
+    }
     /* An order cancelled before quotations were released on cancel still holds it: free it now. */
     const { freeIfOrderCancelled } = await import("../../../services/orderService.js");
     await freeIfOrderCancelled({ quote: req.doc, actor: req.user });
-    if (req.doc.salesOrder) {
-      throw conflict(
-        `${req.doc.number} has already been punched into an order.`,
-      );
-    }
 
-    const result = await inTransaction((session) =>
-      punchFromQuotation({
-        quote: req.doc,
-        payload: req.body || {},
-        actor: req.user,
-        session,
-      }),
-    );
+    const result = await inTransaction(async (session) => {
+      /* Read inside the transaction: a retried transaction must not see a half-applied acceptance. */
+      let quote = await Quotation().findById(req.doc._id).session(session || null);
+      if (quote.customerDecision !== "ACCEPTED") {
+        const a = body.acceptance || {};
+        const accepted = await qs.recordCustomerResponse({
+          quote,
+          action: "ACCEPTED",
+          channel: ["PHONE", "EMAIL_REPLY", "INTERNAL", "PORTAL", "WHATSAPP"].includes(a.channel) ? a.channel : "INTERNAL",
+          comments: a.comments || "Accepted when the order was placed",
+          poNumber: body.customerPoNumber,
+          poDate: body.customerPoDate,
+          actor: req.user,
+          session,
+          ip: req.ip,
+          userAgent: req.headers["user-agent"],
+        });
+        quote = accepted.quote;
+      }
+      return punchFromQuotation({ quote, payload: body, actor: req.user, session });
+    });
 
     /* Confirming here is optional but usual: a customer who has accepted is waiting, and a
      * second click to release the same work to production adds nothing. It goes through the
@@ -689,8 +724,36 @@ router.post(
     res.status(result.created ? 201 : 200).json({
       success: true,
       data: result.order,
-      meta: { created: result.created, confirmed, heldBack },
+      meta: { created: result.created, confirmed, heldBack, ordering: result.position || null },
     });
+  }),
+);
+
+/** Sales closes the balance of a partly ordered quotation — the customer will not order the rest. */
+router.post(
+  "/:id/close-balance",
+  can("sales.order.punch"),
+  load("Quotation"),
+  asyncRoute(async (req, res) => {
+    const position = await inTransaction((session) =>
+      qo.closeBalance({ quote: req.doc, reason: req.body?.reason, actor: req.user, session }),
+    );
+    await audit({ action: "UPDATE", entityType: "Quotation", entityId: req.doc._id, entityNumber: req.doc.number, actor: req.user, message: `Order balance closed: ${req.body?.reason}` });
+    ok(res, position);
+  }),
+);
+
+/** Opens a closed balance again. */
+router.post(
+  "/:id/reopen-balance",
+  can("sales.order.punch"),
+  load("Quotation"),
+  asyncRoute(async (req, res) => {
+    const position = await inTransaction((session) =>
+      qo.reopenBalance({ quote: req.doc, actor: req.user, session }),
+    );
+    await audit({ action: "UPDATE", entityType: "Quotation", entityId: req.doc._id, entityNumber: req.doc.number, actor: req.user, message: "Order balance opened again" });
+    ok(res, position);
   }),
 );
 
@@ -741,5 +804,16 @@ router.delete(
     ok(res, { archived: true, number: req.doc.number });
   }),
 );
+
+/** Where an order placed now would deliver to: the PI's address (Sales may have changed it), else the lead's, else the customer's. */
+async function orderDeliveryDefault(quote) {
+  const [proforma, lead, customer] = await Promise.all([
+    quote.proformaInvoice ? mongoose.model("ProformaInvoice").findById(quote.proformaInvoice._id || quote.proformaInvoice).select("number shippingAddress").lean() : null,
+    quote.lead ? mongoose.model("Lead").findById(quote.lead._id || quote.lead).select("number billingAddress shippingAddress").lean() : null,
+    mongoose.model("Customer").findById(quote.customer?._id || quote.customer).select("billingAddress shippingAddress city state stateCode pincode country").lean(),
+  ]);
+  const d = qo.resolveDelivery({ proforma, quote, lead, customer });
+  return d ? { ...d, from: d.source === "PROFORMA" ? proforma?.number : d.source === "LEAD" ? lead?.number : null } : null;
+}
 
 export default router;
