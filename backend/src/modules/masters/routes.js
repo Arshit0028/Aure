@@ -5,11 +5,14 @@ import { crudRouter } from '../crudFactory.js';
 import { Item, Customer, Supplier, Bom, Uom, Tax, Warehouse } from '../../models/index.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { asyncHandler, ok } from '../../utils/http.js';
-import { badRequest } from '../../utils/errors.js';
+import { badRequest, conflict } from '../../utils/errors.js';
 import costing from '../../services/costing.js';
 import pm from '../../services/productMaster.js';
 import { availableQty } from '../../services/stockService.js';
 import { MATERIALS, PRODUCTS, keepCatalogue } from '../../services/catalogues.js';
+import { upload } from '../../middleware/upload.js';
+import { idempotent } from '../../middleware/idempotency.js';
+import supplierIngest from '../../services/supplierIngest.js';
 
 const router = Router();
 
@@ -396,9 +399,50 @@ router.use('/customers', crudRouter({
   searchable: ['code', 'name', 'gstin', 'email'], filters: ['isActive', 'creditHold']
 }));
 
+/* ========================================================================== *
+ * Suppliers from Excel (services/supplierIngest.js)
+ *
+ * Preview first — every row cleaned and matched, nothing written — then import. The old
+ * system's export is read as it is. Suppliers already in the ERP are matched on GSTIN and only
+ * their blank fields are filled, so uploading the same file twice changes nothing.
+ * Registered before the CRUD router so /suppliers/import is not read as a supplier id.
+ * ========================================================================== */
+const supplierSheet = (req, res, next) => upload.single('file')(req, res, (err) => {
+  if (err) return next(badRequest(err.code === 'LIMIT_FILE_SIZE' ? 'That file is too large.' : err.message));
+  if (!req.file?.buffer) return next(badRequest('Attach the supplier spreadsheet as `file`.'));
+  if (!/\.(xlsx|xlsm|xls|csv)$/i.test(req.file.originalname || '')) return next(badRequest(`"${req.file.originalname}" is not a spreadsheet. Save it as .xlsx and try again.`));
+  return next();
+});
+
+router.get('/suppliers/import/template', authenticate, requirePermission('purchase.create'), asyncHandler(async (req, res) => {
+  const buffer = supplierIngest.templateWorkbook();
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="supplier-import-template.xlsx"');
+  res.end(buffer);
+}));
+
+router.post('/suppliers/import/preview', authenticate, requirePermission('purchase.create'), supplierSheet, asyncHandler(async (req, res) =>
+  ok(res, await supplierIngest.previewSuppliers({ buffer: req.file.buffer, sheet: req.body?.sheet || undefined }))));
+
+router.post('/suppliers/import', authenticate, requirePermission('purchase.create'), supplierSheet, idempotent, asyncHandler(async (req, res) =>
+  ok(res, await supplierIngest.commitSuppliers({ buffer: req.file.buffer, sheet: req.body?.sheet || undefined, actor: req.user, sourceFilename: req.file.originalname }))));
+
 router.use('/suppliers', crudRouter({
   model: Supplier, module: 'purchase', entityType: 'Supplier',
-  searchable: ['code', 'name', 'gstin', 'email'], filters: ['isActive']
+  searchable: ['code', 'name', 'gstin', 'email', 'city', 'pan'], filters: ['isActive', 'msmeCategory', 'tdsSection', 'buyerName'],
+  /* The form's save: GSTIN checked when changed, state code and PAN read from it, IFSC checked. */
+  beforeCreate: async (payload) => { supplierIngest.normaliseSupplier(payload); await gstinFree(payload.gstin); },
+  beforeUpdate: async (existing, body) => {
+    supplierIngest.normaliseSupplier(body, existing);
+    if (body.gstin && body.gstin !== String(existing.gstin || '').toUpperCase()) await gstinFree(body.gstin, existing._id);
+  },
 }));
+
+/* One supplier per GSTIN: a second one is nearly always the same party entered twice. */
+async function gstinFree(gstin, selfId = null) {
+  if (!gstin) return;
+  const twin = await Supplier.findOne({ gstin, ...(selfId ? { _id: { $ne: selfId } } : {}) }).select('code name').lean();
+  if (twin) throw conflict(`GSTIN ${gstin} is already ${twin.name} (${twin.code}) — open that supplier instead of adding it again.`);
+}
 
 export default router;

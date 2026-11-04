@@ -193,6 +193,24 @@ const supplierSchema = makeSchema({
   /* GST state code (two digits). Read from the GSTIN when there is one; kept for
      unregistered suppliers. Decides CGST+SGST vs IGST on purchases. */
   stateCode: String,
+  alternatePhone: String,
+  /* MSME category as registered (Non-MSME, MSME-Manufacturing (Small) …) and the Udyam number:
+     payments to micro and small enterprises are due within 45 days (MSMED Act). */
+  msmeCategory: String,
+  udyamNumber: String,
+  /* TDS section the supplier falls under (206AA, 194C, No deduction …) — for Accounts. */
+  tdsSection: String,
+  /* The terms as agreed ("100% Advance", "45 Days from the Date of Invoice", "As Per PO").
+     paymentTermDays stays the number bills are due on; blank means "as on the PO". */
+  paymentTerms: String,
+  advancePercent: { type: Number, min: 0, max: 100 },
+  deliveryLeadTime: String,
+  /* The buyer who looks after this supplier. */
+  buyerName: String,
+  /* Where payments go. Changes are audited like every other field (crudRouter). */
+  bankAccountNumber: String,
+  bankIfsc: String,
+  bankName: String,
   payableAccount: { type: Schema.Types.ObjectId, ref: 'Account' },
   outstanding: money(0),
   rating: { type: Number, min: 0, max: 5, default: 0 },

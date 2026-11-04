@@ -4290,3 +4290,107 @@ A page that the module you are in offers opens in that module. Another desk's re
   - phone width.
 - **Frontend build:** passes.
 - The scratch database was dropped afterwards; the local ERP data was not touched.
+
+## 59. Import suppliers from Excel; supplier fields for MSME, TDS, terms and bank (requested)
+
+### What was asked
+Purchase › Suppliers had no import. Add one that reads the purchase team's supplier sheets (Brij Bihari: 145 suppliers, Manoj Kumar: 28), with an industry-standard screen.
+
+### What was added
+**1. Supplier fields** (`models/masters.js`)
+- alternate phone;
+- MSME category and Udyam number;
+- TDS section;
+- payment terms as worded, and advance %;
+- delivery time (TAT);
+- buyer;
+- bank account no., IFSC and bank name.
+
+`paymentTermDays` stays the number a bill is due on. Blank now means "the PO's terms apply", which vendor bills already fall back to.
+
+**2. Import service** (`services/supplierIngest.js`)
+- **Reads the old system's export as it is:**
+  - Slabname, Name, GSTNo, Supplier Code, ContactPerson, ContactNumber, Alternatenumber, EmailID, SupplierType;
+  - AddressLine1–3, PanNo, PaymentTerm, TATDeliveryTime, AddedBy;
+  - Bank Account / Account number, IFS Code / IFC Code.
+
+  It also reads the cleaned import master and the downloadable template. Headers are matched without regard to spaces or case.
+- **GSTIN:**
+  - checked with its check digit;
+  - a typo is corrected only where the format leaves no doubt (a letter typed for a digit, a dropped leading 0) and the result is valid;
+  - otherwise the row is not imported, with the likely last character suggested;
+  - "URP" means unregistered.
+- **State, PAN, placeholders:**
+  - the state and GST state code come from the GSTIN;
+  - the PAN comes from the GSTIN when blank or wrong;
+  - placeholders (`*****`, `-`, ABC, XYZ, 000, 123) are left out.
+- **Phones, e-mails, IFSC:** phones and e-mails are cleaned. The IFSC is checked, with two typo fixes: O for 0, and a dropped 0. The bank name is read from the IFSC.
+- **Bank account:**
+  - kept as text;
+  - a 16+-digit number that Excel may have rounded is not imported, and the reason is shown;
+  - remarks in the account column move to Notes.
+- **Payment terms:** "N Days …" = N days; "100% Advance" = 0 days, advance 100%; "As Per PO" / "CUSTOMIZED" = no fixed days.
+- **Matching and duplicates:**
+  - match on GSTIN, then code, then name for an unregistered supplier;
+  - a supplier already in the ERP is never overwritten, only its blank fields are filled, so the same file twice changes nothing;
+  - within a file, a repeated GSTIN, a repeated code, and an unregistered row that duplicates a registered one are not imported.
+- **Codes for rows without one:** they continue the file's series (V001345 …). Rows not imported take no number.
+- **Commit:**
+  - runs the same plan as the preview, under a lock, with an idempotency key;
+  - fills a blank only if it is still blank;
+  - writes one audit entry per supplier plus a summary entry.
+- **Routes:** `POST /api/masters/suppliers/import/preview`, `POST /api/masters/suppliers/import`, `GET /api/masters/suppliers/import/template`, all requiring `purchase.create`.
+
+**3. The supplier form** (create and edit)
+- GSTIN checked when entered or changed. State, state code and PAN are read from it. An old, wrong GSTIN left unchanged does not block editing the rest of the supplier.
+- PAN and IFSC formats are checked, and the bank name is filled from the IFSC.
+- **A second supplier with a GSTIN already in use is refused**, naming the existing one.
+
+**4. Screens**
+- **Suppliers list:**
+  - "Import from Excel" next to New;
+  - filters for MSME category and TDS section;
+  - MSME and Terms columns;
+  - the form has all the new fields.
+- **Import page** (`/purchase/suppliers/import`), in three steps:
+  1. **Upload:** drag-and-drop or browse, with what will happen explained beside it, and a Template button.
+  2. **Review:**
+     - the file and sheet read, and the columns recognised;
+     - tiles that filter the rows: All, New, Fill blanks, Up to date, With warnings, Not imported;
+     - search;
+     - for each row: what happens, the match, GSTIN (and what it was if corrected), MSME · TDS, terms, bank (masked), and every check (errors, warnings, corrections, fields to be filled);
+     - "Rows to fix (.csv)";
+     - a sticky bar: "Import N suppliers".
+  3. **Done:** created / filled in / not imported, with links.
+
+  At phone width the rows become cards.
+- **Supplier 360:**
+  - a details card: contact, e-mail, address, GSTIN/PAN, MSME, TDS, payment terms, delivery time, buyer, notes;
+  - the bank account masked, with a "show" button;
+  - "Edit details", because the list opens the 360, so there was no way to edit a supplier before.
+
+### Not changed
+- **TDS:** vendor bills still do not deduct TDS. The section is recorded for Accounts; deducting it on bills and payments would be a separate decision.
+- **Existing records:** no supplier already in the ERP is changed except for blank fields.
+
+### Verification
+- **Unit tests** (`test/purchase/supplierImport.test.js`, 6): GSTIN check and safe fixes, phones, IFSC, terms, the old export format, template round trip, form checks.
+- **Backend suite:** 316/316.
+- **Browser on a scratch copy of the local ERP:** 22/22 passed, with no script errors. The copy had one supplier like the live ones: PNL-9 "3P Steel Industries" with 3P Steel's GSTIN and a blank phone and e-mail.
+  - The list shows "Import from Excel".
+  - Brij Bihari's sheet as received: 145 rows; 138 new, 1 to fill (PNL-9, matched on GSTIN), 6 not imported (5 invalid GSTINs, plus the Bhavya Machine Tools unregistered duplicate).
+  - Each row says why. A corrected GSTIN shows what it was (Adition Power 09DIIPA9180G**I**Z2 → …G**1**Z2).
+  - **Import:** exactly 138 more suppliers in the database. PNL-9 kept its code and name and got its phone, e-mail, bank, MSME and TDS. 140 audit entries.
+  - **AMK Enterprises:** the year was removed from the name, the "000" phone left out, and it imported as 100% advance with 0 days. 3P Filtration's "*****" contact was left out. Roopnagar's 16-digit account was not imported.
+  - **360:** shows MSME, TDS, terms and the masked bank; show/hide works; Edit details opens the form with the new fields.
+  - **Same file again:** 0 new, 0 to fill, 139 up to date.
+  - **Manoj Kumar's sheet:** new codes from V001345, without gaps (V001345–V001370 for its 26 valid rows).
+  - **Phone width:** fits.
+- **API: 8/8.**
+  - The template downloads.
+  - The cleaned master after Brij's import: 26 new (Manoj's valid rows), 139 up to date, 8 not imported.
+  - The form derives state code, PAN and bank name.
+  - An invalid GSTIN, an invalid IFSC and a duplicate GSTIN are refused.
+  - Blank payment days are stored as "the PO's terms".
+- **Frontend build:** passes.
+- The scratch database was dropped; the local ERP's 4 suppliers were not touched.
