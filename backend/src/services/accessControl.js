@@ -85,6 +85,36 @@ export async function assignPerson({ userId, body = {}, actor }) {
   return (await people()).find((p) => S(p._id) === S(u._id));
 }
 
+/** The same divisions for several people at once (everyone the pre-flight lists). Own account skipped. */
+export async function assignPeople({ body = {}, actor }) {
+  mustAdmin(actor);
+  const users = [...new Set((body.users || []).map(S).filter(Boolean))];
+  if (!users.length) throw E(400, 'Choose the people to assign.', 'NO_USERS');
+  const done = []; const skipped = [];
+  for (const userId of users) {
+    if (S(actor?._id) === userId) { skipped.push({ user: userId, reason: 'your own access is changed by another administrator' }); continue; }
+    try { done.push(await assignPerson({ userId, body: { divisions: body.divisions, allDivisions: body.allDivisions, primaryDivision: body.primaryDivision, reason: body.reason }, actor })); }
+    catch (e) { if (e.code === 'REASON' || e.code === 'BAD_DIVISION' || e.code === 'NO_DIVISION' || e.code === 'BAD_PRIMARY') throw e; skipped.push({ user: userId, reason: e.message }); }
+  }
+  return { assigned: done.length, skipped };
+}
+
+/**
+ * What the signed-in person holds — for the "no division" banner and for forms that let them file
+ * a record under one of their divisions when nothing it is raised against decides.
+ */
+export async function myAccess(user) {
+  const { policy, divisions: active } = await loadAccess();
+  const enforced = Boolean(policy?.divisionEnforced);
+  const unrestricted = isAccessAdmin(user);
+  const u = await db().collection('users').findOne({ _id: OID(user._id) }, { projection: { divisions: 1, primaryDivision: 1, allDivisions: 1 } });
+  const all = unrestricted || Boolean(u?.allDivisions);
+  const own = (u?.divisions || []).map((d) => String(d).toUpperCase());
+  const named = (c) => ({ code: c, name: active.find((d) => d.code === c)?.name || c });
+  const choices = (all ? active.map((d) => d.code) : own.filter((c) => active.some((d) => d.code === c))).map(named);
+  return { enforced, all, divisions: own.map(named), primary: u?.primaryDivision || own[0] || null, choices, available: active.map((d) => named(d.code)) };
+}
+
 /* ---------------------------------- exceptions ---------------------------------- */
 export async function grants() {
   return db().collection('accessgrants').find({}).sort({ createdAt: -1 }).limit(300).toArray();

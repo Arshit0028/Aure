@@ -4701,3 +4701,62 @@ The same 24 scenarios ran on the code before this round and after it, each on it
   - negative stock stays off (`ALLOW_NEGATIVE_STOCK` defaults to false, and production does not set it);
   - FIFO costing, approval flows and role permissions are as they were.
 - **No balance was edited.** The only data changes were made by posted test movements on scratch copies.
+
+## 62. "This record has no division" when Purchase raises a requisition from the store (reported)
+
+### What was reported
+A purchase person raising a purchase requisition from Store › Purchase requisitions saw two red notices: "This record has no division, and you have none to give it. Ask an administrator to assign your division." The requisition was for a CO2 regulator and an oxygen regulator, with no work order behind it.
+
+### Why it happened
+- **Division isolation is on in the live ERP.** Records are kept by business line (Transformer, Medical), and switching it on also sets record ownership to "own records".
+- **How a record gets its division:** from what it is raised against (work order, sales order), else from its product lines. For a general store requisition, neither decides, so it takes the division of the person raising it.
+- **That person holds no division.** Like the missing plants in §60, the Users form never asked, and nothing said what was missing.
+  - The requisition had no division to take, so the server refused it.
+  - The same person also sees no division's records, so their requisition and PO lists are empty.
+- **Two notices, one refusal:** the request helper and the dialog each showed the same error.
+
+**Reproduced on a scratch copy of the local ERP** with Transformer and Medical set up and isolation on, using `setupAccess.js` as production was. A Purchase + Store user created afterwards got exactly this refusal and saw 0 requisitions.
+
+### What changed
+1. **Message:** "Your account has no division, so this record has none to take … An administrator assigns divisions in Setup › Divisions & isolation."
+2. **Banner on every page** for a signed-in person with no division while isolation is on. It says what that hides and whom to ask. New: `GET /api/access/me`.
+3. **Setup › Divisions & isolation:** a panel lists the active people with no division. Choose Transformer, Medical or All divisions (and the primary division), then "Assign to N people". A reason is required, each change is audited, and your own account is skipped. New: `POST /api/access/people/bulk`.
+4. **Setup › Users › New:** Divisions and All divisions (create only). They are checked before the user is saved; an unknown division is refused and nobody is created. With a single division in the company, it is given automatically.
+5. **The requisition dialog:**
+   - **Several divisions:** a **Division** choice, defaulting to the primary division.
+   - **No division:** the dialog says why and Raise is disabled.
+   - **One notice** instead of two.
+6. **The server:**
+   - A general requisition is filed under the chosen division. The division must exist, and the person must hold it.
+   - A requisition against a work order still takes the work order's division, whatever is chosen. Isolation is unchanged.
+
+### Verification (scratch copy, strict plant access on as in production)
+- **API: 18/18.**
+  - The refusal is reproduced with the new wording, and the person appears in the pre-flight list.
+  - Bulk assign: refused without a reason; 1 assigned with the admin's own account skipped.
+  - The same requisition then raises as TRANSFORMER, and the person sees only Transformer requisitions.
+  - A buyer in both divisions files under Medical by choice, or under their primary division with no choice.
+  - Refused: a Transformer-only person filing under Medical, and an unknown division.
+  - A Medical requisition stays hidden from the Transformer person.
+  - A requisition against a Transformer work order stays Transformer, even with Medical chosen.
+  - New users: created with Medical, created with All divisions, and refused (not created) with an unknown division. Every change is audited.
+- **Browser: 9/9, no script errors.**
+  - the banner;
+  - the dialog notice with Raise disabled;
+  - the Divisions panel, assign, panel gone;
+  - the banner gone;
+  - the Division choice, raised as Medical;
+  - the new-user form fields.
+- **Backend suite:** 323/323. **Frontend build:** passes.
+- **Clean-up:** the scratch database was dropped. The local ERP is unchanged (no divisions; 53 requisitions).
+
+### On the live ERP
+1. Render: Manual Deploy. Vercel deploys itself.
+2. Setup › Divisions & isolation: in the new panel, choose the divisions (Store and Purchase usually work for both, so choose both, or All divisions, plus a primary), then **Assign to N people**.
+3. The purchase person signs in again and raises the requisition.
+
+### Not changed
+- Division isolation and its rules.
+- Ownership: "own records", set when isolation was switched on.
+- Permissions.
+- Records already saved.

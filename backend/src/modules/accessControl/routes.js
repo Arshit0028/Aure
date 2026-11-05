@@ -14,9 +14,12 @@ export function installAccessControl(app, { authenticate, requirePermission }) {
   const read = requirePermission('admin.read');
   const write = read; // and the service allows only management / administrators to change anything
   r.use(authenticate);
+  /* Anyone signed in: their own divisions (banner, division choice on general requisitions). */
+  r.get('/me', run(async (req, res) => send(res, await ac.myAccess(req.user))));
   r.get('/divisions', read, run(async (req, res) => send(res, await ac.divisions())));
   r.put('/divisions', write, json, run(async (req, res) => send(res, await ac.saveDivision({ body: req.body, actor: req.user }))));
   r.get('/people', read, run(async (req, res) => send(res, await ac.people())));
+  r.post('/people/bulk', write, json, run(async (req, res) => send(res, await ac.assignPeople({ body: req.body, actor: req.user }))));
   r.patch('/people/:id', write, json, run(async (req, res) => send(res, await ac.assignPerson({ userId: req.params.id, body: req.body, actor: req.user }))));
   r.get('/exceptions', read, run(async (req, res) => send(res, await ac.grants())));
   r.post('/exceptions', write, json, run(async (req, res) => send(res, await ac.grant({ body: req.body, actor: req.user }))));

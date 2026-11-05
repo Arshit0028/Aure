@@ -164,6 +164,9 @@ export async function deriveDivision(name, doc, { userId, lookup } = {}) {
     const d = SINGLE_DIVISION_LINES.has(name) ? singleDivision(found, name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()) : found.find(Boolean);
     if (d) return d;
   }
+  /* Nothing above decides (a store requisition for general materials): the division the person
+     chose for it, then their own. The save check below still refuses one they do not hold. */
+  if (doc.division) return String(doc.division).toUpperCase();
   const uid = userId || doc.owner || doc.createdBy;
   if (uid) { const u = await db().collection('users').findOne({ _id: new mongoose.Types.ObjectId(S(uid)) }, { projection: { primaryDivision: 1, divisions: 1 } }); return u?.primaryDivision || u?.divisions?.[0] || null; }
   return null;
@@ -255,7 +258,7 @@ export function install(name, schema) {
     if (cond && (this.isNew || this.isModified('division')) && !cond.division.$in.includes(this.division ?? null)) {
       throw Object.assign(new Error(this.division
         ? `This belongs to the ${this.division} division, which you are not assigned to.`
-        : 'This record has no division, and you have none to give it. Ask an administrator to assign your division.'), { status: 403, statusCode: 403, expose: true, code: 'DIVISION_FORBIDDEN' });
+        : 'Your account has no division, so this record has none to take (nothing it is raised against decides one). An administrator assigns divisions in Setup › Divisions & isolation.'), { status: 403, statusCode: 403, expose: true, code: 'DIVISION_FORBIDDEN' });
     }
   });
   schema.pre('insertMany', function stampMany(next, docs) {

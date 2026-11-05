@@ -1087,6 +1087,19 @@ export const RESOURCES = {
         hint: "The plants whose records this person works on. Leave empty when the company has one plant; it is assigned automatically.",
       },
       { name: "accessAllPlants", label: "All plants", type: "boolean", createOnly: true, hint: "Sees every plant (for people who work across plants)." },
+      /* Divisions (Transformer, Medical …) when division isolation is used: without one a person sees
+         no division's records and cannot raise a general store requisition. Saved on create only;
+         changed later in Setup › Divisions & isolation. */
+      {
+        name: "accessDivisions",
+        label: "Divisions",
+        type: "multilookup",
+        source: "/access/divisions",
+        labelKey: "name",
+        createOnly: true,
+        hint: "The business lines whose records this person works on. The first ticked is their primary division.",
+      },
+      { name: "accessAllDivisions", label: "All divisions", type: "boolean", createOnly: true, hint: "For people who work across divisions, such as store and purchase." },
     ],
   },
 
