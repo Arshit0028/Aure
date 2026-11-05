@@ -27,10 +27,10 @@ export const PARENTS = {
   Lead: [], LeadEvent: ['lead:Lead'], Handoff: ['salesOrder:SalesOrder', 'quotation:Quotation', 'lead:Lead'],
   FollowUp: ['quotation:Quotation', 'lead:Lead'], CustomerResponse: ['quotation:Quotation'],
   Quotation: ['parentQuotation:Quotation', 'lead:Lead', 'enquiry:Lead'], ProformaInvoice: ['salesOrder:SalesOrder', 'quotation:Quotation'],
-  SalesOrder: ['quotation:Quotation'], DeliveryChallan: ['salesOrder:SalesOrder', 'workOrder:WorkOrder'],
+  SalesOrder: ['inquiry:OrderInquiry', 'quotation:Quotation'], OrderInquiry: [], DeliveryChallan: ['salesOrder:SalesOrder', 'workOrder:WorkOrder'],
   SalesInvoice: ['salesOrder:SalesOrder', 'workOrder:WorkOrder'], CreditNote: ['invoice:SalesInvoice', 'salesInvoice:SalesInvoice'],
   SalesReturn: ['invoice:SalesInvoice', 'salesInvoice:SalesInvoice', 'salesOrder:SalesOrder'], CustomerReceipt: ['invoice:SalesInvoice', 'salesInvoice:SalesInvoice'],
-  CostingRequest: ['quotation:Quotation', 'salesOrder:SalesOrder', 'product:Item', 'item:Item'],
+  CostingRequest: ['inquiry:OrderInquiry', 'quotation:Quotation', 'salesOrder:SalesOrder', 'product:Item', 'item:Item'],
   WorkOrder: ['salesOrder:SalesOrder', 'item:Item'], Bom: ['item:Item'], WoBomChange: ['workOrder:WorkOrder'],
   DesignPackage: ['workOrder:WorkOrder', 'item:Item'], DesignRevision: ['package:DesignPackage', 'designPackage:DesignPackage'],
   MaterialRequest: ['workOrder:WorkOrder', 'salesOrder:SalesOrder'], Rfq: ['materialRequest:MaterialRequest'], SupplierQuotation: ['rfq:Rfq'],
@@ -52,7 +52,7 @@ const ENTITY_LINKED = new Set(['ApprovalRequest', 'BusinessDocument']);
  */
 const NO_DIVISION_VISIBLE = new Set(['GateEntry']);
 /** Sales documents are for one division; their product lines decide it. */
-const SINGLE_DIVISION_LINES = new Set(['Quotation', 'SalesOrder', 'ProformaInvoice', 'SalesInvoice', 'WorkOrder', 'CostingRequest']);
+const SINGLE_DIVISION_LINES = new Set(['Quotation', 'SalesOrder', 'ProformaInvoice', 'SalesInvoice', 'WorkOrder', 'CostingRequest', 'OrderInquiry']);
 const QUERY_OPS = ['find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace', 'countDocuments', 'count', 'distinct', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'replaceOne'];
 const ALWAYS_ALL = () => String(process.env.VISIBILITY_ALL_ROLES || 'ADMIN,MANAGEMENT').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
 const S = (v) => String(v?._id || v || '');

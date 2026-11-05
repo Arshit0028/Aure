@@ -2,7 +2,9 @@ import mongoose from 'mongoose';
 import { deriveMany } from './derive.js';
 import { journeyOf, journeyOfCode } from './journey.js';
 import { OrderLifecycle } from '../../models/orderLifecycle.js';
-import { shopfloorOf, floorsFor } from '../shopfloors.js';
+import { shopfloorOf, floorsFor, shopfloorLabel, designLinesFor } from '../shopfloors.js';
+import { getPolicy } from './policy.js';
+import { isDesignHead, workView } from '../designWork.js';
 
 /**
  * Department queues over the one sales-order id — each department sees the orders waiting on it,
@@ -53,6 +55,8 @@ export const DESIGN_TABS = [
 export function designStepOf(derived, lc) {
   const enforced = derived.enforced;
   const dh = lc?.designHandover || {};
+  /* Management sent it straight to Production (Design unavailable): it is not waiting on Design. */
+  if (lc?.directForward?.at && lc?.productionHandover?.at) return 'DONE';
   if (enforced && !dh.at) return null;
   /* An order confirmed before the workflow went live is Design's only while it is at a design step. */
   if (!enforced && !dh.at && journeyOfCode(derived.current.code) !== 'DESIGN') return lc?.productionHandover?.at ? 'DONE' : null;
@@ -65,12 +69,23 @@ export function designStepOf(derived, lc) {
   return 'DONE';
 }
 
-/** Design's desk: every confirmed order with Design, by step. */
-export async function designQueue({ tab, search, limit = 200, see = {} } = {}) {
+/**
+ * Design's desk: every confirmed order with Design, by step. With a `user`, the desk is theirs: the
+ * Design Head (and management) sees every order on their product lines; an engineer, when the
+ * company keeps engineers to assigned work (O2C policy), only the orders assigned to them.
+ */
+export async function designQueue({ tab, search, limit = 200, see = {}, user = null, engineer = null } = {}) {
   const q = { deletedAt: null, confirmedAt: { $ne: null }, status: { $nin: ['CANCELLED', 'CLOSED'] } };
   if (search) q.$or = [{ number: rx(search) }, { customerPoNumber: rx(search) }];
   const sos = await M('SalesOrder').find(q).sort({ date: -1, createdAt: -1 }).limit(Math.min(Number(limit) || 200, 300))
-    .select('_id customer deliveryDate').lean();
+    .select('_id customer deliveryDate lines.item').lean();
+  const policy = user ? await getPolicy() : null;
+  const head = user ? isDesignHead(user) : true;
+  const assignedOnly = Boolean(user && !head && policy?.engineersSeeAssignedOnly);
+  const myLines = user ? designLinesFor(user) : null;
+  const itemIds = [...new Set(sos.flatMap((s) => (s.lines || []).map((l) => S(l.item))).filter(Boolean))];
+  const items = new Map(itemIds.length ? (await M('Item').find({ _id: { $in: itemIds } }).select('category specSheet').lean()).map((i) => [S(i._id), i]) : []);
+  const linesOfOrder = (so) => [...new Set((so.lines || []).map((l) => shopfloorOf(items.get(S(l.item))).key))];
   const derived = await deriveMany(sos.map((s) => s._id));
   const lcs = new Map((await OrderLifecycle.find({ salesOrder: { $in: sos.map((s) => s._id) } }).lean()).map((l) => [S(l.salesOrder), l]));
   const extra = new Map(sos.map((s) => [S(s._id), s]));
@@ -84,6 +99,13 @@ export async function designQueue({ tab, search, limit = 200, see = {} } = {}) {
     if (!step) continue;
     /* "Handed to Production" keeps the last two months; older orders are the tower's business. */
     if (step === 'DONE' && !(lc?.productionHandover?.at && new Date(lc.productionHandover.at).getTime() > recent)) continue;
+    const orderLines = linesOfOrder(extra.get(S(d.order._id)) || {});
+    if (myLines && orderLines.length && !orderLines.some((k) => myLines.includes(k))) continue;
+    const mine = S(lc?.designWork?.engineer) === S(user?._id);
+    if (assignedOnly && !mine) continue;
+    if (engineer === 'none' && lc?.designWork?.engineer) continue;
+    if (engineer && engineer !== 'none' && engineer !== 'me' && S(lc?.designWork?.engineer) !== S(engineer)) continue;
+    if (engineer === 'me' && !mine) continue;
     const st = new Map(d.stages.map((s) => [s.code, s]));
     const rounds = lc?.costing?.rounds || [];
     const lastRound = rounds.at(-1);
@@ -96,12 +118,16 @@ export async function designQueue({ tab, search, limit = 200, see = {} } = {}) {
       costing: { status: lc?.costing?.status || 'NOT_SUBMITTED', round: lastRound?.round || null, marginPct: see.designCost ? lastRound?.marginPct ?? null : undefined, totalCost: see.designCost && lastRound ? r2(lastRound.totalCost) : undefined },
       productionHandover: lc?.productionHandover?.at ? { at: lc.productionHandover.at, byName: lc.productionHandover.byName } : null,
       openClarifications: (lc?.clarifications || []).filter((c) => c.type === 'TECHNICAL' && ['OPEN', 'SENT', 'ANSWERED'].includes(c.status)).length,
+      work: (() => { const w = workView(lc?.designWork); return { engineer: w.engineer, dueDate: w.dueDate, overdue: w.overdue && step !== 'DONE', startedAt: w.startedAt, approvalStatus: w.approvalStatus, rounds: w.rounds.length, waived: Boolean(w.waived), fromInquiry: w.fromInquiry }; })(),
+      lines: orderLines.map((k) => ({ key: k, label: shopfloorLabel(k) })),
+      directForward: Boolean(lc?.directForward?.at),
       attention: d.attention.filter((a) => num(a.code) >= 110 && num(a.code) <= 309),
     });
   }
   const counts = Object.fromEntries(DESIGN_TABS.map((t) => [t.key, all.filter((r) => r.step === t.key).length]));
+  counts.UNASSIGNED = all.filter((r) => r.step !== 'DONE' && !r.work.engineer).length;
   const rows = tab ? all.filter((r) => r.step === tab) : all.filter((r) => r.step !== 'DONE');
-  return { rows, counts, tabs: DESIGN_TABS };
+  return { rows, counts, tabs: DESIGN_TABS, scope: { head, assignedOnly, lines: myLines ? myLines.map(shopfloorLabel) : null } };
 }
 
 export const PRODUCTION_TABS = [

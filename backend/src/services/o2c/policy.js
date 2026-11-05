@@ -16,12 +16,15 @@ export const SWITCHES = {
   managementApprovalBeforeRelease: 'Management approves the order\'s costing and margin, drawings and BOM are frozen and handed to production before any work order is released',
   planBeforeProduction: 'Production plans and schedules each work order before it moves to production',
   stageInspectionRequired: 'An operation marked for inspection is inspected and passed before the next operation is booked or the work order completed',
+  customerApprovalBeforeFreeze: 'Design sends the drawings / GTP to the customer through Sales, revising until approved, before the order\'s drawings and BOM are frozen (orders enrolled from now on)',
+  engineersSeeAssignedOnly: 'The Design Head allocates each order and inquiry; an engineer\'s desk shows only the work assigned to them',
   dispatchControlsRequired: 'A shipment is packed and cleared before its delivery challan is issued; it leaves the gate only with its tax invoice (and e-way bill above the limit); delivery is acknowledged only after it has left',
 };
 
 const DEFAULTS = {
   commercialReviewToConfirm: true, designHandoverOnConfirm: true, technicalReviewBeforeCosting: true,
-  finalCostSheetRequired: true, managementApprovalBeforeRelease: true, planBeforeProduction: true, stageInspectionRequired: true, dispatchControlsRequired: true, minMarginPct: 10,
+  finalCostSheetRequired: true, managementApprovalBeforeRelease: true, planBeforeProduction: true, stageInspectionRequired: true, dispatchControlsRequired: true,
+  customerApprovalBeforeFreeze: true, engineersSeeAssignedOnly: true, minMarginPct: 10,
 };
 
 export const gatesOffByServer = () => String(process.env.O2C_GATES || 'on').toLowerCase() === 'off';

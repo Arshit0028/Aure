@@ -112,6 +112,10 @@ const O2cBoard = lazyPage(() => import("./pages/o2c/O2cBoard.jsx"));
 const ControlTower = lazyPage(() => import("./pages/o2c/ControlTower.jsx"));
 const DesignDesk = lazyPage(() => import("./pages/design/DesignDesk.jsx"));
 const DesignJob = lazyPage(() => import("./pages/design/DesignJob.jsx"));
+const InquiryList = lazyPage(() => import("./pages/sales/InquiryList.jsx"));
+const InquiryDetail = lazyPage(() => import("./pages/sales/InquiryDetail.jsx"));
+const DesignInquiries = lazyPage(() => import("./pages/design/DesignInquiries.jsx"));
+const DesignWorkbench = lazyPage(() => import("./pages/design/DesignWorkbench.jsx"));
 const ProductionHandovers = lazyPage(() => import("./pages/production/Handovers.jsx"));
 const ShopfloorWorkOrders = lazyPage(() => import("./pages/production/ShopfloorWorkOrders.jsx"));
 const DashboardHub = lazyPage(() => import("./pages/dashboards/DashboardHub.jsx"));
@@ -643,8 +647,15 @@ function AppRoutes() {
 
               {/* ------------------------------- Design ---------------------------- */}
               <Route path="sales/terms-templates" element={<QuotationTerms />} />
+              <Route path="sales/inquiries" element={<InquiryList />} />
+              <Route path="sales/inquiries/new" element={<InquiryDetail side="sales" create />} />
+              <Route path="sales/inquiries/:id" element={<InquiryDetail side="sales" />} />
               <Route path="design" element={<DesignDesk />} />
               <Route path="design/orders/:id" element={<DesignJob />} />
+              <Route path="design/inquiries" element={<DesignInquiries />} />
+              <Route path="design/inquiries/:id" element={<InquiryDetail side="design" />} />
+              <Route path="design/my-work" element={<DesignWorkbench view="me" />} />
+              <Route path="design/head" element={<DesignWorkbench view="head" />} />
               <Route path="design/packages" element={<DesignPackages />} />
               <Route
                 path="design/packages/:id"

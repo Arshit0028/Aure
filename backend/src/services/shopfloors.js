@@ -2,25 +2,42 @@ import mongoose from 'mongoose';
 import { groupOf } from './productCatalog.js';
 
 /**
- * Shop floors — where a work order is built, from its product's Product Master group.
+ * Shop floors (product lines) — where a work order is built and which Design engineers work it,
+ * from the product's Product Master group.
  *
+ *   A  Transformer         → Transformer
+ *   B  Compact Sub-Station → CSS
  *   C  MV (HT) Panel       → HT Panel
  *   D  LV (LT) Panel       → LT Panel
- *   A  Transformer         → Transformer
+ *   E  Bus Duct            → Bus Duct
  *   F  Medical Equipment   → Medical Equipment
- *   B, E and ungrouped     → Other
+ *   G  Powder Coating      → Powder Coating
+ *   ungrouped              → Other
  *
- * A production user can be given one or more shop floors (Setup › Access); they then see only those
- * floors' work orders. Production managers (production.approve) and administrators see every floor,
- * and so does a user with no floor assigned — nothing narrows until an administrator sets it.
+ * A user can be given one or more lines (Setup › Access): production then sees only those floors'
+ * work orders, and a design engineer only that work. Production managers (production.approve) and
+ * administrators see every floor, and so does a user with no line assigned — nothing narrows until an
+ * administrator sets it. CSS and Bus Duct were part of "Other" before they had floors of their own,
+ * so a person given "Other" earlier keeps them (expandLines).
  */
 export const SHOPFLOORS = [
+  { key: 'TRANSFORMER', label: 'Transformer', groups: ['A'] },
+  { key: 'CSS', label: 'CSS (Compact Sub-Station)', groups: ['B'] },
   { key: 'HT_PANEL', label: 'HT Panel', groups: ['C'] },
   { key: 'LT_PANEL', label: 'LT Panel', groups: ['D'] },
-  { key: 'TRANSFORMER', label: 'Transformer', groups: ['A'] },
+  { key: 'BUS_DUCT', label: 'Bus Duct', groups: ['E'] },
   { key: 'MEDICAL', label: 'Medical Equipment', groups: ['F'] },
+  { key: 'POWDER_COATING', label: 'Powder Coating', groups: ['G'] },
   { key: 'OTHER', label: 'Other', groups: [] },
 ];
+/** Lines that were inside "Other" before they had their own floor (see above). */
+const FORMERLY_OTHER = ['CSS', 'BUS_DUCT'];
+/** Pure: a stored line list with what "Other" covered when it was given. Tested. */
+export function expandLines(keys = []) {
+  const set = new Set(keys);
+  if (set.has('OTHER')) FORMERLY_OTHER.forEach((k) => set.add(k));
+  return [...set];
+}
 export const SHOPFLOOR_KEYS = SHOPFLOORS.map((s) => s.key);
 const BY_KEY = Object.fromEntries(SHOPFLOORS.map((s) => [s.key, s]));
 
@@ -38,7 +55,18 @@ export function floorsFor(user) {
   const perms = user?.permissionSet;
   if (perms?.has?.('production.approve') || perms?.has?.('admin.update') || perms?.has?.('*')) return null;
   const mine = (user?.shopfloors || []).filter((k) => BY_KEY[k]);
-  return mine.length ? mine : null;
+  return mine.length ? expandLines(mine) : null;
+}
+
+/**
+ * Pure: the product lines a person in Design works — null means every line. Management and
+ * administrators see all; a Design Head or engineer with lines set (Setup › Access) sees those.
+ */
+export function designLinesFor(user) {
+  const perms = user?.permissionSet;
+  if (perms?.has?.('approvals.approve') || perms?.has?.('admin.update') || perms?.has?.('*')) return null;
+  const mine = (user?.shopfloors || []).filter((k) => BY_KEY[k]);
+  return mine.length ? expandLines(mine) : null;
 }
 
 /**
@@ -53,4 +81,4 @@ export async function floorCondition(keys) {
   return { $in: items.filter((i) => want.has(shopfloorOf(i).key)).map((i) => i._id) };
 }
 
-export default { SHOPFLOORS, SHOPFLOOR_KEYS, shopfloorOf, shopfloorLabel, floorsFor, floorCondition };
+export default { SHOPFLOORS, SHOPFLOOR_KEYS, shopfloorOf, shopfloorLabel, floorsFor, designLinesFor, expandLines, floorCondition };

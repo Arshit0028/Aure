@@ -59,7 +59,7 @@ export function createBusinessDocumentsRouter({
   /* One permission middleware per entity and action, built once. */
   const guards = {};
   for (const [type, cfg] of Object.entries(service.ENTITIES)) {
-    guards[type] = Object.fromEntries(Object.entries(cfg.permissions).map(([action, perms]) => [action, requirePermission(...perms)]));
+    guards[type] = Object.fromEntries(Object.entries({ upload: cfg.permissions.write, ...cfg.permissions }).map(([action, perms]) => [action, requirePermission(...perms)]));
   }
   const allow = (action) => (req, res, next) => {
     const type = req.params.entityType;
@@ -118,7 +118,8 @@ export function createBusinessDocumentsRouter({
       allowed: (() => {
         const set = req.user?.permissionSet;
         const has = (list) => Boolean(set?.has && list.some((p) => set.has(p)));
-        return set?.has ? { write: has(cfg.permissions.write), void: has(cfg.permissions.void) } : null;
+        /* upload: Design files its own kinds (designTypes) on orders and inquiries without Sales' write. */
+        return set?.has ? { write: has(cfg.permissions.write), void: has(cfg.permissions.void), upload: has(cfg.permissions.upload || cfg.permissions.write), designTypes: cfg.designTypes || null } : null;
       })(),
     }));
   }));
@@ -161,7 +162,8 @@ export function createBusinessDocumentsRouter({
 
   /* --------------------------------------------------------------- write */
 
-  router.post('/:entityType/:entityId', authenticate, allow('write'), uploadsLimited, run(async (req, res) => {
+  /* upload: Sales, and on orders / inquiries Design for its own document kinds (checked in the service). */
+  router.post('/:entityType/:entityId', authenticate, allow('upload'), uploadsLimited, run(async (req, res) => {
     await receive(req, res);
     const result = await service.uploadDocument({ ...ids(req), file: req.file, fields: req.body || {}, actor: req.user });
     res.status(201).json(envelope(result));

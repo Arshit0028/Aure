@@ -1,0 +1,68 @@
+/* Order inquiries, design work and the design workbench (round 63). Theme tokens only — light and dark follow index.css. */
+
+/* The inquiry form */
+.inq-form { display: grid; gap: 10px; }
+.inq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0 12px; }
+.inq-lines { display: grid; gap: 10px; }
+.inq-line {
+  position: relative; display: grid; grid-template-columns: minmax(200px, 2fr) minmax(80px, .6fr) minmax(70px, .5fr) minmax(200px, 1.6fr) minmax(160px, 1.4fr);
+  gap: 0 10px; padding: 10px 12px 2px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2);
+}
+.inq-line__del { position: absolute; top: 6px; right: 6px; }
+.inq-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 36px; }
+.inq-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12.5px; }
+.inq-form__bar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
+.inq-num { width: 110px; text-align: right; }
+.inq-total { margin: 8px 0; font-size: 13px; text-align: right; }
+.inq-text { white-space: pre-wrap; margin: 0 0 6px; font-size: 13px; line-height: 1.5; }
+.inq-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+.inq-scope { margin: -4px 0 10px; font-size: 12.5px; color: var(--text-2); }
+
+/* "Before it becomes an order" */
+.inq-ready { margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--line); border-left: 3px solid var(--color-amber-500); border-radius: 10px; background: var(--surface); font-size: 13px; }
+.inq-ready ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
+.inq-ready.is-ok { border-left-color: var(--color-emer-500, #10b981); }
+
+/* Workbench tiles */
+.inq-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 0 0 14px; }
+.inq-tile { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--line-strong, var(--line)); border-radius: 10px; background: var(--surface); }
+.inq-tile__n { font-size: 22px; font-weight: 700; color: var(--text-1); font-variant-numeric: tabular-nums; line-height: 1.2; }
+.inq-tile__l { font-size: 12.5px; color: var(--text-2); }
+.inq-tile.is-alert { border-left-color: var(--color-rose-500, #f43f5e); }
+.inq-tile.is-alert .inq-tile__n { color: var(--color-rose-600, #e11d48); }
+.inq-tile.is-warn { border-left-color: var(--color-amber-500); }
+.inq-row--late td:first-child { box-shadow: inset 3px 0 0 var(--color-rose-500, #f43f5e); }
+
+/* Design work */
+.dw-late { color: var(--color-rose-600, #e11d48); font-weight: 600; }
+.dw-why { color: var(--color-amber-700, #b45309); font-size: 12px; }
+.dw-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 12px; }
+.dw-engineers { display: grid; gap: 6px; margin: 0 0 12px; max-height: 320px; overflow: auto; }
+.dw-eng { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; background: var(--surface); }
+.dw-eng input { grid-row: span 3; }
+.dw-eng.is-on { border-color: var(--accent); background: var(--surface-2); }
+.dw-eng.is-off { cursor: not-allowed; opacity: .7; }
+.dw-eng__name { font-weight: 600; font-size: 13px; }
+.dw-eng__meta { font-size: 12px; color: var(--text-2); }
+.dw-eng__why { font-size: 12px; color: var(--color-amber-700, #b45309); }
+.dw-docs { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.dw-docs label { display: inline-flex; gap: 8px; align-items: center; }
+.dw-choice { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.dw-choice label { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; font-size: 13px; background: var(--surface); }
+.dw-choice label.is-on { border-color: var(--accent); background: var(--surface-2); }
+.dw-history { margin-top: 8px; font-size: 12.5px; }
+.dw-history ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; }
+.dw-release { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+
+@media (max-width: 900px) {
+  .inq-line { grid-template-columns: 1fr 1fr; padding-top: 30px; }
+  .inq-num { width: 100%; }
+}
+@media (max-width: 520px) {
+  .inq-line { grid-template-columns: 1fr; }
+  .inq-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* A panel that spans the whole grid (wide tables: lines, engineers' load, open work). */
+.inq-wide { grid-column: 1 / -1; min-width: 0; }
+.inq-wide .twr-table { min-width: 0; }

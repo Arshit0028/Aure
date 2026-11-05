@@ -26,7 +26,7 @@ import mongoose from 'mongoose';
 const { Schema } = mongoose;
 const oid = (ref) => ({ type: Schema.Types.ObjectId, ref });
 
-export const ENTITY_TYPES = ['Lead', 'SalesOrder', 'CostingRequest', 'Plant', 'Employee'];
+export const ENTITY_TYPES = ['Lead', 'SalesOrder', 'CostingRequest', 'Plant', 'Employee', 'OrderInquiry'];
 
 export const DOC_TYPES = Object.freeze({
   CUSTOMER_PO: 'Customer purchase order',
@@ -163,6 +163,11 @@ const businessDocumentSchema = new Schema({
   docNumber: { type: String, maxlength: 40 },
 
   /** Customer approval of a technical document on a sales order (APPROVABLE_TYPES); history kept. */
+  /** Carried from another record (an order inquiry's document on its sales order): same stored file. */
+  carriedFrom: {
+    entityType: String, entityId: Schema.Types.ObjectId, entityNumber: String, doc: Schema.Types.ObjectId,
+  },
+
   approval: {
     status: { type: String, enum: APPROVAL_STATUSES },
     remark: { type: String, trim: true, maxlength: 500 },

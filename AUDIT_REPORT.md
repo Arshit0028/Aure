@@ -4760,3 +4760,157 @@ A purchase person raising a purchase requisition from Store › Purchase requisi
 - Ownership: "own records", set when isolation was switched on.
 - Permissions.
 - Records already saved.
+
+## 63. Division-wise Design: order inquiries, Design Head allocation, customer approval, direct forward (requested)
+
+### What was asked
+For Transformer, LT, HT, Medical, Bus Duct, CSS and Powder Coating:
+1. An **Order Inquiry** in Sales. Sales sends the requirement, specification and attachments to Design before there is an order, and it follows the same design flow: Design Head allocation, engineer, drawings, GTP, BOM, costing and customer approval.
+2. **Inquiry → SO in one click** once the design, costing and requirement are final, with documents, BOM, revisions, costing references and customer details carried over. No duplicates and no typing anything twice.
+3. **SO workflow:** after punching, the SO goes to Design with its attachments. Design sends drawings / GTP to Sales for the customer's approval and revises until approved.
+4. **Design → Production:** the approved package, BOM and documents are handed over for work orders.
+5. **Division-based access:** engineers see only their line's products and the work assigned to them. The Design Head receives and distributes work.
+6. **Separate dashboards** for the Design Head and the design team.
+7. **Costing confidentiality:** Sales sees BOM lines and quantities and the approved price, never costs or rates.
+8. **Direct forward:** management can send an inquiry or SO straight to Production when Design is unavailable, with the reason and a full audit trail.
+
+### What was there already (kept)
+The SO design flow already had the design handover, technical review, BOM and drawing per work order, the work-order cost sheet, management approval of cost and margin, the freeze and the handover to Production. All of it is unchanged, and the new pieces sit around it.
+
+The new pieces:
+- the inquiry itself;
+- who works the job (the Head and an engineer);
+- a formal customer-approval loop;
+- the dashboards;
+- direct forward.
+
+### What changed
+
+**1. Order inquiries** (Sales › Order inquiries; `models/orderInquiry.js`, `services/orderInquiry.js`)
+- **Sales writes it:** title, customer (or a name until they are on the Customer Master), contact, product line, priority, needed-by date, requirement, specification, and lines with a description and quantity (a product too, if known). Attachments go on Documents.
+- **Statuses:** Draft → With Design → In design → With the customer ⇄ Revision → Approved → Converted. It can also end as Lost or Cancelled, with a reason.
+- **Sent to Design** only with lines, a customer, a requirement (typed or attached) and a product line. The Design Head is told.
+- **The engineer settles each line:**
+  - the Product Master product and its BOM, or the reason there is none (bought out, service);
+  - **Have it costed** raises one costing request per line on Design's costing desk. Asking again does nothing new.
+- **The price comes back from costing:** the approved price and the floor. The cost never comes back.
+- **Lines are editable** only in Draft, or after the customer asked for changes. A changed line loses its old costing.
+- **Convert to sales order** (one click):
+  - **Checked first:** customer approval, approved BOM, approved price, and no rate below the costing floor.
+  - **Carried over:** customer, lines at the approved price with their costing reference, the BOM per line, every document (same stored file, with the customer's approval and its history), and the design work (engineer, rounds, approval).
+  - **One inquiry, one order:** the conversion is claimed atomically, and the sales order has a unique `inquiry` index. Clicking twice, retrying, or two people at once all return the same order.
+  - **The order then follows the existing flow:** PO filed and reviewed, confirmation, technical review, work-order cost sheet, management approval, freeze, handover.
+
+**2. Design work: Head and engineer** (`services/designWork.js`; inquiries and orders alike)
+- **The Design Head assigns an engineer and a due date.** "Design Head" means design.approve; management and administrators can do it too.
+- **Who can be chosen:** the assign dialog lists engineers with their open and overdue work. Someone outside the record's division or product line cannot be chosen, and the dialog says why. Reassigning keeps the history. On an SO, assigning also records that the Head received the handover.
+- **Once assigned, only that engineer (or the Head) works it.** Unassigned work behaves as before.
+- **Customer approval through Sales, round by round:**
+  - the engineer sends the drawings / GTP;
+  - Sales records "approved" or "changes asked" with the customer's words;
+  - the engineer uploads a revised version and sends the next round. The version the customer turned down cannot be sent again.
+- **The approval is on the documents themselves:** the document list shows Reviewing / Approved / Not approved.
+- **Waiver:** for a standard product, the Design Head records why no approval is needed.
+- **Design can now attach** drawings, GTP, datasheets and specifications on an SO or inquiry. Everything else, and the approval itself, stays with Sales.
+
+**3. SO flow additions** (only for orders enrolled from now on)
+- **Freeze gate:** the freeze waits until every current drawing / GTP is customer-approved, or the Head waived it. A drawing added after approval must be sent again. Orders already in progress keep running as before (decided once per order). The switch is in Setup › Order workflow.
+- **Converted orders:** when an order converted from an inquiry is confirmed, the same engineer receives it automatically. The technical review of the customer PO against the approved design is kept as a control.
+- **Use customer-approved drawings** (on the design job, per work order): raises the work order's drawing revision from those files, with no second upload, and sends it for the usual internal approval. A second click reports what was already sent.
+- **First work order on a converted line:** it takes the BOM settled on the inquiry, while that BOM is still approved.
+
+**4. Direct forward** (management or administrators only)
+- **SO (confirmed):** goes straight to Production.
+  - **Recorded:** the reason (at least 10 characters) on the order, in its history and as an OVERRIDE in the audit log. Production is told.
+  - **Skipped:** the costing approval and the freeze (management's decision). Planning and each work order's own BOM and drawing checks still apply.
+- **Inquiry:** converted without the design steps, with management giving the rates. It goes to Production as soon as Sales confirms it, not to Design.
+
+**5. Product lines and access**
+- **Seven product lines** (Setup › Access, per person, "Product lines (shop floors)"):
+  - Transformer, CSS, HT Panel, LT Panel, Bus Duct, Medical, Powder Coating, plus Other;
+  - **Powder Coating** is new as Product Master group G;
+  - the same setting drives production floors and the design lines.
+- **Engineers:**
+  - the desk, inquiries and dashboards show only their lines and, by default, only the work assigned to them (an Order workflow switch);
+  - opening someone else's assigned record by its address is refused.
+- **Divisions are unchanged** (Transformer, Medical) and still do the data isolation. The seven lines were not made into seven divisions: that would re-stamp the division of every existing record on production. If a separate data division per line is wanted later, it can be set up in Setup › Divisions.
+
+**6. Dashboards** (Design › Design Head dashboard, Design › My design work)
+- **Head:**
+  - **Tiles:** to assign, not started, in progress, with the customer, revisions asked, overdue, due this week, approved inquiries awaiting conversion, handed to Production (30 days).
+  - **Tables:** the open work list and each engineer's load.
+- **Engineer:** the same view, limited to their own work.
+- **Access:** restricted routes and menu entries.
+- **Data:** every figure is a count of records; nothing is typed in.
+
+**7. Confidentiality**
+- Sales sees each line's approved price and floor, and the BOM's components and quantities (no rates).
+- The costing request Sales can open stays redacted, as before.
+
+### Existing behaviour changed
+These change existing flow:
+1. **Owner scope ("own records"):** someone with no permission in a module now reads that module's records through their own department's screens, instead of seeing none. Under "own records" the Design approver saw no sales orders at all. Plant and division isolation still apply.
+2. **Costing requests:** the costing approver (costing.approve, which the Design Head holds) now sees all costing requests, as purchase approvers already did. Before this, nothing reached the Head to approve.
+3. **Engineers see only assigned work** (default on): an engineer's desk shows only what is assigned to them. Orders in progress today show to the Design Head as "To assign" until they are assigned. Switch: Setup › Order workflow.
+4. **Customer approval before the freeze:** applies to new orders only. Switch: Setup › Order workflow.
+5. **Production floors:** CSS and Bus Duct work orders now show on their own floors. A person given "Other" earlier keeps seeing them.
+
+### Found and fixed during testing
+- The Design Head could not see engineers' costing requests to approve them (point 2 above).
+- The existing order costing needs an approved drawing revision on the work order, which meant uploading the same drawing a second time. Fixed with "Use customer-approved drawings".
+- An order forwarded straight to Production still showed on the design desk. It no longer does.
+- A Design user filing a Sales-only document got a field error before the permission message. The permission message now comes first.
+- Five conversions at once: the extra ones were told "busy". They now return the one order.
+- Wide tables overflowed their panels; they now span the page.
+
+### Verification (scratch copy of the local ERP; isolation on, own records, strict plants, as in production)
+- **Unit tests:** 9 new in `test/design/designWork.test.js` (who may work, eligibility, approval blocker, readiness, price floor, workbench flags, forwarded orders). The shop-floor test was updated for the new lines. Backend suite: **333/333**.
+- **API: 152/152.**
+  - **Journey 1:** Order inquiry → Design → customer approval → SO conversion → Production.
+    - Head assigns; the LT engineer is refused (wrong line).
+    - Costing: the engineer prepares it, cannot approve it; the Head sends it.
+    - Sales sees ₹5,40,000 and the floor ₹4,95,000, and no cost anywhere in the response.
+    - Round 1 changes asked; the same version is refused; v2 is approved in round 2.
+    - Conversion carries the 3 documents (approvals kept), the costing (marked used), the BOM and the design work.
+    - The work order takes that BOM; the drawings go to the work order without re-upload.
+    - Then cost sheet, management approval, freeze, handover; Production sees it.
+  - **Journey 2:** Sales order → Design → customer approval → Production.
+    - Head assigns.
+    - Freeze is refused until the customer approves, and refused again while changes are asked.
+    - After approval: freeze, handover, Production sees it.
+  - **Duplicates:** two sequential conversions, then five at once. Result: one order, every answer the same order, unique index in place.
+  - **Direct forward:**
+    - refused for Sales and without a reason;
+    - the release gate no longer asks for costing or freeze, while the work order's own drawing check still applies;
+    - an inquiry forwarded with rates goes straight to Production on confirmation, not to Design.
+  - **Permissions and workbenches:** checked.
+- **Browser: 22/22, no script errors.**
+  - **Sales:** the list, a new inquiry sent to Design.
+  - **Design Head:** the dashboard; the assign dialog (LT engineer disabled, with the reason).
+  - **Engineer:** My design work; product and BOM through the Product Master picker; "Have it costed"; drawing attached; sent to the customer.
+  - **Sales again:** price and floor with no cost; the customer's decision; the convert dialog; landing on the new order with its link back.
+  - **Order screens:** the SO's approval panel; the design job; a forwarded order's note; the engineer's own desk; the LT engineer refused.
+  - **Setup › Access:** the seven lines.
+  - **Phone width:** fits.
+  - The costing version on the existing costing screen was saved through its API in the browser run.
+- **Frontend build:** passes.
+- **Clean-up:** the scratch database was dropped. The local ERP is unchanged.
+
+### On the live ERP
+1. **Deploy:** Render: Manual Deploy. Vercel deploys itself. The new index is created at start-up and covers only orders made from an inquiry.
+2. **Roles:** in Setup › Users, Design Heads take the **Design Approver** role and engineers **Design Engineering**.
+3. **Product lines:** in Setup › Access, give each design engineer (and line head) their product lines. None picked means every line.
+4. **Assign the work in progress:** the Design Head opens **Design › Design Head dashboard** and assigns the orders already with Design (they show "To assign"). Until then, engineers' desks show only assigned work. To keep the old shared desk, switch off "engineers see only assigned work" in Setup › Order workflow.
+5. **Round 62:** `origin/main` does not have round 62's change to `backend/src/tenancy/divisionScope.js`. The round-63 copy of that file includes it.
+
+### Not changed
+- **Existing gates:** SO punching, confirmation, commercial review, technical review, the BOM and work-order cost sheets, management approval, freeze, planning, inventory and production rules.
+- **Data:** divisions and their isolation, and records already saved. No balance, document or order was edited.
+
+### Open points
+- **Costing screen:** costing is still prepared and approved on the existing Costing requests screen. The inquiry links to it.
+- **Direct forward:** a forwarded work order still needs its BOM and an approved drawing revision (the work order's own rule).
+- **Not built this round:**
+  - an inquiry PDF;
+  - a "New inquiry" button on the Lead screen (the API accepts a lead);
+  - a Sales BOM view on the sales order.

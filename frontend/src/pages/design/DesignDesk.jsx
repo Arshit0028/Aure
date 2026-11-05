@@ -8,6 +8,8 @@ import { PageHeader, EmptyState, Skeleton, StatusPill, fmtDate, fmtMoney, fmtNum
 import { useRunner, words } from "../o2c/common.jsx";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
+import "../../styles/inquiry.css";
+import { APPROVAL_WORD, APPROVAL_TONE } from "./designWork.jsx";
 
 /**
  * The design desk — every sales order with Design, by step:
@@ -20,7 +22,8 @@ export default function DesignDesk() {
   const [sp, setSp] = useSearchParams();
   const tab = sp.get("tab") || "";
   const search = sp.get("search") || "";
-  const { data, meta, loading, error, reload } = useResource("/design/orders", { tab: tab || undefined, search: search || undefined }, { live: ["SalesOrder", "WorkOrder"] });
+  const engineer = sp.get("engineer") || "";
+  const { data, meta, loading, error, reload } = useResource("/design/orders", { tab: tab || undefined, search: search || undefined, engineer: engineer || undefined }, { live: ["SalesOrder", "WorkOrder"] });
   const { busy, run } = useRunner(reload);
   const rows = data || [];
   const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
@@ -32,7 +35,15 @@ export default function DesignDesk() {
     <>
       <PageHeader eyebrow="Design" title={<><PencilRuler size={20} style={{ verticalAlign: -3 }} /> Design desk</>}
         subtitle="Sales orders handed to Design: review the PO and specification, attach the BOM and drawings, finalise the cost, get it approved and hand over to Production." />
+      {meta?.scope && <p className="inq-scope">{meta.scope.head ? "Design Head view — every order" : meta.scope.assignedOnly ? "Your desk — the orders the Design Head assigned to you" : "Every order with Design"}{meta.scope.lines ? ` on ${meta.scope.lines.join(", ")}` : ""}{meta.scope.head && meta.counts?.UNASSIGNED ? ` · ${meta.counts.UNASSIGNED} not assigned yet` : ""}.</p>}
       <div className="o2c-toolbar">
+        {meta?.scope?.head && (
+          <select className="input" value={engineer} onChange={(e) => set("engineer", e.target.value)} aria-label="Whose work">
+            <option value="">Everyone's</option>
+            <option value="none">Not assigned</option>
+            <option value="me">Assigned to me</option>
+          </select>
+        )}
         <input className="input" type="search" placeholder="Order number or customer PO…" defaultValue={search}
           onChange={(e) => { clearTimeout(typing.current); const v = e.target.value.trim(); typing.current = setTimeout(() => set("search", v), 350); }} aria-label="Search orders" />
       </div>
@@ -59,7 +70,14 @@ export default function DesignDesk() {
                     <div className="twr-small">
                       {r.handover ? <>From Sales {fmtDate(r.handover.at)} ({r.handover.byName || "—"}){r.handover.acknowledgedAt ? ` · received by ${r.handover.acknowledgedByName}` : " · not received yet"} · {r.handover.documents} document(s)</> : "No handover recorded"}
                     </div>
-                    <div className="twr-small twr-muted">BOM: {r.bom || "—"} · Drawings: {r.drawings || "—"}</div>
+                    <div className="twr-small">
+                      {r.work?.engineer ? <>Engineer: <b>{r.work.engineer.name}</b>{r.work.dueDate ? ` · due ${fmtDate(r.work.dueDate)}` : ""}</> : <StatusPill value="Not assigned" tone="warn" />}
+                      {r.work?.overdue && <span className="dw-late"> · overdue</span>}
+                      {r.lines?.length ? <span className="twr-muted"> · {r.lines.map((l) => l.label).join(", ")}</span> : null}
+                      {r.work?.fromInquiry ? <span className="twr-muted"> · from {r.work.fromInquiry.number}</span> : null}
+                      {r.directForward ? <> <StatusPill value="Forwarded by management" tone="warn" /></> : null}
+                    </div>
+                    <div className="twr-small twr-muted">BOM: {r.bom || "—"} · Drawings: {r.drawings || "—"} · Customer: {r.work?.waived ? "approval not needed" : <StatusPill value={APPROVAL_WORD[r.work?.approvalStatus || "NONE"]} tone={APPROVAL_TONE[r.work?.approvalStatus || "NONE"]} />}</div>
                     <div className="twr-small twr-muted">Cost: {words(r.costing.status)}{r.costing.round ? ` (round ${r.costing.round})` : ""}{r.costing.totalCost != null ? ` · ${fmtMoney(r.costing.totalCost)}` : ""}{r.costing.marginPct != null ? ` · margin ${fmtNum(r.costing.marginPct, 1)}%` : ""}{r.openClarifications ? ` · ${r.openClarifications} clarification(s) open` : ""}</div>
                     {r.attention.length > 0 && <div className="o2c-note">{r.attention.map((a) => `${a.name}${a.summary ? ` — ${a.summary}` : ""}`).join(" · ")}</div>}
                     <div className="twr-card__actions">

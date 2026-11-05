@@ -88,6 +88,12 @@ export const NAV = [
         perm: "sales.read",
       },
       {
+        to: "/sales/inquiries",
+        label: "Order inquiries",
+        icon: FileText,
+        perm: "sales.read",
+      },
+      {
         to: "/sales/invoices",
         label: "Invoices",
         icon: Receipt,

@@ -53,6 +53,9 @@ import {
   CalendarDays,
   RadioTower,
   Inbox,
+  MessageSquareText,
+  UserCheck,
+  Crown,
 } from "lucide-react";
 
 /** A module also owns its department dashboards (/dashboards/:id), so the rail stays on it there. */
@@ -233,6 +236,13 @@ export const MODULES = [
             perm: "sales.read",
           },
           {
+            /* Pre-sales: the customer's requirement worked with Design before there is an order. */
+            to: "/sales/inquiries",
+            label: "Order inquiries",
+            icon: MessageSquareText,
+            perm: "sales.read",
+          },
+          {
             to: "/sales/followups/calendar",
             label: "Follow-up calendar",
             icon: CalendarDays,
@@ -335,6 +345,12 @@ export const MODULES = [
         items: [
           /* The design desk: SO → handover → technical review → BOM → drawings → final cost → approval → handover to Production. */
           { to: "/design", label: "Design desk", icon: PencilRuler, perm: "design.read", end: true },
+          /* Pre-sales inquiries Sales sent to Design (assigned by the Design Head). */
+          { to: "/design/inquiries", label: "Order inquiries", icon: MessageSquareText, perm: "design.read" },
+          /* The engineer's own desk: the work the Design Head assigned to them. */
+          { to: "/design/my-work", label: "My design work", icon: UserCheck, perm: "design.update" },
+          /* The Design Head's desk: allocation, load, deadlines, handovers. */
+          { to: "/design/head", label: "Design Head dashboard", icon: Crown, perm: ["design.approve", "approvals.approve"] },
           { to: "/dashboards/engineering", label: "Design dashboard", icon: ChartNoAxesColumn, perm: ["design.read", "costing.read", "production.read"] },
         ],
       },

@@ -603,6 +603,12 @@ async function openWorkOrderUnlocked({ orderId, lineId, payload = {}, actor }) {
   // The BOM is optional at this point on purpose — production frequently opens
   // the work order to claim the line before engineering has settled the BOM.
   let bom = null;
+  /* A line converted from an order inquiry carries the BOM Design settled there: the first work
+     order takes it (no second attach) while it is still the approved revision for this product. */
+  if (!payload.bomId && !lead && line.bom && payload.inherit !== false) {
+    const settled = await Bom.findById(line.bom).select("item status").lean();
+    if (settled && settled.status === "APPROVED" && String(settled.item) === String(asId(line.item))) payload = { ...payload, bomId: settled._id };
+  }
   if (payload.bomId) {
     bom = await Bom.findById(payload.bomId).lean();
     if (!bom) throw badRequest("BOM not found.");

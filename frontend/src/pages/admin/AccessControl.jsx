@@ -59,12 +59,16 @@ function expand(keys, all) {
   return out;
 }
 
-/* Production shop floors by Product Master group (backend services/shopfloors.js). */
+/* Product lines (shop floors) by Product Master group (backend services/shopfloors.js): the floors a
+   production person works and the lines a design engineer works. */
 const SHOPFLOORS = [
+  { key: 'TRANSFORMER', label: 'Transformer' },
+  { key: 'CSS', label: 'CSS (Compact Sub-Station)' },
   { key: 'HT_PANEL', label: 'HT Panel' },
   { key: 'LT_PANEL', label: 'LT Panel' },
-  { key: 'TRANSFORMER', label: 'Transformer' },
+  { key: 'BUS_DUCT', label: 'Bus Duct' },
   { key: 'MEDICAL', label: 'Medical Equipment' },
+  { key: 'POWDER_COATING', label: 'Powder Coating' },
   { key: 'OTHER', label: 'Other' },
 ];
 
@@ -149,7 +153,7 @@ export default function AccessControl() {
     try {
       const { data } = await post(`/admin/users/${selected._id}/shopfloors`, { shopfloors: [...draftFloors], reason: reason.trim() || undefined });
       setPeople((list) => (list || []).map((p) => (String(p._id) === String(selected._id) ? { ...p, shopfloors: data.shopfloors } : p)));
-      setFlash({ tone: 'ok', text: `Shop floors for ${selected.name}: ${data.shopfloors.length ? data.shopfloors.map((k) => SHOPFLOORS.find((f) => f.key === k)?.label || k).join(', ') : 'every floor'}.` });
+      setFlash({ tone: 'ok', text: `Product lines for ${selected.name}: ${data.shopfloors.length ? data.shopfloors.map((k) => SHOPFLOORS.find((f) => f.key === k)?.label || k).join(', ') : 'every line'}.` });
     } catch (err) {
       setFlash({ tone: 'alert', text: err.message || 'Shop floors were not saved.' });
     } finally {
@@ -651,12 +655,14 @@ export default function AccessControl() {
               </section>
             )}
 
-            {(rolePermissions.has('production.read') || rolePermissions.has('production.update') || (selected.shopfloors || []).length > 0) && (
+            {(rolePermissions.has('production.read') || rolePermissions.has('production.update') || rolePermissions.has('design.read') || rolePermissions.has('design.update') || (selected.shopfloors || []).length > 0) && (
               <section className="access-roles">
-                <h3 className="access-roles__title">Shop floors</h3>
+                <h3 className="access-roles__title">Product lines (shop floors)</h3>
                 <p className="muted access-roles__lede">
-                  Which production floors this person works. Their work-order queue and the handovers from Design show
-                  only these floors' product groups. None picked means every floor; production managers always see every floor.
+                  Which product lines this person works. In Production, their work-order queue and the handovers from Design show
+                  only these lines; in Design, the Design Head can assign them only work on these lines and their desk shows only
+                  these lines. None picked means every line; production managers and management always see every line.
+                  “Other” given earlier also covers CSS and Bus Duct, which were part of it before they had lines of their own.
                 </p>
                 <div className="access-roles__list">
                   {SHOPFLOORS.map((f) => {
@@ -673,9 +679,9 @@ export default function AccessControl() {
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10 }}>
                     <button className="btn btn--primary" onClick={saveFloors} disabled={!floorsChanged || savingFloors || editingSelf}>
                       <Factory size={14} aria-hidden="true" />
-                      {savingFloors ? 'Saving…' : 'Save shop floors'}
+                      {savingFloors ? 'Saving…' : 'Save product lines'}
                     </button>
-                    {draftFloors.size === 0 && <span className="muted">Every floor.</span>}
+                    {draftFloors.size === 0 && <span className="muted">Every line.</span>}
                   </div>
                 )}
               </section>

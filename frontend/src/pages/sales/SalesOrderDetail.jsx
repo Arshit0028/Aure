@@ -4,6 +4,7 @@ import { ordersApi } from "../../api/salesApi.js";
 import DispatchDecision from "../../components/sales/DispatchDecision.jsx";
 import OrderPayments from "../../components/sales/OrderPayments.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
+import OrderCustomerApproval from "../../components/sales/OrderCustomerApproval.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import OrderWorkflowCard from "../o2c/OrderWorkflowCard.jsx";
 import { AddressText } from "../../components/sales/AddressFields.jsx";
@@ -114,6 +115,9 @@ export default function SalesOrderDetail() {
             <span>{o.customer?.name}</span>
             <span>· {day(o.date)}</span>
             <span>· {o.origin?.toLowerCase().replace(/_/g, " ")}</span>
+            {o.inquiry && (
+              <span>· from <Link to={`/sales/inquiries/${o.inquiry._id || o.inquiry}`}>{o.inquiryNumber || "the inquiry"}</Link></span>
+            )}
             {o.customerPoNumber && (
               <span className="mono">· PO {o.customerPoNumber}</span>
             )}
@@ -322,6 +326,9 @@ export default function SalesOrderDetail() {
             entityId={id}
             onChanged={load}
           />
+
+          {/* Drawings Design sent for the customer's approval, and the decision Sales records. */}
+          <OrderCustomerApproval orderId={id} confirmed={Boolean(o.confirmedAt)} />
 
           <section className="card">
             <div className="card__head">
