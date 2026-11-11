@@ -316,21 +316,21 @@ export const customers = entity({
 
 export const requisitions = entity({
   title: 'Purchase requisitions', model: 'MaterialRequest', perms: ['purchase.read', 'inventory.read', 'production.read'],
-  select: 'number date requiredBy source workOrderNumber priority status procurementStatus estimatedValue review.state department',
+  select: 'number date requiredBy source workOrderNumber priority status procurementStatus assignment.toName review.state department',
   populate: [{ path: 'department', select: 'name' }],
   search: ['number', 'workOrderNumber'], sort: { date: -1 },
   columns: [col('number', 'Requisition', 'text', { sort: 'number' }), col('source', 'Raised from', 'status'), col('wo', 'Work order'), col('date', 'Date', 'date', { sort: 'date' }), col('required', 'Required by', 'date', { sort: 'requiredBy' }),
-    col('priority', 'Priority', 'status'), col('status', 'Status', 'status', { sort: 'status' }), col('procurement', 'Purchase progress', 'status'), col('value', 'Estimated value', 'money', { sort: 'estimatedValue' })],
+    col('priority', 'Priority', 'status'), col('status', 'Status', 'status', { sort: 'status' }), col('procurement', 'Purchase progress', 'status'), col('buyer', 'Buyer')],
   views: {
     all: { title: 'Requisitions raised in the period', match: (ctx) => ({ status: { $ne: 'CANCELLED' }, ...inPeriod(ctx, 'date') }) },
     draft: { title: 'Requisitions still in draft', match: () => ({ status: 'DRAFT' }) },
-    pendingApproval: { title: 'Requisitions waiting for approval', match: () => ({ status: 'PENDING_APPROVAL' }) },
+    pendingApproval: { title: 'Requisitions waiting for the purchase desk', match: () => ({ status: 'PENDING_APPROVAL' }) },
     toOrder: { title: 'Approved requisitions not yet fully ordered', match: () => ({ status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL'] }, procurementStatus: { $in: ['NOT_STARTED', 'RFQ_SENT', 'QUOTED', 'PARTIALLY_ORDERED', null] } }) },
     overdue: { title: 'Requisitions past their required-by date and not ordered', match: (ctx) => ({ status: { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED', 'REJECTED'] }, procurementStatus: { $nin: ['ORDERED', 'CLOSED'] }, requiredBy: { $lt: ctx.period.today } }) },
     urgent: { title: 'Open urgent requisitions', match: () => ({ status: { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED', 'REJECTED'] }, procurementStatus: { $nin: ['ORDERED', 'CLOSED'] }, priority: { $in: ['URGENT', 'HIGH'] } }) },
   },
   by: { status: (v) => ({ status: v }), procurement: (v) => ({ procurementStatus: v }), item: (v) => ({ 'lines.item': oid(v) }), department: (v) => ({ department: oid(v) }) },
-  row: (d) => ({ number: d.number, source: d.source, wo: d.workOrderNumber || null, date: d.date, required: d.requiredBy, priority: d.priority || 'NORMAL', status: d.status, procurement: d.procurementStatus || 'NOT_STARTED', value: r2(d.estimatedValue), _link: `/workflow/requisitions/${d._id}` }),
+  row: (d) => ({ number: d.number, source: d.source, wo: d.workOrderNumber || null, date: d.date, required: d.requiredBy, priority: d.priority || 'NORMAL', status: d.status, procurement: d.procurementStatus || 'NOT_STARTED', buyer: d.assignment?.toName || null, _link: `/workflow/requisitions/${d._id}` }),
 });
 
 export const rfqs = entity({

@@ -809,7 +809,6 @@ export default function StoreMaterialCheck() {
             <tr>
               <th>Item</th>
               <th className="right">Short by</th>
-              <th className="right">Est. rate</th>
               <th className="right">Requisition qty</th>
             </tr>
           </thead>
@@ -826,9 +825,6 @@ export default function StoreMaterialCheck() {
                   </td>
                   <td className="right cell-num">
                     {fmtNum(row.shortageQty)} {row.uom || ""}
-                  </td>
-                  <td className="right cell-num muted">
-                    {fmtMoney(row.estimatedRate)}
                   </td>
                   <td className="right">
                     <input

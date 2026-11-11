@@ -328,7 +328,7 @@ function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
               </div>
             )}
             <div className="space-y-0.5">
-              {section.items.map((item) => (
+              {section.items.filter((item) => !item.hidden).map((item) => (
                 <SideLink
                   key={item.to}
                   item={item}
@@ -355,7 +355,7 @@ function ModuleMenu({ module, current }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef(null);
   const button = useRef(null);
-  const items = useMemo(() => module.sections.flatMap((s) => s.items.map((i) => ({ ...i, section: s.label }))), [module]);
+  const items = useMemo(() => module.sections.flatMap((s) => s.items.filter((i) => !i.hidden).map((i) => ({ ...i, section: s.label }))), [module]);
   const location = useLocation();
   useEffect(() => { setOpen(false); }, [location.pathname]);
   useEffect(() => {
@@ -759,16 +759,21 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
     const allowed = new Set(user.permissions);
     const may = (item) =>
       !item.perm || [].concat(item.perm).some((p) => allowed.has(p));
+    /* `menu`: who sees the entry in the menu, when that is narrower than who may open the page
+       (round 65 — the Overview is by role). Not on the menu, the page still opens from its links. */
+    const listed = (item) =>
+      !item.menu || (typeof item.menu === "function" ? item.menu(allowed) : [].concat(item.menu).some((p) => allowed.has(p)));
 
     return modules
       .filter(may) // do you work at this desk at all?
       .map((m) => ({
         ...m,
         sections: m.sections
-          .map((s) => ({ ...s, items: s.items.filter(may) }))
+          .map((s) => ({ ...s, items: s.items.filter(may).map((i) => (listed(i) ? i : { ...i, hidden: true })) }))
           .filter((s) => s.items.length > 0),
       }))
-      .filter((m) => m.sections.length > 0);
+      /* A module shows when it has a screen to open — not only hidden entries kept for old links. */
+      .filter((m) => m.sections.some((s) => s.items.some((i) => !i.hidden)));
   }, [modules, user]);
 
   /* Landing on a module you cannot see — a stale bookmark, a link from an email
@@ -818,7 +823,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
   const paletteItems = useMemo(() => {
     const reachable = new Set(
       visible.flatMap((m) =>
-        m.sections.flatMap((s) => s.items.map((i) => i.to)),
+        m.sections.flatMap((s) => s.items.filter((i) => !i.hidden).map((i) => i.to)),
       ),
     );
     return flatNav().filter((i) => reachable.has(i.to));

@@ -99,6 +99,11 @@ export const MODULE_VISIBILITY = "act";
 /** Permissions meaning "this person works across desks", so they see every module. */
 export const CROSS_DESK = ["approvals.approve", "admin.read"];
 
+/* The Overview by role (round 65): management and administrators see all of it; everyone else
+   their dashboard, the approvals they can decide, and their profile. */
+const MANAGEMENT = CROSS_DESK;
+const DECIDES = (allowed) => [...allowed].some((p) => p === "admin.read" || p.endsWith(".approve"));
+
 export const MODULES = [
   {
     id: "overview",
@@ -128,12 +133,14 @@ export const MODULES = [
           { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
           /* The whole plant on one screen, for management; and every department's dashboard. */
           { to: "/dashboards/command", label: "Command Center", icon: Gauge, perm: ["admin.read", "approvals.approve"] },
-          { to: "/dashboards", label: "All dashboards", icon: ChartNoAxesColumn, end: true },
+          { to: "/dashboards", label: "All dashboards", icon: ChartNoAxesColumn, end: true, menu: MANAGEMENT },
           {
             to: "/approvals",
             label: "Approvals",
             icon: CheckSquare,
             perm: "approvals.read",
+            /* On the menu of those who decide something; a request's state shows on its own document. */
+            menu: DECIDES,
             badge: "approvals",
             tone: "warn",
           },
@@ -143,14 +150,18 @@ export const MODULES = [
             label: "SO control tower",
             icon: RadioTower,
             perm: ["sales.read", "design.read", "production.read", "costing.read", "accounts.read", "quality.read", "dispatch.read", "inventory.read", "purchase.read", "admin.read"],
+            /* Management's view across every order; each desk works its own orders on its own screens
+               (and an order's journey still opens from those screens). */
+            menu: MANAGEMENT,
           },
           {
             to: "/reports",
             label: "Reports",
             icon: ChartPie,
             perm: "reports.read",
+            menu: MANAGEMENT,
           },
-          { to: "/copilot", label: "Copilot", icon: Sparkles, perm: "ai.read" },
+          { to: "/copilot", label: "Copilot", icon: Sparkles, perm: "ai.read", menu: MANAGEMENT },
           { to: "/profile", label: "My profile", icon: CircleUserRound },
         ],
       },
@@ -161,52 +172,42 @@ export const MODULES = [
     id: "workflow",
     domains: [],
     label: "Plant flow",
-    caption: "Order to purchase, end to end",
+    caption: "Every work order, end to end",
     icon: Route,
     hue: "teal",
     home: "/workflow",
-    /* The chain belongs to no single desk — production, store and purchase each
-       own a leg of it. Visible to anyone who can act in any of the three. */
+    /* Round 65: Plant flow tracks the work order queue only. Sales orders, purchase requisitions and
+       RFQs each live on their own desk (Sales, Design, Production, Store, Purchase); listing them
+       here as well made people think there were two of each. */
     visibleWith: [
       "production.update",
       "production.create",
       "inventory.update",
-      "purchase.create",
-      "purchase.approve",
     ],
     match: (p) => p.startsWith("/workflow"),
     /* A work order's engineering, material and planning screens open its BOM, drawings and store requisitions here. */
     uses: ["/production/boms", "/production/work-orders", "/design/packages", "/inventory/purchase-requisitions"],
     sections: [
       {
-        label: "The chain",
+        label: "Track",
         items: [
           {
+            /* Where every work order stands — engineering, material, production — and, for
+               Production, the confirmed order lines still waiting for a work order. */
             to: "/workflow",
-            label: "Confirmed orders",
-            icon: Route,
-            end: true,
-            perm: ["production.read", "inventory.read", "purchase.read"],
-          },
-          {
-            to: "/workflow/work-orders",
             label: "Work order queue",
             icon: ListChecks,
             perm: ["production.read", "inventory.read"],
+            /* On the menu of those who work the work orders (Production, the store) and management.
+               Others who may read it (Sales, Purchase) still open a work order from their own screens. */
+            menu: ["production.create", "production.update", "inventory.create", "inventory.update", ...MANAGEMENT],
           },
-          {
-            /* Read-only here: the store raises PRs, purchase works them. */
-            to: "/workflow/requisitions",
-            label: "Purchase requisitions (view)",
-            icon: ClipboardCheck,
-            perm: ["purchase.read", "inventory.read", "production.read"],
-          },
-          {
-            to: "/workflow/rfqs",
-            label: "RFQs (view)",
-            icon: Scale,
-            perm: ["purchase.read", "inventory.read", "production.read"],
-          },
+          /* No menu entry: kept so the links already sent (bell, e-mail, a work order's requisitions)
+             still open. Each person is taken to their own desk (store or purchase). */
+          { to: "/workflow/requisitions", label: "Purchase requisition", icon: ClipboardCheck, hidden: true, perm: ["purchase.read", "inventory.read", "production.read"] },
+          { to: "/workflow/rfqs", label: "RFQ", icon: Scale, hidden: true, perm: ["purchase.read", "inventory.read", "production.read"] },
+          /* An order's material plan and a line's BOM upload (opened from the queue's Lines to open). */
+          { to: "/workflow/orders", label: "Order material plan", icon: Layers, hidden: true, perm: ["production.read", "inventory.read", "purchase.read"] },
         ],
       },
     ],
@@ -645,8 +646,10 @@ export const MODULES = [
         items: [
           { to: "/dashboards/production", label: "Production dashboards", icon: ChartNoAxesColumn, perm: "production.read" },
           {
+            /* Named apart from the Plant flow module (round 65): this is Production's board of its
+               work orders by stage, stuck and overdue. */
             to: "/production/flow",
-            label: "Plant flow",
+            label: "Work order board",
             icon: Workflow,
             perm: "production.read",
           },
@@ -1019,7 +1022,7 @@ export function moduleVisible(module, allowed, mode = MODULE_VISIBILITY) {
   if (CROSS_DESK.some((p) => allowed.has(p))) return true;
 
   const readable = module.sections.some((s) =>
-    s.items.some((i) => maySee(i, allowed)),
+    s.items.some((i) => !i.hidden && maySee(i, allowed)),
   );
   if (!readable) return false;
   if (mode === "read") return true;
@@ -1056,10 +1059,11 @@ export function visibleModules(permissions, mode = MODULE_VISIBILITY) {
 }
 
 /** Flat list of every navigable screen, for the command palette. */
+/* `hidden` items keep an address's permission rule and its links working without a menu entry. */
 export const flatNav = (modules = MODULES) =>
   modules.flatMap((m) =>
     m.sections.flatMap((s) =>
-      s.items.map((i) => ({ ...i, module: m.label, moduleId: m.id })),
+      s.items.filter((i) => !i.hidden).map((i) => ({ ...i, module: m.label, moduleId: m.id })),
     ),
   );
 
@@ -1100,8 +1104,10 @@ export function pickModule(pathname, { chosen, current, visible } = {}) {
 /** Which module owns a URL. Falls back to Overview so the rail is never blank. */
 export const moduleFor = (pathname, visible) =>
   /* A page two modules share (design packages: Design and Production) belongs to the first one
-     this user can see — so a planner who only reads drawings stays in Production. */
-  (visible && visible.find((m) => m.match(pathname))) ||
+     this user can see — so a planner who only reads drawings stays in Production. A page a visible
+     module works with at another address (its `uses`) opens there: a buyer following a link to
+     /workflow/requisitions/… lands in Purchase, not behind "not part of your access". */
+  (visible && (visible.find((m) => m.match(pathname)) || visible.find((m) => offers(m, pathname)))) ||
   MODULES.find((m) => m.match(pathname)) || MODULES[0];
 
 /**

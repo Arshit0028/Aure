@@ -36,10 +36,10 @@ const draftsOnly = (label) => async (doc) => {
     throw conflict(`${doc.number || label} is ${String(doc.status).toLowerCase().replace(/_/g, ' ')} — only drafts can be edited here.`);
   }
 };
+/* A requisition carries no price (round 65): a rate sent with its lines is dropped. */
 const mrValue = (payload) => {
-  if (Array.isArray(payload.lines)) {
-    payload.estimatedValue = round2(payload.lines.reduce((s, l) => s + Number(l.quantity || 0) * Number(l.estimatedRate || 0), 0));
-  }
+  if (Array.isArray(payload.lines)) for (const l of payload.lines) if (l && typeof l === 'object') delete l.estimatedRate;
+  delete payload.estimatedValue;
 };
 
 /*

@@ -155,7 +155,7 @@ const SPECS = {
           { header: "BOM needs", width: 66, align: "right" },
           { header: "Free stock", width: 66, align: "right" },
           { header: "Requested", width: 70, align: "right" },
-          { header: "Est. rate", width: 62, align: "right" },
+          { header: "Needed by", width: 70, align: "right" },
         ],
         rows: (d.lines || []).map((l, i) => [
           i + 1,
@@ -163,10 +163,11 @@ const SPECS = {
           fmtNumPlain(l.bomQty) || "—",
           fmtNumPlain(l.availableQty) || "—",
           `${fmtNumPlain(l.quantity)} ${l.uom?.code || ""}`.trim(),
-          fmtMoneyPlain(l.estimatedRate) || "—",
+          fmtDatePlain(l.requiredBy || d.requiredBy) || "—",
         ]),
       },
-      total: `Estimated value: ${fmtMoneyPlain(d.estimatedValue) || "—"}`,
+      /* A requisition is a request: no price on it (round 65) — the purchase team prices the order. */
+      total: `${(d.lines || []).length} line(s)${d.requiredBy ? ` · needed by ${fmtDatePlain(d.requiredBy)}` : ""}`,
       note: d.remarks || undefined,
     };
   },

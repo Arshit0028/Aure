@@ -8,6 +8,7 @@ import {
   PackageSearch,
   CheckCircle2,
 } from "lucide-react";
+import { PR_STATUS, PR_TONE } from "./procurementDesk.js";
 import { useResource } from "../../api/hooks.js";
 import WorkOrderTail from "../../components/WorkOrderTail.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
@@ -729,10 +730,10 @@ export default function WorkOrderEngineering() {
                         </Link>
                       </td>
                       <td>
-                        <StatusPill value={mr.status} />
+                        <StatusPill value={PR_STATUS[mr.status] || mr.status} tone={PR_TONE[mr.status]} />
                       </td>
-                      <td className="right cell-num">
-                        {fmtMoney(mr.estimatedValue)}
+                      <td className="muted">
+                        {(mr.procurementStatus || "NOT_STARTED").toLowerCase().replace(/_/g, " ")}
                       </td>
                     </tr>
                   ))}

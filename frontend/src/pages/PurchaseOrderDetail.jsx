@@ -27,6 +27,7 @@ import { PoReceiptPosition, PoInvoiceMatching } from "../components/ProcurementP
 import { PoAmendmentPanel } from "../components/purchase/PoAmendments.jsx";
 import { ServiceCompletionPanel, ServiceTermsPanel } from "../components/purchase/ServiceCompletions.jsx";
 import ItemCell from "../components/ItemCell.jsx";
+import RateVsLast, { RateLegend, trendClass } from "../components/purchase/RateVsLast.jsx";
 import "../styles/procurement.css";
 
 export default function PurchaseOrderDetail() {
@@ -219,6 +220,7 @@ export default function PurchaseOrderDetail() {
       <div className="grid po-detail-grid">
         <div className="stack">
           <Panel title="Order lines" padded={false}>
+            {po.lines?.some((l) => l.lastPurchase) && <RateLegend />}
             <div className="table-wrap">
               <table className="grid-table">
                 <thead>
@@ -233,7 +235,7 @@ export default function PurchaseOrderDetail() {
                 </thead>
                 <tbody>
                   {po.lines?.map((l) => (
-                    <tr key={l._id}>
+                    <tr key={l._id} className={trendClass(l.trend)}>
                       <td>
                         <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
                       </td>
@@ -241,7 +243,13 @@ export default function PurchaseOrderDetail() {
                       <td className="right cell-num">
                         {fmtNum(l.receivedQty || 0)}
                       </td>
-                      <td className="right cell-num">{fmtMoney(l.rate)}</td>
+                      <td className="right">
+                        <div className="pt-cell">
+                          <span className="cell-num">{fmtMoney(l.rate)}</span>
+                          {/* Against the item's last purchase before this order: dearer red, cheaper green (round 65). */}
+                          {l.trend !== undefined && <RateVsLast rate={l.rate} last={l.lastPurchase} trend={l.trend} deltaPct={l.deltaPct} compact />}
+                        </div>
+                      </td>
                       <td className="right cell-num">
                         {fmtMoney(l.taxAmount)}
                       </td>

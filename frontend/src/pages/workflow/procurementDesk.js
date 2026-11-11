@@ -44,3 +44,8 @@ export function useProcurementDesk() {
   }
   return { desk: "view", prBase: "/workflow/requisitions", rfqBase: "/workflow/rfqs", readOnly: true };
 }
+
+/* A requisition's status in plain words (round 65): it goes to the purchase desk for review, not
+   through an approval chain, so "pending approval" read as if someone else had to sign it. */
+export const PR_STATUS = { DRAFT: "Draft", PENDING_APPROVAL: "With purchase for review", APPROVED: "Accepted by purchase", REJECTED: "Rejected", CANCELLED: "Cancelled", CLOSED: "Closed", COMPLETED: "Completed", PARTIAL: "Partly ordered", RELEASED: "Released" };
+export const PR_TONE = { DRAFT: "neutral", PENDING_APPROVAL: "signal", APPROVED: "ok", REJECTED: "alert", CANCELLED: "neutral", CLOSED: "neutral", COMPLETED: "ok" };

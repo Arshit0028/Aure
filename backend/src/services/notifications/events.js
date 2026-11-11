@@ -83,7 +83,6 @@ export const EVENTS = {
       line("Raised against", d.workOrderNumber),
       line("For sales order", d.salesOrder?.number),
       line("Lines", String(d.lines?.length || 0)),
-      line("Estimated value", fmtMoneyPlain(d.estimatedValue)),
       line("Needed by", fmtDatePlain(d.requiredBy)),
       line("Priority", d.priority),
     ],
@@ -102,7 +101,6 @@ export const EVENTS = {
     facts: (d) => [
       line("Requisition", d.number),
       line("Raised against", d.workOrderNumber),
-      line("Estimated value", fmtMoneyPlain(d.estimatedValue)),
       line("Needed by", fmtDatePlain(d.requiredBy)),
       line("Note", d.assignment?.note),
     ],
@@ -117,7 +115,6 @@ export const EVENTS = {
     facts: (d) => [
       line("Requisition", d.number),
       line("Raised against", d.workOrderNumber),
-      line("Estimated value", fmtMoneyPlain(d.estimatedValue)),
       line("Needed by", fmtDatePlain(d.requiredBy)),
     ],
     action: (d) => ({
