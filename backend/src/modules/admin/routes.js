@@ -16,6 +16,39 @@ import { withoutPlantScope, forgetSolePlant } from '../../tenancy/plantScope.js'
 
 const router = Router();
 
+/*
+ * Divisions chosen on the new-user form (ids or codes), checked before the user is saved. With
+ * isolation on, a person with no division sees no division's records and cannot raise anything
+ * that has no order behind it (a general store requisition) — so they are set at creation.
+ */
+async function divisionsFromForm(payload, actor) {
+  const all = payload.accessAllDivisions === true || payload.accessAllDivisions === 'true';
+  const picked = [].concat(payload.accessDivisions || []).filter(Boolean).map(String);
+  const primary = payload.accessPrimaryDivision ? String(payload.accessPrimaryDivision) : null;
+  if (!all && !picked.length) return null;
+  const ac = await import('../../services/accessControl.js');
+  if (!ac.isAccessAdmin(actor)) throw forbidden('Only management or an administrator can give divisions. Create the user, then ask them to set it in Setup › Divisions & isolation.');
+  const divs = await ac.divisions();
+  const toCode = (v) => divs.find((d) => String(d._id) === v || d.code === v.toUpperCase())?.code;
+  const codes = picked.map(toCode);
+  if (codes.some((c) => !c)) throw badRequest('One of the divisions chosen does not exist.');
+  const prim = primary ? toCode(primary) : null;
+  if (primary && !prim) throw badRequest('The primary division does not exist.');
+  return { allDivisions: all, divisions: [...new Set(codes)], primaryDivision: prim || codes[0] || null };
+}
+async function assignNewUserDivisions(doc, req) {
+  const ac = await import('../../services/accessControl.js');
+  let want = req.newUserDivisions;
+  if (!want) {
+    /* One division only: that is the person's. Several: listed on Setup › Divisions & isolation. */
+    const active = (await ac.divisions()).filter((d) => d.active !== false);
+    if (active.length !== 1 || !ac.isAccessAdmin(req.user)) return;
+    want = { divisions: [active[0].code], primaryDivision: active[0].code, allDivisions: false };
+  }
+  await ac.assignPerson({ userId: doc._id, body: { ...want, reason: 'Set when the user was created (Setup › Users)' }, actor: req.user })
+    .catch((e) => console.warn('[users] divisions not assigned on create:', e.message));
+}
+
 router.use('/users', crudRouter({
   model: User, module: 'admin', entityType: 'User',
   searchable: ['name', 'email', 'employeeCode'],
@@ -32,6 +65,9 @@ router.use('/users', crudRouter({
     delete payload.accessPlants;
     /* Refused before the user is saved, so nobody is created half-set-up. */
     if (req.newUserPlants.allPlants || req.newUserPlants.plants.length) await checkPlantGrant(req.newUserPlants);
+    /* Divisions likewise (Setup › Divisions & isolation): chosen here, saved through assignPerson after. */
+    req.newUserDivisions = await divisionsFromForm(payload, req.user);
+    delete payload.accessDivisions; delete payload.accessAllDivisions; delete payload.accessPrimaryDivision;
   },
   /*
    * A new user gets their plants now. Without an assignment, strict plant access (production)
@@ -44,13 +80,16 @@ router.use('/users', crudRouter({
     if (want.allPlants || (want.plants || []).length) {
       /* Checked in beforeCreate, so this does not fail after the user exists. */
       await applyPlantAccess({ userId: doc._id, allPlants: want.allPlants, plants: want.plants, reason: 'Set when the user was created (Setup › Users)', actor: req.user });
+      await assignNewUserDivisions(doc, req);
       return;
     }
     const active = await withoutPlantScope(() => Plant.find({ isActive: { $ne: false } }).select('_id').limit(2).lean());
-    if (active.length !== 1) return;
-    /* Best effort: if this administrator may not hand out that plant, the person is listed on Setup › Access instead. */
-    await applyPlantAccess({ userId: doc._id, plants: [String(active[0]._id)], reason: "The company's only plant, given when the user was created", actor: req.user })
-      .catch((e) => console.warn('[users] plant not assigned on create:', e.message));
+    if (active.length === 1) {
+      /* Best effort: if this administrator may not hand out that plant, the person is listed on Setup › Access instead. */
+      await applyPlantAccess({ userId: doc._id, plants: [String(active[0]._id)], reason: "The company's only plant, given when the user was created", actor: req.user })
+        .catch((e) => console.warn('[users] plant not assigned on create:', e.message));
+    }
+    await assignNewUserDivisions(doc, req);
   },
   beforeUpdate: async (doc, body) => {
     if (body.password) {

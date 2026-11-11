@@ -227,6 +227,44 @@ export async function punchManual({ payload, actor, session }) {
   return { order, created: true };
 }
 
+/**
+ * An approved order inquiry becomes its sales order (services/orderInquiry.js convertToOrder, which
+ * holds the one-inquiry-one-order claim). Lines come from the inquiry — product, quantity, the
+ * specification, the approved costing and the BOM Design settled — checked like any punched line.
+ */
+export async function punchFromInquiry({ inquiry, payload, actor, session }) {
+  if (payload?.lines?.length) payload.lines = await pm.hydrateLines(payload.lines);
+  if (!payload.customer) throw conflict(`${inquiry.number} has no customer on the Customer Master — choose one before converting it.`);
+  if (!payload.lines?.length) throw conflict(`${inquiry.number} has no lines to order.`);
+  /* Where the goods go and whom to bill: the dialog's, else the lead's, else the customer master's. */
+  const [lead, customer] = await Promise.all([
+    inquiry.lead ? mongoose.model('Lead').findById(inquiry.lead).select('billingAddress shippingAddress').session(session || null).lean() : null,
+    mongoose.model('Customer').findById(payload.customer).select('billingAddress shippingAddress city state stateCode pincode country').session(session || null).lean(),
+  ]);
+  const chosen = qo.cleanDeliveryAddress(payload.shippingAddress);
+  const delivery = chosen ? { address: chosen } : qo.resolveDelivery({ lead, customer });
+  const billing = qo.resolveBilling({ lead, customer });
+  const order = await buildOrder({
+    source: { ...payload, owner: inquiry.owner },
+    origin: 'FROM_INQUIRY',
+    extra: {
+      inquiry: inquiry._id, inquiryNumber: inquiry.number, lead: inquiry.lead || undefined,
+      customerPoNumber: payload.customerPoNumber, customerPoDate: payload.customerPoDate,
+      ...(delivery?.address ? { shippingAddress: delivery.address } : {}),
+      ...(billing ? { billingAddress: billing } : {}),
+    },
+    payload, actor, session
+  });
+  await timeline.order({
+    lead: order.lead, customer: order.customer, action: 'PUNCHED',
+    title: `Sales order ${order.number} from order inquiry ${inquiry.number}`,
+    body: order.customerPoNumber ? `Customer PO ${order.customerPoNumber}` : 'No customer PO recorded yet',
+    entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number,
+    badge: order.status, amount: order.grandTotal, actor, session
+  });
+  return { order, created: true };
+}
+
 async function buildOrder({ source, origin, extra, payload, actor, session }) {
   const SalesOrder = SO();
   const credit = await creditPosition(source.customer || payload.customer);
@@ -591,6 +629,6 @@ export async function refreshInvoiceStatus(orderId) {
 }
 
 export default {
-  punchFromQuotation, punchFromProforma, punchManual, confirmOrder,
+  punchFromQuotation, punchFromProforma, punchManual, punchFromInquiry, confirmOrder,
   updateOrder, cancelOrder, linkInvoice, linkShipment, refreshInvoiceStatus
 };

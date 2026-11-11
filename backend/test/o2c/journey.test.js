@@ -70,7 +70,10 @@ test('shop floor from the Product Master group; managers and unassigned users se
   assert.equal(shopfloorOf(p('', 'D – LV (LT) Panel')).key, 'LT_PANEL');
   assert.equal(shopfloorOf(p('Transformer')).key, 'TRANSFORMER');
   assert.equal(shopfloorOf(p('Medical Equipment')).key, 'MEDICAL');
-  assert.equal(shopfloorOf(p('Bus Duct')).key, 'OTHER');
+  /* Seven product lines (round 63): CSS, Bus Duct and Powder Coating have floors of their own. */
+  assert.equal(shopfloorOf(p('Bus Duct')).key, 'BUS_DUCT');
+  assert.equal(shopfloorOf(p('Compact Sub-Station')).key, 'CSS');
+  assert.equal(shopfloorOf(p('', 'G – Powder Coating')).key, 'POWDER_COATING');
   assert.equal(shopfloorOf(p('Copper strip')).key, 'OTHER');
   assert.equal(shopfloorOf(null).key, 'OTHER');
   const user = (perms, shopfloors) => ({ permissionSet: new Set(perms), shopfloors });
@@ -78,6 +81,7 @@ test('shop floor from the Product Master group; managers and unassigned users se
   assert.equal(floorsFor(user(['production.update'], [])), null, 'none assigned = every floor');
   assert.equal(floorsFor(user(['production.approve'], ['HT_PANEL'])), null, 'a production manager sees every floor');
   assert.deepEqual(floorsFor(user(['production.read'], ['ROOF', 'MEDICAL'])), ['MEDICAL'], 'unknown keys are ignored');
+  assert.deepEqual(floorsFor(user(['production.read'], ['OTHER'])).sort(), ['BUS_DUCT', 'CSS', 'OTHER'], '"Other" given before keeps CSS and Bus Duct, which it covered then');
 });
 
 test('SO profit against the design baseline: only an approved round is a baseline', () => {

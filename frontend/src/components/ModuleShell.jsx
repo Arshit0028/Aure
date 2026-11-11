@@ -19,6 +19,7 @@ import {
   PanelLeftOpen,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
+import { useResource } from "../api/hooks.js";
 import { cn } from "../lib/cn.js";
 import { Button, Kbd, springLayout, springSnappy } from "./ui.jsx";
 import {
@@ -912,6 +913,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
         />
         <main id="main-content" tabIndex={-1} className="shell-main min-w-0 flex-1 outline-none">
           <NoPlantBanner />
+          <NoDivisionBanner />
           {outOfReach ? (
             <NotYours
               module={owner}
@@ -966,6 +968,26 @@ function NoPlantBanner() {
         So every list that belongs to a plant — purchase requisitions, purchase orders, goods
         receipts, bills, work orders, sales orders — shows nothing for you. Ask an administrator to
         assign your plant in Setup › Access (Plants).
+      </div>
+    </div>
+  );
+}
+
+/*
+ * Division isolation on, and this person holds no division: they see no division's records
+ * (requisitions, POs, work orders, orders …) and cannot raise anything with no order behind it —
+ * "This record has no division". Said here until an administrator assigns one.
+ */
+function NoDivisionBanner() {
+  const { data: me } = useResource("/access/me", null, { quiet: true });
+  if (!me || !me.enforced || me.all || (me.divisions || []).length) return null;
+  return (
+    <div className="banner banner--alert" role="alert" style={{ margin: "12px 16px 0" }}>
+      <strong>Your account has no division assigned</strong>
+      <div>
+        Records are kept by division{(me.available || []).length ? ` (${me.available.map((d) => d.name).join(", ")})` : ""}, so lists show
+        you nothing and a requisition raised from the store cannot be saved. Ask an administrator to
+        assign your division in Setup › Divisions &amp; isolation.
       </div>
     </div>
   );

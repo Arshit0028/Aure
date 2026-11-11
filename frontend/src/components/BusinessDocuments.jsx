@@ -51,6 +51,10 @@ const PERMS = {
     write: ["costing.create", "costing.update"],
     void: ["costing.approve", "admin.update"],
   },
+  OrderInquiry: {
+    write: ["sales.create", "sales.update"],
+    void: ["sales.approve", "design.approve", "admin.update"],
+  },
   Plant: { write: ["admin.create", "admin.update"], void: ["admin.update"] },
 };
 const EMPTY = {
@@ -58,18 +62,31 @@ const EMPTY = {
   Lead: "Nothing attached yet. Add the enquiry, specifications or drawings the customer sent.",
   CostingRequest:
     "Nothing attached yet. Add the customer's specification and drawings, or the costing working.",
+  OrderInquiry:
+    "Nothing attached yet. Sales adds the customer's enquiry and specification; Design adds the drawings and GTP for approval.",
   Plant:
     "No documents for this plant yet. Attach its GST certificate, PAN, ISO, licences and the rest — each gets a register number in this plant's own sequence and a reminder before it expires.",
 };
 const NEEDS_NUMBER = ["CUSTOMER_PO", "PO_AMENDMENT"];
 /* Technical documents the customer approves (sales orders): a badge, nothing held back. */
 const APPROVABLE = ["GTP", "DRAWING", "SPECIFICATION", "DATASHEET"];
-const APPROVAL = { REVIEWING: "Reviewing", APPROVED: "Approved", NOT_APPROVED: "Not approved" };
+/* Records whose drawings / GTP carry the customer's approval badge. */
+const APPROVAL_ENTITIES = ["SalesOrder", "OrderInquiry"];
+const APPROVAL = { REVIEWING: "Reviewing", APPROVED: "Approved", NOT_APPROVED: "Not approved", ON_HOLD: "On hold" };
+/* Where a document stands between Sales and Design (document exchange). */
+const EXCHANGE_WORD = { PENDING: "awaiting answer", ACCEPTED: "accepted", NOT_ACCEPTED: "not accepted", ON_HOLD: "on hold" };
+const SIDE = { SALES: "Sales", DESIGN: "Design" };
+export function ExchangeBadge({ exchange }) {
+  if (!exchange) return null;
+  const who = exchange.purpose === "CUSTOMER_APPROVAL" ? "Customer" : SIDE[exchange.to];
+  return <span className={`bd-tag bd-exchange bd-exchange--${String(exchange.status).toLowerCase()}`} title={`${exchange.number}: sent ${SIDE[exchange.from]} → ${SIDE[exchange.to]}${exchange.remark ? ` — ${exchange.remark}` : ""}`}>{who}: {EXCHANGE_WORD[exchange.status] || exchange.status}</span>;
+}
 const SHORT_TYPE = { GTP: "GTP", DRAWING: "Drawing", SPECIFICATION: "Specification", DATASHEET: "Datasheet" };
 /** One status per document type: not approved wins, then reviewing; approved only when every file is. */
 function approvalOf(docs) {
   if (!docs.length) return null;
   if (docs.some((d) => d.approval?.status === "NOT_APPROVED")) return "NOT_APPROVED";
+  if (docs.some((d) => d.approval?.status === "ON_HOLD")) return "ON_HOLD";
   if (docs.every((d) => d.approval?.status === "APPROVED")) return "APPROVED";
   return "REVIEWING";
 }
@@ -183,6 +200,10 @@ export default function BusinessDocuments({
   const data = state.data;
   const mayWrite = data?.allowed ? data.allowed.write : fallbackWrite;
   const mayVoid = data?.allowed ? data.allowed.void : fallbackVoid;
+  /* Design may file its own kinds (drawings, GTP, …) here without Sales' write: the server says which. */
+  const mayUpload = data?.allowed ? (data.allowed.upload ?? data.allowed.write) : fallbackWrite;
+  const designOnly = !mayWrite && mayUpload;
+  const designKinds = data?.allowed?.designTypes || [];
   const [expiryView, setExpiryView] = useState("ALL");
   const docTypes = data?.docTypes || [];
   const maxMb = data?.limits?.maxMb || 25;
@@ -316,7 +337,7 @@ export default function BusinessDocuments({
           title: form.title.trim(),
           notes: form.notes.trim(),
           supersedes: form.supersedes?._id,
-          ...(entityType === "SalesOrder" && APPROVABLE.includes(form.docType) ? { approvalStatus: form.approvalStatus } : {}),
+          ...(APPROVAL_ENTITIES.includes(entityType) && mayWrite && APPROVABLE.includes(form.docType) ? { approvalStatus: form.approvalStatus } : {}),
           ...extra,
         },
         { onProgress: setProgress },
@@ -362,6 +383,10 @@ export default function BusinessDocuments({
   /* -------------------------------------------------- void, edit, files */
 
   const saveApproval = async () => {
+    if (approving.status === "ON_HOLD" && approving.remark.trim().length < 5) {
+      setError("Say why it is on hold (at least 5 characters).");
+      return;
+    }
     if (approving.status === "NOT_APPROVED" && approving.remark.trim().length < 5) {
       setError("Say what the customer did not approve (at least 5 characters).");
       return;
@@ -457,6 +482,7 @@ export default function BusinessDocuments({
             <span className="bd-tag bd-tag--muted">Version {d.version}</span>
           )}
           {d.approvable && d.status === "ACTIVE" && <ApprovalBadge status={d.approval?.status || "REVIEWING"} />}
+          {d.status === "ACTIVE" && d.exchange && d.exchange.purpose !== "CUSTOMER_APPROVAL" && <ExchangeBadge exchange={d.exchange} />}
           {d.status !== "ACTIVE" && (
             <span className="bd-tag bd-tag--muted">
               {d.status === "VOIDED" ? "Voided" : "Replaced"}
@@ -514,7 +540,7 @@ export default function BusinessDocuments({
               ))}
             </fieldset>
             <label className="bd-field">
-              <span>{approving.status === "NOT_APPROVED" ? "What the customer did not approve" : "Remark (optional)"}</span>
+              <span>{approving.status === "NOT_APPROVED" ? "What the customer did not approve" : approving.status === "ON_HOLD" ? "Why it is on hold" : "Remark (optional)"}</span>
               <textarea rows={2} maxLength={500} value={approving.remark} onChange={(e) => setApproving({ ...approving, remark: e.target.value })}
                 placeholder={approving.status === "APPROVED" ? "e.g. Approved by customer letter dated …" : approving.status === "NOT_APPROVED" ? "e.g. Tap changer position to be revised" : "e.g. Sent for approval on …"} />
             </label>
@@ -657,6 +683,17 @@ export default function BusinessDocuments({
         >
           <Download size={14} />
         </button>
+        {d.status === "ACTIVE" && designOnly && designKinds.includes(d.docType) && (
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            title="Upload a revised version"
+            aria-label={`Upload a revised version of ${d.title}`}
+            onClick={() => openForm(null, d)}
+          >
+            <RefreshCw size={14} />
+          </button>
+        )}
         {d.status === "ACTIVE" && mayWrite && (
           <>
             <button
@@ -721,7 +758,7 @@ export default function BusinessDocuments({
         <h2 id={`bd-${entityId}-h`}>
           <Paperclip size={16} aria-hidden="true" /> {heading}
         </h2>
-        {mayWrite && !form && (
+        {mayUpload && !form && (
           <button
             type="button"
             className="btn btn--primary btn--sm"
@@ -825,7 +862,7 @@ export default function BusinessDocuments({
                   <option value="" disabled>
                     Choose…
                   </option>
-                  {docTypes.map((t) => (
+                  {(designOnly ? docTypes.filter((t) => designKinds.includes(t.key)) : docTypes).map((t) => (
                     <option key={t.key} value={t.key}>
                       {t.label}
                     </option>
@@ -870,7 +907,7 @@ export default function BusinessDocuments({
                   onChange={setField("validUntil")}
                 />
               </label>
-              {entityType === "SalesOrder" && APPROVABLE.includes(form.docType) && (
+              {APPROVAL_ENTITIES.includes(entityType) && mayWrite && APPROVABLE.includes(form.docType) && (
                 <label className="bd-field">
                   <span>Customer approval</span>
                   <select value={form.approvalStatus} onChange={setField("approvalStatus")}>

@@ -16,6 +16,13 @@ test('levels: a rule restricts; no rule = all; widest role wins; admin and manag
   assert.equal(effectiveLevel({ roleCodes: ['SALES_EXECUTIVE'], permissions: new Set(['admin.update']), rules, module: 'sales' }), 'ALL');
 });
 
+test('ownership is a rule inside a department: someone with no permission in the module is not narrowed', () => {
+  const design = new Set(['design.read', 'design.update', 'design.approve']);
+  assert.equal(effectiveLevel({ roleCodes: ['DESIGN_APPROVER'], permissions: design, rules, module: 'sales', defaultLevel: 'OWN' }), 'ALL', 'the Design Head reads orders handed to Design');
+  assert.equal(effectiveLevel({ roleCodes: ['SALES_EXECUTIVE'], permissions: new Set(['sales.read', 'sales.create']), rules, module: 'sales' }), 'OWN', 'a salesperson still sees their own');
+  assert.equal(effectiveLevel({ roleCodes: ['NEWROLE'], permissions: new Set(['sales.read']), rules, module: 'sales', defaultLevel: 'OWN' }), 'OWN', 'a sales role with no rule is still deny-by-default');
+});
+
 test('the filter: own (or authored, before owners were set), shared with me, and approvals I can act on', () => {
   const c = conditionFor({ level: 'OWN', userId: U1, canApprove: true });
   assert.equal(c.$or.length, 4);

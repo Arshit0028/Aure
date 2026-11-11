@@ -348,7 +348,7 @@ const BANK = ['bankAccountNumber', 'bankIfsc', 'bankName'];
 const blank = (v) => v === undefined || v === null || S(v) === '';
 
 /** The next free codes in the series the file (else the ERP) uses: V001345, V001346 … */
-function codeSeries(fileCodes, dbCodes) {
+export function codeSeries(fileCodes, dbCodes) {
   const parse = (c) => { const m = S(c).match(/^([A-Z]+-?)(\d+)$/); return m ? { p: m[1], n: Number(m[2]), w: m[2].length } : null; };
   const tally = (list) => list.map(parse).filter(Boolean).reduce((a, x) => ({ ...a, [x.p]: (a[x.p] || 0) + 1 }), {});
   const pick = (t) => Object.entries(t).sort((a, b) => b[1] - a[1])[0]?.[0];

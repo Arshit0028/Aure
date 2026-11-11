@@ -66,7 +66,11 @@ export async function releaseBlockers(wo, { plan = true } = {}) {
   if (!lc?.enforced) return [];
   const so = lc.soNumber || 'the order';
   const out = [];
-  if (policy.managementApprovalBeforeRelease) {
+  /* Management forwarded the order straight to Production (Design unavailable, reason on the order):
+     its decision stands for the costing approval and the freeze. Planning still applies. */
+  if (lc.directForward?.at) {
+    if (!lc.productionHandover?.at) out.push(`${so} is not with Production yet — it goes there when it is confirmed.`);
+  } else if (policy.managementApprovalBeforeRelease) {
     if (lc.costing?.status !== 'APPROVED') out.push(`Management has not approved ${so}'s costing and margin yet (O2C-304).`);
     else if (!lc.freeze?.at) out.push(`${so}'s drawings and BOM are not frozen yet (O2C-308).`);
     else if (!wo.engineeringFrozen?.at) out.push(`${wo.number} was not part of ${so}'s approved and frozen engineering — reopen engineering and cost it.`);

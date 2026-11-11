@@ -40,10 +40,13 @@ export async function ensureLifecycle(orderOrId, { session, newOrder = false } =
   if (existing) return existing;
   /* Confirmed just now (newOrder) or not yet: the workflow applies. Confirmed before go-live: tracked only. */
   const enforced = newOrder || !so.confirmedAt;
+  /* The customer's approval of drawings before the freeze applies to orders enrolled from now on. */
+  const customerApprovalRequired = enforced && (await getPolicy()).customerApprovalBeforeFreeze !== false;
   try {
     const [doc] = await OrderLifecycle.create([{
       salesOrder: so._id, soNumber: so.number, customer: so.customer?._id || so.customer,
       enforced, enrolment: enforced ? 'NEW_ORDER' : 'CONFIRMED_BEFORE_GO_LIVE',
+      designWork: { customerApprovalRequired },
       history: [{ code: 'O2C-000', event: enforced ? 'Order follows the order-to-cash workflow' : 'Order was confirmed before the workflow went live — tracked, not gated', at: new Date() }],
     }], session ? { session } : {});
     return doc;
@@ -270,16 +273,42 @@ export async function onOrderConfirmed({ order, actor }) {
   const lc = await ensureLifecycle(order, { newOrder: true });
   pushHistory(lc, 'SALES_ORDER', `${order.number} confirmed`, actor);
   let docs = [];
-  if (policy.designHandoverOnConfirm && !lc.designHandover?.at) {
+  /* Management forwarded the order (or its inquiry) straight to Production: it goes there now. */
+  if (lc.directForward?.at && !lc.productionHandover?.at) {
+    Object.assign(lc.productionHandover, { note: `Forwarded directly by management (Design unavailable): ${lc.directForward.reason}`, by: lc.directForward.by, byName: lc.directForward.byName, at: new Date() });
+    pushHistory(lc, 'PRODUCTION_HANDOVER', 'Confirmed — handed to Production as management directed', actor, lc.directForward.reason);
+    await lc.save();
+    await tell('production.update', { order, title: `${order.number} forwarded to Production by management`, body: `${lc.directForward.reason}. Plan its work orders (O2C-401).`, severity: 'WARNING' });
+    return lc;
+  }
+  /* Converted from an order inquiry: Design already has it (same engineer, the customer's approval kept). */
+  const fromInquiry = Boolean(lc.designWork?.fromInquiry?.inquiry);
+  const handedNow = policy.designHandoverOnConfirm && !lc.designHandover?.at;
+  if (handedNow) {
     docs = await snapshotDocuments(order._id);
     Object.assign(lc.designHandover, { note: 'Handed over on confirmation', by: actor?._id, byName: nameOf(actor), at: new Date(), documents: docs });
     pushHistory(lc, 'DESIGN_HANDOVER', `Handed over to Design for technical review — with ${documentsLine(docs)}`, actor);
+    if (fromInquiry && lc.designWork?.engineer) {
+      Object.assign(lc.designHandover, { acknowledgedBy: lc.designWork.engineer, acknowledgedByName: lc.designWork.engineerName, acknowledgedAt: new Date(), acknowledgeNote: `Designed on inquiry ${lc.designWork.fromInquiry.number} — same engineer` });
+    }
   }
   await lc.save();
+  if (handedNow) await sendHandoverDocuments(order, actor, 'Handed over on confirmation');
   if (lc.designHandover?.at) {
-    await tell('design.update', { order, title: `${order.number} handed over to Design`, body: `Technical review of the PO and specifications is due (O2C-201). On the order: ${documentsLine(docs)}. ${order.customerPoNumber ? `Customer PO ${order.customerPoNumber}.` : ''}` });
+    const engineer = fromInquiry ? lc.designWork?.engineer : null;
+    if (engineer) {
+      await tell(null, { order, extra: [engineer], title: `${order.number} confirmed — from inquiry ${lc.designWork.fromInquiry.number}`, body: `The order you designed on ${lc.designWork.fromInquiry.number} is confirmed. Review the customer's PO against the approved design (O2C-201), then the BOM and costing.${order.customerPoNumber ? ` Customer PO ${order.customerPoNumber}.` : ''}` });
+    } else {
+      await tell('design.update', { order, title: `${order.number} handed over to Design`, body: `Technical review of the PO and specifications is due (O2C-201). On the order: ${documentsLine(docs)}. ${order.customerPoNumber ? `Customer PO ${order.customerPoNumber}.` : ''}` });
+    }
   }
   return lc;
+}
+
+/** The handover's documents go to Design on the document exchange, for Design to accept (never fails the handover). */
+async function sendHandoverDocuments(order, actor, note) {
+  const { sendOnFile } = await import('../documentExchange.js');
+  await sendOnFile({ entityType: 'SalesOrder', entityId: order._id, from: 'SALES', docTypes: HANDOVER_DOC_TYPES, purpose: 'INPUTS', note, actor });
 }
 
 export async function handOverToDesign({ soId, note, actor }) {
@@ -293,6 +322,7 @@ export async function handOverToDesign({ soId, note, actor }) {
     pushHistory(lc, 'DESIGN_HANDOVER', `Handed over to Design for technical review — with ${documentsLine(docs)}`, actor, note);
     await lc.save();
     await recordAudit({ action: 'UPDATE', module: 'sales', entityType: 'SalesOrder', entityId: so._id, entityNumber: so.number, actor, message: `Handed over to Design with ${documentsLine(docs)}` });
+    await sendHandoverDocuments(so, actor, note);
     await tell('design.update', { order: so, title: `${so.number} handed over to Design`, body: `Technical review of the PO and specifications is due (O2C-201). On the order: ${documentsLine(docs)}.` });
     return lc;
   });
@@ -352,6 +382,10 @@ export async function freezeEngineering({ soId, note, actor }) {
     if (lc.freeze?.at) throw conflict(`${so.number}'s drawings and BOM were frozen on ${lc.freeze.at.toISOString().slice(0, 10)}.`);
     const round = (lc.costing?.rounds || []).at(-1);
     if (lc.costing?.status !== 'APPROVED' || round?.status !== 'APPROVED') throw conflict(`Management has not approved ${so.number}'s costing and margin yet (O2C-304) — drawings and BOM are frozen after approval.`);
+    /* What is frozen is what the customer approved (orders enrolled with the requirement, designWork.js). */
+    const { freezeBlocker } = await import('../designWork.js');
+    const notApproved = await freezeBlocker(lc, so);
+    if (notApproved) throw Object.assign(conflict(`${notApproved.message} The drawings are frozen once the customer has approved them.`), { code: 'CUSTOMER_APPROVAL_PENDING' });
     /* The engineering frozen must be the engineering that was costed and approved. */
     const costed = new Map(round.lines.flatMap((l) => l.workOrders.map((w) => [S(w.workOrder), w])));
     const wos = await M('WorkOrder').find({ salesOrder: so._id, status: LIVE_WO }).select('number bom bomVersion designRevision designRevisionNo engineeringFrozen').lean();

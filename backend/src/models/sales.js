@@ -54,7 +54,12 @@ const salesLine = new Schema({
   costingVersion: Number,
   /* On a sales order: the quotation line it was ordered from, so a quotation can be ordered
      in parts and its balance worked out (services/quotationOrders.js). */
-  quotationLine: { type: Schema.Types.ObjectId }
+  quotationLine: { type: Schema.Types.ObjectId },
+  /* On an order converted from an order inquiry: the inquiry line, and the BOM Design settled for
+     it there — a work order opened on the line takes that BOM while it is still approved. */
+  inquiryLine: { type: Schema.Types.ObjectId },
+  bom: { type: Schema.Types.ObjectId, ref: 'Bom' },
+  bomVersion: Number
 }, { _id: true });
 
 const totals = {

@@ -23,8 +23,8 @@ import mongoose from 'mongoose';
  */
 
 export const OWNED = {
-  Lead: 'sales', FollowUp: 'sales', Quotation: 'sales', ProformaInvoice: 'sales', SalesOrder: 'sales',
-  MaterialRequest: 'purchase', Rfq: 'purchase', SupplierQuotation: 'purchase', PurchaseOrder: 'purchase',
+  Lead: 'sales', FollowUp: 'sales', Quotation: 'sales', ProformaInvoice: 'sales', SalesOrder: 'sales', OrderInquiry: 'sales',
+  MaterialRequest: 'purchase', Rfq: 'purchase', SupplierQuotation: 'purchase', PurchaseOrder: 'purchase', PurchaseComparison: 'purchase',
   CostingRequest: 'costing',
 };
 /** For backfills: where an older record keeps its author when it has no owner yet. */
@@ -43,7 +43,10 @@ export const LEVELS = ['OWN', 'TEAM', 'ALL'];
  * person who signs them off). Everything else keeps the rule above.
  */
 export const APPROVER_SEES_ALL = {
-  MaterialRequest: 'purchase.approve', Rfq: 'purchase.approve', SupplierQuotation: 'purchase.approve', PurchaseOrder: 'purchase.approve',
+  MaterialRequest: 'purchase.approve', Rfq: 'purchase.approve', SupplierQuotation: 'purchase.approve', PurchaseOrder: 'purchase.approve', PurchaseComparison: 'purchase.approve',
+  /* The costing approver (the Design Head: design.approve brings costing.approve) approves and sends
+     the engineers' costings — under OWN they saw only their own, so nothing reached them to approve. */
+  CostingRequest: 'costing.approve',
 };
 const approverSeesAll = (name) => {
   const key = APPROVER_SEES_ALL[name];
@@ -63,6 +66,15 @@ export function bindStore(fn) { getStore = fn; }
 export function effectiveLevel({ roleCodes = [], permissions = new Set(), rules = [], module, defaultLevel = 'ALL' }) {
   if (permissions.has?.('admin.update') || roleCodes.some((r) => ALWAYS_ALL().includes(r))) return 'ALL';
   if (!roleCodes.length) return 'OWN';
+  /*
+   * Ownership is a rule inside a department (a salesperson sees their own leads and orders). Someone
+   * with no permission in the module at all reads its records as another department — the Design
+   * Head opening the orders handed to Design — through that department's own permission. Narrowing
+   * them to "records they own" left the design approver an empty desk; plant and division isolation
+   * still apply to them.
+   */
+  const inModule = ['read', 'create', 'update', 'approve', 'delete'].some((a) => permissions.has?.(`${module}.${a}`)) || permissions.has?.(`${module}.*`);
+  if (permissions.size && !inModule) return 'ALL';
   let best = -1;
   for (const code of roleCodes) {
     const rule = rules.find((x) => x.role === code && x.module === module);

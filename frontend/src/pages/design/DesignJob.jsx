@@ -8,7 +8,11 @@ import { PageHeader, Panel, Skeleton, StatusPill, fmtDate, fmtDateTime, fmtMoney
 import { ChecklistDialog, TextDialog, useRunner, words } from "../o2c/common.jsx";
 import { Facts } from "../o2c/journey.jsx";
 import OrderDocuments from "../o2c/OrderDocuments.jsx";
+import BusinessDocuments from "../../components/BusinessDocuments.jsx";
+import DocumentExchange from "../../components/DocumentExchange.jsx";
 import { RaiseClarificationDialog, CloseClarificationDialog, CostingDialog, DecisionDialog, roundLabel } from "../o2c/dialogs.jsx";
+import { DesignWorkPanel } from "./designWork.jsx";
+import "../../styles/inquiry.css";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 
@@ -69,6 +73,9 @@ export default function DesignJob() {
   const step = d.step === "NEW" ? "RECEIVED" : d.step;
   const mayDesign = can("design.update") && !closed;
   const tr = lc.technicalReview || {};
+  const work = d.work || {};
+  const wcan = work.can || {};
+  const approvedDocs = (work.approval?.documents || []).filter((x) => x.status === "APPROVED" && ["DRAWING", "GTP"].includes(x.docType));
 
   return (
     <>
@@ -80,6 +87,7 @@ export default function DesignJob() {
       <ol className="twr-flow" aria-label="Design steps">
         {FLOW.map(([k, label]) => <li key={k} className={`is-${flow[k]}${k === step ? " is-current" : ""}`} aria-current={k === step ? "step" : undefined}>{flow[k] === "DONE" ? "✓ " : ""}{label}</li>)}
       </ol>
+      {work.directForward && <div className="o2c-note" role="note"><b>Forwarded straight to Production by {work.directForward.byName}</b> ({fmtDate(work.directForward.at)}): {work.directForward.reason}</div>}
       {d.attention.length > 0 && <div className="o2c-note" role="note"><b>Needs attention:</b> {d.attention.map((a) => `${a.name}${a.summary ? ` (${a.summary})` : ""}`).join(" · ")}</div>}
 
       <div className="twr-grid">
@@ -96,7 +104,13 @@ export default function DesignJob() {
           )}
         </Panel>
 
+        <DesignWorkPanel kind="order" id={id} work={work} approval={work.approval} can={wcan} busy={busy} run={run}
+          urls={{ assign: `${base}/assign`, start: `${base}/start`, send: `${base}/send-for-approval`, decide: `/sales/order-flow/${id}/customer-decision`, waive: `${base}/waive` }}
+          extra={wcan.directForward && !closed && !lc.productionHandover?.at && order.status !== "DRAFT" ? <button className="btn btn--ghost" disabled={busy} onClick={() => setDlg({ k: "note", url: `${base}/direct-forward`, title: "Forward straight to Production", label: "Why Design is skipped", min: 10, field: "reason", danger: true, notify: "Forwarded to Production", intro: "For when Design is not available. The order goes to Production now with the documents on file; the costing approval and the freeze are taken as management's decision. Planning and each work order's own BOM and drawing checks still apply. Kept on the order, in its history and the audit log." })}>Forward to Production…</button> : null} />
+
         <OrderDocuments docs={d.documents} orderId={can("sales.read") ? order._id : null} handedOver={lc.designHandover} title="Customer PO, GTP, drawings and specifications" />
+        {can("design.update") && <BusinessDocuments entityType="SalesOrder" entityId={id} title="Design documents for the customer (drawings, GTP, datasheets)" onChanged={reload} />}
+        <DocumentExchange entityType="SalesOrder" entityId={id} side="DESIGN" />
 
         {/* 2. Technical review */}
         <Panel title="2 · Technical review of the PO and specification">
@@ -139,7 +153,12 @@ export default function DesignJob() {
                   <td data-label="BOM no. / version">{w.bom ? <>{w.bom.number}<div className="twr-small">v{w.bom.version} · <span className="twr-muted">{words(w.bom.status)}</span></div></> : <span className="twr-muted">Not attached</span>}</td>
                   <td data-label="Design no. / revision">{w.designNo || "—"}{w.revision ? <div className="twr-small">{w.revision.revisionNo} · <span className="twr-muted">{words(w.revision.status)}</span></div> : null}</td>
                   <td data-label="Drawings">{w.drawings.length ? <div className="twr-links">{w.drawings.map((f, i) => (f.url ? <a key={i} href={f.url} target="_blank" rel="noreferrer">{f.name}</a> : <span key={i}>{f.name}</span>))}</div> : <span className="twr-muted">None</span>}</td>
-                  <td data-label="">{(can("design.read") || can("production.read")) && <Link className="btn btn--sm" to={`/workflow/work-orders/${w.workOrder._id}`}>BOM &amp; drawing <ExternalLink size={12} aria-hidden="true" /></Link>}</td>
+                  <td data-label="">
+                    <div className="dw-release">
+                      {(can("design.read") || can("production.read")) && <Link className="btn btn--sm" to={`/workflow/work-orders/${w.workOrder._id}`}>BOM &amp; drawing <ExternalLink size={12} aria-hidden="true" /></Link>}
+                      {mayDesign && wcan.work && !frozen && approvedDocs.length > 0 && <button className="btn btn--sm" disabled={busy} title={`Raises ${w.workOrder.number}'s drawing revision from ${approvedDocs.length} customer-approved document(s) — no second upload; it is approved as usual`} onClick={() => run(() => post(`${base}/work-orders/${w.workOrder._id}/drawings-from-documents`, {}, { notify: "Customer-approved drawings sent for the work order's drawing approval" }))}>Use customer-approved drawings</button>}
+                    </div>
+                  </td>
                 </tr>
               ))}</tbody>
             </table>

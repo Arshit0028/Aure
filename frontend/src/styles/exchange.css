@@ -1,0 +1,67 @@
+/* Document exchange (Sales ⇄ Design) and comparison sheets (round 64). Theme tokens only — light and dark follow index.css. */
+
+.dx-filter { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 10px; }
+.dx-filter__tab { border: 1px solid var(--line); background: var(--surface); color: var(--text-2); border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 12.5px; cursor: pointer; }
+.dx-filter__tab.is-on { border-color: var(--accent); color: var(--text-1); background: var(--surface-2); }
+.dx-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.dx-t { border: 1px solid var(--line); border-left: 3px solid var(--line-strong, var(--line)); border-radius: 10px; padding: 10px 12px; background: var(--surface); }
+.dx-t--sales { border-left-color: var(--color-cyan-600, #0891b2); }
+.dx-t--design { border-left-color: var(--color-iris-500, #6366f1); }
+.dx-t__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.dx-t__num { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 12.5px; }
+.dx-t__act { margin-left: auto; }
+.dx-t__note { margin: 6px 0 0; font-size: 12.5px; color: var(--text-2); }
+.dx-dir { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
+.dx-items { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.dx-items li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.dx-items__doc { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.dx-items__remark { flex-basis: 100%; font-size: 12.5px; color: var(--text-2); padding-left: 19px; }
+.dx-hist { flex-basis: 100%; padding-left: 19px; font-size: 12px; color: var(--text-2); }
+.dx-hist summary { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; list-style: none; }
+.dx-hist summary::-webkit-details-marker { display: none; }
+.dx-hist summary::before { content: '▸'; font-size: 10px; transition: transform .15s ease; }
+.dx-hist[open] summary::before { transform: rotate(90deg); }
+.dx-hist summary svg { display: inline-block; }
+.dx-hist ul { margin: 4px 0 0; padding-left: 16px; display: grid; gap: 2px; }
+.dx-pick { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; max-height: 320px; overflow: auto; }
+.dx-pick label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.dx-pick__name { font-weight: 600; }
+.dx-review { display: grid; gap: 10px; }
+.dx-review__row { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.dx-review__doc { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.dx-choice { display: flex; flex-wrap: wrap; gap: 6px; }
+.dx-choice__opt { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 13px; background: var(--surface); }
+.dx-choice__opt input { margin: 0; }
+.dx-choice__opt.is-on.dx-choice__opt--accepted { border-color: var(--color-emer-600, #059669); }
+.dx-choice__opt.is-on.dx-choice__opt--not_accepted { border-color: var(--color-rose-600, #e11d48); }
+.dx-choice__opt.is-on.dx-choice__opt--on_hold { border-color: var(--color-cyan-600, #0891b2); }
+
+/* Sales order: the read-only way to Production */
+.ds-stages { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 4px; }
+.ds-stages li { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: baseline; font-size: 13px; padding: 4px 0; border-bottom: 1px dashed var(--line); }
+.ds-stages li .ds-dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line-strong, var(--line)); margin-top: 3px; }
+.ds-stages li.is-done .ds-dot { background: var(--color-emer-600, #059669); border-color: var(--color-emer-600, #059669); }
+.ds-stages li.is-attention .ds-dot { background: var(--color-amber-500, #f59e0b); border-color: var(--color-amber-500, #f59e0b); }
+.ds-stages li .ds-when { color: var(--text-2); font-size: 12px; text-align: right; }
+
+/* Inbox */
+.dx-inbox-row { display: grid; gap: 4px; }
+.dx-search { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; min-width: 0; }
+.dx-search .input { min-width: 0; width: 220px; max-width: 100%; }
+.dx-counts { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 2px; }
+@media (max-width: 640px) { .dx-search { margin-left: 0; flex-basis: 100%; } .dx-search .input { width: 100%; } }
+
+/* Design workspace modules */
+.dh-modules { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.dh-mod { display: grid; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); transition: border-color .15s ease, box-shadow .15s ease; }
+.dh-mod:hover, .dh-mod:focus-within { border-color: var(--accent); box-shadow: 0 1px 6px rgba(15, 23, 42, .06); }
+.dh-mod.is-alert { border-left: 3px solid var(--color-amber-500, #f59e0b); }
+.dh-mod__main { display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: "icon title n" "body body body"; gap: 6px 10px; align-items: center; padding: 12px 14px; color: inherit; text-decoration: none; }
+.dh-mod__main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 12px; }
+.dh-mod__icon { grid-area: icon; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--surface-2); color: var(--text-1); }
+.dh-mod__title { grid-area: title; font-weight: 650; font-size: 14.5px; color: var(--text-1); }
+.dh-mod__n { grid-area: n; font-size: 12px; color: var(--text-2); white-space: nowrap; }
+.dh-mod__n b { font-size: 16px; color: var(--text-1); font-variant-numeric: tabular-nums; }
+.dh-mod__body { grid-area: body; font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
+.dh-mod__more { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 0 14px 12px; font-size: 12.5px; }
+.dh-mod__more a { display: inline-flex; align-items: center; gap: 3px; }

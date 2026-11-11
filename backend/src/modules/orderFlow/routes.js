@@ -13,6 +13,8 @@ import { tracker } from '../../services/o2c/tracker.js';
 import { controlTower } from '../../services/o2c/journey.js';
 import { designQueue, designStepOf, productionInbox } from '../../services/o2c/queues.js';
 import { SHOPFLOORS } from '../../services/shopfloors.js';
+import dw from '../../services/designWork.js';
+import { installOrderInquiry } from '../orderInquiry/routes.js';
 import { badRequest, notFound } from '../../utils/errors.js';
 
 /**
@@ -72,6 +74,12 @@ export const salesFlow = Router();
   r.post('/:id/clarifications/:cid/response', sales, json, thenTracker((req) => life.recordClarificationResponse({ soId: id(req), clarificationId: req.params.cid, response: req.body?.response, documentId: req.body?.documentId, actor: req.user })));
   r.post('/:id/clarifications/:cid/close', salesOrDesign, json, thenTracker((req) => life.closeClarification({ soId: id(req), clarificationId: req.params.cid, note: req.body?.note, withdraw: req.body?.withdraw === true, actor: req.user, can: can(req) })));
   r.post('/:id/design-handover', sales, json, thenTracker((req) => life.handOverToDesign({ soId: id(req), note: req.body?.note, actor: req.user })));
+  /* The customer's decision on the drawings / GTP Design sent through Sales (designWork.js). */
+  r.get('/:id/design-work', read, run(async (req, res) => send(res, await dw.orderDesignWork(id(req), req.user))));
+  r.post('/:id/customer-decision', sales, json, run(async (req, res) => {
+    await dw.customerDecision({ kind: 'order', id: id(req), decision: req.body?.decision, comments: req.body?.comments, documentId: req.body?.documentId, actor: req.user });
+    send(res, await dw.orderDesignWork(id(req), req.user));
+  }));
   r.post('/:id/amend', sales, json, run(async (req, res) => {
     if (!req.body || typeof req.body.changes !== 'object') throw badRequest('Send the changes to make: { changes: { lines:[{lineId, quantity, rate, discountPercent}], deliveryDate, paymentTerms, … }, reason }.');
     await amendOrder({ soId: id(req), changes: req.body.changes, reason: req.body.reason, customerReference: req.body.customerReference, actor: req.user });
@@ -97,10 +105,11 @@ export const designFlow = Router();
   const designOrSales = guard('sales.update', 'design.update', { label: 'Order clarification' });
   r.use(authenticate);
   r.get('/', read, run(async (req, res) => {
-    const out = await designQueue({ tab: req.query.tab || undefined, search: req.query.search, limit: req.query.limit, see: seeOf(req) });
-    send(res, out.rows, { counts: out.counts, tabs: out.tabs, count: out.rows.length });
+    const out = await designQueue({ tab: req.query.tab || undefined, search: req.query.search, limit: req.query.limit, see: seeOf(req), user: req.user, engineer: req.query.engineer || undefined });
+    send(res, out.rows, { counts: out.counts, tabs: out.tabs, scope: out.scope, count: out.rows.length });
   }));
   r.get('/:id', read, run(async (req, res) => {
+    await dw.assertCanSee({ kind: 'order', id: id(req), actor: req.user });
     const t = await tracker(id(req));
     const tower = await controlTower(id(req), { see: seeOf(req) });
     send(res, {
@@ -108,18 +117,34 @@ export const designFlow = Router();
       step: designStepOf(t, t.lifecycle), current: t.current, attention: t.attention,
       stages: t.stages.filter((s) => { const n = Number(s.code.slice(4)); return n >= 110 && n <= 309; }),
       technicalChecklist: TECHNICAL_CHECKLIST, sees: tower.sees,
+      work: await dw.orderDesignWork(id(req), req.user),
     });
   }));
-  r.post('/:id/acknowledge', design, json, thenTracker((req) => life.acknowledgeDesignHandover({ soId: id(req), note: req.body?.note, actor: req.user })));
-  r.post('/:id/technical-review', design, json, thenTracker((req) => life.technicalReview({ soId: id(req), checklist: req.body?.checklist, remarks: req.body?.remarks, actor: req.user })));
+  const head = guard('design.approve', 'approvals.approve', 'admin.update', { label: 'Design Head' });
+  const managementOnly = guard('approvals.approve', 'admin.update', { label: 'Forward an order to Production' });
+  const workThen = (fn) => run(async (req, res) => { await fn(req); send(res, await dw.orderDesignWork(id(req), req.user)); });
+  r.post('/:id/assign', head, json, workThen((req) => dw.assign({ kind: 'order', id: id(req), engineerId: req.body?.engineer, dueDate: req.body?.dueDate, note: req.body?.note, actor: req.user })));
+  r.post('/:id/start', design, json, workThen((req) => dw.start({ kind: 'order', id: id(req), actor: req.user })));
+  r.post('/:id/send-for-approval', design, json, workThen((req) => dw.sendForApproval({ kind: 'order', id: id(req), documentIds: req.body?.documentIds, note: req.body?.note, actor: req.user })));
+  r.post('/:id/waive', head, json, workThen((req) => dw.waiveApproval({ kind: 'order', id: id(req), reason: req.body?.reason, actor: req.user })));
+  r.post('/:id/work-orders/:woId/drawings-from-documents', design, json, run(async (req, res) => send(res, await dw.drawingsToWorkOrder({ soId: id(req), workOrderId: req.params.woId, documentIds: req.body?.documentIds, actor: req.user }))));
+  r.post('/:id/direct-forward', managementOnly, json, thenTracker((req) => dw.directForwardOrder({ soId: id(req), reason: req.body?.reason, actor: req.user })));
+  /* Once the Design Head has assigned an order, another engineer does not work it (designWork.js). */
+  const assignedOnly = (req, res, next) => (async () => {
+    const { OrderLifecycle } = await import('../../models/orderLifecycle.js');
+    const lc = await OrderLifecycle.findOne({ salesOrder: id(req) }).select('designWork.engineer designWork.engineerName').lean();
+    if (req.user?.permissionSet?.has?.('design.update')) dw.assertCanWork(lc?.designWork, req.user);
+  })().then(() => next(), next);
+  r.post('/:id/acknowledge', design, assignedOnly, json, thenTracker((req) => life.acknowledgeDesignHandover({ soId: id(req), note: req.body?.note, actor: req.user })));
+  r.post('/:id/technical-review', design, assignedOnly, json, thenTracker((req) => life.technicalReview({ soId: id(req), checklist: req.body?.checklist, remarks: req.body?.remarks, actor: req.user })));
   r.post('/:id/clarifications', designOrSales, json, thenTracker((req) => life.raiseClarification({ soId: id(req), type: 'TECHNICAL', subject: req.body?.subject, question: req.body?.question, actor: req.user, can: can(req) })));
   r.post('/:id/clarifications/:cid/close', designOrSales, json, thenTracker((req) => life.closeClarification({ soId: id(req), clarificationId: req.params.cid, note: req.body?.note, withdraw: req.body?.withdraw === true, actor: req.user, can: can(req) })));
   r.get('/:id/costing', read, run(async (req, res) => send(res, await costing.preview(id(req)))));
-  r.post('/:id/costing/submit', costingDesk, json, run(async (req, res) => send(res, await costing.submit({ soId: id(req), note: req.body?.note, manualCosts: req.body?.manualCosts, actor: req.user }))));
+  r.post('/:id/costing/submit', costingDesk, assignedOnly, json, run(async (req, res) => send(res, await costing.submit({ soId: id(req), note: req.body?.note, manualCosts: req.body?.manualCosts, actor: req.user }))));
   r.post('/:id/costing/decision', management, json, run(async (req, res) => send(res, await costing.decide({ soId: id(req), decision: req.body?.decision, note: req.body?.note, nextStep: req.body?.nextStep, actor: req.user }))));
-  r.post('/:id/freeze', design, json, thenTracker((req) => life.freezeEngineering({ soId: id(req), note: req.body?.note, actor: req.user })));
+  r.post('/:id/freeze', design, assignedOnly, json, thenTracker((req) => life.freezeEngineering({ soId: id(req), note: req.body?.note, actor: req.user })));
   r.post('/:id/reopen', designApprover, json, thenTracker((req) => life.reopenEngineering({ soId: id(req), reason: req.body?.reason, actor: req.user })));
-  r.post('/:id/production-handover', design, json, thenTracker((req) => life.handOverToProduction({ soId: id(req), note: req.body?.note, actor: req.user })));
+  r.post('/:id/production-handover', design, assignedOnly, json, thenTracker((req) => life.handOverToProduction({ soId: id(req), note: req.body?.note, actor: req.user })));
 }
 
 /* -------------------------------- Production ------------------------------- */
@@ -283,6 +308,8 @@ export const receivablesFlow = Router();
 
 /** Mount every department's order work at its own path (before the module routers). */
 export function installOrderFlow(app) {
+  /* Order inquiries (pre-sales, with Design) and the design workbench — modules/orderInquiry. */
+  installOrderInquiry(app);
   app.use('/api/sales/order-flow', salesFlow);
   app.use('/api/design/orders', designFlow);
   app.use('/api/production/handovers', productionFlow);

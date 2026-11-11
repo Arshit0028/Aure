@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { makeSchema, model } from './base.js';
+import { designWorkFields } from './orderInquiry.js';
 
 const { Schema } = mongoose;
 const oid = (ref) => ({ type: Schema.Types.ObjectId, ref });
@@ -169,6 +170,23 @@ export const OrderLifecycle = model('OrderLifecycle', makeSchema({
     ...actor,
   },
 
+  /*
+   * Who in Design works the order (the Design Head allocates an engineer, with a due date) and the
+   * drawings / GTP put to the customer through Sales, round by round, until approved. Decided once,
+   * when the record is created: `customerApprovalRequired` (O2C policy) holds the freeze until the
+   * customer approved — or the Design Head recorded why no approval is needed. Orders enrolled
+   * earlier carry no requirement and run as before.
+   */
+  designWork: {
+    ...designWorkFields,
+    customerApprovalRequired: { type: Boolean, default: false },
+    fromInquiry: { inquiry: oid('OrderInquiry'), number: String, approvedRound: Number },
+    /** Customer-approved drawings released to a work order's drawing revision (no second upload). */
+    drawingReleases: [{ _id: false, workOrder: oid('WorkOrder'), workOrderNumber: String, revision: oid('DesignRevision'), revisionNo: String, docs: [oid('BusinessDocument')], by: oid('User'), byName: String, at: Date }],
+  },
+  /* Management / administrator sent the order straight to Production (Design unavailable). */
+  directForward: { at: Date, by: oid('User'), byName: String, reason: String, documents: Number },
+
   /** The stage the order is at, kept for the board (refreshed whenever the tracker is derived). */
   current: { code: String, name: String, department: String, since: Date, refreshedAt: Date },
   history: [historyEvent],
@@ -189,6 +207,10 @@ export const O2cPolicy = model('O2cPolicy', makeSchema({
   planBeforeProduction: { type: Boolean, default: true },
   stageInspectionRequired: { type: Boolean, default: true },
   dispatchControlsRequired: { type: Boolean, default: true },
+  /** Drawings / GTP approved by the customer (through Sales) before the order's engineering is frozen. */
+  customerApprovalBeforeFreeze: { type: Boolean, default: true },
+  /** A design engineer's desk shows the work the Design Head assigned to them (heads see everything). */
+  engineersSeeAssignedOnly: { type: Boolean, default: true },
   /** Shown on the costing round and to management; the approval itself is always a person's decision. */
   minMarginPct: { type: Number, default: 10 },
   note: String,

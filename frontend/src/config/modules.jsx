@@ -53,6 +53,11 @@ import {
   CalendarDays,
   RadioTower,
   Inbox,
+  MessageSquareText,
+  UserCheck,
+  Crown,
+  LayoutGrid,
+  FileCheck2,
 } from "lucide-react";
 
 /** A module also owns its department dashboards (/dashboards/:id), so the rail stays on it there. */
@@ -233,6 +238,20 @@ export const MODULES = [
             perm: "sales.read",
           },
           {
+            /* Pre-sales: the customer's requirement worked with Design before there is an order. */
+            to: "/sales/inquiries",
+            label: "Order inquiries",
+            icon: MessageSquareText,
+            perm: "sales.read",
+          },
+          {
+            /* Documents between Sales and Design: what Design sent back to answer, and what Sales sent. */
+            to: "/sales/documents",
+            label: "Document exchange",
+            icon: FileCheck2,
+            perm: "sales.read",
+          },
+          {
             to: "/sales/followups/calendar",
             label: "Follow-up calendar",
             icon: CalendarDays,
@@ -323,7 +342,8 @@ export const MODULES = [
     caption: "Design, BOM, drawings and the order's cost",
     icon: PencilRuler,
     hue: "iris",
-    home: "/design",
+    /* The Design workspace: the department's modules and what waits on each (round 64). */
+    home: "/design/home",
     match: (p) => p.startsWith("/costing") || p.startsWith("/design") || dash("engineering")(p),
     /* Sales hold costing.create to raise requests; the rail entry is for the design desk. */
     visibleWith: ["design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
@@ -331,11 +351,25 @@ export const MODULES = [
     uses: ["/workflow/work-orders", "/production/work-orders", "/o2c/orders"],
     sections: [
       {
-        label: "Orders",
+        label: "Workspace",
         items: [
+          /* Each Design module with what waits on it, for the engineer and the Design Head. */
+          { to: "/design/home", label: "Design home", icon: LayoutGrid, perm: "design.read" },
+          /* Documents from Sales to answer (Accepted / Not accepted / On hold), and what Design sent. */
+          { to: "/design/documents", label: "Document exchange", icon: FileCheck2, perm: "design.read" },
+        ],
+      },
+      {
+        label: "Work",
+        items: [
+          /* Pre-sales inquiries Sales sent to Design (assigned by the Design Head). */
+          { to: "/design/inquiries", label: "Order inquiries", icon: MessageSquareText, perm: "design.read" },
           /* The design desk: SO → handover → technical review → BOM → drawings → final cost → approval → handover to Production. */
-          { to: "/design", label: "Design desk", icon: PencilRuler, perm: "design.read", end: true },
-          { to: "/dashboards/engineering", label: "Design dashboard", icon: ChartNoAxesColumn, perm: ["design.read", "costing.read", "production.read"] },
+          { to: "/design", label: "Sales orders (design desk)", icon: PencilRuler, perm: "design.read", end: true },
+          /* The engineer's own desk: the work the Design Head assigned to them. */
+          { to: "/design/my-work", label: "My design work", icon: UserCheck, perm: "design.update" },
+          /* The Design Head's desk: allocation, load, deadlines, handovers. */
+          { to: "/design/head", label: "Design Head dashboard", icon: Crown, perm: ["design.approve", "approvals.approve"] },
         ],
       },
       {
@@ -352,6 +386,12 @@ export const MODULES = [
           { to: "/costing/requests", label: "Costing requests", icon: Calculator, perm: "costing.read" },
           { to: "/costing/work-orders", label: "Work order costing", icon: Calculator, perm: "costing.read" },
           { to: "/masters/products", label: "Product prices", icon: ShoppingCart, perm: "costing.read" },
+        ],
+      },
+      {
+        label: "Reports",
+        items: [
+          { to: "/dashboards/engineering", label: "Design dashboard", icon: ChartNoAxesColumn, perm: ["design.read", "costing.read", "production.read"] },
         ],
       },
     ],
@@ -383,6 +423,13 @@ export const MODULES = [
             to: "/purchase/rfqs",
             label: "RFQ & supplier quotations",
             icon: Scale,
+            perm: "purchase.read",
+          },
+          {
+            /* A supplier comparison sheet from Excel → Item Master items, suppliers, the award and the PO. */
+            to: "/purchase/comparisons",
+            label: "Comparison sheets",
+            icon: FileSpreadsheet,
             perm: "purchase.read",
           },
           {

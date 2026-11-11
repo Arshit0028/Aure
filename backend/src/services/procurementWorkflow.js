@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import {
   MaterialRequest,
   Rfq,
@@ -239,9 +240,19 @@ async function createRequisitionUnlocked({ payload = {}, actor }) {
       );
   }
 
+  /* The division a general requisition is filed under, when the person chose one (they hold several). */
+  let division;
+  if (payload.division) {
+    const code = String(payload.division).trim().toUpperCase();
+    const known = await mongoose.connection.db.collection("divisions").findOne({ code, active: { $ne: false } });
+    if (!known) throw badRequest(`Unknown division ${code}.`);
+    division = code;
+  }
+
   const doc = await MaterialRequest.create({
     number: await nextNumber("MaterialRequest"),
     date: new Date(),
+    ...(division ? { division } : {}),
     requiredBy: payload.requiredBy,
     source: payload.source || "MANUAL",
     warehouse: payload.warehouse || undefined,

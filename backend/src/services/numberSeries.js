@@ -3,6 +3,9 @@ import { NumberSeries } from "../models/index.js";
 
 const DEFAULTS = {
   SalesOrder: "SO",
+  OrderInquiry: "INQ",
+  DocumentTransmittal: "DTR",
+  PurchaseComparison: "CMP",
   Quotation: "QT",
   Lead: "LD",
   SalesInvoice: "INV",

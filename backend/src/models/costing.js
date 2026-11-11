@@ -84,6 +84,9 @@ const costingRequestSchema = new Schema({
   customerName: String,
   lead: oid('Lead'),
   quotation: oid('Quotation'),
+  /** Raised by Design for a line of a pre-sales order inquiry (services/orderInquiry.js). */
+  inquiry: { ...oid('OrderInquiry'), index: true },
+  inquiryLine: Schema.Types.ObjectId,
   targetPrice: { type: Number, min: 0 },
   requiredBy: Date,
   notes: { type: String, maxlength: 2000 },

@@ -370,6 +370,8 @@ export function applySalesUpgrade() {
   );
 
   Quotation.schema.index({ rootQuotation: 1, revisionNo: -1 });
+  /* One order per inquiry, enforced by the database too (services/orderInquiry.js converts once). */
+  SalesOrder.schema.index({ inquiry: 1 }, { unique: true, partialFilterExpression: { inquiry: { $type: 'objectId' } } });
   Quotation.schema.index({ lead: 1, createdAt: -1 });
   Quotation.schema.index({ customer: 1, status: 1, createdAt: -1 });
 
@@ -480,10 +482,14 @@ export function applySalesUpgrade() {
           "MANUAL_PUNCH",
           "REPEAT_ORDER",
           "IMPORT",
+          "FROM_INQUIRY",
         ],
         default: "FROM_QUOTATION",
         index: true,
       },
+      /* Converted from an order inquiry (pre-sales design): one inquiry → one order. */
+      inquiry: oid("OrderInquiry"),
+      inquiryNumber: String,
       punchedAt: Date,
       punchedBy: oid("User"),
       /* Punched line by line from its quotation (part orders): its lines name the quotation

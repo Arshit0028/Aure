@@ -112,18 +112,44 @@ export const ENTITIES = Object.freeze({
     model: 'SalesOrder',
     label: 'sales order',
     docTypes: ['CUSTOMER_PO', 'PO_AMENDMENT', 'LOI', 'GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET', 'TENDER', 'ENQUIRY', 'CORRESPONDENCE', 'OTHER'],
-    select: 'number customer plant lead status confirmedAt invoiceStatus customerPoNumber customerPoDate',
+    select: 'number customer plant lead status confirmedAt invoiceStatus customerPoNumber customerPoDate inquiry inquiryNumber',
     numberOf: (d) => d.number || 'sales order',
     closed: (d) => d.status === 'CANCELLED',
+    /* Design files its own drawings, GTP, datasheets and specifications on the order, for the
+       customer's approval through Sales. Everything else, and the approval itself, stays with Sales. */
+    designTypes: ['GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET'],
     permissions: {
       /* Design (and the costing desk) read the order's GTP, drawings and specification: the order
          is handed to Design with them. Writing stays with Sales. */
       read: ['sales.read', 'accounts.read', 'design.read', 'costing.read'],
       write: ['sales.create', 'sales.update'],
+      upload: ['sales.create', 'sales.update', 'design.update'],
       void: ['sales.approve', 'sales.delete', 'admin.update'],
     },
   },
+  /* A pre-sales order inquiry: Sales' requirement and attachments, Design's drawings and GTP. */
+  OrderInquiry: {
+    model: 'OrderInquiry',
+    label: 'order inquiry',
+    docTypes: ['ENQUIRY', 'SPECIFICATION', 'TENDER', 'GTP', 'DRAWING', 'DATASHEET', 'CORRESPONDENCE', 'OTHER'],
+    select: 'number customer plant lead status salesOrder',
+    numberOf: (d) => d.number || 'order inquiry',
+    closed: (d) => ['CANCELLED', 'LOST', 'CONVERTED'].includes(d.status),
+    designTypes: ['GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET'],
+    permissions: {
+      read: ['sales.read', 'design.read'],
+      write: ['sales.create', 'sales.update'],
+      upload: ['sales.create', 'sales.update', 'design.update'],
+      void: ['sales.approve', 'design.approve', 'admin.update'],
+    },
+  },
 });
+
+/** Records whose drawings / GTP carry the customer's approval (reviewing · approved · not approved). */
+export const APPROVAL_ENTITIES = ['SalesOrder', 'OrderInquiry'];
+
+/** Whether this person writes as Sales (any document) or only as Design (its own kinds). */
+export const writesAsSales = (cfg, actor) => (cfg.permissions.write || []).some((k) => actor?.permissionSet?.has?.(k));
 
 /* ------------------------------------------------------------------------ *
  * Small helpers
@@ -217,7 +243,7 @@ function toDto(d, entityType, entityId) {
     supersedes: d.supersedes || null,
     supersededBy: d.supersededBy || null,
     supersededAt: d.supersededAt || null,
-    approvable: entityType === 'SalesOrder' && APPROVABLE_TYPES.includes(d.docType),
+    approvable: APPROVAL_ENTITIES.includes(entityType) && APPROVABLE_TYPES.includes(d.docType),
     approval: d.approval?.status ? {
       status: d.approval.status, remark: d.approval.remark || '', at: d.approval.at || null, byName: d.approval.byName || '',
       history: (d.approval.history || []).map((h) => ({ status: h.status, remark: h.remark || '', at: h.at, byName: h.byName || '' })),
@@ -310,7 +336,7 @@ export function validateFields(cfg, raw = {}, { today = new Date() } = {}) {
 function approvalStatusOf(raw) {
   const v = clean(raw, 20).toUpperCase();
   if (!v) return undefined;
-  if (!APPROVAL_STATUSES.includes(v)) throw badRequest('Approval status must be Reviewing, Approved or Not approved.', 'APPROVAL_INVALID');
+  if (!APPROVAL_STATUSES.includes(v)) throw badRequest('Approval status must be Reviewing, Approved, Not approved or On hold.', 'APPROVAL_INVALID');
   return v;
 }
 
@@ -486,7 +512,7 @@ async function commit({ entityType, cfg, parent, input, file, prepared, actor })
       uploadedBy: actor?._id,
       uploadedByName: actorName(actor),
       duplicateAck,
-      ...(entityType === 'SalesOrder' && APPROVABLE_TYPES.includes(input.docType) ? (() => {
+      ...(APPROVAL_ENTITIES.includes(entityType) && APPROVABLE_TYPES.includes(input.docType) ? (() => {
         const status = input.approvalStatus || 'REVIEWING';
         const entry = { status, at: new Date(), by: actor?._id, byName: actorName(actor), remark: 'Attached' };
         return { approval: { ...entry, history: [entry] } };
@@ -557,6 +583,11 @@ export async function listDocuments({ entityType, entityId }) {
 
 export async function uploadDocument({ entityType, entityId, file, fields, actor }) {
   const { cfg, parent } = await loadParent(entityType, entityId);
+  /* Design (upload, not write) files only its own kinds: drawings, GTP, datasheets, specifications. */
+  const kind = String(fields?.docType || '').trim().toUpperCase();
+  if (cfg.designTypes && actor?.permissionSet && !writesAsSales(cfg, actor) && !cfg.designTypes.includes(kind)) {
+    throw httpError(403, `Design attaches ${cfg.designTypes.map((t) => DOC_TYPES[t]).join(', ')} here; ${DOC_TYPES[kind] || 'that document'} is filed by Sales.`, 'FORBIDDEN');
+  }
   const input = validateFields(cfg, fields);
 
   if (!file?.buffer?.length) throw badRequest('No file received. Attach it in the "file" field.', 'NO_FILE');
@@ -633,12 +664,13 @@ export async function updateDocument({ entityType, entityId, docId, fields, acto
  */
 export async function setApproval({ entityType, entityId, docId, status, remark, actor }) {
   const { cfg, parent } = await loadParent(entityType, entityId);
-  if (entityType !== 'SalesOrder') throw badRequest('Approval status is kept on sales order documents only.', 'NOT_APPROVABLE');
+  if (!APPROVAL_ENTITIES.includes(entityType)) throw badRequest('Approval status is kept on sales order and order inquiry documents only.', 'NOT_APPROVABLE');
   if (!isId(String(docId || ''))) throw notFound('That document was not found.');
   const next = approvalStatusOf(status);
   if (!next) throw badRequest('Choose Reviewing, Approved or Not approved.', 'APPROVAL_REQUIRED');
   const note = clean(remark, 500);
   if (next === 'NOT_APPROVED' && note.length < 5) throw badRequest('Say what the customer did not approve (at least 5 characters).', 'REMARK_REQUIRED');
+  if (next === 'ON_HOLD' && note.length < 5) throw badRequest('Say why it is on hold (at least 5 characters).', 'REMARK_REQUIRED');
 
   const doc = await BusinessDocument.findOne({ _id: oid(docId), entityType, entityId: parent._id }).lean();
   if (!doc) throw notFound('That document was not found.');
@@ -652,7 +684,7 @@ export async function setApproval({ entityType, entityId, docId, status, remark,
     { $set: { 'approval.status': next, 'approval.remark': note || undefined, 'approval.at': entry.at, 'approval.by': entry.by, 'approval.byName': entry.byName }, $push: { 'approval.history': { $each: [entry], $slice: -50 } } },
   );
   if (!res.matchedCount) throw conflict('This document changed a moment ago. Refresh and try again.', 'NOT_ACTIVE');
-  const label = { REVIEWING: 'reviewing', APPROVED: 'approved', NOT_APPROVED: 'not approved' }[next];
+  const label = { REVIEWING: 'reviewing', APPROVED: 'approved', NOT_APPROVED: 'not approved', ON_HOLD: 'on hold' }[next];
   await audit({ action: next === 'APPROVED' ? 'APPROVE' : next === 'NOT_APPROVED' ? 'REJECT' : 'UPDATE', entityType, entityId: parent._id, entityNumber: cfg.numberOf(parent), actor,
     message: `${DOC_TYPES[doc.docType]} "${doc.title}" v${doc.version || 1}: customer ${label}${note ? ` — ${note}` : ''}` });
   const after = await BusinessDocument.findById(doc._id).lean();
@@ -744,9 +776,10 @@ export async function leadSuggestions({ entityType, entityId }) {
  * Files a lead document on its order too — same stored bytes, a new record
  * with the order's own rules (a customer PO is checked and synced like an upload).
  */
-export async function carryForward({ entityType, entityId, sourceId, fields = {}, actor }) {
+export async function carryForward({ entityType, entityId, sourceId, fields = {}, actor, from = 'Lead' }) {
   if (entityType !== 'SalesOrder') throw badRequest('Only sales orders take documents from their lead.', 'NOT_SUPPORTED');
   const { cfg, parent } = await loadParent('SalesOrder', entityId);
+  if (from === 'OrderInquiry') return carryFromInquiry({ cfg, parent, sourceId, actor });
   if (!parent.lead) throw conflict(`${parent.number} was not raised from a lead.`, 'NO_LEAD');
   if (!isId(String(sourceId || ''))) throw notFound('That lead document was not found.');
   const source = await BusinessDocument.findOne({ _id: oid(sourceId), entityType: 'Lead', entityId: parent.lead, status: 'ACTIVE' }).lean();
@@ -770,6 +803,40 @@ export async function carryForward({ entityType, entityId, sourceId, fields = {}
   const prepared = await prepare({ entityType: 'SalesOrder', cfg, parent, input, actor });
   /* Same stored bytes (files are write-once, so sharing them is safe). */
   return commit({ entityType: 'SalesOrder', cfg, parent, input, file: { ...source.file }, prepared, actor });
+}
+
+/**
+ * An order inquiry's document onto the order it became: the same stored file (write-once, safe to
+ * share), its kind, title and reference, and — for drawings / GTP — the customer's approval with
+ * its history, so the order shows what the customer approved on the inquiry without asking again.
+ * Idempotent: a file already on the order is reported, never filed twice.
+ */
+async function carryFromInquiry({ cfg, parent, sourceId, actor }) {
+  if (!parent.inquiry) throw conflict(`${parent.number} was not converted from an order inquiry.`, 'NO_INQUIRY');
+  if (!isId(String(sourceId || ''))) throw notFound('That inquiry document was not found.');
+  const source = await BusinessDocument.findOne({ _id: oid(sourceId), entityType: 'OrderInquiry', entityId: parent.inquiry, status: 'ACTIVE' }).lean();
+  if (!source) throw notFound('That inquiry document was not found, or is no longer active.');
+  const already = await BusinessDocument.findOne({ entityType: 'SalesOrder', entityId: parent._id, 'file.sha256': source.file.sha256, status: 'ACTIVE' }).lean();
+  if (already) return { ...toDto(already, 'SalesOrder', String(parent._id)), alreadyThere: true };
+  const input = validateFields(cfg, {
+    docType: cfg.docTypes.includes(source.docType) ? source.docType : 'OTHER',
+    title: source.title, reference: source.reference || '',
+    documentDate: source.documentDate ? ymd(source.documentDate) : '',
+    notes: `From order inquiry ${source.entityNumber || ''}${source.version > 1 ? ` (v${source.version})` : ''}`.trim(),
+  });
+  const prepared = await prepare({ entityType: 'SalesOrder', cfg, parent, input, actor });
+  const out = await commit({ entityType: 'SalesOrder', cfg, parent, input, file: { ...source.file }, prepared, actor });
+  const newId = out?._id || out?.document?._id || out?.id;
+  if (newId) {
+    const set = { carriedFrom: { entityType: 'OrderInquiry', entityId: source.entityId, entityNumber: source.entityNumber, doc: source._id } };
+    if (source.approval?.status && APPROVABLE_TYPES.includes(source.docType)) {
+      set.approval = { ...source.approval, history: [...(source.approval.history || []), { status: source.approval.status, remark: `Carried from ${source.entityNumber}`, at: new Date(), by: actor?._id, byName: actorName(actor) }].slice(-50) };
+    }
+    await BusinessDocument.updateOne({ _id: oid(newId) }, { $set: set });
+    const after = await BusinessDocument.findById(oid(newId)).lean();
+    return toDto(after, 'SalesOrder', String(parent._id));
+  }
+  return out;
 }
 
 export default {

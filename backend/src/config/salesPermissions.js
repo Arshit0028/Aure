@@ -82,8 +82,11 @@ const RESOURCE_MODULES = {
   order: ['sales'],
   invoice: ['sales', 'accounts'],
   attachment: ['sales', 'files'],
-  production: ['production', 'sales'],
-  store: ['inventory', 'sales'],
+  /* Sales never hands work to Production or the store directly: an order reaches them through
+     Design (design handover → production handover). Raising or progressing a handoff is the
+     production / store desk's own permission; Sales keeps read access to see where it stands. */
+  production: ['production'],
+  store: ['inventory'],
   /*
    * `handoff` is the board itself rather than either leg of it.
    *
@@ -100,7 +103,7 @@ const RESOURCE_MODULES = {
    * choosing which of production and store to lie to — the resource is the board
    * and either desk's write permission grants it.
    */
-  handoff: ['production', 'inventory', 'sales'],
+  handoff: ['production', 'inventory'],
   dispatch: ['dispatch', 'sales'],
   report: ['reports', 'sales'],
   /*

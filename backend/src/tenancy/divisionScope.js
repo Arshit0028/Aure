@@ -27,23 +27,23 @@ export const PARENTS = {
   Lead: [], LeadEvent: ['lead:Lead'], Handoff: ['salesOrder:SalesOrder', 'quotation:Quotation', 'lead:Lead'],
   FollowUp: ['quotation:Quotation', 'lead:Lead'], CustomerResponse: ['quotation:Quotation'],
   Quotation: ['parentQuotation:Quotation', 'lead:Lead', 'enquiry:Lead'], ProformaInvoice: ['salesOrder:SalesOrder', 'quotation:Quotation'],
-  SalesOrder: ['quotation:Quotation'], DeliveryChallan: ['salesOrder:SalesOrder', 'workOrder:WorkOrder'],
+  SalesOrder: ['inquiry:OrderInquiry', 'quotation:Quotation'], OrderInquiry: [], DeliveryChallan: ['salesOrder:SalesOrder', 'workOrder:WorkOrder'],
   SalesInvoice: ['salesOrder:SalesOrder', 'workOrder:WorkOrder'], CreditNote: ['invoice:SalesInvoice', 'salesInvoice:SalesInvoice'],
   SalesReturn: ['invoice:SalesInvoice', 'salesInvoice:SalesInvoice', 'salesOrder:SalesOrder'], CustomerReceipt: ['invoice:SalesInvoice', 'salesInvoice:SalesInvoice'],
-  CostingRequest: ['quotation:Quotation', 'salesOrder:SalesOrder', 'product:Item', 'item:Item'],
+  CostingRequest: ['inquiry:OrderInquiry', 'quotation:Quotation', 'salesOrder:SalesOrder', 'product:Item', 'item:Item'],
   WorkOrder: ['salesOrder:SalesOrder', 'item:Item'], Bom: ['item:Item'], WoBomChange: ['workOrder:WorkOrder'],
   DesignPackage: ['workOrder:WorkOrder', 'item:Item'], DesignRevision: ['package:DesignPackage', 'designPackage:DesignPackage'],
   MaterialRequest: ['workOrder:WorkOrder', 'salesOrder:SalesOrder'], Rfq: ['materialRequest:MaterialRequest'], SupplierQuotation: ['rfq:Rfq'],
-  PurchaseOrder: ['materialRequest:MaterialRequest', 'rfq:Rfq', 'workOrder:WorkOrder'],
+  PurchaseOrder: ['materialRequest:MaterialRequest', 'rfq:Rfq', 'workOrder:WorkOrder'], PurchaseComparison: [],
   GateEntry: ['purchaseOrder:PurchaseOrder'], Grn: ['purchaseOrder:PurchaseOrder'], VendorBill: ['purchaseOrder:PurchaseOrder', 'grn:Grn'],
   PurchaseReturn: ['purchaseOrder:PurchaseOrder', 'grn:Grn'], IncomingInspection: ['grn:Grn', 'purchaseOrder:PurchaseOrder'],
   MaterialIssue: ['workOrder:WorkOrder'], ProductionEntry: ['workOrder:WorkOrder'], Inspection: ['workOrder:WorkOrder', 'grn:Grn'],
   Ncr: ['workOrder:WorkOrder', 'inspection:Inspection'], Shipment: ['workOrder:WorkOrder', 'salesOrder:SalesOrder'],
   /* Linked to any record by entityType + entityId: an approval or an attachment follows its record. */
-  ApprovalRequest: [], BusinessDocument: [],
+  ApprovalRequest: [], BusinessDocument: [], DocumentTransmittal: [],
 };
 /** These may have no division (an attachment of a supplier, an approval of a policy): visible as before. */
-const ENTITY_LINKED = new Set(['ApprovalRequest', 'BusinessDocument']);
+const ENTITY_LINKED = new Set(['ApprovalRequest', 'BusinessDocument', 'DocumentTransmittal']);
 /**
  * Records that may legitimately belong to no business line: a vehicle logged at
  * the gate with no PO (returnable material coming back, a visitor's delivery).
@@ -52,7 +52,7 @@ const ENTITY_LINKED = new Set(['ApprovalRequest', 'BusinessDocument']);
  */
 const NO_DIVISION_VISIBLE = new Set(['GateEntry']);
 /** Sales documents are for one division; their product lines decide it. */
-const SINGLE_DIVISION_LINES = new Set(['Quotation', 'SalesOrder', 'ProformaInvoice', 'SalesInvoice', 'WorkOrder', 'CostingRequest']);
+const SINGLE_DIVISION_LINES = new Set(['Quotation', 'SalesOrder', 'ProformaInvoice', 'SalesInvoice', 'WorkOrder', 'CostingRequest', 'OrderInquiry']);
 const QUERY_OPS = ['find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace', 'countDocuments', 'count', 'distinct', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'replaceOne'];
 const ALWAYS_ALL = () => String(process.env.VISIBILITY_ALL_ROLES || 'ADMIN,MANAGEMENT').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
 const S = (v) => String(v?._id || v || '');
@@ -164,6 +164,9 @@ export async function deriveDivision(name, doc, { userId, lookup } = {}) {
     const d = SINGLE_DIVISION_LINES.has(name) ? singleDivision(found, name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()) : found.find(Boolean);
     if (d) return d;
   }
+  /* Nothing above decides (a store requisition for general materials): the division the person
+     chose for it, then their own. The save check below still refuses one they do not hold. */
+  if (doc.division) return String(doc.division).toUpperCase();
   const uid = userId || doc.owner || doc.createdBy;
   if (uid) { const u = await db().collection('users').findOne({ _id: new mongoose.Types.ObjectId(S(uid)) }, { projection: { primaryDivision: 1, divisions: 1 } }); return u?.primaryDivision || u?.divisions?.[0] || null; }
   return null;
@@ -255,7 +258,7 @@ export function install(name, schema) {
     if (cond && (this.isNew || this.isModified('division')) && !cond.division.$in.includes(this.division ?? null)) {
       throw Object.assign(new Error(this.division
         ? `This belongs to the ${this.division} division, which you are not assigned to.`
-        : 'This record has no division, and you have none to give it. Ask an administrator to assign your division.'), { status: 403, statusCode: 403, expose: true, code: 'DIVISION_FORBIDDEN' });
+        : 'Your account has no division, so this record has none to take (nothing it is raised against decides one). An administrator assigns divisions in Setup › Divisions & isolation.'), { status: 403, statusCode: 403, expose: true, code: 'DIVISION_FORBIDDEN' });
     }
   });
   schema.pre('insertMany', function stampMany(next, docs) {

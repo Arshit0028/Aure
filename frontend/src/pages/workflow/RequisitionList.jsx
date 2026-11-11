@@ -141,7 +141,14 @@ export default function RequisitionList() {
   };
   const lineReady = (l) => Boolean(l.item) && Number(l.quantity) > 0;
   const incomplete = form.lines.some((l) => (l.item || l.quantity) && !lineReady(l));
-  const canRaise = form.lines.some(lineReady) && !incomplete;
+  /* Division isolation: a general requisition (no work order behind it) is filed under the raiser's
+     division. Someone with several chooses; someone with none cannot raise one (GET /access/me). */
+  const { data: access } = useResource(creating ? "/access/me" : null, null, { skip: !creating, quiet: true });
+  const divisionChoices = access?.enforced ? access.choices || [] : [];
+  const noDivision = Boolean(access?.enforced && !access.all && !(access.divisions || []).length);
+  const pickDivision = divisionChoices.length > 1;
+  const chosenDivision = form.division || access?.primary || divisionChoices[0]?.code || "";
+  const canRaise = form.lines.some(lineReady) && !incomplete && !noDivision;
 
   const create = async () => {
     setBusy(true);
@@ -170,11 +177,14 @@ export default function RequisitionList() {
           priority: form.priority,
           warehouse: form.warehouse || undefined,
           remarks: form.remarks || undefined,
+          division: pickDivision ? chosenDivision || undefined : undefined,
           lines,
         },
-        { notify: "Requisition raised" },
+        /* silent: the catch below shows a refusal once (it used to appear twice); success is toasted here. */
+        { silent: true },
       );
 
+      toast.success(`Requisition ${data.number || ""} raised`.replace("  ", " "));
       setCreating(false);
       setForm({
         requiredBy: "",
@@ -419,7 +429,7 @@ export default function RequisitionList() {
             <button className="btn" onClick={() => setCreating(false)}>
               Cancel
             </button>
-            <button className="btn btn-signal" disabled={busy || !canRaise} onClick={create} title={canRaise ? undefined : "Pick each item from the item master and enter a quantity"}>
+            <button className="btn btn-signal" disabled={busy || !canRaise} onClick={create} title={canRaise ? undefined : noDivision ? "Your account has no division — ask an administrator" : "Pick each item from the item master and enter a quantity"}>
               Raise requisition
             </button>
           </>
@@ -460,7 +470,23 @@ export default function RequisitionList() {
               }))}
             />
           </Field>
+          {pickDivision && (
+            <Field label="Division" hint="Who this material is for. Only people in that division (and management) see the requisition and its PO.">
+              <Select
+                value={chosenDivision}
+                onChange={(e) => setForm({ ...form, division: e.target.value })}
+                options={divisionChoices.map((d) => ({ value: d.code, label: d.name }))}
+              />
+            </Field>
+          )}
         </div>
+        {noDivision && (
+          <div className="banner banner--alert" role="alert" style={{ marginTop: 10 }}>
+            <strong>Your account has no division</strong> — a requisition with no work order behind it takes
+            the division of the person raising it, so it cannot be saved. Ask an administrator to assign your
+            division in Setup › Divisions &amp; isolation.
+          </div>
+        )}
 
         <div className="eyebrow" style={{ margin: "14px 0 6px" }}>
           Items

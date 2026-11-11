@@ -28,6 +28,7 @@ export default function DivisionAccess() {
   const [draft, setDraft] = useState({});
   const [g, setG] = useState({ user: "", division: "", days: 7 });
   const [busy, setBusy] = useState(false);
+  const [bulk, setBulk] = useState({ divisions: [], all: false, primary: "" });
   const load = async () => {
     try {
       const [a, b, c, d, e] = await Promise.all(["/access/policy", "/access/divisions", "/access/people", "/access/exceptions", "/access/denials"].map((u) => api.get(u).then(unwrap)));
@@ -63,6 +64,46 @@ export default function DivisionAccess() {
           </>
         )}
       </Panel>
+
+      {state && state.unassigned.length > 0 && divs.length > 0 && (() => {
+        const people_ = state.unassigned.filter((u) => String(u._id) !== myId);
+        const chosen = bulk.all ? divs.map((d) => d.code) : bulk.divisions;
+        const primary = bulk.primary && chosen.includes(bulk.primary) ? bulk.primary : chosen[0] || "";
+        const toggle = (code) => setBulk((b) => ({ ...b, divisions: b.divisions.includes(code) ? b.divisions.filter((x) => x !== code) : [...b.divisions, code] }));
+        return (
+          <section className="access-bulk" aria-label="People without a division">
+            <div className="access-bulk__head">
+              <strong>{state.unassigned.length} active {state.unassigned.length === 1 ? "person has" : "people have"} no division</strong>
+              <span className="muted">
+                {policy?.divisionEnforced
+                  ? "With isolation on they see no division's records, and anything they raise with no order behind it — a store requisition for general material — is refused (\"This record has no division\")."
+                  : "Isolation cannot be switched on until they have one."}
+                {" "}{state.unassigned.slice(0, 6).map((u) => u.name).join(", ")}{state.unassigned.length > 6 ? " …" : ""}
+              </span>
+            </div>
+            <div className="access-bulk__row">
+              <span className="muted">Give them</span>
+              {divs.filter((d) => d.active !== false).map((d) => (
+                <button key={d.code} type="button" className={`pill ${chosen.includes(d.code) ? "pill--info" : "pill--neutral"} access-role`} aria-pressed={chosen.includes(d.code)} disabled={bulk.all} onClick={() => toggle(d.code)}>{d.name}</button>
+              ))}
+              <button type="button" className={`pill ${bulk.all ? "pill--info" : "pill--neutral"} access-role`} aria-pressed={bulk.all} onClick={() => setBulk((b) => ({ ...b, all: !b.all }))}>All divisions</button>
+              {chosen.length > 1 && (
+                <label className="row" style={{ gap: 6 }}>
+                  <span className="muted">primary</span>
+                  <select className="input" style={{ height: 30 }} value={primary} onChange={(e) => setBulk((b) => ({ ...b, primary: e.target.value }))}>
+                    {chosen.map((c) => <option key={c} value={c}>{divs.find((d) => d.code === c)?.name || c}</option>)}
+                  </select>
+                </label>
+              )}
+              <button type="button" className="btn btn--primary btn--sm" disabled={busy || !people_.length || !chosen.length}
+                onClick={() => { const r = ask(`Give ${people_.length} ${people_.length === 1 ? "person" : "people"} ${bulk.all ? "all divisions" : chosen.join(" + ")}?`); if (r) act(async () => { const out = unwrap(await api.post("/access/people/bulk", { users: people_.map((u) => u._id), divisions: bulk.all ? [] : chosen, allDivisions: bulk.all, primaryDivision: primary || undefined, reason: r })); if (out.skipped?.length) toast.warn(`${out.skipped.length} skipped`, out.skipped.map((x) => x.reason).join("; ")); }, `Divisions given to ${people_.length} ${people_.length === 1 ? "person" : "people"}`); }}>
+                Assign to {people_.length} {people_.length === 1 ? "person" : "people"}
+              </button>
+            </div>
+            <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>The primary division is what a general requisition takes when its raiser does not choose; people with several choose on the requisition.</p>
+          </section>
+        );
+      })()}
 
       <Panel title={<><Layers size={15} /> Divisions</>}>
         <p className="muted" style={{ marginTop: 0 }}>A division is a set of Product Master groups and/or product categories. A product belongs to one division; every order, work order, BOM, requisition, PO, GRN, issue, QC, dispatch and invoice takes its division from the order it serves.</p>
