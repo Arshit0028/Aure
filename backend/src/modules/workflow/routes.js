@@ -840,7 +840,23 @@ router.get(
   "/purchase-orders/:id",
   requirePermission("purchase.read"),
   asyncHandler(async (req, res) => {
-    ok(res, await pw.getPurchaseOrder(req.params.id));
+    /* Each line with the last price paid for its item before this order — dearer red, cheaper green (round 65). */
+    const { withPriceHistory } = await import("../../services/purchasePriceHistory.js");
+    ok(res, await withPriceHistory(await pw.getPurchaseOrder(req.params.id)));
+  }),
+);
+
+/** The last price paid for each item (?items=id,id&uoms=id,id in the same order) — for a new order's lines. */
+router.get(
+  "/items/last-purchase",
+  requirePermission("purchase.read"),
+  asyncHandler(async (req, res) => {
+    const items = String(req.query.items || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 200);
+    const units = String(req.query.uoms || "").split(",");
+    const uoms = new Map(items.map((id, i) => [id, units[i] || null]).filter(([, u]) => /^[a-f0-9]{24}$/i.test(String(u || ""))));
+    const { lastPurchases } = await import("../../services/purchasePriceHistory.js");
+    const map = await lastPurchases({ items, uoms });
+    ok(res, Object.fromEntries([...map.entries()].map(([k, v]) => [k, { rate: v.rate, poNumber: v.poNumber, poId: v.poId, reference: v.reference || null, date: v.date, supplierName: v.supplierName || null, source: v.source }])));
   }),
 );
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useProcurementDesk } from "./procurementDesk.js";
+import { useProcurementDesk, PR_STATUS, PR_TONE } from "./procurementDesk.js";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Plus, Trash2, Send, RefreshCw, UserCheck } from "lucide-react";
 import AssignBuyer from "./AssignBuyer.jsx";
@@ -18,7 +18,6 @@ import {
   TextArea,
   EmptyState,
   fmtDate,
-  fmtMoney,
 } from "../../components/primitives.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -41,8 +40,8 @@ import { useAuth } from "../../context/AuthContext.jsx";
 const FILTERS = [
   { key: "", label: "All" },
   { key: "DRAFT", label: "Draft" },
-  { key: "PENDING_APPROVAL", label: "Awaiting approval" },
-  { key: "APPROVED", label: "Approved" },
+  { key: "PENDING_APPROVAL", label: "With purchase" },
+  { key: "APPROVED", label: "Accepted" },
   { key: "REJECTED", label: "Rejected" },
 ];
 
@@ -52,9 +51,9 @@ const emptyLine = () => ({
   itemObj: null,
   free: null,
   quantity: "",
-  estimatedRate: "",
   remarks: "",
 });
+
 
 /* Purchase desk: whose requisitions. A buyer starts on their own; the manager sees every one. */
 const ASSIGNED = [
@@ -124,16 +123,10 @@ export default function RequisitionList() {
   const dropLine = (key) =>
     setForm((f) => ({ ...f, lines: f.lines.filter((l) => l.key !== key) }));
 
-  const estimate = form.lines.reduce(
-    (s, l) => s + Number(l.quantity || 0) * Number(l.estimatedRate || 0),
-    0,
-  );
-
-  /* Picking an item fills the estimate from its moving average (unless typed) and shows free stock. */
+  /* Picking an item shows its free stock. A requisition carries no price — the purchase team prices the order. */
   const pickItem = async (key, item) => {
-    setLine(key, { item: item?._id || "", itemObj: item, free: null, ...(item ? {} : { estimatedRate: "" }) });
+    setLine(key, { item: item?._id || "", itemObj: item, free: null });
     if (!item) return;
-    setForm((f) => ({ ...f, lines: f.lines.map((l) => (l.key === key && !l.estimatedRate && item.movingAverageCost ? { ...l, estimatedRate: String(Math.round(item.movingAverageCost * 100) / 100) } : l)) }));
     try {
       const { data } = await get(`/masters/items/${item._id}/availability`, form.warehouse ? { warehouse: form.warehouse } : undefined, { silent: true });
       setLine(key, { free: data?.free ?? null });
@@ -162,7 +155,6 @@ export default function RequisitionList() {
         .map((l) => ({
           item: l.item,
           quantity: Number(l.quantity),
-          estimatedRate: l.estimatedRate ? Number(l.estimatedRate) : undefined,
           remarks: l.remarks || undefined,
         }));
       if (!lines.length) {
@@ -302,8 +294,7 @@ export default function RequisitionList() {
                     <th>Requisition</th>
                     <th>Against</th>
                     <th className="right">Lines</th>
-                    <th className="right">Estimated</th>
-                    <th>Approval</th>
+                    <th>Status</th>
                     <th>Procurement</th>
                     <th>Assigned to</th>
                     <th>Needed by</th>
@@ -348,11 +339,8 @@ export default function RequisitionList() {
                       <td className="right cell-num">
                         {mr.lines?.length || 0}
                       </td>
-                      <td className="right cell-num">
-                        {fmtMoney(mr.estimatedValue)}
-                      </td>
                       <td>
-                        <StatusPill value={mr.status} />
+                        <StatusPill value={PR_STATUS[mr.status] || mr.status} tone={PR_TONE[mr.status]} />
                       </td>
                       <td>
                         <span className="s-chip s-chip--neutral">
@@ -496,7 +484,6 @@ export default function RequisitionList() {
             <tr>
               <th>Item</th>
               <th className="right">Quantity</th>
-              <th className="right">Est. rate</th>
               <th>Note</th>
               <th />
             </tr>
@@ -531,20 +518,6 @@ export default function RequisitionList() {
                     }
                   />
                 </td>
-                <td className="right">
-                  <input
-                    className="input num-input"
-                    style={{ width: 90, height: 28 }}
-                    type="number"
-                    min="0"
-                    step="any"
-                    placeholder="auto"
-                    value={l.estimatedRate}
-                    onChange={(e) =>
-                      setLine(l.key, { estimatedRate: e.target.value })
-                    }
-                  />
-                </td>
                 <td>
                   <input
                     className="input"
@@ -575,10 +548,7 @@ export default function RequisitionList() {
             <Plus size={12} /> Add item
           </button>
           <span className="muted">
-            Estimated {fmtMoney(estimate)}
-            {estimate === 0
-              ? " — rates default to the item\u2019s moving average"
-              : ""}
+            No prices on a requisition — the purchase team prices the order.
           </span>
         </div>
 

@@ -390,13 +390,13 @@ export async function raisePrForShortfall({ id, actor }) {
     const MR = M('MaterialRequest');
     const lines = short.map(({ line, need }) => {
       const it = items.get(S(line.item));
-      return { item: line.item, description: line.description, uom: it?.uom, quantity: need, availableQty: 0, shortageQty: need, estimatedRate: r3(it?.movingAverageCost || it?.standardCost || line.rate || 0), status: 'OPEN', remarks: `For ${doc.number}` };
+      return { item: line.item, description: line.description, uom: it?.uom, quantity: need, availableQty: 0, shortageQty: need, status: 'OPEN', remarks: `For ${doc.number}` };
     });
     const mr = await MR.create({
       number: await nextNumber('MaterialRequest'), date: new Date(), requiredBy: doc.requiredBy, source: 'STORE',
       ...(wo ? { workOrder: wo._id, workOrderNumber: wo.number, salesOrder: wo.salesOrder, job: wo.job, bom: wo.bom, bomVersion: wo.bomVersion, customer: wo.customer } : {}),
       warehouse: doc.warehouse, department: doc.department, priority: doc.priority || 'NORMAL', lines,
-      estimatedValue: r3(lines.reduce((s, l) => s + l.quantity * l.estimatedRate, 0)), status: 'DRAFT', procurementStatus: 'NOT_STARTED',
+      status: 'DRAFT', procurementStatus: 'NOT_STARTED',
       remarks: `Shortfall on store requisition ${doc.number}${wo ? ` for ${wo.number}${ISSUE_BLOCKED_STAGES.includes(wo.productionStage) ? ' (work order still in engineering)' : ''}` : ` — ${doc.departmentName || doc.chargeTo}`}`,
       createdBy: actor?._id,
     });

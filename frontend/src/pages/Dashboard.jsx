@@ -295,10 +295,11 @@ function DeskDashboard() {
   const seesActivity = can("admin.read", "reports.read");
   const { data: activity } = useResource("/dashboard/activity", { limit: 10 }, { live: true, skip: !seesActivity });
 
+  /* The order → work order strip is Production's and the store's (round 65): Purchase works its
+     requisitions and orders on its own desk, and seeing sales orders here too confused people. */
   const seesPlant = can(
     "production.read",
     "inventory.read",
-    "purchase.read",
     "admin.read",
   );
   const { data: workOrders } = useResource(

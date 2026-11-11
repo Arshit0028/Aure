@@ -1,0 +1,24 @@
+/* A purchase line's rate against the last price paid (round 65). Theme tokens with fallbacks — light and dark. */
+.pt { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 11.5px; line-height: 1.35; padding: 1px 8px; border-radius: 999px; border: 1px solid transparent; }
+.pt b { font-weight: 650; }
+.pt svg { flex: none; }
+.pt__last { color: var(--text-2, #475569); font-weight: 400; }
+.pt__last a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.pt--higher { color: var(--color-rose-700, #be123c); background: color-mix(in srgb, var(--color-rose-500, #f43f5e) 12%, transparent); border-color: color-mix(in srgb, var(--color-rose-500, #f43f5e) 30%, transparent); }
+.pt--lower { color: var(--color-emer-700, #047857); background: color-mix(in srgb, var(--color-emer-600, #059669) 12%, transparent); border-color: color-mix(in srgb, var(--color-emer-600, #059669) 30%, transparent); }
+.pt--same { color: var(--text-2, #475569); background: var(--surface-2, #eef2f7); }
+.pt--none { color: var(--text-2, #64748b); background: transparent; padding-left: 0; }
+.pt-row--higher > td { background: color-mix(in srgb, var(--color-rose-500, #f43f5e) 7%, transparent); }
+.pt-row--higher > td:first-child { box-shadow: inset 3px 0 0 var(--color-rose-500, #f43f5e); }
+.pt-row--lower > td { background: color-mix(in srgb, var(--color-emer-600, #059669) 7%, transparent); }
+.pt-row--lower > td:first-child { box-shadow: inset 3px 0 0 var(--color-emer-600, #059669); }
+.pt-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding: 8px 14px; font-size: 12px; color: var(--text-2, #64748b); border-bottom: 1px solid var(--line, #e5e7eb); }
+.pt-cell { display: grid; justify-items: end; gap: 3px; }
+.pt--compact, .pt--mini { flex-wrap: nowrap; white-space: nowrap; }
+.pt--mini { padding: 0 6px; font-weight: 650; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .pt--higher { color: #fda4af; }
+  :root:not([data-theme="light"]) .pt--lower { color: #6ee7b7; }
+}
+:root[data-theme="dark"] .pt--higher { color: #fda4af; }
+:root[data-theme="dark"] .pt--lower { color: #6ee7b7; }

@@ -1483,7 +1483,6 @@ async function raiseRequisitionUnlocked({
           quantity: qty,
           requiredBy: input.requiredBy,
           remarks: input.remarks,
-          estimatedRate: input.estimatedRate ?? row.estimatedRate,
         };
       })
       .filter(Boolean);
@@ -1497,7 +1496,6 @@ async function raiseRequisitionUnlocked({
       .map((row) => ({
         row,
         quantity: row.shortageQty,
-        estimatedRate: row.estimatedRate,
       }));
   }
 
@@ -1535,7 +1533,6 @@ async function raiseRequisitionUnlocked({
         quantity,
         requiredBy: lineDue,
         remarks: lineRemarks,
-        estimatedRate,
       }) => ({
         item: row.item._id,
         description: row.item.name,
@@ -1543,14 +1540,11 @@ async function raiseRequisitionUnlocked({
         bomQty: row.requiredQty,
         availableQty: row.freeQty,
         shortageQty: row.shortageQty,
-        estimatedRate: round2(estimatedRate || 0),
+        /* No price on a requisition (round 65): the purchase team prices the order. */
         requiredBy: lineDue || due,
         status: "OPEN",
         remarks: lineRemarks,
       }),
-    ),
-    estimatedValue: round2(
-      requested.reduce((s, r) => s + r.quantity * (r.estimatedRate || 0), 0),
     ),
     status: "DRAFT",
     procurementStatus: "NOT_STARTED",
@@ -2075,7 +2069,7 @@ export async function getWorkOrder(id) {
     .populate("warehouseTarget", "code name")
     .populate(
       "materialRequests",
-      "number status procurementStatus estimatedValue date",
+      "number status procurementStatus date",
     )
     .lean();
   if (!wo) throw notFound("Work order not found");

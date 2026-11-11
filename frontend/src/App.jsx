@@ -103,6 +103,7 @@ const CustomerDecision = lazyPage(
    and still own posting stock and money.
    -------------------------------------------------------------------------- */
 const WorkflowBoard = lazyPage(() => import("./pages/workflow/WorkflowBoard.jsx"));
+const DeskRedirect = lazyPage(() => import("./pages/workflow/DeskRedirect.jsx"));
 const WorkOrderEngineering = lazyPage(
   () => import("./pages/workflow/WorkOrderEngineering.jsx"),
 );
@@ -488,11 +489,9 @@ function AppRoutes() {
                 to one, back steps between them, and "the requisitions board" is
                 a URL somebody can paste into a message.
               */}
-              <Route path="workflow" element={<WorkflowBoard tab="orders" />} />
-              <Route
-                path="workflow/work-orders"
-                element={<WorkflowBoard tab="work-orders" />}
-              />
+              {/* Plant flow: the work order queue only (round 65). */}
+              <Route path="workflow" element={<WorkflowBoard />} />
+              <Route path="workflow/work-orders" element={<Navigate to="/workflow" replace />} />
               {/*
                 Requisitions get a real screen rather than a board tab: they are
                 created, edited and cancelled here, and a tab that only lists
@@ -500,9 +499,9 @@ function AppRoutes() {
               */}
               <Route
                 path="workflow/requisitions"
-                element={<RequisitionList />}
+                element={<DeskRedirect kind="requisitions" fallback={<RequisitionList />} />}
               />
-              <Route path="workflow/rfqs" element={<RfqList />} />
+              <Route path="workflow/rfqs" element={<DeskRedirect kind="rfqs" fallback={<RfqList />} />} />
               {/* Upload a BOM against one order line, review the Store Master
                   match, then commit the BOM and the work order together. */}
               <Route

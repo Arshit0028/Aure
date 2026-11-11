@@ -72,7 +72,7 @@ export default function PlantFlow() {
     <>
       <PageHeader
         eyebrow="Production"
-        title="Plant flow"
+        title="Work order board"
         subtitle="Every open work order, by the desk that has to act on it next."
         actions={
           <>

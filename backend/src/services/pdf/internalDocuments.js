@@ -57,11 +57,12 @@ export const SPECS = {
       title: 'Purchase Requisition', number: d.number, plant: pickPlant(d.plant, d.workOrder?.plant, d.warehouse?.plant),
       copyLabel: String(d.status || '').replace(/_/g, ' '),
       facts: [['Requisition', d.number], ['Raised', fmtDate(d.date)], ['Raised by', d.createdBy?.name], ['Work order', d.workOrder?.number || d.workOrderNumber], ['Sales order', d.salesOrder?.number], ['Needed by', fmtDate(d.requiredBy)], ['Priority', d.priority], ['Store', d.warehouse ? `${d.warehouse.code} — ${d.warehouse.name}` : ''], ['BOM', d.bomVersion ? `v${d.bomVersion}` : '']],
-      columns: [{ key: 'n', label: '#', w: 24, align: 'center' }, { key: 'item', label: 'Item', bold: true }, { key: 'bom', label: 'BOM needs', w: 62, align: 'right' }, { key: 'free', label: 'Free stock', w: 62, align: 'right' }, { key: 'qty', label: 'Requested', w: 72, align: 'right' }, { key: 'ordered', label: 'Ordered', w: 56, align: 'right' }, { key: 'rate', label: 'Est. rate', w: 66, align: 'right' }],
-      rows: (d.lines || []).map((l, i) => ({ n: i + 1, item: `${l.item?.sku || ''} — ${l.item?.name || l.description || ''}${l.remarks ? `\n${l.remarks}` : ''}`, bom: nf(l.bomQty), free: nf(l.availableQty), qty: `${fmtQty(l.quantity)} ${l.uom?.code || ''}`.trim(), ordered: nf(l.orderedQty || 0), rate: l.estimatedRate ? fmtMoney(l.estimatedRate) : '—' })),
-      totals: [['Estimated value', fmtMoney(d.estimatedValue || 0), true]],
+      columns: [{ key: 'n', label: '#', w: 24, align: 'center' }, { key: 'item', label: 'Item', bold: true }, { key: 'bom', label: 'BOM needs', w: 62, align: 'right' }, { key: 'free', label: 'Free stock', w: 62, align: 'right' }, { key: 'qty', label: 'Requested', w: 72, align: 'right' }, { key: 'ordered', label: 'Ordered', w: 56, align: 'right' }, { key: 'due', label: 'Needed by', w: 66, align: 'right' }],
+      rows: (d.lines || []).map((l, i) => ({ n: i + 1, item: `${l.item?.sku || ''} — ${l.item?.name || l.description || ''}${l.remarks ? `\n${l.remarks}` : ''}`, bom: nf(l.bomQty), free: nf(l.availableQty), qty: `${fmtQty(l.quantity)} ${l.uom?.code || ''}`.trim(), ordered: nf(l.orderedQty || 0), due: fmtDate(l.requiredBy || d.requiredBy) || '—' })),
+      /* A requisition is a request: no price on it (round 65) — the purchase team prices the order. */
+      totals: [['Lines', String((d.lines || []).length), true]],
       note: d.remarks,
-      signatures: ['Requested by', 'Checked by (stores)', 'Approved by'],
+      signatures: ['Requested by', 'Checked by (stores)', 'Reviewed by (purchase)'],
     };
   },
 

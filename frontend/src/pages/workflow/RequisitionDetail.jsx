@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useProcurementDesk, actionDeskFor } from "./procurementDesk.js";
+import { useProcurementDesk, actionDeskFor, PR_STATUS, PR_TONE } from "./procurementDesk.js";
 import { useParams, Link, useNavigate, Navigate } from "react-router-dom";
 import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers, UserCheck } from "lucide-react";
 import AssignBuyer from "./AssignBuyer.jsx";
@@ -103,11 +103,13 @@ export default function RequisitionDetail() {
   /* The purchase desk accepts, returns or rejects the store's PR: the purchase team (purchase.approve |
      purchase.update) or the buyer it is assigned to. No approval chain applies to requisitions. */
   const assignedToMe = Boolean(mr.assignment?.to) && String(mr.assignment.to?._id || mr.assignment.to) === String(user?.id || user?._id || "");
-  const mayDecide = desk === "purchase" && (can(
-    "purchase.approve",
-    "purchase.update",
-    "admin.update",
-  ) || (assignedToMe && can("purchase.create")));
+  /* Mirrors the server (procurementWorkflow.reviewRight): an assigned requisition is reviewed by
+     its buyer or the purchase manager — not by every buyer; an unassigned one by the desk. */
+  const mayDecide = desk === "purchase" && (
+    can("purchase.approve", "admin.update")
+    || (assignedToMe && can("purchase.create", "purchase.update"))
+    || (!mr.assignment?.to && can("purchase.update"))
+  );
   const pricing = mr.pricing || null;
   const priceOf = (lineId) => pricing?.lines?.find((p) => String(p.line) === String(lineId));
   /* Requisitions are reviewed on the purchase desk. One sent before that (still holding an approval request)
@@ -197,7 +199,7 @@ export default function RequisitionDetail() {
         }
         actions={
           <>
-            <StatusPill value={mr.status} />
+            <StatusPill value={PR_STATUS[mr.status] || mr.status} tone={PR_TONE[mr.status]} />
             <PrintButton path={`requisitions/${id}`} />
             {isDraft && maySubmit && (
               <button
@@ -286,8 +288,7 @@ export default function RequisitionDetail() {
                     <th className="right">Free stock</th>
                     <th className="right">Requested</th>
                     <th className="right">Ordered</th>
-                    <th className="right">Est. rate / value</th>
-                    <th className="right">Actual (PO)</th>
+                    <th>Purchase orders</th>
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -314,29 +315,17 @@ export default function RequisitionDetail() {
                       <td className="right cell-num">
                         {fmtNum(l.orderedQty || 0)}
                       </td>
-                      <td className="right cell-num">
-                        {l.estimatedRate > 0 ? (
-                          <>
-                            {fmtMoney(l.estimatedRate)}
-                            <div className="muted" style={{ fontSize: 12 }}>{fmtMoney((l.quantity || 0) * (l.estimatedRate || 0))}</div>
-                          </>
-                        ) : (
-                          <span className="muted" title="No purchase price, moving average or standard cost on the Item Master yet">no price history</span>
-                        )}
-                      </td>
-                      <td className="right cell-num">
-                        {priceOf(l._id)?.actualRate != null ? (
-                          <>
-                            {fmtMoney(priceOf(l._id).actualRate)}
-                            <div className="muted" style={{ fontSize: 12 }} title={priceOf(l._id).orders.map((o) => `${o.number} · ${o.supplier} · ${o.quantity} @ ${o.rate}`).join("\n")}>
-                              {fmtMoney(priceOf(l._id).actualValue)}
-                              {priceOf(l._id).variance ? (
-                                <span className={priceOf(l._id).variance > 0 ? "pr-var pr-var--up" : "pr-var pr-var--down"}>
-                                  {" "}{priceOf(l._id).variance > 0 ? "+" : ""}{fmtMoney(priceOf(l._id).variance)}
-                                </span>
-                              ) : null}
-                            </div>
-                          </>
+                      <td>
+                        {/* Which orders buy this line — no price here: a requisition is a request (round 65). */}
+                        {priceOf(l._id)?.orders?.length ? (
+                          <div className="pr-pos">
+                            {priceOf(l._id).orders.map((o) => (
+                              <div key={`${o.po}-${o.quantity}`}>
+                                <Link className="mono" to={`/purchase/orders/${o.po}`}>{o.number}</Link>
+                                <span className="muted"> · {fmtNum(o.quantity)}{o.supplier ? ` · ${o.supplier}` : ""}</span>
+                              </div>
+                            ))}
+                          </div>
                         ) : (
                           <span className="muted">—</span>
                         )}
@@ -352,28 +341,6 @@ export default function RequisitionDetail() {
                   ))}
                 </tbody>
               </table>
-            </div>
-            <div className="panel-foot" style={{ justifyContent: "flex-end" }}>
-              <dl
-                className="kv"
-                style={{
-                  gridTemplateColumns: "160px 130px",
-                  textAlign: "right",
-                }}
-              >
-                <dt>
-                  <strong>Estimated value</strong>
-                </dt>
-                <dd className="cell-num">
-                  <strong>{fmtMoney(mr.estimatedValue)}</strong>
-                </dd>
-                {pricing?.actualValue > 0 && (
-                  <>
-                    <dt>Ordered at (actual)</dt>
-                    <dd className="cell-num">{fmtMoney(pricing.actualValue)}</dd>
-                  </>
-                )}
-              </dl>
             </div>
           </Panel>
 
@@ -433,7 +400,7 @@ export default function RequisitionDetail() {
                     <th>Date</th>
                     <th>Status</th>
                     <th>Receipt</th>
-                    <th className="right">Value</th>
+                    {desk === "purchase" && <th className="right">Order value</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -454,9 +421,12 @@ export default function RequisitionDetail() {
                       <td>
                         <StatusPill value={po.receiptStatus} />
                       </td>
-                      <td className="right cell-num">
-                        {fmtMoney(po.grandTotal)}
-                      </td>
+                      {/* The order's value is the purchase desk's; the store's view of a requisition carries no prices. */}
+                      {desk === "purchase" && (
+                        <td className="right cell-num">
+                          {fmtMoney(po.grandTotal)}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

@@ -125,11 +125,11 @@ export default function BomUpload() {
   if (!order || !line) {
     return (
       <EmptyState
-        title="That order line is not on the board"
+        title="That order line is not waiting for a work order"
         body="It may have been cancelled, or a work order may already be open against it."
         action={
           <Link className="btn btn-signal" to="/workflow">
-            Back to the board
+            Back to the work order queue
           </Link>
         }
       />

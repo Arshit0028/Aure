@@ -198,7 +198,7 @@ async function createRequisitionUnlocked({ payload = {}, actor }) {
       description: l.description,
       uom: l.uom || undefined,
       quantity: round2(Number(l.quantity || 0)),
-      estimatedRate: round2(Number(l.estimatedRate || 0)),
+      /* No price on a requisition (round 65): the purchase team prices the order. */
       requiredBy: l.requiredBy || payload.requiredBy,
       status: "OPEN",
       remarks: l.remarks,
@@ -233,11 +233,6 @@ async function createRequisitionUnlocked({ payload = {}, actor }) {
     const item = byId.get(String(line.item));
     if (!line.description) line.description = item?.name;
     if (!line.uom) line.uom = item?.uom;
-    // Fall back to a costed estimate so value-banded approval policies still match.
-    if (!line.estimatedRate)
-      line.estimatedRate = round2(
-        item?.movingAverageCost || item?.standardCost || 0,
-      );
   }
 
   /* The division a general requisition is filed under, when the person chose one (they hold several). */
@@ -259,9 +254,6 @@ async function createRequisitionUnlocked({ payload = {}, actor }) {
     department: payload.department || undefined,
     priority: payload.priority || "NORMAL",
     lines,
-    estimatedValue: round2(
-      lines.reduce((s2, l) => s2 + l.quantity * l.estimatedRate, 0),
-    ),
     status: "DRAFT",
     procurementStatus: "NOT_STARTED",
     remarks: payload.remarks,
@@ -316,7 +308,6 @@ export async function updateRequisition({ id, payload = {}, actor }) {
         bomQty: l.bomQty,
         availableQty: l.availableQty,
         shortageQty: l.shortageQty,
-        estimatedRate: round2(Number(l.estimatedRate || 0)),
         requiredBy: l.requiredBy || doc.requiredBy,
         status: "OPEN",
         remarks: l.remarks,
@@ -327,12 +318,6 @@ export async function updateRequisition({ id, payload = {}, actor }) {
     doc.lines = lines;
   }
 
-  doc.estimatedValue = round2(
-    (doc.lines || []).reduce(
-      (s2, l) => s2 + Number(l.quantity || 0) * Number(l.estimatedRate || 0),
-      0,
-    ),
-  );
   doc.updatedBy = actor?._id;
   await doc.save();
 
@@ -385,20 +370,7 @@ export async function cancelRequisition({ id, reason, actor }) {
   return doc;
 }
 
-/** Sends the requisition to purchase for approval. */
-/**
- * The rate a requisition line is valued at when the store gave none: the last
- * price actually paid, else the moving average, else the standard cost — real
- * figures from the Item Master, never a made-up number. 0 only when the item
- * has never been bought or costed (shown as "no price history").
- */
-export async function fillEstimatedRates(doc) {
-  const need = doc.lines.filter((l) => !(Number(l.estimatedRate) > 0));
-  if (!need.length) return;
-  const items = await Item.find({ _id: { $in: need.map((l) => asId(l.item)) } }).select("lastPurchaseRate movingAverageCost standardCost").lean();
-  const rateOf = new Map(items.map((i) => [String(i._id), Number(i.lastPurchaseRate || i.movingAverageCost || i.standardCost || 0)]));
-  for (const l of need) l.estimatedRate = rateOf.get(String(asId(l.item))) || 0;
-}
+/** Sends the requisition to the purchase desk for review. It carries no price (round 65). */
 
 export async function submitRequisition({ id, actor, assignTo, note }) {
   const doc = await MaterialRequest.findById(id);
@@ -410,14 +382,6 @@ export async function submitRequisition({ id, actor, assignTo, note }) {
   if (!["DRAFT", "REJECTED"].includes(doc.status)) {
     throw conflict(`${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")} — only a draft (or a returned / rejected requisition) is submitted.`);
   }
-  await fillEstimatedRates(doc);
-
-  doc.estimatedValue = round2(
-    doc.lines.reduce(
-      (s, l) => s + Number(l.quantity || 0) * Number(l.estimatedRate || 0),
-      0,
-    ),
-  );
   doc.submittedAt = new Date();
   doc.submittedBy = actor?._id;
   if (buyer) applyAssignment(doc, buyer, actor, note);
@@ -455,6 +419,25 @@ export async function submitRequisition({ id, actor, assignTo, note }) {
 }
 
 /**
+ * Pure: may this person accept, return or reject the requisition? (round 65)
+ *   assigned to a buyer  that buyer, the purchase manager (purchase.approve) or an administrator —
+ *                        not every buyer: the rest of the desk sees it but does not decide it
+ *   not assigned yet     the purchase manager or an administrator, or a buyer (purchase.update) of
+ *                        the desk, which takes it in hand
+ * Never the person who raised it (checked by the caller as well). Tested.
+ */
+export function reviewRight(doc = {}, actor = {}) {
+  const has = (k) => Boolean(actor?.permissionSet?.has?.(k));
+  const to = doc.assignment?.to ? String(doc.assignment.to?._id || doc.assignment.to) : null;
+  if (has("admin.update")) return { ok: true, as: "ADMIN" };
+  if (has("purchase.approve")) return { ok: true, as: "MANAGER" };
+  if (to && to === String(actor?._id)) return { ok: true, as: "ASSIGNEE" };
+  if (to) return { ok: false, reason: `${doc.number || "This requisition"} is assigned to ${doc.assignment?.toName || "another buyer"} — they or the purchase manager review it.` };
+  if (has("purchase.update")) return { ok: true, as: "DESK" };
+  return { ok: false, reason: `${doc.number || "This requisition"} is reviewed by the purchase desk.` };
+}
+
+/**
  * Purchase's decision on a requisition: ACCEPT, REJECT (reason) or RETURN to the store for
  * changes (reason). Decided on the purchase desk by the purchase team (purchase.update /
  * purchase.approve) or by the buyer it is assigned to — never by an approval chain, and never by
@@ -472,10 +455,9 @@ export async function decideRequisition({ id, action, comment, actor }) {
   if (!act) throw badRequest("Decide with ACCEPT, REJECT or RETURN.");
   if (act !== "APPROVE" && String(comment || "").trim().length < 5) throw badRequest(act === "REJECT" ? "Give the reason for rejecting (at least 5 characters)." : "Say what the store has to change (at least 5 characters).");
   if (String(doc.createdBy) === String(actor?._id) && !actor?.permissionSet?.has?.("admin.update")) throw conflict("You raised this requisition — someone else on the purchase desk reviews it.");
-  const perms = actor?.permissionSet;
-  const team = Boolean(perms?.has?.("purchase.approve") || perms?.has?.("purchase.update") || perms?.has?.("admin.update"));
-  const assignee = Boolean(doc.assignment?.to) && String(doc.assignment.to) === String(actor?._id);
-  if (!team && !assignee) throw forbidden(`${doc.number} is reviewed by the purchase team${doc.assignment?.toName ? ` or ${doc.assignment.toName}, the buyer it is assigned to` : ""}.`);
+  const right = reviewRight(doc, actor);
+  if (!right.ok) throw forbidden(right.reason);
+  const team = right.as !== "ASSIGNEE";
   if (doc.status !== "PENDING_APPROVAL") throw conflict(`${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")} — there is nothing to decide.`);
 
   const now = new Date();
@@ -1310,12 +1292,17 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
       || ql.find((l) => String(asId(l.item)) === String(itemId)) || null;
   };
 
+  /* With no rate given and no quotation, the item's last purchase price is the starting rate (the
+     buyer changes it on the order); a requisition itself carries no price (round 65). */
+  const lastPaid = new Map((await Item.find({ _id: { $in: selected.map((x) => asId(x.source.item)) } }).select("lastPurchaseRate").lean())
+    .map((i) => [String(i._id), Number(i.lastPurchaseRate) || 0]));
+
   /* One PO line per item: the same item twice on a requisition becomes one line with two allocations. */
   const byItem = new Map();
   for (const { source, quantity, rate, discountPct, taxOverride } of selected) {
     const ql = quoteLineFor(asId(source.item), source._id);
     const key = String(asId(source.item));
-    const finalRate = Number(rate ?? ql?.rate ?? source.estimatedRate ?? 0);
+    const finalRate = Number(rate ?? ql?.rate ?? (lastPaid.get(key) || 0));
     const cur = byItem.get(key) || { item: asId(source.item), description: source.description, rate: finalRate, discountPct: Number(discountPct ?? ql?.discountPct ?? 0), taxOverride, allocations: [] };
     cur.allocations.push({ materialRequest: mr._id, materialRequestLine: source._id, quantity });
     byItem.set(key, cur);

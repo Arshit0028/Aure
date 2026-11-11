@@ -5085,3 +5085,136 @@ Points 1–3 were asked for in this request. The others are the smallest changes
 - **One supplier per comparison:** an award goes to one supplier for the whole sheet. To split the lines between suppliers, put each supplier's lines on their own sheet in the workbook; each sheet imports as its own comparison. The same sheet cannot be imported twice while it is live, even with different lines left out.
 - **Item details:** new items are created with the sheet's defaults. The store completes stock settings (reorder levels, location) on the Item Master as usual.
 - **Not built this round:** a comparison PDF, and a "From a comparison" choice on the RFQ screen.
+
+## 65. Requisition review rights, Plant flow as the work order queue, Overview by role, no price on a requisition, PO rate against the last purchase (requested)
+
+### What was asked
+1. **"The requisition is showing on approval for everyone"** — find the fault.
+2. **Plant flow** confused people. Sales orders appeared there and in Production and Design, and requisitions and RFQs appeared there and in Purchase. Keep only the **work order queue** there, with a clear, industry-standard screen.
+3. **Overview by role.** Show all of it only to management and admin.
+4. **No price on a Material Request (PR).** It is only a request; the purchase team prices the order.
+5. **On a purchase order,** a line bought dearer than the item's last purchase turns red, and cheaper turns green.
+
+### What was wrong (1)
+- **Every buyer could decide every requisition.** The purchase desk's review let anyone holding `purchase.update` accept, return or reject any requisition, and every Buyer role holds it. A requisition the store had assigned to one buyer still showed Accept / Reject to the whole purchase team, and any of them could decide it.
+- **The wording read like a chain.** The status said "Pending approval" everywhere, as if someone else had to sign it. Requisitions have had no approval chain since the purchase desk took over the review.
+
+### What changed
+
+**1. Who reviews a requisition** (`procurementWorkflow.reviewRight`, the decision route, the requisition screen)
+- **Assigned to a buyer:** that buyer, the purchase manager (`purchase.approve`) or an administrator decides it. Other buyers can still open and read it, but are told who it is assigned to and get no Accept / Reject buttons.
+- **Not yet assigned:** the purchase manager, or any buyer on the desk, decides it (as before).
+- **Unchanged:** the store never decides, and nobody decides a requisition they raised.
+- **Status wording:** "With purchase for review", "Accepted by purchase", "Rejected", and the filters "With purchase" / "Accepted". Print signatures read "Reviewed by (purchase)".
+
+**2. Plant flow is the work order queue** (Plant flow › Work order queue, `/workflow`)
+- **The queue:** one table of every work order with:
+  - item;
+  - built / ordered (with a bar);
+  - sales order (opens the order's material plan) and customer;
+  - engineering (BOM version and drawing);
+  - stage, material state and due date.
+  
+  Priority is flagged, and a late work order is marked in red.
+- **Filter chips with counts:** Open, Engineering, Waiting on material, Material ready, In production, Late, Built & after, All. There is search by work order, sales order or customer PO number, and the queue updates live.
+- **Lines to open** (Production only: `production.create` / `production.update`). These are confirmed order lines still waiting for a work order: accept the order, upload the line's BOM, or open or split a work order. This was the old "Confirmed orders" board. It is the only place a work order is opened from an order line, so it stays, for the people who do it.
+- **Removed from Plant flow:** Confirmed orders (sales orders), Purchase requisitions (view) and RFQs (view). Those are worked on their own desks: Store › Purchase requisitions, and Purchase › Purchase requisitions and RFQ & supplier quotations.
+- **Old links still open:**
+  - a requisition link from a bell notification, an e-mail or a work order opens on the person's own desk (Purchase or Store);
+  - `/workflow/requisitions` opens Purchase's or the store's list;
+  - `/workflow/rfqs` opens Purchase's RFQs;
+  - `/workflow/work-orders` opens the queue.
+- **Who has it in the menu:** Production, the store, management and administrators. Sales and Purchase open a work order from their own screens.
+- **Name clash fixed:** Production's own board ("Plant flow" in the Production menu) is now **Work order board**.
+- **The desk dashboard's order → work order strip** shows for Production, the store and administrators. It is no longer shown to Purchase.
+
+**3. Overview by role**
+- **Management and administrators** (`approvals.approve` / `admin.read`) see all of it: Dashboard, Command Center, All dashboards, Approvals, SO control tower, Reports, Copilot and My profile.
+- **Everyone else** sees Dashboard and My profile, plus **Approvals** when they decide something (any `*.approve`, e.g. the purchase manager).
+- **Menu only:** a page taken off someone's menu still opens from its links. For example, an order's journey still opens from the Sales and Design screens, so no screen was broken by this. A new `menu` rule per menu entry decides who sees it; `perm` still decides who may open the page.
+
+**4. No price on a purchase requisition**
+- **Screens:**
+  - the store's new-requisition form has no rate column and no estimate;
+  - the requisition list has no Estimated column;
+  - the requisition page has no estimated rate, value or variance; each line shows its purchase orders (number, quantity, supplier) instead;
+  - the order values on the requisition page are shown on the purchase desk only;
+  - the "raise a requisition" table on a work order's material check has no Est. rate;
+  - the work order's list of requisitions shows status and purchase progress instead of a value.
+- **The requisition PDF:** the Est. rate column became "Needed by", and the "Estimated value" total became the number of lines.
+- **Notifications** (submitted, assigned, accepted) no longer state an estimated value. The dashboard drill-down of requisitions shows the buyer instead of a value.
+- **Server:**
+  - a requisition no longer takes a rate: one sent with its lines is dropped;
+  - nothing values it from the Item Master any more: the save hook, the submit step, raising from a work order or a store shortage, and the generic create / update.
+  
+  Requisitions raised before keep the figures they were saved with. No record was changed.
+- **A PO raised straight from a requisition** with no quotation and no rate given starts from the item's last purchase price. The buyer sets the price on the order, and a line with no rate is refused, as before.
+
+**5. PO rate against the last purchase** (`services/purchasePriceHistory.js`, `components/purchase/RateVsLast.jsx`)
+- **"Last purchase":** the item's latest purchase-order line before this order, from any supplier, in the same unit, not draft, cancelled or rejected. An item never bought on a PO falls back to the price recorded at its last goods receipt (from before this order).
+- **Purchase order page:**
+  - a line dearer than last time is tinted **red**, with "▲ +7.1% dearer · last ₹350.00";
+  - a cheaper line is tinted **green**, with "▼ −9.3% cheaper";
+  - otherwise it shows "Same as last" or "First purchase — no earlier price".
+  
+  A legend sits above the lines. The tooltip names the supplier and date of the last purchase, and the PO number links to that order.
+- **New purchase order:** the same as the buyer types each rate. This covers requisition lines (with "last ₹375.00 (Steel Traders India) · PO/2026/00014") and manual lines. In the "Lines and GST" summary, rows are tinted with a short "▲ +6.7%".
+  - "Last bought" on each requisition item now uses the same price.
+  - The default rate is that last price; it no longer comes from the requisition.
+- **Never colour alone:** an arrow, a sign and words say it too. Dark-mode colours are included.
+- **New read endpoint:** `GET /api/workflow/items/last-purchase?items=…` (purchase.read). The PO detail (`GET /api/workflow/purchase-orders/:id`) adds `lastPurchase`, `trend` and `deltaPct` to each line. Nothing is written.
+
+### Existing behaviour changed
+All of these were asked for, except point 1, which is the fix:
+1. **Requisition review:** a requisition assigned to a buyer can be decided only by that buyer, the purchase manager or an administrator. Before, the whole purchase team could decide it.
+2. **Plant flow:** it lists work orders only. The requisition and RFQ lists and the sales order board are gone from it (links redirect). Production opens work orders from **Work order queue › Lines to open**.
+3. **Overview menu:** it is by role, as above.
+4. **Requisitions carry no price:** none is entered, calculated, shown, printed or mailed. A direct PO starts from the last purchase price, not the requisition's estimate.
+5. **Label:** Production's "Plant flow" menu entry and page title are now "Work order board".
+
+### Found and fixed during testing
+- **The new-PO page crashed** while the requisitions loaded (a change made in this round). Fixed before delivery.
+- **"Last bought never" contradicted the comparison.** It used the receipt price while the comparison used the last PO. Both now use the same price.
+- **The rate badge wrapped** in the narrow summary column. It now shows "▲ +6.7%" with the details in the tooltip.
+
+### Verification (local MongoDB 7.0.34 replica set in the session's scratch space, `npm run seed`)
+- **Unit tests:** 2 new tests in `test/purchase/priceAndReview.test.js`, with 12 assertions on dearer / cheaper / same / none and on who reviews. Backend suite: **354/354**.
+- **API (new) 23/23:**
+  - the store raises a requisition sending a rate of ₹999: no rate is kept and there is no value;
+  - it is submitted and assigned to buyer 1;
+  - buyer 2 is refused ("assigned to …") but can read it; buyer 1 accepts it;
+  - the purchase manager returns one assigned to a buyer;
+  - an unassigned one is taken by buyer 2; the store is refused;
+  - the requisition PDF prints with "Needed by" and no rate or value (checked with pdftotext).
+  - **POs for the same item:** ₹350 is a first purchase; ₹375 is +7.1% dearer against the ₹350 order; the new-order lookup gives ₹350 (a draft does not count); ₹340 is −9.3% cheaper against the ₹375 order; ₹375 again shows the same price. An older order is compared only with what came before it.
+  - Someone without `purchase.read` is refused the price lookup.
+- **Work order queue with data (API 3/3, plus 2 order confirmations at 7/7 each):** two orders confirmed through the API. Production sees the order in Lines to open and opens a HIGH-priority work order due 5 Nov, which then appears in the queue.
+- **Regression of round 64's API tests:** comparison sheets 60/60, document exchange 33/33, Sales cannot reach Production 8/8.
+- **Browser** (no script errors):
+  - **Overview menu:** admin and management see the full Overview; store, buyer, planner and sales see Dashboard and My profile.
+  - **Plant flow in the rail:** admin, management, store and planner have it; buyer and sales don't. It holds only Work order queue.
+  - **Store:** the requisition list and the new-requisition form have no prices, and use the new status wording.
+  - **Buyers:** buyer 2 gets no Accept on buyer 1's requisition; buyer 1 does.
+  - **Old links:** an old requisition link and the old list open the purchase desk.
+  - **PO pages:** "First purchase", "+7.1% dearer" (red) and "−9.3% cheaper" (green). On the new PO, rate 400 shows +6.7% dearer and 300 shows −20% cheaper.
+  - **Planner:**
+    - the queue shows that work order with "High", the due date in red with "late" and a red edge;
+    - the chips read Open 1 · Engineering 1 · Late 1;
+    - Lines to open shows the second order's line (3 to open) with Upload BOM and Work order;
+    - the same at phone width.
+  - **Phone width:** fits.
+- **Frontend build:** passes.
+- **Scratch data:** the second buyer and the purchase manager were inserted into the scratch database as test fixtures. The company, plant and supplier GSTINs, the plant document profile and the supplier–item approval were set through the application's own APIs. **The scratch database was deleted afterwards.**
+
+### On the live ERP
+1. **Deploy:** Render needs a Manual Deploy; Vercel deploys itself. No migration, and no new collection.
+2. **Purchase managers** hold `purchase.approve` (the Purchase manager role) to decide requisitions assigned to someone else. Buyers decide their own, and unassigned ones.
+3. **Old open requisitions** keep the estimate they were saved with in the database. It is no longer shown anywhere.
+
+### Not changed
+- **Flows:** the requisition flow (raise → send to the purchase desk → accept / return / reject → RFQ / PO), RFQs, comparison sheets, PO approval, GRN and stock, and work-order engineering, material and production rules.
+- **Data:** no balance, stock, document or price was edited.
+
+### Open points
+- **Comparison window:** a rate is compared with the last purchase of the item from any supplier. If it should be "the same supplier only", or "the average of the last N orders", that is a small change in `purchasePriceHistory.js`.
+- **No hard limit:** a dearer line is flagged, not blocked. A rule such as "more than 10% dearer needs a reason" can be added to the PO approval if wanted.

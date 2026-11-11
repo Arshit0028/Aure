@@ -190,19 +190,11 @@ const materialRequestSchema = makeSchema({
   });
 
 /*
- * Every save values the requisition from real records: a line with no
- * estimated rate takes the item's last purchase price, else its moving
- * average, else its standard cost — and estimatedValue is re-summed. Whichever
- * path raised or edited the PR (work order, shortage, manual, MRP), the figure
- * on screen is the same arithmetic.
+ * A purchase requisition is a request: what, how much, by when (round 65). It carries no price —
+ * the purchase team prices the order. New requisitions are no longer valued from the Item Master;
+ * one raised before keeps the figures it was saved with (re-summed here, never re-priced).
  */
-materialRequestSchema.pre("save", async function valueFromItems() {
-  const need = (this.lines || []).filter((l) => !(Number(l.estimatedRate) > 0) && l.item);
-  if (need.length && mongoose.models.Item) {
-    const items = await mongoose.models.Item.find({ _id: { $in: need.map((l) => l.item) } }).select("lastPurchaseRate movingAverageCost standardCost").lean();
-    const rateOf = new Map(items.map((i) => [String(i._id), Number(i.lastPurchaseRate || i.movingAverageCost || i.standardCost || 0)]));
-    for (const l of need) l.estimatedRate = rateOf.get(String(l.item)) || 0;
-  }
+materialRequestSchema.pre("save", function keepRecordedValue() {
   this.estimatedValue = Math.round((this.lines || []).filter((l) => l.status !== "CANCELLED")
     .reduce((t, l) => t + Number(l.quantity || 0) * Number(l.estimatedRate || 0), 0) * 100) / 100;
 });

@@ -192,7 +192,7 @@ export default function OrderMaterialPlan() {
         subtitle="Every product line, the work orders it is split into, and the material each needs — checked against the approved BOM revision each work order is locked to."
         actions={
           <>
-            <Link className="btn btn-ghost" to="/workflow">Order board</Link>
+            <Link className="btn btn-ghost" to="/workflow">Work order queue</Link>
             <Link className="btn btn-ghost" to={`/sales/orders/${p.order._id}`}>Sales order</Link>
             <button className="btn btn-ghost" onClick={() => reload()}><RefreshCw size={14} /> Refresh</button>
           </>
@@ -227,7 +227,7 @@ export default function OrderMaterialPlan() {
             >
               <div className="mp-bar" aria-hidden="true"><span className={l.planned > l.ordered ? "is-over" : ""} style={{ width: `${pct}%` }} /></div>
               {l.workOrders.length === 0 ? (
-                <p className="s-muted">No work order yet. Open one from the <Link to="/workflow">order board</Link> — for all of the line or part of it.</p>
+                <p className="s-muted">No work order yet. Open one from <Link to="/workflow">Work order queue › Lines to open</Link> — for all of the line or part of it.</p>
               ) : (
                 <>
                   <div className="mp-wos">
