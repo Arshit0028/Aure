@@ -24,7 +24,7 @@ import mongoose from 'mongoose';
 
 export const OWNED = {
   Lead: 'sales', FollowUp: 'sales', Quotation: 'sales', ProformaInvoice: 'sales', SalesOrder: 'sales', OrderInquiry: 'sales',
-  MaterialRequest: 'purchase', Rfq: 'purchase', SupplierQuotation: 'purchase', PurchaseOrder: 'purchase',
+  MaterialRequest: 'purchase', Rfq: 'purchase', SupplierQuotation: 'purchase', PurchaseOrder: 'purchase', PurchaseComparison: 'purchase',
   CostingRequest: 'costing',
 };
 /** For backfills: where an older record keeps its author when it has no owner yet. */
@@ -43,7 +43,7 @@ export const LEVELS = ['OWN', 'TEAM', 'ALL'];
  * person who signs them off). Everything else keeps the rule above.
  */
 export const APPROVER_SEES_ALL = {
-  MaterialRequest: 'purchase.approve', Rfq: 'purchase.approve', SupplierQuotation: 'purchase.approve', PurchaseOrder: 'purchase.approve',
+  MaterialRequest: 'purchase.approve', Rfq: 'purchase.approve', SupplierQuotation: 'purchase.approve', PurchaseOrder: 'purchase.approve', PurchaseComparison: 'purchase.approve',
   /* The costing approver (the Design Head: design.approve brings costing.approve) approves and sends
      the engineers' costings — under OWN they saw only their own, so nothing reached them to approve. */
   CostingRequest: 'costing.approve',

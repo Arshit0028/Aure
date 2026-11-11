@@ -35,6 +35,7 @@ import plantAccessRouter from "./modules/plantAccess/routes.js";
 import woCostingRouter from "./modules/woCosting/routes.js";
 import o2cRouter from "./modules/o2c/routes.js";
 import { installOrderFlow } from "./modules/orderFlow/routes.js";
+import { comparisonsRouter } from "./modules/comparisons/routes.js";
 import salesInvoicesRouter from "./modules/salesInvoices/routes.js";
 import quotationAnnexuresRouter from "./modules/quotationAnnexures/routes.js";
 import { installSalesLifecycle } from "./modules/salesLifecycle/install.js";
@@ -283,6 +284,9 @@ export function createApp() {
     incoming QC before stock, short-close, three-way invoice match. Its checks
     sit in front of the /api/store and /api/purchase routes, so it goes here.
   */
+  /* Purchase › Comparison sheets (/api/procurement/comparisons): Excel comparative sheets → suppliers,
+     Item Master items, award approval and the purchase order. Before the procurement router. */
+  app.use("/api/procurement/comparisons", comparisonsRouter);
   installProcurementControl(app);
 
   /* Product picker for quotations: cascading filters over the Product Master. */

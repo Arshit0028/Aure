@@ -41,6 +41,8 @@ export const isDesignHead = (u) => has(u, 'design.approve') || isManagement(u);
 export const DESIGN_DOC_TYPES = ['DRAWING', 'GTP'];
 const DOC_WORD = { DRAWING: 'Drawing', GTP: 'GTP', DATASHEET: 'Datasheet', SPECIFICATION: 'Specification' };
 const INQ_OPEN = ['WITH_DESIGN', 'IN_DESIGN', 'CUSTOMER_REVIEW', 'REVISION', 'APPROVED'];
+/** A round the customer has not decided yet: with them, or put on hold. */
+export const OPEN_ROUND = ['SENT', 'ON_HOLD'];
 
 /* ------------------------------------------------------------------------ *
  * Records
@@ -301,6 +303,7 @@ export function approvalBlocker(work, docs = [], number = 'this record') {
   const pending = design.filter((d) => d.approval?.status !== 'APPROVED');
   if (!pending.length) return null;
   if (work?.approvalStatus === 'SENT') return { code: 'WITH_CUSTOMER', message: `Round ${last?.round || 1} of ${number}'s drawings is with the customer — Sales records their decision.` };
+  if (work?.approvalStatus === 'ON_HOLD') return { code: 'ON_HOLD', message: `The customer put round ${last?.round || 1} of ${number}'s drawings on hold — Sales records their decision when it comes.` };
   if (work?.approvalStatus === 'CHANGES_REQUESTED') return { code: 'CHANGES_REQUESTED', message: `The customer asked for changes to ${number}'s drawings (round ${last?.round || 1}) — revise and send them again.` };
   const names = pending.map((d) => `${DOC_WORD[d.docType] || d.docType} "${d.title}" v${d.version || 1}`).slice(0, 3).join(', ');
   return { code: work?.approvalStatus === 'APPROVED' ? 'NEW_VERSION' : 'NOT_SENT', message: work?.approvalStatus === 'APPROVED'
@@ -323,7 +326,7 @@ export async function sendForApproval({ kind, id, documentIds, note: message, ac
     }
     const w = t.work;
     const last = (w.rounds || []).at(-1);
-    if (w.approvalStatus === 'SENT') throw conflict(`Round ${last?.round} is with the customer — Sales records the customer's decision first.`);
+    if (OPEN_ROUND.includes(w.approvalStatus)) throw conflict(`Round ${last?.round} is with the customer${w.approvalStatus === 'ON_HOLD' ? ' (on hold)' : ''} — Sales records the customer's decision first.`);
     const all = await activeDesignDocs(t.entityType, t.entityId);
     const wanted = Array.isArray(documentIds) && documentIds.length ? new Set(documentIds.map(S)) : null;
     const docs = wanted ? all.filter((d) => wanted.has(S(d._id))) : all.filter((d) => d.approval?.status !== 'APPROVED');
@@ -350,37 +353,54 @@ export async function sendForApproval({ kind, id, documentIds, note: message, ac
     note(t, actor, 'ROUND_SENT', `Round ${round} sent to the customer through Sales: ${list}`, message);
     await audit(t, actor, 'UPDATE', `Drawings round ${round} sent for the customer's approval: ${list}`);
     await tellPeople([t.owner], { t, title: `${t.number}: drawings for the customer's approval (round ${round})`, body: `${nameOf(actor)} sent ${list}. Share them with the customer and record their decision.${message ? ` ${txt(message, 200)}` : ''}`, link: t.salesLink, severity: 'WARNING', module: 'sales' });
+    /* The round on the document exchange too (Design → Sales), answered with the customer's decision. */
+    const { send } = await import('./documentExchange.js');
+    await send({ entityType: t.entityType, entityId: t.entityId, from: 'DESIGN', documentIds: docs.map((d) => d._id), note: message, purpose: 'CUSTOMER_APPROVAL', round, actor, system: true })
+      .catch((e) => console.warn(`[designWork] round ${round} of ${t.number} not on the exchange: ${e.message}`));
   });
 }
 
 export async function customerDecision({ kind, id, decision, comments, documentId, actor }) {
   if (!(has(actor, 'sales.update') || has(actor, 'sales.create') || isManagement(actor))) throw forbidden('Sales records the customer\'s decision (sales.update).');
   const d = String(decision || '').toUpperCase();
-  if (!['APPROVED', 'CHANGES_REQUESTED'].includes(d)) throw badRequest('The customer either approved the drawings or asked for changes.');
+  if (!['APPROVED', 'CHANGES_REQUESTED', 'ON_HOLD'].includes(d)) throw badRequest('The customer accepted the drawings, did not accept them (changes asked), or put them on hold.');
   const why = txt(comments, 2000);
   if (d === 'CHANGES_REQUESTED' && why.length < 5) throw badRequest('Write what the customer asked to change (at least 5 characters) — Design revises from it.');
+  if (d === 'ON_HOLD' && why.length < 5) throw badRequest('Say why the customer put it on hold (at least 5 characters).');
   if (documentId && !mongoose.isValidObjectId(S(documentId))) throw badRequest('That is not a valid document.');
   return mutate(kind, id, async (t) => {
     const w = t.work;
     const last = (w.rounds || []).at(-1);
-    if (w.approvalStatus !== 'SENT' || !last) throw conflict(`No drawings of ${t.number} are with the customer right now.`);
+    if (!OPEN_ROUND.includes(w.approvalStatus) || !last) throw conflict(`No drawings of ${t.number} are with the customer right now.`);
     const { setApproval } = await import('./documents/businessDocuments.js');
     const current = new Map((await activeDesignDocs(t.entityType, t.entityId)).map((x) => [S(x._id), x]));
     const stale = (last.documents || []).filter((x) => !current.has(S(x.doc)));
     if (stale.length) throw conflict(`${stale.map((x) => `"${x.title}" v${x.version}`).join(', ')} was replaced after round ${last.round} was sent — Design sends the new version as the next round.`);
+    const docStatus = { APPROVED: 'APPROVED', CHANGES_REQUESTED: 'NOT_APPROVED', ON_HOLD: 'ON_HOLD' }[d];
     for (const x of last.documents || []) {
-      await setApproval({ entityType: t.entityType, entityId: t.entityId, docId: x.doc, status: d === 'APPROVED' ? 'APPROVED' : 'NOT_APPROVED', remark: d === 'APPROVED' ? `Approved by the customer (round ${last.round})` : why, actor });
-      x.status = d === 'APPROVED' ? 'APPROVED' : 'NOT_APPROVED';
+      await setApproval({ entityType: t.entityType, entityId: t.entityId, docId: x.doc, status: docStatus, remark: d === 'APPROVED' ? `Approved by the customer (round ${last.round})` : why, actor });
+      x.status = docStatus;
       if (d !== 'APPROVED') x.remark = txt(why, 500);
     }
-    Object.assign(last, { decision: d, comments: why || undefined, decidedBy: actor?._id, decidedByName: nameOf(actor), decidedAt: new Date() });
+    if (d === 'ON_HOLD') {
+      /* Not a decision yet: the round stays open and the customer's answer can still follow. */
+      last.holds = [...(last.holds || []), { comments: why, by: actor?._id, byName: nameOf(actor), at: new Date() }];
+    } else {
+      Object.assign(last, { decision: d, comments: why || undefined, decidedBy: actor?._id, decidedByName: nameOf(actor), decidedAt: new Date() });
+    }
     t.doc.markModified(t.kind === 'inquiry' ? 'design.rounds' : 'designWork.rounds');
     w.approvalStatus = d;
-    if (t.kind === 'inquiry') t.doc.status = d === 'APPROVED' ? 'APPROVED' : 'REVISION';
-    const msg = d === 'APPROVED' ? `Customer approved round ${last.round}` : `Customer asked for changes in round ${last.round}`;
-    note(t, actor, d === 'APPROVED' ? 'ROUND_APPROVED' : 'ROUND_CHANGES', msg, why || (documentId ? 'Customer letter filed' : ''));
-    await audit(t, actor, d === 'APPROVED' ? 'APPROVE' : 'REJECT', `${msg}${why ? ` — ${txt(why, 300)}` : ''}`);
-    await tellPeople([w.engineer], { t, title: `${t.number}: ${d === 'APPROVED' ? 'customer approved the drawings' : 'customer asked for changes'}`, body: d === 'APPROVED' ? `Round ${last.round} is approved.${t.kind === 'order' ? ' Finish the BOM and costing; the order can be frozen.' : ' Sales can convert the inquiry once costing is approved.'}` : `Round ${last.round}: ${txt(why, 300)}. Revise and send the next round.`, link: t.link, severity: d === 'APPROVED' ? 'SUCCESS' : 'WARNING' });
+    if (t.kind === 'inquiry') t.doc.status = d === 'APPROVED' ? 'APPROVED' : d === 'ON_HOLD' ? 'CUSTOMER_REVIEW' : 'REVISION';
+    const msg = { APPROVED: `Customer accepted round ${last.round}`, CHANGES_REQUESTED: `Customer did not accept round ${last.round} — changes asked`, ON_HOLD: `Customer put round ${last.round} on hold` }[d];
+    note(t, actor, { APPROVED: 'ROUND_APPROVED', CHANGES_REQUESTED: 'ROUND_CHANGES', ON_HOLD: 'ROUND_ON_HOLD' }[d], msg, why || (documentId ? 'Customer letter filed' : ''));
+    await audit(t, actor, d === 'APPROVED' ? 'APPROVE' : d === 'ON_HOLD' ? 'UPDATE' : 'REJECT', `${msg}${why ? ` — ${txt(why, 300)}` : ''}`);
+    /* The same answer on the document exchange, where both departments follow the documents. */
+    try {
+      const { recordCustomerDecision } = await import('./documentExchange.js');
+      await recordCustomerDecision({ entityType: t.entityType, entityId: t.entityId, round: last.round, decision: d, comments: why, actor });
+    } catch (e) { console.warn(`[designWork] exchange not updated for ${t.number}: ${e.message}`); }
+    const body = { APPROVED: `Round ${last.round} is accepted.${t.kind === 'order' ? ' Finish the BOM and costing; the order can be frozen.' : ' Sales can convert the inquiry once costing is approved.'}`, CHANGES_REQUESTED: `Round ${last.round}: ${txt(why, 300)}. Revise and send the next round.`, ON_HOLD: `Round ${last.round} is on hold: ${txt(why, 300)}. Sales records the customer's answer when it comes.` }[d];
+    await tellPeople([w.engineer], { t, title: `${t.number}: ${msg.toLowerCase()}`, body, link: t.link, severity: d === 'APPROVED' ? 'SUCCESS' : 'WARNING' });
     if (!w.engineer) await tellHeads(t, { title: `${t.number}: ${msg.toLowerCase()}`, body: why || 'No engineer is assigned yet.' });
   });
 }
@@ -391,7 +411,7 @@ export async function waiveApproval({ kind, id, reason, actor }) {
   const why = txt(reason, 500);
   if (why.length < 10) throw badRequest('Say why the customer need not approve drawings (at least 10 characters) — it is kept on the record.');
   return mutate(kind, id, async (t) => {
-    if (t.work.approvalStatus === 'SENT') throw conflict('A round is with the customer — record their decision first.');
+    if (OPEN_ROUND.includes(t.work.approvalStatus)) throw conflict('A round is with the customer — record their decision first.');
     if (t.kind === 'order' && t.doc.freeze?.at) throw conflict(`${t.number} is frozen.`);
     if (t.kind === 'inquiry' && !INQ_OPEN.includes(t.doc.status)) throw conflict(`${t.number} is ${t.doc.status.toLowerCase()}.`);
     t.work.waived = { at: new Date(), by: actor?._id, byName: nameOf(actor), reason: why };
@@ -415,7 +435,7 @@ export function workView(work, now = new Date()) {
     overdue: Boolean(due && due < now && w.approvalStatus !== 'APPROVED'),
     startedAt: w.startedAt || null, receivedAt: w.receivedAt || null, receivedByName: w.receivedByName || null,
     approvalStatus: w.approvalStatus || 'NONE', waived: w.waived?.at ? { at: w.waived.at, byName: w.waived.byName, reason: w.waived.reason } : null,
-    rounds: (w.rounds || []).map((r) => ({ round: r.round, sentAt: r.sentAt, sentByName: r.sentByName, note: r.note || null, documents: (r.documents || []).map((d) => ({ doc: d.doc, docType: d.docType, title: d.title, version: d.version, status: d.status, remark: d.remark || null })), decision: r.decision || null, comments: r.comments || null, decidedAt: r.decidedAt || null, decidedByName: r.decidedByName || null })),
+    rounds: (w.rounds || []).map((r) => ({ round: r.round, sentAt: r.sentAt, sentByName: r.sentByName, note: r.note || null, documents: (r.documents || []).map((d) => ({ doc: d.doc, docType: d.docType, title: d.title, version: d.version, status: d.status, remark: d.remark || null })), decision: r.decision || null, comments: r.comments || null, decidedAt: r.decidedAt || null, decidedByName: r.decidedByName || null, holds: (r.holds || []).map((h) => ({ comments: h.comments, byName: h.byName || null, at: h.at })) })),
     assignments: (w.assignments || []).map((a) => ({ engineerName: a.engineerName, byName: a.byName, at: a.at, dueDate: a.dueDate || null, note: a.note || null })),
     customerApprovalRequired: w.customerApprovalRequired ?? undefined,
     fromInquiry: w.fromInquiry?.inquiry ? { _id: w.fromInquiry.inquiry, number: w.fromInquiry.number, approvedRound: w.fromInquiry.approvedRound || null } : null,
@@ -430,8 +450,28 @@ export async function orderDesignWork(soId, actor) {
     ...workView(t.work), lines: t.lines.map((k) => ({ key: k, label: shopfloorLabel(k) })), division: t.division,
     approval: { blocker, required: Boolean(t.work.customerApprovalRequired) && policy.customerApprovalBeforeFreeze, documents: docs.map((d) => ({ _id: d._id, docType: d.docType, title: d.title, version: d.version || 1, status: d.approval?.status || null })) },
     directForward: t.doc.directForward?.at ? { at: t.doc.directForward.at, byName: t.doc.directForward.byName, reason: t.doc.directForward.reason } : null,
+    /* Where the order stands between Sales, Design and Production — read-only for Sales, who
+       reach Production only through Design. */
+    stages: stagesOf(t.doc),
     can: { assign: isDesignHead(actor), work: canWork(t.work, actor).ok, decide: has(actor, 'sales.update') || isManagement(actor), waive: isDesignHead(actor), directForward: isManagement(actor) },
   };
+}
+
+/** Pure: the order's hand-offs Sales → Design → Production, for the status card. Tested. */
+export function stagesOf(lc = {}) {
+  const at = (x) => x || null;
+  const dh = lc.designHandover || {};
+  const ph = lc.productionHandover || {};
+  const costing = lc.costing?.status || 'NOT_SUBMITTED';
+  return [
+    { key: 'TO_DESIGN', label: 'Handed to Design', done: Boolean(dh.at), at: at(dh.at), byName: dh.byName || null },
+    { key: 'RECEIVED', label: 'Received by Design', done: Boolean(dh.acknowledgedAt), at: at(dh.acknowledgedAt), byName: dh.acknowledgedByName || null },
+    { key: 'REVIEW', label: 'Technical review', done: lc.technicalReview?.status === 'CLEARED', at: at(lc.technicalReview?.at), byName: lc.technicalReview?.byName || null, attention: lc.technicalReview?.status === 'CLARIFICATION' },
+    { key: 'COSTING', label: 'Cost approved by management', done: costing === 'APPROVED', at: null, byName: null, attention: costing === 'REJECTED' },
+    { key: 'FREEZE', label: 'Drawings and BOM frozen', done: Boolean(lc.freeze?.at), at: at(lc.freeze?.at), byName: lc.freeze?.byName || null },
+    { key: 'TO_PRODUCTION', label: lc.directForward?.at ? 'With Production (forwarded by management)' : 'Handed to Production by Design', done: Boolean(ph.at), at: at(ph.at), byName: ph.byName || null },
+    { key: 'PLANNED', label: 'Planned by Production', done: lc.planning?.status === 'PLANNED', at: at(lc.planning?.at), byName: lc.planning?.byName || null },
+  ];
 }
 
 /* ------------------------------------------------------------------------ *
@@ -531,5 +571,5 @@ export async function directForwardOrder({ soId, reason, actor }) {
 export default {
   isDesignHead, isManagement, canWork, assertCanWork, assertCanSee, engineerProblem, engineersFor, linesOf,
   assign, start, sendForApproval, customerDecision, waiveApproval, approvalBlocker, approvalState,
-  workView, orderDesignWork, freezeBlocker, directForwardOrder, drawingsToWorkOrder,
+  workView, orderDesignWork, stagesOf, freezeBlocker, directForwardOrder, drawingsToWorkOrder,
 };

@@ -283,7 +283,8 @@ export async function onOrderConfirmed({ order, actor }) {
   }
   /* Converted from an order inquiry: Design already has it (same engineer, the customer's approval kept). */
   const fromInquiry = Boolean(lc.designWork?.fromInquiry?.inquiry);
-  if (policy.designHandoverOnConfirm && !lc.designHandover?.at) {
+  const handedNow = policy.designHandoverOnConfirm && !lc.designHandover?.at;
+  if (handedNow) {
     docs = await snapshotDocuments(order._id);
     Object.assign(lc.designHandover, { note: 'Handed over on confirmation', by: actor?._id, byName: nameOf(actor), at: new Date(), documents: docs });
     pushHistory(lc, 'DESIGN_HANDOVER', `Handed over to Design for technical review — with ${documentsLine(docs)}`, actor);
@@ -292,6 +293,7 @@ export async function onOrderConfirmed({ order, actor }) {
     }
   }
   await lc.save();
+  if (handedNow) await sendHandoverDocuments(order, actor, 'Handed over on confirmation');
   if (lc.designHandover?.at) {
     const engineer = fromInquiry ? lc.designWork?.engineer : null;
     if (engineer) {
@@ -301,6 +303,12 @@ export async function onOrderConfirmed({ order, actor }) {
     }
   }
   return lc;
+}
+
+/** The handover's documents go to Design on the document exchange, for Design to accept (never fails the handover). */
+async function sendHandoverDocuments(order, actor, note) {
+  const { sendOnFile } = await import('../documentExchange.js');
+  await sendOnFile({ entityType: 'SalesOrder', entityId: order._id, from: 'SALES', docTypes: HANDOVER_DOC_TYPES, purpose: 'INPUTS', note, actor });
 }
 
 export async function handOverToDesign({ soId, note, actor }) {
@@ -314,6 +322,7 @@ export async function handOverToDesign({ soId, note, actor }) {
     pushHistory(lc, 'DESIGN_HANDOVER', `Handed over to Design for technical review — with ${documentsLine(docs)}`, actor, note);
     await lc.save();
     await recordAudit({ action: 'UPDATE', module: 'sales', entityType: 'SalesOrder', entityId: so._id, entityNumber: so.number, actor, message: `Handed over to Design with ${documentsLine(docs)}` });
+    await sendHandoverDocuments(so, actor, note);
     await tell('design.update', { order: so, title: `${so.number} handed over to Design`, body: `Technical review of the PO and specifications is due (O2C-201). On the order: ${documentsLine(docs)}.` });
     return lc;
   });

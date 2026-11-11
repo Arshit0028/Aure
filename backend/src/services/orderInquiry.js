@@ -238,6 +238,9 @@ export async function sendToDesign({ id, note, actor }) {
     log(inq, actor, 'SENT_TO_DESIGN', `With ${docs} document(s)${note ? ` — ${txt(note, 300)}` : ''}`);
     await inq.save();
     await audit(inq, actor, 'UPDATE', `Sent to Design (${shopfloorLabel(inq.productLine)}) with ${docs} document(s)`);
+    /* What is on file goes to Design on the document exchange, for Design to accept. */
+    const { sendOnFile } = await import('./documentExchange.js');
+    await sendOnFile({ entityType: 'OrderInquiry', entityId: inq._id, from: 'SALES', purpose: 'INPUTS', note: note || 'Sent with the inquiry', actor });
     await tellPermission('design.approve', inq, { title: `New inquiry for Design: ${inq.number}`, body: `${inq.title}${inq.customerName ? ` — ${inq.customerName}` : ''} (${shopfloorLabel(inq.productLine)}). Assign an engineer.${note ? ` ${txt(note, 200)}` : ''}`, link: `/design/inquiries/${inq._id}`, module: 'design', severity: inq.priority === 'URGENT' ? 'WARNING' : 'INFO' });
     return inq.toObject();
   });
@@ -592,7 +595,7 @@ export async function getInquiry({ id, actor }) {
     history: [...(inq.history || [])].reverse().slice(0, 100).map((h) => ({ at: h.at, byName: h.byName, action: h.action, note: h.note || null })),
     can: {
       edit: salesWriter && !CLOSED.includes(inq.status), editLines: salesWriter && LINE_EDITABLE.includes(inq.status),
-      sendToDesign: salesWriter && inq.status === 'DRAFT', decide: salesWriter && inq.design?.approvalStatus === 'SENT',
+      sendToDesign: salesWriter && inq.status === 'DRAFT', decide: salesWriter && ['SENT', 'ON_HOLD'].includes(inq.design?.approvalStatus),
       convert: salesWriter && inq.status === 'APPROVED' && !inq.salesOrder, close: salesWriter && !CLOSED.includes(inq.status),
       assign: dw.isDesignHead(actor) && WITH_DESIGN.includes(inq.status), work: WITH_DESIGN.includes(inq.status) && dw.canWork(inq.design, actor).ok && has(actor, 'design.update'),
       waive: dw.isDesignHead(actor) && WITH_DESIGN.includes(inq.status), directForward: dw.isManagement(actor) && OPEN.includes(inq.status) && !inq.salesOrder,

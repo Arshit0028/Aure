@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { UserRoundCheck, Send, CheckCircle2, MessageSquareWarning, ShieldCheck, Play } from "lucide-react";
+import { UserRoundCheck, Send, CheckCircle2, MessageSquareWarning, ShieldCheck, Play, PauseCircle } from "lucide-react";
 import { get, post } from "../../api/client.js";
 import { Modal, Field, TextArea, TextInput, Panel, StatusPill, fmtDate, fmtDateTime } from "../../components/primitives.jsx";
 import { Facts } from "../o2c/journey.jsx";
@@ -17,10 +17,12 @@ import { TextDialog } from "../o2c/common.jsx";
  * The server decides who may do what (`can` in the response) and enforces it again on each action.
  */
 
-export const APPROVAL_TONE = { NONE: "neutral", SENT: "signal", CHANGES_REQUESTED: "warn", APPROVED: "ok" };
-export const APPROVAL_WORD = { NONE: "Not sent to the customer", SENT: "With the customer", CHANGES_REQUESTED: "Changes asked", APPROVED: "Approved by the customer" };
+export const APPROVAL_TONE = { NONE: "neutral", SENT: "signal", ON_HOLD: "warn", CHANGES_REQUESTED: "warn", APPROVED: "ok" };
+export const APPROVAL_WORD = { NONE: "Not sent to the customer", SENT: "With the customer", ON_HOLD: "On hold with the customer", CHANGES_REQUESTED: "Not accepted — changes asked", APPROVED: "Accepted by the customer" };
+/** A round is open while it is with the customer or on hold — the next one waits for their answer. */
+export const OPEN_ROUND = ["SENT", "ON_HOLD"];
 const DOC_WORD = { DRAWING: "Drawing", GTP: "GTP", DATASHEET: "Datasheet", SPECIFICATION: "Specification" };
-const STATUS_WORD = { REVIEWING: "reviewing", APPROVED: "approved", NOT_APPROVED: "not approved" };
+const STATUS_WORD = { REVIEWING: "reviewing", APPROVED: "approved", NOT_APPROVED: "not approved", ON_HOLD: "on hold" };
 
 /** Choose the engineer: eligible first, with their open work; ineligible ones say why. */
 export function AssignDialog({ kind, id, current, busy, onClose, onSubmit }) {
@@ -85,21 +87,29 @@ export function SendDialog({ documents = [], busy, onClose, onSubmit }) {
   );
 }
 
-/** Sales records what the customer said about the round. */
+/** Sales records what the customer said about the round: accepted, not accepted (changes asked) or on hold. */
+const DECISIONS = [
+  { key: "APPROVED", icon: CheckCircle2, label: "Accepted", button: "Record: accepted", hint: "Optional — e.g. accepted vide mail of …" },
+  { key: "CHANGES_REQUESTED", icon: MessageSquareWarning, label: "Not accepted — changes asked", button: "Record: not accepted", hint: "Design revises from these words (at least 5 characters)" },
+  { key: "ON_HOLD", icon: PauseCircle, label: "On hold", button: "Record: on hold", hint: "Why the customer is holding it — the round stays open (at least 5 characters)" },
+];
 export function CustomerDecisionDialog({ round, busy, onClose, onSubmit }) {
   const [decision, setDecision] = useState("APPROVED");
   const [comments, setComments] = useState("");
   const ok = decision === "APPROVED" || comments.trim().length >= 5;
+  const cur = DECISIONS.find((d) => d.key === decision);
   return (
     <Modal open onClose={onClose} title={`The customer's decision — round ${round?.round || ""}`}
       footer={<><button className="btn" onClick={onClose}>Back</button>
-        <button className={`btn ${decision === "APPROVED" ? "btn--primary" : "btn--danger"}`} disabled={busy || !ok} onClick={() => onSubmit({ decision, comments: comments.trim() || undefined })}>{busy ? "Saving…" : decision === "APPROVED" ? "Record: approved" : "Record: changes asked"}</button></>}>
+        <button className={`btn ${decision === "CHANGES_REQUESTED" ? "btn--danger" : "btn--primary"}`} disabled={busy || !ok} onClick={() => onSubmit({ decision, comments: comments.trim() || undefined })}>{busy ? "Saving…" : cur.button}</button></>}>
       {round?.documents?.length > 0 && <p className="o2c-muted" style={{ marginTop: 0 }}>Sent {fmtDate(round.sentAt)} by {round.sentByName || "—"}: {round.documents.map((d) => `${DOC_WORD[d.docType] || d.docType} v${d.version}`).join(", ")}</p>}
+      {round?.holds?.length > 0 && <p className="o2c-muted">On hold since {fmtDate(round.holds.at(-1).at)} — “{round.holds.at(-1).comments}”</p>}
       <div className="dw-choice" role="radiogroup" aria-label="Decision">
-        <label className={decision === "APPROVED" ? "is-on" : ""}><input type="radio" name="decision" checked={decision === "APPROVED"} onChange={() => setDecision("APPROVED")} /> <CheckCircle2 size={15} aria-hidden="true" /> Approved</label>
-        <label className={decision === "CHANGES_REQUESTED" ? "is-on" : ""}><input type="radio" name="decision" checked={decision === "CHANGES_REQUESTED"} onChange={() => setDecision("CHANGES_REQUESTED")} /> <MessageSquareWarning size={15} aria-hidden="true" /> Changes asked</label>
+        {DECISIONS.map(({ key, icon: Icon, label }) => (
+          <label key={key} className={decision === key ? "is-on" : ""}><input type="radio" name="decision" checked={decision === key} onChange={() => setDecision(key)} /> <Icon size={15} aria-hidden="true" /> {label}</label>
+        ))}
       </div>
-      <Field label={`The customer's comments${decision === "CHANGES_REQUESTED" ? " *" : ""}`} hint={decision === "CHANGES_REQUESTED" ? "Design revises from these words (at least 5 characters)" : "Optional — e.g. approved vide mail of …"}>
+      <Field label={`The customer's comments${decision === "APPROVED" ? "" : " *"}`} hint={cur.hint}>
         <TextArea rows={3} value={comments} onChange={(e) => setComments(e.target.value)} />
       </Field>
     </Modal>
@@ -112,10 +122,11 @@ export function Rounds({ rounds = [] }) {
     <ul className="o2c-list">
       {[...rounds].reverse().map((r) => (
         <li key={r.round}>
-          <div className="o2c-list__head"><b>Round {r.round}</b><StatusPill value={r.decision === "APPROVED" ? "Approved" : r.decision === "CHANGES_REQUESTED" ? "Changes asked" : "With the customer"} tone={r.decision === "APPROVED" ? "ok" : r.decision ? "warn" : "signal"} /></div>
+          <div className="o2c-list__head"><b>Round {r.round}</b><StatusPill value={r.decision === "APPROVED" ? "Accepted" : r.decision === "CHANGES_REQUESTED" ? "Not accepted — changes asked" : r.holds?.length ? "On hold" : "With the customer"} tone={r.decision === "APPROVED" ? "ok" : r.decision || r.holds?.length ? "warn" : "signal"} /></div>
           <div className="twr-small">{(r.documents || []).map((d) => `${DOC_WORD[d.docType] || d.docType} “${d.title}” v${d.version}`).join(" · ")}</div>
           <div className="twr-muted twr-small">Sent {fmtDateTime(r.sentAt)} · {r.sentByName || "—"}{r.note ? ` · “${r.note}”` : ""}</div>
-          {r.decision && <div className="twr-small">{r.decision === "APPROVED" ? "Approved" : "Changes asked"} {fmtDateTime(r.decidedAt)} · {r.decidedByName || "—"}{r.comments ? ` — “${r.comments}”` : ""}</div>}
+          {(r.holds || []).map((h, i) => <div key={i} className="twr-small">On hold {fmtDateTime(h.at)} · {h.byName || "—"} — “{h.comments}”</div>)}
+          {r.decision && <div className="twr-small">{r.decision === "APPROVED" ? "Accepted" : "Not accepted — changes asked"} {fmtDateTime(r.decidedAt)} · {r.decidedByName || "—"}{r.comments ? ` — “${r.comments}”` : ""}</div>}
         </li>
       ))}
     </ul>
@@ -154,14 +165,14 @@ export function DesignWorkPanel({ title = "Design work", kind, id, work, approva
       <div className="twr-card__actions" style={{ marginTop: 10 }}>
         {can.assign && urls.assign && <button className="btn" disabled={busy} onClick={() => setDlg("assign")}><UserRoundCheck size={14} aria-hidden="true" /> {w.engineer ? "Reassign" : "Assign an engineer"}</button>}
         {can.work && urls.start && w.engineer && !w.startedAt && <button className="btn" disabled={busy} onClick={() => act(urls.start, {}, "Work started")}><Play size={14} aria-hidden="true" /> Start the work</button>}
-        {can.work && urls.send && status !== "SENT" && !w.waived && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg("send")}><Send size={14} aria-hidden="true" /> Send to the customer{lastRound ? ` (round ${lastRound.round + 1})` : ""}</button>}
-        {can.decide && urls.decide && status === "SENT" && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg("decide")}>Record the customer's decision</button>}
-        {can.waive && urls.waive && !w.waived && status !== "SENT" && status !== "APPROVED" && <button className="btn btn--ghost" disabled={busy} onClick={() => setDlg("waive")}><ShieldCheck size={14} aria-hidden="true" /> No customer approval needed…</button>}
+        {can.work && urls.send && !OPEN_ROUND.includes(status) && !w.waived && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg("send")}><Send size={14} aria-hidden="true" /> Send to the customer{lastRound ? ` (round ${lastRound.round + 1})` : ""}</button>}
+        {can.decide && urls.decide && OPEN_ROUND.includes(status) && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg("decide")}>Record the customer's decision</button>}
+        {can.waive && urls.waive && !w.waived && !OPEN_ROUND.includes(status) && status !== "APPROVED" && <button className="btn btn--ghost" disabled={busy} onClick={() => setDlg("waive")}><ShieldCheck size={14} aria-hidden="true" /> No customer approval needed…</button>}
         {extra}
       </div>
       {dlg === "assign" && <AssignDialog kind={kind} id={id} current={w} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => act(urls.assign, b, "Engineer assigned")} />}
       {dlg === "send" && <SendDialog documents={approval?.documents || []} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => act(urls.send, b, "Sent to Sales for the customer's approval")} />}
-      {dlg === "decide" && <CustomerDecisionDialog round={lastRound} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => act(urls.decide, b, b.decision === "APPROVED" ? "Recorded: approved by the customer" : "Recorded: changes asked — Design is told")} />}
+      {dlg === "decide" && <CustomerDecisionDialog round={lastRound} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => act(urls.decide, b, { APPROVED: "Recorded: accepted by the customer", CHANGES_REQUESTED: "Recorded: not accepted — Design is told", ON_HOLD: "Recorded: on hold — Design is told" }[b.decision])} />}
       {dlg === "waive" && <TextDialog title="No customer approval needed" intro="For a standard product the customer does not approve drawings for. The reason is kept on the record and in the audit log." label="Why" min={10} busy={busy} onClose={() => setDlg(null)} confirmLabel="Record it" onSubmit={(v) => act(urls.waive, { reason: v }, "Recorded: no customer approval needed")} />}
     </Panel>
   );

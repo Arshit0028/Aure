@@ -6,6 +6,7 @@ import { get, post, put } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, StatusPill, Modal, Field, TextInput, TextArea, Drawer, fmtDate, fmtDateTime, fmtMoney, fmtNum } from "../../components/primitives.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
+import DocumentExchange from "../../components/DocumentExchange.jsx";
 import ProductPicker from "../../components/ProductPicker.jsx";
 import { useRunner, TextDialog } from "../o2c/common.jsx";
 import { DesignWorkPanel } from "../design/designWork.jsx";
@@ -313,6 +314,8 @@ export default function InquiryDetail({ side = "sales", create = false }) {
           urls={{ assign: `${design}/assign`, start: `${design}/start`, send: `${design}/send-for-approval`, decide: `${sales}/customer-decision`, waive: `${design}/waive` }} />
 
         <BusinessDocuments entityType="OrderInquiry" entityId={id} title="Enquiry, specification, drawings and GTP" onChanged={reload} />
+
+        <DocumentExchange entityType="OrderInquiry" entityId={id} side={designSide ? "DESIGN" : "SALES"} />
 
         <Panel title="History">
           {!d.history.length ? <p className="twr-empty">Nothing recorded yet.</p> : (

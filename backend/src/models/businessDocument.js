@@ -77,7 +77,8 @@ export const STATUSES = ['ACTIVE', 'SUPERSEDED', 'VOIDED'];
  * approval status is the one thing that changes after upload — the file and its details never do.
  */
 export const APPROVABLE_TYPES = ['GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET'];
-export const APPROVAL_STATUSES = ['REVIEWING', 'APPROVED', 'NOT_APPROVED'];
+/* ON_HOLD: the customer has neither approved nor turned it down yet (a round put on hold). */
+export const APPROVAL_STATUSES = ['REVIEWING', 'APPROVED', 'NOT_APPROVED', 'ON_HOLD'];
 
 /** Paths fixed at upload. Changing any of them is a new version, not an edit. */
 export const IMMUTABLE_PATHS = [

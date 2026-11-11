@@ -34,16 +34,16 @@ export const PARENTS = {
   WorkOrder: ['salesOrder:SalesOrder', 'item:Item'], Bom: ['item:Item'], WoBomChange: ['workOrder:WorkOrder'],
   DesignPackage: ['workOrder:WorkOrder', 'item:Item'], DesignRevision: ['package:DesignPackage', 'designPackage:DesignPackage'],
   MaterialRequest: ['workOrder:WorkOrder', 'salesOrder:SalesOrder'], Rfq: ['materialRequest:MaterialRequest'], SupplierQuotation: ['rfq:Rfq'],
-  PurchaseOrder: ['materialRequest:MaterialRequest', 'rfq:Rfq', 'workOrder:WorkOrder'],
+  PurchaseOrder: ['materialRequest:MaterialRequest', 'rfq:Rfq', 'workOrder:WorkOrder'], PurchaseComparison: [],
   GateEntry: ['purchaseOrder:PurchaseOrder'], Grn: ['purchaseOrder:PurchaseOrder'], VendorBill: ['purchaseOrder:PurchaseOrder', 'grn:Grn'],
   PurchaseReturn: ['purchaseOrder:PurchaseOrder', 'grn:Grn'], IncomingInspection: ['grn:Grn', 'purchaseOrder:PurchaseOrder'],
   MaterialIssue: ['workOrder:WorkOrder'], ProductionEntry: ['workOrder:WorkOrder'], Inspection: ['workOrder:WorkOrder', 'grn:Grn'],
   Ncr: ['workOrder:WorkOrder', 'inspection:Inspection'], Shipment: ['workOrder:WorkOrder', 'salesOrder:SalesOrder'],
   /* Linked to any record by entityType + entityId: an approval or an attachment follows its record. */
-  ApprovalRequest: [], BusinessDocument: [],
+  ApprovalRequest: [], BusinessDocument: [], DocumentTransmittal: [],
 };
 /** These may have no division (an attachment of a supplier, an approval of a policy): visible as before. */
-const ENTITY_LINKED = new Set(['ApprovalRequest', 'BusinessDocument']);
+const ENTITY_LINKED = new Set(['ApprovalRequest', 'BusinessDocument', 'DocumentTransmittal']);
 /**
  * Records that may legitimately belong to no business line: a vehicle logged at
  * the gate with no PO (returnable material coming back, a visitor's delivery).

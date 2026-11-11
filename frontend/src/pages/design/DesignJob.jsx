@@ -9,6 +9,7 @@ import { ChecklistDialog, TextDialog, useRunner, words } from "../o2c/common.jsx
 import { Facts } from "../o2c/journey.jsx";
 import OrderDocuments from "../o2c/OrderDocuments.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
+import DocumentExchange from "../../components/DocumentExchange.jsx";
 import { RaiseClarificationDialog, CloseClarificationDialog, CostingDialog, DecisionDialog, roundLabel } from "../o2c/dialogs.jsx";
 import { DesignWorkPanel } from "./designWork.jsx";
 import "../../styles/inquiry.css";
@@ -109,6 +110,7 @@ export default function DesignJob() {
 
         <OrderDocuments docs={d.documents} orderId={can("sales.read") ? order._id : null} handedOver={lc.designHandover} title="Customer PO, GTP, drawings and specifications" />
         {can("design.update") && <BusinessDocuments entityType="SalesOrder" entityId={id} title="Design documents for the customer (drawings, GTP, datasheets)" onChanged={reload} />}
+        <DocumentExchange entityType="SalesOrder" entityId={id} side="DESIGN" />
 
         {/* 2. Technical review */}
         <Panel title="2 · Technical review of the PO and specification">

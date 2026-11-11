@@ -39,20 +39,21 @@ const productionOnly = guard('production.update', 'production.create', { label: 
 const attachesBom = (body = {}) => Boolean(body.bomId) || (Array.isArray(body.bomAttachments) && body.bomAttachments.length > 0);
 router.patch('/jobs/:id/engineering', (req, res, next) => (attachesBom(req.body)
   ? productionOnly(req, res, next)
-  : can('sales.order.edit', 'production.update', 'design.update')(req, res, next)), asyncRoute(async (req, res) => {
+  : can('production.update', 'design.update')(req, res, next)), asyncRoute(async (req, res) => {
   const job = await Job.findOne({ _id: req.params.id, ...scopeQuery(req.user, 'owner') });
   if (!job) throw notFound('Job not found');
   const out = await attachEngineering({ job, lineId: req.body.lineId, bomId: req.body.bomId, bomAttachments: req.body.bomAttachments, designPackageId: req.body.designPackageId, designRevisionId: req.body.designRevisionId, designAttachments: req.body.designAttachments, actor: req.user });
   ok(res, out);
 }));
 
-router.post('/jobs/:id/material-plan', can('inventory.update', 'sales.order.edit'), asyncRoute(async (req, res) => {
+/* Material planning and issue are the store's; Sales does not act on Production or Store directly. */
+router.post('/jobs/:id/material-plan', can('inventory.update'), asyncRoute(async (req, res) => {
   const job = await Job.findOne({ _id: req.params.id, ...scopeQuery(req.user, 'owner') });
   if (!job) throw notFound('Job not found');
   ok(res, await planMaterials({ job, actor: req.user }));
 }));
 
-router.post('/jobs/:id/material-issue', can('inventory.post', 'sales.order.edit'), asyncRoute(async (req, res) => {
+router.post('/jobs/:id/material-issue', can('inventory.post'), asyncRoute(async (req, res) => {
   const job = await Job.findOne({ _id: req.params.id, ...scopeQuery(req.user, 'owner') });
   if (!job) throw notFound('Job not found');
   ok(res, await issueMaterial({ job, requirementId: req.body.requirementId, lines: req.body.lines, actor: req.user }));

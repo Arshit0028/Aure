@@ -6,6 +6,7 @@ import inq from '../../services/orderInquiry.js';
 import dw from '../../services/designWork.js';
 import { workbench } from '../../services/designWorkbench.js';
 import { SHOPFLOORS } from '../../services/shopfloors.js';
+import { documentExchangeRouter } from '../documentExchange/routes.js';
 import { notFound } from '../../utils/errors.js';
 
 /**
@@ -104,6 +105,7 @@ export const designBench = Router();
 }
 
 export function installOrderInquiry(app) {
+  app.use('/api/document-exchange', documentExchangeRouter);
   app.use('/api/sales/inquiries', salesInquiries);
   app.use('/api/design/inquiries', designInquiries);
   app.use('/api/design', designBench);

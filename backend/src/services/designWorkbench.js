@@ -30,7 +30,8 @@ export function stateOf(row, now = Date.now()) {
   return {
     unassigned: !row.engineer,
     notStarted: Boolean(row.engineer && !row.startedAt),
-    withCustomer: row.approvalStatus === 'SENT',
+    withCustomer: ['SENT', 'ON_HOLD'].includes(row.approvalStatus),
+    onHold: row.approvalStatus === 'ON_HOLD',
     revision: row.approvalStatus === 'CHANGES_REQUESTED',
     overdue: Boolean(due && due < now && !finished),
     dueSoon: Boolean(due && due >= now && due < now + 7 * DAY && !finished),

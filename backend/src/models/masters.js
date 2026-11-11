@@ -146,7 +146,13 @@ const itemSchema = makeSchema({
     lastRate: Number,
     lastPurchasedAt: Date,
     isPreferred: { type: Boolean, default: false },
-    source: { type: String, enum: ['MANUAL', 'PO_HISTORY', 'PREFERRED'], default: 'MANUAL' },
+    source: { type: String, enum: ['MANUAL', 'PO_HISTORY', 'PREFERRED', 'COMPARISON'], default: 'MANUAL' },
+    /** The approved comparison sheet that approved this supplier for the item (source COMPARISON). */
+    comparison: { type: Schema.Types.ObjectId, ref: 'PurchaseComparison' },
+    comparisonNumber: String,
+    /** The rate quoted on that comparison (lastRate stays the last purchase rate). */
+    quotedRate: Number,
+    quotedAt: Date,
     addedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     addedAt: { type: Date, default: Date.now },
   }],

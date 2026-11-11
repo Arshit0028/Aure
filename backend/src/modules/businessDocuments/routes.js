@@ -103,11 +103,18 @@ export function createBusinessDocumentsRouter({
   router.get('/:entityType/:entityId', authenticate, allow('read'), run(async (req, res) => {
     const { entityType } = req.params;
     const cfg = service.ENTITIES[entityType];
-    const [documents, commitment, suggestions] = await Promise.all([
+    const [listed, commitment, suggestions] = await Promise.all([
       service.listDocuments(ids(req)),
       entityType === 'SalesOrder' ? service.commitmentStatus(ids(req)) : null,
       entityType === 'SalesOrder' ? service.leadSuggestions(ids(req)) : [],
     ]);
+    /* Where each document stands between Sales and Design (document exchange), on the same list. */
+    let documents = listed;
+    if (['OrderInquiry', 'SalesOrder'].includes(entityType)) {
+      const { latestFor } = await import('../../services/documentExchange.js');
+      const latest = await latestFor(entityType, req.params.entityId).catch(() => new Map());
+      documents = listed.map((d) => ({ ...d, exchange: latest.get(String(d._id)) || null }));
+    }
     res.json(envelope({
       documents,
       commitment,

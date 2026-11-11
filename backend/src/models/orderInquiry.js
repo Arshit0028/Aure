@@ -52,7 +52,7 @@ const lineSchema = new Schema({
 
 const docRef = new Schema({
   doc: oid('BusinessDocument'), docType: String, title: String, version: Number,
-  status: { type: String, enum: ['REVIEWING', 'APPROVED', 'NOT_APPROVED'] }, remark: String,
+  status: { type: String, enum: ['REVIEWING', 'APPROVED', 'NOT_APPROVED', 'ON_HOLD'] }, remark: String,
 }, { _id: false });
 
 /** One submission of the drawings / GTP to the customer, through Sales. */
@@ -61,6 +61,8 @@ export const approvalRoundSchema = new Schema({
   sentBy: oid('User'), sentByName: String, sentAt: Date, note: String,
   documents: [docRef],
   decision: { type: String, enum: ['APPROVED', 'CHANGES_REQUESTED'] },
+  /** The customer put the round on hold (not decided yet); a decision can follow. */
+  holds: [{ _id: false, comments: String, by: oid('User'), byName: String, at: Date }],
   comments: { type: String, maxlength: 2000 },
   decidedBy: oid('User'), decidedByName: String, decidedAt: Date,
 }, { _id: false });
@@ -73,8 +75,8 @@ export const designWorkFields = {
   dueDate: Date, assignmentNote: String,
   startedAt: Date,
   assignments: [{ _id: false, engineer: oid('User'), engineerName: String, by: oid('User'), byName: String, at: Date, dueDate: Date, note: String }],
-  /** NONE · SENT (with the customer) · CHANGES_REQUESTED · APPROVED — the latest round's state. */
-  approvalStatus: { type: String, enum: ['NONE', 'SENT', 'CHANGES_REQUESTED', 'APPROVED'], default: 'NONE', index: true },
+  /** NONE · SENT (with the customer) · ON_HOLD (customer put it on hold) · CHANGES_REQUESTED · APPROVED — the latest round's state. */
+  approvalStatus: { type: String, enum: ['NONE', 'SENT', 'ON_HOLD', 'CHANGES_REQUESTED', 'APPROVED'], default: 'NONE', index: true },
   rounds: [approvalRoundSchema],
   /** The Design Head recorded why the customer need not approve drawings (a standard product). */
   waived: { at: Date, by: oid('User'), byName: String, reason: String },

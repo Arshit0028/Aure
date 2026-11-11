@@ -5,6 +5,7 @@ import DispatchDecision from "../../components/sales/DispatchDecision.jsx";
 import OrderPayments from "../../components/sales/OrderPayments.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import OrderCustomerApproval from "../../components/sales/OrderCustomerApproval.jsx";
+import DocumentExchange from "../../components/DocumentExchange.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import OrderWorkflowCard from "../o2c/OrderWorkflowCard.jsx";
 import { AddressText } from "../../components/sales/AddressFields.jsx";
@@ -24,10 +25,10 @@ import {
 /**
  * Sales order detail.
  *
- * The handoff panel is the part that matters operationally: it shows whether production and
- * store actually picked the order up, and offers a manual handoff when the automatic one
- * failed — because a confirmed order with no handoff is the single worst state this module
- * can be in, and it should never be invisible.
+ * Confirming the order hands it to Design (round 64): Sales never sends work to Production or the
+ * store itself. "Design & production" shows each step after the confirmation as Design and
+ * Production take it; documents go to Design through the Document exchange, answered
+ * Accepted / Not accepted / On hold. Handoffs raised before this change stay readable here.
  */
 
 export default function SalesOrderDetail() {
@@ -47,7 +48,8 @@ export default function SalesOrderDetail() {
     try {
       const [res, hs, ck] = await Promise.all([
         ordersApi.get(id),
-        ordersApi.handoffs(id).catch(() => ({ data: [] })),
+        /* Legacy production / store handoffs (read-only) — only for those who may see them. */
+        can("sales.production.view") || can("sales.store.view") ? ordersApi.handoffs(id).catch(() => ({ data: [] })) : { data: [] },
         ordersApi.confirmationCheck(id).catch(() => ({ data: null })),
       ]);
       setState({ loading: false, ...res.data });
@@ -160,10 +162,11 @@ export default function SalesOrderDetail() {
       {o.handoffStatus === "FAILED" && (
         <div className="s-nudge s-nudge--warn">
           <div>
-            <strong>The automatic handoff failed</strong>
+            <strong>An earlier production / store handoff failed</strong>
             <p>
               {o.handoffError || "Production and store were not notified."} The
-              order is still confirmed — raise the handoff manually below.
+              order is still confirmed and is with Design — Design releases it to
+              Production once the drawings and BOM are frozen.
             </p>
           </div>
         </div>
@@ -209,43 +212,13 @@ export default function SalesOrderDetail() {
               onClick={() =>
                 act(
                   () => ordersApi.confirm(id, {}),
-                  "Confirmed and released to the floor.",
+                  "Confirmed — handed to Design.",
                 )
               }
             >
               Confirm order
             </button>
           )}
-
-        {/* The two one-click handoffs the brief asks for, available once confirmed. */}
-        {o.confirmedAt && can("sales.production.handoff") && (
-          <button
-            className="btn btn--ghost"
-            disabled={busy}
-            onClick={() =>
-              act(
-                () => ordersApi.punchToProduction(id, {}),
-                "Punched to production.",
-              )
-            }
-          >
-            Punch to production
-          </button>
-        )}
-        {o.confirmedAt && can("sales.store.handoff") && (
-          <button
-            className="btn btn--ghost"
-            disabled={busy}
-            onClick={() =>
-              act(
-                () => ordersApi.sendToStore(id, {}),
-                "Material requirement sent to store.",
-              )
-            }
-          >
-            Send material requirement
-          </button>
-        )}
 
         <Can any="sales.order.cancel">
           {!["CANCELLED", "COMPLETED"].includes(o.status) &&
@@ -330,20 +303,20 @@ export default function SalesOrderDetail() {
           {/* Drawings Design sent for the customer's approval, and the decision Sales records. */}
           <OrderCustomerApproval orderId={id} confirmed={Boolean(o.confirmedAt)} />
 
+          {/* Documents between Sales and Design, each answered Accepted / Not accepted / On hold. */}
+          <DocumentExchange entityType="SalesOrder" entityId={id} side="SALES" />
+
+          {handoffs.length > 0 && (
           <section className="card">
             <div className="card__head">
-              <h2>Production & store handoff</h2>
+              <h2>Earlier production &amp; store handoffs</h2>
               <StatusChip status={o.handoffStatus} size="sm" />
             </div>
             <div className="card__body">
-              {handoffs.length === 0 ? (
-                <p className="s-muted">
-                  {o.confirmedAt
-                    ? "No handoff has been raised. Use the buttons above."
-                    : "Handoff happens automatically the moment this order is confirmed."}
-                </p>
-              ) : (
-                handoffs.map((h) => (
+              <p className="s-muted" style={{ marginTop: 0 }}>
+                Raised before orders went through Design — kept for the record. New work reaches Production from Design.
+              </p>
+              {handoffs.map((h) => (
                   <div key={h._id} className="s-handoff">
                     <div className="s-handoff__head">
                       <Link className="mono" to={`/sales/handoffs/${h._id}`}>
@@ -377,10 +350,10 @@ export default function SalesOrderDetail() {
                       ))}
                     </ul>
                   </div>
-                ))
-              )}
+                ))}
             </div>
           </section>
+          )}
         </div>
 
         <div className="s-quote__rail">

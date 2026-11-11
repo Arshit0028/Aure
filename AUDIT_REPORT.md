@@ -4914,3 +4914,174 @@ These change existing flow:
   - an inquiry PDF;
   - a "New inquiry" button on the Lead screen (the API accepts a lead);
   - a Sales BOM view on the sales order.
+
+## 64. Sales ⇄ Design coordination, Design workspace, comparison sheets from Excel (requested)
+
+### What was asked
+1. **Sales works with Design, not Production.** Sales should not be able to reach Production directly.
+2. **Documents visible through the workflow.** When Sales sends documents to Design, or Design sends them to Sales, each one is answered **Accepted**, **Not accepted** or **On hold**, and everyone sees where each document stands.
+3. **A Design workspace.** Separate the Design dashboard and its features into modules.
+4. **Comparison sheets from Excel** (two photos: "Comparative Sheet SWITCHGEAR" and "Comparative Sheet Auxiliary Transformer"). Purchase uploads the sheet and:
+   - its items are created in the Item Master, and Purchase only completes the required details;
+   - suppliers not on the master are added during the upload, with item details entered there too;
+   - the comparison stays editable until a supplier is awarded;
+   - the award is submitted for approval, which approves the supplier for those items.
+5. A complete ZIP, with a clear UI.
+
+### What changed
+
+**1. Document exchange, Sales ⇄ Design** (`models/documentTransmittal.js`, `services/documentExchange.js`, `/api/document-exchange`)
+- **A transmittal** is a set of documents one department sends the other, on an order inquiry or a sales order. It has a number (DTR/…), a purpose, the sender and a note.
+- **Each document is answered:**
+  - Accepted;
+  - Not accepted, with what is wrong (it goes back to the sender);
+  - On hold, with why.
+  
+  The transmittal stays open while any document is pending or on hold. Every answer is kept in the document's history, with the person and the time.
+- **Sent by the workflow itself:**
+  - the inquiry's documents go when Sales sends it to Design;
+  - the order's customer PO, GTP, drawings and specifications go when the order is handed to Design (on confirmation);
+  - the drawings of a customer-approval round appear too, answered by the customer's decision.
+  
+  Sales or Design can also send any current document at any time with **Send to Design / Send to Sales**.
+- **Corrections:** a document not accepted is corrected as a new version (Documents › Upload a corrected version) and sent again. The earlier transmittal shows the old version as *replaced*.
+- **Who answers:**
+  - **Sales side:** sales.create / sales.update.
+  - **Design side:** the assigned engineer or the Design Head, under the same rule as design work.
+  - **Nobody else.** A draft inquiry, or a lost or cancelled record, exchanges nothing, and the panel says why.
+- **Where it shows:**
+  - **The record:** a panel on the inquiry (both sides), on the sales order (Sales) and on the design job (Design), with tabs All / Waiting on … / Sent by ….
+  - **The document list:** a badge on each document ("Design: accepted", "Sales: on hold", "Design: awaiting answer").
+  - **Inboxes:** Sales › Document exchange and Design › Document exchange, with To answer / Sent / All.
+  - **Notifications:** the receiver is told when documents arrive, and the sender when they are answered.
+
+**2. Sales no longer reaches Production**
+- **Sales order screen:** "Punch to production" and "Send material requirement" are removed.
+  - In their place, **Design & production** shows each step after confirmation as it happens: handed to Design, received, technical review, cost approved, drawings and BOM frozen, handed to Production by Design, planned.
+  - Confirming says "Confirmed — handed to Design".
+  - Handoffs raised before this change stay readable under "Earlier production & store handoffs".
+- **Server, so no screen or script can do it either:**
+  - the production handoff now needs production.update and the store handoff inventory.update;
+  - on a job: engineering without a BOM needs production or design, the material plan inventory.update, and the material issue inventory.post.
+  
+  Confirmation already went to Design (O2C-110), and that is unchanged.
+
+**3. Design workspace** (Design › Design home)
+- **The home page:**
+  - **Tiles:** open work, to assign (Head), with the customer, revisions asked, overdue, due this week, to Production (30 days), documents to answer.
+  - **A card for each module,** with what waits on it: Order inquiries, Sales orders (design desk), Document exchange, My design work, Design Head dashboard, Engineering, Costing & pricing, Reports.
+  - **Lists:** "Needs someone now" and "Documents from Sales to answer".
+- **The menu is grouped** as Workspace, Work, Engineering, Costing & pricing and Reports. Clicking Design in the rail opens the home page.
+
+**4. The customer's decision can be "On hold"**
+- **Sales records one of three decisions:** Accepted, Not accepted (changes asked), or On hold. On hold needs the reason.
+- **On hold:**
+  - the round stays open;
+  - the inquiry stays with the customer;
+  - the next round and the "no approval needed" waiver wait for the customer's answer;
+  - the round shows each hold.
+- **The documents' approval badge** gains "On hold".
+
+**5. Comparison sheets** (Purchase › Comparison sheets; `services/comparisons/`, `/api/procurement/comparisons`)
+- **Upload:** choose the workbook (.xlsx, .xlsm or .xls, up to 15 MB) and click Read. Each sheet is read the way the photos are laid out:
+  - **Lines:** the header row with S.No, Description, Qty and UOM.
+  - **Suppliers:** each supplier's name above its LP / Quoted price / Total columns.
+  - **Below the items:** Total of Basic Price, GST %, Total with tax, Freight, Delivery, Warranty, Payment terms, Prepared by and Approved by.
+  - **Also handled:** merged cells, "₹ 1,40,582.4" amounts, an empty supplier column (left out with a note) and sheets without a comparison (listed with the reason).
+- **Check each sheet before anything is written:**
+  - **Supplier:** found on the master by name (case, punctuation, "M/s" and "Pvt Ltd" ignored). Otherwise choose one, add it as new (name, contact, phone, email, GSTIN, city, state), or leave it out. Payment, delivery, freight and warranty terms can be corrected.
+  - **Line:** found on the Item Master (by name or a code in the description). Otherwise choose one, add it as new (name, unit, material group), or leave it out. Quantities and rates can be corrected.
+  - **New items** take the sheet's defaults: material group, item type and GST.
+  - **Live totals:** each supplier's basic, GST and total update as you type. **L1** is marked: the lowest among suppliers who quoted every line, and per line.
+- **Import:** one step, in one transaction.
+  - New suppliers get the next supplier codes.
+  - New items get codes from their material group (e.g. RM-ELE-0001).
+  - A name used on two sheets is created once.
+  - A supplier or item already on the master is used, not added again.
+  - Each sheet becomes a **draft comparison** (CMP/…), and the workbook is kept as its source.
+- **Duplicates:** a sheet is imported once while its comparison is live. This holds for the same file, and also for a **re-saved copy with the same figures** (matched on suppliers, descriptions, quantities and rates). Cancelling a comparison lets its sheet be imported again.
+- **The comparison** (editable while a draft):
+  - **The matrix:** rates, amounts, LP, totals, GST and terms per supplier, with L1 highlighted.
+  - **Edit:** title, GST %, supplier columns (add, remove, map to the master), terms, lines, rates and items. The history says what changed.
+  - **Complete missing pieces:** add a missing supplier or item to the master from the comparison, and fill in each item's missing **HSN / SAC and GST** (Complete N items).
+  - **Before the PO:** the screen warns when a supplier has no GSTIN or state, which the purchase order needs.
+- **Award:**
+  - Choose the supplier. A supplier who is not L1 needs a reason (at least 10 characters). It is submitted for approval.
+  - **The approver** (purchase.approve, not the person who submitted) approves or returns it.
+  - **Approving** makes the supplier an **approved supplier for every item at its quoted rate** (Item Master › approved suppliers, source "Comparison", with the comparison's number).
+  - **Raise the purchase order** creates one PO to the awarded supplier at the awarded rates, once. A second click opens the same PO.
+
+### Existing behaviour changed
+Points 1–3 were asked for in this request. The others are the smallest changes needed to deliver them:
+1. **Production and store handoffs are no longer Sales' actions:**
+   - "Punch to production" needs production.update.
+   - "Send material requirement" needs inventory.update.
+   - The job steps listed in 2 above need production, design or inventory permissions.
+   - Existing handoffs stay readable.
+2. **Sales order screen:** the two handoff buttons are gone, and the handoff card shows only earlier handoffs. The confirmation message changed.
+3. **Design module home** is now Design home (/design/home). The menu is regrouped, and the design desk is listed as "Sales orders (design desk)".
+4. **Customer approval** has a third decision, On hold. While a round is on hold, the next round and the waiver wait.
+5. **Sending an inquiry to Design and handing an order to Design** also record a transmittal of the documents on file. Nothing is sent when no document is on file.
+6. **Approved suppliers on the Item Master** have a new source, "Comparison", with the quoted rate.
+7. **Purchase may fill an item's missing HSN / SAC or GST** from a comparison. Changing a value already on the Item Master still needs inventory.update.
+
+### Found and fixed during testing
+- **The parser:**
+  - it read the "GST %" label as the rate; it now reads the figure;
+  - it kept the photo's empty fourth supplier column;
+  - "M/s." names did not match the master.
+- **A re-saved copy of the same workbook** was not recognised as already imported. It is now matched on content.
+- **HSN / GST could be completed only on items that the same sheet created.** Items from an earlier import were left without a way to complete them. Any blank can now be filled; overwriting needs inventory.update.
+- **"GST18 → GST18"** was recorded when nothing changed. Only real changes are recorded now.
+- **The PO from an award** was refused for a supplier with no GST state. The comparison now warns before the click. New-supplier forms take the state, and the state code is taken from a typed state name.
+- **On a phone,** the comparison matrix collapsed into cards. It now scrolls sideways.
+- **Unstyled pieces** on the new pages: some lists and notes, the spacing in the to-do strip, and the answer-history toggle.
+
+### Verification (local MongoDB 7.0.34 replica set in the session's scratch space, seeded with `npm run seed`)
+- **Unit tests:** 19 new.
+  - `test/design/documentExchange.test.js` (7): answers, open/closed, customer decision, sides, On hold blocker, stages, sending rules.
+  - `test/purchase/comparisonSheet.test.js` (12): both sheet layouts built like the photos, amounts and dates, L1, name, unit and GST matching, award problems, PO lines, edit history, HSN rules, re-saved copies.
+  
+  One existing test was updated for the new approval message. Backend suite: **352/352**.
+- **API: 108/108** against the running server.
+  - **Comparisons (60/60):**
+    - Sales refused.
+    - The preview reads both sheets, skips Sheet10 and writes nothing.
+    - A line with no quantity refuses the whole import, and nothing is created.
+    - The import creates 6 suppliers and 9 items with group codes, no duplicate codes, and the masters grow by exactly that.
+    - The same file is refused; a re-saved copy (different bytes) is refused.
+    - HSN / GST: completed, a bad HSN refused, overwriting refused for the buyer and allowed with inventory.update, no change recorded for the same values.
+    - Edit: a rate changed and the totals follow. Award: non-L1 without a reason refused, no edits while submitted, the buyer cannot approve, returned, resubmitted, approved.
+    - The supplier is approved for every item at its quoted rate.
+    - The PO is refused without a supplier GSTIN, with the reason. After the GSTIN: one PO at the awarded rates; a second click returns the same PO.
+    - Cancel, then re-import with existing suppliers and items, and only the one new item created. A blank HSN is filled on an item from an earlier import.
+  - **Document exchange (33/33):**
+    - Draft refused; documents sent with the inquiry.
+    - Sales cannot answer for Design, and the store cannot answer at all.
+    - Not accepted without a reason refused. Accepted plus on hold keeps it open, and the full answer closes it. History kept; notifications sent.
+    - v2 sent, and v1 shown replaced. Design → Sales accepted.
+    - Customer round: on hold (reason required, next round refused), then accepted, with the history kept.
+  - **Sales cannot reach Production (8/8):** punch, send to store, material plan and issue, release, and engineering are refused for Sales. Production passes the guard.
+  - **A confirmed order (7/7):** confirmation raises no production or store handoff. The order is with Design, its PO is on the exchange, and punching is refused.
+- **Browser: 14 screens, no script errors.**
+  - **Purchase:** comparison list, upload preview, draft, edit, award dialog, awarded comparison, phone width.
+  - **Sales:** inquiry with the exchange, the Sales inbox, the confirmed order (no handoff buttons; Design & production card).
+  - **Design:** Design home, the Design inbox, inquiry, design job.
+- **Frontend build:** passes.
+- **Scratch data:** the material group, product, company GSTIN and supplier GSTIN were set up through the application's own APIs. **The scratch database was deleted afterwards.**
+
+### On the live ERP
+1. **Deploy:** Render needs a Manual Deploy; Vercel deploys itself. The new collections (`documenttransmittals`, `purchasecomparisons`) and their indexes are created at start-up. No migration and no change to existing records.
+2. **Material groups:** new items from a comparison need one. The upload asks for it, and the item code comes from it.
+3. **GST:** a PO needs the supplier's GSTIN or state and the plant's GSTIN (an existing rule). Enter the GSTIN when adding a supplier during upload, or later on the Supplier master.
+4. **Award approval** is by whoever holds purchase.approve (the purchase manager), never the person who submitted it. An administrator can approve their own.
+5. **Production and store:** people who used "Punch to production" or "Send material requirement" from Sales now work from Design's handover and the Production / Store desks.
+
+### Not changed
+- **Gates:** SO punching, confirmation, PO review, technical review, BOM and cost sheets, management approval, freeze, handover, planning, inventory, the RFQ and supplier-quotation flow, and existing POs.
+- **Data:** no balance, stock, document or order was edited. Plant, division and owner scopes apply to the new records too.
+
+### Open points
+- **One supplier per comparison:** an award goes to one supplier for the whole sheet. To split the lines between suppliers, put each supplier's lines on their own sheet in the workbook; each sheet imports as its own comparison. The same sheet cannot be imported twice while it is live, even with different lines left out.
+- **Item details:** new items are created with the sheet's defaults. The store completes stock settings (reorder levels, location) on the Item Master as usual.
+- **Not built this round:** a comparison PDF, and a "From a comparison" choice on the RFQ screen.

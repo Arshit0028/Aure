@@ -336,7 +336,7 @@ export function validateFields(cfg, raw = {}, { today = new Date() } = {}) {
 function approvalStatusOf(raw) {
   const v = clean(raw, 20).toUpperCase();
   if (!v) return undefined;
-  if (!APPROVAL_STATUSES.includes(v)) throw badRequest('Approval status must be Reviewing, Approved or Not approved.', 'APPROVAL_INVALID');
+  if (!APPROVAL_STATUSES.includes(v)) throw badRequest('Approval status must be Reviewing, Approved, Not approved or On hold.', 'APPROVAL_INVALID');
   return v;
 }
 
@@ -670,6 +670,7 @@ export async function setApproval({ entityType, entityId, docId, status, remark,
   if (!next) throw badRequest('Choose Reviewing, Approved or Not approved.', 'APPROVAL_REQUIRED');
   const note = clean(remark, 500);
   if (next === 'NOT_APPROVED' && note.length < 5) throw badRequest('Say what the customer did not approve (at least 5 characters).', 'REMARK_REQUIRED');
+  if (next === 'ON_HOLD' && note.length < 5) throw badRequest('Say why it is on hold (at least 5 characters).', 'REMARK_REQUIRED');
 
   const doc = await BusinessDocument.findOne({ _id: oid(docId), entityType, entityId: parent._id }).lean();
   if (!doc) throw notFound('That document was not found.');
@@ -683,7 +684,7 @@ export async function setApproval({ entityType, entityId, docId, status, remark,
     { $set: { 'approval.status': next, 'approval.remark': note || undefined, 'approval.at': entry.at, 'approval.by': entry.by, 'approval.byName': entry.byName }, $push: { 'approval.history': { $each: [entry], $slice: -50 } } },
   );
   if (!res.matchedCount) throw conflict('This document changed a moment ago. Refresh and try again.', 'NOT_ACTIVE');
-  const label = { REVIEWING: 'reviewing', APPROVED: 'approved', NOT_APPROVED: 'not approved' }[next];
+  const label = { REVIEWING: 'reviewing', APPROVED: 'approved', NOT_APPROVED: 'not approved', ON_HOLD: 'on hold' }[next];
   await audit({ action: next === 'APPROVED' ? 'APPROVE' : next === 'NOT_APPROVED' ? 'REJECT' : 'UPDATE', entityType, entityId: parent._id, entityNumber: cfg.numberOf(parent), actor,
     message: `${DOC_TYPES[doc.docType]} "${doc.title}" v${doc.version || 1}: customer ${label}${note ? ` — ${note}` : ''}` });
   const after = await BusinessDocument.findById(doc._id).lean();

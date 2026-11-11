@@ -28,7 +28,7 @@ test('technical documents on a sales order take a customer approval status at up
   const cfg = ENTITIES.SalesOrder;
   assert.equal(validateFields(cfg, { docType: 'GTP', approvalStatus: 'approved' }).approvalStatus, 'APPROVED');
   assert.equal(validateFields(cfg, { docType: 'DRAWING' }).approvalStatus, undefined, 'defaults later to REVIEWING');
-  assert.throws(() => validateFields(cfg, { docType: 'DRAWING', approvalStatus: 'MAYBE' }), /Reviewing, Approved or Not approved/);
+  assert.throws(() => validateFields(cfg, { docType: 'DRAWING', approvalStatus: 'MAYBE' }), /Reviewing, Approved, Not approved or On hold/);
   assert.ok(cfg.permissions.read.includes('design.read'), 'Design reads the order documents it is handed');
   assert.ok(!cfg.permissions.write.includes('design.update'), 'only Sales attaches and sets the status');
 });
