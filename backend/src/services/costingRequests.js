@@ -3,6 +3,7 @@ import { CostingRequest, COST_HEAD_KEYS } from '../models/costing.js';
 import { nextNumber } from './numberSeries.js';
 import { recordAudit } from './audit.js';
 import { announceAsync } from './notificationCentre.js';
+import { normalizeSheet, computeSheet, sheetSummary, roundUp, ROUND_STEPS } from './costSheet/engine.js';
 
 /**
  * Costing & pricing.
@@ -60,14 +61,13 @@ const latest = (doc) => (doc.versions?.length ? doc.versions[doc.versions.length
 
 export async function createRequest({ body = {}, actor }) {
   const Item = mongoose.models.Item;
-  let product = null;
-  if (body.product) {
-    if (!isId(body.product)) throw bad('That product is not valid.');
-    product = await Item.findById(body.product).select('sku name specifications uom isProduct').populate('uom', 'code').lean();
-    if (!product || !product.isProduct) throw bad('That item is not in the Product Master.');
-  }
-  const productName = clean(body.productName, 200) || product?.name;
-  if (!productName) throw bad('Choose a product, or describe the product to be costed.');
+  /* Product Master only (round 67): a costing is asked for a product chosen from the master. */
+  if (!body.product) throw bad('Choose the product from the Product Master — a costing is asked for a Product Master product, not a typed name.', 'PRODUCT_REQUIRED');
+  if (!isId(body.product)) throw bad('That product is not valid.');
+  const product = await Item.findById(body.product).select('sku name specifications uom isProduct isActive').populate('uom', 'code').lean();
+  if (!product || !product.isProduct) throw bad('That item is not in the Product Master.');
+  if (product.isActive === false) throw bad(`${product.sku} is deactivated on the Product Master.`);
+  const productName = clean(body.productName, 200) || product.name;
   const quantity = Number(body.quantity);
   if (!(quantity > 0) || quantity > 1e7) throw bad('Enter the quantity to be costed.');
   let customer = null;
@@ -165,8 +165,8 @@ export async function rejectRequest({ id, reason, actor }) {
   return doc.toObject();
 }
 
-/** Pure: a manual cost version from per-unit head amounts. Tested. */
-export function computeManual({ heads = [], markupPct = 0, minimumPrice }) {
+/** Pure: a manual cost version from per-unit head amounts; the price rounded UP to `roundTo` (0 = none). Tested. */
+export function computeManual({ heads = [], markupPct = 0, minimumPrice, roundTo = 0 }) {
   const rows = COST_HEAD_KEYS.map((key) => {
     const h = heads.find((x) => x.key === key) || {};
     const amount = Number(h.amount || 0);
@@ -176,12 +176,37 @@ export function computeManual({ heads = [], markupPct = 0, minimumPrice }) {
   const unitCost = r2(rows.reduce((s, h) => s + h.amount, 0));
   const markup = Number(markupPct || 0);
   if (!(markup >= 0 && markup <= 1000)) throw bad('Markup must be between 0 and 1000 %.');
-  const unitPrice = r2(unitCost * (1 + markup / 100));
+  const step = Number(roundTo || 0);
+  if (!ROUND_STEPS.includes(step)) throw bad('Round the price to ₹1, ₹10, ₹100 or ₹1,000 — or not at all.');
+  const unitPrice = roundUp(unitCost * (1 + markup / 100), step);
   const floor = minimumPrice === '' || minimumPrice == null ? unitCost : r2(minimumPrice);
   if (unitCost <= 0) throw bad('The cost is zero — enter at least the material cost.');
   if (floor < unitCost) throw bad(`The floor price (₹${floor}) is below cost (₹${unitCost}). Sales would be allowed to quote at a loss.`);
   if (floor > unitPrice) throw bad(`The floor price (₹${floor}) is above the recommended price (₹${unitPrice}).`);
-  return { heads: rows, unitCost, markupPct: markup, unitPrice, minimumPrice: floor };
+  return { heads: rows, unitCost, markupPct: markup, unitPrice, minimumPrice: floor, roundTo: step };
+}
+
+/** The heads a cost sheet does not cover, typed per unit beside it. */
+const SHEET_DERIVED = ['material', 'labour'];
+
+/**
+ * Pure: a SHEET version — the panel cost sheet (material = its raw-material cost, labour = days ×
+ * ₹/day) plus the other heads typed per unit, priced like any version. Tested.
+ */
+export function computeSheetVersion({ sheet: given, heads = [], markupPct = 0, minimumPrice, roundTo = 100, quantity = 1 }) {
+  let sheet;
+  try { sheet = normalizeSheet(given || {}); } catch (e) { throw bad(e.message, 'SHEET_INVALID'); }
+  const others = COST_HEAD_KEYS.filter((k) => !SHEET_DERIVED.includes(k)).map((key) => {
+    const amount = Number(heads.find((h) => h.key === key)?.amount || 0);
+    if (!(amount >= 0) || !Number.isFinite(amount)) throw bad(`${HEAD_LABELS[key]}: enter an amount of zero or more.`);
+    return { key, amount: r2(amount) };
+  });
+  const result = computeSheet(sheet, { quantity, markupPct, roundTo, otherHeads: others.reduce((t, h) => t + h.amount, 0) });
+  if (!(result.rmCost > 0)) throw bad('The cost sheet comes to zero — add the enclosure, busbars or items with their prices.');
+  const v = computeManual({ heads: [{ key: 'material', amount: result.rmCost }, { key: 'labour', amount: result.labour }, ...others], markupPct, minimumPrice, roundTo });
+  /* One engine, two routes to the price: they must agree to the paisa. */
+  if (Math.abs(v.unitPrice - result.unitPrice) > 0.005 || Math.abs(v.unitCost - result.unitCost) > 0.005) throw err(500, 'The cost sheet and the costing disagree — nothing was saved.', 'SHEET_MISMATCH');
+  return { ...v, sheet, sheetSummary: { ...sheetSummary(result, sheet), unitCost: result.unitCost, unitPrice: result.unitPrice, gainPctOnPrice: result.gainPctOnPrice, quantity: result.quantity, total: result.total }, result };
 }
 
 /**
@@ -197,7 +222,11 @@ export async function saveVersion({ id, body = {}, actor }) {
   if (doc.status !== 'IN_PROGRESS') throw conflict(`${doc.number} is ${doc.status.toLowerCase().replace('_', ' ')}; costing can no longer change.`);
 
   let v;
-  if (body.basis === 'BOM') {
+  if (body.basis === 'SHEET') {
+    const { result: _r, ...sv } = computeSheetVersion({ sheet: body.sheet, heads: body.heads, markupPct: body.markupPct, minimumPrice: body.minimumPrice, roundTo: body.roundTo ?? 100, quantity: doc.quantity });
+    const src = body.sheetSource && typeof body.sheetSource === 'object' ? { fileName: clean(body.sheetSource.fileName, 200), sheetName: clean(body.sheetSource.sheetName, 100), importedAt: new Date() } : undefined;
+    v = { ...sv, basis: 'SHEET', sheetSource: src?.fileName ? src : undefined, confidenceNote: sv.sheetSummary.warnings ? `${sv.sheetSummary.warnings} point(s) on the cost sheet to check — see its warnings.` : undefined };
+  } else if (body.basis === 'BOM') {
     if (!doc.product) throw bad('Costing from a BOM needs a product from the Product Master.');
     const costing = await import('./costing.js');
     const extra = (body.heads || []).filter((h) => !['material', 'labour', 'manufacturing'].includes(h.key) && Number(h.amount) > 0)
@@ -215,10 +244,10 @@ export async function saveVersion({ id, body = {}, actor }) {
       { key: 'manufacturing', label: HEAD_LABELS.manufacturing, amount: r2(s.manufacturing) },
       ...sheet.heads.map((h) => ({ key: h.key, label: h.label, amount: r2(h.amount), basis: h.basis, value: h.value })),
     ];
-    const manual = computeManual({ heads, markupPct: body.markupPct, minimumPrice: body.minimumPrice });
+    const manual = computeManual({ heads, markupPct: body.markupPct, minimumPrice: body.minimumPrice, roundTo: body.roundTo || 0 });
     v = { ...manual, basis: 'BOM', bom: sheet.bom._id, bomCode: `${sheet.bom.code || ''} v${sheet.bom.version || ''}`.trim(), confidenceNote: sheet.confidence?.note };
   } else {
-    v = { ...computeManual({ heads: body.heads, markupPct: body.markupPct, minimumPrice: body.minimumPrice }), basis: 'MANUAL' };
+    v = { ...computeManual({ heads: body.heads, markupPct: body.markupPct, minimumPrice: body.minimumPrice, roundTo: body.roundTo || 0 }), basis: 'MANUAL' };
   }
 
   const prev = latest(doc);
@@ -228,7 +257,7 @@ export async function saveVersion({ id, body = {}, actor }) {
     preparedBy: actor?._id, preparedByName: name(actor), preparedAt: new Date(), sent: false,
   };
   if (prev && !prev.sent) doc.versions[doc.versions.length - 1] = version; else doc.versions.push(version);
-  log(doc, actor, 'COSTED_DRAFT', `v${number}: cost ₹${v.unitCost} · price ₹${v.unitPrice} · floor ₹${v.minimumPrice}`);
+  log(doc, actor, 'COSTED_DRAFT', `v${number}${v.basis === 'SHEET' ? ' (cost sheet)' : ''}: cost ₹${v.unitCost} · price ₹${v.unitPrice} · floor ₹${v.minimumPrice}`);
   await doc.save();
   if (picked) tell('taken', doc.toObject(), actor, { module: 'sales' });
   return doc.toObject();

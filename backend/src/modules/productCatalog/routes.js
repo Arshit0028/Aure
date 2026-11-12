@@ -28,14 +28,18 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
   /*
    * ?for=bom — every active, non-retired product with its BOM status, for the BOM editor and
    * the BOM status list. &bomStatus=NOT_CREATED|DRAFT|PENDING_APPROVAL|APPROVED|OBSOLETE narrows
-   * it; bomCounts gives the count of each (after the other filters); &limit up to 1000.
+   * it; bomCounts gives the count of each (after the other filters); &limit up to 1000;
+   * &master=1 keeps Product Master products only.
    */
   r.get('/filters', authenticate, requirePermission('sales.read', 'inventory.read', 'production.read', 'design.read'), run(async (req, res) => {
     const selected = Object.fromEntries(FACETS.map((f) => [f.key, typeof req.query[f.key] === 'string' && req.query[f.key] ? req.query[f.key].slice(0, 120) : null]).filter(([, v]) => v));
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 60) : '';
     const forBom = req.query.for === 'bom';
     const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
-    const { facets, products } = narrow(await (forBom ? loadBuildable() : load()), selected, q);
+    /* &master=1 (with for=bom): Product Master products only — not the older finished-goods items — for
+       choosing an inquiry line's product, which must be on the Product Master (round 67). */
+    const rows = forBom ? await loadBuildable() : await load();
+    const { facets, products } = narrow(forBom && req.query.master === '1' ? rows.filter((p) => p.isProduct === true) : rows, selected, q);
     if (!forBom) {
       /* Drafts are not quotable; the picker says how many it is leaving out and why. */
       res.json(envelope({ facets, total: products.length, products: products.slice(0, limit).map(toPickerRow), drafts: await drafts().catch(() => 0) }));

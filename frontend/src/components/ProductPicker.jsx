@@ -24,8 +24,9 @@ const inr = (v) => `₹${Number(v || 0).toLocaleString("en-IN", { maximumFractio
  * scope="quote" (default): saleable, active products with prices.
  * scope="bom": every active product (and finished-goods item) with its BOM status —
  * Not created / Draft / Pending approval / Approved / Obsolete — and a filter by status.
+ * `master` (with scope="bom"): Product Master products only — an inquiry line's product (round 67).
  */
-export default function ProductPicker({ value, onPick, disabled, label = "Choose a product…", scope = "quote", heading = "Choose a product", autoOpen = false, trigger = true, onClose }) {
+export default function ProductPicker({ value, onPick, disabled, label = "Choose a product…", scope = "quote", master = false, heading = "Choose a product", autoOpen = false, trigger = true, onClose }) {
   const [open, setOpenState] = useState(autoOpen);
   /* `onClose` tells a caller that opened the picker itself (trigger={false}) that it was dismissed. */
   const setOpen = (v) => { setOpenState(v); if (!v) onClose?.(); };
@@ -41,7 +42,7 @@ export default function ProductPicker({ value, onPick, disabled, label = "Choose
     const t = setTimeout(async () => {
       setState((s) => ({ ...s, loading: true }));
       try {
-        const data = unwrap(await api.get("/product-catalog/filters", { params: { ...sel, q: q || undefined, ...(scope === "bom" ? { for: "bom", bomStatus: bomStatus || undefined } : {}) } }));
+        const data = unwrap(await api.get("/product-catalog/filters", { params: { ...sel, q: q || undefined, ...(scope === "bom" ? { for: "bom", bomStatus: bomStatus || undefined, master: master ? 1 : undefined } : {}) } }));
         if (my === seq.current) setState({ loading: false, data, error: null });
       } catch (err) {
         if (my === seq.current) setState({ loading: false, data: null, error: err?.response?.data?.error?.message || err.message });

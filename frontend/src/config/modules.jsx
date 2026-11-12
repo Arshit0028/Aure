@@ -385,6 +385,8 @@ export const MODULES = [
         label: "Costing & pricing",
         items: [
           { to: "/costing/requests", label: "Costing requests", icon: Calculator, perm: "costing.read" },
+          /* Round 67: an inquiry's lines and the workbook-style summary — for those who see cost. */
+          { to: "/costing/inquiries", label: "Inquiry costing", icon: ClipboardList, perm: ["costing.update", "costing.approve", "profit.read"] },
           { to: "/costing/work-orders", label: "Work order costing", icon: Calculator, perm: "costing.read" },
           { to: "/masters/products", label: "Product prices", icon: ShoppingCart, perm: "costing.read" },
         ],
