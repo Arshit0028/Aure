@@ -696,10 +696,10 @@ router.post(
   }),
 );
 
-/** Raises the GRN, pre-filled with what the supplier's paperwork claimed. */
+/** Raises the GRN, pre-filled with what the supplier's paperwork claimed — the store's (round 66). */
 router.post(
   "/gate-entries/:id/grn",
-  requirePermission("purchase.create", "inventory.create"),
+  requirePermission("inventory.create", "inventory.update"),
   idempotent,
   asyncHandler(async (req, res) => {
     const out = await ge.createGrnFromEntry({

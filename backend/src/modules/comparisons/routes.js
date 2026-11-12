@@ -17,6 +17,7 @@ import { badRequest, notFound } from '../../utils/errors.js';
  *   GET  /:id · PUT /:id            read · edit (draft only)
  *   POST /:id/vendors/:key/supplier · /:id/lines/:lineId/item     create a missing supplier / item
  *   PATCH /:id/lines/:lineId/item-details {hsnSac, tax}           complete an imported item's HSN / GST
+ *   POST /:id/approve-suppliers     approve every quoting supplier for its items (comparisons imported before round 66)
  *   POST /:id/award {vendor, reason} · /:id/decision {decision, note} · /:id/purchase-order · /:id/cancel
  *   GET  /:id/source                the original workbook
  */
@@ -63,6 +64,7 @@ export const comparisonsRouter = Router();
   r.post('/:id/vendors/:key/supplier', write, json, run(async (req, res) => send(res, await cmp.createSupplierFor({ id: id(req), key: req.params.key, body: req.body || {}, actor: req.user }))));
   r.post('/:id/lines/:lineId/item', write, json, run(async (req, res) => send(res, await cmp.createItemFor({ id: id(req), lineId: req.params.lineId, body: req.body || {}, actor: req.user }))));
   r.patch('/:id/lines/:lineId/item-details', write, json, run(async (req, res) => send(res, await cmp.completeItemDetails({ id: id(req), lineId: req.params.lineId, body: req.body || {}, actor: req.user }))));
+  r.post('/:id/approve-suppliers', write, json, run(async (req, res) => send(res, await cmp.approveSuppliers({ id: id(req), actor: req.user }))));
   r.post('/:id/award', write, json, run(async (req, res) => send(res, await cmp.submitAward({ id: id(req), vendor: req.body?.vendor, reason: req.body?.reason, actor: req.user }))));
   r.post('/:id/decision', approve, json, run(async (req, res) => send(res, await cmp.decideAward({ id: id(req), decision: req.body?.decision, note: req.body?.note, actor: req.user }))));
   r.post('/:id/purchase-order', guard('purchase.create', { label: 'Purchase order from a comparison' }), json, run(async (req, res) => {

@@ -406,16 +406,16 @@ export const RESOURCES = {
   },
 
   grns: {
-    title: "Goods receipts",
-    eyebrow: "Purchase",
+    title: "Goods receipts (GRN)",
+    eyebrow: "Store",
     url: "/purchase/grns",
-    module: "purchase",
+    module: "inventory",
     subtitle:
-      "Purchase creates the GRN from the store's gate entry number. Only accepted quantity reaches stock, when the GRN is posted.",
-    createPath: "/purchase/grns/from-gate",
+      "The store records the vehicle at the gate, creates the GRN from the gate entry, and posts it — only accepted quantity reaches stock. Purchase and Accounts read them here.",
+    createPath: "/inventory/grns/from-gate",
     createLabel: "GRN from gate entry",
-    createPermissions: ["purchase.create", "purchase.update"],
-    detailPath: (r) => `/purchase/grns/${r._id}`,
+    createPermissions: ["inventory.create", "inventory.update"],
+    detailPath: (r) => `/inventory/grns/${r._id}`,
     columns: [
       { key: "number", header: "Number", mono: true },
       { key: "supplier.name", header: "Supplier" },

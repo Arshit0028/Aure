@@ -392,7 +392,7 @@ export default function GateEntryList() {
                             <Link
                               key={r._id}
                               className="mono"
-                              to={`/purchase/grns/${r._id}`}
+                              to={`/inventory/grns/${r._id}`}
                               style={{ display: "block" }}
                             >
                               {r.number}
@@ -412,13 +412,13 @@ export default function GateEntryList() {
                             (mayReceive ? (
                               <Link
                                 className="btn btn-sm btn-signal"
-                                to={`/purchase/grns/from-gate?number=${encodeURIComponent(g.number)}`}
+                                to={`/inventory/grns/from-gate?number=${encodeURIComponent(g.number)}`}
                               >
                                 <PackageCheck size={12} /> Create GRN
                               </Link>
                             ) : (
-                              <span className="s-chip s-chip--sm s-chip--warn" title="Purchase creates the GRN from this gate entry number">
-                                waiting for purchase GRN
+                              <span className="s-chip s-chip--sm s-chip--warn" title="The store creates the GRN from this gate entry">
+                                waiting for the store's GRN
                               </span>
                             ))}
                           {g.gateStatus === "OPEN" && mayEnter && (

@@ -114,7 +114,7 @@ export default function Supplier360() {
           <StatusPill key="r" value={o.receiptStatus} />, <StatusPill key="b" value={o.billingStatus} />, fmtMoney(o.grandTotal), <StatusPill key="s" value={o.status} />,
         ])} num={[4]} />}
         {tab === "receipts" && <Rows empty="No goods receipts" head={["GRN", "Gate entry", "Accepted", "Rejected", "Status"]} rows={d.receipts.map((g) => [
-          <Link key="n" className="mono-xs" to={`/purchase/grns/${g._id}`}><b>{g.number}</b><div className="muted cr-small">{fmtDate(g.date)}</div></Link>,
+          <Link key="n" className="mono-xs" to={`/inventory/grns/${g._id}`}><b>{g.number}</b><div className="muted cr-small">{fmtDate(g.date)}</div></Link>,
           <span key="g" className="mono-xs">{g.gateEntryNumber || "—"}</span>, fmtNum(g.accepted), fmtNum(g.rejected), <StatusPill key="s" value={g.status} />,
         ])} num={[2, 3]} />}
         {tab === "cancel" && <Rows empty="No undelivered quantity was cancelled" head={["PO", "What", "Qty", "Value", "Reason", "By"]} rows={d.cancellations.map((c) => [

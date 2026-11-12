@@ -187,7 +187,7 @@ export function PoReceiptPosition({ poId, onChanged }) {
                 <li key={`${d.kind}${d._id}`}>
                   {d.kind === "GRN" ? (
                     <>
-                      <Link className="p2p-mono" to={`/purchase/grns/${d._id}`}>{d.number}</Link> · {d.stage === "IN_QC" ? "in incoming QC" : "counted, not posted"} · {n(d.qty)}
+                      <Link className="p2p-mono" to={`/inventory/grns/${d._id}`}>{d.number}</Link> · {d.stage === "IN_QC" ? "in incoming QC" : "counted, not posted"} · {n(d.qty)}
                       {d.overReceipt && <span className="p2p-bad"> — posting it would receive more than ordered. If this material was entered twice or did not come, cancel it.</span>}
                       {mayClose && cancellingGrn !== d._id && <> <button type="button" className="btn btn--ghost btn--sm" onClick={() => { setCancellingGrn(d._id); setGrnReason(""); }}>Cancel GRN</button></>}
                       {cancellingGrn === d._id && (
@@ -209,7 +209,7 @@ export function PoReceiptPosition({ poId, onChanged }) {
         )}
 
         {p.receiptState !== "RECEIVED" && p.receiptState !== "SHORT_CLOSED" && (
-          <p className="p2p-muted">The store records the vehicle at <Link to="/inventory/gate-entries">Store › Gate entries</Link>; Purchase creates the GRN from the gate entry number (<Link to="/purchase/grns/from-gate">Goods receipts › From gate entry</Link>); incoming QC accepts; posting the GRN puts accepted stock on the ledger.</p>
+          <p className="p2p-muted">The store records the vehicle at <Link to="/inventory/gate-entries">Store › Gate entries</Link>; the store creates the GRN from the gate entry (<Link to="/inventory/grns">Store › Goods receipts</Link>); incoming QC accepts; the store posts the GRN, which puts accepted stock on the ledger.</p>
         )}
 
         {pendingReq && (

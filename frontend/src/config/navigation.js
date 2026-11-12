@@ -142,7 +142,7 @@ export const NAV = [
         perm: "purchase.read",
       },
       {
-        to: "/purchase/grns",
+        to: "/inventory/grns",
         label: "Goods receipts",
         icon: Package,
         perm: "purchase.read",
