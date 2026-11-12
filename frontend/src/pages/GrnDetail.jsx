@@ -41,7 +41,7 @@ export default function GrnDetail() {
             <StatusPill value={grn.qcStatus} tone={grn.qcStatus === 'PENDING' ? 'signal' : undefined} />
             <StatusPill value={grn.status} />
             <PrintButton path={`grns/${grn._id}`} />
-            {grn.status === 'DRAFT' && can('inventory.post', 'purchase.create') && (
+            {grn.status === 'DRAFT' && can('inventory.post') && (
               <button className="btn btn-signal" disabled={busy} onClick={postGrn}>
                 <CheckCircle2 size={14} /> Post to stock
               </button>

@@ -5218,3 +5218,113 @@ All of these were asked for, except point 1, which is the fix:
 ### Open points
 - **Comparison window:** a rate is compared with the last purchase of the item from any supplier. If it should be "the same supplier only", or "the average of the last N orders", that is a small change in `purchasePriceHistory.js`.
 - **No hard limit:** a dearer line is flagged, not blocked. A rule such as "more than 10% dearer needs a reason" can be added to the PO approval if wanted.
+
+## 66. GRN belongs to the Store, comparison sheets approve their suppliers, transformer product import (requested)
+
+### What was asked
+1. **"GRN is posted by store module, not from purchase."** Remove GRN from Purchase and add it to Store.
+2. **"When I import a comparison sheet, the items are not going to the supplier as approved items."** They should go there automatically, without adding them by hand.
+3. **A product Excel to import,** from the photo of the 03-11-2026 note: transformer ratings with prices, in copper and aluminium.
+
+### What changed
+
+**1. Goods receipts are the Store's**
+- **Menu:**
+  - **Store › Gate, receipts and issues:** has **Goods receipts (GRN)** (`/inventory/grns`), next to Gate entries.
+  - **Purchase › Receiving:** keeps Vendor bills only.
+  - The list and GRN-from-gate screens now read "Store", and their texts say the store creates and posts the GRN.
+- **Who does what** (server, so no screen or script can do otherwise):
+  - **Store** (`inventory.create` / `inventory.update`) creates the GRN from the gate entry (both addresses), creates or edits a GRN, and deletes a draft. Only `inventory.post` posts it to the stock ledger.
+  - **Purchase** no longer creates, edits or posts GRNs. Purchase, Accounts and Quality still **read** them: list, detail, and from the PO, supplier and bill pages.
+  - **Quality** keeps incoming inspection (unchanged).
+  - **A service PO's completion** (no stock moves) stays Purchase's, and the store may record it too.
+- **Old links** (`/purchase/grns`, `/purchase/grns/:id`, `/purchase/grns/from-gate`) open the same GRN under Store. A buyer opening a GRN stays in the Purchase menu.
+- **PO page:** "Receive at the gate" is offered to the store only. On the gate entry list, a line waiting for a GRN reads "waiting for the store's GRN".
+- **Generic CRUD router:** it gained an optional `access` setting (who may read, create, update or delete when it is not simply `<module>.<action>`). Every other resource is unchanged.
+
+**2. A comparison sheet approves its suppliers for its items**
+- **On import:** every supplier that quoted a rate for a line is made an **approved supplier** of that line's item. This covers new or existing suppliers and items, with no award needed. Each approval is written on the Item Master (approved suppliers, source "Comparison") with:
+  - the quoted rate (the lower one if the item is on two lines);
+  - the comparison number.
+  
+  Each pair is added once. If the supplier was already approved, its quoted rate and comparison are brought up to date. It is done in the same transaction as the import.
+- **Also on later changes:** adding a missing supplier or item from the comparison, or editing it, approves any new pairs. The award approval still records the awarded supplier as before.
+- **The supplier's page** lists those items as its approved items. RFQs and POs to it no longer need any mapping by hand.
+- **On the comparison:** "Every supplier that quoted is an approved supplier of the items it quoted (n pairs)". For a sheet **imported before this change**, it shows how many pairs are missing and an **Approve the quoting suppliers** button (Purchase). One click adds them; a second click adds nothing.
+- **Import result:** shows "Supplier approvals added to the Item Master: n".
+
+**3. Product Excel: `Transformer-products-import.xlsx`** (sent with this round; not in the code)
+- **Format:** the Product Master's own import layout, sheet "Products". The columns are Item Code, Description, Category, Sub Category, UOM, Rating, Voltage ratio, Winding, Construction, Selling Price, HSN, GST %, Specifications, Sales can quote, Production builds and Remarks. A "Read me" sheet says how to import it and what to check.
+- **20 products:**
+  - **Distribution transformers** 450, 350, 250, 200 and 50 kVA, 11/0.433 kV.
+  - **Isolation transformers** 350 and 500 kVA, 11/11 kV.
+  - Each in **Copper** and **Aluminium** wound, oil type. Codes follow the master's convention (`DT-0450-11KV-CU-OIL`, `IT-0500-11KV-AL-OIL`).
+  - **11 kV instrument transformers from the same note:** CTs 50/5-5 A, 50/1-1 A, 100/5-5 A and 100/1-1 A, each 10 VA class 0.1 + 10 VA 5P10, and the 11 kV/√3 / 110 V/√3, 25 VA PT with HT fuse in fixed and drawout versions.
+  - **Fields set:** HSN by the system's own rule (85042100 oil ≤650 kVA, 85043100 instrument transformers), GST 18 %, NOS. Rating, voltage ratio, winding and construction become the specification lines the Product Master and quotation filters use.
+- **Prices from the note** are on the **Copper** rows: 450 kVA ₹14,20,000 · 350 kVA ₹9,90,000 · 250 kVA ₹6,90,000 · 200 kVA ₹5,80,000 · 50 kVA ₹3,10,000. Isolation: 350 kVA ₹13,04,000 · 500 kVA ₹16,40,000.
+- **Left blank:** the Aluminium rows, and the CTs and PTs (no price on the note).
+- **Cells to check are yellow, and say why in Remarks:**
+  - the note does not say copper or aluminium for its prices;
+  - the 350 kVA, 250 kVA and 350 kVA isolation figures are overwritten on the note;
+  - construction is taken as oil-immersed (not written);
+  - the note's 11/400 V is written 11/0.433 kV, like the other 11 kV distribution transformers on the master;
+  - the PT's accuracy class is not legible.
+- **Imports as drafts:** not quotable until made Active. A product already on the master with the same code keeps its status; only the filled columns update it. Importing the file twice creates nothing the second time.
+
+### Existing behaviour changed
+These were all asked for, except point 4, which is a fix:
+1. **GRN rights:** creating, editing and posting a GRN moved from Purchase to the Store. Purchase, Accounts and Quality read.
+2. **Menu:** "Goods receipts" moved from Purchase to Store.
+3. **Approved suppliers:** every supplier quoting on an imported comparison is approved for the items it quoted. Before, only the awarded supplier was, and only after the award's approval.
+4. **Fixed (found while testing, existing behaviour):** a GRN's "Stock ledger entries from this receipt" listed the latest entries of all GRNs. The ledger API dropped the `referenceId` filter. It now shows only the receipt's own entries, and none for a draft.
+
+### Verification (local MongoDB 7.0.34 replica set in the session's scratch space, `npm run seed`)
+- **Unit tests:** 1 new (`quotedPairs`: only suppliers on the master, rates above zero, lines with an item, once per item at the lower quote). Backend suite: **355/355**.
+- **API (new) 37/37:**
+  - **GRN, 13/13.** A PO is raised and approved.
+    - The store records the gate entry.
+    - Purchase is refused creating the GRN at both addresses, and a direct GRN is refused (the existing receive-at-the-gate rule).
+    - The store creates the GRN, Quality accepts it in incoming QC, Purchase is refused posting, and the store posts it.
+    - It is POSTED with one stock-ledger entry, and the item's last purchase rate is recorded as before.
+    - Purchase and Accounts still read the list and detail.
+  - **Comparison approvals, 11/11:**
+    - the import approves 30 of 30 quoted item–supplier pairs with no award;
+    - the comparison shows 9/9 approved;
+    - the supplier lists its 3 items (source: comparison) with the ₹18,000 quote and the comparison number;
+    - each item has its 3 quoting suppliers, once each;
+    - an edit updates the quoted rate and adds nothing twice;
+    - with approvals removed (as on an older import), the screen shows 21 missing and the button; Sales is refused; one click approves; a second adds nothing.
+  - **Product Excel, 13/13** (through the real import):
+    - the file is not mistaken for the NEMR catalogue layout;
+    - the preview shows 20 to create, none held; the import creates 20;
+    - 450 kVA copper is a draft, quotable and buildable, at ₹14,20,000 with HSN 85042100, GST 18 %, group Transformer › Distribution Transformer, and the four specification lines;
+    - 450 kVA aluminium has no price;
+    - 500 kVA isolation is ₹16,40,000;
+    - the CTs and PTs are quotable, not built in-house;
+    - a second preview creates 0; all 20 are on the Product Master list.
+  - **Ledger fix:** the draft GRN shows 0 entries; a posted one shows only its own.
+- **Regression of rounds 64–65 (API):** comparison sheets 60/60, document exchange 33/33, Sales cannot reach Production 8/8, requisitions and PO prices 23/23.
+- **Browser** (no script errors):
+  - **Store:** sees Goods receipts (GRN), with GRN from gate entry, the list, and Post on a draft GRN.
+  - **Buyer:** no Goods receipts in the Purchase menu; `/purchase/grns` and an old GRN link open under Store, read-only (no create, no Post), still in the Purchase menu.
+  - **Comparison:** shows "Every supplier that quoted is an approved supplier… (9 pairs)".
+  - **Supplier page:** lists its 7 approved items from the comparisons.
+  - **Product Master:** shows the 20 imported products under Transformer, with Rating / Voltage ratio / Winding / Construction filters.
+- **Frontend build:** passes.
+- **Scratch data:** the company, plant and supplier GSTINs, the plant document profile, the material group and the supplier–item approval were set through the application's APIs. To show "imported before", the approvals of one comparison were removed in the scratch database. **The scratch database was deleted afterwards.**
+
+### On the live ERP
+1. **Deploy:** Render needs a Manual Deploy; Vercel deploys itself. No migration.
+2. **Roles:**
+   - **Store:** storekeepers (Store / Store manager roles) already hold `inventory.create / update / post`, so they can create and post GRNs now.
+   - **Purchase:** buyers who used to create or post GRNs now read them. If a buyer must still receive, give them a Store role.
+3. **Comparisons imported before this round:** open each one and click **Approve the quoting suppliers** once.
+4. **Product file:** check the yellow cells, then **Store › Product Master › Import** and choose the file. Make the products Active when the prices are right.
+
+### Not changed
+- **Flows:** gate entry, incoming QC, the receive-at-the-gate rule, over-receipt tolerance, PO reconciliation on posting, vendor bills and three-way match, comparison awards and their approval, and the Product Master import itself.
+- **Data:** no stock, balance, document or price was edited.
+
+### Open points
+- **Approval rule:** every quoting supplier is approved for what it quoted. If only suppliers within, say, 10 % of L1 should be approved, that is a one-line rule in `quotedPairs`.
+- **Prices:** the aluminium prices and the CT / PT prices are not on the note. Fill them in on the sheet, or on the Product Master after importing.

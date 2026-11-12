@@ -74,13 +74,13 @@ export default function GrnFromGate() {
       });
       const grn = data?.grn || data;
       toast.success(`${grn.number} created from ${gate.number}${grn.qcStatus === "PENDING" ? " — waiting on quality inspection" : ""}`);
-      navigate(`/purchase/grns/${grn._id}`);
+      navigate(`/inventory/grns/${grn._id}`);
     } catch (e) { setSaveErr(errText(e)); } finally { setBusy(false); }
   };
 
   return (
     <>
-      <Link to="/purchase/grns" className="dsk-back muted"><ArrowLeft size={14} /> Goods receipts</Link>
+      <Link to="/inventory/grns" className="dsk-back muted"><ArrowLeft size={14} /> Goods receipts</Link>
       <PageHeader eyebrow="Purchase" title="Goods receipt from gate entry"
         subtitle="The store records the arrival at the gate. Purchase creates the GRN from the gate entry number; only accepted quantity reaches stock, when the GRN is posted." />
 

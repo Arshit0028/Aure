@@ -14,7 +14,7 @@ const DETAIL_ROUTE = {
   MaterialRequest: (id) => `/purchase/requests/${id}`,
   WorkOrder: (id) => `/production/work-orders/${id}`,
   Bom: (id) => `/production/boms/${id}`,
-  Grn: (id) => `/purchase/grns/${id}`
+  Grn: (id) => `/inventory/grns/${id}`
 };
 
 export default function Approvals() {

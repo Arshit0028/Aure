@@ -195,8 +195,18 @@ router.use('/orders', crudRouter({
 
 /* ------------------------------------ GRN -------------------------------------- */
 
+/*
+ * Goods receipts are the store's (round 66): the store creates the GRN from the gate entry, counts,
+ * and posts it to the stock ledger. Purchase, Accounts and Quality read them.
+ */
 router.use('/grns', crudRouter({
   model: Grn, module: 'purchase', entityType: 'Grn',
+  access: {
+    read: ['inventory.read', 'purchase.read', 'accounts.read', 'quality.read'],
+    create: ['inventory.create', 'inventory.update'],
+    update: ['inventory.update'],
+    delete: ['inventory.update', 'inventory.cancel'],
+  },
   searchable: ['number', 'supplierDcNumber'], filters: ['supplier', 'purchaseOrder', 'status', 'qcStatus'],
   populate: [{ path: 'supplier', select: 'code name' }, { path: 'warehouse', select: 'code name' }],
   detailPopulate: [{ path: 'lines.item', select: 'sku name isBatchTracked isSerialTracked' }],
@@ -221,7 +231,7 @@ router.use('/grns', crudRouter({
   },
   extend: (r) => {
     /** The GRN post is the single point where purchased stock enters the ledger. */
-    r.post('/:id/post', requirePermission('inventory.post', 'purchase.create'), idempotent, asyncHandler(async (req, res) => {
+    r.post('/:id/post', requirePermission('inventory.post'), idempotent, asyncHandler(async (req, res) => {
       const out = await withTransaction(async (session) => {
         const grn = await Grn.findById(req.params.id).session(session);
         if (!grn) throw notFound('GRN not found');

@@ -184,3 +184,20 @@ test('a re-saved copy of the same sheet is the same comparison; a changed rate i
   assert.notEqual(contentKeyOf(more), contentKeyOf(a));
   assert.notEqual(contentKeyOf(parseWorkbook(await comparativeWorkbook()).sheets[0]), contentKeyOf(a), 'another sheet, another key');
 });
+
+import { quotedPairs } from '../../src/services/comparisons/comparisons.js';
+
+test('the suppliers a comparison approves for its items: each one that quoted a rate, on the masters, once per item', () => {
+  const c = {
+    vendors: [{ key: 'V1', supplier: 's1' }, { key: 'V2', supplier: 's2' }, { key: 'V3', supplier: null }],
+    lines: [
+      { item: 'i1', quotes: [{ vendor: 'V1', rate: 100 }, { vendor: 'V2', rate: 90 }, { vendor: 'V3', rate: 80 }] },
+      { item: 'i2', quotes: [{ vendor: 'V1', rate: 5 }, { vendor: 'V2', rate: 0 }] },
+      { item: null, quotes: [{ vendor: 'V1', rate: 7 }] },
+      { item: 'i1', quotes: [{ vendor: 'V1', rate: 95 }] },
+    ],
+  };
+  const pairs = quotedPairs(c).map((p) => `${p.item}:${p.supplier}:${p.rate}`).sort();
+  assert.deepEqual(pairs, ['i1:s1:95', 'i1:s2:90', 'i2:s1:5'], 'not the supplier off the master, not a zero rate, not a line without an item; the same item twice keeps the lower quote');
+  assert.deepEqual(quotedPairs({}), []);
+});

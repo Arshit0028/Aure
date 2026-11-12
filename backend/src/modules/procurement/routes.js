@@ -37,8 +37,10 @@ import * as defaultPosition from '../../services/procurement/poPosition.js';
 const P = {
   read: ['purchase.read', 'inventory.read', 'accounts.read', 'quality.read'],
   gateRead: ['inventory.read', 'purchase.read'],
-  /* Purchase creates the GRN from the gate entry; the store records the gate entry only. */
-  receive: ['purchase.create', 'purchase.update'],
+  /* The store records the gate entry, creates the GRN from it and posts it (round 66). */
+  receive: ['inventory.create', 'inventory.update'],
+  /* A service PO's completion is confirmed by Purchase (or the store), and moves no stock. */
+  serviceComplete: ['purchase.create', 'purchase.update', 'inventory.create', 'inventory.update'],
   close: ['purchase.approve', 'admin.update'],
   qcRead: ['quality.read', 'inventory.read'],
   qcDecide: ['quality.approve', 'quality.update'],
@@ -163,7 +165,7 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   r.get('/service-terms', can('poRead'), run(async (req, res) => res.json(envelope(await (await po()).serviceTerms()))));
   r.get('/service-targets', can('poCreate'), run(async (req, res) => res.json(envelope(await (await po()).serviceTargets({ q: req.query.q })))));
   r.get('/service-orders/:id/completions', can('poRead'), run(async (req, res) => res.json(envelope(await (await svc()).serviceCompletions(req.params.id)))));
-  r.post('/service-orders/:id/completions', can('receive'), json, run(async (req, res) => {
+  r.post('/service-orders/:id/completions', can('serviceComplete'), json, run(async (req, res) => {
     const out = await (await svc()).recordServiceCompletion({ poId: req.params.id, lines: req.body?.lines, completedOn: req.body?.completedOn, reference: req.body?.reference, remarks: req.body?.remarks, requestKey: req.body?.requestKey, actor: req.user });
     res.status(out.duplicate ? 200 : 201).json(envelope(out.completion, { duplicate: out.duplicate }));
   }));

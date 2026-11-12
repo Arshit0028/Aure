@@ -407,8 +407,8 @@ export const MODULES = [
     hue: "amber",
     home: "/purchase/orders",
     match: (p) => p.startsWith("/purchase") || dash("purchase", "vendors")(p),
-    /* Purchase works the requisitions and RFQs raised on work orders. */
-    uses: ["/workflow/requisitions", "/workflow/rfqs"],
+    /* Purchase works the requisitions and RFQs raised on work orders, and reads the store's GRNs. */
+    uses: ["/workflow/requisitions", "/workflow/rfqs", "/inventory/grns"],
     sections: [
       {
         label: "Buying",
@@ -462,12 +462,8 @@ export const MODULES = [
       {
         label: "Receiving",
         items: [
-          {
-            to: "/purchase/grns",
-            label: "Goods receipts",
-            icon: PackageCheck,
-            perm: ["purchase.read", "inventory.read"],
-          },
+          /* Goods receipts moved to Store (round 66): the store creates and posts them. Purchase
+             still opens a GRN from its PO, supplier or bill (this module `uses` /inventory/grns). */
           {
             to: "/purchase/bills",
             label: "Vendor bills",
@@ -561,13 +557,22 @@ export const MODULES = [
       {
         /* Issues the BOM path does not cover. Grouped apart from stock figures
            because these are things you do, not things you look at. */
-        label: "Gate and issues",
+        label: "Gate, receipts and issues",
         items: [
           {
             to: "/inventory/gate-entries",
             label: "Gate entries (inward)",
             icon: Truck,
             perm: "inventory.read",
+          },
+          {
+            /* The store's: GRN from the gate entry, count, post to stock (round 66). Purchase,
+               Accounts and Quality open a GRN from their own screens. */
+            to: "/inventory/grns",
+            label: "Goods receipts (GRN)",
+            icon: PackageCheck,
+            perm: ["inventory.read", "purchase.read", "accounts.read", "quality.read"],
+            menu: ["inventory.read", ...MANAGEMENT],
           },
           {
             to: "/inventory/mro-issues",
@@ -724,7 +729,7 @@ export const MODULES = [
     home: "/quality/inspections",
     match: (p) => p.startsWith("/quality") || dash("quality")(p),
     /* The rework desk opens the work order being reworked. */
-    uses: ["/workflow/work-orders"],
+    uses: ["/workflow/work-orders", "/inventory/grns"],
     sections: [
       {
         items: [
@@ -823,7 +828,7 @@ export const MODULES = [
     home: "/accounts/reports",
     match: (p) => p.startsWith("/accounts") || dash("finance", "expenses")(p),
     /* A receipt opened from an invoice or the receipts list, and the work order behind a profitability line. */
-    uses: ["/sales/receipts", "/production/work-orders"],
+    uses: ["/sales/receipts", "/production/work-orders", "/inventory/grns"],
     sections: [
       {
         items: [

@@ -86,7 +86,7 @@ function Links({ links }) {
     <div className="pa-links">
       <section aria-label="Goods receipts">
         <h4>Goods receipts ({links.grns.length})</h4>
-        {links.grns.length ? <ul>{links.grns.map((g) => <li key={g._id}><Link className="mono" to={`/purchase/grns/${g._id}`}>{g.number}</Link><span className="pa-at">{fmtDate(g.date)} · {g.status.toLowerCase()} · {fmtMoney(g.value)}</span></li>)}</ul> : <p className="pa-at">None yet.</p>}
+        {links.grns.length ? <ul>{links.grns.map((g) => <li key={g._id}><Link className="mono" to={`/inventory/grns/${g._id}`}>{g.number}</Link><span className="pa-at">{fmtDate(g.date)} · {g.status.toLowerCase()} · {fmtMoney(g.value)}</span></li>)}</ul> : <p className="pa-at">None yet.</p>}
       </section>
       <section aria-label="Vendor bills">
         <h4>Vendor bills ({links.bills.length})</h4>

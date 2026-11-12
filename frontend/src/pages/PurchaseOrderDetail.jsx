@@ -122,7 +122,7 @@ export default function PurchaseOrderDetail() {
       });
       toast.success(`Goods receipt ${data.number} created`);
       setReceiving(false);
-      navigate(`/purchase/grns/${data._id}`);
+      navigate(`/inventory/grns/${data._id}`);
     } catch (err) {
       toast.error(err);
     } finally {
@@ -172,8 +172,9 @@ export default function PurchaseOrderDetail() {
                 <Send size={14} /> Submit for approval
               </button>
             )}
+            {/* Receiving is the store's (round 66): gate entry, GRN, post. */}
             {!service && ["APPROVED", "PARTIAL"].includes(po.status) &&
-              can("purchase.create", "inventory.post") && (
+              can("inventory.create", "inventory.update", "inventory.post") && (
                 <button
                   className="btn btn-signal"
                   onClick={() => navigate("/inventory/gate-entries")}

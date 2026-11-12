@@ -267,7 +267,7 @@ export default function ComparisonImport() {
   return (
     <>
       <PageHeader eyebrow={<Link to="/purchase/comparisons" className="dsk-back"><ArrowLeft size={13} /> Comparison sheets</Link>} title="Upload a comparison sheet"
-        subtitle="Each sheet of the workbook becomes a comparison. Suppliers and items not on the masters are added as you choose here; nothing is written until you import." />
+        subtitle="Each sheet of the workbook becomes a comparison. Suppliers and items not on the masters are added as you choose here, and every supplier is approved for the items it quoted. Nothing is written until you import." />
 
       <Panel title="1 · The workbook">
         <div className="cmp-upload">
@@ -299,7 +299,7 @@ export default function ComparisonImport() {
       {result && result.comparisons.length !== 1 && (
         <Panel title="Imported">
           <ul className="o2c-list">{result.comparisons.map((c) => <li key={c._id}><Link to={`/purchase/comparisons/${c._id}`}><b>{c.number}</b></Link> — {c.title}</li>)}</ul>
-          <p className="twr-small">New suppliers: {result.suppliers.map((x) => `${x.name} (${x.code})`).join(", ") || "none"} · New items: {result.items.map((x) => x.sku).join(", ") || "none"}{result.reused.items.length || result.reused.suppliers.length ? ` · already on the masters, used: ${[...result.reused.suppliers.map((x) => x.name), ...result.reused.items.map((x) => x.sku)].join(", ")}` : ""}</p>
+          <p className="twr-small">Supplier approvals added to the Item Master: {result.approvals?.added ?? 0}{result.approvals?.refreshed ? ` (${result.approvals.refreshed} already approved, quote brought up to date)` : ""} · New suppliers: {result.suppliers.map((x) => `${x.name} (${x.code})`).join(", ") || "none"} · New items: {result.items.map((x) => x.sku).join(", ") || "none"}{result.reused.items.length || result.reused.suppliers.length ? ` · already on the masters, used: ${[...result.reused.suppliers.map((x) => x.name), ...result.reused.items.map((x) => x.sku)].join(", ")}` : ""}</p>
         </Panel>
       )}
     </>

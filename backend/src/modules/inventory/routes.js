@@ -117,7 +117,9 @@ router.use('/movements', crudRouter({
 }));
 
 router.get('/ledger', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) => {
-  const q = parseQuery(req, { searchable: ['referenceNumber', 'batchNo', 'serialNo'], allowed: ['item', 'warehouse', 'movementType', 'direction', 'referenceType', 'batchNo'] });
+  /* referenceId: the GRN page asks for its own entries — without it in the list the filter was dropped
+     and every GRN showed the latest entries of all receipts (round 66). */
+  const q = parseQuery(req, { searchable: ['referenceNumber', 'batchNo', 'serialNo'], allowed: ['item', 'warehouse', 'movementType', 'direction', 'referenceType', 'referenceId', 'batchNo'] });
   q.sort = { postedAt: -1 };
   if (req.query.from || req.query.to) {
     q.filter.postedAt = {};

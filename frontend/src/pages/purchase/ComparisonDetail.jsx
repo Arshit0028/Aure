@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Award, CheckCircle2, CircleAlert, Download, Pencil, Plus, ShoppingCart, Trash2, XCircle, Building2, PackagePlus, FileCheck2 } from "lucide-react";
+import { ArrowLeft, Award, CheckCircle2, CircleAlert, Download, Pencil, Plus, ShoppingCart, Trash2, XCircle, Building2, PackagePlus, FileCheck2, ShieldCheck } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { post, put, request } from "../../api/client.js";
 import { PageHeader, Panel, Skeleton, StatusPill, Modal, Field, TextInput, TextArea, Select, fmtDate, fmtDateTime } from "../../components/primitives.jsx";
@@ -235,6 +235,18 @@ export default function ComparisonDetail() {
         )}
         {c.status === "CANCELLED" && <div><b>Cancelled.</b> <span className="twr-small">{c.cancelReason}</span></div>}
       </div>
+
+      {/* The quoting suppliers are approved for their items on import (round 66); one imported before, here. */}
+      {c.status !== "CANCELLED" && (c.supplierApprovals?.quoted > 0) && (
+        c.supplierApprovals.unapproved > 0 ? (
+          <div className="cmp-todo">
+            <div><ShieldCheck size={14} aria-hidden="true" /><span>{c.supplierApprovals.unapproved} of {c.supplierApprovals.quoted} quoted item–supplier pair(s) are not yet approved suppliers on the Item Master.</span>
+              {c.can.approveSuppliers && <button className="btn btn--sm btn--primary" disabled={busy} onClick={() => run(() => post(`${base}/approve-suppliers`, {}, { notify: "Quoting suppliers approved for their items" }))}>Approve the quoting suppliers</button>}</div>
+          </div>
+        ) : (
+          <p className="cmp-approved"><ShieldCheck size={14} aria-hidden="true" /> Every supplier that quoted is an approved supplier of the items it quoted ({c.supplierApprovals.quoted} item–supplier pair(s) on the Item Master).</p>
+        )
+      )}
 
       {/* What still needs doing before an award */}
       {c.status !== "CANCELLED" && !c.purchaseOrder && (missingSup.length > 0 || missingItem.length > 0 || needDetails.length > 0 || noGstState.length > 0) && (

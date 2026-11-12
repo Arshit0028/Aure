@@ -11,6 +11,7 @@ import {
   Route,
   Navigate,
   useLocation,
+  useParams,
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext.jsx";
 import { ToastProvider, Skeleton } from "./components/ui.jsx";
@@ -348,6 +349,13 @@ class RouteBoundary extends Component {
 
 const resource = (key) => <ResourcePage key={key} resourceKey={key} />;
 
+/* An address that moved: the same record (or query) at its new place. */
+function MovedTo({ base, param }) {
+  const params = useParams();
+  const { search } = useLocation();
+  return <Navigate to={`${base}${param ? `/${params[param]}` : ""}${search}`} replace />;
+}
+
 /* -----------------------------------------------------------------------------
    Routes are NOT keyed by the address: a key here rebuilt the whole shell — rail,
    header, bell, plant picker — on every click, so they blinked and re-fetched.
@@ -573,9 +581,13 @@ function AppRoutes() {
               <Route path="admin/visibility" element={<RecordVisibility />} />
               <Route path="admin/access-control" element={<DivisionAccess />} />
               <Route path="store/gate-entries" element={<Navigate to="/inventory/gate-entries" replace />} />
-              <Route path="purchase/grns" element={resource("grns")} />
-              <Route path="purchase/grns/from-gate" element={<GrnFromGate />} />
-              <Route path="purchase/grns/:id" element={<GrnDetail />} />
+              {/* Goods receipts are the store's (round 66); the old Purchase addresses open them there. */}
+              <Route path="inventory/grns" element={resource("grns")} />
+              <Route path="inventory/grns/from-gate" element={<GrnFromGate />} />
+              <Route path="inventory/grns/:id" element={<GrnDetail />} />
+              <Route path="purchase/grns" element={<Navigate to="/inventory/grns" replace />} />
+              <Route path="purchase/grns/from-gate" element={<MovedTo base="/inventory/grns/from-gate" />} />
+              <Route path="purchase/grns/:id" element={<MovedTo base="/inventory/grns" param="id" />} />
               <Route path="purchase/bills" element={resource("vendorBills")} />
               <Route path="purchase/bills/:id" element={<VendorBill />} />
               <Route path="accounts/supplier-payments" element={<SupplierPayments />} />

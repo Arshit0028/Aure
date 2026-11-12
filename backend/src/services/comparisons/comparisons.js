@@ -286,10 +286,11 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
     const asset = await store({ buffer, filename: fileName || 'comparison.xlsx', mimeType: XLSX_MIME, size: buffer.length, category: 'purchase', folder: 'comparisons', uploadedBy: actor?._id, user: actor })
       .catch((e) => { console.warn(`[comparisons] source file not stored: ${e.message}`); return null; });
 
-    const created = { suppliers: [], items: [], comparisons: [] };
+    const created = { suppliers: [], items: [], comparisons: [], approvals: { added: 0, refreshed: 0 } };
     const reused = { suppliers: [], items: [] };
     await withTransaction(async (session) => {
       created.suppliers.length = 0; created.items.length = 0; created.comparisons.length = 0; reused.suppliers.length = 0; reused.items.length = 0;
+      created.approvals = { added: 0, refreshed: 0 };
       const opt = session ? { session } : {};
       const { codeSeries } = await import('../supplierIngest.js');
       const { nextItemCode } = await import('../itemCodes.js');
@@ -342,13 +343,84 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
           owner: actor?._id, createdBy: actor?._id,
           history: [{ at: now, by: actor?._id, byName: nameOf(actor), action: 'IMPORTED', note: `From ${fileName || 'the workbook'}, sheet "${s.sheetName}": ${vendors.length} supplier(s), ${lines.length} line(s)` }],
         }], opt);
-        created.comparisons.push({ _id: cmp._id, number: cmp.number, title: cmp.title, sheetName: s.sheetName });
+        /* Every supplier that quoted an item is approved for it — no mapping by hand (round 66). */
+        const ap = await approveQuotingSuppliers(cmp, { actor, session });
+        created.approvals.added += ap.added; created.approvals.refreshed += ap.refreshed;
+        created.comparisons.push({ _id: cmp._id, number: cmp.number, title: cmp.title, sheetName: s.sheetName, approvalsAdded: ap.added });
       }
     });
     for (const x of created.suppliers) await recordAudit({ action: 'CREATE', module: 'purchase', entityType: 'Supplier', entityId: x._id, entityNumber: x.code, actor, message: `Supplier ${x.name} created from a comparison sheet import (${fileName || 'workbook'})` }).catch(() => {});
     for (const x of created.items) await recordAudit({ action: 'CREATE', module: 'inventory', entityType: 'Item', entityId: x._id, entityNumber: x.sku, actor, message: `Item ${x.name} created from a comparison sheet import (${fileName || 'workbook'})` }).catch(() => {});
-    for (const x of created.comparisons) await recordAudit({ action: 'CREATE', module: 'purchase', entityType: 'PurchaseComparison', entityId: x._id, entityNumber: x.number, actor, message: `Comparison ${x.number} imported from ${fileName || 'workbook'}, sheet "${x.sheetName}"` }).catch(() => {});
+    for (const x of created.comparisons) await recordAudit({ action: 'CREATE', module: 'purchase', entityType: 'PurchaseComparison', entityId: x._id, entityNumber: x.number, actor, message: `Comparison ${x.number} imported from ${fileName || 'workbook'}, sheet "${x.sheetName}"${x.approvalsAdded ? ` — ${x.approvalsAdded} supplier approval(s) added to the Item Master` : ''}` }).catch(() => {});
     return { ...created, reused };
+  });
+}
+
+/* ------------------------------------------------------------------------ *
+ * Approved suppliers from a comparison (round 66)
+ * ------------------------------------------------------------------------ */
+
+/**
+ * Pure: the item–supplier pairs a comparison quotes — each supplier on the master with a rate on a
+ * line that has an Item Master item, once per pair (the lowest rate it quoted for that item). Tested.
+ */
+export function quotedPairs(c = {}) {
+  const out = new Map();
+  for (const l of c.lines || []) {
+    if (!l.item) continue;
+    for (const q of l.quotes || []) {
+      const rate = Number(q.rate);
+      if (!(rate > 0)) continue;
+      const v = (c.vendors || []).find((x) => x.key === q.vendor);
+      if (!v?.supplier) continue;
+      const k = `${S(l.item)}:${S(v.supplier)}`;
+      const prev = out.get(k);
+      if (!prev || rate < prev.rate) out.set(k, { item: l.item, supplier: v.supplier, rate });
+    }
+  }
+  return [...out.values()];
+}
+
+/**
+ * Every supplier that quoted an item on the comparison becomes an approved supplier of that item
+ * (Item Master › approved suppliers, source "Comparison", with the quoted rate and the comparison).
+ * Already approved: the quoted rate and the comparison are brought up to date. Never twice.
+ * Purchase no longer maps them by hand before an RFQ or a PO.
+ */
+async function approveQuotingSuppliers(c, { actor, session = null } = {}) {
+  if (c.status === 'CANCELLED') return { added: 0, refreshed: 0 };
+  const opt = session ? { session } : {};
+  const now = new Date();
+  let added = 0; let refreshed = 0;
+  for (const p of quotedPairs(c)) {
+    const res = await M('Item').updateOne(
+      { _id: p.item, 'approvedSuppliers.supplier': p.supplier },
+      { $set: { 'approvedSuppliers.$[a].quotedRate': p.rate, 'approvedSuppliers.$[a].quotedAt': now, 'approvedSuppliers.$[a].comparison': c._id, 'approvedSuppliers.$[a].comparisonNumber': c.number } },
+      { ...opt, arrayFilters: [{ 'a.supplier': p.supplier }] },
+    );
+    if (res.matchedCount) { refreshed += 1; continue; }
+    const push = await M('Item').updateOne(
+      { _id: p.item, 'approvedSuppliers.supplier': { $ne: p.supplier } },
+      { $push: { approvedSuppliers: { supplier: p.supplier, quotedRate: p.rate, quotedAt: now, source: 'COMPARISON', comparison: c._id, comparisonNumber: c.number, addedBy: actor?._id, addedAt: now } } },
+      opt,
+    );
+    if (push.modifiedCount) added += 1;
+  }
+  return { added, refreshed };
+}
+
+/** For a comparison imported before suppliers were approved on import: approve them now. */
+export async function approveSuppliers({ id, actor }) {
+  return withLock(`cmp:${S(id)}`, async () => {
+    const c = await load(id);
+    if (c.status === 'CANCELLED') throw conflict(`${c.number} is cancelled.`);
+    const out = await approveQuotingSuppliers(c, { actor });
+    if (out.added) {
+      log(c, actor, 'SUPPLIERS_APPROVED', `${out.added} item–supplier approval(s) added from the quotes`);
+      await c.save();
+      await recordAudit({ action: 'UPDATE', module: 'purchase', entityType: 'PurchaseComparison', entityId: c._id, entityNumber: c.number, actor, message: `${out.added} supplier approval(s) added to the Item Master from the quotes` }).catch(() => {});
+    }
+    return getComparison({ id, actor });
   });
 }
 
@@ -373,6 +445,8 @@ export async function getComparison({ id, actor }) {
   const supIds = c.vendors.map((v) => v.supplier).filter(Boolean);
   const sups = new Map((supIds.length ? await M('Supplier').find({ _id: { $in: supIds } }).select('code name gstin city state stateCode isActive').lean() : []).map((x) => [S(x._id), x]));
   const writer = has(actor, 'purchase.create') || has(actor, 'purchase.update');
+  const pairs = quotedPairs(c);
+  const unapproved = pairs.filter((p) => !(items.get(S(p.item))?.approvedSuppliers || []).some((a) => S(a.supplier) === S(p.supplier))).length;
   const approver = has(actor, 'purchase.approve');
   const admin = has(actor, 'admin.update');
   return {
@@ -386,7 +460,9 @@ export async function getComparison({ id, actor }) {
         itemInfo: it ? { _id: it._id, sku: it.sku, name: it.name, uom: it.uom?.code || null, hsnSac: it.hsnSac || null, tax: it.tax ? `${it.tax.code}` : null, taxId: it.tax?._id || null, needsDetails: !it.hsnSac || !it.tax, canComplete: c.status !== 'CANCELLED' && writer && (!it.hsnSac || !it.tax || has(actor, 'inventory.update')), approvedFor: (it.approvedSuppliers || []).map((a) => S(a.supplier)) } : null,
       };
     }),
+    supplierApprovals: { quoted: pairs.length, unapproved },
     can: {
+      approveSuppliers: writer && c.status !== 'CANCELLED' && unapproved > 0,
       edit: writer && c.status === 'DRAFT',
       overwriteItems: has(actor, 'inventory.update'),
       submit: writer && c.status === 'DRAFT',
@@ -525,6 +601,7 @@ export async function updateComparison({ id, body = {}, actor }) {
     if (!changes.length) return getComparison({ id, actor });
     log(c, actor, 'EDITED', changes.join('; '));
     await c.save();
+    await approveQuotingSuppliers(c, { actor });
     await recordAudit({ action: 'UPDATE', module: 'purchase', entityType: 'PurchaseComparison', entityId: c._id, entityNumber: c.number, actor, message: `${c.number} edited: ${changes.join('; ')}` }).catch(() => {});
     return getComparison({ id, actor });
   });
@@ -548,6 +625,7 @@ export async function createSupplierFor({ id, key, body = {}, actor }) {
     Object.assign(v, { supplier: doc._id, supplierCode: doc.code, supplierName: doc.name, supplierCreated: true });
     log(c, actor, 'SUPPLIER_CREATED', `${doc.name} (${doc.code}) created for column "${v.name}"`);
     await c.save();
+    await approveQuotingSuppliers(c, { actor });
     await recordAudit({ action: 'CREATE', module: 'purchase', entityType: 'Supplier', entityId: doc._id, entityNumber: doc.code, actor, message: `Supplier ${doc.name} created from comparison ${c.number}` }).catch(() => {});
     return getComparison({ id, actor });
   });
@@ -569,6 +647,7 @@ export async function createItemFor({ id, lineId, body = {}, actor }) {
     Object.assign(line, { item: doc._id, itemSku: doc.sku, itemName: doc.name, itemCreated: true });
     log(c, actor, 'ITEM_CREATED', `${doc.sku} ${doc.name} created for line ${line.sno || ''}`);
     await c.save();
+    await approveQuotingSuppliers(c, { actor });
     await recordAudit({ action: 'CREATE', module: 'inventory', entityType: 'Item', entityId: doc._id, entityNumber: doc.sku, actor, message: `Item ${doc.name} created from comparison ${c.number}` }).catch(() => {});
     return getComparison({ id, actor });
   });
@@ -773,7 +852,7 @@ export async function sourceFile({ id }) {
 }
 
 export default {
-  reference, previewImport, commitImport, getComparison, listComparisons, updateComparison, createSupplierFor, createItemFor, completeItemDetails, readItemDetails, contentKeyOf,
+  reference, previewImport, commitImport, getComparison, approveSuppliers, quotedPairs, listComparisons, updateComparison, createSupplierFor, createItemFor, completeItemDetails, readItemDetails, contentKeyOf,
   submitAward, decideAward, raisePurchaseOrder, cancelComparison, sourceFile,
   normName, similarity, matchName, uomFor, taxFor, describeChanges, awardProblems, poLinesOf,
 };

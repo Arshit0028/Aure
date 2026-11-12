@@ -134,7 +134,7 @@ export const NAV = [
         icon: ClipboardList,
       },
       { to: "/purchase/orders", label: "Purchase Orders", icon: ShoppingCart },
-      { to: "/purchase/grns", label: "Goods receipts", icon: PackageCheck },
+      { to: "/inventory/grns", label: "Goods receipts", icon: PackageCheck },
       { to: "/purchase/bills", label: "Vendor bills", icon: FileStack },
       {
         to: "/purchase/reorder",

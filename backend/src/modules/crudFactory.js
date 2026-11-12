@@ -98,6 +98,12 @@ export function crudRouter({
   scope = null,
   /** Adjusts a list query's filter before it runs (e.g. a "none" choice meaning "not set"). */
   listFilter = null,
+  /**
+   * Who may do what, when it is not simply `<module>.<action>` (round 66: goods receipts are read
+   * by Purchase, Accounts and Quality but written and posted by the store). `{ read, create,
+   * update, delete }`, each a list of keys of which any one is enough. Unset: the module's keys.
+   */
+  access = {},
   extend
 }) {
   const router = Router();
@@ -108,7 +114,7 @@ export function crudRouter({
 
   router.use(authenticate);
 
-  router.get('/', guard(`${module}.read`, { label }), asyncHandler(async (req, res) => {
+  router.get('/', guard(...(access.read || [`${module}.read`]), { label }), asyncHandler(async (req, res) => {
     const q = parseQuery(req, { searchable, allowed: filters });
     if (listFilter) q.filter = listFilter(q.filter, req) || q.filter;
     if (scope) q.filter = { ...q.filter, ...scope.filter };
@@ -116,7 +122,7 @@ export function crudRouter({
     ok(res, result.data, result.meta);
   }));
 
-  router.get('/:id', guard(`${module}.read`, { label }), asyncHandler(async (req, res) => {
+  router.get('/:id', guard(...(access.read || [`${module}.read`]), { label }), asyncHandler(async (req, res) => {
     let query = inScope(req.params.id);
     for (const pop of [...populate, ...detailPopulate]) query = query.populate(pop);
     const doc = await query.lean();
@@ -124,7 +130,7 @@ export function crudRouter({
     ok(res, doc);
   }));
 
-  router.post('/', guard(`${module}.create`, { label }), asyncHandler(async (req, res) => {
+  router.post('/', guard(...(access.create || [`${module}.create`]), { label }), asyncHandler(async (req, res) => {
     assertNoProtectedFields(req.body, { entityType: type, allow: writableProtectedFields });
 
     const payload = { ...req.body, createdBy: req.user._id };
@@ -141,7 +147,7 @@ export function crudRouter({
     created(res, doc);
   }));
 
-  router.patch('/:id', guard(`${module}.update`, { label }), asyncHandler(async (req, res) => {
+  router.patch('/:id', guard(...(access.update || [`${module}.update`]), { label }), asyncHandler(async (req, res) => {
     assertNoProtectedFields(req.body, { entityType: type, allow: writableProtectedFields });
 
     const existing = await inScope(req.params.id);
@@ -159,7 +165,7 @@ export function crudRouter({
     ok(res, existing);
   }));
 
-  router.delete('/:id', guard(`${module}.delete`, { label }), asyncHandler(async (req, res) => {
+  router.delete('/:id', guard(...(access.delete || [`${module}.delete`]), { label }), asyncHandler(async (req, res) => {
     const existing = await inScope(req.params.id);
     if (!existing) throw missing();
     if (beforeDelete) await beforeDelete(existing, req);
