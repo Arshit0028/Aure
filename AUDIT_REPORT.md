@@ -5328,3 +5328,222 @@ These were all asked for, except point 4, which is a fix:
 ### Open points
 - **Approval rule:** every quoting supplier is approved for what it quoted. If only suppliers within, say, 10 % of L1 should be approved, that is a one-line rule in `quotedPairs`.
 - **Prices:** the aluminium prices and the CT / PT prices are not on the note. Fill them in on the sheet, or on the Product Master after importing.
+
+## 67. Product costing from the costing workbook, inquiry costing, Product Master only (requested)
+
+### What was asked
+1. **Review the costing workbook** `Q26012_A0 LEH HOTEL.xlsx`, formulas included, and bring all its features into the product costing module.
+2. **The same features in order inquiries,** so the costing staff can use them easily.
+3. **Double-check the formulas** so the results are accurate.
+4. **Product Master only:** the Design team selects products only from the Product Master, and Sales uses the Product Master for everything — nothing added by hand.
+
+### The workbook review
+
+**What the workbook does**
+| Sheet | What it does | Where it is now |
+|---|---|---|
+| **MAIN LT PANEL**, **ATS PANEL** | One sheet per panel: enclosure sheet-steel weight from the panel size and each vertical section; busbar weight and price; item groups (incomers, feeders, accessories) with list price, quantity and discount; a consumables list below the total | **Cost sheet** on a costing request (new) |
+| **Summary** | One row per panel: raw material + labour (days × ₹/day), margin, price rounded up to ₹100, total, gain, total in words, terms | Cost sheet's summary; **Inquiry costing** for all lines of an inquiry (new); terms are the quotation's terms templates (existing) |
+| **Cover** | Quotation cover letter; reference number and project name taken from the file name | Quotation and its PDF (existing) |
+| **PI** | Proforma invoice | Proforma module (existing) |
+
+**How it was checked**
+- Every formula on every sheet was read (1,262 formulas).
+- Both panels were recomputed independently from their inputs, and the result compared with the values Excel had calculated.
+- The workbook was then imported into the new engine, which recalculates it and lists every difference with its reason.
+
+**Correct — reproduced exactly**
+- **Enclosure:** sheet steel and base frame for all 17 sections, to the kg (MAIN LT 3,049 kg + 67 kg; ATS 335 kg + 9 kg).
+- **Busbars:** every price per set.
+- **Item lines:** list price × quantity × (1 − discount) on every row, against the row's own quantity.
+- **Summary:** ROUNDUP((raw material + labour) × 1.10, −2) gives ₹33,35,200 and ₹4,59,900 from the figures it is given; ₹37,95,100 in words is right for that figure.
+
+**Errors that change the price**
+| # | Where | What is wrong | Effect |
+|---|---|---|---|
+| 1 | Accessories: MAIN LT rows 150–153, ATS rows 67–70 | Each line's total quantity is taken from the **next row** (`I151 = SUM(D152)`). LED lamps are priced for 1 instead of 14 (ATS: 3); the power socket for 14 instead of 1 (ATS: 3). The heater and MCB rows also point at the next row, with the same quantity by chance. | MAIN LT overstated by **₹1,950**, ATS by **₹300** |
+| 2 | Brass neutral link: MAIN LT row 154 (14 nos), ATS row 71 (3 nos) | A quantity with no price and no amount | Left out of the total |
+| 3 | Phase barriers: MAIN LT rows 66, 84, 90, 96, 108, 125, 138; four ATS groups | Priced ₹0, though rows 72, 78 and 102 price them at ₹150. Row 66 also types 18 where the other groups take 2 per feeder (36). | Not priced |
+| 4 | PM8000 meter: rows 23 and 42 | 40 % discount in the TRF incomer, 0 % in the DG incomer — same item, same list price | ₹43,200 apart |
+| 5 | Summary "Gain %" | Typed as 10 %, not calculated. 10 % on cost is **9.09 %** of the price. | Overstates the gain |
+
+**To confirm with engineering (may be intended)**
+| # | Point |
+|---|---|
+| 6 | The MAIN LT main busbar length adds 12 of the 14 section widths (`SUM(AC2:AN2)`, 1,200 mm short), while the earth bar adds all 14. The ATS main busbar adds only section AD. |
+| 7 | The base-frame formula has no sheet thickness, i.e. it costs 1 mm steel. At 3 mm, MAIN LT's 67 kg becomes 201 kg (+₹21,440 at ₹160/kg). |
+| 8 | Aluminium is taken at 2.8 g/cm³; EC-grade aluminium is 2.70. That adds 3.7 % to the busbar weight (about ₹7,900 on MAIN LT). Kept at 2.8, editable. |
+| 9 | The 630 A MCCB (row 105) has the 400 A frame's catalogue number (CM94004…) and the 400 A price, ₹70,900. |
+| 10 | ATS: a 100 A section's MCCB line says 32 A with the 100 A catalogue number and price; the 200 A MCCB (₹36,400) is cheaper than the 100 A (₹36,900). |
+| 11 | APFC incomer: 2000/5 A CTs on a 1000 A ACB (row 113). |
+
+**Wrong, but no effect on the price today**
+- **Consumables list below the total** (MAIN LT rows 157–320, ATS rows 74–234): every quantity is the next row's, and `D160` / `D77 = 9*#REF!`.
+- **Hardcoded or mis-pointed formulas:** `I144` is typed as 1 instead of a formula; `D23 = 1*D19` and `D42 = 1*D38` point at the ACB quantity instead of the section count.
+- **Inconsistent steel density:** 7.86 in the sheet weight, 7.87 in the base frame. It makes no difference after rounding.
+- **Labels:**
+  - the busbar description reads "2Run of";
+  - serial numbers repeat (rows 112–120);
+  - section letter H is used twice (rows 74 and 80);
+  - ATS has three groups lettered C.
+- **Cover:** the reference number and project name come from the file name (`CELL("filename")`), so they are wrong once the file is renamed.
+- **PI sheet:**
+  - It charges IGST 18 %, though both GSTINs are state 02 (Himachal Pradesh). An intra-state sale is CGST 9 % + SGST 9 %.
+  - Its amount in words fails (#N/A) on an amount with paise, and drops "Crore" when only the hundred-crore digit is set.
+  - The system's proforma splits the tax by state and handles both cases in words.
+
+**The figures with error 1 corrected (same inputs)**
+| Panel | Raw material: workbook → corrected | Price: workbook → corrected |
+|---|---|---|
+| MAIN LT PANEL | ₹30,06,926.20 → **₹30,04,976.20** | ₹33,35,200 → **₹33,33,000** |
+| ATS PANEL | ₹4,08,080.20 → **₹4,07,780.20** | ₹4,59,900 → **₹4,59,600** |
+| **Total** | | ₹37,95,100 → **₹37,92,600** (−₹2,500) |
+
+The neutral links and phase barriers have no price in the workbook, so they are flagged, not priced.
+
+### What changed
+
+**1. Cost sheet — product costing** (a costing request › **Cost sheet (panel)**, beside "From the approved BOM" and "Enter by hand")
+- **Enclosure:**
+  - **Inputs:** the panel's height and depth; one row per vertical section (width, modules, gland depth, side-sheet factor, partition); five sheet thicknesses; the base channel and its thickness.
+  - **Calculated live:** kg per section, rounded up as in the workbook, and the amount at ₹/kg.
+- **Busbars:**
+  - **Inputs:** metal, bars, runs, width × thickness, sets and discount.
+  - **Length rule:** chips for the sections the bar runs through, plus n × height, plus extra mm. The screen says "runs through 12 of 14 sections" when not all are chosen.
+  - **Calculated:** kg, and the price per set rounded up to the rupee.
+- **Item groups:**
+  - **Group:** a code, a title and a **count** (e.g. "100 A TP feeders × 18").
+  - **Line:** type, description, quantity per unit or **per section**, unit, list price, discount, make and catalogue number.
+  - A group can be left out of the total (the consumables list).
+  - Groups can be moved, copied and collapsed.
+- **Summary:**
+  - **Inputs:** labour days × ₹/day, other heads per unit (overhead, transport …), margin on cost, round the price up to ₹1 / 10 / 100 / 1,000.
+  - **Shown:** price, quantity, total, gain, gain as a % of the price, the markup actually achieved, and the total in words.
+  - Floor price, validity and notes, then **Save**.
+- **Points to check**, listed beside the sheet; each one jumps to its line:
+  - a line with a quantity and no price;
+  - the same catalogue number at two net prices;
+  - a busbar with sets and no length;
+  - a section with no width.
+- **Rates & constants** per sheet: steel, base-frame, aluminium and copper ₹/kg, and the three densities.
+- **Start from an earlier sheet:** copies a costed panel.
+- **Import workbook:** see 2.
+- **Saving:** the sheet is saved with the costing version (material = the sheet's raw material, labour = days × rate). The server recalculates it, the version history shows "Cost sheet", and any version's sheet opens read-only.
+- **One engine:** the screen and the server use one engine, byte for byte, so the live figures are the saved figures.
+
+**2. Workbook import**
+- **Reads:** the panel sheets and the Summary (labour, margin, rounding).
+- **Recalculates from the inputs,** never from the workbook's totals, so a line always uses its own quantity.
+- **Shows per panel:**
+  - workbook → recalculated, for the raw material and the price;
+  - every differing row with its reason ("its quantity was taken from row 152", "no price or amount", "#REF!");
+  - notes ("runs through 12 of 14 sections").
+- **Not a costing workbook:** refused, with the reason.
+
+**3. Inquiry costing — for the costing staff** (Design › Costing & pricing › **Inquiry costing**)
+- **The list:** inquiries whose lines Design sent for costing — to cost, costed, all.
+- **One inquiry:** the workbook's Summary.
+  - **Each line:** raw material, labour (days × rate), other heads, cost per unit, price (margin, rounding), total and gain (% of price), with its costing number, status and draft/sent.
+  - **The inquiry:** a grand total and the total in words.
+  - Each line opens its cost sheet.
+- **Import costing workbook:** reads the whole workbook at once and matches each panel to its line (by name; you can change it). Each becomes that line's draft cost sheet, with the workbook's labour and margin.
+- **The Design-side inquiry** has a **Costing summary** button for those who see cost.
+- **Who sees cost:** costing desk (`costing.update`), approvers (`costing.approve`) and finance (`profit.read`) — the same people who see cost on a costing today. Sales sees the approved price and floor on the inquiry, as before.
+
+**4. Product Master only**
+- **Inquiry lines (Sales):** each line is a product chosen from the Product Master. The description is optional and defaults to the product name. A typed line is refused by the server, with the line number. A line already on an inquiry keeps its product even if the product was retired since.
+- **Inquiry lines (Design):** the picker lists **Product Master products only**. It used to show older finished-goods items too, which the server then refused.
+- **Costing requests:** must be for a Product Master product; "describe a product that is not in the master" is gone.
+- **Proforma raised by hand:** lines must be saleable, active Product Master products (the quotation's rule). Lines copied from a quotation already were.
+- **Quotations and sales orders:** already product-only — unchanged.
+
+### Existing behaviour changed
+All requested, except 5:
+1. An inquiry line must be a Product Master product (it used to be optional).
+2. A costing request must be for a Product Master product (it could be a typed name).
+3. A hand-made proforma's lines must be Product Master products (they were not checked).
+4. Design's product picker for an inquiry line shows Product Master products only.
+5. **Added:** a costing version can round its price up (₹1 / 10 / 100 / 1,000). It is off for "By hand" and "From the BOM" unless chosen, so those are unchanged. A cost sheet defaults to ₹100, like the workbook.
+
+### Verification (local MongoDB 7.0.34 replica set in the session's scratch space, `npm run seed`)
+- **Unit tests:** 11 new. Backend suite: **366/366**. They cover:
+  - the engine copies are identical;
+  - enclosure kg for all 17 sections against Excel's values;
+  - busbar prices and length rules;
+  - per-section and per-count quantities, the price warnings and a group left out of the total;
+  - Summary rounding and the gain on price;
+  - amount in words, identical to the quotation PDF's (crore and paise included);
+  - a SHEET version's heads and price;
+  - formula parsing;
+  - import of a synthetic workbook in the same layout (no customer data in the repository), including the off-by-one and #REF! rows;
+  - refusal of a non-costing workbook;
+  - normalisation and limits.
+- **API (new) 51/51**, with the real workbook:
+  - **Product Master only:**
+    - a typed inquiry line and an Item Master material are refused; a typed line added on update is refused with "Line 3";
+    - a costing request by name or for a material is refused;
+    - hand-made proforma lines, typed or material, are refused, and a Product Master product is accepted;
+    - Design's picker returns 2 products out of 4 (the old finished-goods items left out).
+  - **Inquiry → Design → costing:** both lines are sent for costing, each request for its product.
+  - **Import:**
+    - Sales is refused;
+    - MAIN LT ₹30,06,926.20 → ₹30,04,976.20 and ATS ₹4,08,080.20 → ₹4,07,780.20;
+    - prices ₹33,33,000 and ₹4,59,600; total ₹37,95,100 → ₹37,92,600;
+    - rows 151 / 152 are named at +₹1,950 / −₹3,900; PM8000 is flagged;
+    - a text file is refused.
+  - **Cost sheet versions:**
+    - MAIN LT cost ₹30,29,976.20 (5 days × ₹5,000), price ₹33,33,000, floor = cost; the sheet, summary and source file are kept;
+    - ATS with ₹5,000 transport gives ₹4,65,100;
+    - an empty sheet, a negative margin and a save by Sales are refused.
+  - **Inquiry summary:**
+    - totals and "Indian Rupees Thirty Seven Lakh Ninety Eight Thousand One Hundred Only";
+    - refused to Sales and to `costing.read` alone; open to management and finance;
+    - the desk's list shows 2 lines open, both drafted.
+  - **Earlier sheets** are found by panel name and load with their margin; compute gives 2 × ₹33,33,000.
+  - **Approve and send:** Sales sees ₹33,33,000 and the floor — no sheet, heads or cost — and the inquiry line shows the approved price.
+  - **Revision:** v2 with a copper main busbar.
+- **Regression (API):**
+  - comparison sheets 60/60; requisitions and PO prices 23/23; GRN 13/13; Sales cannot reach Production 8/8;
+  - document exchange 33/33 once its inquiry picks a product. Its typed line is now refused, as asked.
+  - The comparison-approval script stopped at "already imported", because the same workbook had been imported earlier in the same database. That is the duplicate guard, not a regression.
+- **Browser, 15/15, no console errors:**
+  - **Costing desk:**
+    - the menu entry; the inquiry summary with words;
+    - the request opens on its cost sheet;
+    - changing labour days moves the price at once;
+    - a point to check jumps to and highlights its line.
+  - **Import:** both panels with the reasons; "Use this panel" loads it with its file name.
+  - **Versions:** a version's sheet opens read-only.
+  - **Layout:**
+    - at 1720 px the summary stays beside the sheet while scrolling;
+    - at 1366 px a sticky figures bar stays below the top bar;
+    - at 390 px the page does not scroll sideways.
+  - **Sales:**
+    - the inquiry form asks for the product, and Save stays off until each line has one;
+    - the inquiry costing address shows "This screen belongs to another desk";
+    - the costing shows the price, not the sheet.
+- **Frontend build:** passes.
+- **Scratch data:** two LT panel products were added to the Product Master through its import. **The scratch database was deleted afterwards.**
+
+### On the live ERP
+1. **Deploy:** Render needs a Manual Deploy; Vercel deploys itself. No migration; existing costings and inquiries are untouched.
+2. **Custom panels need a Product Master entry** before Sales can put them on an inquiry or ask for costing — e.g. "MAIN LT PANEL (custom build)", or one product per panel type. Sales can no longer type a line.
+3. **Inquiries already open with typed lines:**
+   - Design chooses the product on the line, as before (the picker now lists Product Master products only).
+   - Costing asks for it ("Choose the Product Master product first").
+   - Sales picks it the next time they edit the lines.
+4. **Costing staff:** open **Design › Costing & pricing › Inquiry costing**, or a costing request › **Cost sheet (panel)** › **Import workbook** / **Start from an earlier sheet**.
+
+### Not changed
+- **The costing flow:** take, save a version, approve and send, revision, reject, cancel; the floor rule; Sales sees price and floor only.
+- **Other costing:** BOM costing and work-order costing.
+- **Sales documents:** the quotation and order product checks, the proforma tax calculation, and the Product Master import.
+- **Data:** no stock, balance, document or price was edited.
+
+### Open points (your decision)
+1. **Engineering points 6–11:**
+   - the busbar spans, the base-frame thickness and the aluminium density can be set on each sheet; changing the defaults is one line in `services/costSheet/engine.js`;
+   - the MCCB, ATS and CT items are data on the sheet.
+2. **Missing prices:** the phase barriers and neutral links need a price.
+3. **Other layouts:** the importer reads this workbook's layout; one laid out differently is refused with a reason.
+4. **Not built:** an Excel export of a cost sheet (with formulas). The screen prints cleanly; say if you want the export.
