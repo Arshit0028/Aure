@@ -5657,3 +5657,13 @@ The chain test now orders eight units, which is more sheet steel than a seeded p
 1. **Self-approval.** If a desk genuinely has one person (a single buyer approving their own small orders, say), name the policy and it will be marked `allowSelfApproval`.
 2. **Work order release** on your live database still names whoever it named before; the seed change only affects a fresh install.
 3. **Part awards.** An enquiry can be left part-awarded on purpose (award two lines now, hold the third). Say if you would rather the system insisted on all lines at once.
+
+### 5. Your main branch, merged in
+
+Main had moved on 33 commits since this branch last took it in (up to **ERROR MESSAGES** and **REQUEST BUG** today). Main is merged into the branch, so nothing of yours is overwritten by this round:
+
+- **Kept from main:** the comparison service's new error codes (`COMPARISON_ERROR_CODES`), the API client's longer timeout, and every other change on main.
+- **Kept from this branch:** rounds 67 and 68, which main does not have yet.
+- **Four procurement test files** (`billMoney`, `flows`, `purchaseTax`, `rules` — 21 tests) were deleted by main's **GRN-CHANGES** commit. They all pass against the merged code, so they are back. If that deletion was deliberate, say so and they will go.
+
+Everything below was re-run after the merge, not before it.
