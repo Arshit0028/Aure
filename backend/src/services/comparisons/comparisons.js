@@ -8,11 +8,38 @@ import { recordAudit } from "../audit.js";
 import { withLock } from "../locks.js";
 import { withTransaction } from "../../config/db.js";
 import {
-  badRequest,
-  conflict,
-  forbidden,
-  notFound,
+  badRequest as baseBadRequest,
+  conflict as baseConflict,
+  forbidden as baseForbidden,
+  notFound as baseNotFound,
 } from "../../utils/errors.js";
+
+/** Stable, reusable error identifiers for comparison-service responses. */
+export const COMPARISON_ERROR_CODES = Object.freeze({
+  BAD_REQUEST: "COMPARISON_BAD_REQUEST",
+  CONFLICT: "COMPARISON_CONFLICT",
+  FORBIDDEN: "COMPARISON_FORBIDDEN",
+  NOT_FOUND: "COMPARISON_NOT_FOUND",
+});
+
+const withCode =
+  (factory, code) =>
+  (message, details = {}) => {
+    const payload =
+      details && typeof details === "object" && !Array.isArray(details)
+        ? details
+        : { cause: details };
+    const err = factory(message, { ...payload, code });
+    if (err && typeof err === "object") {
+      err.code = code;
+      err.errorCode = code;
+    }
+    return err;
+  };
+const badRequest = withCode(baseBadRequest, COMPARISON_ERROR_CODES.BAD_REQUEST);
+const conflict = withCode(baseConflict, COMPARISON_ERROR_CODES.CONFLICT);
+const forbidden = withCode(baseForbidden, COMPARISON_ERROR_CODES.FORBIDDEN);
+const notFound = withCode(baseNotFound, COMPARISON_ERROR_CODES.NOT_FOUND);
 
 /**
  * Purchase comparison sheets — import, edit, award, approve, order.
@@ -1759,9 +1786,17 @@ export function poLinesOf(c) {
       (q) => q.vendor === c.award.vendor,
     )?.rate;
     const k = S(l.item);
-    // const prev = byItem.get(k);
-    // if (prev && Number(prev.rate) !== Number(rate)) throw conflict(`"${l.itemName || l.description}" is on two lines at different rates — make it one line before ordering.`);
-    // byItem.set(k, prev ? { ...prev, quantity: r2(prev.quantity + Number(l.quantity)) } : { item: l.item, quantity: Number(l.quantity), rate: Number(rate) });
+    const prev = byItem.get(k);
+    if (prev && Number(prev.rate) !== Number(rate))
+      throw conflict(
+        `"${l.itemName || l.description}" is on two lines at different rates — make it one line before ordering.`,
+      );
+    byItem.set(
+      k,
+      prev
+        ? { ...prev, quantity: r2(prev.quantity + Number(l.quantity)) }
+        : { item: l.item, quantity: Number(l.quantity), rate: Number(rate) },
+    );
   }
   return [...byItem.values()];
 }
