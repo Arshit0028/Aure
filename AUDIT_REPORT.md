@@ -5715,3 +5715,57 @@ So a supplier could read why they were chosen over their competitors, and why th
 
 1. **A note typed on a line of a manual purchase order is not stored at all** today: the order form has one Remarks box for the whole order, and a line note sent by the API is dropped when the order is created. The screen and the PDF now behave correctly either way. Say the word if you want a note per line on the order form.
 2. **The same question applies to two documents that go to your customer:** the tax invoice prints "Remarks: …", and the delivery challan prints its remark. Do you want those kept internal as well, or are they meant to be read by the customer?
+
+## 70. "The delivering plant has no GST state" on an order raised from a comparison sheet (reported)
+
+### What you saw
+Raising the purchase order from an awarded comparison sheet was refused with *"The delivering plant has no GST state — set its GSTIN in Setup › Plant documents"*, while both plants on that screen showed GSTIN 02AAGCN9428C1ZP and state 02.
+
+### What was actually wrong
+
+The GSTIN was never the problem. The order could not tell **which plant** takes delivery.
+
+1. A purchase order takes its plant from the store the goods are delivered into.
+2. The comparison sheet's button sent no store.
+3. With one plant holding a document profile, the system used that one. Once **NILS002** got a profile as well, it stopped guessing between two, and refused.
+4. The refusal, "this document is not linked to a plant, and 2 plants have document profiles", was swallowed by the tax step, which then reported the only thing it knew: no GST state. So the message named a setting that was already set.
+
+**Reproduced**, three orders, same supplier and item:
+
+| Plants with a document profile | Store on the order | Before | After |
+|---|---|---|---|
+| One | none | raised | raised |
+| Two | none | **refused: "no GST state"** | raised — the buyer's own plant answers; refused with the real reason if nothing can |
+| Two | one chosen | raised | raised |
+
+It began the day the second plant got its document profile, not from anything you changed about GST.
+
+### What changed
+
+**The order now works out its plant before pricing, the same way it does when it saves.** The store named on it, then whatever it is raised against (requisition, work order, sales order), then the plant the buyer is working in, then the only plant if there is one. The GST split and the saved record can no longer disagree, because they are now the same answer.
+
+**A supplier quotation is priced for the requisition's plant** the same way. It was taxed with nothing to go on, so recording a quotation would have failed in the same place once a second plant had a profile.
+
+**The message tells the truth.** When the plant genuinely cannot be chosen: *"This order does not say which plant takes delivery, and more than one plant can. Choose the store the goods are delivered into."* The GSTIN message is kept for the case it describes — a plant whose profile really has no GST number.
+
+**The awarded sheet asks where the goods land.** A *Deliver into* box sits beside *Raise the purchase order*, defaulting to the plant's own store. It decides the plant and the GST; it never prints on the supplier's copy.
+
+**And the store's name is off the purchase order PDF,** as you asked. The Deliver to block carries the plant's name, address, GSTIN and state code. Which of its stores receives the goods is the plant's own business.
+
+### Testing
+
+| Check | Result |
+|---|---|
+| Plant resolution with two plants: store named, no store with the buyer assigned, no store and nothing to go on | **15 / 15** |
+| The store's name and code are absent from the rendered PDF, the plant's address present | yes, read back with `pdftotext` |
+| Raising the order from an awarded sheet in a browser, two plants in play | **5 / 5**, no console errors |
+| Award by line in a browser (round 68), two plants in play | **7 / 7**, no console errors |
+| Internal notes off the PO (round 69), on screen | **22 / 22** and **5 / 5** |
+| Order chain, comparisons, costing, requisitions, goods receipt, award (9 suites) | **326 / 326** |
+| Backend unit tests | **369 / 369** |
+| Frontend build | clean |
+
+**Data:** a scratch database, created and deleted for this round. Nothing in your database was touched.
+
+### One thing to check on your side
+Setup › Access decides each person's plant. A buyer with a default plant can raise an order without naming a store, because their plant answers the question. A buyer assigned to every plant and no default must choose the store. If your buyers should not have to choose each time, give each one a default plant on that screen.
