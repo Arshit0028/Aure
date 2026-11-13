@@ -8,38 +8,11 @@ import { recordAudit } from "../audit.js";
 import { withLock } from "../locks.js";
 import { withTransaction } from "../../config/db.js";
 import {
-  badRequest as baseBadRequest,
-  conflict as baseConflict,
-  forbidden as baseForbidden,
-  notFound as baseNotFound,
+  badRequest,
+  conflict,
+  forbidden,
+  notFound,
 } from "../../utils/errors.js";
-
-/** Stable, reusable error identifiers for comparison-service responses. */
-export const COMPARISON_ERROR_CODES = Object.freeze({
-  BAD_REQUEST: "COMPARISON_BAD_REQUEST",
-  CONFLICT: "COMPARISON_CONFLICT",
-  FORBIDDEN: "COMPARISON_FORBIDDEN",
-  NOT_FOUND: "COMPARISON_NOT_FOUND",
-});
-
-const withCode =
-  (factory, code) =>
-  (message, details = {}) => {
-    const payload =
-      details && typeof details === "object" && !Array.isArray(details)
-        ? details
-        : { cause: details };
-    const err = factory(message, { ...payload, code });
-    if (err && typeof err === "object") {
-      err.code = code;
-      err.errorCode = code;
-    }
-    return err;
-  };
-const badRequest = withCode(baseBadRequest, COMPARISON_ERROR_CODES.BAD_REQUEST);
-const conflict = withCode(baseConflict, COMPARISON_ERROR_CODES.CONFLICT);
-const forbidden = withCode(baseForbidden, COMPARISON_ERROR_CODES.FORBIDDEN);
-const notFound = withCode(baseNotFound, COMPARISON_ERROR_CODES.NOT_FOUND);
 
 /**
  * Purchase comparison sheets — import, edit, award, approve, order.

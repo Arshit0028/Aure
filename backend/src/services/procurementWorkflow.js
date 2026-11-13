@@ -12,6 +12,7 @@ import { nextNumber } from "./numberSeries.js";
 import { submitDocument, decideDocument } from "./documentFlow.js";
 import { recordAudit } from "./audit.js";
 import { withTransaction } from "../config/db.js";
+import { withLock } from "./locks.js";
 import { computeTotals, round2 } from "../utils/totals.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 /* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
@@ -720,7 +721,7 @@ export async function listRfqs({
 export async function updateRfq({ id, payload = {}, actor }) {
   const rfq = await Rfq.findById(id);
   if (!rfq) throw notFound("RFQ not found");
-  if (rfq.selectedQuotation)
+  if (rfq.selectedQuotation || rfq.awards?.length)
     throw conflict(
       `${rfq.number} has been awarded and can no longer be changed.`,
     );
@@ -764,7 +765,7 @@ export async function updateRfq({ id, payload = {}, actor }) {
 export async function cancelRfq({ id, reason, actor }) {
   const rfq = await Rfq.findById(id);
   if (!rfq) throw notFound("RFQ not found");
-  if (rfq.selectedQuotation)
+  if (rfq.selectedQuotation || rfq.awards?.length)
     throw conflict(
       `${rfq.number} has been awarded. Cancel the purchase order instead.`,
     );
@@ -835,7 +836,7 @@ export async function recordSupplierQuotation({
 }) {
   const rfq = await Rfq.findById(rfqId);
   if (!rfq) throw notFound("RFQ not found");
-  if (rfq.selectedQuotation)
+  if (rfq.selectedQuotation || rfq.status === "COMPLETED")
     throw conflict(
       `${rfq.number} has already been awarded. Reopen it before adding another quote.`,
     );
@@ -901,8 +902,10 @@ export async function recordSupplierQuotation({
   const { assertMapped } = await import("./supplierItems.js");
   await assertMapped(payload.lines.map((l) => ({ item: l.item, supplier: supplierId })));
   const { resolvePurchaseTax } = await import("./purchaseTax.js");
-  const mrDoc = rfq.materialRequest ? await MaterialRequest.findById(rfq.materialRequest).select("warehouse").lean() : null;
-  const taxed = await resolvePurchaseTax({ lines: payload.lines, supplier: supplierId, warehouse: mrDoc?.warehouse, actor, freight: payload.freight, otherCharges: payload.otherCharges });
+  /* The requisition says where the goods are wanted, and which plant wants them — the quotation is
+     priced for that plant's GST, not for whichever plant the buyer happens to be looking at. */
+  const mrDoc = rfq.materialRequest ? await MaterialRequest.findById(rfq.materialRequest).select("warehouse plant").lean() : null;
+  const taxed = await resolvePurchaseTax({ lines: payload.lines, supplier: supplierId, plant: mrDoc?.plant, warehouse: mrDoc?.warehouse, actor, freight: payload.freight, otherCharges: payload.otherCharges });
   Object.assign(payload, {
     lines: taxed.lines.map(({ taxOverride, ...l }) => l), // eslint-disable-line no-unused-vars
     subTotal: taxed.subTotal, discountTotal: taxed.discountTotal, taxTotal: taxed.taxTotal, roundOff: taxed.roundOff, grandTotal: taxed.grandTotal,
@@ -990,7 +993,9 @@ export async function buildComparison(rfqId) {
 
   const qualified = quotes.filter((q) => q.technicallyQualified !== false);
 
+  const awardOf = new Map((rfq.awards || []).map((a) => [String(a.line), a]));
   const rows = rfq.lines.map((line) => {
+    const award = awardOf.get(String(line._id)) || null;
     const cells = quotes.map((q) => {
       const ql = (q.lines || []).find(
         (l) => String(asId(l.item)) === String(asId(line.item)),
@@ -1060,6 +1065,11 @@ export async function buildComparison(rfqId) {
           : 0,
       quotedBy: contenders.length,
       awaiting: rfq.suppliers.length - quotes.length,
+      /* Awarded by line (round 68): who won it and the order it went on. */
+      award: award ? {
+        quotationId: award.quotation, supplier: columns.find((c) => String(c.quotationId) === String(award.quotation))?.supplier || null,
+        quantity: award.quantity, rate: award.rate, purchaseOrder: award.purchaseOrder, purchaseOrderNumber: award.purchaseOrderNumber, awardedAt: award.awardedAt,
+      } : null,
     };
   });
 
@@ -1105,9 +1115,15 @@ export async function buildComparison(rfqId) {
   const totalIfSplit = round2(
     rows.reduce((s, r) => s + (r.lowest?.extended || 0), 0),
   );
+  /* Only a quotation that priced every line can be the cheapest single supplier — one that
+     quoted two lines of three is not cheaper, it is incomplete (found in round 68). */
+  const coversAll = (c) => {
+    const q = quotes.find((x) => String(x._id) === String(c.quotationId));
+    return rfq.lines.every((line) => (q?.lines || []).some((l) => String(asId(l.item)) === String(asId(line.item)) && Number(l.rate) > 0));
+  };
   const cheapestSingle =
     columns
-      .filter((c) => c.technicallyQualified)
+      .filter((c) => c.technicallyQualified && coversAll(c))
       .sort((a, b) => a.grandTotal - b.grandTotal)[0] || null;
 
   return {
@@ -1120,6 +1136,9 @@ export async function buildComparison(rfqId) {
       selectedQuotation: rfq.selectedQuotation,
       selectionReason: rfq.selectionReason,
       selectedAt: rfq.selectedAt,
+      awardReason: rfq.awardReason || null,
+      awardedLines: (rfq.awards || []).length,
+      lines: rfq.lines.length,
     },
     requisition: rfq.materialRequest || null,
     invited: rfq.suppliers,
@@ -1159,6 +1178,8 @@ export async function qualifyQuotation({
     throw conflict(
       "This quotation has already been awarded — cancel the award first.",
     );
+  if (qualified === false && await Rfq.exists({ _id: quote.rfq, "awards.quotation": quote._id }))
+    throw conflict("Lines of this enquiry were awarded to this quotation — cancel those purchase orders first.");
   quote.technicallyQualified = qualified !== false;
   quote.disqualifiedReason = quote.technicallyQualified
     ? undefined
@@ -1191,6 +1212,8 @@ export async function selectQuotation({ quotationId, reason, actor }) {
     throw badRequest(
       "Record why this supplier was chosen — the comparison sheet is an audit document.",
     );
+  if (quote.rfq && await Rfq.exists({ _id: quote.rfq, "awards.0": { $exists: true } }))
+    throw conflict("This enquiry is being awarded line by line — award the remaining lines the same way.");
 
   if (quote.rfq) {
     await SupplierQuotation.updateMany(
@@ -1254,8 +1277,8 @@ export async function selectQuotation({ quotationId, reason, actor }) {
  * split, per-line requisition allocations, and the conditional claim on the
  * requisition's open quantity.
  */
-export async function createPurchaseOrder({ requisitionId, supplierQuotationId, supplierId, lines, expectedDate, remarks, actor, requestKey }) {
-  const mr = await MaterialRequest.findById(requisitionId).lean();
+export async function createPurchaseOrder({ requisitionId, supplierQuotationId, supplierId, lines, expectedDate, remarks, actor, requestKey, session = null }) {
+  const mr = await MaterialRequest.findById(requisitionId).session(session).lean();
   if (!mr) throw notFound("Purchase requisition not found");
   assertApproved(mr);
 
@@ -1324,8 +1347,115 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
     paymentTermDays: quote?.paymentTermDays || supplierDoc?.paymentTermDays || 30, freight: Number(quote?.freight || 0),
     supplierQuotation: quote?._id, rfq: quote?.rfq || (mr.rfqs?.length === 1 ? mr.rfqs[0] : undefined),
     remarks: remarks || `Against ${mr.number}${mr.workOrderNumber ? ` for ${mr.workOrderNumber}` : ""}${quote ? ` from quotation ${quote.number}` : ""}`,
-    requestKey, actor,
+    requestKey, actor, session,
   });
+}
+
+/* -------------------------------------------------------------------------- *
+ * Award by line (round 68)
+ * -------------------------------------------------------------------------- */
+
+/**
+ * Pure: groups the buyer's choices by quotation and checks each against the
+ * enquiry — every line on the enquiry, not awarded before, each quotation on
+ * the enquiry, qualified, with a priced line for that item. Returns one group
+ * per winning quotation. Tested.
+ */
+export function groupAwardChoices({ rfq, quotes, choices }) {
+  if (!Array.isArray(choices) || !choices.length) throw badRequest("Choose the supplier for at least one line.");
+  const alreadyAwarded = new Set((rfq.awards || []).map((a) => String(a.line)));
+  const quoteOf = new Map(quotes.map((q) => [String(q._id), q]));
+  const groups = new Map();
+  const seen = new Set();
+  for (const c of choices) {
+    const line = (rfq.lines || []).find((l) => String(l._id) === String(c.lineId));
+    if (!line) throw badRequest("One of the chosen lines is not on this enquiry.");
+    if (seen.has(String(line._id))) throw badRequest(`${line.description || "A line"} was chosen twice — one supplier per line.`);
+    seen.add(String(line._id));
+    if (alreadyAwarded.has(String(line._id))) throw conflict(`${line.description || "A line"} has already been awarded.`);
+    const q = quoteOf.get(String(c.quotationId));
+    if (!q) throw badRequest(`${line.description || "A line"}: that quotation is not on this enquiry.`);
+    if (q.status === "CANCELLED") throw conflict(`${line.description || "A line"}: quotation ${q.number} was cancelled.`);
+    if (q.technicallyQualified === false) throw conflict(`${line.description || "A line"}: ${q.number} was disqualified on technical grounds.`);
+    const ql = (q.lines || []).find((l) => String(asId(l.item)) === String(asId(line.item)));
+    if (!ql || !(Number(ql.rate) > 0)) throw badRequest(`${line.description || "A line"}: ${q.number} did not quote it.`);
+    const g = groups.get(String(q._id)) || { quotation: q, lines: [] };
+    g.lines.push({ line, quoteLine: ql, quantity: round2(Number(c.quantity ?? line.quantity) || 0) });
+    groups.set(String(q._id), g);
+  }
+  for (const g of groups.values()) for (const l of g.lines) if (!(l.quantity > 0)) throw badRequest(`${l.line.description || "A line"}: the quantity must be above zero.`);
+  return [...groups.values()];
+}
+
+/**
+ * Awards enquiry lines to the quotations that won them and raises one purchase
+ * order per winning supplier — in one transaction, so either every order is
+ * raised or none is. Each award records the line, the winner, the rate and the
+ * order it went on; the quotation is marked selected; the enquiry completes
+ * once every line is awarded. The reason is kept: the sheet is an audit record.
+ */
+export async function awardRfqLines({ rfqId, lines: choices, reason, actor }) {
+  const why = String(reason || "").trim();
+  if (why.length < 5) throw badRequest("Record why these suppliers were chosen (at least 5 characters) — the comparison sheet is an audit document.");
+  return withLock(`rfq:award:${String(rfqId)}`, async () => {
+    const rfq = await Rfq.findById(rfqId).lean();
+    if (!rfq) throw notFound("RFQ not found");
+    if (rfq.status === "CANCELLED") throw conflict(`${rfq.number} was cancelled.`);
+    if (rfq.selectedQuotation) throw conflict(`${rfq.number} was awarded whole to one supplier — raise the purchase order from that award.`);
+    if (!rfq.materialRequest) throw conflict(`${rfq.number} is not linked to a purchase requisition, so no order can be raised against it.`);
+    const quotes = await SupplierQuotation.find({ rfq: rfq._id }).lean();
+    const groups = groupAwardChoices({ rfq, quotes, choices });
+
+    /* Each line's quantity is capped to what its requisition line still has open. */
+    const mr = await MaterialRequest.findById(rfq.materialRequest).lean();
+    if (!mr) throw notFound("Purchase requisition not found");
+    for (const g of groups) {
+      for (const l of g.lines) {
+        const ml = (mr.lines || []).find((x) => String(x._id) === String(l.line.materialRequestLine)) || (mr.lines || []).find((x) => String(asId(x.item)) === String(asId(l.line.item)) && x.status !== "CANCELLED");
+        if (!ml) throw conflict(`${l.line.description || "A line"} is no longer on ${mr.number}.`);
+        const open = round2(Number(ml.quantity || 0) - Number(ml.orderedQty || 0));
+        if (!(open > 0)) throw conflict(`${l.line.description || "A line"}: ${mr.number} has nothing left to order on that line.`);
+        l.requisitionLine = ml._id;
+        l.quantity = Math.min(l.quantity, open);
+      }
+    }
+
+    const out = await withTransaction(async (session) => {
+      const orders = [];
+      for (const g of groups) {
+        const key = `rfq-award:${rfq._id}:${g.quotation._id}:${g.lines.map((l) => String(l.line._id)).sort().join(",")}`.slice(0, 80);
+        const po = await createPurchaseOrder({
+          requisitionId: rfq.materialRequest, supplierQuotationId: g.quotation._id,
+          lines: g.lines.map((l) => ({ requisitionLine: l.requisitionLine, item: asId(l.line.item), quantity: l.quantity })),
+          remarks: `Against ${mr.number} from quotation ${g.quotation.number} — ${rfq.number} awarded by line: ${why}`,
+          requestKey: key, actor, session,
+        });
+        orders.push({ po, group: g });
+      }
+      const now = new Date();
+      const awards = orders.flatMap(({ po, group }) => group.lines.map((l) => ({
+        line: l.line._id, item: asId(l.line.item), quotation: group.quotation._id, supplier: asId(group.quotation.supplier),
+        quantity: l.quantity, rate: round2(Number(l.quoteLine.rate || 0) * (1 - Number(l.quoteLine.discountPct || 0) / 100)),
+        purchaseOrder: po._id, purchaseOrderNumber: po.number, awardedAt: now, awardedBy: actor?._id,
+      })));
+      const allAwarded = new Set([...(rfq.awards || []), ...awards].map((a) => String(a.line)));
+      const complete = (rfq.lines || []).every((l) => allAwarded.has(String(l._id)));
+      await SupplierQuotation.updateMany(
+        { _id: { $in: orders.map((o) => o.group.quotation._id) } },
+        { $set: { selected: true, selectedAt: now, selectedBy: actor?._id, status: "APPROVED" } }, { session },
+      );
+      await Rfq.updateOne({ _id: rfq._id }, {
+        $push: { awards: { $each: awards } },
+        $set: { awardReason: rfq.awardReason ? `${rfq.awardReason}\n${why}` : why, selectedAt: now, selectedBy: actor?._id, ...(complete ? { status: "COMPLETED" } : {}) },
+      }, { session });
+      await recordAudit({
+        action: "APPROVE", module: "purchase", entityType: "Rfq", entityId: rfq._id, entityNumber: rfq.number, actor,
+        message: `Awarded by line: ${orders.map(({ po, group }) => `${group.lines.length} line(s) → ${po.number} (${group.quotation.number})`).join("; ")}${complete ? " — every line awarded" : ""}. ${why}`,
+      }, session);
+      return { orders: orders.map((o) => o.po), complete };
+    });
+    return { rfq: await getRfq(rfq._id), purchaseOrders: out.orders, complete: out.complete };
+  }, { busyMessage: "This enquiry is being awarded by someone else right now — reload in a moment." });
 }
 
 /**
@@ -1444,7 +1574,8 @@ export async function getPurchaseOrder(id) {
     )
     .populate("salesOrder", "number customerPoNumber")
     .populate("supplierQuotation", "number date validUntil leadTimeDays")
-    .populate("rfq", "number selectionReason")
+    /* The reason this supplier won — the whole enquiry, or just these lines (round 68) — for the ERP screen; it is never printed. */
+    .populate("rfq", "number selectionReason awardReason")
     .populate("warehouse", "code name")
     .populate("approvedBy", "name email")
     .lean();
@@ -1453,6 +1584,8 @@ export async function getPurchaseOrder(id) {
 }
 
 export default {
+  awardRfqLines,
+  groupAwardChoices,
   listRequisitions,
   getRequisition,
   createRequisition,

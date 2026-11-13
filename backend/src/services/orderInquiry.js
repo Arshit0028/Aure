@@ -92,12 +92,21 @@ async function load(id) {
 async function productOf(id) {
   if (!id) return null;
   if (!isId(id)) throw badRequest('That product is not valid.');
-  const p = await M('Item').findById(id).select('sku name isProduct category specSheet uom').populate('uom', 'code').lean();
+  const p = await M('Item').findById(id).select('sku name isProduct isActive productStatus category specSheet uom').populate('uom', 'code').lean();
   if (!p || !p.isProduct) throw badRequest('That item is not in the Product Master.');
+  if (p.isActive === false || ['DISCONTINUED', 'OBSOLETE'].includes(p.productStatus)) throw badRequest(`${p.sku} is ${p.isActive === false ? 'deactivated' : String(p.productStatus).toLowerCase()} on the Product Master — choose a current product.`);
   return p;
 }
 
-/** The lines as Sales sends them: description and quantity, a product where already known. */
+/** A product a line already carries: still on the master (it may have been retired since it was chosen). */
+async function keptProduct(id) {
+  if (!isId(id)) throw badRequest('That product is not valid.');
+  const p = await M('Item').findById(id).select('sku name isProduct category specSheet uom').populate('uom', 'code').lean();
+  if (!p || !p.isProduct) throw badRequest('A line points at a product that is no longer in the Product Master — choose the product again.');
+  return p;
+}
+
+/** The lines as Sales sends them: a Product Master product and the quantity, a description and specification beside it. */
 async function readLines(given = [], existing = []) {
   if (!Array.isArray(given)) throw badRequest('Send the lines as a list.');
   if (given.length > 100) throw badRequest('An inquiry takes at most 100 lines.');
@@ -105,9 +114,11 @@ async function readLines(given = [], existing = []) {
   const out = [];
   for (const [i, g] of given.entries()) {
     const prior = g?._id && byId.get(S(g._id));
-    const product = await productOf(g?.product || null);
+    /* Product Master only (round 67): every line is a product chosen from the master — nothing typed in. An
+       unchanged line keeps the product it already has, so a product retired since does not block other edits. */
+    if (!g?.product) throw badRequest(`Line ${i + 1}: choose the product from the Product Master — a line cannot be typed in.`);
+    const product = prior && S(prior.product) === S(g.product) ? await keptProduct(g.product) : await productOf(g.product);
     const description = txt(g?.description, 300) || product?.name || '';
-    if (!description) throw badRequest(`Line ${i + 1}: describe what the customer needs (or choose the product).`);
     const quantity = Number(g?.quantity);
     if (!(quantity > 0) || quantity > 1e7) throw badRequest(`Line ${i + 1}: enter the quantity.`);
     const base = prior ? (prior.toObject ? prior.toObject() : { ...prior }) : {};
@@ -336,6 +347,8 @@ export async function requestCosting({ id, lineIds, note, actor }) {
     const { createRequest } = await import('./costingRequests.js');
     const { withoutOwnerScope } = await import('../tenancy/ownerScope.js');
     const made = []; const skipped = [];
+    const noProduct = inq.lines.filter((l) => (!wanted || wanted.has(S(l._id))) && !l.product && !(l.costingRequest && !['REJECTED', 'CANCELLED'].includes(l.costingStatus)));
+    if (noProduct.length) throw badRequest(`Choose the Product Master product first for: ${noProduct.map((l) => l.description).join('; ')} — costing is for a Product Master product.`);
     for (const line of inq.lines) {
       if (wanted && !wanted.has(S(line._id))) continue;
       if (line.costingRequest && !['REJECTED', 'CANCELLED'].includes(line.costingStatus)) { skipped.push(`${line.description} (${line.costingNumber})`); continue; }

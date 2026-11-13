@@ -236,6 +236,24 @@ export const Rfq = model(
     selectionReason: String,
     selectedAt: Date,
     selectedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    /*
+     * Line-by-line award (round 68): each enquiry line goes to the quotation that
+     * won it — two lines to one supplier, the third to another — and the award
+     * raises one purchase order per supplier. A line is awarded once.
+     */
+    awards: [{
+      line: { type: Schema.Types.ObjectId },
+      item: { type: Schema.Types.ObjectId, ref: "Item" },
+      quotation: { type: Schema.Types.ObjectId, ref: "SupplierQuotation" },
+      supplier: { type: Schema.Types.ObjectId, ref: "Supplier" },
+      quantity: Number,
+      rate: Number,
+      purchaseOrder: { type: Schema.Types.ObjectId, ref: "PurchaseOrder" },
+      purchaseOrderNumber: String,
+      awardedAt: Date,
+      awardedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    }],
+    awardReason: String,
     status: docStatusField("DRAFT"),
     attachments: attachmentRef(),
     remarks: String,

@@ -158,7 +158,7 @@ export function NewRequest({ prefill = {}, onClose, onCreated }) {
     setBusy(true); setError(null);
     try {
       const res = await api.post("/costing/requests", {
-        product: f.product || undefined, productName: f.product ? undefined : f.productName, specifications: f.specifications,
+        product: f.product || undefined, specifications: f.specifications,
         quantity: Number(f.quantity), customer: f.customer || undefined, requiredBy: f.requiredBy || undefined,
         targetPrice: f.targetPrice === "" ? undefined : Number(f.targetPrice), priority: f.priority, notes: f.notes,
       });
@@ -175,15 +175,11 @@ export function NewRequest({ prefill = {}, onClose, onCreated }) {
       <div className="cr-modal__box">
         <div className="cr-modal__head"><strong><Calculator size={15} /> New costing request</strong><button className="btn btn--ghost btn--sm" onClick={onClose} aria-label="Close"><X size={14} /></button></div>
         <div className="cr-grid">
-          <label className="cr-field cr-field--wide"><span>Product from the Product Master</span>
-            <ProductPicker value={f.productLabel} onPick={(p) => setF((x) => ({ ...x, product: p._id, productLabel: p.name ? `${p.name} — ${p.sku}` : p.sku }))} label="Choose a product… (or describe a new one below)" />
+          {/* Product Master only (round 67): a costing is asked for a product chosen from the master. */}
+          <label className="cr-field cr-field--wide"><span>Product from the Product Master *</span>
+            <ProductPicker value={f.productLabel} onPick={(p) => setF((x) => ({ ...x, product: p._id, productLabel: p.name ? `${p.name} — ${p.sku}` : p.sku }))} label="Choose the product…" />
+            {!f.product && <small className="muted">A product not on the master yet is added to the Product Master first — then it can be costed and quoted.</small>}
           </label>
-          {!f.product && (
-            <label className="cr-field cr-field--wide"><span>…or describe a product that is not in the master yet</span>
-              <input className="input" maxLength={200} value={f.productName} onChange={set("productName")} placeholder="e.g. 800 kVA furnace duty transformer, 33/0.69 kV" />
-            </label>
-          )}
-          {f.product && <button className="btn btn--ghost btn--sm" onClick={() => setF((x) => ({ ...x, product: "", productLabel: "" }))}>Not in the master? Describe it instead</button>}
           <label className="cr-field"><span>Quantity</span><input className="input" inputMode="decimal" value={f.quantity} onChange={set("quantity")} /></label>
           <label className="cr-field"><span>Customer</span>
             <select className="input" value={f.customer} onChange={set("customer")}>
@@ -202,7 +198,7 @@ export function NewRequest({ prefill = {}, onClose, onCreated }) {
         {error && <div className="banner banner--warn" role="alert">{error}</div>}
         <div className="cr-modal__actions">
           <button className="btn btn--ghost" onClick={onClose}>Cancel</button>
-          <button className="btn btn--primary" disabled={busy || (!f.product && !f.productName.trim()) || !(Number(f.quantity) > 0)} onClick={submit}>{busy ? "Sending…" : "Send to costing"}</button>
+          <button className="btn btn--primary" disabled={busy || !f.product || !(Number(f.quantity) > 0)} onClick={submit}>{busy ? "Sending…" : "Send to costing"}</button>
         </div>
       </div>
     </div>

@@ -34,11 +34,19 @@ const headSchema = new Schema({
 
 const versionSchema = new Schema({
   version: { type: Number, required: true, min: 1 },
-  basis: { type: String, enum: ['BOM', 'MANUAL'], default: 'MANUAL' },
+  /** BOM: from the approved BOM · MANUAL: heads typed · SHEET: the panel cost sheet (services/costSheet). */
+  basis: { type: String, enum: ['BOM', 'MANUAL', 'SHEET'], default: 'MANUAL' },
   bom: oid('Bom'),
   bomCode: String,
   heads: [headSchema],
   unitCost: { type: Number, required: true, min: 0 },
+  /** The price is rounded UP to this step (₹100 in the costing workbook); 0 = to the paisa. */
+  roundTo: { type: Number, default: 0, enum: [0, 1, 10, 100, 1000] },
+  /** basis SHEET: the cost sheet as saved (normalised by services/costSheet/engine.js) and its totals. */
+  sheet: Schema.Types.Mixed,
+  sheetSummary: Schema.Types.Mixed,
+  /** basis SHEET from an imported workbook: which file and sheet it came from. */
+  sheetSource: { fileName: String, sheetName: String, importedAt: Date },
   markupPct: { type: Number, default: 0, min: 0, max: 1000 },
   /** Recommended selling price per unit = cost × (1 + markup). */
   unitPrice: { type: Number, required: true, min: 0 },

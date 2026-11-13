@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { GST_STATES, validStateCode, companyStateCode } from './workOrderBilling.js';
 import { badRequest } from '../utils/errors.js';
+import { homePlant, solePlant } from '../tenancy/plantScope.js';
 
 /**
  * GST on purchase documents (PO, supplier quotation, vendor bill).
@@ -34,9 +35,22 @@ export function supplierStateCode(supplier) {
 }
 
 /** The delivering plant's GST state (from Setup › Plant documents). Null when not configured. */
+/**
+ * The plant the goods are delivered into: the one named, else the store's, else the plant this
+ * request is working in. Nothing more is guessed — with several plants and no clue, the answer is
+ * "unknown", which reads better than a wrong state on the GST split.
+ */
+export async function deliveryPlantId({ plant, warehouse } = {}) {
+  if (plant) return plant;
+  if (warehouse) {
+    const w = await M('Warehouse').findById(warehouse).select('plant').lean();
+    if (w?.plant) return w.plant;
+  }
+  return (await homePlant()) || (await solePlant()) || null;
+}
+
 export async function deliveryStateCode({ plant, warehouse } = {}) {
-  let p = plant;
-  if (!p && warehouse) p = (await M('Warehouse').findById(warehouse).select('plant').lean())?.plant;
+  const p = await deliveryPlantId({ plant, warehouse });
   try { return await companyStateCode(p || undefined, 'purchase order'); } catch { return null; }
 }
 
@@ -92,11 +106,24 @@ export async function resolvePurchaseTax({ lines, supplier, plant, warehouse, ac
   if (!sup) throw badRequest('Supplier not found.');
   const taxes = await itemTaxes(lines.map((l) => l.item));
   const supplierState = supplierStateCode(sup);
-  const deliveryState = await deliveryStateCode({ plant, warehouse });
+  const deliveryPlant = await deliveryPlantId({ plant, warehouse });
+  const deliveryState = await deliveryStateCode({ plant: deliveryPlant });
   const supplyType = supplyTypeOf(supplierState, deliveryState);
   const problems = [];
   if (!supplierState) problems.push(`${sup.name} has no GST state — set its GSTIN or state code on the supplier master.`);
-  if (!deliveryState) problems.push('The delivering plant has no GST state — set its GSTIN in Setup › Plant documents.');
+  /*
+   * Two different problems, and they used to read the same.
+   *
+   * A plant without a GSTIN is one thing. An order that does not say which plant takes the goods is
+   * another, and that is what happens with no store on the order once a second plant has a document
+   * profile: the header cannot be chosen, and the buyer was told to set a GSTIN that was already
+   * set on both plants (round 70).
+   */
+  if (!deliveryState) {
+    problems.push(deliveryPlant
+      ? 'The delivering plant has no GST state — set its GSTIN in Setup › Plant documents.'
+      : 'This order does not say which plant takes delivery, and more than one plant can. Choose the store the goods are delivered into.');
+  }
   const mayOverride = Boolean(actor?.permissionSet?.has?.('purchase.approve') || actor?.permissionSet?.has?.('admin.update') || actor?.permissionSet?.has?.('*'));
   const priced = lines.map((l) => {
     const t = taxes.get(S(l.item));
@@ -117,4 +144,4 @@ export async function resolvePurchaseTax({ lines, supplier, plant, warehouse, ac
   return { ...totals, supplyType, supplierStateCode: supplierState, deliveryStateCode: deliveryState };
 }
 
-export default { stateFromGstin, supplierStateCode, deliveryStateCode, supplyTypeOf, itemTaxes, splitTotals, resolvePurchaseTax };
+export default { stateFromGstin, supplierStateCode, deliveryPlantId, deliveryStateCode, supplyTypeOf, itemTaxes, splitTotals, resolvePurchaseTax };

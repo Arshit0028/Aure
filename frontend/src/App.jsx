@@ -142,6 +142,8 @@ const CostingRequests = lazyPage(() => import("./pages/costing/CostingRequests.j
 const WoCosting = lazyPage(() => import("./pages/costing/WoCosting.jsx"));
 const WoCostingDetail = lazyPage(() => import("./pages/costing/WoCosting.jsx").then((m) => ({ default: m.WoCostingDetail })));
 const CostingRequestDetail = lazyPage(() => import("./pages/costing/CostingRequestDetail.jsx"));
+const InquiryCosting = lazyPage(() => import("./pages/costing/InquiryCosting.jsx"));
+const InquiryCostingList = lazyPage(() => import("./pages/costing/InquiryCosting.jsx").then((m) => ({ default: m.InquiryCostingList })));
 const BomEditor = lazyPage(() => import("./pages/production/BomEditor.jsx"));
 const BomCoverage = lazyPage(() => import("./pages/production/BomCoverage.jsx"));
 const WhereUsedPage = lazyPage(() => import("./pages/production/WhereUsedPage.jsx"));
@@ -628,6 +630,9 @@ function AppRoutes() {
               <Route path="purchase/wo-costing" element={<WoCosting />} />
               <Route path="purchase/wo-costing/:id" element={<WoCostingDetail />} />
               <Route path="costing/requests/:id" element={<CostingRequestDetail />} />
+              {/* Round 67: an order inquiry's lines on the costing desk, and its summary. */}
+              <Route path="costing/inquiries" element={<InquiryCostingList />} />
+              <Route path="costing/inquiries/:id" element={<InquiryCosting />} />
               {/* Sales raises, follows and receives costing requests on its own screens (the desk works them above). */}
               <Route path="sales/costing-requests" element={<CostingRequests side="sales" />} />
               <Route path="sales/costing-requests/:id" element={<CostingRequestDetail side="sales" />} />

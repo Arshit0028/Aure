@@ -695,6 +695,9 @@ router.use('/material-issues', crudRouter({
 
 router.use('/entries', crudRouter({
   model: ProductionEntry, module: 'production', entityType: 'ProductionEntry',
+  /* The operator on the floor books output (production.update + post); the entry screen was asking for
+     production.create, which the operator role never had, so output could only be booked by a planner (round 68). */
+  access: { create: ['production.create', 'production.update'] },
   searchable: ['number'], filters: ['workOrder', 'machine', 'operator', 'status', 'shift'], numberField: 'number',
   populate: [{ path: 'workOrder', select: 'number item' }, { path: 'machine', select: 'code name' }],
   /* Costs on an entry are set when it posts; a posted entry is the record behind stock and cost, so it is not edited. */
@@ -747,6 +750,10 @@ router.use('/entries', crudRouter({
          * operation's output is counted on that operation; the order quantity
          * still caps it. An entry naming no operation counts as output, as before.
          */
+        /* An operation that is not on the routing: the posting counted for nothing and said nothing (round 68). */
+        if (pe.operationSeq != null && wo.operations.length && !op) {
+          throw badRequest(`Operation ${pe.operationSeq} is not on ${wo.number}'s routing (${wo.operations.map((o) => o.seq).join(', ')}). Book the output on one of its operations, or leave the operation blank to book the work order's output.`);
+        }
         const isOutput = isFinal || pe.operationSeq == null;
         const totalBooked = round2((isOutput ? wo.producedQty : (op?.completedQty || 0)) + pe.okQty);
         if (totalBooked > wo.quantity && !req.body.allowOverProduction) {

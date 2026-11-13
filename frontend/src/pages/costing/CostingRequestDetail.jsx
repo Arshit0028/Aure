@@ -1,11 +1,14 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, Calculator, CheckCircle2, FilePlus2, MessageSquare, Send } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Calculator, CheckCircle2, ClipboardList, Eye, FilePlus2, FileSpreadsheet, History as HistoryIcon, MessageSquare, Send } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
-import { PageHeader, Panel, Skeleton, fmtMoney } from "../../components/primitives.jsx";
+import { Modal, PageHeader, Panel, Skeleton, fmtMoney } from "../../components/primitives.jsx";
+import CostSheetEditor, { editableSheet, fromVersion, OTHER_HEAD_KEYS } from "../../components/costing/CostSheetEditor.jsx";
+import { WorkbookImportDialog, SheetSourceDialog } from "../../components/costing/WorkbookImport.jsx";
+import { normalizeSheet, blankSheet } from "../../lib/costSheetEngine.js";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import PriceSummary from "../../components/PriceSummary.jsx";
 import { CostingPill, costingBase } from "./CostingRequests.jsx";
@@ -29,6 +32,8 @@ export default function CostingRequestDetail({ side = "desk" }) {
   const { data: r, loading, reload } = useResource(`/costing/requests/${id}`);
   const [busy, setBusy] = useState(null);
   const [ask, setAsk] = useState(null); // { kind, text }
+  const [basisPick, setBasisPick] = useState(null);
+  const [viewing, setViewing] = useState(null); // a version whose cost sheet is shown read-only
 
   const act = async (kind, path, body, okText) => {
     setBusy(kind);
@@ -46,6 +51,17 @@ export default function CostingRequestDetail({ side = "desk" }) {
   /* On the Sales screen the desk's tools stay with the desk; someone who holds both opens it there. */
   const desk = !sales && can("costing.update");
   const approver = !sales && can("costing.approve");
+  const seesCost = !sales && (can("costing.update") || can("costing.approve") || can("profit.read"));
+  const canEdit = desk && (open || (last && !last.sent));
+  /* The way it is costed: the draft's, else a cost sheet if it was costed on one before, else the BOM where there is a product. */
+  const basis = basisPick || (last && !last.sent ? last.basis : last?.basis === "SHEET" ? "SHEET" : r.product ? "BOM" : "MANUAL");
+  const chips = (
+    <div className="cr-row" role="group" aria-label="How to cost it">
+      <button className={`chip${basis === "SHEET" ? " is-on" : ""}`} onClick={() => setBasisPick("SHEET")}>Cost sheet (panel)</button>
+      <button className={`chip${basis === "BOM" ? " is-on" : ""}`} disabled={!r.product} onClick={() => setBasisPick("BOM")} title={r.product ? "" : "Only for products in the Product Master"}>From the approved BOM</button>
+      <button className={`chip${basis === "MANUAL" ? " is-on" : ""}`} onClick={() => setBasisPick("MANUAL")}>Enter by hand</button>
+    </div>
+  );
 
   return (
     <>
@@ -95,6 +111,11 @@ export default function CostingRequestDetail({ side = "desk" }) {
         </div>
       )}
       {r.status === "REJECTED" && <div className="banner banner--warn">Rejected: {r.closedReason}</div>}
+      {r.inquiry && seesCost && (
+        <div className="cr-row"><Link className="btn btn--ghost btn--sm" to={`/costing/inquiries/${r.inquiry}`}><ClipboardList size={14} /> Order inquiry — every line's costing and the summary</Link></div>
+      )}
+
+      {canEdit && basis === "SHEET" && <SheetCosting key={`${last?.version || 0}-${last?.sent ? "s" : "d"}`} request={r} last={last} chips={chips} onSaved={reload} />}
 
       <div className="cr-layout">
         <div className="cr-main">
@@ -109,7 +130,7 @@ export default function CostingRequestDetail({ side = "desk" }) {
             </dl>
           </Panel>
 
-          {desk && (open || (last && !last.sent)) && <CostEditor request={r} last={last} onSaved={reload} />}
+          {canEdit && basis !== "SHEET" && <CostEditor key={basis} request={r} last={last} basis={basis} chips={chips} onSaved={reload} />}
 
           {last && !last.sent && approver && r.status === "IN_PROGRESS" && (
             <SendBox request={r} version={last} busy={busy} onSend={(applyToProduct) => act("send", "send", { applyToProduct }, `${r.number} sent to sales`)} />
@@ -119,12 +140,12 @@ export default function CostingRequestDetail({ side = "desk" }) {
             <Panel title="Costing versions" padded={false}>
               <div className="table-wrap">
                 <table className="grid-table">
-                  <thead><tr><th>Version</th><th>Basis</th><th className="right">Cost</th><th className="right">Markup</th><th className="right">Price</th><th className="right">Floor</th><th>Valid until</th><th>Prepared</th><th>Sent</th></tr></thead>
+                  <thead><tr><th>Version</th><th>Basis</th><th className="right">Cost</th><th className="right">Markup</th><th className="right">Price</th><th className="right">Floor</th><th>Valid until</th><th>Prepared</th><th>Sent</th><th /></tr></thead>
                   <tbody>
                     {[...versions].reverse().map((v) => (
                       <tr key={v.version}>
                         <td>v{v.version}</td>
-                        <td className="muted">{v.basis === "BOM" ? `BOM ${v.bomCode || ""}` : "By hand"}</td>
+                        <td className="muted">{v.basis === "BOM" ? `BOM ${v.bomCode || ""}` : v.basis === "SHEET" ? <>Cost sheet{v.sheetSummary?.title ? ` · ${v.sheetSummary.title}` : ""}{v.sheetSource?.fileName ? <div className="cr-small">from {v.sheetSource.fileName}</div> : null}</> : "By hand"}</td>
                         <td className="right cell-num">{fmtMoney(v.unitCost)}</td>
                         <td className="right">{v.markupPct}%</td>
                         <td className="right cell-num">{fmtMoney(v.unitPrice)}</td>
@@ -132,6 +153,7 @@ export default function CostingRequestDetail({ side = "desk" }) {
                         <td className="muted">{day(v.validUntil)}</td>
                         <td className="muted cr-small">{v.preparedByName}<br />{when(v.preparedAt)}</td>
                         <td className="muted cr-small">{v.sent ? <>{v.approvedByName}<br />{when(v.sentAt)}</> : "draft"}</td>
+                        <td>{v.sheet && <button className="btn btn--ghost btn--sm" onClick={() => setViewing(v)}><Eye size={13} /> Sheet</button>}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -139,6 +161,12 @@ export default function CostingRequestDetail({ side = "desk" }) {
               </div>
               {last?.confidenceNote && <div className="cr-note"><AlertTriangle size={13} /> {last.confidenceNote}</div>}
             </Panel>
+          )}
+
+          {viewing && (
+            <Modal open onClose={() => setViewing(null)} title={`${r.number} v${viewing.version} — cost sheet${viewing.sent ? "" : " (draft)"}`} width={1280}>
+              <CostSheetEditor readOnly sheet={editableSheet(viewing.sheet)} onSheet={() => {}} pricing={fromVersion(viewing).pricing} quantity={r.quantity} uom={r.uom} />
+            </Modal>
           )}
 
           <BusinessDocuments entityType="CostingRequest" entityId={id} title="Documents — from the customer and the costing working" />
@@ -172,12 +200,12 @@ export default function CostingRequestDetail({ side = "desk" }) {
 }
 
 /** The costing desk's working: from the BOM, or every head by hand. */
-function CostEditor({ request, last, onSaved }) {
+function CostEditor({ request, last, basis, chips, onSaved }) {
   const toast = useToast();
-  const draft = last && !last.sent ? last : null;
-  const [basis, setBasis] = useState(draft?.basis || (request.product ? "BOM" : "MANUAL"));
+  const draft = last && !last.sent && last.basis === basis ? last : null;
   const [heads, setHeads] = useState(() => Object.fromEntries(HEADS.map(([k]) => [k, String((draft || last)?.heads?.find((h) => h.key === k)?.amount ?? "")])));
   const [markup, setMarkup] = useState(String((draft || last)?.markupPct ?? 15));
+  const [roundTo, setRoundTo] = useState((draft || last)?.roundTo ?? 0);
   const [floor, setFloor] = useState(draft ? String(draft.minimumPrice) : "");
   const [valid, setValid] = useState(draft?.validUntil ? String(draft.validUntil).slice(0, 10) : "");
   const [notes, setNotes] = useState(draft?.notes || "");
@@ -185,16 +213,17 @@ function CostEditor({ request, last, onSaved }) {
 
   const preview = useMemo(() => {
     const cost = HEADS.reduce((s, [k]) => s + (basis === "BOM" && DERIVED.includes(k) ? 0 : Number(heads[k] || 0)), 0);
-    const price = cost * (1 + Number(markup || 0) / 100);
+    const raw = cost * (1 + Number(markup || 0) / 100);
+    const price = Number(roundTo) > 0 ? Math.ceil(Math.round((raw / Number(roundTo)) * 1e6) / 1e6) * Number(roundTo) : raw;
     return { cost: r2(cost), price: r2(price) };
-  }, [heads, markup, basis]);
+  }, [heads, markup, basis, roundTo]);
 
   const save = async () => {
     setBusy(true);
     try {
       await api.post(`/costing/requests/${request._id}/versions`, {
         basis, heads: HEADS.map(([key]) => ({ key, amount: Number(heads[key] || 0) })),
-        markupPct: Number(markup || 0), minimumPrice: floor === "" ? undefined : Number(floor), validUntil: valid || undefined, notes,
+        markupPct: Number(markup || 0), roundTo: Number(roundTo) || 0, minimumPrice: floor === "" ? undefined : Number(floor), validUntil: valid || undefined, notes,
       });
       toast.success("Costing saved. Check it, then send it to sales.");
       onSaved();
@@ -205,10 +234,7 @@ function CostEditor({ request, last, onSaved }) {
 
   return (
     <Panel title={<><Calculator size={15} /> Cost sheet — per unit{draft ? ` (draft v${draft.version})` : ""}</>}>
-      <div className="cr-row">
-        <button className={`chip${basis === "BOM" ? " is-on" : ""}`} disabled={!request.product} onClick={() => setBasis("BOM")} title={request.product ? "" : "Only for products in the Product Master"}>From the approved BOM</button>
-        <button className={`chip${basis === "MANUAL" ? " is-on" : ""}`} onClick={() => setBasis("MANUAL")}>Enter by hand</button>
-      </div>
+      {chips}
       {basis === "BOM" && <p className="muted cr-small">Material, labour and machine cost come from the product's approved BOM and routing when you save. Add the other heads below.</p>}
       <div className="cr-heads">
         {HEADS.map(([k, label]) => (
@@ -221,6 +247,9 @@ function CostEditor({ request, last, onSaved }) {
       </div>
       <div className="cr-heads">
         <label className="cr-field"><span>Markup on cost %</span><input className="input num-input" inputMode="decimal" value={markup} onChange={(e) => setMarkup(e.target.value)} /></label>
+        <label className="cr-field"><span>Round the price up to</span>
+          <select className="input" value={roundTo} onChange={(e) => setRoundTo(Number(e.target.value))}>{[[0, "No rounding"], [1, "₹1"], [10, "₹10"], [100, "₹100"], [1000, "₹1,000"]].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+        </label>
         <label className="cr-field"><span>Floor price (lowest sales may quote)</span><input className="input num-input" inputMode="decimal" value={floor} onChange={(e) => setFloor(e.target.value)} placeholder="defaults to cost" /></label>
         <label className="cr-field"><span>Valid until</span><input className="input" type="date" value={valid} onChange={(e) => setValid(e.target.value)} /></label>
       </div>
@@ -228,6 +257,82 @@ function CostEditor({ request, last, onSaved }) {
       {basis === "MANUAL" && <div className="cr-preview">Cost {fmtMoney(preview.cost)} → recommended price {fmtMoney(preview.price)} per unit{request.targetPrice ? ` · customer target ${fmtMoney(request.targetPrice)}` : ""}</div>}
       <div className="cr-row"><button className="btn btn--primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save costing"}</button></div>
     </Panel>
+  );
+}
+
+/**
+ * The panel cost sheet as this request's costing (round 67): start blank, from an earlier sheet or
+ * from the costing workbook; the figures are live; Save keeps it as the working version.
+ */
+function SheetCosting({ request, last, chips, onSaved }) {
+  const toast = useToast();
+  /* The working draft if it is a sheet; else the last sheet sent (a revision starts from it); else blank. */
+  const base = last?.basis === "SHEET" && last.sheet ? last : null;
+  const start = base ? fromVersion(base) : { sheet: blankSheet(request.productName), pricing: { markupPct: "10", roundTo: 100, otherHeads: {} } };
+  const [sheet, setSheet] = useState(start.sheet);
+  const [pricing, setPricing] = useState(start.pricing);
+  const [floor, setFloor] = useState(base && !base.sent ? String(base.minimumPrice) : "");
+  const [valid, setValid] = useState(base && !base.sent && base.validUntil ? String(base.validUntil).slice(0, 10) : "");
+  const [notes, setNotes] = useState(base && !base.sent ? base.notes || "" : "");
+  const [source, setSource] = useState(base?.sheetSource?.fileName ? base.sheetSource : null);
+  const [dialog, setDialog] = useState(null); // "import" | "source"
+  const [epoch, setEpoch] = useState(0); // remounts the editor when a whole sheet is loaded
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  const load = (s, p, src) => { setSheet(editableSheet(s)); if (p) setPricing(p); setSource(src || null); setEpoch((x) => x + 1); setDirty(true); setDialog(null); };
+  const save = async () => {
+    setBusy(true);
+    try {
+      let clean;
+      try { clean = normalizeSheet(sheet); } catch (e) { toast.error(e.message); return; }
+      await api.post(`/costing/requests/${request._id}/versions`, {
+        basis: "SHEET", sheet: clean, markupPct: Number(pricing.markupPct || 0), roundTo: Number(pricing.roundTo) || 0,
+        heads: OTHER_HEAD_KEYS.map((key) => ({ key, amount: Number(pricing.otherHeads?.[key] || 0) })),
+        minimumPrice: floor === "" ? undefined : Number(floor), validUntil: valid || undefined, notes, sheetSource: source || undefined,
+      });
+      toast.success("Cost sheet saved. Check it, then send it to sales.");
+      setDirty(false);
+      onSaved();
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || err.message);
+    } finally { setBusy(false); }
+  };
+
+  const footer = (
+    <div className="cs-only-edit" style={{ display: "grid", gap: 8 }}>
+      <label className="cs-f">Floor price (lowest sales may quote)<input className="input cs-num" inputMode="decimal" value={floor} onChange={(e) => { setFloor(e.target.value); setDirty(true); }} placeholder="defaults to cost" /></label>
+      <label className="cs-f">Valid until<input className="input" type="date" value={valid} onChange={(e) => { setValid(e.target.value); setDirty(true); }} /></label>
+      <label className="cs-f">Notes (assumptions, rates used)<textarea className="input" rows={2} maxLength={2000} value={notes} onChange={(e) => { setNotes(e.target.value); setDirty(true); }} /></label>
+      {source?.fileName && <div className="cs-note">From {source.fileName}{source.sheetName ? ` › ${String(source.sheetName).trim()}` : ""}</div>}
+      <button className="btn btn--primary" disabled={busy} onClick={save}>{busy ? "Saving…" : dirty || !base || base.sent ? "Save cost sheet" : "Save again"}</button>
+    </div>
+  );
+
+  return (
+    <section className="cs-shell" aria-label="Cost sheet">
+      <div className="cs-shell__head"><h2><Calculator size={15} /> Cost sheet — {request.quantity} {request.uom || ""} {base && !base.sent ? `(draft v${base.version})` : base ? `(starting from v${base.version})` : ""}</h2></div>
+      <div className="cs-shell__body">
+      {chips}
+      <CostSheetEditor
+        key={epoch}
+        sheet={sheet} onSheet={(s) => { setSheet(s); setDirty(true); }}
+        pricing={pricing} onPricing={(p) => { setPricing(p); setDirty(true); }}
+        quantity={request.quantity} uom={request.uom}
+        footer={footer}
+        toolbar={(
+          <>
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDialog("source")}><HistoryIcon size={14} /> Start from an earlier sheet</button>
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDialog("import")}><FileSpreadsheet size={14} /> Import workbook</button>
+          </>
+        )}
+      />
+      <WorkbookImportDialog open={dialog === "import"} onClose={() => setDialog(null)}
+        onUse={(panel, fileName) => load(panel.sheet, { markupPct: String(panel.pricing.markupPct), roundTo: panel.pricing.roundTo, otherHeads: {} }, { fileName, sheetName: panel.sheetName })} />
+      <SheetSourceDialog open={dialog === "source"} onClose={() => setDialog(null)}
+        onPick={(src) => load(src.sheet, { markupPct: String(src.markupPct ?? 10), roundTo: src.roundTo ?? 100, otherHeads: Object.fromEntries((src.heads || []).filter((h) => OTHER_HEAD_KEYS.includes(h.key) && h.amount).map((h) => [h.key, String(h.amount)])) })} />
+      </div>
+    </section>
   );
 }
 

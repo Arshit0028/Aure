@@ -81,6 +81,8 @@ export async function openStageInspection({ workOrderId, operationSeq, actor, re
   const seq = Number(operationSeq);
   const op = (wo.operations || []).find((o) => Number(o.seq) === seq);
   if (!op) throw badRequest(`Operation ${operationSeq} is not on ${wo.number}'s routing.`);
+  /* Nothing booked on the operation, nothing to inspect (round 68) — a re-inspection after rework is the exception. */
+  if (!reworkOrder && !(Number(op.completedQty) > 0)) throw conflict(`Nothing has been booked on operation ${seq} (${op.name || 'unnamed'}) of ${wo.number} yet — the floor records its output first, then quality inspects it.`);
   const open = await M('Inspection').findOne({ referenceType: 'WorkOrder', referenceId: wo._id, stage: 'IN_PROCESS', operationSeq: seq, status: { $ne: 'POSTED' } }).select('number').lean();
   if (open) return { inspection: open, created: false };
   if (!reworkOrder) {

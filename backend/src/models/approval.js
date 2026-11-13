@@ -27,6 +27,8 @@ export const ApprovalPolicy = model('ApprovalPolicy', makeSchema({
   appliesToUsers: [{ type: Schema.Types.ObjectId, ref: 'User' }],
   steps: { type: [stepDef], default: [] },
   allowAdminOverride: { type: Boolean, default: true },
+  /** The requester may approve their own document (off: maker ≠ checker, round 68). */
+  allowSelfApproval: { type: Boolean, default: false },
   priority: { type: Number, default: 0 }
 }));
 

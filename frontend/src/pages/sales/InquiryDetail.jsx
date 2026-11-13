@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, CircleAlert, Send, ShoppingCart, Truck, XCircle, Plus, Trash2, Layers, Calculator, Pencil, PackageSearch } from "lucide-react";
+import { ArrowLeft, CircleAlert, ClipboardList, Send, ShoppingCart, Truck, XCircle, Plus, Trash2, Layers, Calculator, Pencil, PackageSearch } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { get, post, put } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -47,7 +47,8 @@ function InquiryForm({ initial = {}, linesEditable = true, busy, onSubmit, onCan
   const [lines, setLines] = useState(() => (initial.lines?.length ? initial.lines.map((l) => ({ key: l._id, _id: l._id, description: l.description, quantity: l.quantity, uom: l.uom || "NOS", specification: l.specification || "", product: l.product })) : [blankLine()]));
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
   const setLine = (i, patch) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
-  const valid = f.title.trim().length >= 3 && (f.customer || f.customerName.trim()) && lines.every((l) => (l.description.trim() || l.product) && Number(l.quantity) > 0);
+  /* Product Master only (round 67): every line is a product chosen from the master; the description is optional. */
+  const valid = f.title.trim().length >= 3 && (f.customer || f.customerName.trim()) && lines.every((l) => l.product && Number(l.quantity) > 0);
   const payload = (send) => ({
     ...f, customer: f.customer || null, customerName: f.customer ? undefined : f.customerName, requiredBy: f.requiredBy || null, productLine: f.productLine || null,
     ...(linesEditable ? { lines: lines.map((l) => ({ _id: l._id, description: l.description, quantity: Number(l.quantity), uom: l.uom, specification: l.specification, product: l.product?._id || null })) } : {}),
@@ -82,14 +83,14 @@ function InquiryForm({ initial = {}, linesEditable = true, busy, onSubmit, onCan
         <div className="inq-lines">
           {lines.map((l, i) => (
             <div key={l.key} className="inq-line">
-              <Field label={`Line ${i + 1} — description *`}><TextInput value={l.description} maxLength={300} onChange={(e) => setLine(i, { description: e.target.value })} placeholder={l.product ? l.product.name : "What, e.g. 630 kVA 11/0.433 kV ONAN"} /></Field>
-              <Field label="Quantity *"><TextInput numeric inputMode="decimal" value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} aria-label={`Line ${i + 1} quantity`} /></Field>
-              <Field label="Unit"><TextInput value={l.uom} maxLength={20} onChange={(e) => setLine(i, { uom: e.target.value })} /></Field>
-              <Field label="Product (optional)" hint="Design chooses it if you do not know it">
+              <Field label={`Line ${i + 1} — product *`} hint={l.product ? undefined : "From the Product Master — a line cannot be typed in"}>
                 <div className="inq-pick">
-                  {l.product ? <span className="inq-chip">{l.product.sku || ""} {l.product.name || ""}<button type="button" className="btn btn--ghost btn--sm" onClick={() => setLine(i, { product: null })} aria-label="Remove product">×</button></span> : <ProductPicker label="Choose a product…" onPick={(p) => setLine(i, { product: p, description: l.description || p.name })} />}
+                  {l.product ? <span className="inq-chip">{l.product.sku || ""} {l.product.name || ""}<button type="button" className="btn btn--ghost btn--sm" onClick={() => setLine(i, { product: null })} aria-label={`Change the product of line ${i + 1}`}>×</button></span> : <ProductPicker label="Choose the product…" onPick={(p) => setLine(i, { product: p, description: l.description || p.name, uom: p.uom?.code || l.uom })} />}
                 </div>
               </Field>
+              <Field label="Quantity *"><TextInput numeric inputMode="decimal" value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} aria-label={`Line ${i + 1} quantity`} /></Field>
+              <Field label="Unit"><TextInput value={l.uom} maxLength={20} onChange={(e) => setLine(i, { uom: e.target.value })} /></Field>
+              <Field label="Description on the inquiry" hint="Optional — the product's name if left blank"><TextInput value={l.description} maxLength={300} onChange={(e) => setLine(i, { description: e.target.value })} placeholder={l.product ? l.product.name : ""} /></Field>
               <Field label="Line specification"><TextInput value={l.specification} onChange={(e) => setLine(i, { specification: e.target.value })} /></Field>
               {lines.length > 1 && <button type="button" className="btn btn--ghost btn--sm inq-line__del" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} aria-label={`Remove line ${i + 1}`}><Trash2 size={14} /></button>}
             </div>
@@ -133,7 +134,7 @@ function LineDesignDialog({ inquiryId, line, busy, onClose, onDone }) {
       <Field label="Product Master product">
         <div className="inq-pick">
           {product ? <span className="inq-chip">{product.sku} {product.name}</span> : <span className="o2c-muted">Not chosen yet</span>}
-          <ProductPicker scope="bom" label={product ? "Change…" : "Choose the product…"} onPick={pickProduct} />
+          <ProductPicker scope="bom" master label={product ? "Change…" : "Choose the product…"} onPick={pickProduct} />
         </div>
       </Field>
       {product && (
@@ -222,6 +223,7 @@ export default function InquiryDetail({ side = "sales", create = false }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const { can } = useAuth();
+  const seesCost = can("costing.update") || can("costing.approve") || can("profit.read");
   const designSide = side === "design";
   const url = designSide ? `/design/inquiries/${id}` : `/sales/inquiries/${id}`;
   const { data: d, loading, error, reload } = useResource(create ? null : url, null, { skip: create, live: ["OrderInquiry"] });
@@ -285,7 +287,10 @@ export default function InquiryDetail({ side = "sales", create = false }) {
           {d.specifications && <><div className="twr-sub">Specification</div><p className="inq-text">{d.specifications}</p></>}
         </Panel>
 
-        <div className="inq-wide"><Panel title="Lines — product, BOM and price" actions={canRequestCosting ? <button className="btn btn--sm" disabled={busy} onClick={() => run(() => post(`${design}/costing`, {}, { notify: "Sent to the costing desk" }))}><Calculator size={13} /> Have it costed</button> : null}>
+        <div className="inq-wide"><Panel title="Lines — product, BOM and price" actions={<>
+          {designSide && seesCost && d.lines.some((l) => l.costing) && <Link className="btn btn--sm btn--ghost" to={`/costing/inquiries/${id}`}><ClipboardList size={13} /> Costing summary</Link>}
+          {canRequestCosting && <button className="btn btn--sm" disabled={busy} onClick={() => run(() => post(`${design}/costing`, {}, { notify: "Sent to the costing desk" }))}><Calculator size={13} /> Have it costed</button>}
+        </>}>
           <table className="twr-table">
             <thead><tr><th>Line</th><th className="num">Qty</th><th>Product</th><th>BOM</th><th className="num">Approved price</th><th /></tr></thead>
             <tbody>{d.lines.map((l) => (

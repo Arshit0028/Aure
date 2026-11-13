@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useProcurementDesk } from "./procurementDesk.js";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import {
@@ -8,6 +8,8 @@ import {
   RotateCcw,
   FileText,
   TrendingDown,
+  ShoppingCart,
+  CheckCircle2,
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import {
@@ -15,6 +17,7 @@ import {
   qualifyQuotation,
   selectQuotation,
   createPurchaseOrder,
+  awardRfqLines,
 } from "../../api/workflowApi.js";
 import {
   PageHeader,
@@ -34,6 +37,7 @@ import {
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import "../../styles/comparison-sheet.css";
 
 /**
  * The comparison sheet.
@@ -76,6 +80,45 @@ export default function QuotationComparison() {
   const [reason, setReason] = useState("");
   const [disqualify, setDisqualify] = useState(null);
   const [busy, setBusy] = useState(false);
+  /* Award by line (round 68): the supplier chosen for each line — the lowest to start with. */
+  const [pick, setPick] = useState({});
+  const [splitReason, setSplitReason] = useState("");
+  const [raised, setRaised] = useState(null); // the orders the last award raised
+
+  useEffect(() => {
+    const rows = data?.rows || [];
+    setPick((cur) => {
+      const next = { ...cur };
+      for (const row of rows) {
+        if (row.award) { delete next[String(row.lineId)]; continue; }
+        if (!next[String(row.lineId)] && row.lowest) next[String(row.lineId)] = String(row.lowest.quotationId);
+      }
+      return next;
+    });
+  }, [data]);
+
+  /* The orders the current choices would raise: one per supplier, with its lines and amount. */
+  const plan = useMemo(() => {
+    const rows = data?.rows || [];
+    const cols = data?.columns || [];
+    const groups = new Map();
+    for (const row of rows) {
+      if (row.award) continue;
+      const qid = pick[String(row.lineId)];
+      if (!qid) continue;
+      const cell = row.cells.find((c) => String(c.quotationId) === qid);
+      const col = cols.find((c) => String(c.quotationId) === qid);
+      if (!cell?.quoted || !col?.technicallyQualified) continue;
+      const g = groups.get(qid) || { quotationId: qid, column: col, lines: [], amount: 0 };
+      g.lines.push({ row, cell });
+      g.amount += Number(cell.extended || 0);
+      groups.set(qid, g);
+    }
+    const open = rows.filter((r) => !r.award);
+    const chosen = [...groups.values()].reduce((t, g) => t + g.lines.length, 0);
+    const lowestEverywhere = open.every((r) => !r.lowest || pick[String(r.lineId)] === String(r.lowest.quotationId));
+    return { groups: [...groups.values()], open: open.length, chosen, lowestEverywhere, total: [...groups.values()].reduce((t, g) => t + g.amount, 0) };
+  }, [data, pick]);
 
   const navigate = useNavigate();
   const toast = useToast();
@@ -87,7 +130,12 @@ export default function QuotationComparison() {
   if (loading || !data) return <Skeleton height={360} />;
 
   const { columns, rows, summary, requisition } = data;
-  const awarded = columns.find((c) => c.selected);
+  /* Awarded whole, to one supplier (the older path). */
+  const awarded = data.rfq.selectedQuotation ? columns.find((c) => String(c.quotationId) === String(data.rfq.selectedQuotation)) : null;
+  /* Awarded by line: some or all lines have gone to their winners' orders. */
+  const byLine = rows.filter((r) => r.award);
+  const openRows = rows.filter((r) => !r.award);
+  const awardedOrders = [...new Map(byLine.map((r) => [String(r.award.purchaseOrder), r.award])).values()];
 
   const notYetQuoted = (rfq?.suppliers || []).filter(
     (s) => !columns.some((c) => String(c.supplier?._id) === String(s._id)),
@@ -179,6 +227,21 @@ export default function QuotationComparison() {
       ({ data: po }) => navigate(`/purchase/orders/${po._id}`),
     );
 
+  const pickLowest = () => setPick((cur) => { const n = { ...cur }; for (const r of openRows) if (r.lowest) n[String(r.lineId)] = String(r.lowest.quotationId); return n; });
+  const pickAll = (quotationId) => setPick((cur) => { const n = { ...cur }; for (const r of openRows) { const cell = r.cells.find((c) => String(c.quotationId) === String(quotationId)); if (cell?.quoted) n[String(r.lineId)] = String(quotationId); } return n; });
+  const doSplitAward = () =>
+    run(
+      () => awardRfqLines(id, {
+        lines: plan.groups.flatMap((g) => g.lines.map(({ row }) => ({ lineId: row.lineId, quotationId: g.quotationId }))),
+        reason: splitReason,
+      }),
+      ({ data: out }) => {
+        setSplitReason("");
+        setRaised(out?.purchaseOrders || []);
+        toast.success(`${(out?.purchaseOrders || []).length} purchase order(s) raised: ${(out?.purchaseOrders || []).map((p) => p.number).join(", ")}`);
+      },
+    );
+
   return (
     <>
       <PageHeader
@@ -203,7 +266,7 @@ export default function QuotationComparison() {
                 Requisition
               </Link>
             )}
-            {mayBuy && !awarded && (
+            {mayBuy && !awarded && data.rfq.status !== "COMPLETED" && (
               <button
                 className="btn btn-ghost"
                 onClick={() => setQuoteOpen(true)}
@@ -243,7 +306,26 @@ export default function QuotationComparison() {
 
       {columns.length > 0 && (
         <>
-          {summary.recommended && !awarded && (
+          {byLine.length > 0 && (
+            <div className="banner tone-ok" style={{ marginBottom: 14 }}>
+              <Award size={16} />
+              <div>
+                <strong>{byLine.length === rows.length ? "Every line awarded" : `${byLine.length} of ${rows.length} lines awarded`}</strong>
+                {" — "}
+                {awardedOrders.map((a, i) => (
+                  <Fragment key={String(a.purchaseOrder)}>
+                    {i > 0 ? ", " : ""}
+                    <Link to={`/purchase/orders/${a.purchaseOrder}`}>{a.purchaseOrderNumber}</Link>
+                    {" "}({columns.find((c) => String(c.quotationId) === String(a.quotationId))?.supplier?.name || "—"})
+                  </Fragment>
+                ))}
+                .{data.rfq.awardReason ? ` Reason: ${data.rfq.awardReason}` : ""}
+                {raised?.length > 0 && <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>Raised as drafts — open each order to check it and send it for approval.</div>}
+              </div>
+            </div>
+          )}
+
+          {summary.recommended && !awarded && byLine.length === 0 && (
             <div className="banner tone-info" style={{ marginBottom: 14 }}>
               <TrendingDown size={16} />
               <div>
@@ -271,14 +353,15 @@ export default function QuotationComparison() {
             </div>
           )}
 
-          {summary.savingIfSplit > 0 && (
+          {summary.savingIfSplit > 0 && !awarded && byLine.length === 0 && (
             <div className="banner tone-warn" style={{ marginBottom: 14 }}>
               Splitting the award line by line would cost{" "}
               {fmtMoney(summary.totalIfSplitByLine)} before tax against{" "}
               {fmtMoney(summary.cheapestSingleSupplier?.grandTotal)} from the
               cheapest single supplier — a difference of{" "}
               {fmtMoney(summary.savingIfSplit)}. Worth it only if two deliveries
-              and two sets of paperwork are worth less than that.
+              and two sets of paperwork are worth less than that. Choose the
+              supplier for each line below.
             </div>
           )}
 
@@ -340,9 +423,15 @@ export default function QuotationComparison() {
                 </thead>
                 <tbody>
                   {rows.map((row) => (
-                    <tr key={String(row.lineId)}>
+                    <tr key={String(row.lineId)} className={row.award ? "qc-awarded" : ""}>
                       <td>
                         <ItemCell item={row.item} />
+                        {row.award && (
+                          <div className="qc-chip" title={`Awarded ${fmtDate(row.award.awardedAt)}`}>
+                            <CheckCircle2 size={12} /> {row.award.supplier?.name || "Awarded"} ·{" "}
+                            <Link to={`/purchase/orders/${row.award.purchaseOrder}`}>{row.award.purchaseOrderNumber}</Link>
+                          </div>
+                        )}
                       </td>
                       <td className="right cell-num">
                         {fmtNum(row.quantity)} {row.uom || ""}
@@ -356,7 +445,7 @@ export default function QuotationComparison() {
                         return (
                           <Fragment key={String(cell.quotationId)}>
                             <td
-                              className="right cell-num"
+                              className={`right cell-num${row.award && String(row.award.quotationId) === String(cell.quotationId) ? " qc-won" : ""}`}
                               style={{
                                 borderLeft: "1px solid var(--line, #e5e7eb)",
                                 opacity: dim ? 0.45 : 1,
@@ -366,6 +455,16 @@ export default function QuotationComparison() {
                                   : undefined,
                               }}
                             >
+                              {mayBuy && !awarded && !row.award && cell.quoted && !dim && (
+                                <input
+                                  type="radio"
+                                  className="qc-pick"
+                                  name={`pick-${row.lineId}`}
+                                  checked={pick[String(row.lineId)] === String(cell.quotationId)}
+                                  onChange={() => setPick((cur) => ({ ...cur, [String(row.lineId)]: String(cell.quotationId) }))}
+                                  aria-label={`${col?.supplier?.name || "this supplier"} for ${row.item?.name || "this line"}`}
+                                />
+                              )}
                               {cell.quoted ? (
                                 fmtNum(cell.landedRate)
                               ) : (
@@ -464,6 +563,66 @@ export default function QuotationComparison() {
             </div>
           </Panel>
 
+          {/* ------------------------- Award by line ------------------------- */}
+          {mayBuy && !awarded && openRows.length > 0 && (
+            <Panel
+              title={
+                <>
+                  <ShoppingCart size={15} /> Award by line — {byLine.length ? `${openRows.length} line(s) still open` : "choose the supplier for each line"}
+                </>
+              }
+              actions={
+                <div className="row" style={{ gap: 6 }}>
+                  <button type="button" className={`btn btn-sm${plan.lowestEverywhere ? " btn-ghost" : ""}`} onClick={pickLowest}>Lowest on every line</button>
+                  {columns.filter((c) => c.technicallyQualified).map((c) => (
+                    <button key={String(c.quotationId)} type="button" className="btn btn-sm btn-ghost" onClick={() => pickAll(c.quotationId)}>All to {c.supplier?.name || c.number}</button>
+                  ))}
+                </div>
+              }
+            >
+              <p className="hint" style={{ marginTop: 0 }}>
+                Tick the supplier for each line in the sheet above. One purchase order is raised per supplier, as a draft against {requisition?.number || "the requisition"}; each then goes for approval as usual. The reason is kept on the enquiry.
+              </p>
+              {plan.groups.length === 0 ? (
+                <p className="muted">No line has a supplier chosen yet.</p>
+              ) : (
+                <div className="qc-plan">
+                  {plan.groups.map((g) => (
+                    <div key={g.quotationId} className="qc-order">
+                      <div className="qc-order__head">
+                        <strong>{g.column.supplier?.name || "—"}</strong>
+                        <span className="muted"> · {g.column.number}{g.column.leadTimeDays != null ? ` · ${g.column.leadTimeDays}d` : ""}</span>
+                        <span className="qc-order__sum">{fmtMoney(g.amount)} <small className="muted">before tax</small></span>
+                      </div>
+                      <ul className="qc-order__lines">
+                        {g.lines.map(({ row, cell }) => (
+                          <li key={String(row.lineId)}>
+                            <span>{row.item?.name || row.item?.sku || "Line"}</span>
+                            <span className="cell-num muted">{fmtNum(row.quantity)} {row.uom || ""} × {fmtNum(cell.landedRate)} = {fmtMoney(cell.extended)}</span>
+                            {!cell.isLowest && row.lowest && <span className="tone-risk" style={{ fontSize: 11 }}> not the lowest ({fmtNum(row.lowest.landedRate)})</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="field-row" style={{ alignItems: "flex-end", marginTop: 10 }}>
+                <Field label="Why these suppliers" hint="Required — the comparison sheet is an audit document.">
+                  <TextArea rows={2} value={splitReason} onChange={(e) => setSplitReason(e.target.value)} placeholder="Lowest on the bar stock; the paint only from the approved coater." />
+                </Field>
+                <button
+                  type="button"
+                  className="btn btn-signal"
+                  disabled={busy || !plan.groups.length || splitReason.trim().length < 5}
+                  onClick={doSplitAward}
+                >
+                  <ShoppingCart size={14} /> Raise {plan.groups.length || ""} purchase order{plan.groups.length === 1 ? "" : "s"}{plan.chosen < plan.open ? ` (${plan.chosen} of ${plan.open} lines)` : ""}
+                </button>
+              </div>
+            </Panel>
+          )}
+
           {/* ------------------------- Supplier cards ------------------------- */}
           <div className="grid-3" style={{ marginTop: 14 }}>
             {columns.map((c) => (
@@ -518,18 +677,19 @@ export default function QuotationComparison() {
                   <p className="hint tone-risk">{c.disqualifiedReason}</p>
                 )}
 
-                {mayBuy && !awarded && (
+                {mayBuy && !awarded && byLine.length === 0 && (
                   <div className="row" style={{ marginTop: 10, gap: 6 }}>
                     {c.technicallyQualified ? (
                       <>
                         <button
                           className="btn btn-sm btn-signal"
+                          title="Award every line to this supplier (one order)"
                           onClick={() => {
                             setAward(c.quotationId);
                             setReason("");
                           }}
                         >
-                          <Award size={13} /> Award
+                          <Award size={13} /> Award whole
                         </button>
                         <button
                           className="btn btn-sm btn-ghost"

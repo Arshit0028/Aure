@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { conflict } from '../utils/errors.js';
+import { badRequest, conflict } from '../utils/errors.js';
 import { ProformaInvoice, CompanyProfile } from '../models/salesCrm.js';
 import { computeSalesTotals, copyCommercials } from './salesTotals.js';
 import { nextNumber } from './numberSeries.js';
@@ -107,7 +107,26 @@ export async function createFromQuotation({ quote, response, actor, advancePerce
   return { proforma: doc, created: true };
 }
 
+/**
+ * Product Master only (round 67): a proforma raised or edited by hand lists Product Master products —
+ * saleable and active, the quotation's rule (productMaster.assertSaleable). A line already on the
+ * proforma keeps its product even if it was retired since.
+ */
+export async function assertProductLines(lines, existing = []) {
+  if (!Array.isArray(lines)) return;
+  const ref = (l) => String(l?.item?._id || l?.item || '');
+  const missing = lines.map((l, i) => (ref(l) ? null : i + 1)).filter(Boolean);
+  if (missing.length) throw badRequest(`Line ${missing.join(', ')}: choose the product from the Product Master — a proforma line cannot be typed in.`);
+  const had = new Set((existing || []).map(ref).filter(Boolean));
+  const fresh = [...new Set(lines.map(ref).filter((id) => !had.has(id)))];
+  if (fresh.length) {
+    const { assertSaleable } = await import('./productMaster.js');
+    await assertSaleable(fresh);
+  }
+}
+
 export async function createManual({ payload, actor, session }) {
+  await assertProductLines(payload?.lines || []);
   const doc = new ProformaInvoice({
     ...payload,
     number: await nextNumber('ProformaInvoice'),
@@ -133,6 +152,7 @@ export async function updateProforma({ proforma, payload, actor, session }) {
   if (!['DRAFT', 'SENT'].includes(proforma.status)) {
     throw conflict(`${proforma.number} is ${proforma.status.toLowerCase()} and can no longer be edited.`);
   }
+  if (payload?.lines !== undefined) await assertProductLines(payload.lines, proforma.lines);
   const before = snapshot(proforma);
   const { cleanDeliveryAddress } = await import('./quotationOrders.js');
   for (const [key, value] of Object.entries(payload)) {

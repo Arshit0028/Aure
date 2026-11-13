@@ -251,7 +251,11 @@ export function deriveOne(ctx, so, policy) {
     const checked = wos.filter((w) => w.materialStatus && w.materialStatus !== 'NOT_CHECKED');
     set('O2C-402', { status: checked.length === wos.length ? 'DONE' : checked.length ? 'IN_PROGRESS' : 'WAITING', summary: `Material checked on ${checked.length} of ${wos.length} work order(s)`, evidence: wos.map((w) => link(w.number, `/workflow/work-orders/${w._id}/material`, 'Material check')) });
     const short = wos.filter((w) => ['SHORTAGE', 'PARTIAL'].includes(w.materialStatus));
-    if (checked.length) set('O2C-403', short.length ? { status: 'IN_PROGRESS', answer: 'NO', summary: `Short on ${short.map((w) => w.number).join(', ')}` } : { status: 'DONE', answer: 'YES', summary: 'Material available' });
+    /* A decision is settled once the check has answered it. Left IN_PROGRESS on a NO, this
+       question stayed the order's place for as long as anything was short — so the requisition,
+       the purchase order and the goods receipt that answer the shortage never showed as the step
+       the order was on. The branch below carries the work; the answer itself is made. */
+    if (checked.length) set('O2C-403', short.length ? { status: 'DONE', answer: 'NO', summary: `Short on ${short.map((w) => w.number).join(', ')} — buying below` } : { status: 'DONE', answer: 'YES', summary: 'Material available' });
     const woIdSet = new Set(wos.map((w) => S(w._id)));
     const prs = ctx.prs.filter((p) => woIdSet.has(S(p.workOrder)) || S(p.salesOrder) === S(so._id));
     const prIdSet = new Set(prs.map((p) => S(p._id)));
@@ -270,7 +274,9 @@ export function deriveOne(ctx, so, policy) {
       const posted = grns.filter((g) => ['POSTED', 'COMPLETED'].includes(g.status));
       set('O2C-406', { status: pending.length ? 'IN_PROGRESS' : posted.length === grns.length ? 'DONE' : 'IN_PROGRESS', summary: `${pending.length} GRN(s) at incoming QC, ${posted.length} of ${grns.length} posted to store`, evidence: grns.map(L.grn) });
     } else set('O2C-406', { status: prs.length ? 'WAITING' : (checked.length && !short.length ? 'NOT_TAKEN' : 'WAITING'), summary: prs.length ? 'After material is received' : 'Not needed' });
-    const issued = wos.filter((w) => w.materialStatus === 'ISSUED' || ((w.components || []).length && (w.components || []).every((c) => Number(c.issuedQty || 0) + 1e-9 >= Number(c.requiredQty || 0))));
+    /* Issued in full, measured to the two decimals a stock movement is recorded in: a six-decimal
+       requirement can never be matched exactly by a quantity the store types. */
+    const issued = wos.filter((w) => w.materialStatus === 'ISSUED' || ((w.components || []).length && (w.components || []).every((c) => r2(Number(c.requiredQty || 0) - Number(c.issuedQty || 0) + Number(c.returnedQty || 0)) <= 0)));
     const some = wos.filter((w) => (w.components || []).some((c) => Number(c.issuedQty || 0) > 0));
     set('O2C-407', { status: issued.length === wos.length ? 'DONE' : some.length ? 'IN_PROGRESS' : 'WAITING', summary: `Material issued in full on ${issued.length} of ${wos.length} work order(s)` });
 
@@ -376,9 +382,16 @@ export function deriveOne(ctx, so, policy) {
   }
   const after = stages.slice(from);
   const closed = st.get('O2C-707').status === 'DONE';
+  /*
+   * The first step that is still open — waiting counts. Preferring an active step anywhere let a
+   * step that runs off the back of an earlier one claim the order's place: "update inventory and
+   * receivables" went in progress the moment a challan posted, and payment follow-up the moment an
+   * invoice posted, while the step the order was actually stuck at — the tax invoice, the delivery
+   * acknowledgement — sat quietly waiting further up the list and never showed on the board.
+   */
+  const stillOpen = (s) => ACTIVE_STATUS.includes(s.status) || s.status === 'WAITING';
   const current = cancelled ? st.get('O2C-109') : closed ? st.get('O2C-707')
-    : (after.find((s) => ACTIVE_STATUS.includes(s.status)) || stages.find((s) => ACTIVE_STATUS.includes(s.status))
-      || after.find((s) => s.status === 'WAITING') || stages.find((s) => s.status === 'WAITING') || stages.at(-1));
+    : (after.find(stillOpen) || stages.find(stillOpen) || stages.at(-1));
   const phases = PHASES.map((p) => {
     const mine = stages.filter((s) => s.phase === p.key);
     const counted = mine.filter((s) => !['NOT_TAKEN', 'NOT_APPLICABLE', 'SKIPPED'].includes(s.status));

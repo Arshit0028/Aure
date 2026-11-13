@@ -17,6 +17,7 @@ import { postJournal } from '../../services/ledgerService.js';
 import { submitDocument, decideDocument, assertReadyToPost } from '../../services/documentFlow.js';
 import { recordAudit } from '../../services/audit.js';
 import { refreshMaterialAvailability } from '../../services/salesJobWorkflow.js';
+import { refreshMaterialAfterReceipt } from '../../services/orderWorkflow.js';
 import { createPurchaseOrder, releaseRequisitionQty, assertItemMasterLines } from '../../services/procurementWorkflow.js';
 import { guard } from '../../middleware/authz.js';
 import { tolerancePct } from '../../services/procurement/poPosition.js';
@@ -125,7 +126,8 @@ router.use('/orders', crudRouter({
   model: PurchaseOrder, module: 'purchase', entityType: 'PurchaseOrder',
   searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus', 'poType'],
   populate: [{ path: 'supplier', select: 'code name' }, { path: 'salesOrder', select: 'number' }, { path: 'workOrder', select: 'number' }],
-  detailPopulate: [{ path: 'lines.item', select: 'sku name uom' }],
+  /* The enquiry comes with the reason this supplier won it: shown on the order in the ERP, never printed. */
+  detailPopulate: [{ path: 'lines.item', select: 'sku name uom' }, { path: 'rfq', select: 'number selectionReason awardReason' }],
   numberField: 'number',
   beforeCreate: async (payload) => {
     if (payload.materialRequest) {
@@ -307,6 +309,8 @@ router.use('/grns', crudRouter({
         return { grn, ledgerEntries: entries.length };
       });
       if (out.grn.job) await refreshMaterialAvailability(out.grn.job);
+      /* The work orders that were short of this material read their shortage again. */
+      out.refreshedWorkOrders = (await refreshMaterialAfterReceipt({ grn: out.grn, actor: req.user })).length;
       ok(res, out);
     }));
   }

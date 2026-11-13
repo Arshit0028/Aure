@@ -209,6 +209,20 @@ async function moveToRevision(wo, rev, actor, reason) {
     $unset: { pendingDesignRevision: 1, designUpdateAvailable: 1 },
     $push: { engineeringHistory: { kind: 'DESIGN', ref: rev._id, label: rev.revisionNo, at: new Date(), by: actor?._id, reason } },
   });
+  /*
+   * With the BOM already on it, the approved drawing completes the engineering package: the work
+   * order is ready for production. The manual attach (orderWorkflow.attachEngineering) settled
+   * this; the approval path left the stage at "engineering", so the store could not raise a
+   * requisition for a shortage the tracker was pointing it at (round 68).
+   */
+  const now = await M('WorkOrder').findById(wo._id).select('productionStage bom components engineeringStatus').lean();
+  const bomDone = Boolean(now?.bom && (now.components || []).length);
+  if (now && ['ORDER_RECEIVED', 'ENGINEERING'].includes(now.productionStage)) {
+    await M('WorkOrder').updateOne({ _id: wo._id }, {
+      $set: { engineeringStatus: bomDone ? 'READY' : 'IN_PROGRESS', ...(bomDone ? { productionStage: 'READY_FOR_PRODUCTION' } : {}) },
+      ...(bomDone ? { $push: { stageHistory: { from: now.productionStage, to: 'READY_FOR_PRODUCTION', at: new Date(), by: actor?._id, note: `Drawing ${rev.revisionNo} approved — engineering package complete` } } } : {}),
+    });
+  }
   await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `Drawing ${wo.designRevisionNo ? `${wo.designRevisionNo} → ` : ''}${rev.revisionNo} — ${reason}` });
 }
 

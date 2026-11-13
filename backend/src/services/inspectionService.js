@@ -87,6 +87,16 @@ export async function openFinalInspection({ workOrder, actor, session, reinspect
     ? workOrder
     : await WorkOrder.findById(workOrder).session(session || null);
   if (!wo) throw notFound("Work order not found");
+  /*
+   * Nothing built, nothing to inspect (round 68). A final inspection could be opened and
+   * passed on a work order still in engineering, and the control tower then read "final
+   * inspection passed" with nothing produced. The floor books output and sends the work
+   * order to inspection first.
+   */
+  const BUILT = ["COMPLETED", "INSPECTION", "QC_PASSED", "INVOICING", "CLOSED"];
+  if (!BUILT.includes(wo.productionStage) && !(Number(wo.producedQty) > 0)) {
+    throw conflict(`${wo.number} is ${String(wo.productionStage || "").toLowerCase().replace(/_/g, " ")} — nothing has been built yet, so there is nothing to inspect. Production books the output and sends the work order to inspection first.`);
+  }
 
   const open = await Inspection.findOne({
     referenceType: "WorkOrder",
@@ -243,6 +253,11 @@ export async function recordResults({ inspection: id, results, acceptedQty, reje
   insp.rejectedQty = acc != null ? rej : (anyFail ? inspected : 0);
   insp.reworkQty = rew;
 
+  /* The ceiling is what was inspected — or, on an older inspection opened without it, what was built. */
+  if (acc != null && inspected <= 0 && insp.referenceType === "WorkOrder") {
+    const built = Number((await WorkOrder.findById(insp.referenceId).select("producedQty").lean())?.producedQty || 0);
+    if (round(acc + rej + rew) > built) throw badRequest(`Accepted, rejected and rework add up to ${round(acc + rej + rew)}, but only ${built} were built.`);
+  }
   if (acc != null && inspected > 0 && round(acc + rej + rew) > inspected) {
     throw badRequest(
       `Accepted, rejected and rework add up to ${round(acc + rej + rew)}, but ${inspected} were inspected.`,

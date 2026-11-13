@@ -491,9 +491,24 @@ export async function confirmDelivery({ id, body = {}, actor }) {
   await (await import('./o2c/logistics.js')).assertDeliverable(sh);
   const name = String(body.receivedBy || body.name || '').trim().slice(0, 120);
   if (name.length < 2) throw badRequest('Enter who received the goods.');
-  const at = body.deliveredAt ? new Date(body.deliveredAt) : new Date();
+  const typed = typeof body.deliveredAt === 'string' ? body.deliveredAt.trim() : body.deliveredAt;
+  const dayOnly = typeof typed === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(typed);
+  let at = typed ? new Date(typed) : new Date();
   if (Number.isNaN(at.getTime())) throw badRequest('The delivery date is not a date.');
-  if (at < (sh.dispatchedAt || sh.postedAt || 0)) throw badRequest('Delivery cannot be before the dispatch.');
+  /*
+   * The acknowledgement is a date, not a time — that is what the desk types. Compared as an
+   * instant it was midnight, so every delivery signed for on the day it left was refused for
+   * coming "before the dispatch": exactly the local run that leaves at eight and is received at
+   * two. A date stands for the whole of its day; on the day it left, it is stamped with the
+   * time it left, so the timeline still reads in order.
+   */
+  const left = sh.dispatchedAt || sh.postedAt || null;
+  if (left) {
+    const leftAt = new Date(left);
+    const until = dayOnly ? new Date(at.getTime() + 24 * 60 * 60 * 1000 - 1) : at;
+    if (until < leftAt) throw badRequest('Delivery cannot be before the dispatch.');
+    if (at < leftAt) at = leftAt;
+  }
   if (at > new Date(Date.now() + 5 * 60 * 1000)) throw badRequest('Delivery cannot be in the future.');
   const remarks = String(body.remarks || '').trim().slice(0, 500);
   const upd = await M('Shipment').updateOne({ _id: sh._id, status: 'POSTED' }, {

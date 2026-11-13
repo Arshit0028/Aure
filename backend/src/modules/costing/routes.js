@@ -1,5 +1,9 @@
 import express, { Router } from 'express';
+import multer from 'multer';
 import * as svc from '../../services/costingRequests.js';
+import { normalizeSheet, computeSheet } from '../../services/costSheet/engine.js';
+import { readCostWorkbook } from '../../services/costSheet/importWorkbook.js';
+import desk from '../../services/costSheet/desk.js';
 
 /**
  * Costing & pricing — /api/costing
@@ -16,11 +20,29 @@ import * as svc from '../../services/costingRequests.js';
  *   POST /requests/:id/comments             { text }
  *   GET  /offers?product=&customer=         costed prices a quotation line can use
  *   GET  /products/:id/price-summary        what the product is quoted and sold at
+ *
+ * Cost sheets (round 67 — the costing workbook's panel sheets and Summary), costing desk only:
+ *   POST /sheet/compute                     { sheet, pricing } → the sheet's figures (the screen computes the same live)
+ *   POST /sheet/import                      multipart `file`: a costing workbook → its panels as cost sheets, with the reconciliation
+ *   GET  /sheet-sources?q=                  earlier cost sheets to start from
+ *   GET  /requests/:id/sheet?version=       one version's cost sheet
+ *   GET  /inquiries?tab=OPEN|DONE|ALL&q=    order inquiries with lines on the desk
+ *   GET  /inquiries/:id/summary             an inquiry's lines at their costing — the workbook's Summary
  */
 
 export function createCostingRouter({ authenticate, requirePermission, service = svc }) {
   const r = Router();
   const json = express.json({ limit: '128kb' });
+  /* A cost sheet of a large panel runs to a few hundred lines. */
+  const sheetJson = express.json({ limit: '2mb' });
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
+  const workbook = (req, res, next) => upload.single('file')(req, res, (err) => {
+    const fail = (m) => next(Object.assign(new Error(m), { status: 400, expose: true, code: 'BAD_WORKBOOK' }));
+    if (err) return fail(err.code === 'LIMIT_FILE_SIZE' ? 'That workbook is larger than 15 MB.' : err.message);
+    if (!req.file?.buffer?.length) return fail('Attach the costing workbook as `file`.');
+    if (!/\.(xlsx|xlsm|xls)$/i.test(req.file.originalname || '')) return fail(`"${req.file.originalname}" is not an Excel workbook. Save it as .xlsx and try again.`);
+    return next();
+  });
   const run = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
   const send = (res, data, status = 200) => res.status(status).json({ data, meta: null, error: null });
   const can = (...p) => requirePermission(...p);
@@ -32,7 +54,7 @@ export function createCostingRouter({ authenticate, requirePermission, service =
   const seesCost = (req) => held(req, 'costing.update') || held(req, 'costing.approve') || held(req, 'profit.read');
   const redactRequest = (req, d) => (seesCost(req) || !d ? d : {
     ...d,
-    versions: (d.versions || []).filter((v) => v.sent).map(({ heads, unitCost, markupPct, confidenceNote, ...v }) => v),
+    versions: (d.versions || []).filter((v) => v.sent).map(({ heads, unitCost, markupPct, confidenceNote, sheet, sheetSummary, sheetSource, ...v }) => v),
     sent: d.sent ? { ...d.sent, unitCost: undefined } : d.sent,
     /* The desk's "Costing saved" line spells out the cost; Sales keeps the line, not the figures. */
     ...(d.history ? { history: d.history.map((h) => (h.action === 'COSTED_DRAFT' ? { ...h, text: null } : h)) } : {}),
@@ -42,12 +64,24 @@ export function createCostingRouter({ authenticate, requirePermission, service =
   r.post('/requests', can('costing.create'), json, run(async (req, res) => send(res, await service.createRequest({ body: req.body, actor: req.user }), 201)));
   r.get('/requests/:id', can('costing.read'), run(async (req, res) => send(res, redactRequest(req, await service.getRequest(req.params.id)))));
   r.post('/requests/:id/take', can('costing.update'), run(async (req, res) => send(res, await service.takeRequest({ id: req.params.id, actor: req.user }))));
-  r.post('/requests/:id/versions', can('costing.update'), json, run(async (req, res) => send(res, await service.saveVersion({ id: req.params.id, body: req.body, actor: req.user }))));
+  r.post('/requests/:id/versions', can('costing.update'), sheetJson, run(async (req, res) => send(res, await service.saveVersion({ id: req.params.id, body: req.body, actor: req.user }))));
   r.post('/requests/:id/send', can('costing.approve'), json, run(async (req, res) => send(res, await service.sendToSales({ id: req.params.id, applyToProduct: req.body?.applyToProduct === true, actor: req.user }))));
   r.post('/requests/:id/reject', can('costing.update'), json, run(async (req, res) => send(res, await service.rejectRequest({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));
   r.post('/requests/:id/revise', can('costing.create'), json, run(async (req, res) => send(res, await service.requestRevision({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));
   r.post('/requests/:id/cancel', can('costing.create'), json, run(async (req, res) => send(res, await service.cancelRequest({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));
   r.post('/requests/:id/comments', can('costing.read'), json, run(async (req, res) => send(res, await service.addComment({ id: req.params.id, text: req.body?.text, actor: req.user }))));
+  /* Cost sheets: the desk, and those who may see cost (the same set the redaction above uses). */
+  const desk_ = (req, res, next) => (seesCost(req) ? next() : next(Object.assign(new Error('Cost sheets are for the costing desk.'), { status: 403, expose: true, code: 'FORBIDDEN' })));
+  r.post('/sheet/compute', desk_, sheetJson, run(async (req, res) => {
+    let sheet;
+    try { sheet = normalizeSheet(req.body?.sheet || {}); } catch (e) { throw Object.assign(e, { status: 400, expose: true }); }
+    send(res, { sheet, result: computeSheet(sheet, req.body?.pricing || {}) });
+  }));
+  r.post('/sheet/import', can('costing.update'), workbook, run(async (req, res) => send(res, readCostWorkbook(req.file.buffer, req.file.originalname))));
+  r.get('/sheet-sources', desk_, run(async (req, res) => send(res, await desk.sheetSources({ q: req.query.q }))));
+  r.get('/requests/:id/sheet', desk_, run(async (req, res) => send(res, await desk.sheetOf({ id: req.params.id, version: req.query.version }))));
+  r.get('/inquiries', desk_, run(async (req, res) => send(res, await desk.inquiriesToCost({ tab: req.query.tab || 'OPEN', q: req.query.q }))));
+  r.get('/inquiries/:id/summary', desk_, run(async (req, res) => send(res, await desk.inquirySummary(req.params.id))));
   r.get('/offers', can('sales.read', 'costing.read'), run(async (req, res) => send(res, await service.offersFor(req.query))));
   r.get('/products/:id/price-summary', can('sales.read', 'costing.read', 'inventory.read'), run(async (req, res) => {
     const s = await service.priceSummary(req.params.id);

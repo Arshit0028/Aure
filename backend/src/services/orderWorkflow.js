@@ -9,6 +9,7 @@ import {
   MaterialRequest,
   MaterialIssue,
   Warehouse,
+  PurchaseOrder,
 } from "../models/index.js";
 import { nextNumber } from "./numberSeries.js";
 import { availableQty, availableQtyMany, postMovementLine, issueFifo } from "./stockService.js";
@@ -16,6 +17,7 @@ import { withTransaction } from "../config/db.js";
 import { recordAudit } from "./audit.js";
 import { round2 } from "../utils/totals.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
+import { logger } from "../config/logger.js";
 import bi from "./bomIngest.js";
 /* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
 import { announceAsync as notifyAsync } from "./notificationCentre.js";
@@ -1799,6 +1801,9 @@ async function issueMaterialUnlocked({
           Number(comp.issuedQty || 0) +
           Number(comp.returnedQty || 0),
       );
+      /* The screen shows the need to two decimals (7.17 for 7.168); the store typing what it read is
+         issuing the need, not more than it — the issue is trimmed to the exact figure (round 68). */
+      if (line.quantity > outstanding && line.quantity <= Math.round(outstanding * 100) / 100 + 1e-9) line.quantity = outstanding;
       if (line.quantity > outstanding && !overrideReason) {
         throw conflict(
           `Issuing ${line.quantity} exceeds the ${outstanding} the BOM still asks for. Record a reason to proceed.`,
@@ -1982,8 +1987,20 @@ async function issueMaterialUnlocked({
      */
     const netOf = (c) =>
       q6(Number(c.issuedQty || 0) - Number(c.returnedQty || 0));
+    /*
+     * Measured at the precision stock is kept in.
+     *
+     * A requirement is exact to six decimals (28.672 litres of epoxy for eight
+     * units); a stock movement is recorded to two, because that is what the
+     * store counts and types. Compared exactly, 28.67 issued against 28.672
+     * required left the work order a fifth of a millilitre short of complete —
+     * for ever. It never read as issued, it never went to the floor on its own,
+     * and the order's control tower sat on "issue material to production" with
+     * nothing left to issue. The material check already calls that residue
+     * nothing (it rounds the outstanding to two decimals); this now agrees.
+     */
     const fullyIssued = live.components.every(
-      (c) => netOf(c) >= Number(c.requiredQty || 0),
+      (c) => round2(Number(c.requiredQty || 0) - netOf(c)) <= 0,
     );
     const partlyIssued = live.components.some((c) => netOf(c) > 0);
 
@@ -2174,6 +2191,66 @@ export async function listMaterialIssues(workOrderId) {
     .lean();
 }
 
+/**
+ * Goods have landed — re-read the shortage on the work orders that were waiting for them.
+ *
+ * The material check writes what it found onto the work order (materialStatus and the
+ * per-component shortageQty). Those figures are a photograph of the stock at the moment the
+ * store ran the check, so a work order that was short when the requisition went out stayed
+ * short on every screen after the GRN posted, until somebody thought to open the material
+ * screen and run the check again. The control tower read the same stale figure and kept the
+ * order parked at "material available?" while the material was on the shelf.
+ *
+ * Posting the receipt is the moment the answer changes, so the re-read belongs here. It only
+ * touches work orders still waiting on material (materialCheck itself refuses to drag a work
+ * order backwards), it books nothing, and a failure never fails the receipt.
+ */
+export async function refreshMaterialAfterReceipt({ grn, actor }) {
+  if (!grn) return [];
+  const woIds = new Set();
+  const mrIds = [];
+  const add = (v) => { if (v) woIds.add(String(v)); };
+  const addMr = (v) => { if (v) mrIds.push(v); };
+  add(grn.workOrder);
+  addMr(grn.materialRequest);
+  if (grn.purchaseOrder) {
+    const po = await PurchaseOrder.findById(grn.purchaseOrder)
+      .select("workOrder materialRequest materialRequests")
+      .lean();
+    add(po?.workOrder);
+    addMr(po?.materialRequest);
+    for (const m of po?.materialRequests || []) addMr(m);
+  }
+  if (mrIds.length) {
+    const mrs = await MaterialRequest.find({ _id: { $in: mrIds } }).select("workOrder").lean();
+    for (const m of mrs) add(m.workOrder);
+  }
+  if (!woIds.size) return [];
+  /* Only work orders the store has already checked and that have not started: the check is a
+     re-read of what it found, never a first check nobody asked for, and never a word on a job
+     the floor is already building. */
+  const waiting = await WorkOrder.find({
+    _id: { $in: [...woIds] },
+    materialStatus: { $nin: [null, "NOT_CHECKED", "ISSUED"] },
+    productionStage: {
+      $in: ["ORDER_RECEIVED", "ENGINEERING", "READY_FOR_PRODUCTION", "MATERIAL_CHECK", "MATERIAL_SHORTAGE", "MATERIAL_READY"],
+    },
+  })
+    .select("_id")
+    .lean();
+  const done = [];
+  for (const wo of waiting) {
+    try {
+      await materialCheck({ workOrderId: wo._id, actor, persist: true, withBatches: false, notify: false });
+      done.push(String(wo._id));
+    } catch (err) {
+      /* A stale shortage is a reporting problem; it must never undo a posted receipt. */
+      logger.warn(`Material re-check after ${grn.number || "a receipt"} failed on one work order: ${err?.message || err}`);
+    }
+  }
+  return done;
+}
+
 export default {
   listOrderQueue,
   acceptOrder,
@@ -2182,6 +2259,7 @@ export default {
   attachEngineering,
   moveToProduction,
   materialCheck,
+  refreshMaterialAfterReceipt,
   raiseRequisition,
   issueMaterial,
   listMaterialIssues,

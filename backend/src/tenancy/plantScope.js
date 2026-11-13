@@ -234,6 +234,15 @@ async function access() {
 }
 
 /**
+ * The plant this request belongs to: the working plant when one is selected, otherwise the user's
+ * default. The same value the save hook stamps a new record with when it has nothing to inherit
+ * from, exported so a document can be priced for the plant it is about to be saved in.
+ */
+export async function homePlant() {
+  return (await access())?.home || null;
+}
+
+/**
  * The current request's scope.
  *   null                          unrestricted
  *   { ids: [ObjectId], default }  restricted to these plants
