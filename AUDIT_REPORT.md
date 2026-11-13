@@ -5667,3 +5667,51 @@ Main had moved on 33 commits since this branch last took it in (up to **ERROR ME
 - **Four procurement test files** (`billMoney`, `flows`, `purchaseTax`, `rules` — 21 tests) were deleted by main's **GRN-CHANGES** commit. They all pass against the merged code, so they are back. If that deletion was deliberate, say so and they will go.
 
 Everything below was re-run after the merge, not before it.
+
+## 69. The plant's own notes stay in the ERP, off the purchase order sent to the supplier (requested)
+
+### What was asked
+Notes added by hand should not appear on the purchase order PDF. They should only show in the ERP, on the order's detail.
+
+### What was printing, and why it mattered
+
+The supplier's copy carried a notes block under the lines. Three things reached it:
+
+| On the PDF | Where it comes from | Who it is for |
+|---|---|---|
+| The order's remark | Typed in the Remarks box on the order — **or written by the ERP itself when nobody types one**: "Manual PO — the line stopped", "Service PO — …", "Against MR/2026/00012" | The plant |
+| "Selection: …" | The buyer's reason for choosing this supplier over the others, typed when the enquiry is awarded ("cheapest on every line", "the other two quoted late") | The plant |
+| A note under a line | The store's or buyer's note on the line ("Short 7.168; requisitioned 8, rounded up by the store") | The plant |
+
+So a supplier could read why they were chosen over their competitors, and why the order was raised by hand. None of it is theirs to see.
+
+### What changed
+
+**On the PDF.** The notes block is gone, and a line no longer prints its note. Everything else is untouched: the order number and dates, the requisition, enquiry and quotation references, the supplier and delivery addresses, the lines with HSN, quantity, rate, discount and GST, the totals, the amount in words, the terms and the plant's own printed text. Those last two are what the supplier is meant to read, and they are still chosen in Setup › Plant documents.
+
+**In the ERP.** The purchase order screen now shows, in the Order detail panel beside the approval rail:
+
+- **Note** — the remark on the order, the ERP's own wording included.
+- **Why this supplier** — the reason the enquiry was awarded, whether the whole enquiry went to one supplier or the lines were split between several (round 68).
+- **Manual, because** — unchanged, it was already there.
+- A note on a line, where one exists, under the item in the lines table.
+
+### Testing
+
+| Check | Result |
+|---|---|
+| Purchase orders rendered as real PDFs, text read back with `pdftotext` | **22 / 22** |
+| A note typed on the order, a note on a line, and the reason for raising it by hand | not on the PDF, still in the ERP |
+| The reason this supplier won, for a whole award and for an award by line | not on the PDF, on the ERP screen |
+| The PDF is still a complete order: number, item, quantity, totals, terms | yes |
+| The order screen in a browser, desk and phone width | **5 / 5**, no console errors |
+| Backend unit tests | **369 / 369** |
+| Order chain, award by line, comparisons, costing, requisitions, goods receipt (8 suites) | **304 / 304** |
+| Frontend build | clean |
+
+**Data:** a scratch database, created and deleted for this round. Nothing in your database was touched.
+
+### Two things to tell me
+
+1. **A note typed on a line of a manual purchase order is not stored at all** today: the order form has one Remarks box for the whole order, and a line note sent by the API is dropped when the order is created. The screen and the PDF now behave correctly either way. Say the word if you want a note per line on the order form.
+2. **The same question applies to two documents that go to your customer:** the tax invoice prints "Remarks: …", and the delivery challan prints its remark. Do you want those kept internal as well, or are they meant to be read by the customer?
