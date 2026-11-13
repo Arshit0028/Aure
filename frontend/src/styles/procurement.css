@@ -120,3 +120,7 @@
 /* Purchase order page: lines and panels beside the approval rail on a desk; stacked on a phone. */
 .po-detail-grid { grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); align-items: start; }
 @media (max-width: 960px) { .po-detail-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* The plant's own notes on a purchase order: shown in the ERP, never printed on the supplier's copy (round 69). */
+.po-note { white-space: pre-wrap; }
+.po-line-note { margin-top: 2px; font-size: 12px; color: var(--text-2); white-space: pre-wrap; }

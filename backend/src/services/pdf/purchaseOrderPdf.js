@@ -114,7 +114,9 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     return {
       description: (hasText(l.description) && l.description) || item.name || '—',
       sku: item.sku,
-      detail: hasText(l.remarks) ? l.remarks : null,
+      /* A line's note is the plant's own ("Short 7.168; requisitioned 8, rounded up by the
+         store"), so it stays on the order in the ERP and off the supplier's copy (round 69). */
+      detail: null,
       hsn: l.hsnSac || l.hsnCode || item.hsnSac || item.hsnCode,
       qty,
       uom: obj(l.uom).code || (typeof l.uom === 'string' ? l.uom : '') || item.uom || '',
@@ -125,10 +127,18 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     };
   });
 
-  const notes = [
-    hasText(obj(po.rfq).selectionReason) ? `Selection: ${po.rfq.selectionReason}` : null,
-    hasText(po.remarks) ? po.remarks : null,
-  ].filter(Boolean).join('\n');
+  /*
+   * The supplier's copy carries the order, not the plant's own notes.
+   *
+   * The remark on a purchase order is written by the ERP itself whenever nobody types one
+   * ("Manual PO — the line stopped", "Against MR/2026/00012"), and the selection reason is the
+   * buyer's case for choosing this supplier over the others ("cheapest on every line", "the
+   * other two quoted late"). Neither is the supplier's business, and both were printing on the
+   * document that goes to them. They stay on the order in the ERP, where the buyer reads them
+   * (round 69). What the supplier is meant to read is the terms and the plant's own text, which
+   * are chosen for printing in Setup.
+   */
+  const notes = '';
 
   return renderCommercialDocument(lh, {
     title: po.poType === 'SERVICE' ? (lh.settings.titles?.SERVICE_PURCHASE_ORDER || 'SERVICE ORDER') : (lh.settings.titles?.PURCHASE_ORDER || 'PURCHASE ORDER'),

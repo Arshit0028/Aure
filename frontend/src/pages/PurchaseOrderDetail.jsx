@@ -239,6 +239,8 @@ export default function PurchaseOrderDetail() {
                     <tr key={l._id} className={trendClass(l.trend)}>
                       <td>
                         <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
+                        {/* The store's or buyer's note on the line — in the ERP only (round 69). */}
+                        {l.remarks && <div className="po-line-note">{l.remarks}</div>}
                       </td>
                       <td className="right cell-num">{fmtNum(l.quantity)}</td>
                       <td className="right cell-num">
@@ -338,6 +340,21 @@ export default function PurchaseOrderDetail() {
                 <>
                   <dt>{service ? "Why" : "Manual, because"}</dt>
                   <dd>{po.manualReason}</dd>
+                </>
+              )}
+              {/* The plant's own notes: read here, never printed on the supplier's copy (round 69). */}
+              {po.remarks && (
+                <>
+                  <dt>Note</dt>
+                  <dd className="po-note">{po.remarks}</dd>
+                </>
+              )}
+              {(po.rfq?.selectionReason || po.rfq?.awardReason) && (
+                <>
+                  <dt>Why this supplier</dt>
+                  <dd className="po-note">
+                    {po.rfq.selectionReason || po.rfq.awardReason}
+                  </dd>
                 </>
               )}
               {po.approvedAt && (

@@ -1572,7 +1572,8 @@ export async function getPurchaseOrder(id) {
     )
     .populate("salesOrder", "number customerPoNumber")
     .populate("supplierQuotation", "number date validUntil leadTimeDays")
-    .populate("rfq", "number selectionReason")
+    /* The reason this supplier won — the whole enquiry, or just these lines (round 68) — for the ERP screen; it is never printed. */
+    .populate("rfq", "number selectionReason awardReason")
     .populate("warehouse", "code name")
     .populate("approvedBy", "name email")
     .lean();

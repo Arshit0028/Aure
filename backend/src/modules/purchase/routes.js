@@ -126,7 +126,8 @@ router.use('/orders', crudRouter({
   model: PurchaseOrder, module: 'purchase', entityType: 'PurchaseOrder',
   searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus', 'poType'],
   populate: [{ path: 'supplier', select: 'code name' }, { path: 'salesOrder', select: 'number' }, { path: 'workOrder', select: 'number' }],
-  detailPopulate: [{ path: 'lines.item', select: 'sku name uom' }],
+  /* The enquiry comes with the reason this supplier won it: shown on the order in the ERP, never printed. */
+  detailPopulate: [{ path: 'lines.item', select: 'sku name uom' }, { path: 'rfq', select: 'number selectionReason awardReason' }],
   numberField: 'number',
   beforeCreate: async (payload) => {
     if (payload.materialRequest) {
