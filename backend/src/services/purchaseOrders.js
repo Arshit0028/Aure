@@ -6,6 +6,7 @@ import { resolvePurchaseTax } from './purchaseTax.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { assertMapped } from './supplierItems.js';
 import { withLock } from './locks.js';
+import { derivePlant, homePlant, solePlant } from '../tenancy/plantScope.js';
 
 /**
  * Purchase orders — consolidated, traceable, taxed from the Item Master.
@@ -152,8 +153,24 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     });
 
     const whId = warehouse || built.find((b) => b.warehouse)?.warehouse;
-    const tax = await resolvePurchaseTax({ lines: built, supplier: sup, plant, warehouse: whId, actor, freight });
     const firstMr = mrs[0];
+    /*
+     * Which plant takes delivery — decided once, before the GST split and before the record is
+     * written, so the two cannot disagree.
+     *
+     * The order works this out for itself when it saves: from what it points at, then the buyer's
+     * own plant, then the only plant there is. The GST split ran before that and asked nothing, so
+     * an order with no store (the one a comparison sheet raises) was refused the moment a second
+     * plant had a document profile — for a missing GSTIN that both plants had (round 70).
+     */
+    const deliveringPlant = plant || (await derivePlant('PurchaseOrder', {
+      warehouse: whId,
+      materialRequest: firstMr?._id,
+      workOrder: (mrs.length === 1 ? firstMr.workOrder : undefined) || serviceFor.workOrder,
+      salesOrder: (mrs.length === 1 ? firstMr.salesOrder : undefined) || serviceFor.salesOrder,
+      job: serviceFor.job,
+    })) || (await homePlant()) || (await solePlant()) || undefined;
+    const tax = await resolvePurchaseTax({ lines: built, supplier: sup, plant: deliveringPlant, warehouse: whId, actor, freight });
     /* A service PO takes the Service PO terms from Setup (copied now, so a later edit of the template never changes it). */
     const terms = service ? await serviceTerms() : null;
     const doc = {
@@ -163,6 +180,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       manual: !mrs.length, manualReason: anyManual ? String(manualReason).trim().slice(0, 300) : undefined,
       workOrder: mrs.length === 1 ? firstMr.workOrder : undefined, salesOrder: mrs.length === 1 ? firstMr.salesOrder : undefined,
       date: new Date(), expectedDate: expectedDate ? new Date(expectedDate) : firstMr?.requiredBy, warehouse: whId,
+      ...(deliveringPlant ? { plant: deliveringPlant } : {}),
       paymentTermDays: Number(paymentTermDays || sup.paymentTermDays || 30),
       lines: tax.lines.map(({ taxOverride, ...l }) => ({ ...l, allocations: (l.allocations || []).map(({ _ml, _mr, ...a }) => a) })), // eslint-disable-line no-unused-vars
       subTotal: tax.subTotal, discountTotal: tax.discountTotal, taxTotal: tax.taxTotal, roundOff: tax.roundOff, grandTotal: tax.grandTotal, freight,

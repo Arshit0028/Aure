@@ -49,13 +49,14 @@ function supplierParty(s) {
   };
 }
 
-function deliverTo(lh, warehouse) {
+function deliverTo(lh) {
   const a = lh.company.address || {};
   return {
     heading: 'Deliver to',
     name: lh.company.legalName,
     lines: [
-      warehouse?.name ? `${warehouse.name}${warehouse.code ? ` (${warehouse.code})` : ''}` : null,
+      /* Which of the plant's stores the goods land in is the plant's own business: the supplier
+         delivers to the plant's address and invoices its GSTIN (round 70). */
       [a.line1, a.line2].filter(Boolean).join(', '),
       [a.city, a.state, a.pincode].filter(Boolean).join(', '),
     ].filter(Boolean),
@@ -144,7 +145,7 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     title: po.poType === 'SERVICE' ? (lh.settings.titles?.SERVICE_PURCHASE_ORDER || 'SERVICE ORDER') : (lh.settings.titles?.PURCHASE_ORDER || 'PURCHASE ORDER'),
     number: po.number,
     meta,
-    parties: [supplierParty(supplier), deliverTo(lh, obj(po.warehouse))],
+    parties: [supplierParty(supplier), deliverTo(lh)],
     lines,
     totals: [
       ['Sub-total', po.subTotal],

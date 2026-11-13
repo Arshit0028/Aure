@@ -902,8 +902,10 @@ export async function recordSupplierQuotation({
   const { assertMapped } = await import("./supplierItems.js");
   await assertMapped(payload.lines.map((l) => ({ item: l.item, supplier: supplierId })));
   const { resolvePurchaseTax } = await import("./purchaseTax.js");
-  const mrDoc = rfq.materialRequest ? await MaterialRequest.findById(rfq.materialRequest).select("warehouse").lean() : null;
-  const taxed = await resolvePurchaseTax({ lines: payload.lines, supplier: supplierId, warehouse: mrDoc?.warehouse, actor, freight: payload.freight, otherCharges: payload.otherCharges });
+  /* The requisition says where the goods are wanted, and which plant wants them — the quotation is
+     priced for that plant's GST, not for whichever plant the buyer happens to be looking at. */
+  const mrDoc = rfq.materialRequest ? await MaterialRequest.findById(rfq.materialRequest).select("warehouse plant").lean() : null;
+  const taxed = await resolvePurchaseTax({ lines: payload.lines, supplier: supplierId, plant: mrDoc?.plant, warehouse: mrDoc?.warehouse, actor, freight: payload.freight, otherCharges: payload.otherCharges });
   Object.assign(payload, {
     lines: taxed.lines.map(({ taxOverride, ...l }) => l), // eslint-disable-line no-unused-vars
     subTotal: taxed.subTotal, discountTotal: taxed.discountTotal, taxTotal: taxed.taxTotal, roundOff: taxed.roundOff, grandTotal: taxed.grandTotal,

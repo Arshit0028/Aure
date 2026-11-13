@@ -156,6 +156,11 @@ export default function ComparisonDetail() {
   const [dlg, setDlg] = useState(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState(null);
+  /* Where the goods land. The order needs it to know which plant buys — and so which GST applies —
+     when the plant cannot be told from anything else. It never prints on the supplier's copy. */
+  const { data: stores } = useResource("/masters/warehouses", { limit: 100 }, { quiet: true });
+  const storeList = (stores?.data || stores || []).filter((w) => w?._id);
+  const [store, setStore] = useState("");
 
   const run = async (fn) => { setBusy(true); try { await fn(); setDlg(null); await reload(); return true; } catch { return false; } finally { setBusy(false); } };
   const view = draft || c;
@@ -230,7 +235,21 @@ export default function ComparisonDetail() {
             <div><b>Awarded to {c.award.supplierName} — approved for {c.lines.length} item(s) at the quoted rates.</b>
               <div className="twr-small">Approved by {c.award.decidedByName} {fmtDateTime(c.award.decidedAt)}{c.purchaseOrderNumber ? ` · purchase order ${c.purchaseOrderNumber}` : ""}.</div></div>
             {c.purchaseOrder ? <Link className="btn" to={`/purchase/orders/${c.purchaseOrder}`}><ShoppingCart size={15} aria-hidden="true" /> {c.purchaseOrderNumber}</Link>
-              : c.can.purchaseOrder && <button className="btn btn--primary" disabled={busy || Boolean(awardedNoState)} title={awardedNoState ? `Add ${awardedNoState.supplierName}'s GSTIN or state on the Supplier master first` : undefined} onClick={() => run(async () => { const { data } = await post(`${base}/purchase-order`, {}, { notify: "Purchase order raised" }); return data; })}><ShoppingCart size={15} aria-hidden="true" /> Raise the purchase order</button>}
+              : c.can.purchaseOrder && (
+                <div className="cmp-raise">
+                  <label className="cmp-raise__store">
+                    <span>Deliver into</span>
+                    <Select
+                      value={store}
+                      onChange={(e) => setStore(e.target.value)}
+                      aria-label="The store the goods are delivered into"
+                      placeholder="This plant's own store"
+                      options={storeList.map((w) => ({ value: w._id, label: `${w.name}${w.code ? ` (${w.code})` : ""}` }))}
+                    />
+                  </label>
+                  <button className="btn btn--primary" disabled={busy || Boolean(awardedNoState)} title={awardedNoState ? `Add ${awardedNoState.supplierName}'s GSTIN or state on the Supplier master first` : undefined} onClick={() => run(async () => { const { data } = await post(`${base}/purchase-order`, store ? { warehouse: store } : {}, { notify: "Purchase order raised" }); return data; })}><ShoppingCart size={15} aria-hidden="true" /> Raise the purchase order</button>
+                </div>
+              )}
           </>
         )}
         {c.status === "CANCELLED" && <div><b>Cancelled.</b> <span className="twr-small">{c.cancelReason}</span></div>}
