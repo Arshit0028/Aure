@@ -801,6 +801,26 @@ router.post(
   }),
 );
 
+/**
+ * Award by line (round 68): { lines: [{ lineId, quotationId, quantity? }], reason }.
+ * One purchase order per winning supplier, raised in one transaction.
+ */
+router.post(
+  "/rfqs/:id/award",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    created(
+      res,
+      await pw.awardRfqLines({
+        rfqId: req.params.id,
+        lines: req.body?.lines,
+        reason: req.body?.reason,
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
 router.get(
   "/quotations/:id",
   requirePermission("purchase.read"),

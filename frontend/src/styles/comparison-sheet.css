@@ -1,0 +1,17 @@
+/* RFQ comparison sheet — award by line (round 68). Theme tokens with fallbacks; light and dark follow index.css. */
+.qc-pick { margin: 0 6px 0 0; vertical-align: middle; accent-color: var(--accent, #6366f1); cursor: pointer; width: 14px; height: 14px; }
+.qc-awarded > td { background: color-mix(in srgb, var(--color-emer-600, #059669) 6%, transparent); }
+.qc-won { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--color-emer-600, #059669) 55%, transparent); border-radius: 4px; }
+.qc-chip { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: var(--color-emer-700, #047857); background: color-mix(in srgb, var(--color-emer-600, #059669) 12%, transparent); }
+.qc-chip a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.qc-plan { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.qc-order { border: 1px solid var(--line, #e5e7eb); border-radius: 12px; padding: 10px 12px; background: var(--surface, #fff); }
+.qc-order__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; padding-bottom: 6px; border-bottom: 1px dashed var(--line, #e5e7eb); }
+.qc-order__sum { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 650; }
+.qc-order__lines { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.qc-order__lines li { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; }
+.qc-order__lines li > span:first-child { flex: 1 1 10rem; min-width: 0; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .qc-chip { color: #6ee7b7; }
+}
+:root[data-theme="dark"] .qc-chip { color: #6ee7b7; }

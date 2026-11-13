@@ -151,6 +151,16 @@ export async function actOnRequest({ requestId, action, user, comment, isAdminOv
     request.closedAt = new Date();
   } else {
     if (!(await canActOnStep(step, user))) throw forbidden('You are not an approver for the current step');
+    /*
+     * Maker ≠ checker (round 68): the person who sent a document for approval does not
+     * approve it, whatever role they hold — a planner who submits and approves their own
+     * work order has an approval gate in name only. A policy may allow it explicitly
+     * (allowSelfApproval), and an administrator's override is recorded as such.
+     */
+    if (String(request.requestedBy) === String(user._id) && !user.permissionSet?.has('admin.approve')) {
+      const policy = await ApprovalPolicy.findById(request.policy).select('allowSelfApproval').lean();
+      if (!policy?.allowSelfApproval) throw Object.assign(forbidden('You sent this for approval — someone else must decide it.'), { code: 'SELF_APPROVAL' });
+    }
     step.actedBy = user._id;
     step.actedAt = new Date();
     step.comment = comment;

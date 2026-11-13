@@ -218,7 +218,8 @@ async function seed() {
       { order: 1, name: 'Purchase head', approverType: 'ROLE', role: roles.MANAGEMENT._id, slaHours: 12 },
       { order: 2, name: 'Accounts', approverType: 'ROLE', role: roles.ACCOUNTS._id, slaHours: 24 }
     ] },
-    { module: 'production', documentType: 'WorkOrder', name: 'Work order release', steps: [{ order: 1, name: 'Production planner', approverType: 'ROLE', role: roles.PRODUCTION_PLANNER._id, slaHours: 8 }] },
+    /* The planner raises the work order; the production manager (production.approve) releases it (round 68). */
+    { module: 'production', documentType: 'WorkOrder', name: 'Work order release', steps: [{ order: 1, name: 'Production manager', approverType: 'ROLE', role: roles.PRODUCTION_MANAGER._id, slaHours: 8 }] },
     /* BOMs and drawings are approved by management (admins can always act). */
     { module: 'production', documentType: 'Bom', name: 'BOM approval', steps: [{ order: 1, name: 'Management', approverType: 'ROLE', role: roles.MANAGEMENT._id, slaHours: 24 }] },
     { module: 'design', documentType: 'DesignRevision', name: 'Design revision — two stage', steps: [{ order: 1, name: 'Management', approverType: 'ROLE', role: roles.MANAGEMENT._id, slaHours: 24 }] },

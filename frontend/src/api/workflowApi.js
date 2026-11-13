@@ -142,6 +142,10 @@ export const selectQuotation = (quotationId, body) =>
 
 /* ----------------------------- Purchase order ---------------------------- */
 
+/** Award enquiry lines to their winning quotations — one PO per supplier (round 68). */
+export const awardRfqLines = (rfqId, body) =>
+  post(`/workflow/rfqs/${rfqId}/award`, body, { notify: "Purchase orders raised" });
+
 export const createPurchaseOrder = (requisitionId, body) =>
   post(`/workflow/requisitions/${requisitionId}/purchase-order`, body, {
     notify: "Purchase order raised",
