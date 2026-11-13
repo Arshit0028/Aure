@@ -5547,3 +5547,113 @@ All requested, except 5:
 2. **Missing prices:** the phase barriers and neutral links need a price.
 3. **Other layouts:** the importer reads this workbook's layout; one laid out differently is refused with a reason.
 4. **Not built:** an Excel export of a cost sheet (with formulas). The screen prints cleanly; say if you want the export.
+
+## 68. The whole order chain reviewed desk by desk, and an RFQ awarded line by line (requested)
+
+### What was asked
+1. **Update every module, check for any flaws, review the entire process from start to finish.**
+2. **Select items from an RFQ when raising a purchase order** — two line items to one supplier and another line item to a second supplier.
+
+---
+
+### 1. Award an enquiry line by line
+
+**Before.** An RFQ was awarded whole: one supplier won every line, or nothing happened. A sheet where supplier B is cheaper on the bar stock and supplier A on everything else had to be split by raising the purchase orders by hand, outside the comparison, with no record of why.
+
+**Now.** On the comparison sheet each line carries a radio button under every supplier that quoted it. The lowest quote per line is ticked when the sheet opens. Two buttons set a whole plan at once — *Lowest on every line*, or *All to <supplier>*. Underneath, the sheet shows the plan as the purchase orders it will raise: one card per supplier, its lines, and its value. One reason, one button, and the orders are raised together.
+
+| Rule | What happens |
+|---|---|
+| A line may be awarded once | A line already awarded shows its purchase order as a chip and has no radio buttons |
+| Only a live quotation can win a line | A cancelled or technically disqualified quotation, or one that did not price that line, is refused |
+| Quantity | The enquiry's quantity, capped at what is still open on the requisition line |
+| Reason | At least five characters, recorded on the enquiry and in the audit trail |
+| One order per supplier | Two lines to one supplier give one purchase order with two lines, each allocated back to its requisition line |
+| Repeat clicks | The award runs under a lock and an idempotency key, so a double click cannot raise the orders twice |
+| Status | The enquiry completes when every line is awarded; a part award leaves it open for the rest |
+
+**Guards added around it,** so an awarded enquiry cannot be quietly rewritten:
+
+| Action | Before | Now |
+|---|---|---|
+| Edit or cancel an enquiry that has awards | Allowed | Refused, naming the purchase orders |
+| Record another quotation after an award | Allowed | Refused |
+| Disqualify a quotation that won a line | Allowed | Refused |
+| Award the whole enquiry after line awards | Allowed, raising a second order for the same lines | Refused, pointing at the line awards |
+
+**A correction in the comparison itself.** "Cheapest single supplier" compared every quotation, including ones that had priced only some of the lines — so a supplier who quoted one line out of six was reported as the cheapest way to buy all six. It now only considers suppliers who priced every line.
+
+---
+
+### 2. The process, walked desk by desk
+
+One order was taken through the whole chain on a scratch database, each desk signing in as its own user, with the order's control tower read after every step and compared with the records themselves:
+
+Sales (enquiry → quotation → order → customer PO → commercial review → confirm) → Design (assignment, technical review, drawing, BOM, approval) → Costing (cost sheet, submit, management approval) → freeze and handover → Planning (work order, plan) → Store (material check) → Purchase (requisition → RFQ → two quotations → **award by line** → two purchase orders → approval) → Gate (gate entry) → Store (GRN) → Quality (incoming inspection) → Store (issue) → Production (operations booked, stage inspection) → Quality (final inspection, PDI report) → Store (finished goods) → Sales (dispatch release) → Dispatch (plan, pack, clearance, checklist, challan, gate out, POD) → Accounts (tax invoice, receipt) → Sales (close).
+
+**Fourteen flaws were found. All fourteen are fixed.**
+
+| # | Desk | What was wrong | What it cost | Now |
+|---|---|---|---|---|
+| 1 | Purchase | "Cheapest single supplier" included suppliers who had not priced every line | A wrong recommendation on a mixed sheet | Only suppliers who priced every line |
+| 2 | Every approval | The person who sent a document for approval could approve it | No maker-checker anywhere in the generic approval engine | Refused, unless the policy explicitly allows self-approval; an admin override still works and is recorded |
+| 3 | Production | The seeded "Work order release" policy asked a **production planner** to approve, a role with no approval right | No work order could be released except by an admin override | The step is the **production manager** |
+| 4 | Quality | A final inspection could be opened and passed on a work order with nothing built | The tracker read "final inspection passed" on an empty work order | Refused until something is produced |
+| 5 | Quality | A stage inspection could be passed on an operation with nothing booked | Same | Refused unless the operation has output (or it is a rework) |
+| 6 | Production | Posting a production entry demanded `production.create`, which operators do not have | An operator could not book their own output | Operators may book; `production.create` or `production.update` |
+| 7 | Production | Output booked against an operation number not on the routing was accepted | The quantity vanished — counted for nothing, shown nowhere | Refused, listing the operations on the routing |
+| 8 | Store | A quantity typed as shown on screen (7.17 against 7.168 outstanding) was refused as an over-issue | The store had to type hidden decimals | A difference below the displayed precision is taken as the outstanding quantity |
+| 9 | Design → Store | After the customer's drawing was approved, the work order stayed at "Engineering" | The store could not raise the requisition the tracker pointed it at | Approval settles the stage: ready for production once the BOM and drawing are complete |
+| 10 | Store ← Purchase | The shortage on a work order was never re-read when the goods arrived | The order sat at "material available? No" with the material on the shelf, until somebody reopened the material screen by hand | Posting the goods receipt re-reads the shortage on the work orders that were waiting for it |
+| 11 | Control tower | "Material available?" stayed the order's current step for as long as anything was short | The requisition, the purchase order and the receipt never showed as the step the order was on | The question is answered (No) and the buying steps below carry the work |
+| 12 | Control tower | Any active step anywhere could claim the order's place | "Update inventory and receivables" claimed it the moment a challan posted, and payment follow-up the moment an invoice posted — hiding the tax invoice and the delivery acknowledgement the order was actually waiting for | The order's place is the first step still open, in order |
+| 13 | Dispatch | A delivery acknowledged on the day it left was refused: "Delivery cannot be before the dispatch" | Every local run that leaves in the morning and is signed for in the afternoon | A date stands for its whole day; on the day it left it is stamped with the time it left |
+| 14 | Store → Production | A requirement with more than two decimals (28.672 L of epoxy) could never be issued in full, because a stock movement is recorded to two | The work order never read as issued, never went to the floor on its own, and the control tower sat on "issue material" with nothing left to issue | Issued in full is measured at the precision stock is kept in — the same rounding the material check already used |
+
+**Checked and correct — no change made**
+- Division and department permissions on every desk, including the deliberate refusals (Sales cannot reach Production, cannot open the costing sheet, cannot raise a material requirement).
+- Revision control: a drawing approval moves the sibling work orders of the same product to the new revision.
+- Duplicate prevention: repeat requisitions, repeat comparison imports, repeat supplier invoices, repeat documents (same file twice), double-clicked awards.
+- Gate control: the vehicle is held until the tax invoice exists; a transporter dispatch needs the LR number and date; the challan waits for the dispatch checklist.
+- Closing an order: refused while any shipment has no delivery acknowledgement.
+- Historical records: nothing was edited, no stock balance was corrected, no document was removed.
+
+---
+
+### 3. Changed behaviour you should know about
+
+These five change what the system allows. Everything else above is a refusal that was missing or a figure that was stale.
+
+1. **Maker is not checker.** Whoever sends a document for approval can no longer decide it. A policy can be marked `allowSelfApproval` where a desk of one needs it; none is marked today. An admin override is unchanged and still recorded as an override.
+2. **Work order release** is approved by the **production manager** (seed). Existing databases keep whatever the policy says now — change it on the policy screen if it still names the planner.
+3. **Operators may book production entries.** They always could post and update them; creating one was blocked by the permission list.
+4. **A work order settles its stage when the drawing is approved** instead of waiting for someone to open it.
+5. **The goods receipt re-reads the shortage** on the work orders waiting for that material. It books nothing, it only re-reads; it never touches a work order already on the floor, and a failure cannot undo the receipt.
+
+---
+
+### 4. Testing
+
+| Suite | Result |
+|---|---|
+| Backend unit tests (`node --test`) | **369 / 369** |
+| Order chain, desk by desk, on a clean seeded database | **77 / 77 checks, 0 findings** |
+| Award by line (API) | **39 / 39** |
+| Comparison sheet import | **60 / 60** |
+| Costing and Product Master (round 67) | **51 / 51** |
+| Sales ⇄ Design exchange (round 67) | **33 / 33** |
+| Purchase desk and requisitions (round 65) | **23 / 23** |
+| Goods receipt and rates | **13 / 13** |
+| Sales never reaches Production | **8 / 8** |
+| Comparison sheet in the browser (award by line) | **7 / 7**, no console errors |
+| Costing in the browser (round 67) | **13 / 13**, no console errors |
+| Frontend build | clean |
+
+The chain test now orders eight units, which is more sheet steel than a seeded plant holds, so the shortage → requisition → enquiry → award by line → purchase order → gate → goods receipt leg is walked on every run.
+
+**Data:** everything ran on a scratch database, created and deleted for this round. No stock, balance, document, price or master record in your database was edited.
+
+### Open points (your decision)
+1. **Self-approval.** If a desk genuinely has one person (a single buyer approving their own small orders, say), name the policy and it will be marked `allowSelfApproval`.
+2. **Work order release** on your live database still names whoever it named before; the seed change only affects a fresh install.
+3. **Part awards.** An enquiry can be left part-awarded on purpose (award two lines now, hold the third). Say if you would rather the system insisted on all lines at once.
