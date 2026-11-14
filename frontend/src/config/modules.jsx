@@ -58,6 +58,7 @@ import {
   Crown,
   LayoutGrid,
   FileCheck2,
+  PhoneCall,
 } from "lucide-react";
 
 /** A module also owns its department dashboards (/dashboards/:id), so the rail stays on it there. */
@@ -302,6 +303,14 @@ export const MODULES = [
             label: "Receipts & advances",
             icon: Landmark,
             perm: ["sales.read", "accounts.read"],
+          },
+          {
+            /* Who to ring about money, what they owe and what they promised (round 71). */
+            to: "/sales/payment-follow-ups",
+            label: "Payment follow-up",
+            icon: PhoneCall,
+            /* For people who work in Sales, and Accounts — not every desk that can read an order. */
+            perm: ["sales.update", "sales.create", "sales.approve", "accounts.read"],
           },
         ],
       },

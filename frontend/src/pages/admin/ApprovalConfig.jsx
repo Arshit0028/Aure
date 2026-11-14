@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Workflow, Pencil, Plus, Trash2, ShieldCheck, Inbox, FilePenLine, ArrowRight } from "lucide-react";
+import { Workflow, Pencil, Plus, Trash2, ShieldCheck, Inbox, FilePenLine, ArrowRight, CircleAlert } from "lucide-react";
 import { api, unwrap } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
@@ -27,7 +27,9 @@ const band = (r) => (r.maxAmount == null ? (r.minAmount > 0 ? `${inr(r.minAmount
 
 function StepChip({ s }) {
   const who = s.approverType === "USER" ? s.user?.name : s.approverType === "ROLE" ? s.role?.name : s.approverType === "DEPARTMENT_HEAD" ? `Head of ${s.department?.name || "?"}` : "Requester's manager";
-  return <span className={`ac-chip${s.approverType === "USER" ? " ac-chip--user" : ""}${s.user && s.user.active === false ? " ac-chip--off" : ""}`} title={`${TYPE_LABEL[s.approverType] || s.approverType} · decides within ${s.slaHours} h`}>{who || "—"}</span>;
+  /* A step nobody it names can decide is marked: a request sent to it would wait for an administrator. */
+  const tip = `${TYPE_LABEL[s.approverType] || s.approverType} · decides within ${s.slaHours} h${s.problem ? ` · ${s.problem}` : s.canDecide?.count ? ` · can decide: ${s.canDecide.names.join(", ")}${s.canDecide.count > s.canDecide.names.length ? ` and ${s.canDecide.count - s.canDecide.names.length} more` : ""}` : ""}`;
+  return <span className={`ac-chip${s.approverType === "USER" ? " ac-chip--user" : ""}${s.user && s.user.active === false ? " ac-chip--off" : ""}${s.problem ? " ac-chip--stuck" : ""}`} title={tip}>{s.problem && <CircleAlert size={12} aria-label="Nobody can decide this step" />}{who || "—"}</span>;
 }
 
 function Chain({ steps }) {
@@ -59,6 +61,14 @@ export default function ApprovalConfig() {
       {error && <div className="ac-error" role="alert">{error}</div>}
       {!cfg ? <p className="muted">Loading…</p> : (
         <div className="ac-groups">
+          {/* Steps nobody they name can decide: read from the people and roles as they are now. */}
+          {cfg.stuckSteps?.length > 0 && (
+            <div className="ac-stuck" role="alert">
+              <b><CircleAlert size={15} aria-hidden="true" /> {cfg.stuckSteps.length} approval step{cfg.stuckSteps.length === 1 ? "" : "s"} nobody can decide</b>
+              <p>A document sent to one of these waits until an administrator overrides it. Name an approver who can decide, or give the role the permission on Setup › Roles.</p>
+              <ul>{cfg.stuckSteps.map((x, i) => <li key={i}><b>{x.label}</b> — {x.rule}, step {x.step}{x.approver ? ` (${x.approver})` : ""}: {x.problem}</li>)}</ul>
+            </div>
+          )}
           <Panel title={<><Inbox size={15} /> Purchase requisitions</>}>
             <div className="pa-form">
               <p style={{ margin: 0 }}>{cfg.purchaseRequisition.text}</p>

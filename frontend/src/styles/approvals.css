@@ -96,3 +96,14 @@
   .pa-lines td:first-child::before { display: none; }
   .pa-lines .table-wrap, .table-wrap.pa-lines { overflow: visible; }
 }
+
+/* A step nobody it names can decide (round 71): marked on the chip, listed at the top. */
+.ac-chip--stuck { display: inline-flex; align-items: center; gap: 4px; background: var(--color-rose-50, #fff1f2); color: var(--color-rose-700, #9f1239); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-rose-700, #9f1239) 35%, transparent); }
+.ac-stuck { padding: 10px 14px; border-radius: 10px; font-size: 13px; background: var(--color-rose-50, #fff1f2); color: var(--color-rose-700, #9f1239); }
+.ac-stuck > b { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+.ac-stuck p { margin: 4px 0 6px; }
+.ac-stuck ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .ac-stuck, :root:not([data-theme="light"]) .ac-chip--stuck { background: color-mix(in srgb, #9f1239 28%, transparent); color: #fecdd3; }
+}
+:root[data-theme="dark"] .ac-stuck, :root[data-theme="dark"] .ac-chip--stuck { background: color-mix(in srgb, #9f1239 28%, transparent); color: #fecdd3; }

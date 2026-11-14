@@ -28,7 +28,7 @@ export async function assertPeriodOpen(date, session = null) {
 /** Creates and posts a balanced journal entry, updating account balances. */
 export async function postJournal({
   date = new Date(), type = 'JOURNAL', lines, narration,
-  referenceType, referenceId, referenceNumber, user, idempotencyKey, number
+  referenceType, referenceId, referenceNumber, user, idempotencyKey, number, id
 }, session = null) {
   if (idempotencyKey) {
     const existing = await JournalEntry.findOne({ idempotencyKey }).session(session);
@@ -53,6 +53,8 @@ export async function postJournal({
   }
 
   const je = {
+    /* A draft being posted keeps its identity, so its approval, audit trail and links still point at it. */
+    ...(id ? { _id: id } : {}),
     number: jvNumber,
     date, type, lines,
     totalDebit: debit, totalCredit: credit,

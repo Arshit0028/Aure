@@ -85,10 +85,64 @@ async function directory() {
       roles: (u.roles || []).map((r) => roleById.get(S(r))).filter(Boolean).map((r) => r.name || r.code),
       management: isManagement(perms),
       approves: [...new Set(DOCUMENT_TYPES.map((t) => t.module))].filter((m) => canApproveIn(perms, m)),
-      _perms: perms,
+      _perms: perms, _roleIds: (u.roles || []).map(S), _department: u.department ? S(u.department) : null,
     };
   });
   return { people, roles, departments, roleById, personById: new Map(people.map((p) => [S(p._id), p])) };
+}
+
+/* ------------------------------------------------------------------------ *
+ * Can anyone actually decide this step?
+ * ------------------------------------------------------------------------ */
+
+/**
+ * Where each document's approval is decided, apart from the Approvals inbox. The inbox takes
+ * `approvals.approve`; a document with a decision of its own also takes its desk's approve key.
+ * A vendor bill has no decision of its own — it is decided in the inbox only.
+ */
+export const DECISION_KEYS = {
+  PurchaseOrder: ['purchase.approve'],
+  VendorBill: [],
+  JournalEntry: ['accounts.approve'],
+  Expense: ['accounts.approve'],
+  WorkOrder: ['production.approve'],
+  Bom: ['production.approve'],
+  DesignRevision: ['design.approve'],
+  StoreRequisition: ['inventory.approve'],
+};
+
+/**
+ * Pure: the active people who can decide a step, and what is wrong when nobody can.
+ *
+ * A step is decided by someone it names (the person, a holder of the role, the head of the
+ * department) who can also reach the decision: the Approvals inbox, or the document's own. A
+ * rule can name a role whose holders can do neither — the request then waits for ever, and only
+ * an administrator's override clears it. Nothing is changed here; the screen only says so.
+ * Returns null for a document this check does not cover (the Sales rules run on their own engine).
+ */
+export function whoCanDecide(step, documentType, { people = [], departments = [] } = {}) {
+  const keys = DECISION_KEYS[documentType];
+  if (!keys || !step) return null;
+  const reach = (p) => p._perms.has('approvals.approve') || keys.some((k) => p._perms.has(k));
+  const dept = step.department ? departments.find((d) => S(d._id) === S(step.department)) : null;
+  const named = (p) => {
+    if (step.approverType === 'USER') return S(p._id) === S(step.user);
+    if (step.approverType === 'ROLE') return (p._roleIds || []).includes(S(step.role));
+    if (step.approverType === 'DEPARTMENT_HEAD') return dept?.head ? S(dept.head) === S(p._id) : Boolean(dept) && p._department === S(dept._id);
+    return false;
+  };
+  const active = people.filter((p) => p.active);
+  const holders = active.filter(named);
+  const can = holders.filter(reach);
+  const need = keys.length ? `${keys.join(' or ')}, or approvals.approve` : 'approvals.approve (this document is decided in the Approvals inbox)';
+  let problem = null;
+  if (!can.length) {
+    if (step.approverType === 'USER') problem = holders.length ? `${holders[0].name} cannot decide it: they do not hold ${need}.` : 'The person named is not an active user.';
+    else if (step.approverType === 'ROLE') problem = holders.length ? `Nobody in this role can decide it: the role does not carry ${need}.` : 'No active user holds this role.';
+    else if (step.approverType === 'DEPARTMENT_HEAD') problem = !dept ? 'The department no longer exists.' : holders.length ? `${dept.head ? 'The head of the department' : 'Nobody in the department'} cannot decide it: they do not hold ${need}.` : (dept.head ? 'The head of the department is not an active user.' : 'The department has no head and no active member.');
+    if (problem) problem += ' A request sent to this step waits until an administrator overrides it.';
+  }
+  return { count: can.length, names: can.slice(0, 3).map((p) => p.name), problem };
 }
 
 /* ------------------------------------------------------------------------ *
@@ -107,14 +161,19 @@ function stepView(st, dir) {
   };
 }
 
-function ruleView(p, dir) {
+function ruleView(p, dir, documentType = p.documentType) {
+  const live = p.enabled !== false && !p.autoApprove;
   return {
     _id: p._id, name: p.name || null, enabled: p.enabled !== false,
     minAmount: Number(p.minAmount || 0), maxAmount: p.maxAmount == null || Number(p.maxAmount) >= MAX ? null : Number(p.maxAmount),
     priority: p.priority || 0, autoApprove: Boolean(p.autoApprove),
     /* Narrower rules (one department / role / named requesters, or sales conditions) are kept as they are. */
     narrowed: Boolean(p.department || p.role || (p.appliesToUsers || []).length || (p.conditions && Object.keys(p.conditions).length) || (Array.isArray(p.conditions) && p.conditions.length)),
-    steps: [...(p.steps || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map((st) => stepView(st, dir)),
+    steps: [...(p.steps || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map((st) => {
+      const v = stepView(st, dir);
+      const who = live ? whoCanDecide(st, documentType, dir) : null;
+      return who ? { ...v, canDecide: { count: who.count, names: who.names }, problem: who.problem } : v;
+    }),
   };
 }
 
@@ -132,8 +191,14 @@ export async function getConfig() {
     ApprovalRequest.countDocuments({ entityType: 'MaterialRequest', status: 'PENDING' }),
     amendmentAuthorityConfig(dir),
   ]);
+  /* Every step, of every live rule, that nobody it names can decide — shown at the top of the screen. */
+  const stuck = types.flatMap((t) => t.rules.flatMap((r) => r.steps.filter((st) => st.problem).map((st) => ({
+    documentType: t.documentType, label: t.label, rule: r.name, step: st.order,
+    approver: st.user?.name || st.role?.name || (st.department ? `Head of ${st.department.name}` : null), problem: st.problem,
+  }))));
   return {
     documentTypes: types,
+    stuckSteps: stuck,
     purchaseRequisition: {
       mode: 'PURCHASE_DESK',
       text: 'Reviewed on the purchase desk — accepted, returned or rejected by the purchase team or the buyer it is assigned to. No approval chain applies.',
@@ -142,7 +207,7 @@ export async function getConfig() {
     },
     poAmendment: authority,
     otherRules: others.map((p) => ({ module: p.module, documentType: p.documentType, ...ruleView(p, dir) })),
-    people: dir.people.filter((p) => p.active).map(({ _perms, ...p }) => p), // eslint-disable-line no-unused-vars
+    people: dir.people.filter((p) => p.active).map(({ _perms, _roleIds, _department, ...p }) => p), // eslint-disable-line no-unused-vars
     roles: dir.roles.map((r) => ({ _id: r._id, code: r.code, name: r.name })),
     departments: dir.departments.map((d) => ({ _id: d._id, name: d.name, hasHead: Boolean(d.head) })),
   };
