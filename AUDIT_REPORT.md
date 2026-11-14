@@ -5769,3 +5769,118 @@ It began the day the second plant got its document profile, not from anything yo
 
 ### One thing to check on your side
 Setup › Access decides each person's plant. A buyer with a default plant can raise an order without naming a store, because their plant answers the question. A buyer assigned to every plant and no default must choose the store. If your buyers should not have to choose each time, give each one a default plant on that screen.
+
+## 71. The whole chain and the books verified; payment follow-up in Sales (requested)
+
+### What was asked
+1. **Review every module and the entire process from start to finish, without changing any process, business logic or flow** — verify that everything works without interruption and that accounts and finance are properly established.
+2. **Add a payment follow-up feature in the Sales module.**
+
+### How it was verified
+Everything ran on a scratch database, each desk signing in as its own user. Nothing in your database was read or touched.
+
+| Walk | What it covered |
+|---|---|
+| **Five orders, desk by desk** | Enquiry to closure: Sales, Design, Costing, Planning, Store, Purchase (award by line), Gate, GRN, incoming QC, issue, production, stage and final inspection, finished goods, dispatch, tax invoice, gate out, POD, receipt, close. One order paid and closed; one with a 30 % advance; three left unpaid on purpose. Customers both inside the plant's state (CGST + SGST) and outside it (IGST). |
+| **The money side** | Supplier invoice from the goods receipt → three-way match → approval → posting → payment in two parts. Customer receipts in part, a duplicate bank reference, a cheque recorded by Sales and posted by Finance, the same cheque bounced and reversed. A manual journal: refused out of balance, posted, reversed. |
+| **The books, audited from the records** | Forty checks, listed below. |
+
+**Result: the process runs end to end with no interruption, and the books are sound.** Five orders passed every check with no finding. One defect was found and fixed, and two things in the setup need your decision — neither was changed.
+
+### The books — 40 checks, all passed
+
+| Area | What was proved |
+|---|---|
+| **Every journal** | Each one balances, line by line and against its header. No line carries both a debit and a credit. No two journals share a number. Nothing is posted to a group account. |
+| **Ledger** | Trial balance: debits = credits. The balance each account shows equals what the ledger adds up to. Assets = liabilities + equity + profit. The trial balance, balance sheet and profit-and-loss reports agree with the ledger. |
+| **Documents** | Every posted invoice, receipt, vendor bill and supplier payment has exactly one journal, for its own total. No journal points at a document that is not there. No draft has reached the ledger. A cancelled receipt is fully reversed, with both entries kept. |
+| **Receivables** | Each invoice: outstanding = total − paid, and paid = the receipts applied to it. The control account = the open invoices. For each customer: ledger = documents = the balance on the customer master. |
+| **Payables** | Each bill: outstanding = total − paid, closed when settled. The control account = the open bills. For each supplier: ledger = documents = the balance on the supplier master. |
+| **GST and revenue** | Output GST on the books = GST on the invoices. Input GST = GST on the vendor bills. Inside the state CGST = SGST with no IGST; across states IGST only. Sales on the books = taxable value of the invoices. Purchases on the books = the bills before GST. |
+| **Stock** | The stock ledger's movements add up to the stock on hand, for every item and store. Nothing is on hand in a negative quantity, nothing reserved beyond what is there. |
+| **Orders** | Received on a purchase order = its goods receipts; never billed beyond received. No sales order invoiced beyond its value. No duplicate document number. |
+
+**Controls that held** (each was attacked and refused): the same supplier invoice twice · billing more than was received · posting a bill twice · the same bank reference paid twice · paying more than a bill owes · a bank payment with no reference · the same customer reference twice · Sales posting a receipt to the ledger · an unbalanced journal · reversing a journal twice · the vehicle leaving before the tax invoice · closing an order with no delivery acknowledgement.
+
+### What was found
+
+**1. A manual journal could never be posted — fixed.**
+Posting created the posted entry under the draft's own number while the draft still held it, so every manual journal was refused with *"number already exists"*. That stops bank charges, depreciation, opening balances and every period-end entry. The draft now steps aside inside the same transaction and the posted entry takes its number and its identity, so the approval and the audit trail still point at it. Nothing else about journals changed.
+
+**2. Three approval steps name a role that cannot decide them — not changed, now shown on screen.**
+On a fresh install these rules name the *Accountant* role, which holds no permission to decide an approval:
+
+| Document | Rule | Step |
+|---|---|---|
+| Vendor bill | Vendor bill check | 1 — Accounts |
+| Expense | Expense approval (₹5,000 and above) | 1 — Accounts |
+| Purchase order | Capex band (above ₹2,00,000) | 2 — Accounts |
+
+A document sent to one of them waits until an administrator overrides it. I did not change roles or rules — who approves is yours to decide. Instead, **Setup › Approval configuration now lists every step nobody can decide**, read from your people and roles as they are today, and marks it on its rule. Open that screen on your system: if it shows nothing, you are clear.
+
+**3. A draft can be posted without its approval — not changed, needs your decision.**
+A vendor bill, an expense or a journal that is still a draft posts when Accounts presses Post, whether or not a rule says it needs approval. The rule is applied only if someone presses Submit first. On the scratch database a ₹50,000 expense and a ₹1,50,000 journal both posted straight from draft, past rules set at ₹5,000 and ₹1,00,000. Closing this is a change to how posting behaves, so it is left for you (open point 2).
+
+**4. Material cost reaches the books only by journal — how it is built, not changed.**
+Stock value is kept in the stock ledger. The general ledger takes purchases into *Inventory (1300)* when the vendor bill posts, and has no automatic entry when material is issued or goods are dispatched. So the profit-and-loss shows sales with no cost of material until a period-end journal moves it (debit *Cost of materials consumed*, credit *Inventory*). That journal is exactly what finding 1 was blocking; it posts now.
+
+**5. With two plants, every page scrolled sideways on a phone — fixed.**
+The top bar shows the plant selector once there is more than one plant, and a selector is as wide as its longest plant name. On a phone that pushed the last button 20 px off the screen, so the whole app could be dragged sideways. It only appears with two plants, which is your setup. The selector now gives way to the space there is: no sideways scroll from 320 px to desktop, on every page measured.
+
+**6. An advance sits in receivables — works, worth knowing.**
+The seeded chart has no *Advances from customers (2600)*, so a customer's advance is held as a credit in *Trade receivables* until its invoice is raised, and settles it then. The books tie out either way. *Finance › Chart of accounts › Standard accounts* adds 2600 if you want advances shown as a liability.
+
+---
+
+### Payment follow-up in the Sales module
+
+**Before.** Following up a payment existed only under Finance (*Receivables follow-up*), one invoice at a time. The Sales menu had no way to see who owes what, and a call about three invoices had to be typed three times.
+
+**Now: Sales › Money › Payment follow-up.** The same invoices, the same follow-up log and the same rules as Finance's desk — arranged the way a salesperson chases, by customer.
+
+| On the screen | What it gives |
+|---|---|
+| **Tiles** | To chase today · Overdue · Promised this week · Promises missed · Outstanding. Each one is a filter. |
+| **To chase today** | The customers to ring now: a follow-up that has fallen due, a promise that was missed, an overdue invoice nobody has chased. A missed promise comes first, then the oldest money. |
+| **By customer** | What each owes, how much of it is overdue, the oldest invoice, the last contact, the promise, the next date. |
+| **By invoice** and **Promises** | The same data per invoice; and every promise with its date — missed ones first. |
+| **One customer on one page** | Phone and email to tap, payment terms and credit limit, every open invoice with its age, everything that was said before, money received and not yet applied. |
+| **Record a follow-up** | Tick the invoices the call covered. How (call, email, visit, meeting, WhatsApp, letter), what the customer said, who was spoken to, the date promised, when to chase again, notes. |
+
+**One call, several invoices.** The conversation is recorded once. A full promise is each ticked invoice in full. A part payment goes to the oldest invoice first: one it covers is promised in full, the one it runs out on is a part payment, and one it does not reach carries the note with nothing promised. The form shows this spread before saving. Every row is checked before the first is saved, so a conversation is recorded whole or not at all.
+
+**What it does not do.** It books no money and changes no invoice — receipts stay on *Receipts & advances*, and formal reminders (the numbered letters) stay with Accounts. Follow-ups written in Sales appear on Finance's desk and on the order's control tower, because it is one log.
+
+**Who sees what.** The screen is for people who work in Sales, and for Accounts — not every desk that can read an order. A salesperson sees the invoices of the sales orders they are allowed to see (*Setup › Record visibility*): set to "own", each sees only their own customers' money.
+
+---
+
+### What changed in behaviour
+1. **A manual journal now posts** (finding 1).
+2. **Sales › Payment follow-up** is new, with its menu entry.
+3. **Setup › Approval configuration** lists approval steps nobody can decide. It reads; it changes nothing.
+4. **The top bar fits a phone** when there are two or more plants (finding 5).
+
+No process, flow or rule was altered. The follow-up rules are Finance's own, moved into one function so a multi-invoice conversation can be checked before it is saved; their behaviour is identical.
+
+### Testing
+
+| Suite | Result |
+|---|---|
+| Five orders, desk by desk | **389 / 389 checks**, 0 findings |
+| The money side (bills, payments, receipts, journal) | **108 / 108** |
+| The books, audited | **40 / 40**, before and after the follow-ups |
+| Payment follow-up through the API | **57 / 57** |
+| Payment follow-up and the approval check in a browser, desk and phone width | **18 / 18**, no console errors |
+| Earlier rounds (comparisons, costing, exchange, award, requisitions, GRN, order chain, PO notes) | **326 / 326 across nine suites; browser checks 5 / 5 and 7 / 7** |
+| Two plants (round 70) | **15 / 15, and 5 / 5 in a browser** |
+| Backend unit tests | **382 / 382** (13 new) |
+| Frontend build | clean |
+
+**Data:** a scratch database, created and deleted for this round. No stock, balance, document, price or master record in your database was read or edited. Because I cannot see your live data, the check in finding 2 was built to run on it for you.
+
+### Open points (your decision)
+1. **Who approves vendor bills and expenses.** Either name an approver who can decide (Management does today), or give the Accountant role the permission to decide. Setup › Approval configuration shows where you stand.
+2. **Approval before posting.** Say the word and a document with an approval rule will refuse to post until it is approved. It should follow point 1, or bills would wait on a step nobody can clear.
+3. **Material cost in the books.** Automatic entries at issue and dispatch (perpetual inventory) is a change to accounting logic. Until then it is a period-end journal.
+4. **A daily nudge.** The desk shows who to ring today; it does not yet notify the salesperson each morning. Say if you want that.
