@@ -148,8 +148,12 @@ function dateIn(value, label, { minDay, maxDay }) {
   return d;
 }
 
-export async function recordFollowUp({ invoiceId, body = {}, actor }) {
-  const { inv, so } = await loadInvoice(invoiceId);
+/**
+ * What a follow-up on this invoice says, read and checked — nothing written. The rules are the
+ * ones recordFollowUp has always applied; they are here so a conversation that covers several
+ * invoices can be checked in full before the first row is saved.
+ */
+function readFollowUp(inv, body = {}) {
   if (!open(inv)) throw conflict(`${inv.number} has nothing outstanding${inv.status !== 'POSTED' ? ` (it is ${String(inv.status).toLowerCase()})` : ''} — there is nothing to follow up.`);
   const kind = String(body.kind || '').toUpperCase();
   const outcome = String(body.outcome || '').toUpperCase();
@@ -172,10 +176,23 @@ export async function recordFollowUp({ invoiceId, body = {}, actor }) {
   let next = dateIn(body.nextFollowUpOn, 'The next follow-up date', { minDay: today, maxDay: today + 366 });
   if (!next && promisedDate) next = istDate(dayNo(promisedDate) + 1);
   if (!next && ['NO_RESPONSE', 'DISPUTE', 'OTHER'].includes(outcome)) next = istDate(today + 3);
+  return { kind, outcome, remarks, promisedDate, promisedAmount, next };
+}
+
+/** The same checks as recordFollowUp, with nothing saved. */
+export async function checkFollowUp({ invoiceId, body = {} }) {
+  const { inv } = await loadInvoice(invoiceId);
+  return readFollowUp(inv, body);
+}
+
+export async function recordFollowUp({ invoiceId, body = {}, actor, conversation = null }) {
+  const { inv, so } = await loadInvoice(invoiceId);
+  const { kind, outcome, remarks, promisedDate, promisedAmount, next } = readFollowUp(inv, body);
   const row = await PaymentFollowUp.create({
     ...stamp(inv, so), kind, outcome, at: new Date(), by: actor?._id, byName: nameOf(actor),
     contactPerson: txt(body.contactPerson, 120) || inv.customer?.contactPerson || undefined, remarks,
     promisedDate: promisedDate || undefined, promisedAmount: promisedAmount ?? undefined, nextFollowUpOn: next || undefined,
+    ...(conversation ? { conversation: String(conversation).slice(0, 40) } : {}),
     createdBy: actor?._id,
   });
   await recordAudit({ action: 'UPDATE', module: 'accounts', entityType: 'SalesInvoice', entityId: inv._id, entityNumber: inv.number, actor,
@@ -329,4 +346,4 @@ export async function closeOrder({ soId, mode = 'CLOSE', reason, actor, can = ()
   });
 }
 
-export default { BUCKETS, ageingOf, reminderLetter, followUpQueue, invoiceFollowUps, recordFollowUp, sendReminder, closureView, closeOrder };
+export default { BUCKETS, ageingOf, reminderLetter, followUpQueue, invoiceFollowUps, recordFollowUp, checkFollowUp, sendReminder, closureView, closeOrder };

@@ -130,6 +130,7 @@ const ModuleDashboard = lazyPage(() => import("./pages/dashboards/ModuleDashboar
 const DrillPage = lazyPage(() => import("./pages/dashboards/DrillPage.jsx"));
 const ReworkDesk = lazyPage(() => import("./pages/o2c/ReworkDesk.jsx"));
 const Receivables = lazyPage(() => import("./pages/o2c/Receivables.jsx"));
+const PaymentFollowUps = lazyPage(() => import("./pages/sales/PaymentFollowUps.jsx"));
 const O2cPolicy = lazyPage(() => import("./pages/o2c/O2cPolicy.jsx"));
 const InspectionDetail = lazyPage(
   () => import("./pages/quality/InspectionDetail.jsx"),
@@ -721,6 +722,8 @@ function AppRoutes() {
               <Route path="accounts/wo-billing" element={<Navigate to="/accounts/sales-invoices" replace />} />
               <Route path="accounts/sales-invoices" element={<SalesInvoices />} />
               <Route path="accounts/receivables" element={<Receivables />} />
+              {/* Round 71: the same invoices and follow-up log, arranged for the salesperson who chases them. */}
+              <Route path="sales/payment-follow-ups" element={<PaymentFollowUps />} />
               <Route path="admin/o2c-policy" element={<O2cPolicy />} />
               <Route path="accounts/receipts" element={<ReceiptsRegister />} />
               <Route path="accounts/po-amendments" element={<PoAmendments />} />

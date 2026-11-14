@@ -177,15 +177,29 @@ router.post('/journals/:id/post', authenticate, requirePermission('accounts.post
     if (draft.status === 'PENDING_APPROVAL') throw conflict('This entry is still awaiting approval');
     assertBalanced(draft.lines);
 
+    /*
+     * The draft gives way to the posted entry — same number, same identity.
+     *
+     * This used to post first and drop the draft afterwards. The posted entry is created under the
+     * draft's own number, the number is unique, and the draft was still holding it: every manual
+     * journal was refused with "number already exists", so none could ever be posted — no bank
+     * charges, no depreciation, no period-end entry. The draft now steps aside first, inside the same
+     * transaction (a refused posting puts it back), and the posted entry takes its place under the
+     * same id, so the approval and the audit trail still point at it.
+     */
+    const keep = { approval: draft.approval, attachments: draft.attachments, createdBy: draft.createdBy };
+    const lines = draft.lines.map((l) => (typeof l.toObject === 'function' ? l.toObject() : l));
+    await JournalEntry.deleteOne({ _id: draft._id }, { session });
     const posted = await postJournal({
-      date: draft.date, type: draft.type, lines: draft.lines,
+      date: draft.date, type: draft.type, lines,
       narration: draft.narration, referenceType: draft.referenceType,
       referenceId: draft.referenceId, referenceNumber: draft.referenceNumber,
-      user: req.user, idempotencyKey: req.idempotencyKey, number: draft.number
+      user: req.user, idempotencyKey: req.idempotencyKey, number: draft.number, id: draft._id
     }, session);
-
-    // postJournal created the authoritative posted entry; drop the draft shell.
-    if (String(posted._id) !== String(draft._id)) await JournalEntry.deleteOne({ _id: draft._id }, { session });
+    if (keep.approval) posted.approval = keep.approval;
+    if (keep.attachments?.length) posted.attachments = keep.attachments;
+    if (keep.createdBy) posted.createdBy = keep.createdBy;
+    await posted.save({ session });
     return posted;
   });
   ok(res, out);

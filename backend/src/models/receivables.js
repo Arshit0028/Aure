@@ -33,6 +33,9 @@ export const PaymentFollowUp = model('PaymentFollowUp', makeSchema({
   promisedDate: Date,
   promisedAmount: Number,
   nextFollowUpOn: { type: Date, index: true },
+  /* One call often covers several invoices of a customer (Sales › Payment follow-up): the rows it
+     wrote share this key, so the history reads as one conversation. Absent on a single-invoice row. */
+  conversation: { type: String, index: true },
   /* As it stood at the time of the follow-up. */
   outstanding: Number,
   dueDate: Date,

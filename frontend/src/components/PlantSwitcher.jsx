@@ -76,14 +76,17 @@ export default function PlantSwitcher({ variant = "topbar" }) {
 
   return (
     <label
-      className={side ? "hr-plant hr-plant--pick" : "inline-flex h-9 items-center gap-1.5 rounded-lg border border-line-strong surface pl-3 pr-1 text-[12px] text-secondary"}
+      /* min-w-0 on the pill and on the select: a select is as wide as its longest option, so two
+         plants with full names pushed the top bar past a phone's width and every page scrolled
+         sideways. It now gives way to the space there is, and the name is cut, not the page. */
+      className={side ? "hr-plant hr-plant--pick" : "inline-flex h-9 min-w-0 items-center gap-1.5 rounded-lg border border-line-strong surface pl-3 pr-1 text-[12px] text-secondary"}
       title={current ? `Working in ${current.name} — only its records are shown` : "Showing every plant you are assigned"}
     >
       <Factory className="size-3.5" size={14} aria-hidden="true" />
       <span className="sr-only">Working plant</span>
       <select
         aria-label="Working plant"
-        className={side ? "input" : "h-8 cursor-pointer rounded-md bg-transparent pr-1 text-[12px] font-semibold text-primary outline-none"}
+        className={side ? "input" : "h-8 min-w-0 max-w-[15rem] cursor-pointer truncate rounded-md bg-transparent pr-1 text-[12px] font-semibold text-primary outline-none"}
         value={current ? String(current._id) : ""}
         onChange={(e) => pick(e.target.value)}
       >

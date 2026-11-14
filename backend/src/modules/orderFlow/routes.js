@@ -9,13 +9,14 @@ import { amendOrder } from '../../services/o2c/amend.js';
 import quality from '../../services/o2c/quality.js';
 import logistics from '../../services/o2c/logistics.js';
 import finance from '../../services/o2c/finance.js';
+import collections from '../../services/o2c/collections.js';
 import { tracker } from '../../services/o2c/tracker.js';
 import { controlTower } from '../../services/o2c/journey.js';
 import { designQueue, designStepOf, productionInbox } from '../../services/o2c/queues.js';
 import { SHOPFLOORS } from '../../services/shopfloors.js';
 import dw from '../../services/designWork.js';
 import { installOrderInquiry } from '../orderInquiry/routes.js';
-import { badRequest, notFound } from '../../utils/errors.js';
+import { badRequest, forbidden, notFound } from '../../utils/errors.js';
 
 /**
  * Each department's own work on a sales order — mounted under that department's path. The O2C
@@ -306,6 +307,49 @@ export const receivablesFlow = Router();
   r.post('/invoices/:iid/reminder', reminderDesk, json, run(async (req, res) => { res.status(201); send(res, await finance.sendReminder({ invoiceId: iid(req), body: req.body || {}, actor: req.user })); }));
 }
 
+/* ---------------------------------- Sales: payment follow-up ---------------------------------- */
+
+/**
+ * /api/sales/payment-follow-ups — the receivables desk's invoices and follow-up log, arranged for
+ * the salesperson who chases them (services/o2c/collections.js). Reading takes sales.read or
+ * accounts.read; recording a follow-up takes sales.update or accounts.update, as on the desk.
+ * Formal reminders stay on the Accounts route.
+ *   GET  /                              the desk: tiles, customers to chase, invoices, promises  (?search, ?mine=true)
+ *   GET  /customers/:cid                one customer: position, open invoices, history, money not applied
+ *   POST /customers/:cid/follow-ups     one conversation against the invoices it covered
+ *   GET  /invoices/:iid                 one invoice's follow-up history
+ *   POST /invoices/:iid/follow-ups      a follow-up on one invoice
+ */
+export const collectionsFlow = Router();
+{
+  const r = collectionsFlow;
+  const read = guard('sales.read', 'accounts.read', { label: 'Payment follow-up' });
+  const write = guard('sales.update', 'accounts.update', { label: 'Payment follow-up' });
+  const cid = (req) => { if (!mongoose.isValidObjectId(req.params.cid)) throw notFound('Customer not found.'); return req.params.cid; };
+  const iid = (req) => { if (!mongoose.isValidObjectId(req.params.iid)) throw notFound('Invoice not found.'); return req.params.iid; };
+  /*
+   * sales.read is held across desks on purpose — the store and the floor read the orders they
+   * work on. What customers owe, and what they said about paying, is not theirs to read: the desk
+   * is for people who work in Sales (they raise or change sales documents, or approve them) and
+   * for Accounts.
+   */
+  const desk = (req, res, next) => {
+    const p = req.user?.permissionSet;
+    if (['accounts.read', 'sales.create', 'sales.update', 'sales.approve'].some((k) => p?.has?.(k))) return next();
+    return next(forbidden('Payment follow-up is for Sales and Accounts.'));
+  };
+  r.use(authenticate);
+  r.use(desk);
+  r.get('/', read, run(async (req, res) => {
+    const out = await collections.salesCollections({ search: req.query.search, mine: req.query.mine, actor: req.user });
+    send(res, { customers: out.customers, rows: out.rows, promises: out.promises }, { summary: out.summary, buckets: out.buckets, totals: out.totals });
+  }));
+  r.get('/customers/:cid', read, run(async (req, res) => send(res, await collections.customerCollections({ customerId: cid(req), actor: req.user }))));
+  r.post('/customers/:cid/follow-ups', write, json, run(async (req, res) => { res.status(201); send(res, await collections.recordConversation({ customerId: cid(req), body: req.body || {}, actor: req.user })); }));
+  r.get('/invoices/:iid', read, run(async (req, res) => send(res, await finance.invoiceFollowUps(iid(req)))));
+  r.post('/invoices/:iid/follow-ups', write, json, run(async (req, res) => { res.status(201); send(res, await finance.recordFollowUp({ invoiceId: iid(req), body: req.body || {}, actor: req.user })); }));
+}
+
 /** Mount every department's order work at its own path (before the module routers). */
 export function installOrderFlow(app) {
   /* Order inquiries (pre-sales, with Design) and the design workbench — modules/orderInquiry. */
@@ -318,6 +362,8 @@ export function installOrderFlow(app) {
   app.use('/api/quality', qualityFlow);
   app.use('/api/dispatch', dispatchFlow);
   app.use('/api/accounts/receivables', receivablesFlow);
+  /* Before the Sales module's own router, which has no such path. */
+  app.use('/api/sales/payment-follow-ups', collectionsFlow);
 }
 
-export default { installOrderFlow, salesFlow, designFlow, productionFlow, productionFloor, qualityFlow, dispatchFlow, receivablesFlow, seeOf };
+export default { installOrderFlow, salesFlow, designFlow, productionFlow, productionFloor, qualityFlow, dispatchFlow, receivablesFlow, collectionsFlow, seeOf };
