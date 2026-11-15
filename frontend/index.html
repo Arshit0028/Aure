@@ -6,7 +6,12 @@
     <title>NEMR ERP</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+    <!-- Fonts must not hold up the first paint: the page is drawn in the system font and
+         swapped when they arrive. `display=swap` means no invisible text while waiting. -->
+    <link rel="stylesheet" media="print" onload="this.media='all'"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" />
+    <noscript><link rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" /></noscript>
     <script>
       /* Set the theme before first paint so dark-mode users don't get a white
          flash while React boots. */
@@ -22,14 +27,32 @@
         }
       })();
     </script>
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="./nemr.jpg"
-    />
+    <!-- The icon was the full 1254x1254 logo: 64 kB fetched on every load to draw a 16-pixel
+         square. These are the same mark at the sizes a browser actually asks for. -->
+    <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- The first thing on screen, drawn from the HTML itself before any script runs. React
+           replaces it when it mounts. Styles are inline on purpose: a stylesheet is another
+           round trip, and this has to paint on the first one. -->
+      <div id="boot" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#f6f7fb;font-family:system-ui,-apple-system,'Segoe UI',sans-serif">
+        <div style="text-align:center">
+          <div style="width:54px;height:54px;margin:0 auto 18px;border-radius:15px;background:linear-gradient(135deg,#5b4ae0,#8b7cff);display:flex;align-items:center;justify-content:center;color:#fff;font-size:19px;font-weight:700;letter-spacing:.04em">FE</div>
+          <div style="font-size:17px;font-weight:600;color:#1a1b2e">NEMR ERP</div>
+          <div style="margin-top:7px;font-size:13.5px;color:#6b6d85">Loading your workspace…</div>
+          <div style="margin:20px auto 0;width:168px;height:3px;border-radius:3px;background:#e4e5f0;overflow:hidden">
+            <div style="width:40%;height:100%;border-radius:3px;background:linear-gradient(90deg,#5b4ae0,#8b7cff);animation:bootbar 1.1s ease-in-out infinite"></div>
+          </div>
+        </div>
+      </div>
+      <style>
+        @keyframes bootbar{0%{transform:translateX(-100%)}100%{transform:translateX(320%)}}
+        :root[data-theme="dark"] #boot{background:#0f1021}
+        :root[data-theme="dark"] #boot div[style*="1a1b2e"]{color:#f0f0f7}
+      </style>
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

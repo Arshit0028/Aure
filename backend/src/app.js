@@ -202,12 +202,35 @@ export function createApp() {
      /api/files/local/…; same hardened, read-only static handler. Cloudinary files never come here. */
   app.use("/files/local", localFiles);
 
-  app.get("/health", async (req, res) =>
+  /*
+   * /health is the first place to look when the app feels slow, so it says the two things that
+   * decide that: how long a round trip to the database takes from this server, and whether
+   * responses are being compressed. Both are invisible otherwise, and both have been guessed at.
+   */
+  app.get("/health", async (req, res) => {
+    const db = await databaseRoundTrip();
+    const ms = Number(db?.pingMs ?? db?.roundTripMs ?? NaN);
     res.json({
       data: {
         status: "ok",
         uptime: Math.round(process.uptime()),
-        database: await databaseRoundTrip(),
+        database: db,
+        /* What a round trip to the database costs from here. Everything a screen does is some
+           number of these, so if this is high nothing else will feel quick. */
+        databaseLatency: Number.isFinite(ms)
+          ? {
+            roundTripMs: ms,
+            verdict: ms < 10 ? "same region — good"
+              : ms < 40 ? "near — acceptable"
+                : ms < 100 ? "far — every screen pays this several times over"
+                  : "very far — this is the main reason the app feels slow",
+          }
+          : null,
+        compression: {
+          enabled: String(process.env.COMPRESSION || "on").toLowerCase() !== "off",
+          setting: process.env.COMPRESSION || "(not set — defaults to on)",
+          note: "Responses are compressed when the browser asks for it. Confirm with: curl -s -D - -o /dev/null -H 'Accept-Encoding: gzip' <this-url>/api/health | grep -i content-encoding",
+        },
         integrations: {
           cloudinary: isCloudinaryConfigured()
             ? "configured"
@@ -225,8 +248,8 @@ export function createApp() {
       },
       meta: null,
       error: null,
-    }),
-  );
+    });
+  });
 
   /* ----------------------------------------------------------------------------
      Request hygiene for everything under /api
