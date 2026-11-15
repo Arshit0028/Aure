@@ -59,18 +59,21 @@ export default function PartyLedger() {
           {list.loading && !list.data ? <TableSkeleton rows={6} cols={2} />
             : !rows.length ? <EmptyState title="No balances" body={`No ${side === "customers" ? "customer" : "supplier"} has a balance on the ledger or on their master.`} />
               : (
-                <div className="table-wrap"><table className="grid-table o2c-table">
-                  <thead><tr><th>Party</th><th className="num">Ledger</th><th className="num">Master</th></tr></thead>
+                <div className="table-wrap">
+                  {/* Two columns, not three: this panel sits beside the account, so the master
+                      figure and any difference go under the name, not in columns of their own. */}
+                  <table className="grid-table o2c-table">
+                  <thead><tr><th>Party</th><th className="num">Balance</th></tr></thead>
                   <tbody>{rows.map((r) => (
                     <tr key={r._id} className={`o2c-row${String(partyId) === String(r._id) ? " is-on" : ""}`} tabIndex={0}
                       onClick={() => set("party", r._id)} onKeyDown={(e) => { if (e.key === "Enter") set("party", r._id); }}>
-                      <td data-label="Party"><b>{r.name}</b><div className="o2c-muted o2c-small">{r.code}{r.creditHold ? " · on credit hold" : ""}</div></td>
-                      <td data-label="Ledger" className="num">{fmtMoney(r.ledger)}</td>
-                      <td data-label="Master" className="num">{fmtMoney(r.master)}
-                        {Math.abs(r.difference) > 0.005 && <div className="pl-diff">off by {fmtMoney(r.difference)}</div>}</td>
+                      <td data-label="Party"><b>{r.name}</b>
+                        <div className="o2c-muted o2c-small">{r.code}{r.creditHold ? " · on credit hold" : ""}</div>
+                        {Math.abs(r.difference) > 0.005 && <div className="pl-diff">master {fmtMoney(r.master)} · off by {fmtMoney(r.difference)}</div>}</td>
+                      <td data-label="Balance" className="num">{fmtMoney(r.ledger)}</td>
                     </tr>
                   ))}</tbody>
-                  <tfoot><tr><th>Total</th><th className="num">{fmtMoney(list.data?.totals?.ledger || 0)}</th><th className="num">{fmtMoney(list.data?.totals?.master || 0)}</th></tr></tfoot>
+                  <tfoot><tr><th>Total</th><th className="num">{fmtMoney(list.data?.totals?.ledger || 0)}</th></tr></tfoot>
                 </table></div>
               )}
         </Panel>
