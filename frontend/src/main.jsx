@@ -17,7 +17,13 @@ window.addEventListener('vite:preloadError', () => {
   window.location.reload();
 });
 
-createRoot(document.getElementById('root')).render(
+/* The boot shell in index.html is what the browser paints first. Take it away the moment React
+   has something of its own to show, so the two are never on screen together. */
+const container = document.getElementById('root');
+const boot = document.getElementById('boot');
+if (boot) requestAnimationFrame(() => boot.remove());
+
+createRoot(container).render(
   <React.StrictMode>
     <App />
   </React.StrictMode>

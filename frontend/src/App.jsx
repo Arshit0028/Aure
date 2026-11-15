@@ -28,28 +28,28 @@ import "./lib/secureDownloads.js";
 
 import Login from "./pages/Login.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
-import Approvals from "./pages/Approvals.jsx";
-import ResourcePage from "./pages/ResourcePage.jsx";
-import PurchaseOrderDetail from "./pages/PurchaseOrderDetail.jsx";
-import GrnDetail from "./pages/GrnDetail.jsx";
-import WorkOrderDetail from "./pages/WorkOrderDetail.jsx";
-import BomDetail from "./pages/BomDetail.jsx";
-import DesignPackageDetail from "./pages/DesignPackageDetail.jsx";
+const Approvals = lazyPage(() => import("./pages/Approvals.jsx"));
+const ResourcePage = lazyPage(() => import("./pages/ResourcePage.jsx"));
+const PurchaseOrderDetail = lazyPage(() => import("./pages/PurchaseOrderDetail.jsx"));
+const GrnDetail = lazyPage(() => import("./pages/GrnDetail.jsx"));
+const WorkOrderDetail = lazyPage(() => import("./pages/WorkOrderDetail.jsx"));
+const BomDetail = lazyPage(() => import("./pages/BomDetail.jsx"));
+const DesignPackageDetail = lazyPage(() => import("./pages/DesignPackageDetail.jsx"));
 import {
   StockLedger,
   ReorderSuggestions,
   MrpPlanner,
 } from "./pages/StockScreens.jsx";
 import { Journals, FinancialReports } from "./pages/FinanceScreens.jsx";
-import Reports from "./pages/Reports.jsx";
-import Copilot from "./pages/Copilot.jsx";
+const Reports = lazyPage(() => import("./pages/Reports.jsx"));
+const Copilot = lazyPage(() => import("./pages/Copilot.jsx"));
 const MyProfile = lazyPage(() => import("./pages/MyProfile.jsx"));
-import Notifications from "./pages/Notifications.jsx";
-import PlantSetup from "./pages/PlantSetup.jsx";
-import StockOnHand from "./pages/store/StockOnHand.jsx";
-import StockMovementForm from "./pages/store/StockMovementForm.jsx";
-import AccessControl from "./pages/admin/AccessControl.jsx";
-import DesignPackages from "./pages/DesignPackages.jsx";
+const Notifications = lazyPage(() => import("./pages/Notifications.jsx"));
+const PlantSetup = lazyPage(() => import("./pages/PlantSetup.jsx"));
+const StockOnHand = lazyPage(() => import("./pages/store/StockOnHand.jsx"));
+const StockMovementForm = lazyPage(() => import("./pages/store/StockMovementForm.jsx"));
+const AccessControl = lazyPage(() => import("./pages/admin/AccessControl.jsx"));
+const DesignPackages = lazyPage(() => import("./pages/DesignPackages.jsx"));
 import NotFound from "./pages/NotFound.jsx";
 import MyDetailsPage, { FirstSignIn } from "./pages/MyDetails.jsx";
 import { cachedGet } from "./api/sessionCache.js";

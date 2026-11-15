@@ -24,5 +24,33 @@ export default defineConfig({
       },
     },
   },
-  build: { outDir: "dist", sourcemap: false },
+  build: {
+    outDir: "dist",
+    sourcemap: false,
+    /*
+     * Four vendor bundles instead of one.
+     *
+     * Everything used to land in a single file of about a megabyte: React, the router, the
+     * animation library, the icons, the live channel and the whole app, all of which had to
+     * arrive, parse and run before the first screen could draw. Two things were wrong with that.
+     * It is a lot of work on the main thread of a mid-range phone before anything appears, and
+     * because one file carries everything, changing one line of our own code changes its hash
+     * and every returning user downloads the megabyte again.
+     *
+     * Split this way, React and the rest keep their names and their caches across a deploy, so a
+     * release costs a returning user only the part that actually changed. The browser also
+     * fetches them in parallel.
+     */
+    chunkSizeWarningLimit: 700,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ["react", "react-dom", "react-router-dom"],
+          motion: ["framer-motion"],
+          icons: ["lucide-react"],
+          net: ["axios", "socket.io-client"],
+        },
+      },
+    },
+  },
 });
