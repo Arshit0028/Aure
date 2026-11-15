@@ -30,6 +30,15 @@ async function start() {
     .then((m) => m.ensureCatalogueViews(mongoose.connection.db, { warn: (msg) => logger.warn(msg) }))
     .then((done) => { if (done.length) logger.info({ views: done }, "master views ready"); })
     .catch((err) => logger.warn({ err }, "master views: check skipped"));
+  /* Indexes the screens' queries need (round 72). Built in the background: the server answers
+     while they build, so a first start on a large database is not held up. */
+  await import("./models/performanceIndexes.js")
+    .then((m) => m.ensurePerformanceIndexes())
+    .then((r) => {
+      if (r.made.length) logger.info({ count: r.made.length, alreadyCovered: r.have.length }, "performance indexes ready");
+      if (r.failed.length) logger.warn({ failed: r.failed.slice(0, 5) }, "some performance indexes were not created");
+    })
+    .catch((err) => logger.warn({ err }, "performance indexes: check skipped"));
   const txn = await supportsTransactions();
   if (!txn) {
     logger.warn(
