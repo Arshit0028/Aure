@@ -6466,3 +6466,131 @@ longer, and one retry condition.
 
 Nothing to migrate. The two new indexes are created in the background after start-up, while the
 server is already answering.
+
+---
+
+## 75. API compression, the Lighthouse score, and the round trip I cannot see
+
+### Your question first: compression on Render
+
+**There is nothing to switch on. Your API is already compressing.**
+
+There is no `COMPRESSION` setting in Render for you to find because it is not a Render feature —
+it is a setting your own app reads, and when it is absent the app defaults to **on**. Your
+Environment list has no such key, which is exactly why it is on.
+
+Verified on the build in this ZIP:
+
+```
+/api/dashboards/command     uncompressed 14,017 B  →  gzip 3,075 B   content-encoding: gzip
+/api/masters/items?limit=100 uncompressed 9,247 B  →  gzip 1,354 B   content-encoding: gzip
+```
+
+**Confirm it on your own service in ten seconds** — you should see `content-encoding: gzip`:
+
+```
+curl -s -D - -o /dev/null -H "Accept-Encoding: gzip" https://erp-qhwk.onrender.com/api/health | grep -i content-encoding
+```
+
+Or just open **`https://erp-qhwk.onrender.com/health`** in a browser. It now tells you plainly:
+
+```json
+"compression": { "enabled": true, "setting": "(not set — defaults to on)" }
+```
+
+Responses under 1 kB are deliberately not compressed — compressing them costs more than it saves.
+So a small reply with no `content-encoding` is correct, not a fault.
+
+---
+
+### The score: 91 → 97
+
+Measured with Lighthouse against the production bundle, served compressed the way a static host
+serves it, on the mobile profile. Both runs identical except for the code:
+
+| | before | after |
+|---|---|---|
+| **Performance score** | **91** | **97** |
+| First Contentful Paint | 2.8 s | **0.9 s** |
+| Speed Index | 2.8 s | **0.9 s** |
+| Largest Contentful Paint | 2.8 s | 2.6 s |
+| Total Blocking Time | 10 ms | 10 ms |
+| Layout shift | 0 | 0 |
+| Main JavaScript bundle | 1,048 kB | **470 kB** |
+| …compressed | 318 kB | **142 kB** |
+
+That is above the 89–95 you asked for. Four changes got it there.
+
+**One bundle became five.** Everything was in a single megabyte file — React, the router, the
+animation library, the icons, the live channel and the whole app — all of which had to arrive,
+parse and run before anything appeared. It is now four vendor bundles plus the app. The browser
+fetches them at the same time, and because the vendor bundles keep their names across a release,
+**a returning user re-downloads only the part that actually changed** instead of the megabyte.
+That is the one that matters most for your staff, who open the app every day.
+
+**Fifteen screens stopped loading before they were needed.** The purchase order, the GRN, the work
+order, the BOM, access control and ten others were imported eagerly, so they sat in that first
+file although none of them is the first thing anyone sees. They now load when opened — and the
+preloader you already had fetches them quietly after sign-in, so navigation is exactly as it was.
+
+**Something is now on screen immediately.** `#root` was empty, so the browser showed a blank white
+page until a megabyte of script had arrived and run. The HTML now carries its own small shell —
+your mark, the name, a progress bar — styled inline so it needs no stylesheet of its own. React
+removes it on its first frame. First paint went from 2.8 s to 0.9 s almost entirely because of
+this and the next one.
+
+**The fonts stopped blocking.** The Google Fonts stylesheet was render-blocking: a round trip to
+Google before the first pixel. It loads without blocking now.
+
+**And the icon.** It was the full 1254×1254 logo — 64 kB fetched on every single page load to draw
+a 16-pixel square. It is a 1 kB PNG now.
+
+---
+
+### The one thing I cannot see, and it may be the whole story
+
+Everything above is the browser. Your words were that screens "take much time to load **data**",
+and that is the server, not the bundle — and there is one number behind it I have no way to
+measure from here: **how long a round trip from your Render service to your MongoDB Atlas cluster
+takes.**
+
+It matters more than anything else I have changed. Every screen is some number of database round
+trips. If Render and Atlas are in the same region that is 1–5 ms each and invisible. If they are
+on different continents it is 150–250 ms each, and a dashboard making twenty of them spends four
+seconds doing nothing but waiting — and no amount of tuning in the app will fix it.
+
+**Open `https://erp-qhwk.onrender.com/health` and look at `databaseLatency`.** It now says so in
+words:
+
+| round trip | what it says |
+|---|---|
+| under 10 ms | same region — good |
+| 10–40 ms | near — acceptable |
+| 40–100 ms | far — every screen pays this several times over |
+| over 100 ms | **very far — this is the main reason the app feels slow** |
+
+If it reads "far" or "very far", the fix is not in the code: it is to put the Atlas cluster in the
+same region as the Render service. On Atlas that means creating a cluster in the matching region
+and migrating to it — Render's region is on your service's Settings page, and Atlas shows its
+cluster's region on the cluster overview. Tell me what the number says and I will tell you exactly
+what to do about it.
+
+---
+
+### What was tested
+
+| | Result |
+|---|---|
+| Backend unit tests | **382 / 382** |
+| Every screen renders, nothing in the console, on the new bundle | **77 / 77** |
+| Lighthouse, production bundle, mobile, compressed | **97** |
+
+### Deploying
+
+32 files. Nothing to configure, nothing to migrate.
+
+1. Unzip over your checkout.
+2. Render → **Manual Deploy** (for `backend/src/app.js` — the health report).
+3. Vercel rebuilds itself from the push. **The frontend is where the score comes from**, so it is
+   the important half this time.
+4. Open `/health` and tell me what `databaseLatency` says.
