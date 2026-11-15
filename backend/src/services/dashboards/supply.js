@@ -52,7 +52,9 @@ const purchase = {
   drills: { requisitions, rfqs, supplierQuotes, purchaseOrders, gateEntries, grns, incomingInspections, bills: vendorBills, payments: supplierPayments, approvals: purchaseApprovals },
   async build(ctx) {
     const prev = previous(ctx);
-    const kpis = await ctx.safe('kpis', async () => {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_kpis = ctx.safe('kpis', async () => {
       const [raised, raisedP, open, overdue, toOrder, received, otd, payable, exceptions] = await Promise.all([
         sumOf(ctx, purchaseOrders, { view: 'all' }, '$subTotal'), sumOf(prev, purchaseOrders, { view: 'all' }, '$subTotal'), sumOf(ctx, purchaseOrders, { view: 'open' }, '$subTotal'),
         countOf(ctx, purchaseOrders, { view: 'overdue' }), countOf(ctx, requisitions, { view: 'toOrder' }), sumOf(ctx, grns, { view: 'all' }, GRN_VALUE),
@@ -69,7 +71,7 @@ const purchase = {
         kpi('exceptions', 'Bill match exceptions', exceptions, { tone: exceptions ? 'warn' : 'good', sub: 'PO / GRN / bill mismatch', drill: drill('bills', { view: 'exceptions' }) }),
       ];
     });
-    const flow = await ctx.safe('flow', async () => {
+    const p_flow = ctx.safe('flow', async () => {
       const [pr, appr, rfqWait, quotes, compare, po, awaited, gate, qc, bill, pay] = await Promise.all([
         countOf(ctx, requisitions, { view: 'draft' }), countOf(ctx, requisitions, { view: 'pendingApproval' }), countOf(ctx, rfqs, { view: 'awaitingQuotes' }),
         countOf(ctx, supplierQuotes, { view: 'open' }), countOf(ctx, rfqs, { view: 'toCompare' }),
@@ -91,8 +93,11 @@ const purchase = {
         step('pay', 'Payment', pay.count, drill('bills', { view: 'outstanding' }), { value: pay.value }),
       ] };
     });
+    const [kpis, flow] = await Promise.all([p_kpis, p_flow]);
     const sup = ctx.filters.supplier ? { supplier: oidOf(ctx.filters.supplier) } : {};
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Ordered, received, billed and paid each month', format: 'money',
       series: [
         { key: 'ordered', label: 'POs raised', model: 'PurchaseOrder', match: { status: { $nin: ['CANCELLED', 'DRAFT'] }, ...sup }, date: 'date', value: '$subTotal', drill: drill('purchaseOrders', { view: 'all' }) },
@@ -101,8 +106,8 @@ const purchase = {
         { key: 'paid', label: 'Paid', model: 'SupplierPayment', match: { status: 'POSTED', ...sup }, date: 'date', value: '$amount', drill: drill('payments', { view: 'all' }) },
       ],
     }));
-    const planActual = await ctx.safe('planActual', () => expectedVsReceived(ctx));
-    const breakdowns = (await Promise.all([
+    const p_planActual = ctx.safe('planActual', () => expectedVsReceived(ctx));
+    const p_breakdowns = Promise.all([
       ctx.safe('vendor', async () => {
         const rows = await groupOf(ctx, purchaseOrders, { view: 'all' }, 'supplier', '$subTotal');
         const names = await named('Supplier', rows.map((r) => r.key).filter((k) => k !== 'NONE'));
@@ -113,24 +118,37 @@ const purchase = {
         return { key: 'status', title: 'POs raised by receipt status', format: 'money', kind: 'donut', items: rows.map((r) => ({ key: r.key, label: words(r.key === 'NONE' ? 'NOT_RECEIVED' : r.key), value: r.value, count: r.count, drill: drill('purchaseOrders', { view: 'all', receipt: r.key === 'NONE' ? 'NOT_RECEIVED' : r.key }) })) };
       }),
       ctx.safe('group', () => spendByGroup(ctx)),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('approvals', () => pendingApprovals(ctx, 'approvals', purchaseApprovals)),
       ctx.safe('late', () => sample(ctx, 'purchaseOrders', purchaseOrders, { view: 'overdue', title: 'Late purchase orders', columns: ['number', 'party', 'expected', 'late', 'value', 'receipt'], sort: { expectedDate: 1 }, empty: 'No PO is past its expected date.' })),
       ctx.safe('recent', () => sample(ctx, 'purchaseOrders', purchaseOrders, { view: 'all', title: 'Recent purchase orders', columns: ['number', 'party', 'date', 'value', 'status', 'receipt'], sort: { date: -1 } })),
       ctx.safe('urgent', () => sample(ctx, 'requisitions', requisitions, { view: 'overdue', title: 'Critical: requisitions past required-by, not ordered', kind: 'alerts', columns: ['number', 'wo', 'required', 'priority', 'procurement'], sort: { requiredBy: 1 }, empty: 'Every requisition due is on order.' })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
+    ]).then((xs) => xs.filter(Boolean));
+    const [trend, planActual, breakdowns, lists] = await Promise.all([p_trend, p_planActual, p_breakdowns, p_lists]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3, _c4, _c5, _c6, _c7] = await Promise.all([
+        countOf(ctx, purchaseOrders, { view: 'overdue' }),
+        countOf(ctx, requisitions, { view: 'overdue' }),
+        countOf(ctx, requisitions, { view: 'toOrder' }),
+        countOf(ctx, grns, { view: 'qcPending' }),
+        countOf(ctx, gateEntries, { view: 'open' }),
+        countOf(ctx, vendorBills, { view: 'exceptions' }),
+        countOf(ctx, vendorBills, { view: 'overdue' }),
+        countOf(ctx, rfqs, { view: 'toCompare' }),
+      ]);
+      return [
       notice('approvals waiting on you', { tone: 'warn', count: lists.find((l) => l.key === 'approvals')?.mine || 0, drill: drill('approvals', { view: 'mine' }) }),
-      notice('purchase orders past their expected date', { tone: 'alert', count: await countOf(ctx, purchaseOrders, { view: 'overdue' }), drill: drill('purchaseOrders', { view: 'overdue' }) }),
-      notice('requisitions past required-by and not ordered', { tone: 'alert', count: await countOf(ctx, requisitions, { view: 'overdue' }), drill: drill('requisitions', { view: 'overdue' }) }),
-      notice('approved requisitions to order', { tone: 'warn', count: await countOf(ctx, requisitions, { view: 'toOrder' }), drill: drill('requisitions', { view: 'toOrder' }) }),
-      notice('GRNs waiting for incoming inspection', { tone: 'warn', count: await countOf(ctx, grns, { view: 'qcPending' }), drill: drill('grns', { view: 'qcPending' }) }),
-      notice('material at the gate without a GRN', { tone: 'warn', count: await countOf(ctx, gateEntries, { view: 'open' }), drill: drill('gateEntries', { view: 'open' }) }),
-      notice('vendor bills with a match exception', { tone: 'warn', count: await countOf(ctx, vendorBills, { view: 'exceptions' }), drill: drill('bills', { view: 'exceptions' }) }),
-      notice('vendor bills overdue for payment', { tone: 'alert', count: await countOf(ctx, vendorBills, { view: 'overdue' }), drill: drill('bills', { view: 'overdue' }) }),
-      notice('RFQs with quotations to compare', { tone: 'info', count: await countOf(ctx, rfqs, { view: 'toCompare' }), drill: drill('rfqs', { view: 'toCompare' }) }),
-    ]);
+      notice('purchase orders past their expected date', { tone: 'alert', count: _c0, drill: drill('purchaseOrders', { view: 'overdue' }) }),
+      notice('requisitions past required-by and not ordered', { tone: 'alert', count: _c1, drill: drill('requisitions', { view: 'overdue' }) }),
+      notice('approved requisitions to order', { tone: 'warn', count: _c2, drill: drill('requisitions', { view: 'toOrder' }) }),
+      notice('GRNs waiting for incoming inspection', { tone: 'warn', count: _c3, drill: drill('grns', { view: 'qcPending' }) }),
+      notice('material at the gate without a GRN', { tone: 'warn', count: _c4, drill: drill('gateEntries', { view: 'open' }) }),
+      notice('vendor bills with a match exception', { tone: 'warn', count: _c5, drill: drill('bills', { view: 'exceptions' }) }),
+      notice('vendor bills overdue for payment', { tone: 'alert', count: _c6, drill: drill('bills', { view: 'overdue' }) }),
+      notice('RFQs with quotations to compare', { tone: 'info', count: _c7, drill: drill('rfqs', { view: 'toCompare' }) }),
+    ];
+    });
     return { kpis, flow, trend, planActual, breakdowns, lists, attention };
   },
 };
@@ -184,14 +202,16 @@ const vendors = {
       ];
     });
     const sup = ctx.filters.supplier ? { supplier: oidOf(ctx.filters.supplier) } : {};
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Ordered and paid each month', format: 'money',
       series: [
         { key: 'ordered', label: 'POs raised', model: 'PurchaseOrder', match: { status: { $nin: ['CANCELLED', 'DRAFT'] }, ...sup }, date: 'date', value: '$subTotal', drill: drill('purchaseOrders', { view: 'all' }) },
         { key: 'paid', label: 'Paid', model: 'SupplierPayment', match: { status: 'POSTED', ...sup }, date: 'date', value: '$amount', drill: drill('payments', { view: 'all' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('spend', async () => {
         const rows = await groupOf(ctx, purchaseOrders, { view: 'all' }, 'supplier', '$subTotal');
         const names = await named('Supplier', rows.map((r) => r.key).filter((k) => k !== 'NONE'));
@@ -205,19 +225,28 @@ const vendors = {
         return { key: 'otdByVendor', title: 'On-time receipts by vendor', hint: 'Share of GRNs in the period on or before the PO\'s expected date.', format: 'pct', kind: 'bars', items };
       }),
       ctx.safe('ageing', () => payableAgeing(ctx)),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('scorecard', () => sample(ctx, 'suppliers', suppliers, { view: 'active', title: 'Vendor scorecard', columns: ['name', 'pos', 'spend', 'otd', 'reject', 'late', 'payable'], limit: 8, empty: 'No vendor was ordered from in the period.' })),
       ctx.safe('late', () => sample(ctx, 'purchaseOrders', purchaseOrders, { view: 'overdue', title: 'Late purchase orders', columns: ['number', 'party', 'expected', 'late', 'value'], sort: { expectedDate: 1 }, empty: 'No PO is late.' })),
       ctx.safe('recent', () => sample(ctx, 'payments', supplierPayments, { view: 'all', title: 'Recent vendor payments', columns: ['number', 'party', 'date', 'mode', 'amount'], sort: { date: -1 } })),
       ctx.safe('returns', () => sample(ctx, 'incomingInspections', incomingInspections, { view: 'toReturn', title: 'Critical: rejected material to return', kind: 'alerts', columns: ['number', 'grn', 'party', 'rejected', 'at'], empty: 'No rejected material waiting to go back.' })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('purchase orders past their expected date', { tone: 'alert', count: await countOf(ctx, purchaseOrders, { view: 'overdue' }), drill: drill('purchaseOrders', { view: 'overdue' }) }),
-      notice('rejected lots to return to the vendor', { tone: 'warn', count: await countOf(ctx, incomingInspections, { view: 'toReturn' }), drill: drill('incomingInspections', { view: 'toReturn' }) }),
-      notice('vendor bills overdue for payment', { tone: 'alert', count: await countOf(ctx, vendorBills, { view: 'overdue' }), drill: drill('bills', { view: 'overdue' }) }),
-      notice('vendor bills due within 7 days', { tone: 'info', count: await countOf(ctx, vendorBills, { view: 'dueSoon' }), drill: drill('bills', { view: 'dueSoon' }) }),
-    ]);
+    ]).then((xs) => xs.filter(Boolean));
+    const p_attention = ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3] = await Promise.all([
+        countOf(ctx, purchaseOrders, { view: 'overdue' }),
+        countOf(ctx, incomingInspections, { view: 'toReturn' }),
+        countOf(ctx, vendorBills, { view: 'overdue' }),
+        countOf(ctx, vendorBills, { view: 'dueSoon' }),
+      ]);
+      return [
+      notice('purchase orders past their expected date', { tone: 'alert', count: _c0, drill: drill('purchaseOrders', { view: 'overdue' }) }),
+      notice('rejected lots to return to the vendor', { tone: 'warn', count: _c1, drill: drill('incomingInspections', { view: 'toReturn' }) }),
+      notice('vendor bills overdue for payment', { tone: 'alert', count: _c2, drill: drill('bills', { view: 'overdue' }) }),
+      notice('vendor bills due within 7 days', { tone: 'info', count: _c3, drill: drill('bills', { view: 'dueSoon' }) }),
+    ];
+    });
+    const [trend, breakdowns, lists, attention] = await Promise.all([p_trend, p_breakdowns, p_lists, p_attention]);
     return { kpis, trend, breakdowns, lists, attention };
   },
 };
@@ -229,7 +258,9 @@ const inventory = {
   perms: ['inventory.read'], filters: ['warehouse', 'material'],
   drills: { stock, stockLedger, storeRequisitions, gateEntries, grns, workOrders, requisitions },
   async build(ctx) {
-    const kpis = await ctx.safe('kpis', async () => {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_kpis = ctx.safe('kpis', async () => {
       const st = await stockByItem({ warehouse: ctx.filters.warehouse });
       const inStock = [...st.values()].filter((s) => s.qty > 0);
       const [low, out, idle, short, toIssue, qc, issued] = await Promise.all([
@@ -248,7 +279,7 @@ const inventory = {
         kpi('issued', 'Issued in the period', issued.value, { format: 'money', sub: `${issued.count} movements out`, drill: drill('stockLedger', { view: 'out' }) }),
       ];
     });
-    const flow = await ctx.safe('flow', async () => {
+    const p_flow = ctx.safe('flow', async () => {
       const [gate, qc, toIssue, short, shortWo] = await Promise.all([
         countOf(ctx, gateEntries, { view: 'open' }), countOf(ctx, grns, { view: 'qcPending' }), countOf(ctx, storeRequisitions, { view: 'toIssue' }),
         countOf(ctx, requisitions, { view: 'toOrder' }), countOf(ctx, workOrders, { view: 'shortage' }),
@@ -261,15 +292,18 @@ const inventory = {
         step('pr', 'Requisitions to order', short, drill('requisitions', { view: 'toOrder' })),
       ] };
     });
+    const [kpis, flow] = await Promise.all([p_kpis, p_flow]);
     const wh = ctx.filters.warehouse ? { warehouse: oidOf(ctx.filters.warehouse) } : {};
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Stock in and out each month (value)', format: 'money',
       series: [
         { key: 'in', label: 'Received', model: 'StockLedgerEntry', match: { direction: 'IN', movementType: { $ne: 'OPENING' }, ...wh }, date: 'postedAt', value: { $abs: { $ifNull: ['$value', 0] } }, drill: drill('stockLedger', { view: 'in' }) },
         { key: 'out', label: 'Issued', model: 'StockLedgerEntry', match: { direction: 'OUT', ...wh }, date: 'postedAt', value: { $abs: { $ifNull: ['$value', 0] } }, drill: drill('stockLedger', { view: 'out' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('group', async () => {
         const st = await stockByItem({ warehouse: ctx.filters.warehouse });
         const ids = [...st.entries()].filter(([, s]) => s.qty > 0).map(([k]) => k);
@@ -289,21 +323,32 @@ const inventory = {
         const rows = await groupOf(ctx, stockLedger, { view: 'all' }, 'movementType', { $abs: { $ifNull: ['$value', 0] } });
         return { key: 'movement', title: 'Movements in the period by type', format: 'money', kind: 'bars', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, count: r.count, drill: drill('stockLedger', { view: 'all', type: r.key }) })) };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('low', () => sample(ctx, 'stock', stock, { view: 'low', title: 'Low stock', columns: ['sku', 'name', 'qty', 'uom', 'reorder'], empty: 'Nothing at or below its reorder level.' })),
       ctx.safe('short', () => sample(ctx, 'stock', stock, { view: 'shortage', title: 'Delayed: items short on work orders', columns: ['sku', 'name', 'qty', 'uom', 'group'], empty: 'No work order is short of material.' })),
       ctx.safe('recent', () => sample(ctx, 'stockLedger', stockLedger, { view: 'all', title: 'Recent stock movements', columns: ['at', 'item', 'type', 'qty', 'value', 'ref'], sort: { postedAt: -1 } })),
       ctx.safe('out', () => sample(ctx, 'stock', stock, { view: 'out', title: 'Critical: out of stock', kind: 'alerts', columns: ['sku', 'name', 'reorder', 'last'], empty: 'Nothing stocked is out.' })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('items out of stock', { tone: 'alert', count: await countOf(ctx, stock, { view: 'out' }), drill: drill('stock', { view: 'out' }) }),
-      notice('items short on open work orders', { tone: 'alert', count: await countOf(ctx, stock, { view: 'shortage' }), drill: drill('stock', { view: 'shortage' }) }),
-      notice('items at or below reorder level', { tone: 'warn', count: await countOf(ctx, stock, { view: 'low' }), drill: drill('stock', { view: 'low' }) }),
-      notice('store requisitions waiting to be issued', { tone: 'warn', count: await countOf(ctx, storeRequisitions, { view: 'toIssue' }), drill: drill('storeRequisitions', { view: 'toIssue' }) }),
-      notice('material at the gate without a GRN', { tone: 'warn', count: await countOf(ctx, gateEntries, { view: 'open' }), drill: drill('gateEntries', { view: 'open' }) }),
-      notice('items with stock and no movement for 90 days', { tone: 'info', count: await countOf(ctx, stock, { view: 'nonMoving' }), drill: drill('stock', { view: 'nonMoving' }) }),
-    ]);
+    ]).then((xs) => xs.filter(Boolean));
+    const p_attention = ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3, _c4, _c5] = await Promise.all([
+        countOf(ctx, stock, { view: 'out' }),
+        countOf(ctx, stock, { view: 'shortage' }),
+        countOf(ctx, stock, { view: 'low' }),
+        countOf(ctx, storeRequisitions, { view: 'toIssue' }),
+        countOf(ctx, gateEntries, { view: 'open' }),
+        countOf(ctx, stock, { view: 'nonMoving' }),
+      ]);
+      return [
+      notice('items out of stock', { tone: 'alert', count: _c0, drill: drill('stock', { view: 'out' }) }),
+      notice('items short on open work orders', { tone: 'alert', count: _c1, drill: drill('stock', { view: 'shortage' }) }),
+      notice('items at or below reorder level', { tone: 'warn', count: _c2, drill: drill('stock', { view: 'low' }) }),
+      notice('store requisitions waiting to be issued', { tone: 'warn', count: _c3, drill: drill('storeRequisitions', { view: 'toIssue' }) }),
+      notice('material at the gate without a GRN', { tone: 'warn', count: _c4, drill: drill('gateEntries', { view: 'open' }) }),
+      notice('items with stock and no movement for 90 days', { tone: 'info', count: _c5, drill: drill('stock', { view: 'nonMoving' }) }),
+    ];
+    });
+    const [trend, breakdowns, lists, attention] = await Promise.all([p_trend, p_breakdowns, p_lists, p_attention]);
     return { kpis, flow, trend, breakdowns, lists, attention };
   },
 };

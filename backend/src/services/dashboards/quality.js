@@ -93,14 +93,24 @@ const quality = {
       ctx.safe('recent', () => sample(ctx, 'inspections', inspections, { view: 'all', title: 'Recent inspections', columns: ['number', 'stage', 'ref', 'date', 'accepted', 'rejected', 'verdict'], sort: { date: -1 } })),
       ctx.safe('critical', () => sample(ctx, 'ncrs', ncrs, { view: 'critical', title: 'Critical NCRs open', kind: 'alerts', columns: ['number', 'defect', 'source', 'qty', 'capa'], empty: 'No critical NCR is open.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('critical NCRs open', { tone: 'alert', count: await countOf(ctx, ncrs, { view: 'critical' }), drill: drill('ncrs', { view: 'critical' }) }),
-      notice('NCRs past their due date', { tone: 'alert', count: await countOf(ctx, ncrs, { view: 'overdue' }), drill: drill('ncrs', { view: 'overdue' }) }),
-      notice('open NCRs without CAPA', { tone: 'warn', count: await countOf(ctx, ncrs, { view: 'capaOpen' }), drill: drill('ncrs', { view: 'capaOpen' }) }),
-      notice('built work orders waiting for final testing', { tone: 'warn', count: await countOf(ctx, workOrders, { view: 'testing' }), drill: drill('workOrders', { view: 'testing' }) }),
-      notice('GRNs waiting for incoming inspection', { tone: 'warn', count: await countOf(ctx, grns, { view: 'qcPending' }), drill: drill('grns', { view: 'qcPending' }) }),
-      notice('rejected lots to return to the vendor', { tone: 'info', count: await countOf(ctx, incomingInspections, { view: 'toReturn' }), drill: drill('incomingInspections', { view: 'toReturn' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3, _c4, _c5] = await Promise.all([
+        countOf(ctx, ncrs, { view: 'critical' }),
+        countOf(ctx, ncrs, { view: 'overdue' }),
+        countOf(ctx, ncrs, { view: 'capaOpen' }),
+        countOf(ctx, workOrders, { view: 'testing' }),
+        countOf(ctx, grns, { view: 'qcPending' }),
+        countOf(ctx, incomingInspections, { view: 'toReturn' }),
+      ]);
+      return [
+      notice('critical NCRs open', { tone: 'alert', count: _c0, drill: drill('ncrs', { view: 'critical' }) }),
+      notice('NCRs past their due date', { tone: 'alert', count: _c1, drill: drill('ncrs', { view: 'overdue' }) }),
+      notice('open NCRs without CAPA', { tone: 'warn', count: _c2, drill: drill('ncrs', { view: 'capaOpen' }) }),
+      notice('built work orders waiting for final testing', { tone: 'warn', count: _c3, drill: drill('workOrders', { view: 'testing' }) }),
+      notice('GRNs waiting for incoming inspection', { tone: 'warn', count: _c4, drill: drill('grns', { view: 'qcPending' }) }),
+      notice('rejected lots to return to the vendor', { tone: 'info', count: _c5, drill: drill('incomingInspections', { view: 'toReturn' }) }),
+    ];
+    });
     return { kpis, flow, trend, breakdowns, lists, attention,
       notes: ['Customer complaints are not recorded in the ERP yet — there is no complaint register to count. CAPA is read from the corrective and preventive action on each NCR.'] };
   },
@@ -181,13 +191,22 @@ const dispatch = {
       ctx.safe('recent', () => sample(ctx, 'shipments', shipments, { view: 'all', title: 'Recent dispatches', columns: ['number', 'so', 'party', 'dispatched', 'vehicle', 'invoice', 'transit'], sort: { dispatchedAt: -1 } })),
       ctx.safe('delayed', () => sample(ctx, 'shipments', shipments, { view: 'transitDelayed', title: 'Critical: delayed in transit', kind: 'alerts', columns: ['number', 'so', 'party', 'dispatched', 'vehicle'], empty: 'No shipment is delayed in transit.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('planned shipments past their date', { tone: 'alert', count: await countOf(ctx, shipments, { view: 'late' }), drill: drill('shipments', { view: 'late' }) }),
-      notice('challans issued without a tax invoice', { tone: 'warn', count: await countOf(ctx, shipments, { step: 'INVOICE' }), drill: drill('shipments', { step: 'INVOICE' }) }),
-      notice('invoiced shipments waiting for gate-out', { tone: 'warn', count: await countOf(ctx, shipments, { step: 'GATE_OUT' }), drill: drill('shipments', { step: 'GATE_OUT' }) }),
-      notice('shipments delayed in transit', { tone: 'alert', count: await countOf(ctx, shipments, { view: 'transitDelayed' }), drill: drill('shipments', { view: 'transitDelayed' }) }),
-      notice('packed shipments waiting for clearance', { tone: 'info', count: await countOf(ctx, shipments, { step: 'CLEARANCE' }), drill: drill('shipments', { step: 'CLEARANCE' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3, _c4] = await Promise.all([
+        countOf(ctx, shipments, { view: 'late' }),
+        countOf(ctx, shipments, { step: 'INVOICE' }),
+        countOf(ctx, shipments, { step: 'GATE_OUT' }),
+        countOf(ctx, shipments, { view: 'transitDelayed' }),
+        countOf(ctx, shipments, { step: 'CLEARANCE' }),
+      ]);
+      return [
+      notice('planned shipments past their date', { tone: 'alert', count: _c0, drill: drill('shipments', { view: 'late' }) }),
+      notice('challans issued without a tax invoice', { tone: 'warn', count: _c1, drill: drill('shipments', { step: 'INVOICE' }) }),
+      notice('invoiced shipments waiting for gate-out', { tone: 'warn', count: _c2, drill: drill('shipments', { step: 'GATE_OUT' }) }),
+      notice('shipments delayed in transit', { tone: 'alert', count: _c3, drill: drill('shipments', { view: 'transitDelayed' }) }),
+      notice('packed shipments waiting for clearance', { tone: 'info', count: _c4, drill: drill('shipments', { step: 'CLEARANCE' }) }),
+    ];
+    });
     return { kpis, flow, planActual, trend, breakdowns, lists, attention };
   },
 };

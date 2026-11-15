@@ -110,13 +110,21 @@ const production = {
       ctx.safe('recent', () => sample(ctx, 'productionEntries', productionEntries, { view: 'all', title: 'Recent production bookings', columns: ['number', 'wo', 'date', 'op', 'ok', 'scrap', 'down'], sort: { date: -1 } })),
       ctx.safe('short', () => sample(ctx, 'workOrders', workOrders, { view: 'shortage', title: 'Critical: work orders short of material', kind: 'alerts', columns: ['number', 'product', 'so', 'required', 'stage'], sort: { requiredBy: 1 }, empty: 'No work order is short of material.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3] = await Promise.all([
+        countOf(ctx, workOrders, { view: 'delayed' }),
+        countOf(ctx, workOrders, { view: 'shortage' }),
+        countOf(ctx, workOrders, { view: 'testing' }),
+        countOf(ctx, workOrders, { view: 'ready' }),
+      ]);
+      return [
       notice('approvals waiting on you', { tone: 'warn', count: lists.find((l) => l.key === 'approvals')?.mine || 0, drill: drill('approvals', { view: 'mine' }) }),
-      notice('work orders past their planned finish', { tone: 'alert', count: await countOf(ctx, workOrders, { view: 'delayed' }), drill: drill('workOrders', { view: 'delayed' }) }),
-      notice('work orders short of material', { tone: 'alert', count: await countOf(ctx, workOrders, { view: 'shortage' }), drill: drill('workOrders', { view: 'shortage' }) }),
-      notice('built work orders waiting for final testing', { tone: 'warn', count: await countOf(ctx, workOrders, { view: 'testing' }), drill: drill('workOrders', { view: 'testing' }) }),
-      notice('QC-passed work orders to dispatch', { tone: 'info', count: await countOf(ctx, workOrders, { view: 'ready' }), drill: drill('workOrders', { view: 'ready' }) }),
-    ]);
+      notice('work orders past their planned finish', { tone: 'alert', count: _c0, drill: drill('workOrders', { view: 'delayed' }) }),
+      notice('work orders short of material', { tone: 'alert', count: _c1, drill: drill('workOrders', { view: 'shortage' }) }),
+      notice('built work orders waiting for final testing', { tone: 'warn', count: _c2, drill: drill('workOrders', { view: 'testing' }) }),
+      notice('QC-passed work orders to dispatch', { tone: 'info', count: _c3, drill: drill('workOrders', { view: 'ready' }) }),
+    ];
+    });
     return { kpis, flow, planActual, trend, breakdowns, lists, attention };
   },
 };
@@ -193,12 +201,20 @@ const ppc = {
       ctx.safe('soon', () => sample(ctx, 'workOrders', workOrders, { view: 'startSoon', title: 'Starting within 7 days', columns: ['number', 'product', 'qty', 'wc', 'plannedEnd'], sort: { plannedStart: 1 }, empty: 'Nothing planned to start this week.' })),
       ctx.safe('short', () => sample(ctx, 'workOrders', workOrders, { view: 'shortage', title: 'Critical: short of material', kind: 'alerts', columns: ['number', 'product', 'required', 'stage'], sort: { requiredBy: 1 }, empty: 'No work order is short of material.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('work orders whose planned start has passed', { tone: 'alert', count: await countOf(ctx, workOrders, { view: 'slipping' }), drill: drill('workOrders', { view: 'slipping' }) }),
-      notice('released work orders with no plan', { tone: 'warn', count: await countOf(ctx, workOrders, { view: 'unplanned' }), drill: drill('workOrders', { view: 'unplanned' }) }),
-      notice('work orders short of material', { tone: 'alert', count: await countOf(ctx, workOrders, { view: 'shortage' }), drill: drill('workOrders', { view: 'shortage' }) }),
-      notice('work orders due within 14 days, not yet built', { tone: 'warn', count: await countOf(ctx, workOrders, { view: 'dueSoon' }), drill: drill('workOrders', { view: 'dueSoon' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3] = await Promise.all([
+        countOf(ctx, workOrders, { view: 'slipping' }),
+        countOf(ctx, workOrders, { view: 'unplanned' }),
+        countOf(ctx, workOrders, { view: 'shortage' }),
+        countOf(ctx, workOrders, { view: 'dueSoon' }),
+      ]);
+      return [
+      notice('work orders whose planned start has passed', { tone: 'alert', count: _c0, drill: drill('workOrders', { view: 'slipping' }) }),
+      notice('released work orders with no plan', { tone: 'warn', count: _c1, drill: drill('workOrders', { view: 'unplanned' }) }),
+      notice('work orders short of material', { tone: 'alert', count: _c2, drill: drill('workOrders', { view: 'shortage' }) }),
+      notice('work orders due within 14 days, not yet built', { tone: 'warn', count: _c3, drill: drill('workOrders', { view: 'dueSoon' }) }),
+    ];
+    });
     return { kpis, flow, planActual, trend, breakdowns, lists, attention };
   },
 };
@@ -264,14 +280,23 @@ const engineering = {
       ctx.safe('recent', () => sample(ctx, 'boms', boms, { view: 'all', title: 'Recent BOMs', columns: ['code', 'version', 'product', 'so', 'status', 'created'] })),
       ctx.safe('overdue', () => sample(ctx, 'costingRequests', costingRequests, { view: 'overdue', title: 'Critical: costing requests past required-by', kind: 'alerts', columns: ['number', 'product', 'party', 'required', 'status'], empty: 'No costing request is overdue.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3, _c4] = await Promise.all([
+        countOf(ctx, workOrders, { view: 'bomPending' }),
+        countOf(ctx, workOrders, { view: 'designPending' }),
+        countOf(ctx, woBomChanges, { view: 'pending' }),
+        countOf(ctx, costingRequests, { view: 'overdue' }),
+        countOf(ctx, lifecycles, { view: 'stuck' }),
+      ]);
+      return [
       notice('approvals waiting on you', { tone: 'warn', count: lists.find((l) => l.key === 'approvals')?.mine || 0, drill: drill('approvals', { view: 'mine' }) }),
-      notice('work orders waiting for an approved BOM', { tone: 'warn', count: await countOf(ctx, workOrders, { view: 'bomPending' }), drill: drill('workOrders', { view: 'bomPending' }) }),
-      notice('work orders waiting for an approved design', { tone: 'warn', count: await countOf(ctx, workOrders, { view: 'designPending' }), drill: drill('workOrders', { view: 'designPending' }) }),
-      notice('BOM changes proposed on work orders', { tone: 'warn', count: await countOf(ctx, woBomChanges, { view: 'pending' }), drill: drill('woBomChanges', { view: 'pending' }) }),
-      notice('costing requests past their required-by date', { tone: 'alert', count: await countOf(ctx, costingRequests, { view: 'overdue' }), drill: drill('costingRequests', { view: 'overdue' }) }),
-      notice('orders at the same workflow step for over 7 days', { tone: 'info', count: await countOf(ctx, lifecycles, { view: 'stuck' }), drill: drill('lifecycles', { view: 'stuck' }) }),
-    ]);
+      notice('work orders waiting for an approved BOM', { tone: 'warn', count: _c0, drill: drill('workOrders', { view: 'bomPending' }) }),
+      notice('work orders waiting for an approved design', { tone: 'warn', count: _c1, drill: drill('workOrders', { view: 'designPending' }) }),
+      notice('BOM changes proposed on work orders', { tone: 'warn', count: _c2, drill: drill('woBomChanges', { view: 'pending' }) }),
+      notice('costing requests past their required-by date', { tone: 'alert', count: _c3, drill: drill('costingRequests', { view: 'overdue' }) }),
+      notice('orders at the same workflow step for over 7 days', { tone: 'info', count: _c4, drill: drill('lifecycles', { view: 'stuck' }) }),
+    ];
+    });
     return { kpis, flow, trend, breakdowns, lists, attention };
   },
 };

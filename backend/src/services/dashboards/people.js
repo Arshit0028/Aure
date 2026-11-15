@@ -185,12 +185,20 @@ const maintenance = {
       ctx.safe('recent', () => sample(ctx, 'mroIssues', mroIssues, { view: 'all', title: 'Recent maintenance issues from stores', columns: ['number', 'date', 'purpose', 'machine', 'value'], sort: { date: -1 }, empty: 'Nothing issued for maintenance in the period.' })),
       ctx.safe('lineDown', () => sample(ctx, 'tickets', tickets, { view: 'lineDown', title: 'Critical: line-down and high breakdowns', kind: 'alerts', columns: ['number', 'machine', 'symptom', 'reported'], empty: 'No line-down breakdown is open.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('machines down now', { tone: 'alert', count: await countOf(ctx, machines, { view: 'down' }), drill: drill('machines', { view: 'down' }) }),
-      notice('open line-down or high breakdowns', { tone: 'alert', count: await countOf(ctx, tickets, { view: 'lineDown' }), drill: drill('tickets', { view: 'lineDown' }) }),
-      notice('machines with preventive maintenance overdue', { tone: 'warn', count: await countOf(ctx, machines, { view: 'pmOverdue' }), drill: drill('machines', { view: 'pmOverdue' }) }),
-      notice('machines with no maintenance date planned', { tone: 'info', count: await countOf(ctx, machines, { view: 'noPlan' }), drill: drill('machines', { view: 'noPlan' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3] = await Promise.all([
+        countOf(ctx, machines, { view: 'down' }),
+        countOf(ctx, tickets, { view: 'lineDown' }),
+        countOf(ctx, machines, { view: 'pmOverdue' }),
+        countOf(ctx, machines, { view: 'noPlan' }),
+      ]);
+      return [
+      notice('machines down now', { tone: 'alert', count: _c0, drill: drill('machines', { view: 'down' }) }),
+      notice('open line-down or high breakdowns', { tone: 'alert', count: _c1, drill: drill('tickets', { view: 'lineDown' }) }),
+      notice('machines with preventive maintenance overdue', { tone: 'warn', count: _c2, drill: drill('machines', { view: 'pmOverdue' }) }),
+      notice('machines with no maintenance date planned', { tone: 'info', count: _c3, drill: drill('machines', { view: 'noPlan' }) }),
+    ];
+    });
     return { kpis, flow, planActual, trend, breakdowns, lists, attention };
   },
 };
@@ -260,11 +268,18 @@ const assets = {
       ctx.safe('recent', () => sample(ctx, 'gatePasses', gatePasses, { view: 'all', title: 'Recent gate passes', columns: ['number', 'type', 'reason', 'party', 'date', 'ret'], sort: { date: -1 } })),
       ctx.safe('down', () => sample(ctx, 'machines', machines, { view: 'down', title: 'Critical: machines down', kind: 'alerts', columns: ['code', 'name', 'status', 'open'], empty: 'No machine is down.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('returnable material overdue', { tone: 'alert', count: await countOf(ctx, gatePasses, { view: 'overdue' }), drill: drill('gatePasses', { view: 'overdue' }) }),
-      notice('machines with no maintenance plan', { tone: 'warn', count: await countOf(ctx, machines, { view: 'noPlan' }), drill: drill('machines', { view: 'noPlan' }) }),
-      notice('machines down now', { tone: 'alert', count: await countOf(ctx, machines, { view: 'down' }), drill: drill('machines', { view: 'down' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2] = await Promise.all([
+        countOf(ctx, gatePasses, { view: 'overdue' }),
+        countOf(ctx, machines, { view: 'noPlan' }),
+        countOf(ctx, machines, { view: 'down' }),
+      ]);
+      return [
+      notice('returnable material overdue', { tone: 'alert', count: _c0, drill: drill('gatePasses', { view: 'overdue' }) }),
+      notice('machines with no maintenance plan', { tone: 'warn', count: _c1, drill: drill('machines', { view: 'noPlan' }) }),
+      notice('machines down now', { tone: 'alert', count: _c2, drill: drill('machines', { view: 'down' }) }),
+    ];
+    });
     return { kpis, flow, trend, breakdowns, lists, attention,
       notes: ['There is no fixed-asset register (asset tags, locations, depreciation schedules) in the ERP yet. Book values are read from the fixed-asset ledger accounts and machines from the machine master.'] };
   },
@@ -289,7 +304,9 @@ const reports = {
   drills: { audit, logins, people },
   async build(ctx) {
     const P = ctx.period;
-    const kpis = await ctx.safe('kpis', async () => {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_kpis = ctx.safe('kpis', async () => {
       const [exports, activity, denied, overrides, actors, signins, failed] = await Promise.all([
         countOf(ctx, audit, { view: 'exports' }), countOf(ctx, audit, { view: 'all' }), countOf(ctx, audit, { view: 'denied' }), countOf(ctx, audit, { view: 'overrides' }),
         agg('AuditEvent', [{ $match: { createdAt: { $gte: P.from, $lt: P.to }, action: { $nin: ['LOGIN', 'LOGOUT'] }, actor: { $ne: null } } }, { $group: { _id: '$actor' } }, { $count: 'n' }]),
@@ -304,7 +321,7 @@ const reports = {
         signins == null ? null : kpi('signins', 'Sign-ins', signins, { sub: `${failed} failed`, tone: failed ? 'warn' : null, drill: drill('logins', { view: 'all' }) }),
       ];
     });
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Activity each month', format: 'count',
       series: [
         { key: 'created', label: 'Created', model: 'AuditEvent', match: { action: 'CREATE' }, date: 'createdAt', drill: drill('audit', { view: 'all', action: 'CREATE' }) },
@@ -312,7 +329,7 @@ const reports = {
         { key: 'posted', label: 'Posted', model: 'AuditEvent', match: { action: 'POST' }, date: 'createdAt', drill: drill('audit', { view: 'all', action: 'POST' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('module', async () => {
         const rows = await groupOf(ctx, audit, { view: 'all' }, 'module');
         return { key: 'module', title: 'Activity by module', format: 'count', kind: 'bars', items: fold(rows.map((r) => ({ key: r.key, label: words(r.key) || 'Other', value: r.value, drill: r.key !== 'NONE' ? drill('audit', { view: 'all', module: r.key }) : null })), 8) };
@@ -325,27 +342,38 @@ const reports = {
         const rows = await agg('AuditEvent', [{ $match: { createdAt: { $gte: P.from, $lt: P.to }, action: { $nin: ['LOGIN', 'LOGOUT'] } } }, { $group: { _id: '$actorName', n: { $sum: 1 } } }, { $sort: { n: -1 } }, { $limit: 20 }]);
         return { key: 'people', title: 'Most active people', format: 'count', kind: 'bars', items: fold(rows.map((r) => ({ key: String(r._id || 'NONE'), label: r._id || 'System', value: r.n })), 8) };
       }),
-    ])).filter(Boolean);
+    ]).then((xs) => xs.filter(Boolean));
+    const [kpis, trend, breakdowns] = await Promise.all([p_kpis, p_trend, p_breakdowns]);
     const catalogue = list('catalogue', 'Reports you can open', {
       columns: [{ key: 'name', label: 'Report', format: 'text' }],
       rows: REPORTS.filter((r) => ctx.has(r.perm)).map((r) => ({ name: r.name, _link: r.to })), empty: 'No report is part of your role.' });
-    const fresh = await ctx.safe('fresh', async () => {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_fresh = ctx.safe('fresh', async () => {
       const rows = await Promise.all(FRESH.map(async ([label, model]) => {
         const [last] = await find(model, {}, { select: 'updatedAt', sort: { updatedAt: -1 }, limit: 1 });
         return { name: label, last: last?.updatedAt || null, records: await count(model, {}), _link: null };
       }));
       return list('fresh', 'Data freshness', { columns: [{ key: 'name', label: 'Records', format: 'text' }, { key: 'records', label: 'Count', format: 'count' }, { key: 'last', label: 'Last changed', format: 'datetime' }], rows, hint: 'When each kind of record last changed, in the plants you can see.' });
     });
+    const p_attention = ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2] = await Promise.all([
+        countOf(ctx, audit, { view: 'denied' }),
+        countOf(ctx, audit, { view: 'overrides' }),
+        countOf(ctx, logins, { view: 'failed' }),
+      ]);
+      return [
+      notice('requests refused in the period', { tone: 'info', count: _c0, drill: drill('audit', { view: 'denied' }) }),
+      notice('controls overridden in the period', { tone: 'warn', count: _c1, drill: drill('audit', { view: 'overrides' }) }),
+      ctx.has('admin.read') ? notice('failed sign-ins in the period', { tone: 'warn', count: _c2, drill: drill('logins', { view: 'failed' }) }) : null,
+      ].filter(Boolean);
+    });
+    const [fresh, attention] = await Promise.all([p_fresh, p_attention]);
     const lists = (await Promise.all([
       Promise.resolve(catalogue), Promise.resolve(fresh),
       ctx.safe('exports', () => sample(ctx, 'audit', audit, { view: 'exports', title: 'Recent exports', columns: ['at', 'who', 'doc', 'message'], empty: 'Nothing exported in the period.' })),
       ctx.safe('denied', () => sample(ctx, 'audit', audit, { view: 'denied', title: 'Refused requests', kind: 'alerts', columns: ['at', 'who', 'module', 'message'], empty: 'Nothing refused in the period.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('requests refused in the period', { tone: 'info', count: await countOf(ctx, audit, { view: 'denied' }), drill: drill('audit', { view: 'denied' }) }),
-      notice('controls overridden in the period', { tone: 'warn', count: await countOf(ctx, audit, { view: 'overrides' }), drill: drill('audit', { view: 'overrides' }) }),
-      ctx.has('admin.read') ? notice('failed sign-ins in the period', { tone: 'warn', count: await countOf(ctx, logins, { view: 'failed' }), drill: drill('logins', { view: 'failed' }) }) : null,
-    ].filter(Boolean));
     return { kpis, trend, breakdowns, lists, attention };
   },
 };

@@ -100,7 +100,9 @@ const command = {
       })));
     });
 
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Orders, revenue and collections each month', format: 'money',
       series: [
         { key: 'booked', label: 'Orders booked', model: 'SalesOrder', match: { deletedAt: null, status: { $ne: 'CANCELLED' } }, date: 'confirmedAt', value: SO_VALUE, drill: drill('orders', { view: 'booked' }) },
@@ -108,15 +110,16 @@ const command = {
         { key: 'collected', label: 'Collections', model: 'CustomerReceipt', match: { status: 'POSTED' }, date: 'date', value: '$amount', drill: drill('receipts', { view: 'all' }) },
       ],
     }));
-    const planActual = await ctx.safe('planActual', () => plannedVsBuilt(ctx));
-    const breakdowns = (await Promise.all([
+    const p_planActual = ctx.safe('planActual', () => plannedVsBuilt(ctx));
+    const p_breakdowns = Promise.all([
       ctx.safe('book', () => bookByCategory(ctx)),
       ctx.safe('ageing', () => ageing(ctx)),
       ctx.safe('approvals', async () => {
         const rows = await agg('ApprovalRequest', [{ $match: { status: 'PENDING' } }, { $group: { _id: '$entityType', n: { $sum: 1 } } }, { $sort: { n: -1 } }]);
         return { key: 'approvals', title: 'Approvals waiting by document', format: 'count', kind: 'bars', items: rows.map((r) => ({ key: r._id, label: words(String(r._id).replace(/([a-z])([A-Z])/g, '$1_$2')), value: r.n, drill: drill('approvals', { view: 'all', types: r._id }) })) };
       }),
-    ])).filter(Boolean);
+    ]).then((xs) => xs.filter(Boolean));
+    const [trend, planActual, breakdowns] = await Promise.all([p_trend, p_planActual, p_breakdowns]);
 
     const lists = (await Promise.all([
       ctx.safe('approvals', async () => {
@@ -128,16 +131,28 @@ const command = {
       ctx.safe('alerts', () => criticalAlerts(ctx)),
     ])).filter(Boolean);
 
-    const attention = await ctx.safe('attention', async () => [
-      notice('approvals waiting on you', { tone: 'warn', count: await countOf(ctx, approvals, { view: 'mine' }).catch(() => 0), drill: drill('approvals', { view: 'mine' }) }),
-      notice('orders past their committed delivery date', { tone: 'alert', count: await countOf(ctx, orders, { view: 'delayed' }), drill: drill('orders', { view: 'delayed' }) }),
-      notice('work orders short of material', { tone: 'alert', count: await countOf(ctx, workOrders, { view: 'shortage' }), drill: drill('workOrders', { view: 'shortage' }) }),
-      notice('purchase orders past their expected date', { tone: 'warn', count: await countOf(ctx, purchaseOrders, { view: 'overdue' }), drill: drill('purchaseOrders', { view: 'overdue' }) }),
-      notice('invoices overdue for payment', { tone: 'alert', count: await countOf(ctx, invoices, { view: 'overdue' }), drill: drill('invoices', { view: 'overdue' }) }),
-      notice('open NCRs', { tone: 'warn', count: await countOf(ctx, ncrs, { view: 'open' }), drill: drill('ncrs', { view: 'open' }) }),
-      notice('machines down', { tone: 'alert', count: await countOf(ctx, machines, { view: 'down' }), drill: drill('machines', { view: 'down' }) }),
-      notice('dispatched orders not fully invoiced', { tone: 'warn', count: await countOf(ctx, orders, { view: 'toInvoice' }), drill: drill('orders', { view: 'toInvoice' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3, _c4, _c5, _c6, _c7] = await Promise.all([
+        countOf(ctx, approvals, { view: 'mine' }).catch(() => 0),
+        countOf(ctx, orders, { view: 'delayed' }),
+        countOf(ctx, workOrders, { view: 'shortage' }),
+        countOf(ctx, purchaseOrders, { view: 'overdue' }),
+        countOf(ctx, invoices, { view: 'overdue' }),
+        countOf(ctx, ncrs, { view: 'open' }),
+        countOf(ctx, machines, { view: 'down' }),
+        countOf(ctx, orders, { view: 'toInvoice' }),
+      ]);
+      return [
+      notice('approvals waiting on you', { tone: 'warn', count: _c0, drill: drill('approvals', { view: 'mine' }) }),
+      notice('orders past their committed delivery date', { tone: 'alert', count: _c1, drill: drill('orders', { view: 'delayed' }) }),
+      notice('work orders short of material', { tone: 'alert', count: _c2, drill: drill('workOrders', { view: 'shortage' }) }),
+      notice('purchase orders past their expected date', { tone: 'warn', count: _c3, drill: drill('purchaseOrders', { view: 'overdue' }) }),
+      notice('invoices overdue for payment', { tone: 'alert', count: _c4, drill: drill('invoices', { view: 'overdue' }) }),
+      notice('open NCRs', { tone: 'warn', count: _c5, drill: drill('ncrs', { view: 'open' }) }),
+      notice('machines down', { tone: 'alert', count: _c6, drill: drill('machines', { view: 'down' }) }),
+      notice('dispatched orders not fully invoiced', { tone: 'warn', count: _c7, drill: drill('orders', { view: 'toInvoice' }) }),
+    ];
+    });
     return { kpis, flow, departments, trend, planActual, breakdowns, lists, attention };
   },
 };

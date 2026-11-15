@@ -71,7 +71,9 @@ const finance = {
       accountsOf({ taxTag: 'GST_OUTPUT' }).then((a) => a.map((x) => x._id)), accountsOf({ taxTag: 'GST_INPUT' }).then((a) => a.map((x) => x._id)),
     ]);
     const P = ctx.period;
-    const kpis = await ctx.safe('kpis', async () => {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_kpis = ctx.safe('kpis', async () => {
       const [i, iP, e, eP, cashNow, cashMove, rec, recOver, pay, payOver, out, inp] = await Promise.all([
         ledgerNet(inc, P.from, P.to), ledgerNet(inc, prev.period.from, prev.period.to), ledgerNet(exp, P.from, P.to), ledgerNet(exp, prev.period.from, prev.period.to),
         ledgerNet(money), ledgerNet(money, P.from, P.to),
@@ -92,7 +94,7 @@ const finance = {
         kpi('gst', 'Net GST payable', gst, { format: 'money', sub: `output ${fmt(-out.net)} · input ${fmt(inp.net)}`, drill: drill('accounts', { view: 'all', code: '2200' }), hint: 'Output tax charged less input tax credit booked in the period.' }),
       ];
     });
-    const flow = await ctx.safe('flow', async () => {
+    const p_flow = ctx.safe('flow', async () => {
       const [inv, coll, paid, billed, rec, pay] = await Promise.all([
         sumOf(ctx, invoices, { view: 'all' }, '$grandTotal'), sumOf(ctx, receipts, { view: 'all' }, '$amount'), sumOf(ctx, supplierPayments, { view: 'all' }, '$amount'),
         sumOf(ctx, vendorBills, { view: 'all' }, '$grandTotal'), sumOf(ctx, invoices, { view: 'outstanding' }, '$outstanding'), sumOf(ctx, vendorBills, { view: 'outstanding' }, '$outstanding'),
@@ -106,7 +108,7 @@ const finance = {
         step('paid', 'Paid', paid.count, drill('payments', { view: 'all' }), { value: paid.value }),
       ] };
     });
-    const trend = await ctx.safe('trend', async () => {
+    const p_trend = ctx.safe('trend', async () => {
       const [mi, me, mIn, mOut] = await Promise.all([ledgerMonthly(ctx, inc, -1), ledgerMonthly(ctx, exp, 1),
         (async () => { const rows = await agg('JournalEntry', [{ $match: { status: 'POSTED', 'lines.account': { $in: money }, date: { $gte: P.trendFrom, $lt: P.to } } }, { $unwind: '$lines' }, { $match: { 'lines.account': { $in: money } } }, { $group: { _id: { $dateToString: { date: '$date', format: '%Y-%m', timezone: TZ } }, v: { $sum: '$lines.debit' } } }]); return new Map(rows.map((r) => [r._id, r2(r.v)])); })(),
         (async () => { const rows = await agg('JournalEntry', [{ $match: { status: 'POSTED', 'lines.account': { $in: money }, date: { $gte: P.trendFrom, $lt: P.to } } }, { $unwind: '$lines' }, { $match: { 'lines.account': { $in: money } } }, { $group: { _id: { $dateToString: { date: '$date', format: '%Y-%m', timezone: TZ } }, v: { $sum: '$lines.credit' } } }]); return new Map(rows.map((r) => [r._id, r2(r.v)])); })(),
@@ -118,8 +120,8 @@ const finance = {
         ],
         points: series(P.months, { income: mi, expense: me, cashIn: mIn, cashOut: mOut }) };
     });
-    const planActual = await ctx.safe('budgets', () => budgets(ctx));
-    const breakdowns = (await Promise.all([
+    const p_planActual = ctx.safe('budgets', () => budgets(ctx));
+    const p_breakdowns = Promise.all([
       ctx.safe('recAgeing', () => ageing(ctx)),
       ctx.safe('payAgeing', () => payableAgeing(ctx)),
       ctx.safe('expense', () => expenseByAccount(ctx, exp)),
@@ -134,21 +136,31 @@ const finance = {
           { key: 'ic', label: 'Input CGST', value: r2(I.c), drill: drill('bills', { view: 'all' }) }, { key: 'is', label: 'Input SGST', value: r2(I.s), drill: drill('bills', { view: 'all' }) }, { key: 'ig', label: 'Input IGST', value: r2(I.g), drill: drill('bills', { view: 'all' }) },
         ] };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('approvals', () => pendingApprovals(ctx, 'approvals', finance.drills.approvals)),
       ctx.safe('overdue', () => sample(ctx, 'invoices', invoices, { view: 'overdue', title: 'Delayed: overdue receivables', columns: ['number', 'party', 'due', 'outstanding', 'overdue'], sort: { dueDate: 1 }, empty: 'No invoice is overdue.' })),
       ctx.safe('recent', () => sample(ctx, 'journals', journals, { view: 'all', title: 'Recent journal entries', columns: ['number', 'date', 'type', 'narration', 'amount'], sort: { date: -1 } })),
       ctx.safe('critical', () => sample(ctx, 'bills', vendorBills, { view: 'overdue', title: 'Critical: vendor bills overdue', kind: 'alerts', columns: ['number', 'party', 'due', 'outstanding', 'overdue'], sort: { dueDate: 1 }, empty: 'No vendor bill is overdue.' })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
+    ]).then((xs) => xs.filter(Boolean));
+    const [kpis, flow, trend, planActual, breakdowns, lists] = await Promise.all([p_kpis, p_flow, p_trend, p_planActual, p_breakdowns, p_lists]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3, _c4] = await Promise.all([
+        countOf(ctx, invoices, { view: 'overdue' }),
+        countOf(ctx, vendorBills, { view: 'overdue' }),
+        countOf(ctx, vendorBills, { view: 'dueSoon' }),
+        countOf(ctx, vendorBills, { view: 'draft' }),
+        countOf(ctx, supplierPayments, { view: 'pending' }),
+      ]);
+      return [
       notice('approvals waiting on you', { tone: 'warn', count: lists.find((l) => l.key === 'approvals')?.mine || 0, drill: drill('approvals', { view: 'mine' }) }),
-      notice('customer invoices overdue', { tone: 'alert', count: await countOf(ctx, invoices, { view: 'overdue' }), drill: drill('invoices', { view: 'overdue' }) }),
-      notice('vendor bills overdue', { tone: 'alert', count: await countOf(ctx, vendorBills, { view: 'overdue' }), drill: drill('bills', { view: 'overdue' }) }),
-      notice('vendor bills due within 7 days', { tone: 'warn', count: await countOf(ctx, vendorBills, { view: 'dueSoon' }), drill: drill('bills', { view: 'dueSoon' }) }),
-      notice('vendor bills not yet posted', { tone: 'info', count: await countOf(ctx, vendorBills, { view: 'draft' }), drill: drill('bills', { view: 'draft' }) }),
-      notice('vendor payments not yet posted', { tone: 'info', count: await countOf(ctx, supplierPayments, { view: 'pending' }), drill: drill('payments', { view: 'pending' }) }),
-    ]);
+      notice('customer invoices overdue', { tone: 'alert', count: _c0, drill: drill('invoices', { view: 'overdue' }) }),
+      notice('vendor bills overdue', { tone: 'alert', count: _c1, drill: drill('bills', { view: 'overdue' }) }),
+      notice('vendor bills due within 7 days', { tone: 'warn', count: _c2, drill: drill('bills', { view: 'dueSoon' }) }),
+      notice('vendor bills not yet posted', { tone: 'info', count: _c3, drill: drill('bills', { view: 'draft' }) }),
+      notice('vendor payments not yet posted', { tone: 'info', count: _c4, drill: drill('payments', { view: 'pending' }) }),
+    ];
+    });
     const notes = planActual ? [] : ['No cost-centre budgets are set (Finance › Cost centres), so there is no budget to compare actual spend against.'];
     return { kpis, flow, trend, planActual, breakdowns, lists, attention, notes };
   },
@@ -178,7 +190,9 @@ const expensesDash = {
     const pick = (codes) => all.filter((a) => codes.includes(a.code)).map((a) => a._id);
     const mat = pick(MATERIAL); const lab = pick(LABOUR); const over = all.filter((a) => !MATERIAL.includes(a.code) && !LABOUR.includes(a.code)).map((a) => a._id);
     const inc = (await accountsOf({ type: 'INCOME' })).map((a) => a._id);
-    const kpis = await ctx.safe('kpis', async () => {
+    /* The sections are independent, so they are started together and read as they
+       arrive: the screen waits for the slowest, not for the sum of all of them. */
+    const p_kpis = ctx.safe('kpis', async () => {
       const [t, tP, m, l, o, i, v, pend] = await Promise.all([
         ledgerNet(ids, P.from, P.to), ledgerNet(ids, prev.period.from, prev.period.to), ledgerNet(mat, P.from, P.to), ledgerNet(lab, P.from, P.to), ledgerNet(over, P.from, P.to),
         ledgerNet(inc, P.from, P.to), sumOf(ctx, expenses, { view: 'all' }, '$amount'), countOf(ctx, expenses, { view: 'pending' }),
@@ -194,7 +208,7 @@ const expensesDash = {
         kpi('pending', 'Vouchers to post', pend, { tone: pend ? 'warn' : null, drill: drill('expenses', { view: 'pending' }) }),
       ];
     });
-    const trend = await ctx.safe('trend', async () => {
+    const p_trend = ctx.safe('trend', async () => {
       const [mm, ml, mo] = await Promise.all([ledgerMonthly(ctx, mat), ledgerMonthly(ctx, lab), ledgerMonthly(ctx, over)]);
       return { title: 'Expenses each month', format: 'money', hint: 'Net debit on expense accounts, from posted journal entries.',
         series: [
@@ -204,8 +218,8 @@ const expensesDash = {
         ],
         points: series(P.months, { materials: mm, labour: ml, overheads: mo }) };
     });
-    const planActual = await ctx.safe('budgets', () => budgets(ctx));
-    const breakdowns = (await Promise.all([
+    const p_planActual = ctx.safe('budgets', () => budgets(ctx));
+    const p_breakdowns = Promise.all([
       ctx.safe('account', () => expenseByAccount(ctx, ids)),
       ctx.safe('centre', async () => {
         const rows = await agg('JournalEntry', [{ $match: { status: 'POSTED', date: { $gte: P.from, $lt: P.to } } }, { $unwind: '$lines' }, { $match: { 'lines.account': { $in: ids } } },
@@ -218,17 +232,23 @@ const expensesDash = {
         if (!rows.length) return null;
         return { key: 'category', title: 'Expense vouchers by category', format: 'money', kind: 'bars', items: fold(rows.map((r) => ({ key: String(r._id || 'NONE'), label: r._id || 'No category', value: r2(r.v), count: r.n, drill: r._id ? drill('expenses', { view: 'all', category: r._id }) : null })), 8) };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('approvals', () => pendingApprovals(ctx, 'approvals', expensesDash.drills.approvals)),
       ctx.safe('pending', () => sample(ctx, 'expenses', expenses, { view: 'pending', title: 'Delayed: expense vouchers not yet posted', columns: ['number', 'date', 'category', 'party', 'amount', 'status'], sort: { date: 1 }, empty: 'Every expense voucher is posted.' })),
       ctx.safe('recent', () => sample(ctx, 'journals', journals, { view: 'all', params: { kind: 'EXPENSE' }, title: 'Recent expense entries', columns: ['number', 'date', 'type', 'narration', 'amount'], sort: { date: -1 } })),
       ctx.safe('largest', () => sample(ctx, 'journals', journals, { view: 'all', params: { kind: 'EXPENSE' }, title: 'Largest expense entries in the period', kind: 'alerts', columns: ['number', 'date', 'narration', 'amount'], sort: { totalDebit: -1 } })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
+    ]).then((xs) => xs.filter(Boolean));
+    const [kpis, trend, planActual, breakdowns, lists] = await Promise.all([p_kpis, p_trend, p_planActual, p_breakdowns, p_lists]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0] = await Promise.all([
+        countOf(ctx, expenses, { view: 'pending' }),
+      ]);
+      return [
       notice('approvals waiting on you', { tone: 'warn', count: lists.find((l) => l.key === 'approvals')?.mine || 0, drill: drill('approvals', { view: 'mine' }) }),
-      notice('expense vouchers not yet posted', { tone: 'warn', count: await countOf(ctx, expenses, { view: 'pending' }), drill: drill('expenses', { view: 'pending' }) }),
-    ]);
+      notice('expense vouchers not yet posted', { tone: 'warn', count: _c0, drill: drill('expenses', { view: 'pending' }) }),
+    ];
+    });
     const notes = planActual ? [] : ['No cost-centre budgets are set (Finance › Cost centres), so spend cannot be compared with a budget yet.'];
     if (kpis && !kpis[0]?.value) notes.unshift('No expense was posted to the ledger in this period. Figures here appear as expense entries are posted in Finance.');
     return { kpis, trend, planActual, breakdowns, lists, attention, notes };

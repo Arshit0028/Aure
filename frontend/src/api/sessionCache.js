@@ -120,15 +120,21 @@ export async function cachedGet(url, params, config) {
     if (hit && Date.now() - hit.at < ttl) return hit.value;
   }
 
+  /*
+   * Sharing one request between callers is only safe for the handful of reads above. It was
+   * applied to EVERY read, and that is a trap: a request the server never answers is then handed
+   * to every screen that asks for the same thing, so one stall takes them all down together
+   * instead of one. Lists, documents and dashboards go straight through, as they did before.
+   */
+  if (!ttl) return get(url, params, config);
+
   const live = inFlight.get(key);
   if (live) return live;
 
   const p = get(url, params, config)
     .then((value) => {
-      if (ttl) {
-        cache.set(key, { at: Date.now(), value, keep: SESSION_READS.has(url) });
-        if (SESSION_READS.has(url)) persist();
-      }
+      cache.set(key, { at: Date.now(), value, keep: SESSION_READS.has(url) });
+      if (SESSION_READS.has(url)) persist();
       return value;
     })
     .finally(() => {

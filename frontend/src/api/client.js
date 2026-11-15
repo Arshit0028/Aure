@@ -3,7 +3,26 @@ import { notify, VERB_MESSAGES } from "../lib/notify.js";
 
 export const baseURL = import.meta.env.VITE_API_BASE_URL || "/api";
 
-export const api = axios.create({ baseURL, timeout: 12000000 });
+/*
+ * A request that stalls has to end in an error, not in silence. The timeout here was 12,000,000 ms
+ * — two hundred minutes — so a dropped connection or a request the server never answered left the
+ * screen on its skeletons for ever: no error, no retry, nothing to tell anyone something was wrong.
+ * Forty-five seconds is long enough for a host that has to wake from idle, and short enough that a
+ * stall becomes a message a person can act on.
+ */
+export const REQUEST_TIMEOUT_MS = 45_000;          /* a read, or an ordinary save */
+export const WRITE_TIMEOUT_MS = 180_000;          /* a save that does real work behind it */
+export const UPLOAD_TIMEOUT_MS = 900_000;         /* a spreadsheet of a few thousand rows */
+export const api = axios.create({ baseURL, timeout: REQUEST_TIMEOUT_MS });
+
+/* A write is given longer than a read: posting a month of entries, building a PDF or importing a
+   sheet is real work, and it must not be cut off at the time a list is allowed. */
+api.interceptors.request.use((config) => {
+  if (config.timeout && config.timeout !== REQUEST_TIMEOUT_MS) return config;
+  const m = String(config.method || "get").toLowerCase();
+  if (!["get", "head"].includes(m)) config.timeout = WRITE_TIMEOUT_MS;
+  return config;
+});
 
 const store = {
   accessToken: localStorage.getItem("ferp.access") || null,
@@ -89,11 +108,16 @@ api.interceptors.response.use(
     const read = ["get", "head"].includes(
       String(original.method || "get").toLowerCase(),
     );
+    /* A read that timed out is retried once like any other blip — the first attempt may simply
+       have met a host still waking up. A cancelled request is never retried. */
+    const timedOut = error.code === "ECONNABORTED" || error.code === "ETIMEDOUT";
     const blip = error.response
       ? TRANSIENT.has(status)
-      : !axios.isCancel(error) &&
-        error.code !== "ECONNABORTED" &&
-        Boolean(original.url);
+      : !axios.isCancel(error) && Boolean(original.url);
+    if (read && timedOut && (original._attempt || 0) < 1) {
+      original._attempt = (original._attempt || 0) + 1;
+      return api(original);
+    }
     if (read && blip && (original._attempt || 0) < 2) {
       original._attempt = (original._attempt || 0) + 1;
       await sleep(retryDelay(error, original._attempt));
@@ -215,6 +239,7 @@ export const del = (url) => request("delete", url);
 export async function upload(url, formData, onProgress) {
   const res = await api.post(url, formData, {
     headers: { "Content-Type": "multipart/form-data" },
+    timeout: UPLOAD_TIMEOUT_MS,
     onUploadProgress: (e) =>
       onProgress?.(e.total ? Math.round((e.loaded / e.total) * 100) : 0),
   });

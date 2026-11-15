@@ -54,6 +54,27 @@ async function start() {
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
 
+  /*
+   * Indexes the screens' queries need — AFTER the server is listening, and never awaited.
+   *
+   * This used to run before listen(). Creating an index is a round trip that only returns when
+   * the build has finished, so on a hosted database that held the whole service down on every
+   * start: a few seconds when the indexes already exist, and minutes on the first deploy, while
+   * each one is built over real data in turn. The host sees a service that will not come up.
+   *
+   * It is work the server can do while it is already answering, so that is when it does it, a
+   * few seconds in so it is not competing with the first requests of a fresh deploy.
+   */
+  setTimeout(() => {
+    import("./models/performanceIndexes.js")
+      .then((m) => m.ensurePerformanceIndexes())
+      .then((r) => {
+        if (r.made.length || r.have.length) logger.info({ created: r.made.length, alreadyThere: r.have.length, ms: r.ms }, "performance indexes checked");
+        if (r.failed.length) logger.warn({ failed: r.failed.slice(0, 5) }, "some performance indexes were not created");
+      })
+      .catch((err) => logger.warn({ err }, "performance indexes: check skipped"));
+  }, 8_000).unref();
+
   /* Follow-up reminders, every five minutes (each reminder is claimed once, so several
      processes are safe). The calendar screens also send any that are due when they load. */
   import("./services/followUps.js").then((m) => m.startReminderTimer()).catch((err) => logger.warn({ err }, "follow-up reminders not started"));
