@@ -1,4 +1,5 @@
 import { lazy, Suspense, Component, useEffect, useState } from "react";
+import { Analytics } from "@vercel/analytics/react";
 import { MotionRoot } from "./components/motion.jsx";
 
 /* Every screen's code is fetched once, quietly, after sign-in (see PreloadScreens), so opening a
@@ -803,6 +804,7 @@ export default function App() {
           </AuthProvider>
         </ToastProvider>
       </MotionRoot>
+      <Analytics />
     </BrowserRouter>
   );
 }
