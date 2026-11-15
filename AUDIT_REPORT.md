@@ -6165,3 +6165,134 @@ permission. No code is involved.
 
 **Data:** a database created for this round and deleted after it. Nothing in your data was read or
 touched.
+
+---
+
+## 72 (part 3). Debtors, creditors, and the whole chain walked again
+
+### 72.3 Party ledger — new, and the thing that was missing
+
+**What was asked.** Accurate, fully traceable debtor and creditor tracking: opening balances,
+invoices, payments, receipts, advances, outstanding amounts, adjustments and **party-wise ledgers**,
+every posting balanced and duplicate-proof.
+
+**What was there.** All the figures, and no way to read them party by party. Every receivable and
+payable line of every journal already carries the party it belongs to — but nothing read it that
+way. The ledger report showed one *account*, so "Trade receivables" mixed every customer into a
+single running balance, and the only per-customer figure anywhere was a total. There was no
+statement of account to send a customer for confirmation, and no way to see how a balance arose.
+
+**Now: Finance › Party ledger.** Pick a customer or a supplier and you get their account:
+
+| On the screen | What it gives |
+|---|---|
+| **Balances** | Every customer (or supplier) with a balance, showing the **ledger** figure beside the **master** figure, and flagging any that differ. The ledger column adds up to the control account. |
+| **The account** | Opening balance · every entry in date order, with the document number and the journal behind it · debit, credit, **running balance** · closing balance. A date window moves everything before it into the opening balance, so the running balance is right in any period. |
+| **The tie-out** | In words: *"The ledger agrees with the open documents"*, or the difference and the likely reason. |
+| **Their documents** | Each invoice or bill with its total and what is still open; each receipt or payment with anything unapplied. |
+
+It reads the posted ledger and **posts nothing** — proved by counting the journals before and after.
+
+**Who may read whose.** A customer's account belongs to Accounts and to Sales, who chase it; a
+supplier's to Accounts and to Purchase. It asks for a **desk**, not for read access: `sales.read`
+and `purchase.read` are deliberately held across the plant so the store, the floor and dispatch can
+read the orders they work on, and reading an order must not carry the right to read what the
+customer owes. That is the same test the payment follow-up desk uses. Checked role by role:
+
+| Desk | A customer's account | A supplier's account |
+|---|---|---|
+| Accounts | yes | yes |
+| Sales | yes | **no** |
+| Purchase | yes (it holds `accounts.read`) | yes |
+| Store · Planner · Dispatch · Operator | **no** | **no** |
+
+### What the figures do, proved (64 / 64)
+
+| | Result |
+|---|---|
+| Each invoice | outstanding = total − paid, and paid = the receipts applied to it |
+| Each posted invoice | one journal, it balances, and its receivable line names the customer |
+| An advance (money before the invoice) | accepted, posted, sits unapplied; held as a credit in Trade receivables because this chart has no *Advances from customers (2600)* — the books tie out either way |
+| The same bank reference twice | refused, naming the receipt that already has it |
+| Posting the same receipt twice | leaves **exactly one** journal |
+| Each bill | outstanding = total − paid |
+| Each supplier | documents = ledger = the balance on the master |
+| Receivables control | = open invoices − unapplied receipts + balances brought in by journal |
+| Payables control | = open bills |
+| Every posted journal | balances; no line carries both a debit and a credit; no two share a number; nothing posts to a group account; the trial balance balances |
+| A party's closing balance | equals that party's share of the control account, to the paisa |
+| The running balance | adds up row by row, from the opening balance to the closing one |
+
+### One thing for your decision: opening balances
+
+**There is no way to give a customer or a supplier an opening balance.**
+
+A journal does put one in the control account and attributes it to the party — and the new party
+ledger shows it, with the running balance and an explanation. But `outstanding` on the customer or
+supplier master is computed **from documents**, and a journal is not one. So the master and the
+receivables ageing report both exclude what the party owed before the ERP.
+
+Measured: a ₹2,00,000 opening debtor posted by journal.
+
+| | before | after |
+|---|---|---|
+| Receivables control account | 0 | **2,00,000** ✔ |
+| Attributed to that customer on the line | 0 | **2,00,000** ✔ |
+| Party ledger | — | shows it, with the reason for the difference ✔ |
+| The customer master's `outstanding` | 0 | 0 |
+| The receivables ageing report | 0 | 0 |
+| The ageing report's own tie-out difference | 0 | **2,00,000** — so the gap is stated, not silent |
+
+For a business coming off Tally with a crore of opening debtors, the ageing report would be short by
+exactly that crore until every opening invoice is re-entered.
+
+**What I would do, with your say-so:** an opening balance on the customer and supplier master, which
+posts its own journal to the control account and counts in `outstanding` and in the ageing report as
+a dated balance. That changes how `outstanding` is computed, which is accounting policy, so it is
+yours to decide rather than mine to change.
+
+---
+
+### 72.4 The whole chain, walked again on a fresh database
+
+Everything below ran on a database created for this round, from the seed, with each desk signing in
+as its own user.
+
+**The order chain — 66 of 66, no findings.** Enquiry to closure: Sales → Design → Costing →
+management approval → freeze → handover → Planning → work order release → Store material check →
+Purchase → gate entry → goods receipt → incoming inspection → stock → issue → production → stage
+and final inspection → finished goods → packing → shipment → dispatch clearance → challan → the gate
+holding the vehicle until the tax invoice exists → tax invoice → gate out → delivery
+acknowledgement → receipt → close. Every one of the eight journey phases finished DONE.
+
+**The requisition workflow — 34 of 34.** Raised and sent in one act; the draft banners and bulk
+send; the per-desk counts; accept, reject, reassign; RFQ and purchase order; and that the store can
+no longer reassign once purchase has started.
+
+**A purchase order amended after the goods are in — 100 of 100** (part 2 of this report).
+
+**The books, audited from the records — 40 of 40.** Every journal balances; the trial balance
+balances; each control account against its sub-ledger; GST against the documents that raised it;
+every document against its journal; the stock ledger against what is on hand; orders against their
+receipts, bills and invoices; no duplicate document numbers.
+
+**Every screen — 77 of 77** render with nothing in the console, as each desk, including the new one
+and including a desk being shown a closed door where a screen is not theirs.
+
+### Totals for this round
+
+| Suite | Result |
+|---|---|
+| Backend unit tests | **382 / 382** |
+| The order chain, end to end | **66 / 66** |
+| The requisition workflow | **34 / 34** |
+| A purchase order amended after receipt | **100 / 100** |
+| Debtors and creditors | **64 / 64** |
+| The books, audited | **40 / 40** |
+| Every screen renders | **77 / 77** |
+| **Total** | **763 checks** |
+
+Findings carried to you for a decision, all in part 2 and above: goods returned to a supplier never
+reach the books · round-off and accepted price differences are absorbed into Inventory, and the
+match screen names a different account than the posting uses · an accountant cannot accept a
+supplier's price difference · there is no opening balance for a party.
