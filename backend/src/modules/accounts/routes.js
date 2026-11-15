@@ -6,7 +6,7 @@ import { Account, CostCenter, JournalEntry, Expense, SalesInvoice, VendorBill, C
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { idempotent } from '../../middleware/idempotency.js';
 import { asyncHandler, ok, created, parseQuery, paginate } from '../../utils/http.js';
-import { badRequest, conflict, notFound } from '../../utils/errors.js';
+import { badRequest, conflict, forbidden, notFound } from '../../utils/errors.js';
 import { round2 } from '../../utils/totals.js';
 import { withTransaction } from '../../config/db.js';
 import { postJournal, reverseJournal, assertBalanced, trialBalance } from '../../services/ledgerService.js';
@@ -325,6 +325,47 @@ router.get('/reports/ledger/:accountId', authenticate, requirePermission('accoun
     }
   }
   ok(res, { account: { id: account._id, code: account.code, name: account.name, type: account.type }, rows, closingBalance: running });
+}));
+
+/*
+ * One party's account, with a running balance — the statement an accountant sends a customer for
+ * confirmation. Read only (services/partyLedger.js).
+ *   GET /party-balances/:partyType            ?search=   every customer / supplier with a balance
+ *   GET /party-ledger/:partyType/:partyId     ?from=&to=  that party's entries, and the tie-out
+ */
+const partyKind = (req) => {
+  const t = String(req.params.partyType || '').toLowerCase();
+  if (t === 'customer' || t === 'customers') return 'Customer';
+  if (t === 'supplier' || t === 'suppliers') return 'Supplier';
+  throw notFound('Ask for customers or suppliers.');
+};
+/*
+ * Who may read whose account. What a party owes is Accounts' business, and the desk that deals
+ * with that party: Sales for a customer, Purchase for a supplier.
+ *
+ * It asks for a desk, not for read access. `sales.read` and `purchase.read` are deliberately held
+ * across the plant — the store, the floor and dispatch read the orders they work on — so reading
+ * an order must not carry with it the right to read what the customer owes. The test is the same
+ * one the payment follow-up desk uses: someone who raises, changes or approves that party's
+ * documents works there.
+ */
+const DESK = {
+  Customer: { keys: ['sales.create', 'sales.update', 'sales.approve'], who: 'Sales' },
+  Supplier: { keys: ['purchase.create', 'purchase.update', 'purchase.approve'], who: 'Purchase' },
+};
+const partySide = (req, res, next) => {
+  const kind = partyKind(req);
+  const p = req.user?.permissionSet;
+  if (['accounts.read', ...DESK[kind].keys].some((k) => p?.has?.(k))) return next();
+  return next(forbidden(`A ${kind.toLowerCase()}'s ledger is for Accounts and ${DESK[kind].who}.`));
+};
+router.get('/party-balances/:partyType', authenticate, partySide, asyncHandler(async (req, res) => {
+  const { partyBalances } = await import('../../services/partyLedger.js');
+  ok(res, await partyBalances({ partyType: partyKind(req), search: req.query.search, limit: req.query.limit }));
+}));
+router.get('/party-ledger/:partyType/:partyId', authenticate, partySide, asyncHandler(async (req, res) => {
+  const { partyLedger } = await import('../../services/partyLedger.js');
+  ok(res, await partyLedger({ partyType: partyKind(req), partyId: req.params.partyId, from: req.query.from, to: req.query.to }));
 }));
 
 router.get('/outstanding/customers', authenticate, requirePermission('accounts.read', 'sales.read'), asyncHandler(async (req, res) =>

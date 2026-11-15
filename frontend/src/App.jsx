@@ -164,6 +164,7 @@ const HrJoining = lazyPage(() => import("./pages/hr/HrJoining.jsx"));
 const RecordVisibility = lazyPage(() => import("./pages/admin/RecordVisibility.jsx"));
 const ApprovalConfig = lazyPage(() => import("./pages/admin/ApprovalConfig.jsx"));
 const PoAmendments = lazyPage(() => import("./pages/finance/PoAmendments.jsx"));
+const PartyLedger = lazyPage(() => import("./pages/finance/PartyLedger.jsx"));
 const DivisionAccess = lazyPage(() => import("./pages/admin/DivisionAccess.jsx"));
 const ReceiptForm = lazyPage(() => import("./pages/finance/ReceiptForm.jsx"));
 const ReceiptsRegister = lazyPage(() => import("./pages/finance/ReceiptsRegister.jsx"));
@@ -717,6 +718,7 @@ function AppRoutes() {
 
               {/* ------------------------------ Finance ---------------------------- */}
               <Route path="accounts/journals" element={<Journals />} />
+              <Route path="accounts/party-ledger" element={<PartyLedger />} />
               <Route path="accounts/chart" element={resource("chart")} />
               <Route path="accounts/expenses" element={resource("expenses")} />
               <Route path="accounts/wo-billing" element={<Navigate to="/accounts/sales-invoices" replace />} />

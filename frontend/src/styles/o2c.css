@@ -113,3 +113,16 @@
   padding: 12px 14px;
   border-top: 1px solid var(--line);
 }
+
+/* Finance › Party ledger: the balances beside one party's account. */
+.pl-grid { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: 14px; align-items: start; }
+.pl-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+.pl-head--party { align-items: center; flex-wrap: wrap; }
+.pl-dates { display: flex; align-items: center; gap: 6px; }
+.pl-dates .input { width: auto; }
+.pl-diff { color: var(--warn, #b45309); font-size: 11px; }
+.pl-opening td { background: var(--surface-2, rgba(127, 127, 127, 0.06)); }
+.pl-tie { display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border-top: 1px solid var(--line); }
+.pl-tie.is-off { color: var(--warn, #b45309); }
+.pl-docs { border-top: 1px solid var(--line); }
+@media (max-width: 900px) { .pl-grid { grid-template-columns: 1fr; } }

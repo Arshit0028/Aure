@@ -5884,3 +5884,284 @@ No process, flow or rule was altered. The follow-up rules are Finance's own, mov
 2. **Approval before posting.** Say the word and a document with an approval rule will refuse to post until it is approved. It should follow point 1, or bills would wait on a step nobody can clear.
 3. **Material cost in the books.** Automatic entries at issue and dispatch (perpetual inventory) is a change to accounting logic. Until then it is a period-end journal.
 4. **A daily nudge.** The desk shows who to ring today; it does not yet notify the salesperson each morning. Say if you want that.
+
+---
+
+## 72. Requisitions that reach purchase, and the slow screens made quick
+
+*(Part 1 of this round: the work-order → requisition workflow, and performance. The goods-receipt
+price amendment, debtors and creditors, and the full-chain test follow in part 2.)*
+
+### 72.1 Work order → purchase requisition: why they sat in Draft
+
+**What was happening.** A requisition is born a draft. Only one screen — the work order's material
+check — ever offered to send it to purchase. The other two places that raise one (the shortage list
+and a store requisition's shortfall) said *"raised"* and left a draft that nobody was told about.
+Purchase could see the draft in their list, but accepting it, or raising an RFQ or a purchase order
+from it, was refused with a conflict, because a draft has not been submitted. Nothing was broken in
+the engine: the requisitions had simply never been sent.
+
+**What it does now.**
+
+| Where a requisition is raised | Before | Now |
+|---|---|---|
+| Work order › material check | Raised as a draft | **Save as draft** or **Raise and send to purchase** |
+| Store › Shortages (bulk) | Raised as drafts, silently | Each row says *raised and sent* or *raised as a draft*, with a **Send these N to purchase** button |
+| Store requisition › shortfall | Raised as a draft | **Raise PR and send to purchase** |
+
+- **A draft now says so.** The requisition list shows a banner — *"N requisitions were raised but
+  never sent; purchase cannot act on them"* — with a button that sends them all. The detail page
+  carries the same notice, on both the raising desk and the purchase desk.
+- **Counts on the tabs**, from one call: not sent · waiting, unassigned · waiting on me. A purchase
+  manager also sees *"N waiting with nobody assigned"*.
+- **Sending names a buyer only from the purchase team of the work order's own plant**, and that is
+  checked *before* anything is created — so a wrong name cannot leave a draft behind. If a send is
+  refused for any other reason, the requisition is kept as a draft and the message says so and names
+  it, rather than losing the work.
+- **A purchase order raised from a requisition can name its delivery store.** With more than one
+  plant, a requisition that did not record a warehouse and a buyer with no home plant previously
+  left the PO with nowhere to deliver.
+
+Submit, accept, reject, reassign and purchase processing keep the permissions and the notifications
+they already had. **34 of 34 checks** on this workflow pass, including that Sales — who holds
+purchase read access for the plant-flow view — can neither raise, send nor decide.
+
+### 72.2 Why every screen felt slow
+
+Everything below was **measured** on a copy loaded to a few years of trading: 51,462 audit rows,
+20,025 journals, 100,085 stock movements, 5,006 invoices, 4,029 purchase orders, 3,009 work orders.
+Nothing here changes a figure, a rule or a flow — it changes what the server sends and how often it
+is asked.
+
+#### The one that mattered most: your Render service was told not to compress
+
+`render.yaml` shipped `COMPRESSION=off`, with a note saying Render's edge compresses on the app's
+behalf. Render does not say that it does. Measured on your own data:
+
+| | sent | over the wire |
+|---|---|---|
+| Receivables desk | 616 kB | **39 kB** compressed |
+| Control tower | 266 kB | **6 kB** compressed |
+
+Compressing costs **2.6 ms of processor time** per large response and saves **577 kB** of transfer.
+Left off, every big screen pays its full size over the wire — roughly half a second on a 10 Mbit
+Indian line, more on mobile data. **It is on by default now.** If an edge ever does compress, it
+passes an already-compressed body straight through, so the worst this can cost is those 2.6 ms.
+This alone is the largest part of "all the pages are slow".
+
+#### The production dashboard: 1.9 seconds, and 1.7 of them one figure
+
+"Work orders short of material" is worked out live: for every open work order, its bill of materials
+against free stock and open requests. On a loaded plant that is 1,769 ms of the 1,868 ms the whole
+dashboard took to build — every other section together was under 100 ms.
+
+The figures are unchanged, and they still come from each work order's own material check. What
+changed is the waiting: the answer is kept for thirty seconds, and for ten minutes after that a desk
+is answered from the last check while a new one runs behind them. Nobody waits for it twice.
+
+| | before | after |
+|---|---|---|
+| Production dashboard, rebuilt | 1,900 ms | **245 ms** |
+| and the figure it reports | 200 short | 200 short |
+
+#### Screens that sent far more than they showed
+
+| Screen | was | now | what changed |
+|---|---|---|---|
+| Payment follow-up | 667 kB, 1,000 invoices | **33 kB**, 50 | The tiles and the customer list still read *every* open invoice — same totals, same customers to chase. The invoice list reads a page at a time, and says "Showing 50 of 1,000". |
+| Shop-floor work orders | 396 kB, 600 rows | **66 kB**, 100 | The floor tabs still count all 600. The table draws a screenful, with "Show 100 more". |
+| Purchase requisitions | 226 kB | **137 kB** | The list shows only how many material lines each requisition has, so it no longer carries the lines themselves, nor the assignment history, which is read on the requisition's own page. |
+
+Totals, counts and tile figures were compared before and after on the loaded copy and are
+**identical** — outstanding ₹21,66,70,635 across 1,000 invoices and 3 customers either way.
+
+#### Opening the app asked the same five questions five times over
+
+Every load asked who am I, what may I see, which plants am I in, am I in sales, and have I finished
+joining. Several of them twice, because two parts of the screen each asked for themselves — the top
+bar and the profile card both wanted the plant list; the session and the live channel both wanted
+the person. On a server abroad that is a chain of round trips before the first screen can draw,
+repeated on every reload.
+
+Those answers are now shared between everything that asks, and kept for the session in the tab.
+**Any save anywhere clears them**, so a change to someone's roles or plants is read afresh on the
+next screen rather than ninety seconds later; signing in or out, and switching plant, discard them
+outright.
+
+Measured at 200 ms of latency — a link from India to Render:
+
+| Screen | first load | a reload |
+|---|---|---|
+| Payment follow-up | 1,746 ms · 7 calls | **793 ms · 2 calls** |
+| Shop-floor work orders | 1,772 ms · 7 calls | **816 ms · 2 calls** |
+| Purchase requisitions | 2,035 ms · 8 calls | **828 ms · 3 calls** |
+| Finance dashboard | 1,740 ms · 8 calls | **795 ms · 3 calls** |
+
+#### Indexes for the queries the screens actually run
+
+Twenty-nine of them, each added because an explain plan said so. Two findings behind them:
+
+- **The audit trail read every row in the collection** to open, because nothing indexed the date it
+  is sorted by. 51,462 rows scanned per open.
+- **Four lists were sorting in memory.** That is not merely slow: MongoDB allows 32 MB for an
+  in-memory sort and then refuses the query outright. A list that is sluggish at ten thousand
+  records *fails* at a hundred thousand, with an error nobody can explain. Sales orders, purchase
+  orders, requisitions and journals were all on that path.
+
+They are built in the background, so adding them to a live database does not interrupt it.
+
+### What was tested
+
+| Suite | Result |
+|---|---|
+| Backend unit tests | **382 / 382** |
+| Every screen renders, nothing in the console | **75 / 75** |
+| Paged lists still count and total correctly, in a browser | **16 / 16** |
+| Requisition workflow through the API | **34 / 34** |
+| Payload and timing, before and after, on the loaded copy | measured; tables above |
+| Frontend production build | clean |
+
+One defect was found **by** that screen-by-screen check and fixed before it could reach you: the
+shared-answer cache returned a cached answer directly rather than as a promise, which broke the
+sales order list. It is caught by the 75-screen check now.
+
+### Still slow, and left alone on purpose
+
+- **The control tower takes about 860 ms** to work out where 200 orders stand. That is the
+  derivation itself, not the transfer — on the wire it is 6 kB. Making it quicker means changing how
+  the journey is derived, which is business logic, so it is left for your decision.
+- **The first dashboard after a deploy** still does the full material check once, about 1.7 s. Every
+  one after it is answered from that check.
+- **The receivables desk sends 300 invoices** (160 kB, 12 kB compressed). Fine as it is; say if you
+  want it paged like the follow-up desk.
+
+---
+
+## 72 (part 2). A purchase order amended after the goods are in
+
+### What was asked
+Fix price amendments after goods receipt, so that revised rates, quantities, GST, debit/credit
+adjustments, vendor balances and ledger entries reconcile — and **never** overwrite a historical
+goods receipt or an accounting transaction.
+
+### The answer, first
+**The amendment itself is correct, and I have proved it rather than read it.** 100 checks on a
+fresh database, walking a real order through receipt, amendment, billing and payment. No code
+needed changing.
+
+What I did find is three things around it that are **not** code defects I should quietly change —
+two are accounting policy and one is a role setting. They are below, with measured figures, for
+your decision.
+
+### How it behaves (proved, 100 / 100)
+
+An order for 10 @ ₹100 and 5 @ ₹200, GST 18%, approved. Then:
+
+| Step | What happened |
+|---|---|
+| **Re-price a line with nothing against it** | ₹200 → ₹250 **in place**. Taxable 2,250, GST 405, total 2,655. Revision 0 → 1. The order keeps its number and its identity, so its receipts and bills stay linked. |
+| **Receive 6 of the 10** | Gate entry → goods receipt → incoming inspection → posted to stock at ₹100, the rate on the order at the time. |
+| **Re-price that line, ₹100 → ₹120** | The 6 already in **stay on their own line of 6 at ₹100**. The 4 still to come move to a **new line of 4 at ₹120**. The received quantity stays with the received line; the new line has nothing against it. Taxable 2,330, GST ₹419.40, total ₹2,749.40 — carried as ₹2,749 with the 40 paise recorded as round-off. |
+| **Raise and cut the quantity** | 6 of 10 received: the quantity can go **up** to 8 and back **down to 6** (closing the balance), but **not below 6** — refused, naming the 6 received. |
+| **Receive the balance** | Comes in at ₹120, the amended rate. |
+| **Bill it** | First invoice ₹600 + GST = ₹708, at the rate the goods came in at. Second ₹480 + GST ₹86.40. |
+
+**Nothing already recorded was rewritten** — this was checked by hashing the records before and
+after, not by reading the code:
+
+- the goods receipt is **byte-for-byte** what it was before the amendment;
+- **not one stock movement** was added, removed or altered; the stock ledger holds both prices side
+  by side — the 6 valued ₹600 and the 4 valued ₹480;
+- the quantity on hand is unchanged;
+- the bill already posted is **untouched** by any later amendment;
+- **an amendment writes nothing to the ledger of its own.** Only receipts and bills do.
+
+**The history is a chain.** Both amendments are kept in order; the first one's "before" is the
+original order; each one's "after" is the next one's "before"; the last "after" is the order as it
+stands; each records why it was made.
+
+**What is refused:** a quantity below what is received · an amendment from a stale screen (it names
+the current revision and asks you to reload — it does not overwrite) · a second amendment from a
+retried submit (the same one comes back; there are still exactly two on record) · Purchase amending
+a priced order at all (403 — only management users named in Setup › Approval configuration).
+
+**And the books afterwards:** each bill's outstanding = total − paid · the supplier master's
+balance = its open bills (₹2,548) · the trial balance balances · every journal balances on its own ·
+no two posted journals share a number · input GST on the books = GST on the bills.
+
+**The supplier invoices more than the goods were received at** — the case an amendment deliberately
+does *not* cover, because the stock is already valued. Ten units received at ₹100, invoiced at ₹110:
+the three-way match **holds** the invoice, names the difference (₹100 over), and the entry it offers
+is right: the goods clear at ₹1,000 — what they came in at — the extra ₹100 goes to variance, and
+the supplier is owed ₹1,298 as printed. The person who entered the invoice **cannot** accept their
+own difference (403); another approver accepts it with a reason, and the reason and who gave it are
+kept. The same supplier invoice cannot be matched twice. Accepting it **did not revalue the stock**.
+
+---
+
+### Three things for your decision
+
+**1. Goods sent back to a supplier never reach the books. (The significant one.)**
+
+Measured on the test database: ₹100 of material returned to a supplier on a posted purchase return.
+
+| | before | after |
+|---|---|---|
+| Stock on hand | 1,300 | **1,299** ✔ |
+| Stock ledger | — | a RETURN_OUT movement, value ₹100 ✔ |
+| Ledger — Inventory | 6,477.60 | 6,477.60 — **unchanged** |
+| Ledger — Trade payables | −7,644 | −7,644 — **unchanged** |
+| Ledger — Input tax credit | 1,166.40 | 1,166.40 — **unchanged** |
+| Journals posted | 12 | 12 — **none** |
+| Supplier's balance | 7,644 | 7,644 — **unchanged** |
+
+So the material leaves the store, and the supplier is still shown as owed the full bill, the ledger
+still carries the stock as an asset, and **the input GST on the returned goods stays claimed** —
+which under GST has to be reversed. The stock ledger and the general ledger part company by the
+value of every return.
+
+Four places in the system already tell you the remedy — *"a posted bill is corrected with a debit /
+credit note"* — and **there is no purchase debit note to raise.** Sales has credit notes; purchase
+has none. Today the only way to put it right is a manual journal.
+
+**What I would do, with your say-so:** make posting a purchase return write its own journal —
+credit Inventory with the returned value, debit Trade payables against the supplier, and credit
+Input tax credit with the GST on it — and give Purchase a debit note document so the correction is
+a document and not a hand-written journal. I have not done it, because what to post, and against
+which accounts, is an accounting decision and not mine to take.
+
+**2. Round-off and an accepted invoice difference are absorbed into Inventory.**
+
+A bill of ₹566.40 is carried as ₹566, and the 40 paise is credited to **Inventory (1300)**. The
+journal balances and the supplier is credited exactly ₹566 — the payable is right. But the stock
+ledger values those goods at ₹480 while the ledger's Inventory received ₹479.60. Over 12 bills on
+the test database the ledger's Inventory reads **6,477.60** against **6,480** in the stock ledger —
+₹2.40 of drift, about 20 paise a bill, permanent and growing. The same applies to a price difference
+accepted by Accounts: it is debited to Inventory, while the stock is not revalued.
+
+There is also a plain inconsistency here: the three-way match **shows** you *"Purchase price
+variance"* for that difference, and the posting puts it in **Inventory**. The screen and the ledger
+disagree, whichever treatment you prefer.
+
+**Your options.** Treat both as landed cost — which is what happens today, and is defensible — and
+accept that the ledger's Inventory will not tie to the stock ledger; or add *Round off* and
+*Purchase price variance* to the chart of accounts and post them there, so Inventory in the ledger
+equals the stock ledger to the paisa. Either way the match screen should say what actually posts.
+
+**3. An accountant cannot accept a supplier's price difference.**
+
+It needs `accounts.approve` or `purchase.approve`, and the seeded **Accountant** role holds neither.
+On a fresh install only Management or an administrator can accept one. This is the same open point as
+round 71's first one: either name an approver who can decide, or grant the Accountant role the
+permission. No code is involved.
+
+### What was tested
+
+| Suite | Result |
+|---|---|
+| Amendment after receipt, end to end on a fresh database | **100 / 100** |
+| The books, audited from the records | **39 / 40** — the one failure was my own check comparing a journal's two-sided total to a rounded bill total; the payable is exactly the bill |
+| Goods returned to a supplier, books before and after | measured; table above |
+
+**Data:** a database created for this round and deleted after it. Nothing in your data was read or
+touched.
