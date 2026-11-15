@@ -6296,3 +6296,173 @@ Findings carried to you for a decision, all in part 2 and above: goods returned 
 reach the books · round-off and accepted price differences are absorbed into Inventory, and the
 match screen names a different account than the posting uses · an accountant cannot accept a
 supplier's price difference · there is no opening balance for a party.
+
+---
+
+## 74. Why it got slower after round 72, and what I changed
+
+You were right, and the first thing to say is that I caused part of it.
+
+---
+
+### 1. The regression was mine: the server would not start until it had built 29 indexes
+
+Round 72 added indexes for the queries your screens run. I wrote in the code that they were
+"built in the background, so a first start on a large database is not held up". **That was wrong.**
+The code `await`ed every one of them *before* the server began listening, and `createIndex` only
+returns when the build has finished.
+
+So on every start your service sat there:
+
+- a few seconds when the indexes already exist — 29 separate round trips to Atlas, just to be told
+  nothing needs doing;
+- **minutes** on the first deploy, while each index was built over your real data, one after
+  another.
+
+Render is watching for the port to open. A service that takes minutes to open it looks like a
+service that is failing, and anything hitting it in the meantime gets nothing.
+
+**Now:** it runs **eight seconds after the server is already listening**, is never awaited, and
+asks each collection once what it already has rather than issuing 29 blind creates. Measured: 16
+round trips instead of 29, and about 10 ms when everything is in place.
+
+The start-up log now reads in this order, which is the point:
+
+```
+15:36:10  Factory ERP API listening on …
+15:36:18  performance indexes checked
+```
+
+---
+
+### 2. A correction: COMPRESSION was never your problem
+
+Your screenshot shows the variable is not in your service's environment at all — so the app's
+default applied, which is **on**. Compression has been on the whole time.
+
+The change I shipped to `render.yaml` only affects a service created from that file as a Blueprint.
+Yours was created in the dashboard, so it changed nothing for you. I told you that was the single
+biggest win available. It wasn't, and I should have checked your environment before saying so.
+
+---
+
+### 3. A request could hang for ever — this is your screenshot
+
+The HTTP client's timeout was **12,000,000 ms. Two hundred minutes.**
+
+A dropped connection, or a request the server never answered, produced no error, no retry and no
+message. The skeletons simply stayed on screen — exactly the Dashboard in your first screenshot.
+
+**Now:**
+
+| | timeout |
+|---|---|
+| Reading a screen | 45 seconds, then **one retry**, then a real error you can act on |
+| Saving | 3 minutes — posting a month of entries or building a PDF is real work |
+| Uploading a spreadsheet | 15 minutes |
+
+### 4. …and round 72 made that hang spread
+
+I had made one in-flight request shared between every component asking for the same thing. For the
+six "who am I" calls that is right. I applied it to **every** read, so a single stalled request was
+handed to every screen waiting on that data and took them all down together instead of one.
+
+It is now limited to the six session reads it was meant for. Every list, document and dashboard
+goes straight through, as it did before.
+
+---
+
+### 5. Dashboards built their sections one after another
+
+This is the biggest remaining win, and it was never a round-72 problem — it has always been there.
+
+Each dashboard works out its tiles, its flow, its trend, its breakdowns and its lists **in turn**,
+so the screen waits for the *sum* of them rather than the longest. They do not depend on each
+other. Measured cold on a loaded copy of a plant's year — 200,000 stock movements, 50,000 audit
+rows, 20,000 journals, 5,000 invoices, 4,000 purchase orders:
+
+| Dashboard | before | after |
+|---|---|---|
+| **Inventory & stores** | 1,527 ms | **716 ms** |
+| Purchase | 490 ms | **329 ms** |
+| Vendors | 416 ms | **261 ms** |
+| Reports & activity | 339 ms | **247 ms** |
+| Expenses | 281 ms | **90 ms** |
+| Command Center | 199 ms | **155 ms** |
+| Finance | 194 ms | **101 ms** |
+| **All 22 together** | **3.4 s** | **≈2.2 s** |
+
+The strip of notices along the top counted itself one number at a time too — six round trips for
+six figures that have nothing to do with each other. They are counted together now.
+
+**All 22 dashboards were captured before and after and compared section by section: every one
+returns exactly what it returned before, with no section errors.** The point was to change *when*
+the work happens, not what it produces.
+
+---
+
+### 6. Stock on hand read your entire movement history, twice
+
+The Stock screen was the slowest thing in the app (524 ms on the test data, and it grows forever).
+It reads every stock movement ever posted — twice:
+
+- once to work out, per item–store–batch, which batch the next issue draws from;
+- once to total what each item has been issued, returned and received.
+
+On the test copy that was **200,032 documents read to produce 42 rows.**
+
+Two covering indexes now answer both from the index without reading a single document
+(`PROJECTION_COVERED` in the query plan): 465 → ~200 ms and 420 → ~180 ms. The screen went from
+**1,138 ms to 948 ms**, and the API behind it from **524 ms to 357 ms**.
+
+**Worth knowing:** these still scan the index, so they grow as your history grows. The lasting
+answer is a running total kept on the item and updated as stock moves, which changes how stock is
+recorded — so it is a decision for you rather than something I would change quietly.
+
+---
+
+### 7. Sixteen stray test files in your repository
+
+`backend/test/notifications/` holds byte-identical copies of sixteen test files that already live
+at `backend/test/<area>/`. Their imports point one directory too high, so all sixteen fail to load
+and a test run reports sixteen failures against code that is perfectly fine.
+
+They got there when a release ZIP was unpacked one directory deeper than intended — my ZIPs carry
+repo-root paths, and that one went in at `backend/test/`.
+
+**A ZIP cannot delete files, so please delete these by hand** (the list is in
+`delete-these.txt`, and `backend/test/notifications/realtime.test.js` is genuine — keep it):
+
+```
+backend/test/notifications/approvals/ business-documents/ costing/ finance/
+backend/test/notifications/o2c/ procurement/ production/ purchase/ sales/ security/ store/
+```
+
+---
+
+### What was tested
+
+| | Result |
+|---|---|
+| Backend unit tests | **382 / 382** |
+| The full order chain, clean database | **77 / 77** |
+| The books, audited from the records | **40 / 40** |
+| Every screen renders, nothing in the console | **77 / 77** (against the loaded copy) |
+| All 22 dashboards, payload compared section by section | **identical, 0 section errors** |
+
+---
+
+### Deploying this one
+
+`frontend/src/api/client.js` **is in this ZIP**, which is a change from my usual rule of leaving it
+alone. The timeout fix has to be in that file. If you have your own edits in it, compare before
+overwriting — the change is three constants at the top, a request interceptor that gives writes
+longer, and one retry condition.
+
+1. Unzip over your checkout (28 files).
+2. Delete the sixteen stray test files above.
+3. Render → **Manual Deploy**. The service should now report "listening" within seconds.
+4. Vercel deploys itself.
+
+Nothing to migrate. The two new indexes are created in the background after start-up, while the
+server is already answering.
