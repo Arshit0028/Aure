@@ -275,7 +275,8 @@ export default function StoreMaterialCheck() {
     }
   };
 
-  const doRaise = async () => {
+  /* send: raise it and send it to the purchase desk in the same act; otherwise it is saved as a draft. */
+  const doRaise = async (send = true) => {
     setBusy(true);
     try {
       const lines = shortages
@@ -295,7 +296,11 @@ export default function StoreMaterialCheck() {
         requiredBy: meta.requiredBy || undefined,
         priority: meta.priority,
         remarks: meta.remarks || undefined,
+        send,
       });
+      /* Worded from what the server did, not from what was asked. */
+      if (data.status === "PENDING_APPROVAL") toast.success(`${data.number} raised and sent to purchase`);
+      else toast.warn(`${data.number} saved as a draft`, "Purchase does not have it until it is sent.");
       setRaising(false);
       navigate(`/inventory/purchase-requisitions/${data._id}`);
     } catch (err) {
@@ -788,12 +793,15 @@ export default function StoreMaterialCheck() {
             <button className="btn" onClick={() => setRaising(false)}>
               Cancel
             </button>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => doRaise(false)} title="Keep it with the store for now — purchase will not see it until it is sent">
+              Save as draft
+            </button>
             <button
               className="btn btn-signal"
               disabled={busy}
-              onClick={doRaise}
+              onClick={() => doRaise(true)}
             >
-              Raise requisition
+              Raise and send to purchase
             </button>
           </>
         }

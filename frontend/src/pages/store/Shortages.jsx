@@ -37,12 +37,25 @@ export default function Shortages() {
   const mayRaise = can("inventory.create", "inventory.update"); /* PRs are the store's to raise */
   const allOpen = wos.length > 0 && wos.every((w) => open[w.workOrder._id]);
 
-  const raise = async () => {
+  /* send: each requisition is raised and sent to the purchase desk in the same act. As a draft it
+     stays with the store — and "raised" used to be all this screen said either way. */
+  const raise = async (send = true) => {
     setBusy(true);
     try {
-      const { data: out } = await post("/store/shortages/requisitions", { workOrderIds: chosen }, { silent: true });
+      const { data: out } = await post("/store/shortages/requisitions", { workOrderIds: chosen, send }, { silent: true });
       setResult(out);
       setPicked({});
+      reload();
+    } catch { /* toast shown */ } finally { setBusy(false); }
+  };
+  /* Drafts in the result: send them from here, without opening each one. */
+  const drafts = (result?.results || []).filter((r) => r.ok && !r.sent && r.requisition?.status !== "PENDING_APPROVAL");
+  const sendDrafts = async () => {
+    setBusy(true);
+    try {
+      const { data: out } = await post("/workflow/requisitions/send", { ids: drafts.map((r) => r.requisition._id) }, { silent: true });
+      const done = new Map(out.results.map((x) => [String(x._id), x]));
+      setResult((cur) => ({ ...cur, results: cur.results.map((r) => { const x = r.requisition && done.get(String(r.requisition._id)); return x ? { ...r, sent: x.ok, reason: x.ok ? undefined : x.reason, requisition: { ...r.requisition, status: x.status || r.requisition.status } } : r; }) }));
       reload();
     } catch { /* toast shown */ } finally { setBusy(false); }
   };
@@ -52,11 +65,20 @@ export default function Shortages() {
       <PageHeader eyebrow="Store" title="Material shortages" subtitle="Open work orders' BOMs against free stock and what is already on request. Open a work order to see its lines."
         actions={mayRaise && <div className="btn-row">
           <Link className="btn btn--ghost" to="/inventory/purchase-requisitions?new=1" title="Material that is not on a work order's BOM"><FilePlus2 size={14} /> Manual PR</Link>
-          <button className="btn btn-primary" disabled={!chosen.length || busy} onClick={raise}><ShoppingCart size={14} /> {busy ? "Raising…" : `Raise PR${chosen.length > 1 ? "s" : ""} for ${chosen.length || ""} selected`}</button>
+          <button className="btn btn--ghost" disabled={!chosen.length || busy} onClick={() => raise(false)} title="Keep them with the store for now — purchase will not see them until they are sent">Raise as draft{chosen.length > 1 ? "s" : ""}</button>
+          <button className="btn btn-primary" disabled={!chosen.length || busy} onClick={() => raise(true)}><ShoppingCart size={14} /> {busy ? "Raising…" : `Raise and send to purchase${chosen.length ? ` (${chosen.length})` : ""}`}</button>
         </div>} />
       {result && (
-        <div className="notice notice--info" role="status">
-          {result.results.map((r) => <div key={r.workOrder}>{r.ok ? <>Raised <Link to={`/inventory/purchase-requisitions/${r.requisition._id}`}>{r.requisition.number}</Link> ({r.requisition.lines} line{r.requisition.lines === 1 ? "" : "s"})</> : <>Not raised: {r.reason}</>}</div>)}
+        <div className={`notice ${drafts.length ? "notice--warn" : "notice--info"}`} role="status">
+          {result.results.map((r) => (
+            <div key={r.workOrder}>
+              {!r.ok ? <>Not raised: {r.reason}</>
+                : r.sent || r.requisition.status === "PENDING_APPROVAL"
+                  ? <><Link to={`/inventory/purchase-requisitions/${r.requisition._id}`}>{r.requisition.number}</Link> raised and sent to purchase ({r.requisition.lines} line{r.requisition.lines === 1 ? "" : "s"})</>
+                  : <><Link to={`/inventory/purchase-requisitions/${r.requisition._id}`}>{r.requisition.number}</Link> raised as a <b>draft</b> — purchase does not have it yet{r.reason ? `: ${r.reason}` : ""}</>}
+            </div>
+          ))}
+          {drafts.length > 0 && mayRaise && <div style={{ marginTop: 8 }}><button className="btn btn-primary btn--sm" disabled={busy} onClick={sendDrafts}>Send {drafts.length === 1 ? "it" : `these ${drafts.length}`} to purchase</button></div>}
         </div>
       )}
       <Panel padded={false}>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { get } from "./client.js";
+import { cachedGet } from "./sessionCache.js";
 import { notify } from "../lib/notify.js";
 import { onRealtime, isEditing } from "./realtime.js";
 
@@ -64,7 +65,10 @@ export function useResource(
     try {
       /* Unchanged behaviour: a failed load shows the usual error toast (get used to ignore this third argument). */
       /* `quiet`: the screen shows the error itself, so no toast as well. */
-      const { data, meta } = await get(url, params, quiet ? { silent: true } : undefined);
+      /* cachedGet: two screens asking for the same thing at the same moment share one request,
+         and the session's own reads (who am I, what may I see) are not asked for again on every
+         screen. Every list, document and dashboard still goes straight to the server. */
+      const { data, meta } = await cachedGet(url, params, quiet ? { silent: true } : undefined);
       if (mounted.current && id === requestId.current) {
         shown.current = { url, key };
         setState({ data, meta, loading: false, refreshing: false, error: null });

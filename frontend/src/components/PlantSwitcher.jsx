@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Factory, AlertTriangle } from "lucide-react";
-import { api, getWorkingPlant, setWorkingPlant } from "../api/client.js";
+import { getWorkingPlant, setWorkingPlant } from "../api/client.js";
+import { cachedGet } from "../api/sessionCache.js";
 
 /**
  * The working plant.
@@ -20,9 +21,8 @@ export function usePlantAccess() {
   useEffect(() => {
     if (cached) return;
     let live = true;
-    api.get("/plant-access/me", { silent: true })
-      .then((r) => {
-        const d = r?.data?.data ?? r?.data;
+    cachedGet("/plant-access/me", undefined, { silent: true })
+      .then(({ data: d }) => {
         /* A remembered plant this person may not use (another login on this browser, access removed): drop it. */
         if (d?.selectedIgnored || (getWorkingPlant() && !(d?.plants || []).some((p) => String(p._id) === getWorkingPlant()))) {
           setWorkingPlant(null);

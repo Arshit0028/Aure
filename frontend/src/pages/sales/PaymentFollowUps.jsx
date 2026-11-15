@@ -32,9 +32,17 @@ export default function PaymentFollowUps() {
   const view = VIEWS.some(([k]) => k === sp.get("view")) ? sp.get("view") : "today";
   const mine = sp.get("mine") === "true";
   const search = sp.get("search") || "";
-  const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
+  const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); setShown(PAGE); };
   const typing = useRef(null);
-  const { data, meta, loading, error, reload } = useResource("/sales/payment-follow-ups", { search: search || undefined, mine: mine ? "true" : undefined }, { live: ["SalesInvoice", "CustomerReceipt", "PaymentFollowUp"] });
+  /*
+   * The invoice list is the only view that reads the invoice rows, and it shows a page at a time.
+   * The tiles and the customer list are worked out on the server from every open invoice, so they
+   * are the same figures whichever page is on screen.
+   */
+  const PAGE = 50;
+  const [shown, setShown] = useState(PAGE);
+  const want = view === "invoices" ? shown : PAGE;
+  const { data, meta, loading, error, reload } = useResource("/sales/payment-follow-ups", { search: search || undefined, mine: mine ? "true" : undefined, limit: want }, { live: ["SalesInvoice", "CustomerReceipt", "PaymentFollowUp"] });
   const [openCustomer, setOpenCustomer] = useState(sp.get("customer") || null);
   const s = meta?.summary || {};
   const customers = data?.customers || [];
@@ -74,7 +82,7 @@ export default function PaymentFollowUps() {
         {error && !data ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "Payment follow-up could not be loaded."}</div>
           : loading && !data ? <TableSkeleton rows={6} cols={6} />
             : view === "promises" ? <Promises list={promises} onOpen={setOpenCustomer} />
-              : view === "invoices" ? <Invoices rows={rows} onOpen={setOpenCustomer} />
+              : view === "invoices" ? <Invoices rows={rows} total={meta?.rowCount ?? rows.length} busy={Boolean(data) && loading} onMore={() => setShown((n) => n + PAGE)} onOpen={setOpenCustomer} />
                 : !list.length ? <EmptyState title={view === "today" ? "Nobody to chase today" : "Nothing outstanding"} body={view === "today" ? (customers.length ? "No follow-up has fallen due and nothing is overdue. The other views show what is still open." : "Every posted invoice is paid.") : search || mine ? "No customer matches these filters." : "Every posted invoice is paid."} />
                   : <Customers list={list} onOpen={setOpenCustomer} />}
       </Panel>
@@ -106,9 +114,11 @@ function Customers({ list, onOpen }) {
   );
 }
 
-function Invoices({ rows, onOpen }) {
+function Invoices({ rows, total = rows.length, busy = false, onMore, onOpen }) {
   if (!rows.length) return <EmptyState title="Nothing outstanding" body="Every posted invoice is paid." />;
+  const more = total > rows.length;
   return (
+    <>
     <div className="table-wrap"><table className="grid-table o2c-table">
       <thead><tr><th>Invoice</th><th>Customer</th><th className="num">Outstanding</th><th>Due</th><th>Last follow-up</th><th>Next</th></tr></thead>
       <tbody>{rows.map((r) => (
@@ -123,6 +133,15 @@ function Invoices({ rows, onOpen }) {
         </tr>
       ))}</tbody>
     </table></div>
+    {/* A plant can have thousands of open invoices; the list draws fifty at a time so the screen
+        stays quick, and says plainly how many there are in all. */}
+    {more && (
+      <div className="o2c-more">
+        <span className="o2c-muted o2c-small">Showing {rows.length} of {total} invoice(s)</span>
+        <button type="button" className="btn btn--ghost" onClick={onMore} disabled={busy}>{busy ? "Loading…" : `Show ${Math.min(50, total - rows.length)} more`}</button>
+      </div>
+    )}
+    </>
   );
 }
 

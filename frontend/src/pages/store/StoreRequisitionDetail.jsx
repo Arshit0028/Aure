@@ -4,6 +4,7 @@ import { Check, PackageCheck, Send, X, ShoppingCart } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
+import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, StatusPill, Skeleton, Modal, Field, TextArea, fmtDate, fmtDateTime } from "../../components/primitives.jsx";
 import PrintButton from "../../components/PrintButton.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
@@ -12,6 +13,7 @@ import ItemCell from "../../components/ItemCell.jsx";
 export default function StoreRequisitionDetail() {
   const { id } = useParams();
   const { can, user } = useAuth();
+  const toast = useToast();
   const { data: r, loading, reload } = useResource(`/store/requisitions/${id}`, null, { live: ["StoreRequisition", "MaterialIssue", "StockLedgerEntry"] });
   const [busy, setBusy] = useState(false);
   const [issueQty, setIssueQty] = useState({});
@@ -44,7 +46,14 @@ export default function StoreRequisitionDetail() {
             <button className="btn btn--danger" disabled={busy} onClick={() => act(() => post(`/store/requisitions/${id}/decision`, { action: "REJECT" }, { notify: "Rejected" }))}><X size={14} /> Reject</button>
           </>}
           {canIssue && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => post(`/store/requisitions/${id}/issue`, { lines: Object.keys(issueQty).length ? Object.entries(issueQty).map(([line, quantity]) => ({ line, quantity: Number(quantity) })) : undefined }, { notify: "Material issued" }))}><PackageCheck size={14} /> {Object.keys(issueQty).length ? "Issue entered quantities" : "Issue all open"}</button>}
-          {needsPr && can("inventory.create", "inventory.update") && <button className="btn btn-signal" disabled={busy} onClick={() => act(() => post(`/store/requisitions/${id}/purchase-requisition`, {}, { notify: "Purchase requisition raised for the shortfall" }))}><ShoppingCart size={14} /> Raise PR for shortfall</button>}
+          {needsPr && can("inventory.create", "inventory.update") && <button className="btn btn-signal" disabled={busy} onClick={() => act(async () => {
+            /* Raised and sent to purchase in one act; the toast says what the server did. */
+            const { data: out } = await post(`/store/requisitions/${id}/purchase-requisition`, { send: true }, { silent: true });
+            const pr = out?.purchaseRequisition;
+            if (out?.sent) toast.success(`${pr?.number || "Purchase requisition"} raised and sent to purchase`);
+            else toast.warn(`${pr?.number || "The purchase requisition"} was raised as a draft`, out?.sendError || "Open it and send it to purchase.");
+            return out;
+          })}><ShoppingCart size={14} /> Raise PR and send to purchase</button>}
           {!["CANCELLED", "COMPLETED"].includes(r.status) && can("production.cancel", "inventory.cancel") && <button className="btn btn--ghost" disabled={busy} onClick={() => setCancelling(true)}>Cancel</button>}
         </div>} />
       {r.status === "PENDING_APPROVAL" && mine && <div className="notice notice--info">Waiting for approval by someone other than you.</div>}

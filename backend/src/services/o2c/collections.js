@@ -170,14 +170,47 @@ async function visibleRows(rows, { actor, mine = false } = {}) {
  * The desk
  * -------------------------------------------------------------------------- */
 
-export async function salesCollections({ search, mine, actor } = {}) {
+/**
+ * On the invoice list, a row names its customer so the table can show it. The rollup above already
+ * carries that customer in full, once, so the row needs no more than who it is.
+ *
+ * It matters because the invoices of a plant's few big customers run into the hundreds: repeating
+ * the name, code, e-mail, contact and phone on every one of them was a fifth of this screen's
+ * payload, saying the same three things over and over.
+ */
+const listRow = (r) => ({
+  ...r,
+  customer: r.customer ? { _id: r.customer._id || r.customer, name: r.customer.name || null } : null,
+});
+
+/**
+ * The desk.
+ *
+ * The tiles, the customers to chase and the promises are worked out from EVERY open invoice the
+ * person may see — that is what makes the figures the figures, and it has not changed. What has
+ * changed is how many invoice rows travel with them: the invoice list is the only view that reads
+ * them, it shows a page at a time, and a plant with five thousand open invoices was sending all of
+ * them to draw the first fifty. `meta.rowCount` says how many there are in total.
+ */
+export async function salesCollections({ search, mine, actor, limit = 50, skip = 0 } = {}) {
   const q = await followUpQueue({ search, limit: 1000 });
   const rows = await visibleRows(q.rows, { actor, mine: mine === true || mine === 'true' });
   const today = dayNo(new Date());
   const customers = customerRollup(rows, today);
   const totals = Object.fromEntries(BUCKETS.map((b) => [b.key, { count: 0, outstanding: 0 }]));
   for (const r of rows) { totals[r.bucket].count += 1; totals[r.bucket].outstanding = r2(totals[r.bucket].outstanding + r.outstanding); }
-  return { summary: summarise(rows, customers, today), customers, rows, promises: promiseList(rows, today), buckets: BUCKETS, totals };
+  const take = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const from = Math.max(Number(skip) || 0, 0);
+  return {
+    summary: summarise(rows, customers, today),
+    customers,
+    rows: rows.slice(from, from + take).map(listRow),
+    rowCount: rows.length,
+    page: { limit: take, skip: from },
+    promises: promiseList(rows, today),
+    buckets: BUCKETS,
+    totals,
+  };
 }
 
 async function loadCustomer(id) {

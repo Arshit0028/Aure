@@ -896,6 +896,12 @@ export const MODULES = [
             perm: "accounts.read",
           },
           {
+            to: "/accounts/party-ledger",
+            label: "Party ledger",
+            icon: BookOpen,
+            perm: "accounts.read",
+          },
+          {
             to: "/accounts/chart",
             label: "Chart of accounts",
             icon: ListTree,

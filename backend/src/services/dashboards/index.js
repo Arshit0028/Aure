@@ -1,4 +1,5 @@
 import { remember } from '../shortCache.js';
+import { logger } from '../../config/logger.js';
 import { currentPlantScope } from '../../tenancy/plantScope.js';
 import { recordAudit } from '../audit.js';
 import { period, readFilters, filterOptions, PRESET_LIST, LIMIT_MS, M, S, isId } from './kit.js';
@@ -77,11 +78,13 @@ function context(def, user, query) {
     once: (key, fn) => { if (!ctx.memo.has(key)) ctx.memo.set(key, Promise.resolve().then(fn)); return ctx.memo.get(key); },
     /** Runs one section; a failure is recorded and the section comes back null. */
     safe: async (name, fn) => {
+      /* DASH_TIMING=1 prints how long each section took — how the slow ones were found. */
+      const t0 = Date.now();
       try { return await fn(); } catch (err) {
         console.error(`[dashboard ${def.id}] ${name}:`, err.message);
         errors.push({ section: name, message: 'Could not be computed just now.' });
         return null;
-      }
+      } finally { if (process.env.DASH_TIMING) logger.info({ dashboard: def.id, section: name, ms: Date.now() - t0 }, 'dashboard section'); }
     },
   };
   return ctx;

@@ -52,7 +52,7 @@ import AccessControl from "./pages/admin/AccessControl.jsx";
 import DesignPackages from "./pages/DesignPackages.jsx";
 import NotFound from "./pages/NotFound.jsx";
 import MyDetailsPage, { FirstSignIn } from "./pages/MyDetails.jsx";
-import { api } from "./api/client.js";
+import { cachedGet } from "./api/sessionCache.js";
 
 /* -----------------------------------------------------------------------------
    Sales v2.
@@ -164,6 +164,7 @@ const HrJoining = lazyPage(() => import("./pages/hr/HrJoining.jsx"));
 const RecordVisibility = lazyPage(() => import("./pages/admin/RecordVisibility.jsx"));
 const ApprovalConfig = lazyPage(() => import("./pages/admin/ApprovalConfig.jsx"));
 const PoAmendments = lazyPage(() => import("./pages/finance/PoAmendments.jsx"));
+const PartyLedger = lazyPage(() => import("./pages/finance/PartyLedger.jsx"));
 const DivisionAccess = lazyPage(() => import("./pages/admin/DivisionAccess.jsx"));
 const ReceiptForm = lazyPage(() => import("./pages/finance/ReceiptForm.jsx"));
 const ReceiptsRegister = lazyPage(() => import("./pages/finance/ReceiptsRegister.jsx"));
@@ -273,8 +274,8 @@ function JoiningGate({ userId, children }) {
   useEffect(() => {
     if (fresh) return;
     let live = true;
-    api.get("/hr/me/onboarding", { silent: true })
-      .then((r) => { joiningSeen = { uid: String(userId), status: (r?.data?.data ?? r?.data)?.status || null }; if (live) setSt(joiningSeen); })
+    cachedGet("/hr/me/onboarding", undefined, { silent: true })
+      .then(({ data: d }) => { joiningSeen = { uid: String(userId), status: d?.status || null }; if (live) setSt(joiningSeen); })
       .catch(() => { joiningSeen = { uid: String(userId), status: null }; if (live) setSt(joiningSeen); }); // never lock someone out over this
     return () => { live = false; };
   }, [userId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -717,6 +718,7 @@ function AppRoutes() {
 
               {/* ------------------------------ Finance ---------------------------- */}
               <Route path="accounts/journals" element={<Journals />} />
+              <Route path="accounts/party-ledger" element={<PartyLedger />} />
               <Route path="accounts/chart" element={resource("chart")} />
               <Route path="accounts/expenses" element={resource("expenses")} />
               <Route path="accounts/wo-billing" element={<Navigate to="/accounts/sales-invoices" replace />} />

@@ -165,7 +165,7 @@ export const productionFlow = Router();
 }
 
 /**
- * The shop-floor work-order queue (/api/production/floor/work-orders?floor=&status=open|done|all).
+ * The shop-floor work-order queue (/api/production/floor/work-orders?floor=&status=open|done|all&limit=&skip=).
  *
  * Production sees a sales order's work orders once Design has handed the order over (O2C-309).
  * Work orders already released or on the floor stay visible whatever the handover (they were
@@ -214,14 +214,23 @@ export const productionFloor = Router();
     const withFloor = visible.map((w) => ({ w, f: shopfloorOf(w.item) })).filter(({ f }) => !mine || mine.includes(f.key));
     const counts = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, withFloor.filter(({ f }) => f.key === k).length]));
     counts.ALL = withFloor.length;
-    const rows = withFloor.filter(({ f }) => !floor || f.key === floor).map(({ w, f }) => ({
+    const matching = withFloor.filter(({ f }) => !floor || f.key === floor);
+    /*
+     * A page of the queue, not all of it. The tab counts above are still worked out over every
+     * work order this person may see, so they are the same counts; what is paged is the table
+     * under them. A plant with six hundred open work orders was sending all six hundred to draw
+     * the first screenful, and the browser then laid out six hundred rows nobody scrolled to.
+     */
+    const take = Math.min(Math.max(Number(req.query.limit) || 100, 1), 300);
+    const from = Math.max(Number(req.query.skip) || 0, 0);
+    const rows = matching.slice(from, from + take).map(({ w, f }) => ({
       _id: w._id, number: w.number, item: w.item ? { _id: w.item._id, sku: w.item.sku, name: w.item.name } : null, shopfloor: f.key, shopfloorLabel: f.label,
       salesOrder: w.salesOrder || null, salesOrderNumber: w.salesOrderNumber || null, customer: w.customer?.name || null,
       quantity: w.quantity, producedQty: w.producedQty || 0, scrapQty: w.scrapQty || 0, status: w.status, productionStage: w.productionStage, materialStatus: w.materialStatus,
       priority: w.priority, plannedStart: w.plannedStart || null, plannedEnd: w.plannedEnd || null, requiredBy: w.requiredBy || null, actualStart: w.actualStart || null, sentToQualityAt: w.sentToInspectionAt || null,
       handedOverAt: w.salesOrder ? lcs.get(String(w.salesOrder))?.productionHandover?.at || null : null,
     }));
-    send(res, rows, { counts, floors: mine, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), waitingOnDesign, count: rows.length });
+    send(res, rows, { counts, floors: mine, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), waitingOnDesign, count: rows.length, total: matching.length, page: { limit: take, skip: from } });
   }));
 }
 
@@ -314,7 +323,7 @@ export const receivablesFlow = Router();
  * the salesperson who chases them (services/o2c/collections.js). Reading takes sales.read or
  * accounts.read; recording a follow-up takes sales.update or accounts.update, as on the desk.
  * Formal reminders stay on the Accounts route.
- *   GET  /                              the desk: tiles, customers to chase, invoices, promises  (?search, ?mine=true)
+ *   GET  /                              the desk: tiles, customers to chase, invoices, promises  (?search, ?mine=true, ?limit, ?skip)
  *   GET  /customers/:cid                one customer: position, open invoices, history, money not applied
  *   POST /customers/:cid/follow-ups     one conversation against the invoices it covered
  *   GET  /invoices/:iid                 one invoice's follow-up history
@@ -341,8 +350,11 @@ export const collectionsFlow = Router();
   r.use(authenticate);
   r.use(desk);
   r.get('/', read, run(async (req, res) => {
-    const out = await collections.salesCollections({ search: req.query.search, mine: req.query.mine, actor: req.user });
-    send(res, { customers: out.customers, rows: out.rows, promises: out.promises }, { summary: out.summary, buckets: out.buckets, totals: out.totals });
+    const out = await collections.salesCollections({ search: req.query.search, mine: req.query.mine, limit: req.query.limit, skip: req.query.skip, actor: req.user });
+    /* The tiles and the customer list cover every invoice; `rows` is the page of the invoice view
+       that was asked for, and rowCount says how many there are altogether. */
+    send(res, { customers: out.customers, rows: out.rows, promises: out.promises },
+      { summary: out.summary, buckets: out.buckets, totals: out.totals, rowCount: out.rowCount, page: out.page });
   }));
   r.get('/customers/:cid', read, run(async (req, res) => send(res, await collections.customerCollections({ customerId: cid(req), actor: req.user }))));
   r.post('/customers/:cid/follow-ups', write, json, run(async (req, res) => { res.status(201); send(res, await collections.recordConversation({ customerId: cid(req), body: req.body || {}, actor: req.user })); }));
