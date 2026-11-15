@@ -198,12 +198,20 @@ const crm = {
       ctx.safe('recent', () => sample(ctx, 'leads', leads, { view: 'all', title: 'Recent leads', columns: ['number', 'party', 'source', 'stage', 'value', 'created'] })),
       ctx.safe('noplan', () => sample(ctx, 'leads', leads, { view: 'noFollowUp', title: 'Open leads with no follow-up planned', kind: 'alerts', columns: ['number', 'party', 'stage', 'owner'], empty: 'Every open lead has a next follow-up.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('lead follow-ups due today or overdue', { tone: 'warn', count: await countOf(ctx, leads, { view: 'followupDue' }), drill: drill('leads', { view: 'followupDue' }) }),
-      notice('open leads with no activity for 14 days', { tone: 'warn', count: await countOf(ctx, leads, { view: 'stale' }), drill: drill('leads', { view: 'stale' }) }),
-      notice('open leads with no follow-up planned', { tone: 'info', count: await countOf(ctx, leads, { view: 'noFollowUp' }), drill: drill('leads', { view: 'noFollowUp' }) }),
-      notice('quotations waiting for the customer', { tone: 'info', count: await countOf(ctx, quotations, { view: 'awaiting' }), drill: drill('quotations', { view: 'awaiting' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3] = await Promise.all([
+        countOf(ctx, leads, { view: 'followupDue' }),
+        countOf(ctx, leads, { view: 'stale' }),
+        countOf(ctx, leads, { view: 'noFollowUp' }),
+        countOf(ctx, quotations, { view: 'awaiting' }),
+      ]);
+      return [
+      notice('lead follow-ups due today or overdue', { tone: 'warn', count: _c0, drill: drill('leads', { view: 'followupDue' }) }),
+      notice('open leads with no activity for 14 days', { tone: 'warn', count: _c1, drill: drill('leads', { view: 'stale' }) }),
+      notice('open leads with no follow-up planned', { tone: 'info', count: _c2, drill: drill('leads', { view: 'noFollowUp' }) }),
+      notice('quotations waiting for the customer', { tone: 'info', count: _c3, drill: drill('quotations', { view: 'awaiting' }) }),
+    ];
+    });
     return { kpis, flow, trend, breakdowns, lists, attention };
   },
 };
@@ -272,12 +280,19 @@ const quotationsDash = {
       ctx.safe('recent', () => sample(ctx, 'quotations', quotations, { view: 'all', title: 'Recent quotations', columns: ['number', 'rev', 'party', 'date', 'value', 'status', 'decision'], sort: { date: -1 } })),
       ctx.safe('expiring', () => sample(ctx, 'quotations', quotations, { view: 'expiring', title: 'Expiring within 7 days', kind: 'alerts', columns: ['number', 'party', 'value', 'valid'], sort: { validUntil: 1 }, empty: 'Nothing expiring this week.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2] = await Promise.all([
+        countOf(ctx, quotations, { view: 'expiring' }),
+        countOf(ctx, quotations, { view: 'expired' }),
+        countOf(ctx, quotations, { view: 'notSent' }),
+      ]);
+      return [
       notice('approvals waiting on you', { tone: 'warn', count: lists.find((l) => l.key === 'approvals')?.mine || 0, drill: drill('approvals', { view: 'mine' }) }),
-      notice('quotations expiring within 7 days', { tone: 'warn', count: await countOf(ctx, quotations, { view: 'expiring' }), drill: drill('quotations', { view: 'expiring' }) }),
-      notice('open quotations past their validity', { tone: 'alert', count: await countOf(ctx, quotations, { view: 'expired' }), drill: drill('quotations', { view: 'expired' }) }),
-      notice('quotations not yet sent', { tone: 'info', count: await countOf(ctx, quotations, { view: 'notSent' }), drill: drill('quotations', { view: 'notSent' }) }),
-    ]);
+      notice('quotations expiring within 7 days', { tone: 'warn', count: _c0, drill: drill('quotations', { view: 'expiring' }) }),
+      notice('open quotations past their validity', { tone: 'alert', count: _c1, drill: drill('quotations', { view: 'expired' }) }),
+      notice('quotations not yet sent', { tone: 'info', count: _c2, drill: drill('quotations', { view: 'notSent' }) }),
+    ];
+    });
     return { kpis, flow, trend, breakdowns, lists, attention };
   },
 };
@@ -347,13 +362,22 @@ const ordersDash = {
       ctx.safe('recent', () => sample(ctx, 'orders', orders, { view: 'booked', title: 'Recently confirmed', columns: ['number', 'party', 'po', 'date', 'value', 'status'], sort: { confirmedAt: -1 } })),
       ctx.safe('urgent', () => sample(ctx, 'orders', orders, { view: 'urgent', title: 'Urgent and high-priority orders', kind: 'alerts', columns: ['number', 'party', 'due', 'status', 'dispatch'], empty: 'No open urgent order.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('orders past their committed date', { tone: 'alert', count: await countOf(ctx, orders, { view: 'delayed' }), drill: drill('orders', { view: 'delayed' }) }),
-      notice('orders due within 14 days', { tone: 'warn', count: await countOf(ctx, orders, { view: 'dueSoon' }), drill: drill('orders', { view: 'dueSoon' }) }),
-      notice('dispatched orders not fully invoiced', { tone: 'warn', count: await countOf(ctx, orders, { view: 'toInvoice' }), drill: drill('orders', { view: 'toInvoice' }) }),
-      notice('open orders with no committed date', { tone: 'info', count: await countOf(ctx, orders, { view: 'noDate' }), drill: drill('orders', { view: 'noDate' }) }),
-      notice('orders still to confirm', { tone: 'info', count: await countOf(ctx, orders, { view: 'draft' }), drill: drill('orders', { view: 'draft' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3, _c4] = await Promise.all([
+        countOf(ctx, orders, { view: 'delayed' }),
+        countOf(ctx, orders, { view: 'dueSoon' }),
+        countOf(ctx, orders, { view: 'toInvoice' }),
+        countOf(ctx, orders, { view: 'noDate' }),
+        countOf(ctx, orders, { view: 'draft' }),
+      ]);
+      return [
+      notice('orders past their committed date', { tone: 'alert', count: _c0, drill: drill('orders', { view: 'delayed' }) }),
+      notice('orders due within 14 days', { tone: 'warn', count: _c1, drill: drill('orders', { view: 'dueSoon' }) }),
+      notice('dispatched orders not fully invoiced', { tone: 'warn', count: _c2, drill: drill('orders', { view: 'toInvoice' }) }),
+      notice('open orders with no committed date', { tone: 'info', count: _c3, drill: drill('orders', { view: 'noDate' }) }),
+      notice('orders still to confirm', { tone: 'info', count: _c4, drill: drill('orders', { view: 'draft' }) }),
+    ];
+    });
     return { kpis, flow, planActual, trend, breakdowns, lists, attention };
   },
 };
@@ -423,12 +447,20 @@ const customersDash = {
       ctx.safe('recent', () => sample(ctx, 'receipts', receipts, { view: 'all', title: 'Recent receipts', columns: ['number', 'party', 'date', 'mode', 'amount'], sort: { date: -1 } })),
       ctx.safe('disputes', () => sample(ctx, 'paymentFollowUps', paymentFollowUps, { view: 'disputes', title: 'Payment disputes', kind: 'alerts', columns: ['invoice', 'party', 'at', 'outstanding', 'by'], empty: 'No dispute recorded.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('customers with overdue invoices', { tone: 'alert', count: await countOf(ctx, customersDrill, { view: 'overdue' }), drill: drill('customers', { view: 'overdue' }) }),
-      notice('payment promises falling due', { tone: 'warn', count: await countOf(ctx, paymentFollowUps, { view: 'promised' }), drill: drill('paymentFollowUps', { view: 'promised' }) }),
-      notice('invoices falling due within 7 days', { tone: 'info', count: await countOf(ctx, invoices, { view: 'dueSoon' }), drill: drill('invoices', { view: 'dueSoon' }) }),
-      notice('customers on credit hold', { tone: 'info', count: await countOf(ctx, customersDrill, { view: 'hold' }), drill: drill('customers', { view: 'hold' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2, _c3] = await Promise.all([
+        countOf(ctx, customersDrill, { view: 'overdue' }),
+        countOf(ctx, paymentFollowUps, { view: 'promised' }),
+        countOf(ctx, invoices, { view: 'dueSoon' }),
+        countOf(ctx, customersDrill, { view: 'hold' }),
+      ]);
+      return [
+      notice('customers with overdue invoices', { tone: 'alert', count: _c0, drill: drill('customers', { view: 'overdue' }) }),
+      notice('payment promises falling due', { tone: 'warn', count: _c1, drill: drill('paymentFollowUps', { view: 'promised' }) }),
+      notice('invoices falling due within 7 days', { tone: 'info', count: _c2, drill: drill('invoices', { view: 'dueSoon' }) }),
+      notice('customers on credit hold', { tone: 'info', count: _c3, drill: drill('customers', { view: 'hold' }) }),
+    ];
+    });
     return { kpis, trend, breakdowns, lists, attention };
   },
 };
@@ -499,11 +531,18 @@ const service = {
       ctx.safe('recent', () => sample(ctx, 'shipments', shipments, { view: 'delivered', title: 'Recent deliveries', columns: ['number', 'so', 'party', 'dispatched', 'transit'], sort: { dispatchedAt: -1 } })),
       ctx.safe('delayed', () => sample(ctx, 'shipments', shipments, { view: 'transitDelayed', title: 'Shipments delayed in transit', kind: 'alerts', columns: ['number', 'so', 'party', 'dispatched', 'vehicle'], empty: 'No shipment is delayed in transit.' })),
     ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => [
-      notice('returnable material overdue', { tone: 'alert', count: await countOf(ctx, gatePasses, { view: 'overdue' }), drill: drill('gatePasses', { view: 'overdue' }) }),
-      notice('shipments delayed in transit', { tone: 'warn', count: await countOf(ctx, shipments, { view: 'transitDelayed' }), drill: drill('shipments', { view: 'transitDelayed' }) }),
-      notice('payment disputes recorded', { tone: 'warn', count: await countOf(ctx, paymentFollowUps, { view: 'disputes' }), drill: drill('paymentFollowUps', { view: 'disputes' }) }),
-    ]);
+    const attention = await ctx.safe('attention', async () => {
+      const [_c0, _c1, _c2] = await Promise.all([
+        countOf(ctx, gatePasses, { view: 'overdue' }),
+        countOf(ctx, shipments, { view: 'transitDelayed' }),
+        countOf(ctx, paymentFollowUps, { view: 'disputes' }),
+      ]);
+      return [
+      notice('returnable material overdue', { tone: 'alert', count: _c0, drill: drill('gatePasses', { view: 'overdue' }) }),
+      notice('shipments delayed in transit', { tone: 'warn', count: _c1, drill: drill('shipments', { view: 'transitDelayed' }) }),
+      notice('payment disputes recorded', { tone: 'warn', count: _c2, drill: drill('paymentFollowUps', { view: 'disputes' }) }),
+    ];
+    });
     return { kpis, flow, trend, breakdowns, lists, attention,
       notes: ['Customer complaints and service tickets are not recorded in the ERP yet, so they are not counted here. Service jobs are read from gate passes raised for warranty, free replacement or repair.'] };
   },

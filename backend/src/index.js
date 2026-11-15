@@ -30,15 +30,6 @@ async function start() {
     .then((m) => m.ensureCatalogueViews(mongoose.connection.db, { warn: (msg) => logger.warn(msg) }))
     .then((done) => { if (done.length) logger.info({ views: done }, "master views ready"); })
     .catch((err) => logger.warn({ err }, "master views: check skipped"));
-  /* Indexes the screens' queries need (round 72). Built in the background: the server answers
-     while they build, so a first start on a large database is not held up. */
-  await import("./models/performanceIndexes.js")
-    .then((m) => m.ensurePerformanceIndexes())
-    .then((r) => {
-      if (r.made.length) logger.info({ count: r.made.length, alreadyCovered: r.have.length }, "performance indexes ready");
-      if (r.failed.length) logger.warn({ failed: r.failed.slice(0, 5) }, "some performance indexes were not created");
-    })
-    .catch((err) => logger.warn({ err }, "performance indexes: check skipped"));
   const txn = await supportsTransactions();
   if (!txn) {
     logger.warn(
@@ -53,6 +44,27 @@ async function start() {
      reuses a socket this server has just closed — the cause of random 502s under load. */
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
+
+  /*
+   * Indexes the screens' queries need — AFTER the server is listening, and never awaited.
+   *
+   * This used to run before listen(). Creating an index is a round trip that only returns when
+   * the build has finished, so on a hosted database that held the whole service down on every
+   * start: a few seconds when the indexes already exist, and minutes on the first deploy, while
+   * each one is built over real data in turn. The host sees a service that will not come up.
+   *
+   * It is work the server can do while it is already answering, so that is when it does it, a
+   * few seconds in so it is not competing with the first requests of a fresh deploy.
+   */
+  setTimeout(() => {
+    import("./models/performanceIndexes.js")
+      .then((m) => m.ensurePerformanceIndexes())
+      .then((r) => {
+        if (r.made.length || r.have.length) logger.info({ created: r.made.length, alreadyThere: r.have.length, ms: r.ms }, "performance indexes checked");
+        if (r.failed.length) logger.warn({ failed: r.failed.slice(0, 5) }, "some performance indexes were not created");
+      })
+      .catch((err) => logger.warn({ err }, "performance indexes: check skipped"));
+  }, 8_000).unref();
 
   /* Follow-up reminders, every five minutes (each reminder is claimed once, so several
      processes are safe). The calendar screens also send any that are due when they load. */
