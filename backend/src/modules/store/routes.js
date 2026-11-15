@@ -766,7 +766,7 @@ router.post("/requisitions/:id/issue", requirePermission("inventory.post"), idem
   ok(res, await smr.issueAgainst({ id: req.params.id, lines: req.body?.lines, warehouse: req.body?.warehouse, overrideReason: req.body?.overrideReason, actor: req.user }))));
 /* Short of stock: order what is missing, once (a repeat finds nothing left to order). */
 router.post("/requisitions/:id/purchase-requisition", requirePermission("inventory.create", "inventory.update"), asyncHandler(async (req, res) =>
-  created(res, await smr.raisePrForShortfall({ id: req.params.id, actor: req.user }))));
+  created(res, await smr.raisePrForShortfall({ id: req.params.id, send: req.body?.send === true, assignTo: req.body?.assignTo, note: req.body?.note, actor: req.user }))));
 router.post("/requisitions/:id/cancel", requirePermission("production.cancel", "inventory.cancel"), asyncHandler(async (req, res) =>
   ok(res, await smr.cancelRequisition({ id: req.params.id, reason: req.body?.reason, actor: req.user }))));
 
@@ -774,6 +774,6 @@ router.post("/requisitions/:id/cancel", requirePermission("production.cancel", "
 router.get("/shortages", requirePermission("inventory.read", "purchase.read", "production.read"), asyncHandler(async (req, res) =>
   ok(res, await smr.shortageList({ search: req.query.search, onlyShort: req.query.all !== "true", limit: req.query.limit }))));
 router.post("/shortages/requisitions", requirePermission("inventory.create", "inventory.update"), asyncHandler(async (req, res) =>
-  ok(res, await smr.raisePrsFromShortages({ workOrderIds: req.body?.workOrderIds, actor: req.user }))));
+  ok(res, await smr.raisePrsFromShortages({ workOrderIds: req.body?.workOrderIds, send: req.body?.send === true, assignTo: req.body?.assignTo, note: req.body?.note, actor: req.user }))));
 
 export default router;

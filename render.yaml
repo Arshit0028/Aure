@@ -36,9 +36,13 @@ services:
       # One proxy (Render's) in front of the server.
       - key: TRUST_PROXY
         value: "1"
-      # Render's edge already compresses responses; the app's own compression would spend the CPU twice.
+      # Compress responses in the app. Measured on a loaded database: the receivables desk is
+      # 616 kB of JSON, 39 kB compressed — 577 kB saved for 2.6 ms of CPU. Render does not state
+      # that its edge compresses, and if it does it passes an already-compressed body straight
+      # through, so the worst this costs is those 2.6 ms; leaving it off costs every screen its
+      # full uncompressed payload over the wire.
       - key: COMPRESSION
-        value: "off"
+        value: "on"
       # Request log: errors, refusals and anything slower than a second (a line per request costs CPU at plant scale).
       - key: REQUEST_LOG
         value: problems

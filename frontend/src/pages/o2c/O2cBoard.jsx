@@ -77,7 +77,7 @@ export default function O2cBoard() {
                       </td>
                       <td data-label="Stage">
                         <b>{st?.label || "—"}</b>
-                        <div><StatusPill value={JOURNEY_STATUS[st?.status] || "—"} tone={st?.status === "ATTENTION" ? "alert" : st?.status === "DONE" ? "ok" : "info"} />{r.attention.length > 0 && <> <StatusPill value={`${r.attention.length} to look at`} tone="alert" /></>}</div>
+                        <div><StatusPill value={JOURNEY_STATUS[st?.status] || "—"} tone={st?.status === "ATTENTION" ? "alert" : st?.status === "DONE" ? "ok" : "info"} />{r.attention > 0 && <> <StatusPill value={`${r.attention} to look at`} tone="alert" /></>}</div>
                         <div className="o2c-muted o2c-small">{r.current.name}</div>
                       </td>
                       <td data-label="With">{st?.department || r.current.department}</td>

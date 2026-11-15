@@ -56,6 +56,23 @@ router.get('/orders', read, run(async (req, res) => {
   const custIds = [...new Set(rows.map((r) => String(r.order.customer)).filter(Boolean))];
   const customers = new Map((await mongoose.model('Customer').find({ _id: { $in: custIds } }).select('name code').lean()).map((c) => [String(c._id), c]));
   rows = rows.map((r) => ({ ...r, journey: journeyOf(r), order: { ...r.order, customer: customers.get(String(r.order.customer)) || null }, stages: undefined }));
+  /*
+   * The board gets what the board draws.
+   *
+   * Each row used to carry the whole derived order — every journey stage with its dates and its
+   * own attention list, and the seven phases — about 3 kB a row, 600 kB for a screen of 200. The
+   * board draws one dot per journey stage, the current step, the customer and the value; the
+   * phases it never touched. Trimmed here, the same screen is a fifth of the size, which is the
+   * difference between instant and a wait on a plant's connection. The order's own page
+   * (/o2c/orders/:id) still returns everything.
+   */
+  const lean = (r) => ({
+    order: r.order,
+    enforced: r.enforced,
+    current: { code: r.current.code, name: r.current.name, department: r.current.department, status: r.current.status, summary: r.current.summary },
+    journey: { current: r.journey.current, stages: r.journey.stages.map((s) => ({ key: s.key, label: s.label, department: s.department, status: s.status, done: s.done, total: s.total })) },
+    attention: r.attention.length,
+  });
   const byJourney = Object.fromEntries(JOURNEY.map((j) => [j.key, rows.filter((r) => r.journey.current === j.key).length]));
   if (req.query.journey) rows = rows.filter((r) => r.journey.current === req.query.journey);
   if (req.query.stage) rows = rows.filter((r) => r.current.code === req.query.stage || r.current.code.startsWith(`${req.query.stage}`));
@@ -67,7 +84,7 @@ router.get('/orders', read, run(async (req, res) => {
   if (req.query.attention === 'true') rows = rows.filter((r) => r.attention.length);
   const counts = {};
   for (const r of rows) counts[r.current.code] = (counts[r.current.code] || 0) + 1;
-  send(res, rows, { count: rows.length, byStage: counts, byJourney });
+  send(res, rows.map(lean), { count: rows.length, byStage: counts, byJourney });
 }));
 
 router.get('/orders/:id', read, run(async (req, res) => send(res, await tracker(id(req)))));

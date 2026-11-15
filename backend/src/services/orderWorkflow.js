@@ -1404,9 +1404,45 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
  * is told there is nothing left to buy.
  */
 export async function raiseRequisition(args) {
-  return withLock(`requisition:wo:${args.workOrderId}`, () => raiseRequisitionUnlocked(args), {
+  /* Sending names a buyer only from the purchase team of the work order's plant — checked before
+     anything is created, so a wrong name cannot leave a draft behind. */
+  if (args.send && args.assignTo) {
+    const { listBuyers } = await import("./procurementWorkflow.js");
+    const plant = (await WorkOrder.findById(args.workOrderId).select("plant").lean())?.plant || null;
+    const buyers = await listBuyers({ plant });
+    if (!buyers.some((b) => String(b._id) === String(args.assignTo))) {
+      throw badRequest("That person is not a purchase employee of this plant — choose someone from the purchase team.");
+    }
+  }
+  const doc = await withLock(`requisition:wo:${args.workOrderId}`, () => raiseRequisitionUnlocked(args), {
     busyMessage: "A requisition is already being raised for this work order — refresh in a moment.",
   });
+  return args.send ? sendRaisedRequisition(doc, args) : doc;
+}
+
+/**
+ * Raised and sent in one act.
+ *
+ * A requisition is born a draft and reaches the purchase desk only when the store sends it. From
+ * the material check that is one more button on the page it lands on. From the shortage list and
+ * from a store requisition's shortfall there was no such page: the screen said "raised", the
+ * requisition stayed a draft, nobody was told, and Purchase — who could see it listed — was
+ * refused when it tried to accept it or buy against it. Work-order requisitions sat there.
+ *
+ * Sending here goes through the same submitRequisition the button uses, so the status, the review
+ * on the purchase desk, the audit line and the notification are the same either way. If the send
+ * itself fails the requisition is kept as the draft it is, and the error names it.
+ */
+export async function sendRaisedRequisition(doc, { assignTo, note, actor } = {}) {
+  const { submitRequisition } = await import("./procurementWorkflow.js");
+  try {
+    const out = await submitRequisition({ id: doc._id, assignTo: assignTo || undefined, note, actor });
+    return out.requisition;
+  } catch (err) {
+    err.message = `${doc.number} was raised but not sent to purchase: ${err.message} It is saved as a draft — open it and send it.`;
+    err.details = { ...(err.details && typeof err.details === "object" ? err.details : {}), requisition: { _id: doc._id, number: doc.number, status: "DRAFT", lines: (doc.lines || []).length } };
+    throw err;
+  }
 }
 
 async function raiseRequisitionUnlocked({
@@ -2261,6 +2297,7 @@ export default {
   materialCheck,
   refreshMaterialAfterReceipt,
   raiseRequisition,
+  sendRaisedRequisition,
   issueMaterial,
   listMaterialIssues,
   getWorkOrder,

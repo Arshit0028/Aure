@@ -60,10 +60,10 @@ export const refreshMaterialCheck = (workOrderId) =>
     { notify: "Availability refreshed" },
   );
 
+/* Silent: the caller words the toast from what came back — "sent to purchase" and "saved as a
+   draft" are different outcomes, and the second one still needs someone to act. */
 export const raiseRequisition = (workOrderId, body) =>
-  post(`/workflow/work-orders/${workOrderId}/requisition`, body, {
-    notify: "Purchase requisition raised",
-  });
+  post(`/workflow/work-orders/${workOrderId}/requisition`, body, { silent: true });
 
 /**
  * Issues or returns material against a work order's BOM.
@@ -108,6 +108,14 @@ export const submitRequisition = (id) =>
 
 export const decideRequisition = (id, body) =>
   post(`/workflow/requisitions/${id}/decision`, body, { silent: true });
+
+/** Several drafts to the purchase desk in one go; each result says whether it went. */
+export const sendRequisitions = (ids, body = {}) =>
+  post("/workflow/requisitions/send", { ...body, ids }, { silent: true });
+
+/** Requisitions at each step, and the two that wait on nobody (not sent · sent but unassigned). */
+export const requisitionCounts = () =>
+  get("/workflow/requisitions/counts", undefined, { silent: true });
 
 export const requisitionSuppliers = (id) =>
   get(`/workflow/requisitions/${id}/suppliers`);
@@ -225,6 +233,8 @@ export default {
   updateRequisition,
   cancelRequisition,
   submitRequisition,
+  sendRequisitions,
+  requisitionCounts,
   decideRequisition,
   requisitionSuppliers,
   createRfq,

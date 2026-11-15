@@ -69,9 +69,25 @@ export async function listRequisitions({
     filter.$or = [{ number: rx }, { workOrderNumber: rx }];
   }
 
+  /*
+   * The list shows one line per requisition and, of its material lines, only how many there are.
+   * So it reads the fields the list draws and nothing else: the material lines come back as bare
+   * ids (the count is still `lines.length`, as every screen expects), and the assignment history
+   * stays on the requisition's own page, which is the only place it is read.
+   *
+   * On a loaded plant a hundred requisitions carried 2,995 bytes each, of which the lines and the
+   * assignment history were 1,365 — a megabyte and a half of detail nobody on this screen looks at
+   * for every ten openings.
+   */
   return MaterialRequest.find(filter)
     .sort({ createdAt: -1 })
     .limit(Math.min(Number(limit) || 50, 200))
+    .select(
+      "number date requiredBy source workOrder workOrderNumber salesOrder bom bomVersion customer"
+      + " priority lines._id estimatedValue rfqs purchaseOrders procurementStatus status approval"
+      + " remarks createdBy isActive createdAt updatedAt owner submittedAt submittedBy review"
+      + " updatedBy assignment sharedWith attachments",
+    )
     .populate("workOrder", "number item quantity productionStage")
     .populate("salesOrder", "number")
     .populate("customer", "code name")
@@ -90,6 +106,8 @@ export async function getRequisition(id) {
     .populate("customer", "code name")
     .populate("bom", "code version status")
     .populate("warehouse", "code name")
+    /* Who raised it: a draft says so on both desks, so the purchase team knows whom to ask. */
+    .populate("createdBy", "name email")
     .populate("rfqs", "number date dueDate status suppliers selectedQuotation")
     .populate(
       "purchaseOrders",
@@ -417,6 +435,46 @@ export async function submitRequisition({ id, actor, assignTo, note }) {
   notifyAsync("MaterialRequest.submitted", await getRequisition(doc._id), { actor, moduleLabel: "Purchase" });
 
   return { requisition: out.doc, approvalRequired: out.required };
+}
+
+/**
+ * Sends several drafts to the purchase desk in one go: each through submitRequisition, so each is
+ * checked, audited and announced exactly as when it is sent alone. One that cannot be sent (already
+ * sent, cancelled, empty) is reported with its reason and does not stop the rest.
+ */
+export async function sendRequisitions({ ids = [], assignTo, note, actor }) {
+  const list = [...new Set([].concat(ids || []).map(String))].filter((x) => /^[a-f0-9]{24}$/i.test(x)).slice(0, 100);
+  if (!list.length) throw badRequest("Choose the requisition(s) to send to purchase.");
+  const results = [];
+  for (const id of list) {
+    try {
+      const out = await submitRequisition({ id, assignTo: assignTo || undefined, note, actor });
+      results.push({ _id: id, number: out.requisition.number, ok: true, status: out.requisition.status });
+    } catch (err) {
+      const doc = await MaterialRequest.findById(id).select("number status").lean().catch(() => null);
+      results.push({ _id: id, number: doc?.number || null, ok: false, status: doc?.status || null, reason: err.message });
+    }
+  }
+  return { results, sent: results.filter((r) => r.ok).length };
+}
+
+/** Requisitions by status, as this user sees them; plus the two that wait on nobody. */
+export async function requisitionCounts({ actor } = {}) {
+  const [byStatus, unassigned, mine] = await Promise.all([
+    MaterialRequest.aggregate([{ $group: { _id: "$status", n: { $sum: 1 } } }]),
+    MaterialRequest.countDocuments({ status: "PENDING_APPROVAL", "assignment.to": null }),
+    actor?._id ? MaterialRequest.countDocuments({ status: "PENDING_APPROVAL", "assignment.to": actor._id }) : 0,
+  ]);
+  const status = Object.fromEntries(byStatus.map((r) => [r._id || "UNKNOWN", r.n]));
+  return {
+    status,
+    total: byStatus.reduce((t, r) => t + r.n, 0),
+    /* Drafts and returned requisitions: with the store, not yet with purchase. */
+    notSent: (status.DRAFT || 0),
+    /* Sent to the desk, no buyer named: the manager assigns it or a buyer takes it up. */
+    waitingUnassigned: unassigned,
+    waitingOnMe: mine,
+  };
 }
 
 /**
@@ -1277,7 +1335,7 @@ export async function selectQuotation({ quotationId, reason, actor }) {
  * split, per-line requisition allocations, and the conditional claim on the
  * requisition's open quantity.
  */
-export async function createPurchaseOrder({ requisitionId, supplierQuotationId, supplierId, lines, expectedDate, remarks, actor, requestKey, session = null }) {
+export async function createPurchaseOrder({ requisitionId, supplierQuotationId, supplierId, lines, expectedDate, remarks, warehouse, actor, requestKey, session = null }) {
   const mr = await MaterialRequest.findById(requisitionId).session(session).lean();
   if (!mr) throw notFound("Purchase requisition not found");
   assertApproved(mr);
@@ -1343,7 +1401,10 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
   const { createPurchaseOrder: create } = await import("./purchaseOrders.js");
   const supplierDoc = await Supplier.findById(supplier).select("paymentTermDays").lean();
   return create({
-    supplier, lines: poLines, expectedDate: expectedDate || mr.requiredBy, warehouse: mr.warehouse,
+    /* Where the goods land: the store the buyer names, else the requisition's own. It decides which
+       plant takes delivery, and so the GST split (round 70) — a requisition raised against a work
+       order with no store of its own left the order with nothing to go on. */
+    supplier, lines: poLines, expectedDate: expectedDate || mr.requiredBy, warehouse: warehouse || mr.warehouse,
     paymentTermDays: quote?.paymentTermDays || supplierDoc?.paymentTermDays || 30, freight: Number(quote?.freight || 0),
     supplierQuotation: quote?._id, rfq: quote?.rfq || (mr.rfqs?.length === 1 ? mr.rfqs[0] : undefined),
     remarks: remarks || `Against ${mr.number}${mr.workOrderNumber ? ` for ${mr.workOrderNumber}` : ""}${quote ? ` from quotation ${quote.number}` : ""}`,
@@ -1592,6 +1653,8 @@ export default {
   updateRequisition,
   cancelRequisition,
   submitRequisition,
+  sendRequisitions,
+  requisitionCounts,
   listBuyers,
   assignRequisition,
   decideRequisition,

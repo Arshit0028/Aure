@@ -260,6 +260,14 @@ export default function RequisitionDetail() {
         }
       />
 
+      {/* A draft is with the store and nowhere else: said plainly, on both desks. */}
+      {isDraft && mr.review?.state !== "RETURNED" && (
+        <div className="banner tone-warn" role="status" style={{ marginBottom: 14 }}>
+          {maySubmit
+            ? <>This requisition is a <b>draft</b>. Purchase cannot see it, accept it or order against it until you send it — use <b>Send to purchase</b> above.</>
+            : <>This requisition is still a <b>draft</b> with the store{mr.createdBy?.name ? ` (${mr.createdBy.name})` : ""}. Nothing can be ordered against it until the store sends it.</>}
+        </div>
+      )}
       {mr.status === "PENDING_APPROVAL" && (
         <div className="banner tone-warn" style={{ marginBottom: 14 }}>
           {`Waiting on the purchase desk${mr.assignment?.toName ? ` (assigned to ${mr.assignment.toName})` : ""} to accept, return or reject it. Nothing is ordered until it is accepted.`}

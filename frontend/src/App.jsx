@@ -52,7 +52,7 @@ import AccessControl from "./pages/admin/AccessControl.jsx";
 import DesignPackages from "./pages/DesignPackages.jsx";
 import NotFound from "./pages/NotFound.jsx";
 import MyDetailsPage, { FirstSignIn } from "./pages/MyDetails.jsx";
-import { api } from "./api/client.js";
+import { cachedGet } from "./api/sessionCache.js";
 
 /* -----------------------------------------------------------------------------
    Sales v2.
@@ -273,8 +273,8 @@ function JoiningGate({ userId, children }) {
   useEffect(() => {
     if (fresh) return;
     let live = true;
-    api.get("/hr/me/onboarding", { silent: true })
-      .then((r) => { joiningSeen = { uid: String(userId), status: (r?.data?.data ?? r?.data)?.status || null }; if (live) setSt(joiningSeen); })
+    cachedGet("/hr/me/onboarding", undefined, { silent: true })
+      .then(({ data: d }) => { joiningSeen = { uid: String(userId), status: d?.status || null }; if (live) setSt(joiningSeen); })
       .catch(() => { joiningSeen = { uid: String(userId), status: null }; if (live) setSt(joiningSeen); }); // never lock someone out over this
     return () => { live = false; };
   }, [userId]); // eslint-disable-line react-hooks/exhaustive-deps

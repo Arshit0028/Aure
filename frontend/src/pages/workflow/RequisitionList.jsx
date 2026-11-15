@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useProcurementDesk, PR_STATUS, PR_TONE } from "./procurementDesk.js";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Plus, Trash2, Send, RefreshCw, UserCheck } from "lucide-react";
+import { Plus, Trash2, Send, RefreshCw, UserCheck, CircleAlert } from "lucide-react";
 import AssignBuyer from "./AssignBuyer.jsx";
 import { useResource } from "../../api/hooks.js";
 import { get, post } from "../../api/client.js";
@@ -101,6 +101,9 @@ export default function RequisitionList() {
     assigned: desk === "purchase" ? assignedNow || undefined : undefined,
     limit: 100,
   }, { live: ["MaterialRequest", "PurchaseOrder"] });
+  /* How many stand at each step — and the two that wait on nobody: a draft the store has not sent,
+     and one sent to the desk with no buyer named. */
+  const { data: counts, reload: reloadCounts } = useResource("/workflow/requisitions/counts", null, { live: ["MaterialRequest"] });
   const { data: warehouses } = useResource(
     "/masters/warehouses",
     { limit: 50 },
@@ -110,6 +113,19 @@ export default function RequisitionList() {
   const navigate = useNavigate();
   const toast = useToast();
   const mayCreate = desk === "store" && can("inventory.create", "inventory.update", "admin.update");
+  /* Drafts on screen: the store sends them to purchase in one go. Until they are sent, purchase
+     cannot accept them or buy against them — which is how work-order requisitions used to sit. */
+  const draftRows = (rows || []).filter((r) => ["DRAFT", "REJECTED"].includes(r.status));
+  const sendDrafts = async () => {
+    setBusy(true);
+    try {
+      const { data: out } = await post("/workflow/requisitions/send", { ids: draftRows.map((r) => r._id) }, { silent: true });
+      const failed = out.results.filter((r) => !r.ok);
+      if (out.sent) toast.success(`${out.sent} requisition(s) sent to purchase`);
+      if (failed.length) toast.warn(`${failed.length} could not be sent`, failed.map((f) => `${f.number || "one"}: ${f.reason}`).join(" · ").slice(0, 200));
+      reload(); reloadCounts();
+    } catch (err) { toast.error(err); } finally { setBusy(false); }
+  };
   const mayCancel = desk === "store" && can("inventory.update", "inventory.cancel", "admin.update");
 
   const setLine = (key, patchObj) =>
@@ -260,10 +276,27 @@ export default function RequisitionList() {
             className={`tab${status === f.key ? " active" : ""}`}
             onClick={() => setStatus(f.key)}
           >
+            {counts && (f.key ? counts.status?.[f.key] : counts.total) ? <b style={{ marginRight: 5, fontVariantNumeric: "tabular-nums" }}>{f.key ? counts.status[f.key] : counts.total}</b> : null}
             {f.label}
           </button>
         ))}
       </div>
+
+      {/* The two states where a requisition waits on nobody. */}
+      {desk === "store" && draftRows.length > 0 && mayCreate && (
+        <div className="banner tone-warn" role="status" style={{ marginBottom: 12, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+          <CircleAlert size={15} aria-hidden="true" />
+          <span style={{ flex: "1 1 20rem", minWidth: 0 }}>
+            <b>{draftRows.length} requisition{draftRows.length === 1 ? " is a draft" : "s are drafts"}</b> — purchase cannot see {draftRows.length === 1 ? "it" : "them"} until sent. Nothing is ordered against a draft.
+          </span>
+          <button className="btn btn-signal btn--sm" disabled={busy} onClick={sendDrafts}><Send size={13} /> Send {draftRows.length === 1 ? "it" : `all ${draftRows.length}`} to purchase</button>
+        </div>
+      )}
+      {desk === "purchase" && counts?.waitingUnassigned > 0 && manager && (
+        <div className="banner tone-warn" role="status" style={{ marginBottom: 12 }}>
+          <b>{counts.waitingUnassigned} requisition(s) with no buyer</b> — assign each to someone on the desk, or whoever picks it up reviews it.
+        </div>
+      )}
 
       {loading && <Skeleton height={280} />}
 

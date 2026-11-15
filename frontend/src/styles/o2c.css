@@ -98,3 +98,18 @@
 /* Dark theme: the -700 steps are light-theme ink; on the dark tinted backgrounds the lifted -600 steps read. */
 [data-theme="dark"] .o2c-note, [data-theme="dark"] .o2c-answer.no { color: var(--color-amber-600); }
 [data-theme="dark"] .o2c-ok, [data-theme="dark"] .o2c-answer.yes { color: var(--color-emer-600); }
+
+/*
+ * "Showing 100 of 600 — show 100 more": the footer of a list that is read a screenful at a time.
+ * A long queue is paged rather than drawn whole, so the browser lays out what is on screen and
+ * the figure beside the button says how much more there is.
+ */
+.o2c-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+}

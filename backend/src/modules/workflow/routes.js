@@ -487,15 +487,20 @@ router.post(
      hand). Purchase works on them — approval, RFQ, PO — but never raises one. */
   requirePermission("inventory.create", "inventory.update"),
   asyncHandler(async (req, res) => {
+    /* { send: true } raises it and sends it to the purchase desk in the same act (optionally to a
+       named buyer). Without it the requisition is saved as a draft, as before. */
     const doc = await ow.raiseRequisition({
       workOrderId: req.params.id,
       lines: req.body?.lines,
       requiredBy: req.body?.requiredBy,
       priority: req.body?.priority,
       remarks: req.body?.remarks,
+      send: req.body?.send === true,
+      assignTo: req.body?.assignTo,
+      note: req.body?.note,
       actor: req.user,
     });
-    created(res, doc);
+    created(res, doc, { sent: doc.status === "PENDING_APPROVAL" });
   }),
 );
 
@@ -518,6 +523,28 @@ router.get(
       limit: req.query.limit,
     });
     ok(res, rows, { count: rows.length });
+  }),
+);
+
+/**
+ * How many requisitions stand at each step — for the tabs, and for the two things that leave a
+ * requisition waiting on nobody: a draft the store has not sent, and one sent to the desk that no
+ * buyer has been given. Counted through the same visibility as the list.
+ */
+router.get(
+  "/requisitions/counts",
+  requirePermission("purchase.read", "inventory.read"),
+  asyncHandler(async (req, res) => {
+    ok(res, await pw.requisitionCounts({ actor: req.user }));
+  }),
+);
+
+/** Send several drafts to the purchase desk at once — the store's, like sending one. */
+router.post(
+  "/requisitions/send",
+  requirePermission("inventory.create", "inventory.update"),
+  asyncHandler(async (req, res) => {
+    ok(res, await pw.sendRequisitions({ ids: req.body?.ids, assignTo: req.body?.assignTo, note: req.body?.note, actor: req.user }));
   }),
 );
 
@@ -850,6 +877,8 @@ router.post(
       lines: req.body?.lines,
       expectedDate: req.body?.expectedDate,
       remarks: req.body?.remarks,
+      /* The store the goods are delivered into, when the requisition does not name one. */
+      warehouse: req.body?.warehouse,
       actor: req.user,
     });
     created(res, po);

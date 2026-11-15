@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { useNavigate } from "react-router-dom";
 import { Bell, Check, CircleAlert, CircleCheck, Info, TriangleAlert } from "lucide-react";
 import { get, post } from "../api/client.js";
+import { cachedGet } from "../api/sessionCache.js";
 import { onRealtime, onRealtimeStatus, realtimeStatus } from "../api/realtime.js";
 
 /**
@@ -98,7 +99,7 @@ export default function NotificationBell() {
     if (!user) return;
     setLoading(true);
     try {
-      const { data: d } = await get("/notifications", { limit: 40 });
+      const { data: d } = await cachedGet("/notifications", { limit: 40 });
       setData(d || { rows: [], unread: 0, byModule: {} });
     } catch {
       /* A bell that cannot reach the server should be quiet, not alarming. */

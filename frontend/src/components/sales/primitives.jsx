@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { unwrap } from '../../api/salesApi.js';
-import { api } from '../../api/client.js';
+import { cachedGet } from '../../api/sessionCache.js';
 
 /**
  * Small shared pieces used across every sales screen. Kept in one file because each is a
@@ -67,9 +66,8 @@ function loadAccess() {
   if (started) return;
   started = true;
 
-  api.get('/sales/whoami')
-    .then((res) => {
-      const { data } = unwrap(res);
+  cachedGet('/sales/whoami')
+    .then(({ data }) => {
       access.keys = new Set(data?.salesPermissions || []);
       access.scope = data?.scope || 'OWN';
       access.loaded = true;

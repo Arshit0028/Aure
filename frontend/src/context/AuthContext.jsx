@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { get, post, setTokens, clearTokens, hasSession, baseURL } from '../api/client.js';
 import { sendSealed } from '../lib/passwordSeal.js';
 import { startRealtime } from '../api/realtime.js';
+import { cachedGet } from '../api/sessionCache.js';
 
 /**
  * Session, and the single source of truth for what this user may do.
@@ -44,7 +45,7 @@ export function AuthProvider({ children }) {
   const loadMe = useCallback(async () => {
     if (!hasSession()) { setLoading(false); return; }
     try {
-      const { data } = await get('/auth/me');
+      const { data } = await cachedGet('/auth/me');
       setUser(data);
     } catch {
       clearTokens();
@@ -70,7 +71,7 @@ export function AuthProvider({ children }) {
     if (!user) { setSalesKeys(null); return; }
     let cancelled = false;
 
-    get('/sales/whoami')
+    cachedGet('/sales/whoami')
       .then(({ data }) => { if (!cancelled) setSalesKeys(new Set(data?.salesPermissions || [])); })
       .catch(() => { if (!cancelled) setSalesKeys('unavailable'); });
 

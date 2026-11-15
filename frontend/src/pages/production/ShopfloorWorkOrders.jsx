@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { CircleAlert, Factory } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
@@ -22,9 +22,14 @@ export default function ShopfloorWorkOrders() {
   const floor = sp.get("floor") || "";
   const status = sp.get("status") || "open";
   const search = sp.get("search") || "";
-  const { data, meta, loading, error, reload } = useResource("/production/floor/work-orders", { floor: floor || undefined, status, search: search || undefined }, { live: ["WorkOrder", "ProductionEntry"] });
+  /* The queue is read a screenful at a time: the floor tabs above still count every work order,
+     so switching floor or searching shows the same totals it always did. */
+  const PAGE = 100;
+  const [shown, setShown] = useState(PAGE);
+  const { data, meta, loading, error, reload } = useResource("/production/floor/work-orders", { floor: floor || undefined, status, search: search || undefined, limit: shown }, { live: ["WorkOrder", "ProductionEntry"] });
   const rows = data || [];
-  const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
+  const total = meta?.total ?? rows.length;
+  const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); setShown(PAGE); };
   const typing = useRef(null);
   const floors = (meta?.shopfloors || []).filter((f) => !meta?.floors || meta.floors.includes(f.key));
 
@@ -71,7 +76,13 @@ export default function ShopfloorWorkOrders() {
                 </div>
               )}
       </Panel>
-      {meta && <p className="o2c-muted o2c-small">{meta.count} work order(s) shown.{meta.waitingOnDesign ? ` ${meta.waitingOnDesign} more are with Design and appear once their order is handed over.` : ""}</p>}
+      {total > rows.length && (
+        <div className="o2c-more">
+          <span className="o2c-muted o2c-small">Showing {rows.length} of {total} work order(s)</span>
+          <button type="button" className="btn btn--ghost" onClick={() => setShown((n) => n + PAGE)} disabled={Boolean(data) && loading}>{data && loading ? "Loading…" : `Show ${Math.min(PAGE, total - rows.length)} more`}</button>
+        </div>
+      )}
+      {meta && <p className="o2c-muted o2c-small">{rows.length === total ? `${total} work order(s)` : `${rows.length} of ${total} work order(s)`} shown.{meta.waitingOnDesign ? ` ${meta.waitingOnDesign} more are with Design and appear once their order is handed over.` : ""}</p>}
     </>
   );
 }
