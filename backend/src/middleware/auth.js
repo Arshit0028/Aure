@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { User } from '../models/index.js';
 import { cachedUser } from '../services/authCache.js';
@@ -35,8 +36,29 @@ export function verifyRefreshToken(token) {
 
 /** Loads the user, resolves role + user-level permissions, denies take precedence. */
 export async function loadUserWithPermissions(userId) {
-  const user = await User.findById(userId).populate('roles').populate('department', 'name code').lean();
+  /*
+   * One round trip, not two. `populate` cannot run until the user document is back, so this was
+   * read-the-user then read-their-roles-and-department — unnoticeable next to a local database,
+   * a quarter of a second of dead time on a hosted one, on the first request of every person
+   * every time the cache above lapses. $lookup does both in a single query.
+   *
+   * The shape is exactly what populate produced: `roles` an array of role documents in the
+   * order the user lists them (a $lookup does not promise that order, so it is restored here),
+   * and `department` a single { _id, name, code } or null.
+   */
+  const id = typeof userId === 'string' ? new mongoose.Types.ObjectId(userId) : userId;
+  const [user] = await User.aggregate([
+    { $match: { _id: id } },
+    { $lookup: { from: 'roles', localField: 'roles', foreignField: '_id', as: 'roleDocs' } },
+    { $lookup: { from: 'departments', localField: 'department', foreignField: '_id', as: 'departmentDocs' } },
+  ]);
   if (!user || !user.isActive) return null;
+  const order = (user.roles || []).map(String);
+  user.roles = (user.roleDocs || []).sort((a, b) => order.indexOf(String(a._id)) - order.indexOf(String(b._id)));
+  const dept = (user.departmentDocs || [])[0] || null;
+  user.department = dept ? { _id: dept._id, code: dept.code, name: dept.name } : null;
+  delete user.roleDocs;
+  delete user.departmentDocs;
   const rolePerms = (user.roles || []).flatMap((r) => r.permissions || []);
   /* Design does the costing: design.X brings costing.X (utils/permissions.js › IMPLIED). */
   const set = withImplied(expand([...rolePerms, ...(user.extraPermissions || [])]));

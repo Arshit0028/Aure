@@ -47,8 +47,13 @@ export function useResource(
     };
   }, []);
 
-  const load = useCallback(async () => {
+  /* `reload({ fresh: true })` asks the server to skip its own short cache and work the figures
+     out now — what the refresh button on a dashboard means. A plain reload (and the click
+     handler that passes an event) leaves the server's caching alone. */
+  const load = useCallback(async (opts) => {
     if (skip || !url) return;
+    const fresh = opts?.fresh === true;
+    const sendParams = fresh ? { ...(params || {}), refresh: 1 } : params;
     const id = ++requestId.current;
     busy.current = true;
     /*
@@ -68,7 +73,7 @@ export function useResource(
       /* cachedGet: two screens asking for the same thing at the same moment share one request,
          and the session's own reads (who am I, what may I see) are not asked for again on every
          screen. Every list, document and dashboard still goes straight to the server. */
-      const { data, meta } = await cachedGet(url, params, quiet ? { silent: true } : undefined);
+      const { data, meta } = await cachedGet(url, sendParams, quiet ? { silent: true } : undefined);
       if (mounted.current && id === requestId.current) {
         shown.current = { url, key };
         setState({ data, meta, loading: false, refreshing: false, error: null });

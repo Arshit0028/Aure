@@ -215,7 +215,14 @@ async function access() {
   if (hit && Date.now() - hit.at < CACHE_MS) { store.access = narrowToSelected(hit.access, selectedOf(store.req)); return store.access; }
 
   if (!store.pending) {
-    store.pending = divisionScope.loadAccess().catch(() => null).then(() => UserPlantAccess.findOne({ user: user._id }).lean()).then((a) => {
+    /* The access policy and this person's plant assignment are two independent reads. They
+       used to be chained, which cost a second round trip to the database on every request
+       whose 30-second caches had gone cold — unnoticeable beside a local database, a quarter
+       of a second each on a hosted one. */
+    store.pending = Promise.all([
+      divisionScope.loadAccess().catch(() => null),
+      UserPlantAccess.findOne({ user: user._id }).lean(),
+    ]).then(([, a]) => {
       let acc;
       /* Administrators and management are never locked out by a missing assignment. */
       const unrestrictedRole = user.permissionSet?.has?.('admin.update') || (user.roleCodes || []).some((r) => ALWAYS_ALL_ROLES().includes(r));
@@ -394,16 +401,30 @@ const UPSERTING = new Set(['findOneAndUpdate', 'findOneAndReplace', 'updateOne',
 
 const inSet = (set, v) => v != null && set.some((x) => String(x) === String(v?._id || v));
 
-/** Warehouses of the user's plants, resolved once per request. */
+/**
+ * Warehouses of the user's plants, resolved once per request.
+ *
+ * Every read of a stock collection asks this before it may run, so it sits in front of a
+ * great many queries. It used to remember the ANSWER, which is only there once the lookup has
+ * come back — so the dozen stock queries a dashboard starts together all found nothing
+ * remembered and each sent its own. Remembering the PROMISE instead means the first one to ask
+ * does the lookup and the rest wait on it: one round trip for the request, not one per query.
+ *
+ * Keyed by the plants in scope, because a request that narrows to one plant must not be
+ * answered with the warehouses of all of them.
+ */
 async function allowedWarehouses(scope) {
   const store = als.getStore();
-  if (store?.warehouses) return store.warehouses;
+  const key = (scope.ids || []).map(String).sort().join(',');
+  if (store?.warehousesFor?.key === key) return store.warehousesFor.promise;
   const Warehouse = mongoose.models.Warehouse;
-  const ids = Warehouse
-    ? (await unscoped(Warehouse.find({ plant: { $in: scope.ids } }).select('_id')).lean()).map((w) => w._id)
-    : [];
-  if (store) store.warehouses = ids;
-  return ids;
+  if (!Warehouse) return [];
+  const promise = unscoped(Warehouse.find({ plant: { $in: scope.ids } }).select('_id')).lean()
+    .then((ws) => ws.map((w) => w._id))
+    /* A failed lookup must not be remembered, or the whole request fails on one hiccup. */
+    .catch((err) => { if (store?.warehousesFor?.key === key) delete store.warehousesFor; throw err; });
+  if (store) store.warehousesFor = { key, promise };
+  return promise;
 }
 
 /**

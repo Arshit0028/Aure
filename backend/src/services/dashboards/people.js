@@ -57,14 +57,14 @@ const hr = {
       ] };
     });
     const dep = ctx.filters.department ? { department: oidOf(ctx.filters.department) } : {};
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Joiners and leavers each month', format: 'count',
       series: [
         { key: 'joined', label: 'Joined', model: 'Employee', match: dep, date: 'dateOfJoining', drill: drill('employees', { view: 'joined' }) },
         { key: 'left', label: 'Left', model: 'Employee', match: { status: 'EXITED', ...dep }, date: 'exitDate', drill: drill('employees', { view: 'exited' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('department', async () => {
         const rows = await groupOf(ctx, employees, { view: 'all' }, 'department');
         const names = await named('Department', rows.map((r) => r.key).filter((k) => k !== 'NONE'));
@@ -84,14 +84,14 @@ const hr = {
         if (!rows.length) return null;
         return { key: 'leaveType', title: 'Leave days in the period by type', format: 'qty', kind: 'bars', items: rows.map((r) => ({ key: r.key, label: r.key, value: r.value, count: r.count, drill: drill('leaves', { view: 'all', type: r.key }) })) };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('pending', () => sample(ctx, 'leaves', leaves, { view: 'pending', title: 'Leave waiting for a decision', columns: ['number', 'emp', 'type', 'from', 'days'], sort: { from: 1 }, empty: 'No leave request is pending.' })),
       ctx.safe('onboarding', () => sample(ctx, 'employees', employees, { view: 'onboarding', title: 'Delayed: joining details pending', columns: ['code', 'name', 'dept', 'joined'], empty: 'Everyone\'s joining details are complete.' })),
       ctx.safe('recent', () => sample(ctx, 'employees', employees, { view: 'joined', title: 'Recent joiners', columns: ['code', 'name', 'dept', 'designation', 'joined'], sort: { dateOfJoining: -1 }, empty: 'Nobody joined in the period.' })),
       ctx.safe('probation', () => sample(ctx, 'employees', employees, { view: 'probation', title: 'Probation ending within 30 days', kind: 'alerts', columns: ['code', 'name', 'dept', 'joined'], empty: 'No probation ends this month.' })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => {
+    ]).then((xs) => xs.filter(Boolean));
+    const p_attention = ctx.safe('attention', async () => {
       const head = await countOf(ctx, employees, { view: 'all' });
       const marked = await count('AttendanceDay', { day: today });
       return [
@@ -101,6 +101,11 @@ const hr = {
         notice('probations ending within 30 days', { tone: 'info', count: await countOf(ctx, employees, { view: 'probation' }), drill: drill('employees', { view: 'probation' }) }),
       ];
     });
+
+    /* Independent of each other, so they are started together and read as a group:
+       the screen waits for the slowest, not for the sum of them all. */
+    const [trend, breakdowns, lists, attention] = await Promise.all([p_trend, p_breakdowns, p_lists, p_attention]);
+
     return { kpis, flow, trend, breakdowns, lists, attention,
       notes: ['Payroll runs (salary, PF, ESI) are not recorded in the ERP, so payroll figures are not shown here. Ledger accounts for salaries and PF / ESI payable exist in Finance.'] };
   },
@@ -116,7 +121,7 @@ const maintenance = {
     const prev = previous(ctx);
     const P = ctx.period;
     const mf = ctx.filters.machine ? { machine: oidOf(ctx.filters.machine) } : {};
-    const kpis = await ctx.safe('kpis', async () => {
+    const p_kpis = ctx.safe('kpis', async () => {
       const [all, down, open, pmDue, pmOver, reported, reportedP, resolved, spend, tCost] = await Promise.all([
         countOf(ctx, machines, { view: 'all' }), countOf(ctx, machines, { view: 'down' }), countOf(ctx, tickets, { view: 'open' }), countOf(ctx, machines, { view: 'pmDue' }), countOf(ctx, machines, { view: 'pmOverdue' }),
         countOf(ctx, tickets, { view: 'all' }), countOf(prev, tickets, { view: 'all' }),
@@ -135,7 +140,7 @@ const maintenance = {
         kpi('spend', 'Maintenance spend', r2(spend.value + tCost.value), { format: 'money', sub: `MRO issues ${fmt(spend.value)} · tickets ${fmt(tCost.value)}`, drill: drill('mroIssues', { view: 'all' }) }),
       ];
     });
-    const flow = await ctx.safe('flow', async () => {
+    const p_flow = ctx.safe('flow', async () => {
       const rows = await agg('BreakdownTicket', [{ $match: { status: { $in: OPEN_T }, ...mf } }, { $group: { _id: '$status', n: { $sum: 1 } } }]);
       const by = new Map(rows.map((r) => [r._id, r.n]));
       const done = await countOf(ctx, tickets, { view: 'resolved' });
@@ -146,7 +151,7 @@ const maintenance = {
         step('RESOLVED', 'Resolved', done, drill('tickets', { view: 'resolved' })),
       ] };
     });
-    const planActual = await ctx.safe('planActual', async () => {
+    const p_planActual = ctx.safe('planActual', async () => {
       const months = P.months.slice(-6);
       const [plan, done] = await Promise.all([
         agg('MaintenanceSchedule', [{ $match: { nextDueAt: { $gte: months[0].start, $lt: months.at(-1).end }, ...mf } }, { $group: { _id: { $dateToString: { date: '$nextDueAt', format: '%Y-%m', timezone: 'Asia/Kolkata' } }, n: { $sum: 1 } } }]),
@@ -156,14 +161,14 @@ const maintenance = {
       return { title: 'Preventive maintenance due vs done', hint: 'Due: plans with their next due date in the month. Done: preventive maintenance logged in the month.', format: 'count', planLabel: 'Due', actualLabel: 'Done',
         rows: months.map((m) => ({ key: m.key, label: m.label, plan: p.get(m.key) || 0, actual: d.get(m.key) || 0, drill: drill('maintenanceLogs', { view: 'preventive', month: m.key }) })) };
     });
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Breakdowns reported and resolved each month', format: 'count',
       series: [
         { key: 'reported', label: 'Reported', model: 'BreakdownTicket', match: mf, date: 'reportedAt', drill: drill('tickets', { view: 'all' }) },
         { key: 'resolved', label: 'Resolved', model: 'BreakdownTicket', match: { status: { $in: ['RESOLVED', 'CLOSED'] }, ...mf }, date: 'resolvedAt', drill: drill('tickets', { view: 'resolved' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('status', async () => {
         const rows = await groupOf(ctx, machines, { view: 'all' }, 'status');
         return { key: 'status', title: 'Machines by status', format: 'count', kind: 'donut', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, drill: drill('machines', { view: 'all', status: r.key }) })) };
@@ -178,7 +183,14 @@ const maintenance = {
         if (!rows.length) return null;
         return { key: 'purpose', title: 'MRO spend by purpose', format: 'money', kind: 'bars', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, count: r.count, drill: drill('mroIssues', { view: 'all', purpose: r.key }) })) };
       }),
-    ])).filter(Boolean);
+    ]).then((xs) => xs.filter(Boolean));
+
+    /* Independent of each other, so they are started together and read as a group:
+       the screen waits for the slowest, not for the sum of them all. */
+    const [kpis, flow, planActual, trend, breakdowns] = await Promise.all([
+      p_kpis, p_flow, p_planActual, p_trend, p_breakdowns,
+    ]);
+
     const lists = (await Promise.all([
       ctx.safe('open', () => sample(ctx, 'tickets', tickets, { view: 'open', title: 'Open breakdowns', columns: ['number', 'machine', 'severity', 'symptom', 'reported', 'with'], sort: { reportedAt: 1 }, empty: 'No breakdown is open.' })),
       ctx.safe('pm', () => sample(ctx, 'machines', machines, { view: 'pmOverdue', title: 'Delayed: preventive maintenance overdue', columns: ['code', 'name', 'wc', 'last', 'next'], sort: { nextMaintenanceAt: 1 }, empty: 'No preventive maintenance is overdue.' })),
@@ -213,7 +225,7 @@ const assets = {
   async build(ctx) {
     const finance = ctx.has('accounts.read');
     const fixedAcc = finance ? await accountsOf({ code: { $in: FIXED } }) : [];
-    const kpis = await ctx.safe('kpis', async () => {
+    const p_kpis = ctx.safe('kpis', async () => {
       const [all, down, noPlan, rgp, rgpOver, rgpVal] = await Promise.all([
         countOf(ctx, machines, { view: 'all' }), countOf(ctx, machines, { view: 'down' }), countOf(ctx, machines, { view: 'noPlan' }),
         countOf(ctx, gatePasses, { view: 'open' }), countOf(ctx, gatePasses, { view: 'overdue' }), sumOf(ctx, gatePasses, { view: 'open' }, { $ifNull: ['$totalValue', 0] }),
@@ -231,7 +243,7 @@ const assets = {
       }
       return out;
     });
-    const flow = await ctx.safe('flow', async () => {
+    const p_flow = ctx.safe('flow', async () => {
       const [out, partial, back] = await Promise.all([
         count('GatePass', { type: 'RGP', returnStatus: 'PENDING', status: { $ne: 'CANCELLED' } }), count('GatePass', { type: 'RGP', returnStatus: 'PARTIAL', status: { $ne: 'CANCELLED' } }),
         countOf(ctx, gatePasses, { view: 'all' }),
@@ -242,11 +254,11 @@ const assets = {
         step('period', 'Gate passes in the period', back, drill('gatePasses', { view: 'all' })),
       ] };
     });
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Maintenance issues from stores each month (value)', format: 'money',
       series: [{ key: 'mro', label: 'MRO issues', model: 'MroIssue', match: { status: { $ne: 'CANCELLED' } }, date: 'date', value: { $ifNull: ['$totalValue', 0] }, drill: drill('mroIssues', { view: 'all' }) }],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       finance && ctx.safe('classes', async () => {
         const items = await Promise.all(fixedAcc.map(async (a) => ({ key: a.code, label: a.name, value: (await ledgerNet([a._id])).net, drill: null })));
         return { key: 'classes', title: 'Fixed assets by class (book value)', format: 'money', kind: 'donut', items: items.filter((i) => i.value) };
@@ -261,14 +273,14 @@ const assets = {
         if (!rows.length) return null;
         return { key: 'reason', title: 'Gate passes by reason', format: 'count', kind: 'bars', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, drill: drill('gatePasses', { view: 'all', reason: r.key }) })) };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('machines', () => sample(ctx, 'machines', machines, { view: 'all', title: 'Machine register', columns: ['code', 'name', 'wc', 'status', 'installed', 'next'], limit: 8 })),
       ctx.safe('overdue', () => sample(ctx, 'gatePasses', gatePasses, { view: 'overdue', title: 'Delayed: returnable material overdue', columns: ['number', 'reason', 'party', 'expected', 'value'], sort: { expectedReturnDate: 1 }, empty: 'Nothing overdue.' })),
       ctx.safe('recent', () => sample(ctx, 'gatePasses', gatePasses, { view: 'all', title: 'Recent gate passes', columns: ['number', 'type', 'reason', 'party', 'date', 'ret'], sort: { date: -1 } })),
       ctx.safe('down', () => sample(ctx, 'machines', machines, { view: 'down', title: 'Critical: machines down', kind: 'alerts', columns: ['code', 'name', 'status', 'open'], empty: 'No machine is down.' })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => {
+    ]).then((xs) => xs.filter(Boolean));
+    const p_attention = ctx.safe('attention', async () => {
       const [_c0, _c1, _c2] = await Promise.all([
         countOf(ctx, gatePasses, { view: 'overdue' }),
         countOf(ctx, machines, { view: 'noPlan' }),
@@ -280,6 +292,13 @@ const assets = {
       notice('machines down now', { tone: 'alert', count: _c2, drill: drill('machines', { view: 'down' }) }),
     ];
     });
+
+    /* Independent of each other, so they are started together and read as a group:
+       the screen waits for the slowest, not for the sum of them all. */
+    const [kpis, flow, trend, breakdowns, lists, attention] = await Promise.all([
+      p_kpis, p_flow, p_trend, p_breakdowns, p_lists, p_attention,
+    ]);
+
     return { kpis, flow, trend, breakdowns, lists, attention,
       notes: ['There is no fixed-asset register (asset tags, locations, depreciation schedules) in the ERP yet. Book values are read from the fixed-asset ledger accounts and machines from the machine master.'] };
   },

@@ -39,13 +39,18 @@ const command = {
   drills: { leads, quotations, orders, invoices, receipts, workOrders, requisitions, purchaseOrders, grns, shipments, gatePasses, machines, ncrs, approvals, stock },
   async build(ctx) {
     const prev = previous(ctx);
-    const kpis = await ctx.safe('kpis', async () => {
-      const [rev, revP, booked, bookedP, book, coll, collP, overdue, otd, pend] = await Promise.all([
+    /* Nothing in this section depends on anything else in it, so it all goes in one wave.
+       Each extra step used to cost a whole round trip to the database — invisible when the
+       database is on the same machine, a quarter of a second each when it is not. */
+    const wantsCash = ctx.has('accounts.read', 'admin.read');
+    const p_kpis = ctx.safe('kpis', async () => {
+      const [rev, revP, booked, bookedP, book, coll, collP, overdue, otd, pend, mine, cash] = await Promise.all([
         sumOf(ctx, invoices, { view: 'all' }, INV_VALUE), sumOf(prev, invoices, { view: 'all' }, INV_VALUE), sumOf(ctx, orders, { view: 'booked' }, SO_VALUE), sumOf(prev, orders, { view: 'booked' }, SO_VALUE),
         orderBook(ctx), sumOf(ctx, receipts, { view: 'all' }, '$amount'), sumOf(prev, receipts, { view: 'all' }, '$amount'), sumOf(ctx, invoices, { view: 'overdue' }, '$outstanding'),
         onTime(ctx), countOf(ctx, approvals, { view: 'all' }),
+        countOf(ctx, approvals, { view: 'mine' }).catch(() => 0),
+        wantsCash ? moneyIds().then(ledgerNet) : null,
       ]);
-      const mine = await countOf(ctx, approvals, { view: 'mine' }).catch(() => 0);
       const live = book.filter((o) => o.pendingValue > 0.005);
       const out = [
         kpi('revenue', 'Revenue', rev.value, { format: 'money', sub: `${rev.count} invoices`, delta: delta(ctx, rev.value, revP.value), drill: drill('invoices', { view: 'all' }), hint: 'Taxable value of tax invoices posted in the period.' }),
@@ -56,22 +61,22 @@ const command = {
         kpi('otd', 'On-time delivery', otd.pct, { format: 'pct', sub: `${otd.onTime} of ${otd.dated} dated shipments`, drill: drill('shipments', { view: 'all' }) }),
         kpi('approvals', 'Pending approvals', pend, { sub: mine ? `${mine} waiting on you` : 'none waiting on you', tone: mine ? 'warn' : null, drill: drill('approvals', { view: 'all' }) }),
       ];
-      if (ctx.has('accounts.read', 'admin.read')) {
-        const cash = await ledgerNet(await moneyIds());
+      if (wantsCash) {
         out.splice(5, 0, kpi('cash', 'Cash and bank', cash.net, { format: 'money', sub: 'bank and cash accounts', link: '/dashboards/finance' }));
       }
       return out;
     });
 
-    const flow = await ctx.safe('flow', async () => {
-      const [d, book] = await Promise.all([derived(ctx), orderBook(ctx)]);
-      const engineering = d.filter((x) => atStep(x.current?.code, ['O2C-2'])).length;
-      const [l, q, so, bom, pr, po, qc, floor, testing, toInv, pay, service] = await Promise.all([
+    const p_flow = ctx.safe('flow', async () => {
+      /* The two derived views and the twelve step counts are independent of each other. */
+      const [d, book, l, q, so, bom, pr, po, qc, floor, testing, toInv, pay, service] = await Promise.all([
+        derived(ctx), orderBook(ctx),
         countOf(ctx, leads, { view: 'open' }), countOf(ctx, quotations, { view: 'open' }), countOf(ctx, orders, { view: 'draft' }),
         countOf(ctx, workOrders, { view: 'bomPending' }), countOf(ctx, requisitions, { view: 'toOrder' }), countOf(ctx, purchaseOrders, { view: 'open' }),
         countOf(ctx, grns, { view: 'qcPending' }), countOf(ctx, workOrders, { view: 'floor' }), countOf(ctx, workOrders, { view: 'testing' }),
         countOf(ctx, orders, { view: 'toInvoice' }), sumOf(ctx, invoices, { view: 'outstanding' }, '$outstanding'), countOf(ctx, gatePasses, { view: 'serviceOpen' }),
       ]);
+      const engineering = d.filter((x) => atStep(x.current?.code, ['O2C-2'])).length;
       const ready = book.filter((o) => o.bucket === 'READY').length;
       return { title: 'Order to cash, end to end', hint: 'What waits at each step across the plant now. Click a step for its records.', steps: [
         step('lead', 'Lead', l, drill('leads', { view: 'open' })),
@@ -91,7 +96,7 @@ const command = {
       ] };
     });
 
-    const departments = await ctx.safe('departments', async () => {
+    const p_departments = ctx.safe('departments', async () => {
       const { catalogue } = await import('./index.js');
       const open = new Set(catalogue(ctx.user).map((d) => d.id));
       return Promise.all(DEPARTMENTS.filter((d) => open.has(d.id)).map(async (d) => ({
@@ -119,9 +124,8 @@ const command = {
         return { key: 'approvals', title: 'Approvals waiting by document', format: 'count', kind: 'bars', items: rows.map((r) => ({ key: r._id, label: words(String(r._id).replace(/([a-z])([A-Z])/g, '$1_$2')), value: r.n, drill: drill('approvals', { view: 'all', types: r._id }) })) };
       }),
     ]).then((xs) => xs.filter(Boolean));
-    const [trend, planActual, breakdowns] = await Promise.all([p_trend, p_planActual, p_breakdowns]);
 
-    const lists = (await Promise.all([
+    const p_lists = Promise.all([
       ctx.safe('approvals', async () => {
         const l = await sample(ctx, 'approvals', approvals, { view: 'all', title: 'Pending approvals', columns: ['number', 'type', 'amount', 'days', 'step', 'sla'], sort: { createdAt: 1 }, empty: 'Nothing is waiting for approval.' });
         return l;
@@ -129,9 +133,9 @@ const command = {
       ctx.safe('delayed', () => sample(ctx, 'orders', orders, { view: 'delayed', title: 'Delayed orders', columns: ['number', 'party', 'due', 'late', 'value', 'status'], sort: { promisedDate: 1 }, empty: 'No order is past its committed date.' })),
       ctx.safe('recent', () => sample(ctx, 'orders', orders, { view: 'booked', title: 'Recent orders', columns: ['number', 'party', 'date', 'value', 'status'], sort: { confirmedAt: -1 } })),
       ctx.safe('alerts', () => criticalAlerts(ctx)),
-    ])).filter(Boolean);
+    ]).then((xs) => xs.filter(Boolean));
 
-    const attention = await ctx.safe('attention', async () => {
+    const p_attention = ctx.safe('attention', async () => {
       const [_c0, _c1, _c2, _c3, _c4, _c5, _c6, _c7] = await Promise.all([
         countOf(ctx, approvals, { view: 'mine' }).catch(() => 0),
         countOf(ctx, orders, { view: 'delayed' }),
@@ -153,6 +157,12 @@ const command = {
       notice('dispatched orders not fully invoiced', { tone: 'warn', count: _c7, drill: drill('orders', { view: 'toInvoice' }) }),
     ];
     });
+
+    /* Every section above was started, none awaited. The screen now waits for the slowest
+       one rather than for all of them added together. */
+    const [kpis, flow, departments, trend, planActual, breakdowns, lists, attention] = await Promise.all([
+      p_kpis, p_flow, p_departments, p_trend, p_planActual, p_breakdowns, p_lists, p_attention,
+    ]);
     return { kpis, flow, departments, trend, planActual, breakdowns, lists, attention };
   },
 };

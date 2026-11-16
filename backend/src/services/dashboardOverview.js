@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { lineValueOf } from './salesTotals.js';
 import { groupOf } from './productCatalog.js';
-import { remember } from './shortCache.js';
+import { remember, forget } from './shortCache.js';
 import { currentPlantScope } from '../tenancy/plantScope.js';
 
 /**
@@ -497,11 +497,17 @@ export async function computeOverview({ user, now = new Date() } = {}) {
   };
 }
 
-/** Held for 30 seconds per person and plant scope. */
-export async function overview({ user }) {
+/**
+ * Held for 30 seconds per person and plant scope, then served while a fresh one is worked out
+ * behind the reader (DASHBOARD_STALE_SECONDS, five minutes by default) so nobody waits on a
+ * figure that already exists. `fresh` — the refresh button — skips the cache and waits.
+ */
+export async function overview({ user, fresh = false }) {
   const scope = await currentPlantScope().catch(() => null);
   const key = `dash:overview:${S(user?._id)}:${scope ? scope.ids.map(String).sort().join(',') : 'all'}`;
-  return remember(key, 30_000, () => computeOverview({ user }));
+  const staleMs = Math.max(0, Number(process.env.DASHBOARD_STALE_SECONDS ?? 300)) * 1000;
+  if (fresh) forget(key);
+  return remember(key, 30_000, () => computeOverview({ user }), { staleMs });
 }
 
 export default { overview, computeOverview, orderBucket, committedDate, deliveryState, categorySorter, SO_BUCKETS };

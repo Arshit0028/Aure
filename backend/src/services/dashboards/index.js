@@ -1,4 +1,4 @@
-import { remember } from '../shortCache.js';
+import { remember, forget } from '../shortCache.js';
 import { logger } from '../../config/logger.js';
 import { currentPlantScope } from '../../tenancy/plantScope.js';
 import { recordAudit } from '../audit.js';
@@ -95,6 +95,21 @@ export async function payload(id, { user, query = {} }) {
   const scope = await currentPlantScope().catch(() => null);
   const ctx0 = context(def, user, query);
   const key = `dash:${def.id}:${S(user?._id)}:${scope ? scope.ids.map(String).sort().join(',') : 'all'}:${ctx0.period.preset}:${ctx0.period.from.getTime()}:${ctx0.period.to.getTime()}:${JSON.stringify(ctx0.filters)}`;
+  /*
+   * A dashboard is read far more often than it changes, and building one costs dozens of
+   * queries. With a one-minute life and nothing after it, almost every opening paid the whole
+   * bill again: a figure 61 seconds old was thrown away and the person waited for a new one.
+   *
+   * Now the minute is how long a figure counts as current, and DASHBOARD_STALE_SECONDS (five
+   * minutes by default) is how much older it may be while a fresh one is worked out behind the
+   * reader. Inside that window the screen appears at once and the next person sees the newer
+   * figures. Past it the figure is too old to stand for "now" and the caller waits.
+   *
+   * The screen always says which it is: every payload carries `asOf`, and the refresh button
+   * sends ?refresh=1, which skips the cache and waits for figures taken just now.
+   */
+  const staleMs = Math.max(0, Number(process.env.DASHBOARD_STALE_SECONDS ?? 300)) * 1000;
+  if (query.refresh) forget(key);
   return remember(key, 60_000, async () => {
     const ctx = context(def, user, query);
     const body = pruneDrills(def, user, (await ctx.safe('dashboard', () => def.build(ctx))) || {});
@@ -118,7 +133,7 @@ export async function payload(id, { user, query = {} }) {
       lists: (body.lists || []).filter(Boolean),
       sectionErrors: ctx.errors,
     };
-  });
+  }, { staleMs });
 }
 
 /* ------------------------------------------------------------------ drill-down */
