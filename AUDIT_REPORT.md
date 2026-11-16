@@ -7119,3 +7119,69 @@ Vercel rebuilds itself from the push. Render needs nothing — no backend file c
 
 One thing to check after it goes out: open the site, and in DevTools → Network filter by `Font`.
 You should see three files from **your own domain** and none from `fonts.gstatic.com`.
+
+### §77 addendum — twenty-four test files were deleted from main again
+
+This is the second time, and it is worth a page of its own because it is silent: nothing breaks,
+nothing goes red, the suite just quietly covers less than you think it does.
+
+## What happened
+
+When I merged `origin/main` into the branch this round, the merge removed **24 test files** —
+not because of anything in this round's work, but because the commit `dfd4deb`
+("NEW-performance-udpate") on `main` deletes them, and a merge faithfully carries a deletion
+across. The backend suite went from **382 tests to 197** in one step.
+
+Round 76 was the same thing with 15 files. The pattern is consistent with applying a release ZIP
+by replacing a folder rather than unzipping over it: a ZIP only ever contains the files that
+changed, so anything not in it disappears when the folder is replaced wholesale.
+
+## The 24
+
+```
+backend/test/approvals/approvalConfig.test.js      backend/test/production/bomRequirement.test.js
+backend/test/business-documents/api.test.js        backend/test/production/bomState.test.js
+backend/test/business-documents/inspection.test.js backend/test/production/woCost.test.js
+backend/test/business-documents/serviceFlows.test.js backend/test/purchase/comparisonSheet.test.js
+backend/test/finance/orderCosting.test.js          backend/test/purchase/fixtures/comparativeSheets.js
+backend/test/finance/receipts.test.js              backend/test/purchase/supplierImport.test.js
+backend/test/o2c/designCosting.test.js             backend/test/sales/partyAddress.test.js
+backend/test/o2c/journey.test.js                   backend/test/sales/quotationOrders.test.js
+backend/test/procurement/poAmendment.test.js       backend/test/sales/quotationTerms.test.js
+backend/test/production/bomPricing.test.js         backend/test/security/idempotency.test.js
+backend/test/store/shortagePooling.test.js         backend/test/store/stockImportColumns.test.js
+backend/test/store/stockOnHand.test.js             backend/test/store/storeRequisition.test.js
+```
+
+Between them they cover the PO amendment engine, receipts and order costing, the BOM state
+machine and pricing, quotation→order conversion, idempotency, shortage pooling and stock on
+hand — most of the accounting and procurement logic the last several rounds were spent getting
+right.
+
+## What I did
+
+Restored all 24 from the commit before the merge, and checked first that every *surviving* test
+file was byte-identical between `main` and my branch, so restoring them loses nothing of yours.
+The suite is back to **382 / 382**, and all 24 are in this round's ZIP, so applying it puts them
+back on `main` too.
+
+## How to stop it happening a third time
+
+Unzip **over** your checkout rather than replacing folders:
+
+```
+cd /path/to/Aure
+unzip -o nemr-erp-round77-typography.zip
+```
+
+`-o` overwrites what the ZIP contains and leaves everything else alone. If you are replacing a
+folder from a fresh download instead, the files that were not in that download go with it.
+
+A quick check any time, before deploying:
+
+```
+cd backend && npm test | tail -5        # expect: # pass 382, # fail 0
+```
+
+If that number is lower than the last round's report, files are missing rather than tests
+failing — and the suite will still say `# fail 0`, which is exactly what makes it easy to miss.
