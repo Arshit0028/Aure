@@ -6909,3 +6909,213 @@ master. That is finding 4 above showing up twice, not a second problem — on a 
 database the books suite is 40/40. The round-72a requisition suite needs three
 shortage fixtures written by an earlier script and fails without them; it fails identically on
 the committed code and on this round's, so it is scaffolding, not a regression.
+
+
+---
+
+## §77 — The typefaces it downloaded were not the ones it used
+
+## The thing worth knowing first
+
+Your application was downloading one set of typefaces and asking for a completely different set.
+
+`index.html` fetched **IBM Plex Sans in four weights and IBM Plex Mono in three** from Google —
+seven faces, two third-party origins. The stylesheet that styles every screen asks for this:
+
+```css
+--font-display: "Manrope", "Inter", ui-sans-serif, system-ui, sans-serif;   /* headings */
+--font-sans:    "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;  /* everything else */
+--font-mono:    "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;   /* codes, figures */
+```
+
+**Nothing anywhere in the application uses IBM Plex Sans.** Not one rule, in 5,565 lines of CSS
+across thirty-five stylesheets. And Inter and Manrope — the two faces the whole design is built
+on — were never fetched at all.
+
+I confirmed it in the browser rather than by reading. Loading the deployed build and asking the
+page which faces had actually loaded:
+
+```
+faces loaded: ['IBM Plex Mono 400']
+```
+
+One. So the headings fell back, the body text fell back, the labels, buttons, tables and
+navigation all fell back — to whatever sans your operating system happens to use. On Windows
+that is Segoe UI, on a Mac SF Pro, on Android Roboto. **The typography you have been looking at
+is not the typography anyone designed.** That is the honest answer to "improve the visual
+appearance of all text": most of it was never there.
+
+(One caveat on my own screenshots further down: the machine I test on happens to have Inter
+installed as a system font, so its "before" shots render body text in Inter anyway. Yours do
+not. The difference you will see is larger than the difference in my pictures.)
+
+## The second thing
+
+```css
+body { text-rendering: optimizeLegibility; }
+```
+
+You asked me specifically to check whether text rendering was contributing to the slowness. This
+is the one setting that does. It asks the browser to apply the font's full kerning and ligature
+tables to every run of text on the page, and the cost lands in layout — on screens with a few
+thousand text nodes it is measurable, and it is paid again on every reflow. What it buys is
+kerning, which Inter does by default anyway. Removed, replaced with `font-kerning: normal`,
+which gets the kerning without the rest.
+
+## The third
+
+There was **no `line-height` on `body` at all.** Every paragraph, label, table cell and caption
+in the application inherited the browser's `normal`, which is about 1.15 — type set solid, with
+the descenders of one line nearly touching the capitals of the next. Forty-odd rules set their
+own; everything else was cramped. On a screen of dense tables and forms that is the single thing
+that makes it tiring to read.
+
+---
+
+## What changed
+
+### The typefaces now come from your own origin
+
+| | before | after |
+|---|---|---|
+| Inter (body, labels, tables, controls) | not loaded | 48 kB, weights 100–900 |
+| Manrope (headings and figures) | not loaded | 25 kB, weights 200–800 |
+| IBM Plex Mono (codes, part numbers) | 3 static weights from Google | 30 kB, 400 and 600 |
+| IBM Plex Sans | 4 weights declared, never drawn | gone |
+| Third-party origins in the startup path | **2** | **0** |
+
+Both sans faces are **variable**: one file carries the whole weight range. That matters here
+beyond the byte count — this stylesheet asks for `font-weight: 550` in three places and `650` in
+sixteen, and against a set of static weights those silently snap to the nearest one that exists.
+They now render at 550 and 650.
+
+They are served from `/fonts/` with a year's immutable caching and a version in each filename,
+and the two that draw the first screen are preloaded in the HTML, so they start arriving before
+the stylesheet has finished parsing. The `media="print"` trick that used to keep Google's
+stylesheet from blocking the render is gone with it — there is no third-party stylesheet left to
+work around.
+
+### A scale, where there were twenty-one sizes
+
+The stylesheets used **twenty-one distinct font sizes**, seven of them inside three pixels of
+each other — 11, 11.5, 12, 12.5, 13, 13.5, 14. Nobody can tell those steps apart; it is not a
+hierarchy, it is drift. There are now eight steps, each far enough from its neighbour to mean
+something, as tokens (`--fs-2xs` … `--fs-3xl`), plus line-height and tracking tokens beside them.
+
+### Headings have a hierarchy
+
+`h1`–`h4` had a family, a weight and a tracking, but **no size and no line height** — and
+Tailwind's reset leaves headings at body size — so the hierarchy only existed where a component
+happened to set one. All six levels now have a size, a line height of 1.22, and tracking that
+tightens as the size grows, which is what stops display type looking loose. Anything that sets
+its own still wins.
+
+### Tables, forms, controls and navigation
+
+These are base-layer defaults, so every existing component rule still overrides them. They fill
+in the places where no decision had been made at all:
+
+- **Table headers** — small, upper-case, tracked out so the capitals do not run together. **Cells**
+  set snug, because a row is one line and row height is what decides how much of a list fits.
+- **Every table cell, number input and figure** gets tabular numerals and a slashed zero. This was
+  three hand-applied classes before. An ERP is mostly numbers, and a non-tabular number shifts its
+  own column every time it changes — a quantity ticking from 9 to 10 nudges everything beside it.
+- **Form labels** quiet (550 weight, a step down, slightly tracked), **values** loud, **help text**
+  a step down again with a relaxed line height — the opposite of how an unstyled form reads.
+- **Buttons and navigation** tracked a touch wider: short isolated words read at a glance are
+  easier to tell apart with a little air.
+
+### Two smaller things
+
+- The customer portal named a system font stack by hand, so a customer opening a shared link saw
+  a different typeface from the people who sent it. It uses the same tokens now.
+- On a phone, a form control under 16px makes Safari zoom the whole page the moment it is focused
+  and never zoom back — the person is then dragging a magnified page around to reach the next
+  field. Inputs go to 16px on touch screens under 640px. Nothing else changes size.
+- Weights are never synthesised now (both sans faces carry every weight for real), but **italics
+  still are** — no italic face is shipped, and four rules plus six `<em>`s would otherwise have
+  silently lost the distinction and read as ordinary text.
+
+---
+
+## Measured
+
+Three routes, three runs each, signed in, Lighthouse's desktop throttling (4× CPU, 40 ms, 10 Mbit),
+cold cache. Both Google origins were served locally from the very same IBM Plex files Google
+sends, with 140 ms standing in for what a new third-party origin costs in DNS, TCP and TLS —
+otherwise "before" would never have paid for them at all and the comparison would be worthless.
+
+| | FCP | LCP | TBT | main-thread |
+|---|---|---|---|---|
+| Overview dashboard `/` | 1324 → **616 ms** (−53%) | 2688 → 2424 (−10%) | 408 → 411 (+1%) | 658 → 661 |
+| Finance dashboard | 1288 → 1204 (−7%) | 2596 → 2512 (−3%) | 362 → 353 (−2%) | 683 → **603** (−12%) |
+| Journal entries | 1152 → **444 ms** (−61%) | 2424 → 2444 (+1%) | 318 → **220** (−31%) | 556 → **470** (−15%) |
+
+Third-party origins went 1 → 0 on every route. Layout shift stayed at 0 (0.004 on the finance
+dashboard, unchanged) — the new fonts arrive early enough from your own origin that the swap
+costs nothing.
+
+### On the 80–90+ target
+
+I will not tell you these get you there. They do not, and I would rather say so than let you
+deploy and find out.
+
+First paint is now genuinely fast — under half a second on the journals screen. But Lighthouse's
+score is weighted most heavily on **Largest Contentful Paint** and **Total Blocking Time**, and
+those barely moved, because neither is about text:
+
+- **LCP is waiting for your data, not your fonts.** The largest element on these screens is
+  dashboard content that cannot paint until the API answers — and that is the 233 ms database
+  round trip from last round. No amount of typography work moves it. Moving the Atlas cluster to
+  Render's region will move it more than anything in this round.
+- **TBT is React building the screen** — twenty-odd tiles, four charts and three tables in one
+  stretch of work. Getting that under Lighthouse's 150 ms bar means changing how the dashboard
+  renders (virtualised tables, sections mounted in stages), which is a project of its own.
+
+My estimate is that these three screens now land somewhere in the 60s–70s on Lighthouse desktop,
+up from the 36 you measured. 80–90 is reachable, but through those two items, not through text.
+
+---
+
+## Separately: your screenshot shows dispatch is blocked
+
+Not typography, but it is in the picture you sent and it matters more than any of this:
+
+```
+File storage (Cloudinary) refused the file: Invalid Signature …
+Check CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET on the server.
+```
+
+No PDI report can be attached, and the screen says dispatch is blocked without one.
+
+The upload code signs with Cloudinary's own SDK, so the signature itself is computed correctly —
+"Invalid Signature" means **the secret on the server does not match the cloud name and key**.
+Almost always one of: a trailing space or newline on the pasted value, a truncated paste, or a
+secret belonging to a different Cloudinary cloud than the `CLOUDINARY_CLOUD_NAME` beside it.
+
+Fix it on **Render → your service → Environment**: re-copy all three values together from the
+Cloudinary dashboard (API Environment variable section), redeploy, and try the attachment again.
+It is config, not code — there is nothing in this ZIP that changes it.
+
+---
+
+## Tested
+
+| | |
+|---|---|
+| Backend unit tests | **382 / 382** |
+| Every screen renders, console clean | **77 / 77** |
+| The books: journals, ledgers, GST, stock | **40 / 40** |
+| Purchase amendment after goods receipt | **100 / 100** |
+| Computed styles on a live table screen | labels, buttons, cells and inputs confirmed changed |
+| Faces actually loaded, measured in the browser | 1 before → 3 after |
+
+The change is CSS, HTML, four font files and one caching rule; no JavaScript logic was touched,
+which is what the backend suites confirm rather than assume.
+
+## Deploying
+
+Vercel rebuilds itself from the push. Render needs nothing — no backend file changed.
+
+One thing to check after it goes out: open the site, and in DevTools → Network filter by `Font`.
+You should see three files from **your own domain** and none from `fonts.gstatic.com`.

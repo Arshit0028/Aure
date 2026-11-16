@@ -15,6 +15,72 @@
 
 @import "tailwindcss";
 
+/* =============================================================================
+   The typefaces, served from our own origin.
+
+   What was happening before: index.html fetched IBM Plex Sans in four weights
+   and IBM Plex Mono in three from Google — 139 kB across seven files and two
+   third-party origins — while the design tokens below asked for Inter and
+   Manrope, which were never fetched at all. So 94 kB of IBM Plex Sans was
+   downloaded on every single visit and never drew one character, and every
+   word of body text and every heading in the app fell back to whatever sans
+   the operating system happened to have. The typography you were looking at
+   was not the typography anyone designed.
+
+   Both are variable fonts: one file covers the whole weight range, so the
+   font-weight: 550 and 650 this stylesheet asks for in thirty places now
+   render at 550 and 650 instead of snapping to the nearest static weight.
+
+      Inter      48 kB   100-900   body, labels, tables, controls
+      Manrope    25 kB   200-800   headings and figures
+      Plex Mono  30 kB   400, 600  codes, part numbers, quantities
+
+   103 kB for every weight, from one origin, against 139 kB from two — and the
+   two that matter are preloaded in index.html, so they are already arriving
+   while the stylesheet is still being parsed.
+
+   The names below are deliberately `Inter`, `Manrope` and `IBM Plex Mono`,
+   matching --font-sans / --font-display / --font-mono exactly, so nothing else
+   in this file or the thirty-four stylesheets beside it has to change.
+
+   Versioned filenames (-v1) because these are served immutable for a year:
+   changing a subset means a new name, never new bytes under the old one.
+   ============================================================================= */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("/fonts/inter-latin-wght-v1.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Manrope";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  src: url("/fonts/manrope-latin-wght-v1.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/fonts/plex-mono-latin-400-v1.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("/fonts/plex-mono-latin-600-v1.woff2") format("woff2");
+}
+
 /* Dark mode is driven by data-theme on <html>, not a media query, so the user
    can override the OS. */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
@@ -91,6 +157,45 @@
   --font-display: "Manrope", "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /*
+   * The scale.
+   *
+   * Twenty-one different font sizes were in use across these stylesheets, seven of them inside
+   * three pixels of each other — 11, 11.5, 12, 12.5, 13, 13.5, 14 — which is not a hierarchy,
+   * it is noise, and no reader can tell those steps apart. These are the eight steps that
+   * cluster was reaching for. Each is far enough from its neighbour to mean something.
+   *
+   * It is a dense scale on purpose: this is an ERP, where a screen has to hold a lot at once,
+   * not a marketing page. Body sits at 13.5, which is where most of the application already was.
+   */
+  --fs-2xs: 10.5px;   /* badge and pill text, column flags */
+  --fs-xs: 11.5px;    /* table meta, captions, help text under a field */
+  --fs-sm: 12.5px;    /* field labels, secondary text, tabs */
+  --fs-md: 13.5px;    /* body: cells, inputs, buttons, most of the application */
+  --fs-lg: 15px;      /* card and panel titles */
+  --fs-xl: 17px;      /* section headings */
+  --fs-2xl: 20px;     /* screen titles */
+  --fs-3xl: 25px;     /* the one hero figure on a dashboard */
+
+  /*
+   * Line heights, by how much room the line has. Short, boxed lines want to be tight — a table
+   * cell set at 1.5 wastes a third of the row — and running text wants air.
+   */
+  --lh-tight: 1.22;   /* headings, hero figures */
+  --lh-snug: 1.35;    /* table cells, buttons, tabs, nav */
+  --lh-normal: 1.5;   /* body and anything that wraps */
+  --lh-relaxed: 1.65; /* help text and explanatory paragraphs */
+
+  /*
+   * Tracking. Type set small needs a little air between letters and type set large needs it
+   * taken away; the caps tracking is for the small upper-case labels this app uses on table
+   * headers and section eyebrows, which are illegible set solid.
+   */
+  --ls-tight: -0.021em;
+  --ls-normal: 0;
+  --ls-wide: 0.01em;
+  --ls-caps: 0.055em;
 
   /* --- Elevation: shadows carry the hue of what casts them --- */
   --shadow-xs: 0 1px 2px rgb(22 23 43 / 0.05), 0 1px 3px rgb(81 64 212 / 0.05);
@@ -208,20 +313,170 @@
     background-attachment: fixed;
     color: var(--text-1);
     font-family: var(--font-sans);
+    /*
+     * A line height at last. There was none: every paragraph, label, cell and caption in the
+     * application inherited the browser's `normal`, which is about 1.15 — type set solid, with
+     * the descenders of one line almost touching the capitals of the next. On a screen of dense
+     * tables and forms that is the single thing that made it tiring to read.
+     *
+     * 1.5 for running text; the rules further down tighten it again where lines are short and
+     * vertical space is precious — headings, table cells, buttons, tabs.
+     */
+    font-size: 13.5px;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
+    -moz-osx-font-smoothing: grayscale;
+    /*
+     * `text-rendering: optimizeLegibility` was here. It asks the browser to apply the font's full
+     * kerning and ligature tables to every run of text on the page, and the cost lands on layout
+     * — on a screen with a few thousand text nodes it is measurable, and it is paid again on
+     * every reflow. What it buys is kerning, and Inter's default kerning is already on. Removed.
+     */
+    text-rendering: optimizeSpeed;
+    /* Kerning, which costs nothing, without the full legibility pass. */
+    font-kerning: normal;
+    /*
+     * Weights are never faked: both sans faces are variable and carry every weight from 100 to
+     * 900 for real, and the monospace resolves to the nearest weight it does have, so a
+     * synthesised bold would only ever be a smeared imitation of a weight that already exists.
+     * Italics are a different matter — no italic face is shipped, and the handful of places
+     * that use one (a revision's reason, a step comment, an amount in words) would otherwise
+     * silently lose the distinction and read as ordinary text. Those stay synthesised.
+     */
+    font-synthesis: style;
   }
 
-  h1, h2, h3, h4 {
+  /*
+   * Headings. They had a family, a weight and a tracking, but no size and no line height, so
+   * Tailwind's reset left every one of them at body size until a component happened to set
+   * something — which is why the hierarchy read flat. These are defaults: anything that sets its
+   * own size still wins.
+   *
+   * Display type is tracked tighter as it grows, which is how it stops looking loose at size,
+   * and set at 1.2 so a two-line heading holds together as one object.
+   */
+  h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-display);
     font-weight: 700;
-    letter-spacing: -0.021em;
+    line-height: 1.22;
+    text-wrap: balance;
   }
+  h1 { font-size: var(--fs-3xl); letter-spacing: -0.024em; }
+  h2 { font-size: var(--fs-2xl); letter-spacing: -0.021em; }
+  h3 { font-size: var(--fs-xl);  letter-spacing: -0.018em; }
+  h4 { font-size: var(--fs-lg);  letter-spacing: -0.014em; }
+  h5 { font-size: var(--fs-md);  letter-spacing: -0.010em; font-weight: 650; }
+  h6 { font-size: var(--fs-sm);  letter-spacing: 0;        font-weight: 650; }
 
-  /* Figures are data: always tabular, so columns of numbers line up */
-  .tabular, td.num, th.num {
+  /*
+   * Figures are data: always tabular, so columns of numbers line up.
+   *
+   * This used to apply to three hand-applied classes. An ERP is mostly numbers, and a number
+   * that is not tabular shifts its own column every time it changes — a quantity ticking from 9
+   * to 10 nudges everything beside it. Every cell of a table, every input that takes a figure
+   * and every element marked as one now gets tabular figures and a slashed zero.
+   */
+  .tabular, td, th, input[type="number"], .num, td.num, th.num, .kpi-value, .stat-value {
     font-variant-numeric: tabular-nums;
     font-feature-settings: "zero" 1;
+  }
+  /* A cell holding prose, not a figure, should keep proportional spacing. */
+  td.text, th.text, td .prose, .cell-text {
+    font-variant-numeric: normal;
+  }
+
+  /* ---------------------------------------------------------------------------
+     Defaults for the four things this application is made of: tables, forms,
+     controls and navigation.
+
+     These sit in the base layer, which means every component rule in the files
+     beside this one still wins. Nothing here overrides a decision already made;
+     it fills in the places where no decision was made at all, which until now
+     meant the browser's default — 1.15 line height and whatever sans the
+     operating system felt like.
+     --------------------------------------------------------------------------- */
+
+  /*
+   * Tables. A column header is a label, not a sentence: small, upper-case and tracked out so
+   * the capitals do not run together. Cells are set snug because a row is one line, and the
+   * row height is what decides how much of a list fits on a screen.
+   */
+  th {
+    font-size: var(--fs-xs);
+    font-weight: 650;
+    line-height: var(--lh-snug);
+    letter-spacing: var(--ls-caps);
+    text-transform: uppercase;
+    color: var(--text-2);
+  }
+  td {
+    font-size: var(--fs-md);
+    line-height: var(--lh-snug);
+  }
+
+  /*
+   * Forms. The label is the quiet part and the value is the loud part — the other way round
+   * from how an unstyled form reads. Help text sits a step down again and gets a relaxed line
+   * height, because it is the one place in a form where a full sentence belongs.
+   */
+  label, .label, .field__label {
+    font-size: var(--fs-sm);
+    font-weight: 550;
+    line-height: var(--lh-snug);
+    letter-spacing: var(--ls-wide);
+    color: var(--text-2);
+  }
+  .hint, .help, .field__hint, .form-hint, small {
+    font-size: var(--fs-xs);
+    line-height: var(--lh-relaxed);
+    color: var(--text-3);
+  }
+  input, select, textarea {
+    font-family: inherit;
+    font-size: var(--fs-md);
+    line-height: var(--lh-snug);
+  }
+  /* The browser does not inherit the page font into a form control on its own. */
+  button {
+    font-family: inherit;
+    font-size: var(--fs-md);
+    font-weight: 600;
+    line-height: var(--lh-snug);
+    letter-spacing: var(--ls-wide);
+  }
+
+  /*
+   * Navigation. Tracked a touch wider than body text: these are short, isolated words read at a
+   * glance rather than in a line, and they are easier to tell apart with a little air.
+   */
+  nav a, .nav-link, .rail__label, .sidebar a {
+    font-size: var(--fs-md);
+    font-weight: 550;
+    line-height: var(--lh-snug);
+    letter-spacing: var(--ls-wide);
+  }
+
+  /*
+   * The small upper-case eyebrow used above sections and on card headers all over the app. It
+   * was being written out by hand with a different size and tracking in a dozen stylesheets.
+   */
+  .eyebrow, .overline, .section-label {
+    font-size: var(--fs-2xs);
+    font-weight: 700;
+    line-height: var(--lh-snug);
+    letter-spacing: var(--ls-caps);
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+
+  /*
+   * On a phone, a form control set below 16px makes Safari zoom the whole page in the moment
+   * it is focused, and it does not zoom back out — the person is then dragging a magnified
+   * page around to reach the next field. Nothing else changes size; this is the one place
+   * where the dense scale has to give way, and it only applies to touch screens.
+   */
+  @media (max-width: 640px) and (pointer: coarse) {
+    input, select, textarea { font-size: 16px; }
   }
 
   ::selection {
