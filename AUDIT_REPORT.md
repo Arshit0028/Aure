@@ -6594,3 +6594,318 @@ what to do about it.
 3. Vercel rebuilds itself from the push. **The frontend is where the score comes from**, so it is
    the important half this time.
 4. Open `/health` and tell me what `databaseLatency` says.
+
+
+---
+
+## §76 — Why the screens are slow: a database on another continent
+
+## The number three rounds of profiling could not see
+
+Your server told me, once I asked it:
+
+```
+GET https://erp-qhwk.onrender.com/health
+
+"databaseLatency": { "roundTripMs": 233,
+                     "verdict": "very far — this is the main reason the app feels slow" }
+```
+
+**233 milliseconds for one round trip to the database.** Render answers from Chicago
+(`cf-ray: …-ORD`); your Atlas cluster is most of a world away from it.
+
+On this machine the same round trip is 2 ms. That single fact is why rounds 72, 74 and 75 kept
+finding real problems that never added up to what you were seeing: a screen that makes twenty
+database calls one after another costs **40 ms here and 4.7 seconds for you**. Nothing in the
+code looked wrong, because on a developer's machine nothing *was* measurably wrong.
+
+So this round I stopped measuring on a fast database. I put a 233 ms delay on every single
+MongoDB round trip locally and re-measured. Your production setup, reproduced:
+
+```
+near (database 4 ms away)   →  /health  "pingMs": 4,   "same region — good"
+far  (database 233 ms away) →  /health  "pingMs": 236, "very far — this is the main reason…"
+```
+
+Running the same endpoint against both separates two things that look identical on a laptop:
+**how many** queries a screen makes (nearly free, if they run together) and **how many of them
+wait for the one before** (the only thing that costs time, multiplied by the distance).
+
+The answer was ugly:
+
+| dashboard | on this machine | on your setup | queries that waited in single file |
+|---|---|---|---|
+| Management Command Center | 120 ms | **5,031 ms** | **21** |
+| Production | 53 ms | 4,522 ms | 19 |
+| Inventory | 94 ms | 4,278 ms | 18 |
+| Purchase | 55 ms | 4,046 ms | 17 |
+| HR | 51 ms | 3,795 ms | 16 |
+
+---
+
+## What I changed
+
+Every change below was checked by capturing each screen's full payload before and after and
+comparing them byte for byte. **All thirteen dashboards and all six derivation-backed screens
+come back identical.** Nothing about what the figures say has changed — only how long they take.
+
+### 1. Fourteen dashboards built their sections one after another
+
+Round 74 was supposed to start them together. It reached two files. The codemod meant to do the
+rest had the dependency test backwards — it discarded the independent sections and kept the
+dependent ones — so twelve dashboards stayed serial, and I did not notice because serial costs
+nothing at 2 ms.
+
+The replacement **proves** independence rather than guessing it: a section is only started early
+if its own text mentions no earlier section. The first one that does read an earlier section
+stops the group, and it and everything after it keep their place. On the Command Center that is
+six sections now started together; on the Engineering dashboard the one section that reads
+another (`attention` needs `lists`) correctly stayed behind it.
+
+### 2. The order-to-cash derivation read twenty collections in single file
+
+This was the single biggest one, and it runs inside the management dashboard, the order tracker,
+and the sales and projects screens. `loadContext` reads sales orders, then lifecycles, then
+leads, then quotations, then commitments, then work orders, then design revisions, then BOMs,
+then cost sheets, then requisitions, then purchase orders, then goods receipts, then
+inspections, then rework, then shipments, then invoices, then receipts, then follow-ups — each
+one waiting for the last.
+
+It is **four dependency levels, not twenty**:
+
+1. what the orders are — orders, lifecycles, commitments, work orders, shipments, invoices
+2. what hangs off those — leads and quotations from the orders; design revisions, BOMs, cost
+   sheets, requisitions, inspections and rework from the work orders; receipts and follow-ups
+   from the invoices
+3. purchase orders, which need the requisitions from 2
+4. goods receipts, which need the purchase orders from 3
+
+Same queries, same filters, same results. On a dashboard carrying one open order this alone took
+the Command Center from 6.2 s to 3.4 s.
+
+### 3. Signing in cost four round trips before any data was fetched
+
+On every request whose short caches had lapsed:
+
+```
+wave 1    find users
+wave 2    find roles, find departments        ← populate cannot start until wave 1 returns
+wave 3    find accesspolicy, find divisions
+wave 4    find user_plant_access              ← chained behind wave 3 for no reason
+```
+
+That is 932 ms of your time before a single line of real data. The user, their roles and their
+department are now one query with `$lookup`, and the access policy no longer waits for the plant
+assignment it has nothing to do with. Four waves became two. I checked the resulting user object
+across nine roles and four identity endpoints — byte for byte identical, including the order of
+the keys.
+
+### 4. A dashboard was thrown away after one minute
+
+Building one costs dozens of queries; a figure 61 seconds old was discarded and you waited for a
+new one. Almost every opening paid the whole bill.
+
+Now the minute is how long a figure counts as *current*, and for five minutes after that
+(`DASHBOARD_STALE_SECONDS`) the stored figure is handed over at once while a fresh one is worked
+out behind you. **This is the change you will feel most.** Measured:
+
+```
+first open of the day                4,305 ms
+again, straight away                     7 ms
+again after 62 seconds                 727 ms   ← answered from store, refreshing behind
+again once the refresh landed            7 ms   ← new figures
+Refresh button (?refresh=1)          3,567 ms   ← still waits for figures taken just now
+```
+
+The screen always says which it is — every payload carries `asOf`, and the refresh button now
+forces a fresh computation instead of re-reading the stored one.
+
+### Two smaller things found on the way
+
+- Every warehouse-scoped query asked for the user's warehouses separately, because the answer
+  was only remembered once it had arrived — so a dozen stock queries started together all found
+  nothing remembered and each sent its own. It remembers the request now, not the answer. (This
+  one only bites plant-restricted users; your admin account bypasses it.)
+- Grouped totals had no tiebreak, so two equal slices came back in whatever order the engine
+  chose. A donut could reshuffle between two loads of unchanged data and look like something had
+  moved. Confirmed by running the same code three times and getting two different orders; now
+  stable across three runs.
+
+### Results — first open, with the database 233 ms away
+
+| dashboard | after round 75 | now | |
+|---|---|---|---|
+| Management Command Center | 5,031 ms | **1,727 ms** | −66% |
+| Maintenance | 2,377 ms | **1,426 ms** | −40% |
+| Sales | 2,388 ms | **1,448 ms** | −39% |
+| Production | 4,522 ms | **3,095 ms** | −32% |
+| Quality | 2,620 ms | **1,911 ms** | −27% |
+| HR | 3,795 ms | **2,853 ms** | −25% |
+| Overview KPIs | 956 ms | **484 ms** | −49% |
+| Finance | 2,888 ms | 2,646 ms | −8% |
+| Purchase | 4,046 ms | 3,805 ms | −6% |
+| Inventory | 4,278 ms | 4,034 ms | −6% |
+
+### And re-opening one, inside the five-minute window
+
+| | |
+|---|---|
+| Sales, Maintenance, HR, dashboard list | **4–9 ms** |
+| Production, Inventory, Purchase, Quality | **241–244 ms** |
+| Command Center, Finance, Overview KPIs | **479–484 ms** |
+
+---
+
+## The front end: why I scored it 97 and you scored it 36
+
+I was measuring the login screen. You measured the **signed-in dashboard**. Lighthouse cannot
+get past a login form, so every round I have run it on the only page it could reach, and
+reported a number that had nothing to do with your working day. That was my mistake, and it is
+why three rounds of "the front end is fine" did not match what you were looking at.
+
+This round I signed a browser in and measured the dashboard itself, three times each way, with
+Lighthouse's own desktop throttling (4× CPU, 40 ms, 10 Mbit):
+
+| | deployed now | this round | |
+|---|---|---|---|
+| First Contentful Paint | 1,592 ms | **1,248 ms** | −22% |
+| Largest Contentful Paint | 3,168 ms | **2,660 ms** | −16% |
+| Total Blocking Time | 476 ms | **360 ms** | −24% |
+| Main-thread work in long tasks | 726 ms | **640 ms** | −12% |
+| Entry bundle | 470 kB | **168 kB** | −64% |
+| Cumulative Layout Shift | 0 | 0 | |
+
+**React was never in the React bundle.** `manualChunks` matched on the name a package is
+imported under, and an app entered through `react-dom/client` does not match the name
+`react-dom` — so 540 kB of renderer sat in the application bundle, getting a new hash and being
+re-downloaded by every user on every single release, while React core was pulled into the
+*animation* bundle behind it. Chunking now decides by the file on disk. React, the renderer, its
+scheduler and the router are one 233 kB file that survives a deploy untouched.
+
+Four more screens — the stock screens, the finance screens, the generic resource screen behind
+them, and the joining form — could only be imported eagerly because they are named exports of
+shared files. They are lazy now.
+
+I also tried `content-visibility` on the off-screen cards and **reverted it**: it did nothing for
+blocking time (the cost is React reconciling, not the browser painting) and introduced 0.028 of
+layout shift. Worse trade, so it is not in the delivery.
+
+### About the 89–95 target
+
+I have to be straight with you: these changes will move your score, but not to 89–95.
+
+That score is achievable on the sign-in page — it is already 97. On a signed-in ERP dashboard
+that draws twenty-odd KPI tiles, four charts and three tables from a 14 kB payload, the blocking
+time is React building that screen, and getting it under the ~150 ms Lighthouse wants for a good
+score means rebuilding how the dashboard renders — virtualised tables, sections mounted in
+stages, fewer animated elements. That is a real project, not a tuning pass, and I would not want
+to do it inside a round that also touches your accounting code.
+
+It is also, I think, not your actual problem. Lighthouse measures how fast the *page* becomes
+interactive. You wrote that your screens "take much of time to load data". That is the 233 ms
+round trip, and no Lighthouse score will ever show it to you.
+
+### robots.txt and the page description
+
+`/robots.txt` was answering with the application's own HTML — Vercel's catch-all rewrite sends
+anything with no matching file to `index.html`, and a crawler reads that as a robots file full of
+syntax errors (Lighthouse found 63). There is a real one now, and because a rewrite only applies
+when no file matches, it will be served as itself. It disallows everything: this is a private
+application and nothing in it belongs in a search index. The page also has a description and a
+`noindex` tag now.
+
+On the console errors Lighthouse logged: I loaded your live site and watched for twelve seconds
+and nothing was logged, and my signed-in local run logged nothing either. Whatever they are,
+they are behind sign-in and specific to your data. If you can send me the Console tab with
+"Errors" selected while the dashboard is open, I will chase them.
+
+---
+
+## What you need to do — in order of how much it matters
+
+### 1. Move the Atlas cluster to Render's region. Nothing else comes close.
+
+This is worth more than everything above put together, and it is not a code change.
+
+Your backend is in Chicago. Every query it makes waits 233 ms before doing any work. Put the
+database next to it and that becomes 1–5 ms — the Command Center's six remaining waits go from
+1.7 seconds to under a tenth of a second, and Inventory and Purchase, which I could only improve
+by 6%, drop from 4 seconds to about 90 ms.
+
+In Atlas you cannot move a cluster between regions in place on all tiers; the usual route is to
+create a new cluster in the matching region and migrate. Your Render service reports `ORD`
+(Chicago), so you want **AWS us-east-2 (Ohio)** or **us-east-1 (N. Virginia)** — whichever Atlas
+offers for your tier — not Mumbai. It feels wrong to move the database *away* from India, but
+your users talk to Vercel's edge (milliseconds away wherever they are) and Vercel talks to
+Render; it is only Render↔Atlas that is on the critical path, twenty times per screen.
+
+Check it afterwards by opening `/health` again — it should say **"same region — good"**.
+
+### 2. You are missing fifteen test files
+
+When you deleted the sixteen stray duplicates I listed in round 74, the genuine copies went too.
+`origin/main` has 46 test files; it should have 61. The missing ones cover approvals, business
+documents, delivery challans, collections, logistics, bill money, procurement flows, purchase
+tax, procurement rules, BOM upload, price and review, RFQ award, sales follow-ups, the password
+seal and gate pass returns.
+
+They are restored in this round's ZIP, so applying it puts them back. Nothing was broken by their
+absence — the code is fine — but you were running 46 tests and believing you were running 61.
+
+### 3. Deploy
+
+Render needs a **Manual Deploy**; Vercel deploys itself.
+
+Optional knob, if five minutes is too stale for your floor: set `DASHBOARD_STALE_SECONDS` on
+Render (seconds; `0` turns it off and restores the old behaviour).
+
+---
+
+## What I did not fix, and why
+
+**Inventory and Purchase are still about 3.8–4 seconds cold.** Their sections already run
+together — those were the two files round 74 did reach. The remaining depth is inside the
+sections: the list helper is three or four round trips deep by construction (work out the filter,
+fetch the rows, fetch what they reference, then whatever the screen needs to decorate them), and
+the stock figures genuinely depend on each other. Flattening that means changing how lists are
+assembled across every dashboard, which is a larger and riskier change than I would make without
+showing you a plan first. Moving the database makes both of them fast regardless.
+
+**The four accounting decisions from round 72 are still open** and still untouched, waiting on
+you:
+
+1. A posted purchase return writes nothing to the ledger — stock leaves, but payable, input GST
+   and Inventory are unchanged, and the promised debit note does not exist.
+2. Round-off and accepted price differences are absorbed into Inventory, so the general ledger
+   will not tie to the stock ledger; the three-way-match screen says "Purchase price variance"
+   while the posting says Inventory.
+3. The seeded Accountant role cannot accept a supplier price difference.
+4. There is no opening balance for a customer or supplier. (This is the one failing check in the
+   round-72 debtors suite; it is the known gap, not a regression — the books suite passes 40/40
+   on a clean database.)
+
+---
+
+## Tested
+
+| | |
+|---|---|
+| Backend unit tests | **382 / 382** |
+| Every screen renders, console clean | **77 / 77** |
+| End-to-end, lead → cash | **77 / 77** |
+| Purchase amendment after goods receipt | **100 / 100** |
+| The books: journals, ledgers, GST, stock | **40 / 40** |
+| Plant isolation | every collection visible in full, 0 hidden, every record agrees with its work order |
+| Dashboard payloads, before vs after | **13 / 13 identical** |
+| Derivation-backed screens, before vs after | **6 / 6 identical** |
+| Grouped totals, three consecutive runs | identical (were not, before) |
+
+All of the above re-run after merging `origin/main` into the branch.
+
+One note on the suites, so the numbers are honest: the round-72 debtors suite (`r72c`) posts an
+opening-balance journal into whatever database it runs against, and if you then run the books
+suite on the same database it reports a mismatch between the customer ledger and the customer
+master. That is finding 4 above showing up twice, not a second problem — on a freshly seeded
+database the books suite is 40/40. The round-72a requisition suite needs three
+shortage fixtures written by an earlier script and fails without them; it fails identically on
+the committed code and on this round's, so it is scaffolding, not a regression.
