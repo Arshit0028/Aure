@@ -75,6 +75,18 @@ async function start() {
       .catch((err) => logger.warn({ err }, "performance indexes: check skipped"));
   }, 8_000).unref();
 
+  /*
+   * Ask Cloudinary whether the three credentials actually work together, rather than only
+   * whether all three are set. They can all be present and still be refused — a secret from
+   * another cloud, or one that picked up a trailing space when it was pasted into the hosting
+   * dashboard — and the first anyone knew of it was a quality engineer being shown a signature
+   * hash while dispatch sat blocked behind a missing report. One request at startup, the answer
+   * in the log and on /health.
+   */
+  import("./services/fileService.js")
+    .then((m) => m.verifyCloudinaryCredentials())
+    .catch((err) => logger.warn({ err }, "Cloudinary credential check skipped"));
+
   /* Follow-up reminders, every five minutes (each reminder is claimed once, so several
      processes are safe). The calendar screens also send any that are due when they load. */
   import("./services/followUps.js").then((m) => m.startReminderTimer()).catch((err) => logger.warn({ err }, "follow-up reminders not started"));

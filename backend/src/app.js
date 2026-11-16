@@ -47,6 +47,7 @@ import { installBusinessDocuments } from "./modules/businessDocuments/install.js
 import { productMediaRouter, mediaFileRouter } from "./modules/productMedia/routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
 import { isCloudinaryConfigured, isOpenAIConfigured, isAnthropicConfigured } from "./config/env.js";
+import { cloudinaryStatus } from "./services/fileService.js";
 import { installWebApp } from "./web/serveWebApp.js";
 import { localFiles } from "./modules/files/routes.js";
 
@@ -231,6 +232,14 @@ export function createApp() {
           setting: process.env.COMPRESSION || "(not set — defaults to on)",
           note: "Responses are compressed when the browser asks for it. Confirm with: curl -s -D - -o /dev/null -H 'Accept-Encoding: gzip' <this-url>/api/health | grep -i content-encoding",
         },
+        /*
+         * Not "is it set" but "does it work". Three credentials can all be present and still be
+         * refused together — a secret from another cloud, or one that picked up a space when it
+         * was pasted — and until now the only way to find that out was for somebody to try
+         * attaching a report and be told the signature was invalid, with dispatch blocked behind
+         * it. This says so outright, before anyone needs it.
+         */
+        fileStorage: cloudinaryStatus(),
         integrations: {
           cloudinary: isCloudinaryConfigured()
             ? "configured"

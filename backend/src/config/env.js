@@ -40,10 +40,20 @@ export const env = {
     accessTtl: process.env.JWT_ACCESS_TTL || "15m",
     refreshTtl: process.env.JWT_REFRESH_TTL || "7d",
   },
+  /*
+   * Trimmed, because a credential is signed with character for character.
+   *
+   * Pasting a value into a hosting dashboard very easily carries a trailing space or a newline
+   * with it, and nothing shows it: the variable looks right in the settings page and right in a
+   * log. But the API secret is not sent anywhere — it is the key the upload signature is
+   * computed with — so one invisible character at the end produces a signature that is simply
+   * wrong, and Cloudinary answers "Invalid Signature" with no hint that the secret was nearly
+   * correct. That is a long way to walk for a space, and it blocks dispatch at the end of it.
+   */
   cloudinary: {
-    cloudName: process.env.CLOUDINARY_CLOUD_NAME || "",
-    apiKey: process.env.CLOUDINARY_API_KEY || "",
-    apiSecret: process.env.CLOUDINARY_API_SECRET || "",
+    cloudName: (process.env.CLOUDINARY_CLOUD_NAME || "").trim(),
+    apiKey: (process.env.CLOUDINARY_API_KEY || "").trim(),
+    apiSecret: (process.env.CLOUDINARY_API_SECRET || "").trim(),
   },
   openai: {
     apiKey: process.env.OPENAI_API_KEY || "",

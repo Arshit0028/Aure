@@ -62,11 +62,76 @@ function resourceTypeFor(mimetype) {
 function storageError(err) {
   const why = err?.message || err?.error?.message || String(err || 'unknown error');
   const unreachable = /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up/i.test(why);
+  /*
+   * "Invalid Signature" is worth separating out. It never means the file was wrong, the folder
+   * was wrong or the account is out of space — the request was signed with a key that does not
+   * belong to this cloud. In practice that is one of three things, and saying so saves the
+   * person reading it from checking the other two.
+   */
+  if (/invalid signature/i.test(why)) {
+    return Object.assign(new Error(
+      `File storage (Cloudinary) rejected the signature, which means CLOUDINARY_API_SECRET on the server does not match CLOUDINARY_CLOUD_NAME "${env.cloudinary.cloudName || '(unset)'}" and CLOUDINARY_API_KEY. `
+      + 'Re-copy all three together from the Cloudinary console (Settings › API Keys) into the server\'s environment and redeploy — a secret from a different cloud, or one short of a character, gives exactly this. '
+      + 'Open /health to see whether the three now authenticate.',
+    ), { status: 502, statusCode: 502, expose: true, code: 'STORAGE_BAD_CREDENTIALS' });
+  }
   return Object.assign(new Error(unreachable
     ? `File storage (Cloudinary) could not be reached: ${why}. Try again in a minute.`
     : `File storage (Cloudinary) refused the file: ${why}. Check CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET on the server.`), {
     status: 502, statusCode: 502, expose: true, code: 'STORAGE_REFUSED',
   });
+}
+
+/*
+ * Do the three credentials actually work?
+ *
+ * Having all three set is not the same as having three that belong together, and the difference
+ * only showed up when somebody tried to attach a report — by which point dispatch was blocked
+ * and the message on screen was a signature hash. This asks Cloudinary directly, once, and keeps
+ * the answer for /health to report. It never puts a secret in the result.
+ */
+let credentialCheck = null;
+export function cloudinaryStatus() {
+  if (!isCloudinaryConfigured()) {
+    return { configured: false, verdict: 'not configured — uploads are kept on this server\'s disk' };
+  }
+  const base = { configured: true, cloudName: env.cloudinary.cloudName, apiKeyEnds: env.cloudinary.apiKey.slice(-4) };
+  if (!credentialCheck) return { ...base, verdict: 'checking…' };
+  if (credentialCheck.ok) return { ...base, verdict: 'the three credentials authenticate — uploads should work' };
+  /* A host that could not be reached says nothing about whether the credentials are right, and
+     reporting it as a rejection would send someone to re-copy three values that were fine. */
+  if (credentialCheck.unreachable) {
+    return { ...base, verdict: 'could not reach Cloudinary to check — this says nothing about the credentials', error: credentialCheck.why };
+  }
+  return {
+    ...base,
+    verdict: 'REFUSED — Cloudinary does not accept these three together, so no file can be attached',
+    error: credentialCheck.why,
+    fix: 'Re-copy CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET together from the Cloudinary console (Settings › API Keys) and redeploy.',
+  };
+}
+
+export async function verifyCloudinaryCredentials() {
+  if (!isCloudinaryConfigured()) return;
+  try {
+    await cloudinary.api.ping();
+    credentialCheck = { ok: true };
+    logger.info({ cloudName: env.cloudinary.cloudName }, 'Cloudinary credentials verified');
+  } catch (err) {
+    const why = err?.message || err?.error?.message || String(err);
+    const unreachable = /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|socket hang up/i.test(why);
+    credentialCheck = { ok: false, why, unreachable };
+    if (unreachable) {
+      logger.warn({ err: why }, 'Cloudinary could not be reached for the credential check — this says nothing about whether the credentials are right.');
+      return;
+    }
+    logger.error(
+      { cloudName: env.cloudinary.cloudName, err: why },
+      'Cloudinary REFUSED these credentials. No file can be attached until they are fixed, and '
+      + 'dispatch is blocked wherever a report is required. Re-copy CLOUDINARY_CLOUD_NAME, '
+      + 'CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET together from the Cloudinary console.',
+    );
+  }
 }
 
 async function uploadToCloudinary(file, folder) {
