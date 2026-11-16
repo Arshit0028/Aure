@@ -45,36 +45,68 @@ const L = {
   rework: (d) => link(d.number, `/quality/rework?search=${encodeURIComponent(d.number)}`, 'Rework'),
 };
 
-/** Everything the derivation reads for a set of orders — one query per collection. */
+/**
+ * Everything the derivation reads for a set of orders — one query per collection.
+ *
+ * The twenty queries below were written one under the other, each awaited before the next, which
+ * reads naturally and costs nothing when the database is on the same machine. On a hosted one it
+ * is twenty round trips in single file: at the 233 ms round trip a cluster on another continent
+ * gives, four and a half seconds of waiting, inside whatever request asked — the management
+ * dashboard, the order tracker, the sales and projects screens.
+ *
+ * Most of them never needed to wait. Only four things are genuinely sequential:
+ *
+ *   1. what the orders are            sales orders, lifecycles, commitments, work orders,
+ *                                     shipments and invoices — all keyed by the order ids
+ *   2. what hangs off those           leads and quotations (from the orders), design revisions,
+ *                                     BOMs, cost sheets, requisitions, inspections and rework
+ *                                     (from the work orders), receipts, follow-ups and the
+ *                                     invoice→shipment map (from the invoices)
+ *   3. purchase orders                which need the requisitions from 2
+ *   4. goods receipts                 which need the purchase orders from 3
+ *
+ * So it is four waves, not twenty. Same queries, same filters, same results — they simply stop
+ * queueing behind one another.
+ */
 export async function loadContext(soIds) {
   const ids = soIds.map((x) => new mongoose.Types.ObjectId(S(x)));
-  const sos = await find('SalesOrder', { _id: { $in: ids } },
-    'number customer lead quotation rootQuotation customerPoNumber customerPoDate date confirmedAt status lines dispatchDecision dispatchDecisionAt dispatchStatus deliveryStatus invoiceStatus invoicedAmount grandTotal taxableValue workflowStatus cancelledAt deletedAt closedAt');
-  const lifecycles = await OrderLifecycle.find({ salesOrder: { $in: ids } }).lean();
-  const leads = await find('Lead', { _id: { $in: sos.map((s) => s.lead).filter(Boolean) } }, 'number companyName stage createdAt');
-  const roots = sos.map((s) => s.rootQuotation || s.quotation).filter(Boolean);
-  const quotes = roots.length ? await find('Quotation', { $or: [{ rootQuotation: { $in: roots } }, { _id: { $in: roots } }] }, 'number rootQuotation revisionNo status customerDecision decisionAt createdAt sentAt') : [];
   const { COMMITMENT_TYPES } = await import('../documents/businessDocuments.js');
-  const commitments = await find('BusinessDocument', { entityType: 'SalesOrder', entityId: { $in: ids }, status: 'ACTIVE', docType: { $in: COMMITMENT_TYPES } }, 'entityId docType reference documentDate createdAt version');
-  const wos = await find('WorkOrder', { salesOrder: { $in: ids }, status: LIVE },
-    'number salesOrder salesOrderLine item quantity producedQty status productionStage engineeringStatus bom bomVersion pendingBom designRevision designRevisionNo pendingDesignRevision designApprovalRequired components.issuedQty components.requiredQty components.shortageQty materialStatus materialCheckedAt materialRequests plannedAt plannedStart plannedEnd planSequence engineeringFrozen movedToProductionAt actualStart sentToInspectionAt qcApprovedAt releasedToFgQty dispatchedQty operations.seq operations.name operations.inspectionRequired operations.status');
+
+  /* ---- wave 1: everything that needs only the order ids ---- */
+  const [sos, lifecycles, commitments, wos, shipments, invoices] = await Promise.all([
+    find('SalesOrder', { _id: { $in: ids } },
+      'number customer lead quotation rootQuotation customerPoNumber customerPoDate date confirmedAt status lines dispatchDecision dispatchDecisionAt dispatchStatus deliveryStatus invoiceStatus invoicedAmount grandTotal taxableValue workflowStatus cancelledAt deletedAt closedAt'),
+    OrderLifecycle.find({ salesOrder: { $in: ids } }).lean(),
+    find('BusinessDocument', { entityType: 'SalesOrder', entityId: { $in: ids }, status: 'ACTIVE', docType: { $in: COMMITMENT_TYPES } }, 'entityId docType reference documentDate createdAt version'),
+    find('WorkOrder', { salesOrder: { $in: ids }, status: LIVE },
+      'number salesOrder salesOrderLine item quantity producedQty status productionStage engineeringStatus bom bomVersion pendingBom designRevision designRevisionNo pendingDesignRevision designApprovalRequired components.issuedQty components.requiredQty components.shortageQty materialStatus materialCheckedAt materialRequests plannedAt plannedStart plannedEnd planSequence engineeringFrozen movedToProductionAt actualStart sentToInspectionAt qcApprovedAt releasedToFgQty dispatchedQty operations.seq operations.name operations.inspectionRequired operations.status'),
+    find('Shipment', { salesOrder: { $in: ids }, status: LIVE },
+      'number salesOrder status lines.quantity postedAt ewayBillNumber ewayExemptReason transitStatus acknowledgement deliveredAt documents.kind packing clearance challanNumber gatePass gateOut'),
+    find('SalesInvoice', { salesOrder: { $in: ids }, status: { $nin: ['CANCELLED', 'VOID'] } }, 'number salesOrder status grandTotal amountPaid outstanding dueDate date journalEntry'),
+  ]);
+
+  /* ---- wave 2: what hangs off the orders, the work orders and the invoices ---- */
   const woIds = wos.map((w) => w._id);
-  const revs = await find('DesignRevision', { _id: { $in: wos.map((w) => w.designRevision).filter(Boolean) } }, 'status revisionNo frozenAt approval.approvedAt');
-  const boms = await find('Bom', { _id: { $in: wos.map((w) => w.bom).filter(Boolean) } }, 'status code number version supersededBy approval activatedAt');
-  const sheets = await find('WoCostSheet', { workOrder: { $in: woIds } }, 'workOrder status finalisedAt');
-  const prs = await find('MaterialRequest', { $or: [{ workOrder: { $in: woIds } }, { salesOrder: { $in: ids } }], status: LIVE }, 'number workOrder salesOrder status procurementStatus createdAt');
+  const invIds = invoices.map((i) => i._id);
+  const roots = sos.map((s) => s.rootQuotation || s.quotation).filter(Boolean);
+  const [leads, quotes, revs, boms, sheets, prs, inspections, reworks, receipts, followUps, so2shipInv] = await Promise.all([
+    find('Lead', { _id: { $in: sos.map((s) => s.lead).filter(Boolean) } }, 'number companyName stage createdAt'),
+    roots.length ? find('Quotation', { $or: [{ rootQuotation: { $in: roots } }, { _id: { $in: roots } }] }, 'number rootQuotation revisionNo status customerDecision decisionAt createdAt sentAt') : [],
+    find('DesignRevision', { _id: { $in: wos.map((w) => w.designRevision).filter(Boolean) } }, 'status revisionNo frozenAt approval.approvedAt'),
+    find('Bom', { _id: { $in: wos.map((w) => w.bom).filter(Boolean) } }, 'status code number version supersededBy approval activatedAt'),
+    find('WoCostSheet', { workOrder: { $in: woIds } }, 'workOrder status finalisedAt'),
+    find('MaterialRequest', { $or: [{ workOrder: { $in: woIds } }, { salesOrder: { $in: ids } }], status: LIVE }, 'number workOrder salesOrder status procurementStatus createdAt'),
+    find('Inspection', { referenceType: 'WorkOrder', referenceId: { $in: woIds } }, 'number referenceId stage verdict status acceptedQty rejectedQty reworkQty operationSeq createdAt updatedAt'),
+    find('ReworkOrder', { workOrder: { $in: woIds } }, 'number workOrder stage status operationSeq createdAt'),
+    invIds.length || ids.length ? find('CustomerReceipt', { status: 'POSTED', $or: [{ 'allocations.invoice': { $in: invIds } }, { salesOrder: { $in: ids } }] }, 'number amount date status allocations salesOrder') : [],
+    find('PaymentFollowUp', { invoice: { $in: invIds } }, 'invoice salesOrder kind at nextFollowUpOn promisedDate promisedAmount outcome'),
+    M('SalesInvoice')?.collection.find({ _id: { $in: invIds } }).project({ 'soBilling.shipment': 1 }).toArray().catch(() => []) || [],
+  ]);
+
+  /* ---- waves 3 and 4: purchase orders need the requisitions, receipts need the orders ---- */
   const prIds = prs.map((p) => p._id);
   const pos = (prIds.length || woIds.length) ? await find('PurchaseOrder', { status: LIVE, $or: [{ materialRequests: { $in: prIds } }, { materialRequest: { $in: prIds } }, { workOrder: { $in: woIds } }, { salesOrder: { $in: ids } }] }, 'number status workOrder salesOrder materialRequest materialRequests') : [];
   const grns = (pos.length || woIds.length) ? await find('Grn', { status: LIVE, $or: [{ purchaseOrder: { $in: pos.map((p) => p._id) } }, { workOrder: { $in: woIds } }, { salesOrder: { $in: ids } }] }, 'number status qcStatus purchaseOrder workOrder salesOrder postedAt') : [];
-  const inspections = await find('Inspection', { referenceType: 'WorkOrder', referenceId: { $in: woIds } }, 'number referenceId stage verdict status acceptedQty rejectedQty reworkQty operationSeq createdAt updatedAt');
-  const reworks = await find('ReworkOrder', { workOrder: { $in: woIds } }, 'number workOrder stage status operationSeq createdAt');
-  const shipments = await find('Shipment', { salesOrder: { $in: ids }, status: LIVE },
-    'number salesOrder status lines.quantity postedAt ewayBillNumber ewayExemptReason transitStatus acknowledgement deliveredAt documents.kind packing clearance challanNumber gatePass gateOut');
-  const invoices = await find('SalesInvoice', { salesOrder: { $in: ids }, status: { $nin: ['CANCELLED', 'VOID'] } }, 'number salesOrder status grandTotal amountPaid outstanding dueDate date journalEntry');
-  const invIds = invoices.map((i) => i._id);
-  const receipts = invIds.length || ids.length ? await find('CustomerReceipt', { status: 'POSTED', $or: [{ 'allocations.invoice': { $in: invIds } }, { salesOrder: { $in: ids } }] }, 'number amount date status allocations salesOrder') : [];
-  const followUps = await find('PaymentFollowUp', { invoice: { $in: invIds } }, 'invoice salesOrder kind at nextFollowUpOn promisedDate promisedAmount outcome');
-  const so2shipInv = await M('SalesInvoice')?.collection.find({ _id: { $in: invIds } }).project({ 'soBilling.shipment': 1 }).toArray().catch(() => []) || [];
   return {
     sos, lifecycles: new Map(lifecycles.map((l) => [S(l.salesOrder), l])),
     leads: new Map(leads.map((l) => [S(l._id), l])), quotes,

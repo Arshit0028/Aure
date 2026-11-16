@@ -54,7 +54,7 @@ const production = {
   drills: { workOrders, productionEntries, approvals: approvalsFor(['Bom', 'WorkOrder'], ['production.read']), stock },
   async build(ctx) {
     const prev = previous(ctx);
-    const kpis = await ctx.safe('kpis', async () => {
+    const p_kpis = ctx.safe('kpis', async () => {
       const mf = ctx.filters.machine ? { machine: oidOf(ctx.filters.machine) } : {};
       const peMatch = (c) => ({ ...PE_FINAL, ...mf, date: { $gte: c.period.from, $lt: c.period.to } });
       const out = async (c) => { const [r] = await agg('ProductionEntry', [{ $match: peMatch(c) }, { $group: { _id: null, ok: { $sum: '$okQty' }, scrap: { $sum: '$scrapQty' }, rw: { $sum: '$reworkQty' } } }]); return r || {}; };
@@ -78,9 +78,9 @@ const production = {
         down.value ? kpi('downtime', 'Downtime', down.value, { format: 'minutes', sub: `${down.count} bookings with downtime`, tone: 'warn', drill: drill('productionEntries', { view: 'downtime' }) }) : null,
       ];
     });
-    const flow = await ctx.safe('flow', () => productionFlow(ctx));
-    const planActual = await ctx.safe('planActual', () => plannedVsBuilt(ctx));
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    const p_flow = ctx.safe('flow', () => productionFlow(ctx));
+    const p_planActual = ctx.safe('planActual', () => plannedVsBuilt(ctx));
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Good output, scrap and rework each month', format: 'qty',
       series: [
         { key: 'ok', label: 'Good', model: 'ProductionEntry', match: PE_FINAL, date: 'date', value: '$okQty', drill: drill('productionEntries', { view: 'all' }) },
@@ -88,7 +88,7 @@ const production = {
         { key: 'rework', label: 'Rework', model: 'ProductionEntry', match: { status: 'POSTED' }, date: 'date', value: '$reworkQty', drill: drill('productionEntries', { view: 'all' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('stage', async () => {
         const rows = await groupOf(ctx, workOrders, { view: 'all' }, 'productionStage');
         return { key: 'stage', title: 'Open work orders by stage', format: 'count', kind: 'donut', items: fold(rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, drill: drill('workOrders', { view: 'all', stage: r.key }) })), 8) };
@@ -103,13 +103,20 @@ const production = {
         if (!rows.length) return null;
         return { key: 'downtime', title: 'Downtime by reason (minutes)', format: 'minutes', kind: 'bars', items: rows.map((r) => ({ key: r.key, label: words(r.key) || 'Not given', value: r.value, count: r.count, drill: drill('productionEntries', { view: 'downtime' }) })) };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('approvals', () => pendingApprovals(ctx, 'approvals', production.drills.approvals)),
       ctx.safe('delayed', () => sample(ctx, 'workOrders', workOrders, { view: 'delayed', title: 'Delayed work orders', columns: ['number', 'product', 'so', 'stage', 'plannedEnd', 'late'], empty: 'No work order is past its planned finish.' })),
       ctx.safe('recent', () => sample(ctx, 'productionEntries', productionEntries, { view: 'all', title: 'Recent production bookings', columns: ['number', 'wo', 'date', 'op', 'ok', 'scrap', 'down'], sort: { date: -1 } })),
       ctx.safe('short', () => sample(ctx, 'workOrders', workOrders, { view: 'shortage', title: 'Critical: work orders short of material', kind: 'alerts', columns: ['number', 'product', 'so', 'required', 'stage'], sort: { requiredBy: 1 }, empty: 'No work order is short of material.' })),
-    ])).filter(Boolean);
+    ]).then((xs) => xs.filter(Boolean));
+
+    /* Independent of each other, so they are started together and read as a group:
+       the screen waits for the slowest, not for the sum of them all. */
+    const [kpis, flow, planActual, trend, breakdowns, lists] = await Promise.all([
+      p_kpis, p_flow, p_planActual, p_trend, p_breakdowns, p_lists,
+    ]);
+
     const attention = await ctx.safe('attention', async () => {
       const [_c0, _c1, _c2, _c3] = await Promise.all([
         countOf(ctx, workOrders, { view: 'delayed' }),
@@ -154,7 +161,7 @@ const ppc = {
   perms: ['production.read'], filters: ['item', 'customer'],
   drills: { workOrders, requisitions, stock },
   async build(ctx) {
-    const kpis = await ctx.safe('kpis', async () => {
+    const p_kpis = ctx.safe('kpis', async () => {
       const [open, unplanned, slipping, startSoon, dueSoon, short, released, toOrder] = await Promise.all([
         countOf(ctx, workOrders, { view: 'all' }), countOf(ctx, workOrders, { view: 'unplanned' }), countOf(ctx, workOrders, { view: 'slipping' }), countOf(ctx, workOrders, { view: 'startSoon' }),
         countOf(ctx, workOrders, { view: 'dueSoon' }), countOf(ctx, workOrders, { view: 'shortage' }), countOf(ctx, workOrders, { view: 'released' }), countOf(ctx, requisitions, { view: 'toOrder' }),
@@ -170,14 +177,14 @@ const ppc = {
         kpi('toOrder', 'Requisitions to order', toOrder, { tone: toOrder ? 'warn' : null, drill: drill('requisitions', { view: 'toOrder' }) }),
       ];
     });
-    const flow = await ctx.safe('flow', async () => {
+    const p_flow = ctx.safe('flow', async () => {
       const rows = await groupOf(ctx, workOrders, { view: 'all' }, 'productionStage', '$quantity');
       const by = new Map(rows.map((r) => [r.key, r]));
       return { title: 'Work orders by planning stage', hint: 'Open work orders at each stage now, with their quantity.', valueFormat: 'qty', valueLabel: 'units',
         steps: PPC_STAGES.map((s) => step(s, words(s), by.get(s)?.count || 0, drill('workOrders', { view: 'all', stage: s }), { value: by.get(s)?.value || 0, tone: s === 'MATERIAL_SHORTAGE' && by.get(s)?.count ? 'alert' : null })) };
     });
-    const planActual = await ctx.safe('planActual', () => workCentreLoad(ctx));
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    const p_planActual = ctx.safe('planActual', () => workCentreLoad(ctx));
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Work orders created, released and built each month', format: 'count',
       series: [
         { key: 'created', label: 'Created', model: 'WorkOrder', match: { status: { $ne: 'CANCELLED' }, ...woFilter(ctx) }, date: 'createdAt', drill: drill('workOrders', { view: 'started' }) },
@@ -185,7 +192,7 @@ const ppc = {
         { key: 'built', label: 'Built', model: 'WorkOrder', match: { productionStage: { $in: BUILT }, ...woFilter(ctx) }, date: 'actualEnd', drill: drill('workOrders', { view: 'completed' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('material', async () => {
         const rows = merge(await groupOf(ctx, workOrders, { view: 'all' }, 'materialStatus'), 'NOT_CHECKED');
         return { key: 'material', title: 'Material readiness of open work orders', format: 'count', kind: 'donut', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, drill: null })), drill: drill('workOrders', { view: 'all' }) };
@@ -194,14 +201,14 @@ const ppc = {
         const rows = merge(await groupOf(ctx, workOrders, { view: 'all' }, 'priority'), 'NORMAL');
         return { key: 'priority', title: 'Open work orders by priority', format: 'count', kind: 'bars', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, drill: null })), drill: drill('workOrders', { view: 'all' }) };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('unplanned', () => sample(ctx, 'workOrders', workOrders, { view: 'unplanned', title: 'Work orders to plan', columns: ['number', 'product', 'so', 'qty', 'required', 'stage'], sort: { requiredBy: 1 }, empty: 'Every released work order has a plan.' })),
       ctx.safe('slipping', () => sample(ctx, 'workOrders', workOrders, { view: 'slipping', title: 'Delayed: planned start passed', columns: ['number', 'product', 'stage', 'plannedEnd', 'late'], sort: { plannedStart: 1 }, empty: 'Every planned start is on time.' })),
       ctx.safe('soon', () => sample(ctx, 'workOrders', workOrders, { view: 'startSoon', title: 'Starting within 7 days', columns: ['number', 'product', 'qty', 'wc', 'plannedEnd'], sort: { plannedStart: 1 }, empty: 'Nothing planned to start this week.' })),
       ctx.safe('short', () => sample(ctx, 'workOrders', workOrders, { view: 'shortage', title: 'Critical: short of material', kind: 'alerts', columns: ['number', 'product', 'required', 'stage'], sort: { requiredBy: 1 }, empty: 'No work order is short of material.' })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => {
+    ]).then((xs) => xs.filter(Boolean));
+    const p_attention = ctx.safe('attention', async () => {
       const [_c0, _c1, _c2, _c3] = await Promise.all([
         countOf(ctx, workOrders, { view: 'slipping' }),
         countOf(ctx, workOrders, { view: 'unplanned' }),
@@ -215,6 +222,13 @@ const ppc = {
       notice('work orders due within 14 days, not yet built', { tone: 'warn', count: _c3, drill: drill('workOrders', { view: 'dueSoon' }) }),
     ];
     });
+
+    /* Independent of each other, so they are started together and read as a group:
+       the screen waits for the slowest, not for the sum of them all. */
+    const [kpis, flow, planActual, trend, breakdowns, lists, attention] = await Promise.all([
+      p_kpis, p_flow, p_planActual, p_trend, p_breakdowns, p_lists, p_attention,
+    ]);
+
     return { kpis, flow, planActual, trend, breakdowns, lists, attention };
   },
 };
@@ -228,7 +242,7 @@ const engineering = {
   perms: ['design.read', 'costing.read', 'production.read'], filters: ['customer', 'item'],
   drills: { orders, workOrders, boms, designRevisions, costingRequests, costCloses, woBomChanges, lifecycles, approvals: approvalsFor(['Bom', 'DesignRevision'], ['design.read', 'production.read']) },
   async build(ctx) {
-    const kpis = await ctx.safe('kpis', async () => {
+    const p_kpis = ctx.safe('kpis', async () => {
       const d = await derived(ctx);
       const atDesign = d.filter((x) => DESIGN_CODES.includes(x.current?.code)).length;
       const [bomWait, designWait, bomPend, revPend, costing, closes, changes] = await Promise.all([
@@ -246,12 +260,12 @@ const engineering = {
         kpi('changes', 'BOM changes proposed', changes, { tone: changes ? 'warn' : null, drill: drill('woBomChanges', { view: 'pending' }) }),
       ];
     });
-    const flow = await ctx.safe('flow', async () => {
+    const p_flow = ctx.safe('flow', async () => {
       const { STAGE } = await import('../o2c/stages.js');
       const d = await derived(ctx);
       return { title: 'Orders at each Design step', hint: 'Open orders whose current order-to-cash step is with Design.', steps: DESIGN_CODES.map((c) => step(c, DESIGN_LABEL[c] || STAGE[c]?.name || c, d.filter((x) => x.current?.code === c).length, drill('orders', { o2c: c }), { hint: `${c} ${STAGE[c]?.name || ''}`.trim() })) };
     });
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'BOMs and drawing revisions each month', format: 'count',
       series: [
         { key: 'boms', label: 'BOMs created', model: 'Bom', match: {}, date: 'createdAt', drill: drill('boms', { view: 'all' }) },
@@ -259,7 +273,7 @@ const engineering = {
         { key: 'revisions', label: 'Drawing revisions', model: 'DesignRevision', match: {}, date: 'createdAt', drill: drill('designRevisions', { view: 'all' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('bomStatus', async () => {
         const rows = await groupOf(ctx, boms, {}, 'status');
         return { key: 'bomStatus', title: 'BOMs by status', format: 'count', kind: 'donut', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, drill: drill('boms', { status: r.key }) })) };
@@ -273,13 +287,20 @@ const engineering = {
         if (!rows.length) return null;
         return { key: 'costStatus', title: 'Costing requests by status', format: 'count', kind: 'bars', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, drill: drill('costingRequests', { status: r.key }) })) };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('approvals', () => pendingApprovals(ctx, 'approvals', engineering.drills.approvals)),
       ctx.safe('bomWait', () => sample(ctx, 'workOrders', workOrders, { view: 'bomPending', title: 'Delayed: work orders waiting for an approved BOM', columns: ['number', 'product', 'so', 'party', 'required'], sort: { requiredBy: 1 }, empty: 'Every work order has an approved BOM.' })),
       ctx.safe('recent', () => sample(ctx, 'boms', boms, { view: 'all', title: 'Recent BOMs', columns: ['code', 'version', 'product', 'so', 'status', 'created'] })),
       ctx.safe('overdue', () => sample(ctx, 'costingRequests', costingRequests, { view: 'overdue', title: 'Critical: costing requests past required-by', kind: 'alerts', columns: ['number', 'product', 'party', 'required', 'status'], empty: 'No costing request is overdue.' })),
-    ])).filter(Boolean);
+    ]).then((xs) => xs.filter(Boolean));
+
+    /* Independent of each other, so they are started together and read as a group:
+       the screen waits for the slowest, not for the sum of them all. */
+    const [kpis, flow, trend, breakdowns, lists] = await Promise.all([
+      p_kpis, p_flow, p_trend, p_breakdowns, p_lists,
+    ]);
+
     const attention = await ctx.safe('attention', async () => {
       const [_c0, _c1, _c2, _c3, _c4] = await Promise.all([
         countOf(ctx, workOrders, { view: 'bomPending' }),

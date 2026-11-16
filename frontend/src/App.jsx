@@ -5,6 +5,14 @@ import { MotionRoot } from "./components/motion.jsx";
    screen for the first time does not wait on the network. */
 const screenLoaders = [];
 const lazyPage = (loader) => { screenLoaders.push(loader); return lazy(loader); };
+/* The same, for a screen that is one of several named exports of a shared file. Without this
+   those files could only be imported eagerly, which put four of them — the stock screens, the
+   finance screens, the generic resource screen behind them and the joining form — into the
+   bundle every visitor downloads and runs before the first screen appears. */
+const lazyNamed = (loader, name) => {
+  screenLoaders.push(loader);
+  return lazy(() => loader().then((m) => ({ default: m[name] })));
+};
 import {
   BrowserRouter,
   Routes,
@@ -35,12 +43,11 @@ const GrnDetail = lazyPage(() => import("./pages/GrnDetail.jsx"));
 const WorkOrderDetail = lazyPage(() => import("./pages/WorkOrderDetail.jsx"));
 const BomDetail = lazyPage(() => import("./pages/BomDetail.jsx"));
 const DesignPackageDetail = lazyPage(() => import("./pages/DesignPackageDetail.jsx"));
-import {
-  StockLedger,
-  ReorderSuggestions,
-  MrpPlanner,
-} from "./pages/StockScreens.jsx";
-import { Journals, FinancialReports } from "./pages/FinanceScreens.jsx";
+const StockLedger = lazyNamed(() => import("./pages/StockScreens.jsx"), "StockLedger");
+const ReorderSuggestions = lazyNamed(() => import("./pages/StockScreens.jsx"), "ReorderSuggestions");
+const MrpPlanner = lazyNamed(() => import("./pages/StockScreens.jsx"), "MrpPlanner");
+const Journals = lazyNamed(() => import("./pages/FinanceScreens.jsx"), "Journals");
+const FinancialReports = lazyNamed(() => import("./pages/FinanceScreens.jsx"), "FinancialReports");
 const Reports = lazyPage(() => import("./pages/Reports.jsx"));
 const Copilot = lazyPage(() => import("./pages/Copilot.jsx"));
 const MyProfile = lazyPage(() => import("./pages/MyProfile.jsx"));
@@ -51,7 +58,8 @@ const StockMovementForm = lazyPage(() => import("./pages/store/StockMovementForm
 const AccessControl = lazyPage(() => import("./pages/admin/AccessControl.jsx"));
 const DesignPackages = lazyPage(() => import("./pages/DesignPackages.jsx"));
 import NotFound from "./pages/NotFound.jsx";
-import MyDetailsPage, { FirstSignIn } from "./pages/MyDetails.jsx";
+const MyDetailsPage = lazyPage(() => import("./pages/MyDetails.jsx"));
+const FirstSignIn = lazyNamed(() => import("./pages/MyDetails.jsx"), "FirstSignIn");
 import { cachedGet } from "./api/sessionCache.js";
 
 /* -----------------------------------------------------------------------------

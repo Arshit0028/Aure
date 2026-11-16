@@ -63,7 +63,7 @@ const quality = {
       ] };
     });
     const im = ctx.filters.item ? { item: oidOf(ctx.filters.item) } : {};
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Quantity inspected, rejected and reworked each month', format: 'qty',
       series: [
         { key: 'accepted', label: 'Accepted', model: 'Inspection', match: { status: 'POSTED', ...im }, date: 'date', value: { $ifNull: ['$acceptedQty', 0] }, drill: drill('inspections', { view: 'all' }) },
@@ -71,7 +71,7 @@ const quality = {
         { key: 'rework', label: 'Rework', model: 'Inspection', match: { status: 'POSTED', ...im }, date: 'date', value: { $ifNull: ['$reworkQty', 0] }, drill: drill('inspections', { view: 'failed' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('stage', async () => {
         const rows = await groupOf(ctx, inspections, { view: 'all' }, 'stage');
         return { key: 'stage', title: 'Inspections by stage', format: 'count', kind: 'donut', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, drill: drill('inspections', { view: 'all', stage: r.key }) })) };
@@ -86,14 +86,14 @@ const quality = {
         const rows = await groupOf(ctx, ncrs, { view: 'all' }, 'severity');
         return { key: 'severity', title: 'NCRs raised by severity', format: 'count', kind: 'bars', items: rows.map((r) => ({ key: r.key, label: words(r.key), value: r.value, drill: drill('ncrs', { view: 'all', severity: r.key }) })) };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('pending', () => sample(ctx, 'inspections', inspections, { view: 'pending', title: 'Inspections waiting to be recorded', columns: ['number', 'stage', 'ref', 'item', 'date'], sort: { date: 1 }, empty: 'No inspection is pending.' })),
       ctx.safe('overdue', () => sample(ctx, 'ncrs', ncrs, { view: 'overdue', title: 'Delayed: NCRs past their due date', columns: ['number', 'severity', 'defect', 'source', 'due', 'capa'], sort: { dueDate: 1 }, empty: 'No NCR is overdue.' })),
       ctx.safe('recent', () => sample(ctx, 'inspections', inspections, { view: 'all', title: 'Recent inspections', columns: ['number', 'stage', 'ref', 'date', 'accepted', 'rejected', 'verdict'], sort: { date: -1 } })),
       ctx.safe('critical', () => sample(ctx, 'ncrs', ncrs, { view: 'critical', title: 'Critical NCRs open', kind: 'alerts', columns: ['number', 'defect', 'source', 'qty', 'capa'], empty: 'No critical NCR is open.' })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => {
+    ]).then((xs) => xs.filter(Boolean));
+    const p_attention = ctx.safe('attention', async () => {
       const [_c0, _c1, _c2, _c3, _c4, _c5] = await Promise.all([
         countOf(ctx, ncrs, { view: 'critical' }),
         countOf(ctx, ncrs, { view: 'overdue' }),
@@ -111,6 +111,11 @@ const quality = {
       notice('rejected lots to return to the vendor', { tone: 'info', count: _c5, drill: drill('incomingInspections', { view: 'toReturn' }) }),
     ];
     });
+
+    /* Independent of each other, so they are started together and read as a group:
+       the screen waits for the slowest, not for the sum of them all. */
+    const [trend, breakdowns, lists, attention] = await Promise.all([p_trend, p_breakdowns, p_lists, p_attention]);
+
     return { kpis, flow, trend, breakdowns, lists, attention,
       notes: ['Customer complaints are not recorded in the ERP yet — there is no complaint register to count. CAPA is read from the corrective and preventive action on each NCR.'] };
   },
@@ -163,14 +168,14 @@ const dispatch = {
         rows: months.map((m) => ({ key: m.key, label: m.label, plan: by.get(m.key)?.plan || 0, actual: by.get(m.key)?.actual || 0, drill: drill('shipments', { view: 'all', month: m.key }) })) };
     });
     const cm = ctx.filters.customer ? { customer: oidOf(ctx.filters.customer) } : {};
-    const trend = await ctx.safe('trend', () => trendOf(ctx, {
+    const p_trend = ctx.safe('trend', () => trendOf(ctx, {
       title: 'Shipments dispatched and delivered each month', format: 'count',
       series: [
         { key: 'dispatched', label: 'Dispatched', model: 'Shipment', match: { status: { $in: ['POSTED', 'COMPLETED'] }, ...cm }, date: 'dispatchedAt', drill: drill('shipments', { view: 'all' }) },
         { key: 'delivered', label: 'Delivered', model: 'Shipment', match: { transitStatus: 'DELIVERED', ...cm }, date: 'deliveredAt', drill: drill('shipments', { view: 'delivered' }) },
       ],
     }));
-    const breakdowns = (await Promise.all([
+    const p_breakdowns = Promise.all([
       ctx.safe('customer', async () => {
         const rows = await groupOf(ctx, shipments, { view: 'all' }, 'customer');
         const names = new Map((rows.length ? await find('Customer', { _id: { $in: rows.map((r) => r.key).filter((k) => k !== 'NONE') } }, { select: 'name', limit: 60 }) : []).map((d) => [S(d._id), d.name]));
@@ -184,14 +189,14 @@ const dispatch = {
         const rows = await groupOf(ctx, shipments, { view: 'all' }, 'transitStatus');
         return { key: 'transit', title: 'Dispatched in the period: where they are', format: 'count', kind: 'bars', items: rows.map((r) => ({ key: r.key, label: words(r.key === 'NONE' ? 'NOT_STARTED' : r.key), value: r.value, drill: drill('shipments', { view: 'all', transit: r.key === 'NONE' ? 'NOT_STARTED' : r.key }) })) };
       }),
-    ])).filter(Boolean);
-    const lists = (await Promise.all([
+    ]).then((xs) => xs.filter(Boolean));
+    const p_lists = Promise.all([
       ctx.safe('planned', () => sample(ctx, 'shipments', shipments, { view: 'planned', title: 'Planned shipments', columns: ['number', 'so', 'party', 'planned', 'status'], sort: { plannedDate: 1 }, empty: 'No shipment is planned.' })),
       ctx.safe('late', () => sample(ctx, 'shipments', shipments, { view: 'late', title: 'Delayed: past planned date', columns: ['number', 'so', 'party', 'planned'], sort: { plannedDate: 1 }, empty: 'No planned shipment is late.' })),
       ctx.safe('recent', () => sample(ctx, 'shipments', shipments, { view: 'all', title: 'Recent dispatches', columns: ['number', 'so', 'party', 'dispatched', 'vehicle', 'invoice', 'transit'], sort: { dispatchedAt: -1 } })),
       ctx.safe('delayed', () => sample(ctx, 'shipments', shipments, { view: 'transitDelayed', title: 'Critical: delayed in transit', kind: 'alerts', columns: ['number', 'so', 'party', 'dispatched', 'vehicle'], empty: 'No shipment is delayed in transit.' })),
-    ])).filter(Boolean);
-    const attention = await ctx.safe('attention', async () => {
+    ]).then((xs) => xs.filter(Boolean));
+    const p_attention = ctx.safe('attention', async () => {
       const [_c0, _c1, _c2, _c3, _c4] = await Promise.all([
         countOf(ctx, shipments, { view: 'late' }),
         countOf(ctx, shipments, { step: 'INVOICE' }),
@@ -207,6 +212,11 @@ const dispatch = {
       notice('packed shipments waiting for clearance', { tone: 'info', count: _c4, drill: drill('shipments', { step: 'CLEARANCE' }) }),
     ];
     });
+
+    /* Independent of each other, so they are started together and read as a group:
+       the screen waits for the slowest, not for the sum of them all. */
+    const [trend, breakdowns, lists, attention] = await Promise.all([p_trend, p_breakdowns, p_lists, p_attention]);
+
     return { kpis, flow, planActual, trend, breakdowns, lists, attention };
   },
 };

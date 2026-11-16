@@ -1,0 +1,9 @@
+# NEMR ERP is a private application for one company's staff. Every page behind the
+# sign-in screen is confidential, and there is nothing here for a search engine to
+# index. Crawlers that honour this file should not request anything.
+#
+# Without this file the host answered /robots.txt with the application's own HTML,
+# which a crawler reads as a robots file full of syntax errors.
+
+User-agent: *
+Disallow: /

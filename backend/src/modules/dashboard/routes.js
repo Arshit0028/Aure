@@ -129,7 +129,7 @@ router.get('/kpis', asyncHandler(async (req, res) => {
  */
 router.get('/overview', guard('admin.read', 'approvals.approve', { allowMixedTiers: true, label: 'Management dashboard (read only)' }), asyncHandler(async (req, res) => {
   const { overview } = await import('../../services/dashboardOverview.js');
-  const data = await overview({ user: req.user });
+  const data = await overview({ user: req.user, fresh: Boolean(req.query.refresh) });
   res.set('Cache-Control', 'private, no-store');
   ok(res, data, { generatedAt: data.asOf });
 }));

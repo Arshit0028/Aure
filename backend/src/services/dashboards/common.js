@@ -23,7 +23,10 @@ export async function sumOf(ctx, d, params, expr) {
 /** Totals of a drill-down view grouped by a field: [{ key, value, count }], largest first. */
 export async function groupOf(ctx, d, params, field, expr = 1, { limit = 50 } = {}) {
   if (!M(d.model)) return [];
-  const rows = await agg(d.model, [{ $match: await d.match(ctx, params) }, { $group: { _id: `$${field}`, v: { $sum: expr }, n: { $sum: 1 } } }, { $sort: { v: -1 } }, { $limit: limit }]);
+  /* The group key breaks the tie. Sorting on the total alone left two equal slices in whatever
+     order the engine happened to return them, so a donut could come back in a different order
+     from one load to the next on data that had not changed, and look like something had moved. */
+  const rows = await agg(d.model, [{ $match: await d.match(ctx, params) }, { $group: { _id: `$${field}`, v: { $sum: expr }, n: { $sum: 1 } } }, { $sort: { v: -1, _id: 1 } }, { $limit: limit }]);
   return rows.map((r) => ({ key: r._id == null ? 'NONE' : S(r._id), value: r2(r.v), count: r.n }));
 }
 

@@ -28,7 +28,7 @@ export default defineConfig({
     outDir: "dist",
     sourcemap: false,
     /*
-     * Four vendor bundles instead of one.
+     * Vendor code in its own bundles, separated from ours.
      *
      * Everything used to land in a single file of about a megabyte: React, the router, the
      * animation library, the icons, the live channel and the whole app, all of which had to
@@ -40,15 +40,28 @@ export default defineConfig({
      * Split this way, React and the rest keep their names and their caches across a deploy, so a
      * release costs a returning user only the part that actually changed. The browser also
      * fetches them in parallel.
+     *
+     * This decides by the file on disk rather than by the name a package is imported under,
+     * which the previous list-of-names form could not do, and it got React badly wrong: an app
+     * entered through `react-dom/client` does not match the name "react-dom", so the 540 kB
+     * renderer stayed in the application bundle — rewritten, and re-downloaded by everyone, on
+     * every single release — while React core was pulled into the animation bundle behind it.
+     * React, the renderer, its scheduler and the router belong together in one file: they are a
+     * single runtime, and two copies of React in one page is a class of bug all of its own.
      */
     chunkSizeWarningLimit: 700,
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ["react", "react-dom", "react-router-dom"],
-          motion: ["framer-motion"],
-          icons: ["lucide-react"],
-          net: ["axios", "socket.io-client"],
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          const pkg = id.split("node_modules/").pop();
+          if (/^(react|react-dom|scheduler|react-router|react-router-dom|use-sync-external-store)\//.test(pkg)) return "react";
+          if (/^(framer-motion|motion-dom|motion-utils)\//.test(pkg)) return "motion";
+          if (/^lucide-react\//.test(pkg)) return "icons";
+          if (/^(axios|socket\.io-client|socket\.io-parser|engine\.io-client|engine\.io-parser)\//.test(pkg)) return "net";
+          /* Everything else third-party — tailwind-merge, date helpers and the rest. It changes
+             only when a dependency is upgraded, so it stays cached across ordinary releases. */
+          return "vendor";
         },
       },
     },

@@ -148,7 +148,7 @@ export default function AdminDashboard() {
         </div>
         <div className="mgd-head__right">
           <span className="mgd-date"><CalendarDays size={15} aria-hidden="true" /> {fmtIstDay(d.today)} (Today)</span>
-          <button type="button" className="mgd-iconbtn" onClick={reload} disabled={refreshing} title="Refresh"><RefreshCw size={15} className={refreshing ? "mgd-spin" : ""} /><span className="sr-only">Refresh</span></button>
+          <button type="button" className="mgd-iconbtn" onClick={() => reload({ fresh: true })} disabled={refreshing} title="Refresh"><RefreshCw size={15} className={refreshing ? "mgd-spin" : ""} /><span className="sr-only">Refresh</span></button>
           <Link to="/?view=desk" className="mgd-viewall">My desk</Link>
         </div>
       </header>

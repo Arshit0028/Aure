@@ -146,7 +146,7 @@ export default function ModuleDashboard() {
         </div>
         <div className="dsh-head__right">
           <span className="dsh-asof" title="Figures are held for one minute; Refresh reads them again.">{d.period?.label} · updated {new Date(d.asOf).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" })}</span>
-          <button type="button" className="dsh-iconbtn" onClick={reload} title="Refresh"><RefreshCw size={15} className={refreshing ? "mgd-spin" : undefined} aria-hidden="true" /><span className="sr-only">Refresh</span></button>
+          <button type="button" className="dsh-iconbtn" onClick={() => reload({ fresh: true })} title="Refresh"><RefreshCw size={15} className={refreshing ? "mgd-spin" : undefined} aria-hidden="true" /><span className="sr-only">Refresh</span></button>
           <button type="button" className="dsh-iconbtn" onClick={() => exportSummary(d)} title="Export these figures (CSV)"><Download size={15} aria-hidden="true" /><span className="sr-only">Export these figures</span></button>
           <button type="button" className="dsh-iconbtn" onClick={() => window.print()} title="Print"><Printer size={15} aria-hidden="true" /><span className="sr-only">Print</span></button>
         </div>
