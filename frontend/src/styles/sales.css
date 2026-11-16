@@ -471,9 +471,13 @@
  * Customer portal — deliberately outside the app shell
  * ------------------------------------------------------------------ */
 
+/* The portal is outside the app shell but it is still the company's face to a customer, so it
+   is set in the same typeface as everything else. It used to name a system stack by hand, which
+   meant a customer opening a shared link saw a different font from the people who sent it. */
 .portal {
   min-height: 100vh; padding: 32px 16px; background: #F1F5F9;
-  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0F172A;
+  font-family: var(--font-sans); color: #0F172A;
+  font-size: 13.5px; line-height: 1.5;
 }
 .portal__card {
   max-width: 720px; margin: 0 auto; padding: 30px 34px;

@@ -9,14 +9,22 @@
          for crawlers that read it before the page; this says it for the ones that do not. -->
     <meta name="robots" content="noindex, nofollow" />
     <meta name="theme-color" content="#5b4ae0" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- Fonts must not hold up the first paint: the page is drawn in the system font and
-         swapped when they arrive. `display=swap` means no invisible text while waiting. -->
-    <link rel="stylesheet" media="print" onload="this.media='all'"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" />
-    <noscript><link rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" /></noscript>
+    <!--
+      The typefaces come from this origin now, declared in index.css.
+
+      They used to be fetched from Google: two more origins to look up, connect to and negotiate
+      TLS with before a single letter could be drawn — and from India that is a few hundred
+      milliseconds of nothing happening. Worse, the four weights of IBM Plex Sans it fetched were
+      never used by any rule in the application; the stylesheet asks for Inter and Manrope, which
+      it never fetched at all, so every word on screen fell back to the system font.
+
+      These two are preloaded because they draw the first screen: body text and headings. The
+      browser starts fetching them immediately rather than waiting to discover them part-way
+      through parsing the stylesheet. The monospace face is for codes and figures further down,
+      so it is left to load normally.
+    -->
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/inter-latin-wght-v1.woff2" />
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/manrope-latin-wght-v1.woff2" />
     <script>
       /* Set the theme before first paint so dark-mode users don't get a white
          flash while React boots. */
