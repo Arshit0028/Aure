@@ -7185,3 +7185,116 @@ cd backend && npm test | tail -5        # expect: # pass 382, # fail 0
 
 If that number is lower than the last round's report, files are missing rather than tests
 failing — and the suite will still say `# fail 0`, which is exactly what makes it easy to miss.
+
+
+---
+
+## §78 — Finished goods did not reach the store after Quality Release
+
+## What was wrong
+
+The code to move accepted output into the finished-goods store on quality release was there and
+correct — but it only worked in a plant shaped exactly like the demo seed, and when it did not
+work it said nothing. Both halves of that mattered.
+
+**It required a quarantine warehouse that your plant may not have.** Release moved goods out of a
+`QUARANTINE` warehouse into the `FG` warehouse. A plant that never created a quarantine store —
+a reasonable choice — got `configured: false`, and the release did nothing. Worse, with no
+quarantine the *output posting itself* could fail ("Stock movement needs an item and a
+warehouse") when the work order had no target store, so the operator could not even book the
+last operation.
+
+**When it did fail, it failed silently.** On "Approve and release", the release ran inside a
+`try/catch` that logged the reason to the server console and swallowed it. The quality engineer
+saw "Quality passed — released", the approval succeeded, and nothing was in FG — with no
+explanation anywhere they could see. That is exactly what you reported: *approved, but the goods
+never move into the store.*
+
+I reproduced both. In a correctly-seeded plant the automatic path works (output in quarantine →
+`qc-approve` → 8 in FG, ledger balanced, stage `QC_PASSED`). With the quarantine removed — the
+likely shape of your plant — `ensureReleased` returned `{released: 0, skipped: 'no-fg-gate'}` and
+the approval swallowed it. That is the bug.
+
+## What changed
+
+**Release no longer needs a quarantine — only a finished-goods store to receive into.** When the
+plant has a quarantine, behaviour is unchanged: output waits there and moves to FG on approval.
+When it does not, output posts to the work order's store, or to the plant's work-in-progress
+store, and `qc-approve` moves it from there into FG. A quarantine is now recommended, not
+required.
+
+**Output always has somewhere to land.** `outputWarehouseFor` used to return the work order's
+target store straight through, which could be empty. It now falls through quarantine → target →
+WIP → FG, so the last operation can always be booked.
+
+**Quality Release never silently succeeds any more.** `qc-approve` returns the finished-goods
+outcome — how many were received, and if not all, the exact reason — and records it against the
+work order for the audit trail. The inspection screen shows it: "8 received into finished goods —
+available for dispatch", or "Finished goods did not receive: <reason>" with a **Retry** button.
+
+**Retry is duplicate-safe.** The release is capped at `min(accepted, built) − already-released`,
+so pressing Retry (or Approve) twice can never post the same unit into stock twice. Proven in the
+tests: a second call receives 0 and FG stays put.
+
+**Only accepted, released quantities post.** A partial acceptance (6 of 8, 2 rejected) puts
+exactly 6 into FG; the 2 rejected never reach the store and cannot be dispatched (dispatch
+refuses "8 asked, 6 can go"). Stock on hand, the stock ledger (`TRANSFER_IN`), item balances, the
+work order's `releasedToFgQty` and FG valuation all move together.
+
+**A status the plant can read:** Production complete → QC Pending → QC Approved → FG Received →
+Available for dispatch — exposed on the new work-order FG-status endpoint.
+
+**A diagnostic for your live plant.** `npm run check:fg-gate` prints, per plant, whether the FG
+(and quarantine, WIP) warehouses exist and are active, then lists every work order quality has
+accepted whose output has not reached FG, with the exact reason and the duplicate-safe retry for
+each. **Run this first on production — it will tell you precisely what to fix.**
+
+## New / changed endpoints
+
+- `GET  /api/production/work-orders/:id/fg-status` — built, accepted, released, still to receive,
+  the stores involved, the status in the chain, and the blocker reason when FG is not receiving.
+- `POST /api/production/work-orders/:id/fg-receipt/retry` — retry the receipt after the cause is
+  fixed; duplicate-safe; returns the same shape the approval does.
+- `POST /api/production/work-orders/:id/qc-approve` — now returns `fgRelease: { received, short,
+  ok, reason, retryable }`.
+
+## Tested
+
+| | |
+|---|---|
+| Backend unit tests (incl. 3 new FG receipt tests) | **385 / 385** |
+| FG receipt, **no quarantine**, accept all 8 | **84 / 84** — output → WIP → FG on qc-approve, ledger balanced, retry safe |
+| FG receipt, **with quarantine**, accept 6 of 8 | FG receives exactly 6; 2 rejected stay out and cannot dispatch; retry safe |
+| Every screen renders, console clean | **77 / 77** |
+| The books: journals, ledgers, GST, stock | **40 / 40** |
+| Purchase amendment after goods receipt | **100 / 100** |
+| Full chain SO→dispatch (manual FG release still works) | **77 / 77** |
+
+The FG receipt on quality release now has a permanent unit test — the lack of one is how this
+went unnoticed; the end-to-end suite only ever exercised the *manual* release button.
+
+---
+
+## Two live findings from your server (`/health`), unchanged from last round
+
+These are not code — they are settings only you can change, and both still show as broken:
+
+1. **Database is still 233 ms from the backend** (`"very far — this is the main reason the app
+   feels slow"`). Render is in Chicago, your Atlas cluster is far from it. Moving the cluster to
+   Render's region is the single biggest speed win and no code can do it. Until then, every
+   screen pays that round trip several times over.
+
+2. **Cloudinary is still refusing uploads** (`"api_secret mismatch"`). My diagnostic from last
+   round is live and now tells you precisely: the secret in Render does not belong to cloud
+   `dgr39afcl` / key `…2411`. This is why PDI attachment and dispatch are blocked. **Re-copy
+   `CLOUDINARY_API_SECRET` from the Cloudinary console (Settings → API Keys) for that exact
+   cloud, and redeploy.** Confirm on `/health` — `fileStorage.verdict` should flip to "the three
+   credentials authenticate".
+
+## Deploy
+
+- Vercel rebuilds the frontend from the push.
+- Render needs a **Manual Deploy** for the backend.
+- After deploy, run `npm run check:fg-gate` (or hit `/api/production/work-orders/:id/fg-status`
+  for a specific stuck work order) to see what your production plant needs — most likely an
+  active `FG` warehouse, and ideally a `QUARANTINE` one.

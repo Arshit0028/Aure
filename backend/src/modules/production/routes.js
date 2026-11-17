@@ -17,6 +17,7 @@ import { nextNumber } from '../../services/numberSeries.js';
 import { withTransaction } from '../../config/db.js';
 import { postMovementLine, postOutbound, consumeReservation, availableQty, reserveStock, releaseReservation } from '../../services/stockService.js';
 import fg from '../../services/finishedGoods.js';
+import fgAuto from '../../services/fgAutoRelease.js';
 import wod from '../../services/workOrderDesign.js';
 import woh from '../../services/workOrderHandoff.js';
 import pf from '../../services/plantFlow.js';
@@ -1172,6 +1173,43 @@ router.post(
   requirePermission('quality.approve'),
   asyncHandler(async (req, res) =>
     ok(res, await woh.recordQcApproval({ workOrder: req.params.id, actor: req.user })))
+);
+
+/*
+ * The finished-goods picture for one work order: built, accepted, released, still to receive, the
+ * stores involved, the status in the chain the plant reads, and — when FG is not receiving — the
+ * exact reason and whether a retry would help. This is the screen's answer to "quality approved,
+ * so where are the goods?".
+ */
+router.get(
+  '/work-orders/:id/fg-status',
+  authenticate,
+  requirePermission('production.read', 'inventory.read', 'quality.read'),
+  asyncHandler(async (req, res) => ok(res, await fgAuto.fgReceiptStatus(req.params.id)))
+);
+
+/*
+ * Retry the finished-goods receipt after the reason it came up short is fixed (an FG warehouse
+ * created, production entries posted). Duplicate-safe: the release is capped at
+ * min(accepted, built) − already-released, so pressing it twice can never post the same unit
+ * into stock twice. Returns the same shape the approval does, so the screen updates the same way.
+ */
+router.post(
+  '/work-orders/:id/fg-receipt/retry',
+  authenticate,
+  requirePermission('quality.approve', 'inventory.create'),
+  asyncHandler(async (req, res) => {
+    const r = await fgAuto.ensureReleased(req.params.id, { actor: req.user, reason: `Finished-goods receipt retried for ${req.params.id}` });
+    const after = await fgAuto.fgReceiptStatus(req.params.id);
+    ok(res, {
+      received: Number(r?.released) || 0,
+      short: Number(r?.short) || 0,
+      ok: !(r?.short > 0) && !r?.error && (!r?.skipped || r.skipped === 'nothing-releasable'),
+      reason: r?.reason || null,
+      retryable: Boolean(r?.short > 0 || r?.error),
+      status: after,
+    });
+  })
 );
 
 router.post(

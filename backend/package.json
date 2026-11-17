@@ -27,7 +27,8 @@
     "reconcile:fg-output": "node src/seed/reconcileFgOutput.js",
     "setup:procurement": "node src/seed/setupProcurement.js",
     "setup:chart": "node src/seed/setupChartOfAccounts.js",
-    "check:local-files": "node scripts/check-local-files.mjs"
+    "check:local-files": "node scripts/check-local-files.mjs",
+    "check:fg-gate": "node src/seed/checkFgGate.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.133.0",
