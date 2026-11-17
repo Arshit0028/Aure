@@ -1059,8 +1059,10 @@ export function StatusPill({ status, tone, label, className }) {
      toast.error(err.message);
      toast.push({ tone: "warn", title: "…", body: "…", duration: 8000 });
 
-   Errors don't auto-dismiss — if something failed, the person decides when
-   they've read it.
+   Errors stay on screen longer than the rest, but they do clear on their own —
+   leaving them up until dismissed by hand meant a stale failure sat over the
+   screen through the next three things the person did. Pass duration: 0 on a
+   single toast that genuinely must be acknowledged.
    -------------------------------------------------------------------------- */
 const ToastCtx = createContext(null);
 
@@ -1096,7 +1098,9 @@ export function ToastProvider({ children, max = 4 }) {
       const t = typeof input === "string" ? { title: input } : input;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const tone = t.tone || "info";
-      const duration = t.duration ?? (tone === "risk" ? 0 : 5000);
+      /* Errors (risk) linger longer so they are not missed, but they do auto-dismiss —
+         12 seconds, against 5 for everything else — unless a caller explicitly sets 0. */
+      const duration = t.duration ?? (tone === "risk" ? 12000 : 5000);
 
       setToasts((list) => [...list, { ...t, id, tone }].slice(-max));
       if (duration > 0)

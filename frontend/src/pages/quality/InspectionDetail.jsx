@@ -88,10 +88,13 @@ export default function InspectionDetail() {
       const res = await post(`/production/work-orders/${data.referenceId}/qc-approve`, {});
       const fg = res?.data?.fgRelease || res?.fgRelease;
       setFgOutcome(fg || null);
-      if (fg && fg.ok) {
-        toast.success(`Quality passed — ${fg.received} received into finished goods`);
+      if (fg && fg.ok && fg.received > 0) {
+        toast.success(`${fg.received} received into finished goods — available for dispatch`);
+      } else if (fg && fg.ok) {
+        // already approved and everything accepted is already in the store
+        toast.success(fg.reason || `${data.referenceNumber} is released`);
       } else if (fg) {
-        toast.error(`Quality passed, but finished goods did not fully receive. ${fg.reason || ""}`);
+        toast.error(`Finished goods did not fully receive. ${fg.reason || ""}`);
       } else {
         toast.success(`Quality passed — ${data.referenceNumber} is released`);
       }

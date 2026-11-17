@@ -208,6 +208,47 @@ export async function recordQcApproval({ workOrder, actor, session }) {
   const wo = await WorkOrder.findById(workOrder);
   if (!wo) throw notFound("Work order not found");
 
+  /*
+   * An already-approved work order whose goods never reached the store.
+   *
+   * Before the finished-goods receipt was made reliable, a work order could be approved (stage
+   * QC_PASSED) with nothing in FG — the release failed silently. Pressing "Approve and release"
+   * again then hit this guard and was told "is qc passed, not with quality", with no way left to
+   * get the goods into the store. So a second press on a work order that is already past quality
+   * is not a re-approval — it is a retry of the finished-goods receipt. It runs the receipt (which
+   * is capped at what is accepted and not yet received, so it can never double-post) and reports
+   * the outcome, instead of refusing.
+   */
+  if (wo.productionStage === "QC_PASSED" || wo.productionStage === "INVOICING") {
+    let fgRetry;
+    try {
+      fgRetry = await ensureReleased(wo._id, { actor, reason: `Finished-goods receipt retried for already-approved ${wo.number}` });
+    } catch (err) {
+      fgRetry = { released: 0, error: err.message, reason: `The finished-goods receipt failed: ${err.message}.` };
+    }
+    const receivedNow = Number(fgRetry?.released) || 0;
+    if (receivedNow > 0) {
+      await recordAudit({
+        action: "POST", module: "inventory", entityType: "WorkOrder",
+        entityId: wo._id, entityNumber: wo.number, actor,
+        message: `Finished-goods receipt completed on a second approval — ${receivedNow} received`,
+      }).catch(() => {});
+    }
+    return {
+      workOrder: wo, alreadyApproved: true,
+      fgRelease: {
+        received: receivedNow,
+        short: Number(fgRetry?.short) || 0,
+        ok: receivedNow > 0 ? true : (!(fgRetry?.short > 0) && !fgRetry?.error),
+        reason: fgRetry?.reason
+          || (receivedNow > 0
+            ? `${wo.number} was already approved; ${receivedNow} now received into finished goods.`
+            : `${wo.number} is already approved and everything accepted is already in the finished-goods store.`),
+        retryable: Boolean(fgRetry?.short > 0 || fgRetry?.error),
+      },
+    };
+  }
+
   if (wo.productionStage !== "INSPECTION") {
     throw conflict(
       `${wo.number} is ${wo.productionStage.toLowerCase().replace(/_/g, " ")}, not with quality. ` +
