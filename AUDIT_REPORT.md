@@ -7298,3 +7298,24 @@ These are not code — they are settings only you can change, and both still sho
 - After deploy, run `npm run check:fg-gate` (or hit `/api/production/work-orders/:id/fg-status`
   for a specific stuck work order) to see what your production plant needs — most likely an
   active `FG` warehouse, and ideally a `QUARANTINE` one.
+
+### §79 — An already-approved work order could not receive its goods
+
+A work order approved before the §78 fix sits at `QC_PASSED` with nothing in the finished-goods
+store. Pressing "Approve and release" again hit a guard — "is qc passed, not with quality, send it
+to inspection first" — with no way left to get the goods in, because the §78 retry only appeared
+in a successful approval's response, which this can never be.
+
+`recordQcApproval` is now idempotent: a work order already past quality (`QC_PASSED`/`INVOICING`)
+is not re-approved — the press runs the finished-goods receipt (capped at accepted-minus-received,
+so it can never double-post) and reports how many reached the store. The "send to inspection
+first" refusal now fires only for a work order genuinely before inspection.
+
+Proven end to end: a work order approved with the FG store unavailable lands at `QC_PASSED` with
+the store empty and the response saying so (not silent); with the store available, a second
+approve moves the stuck units in (0 → 8); a third is a safe no-op.
+
+Also fixed: error toasts no longer stay on screen until closed by hand (they were set never to
+auto-dismiss) — they now clear after 12 seconds, longer than other toasts so they are not missed.
+
+Tested: 385 unit, 77 screens; the stuck-work-order recovery proven in the end-to-end suite.
