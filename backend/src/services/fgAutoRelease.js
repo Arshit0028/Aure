@@ -127,13 +127,29 @@ export async function ensureReleased(workOrderId, { actor, reason } = {}) {
   sources.push({ id: fgId, code: s.st.fg.code, how: 'mark' });
 
   /*
-   * "Mark" claims stock already in FG without moving it. It may claim only what
-   * THIS work order's own production entries posted into FG and nothing has
-   * claimed yet — never opening stock, an adjustment, or another work order's
-   * output of the same item (which is how one unit could be counted twice).
+   * "Mark" claims stock already physically in the finished-goods store without moving it, and
+   * records it as released against this work order.
+   *
+   * The safe amount to claim is the FG stock that physically exists and that NO work order has
+   * yet counted as released — the "orphan" output that got into the store but was never marked.
+   * Because the cap is (FG physical balance − everything already released for this item), marking
+   * it can never push the total released above what is physically in the store, so a unit can
+   * never be counted twice or sold twice, no matter how it reached FG.
+   *
+   * This replaces a narrower rule that only claimed output whose ledger trail named this work
+   * order's own production entries. That missed stock which reached FG by any other path — a
+   * transfer, an older code path, a migration — leaving it sitting in the store flagged "not from
+   * production" and never released, which is exactly the state reported.
    */
-  const direct = (await fgs.fgFromProduction([s.wo._id])).get(String(s.wo._id)) || 0;
-  let markable = r3(Math.max(0, direct - (Number(s.wo.releasedToFgQty) || 0)));
+  const fgRows = await StockBalance.find({ item: s.wo.item, warehouse: fgId, quantity: { $gt: 0 } }).lean();
+  const fgPhysical = r3(fgRows.reduce((a, r) => a + Number(r.quantity || 0), 0));
+  const releasedForItem = r3(
+    (await mongoose.model('WorkOrder').aggregate([
+      { $match: { item: s.wo.item } },
+      { $group: { _id: null, total: { $sum: { $ifNull: ['$releasedToFgQty', 0] } } } },
+    ]))?.[0]?.total || 0,
+  );
+  let markable = r3(Math.max(0, fgPhysical - releasedForItem));
 
   for (const src of sources) {
     if (!(s.need > 0)) break;
@@ -143,25 +159,36 @@ export async function ensureReleased(workOrderId, { actor, reason } = {}) {
       if (!(s.need > 0)) break;
       const qty = r3(Math.min(s.need, row.quantity, src.how === 'mark' ? markable : Infinity));
       if (!(qty > 0)) continue;
+
+      try {
+        await atomic(async (session) => {
+          if (src.how === 'transfer') {
+            const base = {
+              item: s.wo.item, batchNo: row.batchNo, quantity: qty,
+              referenceType: 'WorkOrder', referenceId: s.wo._id, referenceNumber: s.wo.number,
+              user: actor, remarks: `${note} (from ${src.code})`,
+            };
+            await postMovementLine({ ...base, warehouse: src.id, direction: 'OUT', movementType: 'TRANSFER_OUT' }, session);
+            await postMovementLine({ ...base, warehouse: fgId, direction: 'IN', movementType: 'TRANSFER_IN' }, session);
+          }
+          await mongoose.model('WorkOrder').updateOne(
+            { _id: s.wo._id },
+            { $inc: { releasedToFgQty: qty }, $set: { lastFgReleaseAt: new Date() } },
+            session ? { session, strict: false } : { strict: false },
+          );
+        });
+      } catch (err) {
+        /*
+         * A transfer source that cannot give up the stock (a stale balance row, something
+         * reserved) must not sink the whole receipt — the output may already be in FG waiting to
+         * be marked by a later source. Skip this row and carry on; if nothing covers the
+         * quantity, the caller is told how much is short.
+         */
+        if (src.how === 'transfer') continue;
+        throw err;
+      }
+
       if (src.how === 'mark') markable = r3(markable - qty);
-
-      await atomic(async (session) => {
-        if (src.how === 'transfer') {
-          const base = {
-            item: s.wo.item, batchNo: row.batchNo, quantity: qty,
-            referenceType: 'WorkOrder', referenceId: s.wo._id, referenceNumber: s.wo.number,
-            user: actor, remarks: `${note} (from ${src.code})`,
-          };
-          await postMovementLine({ ...base, warehouse: src.id, direction: 'OUT', movementType: 'TRANSFER_OUT' }, session);
-          await postMovementLine({ ...base, warehouse: fgId, direction: 'IN', movementType: 'TRANSFER_IN' }, session);
-        }
-        await mongoose.model('WorkOrder').updateOne(
-          { _id: s.wo._id },
-          { $inc: { releasedToFgQty: qty }, $set: { lastFgReleaseAt: new Date() } },
-          session ? { session, strict: false } : { strict: false },
-        );
-      });
-
       await recordAudit({
         action: 'POST', module: 'inventory', entityType: 'WorkOrder', entityId: s.wo._id, entityNumber: s.wo.number, actor,
         message: src.how === 'transfer'
