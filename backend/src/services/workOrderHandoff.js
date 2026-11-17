@@ -253,13 +253,19 @@ export async function recordQcApproval({ workOrder, actor, session }) {
   await wo.save({ session });
 
   /* fg-auto-release */
-  /* What quality accepted goes into the FG store now, so the next desk is not
-     stopped by a quarantine gate nobody was shown. A failure here (no FG
-     warehouse, output never posted to quarantine) must not undo the QC
-     approval — it is reported again, with the reason, at "Send to accounts". */
+  /*
+   * What quality accepted goes into the FG store now. A failure here must not undo the QC
+   * approval — quality passing is a fact, whatever the stores are doing — but it must NOT be
+   * swallowed either. It used to be logged to the console and forgotten, which is how "approved
+   * and released" could show on screen with nothing in FG and no explanation. The outcome is
+   * captured and returned so the screen can say received / short / blocked, and the reason is
+   * recorded against the work order so it is not lost.
+   */
+  let fgRelease;
   try {
-    await ensureReleased(wo._id, { actor, reason: `Released on QC approval of ${wo.number}` });
+    fgRelease = await ensureReleased(wo._id, { actor, reason: `Released on QC approval of ${wo.number}` });
   } catch (err) {
+    fgRelease = { released: 0, error: err.message, reason: `The finished-goods receipt failed: ${err.message}. The approval stands; retry the receipt once it is resolved.` };
     console.warn(`[fg-auto-release] ${wo.number}: ${err.message}`);
   }
 
@@ -269,8 +275,28 @@ export async function recordQcApproval({ workOrder, actor, session }) {
     message: `QC passed — ${accepted} accepted across ${inspections.length} inspection(s)`,
   });
 
+  /* When FG did not fully receive, leave a trail: the auditor and the next person both need to
+     know the goods are still short of the store and why. */
+  if (fgRelease && (fgRelease.short > 0 || fgRelease.error || (fgRelease.skipped && fgRelease.skipped !== 'nothing-releasable'))) {
+    await recordAudit({
+      action: "POST", module: "inventory", entityType: "WorkOrder",
+      entityId: wo._id, entityNumber: wo.number, actor,
+      message: `Finished-goods receipt incomplete after QC approval — ${fgRelease.reason || fgRelease.skipped || 'unknown reason'}`,
+    }).catch(() => {});
+  }
+
   announceAsync("WorkOrder.qcPassed", wo, { actor, acceptedQty: accepted });
-  return { workOrder: wo, acceptedQty: accepted, inspections: inspections.map((i) => i.number) };
+  return {
+    workOrder: wo, acceptedQty: accepted, inspections: inspections.map((i) => i.number),
+    /* The finished-goods outcome, for the screen: how many reached FG, and if not all, why. */
+    fgRelease: {
+      received: Number(fgRelease?.released) || 0,
+      short: Number(fgRelease?.short) || 0,
+      ok: !(fgRelease?.short > 0) && !fgRelease?.error && (!fgRelease?.skipped || fgRelease.skipped === 'nothing-releasable'),
+      reason: fgRelease?.reason || null,
+      retryable: Boolean(fgRelease?.short > 0 || fgRelease?.error),
+    },
+  };
 }
 
 /**

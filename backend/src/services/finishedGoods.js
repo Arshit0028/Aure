@@ -89,22 +89,35 @@ export async function gateConfigured(opts) {
  * yet, which is the question they ask thirty seconds later.
  */
 export async function outputWarehouseFor(wo, { plant } = {}) {
-  const { quarantine } = await resolveStores({ plant: plant || wo?.plant });
+  const scope = plant || wo?.plant;
+  const { quarantine, fg } = await resolveStores({ plant: scope });
 
-  if (!quarantine) {
+  if (quarantine) {
     return {
-      warehouse: wo?.warehouseTarget,
-      quarantined: false,
-      reason:
-        "No quarantine warehouse is configured, so output posts straight to the target store. " +
-        "Create a warehouse of type QUARANTINE to hold output until final inspection passes.",
+      warehouse: quarantine._id,
+      quarantined: true,
+      reason: "Output is held in quarantine until a final inspection accepts it.",
     };
   }
 
+  /*
+   * No quarantine: output posts to a real store and release moves it to FG once quality accepts.
+   *
+   * It must never resolve to nothing. It used to return `wo.warehouseTarget` straight, so a work
+   * order with no target store (common when the sales order carried no warehouse) left the output
+   * posting with no destination at all — "Stock movement needs an item and a warehouse" — and the
+   * operator could not book the last operation. The fall-through is: the work order's own target,
+   * else the plant's work-in-progress store, else the finished-goods store. One of those exists in
+   * any plant that can run production, so output always lands somewhere release can reach.
+   */
+  const wip = await Warehouse.findOne({ isActive: true, type: "WIP", ...(scope ? { plant: scope } : {}) }).sort({ isDefault: -1 }).lean();
+  const warehouse = wo?.warehouseTarget || wip?._id || (fg ? fg._id : null);
   return {
-    warehouse: quarantine._id,
-    quarantined: true,
-    reason: "Output is held in quarantine until a final inspection accepts it.",
+    warehouse,
+    quarantined: false,
+    reason: warehouse
+      ? "No quarantine warehouse is configured, so output posts to the work order's store and moves to finished goods when final inspection accepts it. Create a warehouse of type QUARANTINE to hold output until then."
+      : "No quarantine, work-order, work-in-progress or finished-goods warehouse is configured for this plant — output has nowhere to post. Create at least a warehouse of type FG.",
   };
 }
 
@@ -124,9 +137,20 @@ export async function quarantineStatus(workOrderId) {
   if (!wo) throw notFound("Work order not found");
 
   const { quarantine, fg } = await resolveStores({ plant: wo.plant });
-  if (!quarantine) return { wo, configured: false };
 
-  const held = await StockBalance.findOne({ item: wo.item?._id || wo.item, warehouse: quarantine._id }).lean();
+  /*
+   * What makes release possible is a finished-goods store to release INTO. A quarantine store is
+   * where output waits for inspection, but a plant may not use one — then output posts straight
+   * to the work order's target store and still has to reach FG once quality accepts it.
+   *
+   * This used to return `configured: false` whenever there was no quarantine, and the auto-
+   * release read that as "no FG gate" and did nothing — so a plant that never created a
+   * quarantine warehouse never got a single finished-goods receipt, silently. The gate is the FG
+   * store; the quarantine is optional.
+   */
+  const held = quarantine
+    ? await StockBalance.findOne({ item: wo.item?._id || wo.item, warehouse: quarantine._id }).lean()
+    : null;
 
   const inspections = await Inspection.find({
     stage: "FINAL",
@@ -142,7 +166,7 @@ export async function quarantineStatus(workOrderId) {
   return {
     wo,
     configured: Boolean(fg),
-    quarantine: { _id: quarantine._id, code: quarantine.code },
+    quarantine: quarantine ? { _id: quarantine._id, code: quarantine.code } : null,
     fg: fg ? { _id: fg._id, code: fg.code } : null,
     inQuarantine: round(held?.quantity || 0),
     inspections,

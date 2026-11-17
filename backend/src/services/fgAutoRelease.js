@@ -34,6 +34,17 @@ import { recordAudit } from './audit.js';
 export const autoReleaseEnabled = () => process.env.FG_AUTO_RELEASE !== 'false';
 const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 
+/**
+ * How much may still be received into finished goods: what quality accepted, never more than
+ * production built, minus what has already been released. Both caps bite — the accepted cap stops
+ * releasing rejects, the built cap stops repeated FINAL inspections summing past the order, and
+ * subtracting the released is what makes a second press of the button (a retry) a no-op instead of
+ * a double stock posting. Pure, so the guarantee can be tested without a database.
+ */
+export function releasableQty({ accepted = 0, built = 0, released = 0 } = {}) {
+  return r3(Math.max(0, Math.min(Number(accepted) || 0, Number(built) || 0) - (Number(released) || 0)));
+}
+
 /** Runs fn in a transaction where the server supports one, plainly where it does not. */
 async function atomic(fn) {
   const session = await mongoose.startSession();
@@ -58,15 +69,35 @@ async function status(workOrderId) {
   const built = Number(wo?.producedQty) || 0;
   const accepted = Number(st.acceptedQty) || 0;
   const released = Number(wo?.releasedToFgQty ?? st.releasedQty) || 0;
-  return { st, wo, built, accepted, released, need: r3(Math.max(0, Math.min(accepted, built) - released)) };
+  return { st, wo, built, accepted, released, need: releasableQty({ accepted, built, released }) };
 }
 
 export async function ensureReleased(workOrderId, { actor, reason } = {}) {
-  if (!autoReleaseEnabled()) return { released: 0, skipped: 'disabled' };
+  if (!autoReleaseEnabled()) return { released: 0, skipped: 'disabled', reason: 'Automatic finished-goods release is turned off (FG_AUTO_RELEASE=false). Release from the store screen instead.' };
 
   let s = await status(workOrderId);
-  if (!s.st.configured || !s.st.fg) return { released: 0, skipped: 'no-fg-gate' };
-  if (!(s.need > 0)) return { released: 0, skipped: 'nothing-releasable' };
+  /*
+   * The one thing release cannot do without is a finished-goods store to post into. A quarantine
+   * store is optional — when the plant has none, output sits in the work order's target store and
+   * is moved from there. Naming the missing piece is the whole point: this used to return a bare
+   * skip code that the caller logged and forgot, which is how "quality approved but nothing in FG"
+   * went unexplained.
+   */
+  if (!s.st.fg) {
+    return {
+      released: 0, skipped: 'no-fg-store',
+      reason: `No finished-goods warehouse is configured for ${s.wo?.number || 'this work order'}'s plant, so there is nowhere to receive the output. Create a warehouse of type FG for the plant, then retry the finished-goods receipt.`,
+    };
+  }
+  if (!(s.need > 0)) {
+    const already = (Number(s.released) || 0) > 0;
+    return {
+      released: 0, skipped: 'nothing-releasable',
+      reason: already
+        ? `All ${s.released} accepted unit(s) are already in the finished-goods store.`
+        : `Nothing to receive yet: quality has accepted ${s.accepted} and production built ${s.built}.`,
+    };
+  }
 
   const note = reason || 'Released to finished goods after final inspection';
   let moved = 0;
@@ -80,15 +111,19 @@ export async function ensureReleased(workOrderId, { actor, reason } = {}) {
   }
   if (!(s.need > 0)) return { released: moved, short: 0 };
 
-  /* 2 & 3. The work order's own output warehouse, then FG itself */
+  /* 2, 3 & 4. The work order's own output warehouse, then the plant's WIP store, then FG itself.
+     Without a quarantine, output posts to the target store, or to WIP when the work order has no
+     target — so release has to look in both before falling back to claiming stock already in FG. */
   const Warehouse = mongoose.model('Warehouse');
   const StockBalance = mongoose.model('StockBalance');
   const fgId = String(s.st.fg._id);
   const targetId = s.wo.warehouseTarget ? String(s.wo.warehouseTarget) : null;
   const target = targetId ? await Warehouse.findById(targetId).select('code type').lean() : null;
+  const wip = await Warehouse.findOne({ isActive: true, type: 'WIP', ...(s.wo.plant ? { plant: s.wo.plant } : {}) }).select('code type').sort({ isDefault: -1 }).lean();
 
   const sources = [];
   if (target && targetId !== fgId && target.type !== 'QUARANTINE') sources.push({ id: targetId, code: target.code, how: 'transfer' });
+  if (wip && String(wip._id) !== fgId && String(wip._id) !== targetId) sources.push({ id: String(wip._id), code: wip.code, how: 'transfer' });
   sources.push({ id: fgId, code: s.st.fg.code, how: 'mark' });
 
   /*
@@ -139,7 +174,69 @@ export async function ensureReleased(workOrderId, { actor, reason } = {}) {
     }
   }
 
-  return { released: moved, short: s.need > 0 ? s.need : 0 };
+  const short = s.need > 0 ? s.need : 0;
+  if (short > 0) {
+    /* Moved some but not all: the accepted output is not where release can find it. Say where it
+       looked and how much is missing, so the person knows it is a stock-location problem, not a
+       permission or a transient one — and that a retry will finish the job once it is resolved. */
+    return {
+      released: moved, short,
+      reason: `${short} of the ${s.accepted} accepted unit(s) for ${s.wo.number} could not be found in quarantine `
+        + `(${s.st.quarantine?.code || 'none'}), the work order's output store, or the finished-goods store `
+        + `(${s.st.fg.code}). Check that its production entries are POSTED, then retry the finished-goods receipt.`,
+    };
+  }
+  return { released: moved, short: 0 };
+}
+
+/**
+ * The full finished-goods picture for one work order, for the screen and the retry button.
+ *
+ * Built, accepted, released, and what is still to receive — plus, when something is to receive but
+ * is not moving, exactly why. This is what turns "nothing in FG and no idea why" into a sentence a
+ * store clerk can act on.
+ */
+export async function fgReceiptStatus(workOrderId) {
+  const s = await status(workOrderId);
+  const fgOnHand = await fgLevel(s);
+  const toReceive = s.need;
+  const blocked = toReceive > 0;
+  let reason = null;
+  if (!s.st.fg) reason = `No finished-goods warehouse (type FG) is configured for this plant — there is nowhere to receive output. Create one, then retry.`;
+  else if (blocked) reason = `${toReceive} accepted unit(s) have not reached the finished-goods store (${s.st.fg.code}). The built output is not in quarantine, the output store, or FG. Check that production entries are POSTED, then retry.`;
+  return {
+    workOrder: s.wo?.number,
+    status: deriveFgStage(s),
+    built: s.built,
+    accepted: s.accepted,
+    released: s.released,
+    toReceive,
+    fgStore: s.st.fg ? { code: s.st.fg.code, onHand: fgOnHand } : null,
+    quarantine: s.st.quarantine ? { code: s.st.quarantine.code, onHand: s.st.inQuarantine } : null,
+    gateConfigured: Boolean(s.st.fg),
+    retryable: blocked && Boolean(s.st.fg),
+    reason,
+  };
+}
+
+/** On-hand FG level for this work order's item, for the status panel. */
+async function fgLevel(s) {
+  if (!s.st.fg) return 0;
+  const bal = await mongoose.model('StockBalance')
+    .findOne({ item: s.wo.item, warehouse: s.st.fg._id }).select('quantity').lean();
+  return r3(bal?.quantity || 0);
+}
+
+/** The status chain the plant reads: Production Complete → QC Pending → QC Approved → FG Received → Available for Dispatch. */
+export function deriveFgStage(s) {
+  const stage = s.wo?.productionStage;
+  if (s.released >= Math.min(s.accepted, s.built) && s.released > 0) {
+    return s.released >= s.built ? 'FG Received — available for dispatch' : 'FG Received (partial)';
+  }
+  if (stage === 'QC_PASSED' || s.accepted > 0) return s.need > 0 ? 'QC Approved — FG not yet received' : 'QC Approved';
+  if (stage === 'INSPECTION') return 'QC Pending';
+  if (s.built > 0) return 'Production complete';
+  return 'In production';
 }
 
 /** Why a work order still cannot go to accounts — naming the number that is wrong. */
@@ -153,4 +250,4 @@ export function explainFgBlock(number, st, extra = {}) {
     `Check that its production entries are POSTED${extra.short ? ` — ${extra.short} unit(s) unaccounted for` : ''}.`;
 }
 
-export default { ensureReleased, explainFgBlock, autoReleaseEnabled };
+export default { ensureReleased, explainFgBlock, autoReleaseEnabled, fgReceiptStatus };

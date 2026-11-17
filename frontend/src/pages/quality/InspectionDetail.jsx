@@ -75,14 +75,45 @@ export default function InspectionDetail() {
   const mayUpload = can("quality.update");
   const { data, loading, reload: refresh } = useResource(`/quality/inspections/${id}`);
 
+  /*
+   * Approving quality used to show "released" no matter what the finished-goods store actually
+   * did. The response now carries the FG outcome (received / short / blocked with a reason), so
+   * the message tells the truth: how many reached the store, or why none did and that it can be
+   * retried once the cause is fixed.
+   */
+  const [fgOutcome, setFgOutcome] = useState(null);
   const approve = async () => {
     setBusy(true);
     try {
-      await post(`/production/work-orders/${data.referenceId}/qc-approve`, {});
-      toast.success(`Quality passed — ${data.referenceNumber} is released`);
+      const res = await post(`/production/work-orders/${data.referenceId}/qc-approve`, {});
+      const fg = res?.data?.fgRelease || res?.fgRelease;
+      setFgOutcome(fg || null);
+      if (fg && fg.ok) {
+        toast.success(`Quality passed — ${fg.received} received into finished goods`);
+      } else if (fg) {
+        toast.error(`Quality passed, but finished goods did not fully receive. ${fg.reason || ""}`);
+      } else {
+        toast.success(`Quality passed — ${data.referenceNumber} is released`);
+      }
       refresh();
     } catch (err) {
       toast.error(err.message || "Could not record the approval");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const retryFg = async () => {
+    setBusy(true);
+    try {
+      const res = await post(`/production/work-orders/${data.referenceId}/fg-receipt/retry`, {});
+      const fg = res?.data || res;
+      setFgOutcome(fg || null);
+      if (fg?.ok) toast.success(`Finished goods received ${fg.received}`);
+      else toast.error(fg?.reason || "Finished goods still could not be received");
+      refresh();
+    } catch (err) {
+      toast.error(err.message || "Retry failed");
     } finally {
       setBusy(false);
     }
@@ -176,6 +207,32 @@ export default function InspectionDetail() {
             >
               <ShieldCheck size={14} /> Approve and release {data.referenceNumber}
             </button>
+          )}
+
+          {/*
+            What the finished-goods store actually did on approval. A plain "released" hid the
+            case this screen exists to surface: quality passed but the goods never reached FG. When
+            that happens the reason is shown and the receipt can be retried once it is fixed —
+            retrying is safe, the release is capped at what is accepted and not yet received.
+          */}
+          {fgOutcome && !fgOutcome.ok && (
+            <div className="banner banner--warn" style={{ marginTop: 10 }}>
+              <span>
+                Finished goods {fgOutcome.received > 0 ? `received ${fgOutcome.received}, but ` : "did not receive: "}
+                {fgOutcome.reason}
+              </span>
+              {fgOutcome.retryable && (
+                <button className="btn btn--sm" disabled={busy} onClick={retryFg} style={{ marginLeft: 8 }}>
+                  Retry finished-goods receipt
+                </button>
+              )}
+            </div>
+          )}
+          {fgOutcome && fgOutcome.ok && fgOutcome.received > 0 && (
+            <div className="banner banner--ok" style={{ marginTop: 10 }}>
+              <ShieldCheck size={15} aria-hidden="true" />
+              <span>{fgOutcome.received} received into finished goods — available for dispatch.</span>
+            </div>
           )}
 
           {isFinal && (
