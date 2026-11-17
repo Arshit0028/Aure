@@ -7319,3 +7319,32 @@ Also fixed: error toasts no longer stay on screen until closed by hand (they wer
 auto-dismiss) — they now clear after 12 seconds, longer than other toasts so they are not missed.
 
 Tested: 385 unit, 77 screens; the stuck-work-order recovery proven in the end-to-end suite.
+
+### §80 — Finished goods already in the store, but unrecognised
+
+Reported after §78/§79: for three work orders the goods are physically in the FG store (the store
+page lists them, flagged "not from production"), yet the receipt refuses with "Not enough stock.
+Available 0, requested 1" and the released quantity stays zero — so dispatch will not offer them.
+
+Two faults, both in the release:
+- It recognised FG stock only when the ledger trail named this work order's own production
+  entries. Output that reached the store by any other route (a transfer, an older code path, the
+  data as it stood before these fixes) was invisible and left unmarked — the "not from
+  production" stock.
+- The source that looks in the work-in-progress store threw when that store held a stale balance
+  it could not give up, and the throw sank the whole receipt — including goods already in FG.
+
+Fixed: a transfer source that cannot release is skipped, not fatal; and the store is claimed by a
+safe rule — a work order may mark at most (FG physical balance of the item − everything already
+released for that item across all work orders). Output already in the store is recognised however
+it got there, and the total released can never exceed what is physically present, so a unit cannot
+be claimed twice or sold twice.
+
+Proven: FG holding a unit untraced to the work order is now marked released without failing; a
+rerun adds nothing; two work orders with one unit between them claim one, not two. Quarantine,
+no-quarantine, partial and stuck-work-order scenarios still pass 84/84 each; 385 unit tests green.
+
+**For the three work orders already stuck in your data:** after deploying, open each one's
+inspection and press "Approve and release" once — the goods in the store will be marked released
+and become available for dispatch. Or run `npm run check:fg-gate` to see them listed with the
+one-line retry for each.
