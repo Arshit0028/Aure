@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import billing, {
   computeInvoice, customerStateCode, validStateCode, companyStateCode, latestTransport,
-  journalLines, resolveAccounts, invoicedBySoLine, round2, GST_STATES, hsnProblem,
+  journalLines, resolveAccounts, invoicedBySoLine, round2, GST_STATES, hsnProblem, resolveHsn,
 } from './workOrderBilling.js';
 import { postJournal } from './ledgerService.js';
 import { nextNumber } from './numberSeries.js';
@@ -144,7 +144,7 @@ const lineFigures = (l, item, uomOf) => ({
   rate: Number(l.rate ?? l.unitPrice ?? 0),
   discountPct: Number(l.discountPercent ?? l.discountPct ?? 0),
   taxRate: Number(l.taxRate ?? item?.gstRate ?? item?.taxRate ?? 18),
-  hsn: String(l.hsnCode || l.hsnSac || item?.hsnCode || item?.hsn || '').trim(),
+  hsn: resolveHsn({ soLine: l, item }),
   uom: uomOf(l.uom) || uomOf(item?.uom) || 'NOS',
   description: l.description || item?.name || '',
 });
@@ -159,7 +159,7 @@ async function loadOrder(soId) {
 
 async function itemsFor(so) {
   const ids = (so.lines || []).map((l) => l.item?._id || l.item).filter(Boolean);
-  const items = ids.length ? await M('Item').find({ _id: { $in: ids } }).select('sku name hsnCode hsn uom gstRate taxRate').lean() : [];
+  const items = ids.length ? await M('Item').find({ _id: { $in: ids } }).select('sku name hsnSac hsnCode hsn uom gstRate taxRate').lean() : [];
   return (id) => items.find((i) => String(i._id) === String(id?._id || id)) || null;
 }
 
