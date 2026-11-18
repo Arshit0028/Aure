@@ -13,7 +13,7 @@ import { upload } from '../../middleware/upload.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
 import { badRequest, conflict, notFound } from '../../utils/errors.js';
 import { round2 } from '../../utils/totals.js';
-import { nextNumber } from '../../services/numberSeries.js';
+import { nextNumber, numberFromSalesOrder } from '../../services/numberSeries.js';
 import { withTransaction } from '../../config/db.js';
 import { postMovementLine, postOutbound, consumeReservation, availableQty, reserveStock, releaseReservation } from '../../services/stockService.js';
 import fg from '../../services/finishedGoods.js';
@@ -357,8 +357,13 @@ router.post('/work-orders/from-bom', authenticate, requirePermission('production
   /* Scaled exactly, with unit conversion (services/bomRequirement.js) — the same explosion as every other path. */
   const exploded = await explodeBom(bom, qty);
   if (!exploded.ok) throw conflict(problemText(exploded, `BOM ${bom.code} v${bom.version} cannot be scaled to ${qty}`), { problems: exploded.problems });
+  /* Share the sales order's running number when the work order has one (WO/2026/00031 for
+     SO/2026/00031); a work order raised without an order keeps the ordinary running number. */
+  const fromBomSoNumber = salesOrder
+    ? (await mongoose.model('SalesOrder').findById(salesOrder).select('number').lean())?.number
+    : null;
   const wo = await WorkOrder.create({
-    number: await nextNumber('WorkOrder'),
+    number: await numberFromSalesOrder('WorkOrder', fromBomSoNumber),
     item: bom.item,
     bom: bom._id,
     bomVersion: bom.version,

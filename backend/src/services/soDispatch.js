@@ -266,12 +266,12 @@ export async function planShipment({ salesOrder, body = {}, actor }) {
     const position = await orderPosition(salesOrder);
     if (position.blockers.length) throw conflict(position.blockers.join(' '), { code: 'NOT_READY', blockers: position.blockers });
     const lines = allocate(position, body.lines, { preferWorkOrder: body.preferWorkOrder });
-    const { nextNumber } = await import('./numberSeries.js');
+    const { nextNumber, numberFromSalesOrder } = await import('./numberSeries.js');
     const plannedDate = body.plannedDate ? new Date(body.plannedDate) : null;
     if (plannedDate && Number.isNaN(plannedDate.getTime())) throw badRequest('The planned date is not a date.');
     const clean = (v, n = 120) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
     const doc = await M('Shipment').create({
-      number: await nextNumber('Shipment'), customer: position.customer?._id || position.customer, date: new Date(),
+      number: await numberFromSalesOrder('Shipment', position.number), customer: position.customer?._id || position.customer, date: new Date(),
       salesOrder: position._id, salesOrderNumber: position.number,
       ...(body.preferWorkOrder ? { workOrder: body.preferWorkOrder, workOrderNumber: lines[0]?.allocations?.find((a) => S(a.workOrder) === S(body.preferWorkOrder))?.workOrderNumber } : {}),
       plant: position.plant || undefined, warehouse: position.fgStore?._id,
