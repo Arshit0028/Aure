@@ -66,6 +66,18 @@ export function hsnProblem(hsn, what = 'This item') {
   return null;
 }
 
+/**
+ * The HSN for an invoice line: an explicit override, then the sales-order line, then the item
+ * master. The item master (the Product Master and the Item Master are one record) stores HSN as
+ * `hsnSac` — the field the product screen writes and shows; `hsnCode`/`hsn` are tolerated in case
+ * older data used them. `||` throughout, so a blank at one level falls through to the next rather
+ * than stopping at an empty string — which is exactly why HSN set on the product only, after the
+ * order line was created blank, used to read as missing.
+ */
+export function resolveHsn({ payload, soLine, item } = {}) {
+  return String(payload?.hsn || soLine?.hsnCode || item?.hsnSac || item?.hsnCode || item?.hsn || '').trim();
+}
+
 /* -------------------------------------------------------------------------- *
  * GST states
  * -------------------------------------------------------------------------- */
@@ -339,7 +351,7 @@ export async function workbench(workOrderId) {
       rate: Number(soLine?.rate ?? soLine?.unitPrice ?? item?.sellingPrice ?? 0),
       discountPct: Number(soLine?.discountPct ?? 0),
       taxRate: Number(soLine?.taxRate ?? item?.gstRate ?? item?.taxRate ?? 18),
-      hsn: soLine?.hsnCode || item?.hsnCode || item?.hsn || '',
+      hsn: resolveHsn({ soLine, item }),
       uom: soLine?.uom || item?.uom || 'NOS',
       description: soLine?.description || item?.name || '',
       placeOfSupplyCode: posCode,
@@ -484,7 +496,7 @@ export async function raiseInvoice(workOrderId, payload = {}, actor) {
   if (![0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28].includes(taxRate)) {
     throw badRequest(`${taxRate}% is not a GST rate. Use 0, 0.25, 3, 5, 12, 18 or 28.`);
   }
-  const hsn = String(payload.hsn ?? soLine?.hsnCode ?? item?.hsnCode ?? item?.hsn ?? '').trim();
+  const hsn = resolveHsn({ payload, soLine, item });
   const hsnError = hsnProblem(hsn, item?.name || wo.number);
   if (hsnError) throw badRequest(hsnError);
 
@@ -751,7 +763,7 @@ export async function invoiceView(invoiceId) {
   /* Raised from a work order (woBilling) or from the sales order (soBilling) — same shape. */
   const b = inv.woBilling || inv.soBilling || {};
   const itemIds = (inv.lines || []).map((l) => l.item).filter(Boolean);
-  const items = itemIds.length ? await M('Item').find({ _id: { $in: itemIds } }).select('sku name hsnCode hsn uom').lean() : [];
+  const items = itemIds.length ? await M('Item').find({ _id: { $in: itemIds } }).select('sku name hsnSac hsnCode hsn uom').lean() : [];
   const itemOf = (id) => items.find((i) => String(i._id) === String(id));
   /* Lines carry the unit as the sales order / item had it — a Uom reference. The print shows its
      code (NOS, MTR), never the reference itself; a unit already stored as text is kept as it is. */
@@ -770,7 +782,7 @@ export async function invoiceView(invoiceId) {
   const calc = computeInvoice((inv.lines || []).map((l) => {
     const it = itemOf(l.item);
     return {
-      description: l.description || it?.name || '', sku: it?.sku, hsn: l.hsnCode || it?.hsnCode || it?.hsn || '',
+      description: l.description || it?.name || '', sku: it?.sku, hsn: l.hsnCode || it?.hsnSac || it?.hsnCode || it?.hsn || '',
       qty: Number(l.quantity) || 0, uom: uomOf(l, it), rate: Number(l.rate) || 0,
       discountPct: Number(l.discountPct) || 0, taxRate: Number(l.taxRate) || 0,
     };
