@@ -7348,3 +7348,30 @@ no-quarantine, partial and stuck-work-order scenarios still pass 84/84 each; 385
 inspection and press "Approve and release" once — the goods in the store will be marked released
 and become available for dispatch. Or run `npm run check:fg-gate` to see them listed with the
 one-line retry for each.
+
+### §81 — Manual finished-goods receipt for Management, and where FG lives
+
+Two things requested: finished goods should appear in the store automatically on quality release
+(the §78–§80 work), and Management/Admin should be able to add finished goods by hand.
+
+The finished-goods store is not a folder or a collection of its own. It is one document in the
+`warehouses` collection with `type: "FG"` — the "Finished goods" page reads from it, and stock in
+it is rows in `stockbalances` with that warehouse's id. If a plant has no such warehouse, nothing
+can be received; create one under Store with type FG.
+
+The manual receipt is the guaranteed path when the automatic one finds nothing — output that was
+never posted to stock, or data from before these fixes. For Management and Admin only, it runs the
+ordinary release and then posts whatever is still short straight into the FG store as a receipt
+against the work order, valued at the work order's own unit cost, capped at what quality accepted,
+and duplicate-safe. The person who does it is named in the stock ledger. On the inspection screen a
+"Receive into FG (Management)" button appears beside the retry, to managers only, whenever the
+receipt is short.
+
+Proven: a non-management user is refused (403); management receives the accepted quantity into FG,
+valued at the work order's cost, and the status moves to "FG Received — available for dispatch"; a
+second press adds nothing. Automatic paths still 84/84, 385 unit tests, 77 screens green.
+
+**For the three work orders stuck in your data:** after deploying, open each one's inspection,
+press "Approve and release" once (the automatic path, now fixed), and if it still reports short,
+press "Receive into FG (Management)" — that always completes. Then the goods show as available for
+dispatch.
