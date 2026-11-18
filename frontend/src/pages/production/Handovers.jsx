@@ -16,7 +16,7 @@ import "../../styles/tower.css";
  * orders (O2C-401), then build them from the shop-floor queue. Each person sees the work orders on
  * their own shop floors.
  */
-export default function Handovers() {
+export default function Handovers({ embedded = false }) {
   const { can } = useAuth();
   const [sp, setSp] = useSearchParams();
   const tab = sp.get("tab") || "NEW";
@@ -31,9 +31,9 @@ export default function Handovers() {
 
   return (
     <>
-      <PageHeader eyebrow="Production" title={<><Inbox size={20} style={{ verticalAlign: -3 }} /> Handovers from Design</>}
+      {!embedded && <PageHeader eyebrow="Production" title={<><Inbox size={20} style={{ verticalAlign: -3 }} /> Handovers from Design</>}
         subtitle="Orders Design has frozen and handed over. Receive each one, plan its work orders, then build them from the shop-floor queue."
-        actions={<Link className="btn" to="/production/work-orders">Shop-floor work orders</Link>} />
+        actions={<Link className="btn" to="/production/work-orders">Shop-floor work orders</Link>} />}
       <div className="twr-tabs" role="tablist" aria-label="Handover status">
         {(meta?.tabs || []).map((t) => (
           <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={`twr-tab${tab === t.key ? " is-on" : ""}`} onClick={() => set("tab", t.key === "NEW" ? "" : t.key)}>{t.label}<b>{meta.counts?.[t.key] ?? 0}</b></button>

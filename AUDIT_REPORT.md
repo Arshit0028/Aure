@@ -7495,3 +7495,33 @@ wants the review on while the PO is optional.
 Proven on a scratch database: 4 checks — with a PO required the order is held by O2C-106; turning off
 "customer PO required" clears it; the review switch on its own still clears it; and with both on the
 gate blocks again. 385 unit tests green.
+
+### §86 — Production: one screen instead of three, and work orders that stopped going missing
+
+Production had three screens over the same work orders — the board, the shop-floor queue and the
+handovers inbox — and which one a work order appeared on depended on how far along it was. So
+"where is WO/2026/00021?" meant checking three places, and the ones not yet handed over appeared on
+none of them: the queue mentioned them only as a number in a footnote. That is what "not all work
+orders are appearing" was.
+
+**Two real faults behind it, not just the layout.** First, the queue read a `find()` capped at 600
+open work orders and then filtered, counted and paged in JavaScript. Past that cap rows silently
+vanished *and the floor tab counts were wrong*, with nothing on the screen to say so. The counts and
+the paging now come from the database — exact counts over every work order the person may see, and
+a real `skip`/`limit` page under them. Second, a work order whose product has no category falls to
+the "Other" floor; if that floor was not granted, it disappeared completely and was not even in the
+footnote. The floor buckets are now built so every item lands on exactly one floor, and work orders
+held on floors a person was not given are reported as a count rather than silently dropped.
+
+**One screen, three views.** Work orders (the floor queue by shop floor), Board (the same work
+orders as a pipeline, to see what is stuck) and Incoming — what has not reached the floor yet:
+orders Design has handed over, waiting to be received and planned, and above them the work orders
+still with Design, now listed and openable instead of counted. Only the open view fetches, and the
+view is in the address (`?view=`), so a link or a refresh lands in the same place. The two old
+addresses redirect to their view, so saved links keep working.
+
+Proven on a scratch database with 640 buildable work orders and 10 still with Design: 14 checks —
+the count reads 640, not the old 600; `skip=600` returns rows where it used to return none; the
+floor counts add up exactly and a floor filter narrows to exactly its own; a product with no
+category lands on Other rather than nowhere; nothing still with Design leaks into the floor queue;
+and `view=waiting` lists all ten of them. 385 unit tests green, frontend builds clean.

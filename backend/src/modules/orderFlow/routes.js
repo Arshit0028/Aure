@@ -182,55 +182,92 @@ export const productionFloor = Router();
     const { shopfloorOf, floorsFor, SHOPFLOOR_KEYS } = await import('../../services/shopfloors.js');
     const { OrderLifecycle } = await import('../../models/orderLifecycle.js');
     const { getPolicy } = await import('../../services/o2c/policy.js');
+    const WorkOrder = mongoose.model('WorkOrder');
     const mine = floorsFor(req.user);
     const floor = req.query.floor && SHOPFLOOR_KEYS.includes(req.query.floor) ? req.query.floor : null;
     if (floor && mine && !mine.includes(floor)) throw Object.assign(new Error('That shop floor is not one of yours — ask an administrator to add it on Setup › Access.'), { status: 403, statusCode: 403, expose: true, code: 'FORBIDDEN' });
+    /* view=waiting lists the work orders still with Design instead of the floor queue, so they can
+       be seen and chased rather than only counted. */
+    const waiting = req.query.view === 'waiting';
     const status = ['open', 'done', 'all'].includes(req.query.status) ? req.query.status : 'open';
-    const q = { status: status === 'open' ? { $nin: ['CANCELLED', 'COMPLETED', 'CLOSED'] } : status === 'done' ? { $in: ['COMPLETED', 'CLOSED'] } : { $ne: 'CANCELLED' } };
+
+    const base = { status: status === 'open' ? { $nin: ['CANCELLED', 'COMPLETED', 'CLOSED'] } : status === 'done' ? { $in: ['COMPLETED', 'CLOSED'] } : { $ne: 'CANCELLED' } };
     if (req.query.search) {
       const rx = new RegExp(String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      q.$or = [{ number: rx }, { salesOrderNumber: rx }, { customerPoNumber: rx }];
+      base.$or = [{ number: rx }, { salesOrderNumber: rx }, { customerPoNumber: rx }];
     }
-    const wos = await mongoose.model('WorkOrder').find(q)
-      .select('number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
-      .populate('item', 'sku name category specSheet').populate('customer', 'name').sort({ priority: -1, requiredBy: 1, createdAt: -1 }).limit(status === 'open' ? 600 : 300).lean();
-    const soIds = [...new Set(wos.map((w) => String(w.salesOrder || '')).filter(Boolean))];
-    const lcs = new Map((soIds.length ? await OrderLifecycle.find({ salesOrder: { $in: soIds } }).select('salesOrder enforced productionHandover').lean() : []).map((l) => [String(l.salesOrder), l]));
+
+    /*
+     * A shop floor is a property of the product, not of the work order, so filtering by floor is an
+     * item-id list. Products are read once and bucketed; "Other" is every item on no named floor,
+     * which is where an item with no category lands too — so a work order can never fall out of
+     * every floor and vanish from the screen.
+     */
+    const products = await mongoose.model('Item').find({ isProduct: true }).select('_id category specSheet').lean();
+    const idsByFloor = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, []]));
+    for (const p of products) idsByFloor[shopfloorOf(p).key].push(p._id);
+    const namedIds = SHOPFLOOR_KEYS.filter((k) => k !== 'OTHER').flatMap((k) => idsByFloor[k]);
+    const condFor = (k) => (k === 'OTHER' ? { item: { $nin: namedIds } } : { item: { $in: idsByFloor[k] } });
+    const floorsIMaySee = mine || SHOPFLOOR_KEYS;
+    const onFloors = (keys) => (keys.length >= SHOPFLOOR_KEYS.length ? null : { $or: keys.map(condFor) });
+
+    /*
+     * Production sees a sales order's work orders once Design has handed the order over (O2C-309).
+     * Anything already released or on the floor stays visible whatever the handover, and so do work
+     * orders for stock and every order when the release gate is switched off.
+     */
     const policy = await getPolicy();
+    const blocked = policy.managementApprovalBeforeRelease
+      ? (await OrderLifecycle.find({ enforced: true, 'productionHandover.at': null }).select('salesOrder').lean()).map((l) => l.salesOrder)
+      : [];
     const ON_FLOOR = ['RELEASED', 'IN_PROGRESS', 'PARTIAL', 'COMPLETED', 'CLOSED'];
     const BUILT_OR_BUILDING = ['IN_PRODUCTION', 'COMPLETED', 'INSPECTION', 'QC_PASSED', 'INVOICING', 'CLOSED'];
-    const handedOver = (w) => {
-      if (!w.salesOrder || !policy.managementApprovalBeforeRelease) return true;
-      if (ON_FLOOR.includes(w.status) || BUILT_OR_BUILDING.includes(w.productionStage)) return true;
-      const lc = lcs.get(String(w.salesOrder));
-      return !lc || !lc.enforced || Boolean(lc.productionHandover?.at);
-    };
-    const visible = [];
-    let waitingOnDesign = 0;
-    for (const w of wos) {
-      if (handedOver(w)) visible.push(w);
-      else if (!mine || mine.includes(shopfloorOf(w.item).key)) waitingOnDesign += 1;
-    }
-    const withFloor = visible.map((w) => ({ w, f: shopfloorOf(w.item) })).filter(({ f }) => !mine || mine.includes(f.key));
-    const counts = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, withFloor.filter(({ f }) => f.key === k).length]));
-    counts.ALL = withFloor.length;
-    const matching = withFloor.filter(({ f }) => !floor || f.key === floor);
+    const started = { $or: [{ status: { $in: ON_FLOOR } }, { productionStage: { $in: BUILT_OR_BUILDING } }] };
+    /* $nin also matches a work order with no sales order at all, which is what we want. */
+    const handedOver = blocked.length ? { $or: [{ salesOrder: { $nin: blocked } }, started] } : null;
+    const withDesign = blocked.length
+      ? { salesOrder: { $in: blocked }, status: { $nin: ON_FLOOR }, productionStage: { $nin: BUILT_OR_BUILDING } }
+      : { _id: null };
+    const gate = waiting ? withDesign : handedOver;
+    const and = (...parts) => { const xs = parts.filter(Boolean); return xs.length ? { $and: [base, ...xs] } : base; };
+
     /*
-     * A page of the queue, not all of it. The tab counts above are still worked out over every
-     * work order this person may see, so they are the same counts; what is paged is the table
-     * under them. A plant with six hundred open work orders was sending all six hundred to draw
-     * the first screenful, and the browser then laid out six hundred rows nobody scrolled to.
+     * The counts come from the database, over every work order this person may see. They used to be
+     * worked out in JavaScript over a find() capped at 600, so a plant past that cap silently lost
+     * rows AND showed wrong totals on the floor tabs, with nothing to say so.
      */
+    const [countPairs, everyFloorTotal, waitingOnDesign] = await Promise.all([
+      Promise.all(floorsIMaySee.map((k) => WorkOrder.countDocuments(and(gate, condFor(k))).then((n) => [k, n]))),
+      mine ? WorkOrder.countDocuments(and(gate)) : Promise.resolve(null),
+      WorkOrder.countDocuments(and(withDesign, onFloors(floorsIMaySee))),
+    ]);
+    const counts = Object.fromEntries(countPairs);
+    counts.ALL = floorsIMaySee.reduce((t, k) => t + (counts[k] || 0), 0);
+    /* Work orders held on a floor this person was not given — reported rather than silently gone. */
+    const offMyFloors = mine ? Math.max(0, (everyFloorTotal || 0) - counts.ALL) : 0;
+    const total = floor ? (counts[floor] || 0) : counts.ALL;
+
     const take = Math.min(Math.max(Number(req.query.limit) || 100, 1), 300);
     const from = Math.max(Number(req.query.skip) || 0, 0);
-    const rows = matching.slice(from, from + take).map(({ w, f }) => ({
-      _id: w._id, number: w.number, item: w.item ? { _id: w.item._id, sku: w.item.sku, name: w.item.name } : null, shopfloor: f.key, shopfloorLabel: f.label,
-      salesOrder: w.salesOrder || null, salesOrderNumber: w.salesOrderNumber || null, customer: w.customer?.name || null,
-      quantity: w.quantity, producedQty: w.producedQty || 0, scrapQty: w.scrapQty || 0, status: w.status, productionStage: w.productionStage, materialStatus: w.materialStatus,
-      priority: w.priority, plannedStart: w.plannedStart || null, plannedEnd: w.plannedEnd || null, requiredBy: w.requiredBy || null, actualStart: w.actualStart || null, sentToQualityAt: w.sentToInspectionAt || null,
-      handedOverAt: w.salesOrder ? lcs.get(String(w.salesOrder))?.productionHandover?.at || null : null,
-    }));
-    send(res, rows, { counts, floors: mine, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), waitingOnDesign, count: rows.length, total: matching.length, page: { limit: take, skip: from } });
+    const wos = await WorkOrder.find(and(gate, onFloors(floor ? [floor] : floorsIMaySee)))
+      .select('number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
+      .populate('item', 'sku name category specSheet').populate('customer', 'name')
+      .sort({ priority: -1, requiredBy: 1, createdAt: -1 }).skip(from).limit(take).lean();
+
+    const soIds = [...new Set(wos.map((w) => String(w.salesOrder || '')).filter(Boolean))];
+    const lcs = new Map((soIds.length ? await OrderLifecycle.find({ salesOrder: { $in: soIds } }).select('salesOrder productionHandover').lean() : []).map((l) => [String(l.salesOrder), l]));
+    const rows = wos.map((w) => {
+      const f = shopfloorOf(w.item);
+      return {
+        _id: w._id, number: w.number, item: w.item ? { _id: w.item._id, sku: w.item.sku, name: w.item.name } : null, shopfloor: f.key, shopfloorLabel: f.label,
+        salesOrder: w.salesOrder || null, salesOrderNumber: w.salesOrderNumber || null, customer: w.customer?.name || null,
+        quantity: w.quantity, producedQty: w.producedQty || 0, scrapQty: w.scrapQty || 0, status: w.status, productionStage: w.productionStage, materialStatus: w.materialStatus,
+        priority: w.priority, plannedStart: w.plannedStart || null, plannedEnd: w.plannedEnd || null, requiredBy: w.requiredBy || null, actualStart: w.actualStart || null, sentToQualityAt: w.sentToInspectionAt || null,
+        handedOverAt: w.salesOrder ? lcs.get(String(w.salesOrder))?.productionHandover?.at || null : null,
+        withDesign: waiting,
+      };
+    });
+    send(res, rows, { counts, floors: mine, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
   }));
 }
 
