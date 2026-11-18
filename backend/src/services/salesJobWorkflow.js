@@ -1,6 +1,6 @@
 import { Job, MaterialRequirement } from '../models/salesJobWorkflow.js';
 import { SalesOrder, MaterialRequest, Bom, DesignPackage, DesignRevision, WorkOrder, Inspection, InspectionPlan } from '../models/index.js';
-import { nextNumber } from './numberSeries.js';
+import { nextNumber, numberFromSalesOrder } from './numberSeries.js';
 import { availableQty, postMovementLine } from './stockService.js';
 import { recordAudit } from './audit.js';
 import { withLock } from './locks.js';
@@ -250,6 +250,8 @@ export async function releaseProduction({ job, actor }) {
   if (fresh.workOrders?.length) return getJob(fresh._id);
   const created = [];
   const already = [];
+  /* The sales order's number, so each work order can share it (WO/2026/00031 for SO/2026/00031). */
+  const jobSoNumber = (await SalesOrder.findById(fresh.salesOrder).select('number').lean())?.number;
   for (const line of fresh.lines) {
     const bom = await Bom.findById(line.bom).lean();
     if (!bom || bom.status !== 'APPROVED') throw conflict('Every job line needs an approved BOM.');
@@ -263,7 +265,7 @@ export async function releaseProduction({ job, actor }) {
     const exploded = await explodeBom(bom, quantity);
     if (!exploded.ok) throw conflict(problemText(exploded, `BOM ${bom.code} v${bom.version} cannot be scaled for ${line.description || 'a job line'}`), { problems: exploded.problems });
     const wo = await WorkOrder.create({
-      number: await nextNumber('WorkOrder'), item: line.item, bom: bom._id, bomVersion: bom.version,
+      number: await numberFromSalesOrder('WorkOrder', jobSoNumber), item: line.item, bom: bom._id, bomVersion: bom.version,
       salesOrder: fresh.salesOrder, salesOrderLine: line.salesOrderLine, job: fresh._id, quantity,
       priority: fresh.priority, warehouseSource: fresh.warehouse, components: componentRows(exploded),
       operations: bom.operations.map((op) => ({ seq: op.seq, name: op.name, workCenter: op.workCenter, machine: op.machine, plannedMinutes: round2((op.setupMinutes || 0) + (op.runMinutesPerUnit || 0) * quantity), inspectionRequired: op.inspectionRequired })),

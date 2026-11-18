@@ -245,7 +245,7 @@ function NewInvoice({ onClose, onRaised }) {
     <motion.div initial={reduce ? false : { opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }}>
       <Panel title="New tax invoice" actions={<button className="btn btn--ghost btn--sm" onClick={onClose} aria-label="Close"><X size={14} /></button>}>
         <div className="dsk-form-grid">
-          <Field label="Sales order" hint={ordersLoading ? "Loading…" : `${(orders || []).length} order(s) with dispatched, un-invoiced shipments`}>
+          <Field label="Sales order" hint={ordersLoading ? "Loading…" : `${(orders || []).length} order(s) ready to invoice. An order appears here once Dispatch posts its challan — a work order "sent to accounts" but not yet dispatched is not here yet; the tax invoice is raised against the dispatch.`}>
             <select className="input" value={soId} onChange={(e) => { setSoId(e.target.value); setShipmentId(""); setForm(null); }}>
               <option value="">Choose…</option>
               {(orders || []).map((o) => <option key={o._id} value={o._id}>{o.number} — {o.customer || "—"} · {o.shipments} shipment{o.shipments === 1 ? "" : "s"}</option>)}

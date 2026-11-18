@@ -111,3 +111,53 @@ export async function nextNumber(documentType, { date = new Date() } = {}) {
   const scope = updated.resetPolicy === "NEVER" ? "" : `/${key}`;
   return `${updated.prefix}${scope}/${seq}${updated.suffix || ""}`;
 }
+
+/**
+ * A document number that shares its sales order's running number, so the trail reads at a glance:
+ * SO/2026/00031 → WO/2026/00031 → SHP/2026/00031 → INV/2026/00031. Each keeps its own prefix; only
+ * the year-and-sequence part is shared.
+ *
+ * One sales order can spawn more than one of a thing — a second work order for another line, a
+ * second dispatch for the batch that was left behind. The first takes the plain number; each
+ * further one takes a "-2", "-3" suffix, so it is obviously the same order and still unique. That
+ * suffix is what keeps the trail honest when production or dispatch happens again.
+ *
+ * Falls back to the ordinary running number when there is no sales order to borrow from (a work
+ * order raised directly, a stock-transfer shipment), or when the sales order number is not in the
+ * expected shape. Only new documents are affected; nothing already numbered changes.
+ *
+ * `documentType` is the mongoose model name (WorkOrder, Shipment, SalesInvoice). The existence
+ * check runs unscoped so a number is never reused across plants.
+ */
+export async function numberFromSalesOrder(documentType, salesOrderNumber, { date = new Date() } = {}) {
+  let Model;
+  try { Model = (await import("mongoose")).default.model(documentType); } catch { Model = null; }
+
+  /* The ordinary running number, but never one already taken by a shared-with-the-order number.
+     Because the shared numbers do not advance the running counter, the counter can sit behind
+     them; the counter advances each call, so this walks forward until it lands on a free one. */
+  const nextFree = async () => {
+    for (let i = 0; i < 100; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const n = await nextNumber(documentType, { date });
+      // eslint-disable-next-line no-await-in-loop
+      if (!Model || !(await Model.exists({ number: n }).setOptions({ skipPlantScope: true }).catch(() => null))) return n;
+    }
+    return nextNumber(documentType, { date });
+  };
+
+  const son = String(salesOrderNumber || "");
+  const slash = son.indexOf("/");
+  const base = slash >= 0 ? son.slice(slash + 1) : null; // "2026/00031" from "SO/2026/00031"
+  if (!base || !Model) return nextFree();
+
+  const prefix = DEFAULTS[documentType] || documentType.slice(0, 3).toUpperCase();
+  for (let n = 1; n <= 500; n += 1) {
+    const candidate = n === 1 ? `${prefix}/${base}` : `${prefix}/${base}-${n}`;
+    // eslint-disable-next-line no-await-in-loop
+    const taken = await Model.exists({ number: candidate }).setOptions({ skipPlantScope: true }).catch(() => null);
+    if (!taken) return candidate;
+  }
+  /* Improbable — 500 documents for one order — but never block on it. */
+  return nextFree();
+}

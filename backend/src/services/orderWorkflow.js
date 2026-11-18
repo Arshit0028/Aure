@@ -11,7 +11,7 @@ import {
   Warehouse,
   PurchaseOrder,
 } from "../models/index.js";
-import { nextNumber } from "./numberSeries.js";
+import { nextNumber, numberFromSalesOrder } from "./numberSeries.js";
 import { availableQty, availableQtyMany, postMovementLine, issueFifo } from "./stockService.js";
 import { withTransaction } from "../config/db.js";
 import { recordAudit } from "./audit.js";
@@ -623,7 +623,7 @@ async function openWorkOrderUnlocked({ orderId, lineId, payload = {}, actor }) {
   }
 
   const wo = new WorkOrder({
-    number: await nextNumber("WorkOrder"),
+    number: await numberFromSalesOrder("WorkOrder", order.number),
     item: asId(line.item),
     quantity,
     salesOrder: order._id,
