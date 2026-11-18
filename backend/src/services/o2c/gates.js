@@ -27,6 +27,11 @@ export async function confirmBlockers(order) {
   if (!order || order.confirmedAt || order.status === 'CANCELLED') return [];
   const policy = await getPolicy();
   if (!policy.commercialReviewToConfirm) return [];
+  /* If the company does not require a customer PO / LOI to confirm an order (the switch on the
+     Sales orders page), there is no customer PO to review, so the O2C-106 commercial-review gate
+     does not apply either — one switch then lets an order be confirmed with no document on file. */
+  const { getOrderPolicy } = await import('../orderPolicy.js');
+  if (!(await getOrderPolicy()).requireCommitmentToConfirm) return [];
   const lc = await ensureLifecycle(order);
   if (!lc.enforced) return [];
   const out = [];

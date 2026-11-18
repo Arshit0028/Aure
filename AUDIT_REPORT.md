@@ -7473,3 +7473,25 @@ blank order line, and still reports a genuinely missing code; an approved-but-no
 as buildable; the first approved BOM auto-becomes the standard; a product that already had a
 standard is untouched; and reconcile flags the newest approved BOM, writing nothing on a dry run and
 nothing on a second run. 385 unit tests green.
+
+### §85 — Confirming an order without a customer PO needed two switches; now it needs one
+
+"Not ready to confirm yet" on a draft order is a control, not a fault: by default an order is held
+until the customer's commitment (their PO, or a letter of intent) is on file and its commercial
+terms have been reviewed. A company that takes verbal or internal orders can switch that off — the
+switch already exists ("Customer PO or LOI required to confirm", on the Sales orders page, logged
+with a reason). But switching it off left a second, separate gate still holding the order: the
+order-to-cash "review the customer PO" step (O2C-106), whose own switch sits on a different,
+unlinked admin page. So the obvious switch did not fully work, and the order still would not confirm.
+
+The two are one intent. If a company does not require a customer PO to confirm an order, there is no
+PO to review, so the commercial-review gate no longer has anything to hold the order for. The
+confirm check now reads the order-confirmation policy and, when a PO is not required, does not raise
+the O2C-106 review blocker — the single switch on the Sales orders page now lets an order be
+confirmed with no document on file, as expected. Nothing changes for a company that keeps the PO
+required: both gates work exactly as before, and the granular O2C switches remain for anyone who
+wants the review on while the PO is optional.
+
+Proven on a scratch database: 4 checks — with a PO required the order is held by O2C-106; turning off
+"customer PO required" clears it; the review switch on its own still clears it; and with both on the
+gate blocks again. 385 unit tests green.
