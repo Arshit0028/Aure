@@ -7,7 +7,7 @@ import {
   DowntimeReason, Item, Uom, StockBalance, DesignPackage, DesignRevision,
   SalesOrder, MaterialRequest
 } from '../../models/index.js';
-import { authenticate, requirePermission } from '../../middleware/auth.js';
+import { authenticate, requirePermission, requireAnyRole } from '../../middleware/auth.js';
 import { idempotent } from '../../middleware/idempotency.js';
 import { upload } from '../../middleware/upload.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
@@ -1209,6 +1209,31 @@ router.post(
       retryable: Boolean(r?.short > 0 || r?.error),
       status: after,
     });
+  })
+);
+
+/*
+ * Manual finished-goods receipt — Management and Admin only.
+ *
+ * The guaranteed way to get a work order's output into the store when the automatic release
+ * cannot find it anywhere (output never posted to stock, a plant without the stores, data from
+ * before these fixes). It receives whatever the ordinary release could not into the FG store as a
+ * receipt against the work order, valued at the work order's own cost, capped at what quality
+ * accepted, and duplicate-safe. Restricted by role because it can create finished-goods stock
+ * that production movements did not — the person doing it is named in the stock ledger.
+ */
+router.post(
+  '/work-orders/:id/fg-receipt/manual',
+  authenticate,
+  requireAnyRole(...String(process.env.FG_MANUAL_ROLES || 'ADMIN,MANAGEMENT').split(',').map((r) => r.trim()).filter(Boolean)),
+  asyncHandler(async (req, res) => {
+    const r = await fgAuto.manualFgReceipt(req.params.id, {
+      quantity: req.body?.quantity,
+      reason: req.body?.reason,
+      actor: req.user,
+    });
+    const after = await fgAuto.fgReceiptStatus(req.params.id);
+    ok(res, { ...r, status: after });
   })
 );
 

@@ -64,8 +64,13 @@ const readableSize = (b) =>
 
 export default function InspectionDetail() {
   const { id } = useParams();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const toast = useToast();
+  /* Management and Admin may force a finished-goods receipt when the automatic one cannot find
+     the output — it can create FG stock, so it is theirs alone. Same roles as the stock
+     import/opening-balance tools. */
+  const myRoles = (user?.roles || []).map((r) => (typeof r === "string" ? r : r.code)).concat(user?.roleCodes || []);
+  const isManager = myRoles.some((r) => ["ADMIN", "MANAGEMENT"].includes(String(r || "").toUpperCase()));
   const fileRef = useRef(null);
 
   const [type, setType] = useState("PDI");
@@ -117,6 +122,27 @@ export default function InspectionDetail() {
       refresh();
     } catch (err) {
       toast.error(err.message || "Retry failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /* Management override: receive the accepted quantity into the FG store even when the automatic
+     release found nothing to move. It posts the shortfall straight into the store, so it always
+     completes — capped at what quality accepted, and recorded against the person who did it. */
+  const manualFg = async () => {
+    setBusy(true);
+    try {
+      const res = await post(`/production/work-orders/${data.referenceId}/fg-receipt/manual`, {
+        reason: "Received manually from Quality",
+      });
+      const fg = res?.data || res;
+      setFgOutcome(fg?.ok ? { ok: true, received: fg.received, reason: fg.reason } : fg);
+      if (fg?.ok) toast.success(fg.reason || `Received ${fg.received} into finished goods`);
+      else toast.error(fg?.reason || "Could not receive into finished goods");
+      refresh();
+    } catch (err) {
+      toast.error(err.message || "Manual receipt failed");
     } finally {
       setBusy(false);
     }
@@ -227,6 +253,11 @@ export default function InspectionDetail() {
               {fgOutcome.retryable && (
                 <button className="btn btn--sm" disabled={busy} onClick={retryFg} style={{ marginLeft: 8 }}>
                   Retry finished-goods receipt
+                </button>
+              )}
+              {isManager && (
+                <button className="btn btn--sm btn--primary" disabled={busy} onClick={manualFg} style={{ marginLeft: 8 }}>
+                  Receive into FG (Management)
                 </button>
               )}
             </div>
