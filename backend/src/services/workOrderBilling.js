@@ -75,7 +75,7 @@ export function hsnProblem(hsn, what = 'This item') {
  * order line was created blank, used to read as missing.
  */
 export function resolveHsn({ payload, soLine, item } = {}) {
-  return String(payload?.hsn || soLine?.hsnCode || item?.hsnSac || item?.hsnCode || item?.hsn || '').trim();
+  return String(payload?.hsn || soLine?.hsnCode || soLine?.hsnSac || item?.hsnSac || item?.hsnCode || item?.hsn || '').trim();
 }
 
 /* -------------------------------------------------------------------------- *

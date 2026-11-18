@@ -7525,3 +7525,24 @@ the count reads 640, not the old 600; `skip=600` returns rows where it used to r
 floor counts add up exactly and a floor filter narrows to exactly its own; a product with no
 category lands on Other rather than nowhere; nothing still with Design leaks into the floor queue;
 and `view=waiting` lists all ten of them. 385 unit tests green, frontend builds clean.
+
+### §87 — The same HSN fault, in the second invoice path
+
+§84 fixed the invoice reading a product's HSN from the wrong field: an item keeps it in `hsnSac`,
+which is what the Product Master writes and shows, while billing looked for `hsnCode`/`hsn` — fields
+an item does not have. It kept happening because there are **two** paths that raise a tax invoice,
+and only one was fixed: from a work order (Production's billing panel), and from a sales order's
+dispatch (Finance › Sales invoices, the screen in the report). The second kept its own copy of the
+fallback, and worse, it did not even load `hsnSac` from the database — the field was left out of the
+query's `select`, so it could not have been read whatever the fallback said.
+
+Both paths now call one exported helper, `resolveHsn`, and the sales-invoice query loads `hsnSac`.
+The rule is in one place: an explicit value typed on the invoice, then the sales-order line (either
+spelling), then the item master's `hsnSac`, with `hsnCode`/`hsn` still tolerated for older data —
+falling through blanks rather than stopping at an empty string.
+
+That rule is now covered by tests that live in the repository rather than a scratch file, because
+this is the second time it was fixed: seven checks over the helper and the HSN validator — the item
+master's `hsnSac` is used, a blank order line falls through to it, the order line wins when it has
+one, a value typed on the invoice wins over both, older spellings still work, and a genuinely
+missing or whitespace-only code is still reported as missing. 392 unit tests green.
