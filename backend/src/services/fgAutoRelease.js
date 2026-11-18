@@ -217,6 +217,73 @@ export async function ensureReleased(workOrderId, { actor, reason } = {}) {
 }
 
 /**
+ * A finished-goods receipt that always completes — for Management and Admin only.
+ *
+ * The automatic release finds output that is physically somewhere (quarantine, WIP, the target
+ * store, or already in FG) and moves or marks it. But if the output never reached stock at all —
+ * production entries that were never posted, data lost before these fixes, a plant set up without
+ * the stores — there is nothing for it to find, and the goods cannot be sold even though everyone
+ * knows they were built and passed.
+ *
+ * This is the override for that case. It first runs the ordinary release; whatever that cannot
+ * cover, it posts straight into the finished-goods store as a receipt against the work order,
+ * valued at the work order's own unit cost, and records who did it and why. It is capped at what
+ * final inspection accepted — it can never put more into FG than quality passed — and it is
+ * duplicate-safe, so pressing it twice adds nothing the second time. Because it can create stock
+ * that production movements did not, it is restricted to Management and Admin at the route.
+ */
+export async function manualFgReceipt(workOrderId, { quantity, actor, reason } = {}) {
+  const mongooseRef = mongoose;
+  const WorkOrder = mongooseRef.model('WorkOrder');
+
+  /* First, the ordinary release — never create stock that already exists somewhere. */
+  const auto = await ensureReleased(workOrderId, { actor, reason: reason || 'Manual finished-goods receipt (Management)' })
+    .catch((err) => ({ released: 0, error: err.message }));
+
+  const s = await status(workOrderId);
+  if (!s.st.fg) {
+    return { received: Number(auto?.released) || 0, forced: 0, ok: false,
+      reason: `No finished-goods warehouse (type FG) exists for ${s.wo?.number || 'this work order'}'s plant. Create one (Store › warehouses, type FG) before receiving.` };
+  }
+
+  /* What is still owed to the store after the ordinary release did what it could. */
+  const want = quantity == null ? s.need : r3(Math.min(Number(quantity) || 0, s.need));
+  if (!(want > 0)) {
+    return { received: Number(auto?.released) || 0, forced: 0, ok: true,
+      reason: `${s.wo.number}: everything accepted (${s.accepted}) is already in the finished-goods store.` };
+  }
+
+  /* Value it at the work order's own unit cost, so the stock is not valued at zero. The status
+     lookup does not carry the cost fields, so read them from the work order directly. */
+  const costWo = await WorkOrder.findById(s.wo._id).select('materialCost operationCost quantity producedQty').lean();
+  const totalCost = (Number(costWo?.materialCost) || 0) + (Number(costWo?.operationCost) || 0);
+  const ordered = Number(costWo?.quantity) || Number(costWo?.producedQty) || want;
+  const unitCost = ordered > 0 ? r3(totalCost / ordered) : 0;
+
+  await atomic(async (session) => {
+    await postMovementLine({
+      item: s.wo.item, warehouse: s.st.fg._id, direction: 'IN', quantity: want, unitCost,
+      movementType: 'PRODUCTION_OUTPUT',
+      referenceType: 'WorkOrder', referenceId: s.wo._id, referenceNumber: s.wo.number,
+      user: actor, remarks: `Manual finished-goods receipt by ${actor?.name || 'management'}${reason ? ` — ${reason}` : ''}`,
+    }, session);
+    await WorkOrder.updateOne(
+      { _id: s.wo._id },
+      { $inc: { releasedToFgQty: want }, $set: { lastFgReleaseAt: new Date() } },
+      session ? { session, strict: false } : { strict: false },
+    );
+  });
+
+  await recordAudit({
+    action: 'POST', module: 'inventory', entityType: 'WorkOrder', entityId: s.wo._id, entityNumber: s.wo.number, actor,
+    message: `Manual finished-goods receipt: ${want} posted into ${s.st.fg.code} by management${reason ? ` — ${reason}` : ''}`,
+  }).catch(() => {});
+
+  return { received: r3((Number(auto?.released) || 0) + want), forced: want, ok: true,
+    reason: `${want} received into ${s.st.fg.code} as a manual receipt against ${s.wo.number}.` };
+}
+
+/**
  * The full finished-goods picture for one work order, for the screen and the retry button.
  *
  * Built, accepted, released, and what is still to receive — plus, when something is to receive but
@@ -277,4 +344,4 @@ export function explainFgBlock(number, st, extra = {}) {
     `Check that its production entries are POSTED${extra.short ? ` — ${extra.short} unit(s) unaccounted for` : ''}.`;
 }
 
-export default { ensureReleased, explainFgBlock, autoReleaseEnabled, fgReceiptStatus };
+export default { ensureReleased, explainFgBlock, autoReleaseEnabled, fgReceiptStatus, manualFgReceipt };
