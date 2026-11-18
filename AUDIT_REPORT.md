@@ -7402,3 +7402,40 @@ not-yet-dispatched order is not in the list.
 Proven: two full chains numbered SO/WO/dispatch to 00001 and 00002 in step; the suffix on a repeat
 work order and dispatch, and the no-sales-order fallback, both tested with no number reused. 385
 unit tests, 77 screens, 40 books green.
+
+### §83 — A clean-slate reset to realign the numbers you already punched
+
+§82 makes every *new* sales order, work order and dispatch share one number. It does not touch
+documents already in the database — the test orders you punched before §82 keep their mismatched
+numbers (SO/2026/00031 but WO/2026/00042). You asked to resequence those. For data that is still
+test data, the honest answer is not a risky in-place renumber — the number is copied for display
+onto a dozen other collections (shipments, inspections, requisitions, cost sheets, drawing
+releases), and rewriting each copy in step, around a unique index, is where silent mistakes hide.
+The clean way is to clear the test transactions and punch them again: every fresh chain is then
+born aligned, with nothing half-updated left behind.
+
+`npm run reset:transactions` does exactly that, and nothing more. It empties the transactional
+collections — orders, work orders, production, quality, dispatch, store, inventory ledger,
+purchase, invoices, receipts — and restarts their number counters, so the next sales order is
+SO/<year>/00001 again. It never touches a master: customers, suppliers, items, BOMs, warehouses,
+users, roles, the chart of accounts, number-series definitions, inspection and maintenance
+templates all stay. It works on the collections actually present in the database and deletes only
+from an explicit allowlist; a collection it does not recognise is reported and left alone, never
+guessed into the delete.
+
+It is built to be hard to misfire:
+
+- **Dry run by default.** With no flags it only prints what would go and what would stay, with live
+  row counts, and changes nothing.
+- **Names the database.** To delete, you pass `--commit --confirm <dbname>`, and the name must match
+  the database it is connected to, so it cannot fire against the wrong one.
+- **Backs up first.** Before deleting, it writes every row it is about to remove to JSON, so the wipe
+  is reversible with `mongoimport`.
+- **Counters restart only for what is cleared.** A kept collection's series is left where it is, so
+  nothing collides afterwards. If a real GST invoice was ever filed, `--keep-counters` preserves that
+  legal series.
+
+Proven on a scratch database: 31 checks — dry run inert; wrong `--confirm` refused and deleted
+nothing; commit backed up then cleared only the transactional collections; masters and an
+unrecognised collection survived untouched; counters reset for cleared types only; and re-punched
+orders came out SO/2026/00001 → WO/2026/00001 → SHP/2026/00001 in step, the second chain at 00002.
