@@ -7375,3 +7375,30 @@ second press adds nothing. Automatic paths still 84/84, 385 unit tests, 77 scree
 press "Approve and release" once (the automatic path, now fixed), and if it still reports short,
 press "Receive into FG (Management)" — that always completes. Then the goods show as available for
 dispatch.
+
+### §82 — One number across the sales order, work order and dispatch
+
+You asked for the SO, WO and dispatch to carry the same number so a job is trivial to follow, and
+chose to keep the current dispatch→invoice order. Both are done.
+
+A work order and a shipment now take the sales order's own running number, each with its own
+prefix: SO/2026/00031 → WO/2026/00031 → SHP/2026/00031. One order can make more than one of a
+thing — a second work order for another line, a second dispatch for the batch left behind — and
+each further one takes a "-2", "-3" suffix (WO/2026/00031-2), so it is clearly the same order and
+still unique, exactly the trace you flagged for repeat production and dispatch. A work order or
+shipment with no sales order (raised directly, a stock transfer) keeps the ordinary running
+number, and never one already taken by a shared number.
+
+The tax invoice is deliberately NOT renumbered: GST requires a gapless per-plant, per-year invoice
+series, so the invoice keeps its compliant number and shows the order it belongs to. Only new
+documents are affected — nothing already numbered changes, so your existing orders keep their
+numbers and new ones line up from here.
+
+On the invoicing question: an order appears in Sales Invoices once Dispatch posts its challan,
+because the tax invoice is raised against the dispatch — a work order "sent to accounts" but not
+yet dispatched is not invoiceable yet. The order picker now says this, so it is clear why a
+not-yet-dispatched order is not in the list.
+
+Proven: two full chains numbered SO/WO/dispatch to 00001 and 00002 in step; the suffix on a repeat
+work order and dispatch, and the no-sales-order fallback, both tested with no number reused. 385
+unit tests, 77 screens, 40 books green.
