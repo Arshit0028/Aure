@@ -662,24 +662,13 @@ export const MODULES = [
         items: [
           { to: "/dashboards/production", label: "Production dashboards", icon: ChartNoAxesColumn, perm: "production.read" },
           {
-            /* Named apart from the Plant flow module (round 65): this is Production's board of its
-               work orders by stage, stuck and overdue. */
-            to: "/production/flow",
-            label: "Work order board",
-            icon: Workflow,
-            perm: "production.read",
-          },
-          {
-            /* Orders Design has frozen and handed over: receive, plan and schedule (O2C-309 / 401). */
-            to: "/production/handovers",
-            label: "Handovers from Design",
-            icon: Inbox,
-            perm: "production.read",
-          },
-          {
-            /* By shop floor: HT Panel | LT Panel | Transformer | Medical Equipment | Other. */
+            /* One entry, three views (?view=list|board|incoming): the floor queue by shop floor, the
+               same work orders as a board by stage, and what has not reached the floor yet — orders
+               handed over waiting to be received and planned (O2C-309 / 401), and above them the
+               work orders still with Design. Three separate screens made a work order look missing
+               whenever it was in a stage the open screen did not cover. */
             to: "/production/work-orders",
-            label: "Shop-floor work orders",
+            label: "Work orders",
             icon: Factory,
             perm: "production.read",
             badge: "workOrders",

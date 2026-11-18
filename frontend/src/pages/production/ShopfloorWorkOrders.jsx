@@ -16,7 +16,7 @@ import "../../styles/tower.css";
 const STATUS = [["open", "Open"], ["done", "Completed"], ["all", "All"]];
 const PRIORITY_TONE = { URGENT: "alert", HIGH: "warn", NORMAL: "neutral", LOW: "neutral" };
 
-export default function ShopfloorWorkOrders() {
+export default function ShopfloorWorkOrders({ embedded = false }) {
   const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
   const floor = sp.get("floor") || "";
@@ -35,9 +35,9 @@ export default function ShopfloorWorkOrders() {
 
   return (
     <>
-      <PageHeader eyebrow="Production" title={<><Factory size={20} style={{ verticalAlign: -3 }} /> Shop-floor work orders</>}
+      {!embedded && <PageHeader eyebrow="Production" title={<><Factory size={20} style={{ verticalAlign: -3 }} /> Shop-floor work orders</>}
         subtitle="Work orders Design has handed over, by shop floor. Open one to issue material, book production, track WIP and complete it for Quality."
-        actions={<Link className="btn" to="/production/handovers">Handovers from Design</Link>} />
+        actions={<Link className="btn" to="/production/work-orders?view=incoming">Handovers from Design</Link>} />}
       <div className="twr-tabs" role="tablist" aria-label="Shop floors">
         {!meta?.floors && <button type="button" role="tab" aria-selected={!floor} className={`twr-tab${!floor ? " is-on" : ""}`} onClick={() => set("floor", "")}>All floors<b>{meta?.counts?.ALL ?? 0}</b></button>}
         {meta?.floors && meta.floors.length > 1 && <button type="button" role="tab" aria-selected={!floor} className={`twr-tab${!floor ? " is-on" : ""}`} onClick={() => set("floor", "")}>My floors<b>{meta?.counts?.ALL ?? 0}</b></button>}
@@ -82,7 +82,13 @@ export default function ShopfloorWorkOrders() {
           <button type="button" className="btn btn--ghost" onClick={() => setShown((n) => n + PAGE)} disabled={Boolean(data) && loading}>{data && loading ? "Loading…" : `Show ${Math.min(PAGE, total - rows.length)} more`}</button>
         </div>
       )}
-      {meta && <p className="o2c-muted o2c-small">{rows.length === total ? `${total} work order(s)` : `${rows.length} of ${total} work order(s)`} shown.{meta.waitingOnDesign ? ` ${meta.waitingOnDesign} more are with Design and appear once their order is handed over.` : ""}</p>}
+      {meta && (
+        <p className="o2c-muted o2c-small">
+          {rows.length === total ? `${total} work order(s)` : `${rows.length} of ${total} work order(s)`} shown.
+          {meta.waitingOnDesign ? <> {meta.waitingOnDesign} more {meta.waitingOnDesign === 1 ? "is" : "are"} still with Design — <Link to="/production/work-orders?view=incoming">see which</Link>.</> : null}
+          {meta.offMyFloors ? <> {meta.offMyFloors} on floors you were not given {meta.offMyFloors === 1 ? "is" : "are"} not shown (Setup › Access).</> : null}
+        </p>
+      )}
     </>
   );
 }

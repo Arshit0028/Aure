@@ -52,7 +52,7 @@ const TONE_OF = {
   INVOICING: "emer",
 };
 
-export default function PlantFlow() {
+export default function PlantFlow({ embedded = false }) {
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
   const [hideEmpty, setHideEmpty] = useState(true);
@@ -68,26 +68,34 @@ export default function PlantFlow() {
 
   const summary = data?.summary;
 
+  /* The board's own controls. As a tab inside Work orders the page header belongs to the shell, so
+     these move into a thin toolbar rather than disappearing with it. */
+  const controls = (
+    <>
+      <button
+        className={`btn btn--ghost${hideEmpty ? " is-active" : ""}`}
+        onClick={() => setHideEmpty((v) => !v)}
+      >
+        {hideEmpty ? "Showing active stages" : "Showing all stages"}
+      </button>
+      <button className="btn btn--ghost" onClick={refresh} disabled={loading}>
+        <RefreshCw size={14} /> Refresh
+      </button>
+    </>
+  );
+
   return (
     <>
-      <PageHeader
-        eyebrow="Production"
-        title="Work order board"
-        subtitle="Every open work order, by the desk that has to act on it next."
-        actions={
-          <>
-            <button
-              className={`btn btn--ghost${hideEmpty ? " is-active" : ""}`}
-              onClick={() => setHideEmpty((v) => !v)}
-            >
-              {hideEmpty ? "Showing active stages" : "Showing all stages"}
-            </button>
-            <button className="btn btn--ghost" onClick={refresh} disabled={loading}>
-              <RefreshCw size={14} /> Refresh
-            </button>
-          </>
-        }
-      />
+      {embedded ? (
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", margin: "0 0 12px" }}>{controls}</div>
+      ) : (
+        <PageHeader
+          eyebrow="Production"
+          title="Work order board"
+          subtitle="Every open work order, by the desk that has to act on it next."
+          actions={controls}
+        />
+      )}
 
       <div className="flow-toolbar">
         <div className="queue-search">

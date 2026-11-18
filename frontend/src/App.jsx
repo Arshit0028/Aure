@@ -131,8 +131,8 @@ const DocumentInbox = lazyPage(() => import("./pages/design/DocumentInbox.jsx"))
 const ComparisonList = lazyPage(() => import("./pages/purchase/ComparisonList.jsx"));
 const ComparisonImport = lazyPage(() => import("./pages/purchase/ComparisonImport.jsx"));
 const ComparisonDetail = lazyPage(() => import("./pages/purchase/ComparisonDetail.jsx"));
-const ProductionHandovers = lazyPage(() => import("./pages/production/Handovers.jsx"));
 const ShopfloorWorkOrders = lazyPage(() => import("./pages/production/ShopfloorWorkOrders.jsx"));
+const ProductionWorkOrders = lazyPage(() => import("./pages/production/WorkOrders.jsx"));
 const DashboardHub = lazyPage(() => import("./pages/dashboards/DashboardHub.jsx"));
 const ModuleDashboard = lazyPage(() => import("./pages/dashboards/ModuleDashboard.jsx"));
 const DrillPage = lazyPage(() => import("./pages/dashboards/DrillPage.jsx"));
@@ -143,7 +143,6 @@ const O2cPolicy = lazyPage(() => import("./pages/o2c/O2cPolicy.jsx"));
 const InspectionDetail = lazyPage(
   () => import("./pages/quality/InspectionDetail.jsx"),
 );
-const PlantFlow = lazyPage(() => import("./pages/production/PlantFlow.jsx"));
 const BomRevisions = lazyPage(() => import("./pages/production/BomRevisions.jsx"));
 const CostSheet = lazyPage(() => import("./pages/production/CostSheet.jsx"));
 const ProductMaster = lazyPage(() => import("./pages/masters/ProductMaster.jsx"));
@@ -648,7 +647,7 @@ function AppRoutes() {
               <Route path="sales/costing-requests/:id" element={<CostingRequestDetail side="sales" />} />
               <Route path="accounts/profitability" element={<Profitability />} />
               <Route path="masters/products/:id" element={<ProductDetail />} />
-              <Route path="production/flow" element={<PlantFlow />} />
+              <Route path="production/flow" element={<Navigate to="/production/work-orders?view=board" replace />} />
               <Route path="production/boms/:id/cost" element={<CostSheet />} />
               <Route
                 path="production/boms/:id/revisions"
@@ -666,8 +665,10 @@ function AppRoutes() {
               <Route path="production/boms/:id/edit" element={<BomEditor />} />
               <Route path="production/boms" element={resource("boms")} />
               <Route path="production/boms/:id" element={<BomDetail />} />
-              <Route path="production/work-orders" element={<ShopfloorWorkOrders />} />
-              <Route path="production/handovers" element={<ProductionHandovers />} />
+              {/* One screen, three views. The old two addresses still work and land on their view,
+                  so saved links and anything already bookmarked keep going somewhere sensible. */}
+              <Route path="production/work-orders" element={<ProductionWorkOrders />} />
+              <Route path="production/handovers" element={<Navigate to="/production/work-orders?view=incoming" replace />} />
               <Route
                 path="production/work-orders/:id"
                 element={<WorkOrderDetail />}
