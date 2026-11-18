@@ -7439,3 +7439,37 @@ Proven on a scratch database: 31 checks — dry run inert; wrong `--confirm` ref
 nothing; commit backed up then cleared only the transactional collections; masters and an
 unrecognised collection survived untouched; counters reset for cleared types only; and re-punched
 orders came out SO/2026/00001 → WO/2026/00001 → SHP/2026/00001 in step, the second chain at 00002.
+
+### §84 — Invoice could not see a product's HSN, and an approved BOM read as none
+
+Two readers were looking at the wrong field. The Product Master and the Item Master are one
+record — the product screen is a view of the same item — so HSN set on the product is on the item.
+
+**HSN on the tax invoice.** The item stores its HSN in the field `hsnSac` — the one the product
+screen writes and shows (8537 on the Compact Sub-Station). But the invoice read the item's HSN from
+`hsnCode`/`hsn`, fields an item does not have, so the item master was never consulted: the only HSN
+it could pick up was the one typed on the sales-order line. An order whose line was created before
+the HSN was added to the product therefore read "HSN is missing on the order line and the item
+master" even though the product clearly had it. The fix reads the real field, `hsnSac`, and falls
+through blanks with `||` so an empty order-line HSN drops to the item's own — all in one helper
+(`resolveHsn`) now shared by the draft the panel shows and the check that raises the invoice, so the
+two can never disagree again. Where a sales order *does* carry an HSN on the line, that still wins;
+an explicit value typed on the invoice wins over both.
+
+**"Can production build it?" said no while the BOM tab showed one approved.** A product can carry
+several approved BOMs and exactly one is the *standard* — the one a new work order copies — marked
+with a default flag. That flag was only ever set by the deliberate "activate revision" step, so a
+product whose single BOM was approved but never explicitly activated had an approved BOM and no
+standard: the BOM tab listed it, the readiness panel looked only for the standard and reported none.
+Three changes close the gap: the first approved BOM for a product now becomes its standard
+automatically on approval (a product that already has a standard is left alone, so the
+approve-now-activate-next-week case still works); the readiness check accepts the latest approved
+BOM when none is flagged yet, the same rule costing already uses; and `npm run reconcile:bom-defaults`
+flags a standard for products approved before this, so the one already stuck clears without
+re-approving (dry-run by default, `--commit` to apply, idempotent).
+
+Proven on a scratch database: 13 checks — HSN resolves from the item's `hsnSac`, falls through a
+blank order line, and still reports a genuinely missing code; an approved-but-not-default BOM reads
+as buildable; the first approved BOM auto-becomes the standard; a product that already had a
+standard is untouched; and reconcile flags the newest approved BOM, writing nothing on a dry run and
+nothing on a second run. 385 unit tests green.

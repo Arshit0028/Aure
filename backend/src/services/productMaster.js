@@ -281,7 +281,12 @@ export async function canRaiseWorkOrder(itemId) {
     };
   }
 
-  const bom = await activeBomFor(itemId);
+  /* Prefer the flagged standard BOM. If none is flagged yet — a product whose single BOM was
+     approved but never explicitly activated as the default — the latest approved BOM still makes
+     it buildable, the same rule bomEngineering uses to resolve a BOM to cost or explode. Without
+     this, an approved BOM shown on the product's BOM tab reads here as "no approved BOM". */
+  const bom = (await activeBomFor(itemId))
+    || await Bom.findOne({ item: itemId, status: "APPROVED" }).sort({ version: -1 }).lean();
   if (!bom) {
     return {
       ok: false,

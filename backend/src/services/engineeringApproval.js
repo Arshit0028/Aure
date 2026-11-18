@@ -129,8 +129,17 @@ export async function resendPendingBom({ workOrderId, actor }) {
 
 /** Attaches an approved BOM to every work order waiting for it. Never throws: one bad work order must not undo an approval. */
 export async function afterBomApproved(bomId, actor) {
-  const bom = await M('Bom').findById(bomId).select('number code version status forWorkOrders').lean();
+  const bom = await M('Bom').findById(bomId).select('number code version status item effectiveFrom forWorkOrders').lean();
   if (!bom || bom.status !== 'APPROVED') return [];
+
+  /* The first approved BOM for a product becomes its standard automatically, so a product with a
+     single approved BOM is immediately buildable and shows as its active BOM. A product can hold
+     several approved BOMs (one live now, a newer one effective next week); when one is already the
+     default we leave the switch to the deliberate activate step and change nothing here. */
+  const hasDefault = await M('Bom').exists({ item: bom.item, status: 'APPROVED', isDefault: true, _id: { $ne: bom._id } });
+  if (!hasDefault) {
+    await M('Bom').updateOne({ _id: bom._id }, { $set: { isDefault: true, effectiveFrom: bom.effectiveFrom || new Date(), activatedBy: actor?._id, activatedAt: new Date() } });
+  }
   const ow = await import('./orderWorkflow.js');
   const wos = await M('WorkOrder').find({ $or: [{ pendingBom: bom._id }, { _id: { $in: bom.forWorkOrders || [] } }] }).select('_id number bom').lean();
   const attached = [];
