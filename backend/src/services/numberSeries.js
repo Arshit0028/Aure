@@ -1,4 +1,5 @@
 import dayjs from "dayjs";
+import mongoose from "mongoose";
 import { NumberSeries } from "../models/index.js";
 
 const DEFAULTS = {
@@ -129,9 +130,46 @@ export async function nextNumber(documentType, { date = new Date() } = {}) {
  * `documentType` is the mongoose model name (WorkOrder, Shipment, SalesInvoice). The existence
  * check runs unscoped so a number is never reused across plants.
  */
+
+/**
+ * A short-lived claim on a candidate number, so two requests cannot both be told the same one.
+ *
+ * Asking "is this number free?" and then handing it out is not atomic: two people creating a work
+ * order for the same sales order at the same moment — or one person double-clicking — both saw the
+ * number as free and both got it. The database's unique index still refused the second insert, so
+ * no duplicate was ever stored, but the second person got a duplicate-key error instead of a
+ * number. Claiming the number in its own collection, which has a unique index, makes the hand-out
+ * itself atomic: exactly one caller wins each number and the others move to the next suffix.
+ *
+ * Claims expire, so a number reserved for a document that was never saved (a rolled-back
+ * transaction, a cancelled form) returns to use rather than leaving a hole for ever.
+ */
+function reservations() {
+  const m = mongoose.models.NumberReservation;
+  if (m) return m;
+  const schema = new mongoose.Schema({
+    documentType: { type: String, required: true },
+    number: { type: String, required: true },
+    /* Long enough that the real document is saved well before the claim lapses. */
+    createdAt: { type: Date, default: Date.now, expires: 60 * 60 * 24 },
+  }, { versionKey: false });
+  schema.index({ documentType: 1, number: 1 }, { unique: true });
+  return mongoose.model('NumberReservation', schema);
+}
+
+/** True when this caller — and only this caller — has taken the number. */
+async function claim(documentType, number) {
+  const R = reservations();
+  /* The claim only means anything once its unique index exists; init() resolves when it does and
+     is cached by mongoose, so this costs nothing after the first call. */
+  await R.init().catch(() => {});
+  try { await R.create({ documentType, number }); return true; }
+  catch (err) { if (err?.code === 11000) return false; throw err; }
+}
+
 export async function numberFromSalesOrder(documentType, salesOrderNumber, { date = new Date() } = {}) {
   let Model;
-  try { Model = (await import("mongoose")).default.model(documentType); } catch { Model = null; }
+  try { Model = mongoose.model(documentType); } catch { Model = null; }
 
   /* The ordinary running number, but never one already taken by a shared-with-the-order number.
      Because the shared numbers do not advance the running counter, the counter can sit behind
@@ -156,7 +194,8 @@ export async function numberFromSalesOrder(documentType, salesOrderNumber, { dat
     const candidate = n === 1 ? `${prefix}/${base}` : `${prefix}/${base}-${n}`;
     // eslint-disable-next-line no-await-in-loop
     const taken = await Model.exists({ number: candidate }).setOptions({ skipPlantScope: true }).catch(() => null);
-    if (!taken) return candidate;
+    // eslint-disable-next-line no-await-in-loop
+    if (!taken && await claim(documentType, candidate)) return candidate;
   }
   /* Improbable — 500 documents for one order — but never block on it. */
   return nextFree();

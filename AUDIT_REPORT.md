@@ -7546,3 +7546,49 @@ this is the second time it was fixed: seven checks over the helper and the HSN v
 master's `hsnSac` is used, a blank order line falls through to it, the order line wins when it has
 one, a value typed on the invoice wins over both, older spellings still work, and a genuinely
 missing or whitespace-only code is still reported as missing. 392 unit tests green.
+
+### §89 — Integrity audit before the enterprise sale: one real bug, four guards that were never applied
+
+Run against a database carrying a full order-to-cash lifecycle, looking specifically for the two
+things an enterprise buyer tests first: can the same thing be stored twice, and do the numbers
+reconcile.
+
+**A real concurrency bug, in the §82 numbering.** Handing out a shared sales-order number was
+"ask whether it is free, then return it" — which is not atomic. Fifty callers asking for a work
+order number on the same sales order at the same moment were **all given the same number**. The
+unique index still refused every insert but the first, so no duplicate was ever stored; what the
+other callers got was a duplicate-key error instead of a number. In a plant that is two planners
+on one order, or one person double-clicking. The number is now claimed in its own uniquely-indexed
+collection before it is handed out, so exactly one caller wins each number and the rest take the
+next suffix. Claims expire after a day, so a number reserved for a document that was never saved
+returns to use rather than leaving a permanent hole. Re-tested: 50 of 50 and 120 of 120 parallel
+callers now get distinct numbers, the plain number is still issued exactly once, and separate
+orders do not interfere. A regression test ships with it; it needs a real database, so it runs
+where one is configured and skips cleanly where there is none.
+
+**Four duplicate guards that were designed but never switched on.** `checkIntegrity` has proposed
+five unique indexes since it was written — its own comment refers to "the migration that will add
+them" — and that migration did not exist. They were all still missing:
+
+| Guard | What it stops |
+| --- | --- |
+| `JournalEntry {idempotencyKey}` | the same business event posting to the books twice |
+| `ApprovalRequest {entityType, entityId}` pending | a double submit opening two live approvals |
+| `Bom {item}` default | a product ending up with two standard BOMs |
+| `Warehouse {code}` | two stores sharing a code |
+| `Shipment {workOrder}` | a work order being dispatched twice |
+
+`npm run apply:integrity-guards` adds them, but only where the data already obeys the rule: it
+checks each rule against the real rows first, prints the offending groups for any that do not, and
+adds the rest. Four were applied and then proven by trying to insert a duplicate of each — every
+one was refused and exactly one row survived. The Shipment rule is held back behind
+`--include-shipment` because it only holds if dispatch writes the work order as the shipment is
+created rather than afterwards; that one needs a test dispatch before it is relied on.
+
+**What else was checked.** All 86 models build their indexes; 135 unique indexes are declared on
+live collections and every one is present in the database. 200 parallel number reservations gave
+200 distinct numbers. Twelve parallel inserts of one number left exactly one row. Stock balances
+reconcile against the ledger that explains them. No orphan references across six relationships, and
+no repeated document numbers across eight collections. The repository's own checkers —
+order totals, masters, store, plant isolation, work-order requirements, finished goods — run clean.
+393 tests: 392 pass, 1 skipped where no database is configured.
