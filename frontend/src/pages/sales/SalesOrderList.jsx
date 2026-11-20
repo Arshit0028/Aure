@@ -94,24 +94,24 @@ export default function SalesOrderList() {
                     && !['COMPLETED', 'DISPATCHED', 'CANCELLED'].includes(o.status);
                   return (
                     <tr key={o._id} className="s-table__link" onClick={() => navigate(`/sales/orders/${o._id}`)}>
-                      <td>
+                      <td data-label="Number">
                         <Link className="mono" to={`/sales/orders/${o._id}`}>{o.number}</Link>
                         {o.customerPoNumber && <div className="mono s-muted">PO {o.customerPoNumber}</div>}
                       </td>
-                      <td>{o.customer?.name || '—'}</td>
-                      <td>
+                      <td data-label="Customer">{o.customer?.name || '—'}</td>
+                      <td data-label="State">
                         <StatusChip status={o.status} size="sm" />
                         {o.pendingDocuments && <div><span className="s-chip s-chip--warn s-chip--sm" title="No customer PO or LOI on file yet — attach it on the order">pending documents</span></div>}
                       </td>
-                      <td>
+                      <td data-label="Handoff">
                         {o.handoffStatus === 'FAILED'
                           ? <span className="s-chip s-chip--bad s-chip--sm">failed</span>
                           : <StatusChip status={o.handoffStatus} size="sm" />}
                       </td>
-                      <td><StatusChip status={o.dispatchStatus} size="sm" /></td>
-                      <td><StatusChip status={o.invoiceStatus} size="sm" /></td>
-                      <td className="right num">{money(o.grandTotal, o.currency)}</td>
-                      <td className={late ? 's-late' : ''}>
+                      <td data-label="Dispatch"><StatusChip status={o.dispatchStatus} size="sm" /></td>
+                      <td data-label="Invoicing"><StatusChip status={o.invoiceStatus} size="sm" /></td>
+                      <td className="right num" data-label="Value">{money(o.grandTotal, o.currency)}</td>
+                      <td className={late ? 's-late' : ''} data-label="Delivery">
                         {o.deliveryDate ? day(o.deliveryDate) : '—'}
                         {late && <span className="s-chip s-chip--bad s-chip--sm">overdue</span>}
                       </td>

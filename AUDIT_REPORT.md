@@ -7625,3 +7625,26 @@ everything, and the server refuses whatever the signed-in role may not do — an
 JavaScript is still in the bundle even though nothing links to it, so the APK is not meaningfully
 smaller than the full app. The APK itself is built on a machine with the Android SDK; it cannot be
 produced in this sandbox, where `dl.google.com` is blocked.
+
+### §91 — Sales tables on a phone: nothing cut off
+
+The sales-order list carries eight columns — number, customer, state, handoff, dispatch,
+invoicing, value, delivery. On a 412-pixel phone that cannot fit, and the container it sits in had
+no horizontal overflow, so the last cells were simply clipped: the value and the "pending
+documents" chip ran off the right edge with no way to scroll to them. Found while checking the
+Android build, and it affected the web app on a narrow window just the same.
+
+The module already had the pattern for this — `.o2c-table` and `.dsk-table` stack into one card per
+row below a breakpoint, labelling each cell from its `data-label`. `.s-table`, which twenty-one
+Sales and costing screens use, had no mobile treatment at all. It now follows the same pattern: a
+row becomes a card, each cell is labelled, and an empty cell is dropped rather than leaving a
+heading with nothing under it. The sales-order list's eight cells carry their labels.
+
+For every other `.s-table` that is not labelled yet — and they are better done one screen at a time
+than all at once — the card body now scrolls sideways instead of clipping, so content is always
+reachable even before a screen gets its labels.
+
+Measured at 412×915 and at 1440×900 against the real backend: no cell crosses the right edge at
+either size, the stacked card shows the full "Pending Documents" chip and the value that used to be
+cut, and the desktop table is unchanged at eight columns. The full web build and 393 backend tests
+are unaffected.
