@@ -3,3 +3,9 @@ node_modules
 dist
 coverage
 *.log
+
+
+# Android release signing — never commit a keystore or its passwords
+frontend/android/keystore.properties
+*.keystore
+*.jks

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">NEMR Sales</string>
+    <string name="title_activity_main">NEMR Sales</string>
+    <string name="package_name">com.nemr.erp.sales</string>
+    <string name="custom_url_scheme">com.nemr.erp.sales</string>
+</resources>

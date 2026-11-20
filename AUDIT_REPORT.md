@@ -7592,3 +7592,36 @@ reconcile against the ledger that explains them. No orphan references across six
 no repeated document numbers across eight collections. The repository's own checkers —
 order totals, masters, store, plant isolation, work-order requirements, finished goods — run clean.
 393 tests: 392 pass, 1 skipped where no database is configured.
+
+### §90 — The Sales module as an Android app
+
+The Sales module now builds as an installable Android app, from the same screens the web app uses.
+There is no second codebase: `VITE_APP_SCOPE=sales` makes the build ship one module — the module
+list is filtered to Sales, so the navigation and the module switcher offer nothing else, and
+signing in lands on Sales orders rather than the all-module dashboard. The default build is
+unchanged and still ships the whole ERP.
+
+Capacitor wraps that bundle as a native project (`frontend/android`, app id `com.nemr.erp.sales`).
+Two things had to be right or the app would not have signed in at all:
+
+- **The API address is baked in at build time.** Inside an APK the web files are local, so the
+  app's usual relative `/api` would point at the phone. `frontend/.env.sales` sets it absolute.
+- **The WebView's origin had to not be `localhost`.** Capacitor serves the bundled files from
+  `https://localhost` by default, and this server deliberately refuses to start in production when
+  `CLIENT_ORIGIN` contains `localhost` — a check worth keeping. The app is given the hostname
+  `sales.nemr.app` instead, which is added to `CLIENT_ORIGIN` without weakening anything.
+
+Release signing reads `frontend/android/keystore.properties`, which is gitignored along with any
+keystore: the key belongs to whoever publishes the app and must outlive this repository, because
+Play will not accept an update signed with a different one. Without that file the project still
+builds a debug APK, so a demo needs no secrets.
+
+Checked at phone size (412×915) against the real backend, signed in as a Sales user: the app opens
+on Sales orders, the navigation offers no other module, the screen renders real orders and the
+console is clean. The full ERP build and 393 backend tests are unaffected.
+
+Two limits stated plainly: a scoped build is not a security boundary — permissions still decide
+everything, and the server refuses whatever the signed-in role may not do — and the other modules'
+JavaScript is still in the bundle even though nothing links to it, so the APK is not meaningfully
+smaller than the full app. The APK itself is built on a machine with the Android SDK; it cannot be
+produced in this sandbox, where `dl.google.com` is blocked.

@@ -1,0 +1,12 @@
+{
+  "appId": "com.nemr.erp.sales",
+  "appName": "NEMR Sales",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  },
+  "server": {
+    "androidScheme": "https",
+    "hostname": "sales.nemr.app"
+  }
+}
