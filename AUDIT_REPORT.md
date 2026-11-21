@@ -7688,3 +7688,45 @@ Measured against the real backend at 412×915: every list screen that has rows n
 (0 of 14 wider than the viewport, down from 6), and the twenty-screen sweep still finds nothing
 clipped. Checked at 1440×900 that the desktop tables are unchanged. The full web build, the
 Sales-only Android bundle and 393 backend tests all pass.
+
+### §93 — The Sales app, built and ready to publish
+
+R90 set up the Capacitor project but could not build it: the Android SDK is only distributed from
+`dl.google.com`, which this environment blocked. That host is now allowed, so the whole pipeline
+has been run rather than only written down.
+
+**Built and verified** — SDK 36 command-line tools, AGP 8.7.2, Gradle 8.11.1:
+
+| Artefact | Size | State |
+|---|---|---|
+| `app-debug.apk` | 6.2 MB | built, installable |
+| `app-release.apk` | 5.1 MB | built and signed, then deleted |
+| `app-release.aab` | 4.9 MB | built and signed, then deleted |
+
+The two release artefacts were signed with a keystore generated inside the container to prove the
+signing path works end to end (`apksigner verify` confirms the signature), then both the artefacts
+and the key were deleted. Shipping them would tie a Play listing to a key nobody holds, and Play
+accepts no later update signed with anything else.
+
+Three things had to change before any of this could be published:
+
+- **Target API 35 would be rejected.** Since 31 August 2026 Play requires new uploads to target
+  Android 16 (API 36). `variables.gradle` now compiles and targets 36; the debug APK reports
+  `targetSdkVersion:'36'` and builds clean on AGP 8.7.2.
+- **The app carried the stock Capacitor logo** on the home screen, the splash and every density.
+  `tools/make-store-assets.py` now generates the whole set from `frontend/public/nemr.jpg` — legacy
+  and round launcher icons at five densities, adaptive foregrounds on a 108dp canvas with the mark
+  inside the 66dp safe circle, eleven splash images, the 512×512 listing icon and the 1024×500
+  feature graphic. Three 1080×2400 phone screenshots were taken from the running app at a 360×800
+  viewport, so they show the real stacked phone layout from §92 rather than a shrunken desktop.
+- **The production API does not allow the app's origin.** A Capacitor app serves its files from
+  `https://sales.nemr.app`; the live backend answers an OPTIONS preflight from that origin with 200
+  and no `Access-Control-Allow-Origin` header at all, while the same preflight from
+  `https://aure-xi.vercel.app` returns 204 with the full set. The app will install, open and then
+  fail at sign-in until `sales.nemr.app` is added to `CLIENT_ORIGIN` on Render. No rebuild needed.
+
+`ANDROID-SALES-APP.md` is now the complete build-and-publish document, including the Play Console
+gate that decides the schedule: a *personal* developer account opened after 13 November 2023 cannot
+reach production until 12 testers have stayed opted into a closed test for 14 continuous days,
+while an *organisation* account has no such gate but needs a D-U-N-S number. For a company product
+the organisation account is the right one, and the D-U-N-S number is the long pole.
