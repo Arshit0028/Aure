@@ -7648,3 +7648,43 @@ Measured at 412×915 and at 1440×900 against the real backend: no cell crosses 
 either size, the stacked card shows the full "Pending Documents" chip and the value that used to be
 cut, and the desktop table is unchanged at eight columns. The full web build and 393 backend tests
 are unaffected.
+
+### §92 — Every list screen on a phone, not just Sales
+
+§91 fixed the Sales tables one at a time. Checking the rest of the product at 412 pixels showed the
+same problem everywhere else, just without the clipping: nothing was unreachable, but a row was far
+wider than the screen and had to be dragged sideways to read. Product Master was 1110px, Users and
+Shipments 717 and 716, Inspections 627, Production entries 800, Stock movements 613.
+
+The fix was one place, not twenty. Every resource list — users, shipments, inspections, items,
+purchase orders, bills of material, movements, NCRs, machines, the chart of accounts, the audit log
+and the rest — is drawn by a single component, `components/DataTable.jsx`, from a column
+definition that already carries each column's heading. The component now hands every cell its
+heading as a `data-label` and marks the table `.grid-table--stack`, and one rule in `index.css`
+stacks such a table into one labelled card per row below 720px — the same pattern the hand-written
+screens already used in their own sheets. A table whose headings are not plain text (an icon, a
+checkbox) is left alone and scrolls, which reads better than a stack of unlabelled values.
+
+Three things turned up on the way:
+
+- **`status()` declared no heading.** The shared column helper that draws a status pill had no
+  `header`, so eighteen screens had a blank column on the desktop and an unlabelled pill in the
+  stacked card — and two screens, Production entries and Stock movements, had two unlabelled
+  columns and so were not stacked at all. It now defaults to "Status"; a resource that wants its
+  own wording still overrides it. Both screens stack, and the desktop gains a heading where there
+  was a gap.
+- **Eleven hand-written tables had `data-label` on every cell and no rule to use it** — the labels
+  were dead. Eight were complete and now opt into the shared rule: order costing, PO amendments,
+  service completions, profitability (three tables), the work-order queue and the chart button.
+  Three are left scrolling on purpose: a supplier comparison matrix loses its meaning stacked, and
+  two small previews have no labels to stack by.
+- **Product Master's desktop layout was separately wrong.** Table headings do not wrap, so "Sales
+  can quote", "Production builds" and "Documents" each reserved about 150px for a single 16px mark,
+  and the product name — what the row is about — was squeezed to about 90px and wrapped over five
+  lines. Letting those three headings wrap hands the width back; names now read on one or two lines
+  and every column still fits without scrolling.
+
+Measured against the real backend at 412×915: every list screen that has rows now fits the screen
+(0 of 14 wider than the viewport, down from 6), and the twenty-screen sweep still finds nothing
+clipped. Checked at 1440×900 that the desktop tables are unchanged. The full web build, the
+Sales-only Android bundle and 393 backend tests all pass.

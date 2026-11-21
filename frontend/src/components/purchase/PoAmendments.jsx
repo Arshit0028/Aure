@@ -217,7 +217,7 @@ function AmendDialog({ poId, hist, onClose, onDone }) {
       <div className="pa-form">
         <div className="ac-note"><ShieldCheck size={15} aria-hidden="true" /><span>You are amending under management authority. The original order is kept; Finance sees every change. A quantity cannot go below what is received, in process, closed or billed. A new price applies only to what is still to come — received goods and posted bills keep the price they were booked at.</span></div>
         <div className="table-wrap pa-lines">
-          <table className="grid-table">
+          <table className="grid-table grid-table--stack">
             <thead><tr><th>Item</th><th className="right">Received · in process · billed</th><th className="right">Quantity</th><th className="right">Rate</th><th className="right">Disc %</th><th className="right">GST %</th></tr></thead>
             <tbody>
               {lines.map((l) => {

@@ -64,7 +64,7 @@ export default function StandardChartButton({ onDone, canApply }) {
                 )}
               </div>
             )}
-            <div className="table-wrap" style={{ maxHeight: 340, overflow: "auto" }}><table className="grid-table compact">
+            <div className="table-wrap" style={{ maxHeight: 340, overflow: "auto" }}><table className="grid-table compact grid-table--stack">
               <thead><tr><th>Code</th><th>Account</th><th>Type</th><th>Status</th></tr></thead>
               <tbody>{plan.accounts.map((a) => (
                 <tr key={a.code}>

@@ -2073,11 +2073,79 @@
    instead of pushing the whole page sideways; tap targets stay 40px+. */
 @media (max-width: 720px) {
   .panel { min-width: 0; }
-  .panel-body, .panel > .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .panel-body, .card__body, .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .panel-head { flex-wrap: wrap; gap: 8px; }
   .btn { min-height: 40px; }
   .btn--sm, .btn-sm { min-height: 34px; }
   .input, .select, .textarea { font-size: 16px; } /* no iOS zoom-on-focus */
+}
+
+/* ---------------------------------------------------------------------------
+ * Every list screen on a phone
+ *
+ * The rule above keeps a wide table reachable, but reaching it means dragging
+ * sideways for each row — a ten-column Product Master row is 1110px wide on a
+ * 412px screen. So the shared list table (components/DataTable.jsx, which draws
+ * the users, shipments, inspections, items, purchase-order, BOM, movement, NCR
+ * and every other resource list) stacks each row into one labelled card. The
+ * component adds .grid-table--stack only when it has a plain-text header for
+ * each column, so a stacked row is never a column of bare values.
+ *
+ * This is the same pattern the hand-written screens use in their own sheets
+ * (.s-table, .o2c-table, .dsk-table …); it is written once here because these
+ * lists all come from one component.
+ * ------------------------------------------------------------------------- */
+@media (max-width: 720px) {
+  .grid-table--stack thead { display: none; }
+  .grid-table--stack,
+  .grid-table--stack tbody,
+  .grid-table--stack tr,
+  .grid-table--stack td { display: block; width: 100%; }
+
+  .grid-table--stack tr {
+    border-top: 1px solid var(--line);
+    padding: 10px 14px;
+  }
+  .grid-table--stack tbody tr:first-child { border-top: 0; }
+  .grid-table--stack tbody tr:hover { background: none; } /* no hover on touch */
+
+  .grid-table--stack tbody td {
+    padding: 3px 0;
+    border: 0;
+    text-align: left !important;
+  }
+  .grid-table--stack tbody td:empty { display: none; }
+
+  .grid-table--stack tbody td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-family: var(--font-display);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--text-2);
+  }
+  /* The first cell is the row's heading once the column head is gone — unless it
+     is one of the unlabelled ones (a thumbnail, a checkbox), which is not text. */
+  .grid-table--stack tbody td:first-child[data-label] { font-weight: 600; font-size: 14px; }
+
+  /* A cell that was a narrow right-aligned column is now the full width of the
+     card, so a number or a progress bar sized for that column drifts away from
+     the label it belongs to. Bring both back beside it. */
+  .grid-table--stack tbody td[data-label] .cell-num { text-align: left; }
+  .grid-table--stack tbody td[data-label] > * { margin-left: 0; }
+
+  /* An unlabelled last cell is the row's actions; they close the card. */
+  .grid-table--stack tbody td:last-child:not([data-label]) {
+    padding-top: 8px;
+    text-align: right !important;
+  }
+
+  /* Stacked, a row is its own card and no longer needs to scroll sideways.
+     Both axes, because overflow-x: visible beside overflow-y: auto is not a
+     state the spec allows — the browser quietly turns it back into auto. */
+  .table-wrap:has(.grid-table--stack) { overflow: visible; }
 }
 
 /* Item shown as name on top, code below (components/ItemCell.jsx). */

@@ -123,12 +123,12 @@ export function ServiceCompletionPanel({ po, onChanged }) {
               <Field label="Completed on *"><TextInput type="date" max={today()} value={form.completedOn} onChange={(e) => setForm({ ...form, completedOn: e.target.value })} /></Field>
             </div>
             <div className="table-wrap spo-lines">
-              <table className="grid-table">
+              <table className="grid-table grid-table--stack">
                 <thead><tr><th>Service</th><th className="right">Ordered</th><th className="right">Done before</th><th className="right">Pending</th><th className="right">Completed now</th></tr></thead>
                 <tbody>
                   {pendingLines.map((l) => (
                     <tr key={l._id}>
-                      <td>{l.description || l.sku}<div className="muted cr-small">{l.sku}</div></td>
+                      <td data-label="Service">{l.description || l.sku}<div className="muted cr-small">{l.sku}</div></td>
                       <td data-label="Ordered" className="right cell-num">{fmtNum(l.ordered)}</td>
                       <td data-label="Done before" className="right cell-num">{fmtNum(l.accepted)}</td>
                       <td data-label="Pending" className="right cell-num">{fmtNum(l.pending)}</td>

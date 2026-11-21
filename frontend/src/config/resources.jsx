@@ -34,8 +34,13 @@ const date = (key) => ({
   mono: true,
   render: (r) => fmtDate(pick(r, key)),
 });
-const status = (key = "status") => ({
+/* A column of status pills under a blank heading: fine to skim on a desktop,
+   but on a phone the list stacks into labelled cards and an unlabelled pill has
+   nothing to say what it is. A resource that wants its own wording still
+   overrides it — { ...status("type"), header: "Type" }. */
+const status = (key = "status", header = "Status") => ({
   key,
+  header,
   render: (r) => <StatusPill value={pick(r, key)} />,
 });
 const pick = (obj, path) =>

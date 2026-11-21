@@ -27,6 +27,17 @@ export function DataTable({
   const page = meta?.page || 1;
   const pages = meta?.pages || 1;
 
+  /* A phone cannot show eight columns. Where the columns have plain-text headers
+     we hand every cell its own label and the stylesheet stacks the row into a
+     labelled card (.grid-table--stack). A table whose headers are elements — an
+     icon, a checkbox — keeps its columns and scrolls sideways instead, which
+     reads better than a stack of unlabelled values. One unlabelled column is
+     tolerated: it is almost always the row's actions. */
+  const labels = columns.map((c) =>
+    typeof c.header === 'string' || typeof c.header === 'number' ? String(c.header) : ''
+  );
+  const stackable = labels.filter(Boolean).length >= columns.length - 1;
+
   const submitSearch = (e) => {
     e.preventDefault();
     onQueryChange?.({ ...query, q: term || undefined, page: 1 });
@@ -69,7 +80,7 @@ export function DataTable({
 
       {!loading && !error && rows.length > 0 && (
         <div className="table-wrap">
-          <table className="grid-table">
+          <table className={`grid-table${stackable ? ' grid-table--stack' : ''}`}>
             <thead>
               <tr>
                 {columns.map((c) => (
@@ -89,8 +100,12 @@ export function DataTable({
                   animate={{ opacity: 1 }}
                   transition={{ duration: 0.18, delay: Math.min(i * 0.012, 0.2) }}
                 >
-                  {columns.map((c) => (
-                    <td key={c.key} className={`${c.align === 'right' ? 'right' : ''} ${c.mono ? 'cell-num' : ''}`}>
+                  {columns.map((c, ci) => (
+                    <td
+                      key={c.key}
+                      data-label={stackable ? labels[ci] || undefined : undefined}
+                      className={`${c.align === 'right' ? 'right' : ''} ${c.mono ? 'cell-num' : ''}`}
+                    >
                       {c.render ? c.render(row) : pick(row, c.key) ?? <span className="muted">—</span>}
                     </td>
                   ))}
