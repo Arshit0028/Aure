@@ -93,7 +93,9 @@ sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 echo "sdk.dir=$ANDROID_HOME" > /path/to/Aure/frontend/android/local.properties
 ```
 
-(The macOS download is `commandlinetools-mac-16111833_latest.zip`.)
+(The macOS download is `commandlinetools-mac_x86_64-16111833_latest.zip` — Google renamed the
+macOS archive and `commandlinetools-mac-…` now 404s. Despite the name it is the JVM tooling and
+runs on Apple Silicon.)
 
 ---
 
