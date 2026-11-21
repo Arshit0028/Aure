@@ -65,7 +65,18 @@ Change it there if the backend moves, then rebuild.
 
 1. **Android Studio** — <https://developer.android.com/studio>. On first launch let it install the
    Android SDK, SDK Platform 36 and the build tools.
-2. **Java 17 or newer** — Android Studio bundles a JDK, so this is usually already satisfied.
+2. **Java 17 or newer, on your PATH.** Android Studio bundles one, but installing Android Studio
+   does not make it your default `java` — macOS ships Java 8 and keeps it. Check with
+   `java -version`; if it says 1.8, point `JAVA_HOME` at the bundled JDK:
+
+   ```bash
+   export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+   echo 'export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"' >> ~/.zshrc
+   ```
+
+   With no Android Studio: `brew install --cask temurin@21`. Gradle's own error here is
+   misleading — it says "at least JVM runtime version 11", which is what the dependency metadata
+   asks for, but AGP 8.7 itself needs 17.
 3. **Node 20+** — you already have it for the web app.
 
 Without Android Studio, the command-line SDK is enough:
