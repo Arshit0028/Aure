@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shows behind the system bars once the WebView is inset for edge to edge.
+         Matches the web app's canvas colour so the strip is not a visible seam.
+         The web app follows prefers-color-scheme by default, so day and night
+         here track it. -->
+    <color name="appCanvas">#F5F6FC</color>
+</resources>
