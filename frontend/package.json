@@ -13,6 +13,7 @@
     "build:sales": "vite build --mode sales",
     "android:sync": "npm run build:sales && cap sync android",
     "android:open": "cap open android",
+    "android:debug": "npm run android:sync && cd android && ./gradlew assembleDebug",
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleRelease",
     "android:bundle": "npm run android:sync && cd android && ./gradlew bundleRelease"
   },

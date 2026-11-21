@@ -90,7 +90,9 @@ echo "sdk.dir=$ANDROID_HOME" > /path/to/Aure/frontend/android/local.properties
 
 ```bash
 cd frontend
-npm install                 # first time only, picks up Capacitor
+npm install                 # not just the first time — re-run it after every git pull,
+                            # or `cap: command not found` when the CLI is newer than
+                            # your node_modules
 npm run android:sync        # builds the Sales-only web bundle and copies it into the app
 npm run android:open        # opens the project in Android Studio
 ```
@@ -100,14 +102,21 @@ Then in Android Studio: **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
 Or entirely from the terminal:
 
 ```bash
-npm run android:apk         # a release APK  -> frontend/android/app/build/outputs/apk/release/
-npm run android:bundle      # an .aab for Play -> frontend/android/app/build/outputs/bundle/release/
+npm run android:debug       # an installable APK -> android/app/build/outputs/apk/debug/
+npm run android:apk         # a release APK      -> android/app/build/outputs/apk/release/
+npm run android:bundle      # an .aab for Play   -> android/app/build/outputs/bundle/release/
 ```
 
 | Where it goes | What to build |
 |---|---|
-| Play Store | **`.aab`** (`npm run android:bundle`) — Play has not accepted APKs for new apps since 2021 |
-| A phone, by hand or over MDM | **`.apk`** (`npm run android:apk`) |
+| A phone, right now, to try it | **`android:debug`** — needs no keystore and no secrets |
+| Play Store | **`.aab`** (`android:bundle`) — Play has not accepted APKs for new apps since 2021 |
+| A phone over MDM, for real use | **`.apk`** (`android:apk`), signed — see **Signing** below |
+
+> **Release builds need the keystore.** Without `android/keystore.properties` a release build still
+> prints `BUILD SUCCESSFUL`, but what it writes is `app-release-**unsigned**.apk`, which Android
+> refuses to install and Play refuses to accept — the phone just says "App not installed" with no
+> reason. The build now prints a warning saying so. For a quick test use `npm run android:debug`.
 
 Measured in this repository at version 1.0: debug APK 6.2 MB, release APK 5.1 MB, release
 `.aab` 4.9 MB.
