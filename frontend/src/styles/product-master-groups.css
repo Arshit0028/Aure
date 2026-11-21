@@ -22,3 +22,13 @@
 .pm-bulk > span { flex: 1 1 260px; }
 .pm-ready { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: var(--amber-50, #fffbeb); border: 1px solid var(--amber-200, #fde68a); font-size: 13px; cursor: pointer; }
 .pm-ready input { margin-top: 3px; flex: none; }
+
+/* The product name is what the row is about, but auto table layout gave it the
+   narrowest share — squeezed between its neighbours it fell to about 90px and
+   wrapped every name over five lines, while the row still had width to spare.
+   The width was going to three headers that hold a single icon each: "Sales can
+   quote", "Production builds" and "Documents" are wide words, and table headers
+   do not wrap by default, so each reserved about 150px for a 16px mark. Letting
+   those three wrap hands the space back to the names. */
+.pm-table thead th.center { white-space: normal; }
+.pm-table thead th:nth-child(2) { min-width: 180px; }

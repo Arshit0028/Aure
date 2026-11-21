@@ -165,7 +165,7 @@ export default function WorkflowBoard() {
                   </div>
                 ) : (
                   <div className="table-wrap">
-                    <table className="grid-table woq-table">
+                    <table className="grid-table woq-table grid-table--stack">
                       <thead>
                         <tr>
                           <th>Work order</th>
@@ -243,7 +243,7 @@ export default function WorkflowBoard() {
                     <span className="muted woq-small">due {fmtDate(order.deliveryDate || order.promisedDate)}</span>
                   </>}>
                   <div className="table-wrap">
-                    <table className="grid-table">
+                    <table className="grid-table grid-table--stack">
                       <thead><tr><th>Item</th><th className="right">Ordered</th><th className="right">Still to open</th><th>Work orders</th><th className="right">Action</th></tr></thead>
                       <tbody>
                         {order.open.map((line) => {

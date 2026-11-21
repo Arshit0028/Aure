@@ -27,7 +27,7 @@ export function CostBuckets({ row }) {
   return (
     <div className="oc-wrap">
       <div className="table-wrap">
-        <table className="grid-table compact oc-buckets">
+        <table className="grid-table compact oc-buckets grid-table--stack">
           <caption className="oc-cap">Cost by bucket — before GST</caption>
           <thead><tr><th>Bucket</th><th className="right">Estimated</th><th className="right">Actual</th><th className="right">Variance</th></tr></thead>
           <tbody>
@@ -114,7 +114,7 @@ export function CostDocuments({ soId }) {
       <section>
         <h5>Purchase orders for this order</h5>
         {!L.purchaseOrders.length ? <p className="muted cr-small">None raised for this order.</p> : (
-          <div className="table-wrap"><table className="grid-table compact">
+          <div className="table-wrap"><table className="grid-table compact grid-table--stack">
             <thead><tr><th>PO</th><th>Supplier</th><th className="right">Ordered</th><th className="right">Counted in cost</th><th>How</th></tr></thead>
             <tbody>{L.purchaseOrders.map((p) => (
               <tr key={p._id}>

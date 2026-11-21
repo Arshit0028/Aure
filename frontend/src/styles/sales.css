@@ -744,3 +744,40 @@
    sideways instead of cutting off the last columns. */
 .s-quote__grid .card__body--flush { overflow-x: auto; }
 .s-quote__grid .s-table td:nth-child(2) { min-width: 180px; }
+
+/* ---------------------------------------------------------------------------
+ * Tables on a phone
+ *
+ * The Sales screens are now also an Android app, where the widest useful column
+ * count is about three. A sales-order row carries eight, so on a phone the row
+ * ran past the edge and its last cells — the value and the status chips — were
+ * simply cut off, with nothing to scroll.
+ *
+ * Two things, in order of preference. A table whose cells carry data-label
+ * stacks into one card per row, each cell labelled, which reads properly on a
+ * narrow screen. Any table that does not (there are many, and they are better
+ * labelled one at a time than all at once) at least scrolls sideways instead of
+ * clipping, so nothing is ever hidden with no way to reach it.
+ * ------------------------------------------------------------------------- */
+.card__body--flush { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+@media (max-width: 760px) {
+  .s-table thead { display: none; }
+  .s-table, .s-table tbody, .s-table tr, .s-table td { display: block; width: 100%; }
+  .s-table tr { border-top: 1px solid var(--line, #E2E8F0); padding: 10px 12px; }
+  .s-table tbody tr:first-child { border-top: 0; }
+  .s-table td { padding: 3px 0; border: 0; text-align: left !important; }
+  .s-table td:empty { display: none; }
+  .s-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 11px;
+    color: var(--text-2, #64748B);
+    text-transform: uppercase;
+    letter-spacing: .04em;
+  }
+  /* The number is the row's heading once the columns are gone. */
+  .s-table td[data-label="Number"] .mono { font-size: 15px; font-weight: 600; }
+  /* Stacked, a row is its own card, so it no longer needs to scroll sideways. */
+  .card__body--flush { overflow-x: visible; }
+}

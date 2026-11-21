@@ -100,7 +100,7 @@ export default function Profitability() {
                     <CostBuckets row={r} />
                     <h4 className="cr-small" style={{ margin: "4px 0" }}>Invoices on this order</h4>
                     {r.invoices.length ? (
-                      <div className="table-wrap"><table className="grid-table compact">
+                      <div className="table-wrap"><table className="grid-table compact grid-table--stack">
                         <thead><tr><th>Invoice</th><th>Date</th><th>Shipment</th><th className="right">Before GST</th><th className="right">Total</th><th className="right">Received</th><th className="right">Balance</th></tr></thead>
                         <tbody>{r.invoices.map((i) => (
                           <tr key={i._id}>
@@ -117,7 +117,7 @@ export default function Profitability() {
                     ) : <p className="muted cr-small">Not invoiced yet — revenue is the order value.</p>}
                     <h4 className="cr-small" style={{ margin: "10px 0 4px" }}>Work orders for this order</h4>
                     {r.workOrders.length ? (
-                      <div className="table-wrap"><table className="grid-table compact">
+                      <div className="table-wrap"><table className="grid-table compact grid-table--stack">
                         <thead><tr><th>Work order</th><th>Product</th><th className="right">Line value</th><th className="right">Planned cost</th><th className="right">Actual cost</th><th className="right">Material issued</th></tr></thead>
                         <tbody>{r.workOrders.map((w) => (
                           <tr key={w._id}>
@@ -142,7 +142,7 @@ export default function Profitability() {
       {stock.length > 0 && (
         <Panel title="Work orders made for stock" padded={false}>
           <p className="muted cr-small" style={{ margin: "8px 14px" }}>No sales order — cost only, not counted in any order&apos;s profit.</p>
-          <div className="table-wrap"><table className="grid-table compact">
+          <div className="table-wrap"><table className="grid-table compact grid-table--stack">
             <thead><tr><th>Work order</th><th>Product</th><th className="right">Planned cost</th><th className="right">Actual cost</th></tr></thead>
             <tbody>{stock.map((w) => (
               <tr key={w._id}>

@@ -75,6 +75,7 @@ const VIEWS = [
 import ProductForm from "./ProductForm.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import "../../styles/product-master-groups.css";
+import "../../styles/product-master-stack.css";
 
 /* The filters of the NEMR product list, in its order. */
 const ATTRS = [
@@ -521,7 +522,7 @@ export default function ProductMaster() {
 
         {filtered.length > 0 && (
           <div className="table-wrap">
-            <table className="grid-table">
+            <table className="grid-table grid-table--stack pm-table">
               <thead>
                 <tr>
                   <th />
@@ -549,15 +550,15 @@ export default function ProductMaster() {
                         </span>
                       )}
                     </td>
-                    <td>
+                    <td data-label="Product">
                       <ItemCell name={p.name} sku={p.sku} />
                     </td>
-                    <td className="muted">
+                    <td data-label="Group · product" className="muted">
                       <div>{p.group?.label || p.category || "—"}</div>
                       {p.subCategory && <div className="mono-xs">{p.subCategory}</div>}
                     </td>
-                    {showSpecs && <td className="muted pm-specs">{Object.values(p.specs || {}).join(" · ") || "—"}</td>}
-                    <td className="center">
+                    {showSpecs && <td data-label="Specification" className="muted pm-specs">{Object.values(p.specs || {}).join(" · ") || "—"}</td>}
+                    <td data-label="Sales can quote" className="center">
                       <FlagCell
                         on={p.isSaleable}
                         busy={saving === `${p._id}:isSaleable`}
@@ -565,7 +566,7 @@ export default function ProductMaster() {
                         onClick={(e) => { e.stopPropagation(); toggle(p, "isSaleable"); }}
                       />
                     </td>
-                    <td className="center">
+                    <td data-label="Production builds" className="center">
                       <FlagCell
                         on={p.isManufactured}
                         busy={saving === `${p._id}:isManufactured`}
@@ -573,18 +574,18 @@ export default function ProductMaster() {
                         onClick={(e) => { e.stopPropagation(); toggle(p, "isManufactured"); }}
                       />
                     </td>
-                    <td className="right cell-num">
+                    <td data-label="Selling price" className="right cell-num">
                       {p.sellingPrice ? fmtMoney(p.sellingPrice) : <span className="muted">not set</span>}
                     </td>
-                    <td className="right cell-num">
+                    <td data-label="Sold at" className="right cell-num">
                       {p.sold ? (
                         <span title={`${p.sold.deals} order line(s), ${p.sold.qty} units · range ${fmtMoney(p.sold.min)} – ${fmtMoney(p.sold.max)}`}>
                           {fmtMoney(p.sold.avg)}<div className="muted mono-xs">last {fmtMoney(p.sold.last)}</div>
                         </span>
                       ) : <span className="muted">—</span>}
                     </td>
-                    <td><StatusPill value={p.productStatus || "DRAFT"} /></td>
-                    <td className="center">
+                    <td data-label="Status"><StatusPill value={p.productStatus || "DRAFT"} /></td>
+                    <td data-label="Documents" className="center">
                       <span className="doc-dots">
                         <Dot on={(p.images || []).length} title="Product images" icon={Boxes} />
                         <Dot on={(p.datasheets || []).length} title="Technical datasheet" icon={FileText} />

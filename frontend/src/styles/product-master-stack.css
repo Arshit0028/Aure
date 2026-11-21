@@ -1,0 +1,37 @@
+/* ---------------------------------------------------------------------------
+ * Product Master on a phone
+ *
+ * The list carries eleven columns — the widest table in the product — so on a
+ * 412px screen a row was 1110px and had to be dragged sideways three times to
+ * read. The table opts into the shared stacking rule in index.css
+ * (.grid-table--stack): one card per product, each cell labelled.
+ *
+ * Two of its columns have no header to borrow a label from. The thumbnail is
+ * handled here, as the card's picture; the trailing actions cell is the same
+ * in every stacked list, so index.css places that one.
+ * ------------------------------------------------------------------------- */
+@media (max-width: 720px) {
+  /* The image leads the card, at the size it has in the column. */
+  .pm-table td.product-thumb {
+    width: auto;
+    padding: 2px 0 6px !important;
+  }
+
+  /* Product name is the card's heading; the shared rule skips it because the
+     thumbnail, not the name, is the row's first cell. */
+  .pm-table td[data-label="Product"] .item-cell__name { font-size: 14.5px; }
+
+  /* A flag reads as "label: control", not a label with the control beneath. */
+  .pm-table td[data-label="Sales can quote"],
+  .pm-table td[data-label="Production builds"],
+  .pm-table td[data-label="Documents"] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pm-table td[data-label="Sales can quote"]::before,
+  .pm-table td[data-label="Production builds"]::before,
+  .pm-table td[data-label="Documents"]::before {
+    flex: 1;
+  }
+}

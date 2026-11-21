@@ -1,4 +1,5 @@
 import { lazy, Suspense, Component, useEffect, useState } from "react";
+import { SCOPE_HOME } from "./config/appScope.js";
 import { MotionRoot } from "./components/motion.jsx";
 
 /* Every screen's code is fetched once, quietly, after sign-in (see PreloadScreens), so opening a
@@ -298,6 +299,8 @@ function JoiningGate({ userId, children }) {
 const ERP_READ = ["sales.read", "production.read", "inventory.read", "purchase.read", "accounts.read", "quality.read", "dispatch.read", "maintenance.read", "costing.read"];
 function HomeGate() {
   const { can } = useAuth();
+  /* A single-module build opens on that module, not on the all-module dashboard. */
+  if (SCOPE_HOME) return <Navigate to={SCOPE_HOME} replace />;
   /* Gate security has no ERP module: straight to the gate desk. */
   if (can("gate.read") && !ERP_READ.some((k) => can(k)) && !can("hr.read")) return <Navigate to="/gate" replace />;
   if (can("hr.read") && !ERP_READ.some((k) => can(k))) return <Navigate to="/hr" replace />;

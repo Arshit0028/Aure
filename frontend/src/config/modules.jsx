@@ -1,3 +1,4 @@
+import { inScope } from "./appScope.js";
 import {
   LayoutDashboard,
   CircleUserRound,
@@ -105,7 +106,7 @@ export const CROSS_DESK = ["approvals.approve", "admin.read"];
 const MANAGEMENT = CROSS_DESK;
 const DECIDES = (allowed) => [...allowed].some((p) => p === "admin.read" || p.endsWith(".approve"));
 
-export const MODULES = [
+const ALL_MODULES = [
   {
     id: "overview",
     domains: [],
@@ -1008,6 +1009,13 @@ export const MODULES = [
     ],
   },
 ];
+
+/*
+ * What this build ships. The full ERP keeps every module; a scoped build (the Android
+ * Sales app) keeps only its own, so the bundle, the navigation and the module switcher
+ * all agree rather than hiding modules behind a menu that still ships them.
+ */
+export const MODULES = ALL_MODULES.filter((m) => inScope(m.label));
 
 /* -------------------------------------------------------------------------- *
  * Filtering
