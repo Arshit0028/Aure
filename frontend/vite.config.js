@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -24,7 +24,35 @@ const PUSH_CONFIGURED = existsSync(
   fileURLToPath(new URL("./android/app/google-services.json", import.meta.url)),
 );
 
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  /*
+   * An APK with a relative API address is a broken APK, and it fails silently.
+   *
+   * Inside the app the web files are served from the device, so "/api" resolves
+   * against Capacitor's own local origin and there is no server behind it. The
+   * only symptom is "Could not reach the server" on the sign-in screen, which
+   * looks like a network or a CORS problem and is neither. It happened for real:
+   * .env.sales is matched by `.env.*` in frontend/.gitignore, so the file existed
+   * on the machine it was written on and in nobody else's clone. Every build
+   * elsewhere quietly fell back to "/api" and shipped.
+   *
+   * A build that cannot work is better stopped here than installed on a phone.
+   */
+  if (mode === "sales") {
+    const apiBase = loadEnv(mode, process.cwd(), "VITE_").VITE_API_BASE_URL || "";
+    if (!/^https?:\/\//.test(apiBase)) {
+      throw new Error(
+        "\n\n  The sales build needs an absolute VITE_API_BASE_URL and found " +
+        (apiBase ? `"${apiBase}"` : "nothing") + ".\n" +
+        "  Inside an APK a relative /api points at the phone, not at your server,\n" +
+        "  and the app will only ever say \"Could not reach the server\".\n\n" +
+        "  Set it in frontend/.env.sales, e.g.\n" +
+        "      VITE_API_BASE_URL=https://erp-qhwk.onrender.com/api\n",
+      );
+    }
+  }
+
+  return {
   define: { __PUSH_CONFIGURED__: JSON.stringify(PUSH_CONFIGURED) },
   plugins: [react(), tailwindcss()],
   server: {
@@ -89,4 +117,5 @@ export default defineConfig({
       },
     },
   },
+  };
 });
