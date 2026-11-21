@@ -139,3 +139,38 @@ def main():
 
 
 main()
+
+
+def notification_icon():
+    """Android masks a status-bar icon to its alpha and tints it, so anything
+    with colour arrives as a grey blob. This writes a white silhouette of the
+    mark at the five densities Android looks for."""
+    im = Image.open(SRC).convert("L")           # luminance: the mark is dark on white
+    w, h = im.size
+    mask = Image.new("L", (w, h), 0)
+    src = im.load()
+    dst = mask.load()
+    for y in range(h):
+        for x in range(w):
+            v = src[x, y]
+            dst[x, y] = 0 if v > 238 else 255   # ink becomes opaque, paper transparent
+    box = mask.getbbox()
+    mask = mask.crop(box)
+    side = max(mask.size)
+    square = Image.new("L", (side, side), 0)
+    square.paste(mask, ((side - mask.size[0]) // 2, (side - mask.size[1]) // 2))
+
+    for folder, px in [("mdpi", 24), ("hdpi", 36), ("xhdpi", 48),
+                       ("xxhdpi", 72), ("xxxhdpi", 96)]:
+        d = f"{RES}/drawable-{folder}"
+        os.makedirs(d, exist_ok=True)
+        # Android's own guidance: the glyph fills the middle ~70% of the canvas
+        glyph = square.resize((round(px * 0.72), round(px * 0.72)), Image.LANCZOS)
+        out = Image.new("RGBA", (px, px), (255, 255, 255, 0))
+        white = Image.new("RGBA", glyph.size, (255, 255, 255, 255))
+        out.paste(white, ((px - glyph.size[0]) // 2, (px - glyph.size[1]) // 2), glyph)
+        out.save(f"{d}/ic_stat_nemr.png")
+    print("notification icons written under", RES)
+
+
+notification_icon()

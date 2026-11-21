@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import push from "../lib/pushNotifications.js";
 import { motion } from "framer-motion";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useNavigate } from "react-router-dom";
@@ -80,6 +81,8 @@ function when(date) {
 export default function NotificationBell() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  /* Only the app can buzz a phone; on the web this stays hidden. */
+  const [phoneOn, setPhoneOn] = useState(true);
   const [data, setData] = useState({ rows: [], unread: 0, byModule: {} });
   const [filter, setFilter] = useState("");
   const [loading, setLoading] = useState(false);
@@ -215,6 +218,25 @@ export default function NotificationBell() {
             {live ? "Live" : "Updating every minute"}
             {data.unread > 0 && <span className="bell__unread">{data.unread} unread</span>}
           </div>
+
+          {/* One switch, for this phone. Android's own per-app setting sits on
+              top of it, and someone who turns it off there turns off everything
+              including the urgent ones — which is why this exists separately. */}
+          {push.supported() && (
+            <label className="bell__phone">
+              <input
+                type="checkbox"
+                checked={phoneOn}
+                onChange={async (e) => {
+                  const want = e.target.checked;
+                  setPhoneOn(want);
+                  setPhoneOn(await push.setEnabled(want));
+                }}
+              />
+              <span>Notify this phone</span>
+              <small>Urgent and high priority only</small>
+            </label>
+          )}
 
           {modules.length > 1 && (
             <div className="bell__filters">

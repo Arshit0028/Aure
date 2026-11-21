@@ -7730,3 +7730,65 @@ gate that decides the schedule: a *personal* developer account opened after 13 N
 reach production until 12 testers have stayed opted into a closed test for 14 continuous days,
 while an *organisation* account has no such gate but needs a D-U-N-S number. For a company product
 the organisation account is the right one, and the D-U-N-S number is the long pole.
+
+### §94 — Phone notifications, and the status bar the app was hiding under
+
+Two things from the same report: the app's header sat under the phone's status bar, and Sales
+wanted notifications on the phone rather than only in the bell.
+
+**The header.** Android 15 enforces edge-to-edge for anything targeting API 35 or higher, and at
+API 36 — which Play now requires — the `windowOptOutEdgeToEdgeEnforcement` escape hatch is ignored.
+So the system draws its bars over the app and the app has to inset itself. The plant picker, the
+search, the bell and the theme toggle were all under the status bar and could not be tapped.
+Capacitor has the switch and it is off by default: `android.adjustMarginsForEdgeToEdge`, `"disable"`
+unless set. It is now `"auto"`, which reads the real system-bar and display-cutout insets and
+applies them as margins on Android 15 and later, leaving older versions alone where the bars
+already reserve their own space. CSS would not have done it — `env(safe-area-inset-*)` reads 0 on
+Android WebViews before about v140, so the padding would have been silently nothing on exactly the
+older phones that need it. With the WebView inset, what shows behind the bars is the window
+background, so `AppTheme.NoActionBar` took `@color/appCanvas`, defined day and night to match the
+web app's canvas.
+
+**Push.** The notification system was already most of the way there: `writeNotifications()` in
+`services/notificationStore.js` is the single place a notification is written, it already dedupes,
+assigns priority and pushes live to open browser tabs over the socket, and every row already
+carries a `link` to the record. Push went in as a third transport beside the bell and e-mail, in
+that one loop. URGENT and HIGH ring a phone; NORMAL and LOW stay in the bell. It is deliberately
+not awaited — a slow Google must not be added to the time it takes to confirm an order — and the
+e-mail transport's rules apply: never throw, never roll back the business action, and with no
+credentials log what would have been sent rather than pretend.
+
+No `firebase-admin`. The FCM HTTP v1 API is a signed JWT exchanged for an access token and one
+POST per device; `node:crypto` has done that since Node 18, and the SDK is 50 MB of transitive
+dependencies to avoid thirty lines.
+
+**A crash caught before it shipped.** The plan was a `try`/`catch` around
+`PushNotifications.register()` so a phone with no Firebase config would fail quietly. Reading
+Capacitor's bridge showed that would not work: `Bridge.callPluginMethod` catches a plugin
+exception, logs "Serious error executing plugin" and **rethrows it as a `RuntimeException`** on the
+task thread rather than rejecting the JavaScript promise. `FirebaseMessaging.getInstance()` throws
+exactly that when Firebase was never configured, so the app would have died on sign-in and no
+JavaScript could have caught it. The fix is not to call it: `vite.config.js` sets
+`__PUSH_CONFIGURED__` from whether `android/app/google-services.json` exists — the same file
+`app/build.gradle` keys the Google Services plugin off, so the two cannot disagree — and the
+compiled bundle confirms the whole native path is dead-code eliminated when it is false:
+
+```js
+const yo = !1;                 // __PUSH_CONFIGURED__
+const Kt = () => Fa() && yo;   // canPush(), always false
+async function No({openLink}={}) { return Fa() ? {ok:!1,reason:"no-firebase-config"} : {ok:!1,reason:"web"}; }
+```
+
+There is no call site left to crash. Drop in `google-services.json`, rebuild, and the full path
+compiles in.
+
+16 new unit tests cover the parts worth testing: which priorities ring a phone, that a row with no
+priority stays silent, that every `data` value is a string (FCM rejects a number outright), that
+UNREGISTERED and 404 retire a token while a 429 or a 500 does not, that the fan-out is one call per
+recipient carrying all their rows, and that with no credentials the result says `console` and `0`
+rather than claiming a send. 409 backend tests pass, 1 skipped. The permission doctor reads the
+four new device routes and reports nothing on them.
+
+The APK grows from 6.5 MB to 9.8 MB — `firebase-messaging` and the Play Services base it pulls in
+ship whether or not push is configured. That is the price of one rebuild being all it takes to
+turn the feature on later.

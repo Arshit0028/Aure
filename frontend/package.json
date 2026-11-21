@@ -19,6 +19,7 @@
   "dependencies": {
     "@capacitor/android": "^7.6.10",
     "@capacitor/core": "^7.6.10",
+    "@capacitor/push-notifications": "^7.0.7",
     "@tailwindcss/vite": "^4.3.3",
     "@vercel/speed-insights": "^2.0.0",
     "axios": "^1.7.9",
@@ -37,5 +38,5 @@
     "@vitejs/plugin-react": "^4.3.4",
     "vite": "^6.0.5"
   },
-  "description": "Factory ERP web client \u2014 React 19, React Router, Framer Motion."
+  "description": "Factory ERP web client — React 19, React Router, Framer Motion."
 }

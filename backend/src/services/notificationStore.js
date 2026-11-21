@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { logger } from '../config/logger.js';
 import { emitToUser } from './realtime.js';
+import { pushNotifications } from './push/dispatch.js';
 
 /**
  * The one place in-app notification rows are written.
@@ -73,6 +74,10 @@ export async function writeNotifications(rows = []) {
     written = await Notification.find({ $or: unique.map((r) => ({ recipient: r.recipient, dedupeKey: r.dedupeKey, isRead: false })) }).lean();
     const recipients = [...new Set(written.map((w) => String(w.recipient)))];
     for (const w of written) emitToUser(String(w.recipient), 'notification:new', w);
+    /* Open tabs are already told; phones are not. URGENT and HIGH only, and
+       deliberately not awaited — a slow Google must not be added to the time it
+       takes to confirm an order. Everything inside is caught. */
+    pushNotifications(written).catch((err) => logger.warn({ err }, '[notifications] push fan-out failed'));
     await Promise.all(recipients.map(async (id) => {
       const unread = await Notification.countDocuments({ recipient: id, isRead: false });
       emitToUser(id, 'notification:count', { unread });

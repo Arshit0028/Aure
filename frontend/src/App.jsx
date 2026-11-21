@@ -20,9 +20,11 @@ import {
   Route,
   Navigate,
   useLocation,
+  useNavigate,
   useParams,
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext.jsx";
+import push from "./lib/pushNotifications.js";
 import { ToastProvider, Skeleton } from "./components/ui.jsx";
 /* The shell is now two-level: a module rail plus that module's own sidebar.
    AppShell listed all forty-three links in one scrolling column, which worked as
@@ -370,6 +372,17 @@ function MovedTo({ base, param }) {
   return <Navigate to={`${base}${param ? `/${params[param]}` : ""}${search}`} replace />;
 }
 
+/* Tapping a phone notification should land on the record it is about, not on
+   whatever screen the app happened to be showing. The notification row already
+   carries its own `link`, so the whole job is handing the push layer a way to
+   navigate — from inside the router, which is the only place that exists. */
+function usePushLinks() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    push.start({ openLink: (link) => navigate(link) }).catch(() => {});
+  }, [navigate]);
+}
+
 /* -----------------------------------------------------------------------------
    Routes are NOT keyed by the address: a key here rebuilt the whole shell — rail,
    header, bell, plant picker — on every click, so they blinked and re-fetched.
@@ -379,6 +392,7 @@ function MovedTo({ base, param }) {
    -------------------------------------------------------------------------- */
 function AppRoutes() {
   const location = useLocation();
+  usePushLinks();
 
   return (
     <RouteBoundary pathname={location.pathname}>

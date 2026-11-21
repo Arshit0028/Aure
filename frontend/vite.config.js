@@ -1,8 +1,31 @@
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+/*
+ * Is this build allowed to ask Firebase for a push token?
+ *
+ * It must not ask when there is no google-services.json, and not asking has to
+ * be decided here rather than at runtime. Capacitor's bridge does not turn a
+ * throwing plugin method into a rejected promise — Bridge.callPluginMethod
+ * catches the exception, logs "Serious error executing plugin" and rethrows it
+ * as a RuntimeException on the task thread, which takes the whole app down.
+ * FirebaseMessaging.getInstance() throws exactly that when Firebase was never
+ * configured, so a try/catch in JavaScript around PushNotifications.register()
+ * catches nothing and the app dies on sign-in.
+ *
+ * The file is what the Gradle build keys off too (app/build.gradle applies the
+ * google-services plugin only when it is there), so one check matches the other
+ * and the web build, which has no android directory, is simply false.
+ */
+const PUSH_CONFIGURED = existsSync(
+  fileURLToPath(new URL("./android/app/google-services.json", import.meta.url)),
+);
+
 export default defineConfig({
+  define: { __PUSH_CONFIGURED__: JSON.stringify(PUSH_CONFIGURED) },
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,

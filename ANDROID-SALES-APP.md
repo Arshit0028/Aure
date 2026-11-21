@@ -240,6 +240,80 @@ Backend changes need no new APK. UI changes do, because the UI lives inside the 
 
 ---
 
+## Phone notifications
+
+Urgent and high-priority notifications ring the phone. Everything else stays in the bell, as it
+always did. The app is built to work without any of this: with no `google-services.json` the push
+code is removed from the bundle at build time, and with no credentials on the server the backend
+logs what it would have sent instead of pretending a phone buzzed. So the feature ships inert and
+turns on when you do the five steps below.
+
+### What happens, end to end
+
+1. A sales order is confirmed, a payment goes overdue, a dispatch is blocked.
+2. The backend writes the notification as it always has — `writeNotifications()` in
+   `services/notificationStore.js` is still the one place a notification is written.
+3. If the row is URGENT or HIGH, the same function hands it to Firebase for every phone that
+   person has registered. NORMAL and LOW are not sent; the bell already has them.
+4. The phone shows it. Tapping it opens the record, because the row already carries its `link`.
+5. While the app is open nothing buzzes — the bell is live over the socket, and a notification on
+   top would be the same news twice.
+
+A switch in the bell panel turns it off for that phone. Android's own per-app setting sits on top
+of it; someone who turns it off there turns off everything including the urgent ones, which is why
+the in-app switch exists separately.
+
+### Setting it up
+
+**1. Make a Firebase project** — <https://console.firebase.google.com> → Add project. Call it
+`nemr-erp`. Google Analytics is not needed; turn it off.
+
+**2. Add the Android app to it.** In the project: Add app → Android.
+
+- Package name: **`com.nemr.erp.sales`** — it must match exactly, or every phone fails to register.
+- Download **`google-services.json`** and put it at `frontend/android/app/google-services.json`.
+- Skip the SDK steps Firebase shows next; the project already has them.
+
+That file is gitignored. It is not a secret in the password sense — it ships inside every APK — but
+it is per-project configuration and does not belong in the repository.
+
+**3. Get a service-account key for the server.** Firebase Console → ⚙ Project settings → Service
+accounts → **Generate new private key**. A JSON file downloads. From it, set three variables on
+Render:
+
+| Variable | Which field of the JSON |
+|---|---|
+| `FCM_PROJECT_ID` | `project_id` |
+| `FCM_CLIENT_EMAIL` | `client_email` |
+| `FCM_PRIVATE_KEY` | `private_key` — paste it whole, `\n` escapes and all |
+
+**This one is a real secret.** Anyone holding it can send notifications as you. Never commit it.
+
+**4. Rebuild and reinstall.**
+
+```bash
+cd frontend && npm run android:sync && npm run android:apk
+```
+
+Everyone has to install the new build. Push cannot be added to an APK that is already on a phone,
+and the build without `google-services.json` has no push code in it at all.
+
+**5. Check it.** Sign in on a phone, allow notifications when asked, then make something urgent
+happen in the ERP — the simplest is an overdue payment. The phone should buzz within a second or
+two. If it does not, in order: Render logs will say `[push] CONSOLE` if the three variables are not
+set, or `[push] could not get an access token` if the key is wrong; `adb logcat | grep -i firebase`
+on the phone will say if `google-services.json` does not match the package name.
+
+### What it costs
+
+Nothing. Firebase Cloud Messaging has no charge and no message limit. The service account is part
+of the free tier.
+
+### On the Play listing
+
+A push token counts as a device identifier, so the **Data safety** form gains "Device or other IDs",
+collected, not shared, used for app functionality.
+
 ## Is Play even the right channel?
 
 For an ERP sold to one enterprise, a public listing is often the wrong shape. Two alternatives:

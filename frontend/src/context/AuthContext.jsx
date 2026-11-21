@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { get, post, setTokens, clearTokens, hasSession, baseURL } from '../api/client.js';
 import { sendSealed } from '../lib/passwordSeal.js';
+import push from '../lib/pushNotifications.js';
 import { startRealtime } from '../api/realtime.js';
 import { cachedGet } from '../api/sessionCache.js';
 
@@ -89,10 +90,16 @@ export function AuthProvider({ children }) {
     const { data } = await sendSealed({ password }, 'login', (secret) => post('/auth/login', { email, ...secret }, { silent: true }), { base: baseURL });
     setTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
     setUser(data.user);
+    /* Inside the app, file this phone against the person who just signed in.
+       A no-op on the web, and it never blocks the sign-in that it follows. */
+    push.start().catch(() => {});
     return data.user;
   }, []);
 
   const signOut = useCallback(async () => {
+    /* Before the token goes: a phone left registered would keep buzzing for
+       someone who has signed out of it. */
+    await push.stop().catch(() => {});
     try { await post('/auth/logout', undefined, { silent: true }); } catch { /* the token may already be gone */ }
     clearTokens();
     setUser(null);
