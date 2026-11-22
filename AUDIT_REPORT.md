@@ -7792,3 +7792,40 @@ four new device routes and reports nothing on them.
 The APK grows from 6.5 MB to 9.8 MB — `firebase-messaging` and the Play Services base it pulls in
 ship whether or not push is configured. That is the price of one rebuild being all it takes to
 turn the feature on later.
+
+### §95 — The Android build shipped with no backend address
+
+The app installed, opened, and then said "Could not reach the server" on the sign-in screen. It
+looked like CORS or a cold Render instance; it was neither.
+
+Unpacking the APK settled it in one line: the JavaScript bundle held the relative `"/api"` and no
+absolute URL anywhere. Inside an APK the web files are served from the device, so `/api` resolves
+against Capacitor's own local origin and there is no server behind it.
+
+`frontend/.env.sales` sets `VITE_API_BASE_URL` and is what `vite build --mode sales` reads. It is
+matched by `.env.*` in `frontend/.gitignore`, so it had never been committed: it existed on the
+machine it was written on in §90 and in no other clone. Every build from a fresh checkout fell back
+to `/api` and produced an app that could not work. The file holds a public API address and a module
+flag — no secrets — so it is now committed under a gitignore exception rather than left for each
+person to recreate from the documentation.
+
+A side-by-side of the two APKs made the cause unambiguous, and showed each build had exactly what
+the other lacked:
+
+```
+built here      ->  API base: https://erp-qhwk.onrender.com/api   firebase: none
+built on the Mac->  API base: NONE (falls back to /api)           firebase: nemr-erp
+```
+
+**A missing file is a thin excuse for an app that installs and then cannot work**, so the build no
+longer allows it. `vite.config.js` checks that `VITE_API_BASE_URL` is absolute whenever the mode is
+`sales`, and throws with the reason and the fix; verified it exits 1 with the file moved aside and
+builds clean with it back. The same config already decides `__PUSH_CONFIGURED__` from whether
+`google-services.json` exists, so the two build-time facts that can silently produce a broken APK
+are now checked in one place.
+
+Delivery: the Firebase values are public and ship in every APK, so they were read back out of the
+Mac-built APK's resources, the config reconstructed, and one build made carrying both halves. Its
+five Firebase string resources are identical to the Mac build's, and it has the API address the Mac
+build lacked. The reconstructed `google-services.json` was deleted afterwards rather than committed;
+it belongs to whoever owns the Firebase project.
