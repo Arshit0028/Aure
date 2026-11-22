@@ -215,6 +215,8 @@ const OrderMaterialPlan = lazyPage(() => import("./pages/workflow/OrderMaterialP
    cross-department chain, and these belong squarely to one desk. */
 const MroIssueList = lazyPage(() => import("./pages/store/MroIssueList.jsx"));
 const GatePassList = lazyPage(() => import("./pages/store/GatePassList.jsx"));
+const Complaints = lazyPage(() => import("./pages/sales/Complaints.jsx"));
+const ComplaintDetail = lazyPage(() => import("./pages/sales/ComplaintDetail.jsx"));
 const OverdueReturns = lazyPage(() => import("./pages/store/OverdueReturns.jsx"));
 const DeliveryChallans = lazyPage(() => import("./pages/finance/DeliveryChallans.jsx"));
 const GateEntryList = lazyPage(() => import("./pages/store/GateEntryList.jsx"));
@@ -512,6 +514,10 @@ function AppRoutes() {
 
               {/* Sales screens still served by the generic resource table */}
               <Route path="sales/customers" element={resource("customers")} />
+              {/* Customer complaints. Quality and Management read them too;
+                  the route guard is the permission, not the address. */}
+              <Route path="sales/complaints" element={<Complaints />} />
+              <Route path="sales/complaints/:id" element={<ComplaintDetail />} />
               {/* Invoices moved to Finance; old links land there. */}
               <Route path="sales/invoices" element={<Navigate to="/accounts/sales-invoices" replace />} />
               <Route path="sales/receipts" element={<ReceiptsRegister />} />

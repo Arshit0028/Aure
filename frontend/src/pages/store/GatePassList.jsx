@@ -497,6 +497,41 @@ export default function GatePassList() {
                               <Send size={12} /> Submit
                             </button>
                           )}
+                          {/*
+                             The store releases before anybody approves. Sales
+                             can raise a pass for material it cannot see, so the
+                             racks are checked first and the approver signs
+                             something real. Releasing moves no stock — that is
+                             still Post, and only Post.
+                           */}
+                          {g.status === "PENDING_APPROVAL" &&
+                            g.release?.status !== "RELEASED" &&
+                            mayPost && (
+                              <button
+                                className="btn btn-sm btn-signal"
+                                disabled={busy}
+                                title="Confirm the material is picked and staged against this pass"
+                                onClick={() =>
+                                  run(
+                                    () =>
+                                      post(
+                                        `/store/gate-passes/${g._id}/release`,
+                                        {},
+                                        once(),
+                                      ),
+                                    "Released — it can be approved now",
+                                  )
+                                }
+                              >
+                                <PackageCheck size={12} /> Release
+                              </button>
+                            )}
+                          {g.status === "PENDING_APPROVAL" &&
+                            g.release?.status === "RELEASED" && (
+                              <span className="pill pill--ok" title={`Released by the store${g.release?.at ? ` on ${new Date(g.release.at).toLocaleDateString()}` : ""}`}>
+                                Released · awaiting approval
+                              </span>
+                            )}
                           {g.status === "APPROVED" && mayPost && (
                             <button
                               className="btn btn-sm btn-signal"

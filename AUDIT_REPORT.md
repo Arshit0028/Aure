@@ -7829,3 +7829,74 @@ Mac-built APK's resources, the config reconstructed, and one build made carrying
 five Firebase string resources are identical to the Mac build's, and it has the API address the Mac
 build lacked. The reconstructed `google-services.json` was deleted afterwards rather than committed;
 it belongs to whoever owns the Firebase project.
+
+### §96 — Customer complaints, and Sales raising gate passes
+
+Two asks from Sales. Most of the second one turned out to exist already.
+
+**Complaints** are new, and deliberately not an NCR. An NCR is a finding about a part, raised inside
+the plant against an inspection, and most of its form is disposition — rework, scrap, use as is. A
+complaint is a claim by a customer, and plenty of them are nothing to do with the product: a late
+delivery, a missing test certificate, the wrong GST number on an invoice. Forcing those through a
+quality form would mislabel them and bury the ones that really are defects. Where a complaint does
+turn out to be a product fault, the document links to an NCR and the investigation happens there.
+
+Each complaint gets its own number — `CPL/2026/00001`, the id the customer quotes back — a customer,
+optionally a product **from the Product Master** (`isProduct` is checked server-side, so a raw
+material cannot be attached to a customer complaint), the photographs and reports the customer sent,
+and a short lifecycle: Open → Acknowledged → Investigating → Resolved → Closed, with Rejected and
+Cancelled as exits. Every move is written to the document with who and when, because "what did we
+tell them, and when" is the only question anyone asks six months later, and the audit log is not
+where Sales will look.
+
+The rule that makes the list mean anything: **a complaint cannot be closed without a resolution on
+it.** Verified against the running backend, not only in tests —
+
+```
+create ->                 201 CPL/2026/00001
+close before resolving -> 409 "has no resolution on it — record what was done before closing it."
+```
+
+**Gate passes** needed far less than expected. `models/storeIssues.js` already had a properly
+designed `GatePass` — RGP and NRGP as separate types rather than one flexible document with a
+boolean, return tracking, overdue reminders, FIFO issue at posting. And the shared approval engine
+already enforces maker ≠ checker: "the person who sent a document for approval does not approve it,
+whatever role they hold", added in §68. So "they cannot approve their own" was already true, and
+the approver being decided by role, user or department head is what Admin → Approval configuration
+already does.
+
+What was missing was two things:
+
+- **Sales could not raise one.** The create and submit routes took `inventory.*`, which Sales does
+  not hold. They now also take `sales.create`, and the return route takes `sales.update` — Sales
+  sends the fixture out and Sales is who the customer hands it back to. Raising is not authorising;
+  everything raised still goes through release and approval.
+- **The store had no say before approval.** Sales can raise a pass for material it does not hold
+  and cannot see, so approving one before anyone looked in the racks would authorise a quantity
+  nobody had confirmed. A `release` sub-document now records the store picking and staging it, and
+  `releaseBlocksDecision()` refuses an approval until it is set. Rejecting and requesting changes
+  stay open — making somebody pick material before they are allowed to refuse the request would be
+  exactly backwards.
+
+Release is a field rather than a document status on purpose. `status` carries the approval
+lifecycle that `documentFlow.js` writes for every module, and threading a new state through that
+shared machine to serve one document would make every other module's flow harder to read. The field
+records a fact about the material; the status records where the paperwork is. **No stock moves at
+release** — POST is still the only place material leaves and the only place the ledger is touched.
+
+A bug caught by rendering the screen rather than trusting the build: the complaints list came back
+empty while the counts above it said one. `ok(res, data, meta)` builds the response envelope
+itself, and the route handed it the whole `{ data, meta }`, nesting one envelope inside another.
+The counts came from a different endpoint and were right, which is exactly the shape of bug that
+ships when nobody opens the page.
+
+13 new unit tests on the two state machines — that a complaint cannot skip from open to closed,
+that nothing silently returns to OPEN, that every status in the model has a row in the transition
+table, that a pass with no release recorded at all is not approvable either (passes raised before
+this existed have no release sub-document, and treating that as released would wave through exactly
+the documents that never went past a storeman), and that saying no never waits on the store. 422
+backend tests pass, 1 skipped. The permission doctor reads 507 routes, 11 more than before, with no
+new findings and no new unguarded routes.
+
+Both screens stack into labelled cards on a phone through the §92 rule, so complaints can be logged
+from the Android app standing in somebody's plant room, which is where Sales hears about them.

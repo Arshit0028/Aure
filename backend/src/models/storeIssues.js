@@ -315,6 +315,36 @@ export const GatePass = model(
 
     status: docStatusField("DRAFT"),
     approval: approvalStateField(),
+
+    /**
+     * The store's release, which now sits between submission and approval.
+     *
+     * Sales can raise a pass for material it does not hold and cannot see, so
+     * approving one before the store has looked in the racks would authorise
+     * material nobody has confirmed is there. The store releases first — picks
+     * it, stages it, says what is actually available — and only then does the
+     * approver have something real to sign.
+     *
+     * Deliberately a field rather than a document status. `status` carries the
+     * approval lifecycle that documentFlow.js writes for every module, and
+     * threading a new state through that shared machine to serve one document
+     * would make every other module's flow harder to read. This records a fact
+     * about the material; the status records where the paperwork is. Stock
+     * still moves at POST and nowhere else — releasing stages material, it does
+     * not issue it.
+     */
+    release: {
+      status: {
+        type: String,
+        enum: ["NOT_RELEASED", "RELEASED"],
+        default: "NOT_RELEASED",
+        index: true,
+      },
+      by: { type: Schema.Types.ObjectId, ref: "User" },
+      at: Date,
+      note: String,
+    },
+
     postedAt: Date,
     postedBy: { type: Schema.Types.ObjectId, ref: "User" },
     attachments: attachmentRef(),

@@ -15,6 +15,7 @@ const DEFAULTS = {
   CustomerReceipt: "RCP",
   CreditNote: "CN",
   SalesReturn: "SR",
+  Complaint: "CPL",
   PurchaseOrder: "PO",
   Rfq: "RFQ",
   SupplierQuotation: "SQ",

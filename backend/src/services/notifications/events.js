@@ -58,6 +58,102 @@ const gatePassOverdueFacts = (d) => [
 ];
 
 export const EVENTS = {
+  /* ------------------------------ Complaints ------------------------------ */
+
+  "Complaint.raised": {
+    entityType: "Complaint",
+    subject: (d) => `${d.number} — complaint from ${d.customerName || "a customer"}`,
+    /* The sales desk owns the response; quality is told so a repeat fault is
+       visible outside sales without anyone having to forward an email. */
+    recipients: (d, ctx) => ({ to: ["sales.update"], cc: ["quality.read", ctx.actor?._id], exclude: [] }),
+    intro: (d) => `A customer complaint has been logged. Nobody owns it until it is assigned.`,
+    facts: (d) => [
+      line("Complaint", d.number),
+      line("Severity", d.severity),
+      line("Category", String(d.category || "").replace(/_/g, " ").toLowerCase()),
+      line("About", d.title),
+      line("Order", d.salesOrderNumber),
+    ],
+    action: (d) => ({ label: "Open the complaint", path: `/sales/complaints/${d._id}` }),
+  },
+
+  "Complaint.assigned": {
+    entityType: "Complaint",
+    subject: (d) => `${d.number} — complaint assigned to you`,
+    recipients: (d) => ({ to: [String(d.assignedTo || "")].filter(Boolean), cc: [d.createdBy] }),
+    intro: () => `This complaint is yours to answer.`,
+    facts: (d) => [
+      line("Complaint", d.number),
+      line("About", d.title),
+      line("Severity", d.severity),
+      line("Answer by", fmtDatePlain(d.dueOn)),
+    ],
+    action: (d) => ({ label: "Open the complaint", path: `/sales/complaints/${d._id}` }),
+  },
+
+  "Complaint.resolved": {
+    entityType: "Complaint",
+    subject: (d) => `${d.number} resolved — ${String(d.resolution?.action || "").replace(/_/g, " ").toLowerCase()}`,
+    recipients: (d, ctx) => ({ to: [d.createdBy].filter(Boolean), cc: ["sales.update", ctx.actor?._id] }),
+    intro: () => `A resolution has been recorded. The complaint is not closed until somebody confirms the customer accepted it.`,
+    facts: (d) => [
+      line("Complaint", d.number),
+      line("What was done", String(d.resolution?.action || "").replace(/_/g, " ").toLowerCase()),
+      line("Root cause", d.resolution?.rootCause),
+    ],
+    action: (d) => ({ label: "Open the complaint", path: `/sales/complaints/${d._id}` }),
+  },
+
+  "Complaint.reopened": {
+    entityType: "Complaint",
+    subject: (d) => `${d.number} reopened — the customer came back`,
+    recipients: (d, ctx) => ({ to: [d.assignedTo, d.createdBy].filter(Boolean), cc: ["sales.update", "quality.read"] }),
+    intro: () => `This complaint was resolved and has been reopened.`,
+    facts: (d) => [line("Complaint", d.number), line("About", d.title), line("Severity", d.severity)],
+    action: (d) => ({ label: "Open the complaint", path: `/sales/complaints/${d._id}` }),
+  },
+
+  "Complaint.closed": {
+    entityType: "Complaint",
+    subject: (d) => `${d.number} closed`,
+    recipients: (d, ctx) => ({ to: [d.createdBy].filter(Boolean), cc: [ctx.actor?._id] }),
+    intro: () => `The complaint is closed.`,
+    facts: (d) => [
+      line("Complaint", d.number),
+      line("Customer satisfied", d.customerSatisfied === null ? "" : d.customerSatisfied ? "Yes" : "No"),
+    ],
+    action: (d) => ({ label: "Open the complaint", path: `/sales/complaints/${d._id}` }),
+  },
+
+  "Complaint.rejected": {
+    entityType: "Complaint",
+    subject: (d) => `${d.number} not accepted`,
+    recipients: (d) => ({ to: [d.createdBy, d.assignedTo].filter(Boolean), cc: [] }),
+    intro: (d) => `This complaint was not accepted: ${d.rejectedReason || ""}`,
+    facts: (d) => [line("Complaint", d.number), line("Reason", d.rejectedReason)],
+    action: (d) => ({ label: "Open the complaint", path: `/sales/complaints/${d._id}` }),
+  },
+
+  /* ------------------------------ Gate passes ----------------------------- */
+
+  "GatePass.released": {
+    entityType: "GatePass",
+    subject: (d) => `${d.number} — material released, awaiting approval`,
+    /* The approver decided by the approval policy is told by the approval
+       engine itself; this tells the person who raised it that the store has
+       done its part, which is what they are waiting on. */
+    recipients: (d, ctx) => ({ to: [d.createdBy].filter(Boolean), cc: ["inventory.approve", ctx.actor?._id] }),
+    intro: () => `The store has released the material on this gate pass. It can now be approved, and nothing leaves the gate until it is.`,
+    facts: (d) => [
+      line("Gate pass", d.number),
+      line("Type", d.type),
+      line("Going to", d.party?.name),
+      line("Lines", String(d.lines?.length || 0)),
+    ],
+    action: (d) => ({ label: "Open the gate pass", path: `/store/gate-passes/${d._id}` }),
+  },
+
+
   /* ----------------------------- Requisition ----------------------------- */
 
   "MaterialRequest.submitted": {
