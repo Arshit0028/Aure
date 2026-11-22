@@ -7900,3 +7900,50 @@ new findings and no new unguarded routes.
 
 Both screens stack into labelled cards on a phone through the §92 rule, so complaints can be logged
 from the Android app standing in somebody's plant room, which is where Sales hears about them.
+
+### §97 — A way back, and an item list you can use standing at the racks
+
+Two complaints from using the Android app for real.
+
+**No way back.** Fourteen of the twenty-one detail screens had no back control — sales order,
+quotation, work order, BOM, GRN, purchase order, requisition and the rest. On a desktop that is an
+annoyance, because the browser has its own button. Inside the app there is no browser chrome at
+all, so opening a sales order was a dead end.
+
+The first attempt added one to each screen with a script, and it is worth recording why that was
+wrong: the build passed, and the control landed in the `loading` branch of two screens and **inside
+a table-row map** on a third, which would have put a back button in every row of a work order's
+components. Valid JSX, wrong place, and no test would have caught it because the page still
+rendered. Reverted, and done once in the shell instead: a detail route is one whose last segment is
+a Mongo id, which is what the whole product already uses for "a record", so there is no list of
+paths to maintain and screens written next year get it for free. Screens with their own back are
+listed as exceptions so nobody gets two.
+
+It goes back through history where there is any, so you land on the list you came from with its
+filters intact, and falls back to the parent list where there is none — a link someone sent, a
+notification from the lock screen, a reload. Verified all three: via the list, cold open with no
+history, and absent on list screens.
+
+**Choosing items.** The gate-pass line editor was a six-column table with 28px-high inputs and
+fixed pixel widths inside a modal. On a 412px screen that is sideways scrolling to type a quantity.
+Worse, the item field was a type-ahead that showed nothing until you typed, which asks you to
+already know the code of the thing you are looking for — exactly what a storeman standing at the
+racks does not.
+
+So the item master is now something you browse rather than guess at. `ItemChooser` opens full
+screen, lists the master immediately, filters by material group, and shows **free stock in the
+warehouse the pass is drawing from** beside each row, because "can I actually send this out" is the
+question being asked. Rows are 56px and multi-select, so eight items is eight taps and one Add
+rather than eight separate searches. Below 720px each line then becomes a card with full-width
+labelled fields.
+
+Stock for the whole visible page comes back in one request. `availableQtyMany` already did this in
+a single query for internal callers and had simply never been given a route; asking per row would
+be fifty round trips on a factory connection, with the numbers arriving out of order for several
+seconds.
+
+Three things only running it would have found: `PackageSearch` was never imported, so the screen
+died with "PackageSearch is not defined" while the build was perfectly happy; the add buttons were
+`position: sticky` inside a modal that already has a sticky footer, so they floated over the fields
+below; and a first check read `innerText` to see whether items had landed, which does not include
+input values — the code was right and the test was wrong. 421 backend tests pass, 1 skipped.
