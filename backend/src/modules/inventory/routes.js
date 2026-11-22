@@ -6,7 +6,7 @@ import { idempotent } from '../../middleware/idempotency.js';
 import { asyncHandler, ok, parseQuery, paginate } from '../../utils/http.js';
 import { notFound, badRequest, conflict } from '../../utils/errors.js';
 import { withTransaction } from '../../config/db.js';
-import { postMovementLine, postOutbound, availableQty, stockSnapshot, releaseReservation } from '../../services/stockService.js';
+import { postMovementLine, postOutbound, availableQty, availableQtyMany, stockSnapshot, releaseReservation } from '../../services/stockService.js';
 import { assertReadyToPost } from '../../services/documentFlow.js';
 import { nextNumber } from '../../services/numberSeries.js';
 import { recordAudit } from '../../services/audit.js';
@@ -176,6 +176,27 @@ router.get('/reconciliation', authenticate, requirePermission('inventory.read'),
 
 router.get('/availability/:itemId', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) =>
   ok(res, await availableQty(req.params.itemId, req.query.warehouse, req.query.batchNo))));
+
+/*
+ * Free stock for a page of items at once.
+ *
+ * The item chooser shows what is actually on the shelf beside each row, and a
+ * phone asking fifty times over a factory connection is a list that fills in
+ * raggedly over several seconds. availableQtyMany already did this in one
+ * query for internal callers; it only ever lacked a route.
+ *
+ * Capped at 200 ids: the chooser pages at 50, and an uncapped $in is a way to
+ * ask the database for the whole stock ledger in one request.
+ */
+router.get('/availability', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) => {
+  const ids = String(req.query.items || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^[a-f\d]{24}$/i.test(s))
+    .slice(0, 200);
+  const map = await availableQtyMany(ids, req.query.warehouse || undefined);
+  ok(res, Object.fromEntries(map));
+}));
 
 router.get('/low-stock', authenticate, requirePermission('inventory.read'), asyncHandler(async (req, res) => {
   const items = await Item.find({ isActive: true, $or: [{ reorderLevel: { $gt: 0 } }, { minStock: { $gt: 0 } }] }).lean();

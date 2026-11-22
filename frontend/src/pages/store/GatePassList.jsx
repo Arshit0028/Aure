@@ -5,6 +5,7 @@ import {
   Plus,
   Trash2,
   Send,
+  PackageSearch,
   PackageCheck,
   TriangleAlert,
   Ban,
@@ -36,6 +37,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useStoreAccess } from "./storeAccess.js";
 import ItemCell from "../../components/ItemCell.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
+import ItemChooser from "../../components/ItemChooser.jsx";
 /**
  * Gate passes: material leaving the premises.
  *
@@ -119,6 +121,8 @@ export default function GatePassList() {
   const [creating, setCreating] = useState(null); // 'RGP' | 'NRGP'
   const [returning, setReturning] = useState(null);
   const [writingOff, setWritingOff] = useState(null);
+  /* The item-master browser for the new-pass form. */
+  const [choosing, setChoosing] = useState(false);
   const [cancelling, setCancelling] = useState(null);
   const [cancelReason, setCancelReason] = useState("");
   const [historyOf, setHistoryOf] = useState(null);
@@ -709,7 +713,9 @@ export default function GatePassList() {
         <div className="eyebrow" style={{ margin: "14px 0 6px" }}>
           Material
         </div>
-        <table className="grid-table">
+        {/* Below 720px each line becomes a card with full-width fields: the
+            28px boxes in a sideways-scrolling table were unusable with a thumb. */}
+        <table className="grid-table gp-lines">
           <thead>
             <tr>
               <th>Item</th>
@@ -723,7 +729,7 @@ export default function GatePassList() {
           <tbody>
             {form.lines.map((l) => (
               <tr key={l.key}>
-                <td style={{ minWidth: 240 }}>
+                <td data-label="Item" style={{ minWidth: 240 }}>
                   {/* Searches the whole item master — a fixed list of the newest 200 left most items out. */}
                   <ItemPicker
                     includeProducts
@@ -732,7 +738,7 @@ export default function GatePassList() {
                     exclude={form.lines.filter((x) => x.key !== l.key && x.item).map((x) => String(x.item))}
                   />
                 </td>
-                <td className="right">
+                <td data-label="Qty" className="right">
                   <input
                     className="input num-input"
                     style={{ width: 80, height: 28 }}
@@ -745,10 +751,10 @@ export default function GatePassList() {
                     }
                   />
                 </td>
-                <td className="right" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
+                <td data-label="In store" className="right" style={{ fontSize: 12, whiteSpace: "nowrap" }}>
                   <FreeStock item={l.item} warehouse={form.warehouse} qty={l.quantity} />
                 </td>
-                <td className="right">
+                <td data-label="Declared value" className="right">
                   <input
                     className="input num-input"
                     style={{ width: 100, height: 28 }}
@@ -762,7 +768,7 @@ export default function GatePassList() {
                     }
                   />
                 </td>
-                <td>
+                <td data-label="Note">
                   <input
                     className="input"
                     style={{ height: 28 }}
@@ -791,15 +797,46 @@ export default function GatePassList() {
             ))}
           </tbody>
         </table>
-        <button
-          className="btn btn-sm btn-ghost"
-          style={{ marginTop: 8 }}
-          onClick={() =>
-            setForm((f) => ({ ...f, lines: [...f.lines, emptyLine()] }))
+        <div className="gp-add">
+          {/* The one people want: browse the master and tick several at once,
+              rather than adding a blank row and guessing a code into it. */}
+          <button type="button" className="btn btn-signal btn-sm" onClick={() => setChoosing(true)}>
+            <PackageSearch size={13} /> Choose from the item master
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() =>
+              setForm((f) => ({ ...f, lines: [...f.lines, emptyLine()] }))
+            }
+          >
+            <Plus size={12} /> Blank line
+          </button>
+        </div>
+
+        <ItemChooser
+          open={choosing}
+          onClose={() => setChoosing(false)}
+          warehouse={form.warehouse || null}
+          exclude={form.lines.filter((l) => l.item).map((l) => String(l.item))}
+          includeProducts
+          heading="Add items to the pass"
+          onAdd={(items) =>
+            setForm((f) => {
+              /* The first line is usually the untouched blank one the form
+                 opens with; filling it beats leaving an empty row behind. */
+              const blanks = f.lines.filter((l) => !l.item);
+              const kept = f.lines.filter((l) => l.item);
+              const made = items.map((it, i) => ({
+                ...(blanks[i] || emptyLine()),
+                item: it._id,
+                picked: it,
+              }));
+              const spare = blanks.slice(items.length);
+              return { ...f, lines: [...kept, ...made, ...spare] };
+            })
           }
-        >
-          <Plus size={12} /> Add item
-        </button>
+        />
 
         <Field
           label="Purpose note"
