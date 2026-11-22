@@ -24,6 +24,19 @@
 
         </activity>
 
+        <!-- Android masks a notification icon to its alpha channel and tints it,
+             so a full-colour logo arrives as a grey blob. This one is a white
+             silhouette of the NEMR mark. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_nemr" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/notificationAccent" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="nemr-erp" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -38,4 +51,6 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 13 and later ask for this at runtime; before that it is implied. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

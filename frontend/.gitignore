@@ -10,6 +10,12 @@ coverage/
 .env
 .env.*
 !.env.example
+# The Android build's settings: a public API address and a module flag, no
+# secrets. It is matched by `.env.*` above, which meant it lived only on the
+# machine it was written on — every other clone built the app with a relative
+# /api that points at the phone, and the app could only say "Could not reach
+# the server". It belongs in the repository.
+!.env.sales
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

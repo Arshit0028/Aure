@@ -16,6 +16,31 @@ def keystorePropsFile = rootProject.file("keystore.properties")
 def keystoreProps = new Properties()
 if (keystorePropsFile.exists()) {
     keystoreProps.load(new FileInputStream(keystorePropsFile))
+} else {
+    /*
+     * Say so, loudly, and only when it matters.
+     *
+     * Without the keystore a release build still succeeds — it just writes
+     * app-release-UNSIGNED.apk, which Android refuses to install and Play
+     * refuses to accept. The log says BUILD SUCCESSFUL either way, so the
+     * first sign of trouble was a phone saying "App not installed" with
+     * nothing anywhere to explain it.
+     */
+    gradle.taskGraph.whenReady { graph ->
+        if (graph.allTasks.any { it.name == "assembleRelease" || it.name == "bundleRelease" }) {
+            logger.warn(
+                '\n*********************************************************************\n' +
+                ' android/keystore.properties is missing, so this release build will\n' +
+                ' be UNSIGNED. An unsigned APK cannot be installed on a phone and\n' +
+                ' cannot be uploaded to Play.\n' +
+                '\n' +
+                '   to put the app on a phone now:  npm run android:debug\n' +
+                '   to make a signed release:       see "Signing" in\n' +
+                '                                   ANDROID-SALES-APP.md\n' +
+                '*********************************************************************\n'
+            )
+        }
+    }
 }
 
 android {

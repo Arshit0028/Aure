@@ -325,7 +325,9 @@ member; Hobby is non-commercial only).
 1. **Render.** Same service with three changes:
    - delete `WEB_DIST_DIR`
    - set `buildCommand: cd backend && npm ci --omit=dev`
-   - set `TRUST_PROXY=2`
+   - leave `TRUST_PROXY` at `1`. With `2` the server would believe the address in a header
+     that anyone calling the Render address directly can write, and the sign-in limits
+     could be dodged. The price: the audit log shows Vercel's address, not the person's.
    Give it the domain `api.yourcompany.com`, and set `CLIENT_ORIGIN=https://erp.yourcompany.com`.
 2. **Vercel.** Import the repository with root directory `frontend`.
    - `frontend/vercel.json` forwards `/api` to the API. **Replace `api.yourcompany.com`
@@ -334,9 +336,30 @@ member; Hobby is non-commercial only).
      updates, so they go straight to the API.
 3. Check before go-live:
    - Upload a 10 MB drawing (it passes through Vercel's proxy).
-   - Sign in from two different networks and look in the audit log: each sign-in must
-     show the real public IP, not a Vercel address. If it shows a Vercel address, adjust
-     `TRUST_PROXY`.
+   - Open `https://<render address>/health`: `database.state` must say `connected`.
+
+### Slow? Check these, in this order
+
+1. **Render's Free instance.** It has a tenth of a CPU, and it goes to sleep after 15 minutes
+   without visitors. The first person after that waits about a minute. Every screen is slow on
+   it, whatever the code does. Use **Starter** (0.5 CPU) at the least, or **Standard**
+   (1 CPU, 2 GB) for a whole plant with PDFs and Excel imports.
+2. **Distance to the database.** Open `https://<render address>/health` a few times and read
+   `database.pingMs`. Every screen asks the database several times, so this delay counts
+   many times over.
+   - Under 5 ms: same region, good.
+   - 50–70 ms: Render Singapore with Atlas in Mumbai; acceptable.
+   - Over 150 ms: different continents (e.g. Render's default Oregon); every screen pays it
+     several times over.
+
+   A Render service cannot change region after it is created. Make a new one in
+   **Singapore** (the closest Render region to India) and point Vercel's rewrites at it.
+3. **Live updates.** Without `VITE_REALTIME_URL` they fall back to repeated requests through
+   Vercel. Set it on Vercel to the Render address, and redeploy the web app (it is read at
+   build time). `CLIENT_ORIGIN` on Render must include the Vercel address.
+4. **Release.** The speed work (per-person limits, cached sign-in checks, parallel dashboard
+   figures, steady screens) is only live once this branch is merged and both sides are
+   redeployed.
 
 ---
 
@@ -362,3 +385,100 @@ Sources for the prices above:
 - Vercel: [vercel.com/docs/plans/hobby](https://vercel.com/docs/plans/hobby), [schematichq.com](https://schematichq.com/blog/vercel-pricing), [CDN origin timeout](https://vercel.com/changelog/cdn-origin-timeout-increased-to-two-minutes)
 - Cloudinary: [billing docs](https://cloudinary.com/documentation/billing_and_plans), [costbench.com](https://costbench.com/software/digital-asset-management/cloudinary/)
 - Exchange rate: [pluang.com USD/INR](https://pluang.com/en/tools/currency-converter/usd-inr)
+
+---
+
+## 12. Round 72 — deploying it
+
+The ZIP holds **only the files that changed or are new**, at their repo paths. Unzip it over your
+checkout and the paths land where they belong.
+
+`nemr-erp-round72.zip` — 51 files: 20 backend source files (2 new), 16 backend unit-test files,
+14 frontend source files (2 new), and `render.yaml`.
+
+---
+
+### 1. One setting you must change by hand — this is the big one
+
+**Render › your API service › Environment › `COMPRESSION` → `on`** (it is `off` today).
+
+`render.yaml` in the ZIP already says `on`, but that file only applies if the service was created
+from a Blueprint. If you made it in the dashboard, the dashboard's value wins and you must change
+it there.
+
+Why it matters, measured on a loaded copy of your data:
+
+| | sent | over the wire |
+|---|---|---|
+| Receivables desk | 616 kB | **39 kB** |
+| Control tower | 266 kB | **6 kB** |
+
+Compressing costs **2.6 ms of processor time** per large response and saves **577 kB** of transfer
+— roughly half a second on a 10 Mbit line, more on mobile data. Left off, every big screen pays its
+full size. If you change nothing else from this round, change this.
+
+### 2. The backend
+
+1. Unzip over your checkout, or pull the branch `claude/erp-audit-hardening-fizhkp`.
+2. No new packages — `package.json` is untouched, so no `npm install` is needed.
+3. **Render › Manual Deploy › Deploy latest commit.**
+4. Watch the start-up log for `performance indexes ready`. Twenty-nine indexes are created in the
+   background on first start; MongoDB keeps answering while they build, so there is no downtime.
+   On a large database this can take a few minutes and costs nothing while it runs.
+
+**Nothing to migrate.** No schema changed in a way that needs a script, no data is rewritten, and no
+existing record is touched. The new files only add: an index list, and a read-only party ledger.
+
+### 3. The web app
+
+Vercel deploys itself from the branch push — nothing to do. If you build it yourself:
+`cd frontend && npm run build` and publish `frontend/dist`.
+
+`frontend/package.json` and `frontend/src/api/client.js` are **deliberately not in the ZIP** — your
+copies are kept. The session cache is a new file (`frontend/src/api/sessionCache.js`) precisely so
+your client was not touched.
+
+### 4. What your people will notice
+
+| Where | What changed |
+|---|---|
+| **Store › Shortages** and the work order's material check | Two buttons: *Save as draft* or **Raise and send to purchase**. A draft now says so, with a button to send it. |
+| **Purchase › Requisitions** | Tab counts, a banner for anything raised but never sent, and a **Send these N to purchase** button. |
+| **Sales › Payment follow-up** | The invoice list reads fifty at a time, with *"Showing 50 of 1,000"* and a **Show 50 more** button. The tiles and the customer list are unchanged — they still count every open invoice. |
+| **Production › Shop-floor work orders** | The same: a screenful at a time, with the floor tabs still counting every work order. |
+| **Finance › Party ledger** (new) | One customer's or one supplier's account: opening balance, every entry with a running balance, closing balance, their open documents, and whether it ties out. Open to Accounts; Sales can see a customer's, Purchase a supplier's. |
+| **Every page, after the first** | A reload asks for 2–3 things instead of 7–8. Measured at Indian latency: 1,750 ms → 795 ms. |
+| **Production dashboard** | Opens in about a quarter of a second instead of two seconds. |
+
+**One thing worth knowing:** the dashboards' *"short of material"* figure is now answered from the
+last material check while a new one runs behind it — so it can be up to ten minutes old on a quiet
+plant, and is refreshed constantly on a busy one. The figure itself is unchanged; each work order's
+own material check still produces it. This is what took the production dashboard from 1.9 s to
+0.245 s.
+
+### 5. If you want to undo it
+
+Everything is one branch. `git revert` the merge, redeploy, and set `COMPRESSION` back to `off`.
+No data was changed, so there is nothing to restore.
+
+### 6. Still open — four things waiting on your decision
+
+These are in the audit report in full, with the measured figures. None of them was changed, because
+each is an accounting or role decision rather than a defect to fix quietly.
+
+1. **Goods returned to a supplier never reach the books.** Stock goes out; the supplier is still
+   shown as owed the full bill, the ledger still carries the stock, and the input GST on the
+   returned goods stays claimed. Four places in the system tell you to use a debit note, and there
+   is no purchase debit note to raise. *(The significant one.)*
+2. **Round-off and accepted price differences are absorbed into Inventory**, so the ledger's
+   Inventory will not tie to the stock ledger — ₹2.40 over 12 bills on the test data, about 20
+   paise a bill, permanent and growing. The three-way match screen also names *Purchase price
+   variance* while the posting uses *Inventory*.
+3. **An accountant cannot accept a supplier's price difference** — it needs `accounts.approve` or
+   `purchase.approve`, and the seeded Accountant role holds neither. Only Management or an
+   administrator can.
+4. **There is no opening balance for a customer or a supplier.** A journal puts one in the control
+   account and the new party ledger shows it, but `outstanding` on the master is computed from
+   documents, so the master and the ageing report exclude what was owed before the ERP.
+
+Say which of these you want done and I will do them.

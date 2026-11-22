@@ -20,6 +20,7 @@ import dashboardsRoutes from "./dashboards/routes.js";
 import reportsRoutes from "./reports/routes.js";
 import storeRoutes from "./store/routes.js";
 import notificationRoutes from "./notifications/routes.js";
+import complaintRoutes from "./complaints/routes.js";
 import workflowRoutes from "./workflow/routes.js";
 
 export const apiRouter = Router();
@@ -73,5 +74,8 @@ apiRouter.use("/store", storeRoutes);
  * which is why these routes carry no permission guard and say so at each one.
  */
 apiRouter.use("/notifications", notificationRoutes);
+
+/* Customer complaints: Sales raises them, Quality and Management can read them. */
+apiRouter.use("/complaints", complaintRoutes);
 
 apiRouter.use("/workflow", workflowRoutes);

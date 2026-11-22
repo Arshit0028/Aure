@@ -20,9 +20,11 @@ import {
   Route,
   Navigate,
   useLocation,
+  useNavigate,
   useParams,
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext.jsx";
+import push from "./lib/pushNotifications.js";
 import { ToastProvider, Skeleton } from "./components/ui.jsx";
 /* The shell is now two-level: a module rail plus that module's own sidebar.
    AppShell listed all forty-three links in one scrolling column, which worked as
@@ -213,6 +215,8 @@ const OrderMaterialPlan = lazyPage(() => import("./pages/workflow/OrderMaterialP
    cross-department chain, and these belong squarely to one desk. */
 const MroIssueList = lazyPage(() => import("./pages/store/MroIssueList.jsx"));
 const GatePassList = lazyPage(() => import("./pages/store/GatePassList.jsx"));
+const Complaints = lazyPage(() => import("./pages/sales/Complaints.jsx"));
+const ComplaintDetail = lazyPage(() => import("./pages/sales/ComplaintDetail.jsx"));
 const OverdueReturns = lazyPage(() => import("./pages/store/OverdueReturns.jsx"));
 const DeliveryChallans = lazyPage(() => import("./pages/finance/DeliveryChallans.jsx"));
 const GateEntryList = lazyPage(() => import("./pages/store/GateEntryList.jsx"));
@@ -370,6 +374,17 @@ function MovedTo({ base, param }) {
   return <Navigate to={`${base}${param ? `/${params[param]}` : ""}${search}`} replace />;
 }
 
+/* Tapping a phone notification should land on the record it is about, not on
+   whatever screen the app happened to be showing. The notification row already
+   carries its own `link`, so the whole job is handing the push layer a way to
+   navigate — from inside the router, which is the only place that exists. */
+function usePushLinks() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    push.start({ openLink: (link) => navigate(link) }).catch(() => {});
+  }, [navigate]);
+}
+
 /* -----------------------------------------------------------------------------
    Routes are NOT keyed by the address: a key here rebuilt the whole shell — rail,
    header, bell, plant picker — on every click, so they blinked and re-fetched.
@@ -379,6 +394,7 @@ function MovedTo({ base, param }) {
    -------------------------------------------------------------------------- */
 function AppRoutes() {
   const location = useLocation();
+  usePushLinks();
 
   return (
     <RouteBoundary pathname={location.pathname}>
@@ -498,6 +514,10 @@ function AppRoutes() {
 
               {/* Sales screens still served by the generic resource table */}
               <Route path="sales/customers" element={resource("customers")} />
+              {/* Customer complaints. Quality and Management read them too;
+                  the route guard is the permission, not the address. */}
+              <Route path="sales/complaints" element={<Complaints />} />
+              <Route path="sales/complaints/:id" element={<ComplaintDetail />} />
               {/* Invoices moved to Finance; old links land there. */}
               <Route path="sales/invoices" element={<Navigate to="/accounts/sales-invoices" replace />} />
               <Route path="sales/receipts" element={<ReceiptsRegister />} />

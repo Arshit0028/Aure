@@ -3,3 +3,12 @@ node_modules
 dist
 coverage
 *.log
+
+
+# Android release signing — never commit a keystore or its passwords
+frontend/android/keystore.properties
+*.keystore
+*.jks
+
+# Firebase per-project config for the Android app — not a password, but not ours to commit
+frontend/android/app/google-services.json

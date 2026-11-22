@@ -478,9 +478,19 @@ router.get(
   }),
 );
 
+/*
+ * Sales raises gate passes too, and that is why `sales.create` is here.
+ *
+ * A panel goes out to site for a trial, an instrument goes out for calibration
+ * at a customer's insistence, a free replacement is sent — Sales knows about
+ * all of these first and the store does not. Raising is not authorising:
+ * everything a sales user raises still has to be released by the store and then
+ * approved by whoever the approval policy names, and the approval engine
+ * already refuses a decision from the person who submitted it.
+ */
 router.post(
   "/gate-passes",
-  requirePermission("inventory.create", "inventory.update"),
+  requirePermission("inventory.create", "inventory.update", "sales.create"),
   idempotent,
   asyncHandler(async (req, res) => {
     created(
@@ -492,10 +502,33 @@ router.post(
 
 router.post(
   "/gate-passes/:id/submit",
-  requirePermission("inventory.create", "inventory.update"),
+  requirePermission("inventory.create", "inventory.update", "sales.create"),
   asyncHandler(async (req, res) => {
     const out = await si.submitGatePass({ id: req.params.id, actor: req.user });
     ok(res, out.gatePass, { approvalRequired: out.approvalRequired });
+  }),
+);
+
+/*
+ * The store releases the material. Nothing is approved before this.
+ *
+ * `inventory.post` rather than `inventory.update`: releasing is a statement
+ * about physical stock made by someone standing at the racks, and it is the
+ * same right that lets a person move material out at posting.
+ */
+router.post(
+  "/gate-passes/:id/release",
+  requirePermission("inventory.post"),
+  idempotent,
+  asyncHandler(async (req, res) => {
+    ok(
+      res,
+      await si.releaseGatePass({
+        id: req.params.id,
+        note: req.body?.note,
+        actor: req.user,
+      }),
+    );
   }),
 );
 
@@ -530,7 +563,10 @@ router.post(
 /** Material comes back against an RGP. Additive — partial returns are the norm. */
 router.post(
   "/gate-passes/:id/return",
-  requirePermission("inventory.post"),
+  /* Sales sent the fixture out and Sales is who the customer hands it back to,
+     so `sales.update` receives it. The return still posts through the same
+     ledger path as a store-recorded one; only who may type it in widens. */
+  requirePermission("inventory.post", "sales.update"),
   idempotent,
   asyncHandler(async (req, res) => {
     ok(
