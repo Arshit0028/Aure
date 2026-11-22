@@ -313,11 +313,20 @@ function RaiseComplaint({ onClose, onDone }) {
           <Field label="Product" hint="From the Product Master — leave empty if it is not about a product">
             {/* master: the Product Master list, which is what Sales quotes
                 from — never a raw material out of the item master. */}
+            {/* Two things this component is particular about.
+                `value` is rendered straight into the trigger as a child, so it
+                is the text to show, not the product — passing the object killed
+                the screen with React error #31 the moment one was picked.
+                And `master` only takes effect with scope="bom"; the default
+                scope is "quote", which lists saleable products that have a
+                price, so most of the Product Master never appeared. A complaint
+                can be about anything we ever sold, priced today or not. */}
             <ProductPicker
+              scope="bom"
               master
-              value={product}
+              value={product ? `${product.sku} · ${product.name}` : ""}
               onPick={setProduct}
-              label={product ? `${product.sku} · ${product.name}` : "Choose a product…"}
+              label="Choose a product…"
               heading="Which product is the complaint about?"
             />
           </Field>
