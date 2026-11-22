@@ -1,0 +1,133 @@
+/* ---------------------------------------------------------------------------
+ * Customer complaints
+ *
+ * Built to be read on a phone first: Sales logs most of these standing in
+ * somebody's plant room, not at a desk. The table carries data-label on every
+ * cell and opts into .grid-table--stack, so a row becomes a labelled card below
+ * 720px — the same treatment the rest of the product's lists got.
+ * ------------------------------------------------------------------------- */
+
+.cmp-page { display: flex; flex-direction: column; gap: 14px; }
+
+/* The three numbers worth looking at before anything else. */
+.cmp-counts { display: flex; gap: 10px; flex-wrap: wrap; }
+.cmp-count {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 120px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-1);
+  cursor: pointer;
+  text-align: left;
+}
+.cmp-count b { font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.cmp-count span { font-size: 11.5px; color: var(--text-3); }
+.cmp-count.is-on { border-color: var(--color-iris-500); box-shadow: 0 0 0 1px var(--color-iris-500) inset; }
+.cmp-count.is-bad b { color: var(--color-rose-600, #e11d48); }
+
+.cmp-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cmp-views { display: flex; gap: 6px; flex-wrap: wrap; }
+.cmp-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 240px;
+  min-width: 0;
+  padding: 0 10px;
+  height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+}
+.cmp-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; height: 32px; }
+
+.cmp-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 22px 18px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  color: var(--text-2);
+}
+.cmp-empty p { margin: 0; }
+
+.cmp-small { font-size: 11.5px; }
+/* An unowned complaint is the one that goes quiet, so it does not look neutral. */
+.cmp-unowned { color: var(--color-amber-700, #b45309); font-weight: 500; }
+
+/* Severity and state read at a glance or they are decoration. */
+.pill--sev-low { background: var(--surface-3); color: var(--text-2); }
+.pill--sev-medium { background: var(--color-amber-50, #fffbeb); color: var(--color-amber-800, #92400e); }
+.pill--sev-high { background: var(--color-amber-100, #fef3c7); color: var(--color-amber-900, #78350f); }
+.pill--sev-critical { background: var(--color-rose-50, #fff1f2); color: var(--color-rose-700, #be123c); }
+
+.pill--st-open { background: var(--color-rose-50, #fff1f2); color: var(--color-rose-700, #be123c); }
+.pill--st-acknowledged,
+.pill--st-investigating { background: var(--color-iris-50); color: var(--color-iris-600); }
+.pill--st-resolved { background: var(--color-emerald-50, #ecfdf5); color: var(--color-emerald-700, #047857); }
+.pill--st-closed { background: var(--surface-3); color: var(--text-2); }
+.pill--st-rejected,
+.pill--st-cancelled { background: var(--surface-3); color: var(--text-3); }
+
+/* --- One complaint --------------------------------------------------------- */
+
+.cmp-detail { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; align-items: start; }
+@media (max-width: 960px) { .cmp-detail { grid-template-columns: 1fr; } }
+
+.cmp-side { display: flex; flex-direction: column; gap: 14px; }
+.cmp-actions { display: flex; flex-direction: column; gap: 8px; }
+
+.cmp-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 0 0 16px; }
+.cmp-facts dt { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+.cmp-facts dd { margin: 2px 0 0; font-size: 13.5px; }
+
+.cmp-h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-2); margin: 16px 0 4px; }
+.cmp-body { margin: 0; white-space: pre-wrap; line-height: 1.55; }
+
+.cmp-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.cmp-timeline li { padding-left: 12px; border-left: 2px solid var(--line); font-size: 13px; }
+
+/* --- The forms ------------------------------------------------------------- */
+
+.cmp-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--canvas) 70%, transparent);
+  backdrop-filter: blur(3px);
+  overflow-y: auto;
+}
+.cmp-modal__box {
+  width: min(680px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface-1);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 18%);
+}
+.cmp-modal__head h2 { margin: 0 0 2px; font-size: 18px; }
+.cmp-modal__head p { margin: 0; font-size: 13px; }
+.cmp-modal__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+.cmp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+
+@media (max-width: 720px) {
+  /* A phone keyboard eats half the screen; the form gets the rest of it. */
+  .cmp-modal { padding: 0; align-items: stretch; }
+  .cmp-modal__box { width: 100%; max-height: 100vh; border-radius: 0; border: 0; }
+  .cmp-grid { grid-template-columns: 1fr; }
+  .cmp-count { flex: 1 1 100px; min-width: 0; }
+}

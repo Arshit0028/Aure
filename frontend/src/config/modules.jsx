@@ -21,6 +21,7 @@ import {
   AlarmClock,
   ClipboardList,
   PackageCheck,
+  MessageSquareWarning,
   FileStack,
   RefreshCw,
   Package,
@@ -270,6 +271,20 @@ const ALL_MODULES = [
             to: "/sales/orders",
             label: "Sales orders",
             icon: ShoppingCart,
+            perm: "sales.read",
+          },
+          {
+            to: "/sales/complaints",
+            label: "Complaints",
+            icon: MessageSquareWarning,
+            perm: "sales.read",
+          },
+          {
+            /* Sales raises gate passes for material going out to a customer
+               site. The store still releases it and somebody else approves. */
+            to: "/inventory/gate-passes",
+            label: "Gate passes (RGP / NRGP)",
+            icon: PackageCheck,
             perm: "sales.read",
           },
           {

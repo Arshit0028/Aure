@@ -12,6 +12,7 @@ import { availableQty, postMovementLine, issueFifo } from "./stockService.js";
 import { withTransaction } from "../config/db.js";
 import { submitDocument, decideDocument } from "./documentFlow.js";
 import { recordAudit } from "./audit.js";
+import { announceAsync } from "./notificationCentre.js";
 import { round2 } from "../utils/totals.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
 
@@ -540,9 +541,75 @@ export async function submitGatePass({ id, actor }) {
   return { gatePass: out.doc, approvalRequired: out.required };
 }
 
+/**
+ * The store releases the material, before anybody approves the pass.
+ *
+ * Sales can raise a pass for material it does not hold and cannot see. Signing
+ * one off before the store has been to the racks authorises a quantity nobody
+ * has confirmed is there, and the first anyone hears of it is the gate. So the
+ * store goes first.
+ *
+ * No stock moves here. Releasing says "this is picked and staged against your
+ * pass"; POST is still the only place material leaves and the only place the
+ * ledger is touched. The coverage check runs anyway, so a release cannot be
+ * recorded against stock that is not in the warehouse.
+ */
+export async function releaseGatePass({ id, note, actor }) {
+  const doc = await GatePass.findById(id);
+  if (!doc) throw notFound("Gate pass not found");
+  if (doc.status === "CANCELLED") throw conflict(`${doc.number} is cancelled.`);
+  if (doc.status === "DRAFT") {
+    throw conflict(`${doc.number} has not been sent to the store yet.`);
+  }
+  /* Releasing twice is a second click, not an error — the first one stands. */
+  if (doc.release?.status === "RELEASED") return doc;
+
+  await assertPassCovered(doc.lines, doc.warehouse, doc._id);
+
+  doc.release = {
+    status: "RELEASED",
+    by: actor?._id,
+    at: new Date(),
+    note: note || "",
+  };
+  doc.updatedBy = actor?._id;
+  await doc.save();
+
+  await recordAudit({
+    action: "RELEASE",
+    module: "inventory",
+    entityType: "GatePass",
+    entityId: doc._id,
+    entityNumber: doc.number,
+    actor,
+    message: note,
+  });
+  announceAsync("GatePass.released", doc.toObject(), { actor });
+
+  return doc;
+}
+
+/**
+ * Pure. Tested. May this decision be taken yet?
+ *
+ * Nothing is approved until the store has released the material. Rejecting and
+ * asking for changes stay open — those are ways of saying no, and making
+ * somebody pick material before they are allowed to refuse the request would be
+ * exactly backwards.
+ */
+export function releaseBlocksDecision(doc, action) {
+  if (String(action).toUpperCase() !== "APPROVE") return false;
+  return doc?.release?.status !== "RELEASED";
+}
+
 export async function decideGatePass({ id, action, comment, actor }) {
   const doc = await GatePass.findById(id);
   if (!doc) throw notFound("Gate pass not found");
+  if (releaseBlocksDecision(doc, action)) {
+    throw conflict(
+      `${doc.number} has not been released by the store yet. The material is released first, then the pass is approved.`,
+    );
+  }
   const out = await decideDocument({
     doc,
     module: "inventory",
