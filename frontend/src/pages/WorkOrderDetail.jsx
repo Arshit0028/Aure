@@ -236,6 +236,15 @@ export default function WorkOrderDetail() {
           <>
             <StatusPill value={wo.priority} />
             <StatusPill value={wo.status} />
+            {wo.packageRef && (
+              <Link
+                className="s-chip"
+                title="Order package: the BOM & Design package and WO package of this order line"
+                to={`/engineering/packages/${wo.orderPackage?._id || wo.orderPackage}`}
+              >
+                {wo.packageRef}
+              </Link>
+            )}
             <PrintButton path={`work-orders/${wo._id}`} />
             {wo.status === "DRAFT" && can("production.create") && (
               <button
@@ -247,7 +256,7 @@ export default function WorkOrderDetail() {
               </button>
             )}
             {wo.status === "APPROVED" &&
-              can("production.post", "production.update") && (
+              can("production.create", "production.approve") && (
                 <button
                   className="btn btn-signal"
                   disabled={busy}
@@ -355,7 +364,7 @@ export default function WorkOrderDetail() {
                 <thead>
                   <tr>
                     <th>Item</th>
-                    <th className="right" title="What the product's standard BOM needs for this quantity">Standard</th>
+                    <th className="right" title="What the BOM revision this work order was planned from needs for this quantity">Planned</th>
                     <th className="right">Required</th>
                     <th className="right">Issued</th>
                     <th className="right">Returned</th>
@@ -837,8 +846,8 @@ function WorkflowStrip({ flow, id, can, bomView, onChanged }) {
     String(v || "")
       .toLowerCase()
       .replace(/_/g, " ");
+  /* Planning (BOM, drawing) is the planner's / production manager's or design's — not the floor operator's. */
   const mayEngineer = can(
-    "production.update",
     "production.create",
     "design.update",
     "admin.update",

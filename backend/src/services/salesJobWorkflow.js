@@ -273,6 +273,7 @@ export async function releaseProduction({ job, actor }) {
       createdBy: actor._id, status: 'DRAFT'
     });
     created.push(wo);
+    await (await import('./orderPackages.js')).linkWorkOrderSafe(wo, { actor });
   }
   fresh.workOrders = [...new Set([...already, ...created.map((w) => w._id)].map(String))]; fresh.productionReleasedAt = new Date(); fresh.productionReleasedBy = actor._id;
   transition(fresh, 'PRODUCTION_READY', actor, 'Production release created work orders');

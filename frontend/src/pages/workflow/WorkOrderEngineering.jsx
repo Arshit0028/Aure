@@ -73,14 +73,14 @@ export default function WorkOrderEngineering() {
   const toast = useToast();
   const navigate = useNavigate();
   const { can } = useAuth();
+  /* Planning: the planner / production manager (production.create) and design — not the floor operator. */
   const mayEdit = can(
-    "production.update",
     "production.create",
     "design.update",
     "admin.update",
   );
   /* Production decides the material: only production attaches the BOM. Drawings stay with design. */
-  const mayAttachBom = can("production.update", "production.create");
+  const mayAttachBom = can("production.create");
 
   if (loading || !wo) return <Skeleton height={340} />;
 
@@ -127,6 +127,9 @@ export default function WorkOrderEngineering() {
   const pendingRev = wo.pendingDesignRevision && wo.pendingDesignRevision.status !== "APPROVED" ? wo.pendingDesignRevision : null;
   const STATUS_TEXT = { DRAFT: "saved as a draft — not yet sent", PENDING_APPROVAL: "waiting for approval by management / admin", REJECTED: "rejected — fix it and send again", CHANGES_REQUESTED: "changes requested — upload the corrected drawing" };
   const customerOf = (x) => (x?.customerName ? ` · ${x.customerName}${x.customerCode ? ` (${x.customerCode})` : ""}` : "");
+  /* Where a pickable BOM / drawing comes from: this order's package, or the product's library. */
+  const fromPackage = options?.fromPackage || {};
+  const scopeOf = (x) => (x?.scope === "PACKAGE" ? " · this order" : x?.packageRef ? ` · ${x.packageRef}` : x?.salesOrderNumber ? ` · from ${x.salesOrderNumber}` : " · library");
 
   const sendBom = async () => {
     setBusy(true);
@@ -229,6 +232,15 @@ export default function WorkOrderEngineering() {
             <span className="s-chip s-chip--info">
               {stageLabel(wo.productionStage)}
             </span>
+            {(options?.package || wo.packageRef) && (
+              <Link
+                className="s-chip"
+                title="The order package: the BOM & Design package and WO package of this order line"
+                to={`/engineering/packages/${options?.package?._id || wo.orderPackage?._id || wo.orderPackage}`}
+              >
+                {options?.package?.ref || wo.packageRef}
+              </Link>
+            )}
             {alreadyMoved && (
               <Link
                 className="btn btn-ghost"
@@ -350,15 +362,17 @@ export default function WorkOrderEngineering() {
               ) : (
                 <div className="field-row">
                   <Field
-                    label="Attach an approved BOM"
-                    hint="Components are exploded and scaled to the work-order quantity."
+                    label={fromPackage.boms ? "Attach this order's BOM" : "Start from an approved BOM"}
+                    hint={fromPackage.boms
+                      ? `From ${options?.package?.ref || "the order package"}. Components are exploded and scaled to the work-order quantity.`
+                      : "None is in this order's package yet — pick a compatible approved BOM of this product. It joins the package."}
                   >
                     <Select
                       value={bomId}
                       onChange={(e) => setBomId(e.target.value)}
                       options={boms.map((b) => ({
                         value: b._id,
-                        label: `${b.code} v${b.version} — ${b.componentCount} component(s)${b.isDefault ? " · default" : ""}`,
+                        label: `${b.number || b.code} v${b.version} — ${b.componentCount} component(s)${b.isDefault ? " · product default" : ""}${customerOf(b)}${scopeOf(b)}`,
                       }))}
                     />
                   </Field>
@@ -470,8 +484,8 @@ export default function WorkOrderEngineering() {
                 <Skeleton height={64} />
               ) : designs.length === 0 ? (
                 <div className="s-nudge s-nudge--warn">
-                  No approved design package covers {wo.item?.sku}. Approve a
-                  revision under{" "}
+                  No approved drawing of {wo.item?.sku} is in this order's package or the
+                  product library. Upload one below, or approve a revision under{" "}
                   <Link to="/design/packages">Design packages</Link> first — the
                   floor works from the drawing, and an unapproved one is how the
                   wrong revision gets cut.
@@ -479,7 +493,10 @@ export default function WorkOrderEngineering() {
               ) : (
                 <>
                   <div className="field-row">
-                    <Field label="Design package">
+                    <Field
+                      label={fromPackage.designs ? "This order's drawing" : "Start from an approved drawing"}
+                      hint={fromPackage.designs ? undefined : "None is in this order's package yet. A change uploaded later becomes this order's own drawing; the library one is never altered."}
+                    >
                       <Select
                         value={packageId}
                         onChange={(e) => {
@@ -488,7 +505,7 @@ export default function WorkOrderEngineering() {
                         }}
                         options={designs.map((d) => ({
                           value: d._id,
-                          label: `${d.code} — ${d.title}`,
+                          label: `${d.number || d.code} — ${d.title}${customerOf(d)}${scopeOf(d)}`,
                         }))}
                       />
                     </Field>

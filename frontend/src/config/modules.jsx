@@ -401,6 +401,8 @@ const ALL_MODULES = [
       {
         label: "Engineering",
         items: [
+          /* Round 99: one reference per order line for its BOMs, drawings and work orders. */
+          { to: "/engineering/packages", label: "Order packages (BOM · design · WO)", icon: Boxes, perm: ["production.read", "design.read"] },
           { to: "/design/packages", label: "Design packages (drawings)", icon: PencilRuler, perm: "design.read" },
           { to: "/production/boms", label: "Bills of material", icon: Layers, perm: ["production.read", "design.read"] },
           { to: "/production/boms/products", label: "BOM status by product", icon: Layers, perm: ["production.read", "design.read"] },
@@ -712,6 +714,12 @@ const ALL_MODULES = [
       {
         label: "Engineering",
         items: [
+          {
+            to: "/engineering/packages",
+            label: "Order packages",
+            icon: Boxes,
+            perm: ["production.read", "design.read"],
+          },
           {
             to: "/production/boms",
             label: "Bills of material",

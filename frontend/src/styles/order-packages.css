@@ -1,0 +1,33 @@
+/* Order packages (pages/engineering/OrderPackages.jsx). */
+
+.opk-filters { display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.opk-search {
+  display: flex; align-items: center; gap: 6px; flex: 1; max-width: 420px;
+  padding: 0 10px; height: 36px; border: 1px solid var(--line-strong); border-radius: 10px; color: var(--text-3);
+}
+.opk-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; font-size: 14px; color: var(--text-1); }
+
+.opk-wo { display: inline-block; margin: 0 6px 2px 0; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
+
+.opk-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+@media (min-width: 1200px) { .opk-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } }
+
+.opk-face { display: inline-flex; align-items: center; gap: 6px; }
+.opk-h { display: flex; align-items: center; gap: 6px; margin: 14px 0 6px; font-size: 13px; font-weight: 700; color: var(--text-2); }
+.opk-h:first-child { margin-top: 0; }
+
+.opk-tag {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; line-height: 1.6;
+  background: var(--color-iris-50, #eef2ff); color: var(--color-iris-700, #4338ca);
+}
+.opk-tag--muted { background: var(--surface-3); color: var(--text-3); }
+
+.opk-ok { margin: 0; color: var(--color-green-700, #15803d); }
+.opk-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.opk-check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
+.opk-check svg { flex: none; margin-top: 2px; }
+.opk-check--warn { color: var(--color-amber-700, #b45309); }
+.opk-check--info { color: var(--text-2); }
+
+.opk-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }

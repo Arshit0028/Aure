@@ -13,7 +13,7 @@ export default function JobDetail() {
   const [selected, setSelected] = useState(null);
   /* The engineering gate carries the BOM, and only production attaches a BOM. */
   const { can } = useAuth();
-  const mayAttachBom = can('production.update', 'production.create');
+  const mayAttachBom = can('production.create');
   const load = async () => { const { data } = await jobsApi.get(id); setJob(data); };
   useEffect(() => { load(); }, [id]);
   if (!job) return <div className="page"><div className="empty">Loading job…</div></div>;

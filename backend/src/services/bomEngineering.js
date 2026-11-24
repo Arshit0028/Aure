@@ -276,11 +276,14 @@ async function standardBomFor(itemId) {
 }
 
 /** Pure: per item, the standard requirement for this WO vs what the WO carries. Tested. */
-export function compareToStandard({ woComponents = [], standard, woQty = 1 }) {
+export function compareToStandard({ woComponents = [], standard, woQty = 1, planned = null }) {
   const rows = new Map();
   const bomQty = Number(standard?.quantity) || 1;
   for (const c of standard?.components || []) {
-    const need = r3((Number(c.quantity) * (1 + Number(c.scrapPct || 0) / 100) * Number(woQty)) / bomQty);
+    /* `planned`: the exact requirement (services/bomRequirement.js — unit conversion and rounding),
+       so a work order exploded from this BOM compares as planned, not "changed" by a rounding. */
+    const need = planned?.has(S(c.item)) ? r3(planned.get(S(c.item)))
+      : r3((Number(c.quantity) * (1 + Number(c.scrapPct || 0) / 100) * Number(woQty)) / bomQty);
     rows.set(S(c.item), { item: S(c.item), sku: c.item?.sku, name: c.item?.name, standardQty: need, woQty: 0 });
   }
   for (const c of woComponents) {
@@ -295,9 +298,32 @@ export function compareToStandard({ woComponents = [], standard, woQty = 1 }) {
   })).sort((a, b) => ['ADDED', 'CHANGED', 'REMOVED', 'SAME'].indexOf(a.change) - ['ADDED', 'CHANGED', 'REMOVED', 'SAME'].indexOf(b.change));
 }
 
+/** Per item, what the BOM needs for this quantity by the same exact engine that built the work order. */
+async function plannedQty(bom, qty) {
+  if (!bom) return null;
+  try {
+    const { explodeBom } = await import('./bomRequirement.js');
+    /* Unpopulated: the engine looks the items and units up itself. */
+    const raw = await M('Bom').findById(bom._id).lean();
+    const ex = raw ? await explodeBom(raw, qty) : null;
+    if (!ex?.ok) return null;
+    const m = new Map();
+    for (const l of ex.lines || []) m.set(S(l.item?._id || l.item), (m.get(S(l.item?._id || l.item)) || 0) + Number(l.requiredQty || 0));
+    return m;
+  } catch { return null; }
+}
+
 export async function woBomView(woId) {
   const wo = await loadWo(woId);
-  const standard = await standardBomFor(wo.item?._id || wo.item);
+  /*
+   * The baseline is the BOM this work order was planned from — its own attached revision. It
+   * used to be the product's default BOM, which for a work order on another (customer-specific)
+   * BOM is somebody else's BOM: every line read as changed, and the screen named a BOM the order
+   * has nothing to do with. Only before a BOM is attached is there nothing to compare with.
+   */
+  const standard = wo.bom
+    ? await M('Bom').findById(wo.bom).populate('components.item', 'sku name').lean()
+    : null;
   const changes = await WoBomChange.find({ workOrder: wo._id }).sort({ createdAt: -1 }).lean();
   const own = wo.bom ? await ensureBomNumber({ _id: wo.bom }) : null;
   const ownDoc = wo.bom ? await M('Bom').findById(wo.bom).select('version status code').lean() : null;
@@ -318,7 +344,7 @@ export async function woBomView(woId) {
     /* What this order is built to: the BOM by register number and version, plus order revisions. */
     bom: ownDoc ? { _id: wo.bom, number: own?.number, version: ownDoc.version, status: ownDoc.status, orderRevision: applied, label: `${own?.number || ownDoc.code} v${ownDoc.version}${applied ? ` · order rev ${applied}` : ''}` } : null,
     standard: standard ? { _id: standard._id, code: standard.code, number: std?.number, version: standard.version } : null,
-    lines: compareToStandard({ woComponents: wo.components, standard, woQty: wo.quantity }),
+    lines: compareToStandard({ woComponents: wo.components, standard, woQty: wo.quantity, planned: await plannedQty(standard, wo.quantity) }),
     changes,
     pending: changes.find((c) => c.status === 'PROPOSED') || null,
   };

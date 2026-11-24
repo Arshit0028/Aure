@@ -27,8 +27,8 @@ export function createBomEngineeringRouter({ authenticate, requirePermission, se
   r.use(authenticate);
 
   r.post('/boms', can('production.create', 'design.create'), json, run(async (req, res) => send(res, await service.createBom({ body: req.body, actor: req.user }), 201)));
-  r.put('/boms/:id', can('production.update', 'design.update'), json, run(async (req, res) => send(res, await service.updateBom({ id: req.params.id, body: req.body, actor: req.user }))));
-  r.post('/upload-preview', can('production.create', 'production.update', 'design.create', 'design.update'), run(async (req, res) => {
+  r.put('/boms/:id', can('production.create', 'design.update'), json, run(async (req, res) => send(res, await service.updateBom({ id: req.params.id, body: req.body, actor: req.user }))));
+  r.post('/upload-preview', can('production.create', 'design.create', 'design.update'), run(async (req, res) => {
     await new Promise((ok, no) => upload(req, res, (e) => (e ? no(Object.assign(e, { status: 400, expose: true })) : ok())));
     if (!req.file) throw Object.assign(new Error('Attach the BOM workbook in the "file" field.'), { status: 400, expose: true });
     send(res, await service.previewUpload({ buffer: req.file.buffer, filename: req.file.originalname, quantity: Number(req.body?.quantity) || 1, sheet: req.body?.sheet }));
@@ -48,7 +48,7 @@ export function createBomEngineeringRouter({ authenticate, requirePermission, se
   r.get('/boms/:id/export', can('production.read', 'design.read'), run(async (req, res) => xlsx(res, await (await import('../../services/bomExcel.js')).exportBom(req.params.id))));
   r.get('/work-orders/:id/bom/export', can('production.read', 'design.read'), run(async (req, res) => xlsx(res, await (await import('../../services/bomExcel.js')).exportWorkOrderBom(req.params.id))));
   /* Production decides the material on a work order; approval of the change is unchanged. */
-  r.post('/work-orders/:id/bom', can('production.update', 'production.create'), json, run(async (req, res) => send(res, await service.proposeWoBom({ woId: req.params.id, components: req.body?.components, reason: req.body?.reason, source: req.body?.source, actor: req.user }), 201)));
+  r.post('/work-orders/:id/bom', can('production.create'), json, run(async (req, res) => send(res, await service.proposeWoBom({ woId: req.params.id, components: req.body?.components, reason: req.body?.reason, source: req.body?.source, actor: req.user }), 201)));
   r.post('/changes/:id/decision', can('production.approve', 'design.approve'), json, run(async (req, res) => send(res, await service.decideWoBom({ changeId: req.params.id, approve: req.body?.approve === true, note: req.body?.note, actor: req.user }))));
   r.post('/work-orders/:id/promote', can('production.create', 'design.create'), json, run(async (req, res) => send(res, await service.promoteToStandard({ woId: req.params.id, reason: req.body?.reason, actor: req.user }), 201)));
 

@@ -59,7 +59,7 @@ async function estimate(bom) {
 export async function sendBomForWorkOrder({ bomId, workOrderId, actor }) {
   const bom = await M('Bom').findById(bomId);
   if (!bom) throw notFound('BOM not found');
-  const wo = await M('WorkOrder').findById(workOrderId).select('number salesOrder item pendingBom components').lean();
+  const wo = await M('WorkOrder').findById(workOrderId).select('number salesOrder salesOrderLine item pendingBom components orderPackage packageRef bom designPackage').lean();
   if (!wo) throw notFound('Work order not found');
   await (await import('./o2c/gates.js')).assertEngineeringOpen(workOrderId);
   if (S(bom.item) !== S(wo.item)) throw conflict('That BOM is for a different product than this work order.');
@@ -67,6 +67,11 @@ export async function sendBomForWorkOrder({ bomId, workOrderId, actor }) {
   const tag = await customerTag(wo.salesOrder);
   for (const [k, v] of Object.entries(tag)) if (v != null && bom[k] == null) bom[k] = v;
   if (!(bom.forWorkOrders || []).some((w) => S(w) === S(wo._id))) bom.forWorkOrders = [...(bom.forWorkOrders || []), wo._id];
+  /* A BOM still being drafted for this order is the order's: it carries the package reference.
+     An approved library BOM sent here keeps none — several orders may use it. */
+  const op = await import('./orderPackages.js');
+  const orderPkg = wo.orderPackage ? { _id: wo.orderPackage, ref: wo.packageRef } : await op.linkWorkOrderSafe(wo, { actor });
+  if (orderPkg && ['DRAFT', 'REJECTED'].includes(bom.status) && !bom.orderPackage) { bom.orderPackage = orderPkg._id; bom.packageRef = orderPkg.ref; }
 
   let approvalRequired = false;
   if (['DRAFT', 'REJECTED'].includes(bom.status)) {
@@ -82,6 +87,7 @@ export async function sendBomForWorkOrder({ bomId, workOrderId, actor }) {
   }
 
   await M('WorkOrder').updateOne({ _id: wo._id }, { $set: { pendingBom: bom._id } });
+  if (orderPkg) await op.noteBom(orderPkg._id, bom._id, { source: S(bom.orderPackage) === S(orderPkg._id) ? 'ORDER' : 'LIBRARY', actor });
   await recordAudit({
     action: 'SUBMIT', module: 'production', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor,
     message: `BOM ${bom.number || bom.code} v${bom.version}${tag.customerName ? ` (${tag.customerName}${tag.customerCode ? ` · ${tag.customerCode}` : ''})` : ''} ${approvalRequired ? 'sent for approval' : 'needs no approval'} — attaches when approved`,
@@ -97,7 +103,7 @@ export async function sendBomForWorkOrder({ bomId, workOrderId, actor }) {
  * to edit. "Send for approval" then works as for any uploaded BOM.
  */
 export async function reviseBomForWorkOrder({ workOrderId, changeReason, actor }) {
-  const wo = await M('WorkOrder').findById(workOrderId).select('number bom pendingBom salesOrder components').lean();
+  const wo = await M('WorkOrder').findById(workOrderId).select('number bom pendingBom salesOrder salesOrderLine item components orderPackage packageRef designPackage').lean();
   if (!wo) throw notFound('Work order not found');
   await (await import('./o2c/gates.js')).assertEngineeringOpen(workOrderId);
   if (!wo.bom) throw conflict(`${wo.number} has no BOM attached yet — there is nothing to revise.`);
@@ -110,11 +116,17 @@ export async function reviseBomForWorkOrder({ workOrderId, changeReason, actor }
   const revision = await createRevision({ bom: wo.bom, changeReason, actor, fromSuperseded: true });
   const source = await M('Bom').findById(wo.bom).select('customer customerName customerCode salesOrder salesOrderNumber').lean();
   const tag = source?.customerName ? source : await customerTag(wo.salesOrder);
+  const op = await import('./orderPackages.js');
+  const orderPkg = wo.orderPackage ? { _id: wo.orderPackage, ref: wo.packageRef } : await op.linkWorkOrderSafe(wo, { actor });
   await M('Bom').updateOne({ _id: revision._id }, {
-    $set: { customer: tag.customer, customerName: tag.customerName, customerCode: tag.customerCode, salesOrder: tag.salesOrder, salesOrderNumber: tag.salesOrderNumber },
+    $set: {
+      customer: tag.customer, customerName: tag.customerName, customerCode: tag.customerCode, salesOrder: tag.salesOrder, salesOrderNumber: tag.salesOrderNumber,
+      ...(orderPkg ? { orderPackage: orderPkg._id, packageRef: orderPkg.ref } : {}),
+    },
     $addToSet: { forWorkOrders: wo._id },
   });
   await M('WorkOrder').updateOne({ _id: wo._id }, { $set: { pendingBom: revision._id } });
+  if (orderPkg) await op.noteBom(orderPkg._id, revision._id, { source: 'REVISION', derivedFrom: wo.bom, actor });
   await recordAudit({ action: 'CREATE', module: 'production', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `BOM revision v${revision.version} drafted — ${String(changeReason || '').trim()}` });
   return { _id: revision._id, number: revision.number, code: revision.code, version: revision.version, status: revision.status };
 }
@@ -256,12 +268,57 @@ export async function afterDesignApproved(revisionId, actor) {
   await M('DesignPackage').updateOne({ _id: rev.package }, { $set: { status: 'APPROVED', currentRevision: rev._id } });
   if (rev.supersedes) await M('DesignRevision').updateOne({ _id: rev.supersedes, status: { $nin: ['SUPERSEDED'] } }, { $set: { status: 'SUPERSEDED', supersededBy: rev._id } });
   const siblings = (await M('DesignRevision').find({ package: rev.package }).select('_id').lean()).map((r) => r._id);
+  const design = await M('DesignPackage').findById(rev.package).select('orderPackage packageRef').lean();
+  const owner = design?.orderPackage ? S(design.orderPackage) : null;
+  /* Work orders raised before order packages existed are packaged first, so a customer order's
+     work order is never mistaken for a stock build (which has no customer and moves as before). */
+  {
+    const unpackaged = await M('WorkOrder').find({
+      $or: [{ pendingDesignRevision: rev._id }, { designPackage: rev.package }, { designRevision: { $in: siblings } }],
+      productionStage: LIVE_STAGES, orderPackage: { $in: [null, undefined] }, salesOrder: { $ne: null },
+    }).select('_id number salesOrder salesOrderLine item bom designPackage').lean();
+    if (unpackaged.length) {
+      const op = await import('./orderPackages.js');
+      for (const w of unpackaged) await op.linkWorkOrderSafe(w, { actor, source: 'BACKFILL' });
+    }
+  }
   const wos = await M('WorkOrder').find({
-    $or: [{ pendingDesignRevision: rev._id }, { designPackage: rev.package }, { designRevision: { $in: siblings } }],
+    $or: [
+      { pendingDesignRevision: rev._id }, { designPackage: rev.package }, { designRevision: { $in: siblings } },
+      /* the other work orders of the order this drawing belongs to (a split line) */
+      ...(owner ? [{ orderPackage: design.orderPackage }] : []),
+    ],
     productionStage: LIVE_STAGES,
-  }).select('_id number designRevision designRevisionNo designApprovedRevisionNo productionStage producedQty actualStart components.issuedQty pendingDesignRevision createdBy engineeringFrozen').lean();
+  }).select('_id number designPackage designRevision designRevisionNo designApprovedRevisionNo productionStage producedQty actualStart components.issuedQty pendingDesignRevision createdBy engineeringFrozen orderPackage').lean();
+
+  /*
+   * Which work orders a newly approved drawing may move by itself: only those of the order it
+   * belongs to. It used to be every work order on the design, and designs were shared by product —
+   * so approving customer B's drawing moved customer A's work orders onto it.
+   *
+   *   order design (orderPackage set)  → that order's work orders
+   *   library design                   → the order(s) that asked for this revision; with nobody
+   *                                      asking, only when every work order on it is one order's
+   *   work orders with no order        → as before (a stock build has no customer to mix up)
+   * Anyone else's work order is told a newer revision exists and moves only when moved on purpose.
+   */
+  const requesterOrders = new Set(wos.filter((w) => S(w.pendingDesignRevision) === S(rev._id) && w.orderPackage).map((w) => S(w.orderPackage)));
+  const ordersOnIt = new Set(wos.filter((w) => w.orderPackage).map((w) => S(w.orderPackage)));
+  const sameOrder = (w) => {
+    if (owner) return S(w.orderPackage) === owner;
+    if (!w.orderPackage) return true;
+    if (requesterOrders.size) return requesterOrders.has(S(w.orderPackage));
+    return ordersOnIt.size <= 1;
+  };
+
+  /* Designs this order owns besides this one: a work order on one of them is left alone. */
+  const ownedElsewhere = owner
+    ? new Set((await M('DesignPackage').find({ orderPackage: design.orderPackage, _id: { $ne: rev.package } }).select('_id').lean()).map((d) => S(d._id)))
+    : new Set();
+
   const cleared = [];
   const kept = [];
+  const elsewhere = [];
   for (const wo of wos) {
     if (String(wo.designRevision) === String(rev._id)) {
       if (wo.designApprovedRevisionNo !== rev.revisionNo || wo.pendingDesignRevision) await moveToRevision(wo, rev, actor, 'approved revision attached');
@@ -269,6 +326,18 @@ export async function afterDesignApproved(revisionId, actor) {
     }
     /* Asked for by this work order (sent from it) — its own request, so it moves. */
     const requested = String(wo.pendingDesignRevision || '') === String(rev._id);
+    if (!requested && !sameOrder(wo)) {
+      /* Another order's work order on this drawing: flagged, never moved. One on a different
+         drawing altogether (another design of its own order) is left completely alone. */
+      if (S(wo.designPackage) === S(rev.package)) {
+        await M('WorkOrder').updateOne({ _id: wo._id }, { $set: { designUpdateAvailable: { revision: rev._id, revisionNo: rev.revisionNo, at: new Date() } } });
+        elsewhere.push(wo.number);
+      }
+      continue;
+    }
+    if (!requested && wo.designPackage && ownedElsewhere.has(S(wo.designPackage))) continue;
+    /* A work order of this order still on a different design (one taken from the library before
+       the order had its own) moves only if it has not started — like any other. */
     /* Frozen with the order's approved costing (O2C-308): it keeps its drawing like one in production. */
     if (wo.designRevision && (wo.engineeringFrozen?.at || (!requested && hasStarted(wo)))) {
       await M('WorkOrder').updateOne({ _id: wo._id }, { $set: { designUpdateAvailable: { revision: rev._id, revisionNo: rev.revisionNo, at: new Date() } } });
@@ -279,6 +348,11 @@ export async function afterDesignApproved(revisionId, actor) {
     await moveToRevision(wo, rev, actor, requested ? 'revision sent from this work order, approved' : 'approved revision attached (work order not started)');
     cleared.push(wo.number);
   }
+  if (elsewhere.length) {
+    await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'DesignRevision', entityId: rev._id, entityNumber: rev.revisionNo, actor, message: `Drawing ${rev.revisionNo} approved — ${elsewhere.join(', ')} belong to other orders and stay on their drawing (flagged: newer revision available)` }).catch(() => {});
+  }
+  /* The drawing the order's work orders are now on is in the order's package. */
+  if (owner && cleared.length) await (await import('./orderPackages.js')).noteDesign(owner, rev.package, { source: 'ORDER', actor, silent: true }).catch(() => {});
   if (kept.length) {
     /* Production is told, so moving them is a decision someone takes — not something that happens. */
     try {
@@ -292,6 +366,7 @@ export async function afterDesignApproved(revisionId, actor) {
     } catch { /* the flag on each work order still shows it */ }
   }
   cleared.kept = kept;
+  cleared.elsewhere = elsewhere;
   return cleared;
 }
 

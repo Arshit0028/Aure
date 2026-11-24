@@ -61,7 +61,7 @@ export default function BomDetail() {
             </>
           )}
           <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`, `${bom.code}.xlsx`).catch((e) => toast?.error?.(e.message))}>Export to Excel</button>
-          {['DRAFT', 'REJECTED'].includes(bom.status) && can('production.update') && (
+          {['DRAFT', 'REJECTED'].includes(bom.status) && can('production.create', 'design.update') && (
             <Link className="btn" to={`/production/boms/${id}/edit`}>Edit components</Link>
           )}
           {bom.status === 'APPROVED' && can('production.create') && (

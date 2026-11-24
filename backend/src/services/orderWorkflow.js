@@ -667,6 +667,15 @@ async function openWorkOrderUnlocked({ orderId, lineId, payload = {}, actor }) {
   if (bom) await applyBom(wo, bom, actor);
   await wo.save();
 
+  /* Into the line's order package (its WO package), with the BOM it was opened on. */
+  {
+    const op = await (await import("./orderPackages.js")).linkWorkOrderSafe(wo, {
+      actor,
+      source: bom && line.bom && String(bom._id) === String(line.bom) ? "INQUIRY" : "LIBRARY",
+    });
+    if (op) { wo.orderPackage = op._id; wo.packageRef = op.ref; }
+  }
+
   await recordAudit({
     action: "CREATE",
     module: "production",
@@ -776,11 +785,14 @@ export async function attachEngineering({
     );
   }
 
+  const op = await import("./orderPackages.js");
   if (bomId) {
     const bom = await Bom.findById(bomId).lean();
     if (!bom) throw notFound("BOM not found");
     if (String(bom.item) !== String(asId(wo.item)))
       throw conflict("That BOM is for a different item than this work order.");
+    const foreign = op.foreignOrder(bom, { customerId: asId(wo.customer), packageId: wo.orderPackage });
+    if (foreign) throw conflict(`BOM ${bom.number || bom.code} v${bom.version} ${foreign}`);
     if (bom.status !== "APPROVED")
       throw conflict(
         `BOM ${bom.code} v${bom.version} is ${bom.status.toLowerCase().replace(/_/g, " ")} — attach an approved BOM.`,
@@ -799,6 +811,10 @@ export async function attachEngineering({
       throw conflict(
         `Revision ${rev.revisionNo} is ${rev.status.toLowerCase().replace(/_/g, " ")} — only an approved revision goes to the floor.`,
       );
+    /* Only a drawing of this product — another product's drawing used to attach unchecked. */
+    const owner = await DesignPackage.findById(rev.package).select("code number status item workOrder customer orderPackage packageRef").lean();
+    const problem = op.designProblem(owner, { itemId: asId(wo.item), workOrderId: wo._id, customerId: asId(wo.customer), packageId: wo.orderPackage });
+    if (problem) throw conflict(problem);
     wo.designRevision = rev._id;
     wo.designRevisionNo = rev.revisionNo;
     wo.designPackage = wo.designPackage || rev.package;
@@ -807,6 +823,8 @@ export async function attachEngineering({
   } else if (designPackageId) {
     const pkg = await DesignPackage.findById(designPackageId).lean();
     if (!pkg) throw notFound("Design package not found");
+    const problem = op.designProblem(pkg, { itemId: asId(wo.item), workOrderId: wo._id, customerId: asId(wo.customer), packageId: wo.orderPackage });
+    if (problem) throw conflict(problem);
     if (pkg.status !== "APPROVED")
       throw conflict(
         `Design package ${pkg.code} is ${pkg.status.toLowerCase().replace(/_/g, " ")}.`,
@@ -848,6 +866,24 @@ export async function attachEngineering({
 
   wo.updatedBy = actor?._id;
   await wo.save();
+
+  /* What the work order now carries is recorded in its order package (BOM & Design package). */
+  try {
+    let pkgId = wo.orderPackage;
+    if (!pkgId && wo.salesOrder) pkgId = (await op.linkWorkOrderSafe(wo, { actor }))?._id;
+    if (pkgId) {
+      if (bomId && wo.bom) {
+        const b = await Bom.findById(wo.bom).select("orderPackage").lean();
+        await op.noteBom(pkgId, wo.bom, { source: String(b?.orderPackage || "") === String(pkgId) ? "ORDER" : "LIBRARY", actor });
+      }
+      if ((designRevisionId || designPackageId) && wo.designPackage) {
+        const d = await DesignPackage.findById(wo.designPackage).select("orderPackage").lean();
+        await op.noteDesign(pkgId, wo.designPackage, { source: String(d?.orderPackage || "") === String(pkgId) ? "ORDER" : "LIBRARY", actor });
+      }
+    }
+  } catch (err) {
+    logger.warn({ err: err.message }, `[orderWorkflow] ${wo.number}: package not updated`);
+  }
 
   await recordAudit({
     action: "UPDATE",
@@ -2111,10 +2147,10 @@ export async function getWorkOrder(id) {
     .populate("item", "sku name type")
     .populate("customer", "code name")
     .populate("salesOrder", "number date customerPoNumber deliveryDate status")
-    .populate("bom", "code version status quantity")
+    .populate("bom", "code number version status quantity orderPackage packageRef")
     .populate("pendingBom", "code number version status customerName customerCode salesOrderNumber approval.status components.item updatedAt")
     .populate({ path: "pendingDesignRevision", select: "revisionNo status package updatedAt", populate: { path: "package", select: "code number title customerName customerCode" } })
-    .populate("designPackage", "code title status currentRevision")
+    .populate("designPackage", "code number title status currentRevision orderPackage packageRef customerName derivedFrom")
     .populate("designRevision", "revisionNo status effectiveDate")
     .populate("components.item", "sku name type")
     .populate("components.uom", "code")
@@ -2167,54 +2203,22 @@ export async function listWorkOrders({
     .lean();
 }
 
-/** BOMs that could legitimately be attached to this work order's item. */
-export async function eligibleBoms(workOrderId) {
-  const wo = await WorkOrder.findById(workOrderId).select("item").lean();
-  if (!wo) throw notFound("Work order not found");
-  return Bom.find({
-    item: wo.item,
-    status: "APPROVED",
-    isActive: { $ne: false },
-  })
-    .sort({ version: -1 })
-    .select(
-      "code version quantity kind isDefault estimatedMaterialCost components",
-    )
-    .lean()
-    .then((rows) =>
-      rows.map((b) => ({
-        ...b,
-        componentCount: b.components?.length || 0,
-        components: undefined,
-      })),
-    );
+/**
+ * What may be attached to this work order: the order package's approved BOMs and drawings, or —
+ * for the first work order of an order, before its package holds any — the product's approved
+ * library to start from. Never every approved BOM of the product presented as this order's,
+ * never a drawing of another product (services/orderPackages.js engineeringOptions).
+ */
+export async function engineeringOptions(workOrderId) {
+  return (await import("./orderPackages.js")).engineeringOptions(workOrderId);
 }
 
-/** Approved design packages for this work order's item. */
+/** Kept for callers of the old names: the same lists, package first. */
+export async function eligibleBoms(workOrderId) {
+  return (await engineeringOptions(workOrderId)).boms;
+}
 export async function eligibleDesigns(workOrderId) {
-  const wo = await WorkOrder.findById(workOrderId).select("item").lean();
-  if (!wo) throw notFound("Work order not found");
-  const packages = await DesignPackage.find({
-    $or: [{ item: wo.item }, { item: null }],
-    status: "APPROVED",
-  })
-    .select("code title status currentRevision item")
-    .lean();
-
-  const revisions = await DesignRevision.find({
-    package: { $in: packages.map((p) => p._id) },
-    status: "APPROVED",
-  })
-    .select("package revisionNo sequence status effectiveDate")
-    .sort({ sequence: -1 })
-    .lean();
-
-  return packages
-    .map((p) => ({
-      ...p,
-      revisions: revisions.filter((r) => String(r.package) === String(p._id)),
-    }))
-    .filter((p) => p.revisions.length);
+  return (await engineeringOptions(workOrderId)).designs;
 }
 
 /** Material movements already booked against a work order. */
@@ -2304,5 +2308,6 @@ export default {
   listWorkOrders,
   eligibleBoms,
   eligibleDesigns,
+  engineeringOptions,
   floorReadiness,
 };

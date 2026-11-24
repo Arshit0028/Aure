@@ -67,7 +67,7 @@ export default function WorkflowBoard() {
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();
-  const canOpenWo = can("production.create", "production.update", "admin.update");
+  const canOpenWo = can("production.create", "admin.update");
   const [view, setView] = useState("queue");
   const [filter, setFilter] = useState("open");
   const [search, setSearch] = useState("");

@@ -352,7 +352,7 @@ export default function WorkOrderDetail() {
                 <thead>
                   <tr>
                     <th>Item</th>
-                    <th className="right" title="What the product's standard BOM needs for this quantity">Standard</th>
+                    <th className="right" title="What the BOM revision this work order was planned from needs for this quantity">Planned</th>
                     <th className="right">Required</th>
                     <th className="right">Issued</th>
                     <th className="right">Returned</th>

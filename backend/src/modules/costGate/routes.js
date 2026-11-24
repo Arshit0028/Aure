@@ -67,7 +67,9 @@ export function installCostGate(app, { authenticate, requirePermission }) {
   }), fail('activity'));
 
   /* FIFO needs batches: a receipt line with none takes its GRN number as batch, before the GRN posts. */
-  app.post('/api/purchase/grns/:id/post', authenticate, run(async (req, res, next) => {
+  /* Guarded like the GRN post it stands in front of: it writes batch numbers onto the receipt, and
+     ran for anyone logged in before the real route refused them (round 99). */
+  app.post('/api/purchase/grns/:id/post', authenticate, requirePermission('inventory.post'), run(async (req, res, next) => {
     if (process.env.AUTO_BATCH_ON_RECEIPT === 'false' || !mongoose.isValidObjectId(String(req.params.id))) return next();
     const grn = await mongoose.models.Grn.findById(req.params.id).select('number status lines').lean();
     if (!grn || grn.status === 'POSTED') return next();

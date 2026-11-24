@@ -62,12 +62,21 @@ router.post('/packages', requirePermission('design.create'), asyncHandler(async 
   created(res, pkg);
 }));
 
-router.post('/packages/:id/attach-to-work-order', requirePermission('design.update', 'production.update'), asyncHandler(async (req, res) => {
+router.post('/packages/:id/attach-to-work-order', requirePermission('design.update', 'production.create'), asyncHandler(async (req, res) => {
   const pkg = await DesignPackage.findById(req.params.id);
   if (!pkg) throw notFound('Design package not found');
   const wo = await WorkOrder.findById(req.body.workOrder);
   if (!wo) throw badRequest('Work order not found');
   if (['RELEASED', 'COMPLETED', 'CLOSED'].includes(wo.status)) throw conflict('The work order is already released — attach the design before release');
+  /*
+   * The same rules as attaching from the work order (round 99): frozen engineering stays frozen
+   * (O2C-308), a design drawn for another product is refused, and so is another customer's order
+   * drawing. This route skipped all three.
+   */
+  await (await import('../../services/o2c/gates.js')).assertEngineeringOpen(wo);
+  const opkg = await import('../../services/orderPackages.js');
+  const problem = opkg.designProblem(pkg, { itemId: wo.item, workOrderId: wo._id, customerId: wo.customer, packageId: wo.orderPackage });
+  if (problem) throw conflict(problem);
 
   /*
    * Linking stamps the product onto the package, not just the work order.
@@ -109,6 +118,8 @@ router.post('/packages/:id/attach-to-work-order', requirePermission('design.upda
   await wo.save();
 
   await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'DesignPackage', entityId: pkg._id, entityNumber: pkg.code, actor: req.user, message: `Linked to work order ${wo.number}` });
+  const orderPkg = wo.orderPackage || (wo.salesOrder ? (await opkg.linkWorkOrderSafe(wo, { actor: req.user }))?._id : null);
+  if (orderPkg) await opkg.noteDesign(orderPkg, pkg._id, { source: String(pkg.orderPackage || '') === String(orderPkg) ? 'ORDER' : 'LIBRARY', actor: req.user }).catch(() => {});
   ok(res, { package: pkg, workOrder: wo });
 }));
 
