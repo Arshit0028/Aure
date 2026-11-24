@@ -10,7 +10,7 @@
 .opk-wo { display: inline-block; margin: 0 6px 2px 0; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; }
 
 .opk-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-@media (min-width: 1200px) { .opk-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } }
+@media (min-width: 1800px) { .opk-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } }
 
 .opk-face { display: inline-flex; align-items: center; gap: 6px; }
 .opk-h { display: flex; align-items: center; gap: 6px; margin: 14px 0 6px; font-size: 13px; font-weight: 700; color: var(--text-2); }

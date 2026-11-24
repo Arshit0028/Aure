@@ -74,6 +74,18 @@ export async function plan({ plant, includeRequested = true } = {}) {
   const allWos = await M('WorkOrder').find({ ...pf, salesOrder: { $in: sos.map((s) => s._id) }, status: { $nin: ['CANCELLED', 'REJECTED'] } }).select('salesOrder item quantity').lean();
   for (const w of allWos) { const k = `${S(w.salesOrder)}|${S(w.item)}`; woQtyBySoItem.set(k, (woQtyBySoItem.get(k) || 0) + Number(w.quantity || 0)); }
   const toMake = new Map(); // product → { qty, pegs }
+  /*
+   * The BOM an order line is built to (round 99): the one Design settled on the inquiry, else its
+   * order package's primary BOM. Only a line with neither falls back to the product's default —
+   * which used to be used for every line, so a customer's own BOM was planned as somebody else's.
+   */
+  const pkgPrimary = new Map();
+  if (M('OrderPackage') && sos.length) {
+    for (const p of await M('OrderPackage').find({ salesOrder: { $in: sos.map((s) => s._id) } }).select('salesOrderLine boms').lean()) {
+      const prim = (p.boms || []).find((b) => b.role === 'PRIMARY');
+      if (prim) pkgPrimary.set(S(p.salesOrderLine), S(prim.bom));
+    }
+  }
   for (const so of sos) {
     for (const l of so.lines || []) {
       const pending = r3(Number(l.quantity || 0) - Number(l.deliveredQty || 0));
@@ -84,7 +96,7 @@ export async function plan({ plant, includeRequested = true } = {}) {
       if (uncovered > 0) {
         const e = toMake.get(S(l.item)) || { qty: 0, pegs: [] };
         e.qty = r3(e.qty + uncovered);
-        e.pegs.push({ type: 'SO', number: so.number, id: so._id, date: day(so.deliveryDate || l.deliveryDate), qty: uncovered });
+        e.pegs.push({ type: 'SO', number: so.number, id: so._id, date: day(so.deliveryDate || l.deliveryDate), qty: uncovered, bom: l.bom ? S(l.bom) : pkgPrimary.get(S(l._id)) || null });
         toMake.set(S(l.item), e);
       }
     }
@@ -111,15 +123,32 @@ export async function plan({ plant, includeRequested = true } = {}) {
   const boms = products.length ? await M('Bom').find({ item: { $in: products }, status: 'APPROVED' }).sort({ isDefault: -1, version: -1 }).select('item quantity components number code version isDefault').lean() : [];
   const bomOf = new Map();
   for (const b of boms) if (!bomOf.has(S(b.item))) bomOf.set(S(b.item), b);
+  /* The lines' own BOMs — used only while approved and for that product. */
+  const ownIds = [...new Set(makeRows.flatMap((r) => r.pegs.map((g) => g.bom)).filter(Boolean))];
+  const own = new Map((ownIds.length ? await M('Bom').find({ _id: { $in: ownIds.map((i) => new mongoose.Types.ObjectId(i)) }, status: 'APPROVED' }).select('item quantity components number code version isDefault').lean() : []).map((b) => [S(b._id), b]));
   for (const r of makeRows) {
     if (!(r.make > 0)) continue;
-    const b = bomOf.get(r.product);
-    r.bom = b ? { number: b.number || b.code, version: b.version } : null;
-    if (!b) continue;
-    for (const c of b.components || []) {
-      const per = (Number(c.quantity || 0) * (1 + Number(c.scrapPct || 0) / 100)) / (Number(b.quantity) || 1);
-      addDemand(c.item, r3(per * r.make), { type: 'PLANNED', number: r.pegs.map((p) => p.number).join(', '), date: r.pegs[0]?.date, note: `${r.make} to make, no work order yet` });
+    /* Finished stock covers the earliest pegs first; what is left of each peg is made to its line's BOM. */
+    let stock = r.fromStock;
+    const parts = [];
+    for (const g of r.pegs) {
+      const use = Math.min(stock, g.qty); stock = r3(stock - use);
+      const left = r3(g.qty - use);
+      if (left > 0) parts.push({ g, qty: left });
     }
+    const used = [];
+    for (const { g, qty } of parts) {
+      const lineBom = g.bom ? own.get(g.bom) : null;
+      const b = lineBom && S(lineBom.item) === r.product ? lineBom : bomOf.get(r.product);
+      if (!b) continue;
+      if (!used.some((x) => S(x._id) === S(b._id))) used.push(b);
+      for (const c of b.components || []) {
+        const per = (Number(c.quantity || 0) * (1 + Number(c.scrapPct || 0) / 100)) / (Number(b.quantity) || 1);
+        addDemand(c.item, r3(per * qty), { type: 'PLANNED', number: g.number, date: g.date, note: `${qty} to make on ${b.number || b.code} v${b.version}, no work order yet` });
+      }
+    }
+    const b0 = used[0] || bomOf.get(r.product);
+    r.bom = b0 ? { number: b0.number || b0.code, version: b0.version, ...(used.length > 1 ? { more: used.slice(1).map((b) => `${b.number || b.code} v${b.version}`) } : {}) } : null;
   }
 
   const items = [...demand.keys()];

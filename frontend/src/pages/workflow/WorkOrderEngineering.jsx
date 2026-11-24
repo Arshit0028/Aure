@@ -471,7 +471,9 @@ export default function WorkOrderEngineering() {
                     onChange={(e) => { const f = e.target.files; e.target.value = ""; sendDrawing(f); }} />
                 </label>
                 <span className="hint" style={{ alignSelf: "center" }}>
-                  Creates the design package for {wo.item?.sku}{wo.customer?.name ? ` (${wo.customer.name})` : ""} and sends it to management for approval.
+                  {wo.packageRef
+                    ? <>Files it as this order's own drawing ({String(wo.packageRef).replace(/^PKG\//, "DSG/")}{wo.customer?.name ? `, ${wo.customer.name}` : ""}) and sends it for approval. No other customer's work order is moved by it.</>
+                    : <>Creates the design package for {wo.item?.sku}{wo.customer?.name ? ` (${wo.customer.name})` : ""} and sends it to management for approval.</>}
                 </span>
               </div>
             )}
