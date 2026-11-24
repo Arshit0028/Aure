@@ -100,7 +100,7 @@ export default function O2cBoard() {
 
       {summary && (
         <div className="ct-tiles" aria-label="Portfolio">
-          <Tile icon={Building2} label="Open orders" value={fmtNum(summary.orders, 0)} sub={fmtMoney(summary.value)} />
+          <Tile icon={Building2} label={include === "closed" ? "Orders (with closed)" : "Open orders"} value={fmtNum(summary.orders, 0)} sub={fmtMoney(summary.value)} />
           <Tile icon={AlarmClock} label="Late" tone={summary.delayed.count ? "alert" : "ok"} value={fmtNum(summary.delayed.count, 0)}
             sub={summary.delayed.count ? `${fmtMoney(summary.delayed.value)} · worst ${summary.delayed.worstDays} day(s)` : "against the promised date"}
             onClick={() => toggle("delay", "DELAYED")} active={f.delay === "DELAYED"} />
