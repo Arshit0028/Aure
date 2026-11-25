@@ -218,10 +218,21 @@ function RaiseComplaint({ onClose, onDone }) {
   const [files, setFiles] = useState([]);
   const [saving, setSaving] = useState(false);
 
+  const [customerError, setCustomerError] = useState("");
+
+  /*
+   * Customers live under /masters, not /sales — the Customers screen in the
+   * Sales menu is a front for the master. Asking /sales/customers 404s, and
+   * because the failure was swallowed the only symptom was an empty dropdown
+   * with no way to tell "no customers yet" from "the call failed".
+   */
   useEffect(() => {
-    get("/sales/customers", { limit: 500 })
-      .then((r) => setCustomers(r?.data || []))
-      .catch(() => setCustomers([]));
+    get("/masters/customers", { limit: 500 })
+      .then((r) => { setCustomers(r?.data || []); setCustomerError(""); })
+      .catch((err) => {
+        setCustomers([]);
+        setCustomerError(err?.message || "The customer list could not be loaded.");
+      });
   }, []);
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e?.target ? e.target.value : e }));
@@ -256,39 +267,66 @@ function RaiseComplaint({ onClose, onDone }) {
         </header>
 
         <div className="cmp-grid">
-          <Field label="Customer" required>
-            <Select value={form.customer} onChange={set("customer")} required>
-              <option value="">Choose…</option>
-              {customers.map((c) => <option key={c._id} value={c._id}>{c.name}</option>)}
-            </Select>
+          <Field
+            label="Customer"
+            required
+            error={customerError || undefined}
+            hint={!customerError && !customers.length ? "No customers on file yet — add one under Sales → Customers." : undefined}
+          >
+            <Select
+              value={form.customer}
+              onChange={set("customer")}
+              required
+              placeholder="Choose…"
+              options={customers.map((c) => ({ value: c._id, label: c.name }))}
+            />
           </Field>
 
           <Field label="What is it about" required>
-            <Select value={form.category} onChange={set("category")} required>
-              {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </Select>
+            <Select
+              value={form.category}
+              onChange={set("category")}
+              required
+              placeholder="Choose…"
+              options={CATEGORIES.map(([value, label]) => ({ value, label }))}
+            />
           </Field>
 
           <Field label="Severity">
-            <Select value={form.severity} onChange={set("severity")}>
-              {SEVERITIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </Select>
+            <Select
+              value={form.severity}
+              onChange={set("severity")}
+              placeholder="Choose…"
+              options={SEVERITIES.map(([value, label]) => ({ value, label }))}
+            />
           </Field>
 
           <Field label="How did it reach us">
-            <Select value={form.channel} onChange={set("channel")}>
-              {CHANNELS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </Select>
+            <Select
+              value={form.channel}
+              onChange={set("channel")}
+              placeholder="Choose…"
+              options={CHANNELS.map(([value, label]) => ({ value, label }))}
+            />
           </Field>
 
           <Field label="Product" hint="From the Product Master — leave empty if it is not about a product">
             {/* master: the Product Master list, which is what Sales quotes
                 from — never a raw material out of the item master. */}
+            {/* Two things this component is particular about.
+                `value` is rendered straight into the trigger as a child, so it
+                is the text to show, not the product — passing the object killed
+                the screen with React error #31 the moment one was picked.
+                And `master` only takes effect with scope="bom"; the default
+                scope is "quote", which lists saleable products that have a
+                price, so most of the Product Master never appeared. A complaint
+                can be about anything we ever sold, priced today or not. */}
             <ProductPicker
+              scope="bom"
               master
-              value={product}
+              value={product ? `${product.sku} · ${product.name}` : ""}
               onPick={setProduct}
-              label={product ? `${product.sku} · ${product.name}` : "Choose a product…"}
+              label="Choose a product…"
               heading="Which product is the complaint about?"
             />
           </Field>

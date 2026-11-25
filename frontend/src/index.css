@@ -2190,3 +2190,7 @@
   accent-color: var(--color-iris-500);
 }
 .bell__phone small { grid-column: 2; color: var(--text-3); font-size: 11.5px; }
+
+/* The back control the shell puts above every record screen. Sits tight to the
+   content so it reads as part of the page, not as a toolbar. */
+.detail-back { margin: 0 0 6px -6px; }

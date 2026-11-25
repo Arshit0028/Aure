@@ -215,10 +215,13 @@ export default function ComplaintDetail() {
         <Panel title="Who is answering this?" onClose={() => setPanel(null)} busy={busy}
           onSubmit={() => act("assign", { assignedTo: form.assignedTo, dueOn: form.dueOn || undefined, note: form.note }, "Assigned")}>
           <Field label="Owner" required>
-            <Select value={form.assignedTo || ""} onChange={(e) => setForm({ ...form, assignedTo: e.target.value })} required>
-              <option value="">Choose…</option>
-              {users.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
-            </Select>
+            <Select
+              value={form.assignedTo || ""}
+              onChange={(e) => setForm({ ...form, assignedTo: e.target.value })}
+              required
+              placeholder="Choose…"
+              options={users.map((u) => ({ value: u._id, label: u.name }))}
+            />
           </Field>
           <Field label="Answer by" hint="What you promised the customer">
             <TextInput type="date" value={form.dueOn || ""} onChange={(e) => setForm({ ...form, dueOn: e.target.value })} />
@@ -233,10 +236,13 @@ export default function ComplaintDetail() {
         <Panel title="What did we do about it?" onClose={() => setPanel(null)} busy={busy}
           onSubmit={() => act("resolve", form, "Resolution recorded")}>
           <Field label="What was done" required>
-            <Select value={form.action || ""} onChange={(e) => setForm({ ...form, action: e.target.value })} required>
-              <option value="">Choose…</option>
-              {RESOLUTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </Select>
+            <Select
+              value={form.action || ""}
+              onChange={(e) => setForm({ ...form, action: e.target.value })}
+              required
+              placeholder="Choose…"
+              options={RESOLUTIONS.map(([value, label]) => ({ value, label }))}
+            />
           </Field>
           <Field label="What you told the customer" required hint="This is the part that gets read later">
             <TextArea rows={4} value={form.note || ""} onChange={(e) => setForm({ ...form, note: e.target.value })} required />
@@ -254,11 +260,12 @@ export default function ComplaintDetail() {
         <Panel title="Close the complaint" onClose={() => setPanel(null)} busy={busy}
           onSubmit={() => act("close", { note: form.note, customerSatisfied: form.customerSatisfied === "yes" }, "Closed")}>
           <Field label="Was the customer happy with it?">
-            <Select value={form.customerSatisfied || ""} onChange={(e) => setForm({ ...form, customerSatisfied: e.target.value })}>
-              <option value="">Not asked</option>
-              <option value="yes">Yes</option>
-              <option value="no">No</option>
-            </Select>
+            <Select
+              value={form.customerSatisfied || ""}
+              onChange={(e) => setForm({ ...form, customerSatisfied: e.target.value })}
+              placeholder="Not asked"
+              options={[{ value: "yes", label: "Yes" }, { value: "no", label: "No" }]}
+            />
           </Field>
           <Field label="Closing note">
             <TextArea rows={3} value={form.note || ""} onChange={(e) => setForm({ ...form, note: e.target.value })} />

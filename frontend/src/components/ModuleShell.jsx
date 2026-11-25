@@ -17,6 +17,7 @@ import {
   Lock,
   PanelLeftClose,
   PanelLeftOpen,
+  ArrowLeft,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useResource } from "../api/hooks.js";
@@ -712,6 +713,58 @@ function NotYours({ module, home }) {
   );
 }
 
+
+/**
+ * The way back off a record.
+ *
+ * Fourteen of the twenty-one detail screens had no back control of their own.
+ * On a desktop that is an annoyance — the browser has its own button. Inside
+ * the Android app there is no browser chrome, so opening a sales order was a
+ * dead end: the hardware back key, or the hamburger menu, and nothing on the
+ * screen to say so.
+ *
+ * Put here rather than added to each screen. Fourteen separate edits would
+ * have been fourteen chances to put it in the wrong branch — the first attempt
+ * at exactly that landed two inside a `loading` branch and one inside a table
+ * row — and every detail screen written after today would have needed
+ * remembering. One place covers all of them, including the ones that do not
+ * exist yet.
+ *
+ * A detail route is one whose last segment is a Mongo id. That is what the
+ * whole product uses for "a record", so there is no list of paths to maintain.
+ * Screens that already carry their own back control are listed as exceptions
+ * so nobody gets two.
+ */
+const OWN_BACK = [/^\/sales\/complaints\//, /^\/o2c\//, /^\/workflow\/orders\//];
+
+function DetailBack() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const path = location.pathname.replace(/\/+$/, "");
+  const segments = path.split("/").filter(Boolean);
+  const last = segments[segments.length - 1] || "";
+
+  const isRecord = /^[a-f\d]{24}$/i.test(last);
+  if (!isRecord || OWN_BACK.some((rx) => rx.test(path))) return null;
+
+  /* Where to go when there is no history to go back to — a link someone sent,
+     a notification opened from the lock screen, a reload. React Router counts
+     the entries it created, so idx 0 means this screen is the first thing the
+     app drew. */
+  const parent = "/" + segments.slice(0, -1).join("/");
+  const fresh = (window.history.state?.idx ?? 0) === 0;
+
+  return (
+    <button
+      type="button"
+      className="btn btn-ghost btn-sm detail-back"
+      onClick={() => (fresh ? navigate(parent) : navigate(-1))}
+    >
+      <ArrowLeft size={15} aria-hidden="true" /> Back
+    </button>
+  );
+}
+
 export default function ModuleShell({ counts, modules = MODULES, children }) {
   const auth = useAuth();
   const user = auth?.user;
@@ -928,6 +981,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
             /* Only the content area changes on a click: the rail, header and bell stay put. A
                screen whose code is still arriving shows a placeholder here, never a blank shell. */
             <Suspense fallback={<ContentSkeleton />}>
+              <DetailBack />
               <PageSwap>{children ?? <Outlet />}</PageSwap>
             </Suspense>
           )}

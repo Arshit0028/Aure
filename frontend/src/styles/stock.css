@@ -88,3 +88,73 @@
   .smf-bar .btns { width: 100%; }
   .smf-bar .btns .btn { flex: 1; justify-content: center; }
 }
+
+/* ---------------------------------------------------------------------------
+ * Gate pass lines on a phone
+ *
+ * The line editor is a six-column table with 28px inputs and fixed widths,
+ * which on a 412px screen means scrolling sideways to type a quantity. Below
+ * 720px each line becomes a card: labelled, full width, thumb-sized.
+ * ------------------------------------------------------------------------- */
+
+.gp-add { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+
+@media (max-width: 720px) {
+  .gp-lines thead { display: none; }
+  .gp-lines, .gp-lines tbody, .gp-lines tr, .gp-lines td { display: block; width: 100%; }
+
+  .gp-lines tr {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin: 0 0 10px;
+    background: var(--surface-1);
+  }
+  .gp-lines tbody tr:hover { background: var(--surface-1); }
+
+  .gp-lines td {
+    border: 0;
+    padding: 4px 0;
+    text-align: left !important;
+    min-width: 0 !important;
+  }
+  .gp-lines td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-2);
+    margin-bottom: 2px;
+  }
+  .gp-lines td:first-child::before { content: none; }
+
+  /* The fixed pixel widths are what forced the sideways scroll. */
+  .gp-lines td .input,
+  .gp-lines td .num-input {
+    width: 100% !important;
+    height: 42px !important;
+    font-size: 16px; /* no iOS zoom on focus */
+  }
+
+  /* "In store" is one number; a whole labelled block for it pushed the fields
+     people actually type into off the screen. */
+  .gp-lines td:nth-child(3) {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 2px 0 6px;
+  }
+  .gp-lines td:nth-child(3)::before { margin-bottom: 0; }
+
+  /* The remove button closes the card rather than hiding off the right edge. */
+  .gp-lines td:last-child { padding: 2px 0 0; text-align: right !important; }
+  .gp-lines td:last-child::before { content: none; }
+  .gp-lines tr { padding: 10px 12px 8px; }
+
+  /* Not sticky: the modal already has a sticky footer of its own, and a second
+     floating bar sat on top of the fields below the lines. */
+  .gp-add { padding: 4px 0 2px; }
+  .gp-add .btn { flex: 1 1 auto; min-height: 44px; }
+}

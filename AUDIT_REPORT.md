@@ -7900,3 +7900,265 @@ new findings and no new unguarded routes.
 
 Both screens stack into labelled cards on a phone through the §92 rule, so complaints can be logged
 from the Android app standing in somebody's plant room, which is where Sales hears about them.
+
+### §97 — A way back, and an item list you can use standing at the racks
+
+Two complaints from using the Android app for real.
+
+**No way back.** Fourteen of the twenty-one detail screens had no back control — sales order,
+quotation, work order, BOM, GRN, purchase order, requisition and the rest. On a desktop that is an
+annoyance, because the browser has its own button. Inside the app there is no browser chrome at
+all, so opening a sales order was a dead end.
+
+The first attempt added one to each screen with a script, and it is worth recording why that was
+wrong: the build passed, and the control landed in the `loading` branch of two screens and **inside
+a table-row map** on a third, which would have put a back button in every row of a work order's
+components. Valid JSX, wrong place, and no test would have caught it because the page still
+rendered. Reverted, and done once in the shell instead: a detail route is one whose last segment is
+a Mongo id, which is what the whole product already uses for "a record", so there is no list of
+paths to maintain and screens written next year get it for free. Screens with their own back are
+listed as exceptions so nobody gets two.
+
+It goes back through history where there is any, so you land on the list you came from with its
+filters intact, and falls back to the parent list where there is none — a link someone sent, a
+notification from the lock screen, a reload. Verified all three: via the list, cold open with no
+history, and absent on list screens.
+
+**Choosing items.** The gate-pass line editor was a six-column table with 28px-high inputs and
+fixed pixel widths inside a modal. On a 412px screen that is sideways scrolling to type a quantity.
+Worse, the item field was a type-ahead that showed nothing until you typed, which asks you to
+already know the code of the thing you are looking for — exactly what a storeman standing at the
+racks does not.
+
+So the item master is now something you browse rather than guess at. `ItemChooser` opens full
+screen, lists the master immediately, filters by material group, and shows **free stock in the
+warehouse the pass is drawing from** beside each row, because "can I actually send this out" is the
+question being asked. Rows are 56px and multi-select, so eight items is eight taps and one Add
+rather than eight separate searches. Below 720px each line then becomes a card with full-width
+labelled fields.
+
+Stock for the whole visible page comes back in one request. `availableQtyMany` already did this in
+a single query for internal callers and had simply never been given a route; asking per row would
+be fifty round trips on a factory connection, with the numbers arriving out of order for several
+seconds.
+
+Three things only running it would have found: `PackageSearch` was never imported, so the screen
+died with "PackageSearch is not defined" while the build was perfectly happy; the add buttons were
+`position: sticky` inside a modal that already has a sticky footer, so they floated over the fields
+below; and a first check read `innerText` to see whether items had landed, which does not include
+input values — the code was right and the test was wrong. 421 backend tests pass, 1 skipped.
+
+
+## §99 — Order packages, the BOM–drawing mapping bug, an SO control tower, and each desk on its own work
+
+You asked for five things without changing workflows, business logic or approvals: fix the BOM–WO
+mapping, give each customer order its own BOM & Design package and matching WO package under one
+reference, a control tower for management, each department limited to its own work, and an audit of
+the whole system with end-to-end tests before deployment. All five are done. Approvals were not
+touched: the same engine, the same policies, the same maker≠checker rule.
+
+### 1. The mapping bug — reproduced first, then fixed
+
+Two customers ordering the same product, on a clean database, showed three distinct faults:
+
+| # | What happened | Why |
+|---|---|---|
+| 1 | Customer A's approved drawing was offered on customer B's work order | the picker listed every approved design of the product, **plus every design with no product at all** |
+| 2 | Customer B's uploaded drawing became **revision R2 of customer A's design** | designs were keyed per product, so every customer's drawing became the next revision of one shared design |
+| 3 | Approving B's drawing **moved customer A's work order onto it** | approval moved every not-yet-started work order on that design, whoever's order it was |
+
+Number 3 is the serious one: customer A's machine would have been built to customer B's drawing,
+with nothing on any screen to say so. The reproduction (`repro`, 3 of 13 checks failing before) passes
+13/13 now.
+
+Three more of the same family turned up while tracing it:
+- "Link an existing design" listed designs **for any product**, sorted lower. Now this product only.
+- The Design screen's *Attach to work order* skipped the product check, the customer check **and the
+  O2C-308 costing freeze** — a frozen work order's drawing could be changed from there. All three
+  now apply, the same as attaching from the work order.
+- The work order's BOM panel compared the work order with the **product's default BOM**, not the BOM
+  the work order was planned from. A work order on a customer's own BOM showed every line as
+  "changed", and named a BOM it had nothing to do with. It now compares with its own revision, using
+  the same exact engine that built it (unit conversion and rounding), so a correct work order reads
+  "as planned" on every line.
+
+**What a work order is offered now.** Its order package's approved BOMs and drawings. Only when the
+package holds none yet — the first work order of an order — is the product's approved library
+offered, labelled "Start from an approved BOM / drawing", so the order can be started from any
+compatible approved one. Compatible means: same product, approved, has components; never another
+product's, and **never a BOM or drawing made for another customer's order** (a customer's own earlier
+orders and the general product library stay available — repeat orders still start from last time's
+drawing).
+
+**What happens to a drawing change now.** Uploading a drawing on a work order files it in **that
+order's own design** (`DSG/2026/00031-1`), started from the library drawing the work order was on,
+which is recorded. The library drawing gets no new revision and stays exactly as it was. Approving it
+moves that order's not-started work orders (split work orders of the same line move together, as
+before) and **nobody else's** — another order's work order on the same drawing is flagged "newer
+revision available" and moves only when someone moves it, with the button that already existed.
+Work orders with no customer order (stock builds) behave as before.
+
+### 2. Order packages — one reference per customer order line
+
+`PKG/2026/00031-1` is sales order `SO/2026/00031`, line 1 — the same pattern as its work orders
+`WO/2026/00031`, `WO/2026/00031-2`, so the three read as one family. It has two faces:
+
+- **BOM & Design package**: the BOMs and drawings this order is built to — several allowed, one
+  marked primary — each with where it came from (library, made for this order, a revision for this
+  order, settled on the inquiry, inherited by a split) and who added it.
+- **WO package**: every work order of the line, with the exact BOM version and drawing revision each
+  one is on, its stage, material and output.
+
+It is **one document with two faces**, not two collections sharing a string, so the BOM side and
+the WO side cannot disagree. It holds **references, never copies**: a BOM, a drawing and a work order
+are still the single record they always were. Membership is also read back from the work orders, so
+a BOM a work order is actually built to always shows in its package even if it got there by a path
+that never told the package. A BOM drafted or revised for an order, and the order's own drawing,
+carry the package reference themselves.
+
+Screens: *Order packages* (Design › Engineering and Production › Engineering) — list and detail with
+automatic checks (work order with no BOM, superseded BOM still in use, drawing update waiting, work
+orders of one line on different drawings…). The reference shows on the work order page, the work
+order engineering screen, the Design desk's order page and the control tower, each linking to the
+package. Production adds BOMs to a package; Design (or Production) adds drawings — the same split as
+on the work order.
+
+Existing data: work orders raised before today are packaged on first read, and
+`npm run backfill:order-packages` (dry run) / `-- --apply` does them all at once. It edits no BOM,
+no drawing and no work order's BOM, drawing, stage or status; it only creates packages and links.
+Idempotent. It also lists drawings already shared by more than one customer's live work orders (one
+on the test data) — new revisions of those now move none of them by themselves.
+
+### 3. SO control tower — management's one screen
+
+The existing tower (Overview › SO control tower) showed each order's stage. It now opens with the
+portfolio:
+
+- open orders and value; **late against the date promised to the customer** (count, value, worst
+  days late); due within 7 days and not yet at dispatch; orders with no promised date (they cannot be
+  tracked for delay at all); needing attention; stuck at one step 7+ days
+- **who is holding the orders**: per department, how many, how many late, how many need attention,
+  and the longest wait at a step — click a department to filter
+- **waiting on a decision**: order costing awaiting management, BOM and drawing approvals, work order
+  release, purchase orders and requisitions — with the oldest
+- to those who may see them (management, finance, the costing desk): **planned margin** from the
+  approved costing, **actual margin and cost variance** from what has been booked, invoiced, received,
+  outstanding and overdue
+
+Every order row: stage and department, days at this step, promised date with late/due-soon, made and
+shipped of ordered, planned and actual margin, outstanding, its order packages, and the journey. Click
+through to the full journey that was already there. Nothing is entered on it; every figure comes from
+the department that keeps it. Costing and money are left out — not zeroed — for anyone who may not
+see them; Sales and Production see progress and delays. Filters live in the address so a view can be
+shared. On a phone it stacks into cards. Actual cost is filled in after the table draws (it works
+through every work order's bookings), so the screen does not wait on it; the rest is held 30 seconds
+per person like the dashboards, and *Refresh* recomputes.
+
+Checked against the books on a full order: invoiced ₹6,37,200, received ₹1,27,440 (the 20% advance),
+outstanding ₹5,09,760; planned margin 87.18% against actual 86.94% with cost 1.84% over plan — the same
+figures the costing and receivables screens give. (The margin is high because of the scratch
+fixture's price, not the arithmetic.)
+
+### 4. Each department on its own work
+
+**Checked by running it, not by reading it.** The static permission doctor reports 50 routes with
+no guard; most turned out to be guarded in ways it cannot see (named constants, checks inside the
+handler — all twelve work-order costing routes, for example). So a user whose role holds **no desk
+permission at all** called them with real record ids — 39 calls covering the flagged routes and this
+round's new ones. Two real holes:
+
+- **Pre-checks that ran before the permission check.** Work-order completion, production entries,
+  GRN create / edit / post and gate entries each have a pre-check mounted in front of the real route.
+  They ran for anyone logged in. A user with no production permission reached the completion rule and
+  was answered with the work order's number and its operations; and **the GRN one wrote batch numbers
+  onto the receipt** before the real route refused the user. Each pre-check now carries its route's
+  own permission, so nothing runs before the refusal.
+- The other ten that answer are open by design: your own profile, photo and plant access, your own
+  activity, PDF verification, the company logo, and the dashboard list (filtered to what you may see).
+
+**Then each desk against each desk's work** — 23 key actions × 10 desks. One real gap: **the floor
+operator could do production planning** — open work orders, attach BOMs and drawings, propose BOM
+changes, recalculate, move to production, plan production, release. The operator role is defined as
+"books output; does not open or plan work orders", but the planning routes accepted
+`production.update`, which the operator holds to book output. Planning now needs `production.create`
+(planner, production manager); release needs `production.create` or `production.approve` (management
+could release before and still can). Management still approves but does not plan, as its role says.
+Floor work — start, book output, complete, send to inspection — is unchanged for the operator. The
+buttons follow the same rule, so nobody is shown one that refuses. After the change all 230
+combinations match.
+
+> **If you have built your own roles** for planners that hold `production.update` but not
+> `production.create`, give them `production.create` — otherwise they will now be refused planning.
+> The seeded roles need nothing.
+
+### 5. The audit
+
+- **Data links** — a new section 9 in `node src/seed/checkIntegrity.js` (read-only) checks every work
+  order against its BOM (exists, same product, version agrees), its drawing (same product, revision
+  belongs to that design, approved if on the floor), its order line (exists, same product, not
+  over-planned) and its package; every package (one per line, unique reference, BOMs and drawings of
+  its product, work orders that point back, one primary); and revision control (one default BOM per
+  product, supersede chains that agree, current drawing revision belonging to its design, no
+  duplicate revision numbers). Each detector has a unit test that feeds it the broken case. On the
+  regression database: no wrong reference.
+- **APIs** — every GET route without parameters (265) called as admin, Sales, Store, the operator,
+  Accounts and Design: no server error, no response wrapped twice (the shape of the complaints bug in
+  §96).
+- **Screens** — all 115 navigation screens opened as admin, management, planner, operator, Sales and
+  Store (690 page loads): no runtime error, no error screen.
+- **MRP** — demand for order quantity not yet on a work order was always exploded with the
+  product's default BOM. It now uses the BOM that line is built to (settled on the inquiry, else its
+  package's primary), and the default only when the line has none.
+- **Clean-up** — two stale copies of live pages (`pages/production/WorkOrderDetail.jsx`,
+  `pages/production/BomDetail.jsx` — the router loads the ones in `pages/`), fourteen `.bak` backup
+  files and a `.DS_Store` were tracked in git; removed (`.DS_Store` added to `.gitignore`).
+
+**Left alone, for you to decide:** `components/AppShell.jsx`, `components/sales/ApprovalTrail.jsx`,
+`pages/Mrp.jsx`, `pages/admin/CompanySettings.jsx`, `pages/sales/JobDetail.jsx`,
+`pages/sales/JobWorkflow.jsx` and `pages/o2c/O2cTracker.jsx` are not loaded by any route (the last one
+you changed yourself, so I did not touch it); `backend/src/modules/sales/v2/routes.js` is no longer
+mounted. None affects anything; delete them when convenient.
+
+### Tested
+
+On a scratch database rebuilt from seed, with every earlier round's suite run again on this code.
+
+| | Result |
+|---|---|
+| Backend unit tests | **438 pass, 0 fail** (16 new: package rules, customer boundary, checks, exact BOM comparison; every engineering-link detector) |
+| The three leaks (`repro`) | 13/13 — 3 of these failed before the fix |
+| Packages and mapping (`r99`) | 65/65 on a database with old shared drawings, 60/60 on a fresh one (the legacy cases only run where there is legacy data) |
+| MRP on the line's own BOM | 5/5 |
+| Each desk against each desk's work | 23 actions × 10 desks, all 230 as designed |
+| No-permission user against the flagged routes | 39 calls: 29 refused, the other 10 open by design (§4) |
+| Full order to cash (this round) | 82/82 and 66/66 (one paid and closed, one with a 20% advance left unpaid), zero findings |
+| Earlier rounds | comparisons 60/60 · r67 51/51 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · exchange67 35/35 · browser69 5/5 · browser71 18/18 |
+| Books audit (`books71`) | 40/40; 39/40 when an opening balance has been entered — the §72 finding below, unchanged |
+| APIs | 265 GET routes × 6 roles: no server error, nothing wrapped twice |
+| Screens | 115 × 6 roles = 690 loads, no runtime error |
+| Data links (integrity §9) | no wrong reference on the regression database |
+
+Three test suites needed fixing, none of them the application: `exchange67` had a due date written
+as 20 Nov that is now in the past (the app rightly refuses it — now always a week ahead); `r65` called
+a hard-coded port; `r71`, `browser71`, `r67` and `r72c` each need data in a particular state (a
+customer with two open invoices; exactly two catalogue products; a customer with none) and were run
+in the order that gives it. Where `r72c` is run against a customer who already has open invoices, its
+"advance sits unapplied" step fails because the system correctly applies the advance to the open
+invoice; I checked the books by hand in that state — every invoice's total − paid = outstanding,
+paid = exactly what receipts allocated, and receivables control = open invoices − unapplied receipts
++ opening balances to the rupee (₹29,55,000).
+
+**Unchanged from §72, still your decision:** a customer's opening balance can only be entered as a
+journal, so it reaches the ledger and the party ledger but not the customer master's "outstanding"
+or the ageing report (the tie-out report shows the difference). The books audit flags exactly that
+whenever an opening balance exists.
+
+### Deploy
+
+1. Merge the branch into `main` (or apply the ZIP). Vercel deploys the frontend itself; on Render,
+   **Manual Deploy** the backend.
+2. New indexes (order packages, and package links on work orders, BOMs and designs) build on start-up.
+3. `npm run backfill:order-packages` — read what it would do — then
+   `npm run backfill:order-packages -- --apply`. Safe to run again.
+4. `node src/seed/checkIntegrity.js` and read section 9.
+5. Custom planner roles: see the note in §4.
