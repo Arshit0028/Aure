@@ -88,6 +88,8 @@ export async function authenticate(req, res, next) {
     const user = { ...shared, permissionSet: new Set(shared.permissionSet), permissions: [...shared.permissions] };
     if (issuedBeforePasswordChange(payload, user)) throw unauthorized('Your password was changed — sign in again');
     req.user = user;
+    /* This device's sign-in session (services/authSessions.js) — signing out ends only this one. */
+    req.sessionId = payload.sid || null;
     next();
   } catch (err) {
     if (err.name === 'TokenExpiredError') return next(unauthorized('Session expired — sign in again'));

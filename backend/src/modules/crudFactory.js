@@ -42,7 +42,7 @@ const PROTECTED_FIELDS = [
   'status', 'approval', 'postedAt', 'postedBy', 'approvedAt', 'approvedBy',
   'rejectedAt', 'rejectedBy', 'frozenAt', 'closedAt',
   // Identity and access — owned by /auth and the roles screen's own handlers.
-  'passwordHash', 'refreshTokenHash', 'permissions', 'extraPermissions',
+  'passwordHash', 'refreshTokenHash', 'sessions', 'permissions', 'extraPermissions',
   'deniedPermissions', 'roles', 'isSystem',
   // Provenance — set by the server, never by the caller.
   'createdBy', 'updatedBy', 'createdAt', 'updatedAt', 'tenant'

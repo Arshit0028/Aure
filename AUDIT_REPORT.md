@@ -8407,3 +8407,84 @@ suite had given that BOM its plant register number. The test now checks the shap
 
 Merge into `main` (or apply the ZIP); Vercel deploys the frontend, **Manual Deploy** the backend on
 Render. Nothing to migrate.
+
+## §102 — No more automatic sign-outs, no stray "404 request failed", and a New full package button
+
+You asked for two things: a button on Order packages to create a new full package (BOM + drawing),
+for production and design only; and to stop the automatic sign-out and the "404 request failed"
+error that appeared after a while. Both are done.
+
+### 1. Why people were signed out — three causes, all fixed
+
+| # | Cause | Reproduced | Fix |
+|---|---|---|---|
+| 1 | **One session per person.** The server kept a single refresh-token slot per user and overwrote it at every sign-in. Signing in on a phone, a second browser or by a colleague sharing the login made the earlier device's renewal fail; its 15-minute access token ran out and it was signed out. | On the old server: two sign-ins 1.5 s apart → the first device's renewal answered **401**. | **A session per device** (up to 10, least recently used dropped first). Each refresh token names its session; renewal rotates only that one; signing out ends only that device. A password change or reset still ends every session. |
+| 2 | **Any failure while loading signed the person out.** When the app opened, its "who am I" call failing for *any* reason — a server waking from sleep (Render's free tier sleeps after ~15 minutes idle), a timeout, a hosting 404 — deleted the sign-in. | On the old code: `/auth/me` answering a hosting 404 → sent to the login page. | Only a real refusal (401) signs out. Otherwise the session is kept and the check retries (2, 4, 8, 15 s…) under a line: *"Connecting to the server — it may be starting up. You are still signed in."* |
+| 3 | **Any failure while renewing signed the person out**, and tabs renewed independently. A renewal that met a timeout, 502 or hosting 404 cleared the sign-in; a tab that kept an older copy of the token than another tab had just renewed would present the replaced token. | Two tabs renewing at once did not trip it on this fast local setup, so this one is fixed by reasoning, not by a reproduction. | Sign out **only when the server refuses the session** (400/401/403). Tabs renew **one at a time** (Web Locks) and read the newest token from storage; a renewal, sign-in or sign-out in one tab reaches all tabs. The token just replaced is accepted for 2 minutes, so a renewal whose answer was lost does not end the session. |
+
+### 2. "404 request failed"
+
+That bare message is what the browser shows for a 404 **our server did not write** (our API always
+says what went wrong) — the hosting layer answering while the backend is asleep or being redeployed.
+The notification bell asks the server every minute in the background, so it was the usual one to
+show it.
+
+- A 404 (or 502/503/504) that does not come from our API is now treated as a passing blip: reads are
+  retried quietly; if it persists, the message says *"The server is not answering yet — it may be
+  starting up or being updated."*
+- The bell's background checks are silent: no error toast over whatever you are doing.
+- A 404 from our API for an address it does not have ("No route for …") now says *"This screen needs
+  a newer server than the one running — the backend has not been updated to this release yet."* —
+  which is what happens when Vercel has deployed a new frontend and Render has not yet been deployed.
+
+### 3. New full package (Order packages)
+
+**New full package** at the top of Order packages — shown to production and design only:
+
+1. **Order line** — confirmed orders whose package is missing (no work order yet) or lacks a BOM or a
+   drawing; searchable by order, customer or product.
+2. **BOM + drawing** — the same ready-made packages as on the work order (this order's, *As built for
+   SO/…* of the same customer, product standard; never another customer's drawing), or a BOM and a
+   drawing chosen side by side. A package without an approved drawing is listed greyed out.
+3. **Attach it to this line's work orders that have no BOM or drawing yet** (ticked by default).
+
+Both halves are checked before either is recorded, and the package opens when it is done. Each half
+keeps its owner: production adds the BOM and attaches work orders; design adds the drawing — a design
+user sees the BOM but the button reads *Add the drawing*, and the server refuses a BOM from design.
+Store, sales and the floor do not get the button (403 on the API).
+
+### New / changed endpoints
+
+| | |
+|---|---|
+| `POST /api/auth/login` · `/refresh` · `/logout` · `/change-password` | same requests and answers; sessions are per device now |
+| `GET /api/order-packages/new/lines?q=` | order lines a full package can be made for (production / design) |
+| `GET /api/order-packages/new/options?salesOrder=&line=` | BOMs, drawings and ready-made packages for that line |
+| `POST /api/order-packages/new` | `{ salesOrder, lineId, bomId, designPackageId, designRevisionId, applyToWorkOrders }` |
+
+Data: `users.sessions` (hidden like the password hash: only a SHA-256 of each refresh token, never
+returned by any API). Nothing to migrate: a token issued before this release renews once through the
+old record and becomes a session — **nobody is signed out by the deploy.**
+
+### Tested
+
+On a scratch database rebuilt from seed. The session tests ran against a server whose access token
+lasts **20 seconds** instead of 15 minutes, so expiry and renewal happen many times in one run.
+
+| | Result |
+|---|---|
+| Sessions, API | **20/20** — two devices both renew; the replaced token accepted within 2 minutes, refused after; signing out ends only that device; at most 10 sessions, least recently used dropped; a password change ends the others and the changing device carries on; an old pre-session token renews once and becomes a session; no session data in the users list; an expired access token renews and the request goes through |
+| Sessions, browser | **9/9** — two tabs of one browser through four expiries (in-app navigation and simultaneous reloads) stay signed in; `/auth/me` answering a hosting 404 seven times → "Connecting to the server…", then the app opens, never the login page; the bell meeting hosting 404s raises no toast |
+| Same browser test on the **old** code | signed out at the first unreachable `/auth/me` (sent to the login page) — the cause reproduced |
+| Two devices on the **old** server | the first device's renewal **401** after the second signed in — the cause reproduced |
+| New full package, API (`r102`) | **28/28** — lines offered (draft orders not); planner may add both halves, design the drawing only; store, sales, operator refused; customer B never offered customer A's drawing; a refused request opens no package; design adds the drawing, production completes it and attaches the line's new work order (READY); the package history records it; repeating adds nothing twice |
+| New full package, browser (`b102`) | **5/5** — store has no button; design sees "Add the drawing"; planner picks the line, a ready-made package, creates it and lands on the package |
+| Backend unit tests | 449 pass, 0 fail |
+| Earlier rounds | r101 41/41 · b101 24/24 · r100 50/50 · b100 20/20 · comparisons 60/60 · r67 51/51 · exchange67 33/33 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · repro 13/13 · r99 60/60 · mrp99 5/5 · e2e99 82/82 · browser69 5/5 · browser71 18/18 — every suite signs in through the new sessions |
+| Permissions, APIs, data links | desk × work matrix as designed; 265 GET routes × 6 roles with no server error; integrity §9 clean |
+| Unchanged findings | `books71` 39/40 once an opening balance is entered (§72) and `r72c`'s one order-dependent check, as in §99–§101 |
+
+### Deploy
+
+Merge into `main` (or apply the ZIP); Vercel deploys the frontend, **Manual Deploy** the backend on
+Render. Deploy the backend together with (or before) the frontend.

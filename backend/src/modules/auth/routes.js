@@ -2,13 +2,14 @@ import { Router } from 'express';
 import argon2 from 'argon2';
 import { z } from 'zod';
 import { User, LoginHistory, Role } from '../../models/index.js';
-import { signAccessToken, signRefreshToken, verifyRefreshToken, authenticate, loadUserWithPermissions, issuedBeforePasswordChange } from '../../middleware/auth.js';
+import { authenticate, loadUserWithPermissions, issuedBeforePasswordChange } from '../../middleware/auth.js';
 import { authIpLimiter } from '../../middleware/rateLimit.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { unauthorized, badRequest } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
 import { issueSeal } from '../../services/passwordSeal.js';
+import sessions from '../../services/authSessions.js';
 
 const router = Router();
 
@@ -60,9 +61,8 @@ router.post('/login', authIpLimiter, validate({ body: loginSchema }), asyncHandl
   const valid = await argon2.verify(user.passwordHash, password).catch(() => false);
   if (!valid) await fail('bad password');
 
-  const accessToken = signAccessToken(user);
-  const refreshToken = signRefreshToken(user);
-  user.refreshTokenHash = await argon2.hash(refreshToken);
+  /* A session of its own for this device: signing in here no longer signs the person out elsewhere. */
+  const { accessToken, refreshToken } = await sessions.openSession(user, req);
   user.lastLoginAt = new Date();
   await user.save();
 
@@ -76,25 +76,14 @@ router.post('/login', authIpLimiter, validate({ body: loginSchema }), asyncHandl
 router.post('/refresh', asyncHandler(async (req, res) => {
   const { refreshToken } = req.body;
   if (!refreshToken) throw badRequest('Refresh token is required');
-  let payload;
-  try { payload = verifyRefreshToken(refreshToken); } catch { throw unauthorized('Refresh token is invalid or expired'); }
-  const user = await User.findById(payload.sub).select('+refreshTokenHash');
-  if (!user || !user.refreshTokenHash) throw unauthorized('Session no longer valid');
-  /* A deactivated account, or one whose password changed after this token was issued, cannot mint new sessions. */
-  if (!user.isActive) throw unauthorized('This account is no longer active');
-  if (issuedBeforePasswordChange(payload, user)) throw unauthorized('Your password was changed — sign in again');
-  const matches = await argon2.verify(user.refreshTokenHash, refreshToken).catch(() => false);
-  if (!matches) throw unauthorized('Session no longer valid');
-
-  const accessToken = signAccessToken(user);
-  const rotated = signRefreshToken(user);
-  user.refreshTokenHash = await argon2.hash(rotated);
-  await user.save();
-  ok(res, { accessToken, refreshToken: rotated });
+  /* This device's session only. A deactivated account, or one whose password changed after the
+     token was issued, cannot renew; a token from a closed session cannot either. */
+  const pair = await sessions.rotateSession(refreshToken, req, { issuedBeforePasswordChange });
+  ok(res, { accessToken: pair.accessToken, refreshToken: pair.refreshToken });
 }));
 
 router.post('/logout', authenticate, asyncHandler(async (req, res) => {
-  await User.updateOne({ _id: req.user._id }, { $unset: { refreshTokenHash: 1 } });
+  await sessions.closeSession(req.user._id, req.sessionId);
   await recordAudit({ action: 'LOGOUT', module: 'admin', entityType: 'User', entityId: req.user._id, actor: req.user, ip: req.ip });
   ok(res, { signedOut: true });
 }));
@@ -112,10 +101,9 @@ router.post('/change-password', authenticate, asyncHandler(async (req, res) => {
   user.mustChangePassword = false;
   /* Every other session (another browser, a stolen token) ends here; this one gets a fresh pair. */
   user.passwordChangedAt = new Date();
-  const accessToken = signAccessToken(user);
-  const refreshToken = signRefreshToken(user);
-  user.refreshTokenHash = await argon2.hash(refreshToken);
   await user.save();
+  await sessions.closeAllSessions(user._id);
+  const { accessToken, refreshToken } = await sessions.openSession(user, req);
   await recordAudit({ action: 'UPDATE', module: 'admin', entityType: 'User', entityId: user._id, actor: req.user, message: 'Password changed' });
   ok(res, { changed: true, accessToken, refreshToken });
 }));

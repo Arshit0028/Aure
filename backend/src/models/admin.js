@@ -62,6 +62,13 @@ const userSchema = makeSchema({
   avatarUrl: String,
   lastLoginAt: Date,
   refreshTokenHash: { type: String, select: false },
+  /* One per signed-in device (services/authSessions.js): the refresh token's SHA-256, the one it
+     replaced (accepted for a short grace), when it was last used and from where. Never read out. */
+  sessions: {
+    type: [{ _id: false, sid: String, hash: String, prevHash: String, rotatedAt: Date, createdAt: Date, lastUsedAt: Date, userAgent: String, ip: String }],
+    select: false,
+    default: undefined,
+  },
   mustChangePassword: { type: Boolean, default: false },
   /* Tokens issued before this instant are refused (password change / reset revokes sessions). */
   passwordChangedAt: Date
@@ -72,7 +79,7 @@ userSchema.index({ name: 'text', email: 'text' });
    hash in memory, and the generic CRUD router sends that document back. */
 userSchema.set('toJSON', {
   virtuals: true,
-  transform: (doc, ret) => { delete ret.passwordHash; delete ret.refreshTokenHash; return ret; }
+  transform: (doc, ret) => { delete ret.passwordHash; delete ret.refreshTokenHash; delete ret.sessions; return ret; }
 });
 clearsChangedUser(userSchema);
 export const User = model('User', userSchema);
