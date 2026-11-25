@@ -39,6 +39,10 @@ const toNum = (v, d = 0) => {
 const clampNum = (v, lo, hi, d = 0) => Math.min(hi, Math.max(lo, toNum(v, d)));
 const str = (v, max = 200) => (v == null ? '' : String(v).replace(/[\u0000-\u001f‪-‮]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max));
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+/** Like str(), but keeps line breaks: a bill-of-material description runs to several lines
+    ("VCB 800 A …\n1 Nos 24 V DC closing coil"). Each line is trimmed; at most one blank line in a row. */
+const mstr = (v, max = 600) => (v == null ? '' : String(v).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u202a-\u202e]/g, ' ')
+  .split('\n').map((x) => x.replace(/\s+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, max));
 const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 /** ROUNDUP(x, 0) without float noise: 4.000000000001 is 4, not 5. */
 const ceil0 = (x) => Math.ceil(Math.round(x * 1e6) / 1e6);
@@ -96,7 +100,7 @@ export function normalizeSheet(input = {}) {
   for (const k of Object.keys(DEFAULT_THICKNESS)) thickness[k] = clampNum(e.thickness?.[k], 0, 50, DEFAULT_THICKNESS[k]);
   const enclosure = {
     include: e.include !== false,
-    description: str(e.description, 300),
+    description: mstr(e.description, 1200),
     make: str(e.make, 60),
     height: clampNum(e.height, 0, 10000),
     depth: clampNum(e.depth, 0, 10000),
@@ -172,7 +176,7 @@ export function normalizeSheet(input = {}) {
         return {
           key: lk,
           itemKey: str(l?.itemKey, 40),
-          description: str(l?.description, 300),
+          description: mstr(l?.description, 600),
           qtyPer: clampNum(l?.qtyPer, 0, 1e6),
           perSection: Boolean(l?.perSection),
           uom: str(l?.uom, 20) || 'Nos',

@@ -8162,3 +8162,147 @@ whenever an opening balance exists.
    `npm run backfill:order-packages -- --apply`. Safe to run again.
 4. `node src/seed/checkIntegrity.js` and read section 9.
 5. Custom planner roles: see the note in §4.
+
+## §100 — HT / LT panel quotation format, the costing workbook's formulas on quotation lines, and choosing the pages to download
+
+You asked for three things: a second quotation format for HT and LT panels (your Q26566 layout),
+with a costing page on the quotation line where the salesperson enters the panel and adds items with
+"+"; the price that page calculates shown as a reference, using exactly the formulas of the LEH HOTEL
+costing workbook, with the salesperson free to quote another figure; and a Download dialog that lists
+the pages with a checkbox each, with the commercial offer compulsory. The QT/00040 layout stays the
+format for transformers. All of it is done, and nothing in the existing quotation workflow, numbering,
+revisions, locking or approvals changed.
+
+### 1. The LEH HOTEL workbook: the formulas checked against the ERP
+
+The workbook's arithmetic is the same arithmetic the ERP's costing engine already used for the
+costing desk (round 67), so the quotation uses that engine — the same file on the server and on the
+screen, checked byte for byte by a test.
+
+| Workbook | What it does | In the ERP |
+|---|---|---|
+| Summary `F = ROUNDUP((J + M) × (1 + N), −2)` | price = (raw material + labour) × (1 + margin), rounded **up** to ₹100 | same; margin 10 % and ₹100 by default, both editable per line |
+| Summary `M = K × L` | labour = days × ₹ per day (5 000) | same |
+| Summary `J = 'PANEL'!L<total>` | raw material = the panel sheet's total | same |
+| Panel sheet enclosure | sheet steel per vertical section from height, depth, width, modules, gland, five thicknesses, × 7.86, ROUNDUP per section; base frame the same way | same, to the kg (17 sections of the two panels checked against Excel's own cached values) |
+| Busbars `ROUNDUP(density × ₹/kg × W × T × L × runs × phases / 10⁶)` | per set, rounded up to the rupee | same |
+| Item lines `L = J × I × (1 − K)` | list price × quantity × (1 − discount) | same; quantity = per unit × group count (× sections when "per section") |
+
+Run on your workbook, the ERP reproduces the workbook's own prices from the workbook's own raw-material
+totals — ATS ₹4,59,900 from ₹4,08,080.20 with 2 days, MAIN LT ₹33,35,200 from ₹30,06,926.20 with
+5 days. The figures differ only where the workbook itself is wrong:
+
+| Sheet | Rows | The mistake | Effect |
+|---|---|---|---|
+| ATS PANEL | 67–70 (space heater, LED lamp, power socket, control MCB) | each line's quantity is `=SUM(D68:D68)` — **the next row's** quantity, not its own | LED lamp ₹150 should be ₹450; power socket ₹900 should be ₹300 → raw material **₹300 too high** |
+| MAIN LT PANEL | 150–153 (same four lines) | same shifted ranges | LED lamp ₹150 should be ₹2,100; power socket ₹4,200 should be ₹300 → **₹1,950 too high** |
+| MAIN LT PANEL | 144 | total quantity typed as 1 instead of `=SUM(D144)` | same value today; breaks if the quantity changes |
+| both | 76–77 / 159–160 (below the total) | `D = 9*#REF!`, amount `#REF!`, again the next row's quantity | not counted in the total, so no effect on the price — but broken |
+| both | row 9, Feeder busbar | quantity "LS" — text, so Excel multiplies it as nothing | costs ₹0 |
+| both | row 6, Main busbar | runs through 1 of 3 sections (ATS), 12 of 14 (MAIN LT) | check that is intended |
+| Summary | column O "Gain %" | typed 10 % | 10 % on cost is 9.09 % of the price; the ERP works it out |
+
+Corrected prices: **ATS ₹4,59,600** (workbook ₹4,59,900), **MAIN LT ₹33,33,000** (workbook ₹33,35,200),
+grand total **₹37,92,600** (workbook ₹37,95,100). When the workbook is loaded on a quotation line,
+every correction is listed with its row, so nobody has to take the difference on trust.
+
+### 2. HT / LT panel lines get the cost sheet
+
+- Picking a product from group **C (MV/HT Panel)** or **D (LV/LT Panel)** opens its **cost sheet**
+  straight away: enclosure (sections), busbars, item groups with **"+ Add a line"**, "+ Add a group",
+  "+ Add a section", "+ Add a busbar", labour days × ₹/day, margin and rounding — the workbook's sheet
+  as a screen, with live totals.
+- **Load from costing workbook** reads the costing department's .xlsx (the LEH HOTEL layout) with the
+  costing desk's own importer; a workbook with several panel sheets lets the salesperson choose one.
+  Nothing is saved until the quotation is saved.
+- Descriptions can run to several lines (the BOM prints them as written, like
+  "11kV VCB 800 A … / 1 Nos 24 V DC closing coil"). This also applies on the costing desk's screen.
+- The line form shows **Calculated by the cost sheet ₹…** with raw material, labour, cost and margin.
+  The rate follows it; typing another rate quotes that rate, and the line keeps both:
+  *"Quoted ₹4,70,000 — +₹9,300 (2.02 %) against the sheet"*, with a button to go back to the
+  calculated price. The line list, the quotation screen and the revision comparison show the sheet
+  price beside the quoted rate.
+- **The server works the price out again on every save** with the same engine; whatever figure the
+  screen sends is ignored. An override with no rate is refused, and so is a sheet beyond the engine's
+  limits.
+- Any other line (not a transformer) can take a sheet with "Price with a panel cost sheet".
+
+Who sees the sheet: the people who write quotations (they fill it in) and those who already see cost
+(costing desk, profit). Anyone else who can read the quotation sees the BOM title, feeder and price,
+not the list prices, discounts, cost or margin — the costing desk's existing rule. The sheet stays
+on the quotation and its revisions and duplicates; it is **not** copied onto a proforma or sales
+order, which other departments read.
+
+### 3. The panel quotation format (Q26566 layout)
+
+A quotation now has a **format**: *Standard* (QT/00040 — transformers) or *HT / LT panel*. A new
+quotation with a panel line starts as the panel format ("suggested"); the salesperson can switch
+either way. Quotations saved before this round have no format and print exactly as before.
+
+The panel format prints, in the plant's letterhead:
+1. **Cover** — QUOTATION, the subject (several lines), up to three product photographs from the
+   Product Master with "qty × name" captions, *Quotation details* beside the *Offer snapshot*
+   (rows the salesperson types — "VCB rating · 11kV, 800A, ICOG VCB"; left empty, each line and its
+   quantity), and the list of enclosures.
+2. **Offer summary** — S.No · Description · Qty · UOM · Rate each · Gross; taxable value, GST,
+   grand total, in words; then the general terms ("Payment :", "Validity :" …) and the account
+   details; signatory.
+3. **Bill of material** — one page per panel line: feeder description and rating, then
+   A Enclosure, B Busbar and the sheet's groups, each line S.No · Item description · Qty · UOM · Make.
+   Quantities are the cost sheet's own, so the BOM and the price always agree. Lines with no quantity
+   and groups not counted are left out. **No price, cost or margin is printed.**
+4. **Technical specifications** for lines that are not panels (the transformer), and any attached
+   annexures.
+
+### 4. Download — choose the pages
+
+**Download** on a quotation now opens a dialog listing the pages, each with a checkbox:
+Cover · About us · **Commercial offer** · Terms · Technical · each attached annexure · Closing
+(standard), or Cover · **Offer summary** · General terms · each Bill of material · Technical ·
+annexures (panel). The commercial offer is ticked, locked and marked *Compulsory*; the server adds
+it to any download whatever is asked. Annexures are re-lettered so the cover's index matches the file.
+A partial download is built fresh and **never stored as the quotation's PDF** — the archived copy of
+an issued quotation stays the whole document, the one that is e-mailed. *View PDF* and e-mail are
+unchanged (always the whole document).
+
+### New / changed endpoints
+
+| | |
+|---|---|
+| `GET /api/sales/quotations/:id/pdf/pages` | the pages the PDF can carry: `{ format, pages: [{ key, title, required }] }` (sales.quotation.view) |
+| `GET /api/sales/quotations/:id/pdf?pages=cover,commercials,bom:<line>` | the chosen pages; unknown keys ignored, the commercial offer always added; without `pages`, the whole document as before |
+| `GET /api/sales/quotations/:id/preview?pages=…` | the same choice on the preview |
+| `POST /api/sales/quotations/panel-sheet/import` | reads a costing workbook into panel sheets for a quotation line; nothing saved (sales.quotation.create or edit) |
+| `POST/PATCH /api/sales/quotations` | take `format` (STANDARD / PANEL), `offerCover { subject, snapshot[] }` and `lines[].panel { title, feederDescription, feederRating, printBom, sheet, markupPct, roundTo, followCalculated }`; the server fills in the calculated price, cost, deviation and warnings |
+
+Data: three new optional fields — `quotation.format`, `quotation.offerCover`, `line.panel`. No
+migration, no index, nothing to backfill; existing documents are untouched.
+
+### Tested
+
+On a scratch database rebuilt from seed, with every earlier round's suite run again on this code
+(two passes, the second giving the suites that need particular data the data they need).
+
+| | Result |
+|---|---|
+| Backend unit tests | **449 pass, 0 fail** (11 new: server pricing = the workbook formula, override and its difference, refusals, rounding, BOM sections and quantities, multi-line descriptions, page selection, cover, sheet kept off orders, read-only redaction; the screen/server engine copies identical) |
+| This round, API (`r100`) | **50/50** — your LEH HOTEL workbook imported (ATS ₹4,59,900 → ₹4,59,600, MAIN LT ₹33,35,200 → ₹33,33,000); a quotation with the 11 kV VCB panel, the transformer and the LT panel: format PANEL, rates from the sheets, override recorded, re-pricing after a labour change, refusals; transformer-only → STANDARD; page lists; full, cover-only, one-BOM and nonsense-page PDFs read back as text; no cost or margin printed; an issued quotation's archived PDF untouched by a partial download; revision and duplicate keep the sheets; page list follows the PDF's permission |
+| This round, browser (`b100`) | **20/20** — as a salesperson: HT panel opens its sheet, workbook loaded and its mistakes listed, "+ Add a line" re-prices (₹4,59,600 → ₹4,60,700), override shown (+₹9,300), transformer line, format suggested, cover typed, saved; Download dialog with the offer summary locked, cover unticked → PDF without cover; View PDF unchanged; phone width with no sideways scroll; no console errors |
+| Earlier rounds | comparisons 60/60 · r67 51/51 · exchange67 33/33 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · repro 13/13 · r99 60/60 · mrp99 5/5 · e2e99 82/82 · browser69 5/5 · browser71 18/18 |
+| Permissions | each desk × each desk's work: 230 combinations as designed; the no-permission probe unchanged from §99 |
+| APIs | 265 GET routes × 6 roles: no server error, nothing wrapped twice |
+| Data links (integrity §9) | no wrong reference |
+| Books audit (`books71`) / `r72c` | 40/40 and 61/62 — exactly as in §99: books 39/40 once an opening balance is entered (the §72 finding, still your decision), and `r72c`'s one check needs an invoice posted before it runs |
+
+One thing I first took for a bug and was not: *View PDF* and the old *Download* are plain links to
+`/api/…`, which looked as if they would be refused for want of a sign-in token. They are not — the
+app already adds the token to every such link (`lib/secureDownloads.js`). I put those links back as
+they were; the new Download dialog uses the same helper.
+
+### Deploy
+
+1. Merge the branch into `main` (or apply the ZIP). Vercel deploys the frontend itself; on Render,
+   **Manual Deploy** the backend.
+2. Nothing to migrate or backfill.
+3. For product photographs on the panel cover, give the HT / LT products and transformers an image
+   on the Product Master (PNG or JPEG); a product without one is simply left off the cover.

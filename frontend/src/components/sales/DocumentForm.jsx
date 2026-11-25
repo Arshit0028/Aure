@@ -1,10 +1,11 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { motion } from "framer-motion";
-import { Lock } from "lucide-react";
+import { Lock, Plus, Trash2, FileText, LayoutList } from "lucide-react";
 import { salesApi, fetchReference, leadsApi } from "../../api/salesApi.js";
 import { money, Skeleton, ErrorNote } from "./primitives.jsx";
 import LineItems, { lineFigures } from "./LineItems.jsx";
 import TermsBuilder from "./TermsBuilder.jsx";
+import "../../styles/panel-sheet.css";
 import { riseV, staggerV } from "../../theme/motion.js";
 
 /**
@@ -109,6 +110,11 @@ export default function DocumentForm({
     });
   }, []);
 
+  /* Round 100: the layout the quotation prints in. Left unchosen, a quotation with an HT / LT
+     panel line (one priced by a cost sheet) suggests the panel layout, anything else the standard. */
+  const hasPanelLine = form.lines.some((l) => l.panel?.sheet);
+  const format = form.format || (hasPanelLine ? "PANEL" : "STANDARD");
+
   /* ------------------------------ Live preview ------------------------------ */
 
   const totals = useMemo(() => {
@@ -204,6 +210,7 @@ export default function DocumentForm({
       const { placeAuto, ...rest } = form;
       const payload = {
         ...rest,
+        ...(kind === "QUOTATION" ? { format, offerCover: { subject: form.offerCover?.subject || "", snapshot: (form.offerCover?.snapshot || []).filter((r) => r.label?.trim() && r.value?.trim()) } } : {}),
         lines: form.lines
           .filter((l) => l.item || l.description)
           .map(({ key, _id, item, uom, uomCode, ...line }) => ({
@@ -397,6 +404,10 @@ export default function DocumentForm({
           onCatalogAdd={(p) => setItems((xs) => (xs.some((i) => i._id === p._id) ? xs : [...xs, p]))}
         />
 
+        {kind === "QUOTATION" && (
+          <QuotationFormat form={form} setForm={setForm} format={format} suggested={!form.format} hasPanelLine={hasPanelLine} />
+        )}
+
         <motion.section className="card" variants={riseV}>
           <div className="card__head">
             <h2>Charges</h2>
@@ -514,6 +525,66 @@ export default function DocumentForm({
         </motion.section>
       </motion.div>
     </div>
+  );
+}
+
+/**
+ * Which layout the quotation prints in, and — for the panel layout — the cover's subject and offer
+ * snapshot (Q26566: "Transformer rating 1250kVA, 11kV/0.433kV", "VCB rating 11kV, 800A …").
+ */
+function QuotationFormat({ form, setForm, format, suggested, hasPanelLine }) {
+  const cover = form.offerCover || { subject: "", snapshot: [] };
+  const setCover = (fn) => setForm((f) => ({ ...f, offerCover: fn({ subject: "", snapshot: [], ...(f.offerCover || {}) }) }));
+  const rows = cover.snapshot || [];
+  const choose = (v) => setForm((f) => ({ ...f, format: v }));
+  return (
+    <motion.section className="card s-form__wide qf" variants={riseV}>
+      <div className="card__head"><h2>Quotation format</h2></div>
+      <div className="card__body">
+        <div className="qf__choices" role="radiogroup" aria-label="Quotation format">
+          {[
+            ["STANDARD", FileText, "Standard", "Cover, about us, commercial offer, terms, technical specifications — the transformer quotation."],
+            ["PANEL", LayoutList, "HT / LT panel", "Cover with the offer snapshot, offer summary with terms, and a bill of material for each panel."],
+          ].map(([v, Icon, title, text]) => (
+            <label key={v} className={`qf__choice${format === v ? " is-on" : ""}`}>
+              <input type="radio" name="qformat" value={v} checked={format === v} onChange={() => choose(v)} />
+              <Icon size={18} aria-hidden="true" />
+              <span><b>{title}{suggested && format === v ? <em className="qf__auto"> · suggested</em> : null}</b><small>{text}</small></span>
+            </label>
+          ))}
+        </div>
+        {format === "PANEL" && !hasPanelLine && (
+          <p className="s-muted">No line has a cost sheet yet — add an HT / LT panel (or “Price with a panel cost sheet” on a line) to print its bill of material.</p>
+        )}
+        {format === "PANEL" && (
+          <div className="qf__cover">
+            <label className="s-field">
+              <span>Subject on the cover</span>
+              <textarea rows={3} maxLength={300} value={cover.subject || ""} placeholder={"For supply of 1250kVA distribution transformer\nand\n11kV VCB panel with LT ICOG panel"}
+                onChange={(e) => setCover((c) => ({ ...c, subject: e.target.value }))} />
+            </label>
+            <div className="s-field">
+              <span>Offer snapshot</span>
+              <div className="qf__snap">
+                {rows.map((r, i) => (
+                  <div key={i} className="qf__snaprow">
+                    <input aria-label={`Snapshot ${i + 1} label`} placeholder="e.g. VCB rating" maxLength={60} value={r.label || ""} onChange={(e) => setCover((c) => ({ ...c, snapshot: c.snapshot.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) }))} />
+                    <input aria-label={`Snapshot ${i + 1} value`} placeholder="e.g. 11kV, 800A, ICOG VCB" maxLength={120} value={r.value || ""} onChange={(e) => setCover((c) => ({ ...c, snapshot: c.snapshot.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) }))} />
+                    <button type="button" className="li__icon li__icon--bad" aria-label={`Remove snapshot ${i + 1}`} onClick={() => setCover((c) => ({ ...c, snapshot: c.snapshot.filter((_, j) => j !== i) }))}><Trash2 size={14} /></button>
+                  </div>
+                ))}
+                {rows.length < 8 && (
+                  <button type="button" className="btn btn--ghost btn--sm qf__add" onClick={() => setCover((c) => ({ ...c, snapshot: [...(c.snapshot || []), { label: "", value: "" }] }))}>
+                    <Plus size={13} /> Add a row
+                  </button>
+                )}
+              </div>
+              <small className="s-muted">Left empty, the cover lists each line and its quantity.</small>
+            </div>
+          </div>
+        )}
+      </div>
+    </motion.section>
   );
 }
 

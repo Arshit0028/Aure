@@ -1,0 +1,81 @@
+/* The HT / LT panel cost sheet of a quotation line (components/sales/PanelSheetDialog.jsx). */
+
+.psd-backdrop { position: fixed; inset: 0; z-index: 80; background: rgba(15, 23, 42, .5); display: flex; padding: 16px; }
+.psd { display: flex; flex-direction: column; width: 100%; max-width: 1500px; margin: 0 auto; border-radius: 12px; background: var(--bg, var(--surface, #fff)); box-shadow: 0 24px 60px rgba(15, 23, 42, .3); overflow: hidden; }
+.psd__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line, #e2e8f0); background: var(--surface, #fff); }
+.psd__head h2 { margin: 2px 0 0; font-size: 18px; }
+.psd__eyebrow { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3, #64748b); }
+.psd__acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.psd__body { flex: 1; overflow: auto; padding: 14px 18px 24px; display: grid; gap: 14px; align-content: start; }
+.psd__foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding: 12px 18px; border-top: 1px solid var(--line, #e2e8f0); background: var(--surface, #fff); }
+.psd__sum { margin-right: auto; font-size: 13px; color: var(--text-2, #334155); }
+
+.psd-bom { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 14px; align-items: end; padding: 12px 14px 2px; border: 1px solid var(--line, #e2e8f0); border-radius: 12px; background: var(--surface, #fff); }
+.psd-check { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 14px; font-size: 13px; }
+
+.psd-pick { padding: 10px 14px; border: 1px solid var(--line, #e2e8f0); border-radius: 12px; font-size: 13px; background: var(--surface, #fff); }
+.psd-pick__list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.psd-pick__item { display: grid; gap: 2px; text-align: left; padding: 8px 12px; border: 1px solid var(--line-strong, #cbd5e1); border-radius: 10px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.psd-pick__item span { font-size: 12px; color: var(--text-3, #64748b); }
+.psd-pick__item.is-on { border-color: var(--accent, #4f46e5); box-shadow: inset 0 0 0 1px var(--accent, #4f46e5); }
+
+.psd-diff { padding: 10px 14px; border: 1px solid var(--color-amber-200, #fde68a); border-radius: 12px; background: var(--color-amber-50, #fffbeb); font-size: 12.5px; color: var(--color-amber-900, #78350f); }
+.psd-diff summary { display: flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer; }
+.psd-diff ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 3px; }
+
+.psd-use { display: grid; gap: 2px; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--color-iris-50, #eef2ff); }
+.psd-use span { font-size: 12px; color: var(--text-2, #334155); }
+.psd-use b { font-size: 20px; }
+.psd-use small { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2, #334155); }
+
+@media (max-width: 640px) {
+  .psd-backdrop { padding: 0; }
+  .psd { border-radius: 0; }
+  .psd__head, .psd__body, .psd__foot { padding-left: 16px; padding-right: 16px; }
+  .psd__foot .btn { flex: 1 1 auto; }
+}
+
+/* In the line form: the panel line's sheet and its calculated price. */
+.li-panel { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--color-iris-200, #c7d2fe); border-radius: 12px; background: var(--color-iris-50, #eef2ff); }
+.li-panel__row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.li-panel__row b { font-size: 17px; }
+.li-panel__facts { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-2, #334155); }
+.li-panel__dev { font-size: 12.5px; font-weight: 600; }
+.li-panel__dev--up { color: var(--color-green-700, #15803d); }
+.li-panel__dev--down { color: var(--color-red-700, #b91c1c); }
+.li-panel__add { justify-self: start; }
+
+/* Quotation format chooser and the panel cover (components/sales/DocumentForm.jsx). */
+.qf__choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.qf__choice { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--line-strong, #cbd5e1); border-radius: 12px; cursor: pointer; background: var(--surface, #fff); }
+.qf__choice input { margin-top: 3px; }
+.qf__choice svg { flex: none; margin-top: 1px; color: var(--text-3, #64748b); }
+.qf__choice span { display: grid; gap: 3px; }
+.qf__choice small { font-size: 12.5px; color: var(--text-2, #334155); line-height: 1.4; }
+.qf__choice.is-on { border-color: var(--accent, #4f46e5); box-shadow: inset 0 0 0 1px var(--accent, #4f46e5); }
+.qf__choice.is-on svg { color: var(--accent, #4f46e5); }
+.qf__auto { font-style: normal; font-weight: 500; color: var(--text-3, #64748b); }
+.qf__cover { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 14px; }
+.qf__snap { display: grid; gap: 6px; }
+.qf__snaprow { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr) auto; gap: 6px; align-items: center; }
+.qf__snaprow input { width: 100%; padding: 8px 11px; font: inherit; font-size: 13.5px; border: 1px solid var(--line-strong, #cbd5e1); border-radius: 8px; background: var(--surface, #fff); color: inherit; }
+.qf__add { justify-self: start; }
+@media (max-width: 760px) {
+  .qf__cover { grid-template-columns: 1fr; }
+  .qf__snaprow { grid-template-columns: minmax(0, 1fr) auto; }
+  .qf__snaprow input:nth-child(2) { grid-column: 1; }
+  .qf__snaprow button { grid-row: 1 / span 2; grid-column: 2; }
+}
+
+/* Download dialog — choose the pages (components/sales/PdfPagesDialog.jsx). */
+.pdp { max-width: 520px; }
+.pdp__sub { margin: -6px 0 12px; font-size: 13px; }
+.pdp__bulk { display: flex; gap: 6px; margin-bottom: 8px; }
+.pdp__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.pdp__item { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; cursor: pointer; font-size: 13.5px; }
+.pdp__item:hover { border-color: var(--line-strong, #cbd5e1); }
+.pdp__item.is-required { cursor: default; background: var(--surface-2, #f8fafc); }
+.pdp__item input { flex: none; width: 16px; height: 16px; }
+.pdp__title { flex: 1; min-width: 0; }
+.pdp__lock { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--color-iris-50, #eef2ff); color: var(--color-iris-700, #4338ca); }
+.pdp__kind { font-size: 11px; color: var(--text-3, #64748b); }

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Plus, Pencil, Trash2, Copy, X, PackageSearch, AlertTriangle, Tag } from "lucide-react";
+import { Plus, Pencil, Trash2, Copy, X, PackageSearch, AlertTriangle, Tag, Calculator } from "lucide-react";
 import ProductPicker from "../ProductPicker.jsx";
 import { api } from "../../api/client.js";
 import { money } from "./primitives.jsx";
 import { spring, tween, riseV } from "../../theme/motion.js";
+import PanelSheetDialog from "./PanelSheetDialog.jsx";
+import { isPanelProduct, newPanel, panelCalc, priceLine } from "../../lib/panelPricing.js";
 import "../../styles/line-items.css";
 
 /**
@@ -70,6 +72,8 @@ export default function LineItems({ kind = "QUOTATION", lines, onChange, currenc
     rate: p.sellingPrice || p.standardRate || 0,
     taxRate: p.tax?.rate ?? p.taxRate ?? base.taxRate ?? 18,
     costingRequest: undefined, costingNumber: undefined, costingFloor: undefined,
+    /* An HT / LT panel (groups C, D) is priced with its cost sheet: the line opens with one. */
+    ...(kind === "QUOTATION" && (base.panel || isPanelProduct(p)) ? { panel: base.panel || newPanel(p.name || "") } : {}),
   });
 
   const onPicked = (p) => {
@@ -77,13 +81,15 @@ export default function LineItems({ kind = "QUOTATION", lines, onChange, currenc
     if (picking === "change" && editing) {
       setEditing({ ...editing, product: p, draft: fromProduct(p, { ...editing.draft, discountPercent: editing.draft.discountPercent, quantity: editing.draft.quantity }) });
     } else {
-      setEditing({ key: null, product: p, draft: fromProduct(p, { key: newKey(), quantity: 1, discountPercent: 0, taxRate: 18, remarks: "" }) });
+      const draft = fromProduct(p, { key: newKey(), quantity: 1, discountPercent: 0, taxRate: 18, remarks: "" });
+      /* A new panel line goes straight to its cost sheet: that is where its price comes from. */
+      setEditing({ key: null, product: p, draft: draft.panel ? priceLine(draft) : draft, openSheet: Boolean(draft.panel) });
     }
     setPicking(null);
   };
 
   const save = (draft, { another } = {}) => {
-    const clean = { ...draft, quantity: num(draft.quantity), rate: num(draft.rate), discountPercent: num(draft.discountPercent), taxRate: num(draft.taxRate) };
+    const clean = priceLine({ ...draft, quantity: num(draft.quantity), rate: num(draft.rate), discountPercent: num(draft.discountPercent), taxRate: num(draft.taxRate) });
     const kept = lines.filter((l) => l.item || l.description);
     const next = editing.key ? kept.map((l) => (l.key === editing.key ? clean : l)) : [...kept, clean];
     onChange(next.length ? next : []);
@@ -148,6 +154,16 @@ export default function LineItems({ kind = "QUOTATION", lines, onChange, currenc
                         <span className="li__tags">
                           {l.hsnCode && <span className="li__tag mono">HSN {l.hsnCode}</span>}
                           {l.costingNumber && <span className="li__tag li__tag--info"><Tag size={11} /> {l.costingNumber}</span>}
+                          {l.panel?.sheet && (() => {
+                            const c = panelCalc(l.panel, l.quantity);
+                            const calc = c?.calculatedRate ?? l.panel.calculatedRate ?? 0;
+                            const diff = num(l.rate) - calc;
+                            return (
+                              <span className={`li__tag ${Math.abs(diff) < 0.005 ? "li__tag--info" : diff > 0 ? "li__tag--info" : "li__tag--warn"}`} title="Price calculated by the panel cost sheet (the costing workbook's formulas)">
+                                <Calculator size={11} /> Cost sheet {money(calc, currency)}{Math.abs(diff) >= 0.005 ? ` · quoted ${diff > 0 ? "+" : "−"}${money(Math.abs(diff), currency)}` : ""}
+                              </span>
+                            );
+                          })()}
                           {!num(l.rate) && <span className="li__tag li__tag--warn">no price</span>}
                           {!l.item && (
                             <span
@@ -213,8 +229,12 @@ function LineSheet({ open, editing, kind, currency, customer, onClose, onChangeP
   const phone = usePhone();
   const product = editing?.product;
   const itemId = draft?.item?._id || draft?.item;
+  /* The panel cost sheet dialog (HT / LT lines). Escape closes it first, not the line form. */
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const sheetOpenRef = useRef(false);
+  sheetOpenRef.current = sheetOpen;
 
-  useEffect(() => { if (editing) { setDraft({ ...editing.draft }); setTouched(false); } }, [editing]);
+  useEffect(() => { if (editing) { setDraft({ ...editing.draft }); setTouched(false); setSheetOpen(Boolean(editing.openSheet)); } }, [editing]);
 
   /* Costings the costing desk sent for this product (this customer's first). */
   useEffect(() => {
@@ -228,7 +248,7 @@ function LineSheet({ open, editing, kind, currency, customer, onClose, onChangeP
 
   useEffect(() => {
     if (!open) return undefined;
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e) => { if (e.key === "Escape" && !sheetOpenRef.current) onClose(); };
     window.addEventListener("keydown", onKey);
     const t = setTimeout(() => first.current?.focus(), 220);
     const prev = document.body.style.overflow;
@@ -238,6 +258,15 @@ function LineSheet({ open, editing, kind, currency, customer, onClose, onChangeP
 
   const set = (k) => (e) => setDraft((d) => ({ ...d, [k]: e.target.value }));
   const f = draft ? lineFigures(draft) : null;
+  const calc = draft?.panel?.sheet ? panelCalc(draft.panel, draft.quantity) : null;
+  const calcRate = calc?.calculatedRate ?? 0;
+  const following = Boolean(draft?.panel) && draft.panel.followCalculated !== false;
+  /* Typing a rate on a panel line quotes that rate; the calculated one stays beside it. */
+  const setRate = (e) => {
+    const v = e.target.value;
+    setDraft((d) => (d.panel ? { ...d, rate: v, panel: { ...d.panel, followCalculated: num(v) === calcRate } } : { ...d, rate: v }));
+  };
+  const applySheet = (panel) => { setDraft((d) => priceLine({ ...d, panel })); setSheetOpen(false); };
   const errors = draft ? {
     description: !String(draft.description || "").trim() ? "Describe what is being quoted." : null,
     quantity: !(num(draft.quantity) > 0) ? "Quantity must be more than zero." : null,
@@ -303,13 +332,46 @@ function LineSheet({ open, editing, kind, currency, customer, onClose, onChangeP
                   {touched && errors.quantity && <small className="li-err">{errors.quantity}</small>}
                 </label>
                 <label className="s-field">
-                  <span>Rate ({currency}) *</span>
-                  <input type="number" inputMode="decimal" min="0" step="any" value={draft.rate} onChange={set("rate")} aria-invalid={touched && !!errors.rate} />
+                  <span>Rate ({currency}) *{draft.panel ? (following ? " · calculated" : " · quoted") : ""}</span>
+                  <input type="number" inputMode="decimal" min="0" step="any" value={draft.rate} onChange={setRate} aria-invalid={touched && !!errors.rate} />
                   {touched && errors.rate && <small className="li-err">{errors.rate}</small>}
                 </label>
               </div>
 
-              {(listPrice > 0 || (offers && offers.length > 0)) && (
+              {draft.panel ? (
+                <div className="li-panel" aria-label="Panel cost sheet">
+                  <div className="li-panel__row">
+                    <span><Calculator size={14} aria-hidden="true" /> Calculated by the cost sheet</span>
+                    <b className="num">{money(calcRate, currency)}</b>
+                  </div>
+                  {calc?.result && (
+                    <div className="li-panel__facts">
+                      <span>Raw material {money(calc.result.rmCost, currency)}</span>
+                      <span>Labour {money(calc.result.labour, currency)}</span>
+                      <span>Cost {money(calc.result.unitCost, currency)}</span>
+                      <span>Margin {calc.markupPct}% · rounded up to {calc.roundTo ? money(calc.roundTo, currency) : "the paisa"}</span>
+                      {calc.result.warnings.length > 0 && <span className="li-panel__dev li-panel__dev--down"><AlertTriangle size={11} /> {calc.result.warnings.length} to check in the sheet</span>}
+                    </div>
+                  )}
+                  {calc?.error && <div className="li-warn" role="alert"><AlertTriangle size={14} /> {calc.error}</div>}
+                  {!following && (
+                    <span className={`li-panel__dev ${num(draft.rate) >= calcRate ? "li-panel__dev--up" : "li-panel__dev--down"}`}>
+                      Quoted {money(num(draft.rate), currency)} — {num(draft.rate) >= calcRate ? "+" : "−"}{money(Math.abs(num(draft.rate) - calcRate), currency)}{calcRate > 0 ? ` (${(((num(draft.rate) - calcRate) / calcRate) * 100).toFixed(2)}%)` : ""} against the sheet
+                    </span>
+                  )}
+                  <div className="li-panel__row">
+                    <button type="button" className="btn btn--primary btn--sm" onClick={() => setSheetOpen(true)}><Calculator size={13} /> Open the cost sheet</button>
+                    {!following && <button type="button" className="btn btn--ghost btn--sm" onClick={() => setDraft((d) => priceLine({ ...d, panel: { ...d.panel, followCalculated: true } }))}>Quote the calculated price</button>}
+                    <button type="button" className="btn btn--ghost btn--sm" onClick={() => { if (window.confirm("Remove this line's cost sheet? The rate stays as typed.")) setDraft((d) => { const { panel: _p, ...rest } = d; return rest; }); }}>Remove the sheet</button>
+                  </div>
+                </div>
+              ) : kind === "QUOTATION" && !/transformer/i.test(String(product?.group || product?.category || "")) && (
+                <button type="button" className="btn btn--ghost btn--sm li-panel__add" onClick={() => { setDraft((d) => priceLine({ ...d, panel: newPanel(d.productName || product?.name || "") })); setSheetOpen(true); }}>
+                  <Calculator size={13} /> Price with a panel cost sheet
+                </button>
+              )}
+
+              {!draft.panel && (listPrice > 0 || (offers && offers.length > 0)) && (
                 <div className="li-prices" aria-label="Prices to use">
                   {listPrice > 0 && (
                     <button type="button" className={`li-price${num(draft.rate) === listPrice && !draft.costingNumber ? " is-on" : ""}`} onClick={() => setDraft((d) => ({ ...d, rate: listPrice, costingRequest: undefined, costingNumber: undefined, costingFloor: undefined }))}>
@@ -331,7 +393,7 @@ function LineSheet({ open, editing, kind, currency, customer, onClose, onChangeP
                   ))}
                 </div>
               )}
-              {offers && offers.length === 0 && !listPrice && (
+              {!draft.panel && offers && offers.length === 0 && !listPrice && (
                 <p className="s-muted li-hint">No list price and no costing for this product yet — type the rate, or <a href={`/sales/costing-requests?new=1&product=${itemId}&qty=${draft.quantity || 1}${customer ? `&customer=${customer}` : ""}`} target="_blank" rel="noreferrer">ask the costing desk</a>.</p>
               )}
 
@@ -375,6 +437,15 @@ function LineSheet({ open, editing, kind, currency, customer, onClose, onChangeP
               {below && <div className="li-warn" role="alert"><AlertTriangle size={14} /> Below the costing floor ({money(draft.costingFloor, currency)} per unit after discount).</div>}
               {!num(draft.rate) && !touched && <div className="li-note">No price yet — this line will be quoted at {money(0, currency)} unless you enter a rate.</div>}
             </form>
+
+            <PanelSheetDialog
+              open={sheetOpen && Boolean(draft.panel)}
+              line={draft}
+              uom={draft.uomCode}
+              currency={currency}
+              onClose={() => setSheetOpen(false)}
+              onApply={applySheet}
+            />
 
             <footer className="li-sheet__foot">
               <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>

@@ -388,6 +388,11 @@ export const quotationsApi = {
 
   pdfUrl: (id) => `/api/sales/quotations/${id}/pdf`,
   downloadUrl: (id) => `/api/sales/quotations/${id}/pdf?download=true`,
+  /* Round 100: the pages the PDF can carry ({ format, pages: [{ key, title, required }] }); the
+     download itself is fetched with the token (components/sales/PdfPagesDialog.jsx). */
+  pdfPages: (id) => GET(`/sales/quotations/${id}/pdf/pages`),
+  /* The costing workbook (LEH HOTEL layout) read into panel sheets — nothing is saved. */
+  importPanelWorkbook: (file) => { const form = new FormData(); form.append("file", file); return call(api.post("/sales/quotations/panel-sheet/import", form)); },
   generatePdf: (id, force) => POST(`/sales/quotations/${id}/pdf`, { force }),
 
   send: (id, body) => POST(`/sales/quotations/${id}/send`, body),

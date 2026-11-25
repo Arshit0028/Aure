@@ -16,6 +16,27 @@ const { Schema } = mongoose;
  * stock; the snapshot is what the *document* says, and documents do not change
  * after they are signed.
  */
+const panelSchema = new Schema({
+  title: String,
+  feederDescription: String,
+  feederRating: String,
+  printBom: { type: Boolean, default: true },
+  sheet: Schema.Types.Mixed,
+  markupPct: Number,
+  roundTo: Number,
+  followCalculated: { type: Boolean, default: true },
+  rmCost: Number,
+  labour: Number,
+  unitCost: Number,
+  calculatedRate: Number,
+  rateSource: { type: String, enum: ['CALCULATED', 'OVERRIDE'] },
+  deviation: Number,
+  deviationPct: Number,
+  marginOnCostPct: Number,
+  warnings: [{ _id: false, code: String, message: String }],
+  calculatedAt: Date
+}, { _id: false, minimize: false });
+
 const salesLine = new Schema({
   item: { type: Schema.Types.ObjectId, ref: 'Item', required: true },
   /* --- frozen from the Product Master at add-time --- */
@@ -59,7 +80,11 @@ const salesLine = new Schema({
      it there — a work order opened on the line takes that BOM while it is still approved. */
   inquiryLine: { type: Schema.Types.ObjectId },
   bom: { type: Schema.Types.ObjectId, ref: 'Bom' },
-  bomVersion: Number
+  bomVersion: Number,
+  /* An HT / LT panel line's cost sheet (services/quotationPanels.js): the workbook's panel sheet,
+     the price it calculates and the rate quoted beside it. Printed as the line's bill of material
+     on the panel quotation format; carried with the line onto revisions and the order. */
+  panel: { type: panelSchema, default: undefined }
 }, { _id: true });
 
 const totals = {

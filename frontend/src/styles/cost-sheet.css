@@ -133,3 +133,7 @@
   .cs-side { position: static; }
   .cs-only-edit, .cs-acts, .cs-add { display: none !important; }
 }
+
+/* Multi-line descriptions (round 100): a textarea that looks like the other cells. */
+.cs-ta { resize: vertical; min-height: 30px; line-height: 1.35; padding-top: 5px; padding-bottom: 5px; font: inherit; }
+.cs-table td .cs-ta { width: 100%; }

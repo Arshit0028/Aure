@@ -8,6 +8,7 @@ import QuotationAnnexures from "../../components/QuotationAnnexures.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import QuotationPayments from "../../components/sales/QuotationPayments.jsx";
 import PlaceOrderDialog from "../../components/sales/PlaceOrderDialog.jsx";
+import PdfPagesDialog from "../../components/sales/PdfPagesDialog.jsx";
 import {
   StatusChip,
   LockBadge,
@@ -445,9 +446,10 @@ export default function QuotationDetail() {
         >
           View PDF
         </a>
-        <a className="btn btn--ghost" href={quotationsApi.downloadUrl(id)}>
+        {/* Round 100: choose the pages — the commercial offer is always included. */}
+        <button type="button" className="btn btn--ghost" onClick={() => setDialog({ type: "download" })}>
           Download
-        </a>
+        </button>
 
         <Can any="sales.quotation.cancel">
           {!dead && !liveOrder && (
@@ -514,6 +516,13 @@ export default function QuotationDetail() {
                       </td>
                       <td className="right num">
                         {money(line.rate, q.currency)}
+                        {/* An HT / LT line: what its cost sheet calculates, beside the rate quoted. */}
+                        {line.panel?.calculatedRate != null && (
+                          <div className="s-muted" title="Calculated by the panel cost sheet (the costing workbook's formulas)">
+                            sheet {money(line.panel.calculatedRate, q.currency)}
+                            {line.panel.rateSource === "OVERRIDE" && line.panel.deviationPct != null ? ` · ${line.panel.deviationPct > 0 ? "+" : ""}${line.panel.deviationPct}%` : ""}
+                          </div>
+                        )}
                       </td>
                       <td className="right num">
                         {line.discountAmount
@@ -888,6 +897,8 @@ export default function QuotationDetail() {
           act(() => quotationsApi.cancel(id, reason), "Cancelled.")
         }
       />
+
+      <PdfPagesDialog open={dialog?.type === "download"} quotation={q} onClose={() => setDialog(null)} />
 
       {dialog?.type === "send" && (
         <SendDialog

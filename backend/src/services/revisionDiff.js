@@ -94,6 +94,12 @@ function diffLines(before = [], after = []) {
     compare('discountAmount', 'Discount');
     compare('taxRate', 'GST %', num);
     compare('lineTotal', 'Amount');
+    /* An HT / LT panel line: the price its cost sheet calculates (services/quotationPanels.js). */
+    if (line.panel?.calculatedRate != null || now.panel?.calculatedRate != null) {
+      const a = money(line.panel?.calculatedRate);
+      const b = money(now.panel?.calculatedRate);
+      if (a !== b) fields.push({ field: 'panel.calculatedRate', label: 'Calculated price (cost sheet)', from: a, to: b });
+    }
 
     const beforeSpec = String(line.remarks || line.specification || '').trim();
     const afterSpec = String(now.remarks || now.specification || '').trim();

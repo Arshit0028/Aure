@@ -8,6 +8,10 @@ import {
   buildQuotationPdf,
 } from "../../../services/annexureService.js";
 import { createFromQuotation } from "../../../services/proformaService.js";
+import { pageList, resolveSelection } from "../../../services/quotationPages.js";
+import { redactPanelsFor } from "../../../services/quotationPanels.js";
+import { readCostWorkbook } from "../../../services/costSheet/importWorkbook.js";
+import multer from "multer";
 import { punchFromQuotation } from "../../../services/orderService.js";
 import qo from "../../../services/quotationOrders.js";
 import { idempotent } from "../../../middleware/idempotency.js";
@@ -201,7 +205,7 @@ router.get(
         .lean(),
     ]);
 
-    const quotation = req.doc.toObject({ virtuals: true });
+    const quotation = redactPanelsFor(req.user, req.doc.toObject({ virtuals: true }), hasSalesPermission);
     quotation.isLatestRevision = state.isCurrent;
     quotation.supersededBy = state.isCurrent ? null : state.currentId;
 
@@ -286,6 +290,26 @@ router.patch(
       }),
     );
     ok(res, doc);
+  }),
+);
+
+/**
+ * Reads the costing department's panel workbook (the LEH HOTEL layout) into cost sheets for a
+ * quotation line — the same importer as the costing desk, with the workbook's errors listed.
+ * Nothing is saved: the salesperson picks a sheet and it is priced when the quotation is saved.
+ */
+const workbookUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } }).single("file");
+router.post(
+  "/panel-sheet/import",
+  can("sales.quotation.create", "sales.quotation.edit"),
+  (req, res, next) => workbookUpload(req, res, (err) => (err ? next(badRequest(err.code === "LIMIT_FILE_SIZE" ? "The workbook is larger than 15 MB." : err.message)) : next())),
+  asyncRoute(async (req, res) => {
+    if (!req.file) throw badRequest("Attach the costing workbook (.xlsx).");
+    const out = readCostWorkbook(req.file.buffer, req.file.originalname);
+    ok(res, {
+      fileName: out.fileName,
+      panels: out.panels.map((p) => ({ sheetName: p.sheetName, title: p.title, sheet: p.sheet, pricing: p.pricing, workbook: p.workbook, recalculated: p.recalculated, differences: p.differences, notes: p.notes })),
+    });
   }),
 );
 
@@ -439,6 +463,7 @@ router.get(
     const built = await buildQuotationPdf({
       quotation: populated,
       watermark: req.doc.isLocked ? undefined : "PREVIEW",
+      include: await chosenPages(req),
     });
     const buffer = await protectPdf(built.buffer, { kind: "QUOTATION", number: req.doc.number, plant: req.doc.plant, actor: req.user });
 
@@ -476,12 +501,33 @@ router.post(
   }),
 );
 
+/**
+ * The pages the PDF can carry, for the download dialog: { format, pages: [{ key, title,
+ * required }] }. The commercial offer is required — the server adds it whatever is asked.
+ */
+router.get(
+  "/:id/pdf/pages",
+  can("sales.quotation.view"),
+  load("Quotation"),
+  asyncRoute(async (req, res) => {
+    ok(res, await pageList(req.doc));
+  }),
+);
+
+/** The chosen pages (?pages=cover,commercials,bom:…), or null for the whole document. */
+async function chosenPages(req) {
+  if (req.query.pages == null || req.query.pages === "") return null;
+  const { pages } = await pageList(req.doc);
+  return resolveSelection(pages, req.query.pages);
+}
+
 router.get(
   "/:id/pdf",
   can("sales.quotation.view"),
   load("Quotation"),
   asyncRoute(async (req, res) => {
-    const result = await qs.generatePdf({ quote: req.doc, actor: req.user });
+    const include = await chosenPages(req);
+    const result = await qs.generatePdf({ quote: req.doc, actor: req.user, include });
     const { protectPdf } = await import("../../../services/pdf/protect.js");
     const buffer = await protectPdf(
       result.buffer || (await fileService.readBuffer(result.fileId)),

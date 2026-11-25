@@ -138,6 +138,7 @@ const titleCase = (t) => { const s = String(t || ''); return s === s.toUpperCase
  * -------------------------------------------------------------------------- */
 
 function cover(doc, v) {
+  doc.addPage();
   const W = doc.page.width;
   let y = HEADER_H + 26;
   doc.font(F.H).fontSize(26).fillColor(PALETTE.navy).text(titleCase(v.title), M, y, { width: W - 2 * M });
@@ -416,12 +417,17 @@ function closing(doc, v) {
  * @param {object} opts
  * @param {number} opts.insertPages      pages of attached PDFs that will be merged in
  *                                       before the closing page (for "x / y" numbering)
+ * @param {Set<string>|null} opts.include the pages chosen in the download dialog (cover, about,
+ *                                       closing); null = all. Annexures are chosen upstream —
+ *                                       view.annexures holds only the chosen ones, lettered.
  * @returns {{ buffer: Buffer, closingIndex: number, pages: number }}
  */
-export async function renderNemrQuotation(view, { insertPages = 0 } = {}) {
+export async function renderNemrQuotation(view, { insertPages = 0, include = null } = {}) {
+  const wants = (k) => !include || include.has(k);
   const { default: PDFDocument } = await import('pdfkit');
   const doc = new PDFDocument({
     size: 'A4',
+    autoFirstPage: false,
     margins: { top: HEADER_H + 10, left: M, right: M, bottom: FOOTER_H + 14 },
     bufferPages: true,
     info: { Title: `${titleCase(view.title)} ${view.number}`, Author: view.company.name, Subject: `${titleCase(view.title)} for ${view.customer.name || ''}`, Creator: 'Aure ERP' },
@@ -432,10 +438,9 @@ export async function renderNemrQuotation(view, { insertPages = 0 } = {}) {
   const markLogo = await watermarkLogo(view.logo);
   const furnish = () => { drawWatermark(doc, markLogo); header(doc, view); };
   doc.on('pageAdded', furnish);
-  furnish();
 
-  cover(doc, view);
-  about(doc, view);
+  if (wants('cover')) cover(doc, view);
+  if (wants('about')) about(doc, view);
   const L = Object.fromEntries(view.annexures.map((a) => [a.key, a.letter]));
   commercials(doc, view, L.commercials);
   if (L.terms) terms(doc, view, L.terms);
@@ -443,7 +448,7 @@ export async function renderNemrQuotation(view, { insertPages = 0 } = {}) {
   for (const a of view.annexures.filter((x) => x.kind === 'sheet')) sheetAnnexure(doc, view, a);
 
   const beforeClosing = doc.bufferedPageRange().count;
-  closing(doc, view);
+  if (wants('closing')) closing(doc, view);
 
   const range = doc.bufferedPageRange();
   const total = range.count + insertPages;
@@ -463,4 +468,7 @@ export async function renderNemrQuotation(view, { insertPages = 0 } = {}) {
   return { buffer, closingIndex: beforeClosing, pages: range.count, total };
 }
 
-export default { renderNemrQuotation, PALETTE };
+/** The page furniture and type, for the panel quotation layout (panelQuotation.js) to share. */
+export const kit = Object.freeze({ F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, money, cur, has, fmtDay, titleCase });
+
+export default { renderNemrQuotation, PALETTE, kit };

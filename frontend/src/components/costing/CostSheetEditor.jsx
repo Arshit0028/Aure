@@ -46,11 +46,17 @@ const N = ({ value, onChange, ro, className = "cs-in-s", label, step }) => (
 const T = ({ value, onChange, ro, className = "", label, placeholder, maxLength = 200 }) => (
   <input className={`input ${className}`} value={value ?? ""} disabled={ro} aria-label={label} placeholder={placeholder} maxLength={maxLength} onChange={(e) => onChange(e.target.value)} />
 );
+/* A description that may run to several lines (a bill of material prints them as written):
+   grows with its text; Enter starts a new line. */
+const D = ({ value, onChange, ro, className = "", label, placeholder, maxLength = 600 }) => (
+  <textarea className={`input cs-ta ${className}`} value={value ?? ""} disabled={ro} aria-label={label} placeholder={placeholder} maxLength={maxLength}
+    rows={Math.min(8, Math.max(1, String(value ?? "").split("\n").length))} onChange={(e) => onChange(e.target.value)} />
+);
 
-export default function CostSheetEditor({ sheet: draft, onSheet, pricing = {}, onPricing, quantity = 1, uom = "", readOnly = false, footer = null, toolbar = null }) {
+export default function CostSheetEditor({ sheet: draft, onSheet, pricing = {}, onPricing, quantity = 1, uom = "", readOnly = false, footer = null, toolbar = null, showOtherHeads = true }) {
   const ro = readOnly;
   const { sheet, error } = useMemo(() => safeNormalize(draft), [draft]);
-  const result = useMemo(() => computeSheet(sheet, { quantity, markupPct: pricing.markupPct, roundTo: pricing.roundTo, otherHeads: OTHER_HEADS.reduce((t, [k]) => t + num(pricing.otherHeads?.[k]), 0) }), [sheet, quantity, pricing]);
+  const result = useMemo(() => computeSheet(sheet, { quantity, markupPct: pricing.markupPct, roundTo: pricing.roundTo, otherHeads: showOtherHeads ? OTHER_HEADS.reduce((t, [k]) => t + num(pricing.otherHeads?.[k]), 0) : 0 }), [sheet, quantity, pricing, showOtherHeads]);
   const [showRates, setShowRates] = useState(false);
   const [closed, setClosed] = useState(() => new Set((draft?.groups || []).filter((g, i, all) => g.include === false || all.length > 8).map((g) => g.key)));
   const [flash, setFlash] = useState(null);
@@ -120,7 +126,7 @@ export default function CostSheetEditor({ sheet: draft, onSheet, pricing = {}, o
           </div>
           <div className="cs-card__body">
             <div className="cs-fields">
-              <label className="cs-f cs-f--wide">Description<T value={enc.description} ro={ro} label="Enclosure description" maxLength={300} onChange={(v) => edit((s) => { s.enclosure.description = v; })} /></label>
+              <label className="cs-f cs-f--wide">Description<D value={enc.description} ro={ro} label="Enclosure description" maxLength={1200} onChange={(v) => edit((s) => { s.enclosure.description = v; })} /></label>
               <label className="cs-f">Make<T value={enc.make} ro={ro} label="Enclosure make" maxLength={60} onChange={(v) => edit((s) => { s.enclosure.make = v; })} /></label>
               <label className="cs-f">Height H (mm)<N value={enc.height} ro={ro} className="" label="Height" onChange={(v) => edit((s) => { s.enclosure.height = v; })} /></label>
               <label className="cs-f">Depth W (mm)<N value={enc.depth} ro={ro} className="" label="Depth" onChange={(v) => edit((s) => { s.enclosure.depth = v; })} /></label>
@@ -269,7 +275,7 @@ export default function CostSheetEditor({ sheet: draft, onSheet, pricing = {}, o
                               <tr key={l.key} id={id} className={rowClass(id, `line:${g.key}:${l.key}`)}>
                                 <td className="cs-calc">{li + 1}</td>
                                 <td><T value={l.itemKey} ro={ro} className="cs-in-s" label={`Line ${li + 1} type`} placeholder="MCCB" maxLength={40} onChange={set("itemKey")} /></td>
-                                <td><T value={l.description} ro={ro} className="cs-in-l" label={`Line ${li + 1} description`} maxLength={300} onChange={set("description")} /></td>
+                                <td><D value={l.description} ro={ro} className="cs-in-l" label={`Line ${li + 1} description`} maxLength={600} onChange={set("description")} /></td>
                                 <td className="r"><N value={l.qtyPer} ro={ro} className="cs-in-xs" label={`Line ${li + 1} quantity per unit`} onChange={set("qtyPer")} /></td>
                                 <td><input type="checkbox" checked={Boolean(l.perSection)} disabled={ro} aria-label={`Line ${li + 1} per section`} onChange={(e) => edit((s) => { s.groups[gi].lines[li].perSection = e.target.checked; })} /></td>
                                 <td className="r cs-calc" title={`${qtyFmt(l.qtyPer)} × ${qtyFmt(g.count)}${l.perSection ? ` × ${sections.length} sections` : ""}`}>{qtyFmt(o.qty)}</td>
@@ -319,7 +325,7 @@ export default function CostSheetEditor({ sheet: draft, onSheet, pricing = {}, o
             <label className="cs-f">Labour days<N value={draft?.labour?.days ?? ""} ro={ro} className="" label="Labour days" onChange={(v) => edit((s) => { s.labour = { ...(s.labour || {}), days: v }; })} /></label>
             <label className="cs-f">₹ per day<N value={draft?.labour?.ratePerDay ?? ""} ro={ro} className="" label="Labour rate per day" onChange={(v) => edit((s) => { s.labour = { ...(s.labour || {}), ratePerDay: v }; })} /></label>
           </div>
-          {onPricing && (
+          {onPricing && showOtherHeads && (
             <details className="cs-only-edit" open={OTHER_HEADS.some(([k]) => num(pricing.otherHeads?.[k]) > 0)}>
               <summary className="cs-note">Other heads per unit{result.otherHeads ? ` — ${fmtMoney(result.otherHeads)}` : ""}</summary>
               <div className="cs-pricing" style={{ marginTop: 6 }}>

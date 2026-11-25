@@ -70,14 +70,18 @@ async function appendImage(target, buffer, mimeType, label) {
  * drawing should not stop a quotation going out — the salesperson needs to know which file
  * failed so they can re-upload it, and needs the rest of the document either way.
  */
-export async function buildQuotationPdf({ quotation, watermark, includeAnnexures = true }) {
+export async function buildQuotationPdf({ quotation, watermark, includeAnnexures = true, include = null }) {
+  /* `include`: the pages chosen in the download dialog (services/quotationPages.js); null = all. */
   const base = await renderSalesPdf({
     kind: 'QUOTATION',
     doc: quotation,
-    watermark
+    watermark,
+    include
   });
 
-  const annexures = includeAnnexures ? orderedAnnexures(quotation).filter((a) => a.includeInPdf !== false) : [];
+  const annexures = includeAnnexures
+    ? orderedAnnexures(quotation).filter((a) => a.includeInPdf !== false && (!include || include.has(`att:${a._id}`)))
+    : [];
   if (!annexures.length) {
     return { buffer: base, merged: [], skipped: [], pageCount: null };
   }

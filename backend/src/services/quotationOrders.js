@@ -135,7 +135,8 @@ export function planOrder({ quote, position, request, charges = {} }) {
     if (qty > p.balance + EPS) {
       throw conflict(`${p.name}: ${qty} asked, but only ${p.balance} of the ${p.quoted} quoted ${p.balance === p.quoted ? 'are' : 'are left to'} order${p.ordered ? ` (${p.ordered} already ordered)` : ''}.`);
     }
-    const { _id, deliveredQty, invoicedQty, ...copy } = src.toObject ? src.toObject() : src;
+    /* `panel` (the HT / LT cost sheet: list prices, discounts, margin) stays on the quotation. */
+    const { _id, deliveredQty, invoicedQty, panel: _panel, ...copy } = src.toObject ? src.toObject() : src;
     void _id; void deliveredQty; void invoicedQty;
     const line = { ...copy, quantity: qty, deliveredQty: 0, invoicedQty: 0, quotationLine: src._id };
     if (!p.discountPercent && p.discountAmount > 0) {

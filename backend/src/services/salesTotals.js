@@ -132,7 +132,12 @@ export function contentHash(doc) {
 }
 
 /** Copies commercial content from one document to another — the basis of every conversion. */
-export function copyCommercials(from, overrides = {}) {
+/**
+ * `keepPanels`: a quotation copied to a quotation (revision, duplicate) keeps each HT / LT line's
+ * cost sheet; a proforma or order made from it does not — the sheet's list prices, discounts and
+ * margin are the quotation's working, not something every reader of the order should see.
+ */
+export function copyCommercials(from, overrides = {}, { keepPanels = false } = {}) {
   return {
     customer: from.customer,
     lead: from.lead,
@@ -143,8 +148,8 @@ export function copyCommercials(from, overrides = {}) {
     billingAddress: from.billingAddress,
     shippingAddress: from.shippingAddress,
     lines: (from.lines || []).map((l) => {
-      const { _id, ...rest } = (l.toObject ? l.toObject() : l);
-      return rest;
+      const { _id, panel, ...rest } = (l.toObject ? l.toObject() : l);
+      return keepPanels && panel ? { ...rest, panel } : rest;
     }),
     freightCharges: from.freightCharges || 0,
     packingCharges: from.packingCharges || 0,
@@ -154,6 +159,9 @@ export function copyCommercials(from, overrides = {}) {
     terms: (from.terms || []).map((t) => ({ heading: t.heading, body: t.body, sortOrder: t.sortOrder, key: t.key, mandatory: t.mandatory, source: t.source })),
     bankAccount: from.bankAccount,
     notes: from.notes,
+    /* Quotation layout and panel cover (round 100); schemas without them drop them. */
+    ...(from.format ? { format: from.format } : {}),
+    ...(from.offerCover ? { offerCover: from.offerCover.toObject ? from.offerCover.toObject() : from.offerCover } : {}),
     ...overrides
   };
 }

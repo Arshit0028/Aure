@@ -359,6 +359,15 @@ export function applySalesUpgrade() {
       revisionDiff: { type: mongoose.Schema.Types.Mixed },
       revisionSummary: String,
       duplicatedFrom: oid("Quotation"),
+
+      /* Round 100 (services/quotationPanels.js): which layout prints — STANDARD (the NEMR
+         quotation, transformers) or PANEL (HT / LT panels: offer summary and a bill of material
+         per panel line) — and the panel cover's subject and offer snapshot. */
+      format: { type: String, enum: ["STANDARD", "PANEL"] },
+      offerCover: {
+        subject: String,
+        snapshot: [{ _id: false, label: String, value: String }],
+      },
     },
     "Quotation",
   );

@@ -12,6 +12,7 @@ import { revisionNumber } from "./salesNumbering.js";
 import { applyTermsToPayload } from "./quotationTerms.js";
 import { nextNumber } from "./numberSeries.js";
 import pm from "./productMaster.js";
+import { preparePanelPayload } from "./quotationPanels.js";
 import { conflict, badRequest } from "../utils/errors.js";
 import { computeRevisionDiff } from "./revisionDiff.js";
 import { buildQuotationPdf, orderedAnnexures } from "./annexureService.js";
@@ -159,6 +160,9 @@ export async function createQuotation({ payload, actor, session }) {
    * instead of each needing to remember.
    */
   if (payload.lines?.length) payload.lines = await pm.hydrateLines(payload.lines);
+  /* Format (STANDARD / PANEL), the panel cover, and each HT / LT line's cost sheet priced with
+     the costing workbook's formulas — the server's figure, never the screen's. */
+  await preparePanelPayload(payload);
 
   const doc = new Quotation({
     ...payload,
@@ -233,7 +237,7 @@ export async function duplicateQuotation({
   const Quotation = Q();
 
   const doc = new Quotation({
-    ...copyCommercials(source, termsCarry(source)),
+    ...copyCommercials(source, termsCarry(source), { keepPanels: true }),
     ...(await applyTermsToPayload({ ...payload }, { current: source })),
     number: await nextNumber("Quotation"),
     revisionNo: 0,
@@ -311,6 +315,7 @@ export async function updateQuotation({ quote, payload, actor, session }) {
   /* Same rule on edit. A line added to a draft after creation goes through the
      master exactly as one added at creation does. */
   if (payload.lines?.length) payload.lines = await pm.hydrateLines(payload.lines);
+  await preparePanelPayload(payload, { current: quote });
   await applyTermsToPayload(payload, { current: quote });
 
   const immutable = [
@@ -407,8 +412,8 @@ export async function createRevision({
       validUntil: new Date(Date.now() + 30 * 864e5),
       ...termsCarry(source),
       internalNotes: source.internalNotes,
-    }),
-    ...(changes ? await applyTermsToPayload({ ...changes }, { current: source }) : {}),
+    }, { keepPanels: true }),
+    ...(changes ? await applyTermsToPayload(await preparePanelPayload({ ...changes }, { current: source }), { current: source }) : {}),
     number: revisionNumber(source.number, revisionNo),
     rootQuotation: root,
     revisionNo,
@@ -530,9 +535,13 @@ export async function revisionChain(rootId) {
  * produce a document that differs from the one the customer holds — different fonts, a since-
  * edited company profile — and then the file on record no longer proves what was sent.
  */
-export async function generatePdf({ quote, actor, force = false, watermark }) {
+export async function generatePdf({ quote, actor, force = false, watermark, include = null }) {
+  /* `include`: the pages chosen in the download dialog (services/quotationPages.js). A part of the
+     document is built fresh every time and never archived: the archived copy is the whole one,
+     the one the customer was sent. */
+  const partial = Boolean(include);
   /* A frozen revision prints the same every time: its archived copy is served when it can be read. */
-  if (quote.pdfFile && quote.isLocked && !force) {
+  if (!partial && quote.pdfFile && quote.isLocked && !force) {
     try {
       return { fileId: quote.pdfFile, buffer: await fileService.readBuffer(quote.pdfFile), regenerated: false };
     } catch (e) {
@@ -554,6 +563,7 @@ export async function generatePdf({ quote, actor, force = false, watermark }) {
   const { buffer, merged, skipped, pageCount } = await buildQuotationPdf({
     quotation: populated,
     watermark: watermark ?? (quote.status === "DRAFT" ? "DRAFT" : undefined),
+    include,
   });
 
   /*
@@ -564,7 +574,7 @@ export async function generatePdf({ quote, actor, force = false, watermark }) {
    */
   const filename = `${String(quote.number).replace(/[/\\]/g, "-")}.pdf`;
   let stored = null;
-  if (quote.status !== "DRAFT") {
+  if (quote.status !== "DRAFT" && !partial) {
     try {
       stored = await fileService.store({
         buffer,

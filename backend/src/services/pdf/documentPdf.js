@@ -3,6 +3,7 @@ import { pickPlant } from '../plantDocuments.js';
 import mongoose from 'mongoose';
 import { renderCommercialDocument, wordsFor } from './commercialDocument.js';
 import { renderNemrQuotation } from './nemrQuotation.js';
+import { renderPanelQuotation, bomSections } from './panelQuotation.js';
 import { quotationContent, narrativeFor } from './quotationContent.js';
 import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
 import { readWorkbook, mergePdfAnnexures } from './annexureMerge.js';
@@ -146,28 +147,97 @@ async function attachedAnnexures(quotationId) {
     .setOptions({ skipPlantScope: true }).lean();
 }
 
-async function quotationView(doc, lh) {
-  const c = doc.customer && typeof doc.customer === 'object' ? doc.customer : {};
-  const owner = (doc.owner && typeof doc.owner === 'object' && doc.owner) || (doc.salesRep && typeof doc.salesRep === 'object' && doc.salesRep)
-    || (doc.createdBy && typeof doc.createdBy === 'object' && doc.createdBy) || {};
-  const lines = linesOf(doc);
+/** The layout a quotation prints in. One saved before round 100 has no format: it stays STANDARD. */
+export const formatOf = (doc) => (String(doc?.format || '').toUpperCase() === 'PANEL' ? 'PANEL' : 'STANDARD');
+const isPanelLine = (l) => Boolean(l?.panel?.sheet && typeof l.panel.sheet === 'object');
 
-  /* Annexure C: the document's own specification text, then each line's
-     specification and spec sheet — whatever exists. Nothing → no page. */
+/**
+ * The document's own specification text, then each line's specification and spec sheet —
+ * whatever exists. Nothing → no page. On the panel layout a panel line's bill of material says
+ * what it is, so only the other lines (a transformer) are listed here.
+ */
+function technicalBlocks(doc, { skipPanels = false } = {}) {
   const technical = [];
   if (hasText(doc.technicalSpecifications || doc.technicalSpecs || doc.specifications)) {
     technical.push({ text: text(doc.technicalSpecifications || doc.technicalSpecs || doc.specifications) });
   }
   for (const l of doc.lines || doc.items || []) {
-    const rows = (l.specSheet || []).filter((r) => hasText(r?.label) && hasText(r?.value)).map((r) => [r.label, r.value]);
+    if (skipPanels && isPanelLine(l)) continue;
+    /* "Group" is the Product Master's own filing (A – Transformer …), not a specification. */
+    const rows = (l.specSheet || []).filter((r) => hasText(r?.label) && hasText(r?.value) && !/^group$/i.test(String(r.label).trim())).map((r) => [r.label, r.value]);
     const t = text(l.specifications);
     if (rows.length || t) technical.push({ title: text(l.productName) || l.item?.name || text(l.description), text: t, rows });
   }
+  return technical;
+}
 
+/** The pages a quotation can print, in order — what the download dialog lists (services/quotationPages.js). */
+export async function quotationPageList(doc, lh) {
+  const format = formatOf(doc);
+  const content = quotationContent(lh?.quotationContent);
+  const hasTerms = (termsOf(doc)?.clauses || []).length > 0 || hasText(doc.specialNotes) || hasText(doc.notes);
+  const technical = technicalBlocks(doc, { skipPanels: format === 'PANEL' });
   const files = await attachedAnnexures(doc._id);
+  const out = [{ key: 'cover', title: 'Cover page' }];
+  if (format === 'STANDARD') {
+    if ((content.about || []).length || (content.capabilities || []).length) out.push({ key: 'about', title: content.aboutTitle || 'About us' });
+    out.push({ key: 'commercials', title: 'Commercial offer', required: true });
+    if (hasTerms) out.push({ key: 'terms', title: 'Terms & conditions' });
+  } else {
+    out.push({ key: 'commercials', title: 'Offer summary (commercial offer)', required: true });
+    if (hasTerms) out.push({ key: 'terms', title: 'General terms & conditions (printed under the offer summary)' });
+    (doc.lines || []).forEach((l, i) => {
+      if (isPanelLine(l) && l.panel.printBom !== false) out.push({ key: `bom:${l._id}`, title: `Bill of material — ${text(l.panel.title) || text(l.productName) || `item ${i + 1}`}` });
+    });
+  }
+  if (technical.length) out.push({ key: 'technical', title: 'Technical specifications' });
+  for (const f of files) out.push({ key: String(f._id), title: f.title || 'Attached annexure', kind: f.kind === 'xlsx' ? 'sheet' : 'pdf' });
+  /* The standard layout always ends with its closing page (thanks, signatory). */
+  if (format === 'STANDARD') out.push({ key: 'closing', title: 'Closing page' });
+  return { format, pages: out };
+}
+
+/** A product photograph's bytes for the panel cover (PNG / JPEG only). Never throws. */
+async function productImage(assetId) {
+  try {
+    const FileAsset = mongoose.models.FileAsset;
+    if (!FileAsset || !assetId) return null;
+    const asset = await FileAsset.findById(assetId).select('provider storageKey mimeType').lean();
+    if (!asset) return null;
+    let buf = null;
+    if (asset.provider === 'database' && mongoose.models.ProductMediaBlob) {
+      buf = (await mongoose.models.ProductMediaBlob.findById(asset.storageKey).select('data').lean())?.data || null;
+    } else {
+      const { default: files } = await import('../salesFiles.js');
+      buf = await files.readBuffer(assetId);
+    }
+    if (!buf) return null;
+    buf = Buffer.isBuffer(buf) ? buf : Buffer.from(buf.buffer || buf);
+    const png = buf.length > 8 && buf.readUInt32BE(0) === 0x89504e47;
+    const jpg = buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    return png || jpg ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+async function quotationView(doc, lh, { include = null } = {}) {
+  const wants = (k) => !include || include.has(k);
+  const format = formatOf(doc);
+  const c = doc.customer && typeof doc.customer === 'object' ? doc.customer : {};
+  const owner = (doc.owner && typeof doc.owner === 'object' && doc.owner) || (doc.salesRep && typeof doc.salesRep === 'object' && doc.salesRep)
+    || (doc.createdBy && typeof doc.createdBy === 'object' && doc.createdBy) || {};
+  const lines = linesOf(doc);
+
+  const technical = wants('technical') ? technicalBlocks(doc, { skipPanels: format === 'PANEL' }) : [];
+
+  /* Only the pages chosen in the download dialog are lettered, so the cover's index and the
+     annexure letters agree with what is in the file. */
+  const files = (await attachedAnnexures(doc._id)).filter((f) => wants(String(f._id)));
   const annexures = [{ key: 'commercials', title: 'Commercial offer' }];
-  const termsList = termsOf(doc)?.clauses || [];
-  if (termsList.length || hasText(doc.specialNotes) || hasText(doc.notes)) annexures.push({ key: 'terms', title: 'Terms & conditions' });
+  const termsList = wants('terms') ? termsOf(doc)?.clauses || [] : [];
+  const notesOn = wants('terms');
+  if (termsList.length || (notesOn && (hasText(doc.specialNotes) || hasText(doc.notes)))) annexures.push({ key: 'terms', title: 'Terms & conditions' });
   if (technical.length) annexures.push({ key: 'technical', title: 'Technical / product specifications' });
   const sheetAnnexures = [];
   const pdfAnnexures = [];
@@ -175,7 +245,7 @@ async function quotationView(doc, lh) {
     const entry = { key: String(f._id), title: f.title };
     annexures.push(entry);
     if (f.kind === 'xlsx') sheetAnnexures.push({ entry, sheets: await readWorkbook(f.data.buffer ? Buffer.from(f.data.buffer) : f.data) });
-    else pdfAnnexures.push({ entry, data: f.data.buffer ? Buffer.from(f.data.buffer) : f.data });
+    else { entry.kind = 'pdf'; pdfAnnexures.push({ entry, data: f.data.buffer ? Buffer.from(f.data.buffer) : f.data }); }
   }
   annexures.forEach((a, i) => { a.letter = LETTERS[i] || String(i + 1); });
   for (const s of sheetAnnexures) Object.assign(s.entry, { kind: 'sheet', sheets: s.sheets });
@@ -217,6 +287,10 @@ async function quotationView(doc, lh) {
         title: text(src.productName) || l.description,
         description: [text(src.productName) && l.description !== text(src.productName) ? l.description : null, l.detail].filter(Boolean).join('\n'),
         qtyText: `${l.qty} ${String(l.uom || 'Nos').replace(/^NOS$/i, 'Nos')}`,
+        qty: l.qty,
+        uom: String(l.uom || 'Nos').replace(/^NOS$/i, 'Nos'),
+        /* The panel summary's description column: the line's own description as written. */
+        summaryText: l.description,
         rate: l.rate,
         amount: Number(src.taxableValue ?? (l.qty * l.rate * (1 - (l.discountPct || 0) / 100))) || 0,
       };
@@ -234,11 +308,39 @@ async function quotationView(doc, lh) {
     terms: termsList.map((t) => ({ heading: t.heading || '', text: t.text })),
     /* Which approved template and version the terms came from (services/quotationTerms.js). */
     termsRef: doc.termsTemplateCode ? `${doc.termsTemplateCode} v${doc.termsTemplateVersion || 1}${(doc.termsDeviations || []).length ? ' (amended)' : ''}` : null,
-    notes: [text(doc.specialNotes), text(doc.notes)].filter(Boolean).join('\n\n'),
+    notes: notesOn ? [text(doc.specialNotes), text(doc.notes)].filter(Boolean).join('\n\n') : '',
     technical,
     annexures,
     content: quotationContent(lh.quotationContent),
+    format,
+    cover: { subject: text(doc.offerCover?.subject), snapshot: (doc.offerCover?.snapshot || []).filter((r) => hasText(r?.label) && hasText(r?.value)) },
+    bank: format === 'PANEL' && doc.bankAccount && typeof doc.bankAccount === 'object' ? doc.bankAccount : null,
+    panels: [],
+    images: [],
   };
+  if (format === 'PANEL') {
+    (doc.lines || []).forEach((l, i) => {
+      if (!isPanelLine(l) || l.panel.printBom === false) return;
+      view.panels.push({
+        key: `bom:${l._id}`, lineNo: i + 1,
+        title: text(l.panel.title) || text(l.productName) || text(l.description),
+        feederDescription: text(l.panel.feederDescription), feederRating: text(l.panel.feederRating),
+        sections: bomSections(l.panel),
+      });
+    });
+    /* Up to three product photographs for the cover, one per product, captioned "qty × name". */
+    if (wants('cover')) {
+      const seen = new Set();
+      for (const [i, l] of (doc.lines || []).entries()) {
+        if (view.images.length >= 3) break;
+        const id = l.productImage && String(l.productImage._id || l.productImage);
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const buffer = await productImage(id);
+        if (buffer) view.images.push({ buffer, caption: `${view.lines[i].qty} × ${text(l.panel?.title) || view.lines[i].title}` });
+      }
+    }
+  }
   /* Every text that reaches the page is filled from this quotation's plant. */
   const vals = placeholderValues(lh, doc);
   const fill = (t) => fillPlaceholders(t, vals);
@@ -250,13 +352,14 @@ async function quotationView(doc, lh) {
   return { view, pdfAnnexures };
 }
 
-export async function renderQuotationPdf(doc, lh) {
-  const { view, pdfAnnexures } = await quotationView(doc, lh);
+export async function renderQuotationPdf(doc, lh, { include = null } = {}) {
+  const { view, pdfAnnexures } = await quotationView(doc, lh, { include });
   /* Attached PDF pages are numbered with the rest, so count them first. */
   const { inspectPdf } = await import('./annexureMerge.js');
   let extra = 0;
   for (const p of pdfAnnexures) extra += await inspectPdf(p.data);
-  const { buffer, closingIndex } = await renderNemrQuotation(view, { insertPages: extra });
+  const render = view.format === 'PANEL' ? renderPanelQuotation : renderNemrQuotation;
+  const { buffer, closingIndex } = await render(view, { insertPages: extra, include });
   const merged = await mergePdfAnnexures(buffer, closingIndex, pdfAnnexures.map((p) => ({ letter: p.entry.letter, title: p.entry.title, data: p.data })), { ref: `QUOTATION ${view.number}` });
   /* Callers that store a page count read it off the buffer, as before. */
   const { inspectPdf: count } = await import('./annexureMerge.js');
@@ -278,7 +381,7 @@ export function amountInWords(amount, currency = 'INR') {
   return wordsFor(amount, currency);
 }
 
-export async function renderSalesPdf({ kind = 'QUOTATION', doc, watermark, profile: _ignoredProfile } = {}) {
+export async function renderSalesPdf({ kind = 'QUOTATION', doc, watermark, profile: _ignoredProfile, include = null } = {}) {
   if (!doc) throw new Error('renderSalesPdf needs a document.');
   /* Only the document's own plant may head it. */
   const lh = await loadLetterhead({
@@ -288,8 +391,8 @@ export async function renderSalesPdf({ kind = 'QUOTATION', doc, watermark, profi
   const k = String(kind).toUpperCase();
   /* Quotations: the NEMR layout with attached annexures merged in. A draft
      watermark is not applied to this layout — drafts are not sent. */
-  if (k === 'QUOTATION' && process.env.QUOTATION_LAYOUT !== 'classic') {
-    const buf = await renderQuotationPdf(doc, lh);
+  if (k === 'QUOTATION' && (process.env.QUOTATION_LAYOUT !== 'classic' || formatOf(doc) === 'PANEL')) {
+    const buf = await renderQuotationPdf(doc, lh, { include });
     return buf;
   }
   const title = lh.settings.titles?.[k] || TITLES[k] || k.replace(/_/g, ' ');
@@ -358,4 +461,4 @@ export async function renderSalesPdf({ kind = 'QUOTATION', doc, watermark, profi
   });
 }
 
-export default { renderSalesPdf, renderQuotationPdf, amountInWords };
+export default { renderSalesPdf, renderQuotationPdf, amountInWords, quotationPageList, formatOf };
