@@ -481,7 +481,55 @@ export async function engineeringOptions(workOrderId) {
     designs: pkgDesigns.length ? pkgDesigns : libDesigns,
     library: { boms: libBoms, designs: libDesigns },
     fromPackage: { boms: pkgBoms.length > 0, designs: pkgDesigns.length > 0 },
+    kits: await engineeringKits({ wo, pkg, pkgBoms, libBoms, pkgDesigns, libDesigns }),
   };
+}
+
+/**
+ * Ready-made engineering packages — a BOM and a drawing that go on a work order together, in one
+ * step (round 101). Built only from what the lists above already allow (approved, this product,
+ * never another customer's order), most fitting first:
+ *
+ *   PACKAGE     this order's package: its primary BOM and its newest approved drawing (either
+ *               half filled from the product standard when the package does not hold it yet)
+ *   EARLIER     what an earlier order of the same customer for this product was built from
+ *   STANDARD    the product's default BOM and its library drawing (made for no order)
+ */
+async function engineeringKits({ wo, pkg, pkgBoms, libBoms, pkgDesigns, libDesigns }) {
+  const latest = (d) => (d ? { packageId: d._id, number: d.number, title: d.title, revisionId: d.revisions[0]._id, revisionNo: d.revisions[0].revisionNo, scope: d.scope, customerName: d.customerName, salesOrderNumber: d.salesOrderNumber } : null);
+  const bomOf = (b) => (b ? { _id: b._id, number: b.number, version: b.version, componentCount: b.componentCount, scope: b.scope, isDefault: b.isDefault, customerName: b.customerName, salesOrderNumber: b.salesOrderNumber } : null);
+  const primaryId = S((pkg?.boms || []).find((b) => b.role === 'PRIMARY')?.bom || '');
+  const pkgBom = pkgBoms.find((b) => S(b._id) === primaryId) || pkgBoms[0] || null;
+  const stdBom = libBoms.find((b) => b.isDefault && !b.packageRef && !b.salesOrderNumber) || libBoms.find((b) => !b.packageRef && !b.salesOrderNumber) || null;
+  const stdDesign = libDesigns.find((d) => !d.orderSpecific && !d.customerName) || libDesigns.find((d) => !d.orderSpecific) || null;
+
+  const kits = [];
+  const seen = new Set();
+  const push = (k) => {
+    if (!k.bom) return;
+    const key = `${S(k.bom._id)}:${S(k.design?.revisionId || '')}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    kits.push({ ...k, key });
+  };
+  if (pkgBom || pkgDesigns.length) {
+    push({ source: 'PACKAGE', label: `This order's package${pkg?.ref ? ` ${pkg.ref}` : ''}`, bom: bomOf(pkgBom || stdBom), design: latest(pkgDesigns[0] || stdDesign) });
+  }
+
+  /* Earlier orders of this customer for this product: what they were built from. */
+  if (wo.customer) {
+    const earlier = await M('OrderPackage').find({ item: wo.item, customer: wo.customer, ...(pkg ? { _id: { $ne: pkg._id } } : {}) })
+      .select('ref salesOrderNumber boms designs').sort({ createdAt: -1 }).limit(8).lean();
+    const bomById = new Map(libBoms.map((b) => [S(b._id), b]));
+    const designById = new Map(libDesigns.map((d) => [S(d._id), d]));
+    for (const e of earlier) {
+      const b = bomById.get(S((e.boms || []).find((x) => x.role === 'PRIMARY')?.bom || '')) || (e.boms || []).map((x) => bomById.get(S(x.bom))).find(Boolean);
+      const d = (e.designs || []).map((x) => designById.get(S(x.package))).find(Boolean);
+      if (b) push({ source: 'EARLIER', label: `As built for ${e.salesOrderNumber || e.ref}`, bom: bomOf(b), design: latest(d || stdDesign) });
+    }
+  }
+  if (stdBom) push({ source: 'STANDARD', label: 'Product standard', bom: bomOf(stdBom), design: latest(stdDesign) });
+  return kits.slice(0, 8);
 }
 
 /* -------------------------------------------------------------------------- *

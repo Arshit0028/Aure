@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams, Link, useLocation } from "react-router-dom";
-import { Plus, Trash2, Upload, Save } from "lucide-react";
+import { Plus, Trash2, Upload, Save, ListChecks } from "lucide-react";
 import { api } from "../../api/client.js";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton } from "../../components/primitives.jsx";
 import ItemSearch from "../../components/ItemSearch.jsx";
+import ItemChooser from "../../components/ItemChooser.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import ProductPicker from "../../components/ProductPicker.jsx";
 import { BomStatusPill, bomStateDetail } from "../../components/BomStatus.jsx";
@@ -35,6 +36,8 @@ export default function BomEditor() {
   const [boms, setBoms] = useState([]);
   const [f, setF] = useState({ code: "", quantity: "1", notes: "", components: [], operations: [] });
   const [number, setNumber] = useState(null);
+  /* The Item Master browser: tick several materials and add them in one go (round 101). */
+  const [choosing, setChoosing] = useState(false);
 
   useEffect(() => {
     api.get("/production/boms", { params: { limit: 200, status: "APPROVED" } }).then((r) => setBoms(unwrap(r) || [])).catch(() => {});
@@ -51,6 +54,16 @@ export default function BomEditor() {
     }).catch((e) => toast.error(e.message)).finally(() => setLoading(false));
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /* Lines for the ticked items — one per item, never the product itself, never twice. */
+  const addItems = (items) => {
+    const have = new Set(f.components.map((c) => String(c.item)));
+    const own = String(product?._id || "");
+    const fresh = items.filter((it) => !have.has(String(it._id)) && String(it._id) !== own);
+    const skipped = items.length - fresh.length;
+    setF((x) => ({ ...x, components: [...x.components, ...fresh.map((it) => ({ item: it._id, sku: it.sku, name: it.name, quantity: "1", scrapPct: "0", isCritical: false, rate: "" }))] }));
+    if (fresh.length) toast.success(`${fresh.length} material${fresh.length === 1 ? "" : "s"} added — set each quantity per unit below${skipped ? `; ${skipped} already on the BOM` : ""}.`);
+    else if (skipped) toast.error("Those are already on the BOM.");
+  };
   const setRow = (i, k, v) => setF((x) => ({ ...x, components: x.components.map((c, j) => (j === i ? { ...c, [k]: v } : c)) }));
   /* Qty × the BOM's own rate, as on the BOM sheet; no rate → no amount here (the BOM page uses the item's). */
   const lineAmount = (c) => (c.rate === "" || c.rate == null || !Number.isFinite(Number(c.rate)) ? null : Number(c.quantity || 0) * Number(c.rate));
@@ -160,7 +173,8 @@ export default function BomEditor() {
       </Panel>
       <Panel title={`Components (${f.components.length})`} padded={false}>
         <div className="cr-row" style={{ padding: "8px 16px" }}>
-          <div style={{ flex: 1 }}><ItemSearch onPick={(it) => !f.components.some((c) => c.item === it._id) && setF({ ...f, components: [...f.components, { item: it._id, sku: it.sku, name: it.name, quantity: "1", scrapPct: "0", isCritical: false, rate: "" }] })} /></div>
+          <div style={{ flex: 1 }}><ItemSearch onPick={(it) => addItems([it])} /></div>
+          <button type="button" className="btn btn--sm" onClick={() => setChoosing(true)}><ListChecks size={13} /> Choose materials</button>
           <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/template${product?._id ? `?product=${product._id}` : ""}`, "BOM-format.xlsx").catch((e) => toast.error(e.message))}>Download format</button>
           <label className="btn btn--ghost btn--sm" style={{ cursor: "pointer" }}><Upload size={13} /> Read from Excel
             <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) fromExcel(x); }} /></label>
@@ -187,6 +201,14 @@ export default function BomEditor() {
           )}
         </table>
       </Panel>
+      <ItemChooser
+        open={choosing}
+        onClose={() => setChoosing(false)}
+        onAdd={addItems}
+        exclude={[...f.components.map((c) => c.item), product?._id].filter(Boolean)}
+        heading={product ? `Item Master materials for ${product.sku}` : "Item Master materials"}
+        includeProducts={false}
+      />
       <Panel title="Routing (operations)" padded={false}>
         <table className="grid-table">
           <thead><tr><th>Seq</th><th>Operation</th><th className="right">Setup min</th><th className="right">Run min / unit</th><th className="right">Cost / hour</th><th /></tr></thead>

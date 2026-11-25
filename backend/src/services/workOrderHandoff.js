@@ -415,7 +415,7 @@ export async function attachInvoice({ workOrder, invoice, invoiceNumber, actor, 
  */
 export async function dispatchReadiness(workOrderId) {
   const wo = await WorkOrder.findById(workOrderId)
-    .select("number productionStage qcApprovedAt invoice invoiceNumber salesOrder releasedToFgQty")
+    .select("number productionStage qcApprovedAt invoice invoiceNumber salesOrder releasedToFgQty producedQty quantity components.issuedQty components.returnedQty components.requiredQty")
     .populate("salesOrder", "number dispatchDecision dispatchDecisionReason dispatchInvoiceNumber")
     .lean();
   if (!wo) throw notFound("Work order not found");
@@ -475,6 +475,15 @@ export async function dispatchReadiness(workOrderId) {
       ),
     },
     stock: { releasedToFg: wo.releasedToFgQty || 0 },
+    /* What the store has issued — "Start production" waits for it (startProduction refuses an
+       empty floor; the screen disables the button instead of offering a click that fails). */
+    material: (() => {
+      const lines = wo.components || [];
+      const net = (c) => Number(c.issuedQty || 0) - Number(c.returnedQty || 0);
+      const issued = lines.filter((c) => net(c) > 0).length;
+      const complete = lines.filter((c) => Number(c.requiredQty || 0) > 0 && net(c) >= Number(c.requiredQty || 0)).length;
+      return { lines: lines.length, issuedLines: issued, completeLines: complete, anyIssued: issued > 0, allIssued: lines.length > 0 && complete === lines.length };
+    })(),
     accounts: { invoiceNumber: wo.invoiceNumber, invoice: wo.invoice },
     sales: so
       ? { order: so.number, decision: salesDecision, reason: so.dispatchDecisionReason }

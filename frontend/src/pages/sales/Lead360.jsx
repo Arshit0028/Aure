@@ -299,6 +299,7 @@ export default function Lead360() {
                     <StatusChip status={s.status} size="sm" />
                   </div>
                   <div className="s-doc__meta">
+                    {s.salesOrder?.number && <span className="mono">{s.salesOrder.number} ·</span>}
                     {s.transporter && <span>{s.transporter}</span>}
                     {s.vehicleNumber && <span className="mono">· {s.vehicleNumber}</span>}
                     <span>· {day(s.date)}</span>

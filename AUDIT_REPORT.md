@@ -8306,3 +8306,104 @@ they were; the new Download dialog uses the same helper.
 2. Nothing to migrate or backfill.
 3. For product photographs on the panel cover, give the HT / LT products and transformers an image
    on the Product Master (PNG or JPEG); a product without one is simply left off the cover.
+
+## §101 — Each lead's own dispatches, ticking several materials into a BOM, and a work order's BOM + drawing as one package
+
+You asked for three things: the Dispatch list on a lead showed every customer's dispatches; a BOM
+should take several raw materials at once by ticking them on the Item Master; and a work order should
+get its BOM and drawing as one package, not one at a time, with production starting only after the
+store has issued the material. All three are done. Approvals, numbering and the store and production
+gates are unchanged.
+
+### 1. A lead showed every dispatch in the company — found and fixed
+
+**Cause.** The lead page asked for `Shipment.find({ lead })`. A shipment has no `lead` field, and the
+database layer runs with *strictQuery* on (`config/db.js`), which silently **drops a filter on a
+field the model does not have** — so the query became "every shipment" and each lead listed every
+lorry, whatever the customer. (The same check found nothing else using a lead filter on a model
+without one.)
+
+**Fix.** A lead's dispatches are now found through **its own sales orders**: a shipment that names
+one of them, or that carries a delivery challan of one of them. Those orders are all for the lead's
+customer, so nothing of another customer's can appear. Each dispatch now also shows its sales order
+number. Invoices on the lead are matched the same way as well as by lead, so an invoice raised from
+the order (which may not carry the lead) is no longer missing.
+
+| Test (4 dispatches in the company) | Before | Now |
+|---|---|---|
+| Lead A (one order, dispatched by order and by challan) | all 4 | its 2 |
+| Lead B (another customer) | all 4 | its 1 |
+| A lead with no order yet | all 4 | none |
+
+### 2. BOM: tick several raw materials and add them at once
+
+**Choose materials** next to the component search opens the Item Master as a list — searchable,
+filtered by material group, free stock shown — with a tick box on every row and one **Add N items**
+button. The ticked materials become BOM lines in one go (quantity 1 each, ready to edit); anything
+already on the BOM, and the BOM's own product, is left out of the list; adding the same material
+twice is impossible. The list shows Item Master materials only (no Product Master products); the
+quick search beside it still finds any item, so a sub-assembly can still be added. The same button
+is on a work order's own BOM change ("Materials for this order"). It is the item chooser the gate
+pass already uses, so it works the same on a phone.
+
+### 3. A work order's BOM + drawing as one package
+
+The work order screen now opens with **Engineering package — BOM + drawing together** while the work
+order has neither. It offers ready-made packages, best fit first:
+
+- **This order's package** — its primary BOM and its newest approved drawing;
+- **As built for SO/…** — what an earlier order of the *same customer* for this product was built
+  from (never another customer's drawing);
+- **Product standard** — the product's default BOM and its library drawing;
+- **Choose the BOM and drawing myself** — the two side by side.
+
+Each shows its BOM (number, version, components) and its drawing (number, revision). A package
+without an approved drawing is listed greyed out with the reason. **One button attaches both**, and
+the server takes **both or neither**: every check made on each half (approved, this product, this
+customer's or the library's, costing not frozen, nothing issued yet) runs on both before anything is
+written, and the work order is saved once. A tick box sends the work order straight on to the store
+("Then move it to production"); if the order is not yet releasable (costing not approved, not
+planned), the reasons are shown and the package stays attached. The order package records both
+halves, and the audit trail says "Engineering package attached: BOM … + drawing …".
+
+Production attaches the package (production decides the material); design keeps its own drawing
+upload and approval. A half that is waiting for approval still attaches itself when approved, and
+changing an attached BOM or drawing is still a revision, as before.
+
+**Production starts only after the store has issued material.** That rule was already enforced on the
+server — *Start production* is refused while nothing has been issued, output cannot be booked before
+the start, and a full issue starts the job by itself. What was wrong was the screen: it offered a
+*Start production* button that could only fail. It now reads "waits for the store to issue material"
+until the first issue.
+
+### New / changed endpoints
+
+| | |
+|---|---|
+| `POST /api/workflow/work-orders/:id/engineering/package` | `{ bomId, designPackageId, designRevisionId }` — attaches the BOM and the drawing together, both or neither (production) |
+| `GET /api/workflow/work-orders/:id/engineering-options` | now also returns `kits` — the ready-made BOM + drawing packages above |
+| `GET /api/production/work-orders/:id/dispatch-readiness` | now also returns `material { lines, issuedLines, completeLines, anyIssued, allIssued }` |
+| `GET /api/sales/leads/:id/360` | dispatches and invoices of the lead's own orders only; each dispatch with its order number |
+
+No data change, nothing to migrate or backfill.
+
+### Tested
+
+On a scratch database rebuilt from seed, every earlier round's suite run again (two passes).
+
+| | Result |
+|---|---|
+| This round, API (`r101`) | **41/41** — the lead table above; invoices by order; ready-made packages for a second order of the same customer, none of customer A's drawings offered to customer B; refusals leave the work order untouched (no drawing; another customer's drawing — the BOM did not go on either; a revision of another drawing; design user and floor operator); package attached in one call with 7 components exploded, READY / ready for production, audit line, order package records both; a second package refused; *Start production* and output booking refused before any issue |
+| This round, browser (`b101`) | **24/24** — lead page lists only its own dispatches with order numbers, and none on a lead with no order; BOM: Item Master list, three ticked → "Add 3 items" → three lines, already-added ones no longer offered, no Product Master product in the list; work order: packages with BOM and drawing, no separate pickers, a package without a drawing greyed out, attach → BOM v1 and drawing R1 on, rail shows both, *Start production* waits for the store; phone width fits; no console errors |
+| Backend unit tests | 449 pass, 0 fail |
+| Earlier rounds | r100 50/50 · b100 20/20 · comparisons 60/60 · r67 51/51 · exchange67 33/33 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · repro 13/13 · r99 60/60 · mrp99 5/5 · e2e99 82/82 · browser69 5/5 · browser71 18/18 |
+| Permissions, APIs, data links | desk × work matrix as designed; 265 GET routes × 6 roles with no server error; integrity §9 clean |
+| Unchanged findings | `books71` 39/40 once an opening balance is entered (§72, your decision) and `r72c`'s one order-dependent check — both exactly as in §99 and §100 |
+
+One browser check first failed in the long run because it expected the seed BOM code; an earlier
+suite had given that BOM its plant register number. The test now checks the shape, not the number.
+
+### Deploy
+
+Merge into `main` (or apply the ZIP); Vercel deploys the frontend, **Manual Deploy** the backend on
+Render. Nothing to migrate.

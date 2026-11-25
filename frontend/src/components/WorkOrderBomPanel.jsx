@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { GitBranch, Upload, Check, X, Plus, Trash2 } from "lucide-react";
+import { GitBranch, Upload, Check, X, Plus, Trash2, ListChecks } from "lucide-react";
 import { useResource } from "../api/hooks.js";
 import { api } from "../api/client.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { Panel, Skeleton } from "./primitives.jsx";
 import ItemSearch from "./ItemSearch.jsx";
+import ItemChooser from "./ItemChooser.jsx";
 import ItemCell from "./ItemCell.jsx";
 import { downloadXlsx } from "../lib/downloadXlsx.js";
 import "../styles/costing.css";
@@ -35,6 +36,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
   const reload = view ? () => {} : own.reload;
   const [edit, setEdit] = useState(null); // { rows:[{item, sku, name, requiredQty}], reason, source }
   const [busy, setBusy] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const [note, setNote] = useState("");
   /* Only production changes what a work order is made from; approval is unchanged. */
   const mayPropose = can("production.create");
@@ -149,7 +151,17 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
               ))}
             </tbody>
           </table>
-          <div className="cr-row"><Plus size={13} /><div style={{ flex: 1 }}><ItemSearch onPick={(it) => !edit.rows.some((r) => r.item === it._id) && setEdit({ ...edit, rows: [...edit.rows, { item: it._id, sku: it.sku, name: it.name, requiredQty: "1" }] })} /></div></div>
+          <div className="cr-row"><Plus size={13} /><div style={{ flex: 1 }}><ItemSearch onPick={(it) => !edit.rows.some((r) => r.item === it._id) && setEdit({ ...edit, rows: [...edit.rows, { item: it._id, sku: it.sku, name: it.name, requiredQty: "1" }] })} /></div>
+            <button type="button" className="btn btn--sm" onClick={() => setChoosing(true)}><ListChecks size={13} /> Choose materials</button></div>
+          {/* Tick several materials on the Item Master and add them at once (round 101). */}
+          <ItemChooser
+            open={choosing}
+            onClose={() => setChoosing(false)}
+            exclude={edit.rows.map((r) => r.item)}
+            heading="Item Master materials for this order"
+            includeProducts={false}
+            onAdd={(items) => setEdit((e) => ({ ...e, rows: [...e.rows, ...items.filter((it) => !e.rows.some((r) => String(r.item) === String(it._id))).map((it) => ({ item: it._id, sku: it.sku, name: it.name, requiredQty: "1" }))] }))}
+          />
           <label className="cr-field cr-field--wide"><span>Why does this order need it? (goes to the approver)</span>
             <textarea className="input" rows={2} value={edit.reason} onChange={(e) => setEdit({ ...edit, reason: e.target.value })} placeholder="e.g. Customer spec asks for copper winding and ONAF fans" />
           </label>
