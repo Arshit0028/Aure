@@ -36,7 +36,8 @@ export function installProcurementControl(app) {
     res.json(envelope(await receiving.openOrdersForGate(req.query)));
   }), fail);
 
-  app.post('/api/store/gate-entries', authenticate, json, run(async (req, res, next) => {
+  /* Each check below carries its route's own permission, so nothing runs before the refusal (round 99). */
+  app.post('/api/store/gate-entries', authenticate, requirePermission('inventory.create', 'inventory.update'), json, run(async (req, res, next) => {
     if (req.body?.sourceType && req.body.sourceType !== 'PURCHASE_ORDER') return next();
     await receiving.checkGateEntry({ purchaseOrder: req.body?.purchaseOrder, lines: req.body?.lines });
     return next();
@@ -48,12 +49,12 @@ export function installProcurementControl(app) {
     res.status(201).json(envelope(out.grn || { number: out.gateEntry.number }, { qcRequired: out.qcRequired, message: out.message, gateEntry: out.gateEntry }));
   }), fail);
 
-  app.post('/api/purchase/grns', authenticate, json, run(async (req, res, next) => {
+  app.post('/api/purchase/grns', authenticate, requirePermission('inventory.create', 'inventory.update'), json, run(async (req, res, next) => {
     await receiving.prepareDirectGrn(req.body);
     next();
   }), fail);
 
-  app.patch('/api/purchase/grns/:id', authenticate, json, run(async (req, res, next) => {
+  app.patch('/api/purchase/grns/:id', authenticate, requirePermission('inventory.update'), json, run(async (req, res, next) => {
     const touches = req.body && ['lines', 'qcStatus', 'purchaseOrder'].some((k) => Object.hasOwn(req.body, k));
     if (touches) {
       const grn = await mongoose.models.Grn?.findById(req.params.id).select('purchaseOrder').lean();
@@ -64,7 +65,7 @@ export function installProcurementControl(app) {
     next();
   }), fail);
 
-  app.post('/api/purchase/grns/:id/post', authenticate, run(async (req, res, next) => {
+  app.post('/api/purchase/grns/:id/post', authenticate, requirePermission('inventory.post'), run(async (req, res, next) => {
     const checked = await receiving.checkGrnBeforePost(req.params.id);
     res.locals.procurementPo = checked?.purchaseOrder;
     next();

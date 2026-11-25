@@ -8,6 +8,7 @@ import { deriveMany } from '../../services/o2c/derive.js';
 import { tracker } from '../../services/o2c/tracker.js';
 import { JOURNEY, journeyOf, controlTower } from '../../services/o2c/journey.js';
 import { seeOf } from '../orderFlow/routes.js';
+import { portfolio } from '../../services/o2c/overview.js';
 import { notFound } from '../../utils/errors.js';
 
 /**
@@ -85,6 +86,39 @@ router.get('/orders', read, run(async (req, res) => {
   const counts = {};
   for (const r of rows) counts[r.current.code] = (counts[r.current.code] || 0) + 1;
   send(res, rows.map(lean), { count: rows.length, byStage: counts, byJourney });
+}));
+
+/*
+ * The portfolio (round 99): every open order with its delay against the committed date, the
+ * department holding it and for how long, its costing and money (to those who may see them),
+ * and what is waiting on a decision across the plant. services/o2c/overview.js.
+ */
+router.get('/overview', read, run(async (req, res) => {
+  const out = await portfolio({ user: req.user, see: seeOf(req), include: req.query.include === 'closed' ? 'closed' : 'open', limit: req.query.limit, fresh: req.query.refresh === '1' || req.query.fresh === '1' });
+  send(res, out.rows, { summary: out.summary, departments: out.departments, decisions: out.decisions, journeys: out.journeys, sees: seeOf(req) });
+}));
+
+/*
+ * Actual cost and profit for up to 40 orders at a time, filled in after the portfolio has drawn —
+ * each one works through every work order's issues and bookings, so the table never waits on it.
+ * Profit is for whoever sees profit; everyone else gets 403 rather than a quiet blank.
+ */
+router.get('/overview/profit', guard('profit.read', 'approvals.approve', { label: 'O2C profit', allowMixedTiers: true }), run(async (req, res) => {
+  const ids = String(req.query.ids || '').split(',').filter((x) => mongoose.isValidObjectId(x)).slice(0, 40);
+  const { soProfit } = await import('../../services/soProfit.js');
+  const { remember } = await import('../../services/shortCache.js');
+  const out = {};
+  let i = 0;
+  const worker = async () => {
+    while (i < ids.length) {
+      const soId = ids[i]; i += 1;
+      // eslint-disable-next-line no-await-in-loop
+      const p = await remember(`o2c:profit:${soId}`, 60_000, () => soProfit(soId)).catch(() => null);
+      if (p) out[soId] = { revenue: p.revenue, actualCost: p.actualCost, costStarted: p.costStarted, costComplete: p.costComplete, actualProfit: p.profit, marginPct: p.marginPct, expectedMarginPct: p.expectedMarginPct, costVariancePct: p.costVariancePct };
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  send(res, out);
 }));
 
 router.get('/orders/:id', read, run(async (req, res) => send(res, await tracker(id(req)))));

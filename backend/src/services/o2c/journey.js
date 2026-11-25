@@ -105,10 +105,10 @@ export async function controlTower(soId, { see = {} } = {}) {
 
   /* ---- design records ---- */
   const woFull = woIds.length ? await M('WorkOrder').find({ _id: { $in: woIds } })
-    .select('number item quantity producedQty status productionStage designPackage designRevision designRevisionNo bom bomVersion plannedStart plannedEnd actualStart actualEnd materialStatus sentToInspectionAt qcApprovedAt releasedToFgQty dispatchedQty requiredBy movedToProductionAt')
+    .select('number item quantity producedQty status productionStage orderPackage packageRef designPackage designRevision designRevisionNo bom bomVersion plannedStart plannedEnd actualStart actualEnd materialStatus sentToInspectionAt qcApprovedAt releasedToFgQty dispatchedQty requiredBy movedToProductionAt')
     .populate('item', 'sku name category specSheet').lean() : [];
   const pkgIds = woFull.map((w) => w.designPackage).filter(Boolean);
-  const pkgs = new Map((pkgIds.length ? await M('DesignPackage').find({ _id: { $in: pkgIds } }).select('code title status').lean() : []).map((p) => [S(p._id), p]));
+  const pkgs = new Map((pkgIds.length ? await M('DesignPackage').find({ _id: { $in: pkgIds } }).select('code number title status orderPackage').lean() : []).map((p) => [S(p._id), p]));
   const revIds = woFull.map((w) => w.designRevision).filter(Boolean);
   const revs = new Map((revIds.length ? await M('DesignRevision').find({ _id: { $in: revIds } }).select('revisionNo status package drawings cadFiles approval.approvedAt frozenAt').populate('drawings cadFiles', 'originalName secureUrl mimeType').lean() : []).map((r) => [S(r._id), r]));
   /* A revision may belong to a package the work order does not point at (product-level design). */
@@ -131,7 +131,10 @@ export async function controlTower(soId, { see = {} } = {}) {
       const bom = boms.get(S(w.bom));
       return {
         workOrder: { _id: w._id, number: w.number }, item: w.item ? { sku: w.item.sku, name: w.item.name } : null,
-        designNo: pkg?.code || null, designTitle: pkg?.title || null,
+        /* The order package (BOM & Design package + WO package) this work order belongs to. */
+        package: w.orderPackage ? { _id: w.orderPackage, ref: w.packageRef } : null,
+        designNo: pkg?.number || pkg?.code || null, designTitle: pkg?.title || null,
+        designForOrder: Boolean(pkg?.orderPackage) && S(pkg.orderPackage) === S(w.orderPackage),
         revision: rev ? { revisionNo: rev.revisionNo || w.designRevisionNo, status: rev.status, approvedAt: rev.approval?.approvedAt || null } : (w.designRevisionNo ? { revisionNo: w.designRevisionNo, status: null } : null),
         drawings: [...(rev?.drawings || []), ...(rev?.cadFiles || [])].map(fileOf).filter(Boolean),
         bom: bom ? { _id: bom._id, number: bom.number || bom.code, code: bom.code, version: w.bomVersion ?? bom.version, status: bom.status } : null,

@@ -35,11 +35,11 @@ router.post('/orders/:orderId/create-job', can('sales.order.convert'), asyncRout
 }));
 
 /* The BOM half of the gate is production's; without a BOM in the request the old guard applies. */
-const productionOnly = guard('production.update', 'production.create', { label: 'job BOM attach' });
+const productionOnly = guard('production.create', { label: 'job BOM attach' });
 const attachesBom = (body = {}) => Boolean(body.bomId) || (Array.isArray(body.bomAttachments) && body.bomAttachments.length > 0);
 router.patch('/jobs/:id/engineering', (req, res, next) => (attachesBom(req.body)
   ? productionOnly(req, res, next)
-  : can('production.update', 'design.update')(req, res, next)), asyncRoute(async (req, res) => {
+  : can('production.create', 'design.update')(req, res, next)), asyncRoute(async (req, res) => {
   const job = await Job.findOne({ _id: req.params.id, ...scopeQuery(req.user, 'owner') });
   if (!job) throw notFound('Job not found');
   const out = await attachEngineering({ job, lineId: req.body.lineId, bomId: req.body.bomId, bomAttachments: req.body.bomAttachments, designPackageId: req.body.designPackageId, designRevisionId: req.body.designRevisionId, designAttachments: req.body.designAttachments, actor: req.user });

@@ -27,7 +27,7 @@ export default function Handovers({ embedded = false }) {
   const rows = data || [];
   const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
   const floors = (meta?.shopfloors || []).filter((f) => !meta?.floors || meta.floors.includes(f.key));
-  const mayPlan = can("production.update");
+  const mayPlan = can("production.create");
 
   return (
     <>

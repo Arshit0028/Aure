@@ -11,14 +11,15 @@ import { downloadXlsx } from "../lib/downloadXlsx.js";
 import "../styles/costing.css";
 
 /**
- * This work order's BOM against the product's standard BOM.
+ * This work order's BOM against the BOM revision it was planned from (round 99: it used to be the
+ * product's default BOM — for a work order on a customer's own BOM, somebody else's BOM).
  *
  * Changing it changes THIS work order only: propose (edit, or upload the
  * customer-specific BOM as Excel) → an approver applies it → logged. Material
  * already issued cannot be dropped. "Make it the standard" turns it into the
  * product's next draft BOM version, which goes through normal BOM approval.
  */
-const BADGE = { ADDED: ["Added", "cr-pill--new"], CHANGED: ["Changed", "cr-pill--warn"], REMOVED: ["Removed", "cr-pill--bad"], SAME: ["As standard", "cr-pill--muted"] };
+const BADGE = { ADDED: ["Added", "cr-pill--new"], CHANGED: ["Changed", "cr-pill--warn"], REMOVED: ["Removed", "cr-pill--bad"], SAME: ["As planned", "cr-pill--muted"] };
 
 /**
  * `bar`: the compact form shown above the work order's Components table — the
@@ -36,7 +37,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   /* Only production changes what a work order is made from; approval is unchanged. */
-  const mayPropose = can("production.update") || can("production.create");
+  const mayPropose = can("production.create");
   const mayApprove = can("production.approve") || can("design.approve");
 
   const call = async (fn, ok) => {
@@ -80,9 +81,8 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
         <GitBranch size={13} />
         <span>
           {v.bom ? <strong className="mono">{v.bom.label}</strong> : <strong>No BOM attached</strong>}
-          {" · "}{v.workOrder.customised ? "customised for this order" : "as the standard"}
-          {v.standard && (!v.bom || String(v.standard._id) !== String(v.bom._id)) ? ` · current standard ${v.standard.number || v.standard.code} v${v.standard.version}` : ""}
-          {!v.standard ? " · no approved standard BOM for this product" : ""} · for {v.workOrder.quantity} unit(s).
+          {" · "}{v.workOrder.customised ? "changed for this order" : "as planned"}
+          {!v.bom ? " · attach one from this order's package to compare" : ""} · for {v.workOrder.quantity} unit(s).
           Changes here apply to this work order only and attach once approved.
         </span>
       </div>
@@ -105,7 +105,7 @@ export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = 
         <>
           {!bar && <div className="table-wrap" style={{ marginTop: 10 }}>
             <table className="grid-table">
-              <thead><tr><th>Item</th><th className="right">Standard</th><th className="right">This order</th><th className="right">Issued</th><th /></tr></thead>
+              <thead><tr><th>Item</th><th className="right" title="What the BOM revision this work order was planned from needs for this quantity">Planned</th><th className="right">This order</th><th className="right">Issued</th><th /></tr></thead>
               <tbody>
                 {v.lines.map((l) => (
                   <tr key={l.item}>

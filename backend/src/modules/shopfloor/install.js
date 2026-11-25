@@ -24,8 +24,14 @@ import booking, { assertInProduction } from '../../services/productionBooking.js
 const refuse = (res, message, extra = {}) =>
   res.status(409).json({ data: null, meta: extra, error: { code: 'QUANTITY_SHORT', message } });
 
+/*
+ * Each pre-check carries the same permission as the route it stands in front of (round 99). They ran
+ * before it, so someone with no production permission reached the completion rule and was answered
+ * with the work order's number and its operations — refused only by the business rule.
+ */
 const completionGuard = [
   authenticate,
+  requirePermission('production.update'),
   /* Short-close needs production.approve; a normal completion does not. */
   (req, res, next) =>
     (req.body?.shortClose ? requirePermission('production.approve')(req, res, next) : next()),
@@ -56,8 +62,9 @@ const loadWo = (id) => (id && mongoose.isValidObjectId(String(id))
   ? mongoose.model('WorkOrder').findById(id).select('number productionStage').lean()
   : null);
 
-const startedGuard = (resolveWorkOrderId) => [
+const startedGuard = (resolveWorkOrderId, ...permissions) => [
   authenticate,
+  requirePermission(...permissions),
   asyncHandler(async (req, res, next) => {
     const woId = await resolveWorkOrderId(req);
     if (!woId) return next(); // nothing to check; the existing handler validates
@@ -72,8 +79,8 @@ const startedGuard = (resolveWorkOrderId) => [
 ];
 
 export function installShopfloor(app) {
-  app.post('/api/production/entries/:id/post', ...startedGuard((req) => woOfEntry(req.params.id)));
-  app.post('/api/production/entries', ...startedGuard((req) => req.body?.workOrder));
+  app.post('/api/production/entries/:id/post', ...startedGuard((req) => woOfEntry(req.params.id), 'production.post'));
+  app.post('/api/production/entries', ...startedGuard((req) => req.body?.workOrder, 'production.create', 'production.update'));
   app.post('/api/production/work-orders/:id/complete', ...completionGuard);
   app.use('/api/shopfloor', shopfloorRouter);
   return app;

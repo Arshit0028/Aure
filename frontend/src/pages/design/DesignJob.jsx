@@ -149,9 +149,9 @@ export default function DesignJob() {
               <thead><tr><th>Work order</th><th>BOM no. / version</th><th>Design no. / revision</th><th>Drawings</th><th /></tr></thead>
               <tbody>{design.workOrders.map((w) => (
                 <tr key={w.workOrder._id}>
-                  <td data-label="Work order"><b>{w.workOrder.number}</b><div className="twr-muted twr-small">{w.item?.name}</div></td>
+                  <td data-label="Work order"><b>{w.workOrder.number}</b><div className="twr-muted twr-small">{w.item?.name}</div>{w.package && <Link className="twr-small mono" to={`/engineering/packages/${w.package._id}`} title="Order package: BOM & Design package + WO package">{w.package.ref}</Link>}</td>
                   <td data-label="BOM no. / version">{w.bom ? <>{w.bom.number}<div className="twr-small">v{w.bom.version} · <span className="twr-muted">{words(w.bom.status)}</span></div></> : <span className="twr-muted">Not attached</span>}</td>
-                  <td data-label="Design no. / revision">{w.designNo || "—"}{w.revision ? <div className="twr-small">{w.revision.revisionNo} · <span className="twr-muted">{words(w.revision.status)}</span></div> : null}</td>
+                  <td data-label="Design no. / revision">{w.designNo || "—"}{w.designNo && <span className="twr-muted twr-small">{w.designForOrder ? " · this order's" : " · library"}</span>}{w.revision ? <div className="twr-small">{w.revision.revisionNo} · <span className="twr-muted">{words(w.revision.status)}</span></div> : null}</td>
                   <td data-label="Drawings">{w.drawings.length ? <div className="twr-links">{w.drawings.map((f, i) => (f.url ? <a key={i} href={f.url} target="_blank" rel="noreferrer">{f.name}</a> : <span key={i}>{f.name}</span>))}</div> : <span className="twr-muted">None</span>}</td>
                   <td data-label="">
                     <div className="dw-release">

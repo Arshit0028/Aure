@@ -1,0 +1,54 @@
+/* SO control tower portfolio (pages/o2c/O2cBoard.jsx). */
+
+.ct-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+  margin: 0 0 14px;
+}
+.ct-tile {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  padding: 10px 12px; min-height: 82px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface-1, var(--surface));
+  color: inherit; font: inherit;
+}
+button.ct-tile { cursor: pointer; }
+button.ct-tile:hover { border-color: var(--line-strong); }
+.ct-tile.is-on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.ct-tile__label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.ct-tile__value { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.ct-tile__sub { font-size: 11.5px; color: var(--text-3); }
+.ct-tile--alert .ct-tile__value { color: var(--color-red-700, #b91c1c); }
+.ct-tile--warn .ct-tile__value { color: var(--color-amber-700, #b45309); }
+.ct-tile--ok .ct-tile__value { color: var(--color-green-700, #15803d); }
+
+.ct-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin: 0 0 14px; }
+@media (min-width: 1100px) { .ct-split { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+.ct-pad { padding: 12px; margin: 0; }
+
+.ct-click { cursor: pointer; }
+.ct-click:hover td { background: var(--surface-2); }
+.ct-click.is-on td { background: var(--color-iris-50, #eef2ff); }
+
+.ct-bad { color: var(--color-red-700, #b91c1c); }
+.ct-warn { color: var(--color-amber-700, #b45309); font-weight: 600; }
+
+.ct-refs { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 11.5px; margin-top: 2px; }
+.ct-prog { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ct-table td { vertical-align: top; }
+
+.ct-spin { animation: ct-spin 0.9s linear infinite; }
+@keyframes ct-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ct-spin { animation: none; } }
+
+.ct-nowrap { white-space: nowrap; }
+.ct-order { max-width: 190px; }
+.ct-stage { min-width: 220px; max-width: 290px; }
+.ct-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-stage .twr-dots { margin-top: 4px; }
+@media (max-width: 720px) {
+  .ct-order, .ct-stage { max-width: none; min-width: 0; }
+  .ct-ellipsis { white-space: normal; }
+}
+.ct-check { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; font-size: 13px; cursor: pointer; }
+.ct-table th, .ct-table td { padding-left: 10px; padding-right: 10px; }

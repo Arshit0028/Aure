@@ -150,6 +150,17 @@ export async function packageFor(workOrder, { actor, session } = {}) {
     : workOrder;
   if (!wo) throw notFound("Work order not found");
 
+  /*
+   * A work order of a customer order files its drawings in that order's own design, not the
+   * product's. Keyed on the product, customer B's drawing became the next revision of the
+   * design customer A's work orders were on — and approving it moved them onto it.
+   */
+  if (!wo.orderPackage && wo.salesOrder) {
+    const op = await (await import("./orderPackages.js")).linkWorkOrderSafe(wo, { actor });
+    if (op) { wo.orderPackage = op._id; wo.packageRef = op.ref; }
+  }
+  if (wo.orderPackage) return orderDesignFor(wo, { actor, session });
+
   if (wo.designPackage) {
     const existing = await DesignPackage.findById(wo.designPackage);
     if (existing) return existing;
@@ -207,6 +218,69 @@ export async function packageFor(workOrder, { actor, session } = {}) {
 }
 
 /**
+ * The design a work order of a customer order files drawings in: its order package's own.
+ *
+ *   1. the work order is already on its order's design → that one
+ *   2. another work order of the same order has one → the same one (split work orders share it)
+ *   3. otherwise a new design for the order, numbered DSG/2026/00031-1 after the package and
+ *      started from the drawing the work order was on (`derivedFrom`), if any.
+ *
+ * A library design the work order was on stays exactly as it was: forking leaves it, its
+ * revisions and every other order's work orders on it untouched.
+ */
+async function orderDesignFor(wo, { actor, session } = {}) {
+  const op = (await import("./orderPackages.js")).default;
+  const ownerId = String(wo.orderPackage);
+
+  const current = wo.designPackage ? await DesignPackage.findById(wo.designPackage) : null;
+  if (current && String(current.orderPackage || "") === ownerId) return current;
+
+  const shared = await DesignPackage.findOne({ orderPackage: wo.orderPackage, status: { $ne: "SUPERSEDED" } }).sort({ createdAt: 1 });
+  if (shared) {
+    wo.designPackage = shared._id;
+    await wo.save({ session });
+    return shared;
+  }
+
+  const pkgDoc = await mongoose.model("OrderPackage").findById(wo.orderPackage).select("ref customer customerName customerCode salesOrderNumber itemName itemSku item").lean();
+  const ref = pkgDoc?.ref || wo.packageRef;
+  let code = op.designCodeFor(ref);
+  for (let n = 2; await DesignPackage.exists({ code }); n += 1) code = `${op.designCodeFor(ref)}.${n}`;
+  const fromRev = current?.currentRevision ? await DesignRevision.findById(current.currentRevision).select("revisionNo status").lean() : null;
+  const derivedFrom = current ? { package: current._id, revision: fromRev?._id, revisionNo: fromRev?.revisionNo } : undefined;
+  const itemId = wo.item?._id || wo.item;
+
+  const pkg = await DesignPackage.create(
+    [{
+      code,
+      title: `${pkgDoc?.itemName || wo.item?.name || pkgDoc?.itemSku || "Design"} — ${pkgDoc?.customerName || "order"} (${pkgDoc?.salesOrderNumber || wo.salesOrderNumber || ref})`,
+      item: itemId || undefined,
+      customer: pkgDoc?.customer || wo.customer,
+      customerName: pkgDoc?.customerName, customerCode: pkgDoc?.customerCode,
+      salesOrderNumber: pkgDoc?.salesOrderNumber || wo.salesOrderNumber,
+      orderPackage: wo.orderPackage, packageRef: ref,
+      derivedFrom,
+      owner: actor?._id,
+      status: "DRAFT",
+      notes: current
+        ? `Drawing for order package ${ref}, started from ${current.number || current.code}${fromRev ? ` ${fromRev.revisionNo}` : ""}.`
+        : `Drawing for order package ${ref}.`,
+    }],
+    session ? { session } : {},
+  ).then(([d]) => d);
+
+  try { pkg.number = await (await import("./bomNumbering.js")).designNumberFor({ _id: pkg._id, workOrder: wo._id, plant: wo.plant }); } catch { /* numbered later by the backfill */ }
+  wo.designPackage = pkg._id;
+  await wo.save({ session });
+  await op.noteDesign(wo.orderPackage, pkg._id, { source: "ORDER", derivedFrom, actor });
+  await recordAudit({
+    action: "CREATE", module: "design", entityType: "DesignPackage", entityId: pkg._id, entityNumber: pkg.code, actor,
+    message: `Design for ${ref}${current ? ` started from ${current.number || current.code}${fromRev ? ` ${fromRev.revisionNo}` : ""}` : ""}`,
+  }).catch(() => {});
+  return pkg;
+}
+
+/**
  * Adopts an existing design onto a work order.
  *
  * The missing half of the flow. Engineering could upload a new drawing from the
@@ -225,10 +299,13 @@ export async function linkPackage({ workOrder, packageId, actor, session }) {
 
   const pkg = await DesignPackage.findById(packageId).populate("currentRevision", "revisionNo status");
   if (!pkg) throw notFound("That design does not exist.");
+  const itemId = wo.item?._id || wo.item;
+  const opkg = await import("./orderPackages.js");
+  const problem = opkg.designProblem(pkg, { itemId, workOrderId: wo._id, customerId: wo.customer, packageId: wo.orderPackage });
+  if (problem) throw conflict(problem);
 
   /* Stamp the product if the package has none, so the next work order for the
      same item finds it by itself instead of starting a rival package. */
-  const itemId = wo.item?._id || wo.item;
   if (!pkg.item && itemId) {
     pkg.item = itemId;
     await pkg.save({ session });
@@ -258,6 +335,8 @@ export async function linkPackage({ workOrder, packageId, actor, session }) {
     entityId: wo._id, entityNumber: wo.number, actor,
     message: `Design ${pkg.code}${pkg.currentRevision ? ` ${pkg.currentRevision.revisionNo}` : ""} linked`,
   });
+  const orderPkg = wo.orderPackage || (wo.salesOrder ? (await opkg.linkWorkOrderSafe(wo, { actor }))?._id : null);
+  if (orderPkg) await opkg.noteDesign(orderPkg, pkg._id, { source: String(pkg.orderPackage || "") === String(orderPkg) ? "ORDER" : "LIBRARY", actor }).catch(() => {});
 
   return { workOrder: wo, package: pkg };
 }

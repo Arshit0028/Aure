@@ -61,8 +61,16 @@ router.use(authenticate);
  * `reader` keeps its read-only list: these are genuinely shared screens, and
  * every one of them is a GET.
  */
+/*
+ * Production PLANNING — accepting a handover, uploading a BOM, opening a work order, attaching its
+ * BOM and drawing, recalculating, moving it to production. Planners and production managers hold
+ * production.create. It was "update or create", and update is
+ * what the floor operator holds to book output — so the operator could plan work orders too
+ * (round 99). Not production.approve either: that is management's, who approve and do not plan.
+ * Floor work stays on production.update / post on its own routes.
+ */
 const production = (...extra) =>
-  guard("production.update", "production.create", ...extra);
+  guard("production.create", ...extra);
 const store = (...extra) => guard("inventory.update", ...extra);
 const buyer = (...extra) => guard("purchase.create", "purchase.update", ...extra);
 const reader = guard(
@@ -235,19 +243,12 @@ router.get(
   "/work-orders/:id/engineering-options",
   requirePermission("production.read", "design.read"),
   asyncHandler(async (req, res) => {
-    const [boms, designs] = await Promise.all([
-      ow.eligibleBoms(req.params.id),
-      ow.eligibleDesigns(req.params.id),
-    ]);
-    ok(
-      res,
-      { boms, designs },
-      {
-        hint: boms.length
-          ? undefined
-          : "No approved BOM exists for this item. Create and approve one before the work order can move on.",
-      },
-    );
+    const options = await ow.engineeringOptions(req.params.id);
+    ok(res, options, {
+      hint: options.boms.length
+        ? undefined
+        : "No approved BOM exists for this product. Create and approve one before the work order can move on.",
+    });
   }),
 );
 
@@ -354,7 +355,7 @@ router.post(
 
 router.post(
   "/work-orders/:id/move-to-production",
-  production("production.post"),
+  production(),
   asyncHandler(async (req, res) => {
     ok(
       res,

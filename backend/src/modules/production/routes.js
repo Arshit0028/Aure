@@ -384,6 +384,11 @@ router.post('/work-orders/from-bom', authenticate, requirePermission('production
   });
 
   await recordAudit({ action: 'CREATE', module: 'production', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor: req.user, message: `Created from BOM ${bom.code} v${bom.version}` });
+  /* Raised for an order: into that order line's package (the line is the one of this product). */
+  if (wo.salesOrder) {
+    const op = await (await import('../../services/orderPackages.js')).linkWorkOrderSafe(wo, { actor: req.user });
+    if (op) { wo.orderPackage = op._id; wo.packageRef = op.ref; }
+  }
   created(res, wo);
 }));
 
@@ -497,7 +502,8 @@ router.use('/work-orders', crudRouter({
      * Release gate. All prerequisites are checked server-side:
      * work-order approval, BOM approval, and design approval when required.
      */
-    r.post('/:id/release', requirePermission('production.post', 'production.update'), asyncHandler(async (req, res) => {
+    /* Releasing is planning (production.create / approve), not floor work (round 99). */
+    r.post('/:id/release', requirePermission('production.approve', 'production.create'), asyncHandler(async (req, res) => {
       const wo = await WorkOrder.findById(req.params.id);
       if (!wo) throw notFound('Work order not found');
       if (wo.status === 'RELEASED') throw conflict('This work order is already released');
@@ -977,7 +983,7 @@ router.post('/mrp/create-material-request', authenticate, requirePermission('inv
 router.post(
   '/work-orders/:id/designs',
   authenticate,
-  requirePermission('design.update', 'production.update'),
+  requirePermission('design.update', 'production.create'),
   upload.array('files', 10),
   asyncHandler(async (req, res) => {
     if (!req.files?.length) throw badRequest('Attach at least one file.');
@@ -1020,17 +1026,26 @@ router.get(
   authenticate,
   requirePermission('design.read', 'production.read'),
   asyncHandler(async (req, res) => {
-    const woDoc = await WorkOrder.findById(req.params.id).select('item').lean();
+    const woDoc = await WorkOrder.findById(req.params.id).select('item orderPackage customer').lean();
     if (!woDoc) throw notFound('Work order not found');
 
-    const filter = { status: { $ne: 'SUPERSEDED' } };
+    /*
+     * Only designs that can serve this work order: drawn for its product, or pinned to this very
+     * work order. Designs for any product used to be offered (sorted lower), so a drawing of a
+     * different product could be linked by a mis-click.
+     */
+    const filter = { status: { $ne: 'SUPERSEDED' }, $and: [{ $or: [{ item: woDoc.item }, { workOrder: woDoc._id }] }] };
+    /* Another customer's order drawing is that customer's — not offered here (services/orderPackages.js foreignOrder). */
+    filter.$and.push(woDoc.customer
+      ? { $or: [{ orderPackage: { $in: [null, undefined] } }, { customer: woDoc.customer }, ...(woDoc.orderPackage ? [{ orderPackage: woDoc.orderPackage }] : [])] }
+      : { orderPackage: { $in: [null, undefined] } });
     if (req.query.search) {
       const rx = new RegExp(String(req.query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ code: rx }, { title: rx }];
+      filter.$and.push({ $or: [{ code: rx }, { title: rx }, { number: rx }, { customerName: rx }, { salesOrderNumber: rx }, { packageRef: rx }] });
     }
 
     const rows = await mongoose.model('DesignPackage').find(filter)
-      .select('code title status item currentRevision')
+      .select('code number title status item currentRevision customerName customerCode salesOrderNumber orderPackage packageRef')
       .populate('item', 'sku name')
       .populate('currentRevision', 'revisionNo status')
       .sort({ updatedAt: -1 })
@@ -1038,12 +1053,15 @@ router.get(
       .lean();
 
     const mine = String(woDoc.item || '');
+    const ownOrder = String(woDoc.orderPackage || '');
+    /* This order's own design first, then approved library designs, then the rest. */
     const rank = (p) =>
-      (String(p.item?._id || p.item || '') === mine ? 0 : 2) + (p.status === 'APPROVED' ? 0 : 1);
+      (ownOrder && String(p.orderPackage || '') === ownOrder ? 0 : 2) + (p.status === 'APPROVED' ? 0 : 1);
 
     ok(res, rows.sort((a, b) => rank(a) - rank(b)).map((p) => ({
       ...p,
-      forThisProduct: String(p.item?._id || p.item || '') === mine
+      forThisProduct: String(p.item?._id || p.item || '') === mine,
+      forThisOrder: Boolean(ownOrder) && String(p.orderPackage || '') === ownOrder,
     })));
   })
 );
@@ -1052,7 +1070,7 @@ router.get(
 router.post(
   '/work-orders/:id/design/link',
   authenticate,
-  requirePermission('design.update', 'production.update'),
+  requirePermission('design.update', 'production.create'),
   asyncHandler(async (req, res) => {
     if (!req.body.package) throw badRequest('Name the design to link.');
     ok(res, await wod.linkPackage({
@@ -1123,7 +1141,7 @@ router.get(
 router.post(
   '/work-orders/:id/release',
   authenticate,
-  requirePermission('production.approve', 'production.update'),
+  requirePermission('production.approve', 'production.create'),
   idempotent,
   asyncHandler(async (req, res) =>
     ok(res, await wod.releaseToProduction({ workOrder: req.params.id, notes: req.body.notes, actor: req.user })))

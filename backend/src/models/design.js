@@ -18,6 +18,20 @@ export const DesignPackage = model('DesignPackage', makeSchema({
   customerName: String,
   customerCode: String,
   salesOrderNumber: String,
+  /*
+   * Order-specific design (models/orderPackage.js). Set: this design belongs to that order's
+   * package — its revisions move that order's work orders and nobody else's. Unset: a product
+   * library design (every package made before order packages existed is one), which any order
+   * may start from but whose revisions never move another order's work orders by themselves.
+   */
+  orderPackage: { type: Schema.Types.ObjectId, ref: 'OrderPackage', index: true },
+  packageRef: { type: String, index: true },
+  /* The library drawing this order's design was started from. */
+  derivedFrom: {
+    package: { type: Schema.Types.ObjectId, ref: 'DesignPackage' },
+    revision: { type: Schema.Types.ObjectId, ref: 'DesignRevision' },
+    revisionNo: String,
+  },
   currentRevision: { type: Schema.Types.ObjectId, ref: 'DesignRevision' },
   status: { type: String, enum: ['DRAFT', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'FROZEN'], default: 'DRAFT', index: true },
   owner: { type: Schema.Types.ObjectId, ref: 'User' },

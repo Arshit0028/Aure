@@ -31,7 +31,8 @@
     "check:fg-gate": "node src/seed/checkFgGate.js",
     "reset:transactions": "node src/seed/resetTransactions.js",
     "reconcile:bom-defaults": "node src/seed/reconcileBomDefaults.js",
-    "apply:integrity-guards": "node src/seed/applyIntegrityGuards.js"
+    "apply:integrity-guards": "node src/seed/applyIntegrityGuards.js",
+    "backfill:order-packages": "node src/seed/backfillOrderPackages.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.133.0",

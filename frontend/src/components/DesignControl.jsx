@@ -64,7 +64,7 @@ export default function DesignControl({ workOrderId, onChanged }) {
   const [picking, setPicking] = useState(false);
   const [candidates, setCandidates] = useState(null);
 
-  const mayUpload = can("design.update", "production.update");
+  const mayUpload = can("design.update", "production.create");
   const mayApproveDesign = can("design.approve");
   const mayApproveBom = can("production.approve");
 

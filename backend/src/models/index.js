@@ -11,6 +11,7 @@ export * from "./purchase.js";
 export * from "./accounts.js";
 export * from "./production.js";
 export * from "./design.js";
+export * from "./orderPackage.js";
 export * from "./quality.js";
 export * from "./complaints.js";
 export * from "./maintenance.js";

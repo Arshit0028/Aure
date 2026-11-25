@@ -156,6 +156,10 @@ export const Bom = model(
     customerCode: String,
     salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder" },
     salesOrderNumber: String,
+    /* Set only on a BOM made or revised for one order (its order package). A library BOM that
+       several orders use carries none: the packages that use it list it instead. */
+    orderPackage: { type: Schema.Types.ObjectId, ref: "OrderPackage", index: true },
+    packageRef: { type: String, index: true },
     forWorkOrders: [{ type: Schema.Types.ObjectId, ref: "WorkOrder" }],
     importSource: String,
     attachments: attachmentRef(),
@@ -230,6 +234,10 @@ const workOrderSchema = makeSchema({
     /** The specific order line this work order was opened against. */
     salesOrderLine: { type: Schema.Types.ObjectId, index: true },
     salesOrderNumber: String,
+    /* The order package (models/orderPackage.js) — the BOM & Design package and WO package of the
+       sales-order line this work order builds, under one reference (PKG/2026/00031-1). */
+    orderPackage: { type: Schema.Types.ObjectId, ref: "OrderPackage", index: true },
+    packageRef: { type: String, index: true },
     customer: { type: Schema.Types.ObjectId, ref: "Customer", index: true },
     customerPoNumber: String,
     /** The production handoff that made this order visible to the shop floor. */

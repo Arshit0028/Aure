@@ -8,6 +8,7 @@ import { GST_STATES } from '../services/workOrderBilling.js';
 import {
   deploymentOf, analyzePlantAccess, gstinProblem, toStateCode, storedSplit, expectedSplit,
   analyzeNumbering, workOrderDrift, INFO_CODES, derivedLineStatus, jobDrift, entryNeedsLedger, duplicateGroups, balanceDrift, ledgerKey, duplicateIssues,
+  engineeringFindings,
 } from './lib/integrity.js';
 
 /**
@@ -25,6 +26,8 @@ import {
  *   6 status drift     work orders, sales orders and jobs whose stored status contradicts the facts
  *   7 stray collections  collections no model reads (the class of bug behind 1)
  *   8 crash atomicity  what a half-finished write has already left behind on a standalone server
+ *   9 engineering      work orders vs their BOM, drawing, order line and order package; packages;
+ *                      BOM / drawing revision chains (round 99)
  * Reads through the driver (no plant / owner / division scoping): it sees every row.
  */
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -314,8 +317,33 @@ async function main() {
   touched[8] = evidence.reduce((a, [n]) => a + (Number(n) || 0), 0);
   } catch (e) { failed(8, e); }
 
+  /* ---------------------------------- 9 ---------------------------------- */
+  head(9, 'Engineering links — work orders, BOMs, drawings, order lines and order packages');
+  try {
+    const wos = await rows('WorkOrder', {}, { number: 1, item: 1, customer: 1, status: 1, productionStage: 1, quantity: 1, bom: 1, bomVersion: 1, designPackage: 1, designRevision: 1, salesOrder: 1, salesOrderLine: 1, orderPackage: 1, packageRef: 1 });
+    const findings = engineeringFindings({
+      wos,
+      boms: await rows('Bom', {}, { number: 1, code: 1, version: 1, item: 1, status: 1, isDefault: 1, supersedes: 1, supersededBy: 1 }),
+      designs: await rows('DesignPackage', {}, { code: 1, number: 1, item: 1, customer: 1, orderPackage: 1, currentRevision: 1 }),
+      revisions: await rows('DesignRevision', {}, { package: 1, revisionNo: 1, sequence: 1, status: 1 }),
+      packages: await rows('OrderPackage', {}, { ref: 1, salesOrder: 1, salesOrderLine: 1, item: 1, boms: 1, designs: 1, workOrders: 1 }),
+      orders: await rows('SalesOrder', { _id: { $in: [...new Set(wos.map((w) => S(w.salesOrder)).filter(Boolean))].map((i) => new mongoose.Types.ObjectId(i)) } }, { number: 1, lines: 1 }),
+    });
+    const by = (lvl) => findings.filter((f) => f.level === lvl);
+    for (const lvl of ['error', 'warn', 'info']) {
+      const fs2 = by(lvl);
+      if (!fs2.length) { if (lvl === 'error') ok('no wrong reference between work orders, BOMs, drawings, order lines and packages'); continue; }
+      const codes = [...new Set(fs2.map((f) => f.code))];
+      for (const c of codes) {
+        const these = fs2.filter((f) => f.code === c);
+        (lvl === 'error' ? bad : note)(`${these.length} ${c}: ${list(these, 4, (f) => f.text)}`);
+      }
+    }
+    touched[9] = by('error').length;
+  } catch (e) { failed(9, e); }
+
   out('\nRows touched by each fix');
-  [['1', 'plant-access collections'], ['2', 'unique indexes (blocking duplicates)'], ['3', 'GSTIN + GST split'], ['4', 'numbered the old way (history kept as issued)'], ['5', 'production / dispatch to the ledger'], ['6', 'status drift'], ['7', 'stray collections (rows)'], ['8', 'half-finished writes']]
+  [['1', 'plant-access collections'], ['2', 'unique indexes (blocking duplicates)'], ['3', 'GSTIN + GST split'], ['4', 'numbered the old way (history kept as issued)'], ['5', 'production / dispatch to the ledger'], ['6', 'status drift'], ['7', 'stray collections (rows)'], ['8', 'half-finished writes'], ['9', 'engineering links (wrong references)']]
     .forEach(([k, l]) => out(`   ${k}  ${l.padEnd(48)} ${touched[k] ?? '—'}`));
   out('');
 }

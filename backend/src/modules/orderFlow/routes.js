@@ -154,7 +154,8 @@ export const productionFlow = Router();
 {
   const r = productionFlow;
   const read = guard('production.read', { label: 'Production handovers read' });
-  const planner = guard('production.update', { label: 'Production planning' });
+  /* Planning is the planner's and the production manager's (production.create) — not the floor operator's, nor management's, who approve (round 99). */
+  const planner = guard('production.create', { label: 'Production planning' });
   r.use(authenticate);
   r.get('/', read, run(async (req, res) => {
     const out = await productionInbox({ tab: req.query.tab || 'NEW', floor: req.query.floor || undefined, search: req.query.search, user: req.user });
