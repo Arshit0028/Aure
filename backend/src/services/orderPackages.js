@@ -432,7 +432,16 @@ export async function engineeringOptions(workOrderId) {
     if (p) wo = { ...wo, orderPackage: p._id, packageRef: p.ref };
   }
   const pkg = wo.orderPackage ? await M('OrderPackage').findById(wo.orderPackage).select('ref boms designs workOrders').lean() : null;
+  return optionsFor({ wo, pkg });
+}
 
+/**
+ * What may go into an order line's engineering: its package's approved BOMs and drawings, the
+ * product's library (never another customer's order), and the ready-made BOM + drawing kits.
+ * `wo` is the work order, or — for a line that has none yet (New full package, round 102) — just
+ * { item, customer } with no _id.
+ */
+async function optionsFor({ wo, pkg }) {
   /* The package's own BOMs: recorded entries and its work orders' BOMs. */
   const pkgBomIds = new Set((pkg?.boms || []).map((b) => S(b.bom)));
   const pkgDesignIds = new Set((pkg?.designs || []).map((d) => S(d.package)));
@@ -462,7 +471,7 @@ export async function engineeringOptions(workOrderId) {
     .filter((b) => (b.components || []).length).map((b) => toBomRow(b, 'LIBRARY'));
 
   /* Drawings: approved revisions of designs for this product (or pinned to this work order). */
-  const designFilter = { status: { $ne: 'SUPERSEDED' }, $and: [{ $or: [{ item: wo.item }, { workOrder: wo._id }] }, notForeign] };
+  const designFilter = { status: { $ne: 'SUPERSEDED' }, $and: [{ $or: [{ item: wo.item }, ...(wo._id ? [{ workOrder: wo._id }] : [])] }, notForeign] };
   const allDesigns = await M('DesignPackage').find(designFilter).select('code number title status item workOrder currentRevision customer customerName customerCode salesOrderNumber orderPackage packageRef').lean();
   const approvedRevs = allDesigns.length ? await M('DesignRevision').find({ package: { $in: allDesigns.map((d) => d._id) }, status: 'APPROVED' }).select('package revisionNo sequence status effectiveDate').sort({ sequence: -1 }).lean() : [];
   const toDesignRow = (d, scope) => ({
@@ -481,12 +490,190 @@ export async function engineeringOptions(workOrderId) {
     designs: pkgDesigns.length ? pkgDesigns : libDesigns,
     library: { boms: libBoms, designs: libDesigns },
     fromPackage: { boms: pkgBoms.length > 0, designs: pkgDesigns.length > 0 },
+    kits: await engineeringKits({ wo, pkg, pkgBoms, libBoms, pkgDesigns, libDesigns }),
   };
+}
+
+/**
+ * Ready-made engineering packages — a BOM and a drawing that go on a work order together, in one
+ * step (round 101). Built only from what the lists above already allow (approved, this product,
+ * never another customer's order), most fitting first:
+ *
+ *   PACKAGE     this order's package: its primary BOM and its newest approved drawing (either
+ *               half filled from the product standard when the package does not hold it yet)
+ *   EARLIER     what an earlier order of the same customer for this product was built from
+ *   STANDARD    the product's default BOM and its library drawing (made for no order)
+ */
+async function engineeringKits({ wo, pkg, pkgBoms, libBoms, pkgDesigns, libDesigns }) {
+  const latest = (d) => (d ? { packageId: d._id, number: d.number, title: d.title, revisionId: d.revisions[0]._id, revisionNo: d.revisions[0].revisionNo, scope: d.scope, customerName: d.customerName, salesOrderNumber: d.salesOrderNumber } : null);
+  const bomOf = (b) => (b ? { _id: b._id, number: b.number, version: b.version, componentCount: b.componentCount, scope: b.scope, isDefault: b.isDefault, customerName: b.customerName, salesOrderNumber: b.salesOrderNumber } : null);
+  const primaryId = S((pkg?.boms || []).find((b) => b.role === 'PRIMARY')?.bom || '');
+  const pkgBom = pkgBoms.find((b) => S(b._id) === primaryId) || pkgBoms[0] || null;
+  const stdBom = libBoms.find((b) => b.isDefault && !b.packageRef && !b.salesOrderNumber) || libBoms.find((b) => !b.packageRef && !b.salesOrderNumber) || null;
+  const stdDesign = libDesigns.find((d) => !d.orderSpecific && !d.customerName) || libDesigns.find((d) => !d.orderSpecific) || null;
+
+  const kits = [];
+  const seen = new Set();
+  const push = (k) => {
+    if (!k.bom) return;
+    const key = `${S(k.bom._id)}:${S(k.design?.revisionId || '')}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    kits.push({ ...k, key });
+  };
+  if (pkgBom || pkgDesigns.length) {
+    push({ source: 'PACKAGE', label: `This order's package${pkg?.ref ? ` ${pkg.ref}` : ''}`, bom: bomOf(pkgBom || stdBom), design: latest(pkgDesigns[0] || stdDesign) });
+  }
+
+  /* Earlier orders of this customer for this product: what they were built from. */
+  if (wo.customer) {
+    const earlier = await M('OrderPackage').find({ item: wo.item, customer: wo.customer, ...(pkg ? { _id: { $ne: pkg._id } } : {}) })
+      .select('ref salesOrderNumber boms designs').sort({ createdAt: -1 }).limit(8).lean();
+    const bomById = new Map(libBoms.map((b) => [S(b._id), b]));
+    const designById = new Map(libDesigns.map((d) => [S(d._id), d]));
+    for (const e of earlier) {
+      const b = bomById.get(S((e.boms || []).find((x) => x.role === 'PRIMARY')?.bom || '')) || (e.boms || []).map((x) => bomById.get(S(x.bom))).find(Boolean);
+      const d = (e.designs || []).map((x) => designById.get(S(x.package))).find(Boolean);
+      if (b) push({ source: 'EARLIER', label: `As built for ${e.salesOrderNumber || e.ref}`, bom: bomOf(b), design: latest(d || stdDesign) });
+    }
+  }
+  if (stdBom) push({ source: 'STANDARD', label: 'Product standard', bom: bomOf(stdBom), design: latest(stdDesign) });
+  return kits.slice(0, 8);
 }
 
 /* -------------------------------------------------------------------------- *
  * Adding to a package by hand
  * -------------------------------------------------------------------------- */
+
+/* -------------------------------------------------------------------------- *
+ * New full package — BOM and drawing for an order line in one step (round 102)
+ * -------------------------------------------------------------------------- */
+
+const LIVE_ORDER = { status: { $nin: ['DRAFT', 'CANCELLED', 'CLOSED', 'REJECTED'] }, deletedAt: null };
+
+/**
+ * Order lines a full package can be made for: confirmed orders, lines whose package is missing or
+ * lacks a BOM or a drawing. Newest orders first.
+ */
+export async function fullPackageCandidates({ q, limit = 40 } = {}) {
+  const lim = Math.min(Math.max(Number(limit) || 40, 1), 100);
+  const text = String(q || '').trim();
+  const rx = text ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+  const orders = await M('SalesOrder').find({ ...LIVE_ORDER, ...(rx ? { $or: [{ number: rx }, { customerPoNumber: rx }] } : {}) })
+    .select('number customer lines.item lines._id lines.quantity status').sort({ createdAt: -1 }).limit(rx ? 60 : 120).lean();
+  const custIds = [...new Set(orders.map((o) => S(o.customer)).filter(isId))];
+  const itemIds = [...new Set(orders.flatMap((o) => (o.lines || []).map((l) => S(l.item))).filter(isId))];
+  const [custs, items, pkgs] = await Promise.all([
+    M('Customer').find({ _id: { $in: custIds.map(oid) } }).select('name code').lean(),
+    M('Item').find({ _id: { $in: itemIds.map(oid) } }).select('sku name').lean(),
+    M('OrderPackage').find({ salesOrder: { $in: orders.map((o) => o._id) } }).select('ref salesOrder salesOrderLine boms designs').lean(),
+  ]);
+  const cBy = new Map(custs.map((c) => [S(c._id), c]));
+  const iBy = new Map(items.map((i) => [S(i._id), i]));
+  const pBy = new Map(pkgs.map((p) => [`${S(p.salesOrder)}:${S(p.salesOrderLine)}`, p]));
+  const rows = [];
+  for (const o of orders) {
+    (o.lines || []).forEach((l, i) => {
+      const item = iBy.get(S(l.item));
+      if (!item) return;
+      const cust = cBy.get(S(o.customer));
+      const pkg = pBy.get(`${S(o._id)}:${S(l._id)}`) || null;
+      const needs = { bom: !(pkg?.boms || []).length, design: !(pkg?.designs || []).length };
+      if (!needs.bom && !needs.design) return;
+      const row = {
+        salesOrder: { _id: o._id, number: o.number }, lineId: l._id, lineNo: i + 1, quantity: l.quantity,
+        customer: cust ? { _id: cust._id, name: cust.name, code: cust.code } : null, item: { _id: item._id, sku: item.sku, name: item.name },
+        package: pkg ? { _id: pkg._id, ref: pkg.ref } : null, needs,
+      };
+      if (!rx || rx.test(o.number) || rx.test(cust?.name || '') || rx.test(item.sku) || rx.test(item.name)) rows.push(row);
+    });
+  }
+  return rows.slice(0, lim);
+}
+
+async function loadLine(salesOrder, lineId) {
+  if (!isId(salesOrder) || !isId(lineId)) throw badRequest('Choose the order line.');
+  const so = await M('SalesOrder').findOne({ _id: oid(salesOrder), ...LIVE_ORDER }).select('number customer lines status').lean();
+  if (!so) throw notFound('That order is not open (draft, cancelled or closed orders take no package).');
+  const line = (so.lines || []).find((l) => S(l._id) === S(lineId));
+  if (!line?.item) throw notFound('That order line was not found.');
+  return { so, line };
+}
+
+/** BOMs, drawings and ready-made kits for an order line (with or without a work order yet). */
+export async function fullPackageOptions({ salesOrder, lineId }) {
+  const { so, line } = await loadLine(salesOrder, lineId);
+  const pkg = await M('OrderPackage').findOne({ salesOrder: so._id, salesOrderLine: line._id }).select('ref boms designs workOrders').lean();
+  const out = await optionsFor({ wo: { _id: null, item: line.item, customer: so.customer || null }, pkg });
+  return { ...out, line: { salesOrder: { _id: so._id, number: so.number }, lineId: line._id, quantity: line.quantity } };
+}
+
+/**
+ * Makes the order line's package whole: its BOM and its drawing, both checked before either is
+ * recorded (both or neither). Production adds the BOM (it decides the material); design or
+ * production adds the drawing — `may` says which this person can do. Optionally the pair is
+ * attached to the line's work orders that have no BOM and no drawing yet (production only).
+ */
+export async function createFullPackage({ salesOrder, lineId, bomId, designPackageId, designRevisionId, applyToWorkOrders = false, actor, may = {} }) {
+  const { so, line } = await loadLine(salesOrder, lineId);
+  if (!bomId && !designPackageId) throw badRequest('Choose the BOM and the drawing of the package.');
+  if (bomId && !may.bom) throw Object.assign(new Error('Production adds the BOM — it decides the material. Add the drawing now; production adds the BOM.'), { status: 403, expose: true, code: 'FORBIDDEN' });
+  if (designPackageId && !may.drawing) throw Object.assign(new Error('You may not add drawings to a package.'), { status: 403, expose: true, code: 'FORBIDDEN' });
+  if (applyToWorkOrders && !may.bom) throw Object.assign(new Error('Attaching to work orders is production\'s step.'), { status: 403, expose: true, code: 'FORBIDDEN' });
+
+  const existing = await M('OrderPackage').findOne({ salesOrder: so._id, salesOrderLine: line._id }).select('_id customer').lean();
+  const ctx = { customerId: so.customer || null, packageId: existing?._id || null };
+
+  /* Both halves checked before anything is written. */
+  let bom = null;
+  if (bomId) {
+    if (!isId(bomId)) throw badRequest('Choose the BOM.');
+    bom = await M('Bom').findById(bomId).select('number code version status item components.item customer orderPackage packageRef').lean();
+    const problem = bomProblem(bom, line.item, ctx);
+    if (problem) throw conflict(problem);
+  }
+  let dp = null; let rev = null;
+  if (designPackageId) {
+    if (!isId(designPackageId)) throw badRequest('Choose the drawing.');
+    dp = await M('DesignPackage').findById(designPackageId).select('code number status item workOrder customer orderPackage packageRef').lean();
+    const problem = designProblem(dp, { itemId: line.item, ...ctx });
+    if (problem) throw conflict(problem);
+    rev = designRevisionId && isId(designRevisionId)
+      ? await M('DesignRevision').findOne({ _id: oid(designRevisionId), package: dp._id, status: 'APPROVED' }).select('revisionNo').lean()
+      : await M('DesignRevision').findOne({ package: dp._id, status: 'APPROVED' }).sort({ sequence: -1 }).select('revisionNo').lean();
+    if (!rev) throw conflict(`Drawing ${dp.number || dp.code} has no approved revision${designRevisionId ? ' with that id' : ''} yet.`);
+  }
+
+  const pkg = await ensurePackage({ salesOrder: so._id, lineId: line._id, actor });
+  if (!pkg) throw conflict('The package for that order line could not be opened.');
+  if (bom) {
+    await noteBom(pkg._id, bom._id, { source: 'LIBRARY', role: 'PRIMARY', actor, silent: true });
+    await setPrimaryBom({ packageId: pkg._id, bomId: bom._id, actor, silent: true });
+  }
+  if (dp) await noteDesign(pkg._id, dp._id, { source: 'LIBRARY', actor, silent: true });
+  const text = `Full package: ${[bom && `BOM ${bom.number || bom.code} v${bom.version}`, dp && `drawing ${dp.number || dp.code} ${rev.revisionNo}`].filter(Boolean).join(' + ')}`;
+  await M('OrderPackage').updateOne({ _id: pkg._id }, { $push: { events: { by: actor?._id, byName: nameOf(actor), kind: 'NOTE', text } } });
+  await recordAudit({ action: 'UPDATE', module: 'production', entityType: 'OrderPackage', entityId: pkg._id, entityNumber: pkg.ref, actor, message: text }).catch(() => {});
+
+  /* The line's work orders that have nothing yet take the pair, each both-or-neither. */
+  const applied = [];
+  if (applyToWorkOrders && bom) {
+    const ow = await import('./orderWorkflow.js');
+    const wos = await M('WorkOrder').find({ orderPackage: pkg._id, bom: null, designRevision: null, pendingBom: null, pendingDesignRevision: null, status: { $nin: ['CANCELLED', 'COMPLETED', 'CLOSED'] } })
+      .select('number designApprovalRequired').lean();
+    for (const w of wos) {
+      try {
+        if (w.designApprovalRequired !== false && !dp) { applied.push({ workOrder: w.number, ok: false, reason: 'needs a drawing' }); continue; }
+        await ow.attachPackage({ workOrderId: w._id, bomId: bom._id, designPackageId: dp?._id, designRevisionId: rev?._id, actor });
+        applied.push({ workOrder: w.number, ok: true });
+      } catch (err) {
+        applied.push({ workOrder: w.number, ok: false, reason: err.message });
+      }
+    }
+  }
+  return { package: await packageView(pkg._id), applied };
+}
+
 
 /** An approved, compatible BOM from the product's library joins the order's package. */
 export async function addBom({ packageId, bomId, role, note, actor }) {
@@ -535,5 +722,5 @@ export async function addDesign({ packageId, designPackageId, note, actor }) {
 export default {
   packageRef, designCodeFor, ensurePackage, inferLine, linkWorkOrder, linkWorkOrderSafe, noteBom, noteDesign,
   bomProblem, designProblem, foreignOrder, packageView, packageChecks, listPackages, packagesForOrder, engineeringOptions,
-  addBom, setPrimaryBom, addDesign,
+  addBom, setPrimaryBom, addDesign, fullPackageCandidates, fullPackageOptions, createFullPackage,
 };

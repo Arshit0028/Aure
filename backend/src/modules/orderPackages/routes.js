@@ -32,6 +32,32 @@ router.get('/', reader, asyncHandler(async (req, res) => {
   ok(res, out.data, out.meta);
 }));
 
+/*
+ * New full package (round 102): the BOM and the drawing of an order line in one step. Production
+ * and design only. Each half keeps its own rule — production adds the BOM (and attaches it to work
+ * orders), design or production the drawing — so `may` is worked out here and the service refuses
+ * the half this person may not add.
+ */
+const packageDesk = guard('production.create', 'design.update');
+const mayOf = (user) => {
+  const held = user?.permissionSet instanceof Set ? user.permissionSet : new Set(user?.permissions || []);
+  const has = (k) => held.has('*') || held.has(k);
+  return { bom: has('production.create'), drawing: has('production.create') || has('design.update') };
+};
+router.get('/new/lines', packageDesk, asyncHandler(async (req, res) => {
+  ok(res, await op.fullPackageCandidates({ q: req.query.q, limit: req.query.limit }), { may: mayOf(req.user) });
+}));
+router.get('/new/options', packageDesk, asyncHandler(async (req, res) => {
+  ok(res, await op.fullPackageOptions({ salesOrder: req.query.salesOrder, lineId: req.query.line }), { may: mayOf(req.user) });
+}));
+router.post('/new', packageDesk, asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  ok(res, await op.createFullPackage({
+    salesOrder: b.salesOrder, lineId: b.lineId, bomId: b.bomId, designPackageId: b.designPackageId, designRevisionId: b.designRevisionId,
+    applyToWorkOrders: b.applyToWorkOrders === true, actor: req.user, may: mayOf(req.user),
+  }));
+}));
+
 router.get('/by-order/:salesOrderId', reader, asyncHandler(async (req, res) => {
   ok(res, await op.packagesForOrder(req.params.salesOrderId));
 }));

@@ -77,6 +77,66 @@ export function setWorkingPlant(id) {
 
 export const hasSession = () => Boolean(store.accessToken);
 
+/*
+ * Tabs share one sign-in (round 102). The tokens live in localStorage, but each tab also kept its
+ * own copy in memory: when one tab renewed the session, the others went on presenting the token
+ * it had just replaced, were refused, and signed everybody out. A tab now follows the others —
+ * a renewal, a sign-in or a sign-out in one tab reaches every tab.
+ */
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key !== "ferp.access" && e.key !== "ferp.refresh") return;
+    const access = localStorage.getItem("ferp.access");
+    const refresh = localStorage.getItem("ferp.refresh");
+    const wasSignedIn = Boolean(store.accessToken);
+    store.accessToken = access || null;
+    store.refreshToken = refresh || null;
+    window.dispatchEvent(new CustomEvent("ferp:tokens"));
+    if (wasSignedIn && !access && !refresh) window.dispatchEvent(new CustomEvent("ferp:signed-out"));
+  });
+}
+
+/*
+ * Renewing the session.
+ *
+ * One tab at a time (Web Locks, where the browser has them): the second tab waits, then finds
+ * the access token already renewed and simply uses it, instead of spending the refresh token the
+ * first tab just replaced. The person is signed out ONLY when the server refuses the session
+ * (401 / 400 / 403). A renewal that could not reach the server — a host waking from sleep, a
+ * timeout, a 502, a hosting 404 — keeps the session; the request fails with a message and the
+ * next one tries again. Before, any failure here signed the person out.
+ */
+async function renewSession(usedToken) {
+  const run = async () => {
+    const current = localStorage.getItem("ferp.access");
+    if (current && usedToken && current !== usedToken) {
+      store.accessToken = current;
+      store.refreshToken = localStorage.getItem("ferp.refresh") || store.refreshToken;
+      return { accessToken: current };
+    }
+    const refreshToken = localStorage.getItem("ferp.refresh") || store.refreshToken;
+    if (!refreshToken) throw Object.assign(new Error("No session"), { signOut: true });
+    try {
+      const { data } = await axios.post(`${baseURL}/auth/refresh`, { refreshToken }, { timeout: REQUEST_TIMEOUT_MS });
+      setTokens(data.data);
+      return data.data;
+    } catch (e) {
+      const st = e.response?.status;
+      if (st === 400 || st === 401 || st === 403) throw Object.assign(new Error("Session refused"), { signOut: true });
+      throw Object.assign(
+        new Error("The server could not be reached to renew your session. You are still signed in — try again in a moment."),
+        { transient: true },
+      );
+    }
+  };
+  if (typeof navigator !== "undefined" && navigator.locks?.request) return navigator.locks.request("ferp-session-renewal", run);
+  return run();
+}
+
+/* An answer that is not from this API (no { data, error } envelope): the hosting layer — a server
+   waking from sleep or being redeployed — not the application refusing something. */
+const fromApi = (body) => Boolean(body && typeof body === "object" && ("error" in body || "data" in body));
+
 api.interceptors.request.use((config) => {
   if (store.accessToken)
     config.headers.Authorization = `Bearer ${store.accessToken}`;
@@ -111,8 +171,11 @@ api.interceptors.response.use(
     /* A read that timed out is retried once like any other blip — the first attempt may simply
        have met a host still waking up. A cancelled request is never retried. */
     const timedOut = error.code === "ECONNABORTED" || error.code === "ETIMEDOUT";
+    const isBlob = typeof Blob !== "undefined" && error.response?.data instanceof Blob;
+    /* A 404 the API did not write is the host, not a missing record: retried like a 503. */
+    const hostLevel = Boolean(error.response) && !isBlob && !fromApi(error.response.data) && (status === 404 || TRANSIENT.has(status));
     const blip = error.response
-      ? TRANSIENT.has(status)
+      ? TRANSIENT.has(status) || hostLevel
       : !axios.isCancel(error) && Boolean(original.url);
     if (read && timedOut && (original._attempt || 0) < 1) {
       original._attempt = (original._attempt || 0) + 1;
@@ -126,33 +189,34 @@ api.interceptors.response.use(
 
     if (
       status === 401 &&
-      store.refreshToken &&
+      (store.refreshToken || localStorage.getItem("ferp.refresh")) &&
       !original._retried &&
-      !original.url?.includes("/auth/refresh")
+      !original.url?.includes("/auth/refresh") &&
+      !original.url?.includes("/auth/login")
     ) {
       original._retried = true;
+      const used = String(original.headers?.Authorization || "").replace(/^Bearer /, "");
       try {
-        refreshing =
-          refreshing ||
-          axios.post(`${baseURL}/auth/refresh`, {
-            refreshToken: store.refreshToken,
-          });
-        const { data } = await refreshing;
-        refreshing = null;
-        setTokens(data.data);
+        refreshing = refreshing || renewSession(used).finally(() => { refreshing = null; });
+        const fresh = await refreshing;
         original.headers = {
           ...original.headers,
-          Authorization: `Bearer ${data.data.accessToken}`,
+          Authorization: `Bearer ${fresh.accessToken}`,
         };
         return api(original);
-      } catch {
-        refreshing = null;
-        clearTokens();
-        notify.warn(
-          "Signed out",
-          "Your session expired. Sign in again to continue.",
-        );
-        window.dispatchEvent(new CustomEvent("ferp:signed-out"));
+      } catch (e) {
+        if (e.signOut) {
+          clearTokens();
+          notify.warn(
+            "Signed out",
+            "Your session ended. Sign in again to continue.",
+          );
+          window.dispatchEvent(new CustomEvent("ferp:signed-out"));
+        } else {
+          /* Still signed in: say so, once, and let the next request try again. */
+          if (!original.silent) notify.error("Could not renew your session", e.message);
+          return Promise.reject(Object.assign(new Error(e.message), { status: 503, code: "SESSION_RENEWAL_UNREACHABLE" }));
+        }
       }
     }
 
@@ -172,8 +236,16 @@ api.interceptors.response.use(
       }
     }
     const payload = body?.error;
+    /* Say what a 404 actually is. A host-level one (no API envelope) is the server waking or being
+       updated; "No route for …" from the API means this screen is newer than the deployed server. */
+    const hostMessage = hostLevel
+      ? "The server is not answering yet — it may be starting up or being updated. Try again in a moment."
+      : null;
+    const staleServer = status === 404 && payload?.code === "NOT_FOUND" && /^No route for /.test(payload?.message || "")
+      ? "This screen needs a newer server than the one running. The backend has not been updated to this release yet — ask your administrator to deploy it."
+      : null;
     const err = Object.assign(
-      new Error(payload?.message || error.message || "Request failed"),
+      new Error(hostMessage || staleServer || payload?.message || error.message || "Request failed"),
       {
         code: payload?.code,
         details: payload?.details,

@@ -43,6 +43,12 @@ export const engineeringOptions = (workOrderId) =>
 export const attachEngineering = (workOrderId, body) =>
   patch(`/workflow/work-orders/${workOrderId}/engineering`, body);
 
+/* Round 101: the BOM and the drawing together, in one step — both or neither. */
+export const attachPackage = (workOrderId, body) =>
+  post(`/workflow/work-orders/${workOrderId}/engineering/package`, body, {
+    notify: "Package attached — the BOM and the drawing are on the work order",
+  });
+
 export const moveToProduction = (workOrderId, body) =>
   post(`/workflow/work-orders/${workOrderId}/move-to-production`, body, {
     notify: "Moved to production — the store can now check material",
@@ -221,6 +227,7 @@ export default {
   openWorkOrder,
   engineeringOptions,
   attachEngineering,
+  attachPackage,
   moveToProduction,
   materialCheck,
   refreshMaterialCheck,

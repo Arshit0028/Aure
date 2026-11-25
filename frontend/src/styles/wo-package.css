@@ -1,0 +1,32 @@
+/* A work order's engineering package — BOM + drawing together (components/WorkOrderPackagePanel.jsx). */
+.wop-lead { margin: 0 0 12px; font-size: 13px; color: var(--text-2, #334155); }
+.wop-list { display: grid; gap: 8px; }
+.wop-kit { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line, #e2e8f0); border-radius: 12px; cursor: pointer; background: var(--surface, #fff); }
+.wop-kit input[type="radio"] { margin-top: 3px; flex: none; }
+.wop-kit.is-on { border-color: var(--accent, #4f46e5); box-shadow: inset 0 0 0 1px var(--accent, #4f46e5); }
+.wop-kit__body { display: grid; gap: 4px; min-width: 0; flex: 1; }
+.wop-kit__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13.5px; }
+.wop-kit__row { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2, #334155); overflow-wrap: anywhere; }
+.wop-kit__row svg { flex: none; color: var(--text-3, #64748b); }
+.wop-kit__row.is-bad { color: var(--color-red-700, #b91c1c); }
+.wop-tag { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--surface-3, #f1f5f9); color: var(--text-3, #64748b); }
+.wop-custom { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 12px; margin-top: 6px; }
+.wop-send { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 13px; cursor: pointer; }
+.wop-send span { display: inline-flex; align-items: center; gap: 6px; }
+.wop-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.wop-miss { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--color-amber-700, #b45309); }
+.wop-ok { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--color-green-700, #15803d); }
+@media (max-width: 640px) { .wop-foot .btn { width: 100%; } }
+.wop-kit.is-off { cursor: not-allowed; opacity: .62; }
+
+/* New full package dialog (components/NewFullPackageDialog.jsx). */
+.nfp { max-width: 760px; }
+.nfp__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.nfp__head .s-modal__title { margin: 0; }
+.nfp__step { display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; font-size: 12.5px; font-weight: 700; color: var(--text-2, #334155); text-transform: uppercase; letter-spacing: .04em; }
+.nfp__step b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 999px; background: var(--accent, #4f46e5); color: #fff; font-size: 11px; }
+.nfp__search { max-width: none; margin-bottom: 8px; }
+.nfp__lines { display: grid; gap: 6px; max-height: 320px; overflow: auto; }
+.nfp__line { width: 100%; text-align: left; font: inherit; color: inherit; }
+.nfp__line:hover { border-color: var(--line-strong, #cbd5e1); }
+.wop-kit__row.is-muted { color: var(--text-3, #64748b); }

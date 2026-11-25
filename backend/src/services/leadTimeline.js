@@ -131,14 +131,31 @@ export async function getLead360(leadId) {
     CustomerResponse.find({ lead: leadId }).sort({ createdAt: -1 }).lean()
   ]);
 
+  /*
+   * Dispatches and invoices are found through THIS lead's sales orders.
+   *
+   * A Shipment has no `lead` field, and the connection runs with strictQuery (config/db.js):
+   * `Shipment.find({ lead })` had its only filter dropped and returned every dispatch in the
+   * company, so each lead showed every customer's lorries. An invoice raised from an order may
+   * not carry the lead either, so it is matched by its order as well. The lead's orders are all
+   * for the lead's customer, so nothing of another customer's can appear.
+   */
+  const orderIds = orders.map((o) => o._id);
   const SalesInvoice = mongoose.models.SalesInvoice;
   const invoices = SalesInvoice
-    ? await SalesInvoice.find({ lead: leadId }).sort({ date: -1 }).lean()
+    ? await SalesInvoice.find({ $or: [{ lead: leadId }, ...(orderIds.length ? [{ salesOrder: { $in: orderIds } }] : [])] })
+      .sort({ date: -1 }).lean()
     : [];
 
+  /* A shipment names its order, or only the delivery challans it carries — both are followed. */
   const Shipment = mongoose.models.Shipment;
-  const shipments = Shipment
-    ? await Shipment.find({ lead: leadId }).sort({ date: -1 }).lean().catch(() => [])
+  const DeliveryChallan = mongoose.models.DeliveryChallan;
+  const challanIds = DeliveryChallan && orderIds.length
+    ? (await DeliveryChallan.find({ salesOrder: { $in: orderIds } }).select('_id').lean()).map((d) => d._id)
+    : [];
+  const shipments = Shipment && orderIds.length
+    ? await Shipment.find({ $or: [{ salesOrder: { $in: orderIds } }, ...(challanIds.length ? [{ deliveryChallans: { $in: challanIds } }] : [])] })
+      .sort({ date: -1 }).populate('salesOrder', 'number').lean()
     : [];
 
   /*

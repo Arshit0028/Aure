@@ -229,7 +229,7 @@ export async function resetPassword({ employeeId, actor }) {
   if (reach !== 'EDIT') throw E(403, `${user.name} also works in a plant you do not manage — an administrator resets it.`, 'OTHER_PLANT');
   const argon2 = (await import('argon2')).default;
   const password = generatePassword();
-  await M('User').collection.updateOne({ _id: user._id }, { $set: { passwordHash: await argon2.hash(password), mustChangePassword: true, passwordChangedAt: new Date() }, $unset: { refreshTokenHash: 1 } });
+  await M('User').collection.updateOne({ _id: user._id }, { $set: { passwordHash: await argon2.hash(password), mustChangePassword: true, passwordChangedAt: new Date(), sessions: [] }, $unset: { refreshTokenHash: 1 } });
   forgetUser(user._id); // old sessions end now, not after the cache expires
   await audit({ action: 'UPDATE', entityType: 'User', entityId: user._id, entityNumber: emp.code, actor, message: `Temporary password issued for ${user.name}; signed out everywhere` });
   const u = await M('User').collection.findOne({ _id: user._id }, { projection: { username: 1, email: 1 } });

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { get, post, setTokens, clearTokens, hasSession, baseURL } from '../api/client.js';
 import { sendSealed } from '../lib/passwordSeal.js';
 import push from '../lib/pushNotifications.js';
@@ -43,20 +43,38 @@ export function AuthProvider({ children }) {
   /** Granular sales keys, resolved server-side. Empty until whoami answers. */
   const [salesKeys, setSalesKeys] = useState(null);
 
-  const loadMe = useCallback(async () => {
-    if (!hasSession()) { setLoading(false); return; }
+  /* Round 102: true while the server cannot be reached to confirm the session (it may be waking up). */
+  const [reconnecting, setReconnecting] = useState(false);
+  const retry = useRef(null);
+
+  /*
+   * Who is signed in. Only a refusal of the session (401 — the API client has already tried to
+   * renew it) signs the person out. A server that does not answer — waking from sleep, being
+   * redeployed, a dropped connection — used to sign them out too, on every page load that met it.
+   * Now the session is kept and the check is retried (2, 4, 8, 15 s …) while the screen says so.
+   */
+  const loadMe = useCallback(async (attempt = 0) => {
+    clearTimeout(retry.current);
+    if (!hasSession()) { setLoading(false); setReconnecting(false); return; }
     try {
-      const { data } = await cachedGet('/auth/me');
+      const { data } = await cachedGet('/auth/me', undefined, { silent: true });
       setUser(data);
-    } catch {
-      clearTokens();
-      setUser(null);
-    } finally {
+      setReconnecting(false);
       setLoading(false);
+    } catch (err) {
+      if (err?.status === 401 || !hasSession()) {
+        clearTokens();
+        setUser(null);
+        setReconnecting(false);
+        setLoading(false);
+        return;
+      }
+      setReconnecting(true);
+      retry.current = setTimeout(() => loadMe(attempt + 1), Math.min(15_000, 2_000 * 2 ** attempt));
     }
   }, []);
 
-  useEffect(() => { loadMe(); }, [loadMe]);
+  useEffect(() => { loadMe(); return () => clearTimeout(retry.current); }, [loadMe]);
   /* Live updates for the signed-in person (reconnects itself on token changes). */
   useEffect(() => { if (user) startRealtime(); }, [user]);
 
@@ -125,6 +143,7 @@ export function AuthProvider({ children }) {
     return {
       user,
       loading,
+      reconnecting,
       signIn,
       signOut,
       /** Patch the signed-in person's own fields after a change on My profile (e.g. the photo). */
@@ -138,7 +157,7 @@ export function AuthProvider({ children }) {
       roleCodes: user?.roleCodes || [],
       permissions: native
     };
-  }, [user, loading, salesKeys, signIn, signOut]);
+  }, [user, loading, reconnecting, salesKeys, signIn, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

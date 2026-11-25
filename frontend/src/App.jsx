@@ -254,9 +254,15 @@ const SupplierImport = lazyPage(() => import("./pages/purchase/SupplierImport.js
    Auth gates. The loading state mirrors the real dashboard's shape — header,
    tile row, table — so the page doesn't jump when data lands.
    -------------------------------------------------------------------------- */
-function BootSkeleton() {
+function BootSkeleton({ reconnecting = false }) {
   return (
     <div className="mx-auto grid w-full max-w-[1460px] gap-4 p-6">
+      {/* Round 102: the session is kept while the server wakes up; say so instead of signing out. */}
+      {reconnecting && (
+        <div role="status" className="rounded-xl border border-line px-4 py-3 text-sm">
+          Connecting to the server — it may be starting up. You are still signed in; this retries by itself.
+        </div>
+      )}
       <div className="space-y-2.5 border-b border-line pb-4">
         <Skeleton className="h-2.5 w-24" />
         <Skeleton className="h-6 w-64" />
@@ -272,8 +278,8 @@ function BootSkeleton() {
 }
 
 function Protected({ children }) {
-  const { user, loading } = useAuth();
-  if (loading) return <BootSkeleton />;
+  const { user, loading, reconnecting } = useAuth();
+  if (loading) return <BootSkeleton reconnecting={reconnecting} />;
   if (!user) return <Navigate to="/login" replace />;
   /* First sign-in: their own password first (the temporary one from the joining slip stops working)… */
   if (user.mustChangePassword) return <FirstSignIn step="password" />;

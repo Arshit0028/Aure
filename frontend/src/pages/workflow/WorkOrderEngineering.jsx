@@ -11,6 +11,7 @@ import {
 import { PR_STATUS, PR_TONE } from "./procurementDesk.js";
 import { useResource } from "../../api/hooks.js";
 import WorkOrderTail from "../../components/WorkOrderTail.jsx";
+import WorkOrderPackagePanel from "../../components/WorkOrderPackagePanel.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import { ReconciliationBanner } from "../../components/MaterialCalc.jsx";
 import { attachEngineering, moveToProduction } from "../../api/workflowApi.js";
@@ -125,6 +126,10 @@ export default function WorkOrderEngineering() {
   /* A BOM / drawing uploaded for this work order and sent for approval. */
   const pendingBom = wo.pendingBom && !bomAttached ? wo.pendingBom : null;
   const pendingRev = wo.pendingDesignRevision && wo.pendingDesignRevision.status !== "APPROVED" ? wo.pendingDesignRevision : null;
+  /* Round 101: production attaches the BOM and the drawing as one package. Shown while the work
+     order has neither (and neither is waiting for approval); the one-at-a-time pickers below stay
+     for design (drawings only) and for finishing a half that is pending. */
+  const showPackage = mayAttachBom && !alreadyMoved && !bomAttached && !pendingBom && (!designNeeded || (!designAttached && !pendingRev));
   const STATUS_TEXT = { DRAFT: "saved as a draft — not yet sent", PENDING_APPROVAL: "waiting for approval by management / admin", REJECTED: "rejected — fix it and send again", CHANGES_REQUESTED: "changes requested — upload the corrected drawing" };
   const customerOf = (x) => (x?.customerName ? ` · ${x.customerName}${x.customerCode ? ` (${x.customerCode})` : ""}` : "");
   /* Where a pickable BOM / drawing comes from: this order's package, or the product's library. */
@@ -308,6 +313,22 @@ export default function WorkOrderEngineering() {
         }}
       >
         <div className="stack">
+          {/* ------------------------ Engineering package ------------------------ */}
+          {showPackage && (loadingOptions || !options ? <Skeleton height={140} /> : (options.boms || []).length === 0 ? (
+            <div className="s-nudge s-nudge--warn">
+              No approved BOM exists for {wo.item?.sku}. Create one under <Link to="/production/boms">Bills of material</Link> and
+              get it approved — the package needs an approved BOM{designNeeded ? " and an approved drawing" : ""}.
+            </div>
+          ) : (
+            <WorkOrderPackagePanel
+              wo={wo}
+              options={options}
+              needDesign={designNeeded}
+              onBlockers={setBlockers}
+              onDone={() => { reload(); reloadRecon(); }}
+            />
+          ))}
+
           {/* ------------------------------- BOM ------------------------------- */}
           <Panel
             title={
@@ -351,6 +372,7 @@ export default function WorkOrderEngineering() {
               !alreadyMoved &&
               !pendingBom &&
               !bomAttached &&
+              !showPackage &&
               (loadingOptions ? (
                 <Skeleton height={64} />
               ) : boms.length === 0 ? (
@@ -482,6 +504,7 @@ export default function WorkOrderEngineering() {
               designNeeded &&
               !pendingRev &&
               !designAttached &&
+              !showPackage &&
               (loadingOptions ? (
                 <Skeleton height={64} />
               ) : designs.length === 0 ? (

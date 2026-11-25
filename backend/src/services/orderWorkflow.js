@@ -899,6 +899,58 @@ export async function attachEngineering({
 }
 
 /**
+ * The engineering package — BOM and drawing together, in one step (round 101).
+ *
+ * Production attaches the two as one unit: the work order either takes both or neither. Every
+ * check attachEngineering makes on each half (approved, this product, this customer's or the
+ * library's, costing not frozen, nothing issued) is made on both before anything is written, and
+ * the work order is saved once. A half already on the work order is kept; only the missing half
+ * is taken from the package. A drawing is required unless the work order says it needs none.
+ *
+ * Production still starts only after the store has issued material (workOrderHandoff.startProduction,
+ * productionBooking.assertInProduction) — attaching the package is what lets "Move to production"
+ * hand the BOM to the store.
+ */
+export async function attachPackage({ workOrderId, bomId, designPackageId, designRevisionId, actor }) {
+  const wo = await WorkOrder.findById(workOrderId).select("number bom components designRevision designApprovalRequired pendingBom pendingDesignRevision").lean();
+  if (!wo) throw notFound("Work order not found");
+  const needBom = !(wo.bom && wo.components?.length);
+  const needDesign = wo.designApprovalRequired !== false && !wo.designRevision;
+  if (!needBom && !needDesign) {
+    throw conflict(`${wo.number} already has its BOM and drawing. Change either by creating a revision of it.`);
+  }
+  if (needBom && wo.pendingBom) throw conflict(`${wo.number} has a BOM waiting for approval — it attaches itself once approved. Attach the drawing on its own.`);
+  if (needDesign && wo.pendingDesignRevision) throw conflict(`${wo.number} has a drawing waiting for approval — it attaches itself once approved. Attach the BOM on its own.`);
+  if (needBom && !bomId) throw badRequest("Choose the BOM of the package.");
+  if (needDesign && !designRevisionId) throw badRequest("Choose the drawing (an approved revision) of the package.");
+  if (!needBom && bomId && String(bomId) !== String(wo.bom)) {
+    throw conflict(`${wo.number} already has a BOM. Change it by creating a revision, not by attaching another.`);
+  }
+  if (designRevisionId && designPackageId) {
+    const rev = await DesignRevision.findById(designRevisionId).select("package").lean();
+    if (rev && String(rev.package) !== String(designPackageId)) throw badRequest("That revision belongs to another drawing.");
+  }
+  const out = await attachEngineering({
+    workOrderId,
+    bomId: needBom ? bomId : undefined,
+    designPackageId: needDesign ? designPackageId : undefined,
+    designRevisionId: needDesign ? designRevisionId : undefined,
+    actor,
+    manual: true,
+  });
+  await recordAudit({
+    action: "UPDATE",
+    module: "production",
+    entityType: "WorkOrder",
+    entityId: wo._id,
+    entityNumber: wo.number,
+    actor,
+    message: `Engineering package attached: ${[needBom && `BOM ${out.bomNumber || out.bom?.number || out.bom?.code || ""} v${out.bomVersion || ""}`.trim(), needDesign && `drawing ${out.designPackage?.number || out.designPackage?.code || ""} ${out.designRevisionNo || ""}`.trim()].filter(Boolean).join(" + ")}`,
+  });
+  return out;
+}
+
+/**
  * "Move to production."
  *
  * This is the act that hands the BOM to the store. Everything downstream — the
@@ -2297,6 +2349,7 @@ export default {
   attachBomFromFile,
   openWorkOrder,
   attachEngineering,
+  attachPackage,
   moveToProduction,
   materialCheck,
   refreshMaterialAfterReceipt,

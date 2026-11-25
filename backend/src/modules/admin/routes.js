@@ -98,6 +98,7 @@ router.use('/users', crudRouter({
       /* A reset ends the user's existing sessions — the usual reason for one is a compromised account. */
       doc.passwordChangedAt = new Date();
       doc.refreshTokenHash = undefined;
+      doc.sessions = [];
       delete body.password;
     }
   }

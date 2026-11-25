@@ -375,13 +375,21 @@ export default function WorkOrderTail({ workOrderId, stage, onChanged }) {
                 <DispatchPanel workOrderId={workOrderId} canDispatch={data.canDispatch} onDone={() => { refresh(); onChanged?.(); }} />
               )}
               {live && allowed && a.path !== "qc-approve" && a.path !== "close" && (
-                <button
-                  className="btn btn--primary btn--sm"
-                  disabled={busy || (a.path === "close" && !data.canDispatch)}
-                  onClick={() => act(a.path, a.done)}
-                >
-                  {busy ? "Working…" : a.cta}
-                </button>
+                /* Production starts only after the store has issued material (round 101): the
+                   button waits for the first issue instead of offering a click the server refuses. */
+                a.path === "start" && data.material && !data.material.anyIssued ? (
+                  <span className="muted" style={{ fontSize: 11.5 }} title="Start production is possible once the store has issued material against this work order">
+                    waits for the store to issue material
+                  </span>
+                ) : (
+                  <button
+                    className="btn btn--primary btn--sm"
+                    disabled={busy || (a.path === "close" && !data.canDispatch)}
+                    onClick={() => act(a.path, a.done)}
+                  >
+                    {busy ? "Working…" : a.cta}
+                  </button>
+                )
               )}
 
               {live && !allowed && (

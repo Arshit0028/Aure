@@ -7,6 +7,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, StatusPill, Select, Field, fmtDate, fmtNum, fmtDateTime } from "../../components/primitives.jsx";
 import "../../styles/order-packages.css";
+import NewFullPackageDialog from "../../components/NewFullPackageDialog.jsx";
 
 /**
  * Order packages (round 99).
@@ -24,6 +25,10 @@ const SOURCE = { LIBRARY: "from library", ORDER: "made for this order", REVISION
 
 export function OrderPackageList() {
   const [q, setQ] = useState("");
+  /* Round 102: a new full package (BOM + drawing) — production and design only. */
+  const { can } = useAuth();
+  const mayCreate = can("production.create", "design.update");
+  const [creating, setCreating] = useState(false);
   const params = useMemo(() => ({ q: q.trim() || undefined, limit: 100 }), [q]);
   const { data, loading } = useResource("/order-packages", params, { live: ["OrderPackage", "WorkOrder", "Bom", "DesignPackage"] });
   const rows = data || [];
@@ -33,7 +38,13 @@ export function OrderPackageList() {
         eyebrow="Engineering"
         title="Order packages"
         subtitle="Each customer order line under one reference: the BOM & Design package it is built to, and the WO package building it."
+        actions={mayCreate ? (
+          <button type="button" className="btn btn--primary" onClick={() => setCreating(true)}>
+            <Plus size={14} /> New full package
+          </button>
+        ) : null}
       />
+      <NewFullPackageDialog open={creating} onClose={() => setCreating(false)} />
       <Panel padded={false}>
         <div className="opk-filters">
           <label className="opk-search"><Search size={14} aria-hidden="true" />

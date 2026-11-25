@@ -102,7 +102,9 @@ export default function NotificationBell() {
     if (!user) return;
     setLoading(true);
     try {
-      const { data: d } = await cachedGet("/notifications", { limit: 40 });
+      /* Silent: the bell polls every minute in the background — a server that is waking up or
+         being redeployed must not raise an error toast over whatever the person is doing (round 102). */
+      const { data: d } = await cachedGet("/notifications", { limit: 40 }, { silent: true });
       setData(d || { rows: [], unread: 0, byModule: {} });
     } catch {
       /* A bell that cannot reach the server should be quiet, not alarming. */

@@ -277,6 +277,24 @@ router.patch(
 );
 
 /*
+ * The engineering package: the BOM and the drawing attached together, in one step — both or
+ * neither (round 101). Production's call, like attaching the BOM.
+ */
+router.post(
+  "/work-orders/:id/engineering/package",
+  attachBomGuard,
+  asyncHandler(async (req, res) => {
+    ok(res, await ow.attachPackage({
+      workOrderId: req.params.id,
+      bomId: req.body?.bomId,
+      designPackageId: req.body?.designPackageId,
+      designRevisionId: req.body?.designRevisionId,
+      actor: req.user,
+    }));
+  }),
+);
+
+/*
  * A BOM uploaded for this work order that is still a draft (or was rejected):
  * send it to the approvers. Production's call, like attaching it.
  */
