@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { cachedGet } from '../../api/sessionCache.js';
+import { numberFormat, toDate, toDateTime } from '../../lib/intl.js';
 
 /**
  * Small shared pieces used across every sales screen. Kept in one file because each is a
@@ -9,17 +10,17 @@ import { cachedGet } from '../../api/sessionCache.js';
 
 /* ------------------------------- Formatting ------------------------------- */
 
-export const money = (n, currency = 'INR') => new Intl.NumberFormat('en-IN', {
+export const money = (n, currency = 'INR') => numberFormat({
   style: 'currency', currency, maximumFractionDigits: 2
 }).format(Number(n || 0));
 
-export const compactMoney = (n, currency = 'INR') => new Intl.NumberFormat('en-IN', {
+export const compactMoney = (n, currency = 'INR') => numberFormat({
   style: 'currency', currency, notation: 'compact', maximumFractionDigits: 1
 }).format(Number(n || 0));
 
-export const day = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
+export const day = (d) => (d ? toDate(d, { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 
-export const dayTime = (d) => (d ? new Date(d).toLocaleString('en-IN', {
+export const dayTime = (d) => (d ? toDateTime(d, {
   day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'
 }) : '—');
 

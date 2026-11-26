@@ -56,7 +56,15 @@
 .ms-main--grid { display: grid; gap: 16px; align-content: start; }
 @media (max-width: 1100px) {
   .ms-split { grid-template-columns: minmax(0, 1fr); }
-  .ms-aside { position: static; order: -1; }
+  /*
+   * One column: the person's card first, then their work, then holidays and activity (round 103).
+   * The whole corner used to sit above the work, so each of its cards finishing loading — the
+   * holiday list shorter than its placeholder, the activity list longer than "Nothing yet" —
+   * pushed the dashboard down or up under the reader: a layout shift of 0.13 on a phone.
+   */
+  .ms-aside { display: contents; }
+  .ms-aside > * { order: 1; }
+  .ms-aside > :first-child { order: -1; }
 }
 @media (max-width: 760px) {
   .ms-profile { grid-template-columns: auto minmax(0, 1fr); }

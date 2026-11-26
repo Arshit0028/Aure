@@ -22,7 +22,7 @@ import {
 import { useAuth } from "../context/AuthContext.jsx";
 import { useResource } from "../api/hooks.js";
 import { cn } from "../lib/cn.js";
-import { Button, Kbd, springLayout, springSnappy } from "./ui.jsx";
+import { Button, Kbd, springSnappy } from "./ui.jsx";
 import {
   MODULES,
   HUE,
@@ -146,6 +146,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
           return (
             <button
               key={m.id}
+              data-prefetch={m.home}
               onClick={() => {
                 navigate(m.home, { state: { module: m.id } });
                 onClose?.();
@@ -160,11 +161,9 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
               )}
             >
               {active && (
-                <motion.span
-                  layoutId="module-active"
-                  transition={springLayout}
+                <span
                   className={cn(
-                    "absolute inset-0 rounded-xl bg-gradient-to-br to-transparent",
+                    "fade-in absolute inset-0 rounded-xl bg-gradient-to-br to-transparent",
                     hue.from,
                     hue.ring,
                   )}

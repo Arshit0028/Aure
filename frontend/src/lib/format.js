@@ -7,10 +7,13 @@
    NaN is a bug report.
    ============================================================================= */
 
+import { numberFormat } from "./intl.js";
+
 const DASH = "—";
 
+/* One formatter per precision, reused (lib/intl.js). */
 const nf = (min, max) =>
-  new Intl.NumberFormat("en-IN", {
+  numberFormat({
     minimumFractionDigits: min,
     maximumFractionDigits: max,
   });

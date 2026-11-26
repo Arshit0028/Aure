@@ -294,8 +294,9 @@ router.patch(
 );
 
 /**
- * Reads the costing department's panel workbook (the LEH HOTEL layout) into cost sheets for a
- * quotation line — the same importer as the costing desk, with the workbook's errors listed.
+ * Reads the costing department's panel workbook into cost sheets for a quotation line — the same
+ * importer as the costing desk, with the workbook's errors listed. Any arrangement of the sheet is
+ * read: headings are recognised by what they say, wherever they are (round 104).
  * Nothing is saved: the salesperson picks a sheet and it is priced when the quotation is saved.
  */
 const workbookUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } }).single("file");
@@ -308,7 +309,9 @@ router.post(
     const out = readCostWorkbook(req.file.buffer, req.file.originalname);
     ok(res, {
       fileName: out.fileName,
-      panels: out.panels.map((p) => ({ sheetName: p.sheetName, title: p.title, sheet: p.sheet, pricing: p.pricing, workbook: p.workbook, recalculated: p.recalculated, differences: p.differences, notes: p.notes })),
+      /* Which sheets were not read, and why (round 104). */
+      skipped: out.skipped,
+      panels: out.panels.map((p) => ({ sheetName: p.sheetName, title: p.title, sheet: p.sheet, pricing: p.pricing, workbook: p.workbook, recalculated: p.recalculated, differences: p.differences, notes: p.notes, layout: p.layout })),
     });
   }),
 );

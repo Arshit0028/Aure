@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { motion, useMotionValue, useTransform, animate } from "framer-motion";
 import { ArrowRight, TriangleAlert } from "lucide-react";
 import { useResource } from "../api/hooks.js";
+import { toNumber } from "../lib/intl.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import {
   PageHeader,
@@ -41,26 +40,16 @@ import AdminDashboard from "./dashboard/AdminDashboard.jsx";
  * empty frame. A dashboard of empty boxes reads as broken software.
  */
 
-function AnimatedNumber({ value, format }) {
-  const mv = useMotionValue(0);
-  const [display, setDisplay] = useState(format ? format(0) : "0");
-  const rounded = useTransform(mv, (v) => v);
-
-  useEffect(() => {
-    const controls = animate(mv, Number(value || 0), {
-      duration: 0.7,
-      ease: "easeOut",
-    });
-    const unsub = rounded.on("change", (v) =>
-      setDisplay(format ? format(v) : Math.round(v).toLocaleString("en-IN")),
-    );
-    return () => {
-      controls.stop();
-      unsub();
-    };
-  }, [value, mv, rounded, format]);
-
-  return <span>{display}</span>;
+/*
+ * A KPI figure. It used to count up from zero: a framer-motion value per tile, each frame handed to
+ * React state, so every tile re-rendered ~40 times in its first 0.7 s — and its `format` prop was a
+ * new function on every render, which restarted the count whenever anything on the page changed.
+ * At phone speed that was a good part of the dashboard's blocking time (round 103). The tile still
+ * rises in (CSS, off the main thread); the number is simply the number.
+ */
+function KpiNumber({ value, format }) {
+  const v = Number(value || 0);
+  return <span>{format ? format(v) : toNumber(Math.round(v))}</span>;
 }
 
 const formatterFor = (kpi) => {
@@ -293,7 +282,7 @@ function DeskDashboard() {
   /* Only for those allowed to read it: for everyone else the call was refused, raised an error
      toast and wrote a DENY to the audit log — which itself broadcast a change to every admin. */
   const seesActivity = can("admin.read", "reports.read");
-  const { data: activity } = useResource("/dashboard/activity", { limit: 10 }, { live: true, skip: !seesActivity });
+  const { data: activity, loading: activityLoading } = useResource("/dashboard/activity", { limit: 10 }, { live: true, skip: !seesActivity });
 
   /* The order → work order strip is Production's and the store's (round 65): Purchase works its
      requisitions and orders on its own desk, and seeing sales orders here too confused people. */
@@ -302,21 +291,28 @@ function DeskDashboard() {
     "inventory.read",
     "admin.read",
   );
-  const { data: workOrders } = useResource(
+  const { data: workOrders, loading: woLoading } = useResource(
     "/workflow/work-orders",
     { limit: 100 },
     { skip: !seesPlant, live: true },
   );
-  const { data: orders } = useResource(
+  const { data: orders, loading: ordersLoading } = useResource(
     "/workflow/orders",
     { limit: 60 },
     { skip: !seesPlant, live: true },
   );
-  const { data: requisitions } = useResource(
+  const { data: requisitions, loading: reqLoading } = useResource(
     "/workflow/requisitions",
     { limit: 60 },
     { skip: !can("purchase.read", "inventory.read"), live: true },
   );
+  /*
+   * The work column is drawn in one piece once the figures it is made of have arrived (round 103).
+   * Drawn as each answer landed, "Needs someone today" and the order strip appeared above tiles
+   * already on screen and pushed them — and the module tiles under them — down the page.
+   * (`loading` is only true for the first answer: live refreshes keep what is shown.)
+   */
+  const ready = !loading && !woLoading && !ordersLoading && !reqLoading;
 
   const seesMachines = can("maintenance.read", "production.read");
   const { data: machines } = useResource("/dashboard/machine-status", null, {
@@ -338,6 +334,13 @@ function DeskDashboard() {
 
       <div className="ms-split">
         <div className="stack ms-main" style={{ gap: 14 }}>
+        {!ready ? (
+          <div className="grid grid-kpi" aria-busy="true" aria-label="Loading your figures">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <Skeleton key={i} height={112} />
+            ))}
+          </div>
+        ) : (<>
         <NeedsAttention
           workOrders={workOrders}
           requisitions={requisitions}
@@ -347,27 +350,21 @@ function DeskDashboard() {
         {seesPlant && <ChainStrip workOrders={workOrders} orders={orders} />}
 
         <div className="grid grid-kpi">
-          {loading &&
-            Array.from({ length: 8 }).map((_, i) => (
-              <Skeleton key={i} height={94} />
-            ))}
-          {!loading &&
-            (kpis || []).map((kpi, i) => (
-              <motion.button
+          {(kpis || []).map((kpi, i) => (
+              <button
+                type="button"
                 key={kpi.key}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.03, duration: 0.3 }}
-                className={`kpi tone-${kpi.tone || "neutral"}`}
+                className={`kpi rise-in tone-${kpi.tone || "neutral"}`}
                 onClick={() => kpi.link && navigate(kpi.link)}
                 style={{
+                  "--i": i,
                   textAlign: "left",
                   cursor: kpi.link ? "pointer" : "default",
                 }}
               >
                 <div className="kpi-label">{kpi.label}</div>
                 <div className="kpi-value">
-                  <AnimatedNumber
+                  <KpiNumber
                     value={kpi.value}
                     format={formatterFor(kpi)}
                   />
@@ -377,7 +374,7 @@ function DeskDashboard() {
                     {fmtMoney(kpi.secondary)}
                   </div>
                 )}
-              </motion.button>
+              </button>
             ))}
         </div>
 
@@ -409,6 +406,7 @@ function DeskDashboard() {
             </table>
           </Panel>
         )}
+        </>)}
         </div>
 
         {/* The person's corner: profile, the coming holidays directly under it, then activity. */}
@@ -416,7 +414,12 @@ function DeskDashboard() {
           <ProfileCard />
           <UpcomingHolidays limit={4} />
           {seesActivity && <Panel title="Recent activity" padded={false}>
-            {(activity || []).length === 0 ? (
+            {activityLoading && !activity ? (
+              /* Not "Nothing yet" while the list is still on its way. */
+              <div style={{ padding: "12px 14px", display: "grid", gap: 10 }} aria-busy="true">
+                {[0, 1, 2, 3].map((i) => <Skeleton key={i} height={30} />)}
+              </div>
+            ) : (activity || []).length === 0 ? (
               <div style={{ padding: 20 }}>
                 <EmptyState
                   title="Nothing yet"

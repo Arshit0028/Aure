@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { motion, useReducedMotion } from "framer-motion";
 import {
   FileText, ChartColumn, TrendingUp, Clock, PackageX, Wallet, ShieldAlert, Users, ArrowUp, ArrowDown, Minus,
   PieChart, Factory, Boxes, ShoppingCart, ShieldCheck, Truck, Landmark, Wrench, ListChecks, BellRing, RefreshCw,
   CalendarDays, CircleAlert, Table2, CheckCircle2,
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
+import { toNumber, toDate } from "../../lib/intl.js";
 import { Skeleton } from "../../components/primitives.jsx";
 import { Donut, Legend, GroupedBars, DataTable, SERIES } from "./charts.jsx";
 import "../../styles/admin-dashboard.css";
@@ -24,13 +24,13 @@ const inr = (n) => {
   const a = Math.abs(n);
   if (a >= 1e7) return `₹ ${(n / 1e7).toFixed(2)} Cr`;
   if (a >= 1e5) return `₹ ${(n / 1e5).toFixed(2)} Lakh`;
-  return `₹ ${Math.round(n).toLocaleString("en-IN")}`;
+  return `₹ ${toNumber(Math.round(n))}`;
 };
-const num = (n) => (n == null ? "—" : Number(n).toLocaleString("en-IN"));
+const num = (n) => (n == null ? "—" : toNumber(n));
 const pctTxt = (n) => (n == null ? "—" : `${Number(n).toFixed(Number.isInteger(n) ? 0 : 1)}%`);
 /* Dates are India time, whatever the viewer's own time zone. */
-const fmtDay = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "—");
-const fmtIstDay = (ymd) => { const [y, m, dd] = String(ymd || "").split("-").map(Number); return y ? new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }) : "—"; };
+const fmtDay = (d) => (d ? toDate(d, { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "—");
+const fmtIstDay = (ymd) => { const [y, m, dd] = String(ymd || "").split("-").map(Number); return y ? toDate(new Date(Date.UTC(y, m - 1, dd)), { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }) : "—"; };
 
 /** A change, with the direction that is good for this figure. Arrow + words, never colour alone. */
 function Delta({ value, unit = "%", good = "up", suffix, quiet }) {
@@ -48,11 +48,10 @@ function Delta({ value, unit = "%", good = "up", suffix, quiet }) {
 }
 
 function Kpi({ icon: Icon, tint, label, value, sub, delta, hint, to, bar, i, children }) {
-  const reduce = useReducedMotion();
   const navigate = useNavigate();
+  /* Rises in with CSS (.rise-in), not framer-motion: see index.css (round 103). */
   return (
-    <motion.button type="button" className="mgd-kpi" title={hint} onClick={() => to && navigate(to)}
-      initial={reduce ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: (i || 0) * 0.03, duration: 0.25 }}>
+    <button type="button" className="mgd-kpi rise-in" style={{ "--i": i || 0 }} title={hint} onClick={() => to && navigate(to)}>
       <span className={`mgd-ic mgd-ic--${tint}`} aria-hidden="true"><Icon size={20} /></span>
       <span className="mgd-kpi__body">
         <span className="mgd-kpi__label">{label}</span>
@@ -62,7 +61,7 @@ function Kpi({ icon: Icon, tint, label, value, sub, delta, hint, to, bar, i, chi
         {sub && <span className="mgd-kpi__sub">{sub}</span>}
         {children}
       </span>
-    </motion.button>
+    </button>
   );
 }
 
@@ -116,6 +115,29 @@ function categoryColours(cats) {
   }));
 }
 
+/*
+ * The page's head: drawn at once, figures or not (round 103). It used to wait for the server along
+ * with everything else, so on a cold start the first real thing on screen — the title — appeared
+ * only when the last figure had been worked out (≈6 s on a far database), and that was the
+ * page's Largest Contentful Paint.
+ */
+function Head({ d, refreshing, onRefresh }) {
+  const today = d?.today ? fmtIstDay(d.today) : toDate(new Date(), { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
+  return (
+    <header className="mgd-head">
+      <div>
+        <h1>Manufacturing ERP Dashboard</h1>
+        <p className="mgd-sub">{!d ? "Working out today's figures…" : (d.groups || []).length ? d.groups.join("  |  ") : "All product lines"}</p>
+      </div>
+      <div className="mgd-head__right">
+        <span className="mgd-date"><CalendarDays size={15} aria-hidden="true" /> {today} (Today)</span>
+        <button type="button" className="mgd-iconbtn" onClick={onRefresh} disabled={refreshing || !d} title="Refresh"><RefreshCw size={15} className={refreshing ? "mgd-spin" : ""} /><span className="sr-only">Refresh</span></button>
+        <Link to="/?view=desk" className="mgd-viewall">My desk</Link>
+      </div>
+    </header>
+  );
+}
+
 export default function AdminDashboard() {
   const navigate = useNavigate();
   const { data: d, loading, error, reload, refreshing } = useResource("/dashboard/overview", null, { live: ["SalesOrder", "WorkOrder", "Shipment", "SalesInvoice", "Inspection", "CustomerReceipt"] });
@@ -124,7 +146,10 @@ export default function AdminDashboard() {
   const TableBtn = ({ k }) => <button type="button" className="mgd-iconbtn" aria-pressed={Boolean(tables[k])} onClick={() => toggle(k)} title={tables[k] ? "Show the chart" : "Show as a table"}><Table2 size={14} /><span className="sr-only">{tables[k] ? "Show the chart" : "Show as a table"}</span></button>;
 
   if (loading && !d) {
-    return <div className="mgd"><Skeleton height={44} width={420} /><div className="mgd-kpis" style={{ marginTop: 16 }}>{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} height={120} />)}</div><div className="mgd-row3" style={{ marginTop: 14 }}>{[0, 1, 2].map((i) => <Skeleton key={i} height={260} />)}</div></div>;
+    /* The placeholders carry keys of their own. Without them React kept the placeholder boxes when
+       the figures arrived and turned the chart-row placeholder into the tile grid — to the browser
+       one box jumping ~500 px up the page: a layout shift of 0.44 on a phone (round 103). */
+    return <div className="mgd" aria-busy="true"><Head d={null} /><div key="kpis-placeholder" className="mgd-kpis">{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} height={120} />)}</div><div key="charts-placeholder" className="mgd-row3">{[0, 1, 2].map((i) => <Skeleton key={i} height={260} />)}</div></div>;
   }
   if (error && !d) return <div className="mgd"><div className="mgd-error" role="alert"><CircleAlert size={16} /> The dashboard could not be loaded: {error.message} <button className="btn btn--sm" onClick={reload}>Retry</button> <Link className="btn btn--sm" to="/?view=desk">Open my desk</Link></div></div>;
   /* Never a blank page: an answer without the figures (an old server, a proxy page) says so. */
@@ -141,17 +166,7 @@ export default function AdminDashboard() {
 
   return (
     <div className="mgd">
-      <header className="mgd-head">
-        <div>
-          <h1>Manufacturing ERP Dashboard</h1>
-          <p className="mgd-sub">{(d.groups || []).length ? d.groups.join("  |  ") : "All product lines"}</p>
-        </div>
-        <div className="mgd-head__right">
-          <span className="mgd-date"><CalendarDays size={15} aria-hidden="true" /> {fmtIstDay(d.today)} (Today)</span>
-          <button type="button" className="mgd-iconbtn" onClick={() => reload({ fresh: true })} disabled={refreshing} title="Refresh"><RefreshCw size={15} className={refreshing ? "mgd-spin" : ""} /><span className="sr-only">Refresh</span></button>
-          <Link to="/?view=desk" className="mgd-viewall">My desk</Link>
-        </div>
-      </header>
+      <Head d={d} refreshing={refreshing} onRefresh={() => reload({ fresh: true })} />
       {(d.sectionErrors || []).length > 0 && <div className="mgd-error" role="status"><CircleAlert size={15} /> Some figures could not be computed just now: {d.sectionErrors.map((e) => e.section).join(", ")}. The rest are current.</div>}
 
       <div className="mgd-kpis">

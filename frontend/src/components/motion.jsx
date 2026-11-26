@@ -87,16 +87,13 @@ export function Page({ children, className = "page", ...rest }) {
  */
 export function PageSwap({ children }) {
   const { pathname } = useLocation();
-  const reduce = useReducedMotion();
+  /* The same fade-and-rise as before, as a CSS animation (.page-in in index.css): the compositor
+     runs it, where framer-motion stepped `y` from JavaScript while the new screen was rendering
+     (round 103). Keyed by path, so each screen still enters once. */
   return (
-    <motion.div
-      key={pathname}
-      initial={reduce ? false : { opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-    >
+    <div key={pathname} className="page-in">
       {children}
-    </motion.div>
+    </div>
   );
 }
 

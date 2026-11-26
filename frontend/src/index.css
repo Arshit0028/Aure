@@ -221,6 +221,33 @@
   50% { opacity: 0.4; transform: scale(0.8); }
 }
 
+/* A tile arriving (round 103). Opacity and transform only, so the compositor runs it — the
+   framer-motion entrance it replaces stepped every tile's `y` from JavaScript on the main thread,
+   once a frame, while the dashboard was still rendering. Stagger with style={{ "--i": n }}. */
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+.rise-in {
+  /* backwards, not both: a transform still held after the animation ends would make the element
+     the containing block of anything position: fixed inside it. */
+  animation: rise-in 0.28s var(--ease-out-quint) backwards;
+  animation-delay: calc(var(--i, 0) * 30ms);
+}
+/* A screen arriving: what PageSwap's framer-motion wrapper did, run by the compositor. */
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(6px); }
+}
+.page-in { animation: page-in 0.18s var(--ease-out-quint) backwards; }
+/* The active module / link highlight: it slid between items as a framer-motion shared layout,
+   which made the library measure the page's layout after every render of the shell. */
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+.fade-in { animation: fade-in 0.16s ease-out backwards; }
+@media (prefers-reduced-motion: reduce) {
+  .rise-in, .page-in, .fade-in { animation: none; }
+}
+
 /* -----------------------------------------------------------------------------
    Semantic surface variables. Components reference these rather than raw ramp
    steps, which is what makes one dark-mode block flip the whole app.

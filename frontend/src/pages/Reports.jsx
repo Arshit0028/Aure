@@ -96,14 +96,15 @@ const SHAPES = {
 };
 
 import { unwrap } from "../api/client.js";
+import { numberFormat, toDate } from "../lib/intl.js";
 const errText = (e) => e?.response?.data?.error?.message || e?.message || "The report could not be produced.";
-const nf = (d) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d });
+const nf = (d) => numberFormat({ minimumFractionDigits: d, maximumFractionDigits: d });
 const FMT = {
   money: (v) => nf(2).format(v),
-  qty: (v) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 3 }).format(v),
-  int: (v) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 }).format(v),
+  qty: (v) => numberFormat({ maximumFractionDigits: 3 }).format(v),
+  int: (v) => numberFormat({ maximumFractionDigits: 0 }).format(v),
   pct: (v) => `${nf(2).format(v)}%`,
-  date: (v) => new Date(v).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }),
+  date: (v) => toDate(v, { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }),
   text: (v) => String(v),
 };
 const fmt = (v, type) => (v == null || v === "" ? "—" : (FMT[type] || FMT.text)(v));

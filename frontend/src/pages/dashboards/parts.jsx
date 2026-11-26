@@ -6,6 +6,7 @@ import {
   ShieldAlert, Clock, Inbox, CheckCircle2, Lightbulb, ArrowRight,
 } from "lucide-react";
 import { StatusPill } from "../../components/primitives.jsx";
+import { toNumber, toDate, toDateTime } from "../../lib/intl.js";
 import { Donut, Legend, GroupedBars, DataTable, SERIES } from "../dashboard/charts.jsx";
 
 /**
@@ -22,11 +23,11 @@ export const inr = (n, { full = false } = {}) => {
   const v = Number(n); const a = Math.abs(v);
   if (!full && a >= 1e7) return `₹ ${(v / 1e7).toFixed(2)} Cr`;
   if (!full && a >= 1e5) return `₹ ${(v / 1e5).toFixed(2)} L`;
-  return `₹ ${Math.round(v).toLocaleString("en-IN")}`;
+  return `₹ ${toNumber(Math.round(v))}`;
 };
-const num = (n, d = 2) => (n == null || Number.isNaN(Number(n)) ? "—" : Number(n).toLocaleString("en-IN", { maximumFractionDigits: d }));
-export const day = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", ...IST }) : "—");
-const dayTime = (d) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", ...IST }) : "—");
+const num = (n, d = 2) => (n == null || Number.isNaN(Number(n)) ? "—" : toNumber(n, { maximumFractionDigits: d }));
+export const day = (d) => (d ? toDate(d, { day: "2-digit", month: "short", year: "numeric", ...IST }) : "—");
+const dayTime = (d) => (d ? toDateTime(d, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", ...IST }) : "—");
 const mins = (n) => { if (n == null) return "—"; const v = Math.round(Number(n)); return v >= 120 ? `${num(v / 60, 1)} h` : `${v} min`; };
 
 /**

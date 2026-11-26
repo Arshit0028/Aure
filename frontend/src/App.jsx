@@ -2,17 +2,37 @@ import { lazy, Suspense, Component, useEffect, useState } from "react";
 import { SCOPE_HOME } from "./config/appScope.js";
 import { MotionRoot } from "./components/motion.jsx";
 
-/* Every screen's code is fetched once, quietly, after sign-in (see PreloadScreens), so opening a
-   screen for the first time does not wait on the network. */
-const screenLoaders = [];
-const lazyPage = (loader) => { screenLoaders.push(loader); return lazy(loader); };
+/*
+ * Every screen is its own chunk, loaded when first opened. Each lazy screen carries `.preload`, so
+ * its code can be fetched ahead of the click — when the pointer reaches a link to it, or a finger
+ * touches one (usePrefetchOnIntent), and, once the person starts working, the screens of their
+ * own menu. Until round 103 all 143 screens were fetched and run one after another two and a half
+ * seconds after sign-in, for every role: on a phone that doubled the main-thread work of the first
+ * minute and put several hundred kilobytes of other departments' screens on the line while the
+ * dashboard was still loading its figures.
+ */
+const once = (loader) => {
+  let p = null;
+  return () => {
+    if (!p) p = loader().catch((err) => { p = null; throw err; });
+    return p;
+  };
+};
+const lazyPage = (loader) => {
+  const load = once(loader);
+  const C = lazy(load);
+  C.preload = load;
+  return C;
+};
 /* The same, for a screen that is one of several named exports of a shared file. Without this
    those files could only be imported eagerly, which put four of them — the stock screens, the
    finance screens, the generic resource screen behind them and the joining form — into the
    bundle every visitor downloads and runs before the first screen appears. */
 const lazyNamed = (loader, name) => {
-  screenLoaders.push(loader);
-  return lazy(() => loader().then((m) => ({ default: m[name] })));
+  const load = once(loader);
+  const C = lazy(() => load().then((m) => ({ default: m[name] })));
+  C.preload = load;
+  return C;
 };
 import {
   BrowserRouter,
@@ -22,6 +42,8 @@ import {
   useLocation,
   useNavigate,
   useParams,
+  createRoutesFromChildren,
+  matchRoutes,
 } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext.jsx";
 import push from "./lib/pushNotifications.js";
@@ -407,431 +429,521 @@ function AppRoutes() {
   return (
     <RouteBoundary pathname={location.pathname}>
         <Suspense fallback={<BootSkeleton />}>
-          <Routes location={location}>
-            <Route
-              path="/login"
-              element={
-                <Public>
-                  <Login />
-                </Public>
-              }
-            />
-
-            {/*
-              The customer decision page sits outside Protected on purpose. It is
-              reached from a signed token in a quotation email; a customer has no
-              account here, and putting it behind the guard would land them on a
-              sign-in screen they can never pass.
-            */}
-            <Route
-              path="/portal/decision/:token"
-              element={<CustomerDecision />}
-            />
-
-            {/* Verify document: public as well — a supplier or customer checks the PDF they were sent. */}
-            <Route path="/verify" element={<VerifyDocument />} />
-
-            {/*
-              Two gates, not one. `Protected` answers "is anyone signed in";
-              `RequirePermission` answers "may this person be on this path", and
-              it derives that from the `perm` values already in config/modules.jsx
-              rather than from a second list that would drift. A screen hidden
-              from the rail is now also refused at the URL, without anyone having
-              to remember to add it here.
-            */}
-            {/* HR workspace: a separate shell; anyone signed in reaches My space and holidays, HR screens check hr.* */}
-            {/* Gate security: its own workspace, nothing else. */}
-            <Route path="gate" element={<Protected><GateShell /></Protected>}>
-              <Route index element={<GateToday />} />
-              <Route path="inward" element={<GateInward />} />
-              <Route path="outward" element={<GateOutward />} />
-            </Route>
-            <Route path="hr" element={<Protected><HrShell /></Protected>}>
-              <Route index element={<HrDashboard />} />
-              <Route path="employees" element={<HrEmployees />} />
-              <Route path="employees/:id" element={<HrEmployee />} />
-              <Route path="attendance" element={<HrAttendance />} />
-              <Route path="leave" element={<HrLeave />} />
-              <Route path="holidays" element={<HrHolidays />} />
-              <Route path="settings" element={<HrSettings />} />
-              <Route path="me" element={<HrMe />} />
-              <Route path="access" element={<HrAccess />} />
-              <Route path="joining" element={<HrJoining />} />
-            </Route>
-            {/* Their own details, any time (contact details after HR has verified). */}
-            <Route path="my-details" element={<Protected><MyDetailsPage /></Protected>} />
-
-            <Route
-              element={
-                <Protected>
-                  <RequirePermission fallback={<BootSkeleton />}>
-                    <ModuleShell />
-                  </RequirePermission>
-                </Protected>
-              }
-            >
-              <Route index element={<HomeGate />} />
-              <Route path="approvals" element={<Approvals />} />
-              <Route path="copilot" element={<Copilot />} />
-              <Route path="profile" element={<MyProfile />} />
-              <Route path="notifications" element={<Notifications />} />
-
-              {/* ---------------------------- Sales v2 ---------------------------- */}
-              <Route path="sales" element={<SalesDashboard />} />
-
-              <Route path="sales/leads" element={<LeadList />} />
-              <Route path="sales/leads/new" element={<LeadForm />} />
-              <Route path="sales/leads/:id" element={<Lead360 />} />
-              <Route path="sales/leads/:id/edit" element={<LeadForm />} />
-
-              <Route path="sales/followups" element={<FollowUpList />} />
-              <Route path="sales/followups/calendar" element={<FollowUpCalendar />} />
-
-              <Route path="sales/quotations" element={<QuotationList />} />
-              <Route path="sales/quotations/new" element={<QuotationForm />} />
-              <Route
-                path="sales/quotations/:id"
-                element={<QuotationDetail />}
-              />
-              <Route
-                path="sales/quotations/:id/edit"
-                element={<QuotationForm />}
-              />
-
-              <Route path="sales/proforma" element={<ProformaList />} />
-              <Route path="sales/proforma/new" element={<ProformaForm />} />
-              <Route path="sales/proforma/:id" element={<ProformaDetail />} />
-              <Route
-                path="sales/proforma/:id/edit"
-                element={<ProformaForm />}
-              />
-
-              <Route path="sales/orders" element={<SalesOrderList />} />
-              <Route path="sales/orders/new" element={<OrderForm />} />
-              <Route path="sales/orders/:id" element={<SalesOrderDetail />} />
-              <Route path="o2c" element={<O2cBoard />} />
-              <Route path="o2c/orders/:id" element={<ControlTower />} />
-              {/* Department dashboards: the hub, one dashboard per module, the records behind each figure. */}
-              <Route path="dashboards" element={<DashboardHub />} />
-              <Route path="dashboards/:id" element={<ModuleDashboard />} />
-              <Route path="dashboards/:id/drill/:key" element={<DrillPage />} />
-              <Route path="sales/orders/:id/edit" element={<OrderForm />} />
-
-              <Route path="sales/handoffs" element={<HandoffBoard />} />
-              <Route path="sales/handoffs/:id" element={<HandoffDetail />} />
-
-              {/* Sales screens still served by the generic resource table */}
-              <Route path="sales/customers" element={resource("customers")} />
-              {/* Customer complaints. Quality and Management read them too;
-                  the route guard is the permission, not the address. */}
-              <Route path="sales/complaints" element={<Complaints />} />
-              <Route path="sales/complaints/:id" element={<ComplaintDetail />} />
-              {/* Invoices moved to Finance; old links land there. */}
-              <Route path="sales/invoices" element={<Navigate to="/accounts/sales-invoices" replace />} />
-              <Route path="sales/receipts" element={<ReceiptsRegister />} />
-              <Route path="sales/receipts/new" element={<ReceiptForm />} />
-              <Route path="costing/analysis" element={<CostAnalysis />} />
-              <Route path="sales/receipts/:id" element={<ReceiptForm />} />
-
-              {/* ------------------------- Plant workflow -------------------------- */}
-              {/*
-                The board's three tabs are three routes. The rail links straight
-                to one, back steps between them, and "the requisitions board" is
-                a URL somebody can paste into a message.
-              */}
-              {/* Plant flow: the work order queue only (round 65). */}
-              <Route path="workflow" element={<WorkflowBoard />} />
-              <Route path="workflow/work-orders" element={<Navigate to="/workflow" replace />} />
-              {/*
-                Requisitions get a real screen rather than a board tab: they are
-                created, edited and cancelled here, and a tab that only lists
-                them sent people back to the work order to do anything.
-              */}
-              <Route
-                path="workflow/requisitions"
-                element={<DeskRedirect kind="requisitions" fallback={<RequisitionList />} />}
-              />
-              <Route path="workflow/rfqs" element={<DeskRedirect kind="rfqs" fallback={<RfqList />} />} />
-              {/* Upload a BOM against one order line, review the Store Master
-                  match, then commit the BOM and the work order together. */}
-              <Route
-                path="workflow/orders/:orderId/lines/:lineId/bom"
-                element={<BomUpload />}
-              />
-              {/* One order's material: lines split into work orders, each work order's
-                  requirement against its locked BOM revision, consolidated by item. */}
-              <Route
-                path="workflow/orders/:id/materials"
-                element={<OrderMaterialPlan />}
-              />
-              {/* Store issues with no BOM behind them. Under /inventory rather
-                  than /workflow: they belong to the store, not to the chain. */}
-              <Route path="inventory/mro-issues" element={<MroIssueList />} />
-              <Route path="inventory/gate-passes" element={<GatePassList />} />
-              {/* Overdue returnable gate passes: the Store's and Finance's own paths, one screen. */}
-              <Route path="inventory/overdue-returns" element={<OverdueReturns side="store" />} />
-              <Route path="accounts/overdue-returns" element={<OverdueReturns side="finance" />} />
-              <Route path="accounts/delivery-challans" element={<DeliveryChallans />} />
-              <Route
-                path="inventory/gate-entries"
-                element={<GateEntryList />}
-              />
-              <Route
-                path="workflow/work-orders/:id"
-                element={<WorkOrderEngineering />}
-              />
-              <Route
-                path="workflow/work-orders/:id/material"
-                element={<StoreMaterialCheck />}
-              />
-              <Route
-                path="workflow/requisitions/:id"
-                element={<RequisitionDetail />}
-              />
-              <Route
-                path="workflow/rfqs/:id/comparison"
-                element={<QuotationComparison />}
-              />
-
-              {/* ----------------------------- Purchase ---------------------------- */}
-              <Route
-                path="purchase/suppliers"
-                element={resource("suppliers")}
-              />
-              <Route path="purchase/suppliers/import" element={<SupplierImport />} />
-              <Route path="purchase/suppliers/:id" element={<Supplier360 />} />
-              <Route path="purchase/orders/new" element={<PoNew />} />
-              <Route path="purchase/service-orders/new" element={<ServicePoNew />} />
-              <Route path="purchase/service-orders" element={resource("servicePurchaseOrders")} />
-              {/* Purchase works on the store's requisitions (approve, RFQ, PO) and runs RFQs. */}
-              <Route path="purchase/requests" element={<RequisitionList />} />
-              <Route path="purchase/requests/:id" element={<RequisitionDetail />} />
-              <Route path="purchase/rfqs" element={<RfqList />} />
-              <Route path="purchase/rfqs/:id/comparison" element={<QuotationComparison />} />
-              <Route path="purchase/comparisons" element={<ComparisonList />} />
-              <Route path="purchase/comparisons/import" element={<ComparisonImport />} />
-              <Route path="purchase/comparisons/:id" element={<ComparisonDetail />} />
-              <Route
-                path="purchase/orders"
-                element={resource("purchaseOrders")}
-              />
-              <Route
-                path="purchase/orders/:id"
-                element={<PurchaseOrderDetail />}
-              />
-              {/* Old link to the gate register. */}
-              <Route path="admin/visibility" element={<RecordVisibility />} />
-              <Route path="admin/access-control" element={<DivisionAccess />} />
-              <Route path="store/gate-entries" element={<Navigate to="/inventory/gate-entries" replace />} />
-              {/* Goods receipts are the store's (round 66); the old Purchase addresses open them there. */}
-              <Route path="inventory/grns" element={resource("grns")} />
-              <Route path="inventory/grns/from-gate" element={<GrnFromGate />} />
-              <Route path="inventory/grns/:id" element={<GrnDetail />} />
-              <Route path="purchase/grns" element={<Navigate to="/inventory/grns" replace />} />
-              <Route path="purchase/grns/from-gate" element={<MovedTo base="/inventory/grns/from-gate" />} />
-              <Route path="purchase/grns/:id" element={<MovedTo base="/inventory/grns" param="id" />} />
-              <Route path="purchase/bills" element={resource("vendorBills")} />
-              <Route path="purchase/bills/:id" element={<VendorBill />} />
-              <Route path="accounts/supplier-payments" element={<SupplierPayments />} />
-              <Route path="accounts/supplier-payments/:id" element={<SupplierPayments />} />
-              <Route path="purchase/reorder" element={<ReorderSuggestions />} />
-
-              {/* ------------------------------- Store ----------------------------- */}
-              <Route path="inventory/items" element={resource("items")} />
-              <Route path="inventory/material-groups" element={resource("materialGroups")} />
-              <Route path="inventory/balances" element={<StockOnHand />} />
-              <Route path="inventory/movements/new" element={<StockMovementForm />} />
-              <Route path="inventory/ledger" element={<StockLedger />} />
-              <Route
-                path="inventory/movements"
-                element={resource("movements")}
-              />
-              {/* Low stock is a filter of Stock on hand now — one definition of "low" everywhere. */}
-              <Route path="inventory/low-stock" element={<Navigate to="/inventory/balances?filter=low" replace />} />
-              {/* The store's front door onto work-order material. The screen it
-                  leads to lives under workflow/ and is unchanged — what was
-                  missing was a way for a storekeeper to find it. */}
-              <Route path="inventory/issues" element={<StoreMaterialQueue />} />
-              {/* The store raises purchase requisitions (for a work order or by hand).
-                  The old store-requisition list now leads there; existing records still open. */}
-              <Route path="inventory/purchase-requisitions" element={<RequisitionList />} />
-              <Route path="inventory/purchase-requisitions/:id" element={<RequisitionDetail />} />
-              <Route path="inventory/requisitions" element={<Navigate to="/inventory/purchase-requisitions" replace />} />
-              <Route path="inventory/requisitions/:id" element={<StoreRequisitionDetail />} />
-              <Route path="inventory/shortages" element={<Shortages />} />
-              <Route
-                path="inventory/finished-goods"
-                element={<FinishedGoodsRelease />}
-              />
-              <Route path="masters/products" element={<ProductMaster />} />
-              <Route path="costing/requests" element={<CostingRequests />} />
-              <Route path="costing/work-orders" element={<WoCosting />} />
-              <Route path="costing/work-orders/:id" element={<WoCostingDetail />} />
-              <Route path="purchase/wo-costing" element={<WoCosting />} />
-              <Route path="purchase/wo-costing/:id" element={<WoCostingDetail />} />
-              <Route path="costing/requests/:id" element={<CostingRequestDetail />} />
-              {/* Round 67: an order inquiry's lines on the costing desk, and its summary. */}
-              <Route path="costing/inquiries" element={<InquiryCostingList />} />
-              <Route path="costing/inquiries/:id" element={<InquiryCosting />} />
-              {/* Sales raises, follows and receives costing requests on its own screens (the desk works them above). */}
-              <Route path="sales/costing-requests" element={<CostingRequests side="sales" />} />
-              <Route path="sales/costing-requests/:id" element={<CostingRequestDetail side="sales" />} />
-              <Route path="accounts/profitability" element={<Profitability />} />
-              <Route path="masters/products/:id" element={<ProductDetail />} />
-              <Route path="production/flow" element={<Navigate to="/production/work-orders?view=board" replace />} />
-              <Route path="production/boms/:id/cost" element={<CostSheet />} />
-              <Route
-                path="production/boms/:id/revisions"
-                element={<BomRevisions />}
-              />
-              <Route
-                path="inventory/stock-import"
-                element={<StockImportExport />}
-              />
-
-              {/* ----------------------------- Production -------------------------- */}
-              {/* Order packages: BOM & Design package + WO package of one order line, one reference. */}
-              <Route path="engineering/packages" element={<OrderPackageList />} />
-              <Route path="engineering/packages/:id" element={<OrderPackageDetail />} />
-              <Route path="production/boms/products" element={<BomCoverage />} />
-              <Route path="production/where-used" element={<WhereUsedPage />} />
-              <Route path="production/boms/new" element={<BomEditor />} />
-              <Route path="production/boms/:id/edit" element={<BomEditor />} />
-              <Route path="production/boms" element={resource("boms")} />
-              <Route path="production/boms/:id" element={<BomDetail />} />
-              {/* One screen, three views. The old two addresses still work and land on their view,
-                  so saved links and anything already bookmarked keep going somewhere sensible. */}
-              <Route path="production/work-orders" element={<ProductionWorkOrders />} />
-              <Route path="production/handovers" element={<Navigate to="/production/work-orders?view=incoming" replace />} />
-              <Route
-                path="production/work-orders/:id"
-                element={<WorkOrderDetail />}
-              />
-              <Route path="production/work-orders/:id/costing" element={<WoCostingView />} />
-              <Route
-                path="production/entries"
-                element={resource("productionEntries")}
-              />
-              <Route path="production/mrp" element={<MrpPlanner />} />
-
-              {/* ------------------------------- Design ---------------------------- */}
-              <Route path="sales/terms-templates" element={<QuotationTerms />} />
-              <Route path="sales/inquiries" element={<InquiryList />} />
-              <Route path="sales/inquiries/new" element={<InquiryDetail side="sales" create />} />
-              <Route path="sales/inquiries/:id" element={<InquiryDetail side="sales" />} />
-              <Route path="sales/documents" element={<DocumentInbox side="SALES" />} />
-              <Route path="design" element={<DesignDesk />} />
-              <Route path="design/home" element={<DesignHome />} />
-              <Route path="design/documents" element={<DocumentInbox side="DESIGN" />} />
-              <Route path="design/orders/:id" element={<DesignJob />} />
-              <Route path="design/inquiries" element={<DesignInquiries />} />
-              <Route path="design/inquiries/:id" element={<InquiryDetail side="design" />} />
-              <Route path="design/my-work" element={<DesignWorkbench view="me" />} />
-              <Route path="design/head" element={<DesignWorkbench view="head" />} />
-              <Route path="design/packages" element={<DesignPackages />} />
-              <Route
-                path="design/packages/:id"
-                element={<DesignPackageDetail />}
-              />
-
-              {/* ------------------- Quality, maintenance, dispatch ----------------- */}
-              <Route
-                path="quality/inspections"
-                element={resource("inspections")}
-              />
-              {/* Registered before :id — "queue" is otherwise read as an inspection id. */}
-              <Route path="quality/queue" element={<QualityQueue />} />
-              <Route path="quality/rework" element={<ReworkDesk />} />
-              <Route
-                path="quality/inspections/:id"
-                element={<InspectionDetail />}
-              />
-              <Route path="quality/ncrs" element={resource("ncrs")} />
-              <Route
-                path="maintenance/machines"
-                element={resource("machines")}
-              />
-              <Route path="maintenance/tickets" element={resource("tickets")} />
-              <Route
-                path="dispatch/shipments"
-                element={resource("shipments")}
-              />
-              <Route path="dispatch/desk" element={<DispatchDesk />} />
-              <Route path="dispatch/desk/shipments/:id" element={<ShipmentDetail />} />
-
-              {/* ------------------------------ Finance ---------------------------- */}
-              <Route path="accounts/journals" element={<Journals />} />
-              <Route path="accounts/party-ledger" element={<PartyLedger />} />
-              <Route path="accounts/chart" element={resource("chart")} />
-              <Route path="accounts/expenses" element={resource("expenses")} />
-              <Route path="accounts/wo-billing" element={<Navigate to="/accounts/sales-invoices" replace />} />
-              <Route path="accounts/sales-invoices" element={<SalesInvoices />} />
-              <Route path="accounts/receivables" element={<Receivables />} />
-              {/* Round 71: the same invoices and follow-up log, arranged for the salesperson who chases them. */}
-              <Route path="sales/payment-follow-ups" element={<PaymentFollowUps />} />
-              <Route path="admin/o2c-policy" element={<O2cPolicy />} />
-              <Route path="accounts/receipts" element={<ReceiptsRegister />} />
-              <Route path="accounts/po-amendments" element={<PoAmendments />} />
-              <Route path="accounts/reports" element={<FinancialReports />} />
-              <Route
-                path="accounts/receivable-aging"
-                element={<FinancialReports />}
-              />
-              <Route
-                path="accounts/payable-aging"
-                element={<FinancialReports />}
-              />
-
-              <Route path="reports" element={<Reports />} />
-
-              {/* --------------------------- Administration ------------------------ */}
-              <Route path="admin/users" element={resource("users")} />
-              <Route path="admin/roles" element={resource("roles")} />
-              <Route path="admin/access" element={<AccessControl />} />
-              <Route
-                path="admin/approval-policies"
-                element={resource("approvalPolicies")}
-              />
-              <Route path="admin/approval-config" element={<ApprovalConfig />} />
-              <Route path="admin/masters" element={<PlantSetup />} />
-              <Route path="admin/audit" element={resource("auditLog")} />
-              {/* Company defaults retired: plant documents hold each plant's letterhead,
-                  GSTIN, bank and signatory; company documents hold the certificates. */}
-              <Route path="admin/company-settings" element={<Navigate to="/admin/company-documents" replace />} />
-              <Route path="admin/company-documents" element={<CompanyDocuments />} />
-              <Route path="admin/mail" element={<MailCentre />} />
-              <Route
-                path="admin/terms-templates"
-                element={<TermsTemplates />}
-              />
-              <Route
-                path="admin/plant-documents"
-                element={<PlantDocuments />}
-              />
-
-              <Route path="*" element={<NotFound />} />
-            </Route>
-          </Routes>
+          <Routes location={location}>{routes()}</Routes>
         </Suspense>
     </RouteBoundary>
   );
 }
 
-/* After sign-in, when the browser is idle, fetch the other screens' code one by one (cached for good). */
-function PreloadScreens() {
+/*
+ * The route tree, built once (round 103).
+ *
+ * It used to be written inline in AppRoutes, so a new copy of every <Route> was made on each
+ * render. Built once, React sees the same elements and skips them, and the tree can be matched
+ * against a link's address before anyone clicks it — which is how a screen's code is fetched
+ * when the pointer reaches its link (see usePrefetchOnIntent) instead of all 143 screens being
+ * downloaded and run after sign-in.
+ */
+let ROUTE_TREE = null;
+function routes() {
+  if (!ROUTE_TREE) ROUTE_TREE = routeTree();
+  return ROUTE_TREE;
+}
+
+function routeTree() {
+  return (
+    <>
+      <Route
+        path="/login"
+        element={
+          <Public>
+            <Login />
+          </Public>
+        }
+      />
+
+      {/*
+        The customer decision page sits outside Protected on purpose. It is
+        reached from a signed token in a quotation email; a customer has no
+        account here, and putting it behind the guard would land them on a
+        sign-in screen they can never pass.
+      */}
+      <Route
+        path="/portal/decision/:token"
+        element={<CustomerDecision />}
+      />
+
+      {/* Verify document: public as well — a supplier or customer checks the PDF they were sent. */}
+      <Route path="/verify" element={<VerifyDocument />} />
+
+      {/*
+        Two gates, not one. `Protected` answers "is anyone signed in";
+        `RequirePermission` answers "may this person be on this path", and
+        it derives that from the `perm` values already in config/modules.jsx
+        rather than from a second list that would drift. A screen hidden
+        from the rail is now also refused at the URL, without anyone having
+        to remember to add it here.
+      */}
+      {/* HR workspace: a separate shell; anyone signed in reaches My space and holidays, HR screens check hr.* */}
+      {/* Gate security: its own workspace, nothing else. */}
+      <Route path="gate" element={<Protected><GateShell /></Protected>}>
+        <Route index element={<GateToday />} />
+        <Route path="inward" element={<GateInward />} />
+        <Route path="outward" element={<GateOutward />} />
+      </Route>
+      <Route path="hr" element={<Protected><HrShell /></Protected>}>
+        <Route index element={<HrDashboard />} />
+        <Route path="employees" element={<HrEmployees />} />
+        <Route path="employees/:id" element={<HrEmployee />} />
+        <Route path="attendance" element={<HrAttendance />} />
+        <Route path="leave" element={<HrLeave />} />
+        <Route path="holidays" element={<HrHolidays />} />
+        <Route path="settings" element={<HrSettings />} />
+        <Route path="me" element={<HrMe />} />
+        <Route path="access" element={<HrAccess />} />
+        <Route path="joining" element={<HrJoining />} />
+      </Route>
+      {/* Their own details, any time (contact details after HR has verified). */}
+      <Route path="my-details" element={<Protected><MyDetailsPage /></Protected>} />
+
+      <Route
+        element={
+          <Protected>
+            <RequirePermission fallback={<BootSkeleton />}>
+              <ModuleShell />
+            </RequirePermission>
+          </Protected>
+        }
+      >
+        <Route index element={<HomeGate />} />
+        <Route path="approvals" element={<Approvals />} />
+        <Route path="copilot" element={<Copilot />} />
+        <Route path="profile" element={<MyProfile />} />
+        <Route path="notifications" element={<Notifications />} />
+
+        {/* ---------------------------- Sales v2 ---------------------------- */}
+        <Route path="sales" element={<SalesDashboard />} />
+
+        <Route path="sales/leads" element={<LeadList />} />
+        <Route path="sales/leads/new" element={<LeadForm />} />
+        <Route path="sales/leads/:id" element={<Lead360 />} />
+        <Route path="sales/leads/:id/edit" element={<LeadForm />} />
+
+        <Route path="sales/followups" element={<FollowUpList />} />
+        <Route path="sales/followups/calendar" element={<FollowUpCalendar />} />
+
+        <Route path="sales/quotations" element={<QuotationList />} />
+        <Route path="sales/quotations/new" element={<QuotationForm />} />
+        <Route
+          path="sales/quotations/:id"
+          element={<QuotationDetail />}
+        />
+        <Route
+          path="sales/quotations/:id/edit"
+          element={<QuotationForm />}
+        />
+
+        <Route path="sales/proforma" element={<ProformaList />} />
+        <Route path="sales/proforma/new" element={<ProformaForm />} />
+        <Route path="sales/proforma/:id" element={<ProformaDetail />} />
+        <Route
+          path="sales/proforma/:id/edit"
+          element={<ProformaForm />}
+        />
+
+        <Route path="sales/orders" element={<SalesOrderList />} />
+        <Route path="sales/orders/new" element={<OrderForm />} />
+        <Route path="sales/orders/:id" element={<SalesOrderDetail />} />
+        <Route path="o2c" element={<O2cBoard />} />
+        <Route path="o2c/orders/:id" element={<ControlTower />} />
+        {/* Department dashboards: the hub, one dashboard per module, the records behind each figure. */}
+        <Route path="dashboards" element={<DashboardHub />} />
+        <Route path="dashboards/:id" element={<ModuleDashboard />} />
+        <Route path="dashboards/:id/drill/:key" element={<DrillPage />} />
+        <Route path="sales/orders/:id/edit" element={<OrderForm />} />
+
+        <Route path="sales/handoffs" element={<HandoffBoard />} />
+        <Route path="sales/handoffs/:id" element={<HandoffDetail />} />
+
+        {/* Sales screens still served by the generic resource table */}
+        <Route path="sales/customers" element={resource("customers")} />
+        {/* Customer complaints. Quality and Management read them too;
+            the route guard is the permission, not the address. */}
+        <Route path="sales/complaints" element={<Complaints />} />
+        <Route path="sales/complaints/:id" element={<ComplaintDetail />} />
+        {/* Invoices moved to Finance; old links land there. */}
+        <Route path="sales/invoices" element={<Navigate to="/accounts/sales-invoices" replace />} />
+        <Route path="sales/receipts" element={<ReceiptsRegister />} />
+        <Route path="sales/receipts/new" element={<ReceiptForm />} />
+        <Route path="costing/analysis" element={<CostAnalysis />} />
+        <Route path="sales/receipts/:id" element={<ReceiptForm />} />
+
+        {/* ------------------------- Plant workflow -------------------------- */}
+        {/*
+          The board's three tabs are three routes. The rail links straight
+          to one, back steps between them, and "the requisitions board" is
+          a URL somebody can paste into a message.
+        */}
+        {/* Plant flow: the work order queue only (round 65). */}
+        <Route path="workflow" element={<WorkflowBoard />} />
+        <Route path="workflow/work-orders" element={<Navigate to="/workflow" replace />} />
+        {/*
+          Requisitions get a real screen rather than a board tab: they are
+          created, edited and cancelled here, and a tab that only lists
+          them sent people back to the work order to do anything.
+        */}
+        <Route
+          path="workflow/requisitions"
+          element={<DeskRedirect kind="requisitions" fallback={<RequisitionList />} />}
+        />
+        <Route path="workflow/rfqs" element={<DeskRedirect kind="rfqs" fallback={<RfqList />} />} />
+        {/* Upload a BOM against one order line, review the Store Master
+            match, then commit the BOM and the work order together. */}
+        <Route
+          path="workflow/orders/:orderId/lines/:lineId/bom"
+          element={<BomUpload />}
+        />
+        {/* One order's material: lines split into work orders, each work order's
+            requirement against its locked BOM revision, consolidated by item. */}
+        <Route
+          path="workflow/orders/:id/materials"
+          element={<OrderMaterialPlan />}
+        />
+        {/* Store issues with no BOM behind them. Under /inventory rather
+            than /workflow: they belong to the store, not to the chain. */}
+        <Route path="inventory/mro-issues" element={<MroIssueList />} />
+        <Route path="inventory/gate-passes" element={<GatePassList />} />
+        {/* Overdue returnable gate passes: the Store's and Finance's own paths, one screen. */}
+        <Route path="inventory/overdue-returns" element={<OverdueReturns side="store" />} />
+        <Route path="accounts/overdue-returns" element={<OverdueReturns side="finance" />} />
+        <Route path="accounts/delivery-challans" element={<DeliveryChallans />} />
+        <Route
+          path="inventory/gate-entries"
+          element={<GateEntryList />}
+        />
+        <Route
+          path="workflow/work-orders/:id"
+          element={<WorkOrderEngineering />}
+        />
+        <Route
+          path="workflow/work-orders/:id/material"
+          element={<StoreMaterialCheck />}
+        />
+        <Route
+          path="workflow/requisitions/:id"
+          element={<RequisitionDetail />}
+        />
+        <Route
+          path="workflow/rfqs/:id/comparison"
+          element={<QuotationComparison />}
+        />
+
+        {/* ----------------------------- Purchase ---------------------------- */}
+        <Route
+          path="purchase/suppliers"
+          element={resource("suppliers")}
+        />
+        <Route path="purchase/suppliers/import" element={<SupplierImport />} />
+        <Route path="purchase/suppliers/:id" element={<Supplier360 />} />
+        <Route path="purchase/orders/new" element={<PoNew />} />
+        <Route path="purchase/service-orders/new" element={<ServicePoNew />} />
+        <Route path="purchase/service-orders" element={resource("servicePurchaseOrders")} />
+        {/* Purchase works on the store's requisitions (approve, RFQ, PO) and runs RFQs. */}
+        <Route path="purchase/requests" element={<RequisitionList />} />
+        <Route path="purchase/requests/:id" element={<RequisitionDetail />} />
+        <Route path="purchase/rfqs" element={<RfqList />} />
+        <Route path="purchase/rfqs/:id/comparison" element={<QuotationComparison />} />
+        <Route path="purchase/comparisons" element={<ComparisonList />} />
+        <Route path="purchase/comparisons/import" element={<ComparisonImport />} />
+        <Route path="purchase/comparisons/:id" element={<ComparisonDetail />} />
+        <Route
+          path="purchase/orders"
+          element={resource("purchaseOrders")}
+        />
+        <Route
+          path="purchase/orders/:id"
+          element={<PurchaseOrderDetail />}
+        />
+        {/* Old link to the gate register. */}
+        <Route path="admin/visibility" element={<RecordVisibility />} />
+        <Route path="admin/access-control" element={<DivisionAccess />} />
+        <Route path="store/gate-entries" element={<Navigate to="/inventory/gate-entries" replace />} />
+        {/* Goods receipts are the store's (round 66); the old Purchase addresses open them there. */}
+        <Route path="inventory/grns" element={resource("grns")} />
+        <Route path="inventory/grns/from-gate" element={<GrnFromGate />} />
+        <Route path="inventory/grns/:id" element={<GrnDetail />} />
+        <Route path="purchase/grns" element={<Navigate to="/inventory/grns" replace />} />
+        <Route path="purchase/grns/from-gate" element={<MovedTo base="/inventory/grns/from-gate" />} />
+        <Route path="purchase/grns/:id" element={<MovedTo base="/inventory/grns" param="id" />} />
+        <Route path="purchase/bills" element={resource("vendorBills")} />
+        <Route path="purchase/bills/:id" element={<VendorBill />} />
+        <Route path="accounts/supplier-payments" element={<SupplierPayments />} />
+        <Route path="accounts/supplier-payments/:id" element={<SupplierPayments />} />
+        <Route path="purchase/reorder" element={<ReorderSuggestions />} />
+
+        {/* ------------------------------- Store ----------------------------- */}
+        <Route path="inventory/items" element={resource("items")} />
+        <Route path="inventory/material-groups" element={resource("materialGroups")} />
+        <Route path="inventory/balances" element={<StockOnHand />} />
+        <Route path="inventory/movements/new" element={<StockMovementForm />} />
+        <Route path="inventory/ledger" element={<StockLedger />} />
+        <Route
+          path="inventory/movements"
+          element={resource("movements")}
+        />
+        {/* Low stock is a filter of Stock on hand now — one definition of "low" everywhere. */}
+        <Route path="inventory/low-stock" element={<Navigate to="/inventory/balances?filter=low" replace />} />
+        {/* The store's front door onto work-order material. The screen it
+            leads to lives under workflow/ and is unchanged — what was
+            missing was a way for a storekeeper to find it. */}
+        <Route path="inventory/issues" element={<StoreMaterialQueue />} />
+        {/* The store raises purchase requisitions (for a work order or by hand).
+            The old store-requisition list now leads there; existing records still open. */}
+        <Route path="inventory/purchase-requisitions" element={<RequisitionList />} />
+        <Route path="inventory/purchase-requisitions/:id" element={<RequisitionDetail />} />
+        <Route path="inventory/requisitions" element={<Navigate to="/inventory/purchase-requisitions" replace />} />
+        <Route path="inventory/requisitions/:id" element={<StoreRequisitionDetail />} />
+        <Route path="inventory/shortages" element={<Shortages />} />
+        <Route
+          path="inventory/finished-goods"
+          element={<FinishedGoodsRelease />}
+        />
+        <Route path="masters/products" element={<ProductMaster />} />
+        <Route path="costing/requests" element={<CostingRequests />} />
+        <Route path="costing/work-orders" element={<WoCosting />} />
+        <Route path="costing/work-orders/:id" element={<WoCostingDetail />} />
+        <Route path="purchase/wo-costing" element={<WoCosting />} />
+        <Route path="purchase/wo-costing/:id" element={<WoCostingDetail />} />
+        <Route path="costing/requests/:id" element={<CostingRequestDetail />} />
+        {/* Round 67: an order inquiry's lines on the costing desk, and its summary. */}
+        <Route path="costing/inquiries" element={<InquiryCostingList />} />
+        <Route path="costing/inquiries/:id" element={<InquiryCosting />} />
+        {/* Sales raises, follows and receives costing requests on its own screens (the desk works them above). */}
+        <Route path="sales/costing-requests" element={<CostingRequests side="sales" />} />
+        <Route path="sales/costing-requests/:id" element={<CostingRequestDetail side="sales" />} />
+        <Route path="accounts/profitability" element={<Profitability />} />
+        <Route path="masters/products/:id" element={<ProductDetail />} />
+        <Route path="production/flow" element={<Navigate to="/production/work-orders?view=board" replace />} />
+        <Route path="production/boms/:id/cost" element={<CostSheet />} />
+        <Route
+          path="production/boms/:id/revisions"
+          element={<BomRevisions />}
+        />
+        <Route
+          path="inventory/stock-import"
+          element={<StockImportExport />}
+        />
+
+        {/* ----------------------------- Production -------------------------- */}
+        {/* Order packages: BOM & Design package + WO package of one order line, one reference. */}
+        <Route path="engineering/packages" element={<OrderPackageList />} />
+        <Route path="engineering/packages/:id" element={<OrderPackageDetail />} />
+        <Route path="production/boms/products" element={<BomCoverage />} />
+        <Route path="production/where-used" element={<WhereUsedPage />} />
+        <Route path="production/boms/new" element={<BomEditor />} />
+        <Route path="production/boms/:id/edit" element={<BomEditor />} />
+        <Route path="production/boms" element={resource("boms")} />
+        <Route path="production/boms/:id" element={<BomDetail />} />
+        {/* One screen, three views. The old two addresses still work and land on their view,
+            so saved links and anything already bookmarked keep going somewhere sensible. */}
+        <Route path="production/work-orders" element={<ProductionWorkOrders />} />
+        <Route path="production/handovers" element={<Navigate to="/production/work-orders?view=incoming" replace />} />
+        <Route
+          path="production/work-orders/:id"
+          element={<WorkOrderDetail />}
+        />
+        <Route path="production/work-orders/:id/costing" element={<WoCostingView />} />
+        <Route
+          path="production/entries"
+          element={resource("productionEntries")}
+        />
+        <Route path="production/mrp" element={<MrpPlanner />} />
+
+        {/* ------------------------------- Design ---------------------------- */}
+        <Route path="sales/terms-templates" element={<QuotationTerms />} />
+        <Route path="sales/inquiries" element={<InquiryList />} />
+        <Route path="sales/inquiries/new" element={<InquiryDetail side="sales" create />} />
+        <Route path="sales/inquiries/:id" element={<InquiryDetail side="sales" />} />
+        <Route path="sales/documents" element={<DocumentInbox side="SALES" />} />
+        <Route path="design" element={<DesignDesk />} />
+        <Route path="design/home" element={<DesignHome />} />
+        <Route path="design/documents" element={<DocumentInbox side="DESIGN" />} />
+        <Route path="design/orders/:id" element={<DesignJob />} />
+        <Route path="design/inquiries" element={<DesignInquiries />} />
+        <Route path="design/inquiries/:id" element={<InquiryDetail side="design" />} />
+        <Route path="design/my-work" element={<DesignWorkbench view="me" />} />
+        <Route path="design/head" element={<DesignWorkbench view="head" />} />
+        <Route path="design/packages" element={<DesignPackages />} />
+        <Route
+          path="design/packages/:id"
+          element={<DesignPackageDetail />}
+        />
+
+        {/* ------------------- Quality, maintenance, dispatch ----------------- */}
+        <Route
+          path="quality/inspections"
+          element={resource("inspections")}
+        />
+        {/* Registered before :id — "queue" is otherwise read as an inspection id. */}
+        <Route path="quality/queue" element={<QualityQueue />} />
+        <Route path="quality/rework" element={<ReworkDesk />} />
+        <Route
+          path="quality/inspections/:id"
+          element={<InspectionDetail />}
+        />
+        <Route path="quality/ncrs" element={resource("ncrs")} />
+        <Route
+          path="maintenance/machines"
+          element={resource("machines")}
+        />
+        <Route path="maintenance/tickets" element={resource("tickets")} />
+        <Route
+          path="dispatch/shipments"
+          element={resource("shipments")}
+        />
+        <Route path="dispatch/desk" element={<DispatchDesk />} />
+        <Route path="dispatch/desk/shipments/:id" element={<ShipmentDetail />} />
+
+        {/* ------------------------------ Finance ---------------------------- */}
+        <Route path="accounts/journals" element={<Journals />} />
+        <Route path="accounts/party-ledger" element={<PartyLedger />} />
+        <Route path="accounts/chart" element={resource("chart")} />
+        <Route path="accounts/expenses" element={resource("expenses")} />
+        <Route path="accounts/wo-billing" element={<Navigate to="/accounts/sales-invoices" replace />} />
+        <Route path="accounts/sales-invoices" element={<SalesInvoices />} />
+        <Route path="accounts/receivables" element={<Receivables />} />
+        {/* Round 71: the same invoices and follow-up log, arranged for the salesperson who chases them. */}
+        <Route path="sales/payment-follow-ups" element={<PaymentFollowUps />} />
+        <Route path="admin/o2c-policy" element={<O2cPolicy />} />
+        <Route path="accounts/receipts" element={<ReceiptsRegister />} />
+        <Route path="accounts/po-amendments" element={<PoAmendments />} />
+        <Route path="accounts/reports" element={<FinancialReports />} />
+        <Route
+          path="accounts/receivable-aging"
+          element={<FinancialReports />}
+        />
+        <Route
+          path="accounts/payable-aging"
+          element={<FinancialReports />}
+        />
+
+        <Route path="reports" element={<Reports />} />
+
+        {/* --------------------------- Administration ------------------------ */}
+        <Route path="admin/users" element={resource("users")} />
+        <Route path="admin/roles" element={resource("roles")} />
+        <Route path="admin/access" element={<AccessControl />} />
+        <Route
+          path="admin/approval-policies"
+          element={resource("approvalPolicies")}
+        />
+        <Route path="admin/approval-config" element={<ApprovalConfig />} />
+        <Route path="admin/masters" element={<PlantSetup />} />
+        <Route path="admin/audit" element={resource("auditLog")} />
+        {/* Company defaults retired: plant documents hold each plant's letterhead,
+            GSTIN, bank and signatory; company documents hold the certificates. */}
+        <Route path="admin/company-settings" element={<Navigate to="/admin/company-documents" replace />} />
+        <Route path="admin/company-documents" element={<CompanyDocuments />} />
+        <Route path="admin/mail" element={<MailCentre />} />
+        <Route
+          path="admin/terms-templates"
+          element={<TermsTemplates />}
+        />
+        <Route
+          path="admin/plant-documents"
+          element={<PlantDocuments />}
+        />
+
+        <Route path="*" element={<NotFound />} />
+      </Route>
+    </>
+  );
+}
+
+/* ------------------------------------------------------------------------------------------
+   Fetching a screen's code before it is opened (round 103)
+   ------------------------------------------------------------------------------------------ */
+
+let ROUTE_OBJECTS = null;
+/** Starts loading the code of the screen(s) an address leads to. Cheap to repeat. */
+function preloadPath(pathname) {
+  if (!ROUTE_OBJECTS) ROUTE_OBJECTS = createRoutesFromChildren(routes());
+  for (const m of matchRoutes(ROUTE_OBJECTS, pathname) || []) preloadElement(m.route.element, 0);
+}
+/* A route's element can wrap the lazy screen (<Protected><GateShell/></Protected>). */
+function preloadElement(el, depth) {
+  if (!el || depth > 6) return;
+  if (Array.isArray(el)) { for (const c of el) preloadElement(c, depth + 1); return; }
+  if (typeof el !== "object") return;
+  const load = el.type?.preload;
+  if (typeof load === "function") load().catch(() => {});
+  preloadElement(el.props?.children, depth + 1);
+}
+
+/* The address a link or a module button leads to. */
+function targetOf(node) {
+  const el = node?.closest?.("a[href], [data-prefetch]");
+  if (!el) return null;
+  if (el.dataset?.prefetch) return el.dataset.prefetch;
+  if (el.target === "_blank" || el.origin !== window.location.origin) return null;
+  return el.pathname;
+}
+
+function usePrefetchOnIntent() {
   const { user } = useAuth();
   useEffect(() => {
-    if (!user || navigator.connection?.saveData) return undefined;
-    let i = 0;
-    let stop = false;
-    const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 300));
-    const next = () => {
-      if (stop || i >= screenLoaders.length) return;
-      screenLoaders[i++]().catch(() => {}).finally(() => idle(next));
+    if (!user) return undefined;
+    const seen = new Set();
+    const warm = (path) => {
+      if (!path || seen.has(path)) return;
+      seen.add(path);
+      try { preloadPath(path); } catch { /* an address no screen answers: nothing to fetch */ }
     };
-    const t = setTimeout(() => idle(next), 2500);
-    return () => { stop = true; clearTimeout(t); };
+
+    /* 1. Intent: the pointer reaches a link, a finger touches one, the keyboard focuses one.
+          That is 100–300 ms before the click — about what a screen's chunk takes to arrive. */
+    const onIntent = (e) => warm(targetOf(e.target));
+    document.addEventListener("pointerover", onIntent, { passive: true });
+    document.addEventListener("touchstart", onIntent, { passive: true });
+    document.addEventListener("focusin", onIntent);
+
+    /* 2. The person's own menu, once they start working (or after 20 s): only the screens their
+          navigation offers, one at a time while the browser is idle — not every department's. */
+    let stop = false;
+    let started = false;
+    const idle = window.requestIdleCallback || ((cb) => setTimeout(cb, 300));
+    const warmMenu = () => {
+      if (started || stop || navigator.connection?.saveData) return;
+      started = true;
+      const paths = [...new Set([...document.querySelectorAll("nav a[href], aside a[href], [data-prefetch]")]
+        .map(targetOf).filter(Boolean))].slice(0, 40);
+      let i = 0;
+      const next = () => {
+        if (stop || i >= paths.length) return;
+        warm(paths[i++]);
+        idle(next, { timeout: 2000 });
+      };
+      idle(next, { timeout: 2000 });
+    };
+    const onFirstUse = () => setTimeout(warmMenu, 1500);
+    window.addEventListener("pointerdown", onFirstUse, { once: true, passive: true });
+    window.addEventListener("keydown", onFirstUse, { once: true });
+    const t = setTimeout(warmMenu, 20000);
+
+    return () => {
+      stop = true;
+      clearTimeout(t);
+      document.removeEventListener("pointerover", onIntent);
+      document.removeEventListener("touchstart", onIntent);
+      document.removeEventListener("focusin", onIntent);
+      window.removeEventListener("pointerdown", onFirstUse);
+      window.removeEventListener("keydown", onFirstUse);
+    };
   }, [user]);
+}
+
+function PrefetchScreens() {
+  usePrefetchOnIntent();
   return null;
 }
 
@@ -841,7 +953,7 @@ export default function App() {
       <MotionRoot>
         <ToastProvider>
           <AuthProvider>
-            <PreloadScreens />
+            <PrefetchScreens />
             <AppRoutes />
           </AuthProvider>
         </ToastProvider>

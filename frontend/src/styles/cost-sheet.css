@@ -137,3 +137,10 @@
 /* Multi-line descriptions (round 100): a textarea that looks like the other cells. */
 .cs-ta { resize: vertical; min-height: 30px; line-height: 1.35; padding-top: 5px; padding-bottom: 5px; font: inherit; }
 .cs-table td .cs-ta { width: 100%; }
+
+/* How an imported sheet was read (round 104): heading row, the column taken for each field. */
+.cs-read { display: grid; gap: 6px; padding: 10px 14px; border: 1px solid var(--line, #e2e8f0); border-radius: 12px; background: var(--surface-2, #f8fafc); font-size: 12.5px; }
+.cs-read__title { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text-1, #0f172a); }
+.cs-read__cols { display: flex; flex-wrap: wrap; gap: 6px; }
+.cs-read__col { padding: 2px 8px; border: 1px solid var(--line, #e2e8f0); border-radius: 999px; background: var(--surface, #fff); color: var(--text-2, #475569); white-space: nowrap; }
+.cs-read__col b { color: var(--text-1, #0f172a); font-weight: 600; margin-right: 2px; }
