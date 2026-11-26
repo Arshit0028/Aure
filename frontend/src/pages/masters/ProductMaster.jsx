@@ -684,7 +684,7 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
       const res = await api.post(`/product-catalog/import${apply ? "?apply=1" : ""}`, form, { headers: { "Content-Type": "multipart/form-data" } });
       const out = res.data?.data ?? res.data;
       if (apply) {
-        toast.success(`${out.created} products created${out.updated ? `, ${out.updated} updated` : ""}${out.skippedInItemMaster ? `, ${out.skippedInItemMaster} left in the Item Master` : ""}${out.failed?.length ? `, ${out.failed.length} failed` : ""}`);
+        toast.success(`${out.created} products created${out.updated ? `, ${out.updated} updated` : ""}${out.skippedInItemMaster ? `, ${out.skippedInItemMaster} left in the Item Master` : ""}${out.leftOnQuotation ? `, ${out.leftOnQuotation} on a quotation left as they are` : ""}${out.failed?.length ? `, ${out.failed.length} failed` : ""}`);
         if (out.failed?.length) setPreview(out); else onDone();
       } else setPreview(out);
     } catch (err) {

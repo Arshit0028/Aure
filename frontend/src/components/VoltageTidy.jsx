@@ -13,7 +13,8 @@ import "../styles/voltage-tidy.css";
  * separate products only because of it. This banner says so to the people who keep the master; the
  * dialog shows exactly what would change (each rename; which product is kept and which are retired
  * as the same product) and applies that, nothing else. Codes never change and nothing is deleted:
- * documents that name a retired product keep naming it.
+ * documents that name a retired product keep naming it. A product on a quotation (or its proforma,
+ * order inquiry or sales order) is left exactly as it is and stays linked (round 106).
  *
  *   <VoltageTidy onDone={refresh} />
  */
@@ -34,7 +35,7 @@ export default function VoltageTidy({ onDone }) {
     try {
       const r = await api.post("/product-catalog/voltage-tidy", { planId: plan.planId });
       const d = r.data?.data ?? r.data;
-      toast.success(`Voltage ratio taken off the Product Master: ${d.renamed} renamed, ${d.retired} retired as the same product as another.`);
+      toast.success(`Voltage ratio taken off the Product Master: ${d.renamed} renamed, ${d.retired} retired as the same product as another${d.leftAsIs ? `, ${d.leftAsIs} on a quotation left as they are` : ""}.`);
       setOpen(false);
       setPlan(null);
       onDone?.();
@@ -63,7 +64,7 @@ export default function VoltageTidy({ onDone }) {
               <div>
                 <span className="vt__eyebrow">Product Master · voltage ratio</span>
                 <h2>Take the voltage ratio off the products</h2>
-                <p>Nothing changes until you apply it. Codes stay the same and nothing is deleted.</p>
+                <p>Nothing changes until you apply it. Codes stay the same and nothing is deleted. Products on a quotation are not touched, and no quotation is changed.</p>
               </div>
               <button type="button" className="li__icon" onClick={() => setOpen(false)} aria-label="Close"><X size={18} /></button>
             </header>
@@ -71,7 +72,7 @@ export default function VoltageTidy({ onDone }) {
               {merging.length > 0 && (
                 <section>
                   <h3>The same product once the voltage is gone — one kept, the others retired</h3>
-                  <p className="vt__note">A retired product is Discontinued: no longer offered on a new quotation. The quotations, orders, work orders and BOMs that use it keep it, with the voltage it was sold at.</p>
+                  <p className="vt__note">A retired product is Discontinued: no longer offered on a new quotation. Only products on no quotation are retired; work orders and BOMs that use one keep it.</p>
                   <table className="vt__table">
                     <thead><tr><th>Product</th><th>Kept</th><th>Retired</th></tr></thead>
                     <tbody>
@@ -81,7 +82,7 @@ export default function VoltageTidy({ onDone }) {
                           <td className="mono">{m.keep.sku}{m.keep.voltage && <div className="vt__muted">was {m.keep.voltage}</div>}</td>
                           <td>
                             {m.retire.filter((r) => !r.alreadyRetired).map((r) => (
-                              <div key={r.sku}><span className="mono">{r.sku}</span>{r.voltage && <span className="vt__muted"> · {r.voltage}</span>}{(r.orderLines > 0 || r.approvedBoms > 0) && <span className="vt__muted"> · on {r.orderLines} order line(s), {r.approvedBoms} approved BOM(s) — kept on those</span>}</div>
+                              <div key={r.sku}><span className="mono">{r.sku}</span>{r.voltage && <span className="vt__muted"> · {r.voltage}</span>}{r.approvedBoms > 0 && <span className="vt__muted"> · on {r.approvedBoms} approved BOM(s) — kept on those</span>}</div>
                             ))}
                           </td>
                         </tr>
@@ -108,9 +109,27 @@ export default function VoltageTidy({ onDone }) {
                   </table>
                 </section>
               )}
+              {plan.leftAsIs?.length > 0 && (
+                <section>
+                  <h3>Left exactly as they are — on a quotation ({plan.leftAsIs.length})</h3>
+                  <p className="vt__note">Not renamed, not retired, nothing changed: they stay linked to their quotations as they are.</p>
+                  <table className="vt__table">
+                    <thead><tr><th>Code</th><th>Name</th><th>On</th></tr></thead>
+                    <tbody>
+                      {plan.leftAsIs.map((r) => (
+                        <tr key={r.sku}>
+                          <td className="mono">{r.sku}</td>
+                          <td>{r.name}</td>
+                          <td className="vt__muted">{Object.entries(r.usedOn).map(([k, v]) => `${k} ${v.slice(0, 3).join(", ")}${v.length > 3 ? ` +${v.length - 3}` : ""}`).join(" · ")}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </section>
+              )}
             </div>
             <footer className="vt__foot">
-              <span>{plan.renames.length} renamed · {plan.retireCount} retired · {plan.scanned} products checked</span>
+              <span>{plan.renames.length} renamed · {plan.retireCount} retired · {plan.leftAsIs?.length || 0} on a quotation left as they are · {plan.scanned} products checked</span>
               <button type="button" className="btn btn--ghost" onClick={() => setOpen(false)}>Not now</button>
               <button type="button" className="btn btn--primary" disabled={busy} onClick={apply}>{busy ? "Applying…" : "Apply"}</button>
             </footer>

@@ -8687,3 +8687,188 @@ Deploy** the backend on Render. Nothing to migrate. If you still have the workbo
 error, upload it once more after the deploy; if anything in it is read differently from what you
 expect, the dialog now shows which column was taken for what — send me that line and I will add the
 heading.
+
+
+## §105 — Voltage ratio written on the quotation line, not kept on the product; why the costing sheet still failed
+
+You asked for two things: take the voltage ratio off the products (including their headings) so the
+salesperson writes it on the quotation, any value; and the costing sheet still refused with *No panel
+costing sheet was found (a sheet with "Item Description", "LP" and "Amount" in row 1)*.
+
+### 1. Why the costing sheet still failed on the live site
+
+That exact sentence is the **old** reader's (line 268 of the old file). Round 104 replaced it, and the
+new one never says "in row 1". Your `main` has the round 104 files, but the two that matter were put in
+the wrong folder — twice:
+
+| File | Commit "COSTING" put it at | Commit "COST-sheet" put it at | The server loads it from |
+|---|---|---|---|
+| `importWorkbook.js` (new reader) | `backend/src/services/importWorkbook.js` | `backend/src/modules/costSheet/importWorkbook.js` | **`backend/src/services/costSheet/importWorkbook.js`** — on `main` still the old 307-line file |
+| `sheetLayout.js` (new, header finder) | `backend/src/services/sheetLayout.js` | `backend/src/modules/costSheet/sheetLayout.js` | **`backend/src/services/costSheet/sheetLayout.js`** — not on `main` |
+
+The quotation upload (`modules/sales/v2/quotations.routes.js`) and the costing page
+(`modules/costing/routes.js`) both import `services/costSheet/importWorkbook.js`; nothing imports the
+copies, so the server kept running the old reader. Everything else from rounds 103–104 is on `main`
+exactly as on the branch.
+
+The branch now has both your commits merged in and the four stray copies removed, so merged into `main`
+the right files are in the right place. If you apply files by hand instead, the ZIP keeps the full
+path: `backend/src/services/costSheet/importWorkbook.js` replaces the old file of that name, and
+`backend/src/services/costSheet/sheetLayout.js` goes next to it (same folder as `engine.js`). Then
+delete the four copies listed in `DELETE-THESE-FILES.txt`, and **Manual Deploy** the backend on Render.
+A quick check after deploy: upload the costing sheet again — if it still says *"…in row 1"*, the old
+file is still the one in `services/costSheet/`.
+
+### 2. Voltage ratio: on the quotation line, any value
+
+**On the quotation.** Every line has a **Voltage ratio** field — free text, nothing required or
+checked, with suggestions (11/0.433 kV, 11/0.415 kV, 33/11 kV, 11/3.3 kV, 11/6.6 kV, 11kV/√3 / 110V/√3 …)
+that you can ignore and write anything ("Customer to confirm: 22/0.433 kV"). The same product can sit
+on two lines at two voltages. The ratio is shown on the line, on the quotation and sales order pages,
+printed on the PDF (in the line's description on the commercial offer and as "Voltage ratio" in the
+technical specification, after the rating), copied to the sales order with the line, and shown on the
+work order raised from that line.
+
+**On the product, nothing.**
+
+| Where | Before | Now |
+|---|---|---|
+| Quotation product picker | Group → Product → Rating → **Voltage ratio** → Winding → Construction | Group → Product → Rating → Winding → Construction |
+| Product Master filters and column heading | Rating · **Voltage** · Winding · Construction | Rating · Winding · Construction |
+| Product names / page heading | "1000 kVA Distribution Transformer, **11/0.433 kV**, Copper wound, Oil type" | "1000 kVA Distribution Transformer, Copper wound, Oil type" |
+| A quotation line picking a product | copied the product's voltage ratio | does not; the line's own is typed |
+| Product import | a "Voltage ratio" column became a specification line | the column is not imported, and the preview says so |
+| "Add filter fields" on the product form | rating, voltage, winding, construction | rating, winding, construction |
+| NEMR product list (bundled) | one product per voltage: 147 | one per rating / winding / construction: 79 |
+
+### 3. The products already on the Product Master — "Review and remove"
+
+Products added before still carry the ratio. Two ways to take it off, doing exactly the same thing: the
+**seed file** (§106 below) or, on the Product Master, a banner for those who keep it (inventory or
+admin edit rights): *Voltage ratio is now written on each quotation line. N products still carry one …
+Review and remove.* Either way it lists, before anything changes:
+
+- **Left exactly as they are — on a quotation**: every product on any quotation (any revision, any
+  status), or on a proforma, order inquiry or sales order. Not renamed, not retired, nothing changed;
+  they stay linked. Listed with the document numbers.
+- **Renamed** (products on no quotation): name and specification with the ratio taken out, and the
+  "Voltage ratio" line removed — "3.15 MVA Power Transformer, 33/11 kV" → "3.15 MVA Power Transformer";
+  "11 kV Current Transformer 50/1-1 A, 10 VA Cl 0.1 + 10 VA 5P10" → "11 kV Current Transformer, 10 VA
+  Cl 0.1 + 10 VA 5P10". System voltages are not ratios and stay: "11kV MV Panel", "33kV Kiosk",
+  "800V Solar DB Panels".
+- **The same product once the voltage is gone** (products on no quotation): e.g. the 1000 kVA copper oil
+  transformer at 11, 22 and 33 kV (and the 11/0.415 kV one from my first transformer file); the four
+  11 kV CTs (50/5, 50/1, 100/5, 100/1). One is kept — Active, then the one with an approved BOM, then the
+  oldest (the 11 kV row of the NEMR list) — and the others are **retired**: Discontinued, not offered on
+  a new quotation. Nothing is deleted.
+- **Codes never change** — a code is how every document, BOM and import finds its product.
+
+Apply does exactly what was reviewed; if anyone changed a product, or put one on a quotation, in
+between, it refuses and asks for a fresh review. The change is in the audit log.
+
+On a master made the old way (the NEMR list with its 11/22/33 kV copies, your instrument transformers,
+the first transformer file — 155 products, 129 with a voltage line) and no quotations, the review
+proposed **57 renamed, 72 retired (35 products that were several)**. With quotations on the 22 kV and
+33 kV 1000 kVA transformers and on a CT, and an order on the 3.15 MVA, those four products were left
+exactly as they were and the rest was tidied (56 renamed, 69 retired). Nothing was deleted.
+
+### 4. Vikas's transformers
+
+The earlier file had the voltage in its names and a 1000 kVA 11/415 V product. Replaced by
+**Transformer-products-2MVA-4MVA.xlsx**: **PT-2000-CU** "2 MVA Power Transformer" and **PT-4000-CU**
+"4 MVA Power Transformer" (copper-wound, oil-immersed, HSN 8504 22 00, 18 %, Active). 11/3.3 kV and
+11/6.6 kV are written on the quotation line. The 1000 kVA 11/415 V is the 1000 kVA copper oil
+distribution transformer already on the master, quoted with voltage ratio 11/0.415 kV — no new product.
+If the earlier file was already imported, do not import this one: "Review and remove" takes the voltage
+off those three and retires the 1000 kVA one as the same product.
+
+## §106 — Seed file for the product name changes; quotations are never touched
+
+You asked for a seed file for the product name changes that does not change your existing quotations:
+a product linked to a quotation is not touched and stays linked.
+
+**The file:** `backend/src/seed/removeVoltageFromProducts.js` (npm script `products:remove-voltage`).
+Run it in the Render **Shell** of the backend (it uses the server's own database connection):
+
+```
+npm run products:remove-voltage                 # preview — lists everything, writes nothing
+npm run products:remove-voltage -- --apply      # do it
+```
+
+**What it never touches**
+
+- **Any product on a quotation** — any quotation line, any revision, any status — and, because they are
+  the same quotation lines carried forward, any product on a **proforma, order inquiry or sales order**.
+  Such a product is not renamed, not retired, not changed in any field, and stays linked. The preview
+  lists each one with its document numbers.
+- **Any quotation, proforma, order inquiry or sales order** — the script writes to none of them. (A
+  quotation line has always kept its own copy of the product's code, name and specification, so even a
+  renamed product never changed an existing quotation; now a quoted product is not renamed at all.)
+- Product codes, prices, stock, BOMs; nothing is deleted.
+
+The check that finds "on a quotation" reads the documents directly — no plant, division or salesperson
+filter can hide a quotation from it, whoever runs it.
+
+**What it changes** — only products on no quotation: the voltage ratio out of the name and the
+specification, the "Voltage ratio" line removed, and products that were then the same retired into one
+(§3 above).
+
+**It proves it.** After `--apply` it compares every quotation, proforma, order inquiry and sales order,
+and every product on them, with how they were before the run:
+
+```
+✔ 56 renamed, 69 retired, 4 on a quotation left as they are.
+
+Checked after the run:
+  ✔ quotations       2 — unchanged
+  ✔ proformas        0 — unchanged
+  ✔ order inquiries  0 — unchanged
+  ✔ sales orders     1 — unchanged
+  ✔ products on them 4 — unchanged, still linked
+
+Your quotations were not touched.
+```
+
+Run it again and it says *Nothing to do*. Products put on a quotation later are protected the same way.
+
+A product left as it is stays Active, so the quotation picker still offers it next to the tidied one
+(e.g. "1000 kVA Distribution Transformer, 33/0.433 kV, Copper wound, Oil type" beside "1000 kVA
+Distribution Transformer, Copper wound, Oil type"). Its quotations can still be revised and turned into
+orders. If you no longer want it offered on new quotations, set it to Discontinued yourself on the
+Product Master; its quotations stay linked to it either way.
+
+The same rule now holds everywhere a product could be changed in bulk:
+
+| Path | Before | Now |
+|---|---|---|
+| Seed file (new) | — | products on a quotation listed and left as they are |
+| Product Master → **Review and remove** | renamed / retired products on quotations (the quotation kept its own copy and its link) | leaves them as they are, and lists them under *Left exactly as they are — on a quotation* |
+| NEMR product list import (screen, and `importProductCatalog.js --update`) | could refresh an existing product's group/spec, or set its status | an existing product on a quotation is skipped and counted |
+
+### Tested
+
+All on a scratch copy (seeded fresh; old-style product master rebuilt from the round 104 code: 155
+products, 129 with a voltage line). Never on your data.
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend, incl. 4 new for the voltage ratio) | 460 pass, 0 fail |
+| Frontend production build | ok |
+| **Seed file + "linked to a quotation" rule** (new, API + script): quotations and an order on 4 voltage products → preview lists them under *Left exactly as they are* with their numbers and writes nothing; a product put on a quotation after the review makes the reviewed plan refused; `--apply` renames 56 / retires 69 and reports every quotation, order, proforma, inquiry and the 4 products unchanged; checked independently byte-for-byte; the quotation still links the same products and still goes to a sales order; second run *Nothing to do*; NEMR list import `--update` leaves a quoted product unchanged | 29 / 29 |
+| NEMR product list import from the screen with quotations present: runs, quoted products and quotations unchanged | 3 / 3 |
+| Voltage ratio, API: product picker without a voltage step; review and apply; stale review refused; product on an order left as it is; quotation lines with typed ratios (same product at two ratios, free text); 80-character limit; PDF; quotation → sales order → work orders carry each line's ratio; import preview says the column is not imported | 38 / 38 |
+| Voltage ratio, browser: banner → review (quoted CT under *Left exactly as they are*) → apply → banner gone; heading "Rating · winding · construction"; product page without ratio; salesperson types the ratio on the line (suggestions; two lines, two ratios); saved quotation shows each; no console errors | 21 / 21 |
+| Full regression of every earlier round on a fresh database (two passes; run on the round 105 code — round 106 changes only the voltage tidy, the seed file and the NEMR list import, each tested above) | every suite passes, with the same order-dependent exceptions as in earlier rounds: r71 and browser71 stop in pass A, pass in pass B (57/57, 18 ok); exchange67 33/33 in A, stops in B; books71 40/40 in A, 39/40 in B; r72c stops in A and is 61/62 in B (the one check that depends on data from the suites before it) |
+
+Costing workbook reader (round 104 tests, on this branch): 31 / 31 API, 16 / 16 browser.
+
+### Deploy
+
+1. Merge the branch into `main` (it also puts the costing reader in the right folder), or copy the ZIP's
+   files at their full paths and delete the files in `DELETE-THESE-FILES.txt`.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Once, in the Render **Shell** of the backend: `npm run products:remove-voltage` — read the preview
+   (the products on your quotations are listed under *Left exactly as they are*), then
+   `npm run products:remove-voltage -- --apply`. Or use **Review and remove** on the Product Master —
+   the same thing.
+4. Check the costing upload: it should no longer say *"…in row 1"*.

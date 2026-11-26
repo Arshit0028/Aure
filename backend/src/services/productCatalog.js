@@ -419,11 +419,16 @@ export async function importCatalog({ data, apply = false, status = 'ACTIVE', up
     created: 0, updated: 0, failed: [],
   };
   if (!apply) return summary;
+  /* An existing product on a quotation (or its proforma, order inquiry or sales order) is left
+     exactly as it is: the import neither refreshes it nor changes its status (round 106). */
+  const onQuotation = await (await import('./productVoltageTidy.js')).productsOnQuotations();
+  summary.leftOnQuotation = 0;
 
   for (const p of catalog) {
     try {
       const had = existing.get(p.sku);
       if (had && !had.isProduct && !move) { summary.skippedInItemMaster += 1; continue; }
+      if (had && onQuotation.has(String(had._id))) { summary.leftOnQuotation += 1; continue; }
       if (had) {
         const $set = {};
         if (!had.isProduct) $set.isProduct = true; // earlier imports missed the Product Master flag
