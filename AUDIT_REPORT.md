@@ -8595,3 +8595,95 @@ Frontend only — **no backend change in this round**. Your `main` already has r
 applying the ZIP: 21 files, nothing to delete) brings in this round only; Vercel deploys it. If Render
 has not been redeployed since "NEW DEPLOYMENT", run its **Manual Deploy** once — the per-device
 sessions and the new endpoints of rounds 101–102 live on the server.
+
+## §104 — A costing workbook is read by what its headings say, not where they are
+
+You wrote that loading a costing sheet into a quotation showed a header-matching error, and asked
+for the Excel to be read as it is and imported correctly. Done — for the quotation's **Load from
+costing workbook** and for the costing desk's import, which use the same reader.
+
+### Why it refused
+
+The reader knew exactly one arrangement of the sheet: row 1 had to say **"Item Description" in C,
+"LP" in J and "Amount" in L**, every other field had to sit in its own fixed column, and the total
+had to be "Total" in K over `=SUM(L…)`. Anything else and the whole workbook was refused with
+*No panel costing sheet was found (a sheet with "Item Description", "LP" and "Amount" in row 1)*.
+
+I edited your LEH HOTEL workbook the way people edit these sheets (in LibreOffice, so every formula
+is re-pointed exactly as Excel would) and imported each copy:
+
+| Copy of the workbook | Before | Now |
+|---|---|---|
+| Your original | read | read — **identical in every field** to before |
+| Headings renamed: Description, List Price, Disc %, Amount (Rs), Unit, Sr. No.; "Grand Total" | **refused** | read — same prices |
+| Three title rows above the table | **refused** | read — same prices |
+| A "Remarks" column inserted after Make (everything to its right moves one column) | **refused** | read — same prices |
+| All three together | **refused** | read — same prices |
+| A plain sheet: title rows · S.No · Description · Make · Qty · Unit · Rate · Disc % · Amount · Grand Total | **refused** | read — ₹3,75,021, every line agrees |
+| The same with typed amounts and no total row | **refused** | read — every line counted, said so |
+| The same with discounts written "30%" | **refused** | read — 30 % |
+| The PI sheet on its own (HSN / GST columns) | **refused** | read at its taxable values, with a warning |
+
+"Same prices": MAIN LT PANEL ₹33,33,000 and ATS PANEL ₹4,59,600, grand total ₹37,92,600, the same
+seven corrections listed — exactly as for the original.
+
+### How it reads a sheet now
+
+1. **Finds the heading row** anywhere in the first 40 rows, and recognises each column by what its
+   heading means:
+   - Description — *Item Description, Description, Particulars, Material Description, Specification…*
+   - List price — *LP, L.P., List Price, Rate, Unit Rate, Rate Each, Unit Price, Price, MRP…*
+   - Discount — *Dis%, Disc %, Discount, Less %* — written as 0.3, 30 or "30%"
+   - Amount — *Amount, Amount (Rs), Net Amount, Value, Total Amount…*
+   - also Qty / Quantity / Nos, Unit / UOM, Make / Brand, Cat. No. / Catalogue No. / Part No. /
+     Model, Total Qty, S. No. / Sr. No., Item.
+2. **Finds the enclosure and busbar block** (the H · W · B · R · O · F letters, the section columns
+   after them, the P R B T L busbar letters) by those markers, wherever an inserted column has moved
+   it.
+3. **Lays the sheet out again** in the reference arrangement, re-pointing every formula the way Excel
+   does, so the costing formulas and checks of rounds 67 and 100 run unchanged. **Every message
+   still names the cell in your own sheet** — e.g. "row 154: its quantity was taken from row 155
+   (J154 = SUM(D155:D155))" in the copy with an inserted column and title rows.
+4. **The total**: "Total", "Grand Total", "Sub Total", "Total Amount" in any column; a `=SUM()` over
+   the Amount column says which rows it counts. No total row? Every priced line counts, and the
+   import says so. A "Sub Total" row is never read as an item.
+5. **A sheet with amounts but no rate column**: each line is priced at its amount ÷ its quantity.
+   Amounts typed as text ("₹ 1,20,000", "Rs. 300") are read as numbers.
+6. **Which sheet is what**: the Summary is recognised because it points at the panel sheets' totals
+   (its labour days, ₹/day and margin are still read from it, by its own headings); a sheet with
+   HSN / GST columns is a price list or invoice and is not read as a costing sheet — unless it is
+   all the workbook has, and then it is read at its taxable values with a warning to check the
+   margin.
+
+### What you see
+
+The dialog now says how the sheet was read — **"Read “MAIN LT PANEL” — headings on row 4"**, then
+each field with the column it came from and that column's heading (*Amount M “Amount (Rs)”*,
+*Discount L “Disc %”*…), the number of lines, groups, sections and busbars, and **why each other sheet
+was not read** ("Summary — it adds up the panel sheets"; "PI — a price list or invoice"). The same
+block is on the costing desk's import.
+
+When a workbook really has no costing table, the message says what each sheet has instead of a
+fixed rule — e.g. *“List”: row 1 has Qty (B1) but no description column; “Notes”: no row in the
+first 40 has a description column and a price or amount column.*
+
+### Tested
+
+| | Result |
+|---|---|
+| Your workbook, old reader vs new | **identical** — every panel's sheet, prices, workbook figures, corrections and notes, field by field |
+| Edited copies (LibreOffice: renamed headings, title rows, inserted column, all three) | same sheet and same prices as the original; the only differences are list prices in the 15th significant digit, which is how LibreOffice stores cached values when it re-saves |
+| Unit tests (`workbookLayout.test.js`, new) | **7/7** — a rearranged sheet gives the same cost sheet with messages in its own cells; a plain sheet with "Rate", "30" and "30%"; amounts only, typed as text, no total row; a price sheet beside a costing sheet and alone; the Summary told apart by what it points at; a refusal that names each sheet; formulas re-pointed (other sheets, text in quotes and LOG10-style names untouched) |
+| API (`r104`) | **31/31** — both endpoints, every copy above, who may import (store refused on quotations, sales on the costing desk), the refusal message |
+| Browser (`b104`) | **16/16** — on a new quotation's HT panel line: the edited workbook lists both panels, shows the heading row and columns and why Summary and PI were skipped, prices MAIN LT at ₹33,33,000; the plain sheet loads at once with its sections and lines, ₹3,75,100; a workbook with no costing table gives the new message and leaves the loaded sheet as it was; Apply quotes the line at the sheet's price; no console errors |
+| Backend unit tests | 456 pass, 0 fail |
+| Earlier rounds (fresh database, two passes) | comparisons 60/60 · r67 51/51 · exchange67 33/33 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · books71 40/40 · repro 13/13 · r99 60/60 · mrp99 5/5 · e2e99 82/82 · browser69 5/5 · browser71 18/18 · r100 50/50 · b100 20/20 · r101 41/41 · b101 24/24 · r102 28/28 · b102 5/5 · API envelope: 0 double-wrapped, 0 server errors · integrity §9 clean |
+| Unchanged findings | `books71` 39/40 once an opening balance is entered (§72), `r72c`'s one order-dependent check, `exchange67` needing r67's product on the second pass — exactly as in §99–§103 |
+
+### Deploy
+
+Backend and frontend: merge into `main` (or apply the ZIP), Vercel deploys the frontend, **Manual
+Deploy** the backend on Render. Nothing to migrate. If you still have the workbook that showed the
+error, upload it once more after the deploy; if anything in it is read differently from what you
+expect, the dialog now shows which column was taken for what — send me that line and I will add the
+heading.

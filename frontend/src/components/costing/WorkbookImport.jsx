@@ -18,6 +18,33 @@ export function Delta({ from, to }) {
   );
 }
 
+/**
+ * How a sheet of the workbook was read (round 104): the heading row, which column was taken for
+ * what — in the person's own column letters and headings — and the sheets that were not read, with
+ * the reason. Shown wherever a workbook is imported, so a surprising figure can be traced to a column.
+ */
+export function SheetReading({ panel, skipped = [] }) {
+  const l = panel?.layout;
+  if (!l) return null;
+  const plain = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return (
+    <div className="cs-read" aria-label="How the sheet was read">
+      <span className="cs-read__title"><FileSpreadsheet size={13} aria-hidden="true" /> Read “{panel.sheetName.trim()}” — headings on row {l.headerRow}</span>
+      <span className="cs-read__cols">
+        {(l.columns || []).map((c) => (
+          <span key={c.field} className="cs-read__col"><b>{c.label}</b> {c.column}{c.header && plain(c.header) !== plain(c.label) ? ` “${c.header}”` : ""}</span>
+        ))}
+      </span>
+      <span className="cs-note">
+        {l.lines} line{l.lines === 1 ? "" : "s"} in {l.groups} group{l.groups === 1 ? "" : "s"}
+        {l.enclosure ? ` · enclosure, ${panel.sheet.enclosure.sections.length} sections` : ""}
+        {l.busbars ? ` · ${l.busbars} busbar${l.busbars === 1 ? "" : "s"}` : ""}
+      </span>
+      {skipped.length > 0 && <span className="cs-note">Not read: {skipped.map((s) => `“${s.sheet.trim()}” — ${s.reason}`).join("; ")}.</span>}
+    </div>
+  );
+}
+
 /** One panel of an imported workbook: the figures, every difference and its reason, the notes. */
 export function PanelReconciliation({ panel, actions = null }) {
   const [all, setAll] = useState(false);
@@ -26,6 +53,7 @@ export function PanelReconciliation({ panel, actions = null }) {
   return (
     <div className="cs-recon">
       <h4>{panel.title} <span className="cs-note">sheet "{panel.sheetName.trim()}" · {panel.sheet.enclosure.sections.length} sections · {panel.sheet.busbars.lines.length} busbars · {panel.sheet.groups.reduce((t, g) => t + g.lines.length, 0)} lines</span></h4>
+      <SheetReading panel={panel} />
       <div className="cs-recon__figs">
         <span>Raw material <Delta from={panel.workbook.rmCost} to={panel.recalculated.rmCost} /></span>
         <span>Price <Delta from={panel.workbook.unitPrice} to={panel.recalculated.unitPrice} /></span>
@@ -100,7 +128,8 @@ export function WorkbookImportDialog({ open, onClose, onUse }) {
         {!book && <WorkbookPicker onRead={setBook} />}
         {book && (
           <>
-            <div className="cs-note">{book.fileName}: {book.panels.length} panel sheet{book.panels.length === 1 ? "" : "s"}{book.sheetsSkipped?.length ? ` · not costing sheets: ${book.sheetsSkipped.join(", ")}` : ""}. Grand total <Delta from={book.grandTotal.workbook} to={book.grandTotal.recalculated} /></div>
+            <div className="cs-note">{book.fileName}: {book.panels.length} panel sheet{book.panels.length === 1 ? "" : "s"}. Grand total <Delta from={book.grandTotal.workbook} to={book.grandTotal.recalculated} /></div>
+            {(book.skipped || []).length > 0 && <div className="cs-note">Not read: {book.skipped.map((s) => `“${s.sheet.trim()}” — ${s.reason}`).join("; ")}.</div>}
             {book.panels.map((p) => (
               <PanelReconciliation key={p.sheetName} panel={p} actions={<div><button type="button" className="btn btn--primary btn--sm" onClick={() => onUse(p, book.fileName)}>Use this panel</button></div>} />
             ))}

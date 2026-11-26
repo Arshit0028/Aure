@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, FileSpreadsheet, X } from "lucide-react";
 import CostSheetEditor from "../costing/CostSheetEditor.jsx";
+import { SheetReading } from "../costing/WorkbookImport.jsx";
 import { quotationsApi } from "../../api/salesApi.js";
 import { panelCalc } from "../../lib/panelPricing.js";
 import { money } from "./primitives.jsx";
@@ -13,9 +14,9 @@ import "../../styles/panel-sheet.css";
  * labour days × ₹/day and the margin, priced live with the workbook's formulas. The price it
  * calculates is the reference; the salesperson may quote another on the line.
  *
- * Also takes the costing department's workbook (.xlsx, the LEH HOTEL layout): each panel sheet in
- * it is read with the costing desk's importer, the workbook's own mistakes listed, and the chosen
- * one loaded here.
+ * Also takes the costing department's workbook (.xlsx): each costing sheet in it — the LEH HOTEL
+ * layout or any rearrangement of it, or a plain itemised sheet — is read with the costing desk's
+ * importer, how it was read and the workbook's own mistakes listed, and the chosen one loaded here.
  *
  *   <PanelSheetDialog open line={draft} uom="Set" currency="INR" onClose onApply={(panel) => …} />
  */
@@ -54,7 +55,7 @@ export default function PanelSheetDialog({ open, line, uom = "", currency = "INR
       const res = await quotationsApi.importPanelWorkbook(file);
       const panels = res.data?.panels || [];
       if (!panels.length) throw new Error("No panel sheet was found in that workbook.");
-      setImported({ fileName: res.data.fileName, panels });
+      setImported({ fileName: res.data.fileName, panels, skipped: res.data.skipped || [] });
       if (panels.length === 1) load(panels[0]);
     } catch (e) { setError(e.message || "The workbook could not be read."); }
     finally { setBusy(false); if (fileRef.current) fileRef.current.value = ""; }
@@ -102,9 +103,12 @@ export default function PanelSheetDialog({ open, line, uom = "", currency = "INR
               </div>
             </section>
           )}
+          {imported?.chosen && <SheetReading panel={imported.chosen} skipped={imported.skipped} />}
           {imported?.chosen && (imported.chosen.differences.length > 0 || imported.chosen.notes.length > 0) && (
             <details className="psd-diff" open>
-              <summary><AlertTriangle size={14} /> {imported.chosen.differences.length} correction{imported.chosen.differences.length === 1 ? "" : "s"} to the workbook in “{imported.chosen.title}” — the sheet below uses each line’s own quantity</summary>
+              <summary><AlertTriangle size={14} /> {imported.chosen.differences.length
+                ? <>{imported.chosen.differences.length} correction{imported.chosen.differences.length === 1 ? "" : "s"} to the workbook in “{imported.chosen.title}” — the sheet below uses each line’s own quantity</>
+                : <>Notes on “{imported.chosen.title}” — every line agrees with the workbook</>}</summary>
               <ul>
                 {imported.chosen.differences.slice(0, 12).map((d) => <li key={`${d.row}${d.label}`}>Row {d.row} · {d.label}: {d.reasons.join("; ")}{d.workbook != null ? ` (${money(d.workbook, currency)} → ${money(d.recalculated, currency)})` : ""}</li>)}
                 {imported.chosen.notes.map((n) => <li key={n}>{n}</li>)}
