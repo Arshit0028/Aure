@@ -54,6 +54,13 @@ export default defineConfig(({ mode }) => {
 
   return {
   define: { __PUSH_CONFIGURED__: JSON.stringify(PUSH_CONFIGURED) },
+  /*
+   * Licence banners once per file, at its end (round 103). lucide-react puts its five-line
+   * "@license … ISC" comment on every icon module, and the minifier kept each one in place: of the
+   * icons bundle's 84 kB, most was the same banner a few hundred times — downloaded, parsed and
+   * flagged by Lighthouse as unminified code. "eof" keeps each distinct licence notice, once.
+   */
+  esbuild: { legalComments: "eof" },
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
@@ -109,7 +116,10 @@ export default defineConfig(({ mode }) => {
           if (/^(react|react-dom|scheduler|react-router|react-router-dom|use-sync-external-store)\//.test(pkg)) return "react";
           if (/^(framer-motion|motion-dom|motion-utils)\//.test(pkg)) return "motion";
           if (/^lucide-react\//.test(pkg)) return "icons";
-          if (/^(axios|socket\.io-client|socket\.io-parser|engine\.io-client|engine\.io-parser)\//.test(pkg)) return "net";
+          if (/^axios\//.test(pkg)) return "net";
+          /* The live channel is imported on demand after sign-in (api/realtime.js), so it gets a
+             chunk of its own instead of riding in one every page loads first. */
+          if (/^(socket\.io-client|socket\.io-parser|engine\.io-client|engine\.io-parser|@socket\.io\/)/.test(pkg)) return "live";
           /* Everything else third-party — tailwind-merge, date helpers and the rest. It changes
              only when a dependency is upgraded, so it stays cached across ordinary releases. */
           return "vendor";

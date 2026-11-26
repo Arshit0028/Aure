@@ -66,7 +66,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { cn } from "../lib/cn.js";
-import { Button, Kbd, springLayout, springSnappy } from "./ui.jsx";
+import { Button, Kbd, springSnappy } from "./ui.jsx";
 
 /* --- Nav ------------------------------------------------------------------ */
 export const NAV = [
@@ -267,10 +267,8 @@ function RailLink({ item, counts, onNavigate }) {
       {({ isActive }) => (
         <>
           {isActive && (
-            <motion.span
-              layoutId="rail-active"
-              transition={springLayout}
-              className="absolute inset-0 rounded-lg bg-gradient-to-r from-iris-400/34 to-iris-400/10 shadow-[inset_2px_0_0_var(--color-iris-400)]"
+            <span
+              className="fade-in absolute inset-0 rounded-lg bg-gradient-to-r from-iris-400/34 to-iris-400/10 shadow-[inset_2px_0_0_var(--color-iris-400)]"
             />
           )}
           <Icon

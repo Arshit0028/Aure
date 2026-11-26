@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { X } from 'lucide-react';
 import { Children, cloneElement, isValidElement, useEffect, useId } from 'react';
+import { numberFormat, toNumber, toDate, toDateTime } from '../lib/intl.js';
 
 /* -------------------------------- Status pill ------------------------------ */
 
@@ -217,12 +218,13 @@ export function PageHeader({ eyebrow, title, subtitle, actions }) {
   );
 }
 
+/* Formatters are built once and reused (lib/intl.js): rebuilding one per call cost the dashboards ~100 ms per load at phone speed. */
 export const fmtMoney = (n, currency = 'INR') =>
-  new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 2 }).format(Number(n || 0));
+  numberFormat({ style: 'currency', currency, maximumFractionDigits: 2 }).format(Number(n || 0));
 
 export const fmtNum = (n, d = 2) =>
-  Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: d });
+  toNumber(n || 0, { minimumFractionDigits: 0, maximumFractionDigits: d });
 
-export const fmtDate = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
+export const fmtDate = (d) => (d ? toDate(d, { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 
-export const fmtDateTime = (d) => (d ? new Date(d).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
+export const fmtDateTime = (d) => (d ? toDateTime(d, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');

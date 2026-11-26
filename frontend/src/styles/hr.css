@@ -59,8 +59,9 @@
 .hr-pill--exited, .hr-pill--rejected, .hr-pill--absent { background: #ffe4e6; color: #9f1239; }
 .hr-pill--leave { background: #e0e7ff; color: #3730a3; }
 .hr-empty { padding: 24px 6px; color: #64748b; }
-.hr-skel { height: 220px; border-radius: 14px; background: linear-gradient(90deg, #eef2f6, #f8fafc, #eef2f6); background-size: 200% 100%; animation: hr-sh 1.4s infinite; }
-@keyframes hr-sh { to { background-position: -200% 0; } }
+/* An opacity pulse, not a sliding gradient: background-position cannot be animated by the compositor, so the old shimmer repainted on the main thread every frame while the screen was loading (round 103). */
+.hr-skel { height: 220px; border-radius: 14px; background: #eef2f6; animation: hr-sh 1.4s ease-in-out infinite; }
+@keyframes hr-sh { 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .hr-skel { animation: none; } }
 .hr-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line, #e5e7eb); }
 .hr-tab { border: 0; background: transparent; padding: 9px 12px; font: inherit; font-size: 13.5px; color: #64748b; border-bottom: 2px solid transparent; cursor: pointer; }

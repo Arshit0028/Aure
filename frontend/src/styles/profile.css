@@ -6,8 +6,9 @@
 .pf-caption { font-size: 12.5px; }
 .pf-mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12.5px; }
 .pf-error { color: var(--color-rose-600); font-size: 13px; margin: 0; }
-.pf-skel { height: 240px; border-radius: 16px; background: linear-gradient(90deg, var(--surface-2), var(--surface), var(--surface-2)); background-size: 200% 100%; animation: pf-sh 1.4s infinite; }
-@keyframes pf-sh { to { background-position: -200% 0; } }
+/* An opacity pulse, not a sliding gradient: background-position cannot be animated by the compositor, so the old shimmer repainted on the main thread every frame while the screen was loading (round 103). */
+.pf-skel { height: 240px; border-radius: 16px; background: var(--surface-2); animation: pf-sh 1.4s ease-in-out infinite; }
+@keyframes pf-sh { 50% { opacity: .55; } }
 
 .pf-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; min-width: 0; }
 .pf-card__head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }

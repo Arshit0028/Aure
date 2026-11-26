@@ -71,12 +71,13 @@
 .s-flash--bad  { background: var(--s-bad-bg);  color: var(--s-bad);  border: 1px solid #FECACA; }
 
 .s-skeleton { display: grid; gap: 10px; padding: 8px 0; }
+/* An opacity pulse, not a sliding gradient: background-position cannot be animated by the compositor, so the old shimmer repainted on the main thread every frame while the screen was loading (round 103). */
 .s-skeleton__row {
   height: 42px; border-radius: 6px;
-  background: linear-gradient(90deg, #F1F5F9 25%, #E2E8F0 37%, #F1F5F9 63%);
-  background-size: 400% 100%; animation: s-shimmer 1.3s ease infinite;
+  background: #E9EEF4; animation: s-pulse 1.3s ease-in-out infinite;
 }
-@keyframes s-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+@keyframes s-pulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .s-skeleton__row { animation: none; } }
 
 /* ------------------------------------------------------------------ *
  * Nudge banners

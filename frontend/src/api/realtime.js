@@ -1,5 +1,15 @@
-import { io } from "socket.io-client";
 import { accessToken, get } from "./client.js";
+
+/*
+ * The Socket.IO client (~90 kB before compression) is fetched when the first connection is made,
+ * after sign-in, instead of being part of the code every visitor downloads and runs before the
+ * first screen — the sign-in page never uses it (round 103).
+ */
+let ioModule = null;
+const loadIo = () => {
+  if (!ioModule) ioModule = import("socket.io-client").then((m) => m.io).catch((err) => { ioModule = null; throw err; });
+  return ioModule;
+};
 
 /**
  * The live channel.
@@ -60,22 +70,38 @@ function renewToken() {
   get("/auth/me", undefined, { silent: true }).catch(() => {});
 }
 
+/* Bumped on every (re)connect, so a client library that arrives after the token changed again
+   opens nothing for the old token. */
+let generation = 0;
+let opening = false;
+
 function connect() {
   const next = accessToken();
-  if (next === token && socket) return;
+  if (next === token && (socket || opening)) return;
   token = next;
+  const gen = ++generation;
+  opening = false;
   if (socket) { socket.removeAllListeners(); socket.io.removeAllListeners(); socket.disconnect(); socket = null; }
   if (!token) { setStatus("offline"); return; }
-  socket = io(ORIGIN, {
-    path: "/socket.io",
-    auth: { token },
-    transports: ["websocket", "polling"],
-    reconnection: true,
-    reconnectionDelay: 1000,
-    reconnectionDelayMax: 15000,
-    randomizationFactor: 0.5,
+  opening = true;
+  loadIo().then((io) => {
+    if (gen !== generation) return;
+    opening = false;
+    socket = io(ORIGIN, {
+      path: "/socket.io",
+      auth: { token: next },
+      transports: ["websocket", "polling"],
+      reconnection: true,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 15000,
+      randomizationFactor: 0.5,
+    });
+    bind(socket);
+  }).catch(() => {
+    /* The chunk could not be fetched (offline, a deploy in between): the bell polls, screens
+       refresh on demand; the next token change tries again. */
+    if (gen === generation) { opening = false; setStatus("offline"); }
   });
-  bind(socket);
 }
 
 if (typeof window !== "undefined") {

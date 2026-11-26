@@ -8488,3 +8488,108 @@ lasts **20 seconds** instead of 15 minutes, so expiry and renewal happen many ti
 
 Merge into `main` (or apply the ZIP); Vercel deploys the frontend, **Manual Deploy** the backend on
 Render. Deploy the backend together with (or before) the frontend.
+
+## §103 — The Lighthouse 37: what was really costing, and what changed
+
+You sent a Lighthouse report: Performance **37**, TBT 600 ms, CLS 0.106, Speed Index 10.3 s,
+6.5 s of main-thread work, 357 KiB of unused JavaScript, 18 long tasks, 7 non-composited
+animations. This round measured it, found the causes that are in the app, fixed them, and measured
+again the same way.
+
+### How I measured
+
+Lighthouse 12, **mobile** (the default: a mid-range phone, 4× slower CPU, slow 4G), cold browser
+cache, **signed in** (a sign-in form is all Lighthouse sees otherwise), on a production build. The
+API ran against a database made **233 ms away per query** — the distance round 76 measured between
+your Render server and your Atlas cluster — so the screens wait for their figures the way yours do.
+Every number below is the median of 5 runs, before and after, same machine, same method.
+
+Your live sign-in page measures **94** from here, so the 37 is not the sign-in page: it is a
+signed-in screen, run in a browser with your data and your server.
+
+### What was costing — found and fixed
+
+| # | Cause | Evidence | Fix |
+|---|---|---|---|
+| 1 | **Every screen in the app downloaded and run after sign-in.** 2.5 s after sign-in the app fetched all 143 screens' code, one after another, for every role — a storekeeper got the finance and HR screens too. | Inside one Lighthouse run on the dashboard: **181 scripts, 811 kB** instead of 18; main-thread work **2.1 s → 4.6 s**. This is where "unused JavaScript", "minimize main-thread work", "JavaScript execution time" and most of the long tasks come from: the measurement keeps running while your server is slow to answer, so it catches the whole download. | A screen's code is now fetched when the pointer reaches its link, a finger touches it or the keyboard focuses it (100–300 ms before the click, about what a screen takes to arrive), and — once the person starts working, or after 20 s — only the screens of **their own menu**, one at a time while the browser is idle. |
+| 2 | **Number and date formatters rebuilt on every call.** `₹` amounts, quantities and dates built a new formatter each time — the slow part, not the formatting. | CPU profile of a dashboard load at phone speed: **80–110 ms** in the rupee formatter alone, 30 ms in dates. | One formatter per format, built once and reused (`lib/intl.js`); every shared helper uses it. Output checked identical, value by value. |
+| 3 | **Counting-up KPI numbers re-rendered through React every frame**, ~40 times per tile; the formatter passed to them was new on every render, so the count restarted whenever anything on the page changed. | Part of the same profile. | The number is shown as it is. Tiles still rise in — with CSS, which the graphics card runs. |
+| 4 | **The sliding highlight on the module rail** used framer-motion's shared layout, which measures the page after every render of the shell. | **76–94 ms** in the library's layout measurement per load. | A CSS fade on the active item. |
+| 5 | **Screen and tile entrances stepped from JavaScript** (framer-motion animating `y` on the main thread, while the screen was rendering). | — | Same fade-and-rise, as CSS animations (opacity and transform only). |
+| 6 | **The desk dashboard jumped on a phone** (sales, store, production, purchase… everyone not on the management dashboard). The profile, holidays and activity cards sat *above* the work; each finishing loading moved everything below it. | Layout shift **0.13** (your report: 0.106). | One column: the person's card first, then their work, then holidays and activity. The work column draws in one piece when its figures arrive instead of section by section; "Recent activity" shows a placeholder while loading instead of "Nothing yet". |
+| 7 | **The management dashboard drew nothing real until every figure was computed.** | First open with the server's cache empty: Largest Contentful Paint **9.6 s**. | Title, date, refresh and "My desk" draw at once; the tiles fill in when the figures arrive. |
+| 8 | **The live-update library (Socket.IO) was in the code every visitor loads first**, the sign-in page included, which never uses it. | 42 kB of the first-load code. | Fetched when the live connection opens, after sign-in. |
+| 9 | **The icon bundle carried the same licence comment a few hundred times** (one per icon). | Icon bundle 84 kB, flagged "Minify JavaScript". | Each licence notice kept once, at the end of the file: **84 → 51 kB**. |
+| 10 | **Loading placeholders animated `background-position`** on the sales, HR and profile screens — one of the properties the browser cannot hand to the graphics card ("non-composited animations"). | — | An opacity pulse instead. |
+
+### Results — before and after (median of 5, mobile)
+
+Score and timings: median of 5 runs (3 for the cold case, one run each, the server's dashboard
+cache emptied before every run). Main-thread work and scripts: the same runs' traces.
+
+| Screen (phone, signed in) | Score | Largest Contentful Paint | Speed Index | Layout shift | Main-thread work | Scripts loaded |
+|---|---|---|---|---|---|---|
+| Management dashboard, **first open of the day** (server cache empty) | **69 → 90** | **9.8–11.0 s → 2.9–3.0 s** | 4.8 s → 3.6 s | 0 → 0 | 3.5–3.7 s → 1.4–1.6 s | 181 (811 kB) → 7 (192 kB) |
+| Management dashboard, opened again | 91 → 91 | 3.1 s → 2.9 s | 2.3 s → 2.2 s | 0 → 0 ¹ | 2.1 s → 1.3 s | 59 → 7 |
+| Sales desk dashboard | 88 → 90 | 2.9 s → 3.0 s | 2.3 s → 2.3 s | **0.076–0.134 → 0.001** | 3.7 s → 1.5 s | 181 → 7 |
+| Store desk dashboard | 88 → 91 | 3.0 s → 2.9 s | 2.4 s → 2.2 s | **0.075–0.134 → 0.001** | 3.5 s → 1.7 s | 181 → 7 |
+| Sign-in page | 93 → 94 | 2.8 s → 2.7 s | 2.3 s → 2.2 s | 0 → 0 | 0.8 s → 0.8 s | 6 (192 kB) → 6 (180 kB) |
+
+Blocking time (TBT) stayed between 60 and 230 ms run to run on both builds, with no clear
+difference — in these runs it is mostly React building the screen once, which this round did not
+change. "Minify JavaScript" is gone (the licence banners). "Unused JavaScript" now reads ~70 KiB
+instead of ~25 KiB although 75% less JavaScript is downloaded: Lighthouse only lists files with
+more than 20 KiB unused, and with the screens no longer running framer-motion for every tile and
+page change, more of the animation library sits unused — the same bytes as before, counted
+differently.
+
+¹ One of the five first runs after the first fixes showed a layout shift of **0.46** on this
+dashboard: when the figures arrived, React reused the placeholder's box for the tile grid, so to
+the browser one box jumped ~500 px up the page. The old build has the same flaw (it showed up in a
+recorded run there too, just not inside a Lighthouse run). The placeholders now have their own
+identity; the re-run (5 runs, plus 3 cold) shows 0 every time.
+
+### What is not in the app, and how to measure so the numbers mean something
+
+- **Unused JavaScript 357 KiB is more than the whole app sends to a dashboard** — about 230 kB
+  of JavaScript before this round counting only the dashboard's own files, 192 kB in 7 files now.
+  Lighthouse counts everything the page runs, including **browser extensions** (password managers,
+  grammar checkers, ad blockers), and its own report says so when it notices. Run it in an
+  **Incognito window** (extensions are off there).
+- **Your server is part of the number.** Render's free plan sleeps after ~15 minutes; the first
+  request then waits for it to start, and every query still crosses to the far database (§76). A
+  Speed Index of 10 s on a screen that paints in 2.3 s here is the dashboard waiting for its
+  figures. Open the app once, then measure.
+- **To measure a signed-in screen**: sign in, open DevTools → Lighthouse → Mode *Navigation*,
+  Device *Mobile*, untick **Clear storage** (otherwise Lighthouse signs you out and measures the
+  sign-in page), run it **three times** and take the middle one — single runs vary by 10–20 points.
+- **SEO 63 is deliberate.** The app tells search engines not to index it (robots.txt and a
+  `noindex` tag, §76): it is a private ERP and nothing in it belongs in Google. Lighthouse scores that
+  as an SEO failure. Left as it is.
+- **"Agentic Browsing"** is a new, experimental Lighthouse category about AI agents using a site.
+  It has no bearing on how fast the ERP is for your staff; nothing changed for it.
+- **The one trade-off.** A screen nobody has pointed at or touched yet is fetched on the click
+  (typically 5–50 kB from Vercel's edge). On a slow connection its first opening can take a moment
+  longer than when every screen had been downloaded in advance; after that it is cached as before.
+
+### Tested
+
+On a scratch database rebuilt from seed; this round's browser checks against the production build,
+with the API both near and 233 ms per query away.
+
+| | Result |
+|---|---|
+| This round, browser (`b103`) | **33/33** — the sign-in page loads no live-channel code; a signed-in dashboard loads 7 scripts (limit 12; was 181); the live channel still connects; pointing at a link fetches that screen before the click, and the click opens it; touching a link on a phone does the same; the person's own menu is fetched only after they start working, and not every screen in the app; desk dashboard on a phone (sales, store): card first, then the work, then holidays — layout shift at most 0.02 (measured 0.001), tiles with their final figures; management dashboard: title, date and buttons on screen while the figures are still loading, date and ₹ figures formatted as before; six screens (quotations, work orders, reports, purchase orders, items, order-to-cash) open with no console error |
+| Formatting unchanged | the new reusable formatters return exactly what the old calls did: 5 date formats × 5 dates and 7 number formats × 9 values, 0 differences |
+| Route table | moved into a function, not changed — identical line for line |
+| Sessions (round 102) on the new app shell | `b102` part S **9/9** (two tabs through four expiries, server not answering at load, bell 404s), `r102` part A **20/20** |
+| Backend unit tests | 449 pass, 0 fail (no backend change in this round) |
+| Earlier rounds | comparisons 60/60 · r67 51/51 · exchange67 33/33 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · books71 40/40 · repro 13/13 · r99 60/60 · mrp99 5/5 · e2e99 82/82 · rbacmatrix 1/1 · browser69 5/5 · browser71 18/18 · r100 50/50 · b100 20/20 · r101 41/41 · b101 24/24 · r102 28/28 · b102 5/5 · API envelope: 0 double-wrapped, 0 server errors · integrity §9 clean |
+| A test that went stale, not the app | e2e68, e2e71 and e2e99 assigned design work with a due date of **25 Nov 2026** written into the test; from today the server rightly refuses it as "in the past". The tests now use today + 14 days, and pass as above on a fresh database |
+| Unchanged findings | `books71` 39/40 once an opening balance is entered (§72), `r72c`'s one order-dependent check, `exchange67` needing r67's product on the second pass — exactly as in §99–§102 |
+
+### Deploy
+
+Frontend only — **no backend change in this round**. Merge into `main` (or apply the ZIP); Vercel
+deploys it. (Rounds 101 and 102 are on the same branch and do need the Render **Manual Deploy**, if
+that has not been done yet.)

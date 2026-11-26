@@ -4,6 +4,7 @@ import { get, post } from "../api/client.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtMoney } from "../components/primitives.jsx";
 import ItemCell from "../components/ItemCell.jsx";
+import { numberFormat } from "../lib/intl.js";
 import "../styles/mrp.css";
 
 /**
@@ -14,7 +15,7 @@ import "../styles/mrp.css";
  * open purchase orders, incoming inspection, open requisitions. Every number
  * opens to the documents behind it. A planner turns lines into a requisition.
  */
-const n = (v, d = 3) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: d }).format(Number(v) || 0);
+const n = (v, d = 3) => numberFormat({ maximumFractionDigits: d }).format(Number(v) || 0);
 const day = (d) => (d ? new Date(`${d}T00:00:00+05:30`).toLocaleDateString("en-IN", { day: "2-digit", month: "short" }) : "—");
 const TABS = [["BUY", "To buy"], ["MAKE", "To make"], ["ALL", "All requirements"]];
 
