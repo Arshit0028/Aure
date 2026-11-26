@@ -8590,6 +8590,8 @@ with the API both near and 233 ms per query away.
 
 ### Deploy
 
-Frontend only — **no backend change in this round**. Merge into `main` (or apply the ZIP); Vercel
-deploys it. (Rounds 101 and 102 are on the same branch and do need the Render **Manual Deploy**, if
-that has not been done yet.)
+Frontend only — **no backend change in this round**. Your `main` already has rounds 101 and 102
+(the "NEW DEPLOYMENT" commit), and the branch now includes it, so merging the branch into `main` (or
+applying the ZIP: 21 files, nothing to delete) brings in this round only; Vercel deploys it. If Render
+has not been redeployed since "NEW DEPLOYMENT", run its **Manual Deploy** once — the per-device
+sessions and the new endpoints of rounds 101–102 live on the server.
