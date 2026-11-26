@@ -299,11 +299,12 @@ export default function ProductForm({ product, onClose, onSaved }) {
                 className="btn btn--ghost btn--sm"
                 onClick={() => {
                   const have = new Set(form.specSheet.map((x) => String(x.label || "").toLowerCase()));
-                  const add = ["Rating", "Voltage ratio", "Winding", "Construction"].filter((l) => !have.has(l.toLowerCase())).map((label) => ({ label, value: "" }));
+                  /* No voltage ratio: it is written on each quotation line (round 105). */
+                  const add = ["Rating", "Winding", "Construction"].filter((l) => !have.has(l.toLowerCase())).map((label) => ({ label, value: "" }));
                   set({ specSheet: [...form.specSheet, ...add] });
                 }}
               >
-                <Plus size={13} /> Add filter fields (rating, voltage, winding, construction)
+                <Plus size={13} /> Add filter fields (rating, winding, construction)
               </button>
             </div>
           </div>

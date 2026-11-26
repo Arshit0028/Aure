@@ -13,11 +13,15 @@ import XLSX from 'xlsx';
  *
  *   category      group name      Transformer · Compact Sub-Station · MV (HT) Panel · LV (LT) Panel · Bus Duct
  *   subCategory   product family  Distribution Transformer · Power Transformer · 33kV MV Panel …
- *   specSheet     the filters     Group · Product · Rating · Voltage ratio · Winding · Construction · Type
+ *   specSheet     the filters     Group · Product · Rating · Winding · Construction · Type
  *
  * The quotation picker filters on exactly those: Group → Product → Rating →
- * Voltage ratio → Winding → Construction, each list narrowed by the choices
- * before it.
+ * Winding → Construction, each list narrowed by the choices before it.
+ *
+ * No voltage ratio (round 105): the salesperson writes it on the quotation line, any value, so a
+ * product is one rating / winding / construction whatever voltage it is built for. The NEMR list
+ * names a voltage for each rating; it is dropped, and two rows that differ only by voltage are one
+ * product (the first row's code is kept, so a code already on the master is matched, not doubled).
  *
  * Distribution transformers: the sheet says "Oil Type / Dry Type applies to
  * all", so each listed rating exists twice — oil-immersed and dry type. They
@@ -63,11 +67,11 @@ export function buildCatalog(data) {
     const winding = /alum/i.test(r.winding) ? 'Aluminium' : 'Copper';
     out.push({
       sku: `PT-${String(kva).replace('.', '_')}-${hvKv(r.voltageRatio)}KV-${winding === 'Copper' ? 'CU' : 'AL'}`,
-      name: `${ratingLabel(kva, 'MVA')} Power Transformer, ${r.voltageRatio}`,
+      name: `${ratingLabel(kva, 'MVA')} Power Transformer`,
       category: data.groups.A, subCategory: 'Power Transformer',
       hsnSac: transformerHsn(kva, construction), kva,
-      specSheet: spec([['Group', group('A')], ['Product', 'Power Transformer'], ['Rating', ratingLabel(kva, 'MVA')], ['Voltage ratio', r.voltageRatio], ['Winding', `${winding} wound`], ['Construction', construction]]),
-      specifications: `${ratingLabel(kva, 'MVA')}, ${r.voltageRatio}, ${winding.toLowerCase()}-wound, oil-immersed power transformer.`,
+      specSheet: spec([['Group', group('A')], ['Product', 'Power Transformer'], ['Rating', ratingLabel(kva, 'MVA')], ['Winding', `${winding} wound`], ['Construction', construction]]),
+      specifications: `${ratingLabel(kva, 'MVA')}, ${winding.toLowerCase()}-wound, oil-immersed power transformer.`,
     });
   }
 
@@ -77,11 +81,11 @@ export function buildCatalog(data) {
     for (const construction of ['Oil immersed', 'Dry type']) {
       out.push({
         sku: `DT-${String(kva).padStart(4, '0')}-${hvKv(r.voltageRatio)}KV-${winding === 'Copper' ? 'CU' : 'AL'}-${construction === 'Dry type' ? 'DRY' : 'OIL'}`,
-        name: `${ratingLabel(kva)} Distribution Transformer, ${r.voltageRatio}, ${winding} wound, ${construction === 'Dry type' ? 'Dry type' : 'Oil type'}`,
+        name: `${ratingLabel(kva)} Distribution Transformer, ${winding} wound, ${construction === 'Dry type' ? 'Dry type' : 'Oil type'}`,
         category: data.groups.A, subCategory: 'Distribution Transformer',
         hsnSac: transformerHsn(kva, construction), kva,
-        specSheet: spec([['Group', group('A')], ['Product', 'Distribution Transformer'], ['Rating', ratingLabel(kva)], ['Voltage ratio', r.voltageRatio], ['Winding', `${winding} wound`], ['Construction', construction]]),
-        specifications: `${ratingLabel(kva)}, ${r.voltageRatio}, ${winding.toLowerCase()}-wound, ${construction === 'Dry type' ? 'dry type (cast resin / VPI)' : 'oil-immersed'} distribution transformer.`,
+        specSheet: spec([['Group', group('A')], ['Product', 'Distribution Transformer'], ['Rating', ratingLabel(kva)], ['Winding', `${winding} wound`], ['Construction', construction]]),
+        specifications: `${ratingLabel(kva)}, ${winding.toLowerCase()}-wound, ${construction === 'Dry type' ? 'dry type (cast resin / VPI)' : 'oil-immersed'} distribution transformer.`,
       });
     }
   }
@@ -122,12 +126,20 @@ export function buildCatalog(data) {
     });
   }
 
+  /* Rows that differ only by voltage are now the same product: the first one stands. */
+  const same = new Set();
+  const unique = out.filter((p) => {
+    const key = `${p.subCategory}|${p.name}|${JSON.stringify(p.specSheet.map((x) => [x.label, x.value]))}`;
+    if (same.has(key)) return false;
+    same.add(key);
+    return true;
+  });
   const seen = new Set();
-  for (const p of out) {
+  for (const p of unique) {
     if (seen.has(p.sku)) throw new Error(`Duplicate product code ${p.sku}`);
     seen.add(p.sku);
   }
-  return out;
+  return unique;
 }
 
 /* ------------------------------------------------------------------------ *
@@ -138,7 +150,7 @@ export const FACETS = [
   { key: 'group', label: 'Group', of: (p) => p.category },
   { key: 'product', label: 'Product', of: (p) => p.subCategory },
   { key: 'rating', label: 'Rating', of: (p) => specOf(p, 'Rating') },
-  { key: 'voltage', label: 'Voltage ratio', of: (p) => specOf(p, 'Voltage ratio') },
+  /* No voltage ratio: it is written on the quotation line (round 105). */
   { key: 'winding', label: 'Winding', of: (p) => specOf(p, 'Winding') },
   { key: 'construction', label: 'Construction', of: (p) => specOf(p, 'Construction') },
   { key: 'type', label: 'Type', of: (p) => specOf(p, 'Type') },

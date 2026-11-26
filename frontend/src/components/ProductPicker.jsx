@@ -7,7 +7,8 @@ import "../styles/product-picker.css";
 
 /**
  * Choosing a product for a quotation line the way the NEMR product list is
- * organised: Group → Product → Rating → Voltage ratio → Winding → Construction.
+ * organised: Group → Product → Rating → Winding → Construction. The voltage ratio is written on
+ * the quotation line itself (round 105), not chosen here.
  * Each list only offers what exists given the choices before it.
  *
  *   <ProductPicker value={line.productName} onPick={(p) => …} />

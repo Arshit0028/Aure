@@ -44,6 +44,13 @@ const salesLine = new Schema({
   productName: String,
   specifications: String,
   specSheet: [{ label: String, value: String }],
+  /**
+   * The voltage ratio of this line, written by the salesperson (round 105): free text, any value
+   * ("11/0.433 kV", "33/11 kV", "11kV/√3 / 110V/√3"). A product no longer carries one — the same
+   * 1000 kVA transformer is quoted at whatever voltage the customer needs. Copied with the line onto
+   * revisions, proformas and the sales order, and read by the work order raised from that line.
+   */
+  voltageRatio: { type: String, trim: true, maxlength: 80 },
   hsnCode: String,
   productImage: { type: Schema.Types.ObjectId, ref: 'FileAsset' },
   /** Which revision of the product row this was copied from. */

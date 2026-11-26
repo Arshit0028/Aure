@@ -492,6 +492,7 @@ export default function QuotationDetail() {
                       <td className="s-muted">{i + 1}</td>
                       <td>
                         <ItemCell name={line.item?.name || line.description} sku={line.item?.sku} />
+                        {line.voltageRatio && <div className="s-muted">Voltage ratio {line.voltageRatio}</div>}
                         {line.remarks && (
                           <div className="s-muted">{line.remarks}</div>
                         )}

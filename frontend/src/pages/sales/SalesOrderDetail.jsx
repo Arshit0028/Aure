@@ -256,6 +256,7 @@ export default function SalesOrderDetail() {
                       <td className="s-muted">{i + 1}</td>
                       <td>
                         <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
+                        {l.voltageRatio && <div className="s-muted">Voltage ratio {l.voltageRatio}</div>}
                       </td>
                       <td className="right num">
                         {l.quantity} {l.uom?.code || ""}

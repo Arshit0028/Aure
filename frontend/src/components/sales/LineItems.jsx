@@ -9,6 +9,9 @@ import PanelSheetDialog from "./PanelSheetDialog.jsx";
 import { isPanelProduct, newPanel, panelCalc, priceLine } from "../../lib/panelPricing.js";
 import "../../styles/line-items.css";
 
+/* Suggestions only — the salesperson may write any voltage ratio (round 105). */
+const VOLTAGE_SUGGESTIONS = ["11/0.433 kV", "11/0.415 kV", "22/0.433 kV", "33/0.433 kV", "33/11 kV", "11/3.3 kV", "11/6.6 kV", "33/6.6 kV", "11/11 kV", "0.415/0.415 kV", "11kV/√3 / 110V/√3"];
+
 /**
  * The priced lines of a quotation, proforma or order.
  *
@@ -152,6 +155,7 @@ export default function LineItems({ kind = "QUOTATION", lines, onChange, currenc
                         {l.description && l.description !== name && <span className="li__desc">{l.description}</span>}
                         {l.specifications && <span className="li__spec">{l.specifications}</span>}
                         <span className="li__tags">
+                          {l.voltageRatio && <span className="li__tag">Voltage ratio {l.voltageRatio}</span>}
                           {l.hsnCode && <span className="li__tag mono">HSN {l.hsnCode}</span>}
                           {l.costingNumber && <span className="li__tag li__tag--info"><Tag size={11} /> {l.costingNumber}</span>}
                           {l.panel?.sheet && (() => {
@@ -320,9 +324,18 @@ function LineSheet({ open, editing, kind, currency, customer, onClose, onChangeP
                 <textarea ref={first} rows={3} value={draft.description || ""} onChange={set("description")} aria-invalid={touched && !!errors.description} />
                 {touched && errors.description && <small className="li-err">{errors.description}</small>}
               </label>
+              {/* The voltage ratio of this line (round 105): typed by the salesperson, any value — the
+                  product no longer carries one. The list only suggests; anything may be written. */}
+              <label className="s-field">
+                <span>Voltage ratio</span>
+                <input list="li-voltage-ratios" value={draft.voltageRatio || ""} maxLength={80} onChange={set("voltageRatio")} placeholder="e.g. 11/0.433 kV" autoComplete="off" />
+                <datalist id="li-voltage-ratios">
+                  {VOLTAGE_SUGGESTIONS.map((v) => <option key={v} value={v} />)}
+                </datalist>
+              </label>
               <label className="s-field">
                 <span>Specification</span>
-                <textarea rows={3} value={draft.specifications || ""} onChange={set("specifications")} placeholder="Rating, voltage ratio, winding, construction…" />
+                <textarea rows={3} value={draft.specifications || ""} onChange={set("specifications")} placeholder="Rating, winding, construction…" />
               </label>
 
               <div className="li-grid">

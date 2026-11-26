@@ -124,7 +124,7 @@ export default function BomEditor() {
         subtitle="The product's standard BOM. A change for one customer's order is made on that work order instead."
         actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || !product || Boolean(openBom) || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
       <Panel title="Product">
-        {/* Group → product → rating → voltage → winding → construction, as on a quotation. */}
+        {/* Group → product → rating → winding → construction, as on a quotation. */}
         {id ? (
           <div><ItemCell item={product} /></div>
         ) : (
