@@ -120,7 +120,8 @@ function linesOf(doc) {
     return {
       description: text(l.description) || item.name || '—',
       sku: item.sku,
-      detail: text(l.specifications) || text(l.remarks),
+      /* The line's voltage ratio, as the salesperson wrote it (round 105), above its specification. */
+      detail: [hasText(l.voltageRatio) ? `Voltage ratio: ${text(l.voltageRatio)}` : null, text(l.specifications) || text(l.remarks)].filter(Boolean).join('\n'),
       hsn: l.hsnCode || l.hsnSac || item.hsnCode || item.hsnSac,
       qty,
       uom: (l.uom && typeof l.uom === 'object' ? l.uom.code : l.uom) || item.uom || '',
@@ -163,8 +164,14 @@ function technicalBlocks(doc, { skipPanels = false } = {}) {
   }
   for (const l of doc.lines || doc.items || []) {
     if (skipPanels && isPanelLine(l)) continue;
-    /* "Group" is the Product Master's own filing (A – Transformer …), not a specification. */
-    const rows = (l.specSheet || []).filter((r) => hasText(r?.label) && hasText(r?.value) && !/^group$/i.test(String(r.label).trim())).map((r) => [r.label, r.value]);
+    /* "Group" is the Product Master's own filing (A – Transformer …), not a specification. A
+       voltage ratio is the line's own (round 105): it replaces any the product once carried, and
+       sits after the rating. */
+    const rows = (l.specSheet || []).filter((r) => hasText(r?.label) && hasText(r?.value) && !/^(group|voltage( ratio)?)$/i.test(String(r.label).trim())).map((r) => [r.label, r.value]);
+    if (hasText(l.voltageRatio)) {
+      const at = rows.findIndex(([k]) => /^rating$/i.test(String(k).trim()));
+      rows.splice(at >= 0 ? at + 1 : 0, 0, ['Voltage ratio', text(l.voltageRatio)]);
+    }
     const t = text(l.specifications);
     if (rows.length || t) technical.push({ title: text(l.productName) || l.item?.name || text(l.description), text: t, rows });
   }

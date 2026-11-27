@@ -74,13 +74,14 @@ const VIEWS = [
 
 import ProductForm from "./ProductForm.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import VoltageTidy from "../../components/VoltageTidy.jsx";
 import "../../styles/product-master-groups.css";
 import "../../styles/product-master-stack.css";
 
-/* The filters of the NEMR product list, in its order. */
+/* The filters of the NEMR product list, in its order. No voltage ratio: it is written on each
+   quotation line (round 105). */
 const ATTRS = [
   { key: "rating", label: "Rating" },
-  { key: "voltage", label: "Voltage ratio" },
   { key: "winding", label: "Winding" },
   { key: "construction", label: "Construction" },
   { key: "type", label: "Type" },
@@ -327,6 +328,7 @@ export default function ProductMaster() {
         `Sheet "${p.sheet}": ${p.summary.create} products would be created and ${p.summary.update} updated` +
         (p.summary.keep ? `; ${p.summary.keep} are already on the master with nothing to change` : "") + "." +
         (p.summary.skip ? `\n\n${p.summary.skip} rows are held and will be left alone:\n${held}` : "") +
+        ((p.notes || []).length ? `\n\n${p.notes.join("\n")}` : "") +
         "\n\nNew products take the Status column of the sheet; without one they are created as drafts, not quotable until made Active." +
         "\n\nGo ahead?",
       );
@@ -406,6 +408,8 @@ export default function ProductMaster() {
           </>
         }
       />
+
+      {mayEdit && <VoltageTidy onDone={refresh} />}
 
       <Panel padded={false}>
         <div className="queue-bar">
@@ -528,7 +532,7 @@ export default function ProductMaster() {
                   <th />
                   <th>Product</th>
                   <th>Group · product</th>
-                  {showSpecs && <th>Rating · voltage · winding · construction</th>}
+                  {showSpecs && <th>Rating · winding · construction</th>}
                   <th className="center">Sales can quote</th>
                   <th className="center">Production builds</th>
                   <th className="right">Selling price</th>
@@ -680,7 +684,7 @@ function NemrImport({ onClose, onDone, initialFile = null, initialPreview = null
       const res = await api.post(`/product-catalog/import${apply ? "?apply=1" : ""}`, form, { headers: { "Content-Type": "multipart/form-data" } });
       const out = res.data?.data ?? res.data;
       if (apply) {
-        toast.success(`${out.created} products created${out.updated ? `, ${out.updated} updated` : ""}${out.skippedInItemMaster ? `, ${out.skippedInItemMaster} left in the Item Master` : ""}${out.failed?.length ? `, ${out.failed.length} failed` : ""}`);
+        toast.success(`${out.created} products created${out.updated ? `, ${out.updated} updated` : ""}${out.skippedInItemMaster ? `, ${out.skippedInItemMaster} left in the Item Master` : ""}${out.leftOnQuotation ? `, ${out.leftOnQuotation} on a quotation left as they are` : ""}${out.failed?.length ? `, ${out.failed.length} failed` : ""}`);
         if (out.failed?.length) setPreview(out); else onDone();
       } else setPreview(out);
     } catch (err) {

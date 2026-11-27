@@ -43,6 +43,7 @@ async function main() {
   if (!args.includes('--apply')) { console.log('\n  Nothing written. Add --apply to create them.\n'); return; }
   console.log(`\n  ✔ ${s.created} created, ${s.updated} updated${s.failed.length ? `, ✘ ${s.failed.length} failed:` : '.'}`);
   for (const f of s.failed.slice(0, 20)) console.log(`    ${f.sku}: ${f.message}`);
+  if (s.leftOnQuotation) console.log(`  ${s.leftOnQuotation} product(s) on a quotation left exactly as they are (the import never changes those).`);
   console.log('');
 }
 

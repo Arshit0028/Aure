@@ -133,6 +133,9 @@ export async function assertSaleable(itemIds = []) {
  * rate arriving from the master onto a signed document without anyone choosing
  * it.
  */
+/** "Voltage ratio", "Voltage" — a specification line that now belongs to the quotation line. */
+export const isVoltageLabel = (label) => /^voltage( ratio)?$/i.test(String(label || "").trim());
+
 export function snapshotProduct(item) {
   if (!item) return {};
   return {
@@ -140,7 +143,9 @@ export function snapshotProduct(item) {
     productName: item.name,
     description: item.description || item.name,
     specifications: item.specifications || "",
-    specSheet: (item.specSheet || []).map((s) => ({ label: s.label, value: s.value })),
+    /* Not the product's voltage ratio, if an older product still has one: the line's own
+       voltageRatio, typed on the quotation, is the one that counts (round 105). */
+    specSheet: (item.specSheet || []).filter((s) => !isVoltageLabel(s.label)).map((s) => ({ label: s.label, value: s.value })),
     hsnCode: item.hsnSac || "",
     productImage: item.primaryImage || (item.images || [])[0] || null,
     /*

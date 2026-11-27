@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import express, { Router } from 'express';
+import voltageTidy from '../../services/productVoltageTidy.js';
 import multer from 'multer';
 import {
   narrow, quotableProducts, buildableProducts, toPickerRow, FACETS, masterList, workbookToData, importCatalog, setProductStatus, draftCount, BOM_STATES,
@@ -8,7 +9,7 @@ import {
 /**
  * /api/product-catalog
  *
- *   GET  /filters?group=&product=&rating=&voltage=&winding=&construction=&type=&q=
+ *   GET  /filters?group=&product=&rating=&winding=&construction=&type=&q=
  *        quotation picker: each filter narrowed by the ones before it; saleable ACTIVE products
  *   GET  /master
  *        every product (any status) with its group and filter values — the Product Master screen
@@ -84,6 +85,18 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
       isManufactured: flag(b.isManufactured),
       actor: req.user,
     })));
+  }));
+
+  /*
+   * Voltage ratio off the products already on the master (round 105): it is written on each
+   * quotation line now. GET says what would change (renames, products that become the same one and
+   * are retired); POST { planId } applies exactly that, or refuses if the master changed since.
+   */
+  r.get('/voltage-tidy', authenticate, requirePermission('inventory.update', 'admin.update'), run(async (req, res) => {
+    res.json(envelope(await voltageTidy.plan()));
+  }));
+  r.post('/voltage-tidy', authenticate, requirePermission('inventory.update', 'admin.update'), express.json({ limit: '16kb' }), run(async (req, res) => {
+    res.json(envelope(await voltageTidy.apply({ planId: req.body?.planId, actor: req.user })));
   }));
 
   // eslint-disable-next-line no-unused-vars

@@ -228,6 +228,8 @@ export default function WorkOrderEngineering() {
         title={wo.number}
         subtitle={
           `${wo.item?.name ? `${wo.item.name} (${wo.item.sku})` : wo.item?.sku || ""} · ${fmtNum(wo.quantity)} off` +
+          /* Written on the sales order line (round 105), not on the product. */
+          (wo.voltageRatio ? ` · voltage ratio ${wo.voltageRatio}` : "") +
           (wo.salesOrder?.number ? ` · for ${wo.salesOrder.number}` : "") +
           (wo.customer?.name ? ` · ${wo.customer.name}` : "")
         }

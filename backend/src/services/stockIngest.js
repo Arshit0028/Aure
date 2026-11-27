@@ -552,10 +552,10 @@ export async function exportStock({ warehouse, itemType, includeZero = false } =
 
 /* Columns a product list carries as specification lines — the Product
    Master's filters read these labels (services/productCatalog.js FACETS). */
+/* No "Voltage ratio" (round 105): it is written on each quotation line, not kept on the product.
+   A sheet that still has the column is read without it, and the preview says so. */
 const SPEC_HEADERS = {
   rating: "Rating",
-  voltageratio: "Voltage ratio",
-  voltage: "Voltage ratio",
   winding: "Winding",
   construction: "Construction",
   variant: "Type",
@@ -983,6 +983,9 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
     },
     reasons: reasonSummary(plan),
     rows: plan,
+    notes: asProducts && parsedSheet.headers.some((h) => /^voltage( ?ratio)?$/.test(norm(h)) || norm(h) === "voltageratio")
+      ? ["The Voltage ratio column is not imported: voltage ratio is written on each quotation line, not on the product."]
+      : [],
   };
 }
 

@@ -2214,6 +2214,12 @@ export async function getWorkOrder(id) {
     )
     .lean();
   if (!wo) throw notFound("Work order not found");
+  /* The voltage ratio is written on the sales order line (round 105), not on the product. */
+  if (wo.salesOrder && wo.salesOrderLine) {
+    const so = await salesOrderModel().findOne({ _id: wo.salesOrder._id || wo.salesOrder, "lines._id": wo.salesOrderLine }, { "lines.$": 1 }).lean();
+    const line = so?.lines?.[0];
+    if (line?.voltageRatio) wo.voltageRatio = line.voltageRatio;
+  }
   return wo;
 }
 
