@@ -8946,3 +8946,76 @@ All on a scratch copy (seeded fresh, never your data).
 2. Vercel deploys the frontend; **Manual Deploy** the backend on Render. The new index (one live invoice per shipment) is created when the backend starts.
 3. Nothing to migrate. Plans already open: Sales uses **Prepare invoice** on them, or Dispatch sends them as before.
 4. The Sales role needs nothing new: completing an invoice uses its existing sales edit right, posting it its sales create right. Accounts can do the same.
+
+
+## §108 — No approval on dispatch; Accounts raises the invoice; packing and clearance, then the gate
+
+You asked: no approval on dispatch; the shipment created by Dispatch; the sales invoice created and
+posted by Accounts and attached to the shipment; then packing, then dispatch clearance — and the
+shipment is ready to gate out.
+
+### What was checked
+
+| | Before (round 107) | Now |
+|---|---|---|
+| Approval | A plan went through the approval engine: with no "dispatch" approval policy it was approved at once (none is seeded), but **if anyone had created one, every shipment would have waited for an approver**, and the shipment page still had "Send for approval". | **No approval on dispatch.** A shipment is ready the moment Dispatch creates it, whatever approval policies exist; no approval request is raised. A shipment left waiting for an approver from before is released from its page ("Release to dispatch") and its request closed. |
+| The invoice | Completed and posted by Sales; posting it also issued the goods. | **Accounts** completes and posts it (Sales can read it, not change it). Posting does **not** move the goods. |
+| Order of steps | invoice → (packing, clearance needed first) → goods | shipment → **invoice** → **packing** → **clearance** → gate |
+
+### The flow now
+
+| Step | Who | What happens |
+|---|---|---|
+| 1. **Create shipment** | Dispatch | Order lines and quantities (only what is still to go), planned date. Ready at once — no approval. The sales invoice is generated with it as a draft attached to the shipment number; Accounts is notified. |
+| 2. **Raise and post the invoice** | Accounts | Finance › Sales invoices › *Shipment invoices — to raise*. The PO and place of supply come from the order; Accounts checks them, adds what is known of the transport (mode, transporter and its ID, vehicle, driver, LR, e-way bill, freight, destination) and posts: invoice number from the plant's series, journal, receivable, advances applied. The invoice is **attached to the shipment** (the shipment shows "Sales invoice INV/… posted, attached to this shipment"). |
+| 2a. Transport that comes later | Accounts | The LR when the truck is loaded, the e-way bill generated against the invoice: added on the posted invoice (*Add transport*) until the vehicle leaves; the printed invoice and the shipment follow. The PO and place of supply cannot change after posting. |
+| 3. **Packing** | Dispatch | Packages, weights, packing list (as before). |
+| 4. **Dispatch clearance** | Dispatch | The system checks: invoice posted by Accounts, vehicle and LR on the invoice, packed, QC passed with PDI, no open rework, sales released; then the desk's own checks. **Clearing issues the delivery challan and gate pass** (finished goods out, order delivered quantity) on the invoice's vehicle and LR — if the challan cannot be issued, the clearance is taken back. |
+| 5. **Gate-out** | Gate / Dispatch | The shipment is in the gate queue with its invoice; above ₹50,000 the e-way bill is needed (from the invoice, or typed at the gate). |
+| 6. POD, receipt | Dispatch, Accounts | As before. |
+
+The shipment page shows these steps: **Created → Invoiced → Packed → Cleared — challan → Left the gate → Delivered**. Dispatch has no "Dispatch now" for these shipments (the server refuses it too); "Confirm delivery" appears after gate-out.
+
+### Still holds from round 107
+
+Three copies of the tax invoice with every dispatch detail; an order shipped in as many shipments as needed, each only for what is still to go; the same form twice → one shipment; two shipments for the last units at once → one; two clicks on Post → one invoice; one live invoice per shipment; cancelling a shipment withdraws its draft invoice. New: a shipment whose invoice is **posted** cannot be cancelled (a credit note first), and clearance clicked twice at once issues one challan.
+
+### Dispatch only after quality has passed and the work order's output is in FG — verified
+
+A shipment can only take what the store has put into finished goods from the order's own work
+orders, and the store can only put there what the final inspection accepted:
+
+| Stage of the work order (3 built) | Can a shipment be created? |
+|---|---|
+| Built, at final inspection | **No** — "0 can go … released to FG 0". The store cannot push it into FG either: final inspection has accepted nothing. |
+| Final inspection passed (3 accepted), not yet pushed into FG | **No** — released to FG 0. |
+| Store pushed 2 of the 3 into FG | **Yes, for 2** — a shipment of 3 is refused ("2 can go"); the third unit waits until it is in FG. The store cannot push more than quality accepted. |
+| Shipment created, invoice posted, packed — but no PDI report on the final inspection | **Not cleared** — the clearance check "Final inspection passed, PDI report on file" fails; no challan, nothing leaves FG. Once Quality files the PDI, the clearance issues the challan. |
+| 5 more of the same item lying in the FG store, not made by this order's work order | **Not dispatchable** against the order (0 can go). |
+
+The same caps hold for every way into FG — the store's release, the automatic release on quality
+approval and the Management / Admin manual FG receipt are all limited to what final inspection
+accepted — and Sales must have released the order for dispatch first.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 465 pass, 0 fail |
+| Frontend production build | ok |
+| **Round 108, API** — a dispatch approval policy added on purpose: the shipment is still ready at once, no approval request; one left waiting from before is released and its request closed; same form twice → one shipment; two shipments for the last 2 at once → one; Accounts notified; Sales, Dispatch and the store cannot edit or post the invoice; posted once on a double click; no stock moved and no challan by the invoice; the order partly invoiced, nothing delivered; Finance's old route refused; Dispatch told to pack and clear; no challan from the desk; no clearance before packing, nor without vehicle / LR (and nothing half-done); PO cannot change after posting; Accounts adds vehicle / LR after posting; a shipment whose invoice is a draft cannot be cleared; clearance twice at once → one challan; challan on the invoice's vehicle and LR, FG issued, order delivered 2; in the gate queue; gate wants the e-way bill above ₹50,000 → Accounts adds it → out; transport final after the gate; cancelling: draft withdrawn / posted refused; PDF three copies with every dispatch detail | 47 / 47 |
+| **Round 108, browser** — Dispatch creates the shipment (no approval wording, steps Created → Invoiced → Packed → Cleared — challan → Left the gate → Delivered, no approval / "Dispatch now" button); Accounts sees it to raise, posts it, adds the vehicle / LR / e-way bill after posting (PO and place of supply locked); Dispatch records packing, clears — challan issued, waiting at the gate, "Check out at the gate" offered; Print = 3 pages with vehicle, LR, challan; no console errors | 16 / 16 |
+| **Quality and FG before dispatch** (see below) | 21 / 21 |
+| Permission matrix (26 actions × 10 desks; create shipment — Dispatch only; edit / post the shipment invoice — Accounts only) | 1 / 1 |
+| End-to-end chain on the new order (order → design → costing → purchase → production → QC → FG → shipment → Accounts invoice → packing → clearance → gate → POD → receipt → close), five variants | 80, 80, 78, 78, 78 — all pass; e2e68 80 / 80; e2e99 85 / 85 |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57/57, browser71 18 ok in B); exchange67 33/33 in A, stops in B; books71 40/40 in A, 39/40 in B; r72c 61/62 in B |
+| Rounds 105–106 on the old-style product master | 38 / 38, 21 / 21 (one run 20/21: the test counted the picker's rows before the list had filtered — fixed in the test, then 3 runs 21/21), 29 / 29 |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths and delete the files in `DELETE-THESE-FILES.txt`).
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. If a dispatch approval policy was ever created, it is simply not used. Shipments already waiting for approval: **Release to dispatch** on their page.
+4. Accounts needs nothing new (its existing accounts edit / post rights); Sales keeps read access to invoices.
