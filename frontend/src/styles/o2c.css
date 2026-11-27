@@ -127,3 +127,29 @@
 .pl-docs { border-top: 1px solid var(--line); }
 @media (max-width: 900px) { .pl-grid { grid-template-columns: 1fr; } }
 .o2c-allok { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 8px; }
+
+/* Round 110 — automation from sales to dispatch (pages/o2c/OrderAutomation.jsx). */
+.oa-box { margin: 0 0 12px; }
+.oa-next { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--color-amber-200, #fde68a); background: var(--color-amber-50, #fffbeb); color: var(--color-amber-900, #78350f); font-size: 13.5px; }
+.oa-next.is-late { border-color: var(--rose-200, #fecdd3); background: var(--rose-50, #fff1f2); color: var(--rose-800, #9f1239); }
+.oa-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12.5px; margin-top: 2px; }
+.oa-meta svg { vertical-align: -2px; }
+.oa-desk { font-weight: 600; padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, .6); }
+.oa-late { font-weight: 700; }
+.oa-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.oa-covered { margin: 0; padding: 8px 12px; border-radius: 10px; background: var(--surface-2, #f1f5f9); color: var(--muted, #475569); font-size: 13px; }
+.oa-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; background: none; border: 0; padding: 4px 0; font: inherit; font-size: 13px; color: var(--brand, #0E2557); cursor: pointer; min-height: 32px; }
+.oa-toggle:focus-visible { outline: 2px solid var(--brand, #0E2557); outline-offset: 2px; border-radius: 6px; }
+.oa-log { margin-top: 6px; max-height: 360px; overflow: auto; }
+.oa-switch { display: flex; gap: 10px; align-items: flex-start; }
+.oa-switch input { margin-top: 3px; }
+.oa-h3 { font-size: 14px; margin: 16px 0 6px; }
+.oa-elsewhere { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13px; }
+.oa-elsewhere li { display: flex; gap: 8px; align-items: flex-start; }
+.oa-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--border, #cbd5e1); }
+.oa-dot.is-on { background: var(--color-emer-600, #059669); }
+[data-theme="dark"] .oa-desk { background: rgba(0, 0, 0, .25); }
+[data-theme="dark"] .oa-next { color: var(--color-amber-200, #fde68a); background: rgba(120, 53, 15, .25); }
+[data-theme="dark"] .oa-next.is-late { color: var(--rose-200, #fecdd3); background: rgba(159, 18, 57, .25); }
+.oa-meta > span { display: inline-flex; align-items: center; gap: 4px; }
+.oa-meta svg { display: inline-block; flex: none; }

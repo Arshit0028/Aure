@@ -4,6 +4,8 @@ import { put } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, Field, TextInput, TextArea, fmtDateTime } from "../../components/primitives.jsx";
 import { useRunner } from "./common.jsx";
+import { AutomationSettings } from "./OrderAutomation.jsx";
+import "../../styles/dispatch.css";
 
 /**
  * Order-to-cash policy — the gates of the plant flow, each on by default. Switching one off is a
@@ -44,6 +46,7 @@ export default function O2cPolicy() {
         {p.updatedAt && <p className="o2c-muted o2c-small">Last changed {fmtDateTime(p.updatedAt)} by {p.updatedBy || "—"}{p.note ? ` — “${p.note}”` : ""}</p>}
         {!can("admin.update") && <p className="o2c-muted o2c-small">Only an administrator changes the policy.</p>}
       </Panel>
+      <AutomationSettings />
     </>
   );
 }

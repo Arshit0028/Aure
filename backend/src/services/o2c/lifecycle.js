@@ -404,8 +404,21 @@ export async function freezeEngineering({ soId, note, actor }) {
     Object.assign(lc.freeze, { by: actor?._id, byName: nameOf(actor), at: now });
     lc.freeze.workOrders = wos.map((w) => ({ workOrder: w._id, number: w.number, bom: w.bom, bomVersion: w.bomVersion, designRevision: w.designRevision, designRevisionNo: w.designRevisionNo }));
     pushHistory(lc, 'FREEZE', `Drawings and BOM frozen on ${wos.length} work order(s)`, actor, note);
+    /* Round 110: the freeze is Design's decision; handing the frozen order to Production is a
+       hand-off, done at once (Order workflow › Automation can switch it off). */
+    const auto = await import('../orderAutomation.js');
+    const handNow = auto.handOverOnFreeze(await auto.getAutomationSettings(), lc);
+    if (handNow) {
+      Object.assign(lc.productionHandover, { note: 'Handed over automatically when the drawings and BOM were frozen', by: actor?._id, byName: nameOf(actor), at: now });
+      pushHistory(lc, 'PRODUCTION_HANDOVER', 'Handed over to Production with frozen drawings and BOM — automatically, on the freeze', actor);
+      lc.automationLog.push({ at: now, kind: 'HANDOVER', code: 'O2C-309', text: 'Handed over to Production automatically when the drawings and BOM were frozen', desk: 'Production', byName: 'Automatic' });
+    }
     await lc.save();
     await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'SalesOrder', entityId: so._id, entityNumber: so.number, actor, message: `Drawings and BOM frozen: ${wos.map((w) => `${w.number} (BOM v${w.bomVersion ?? '—'}, drawing ${w.designRevisionNo || '—'})`).join(', ')}` });
+    if (handNow) {
+      await recordAudit({ action: 'UPDATE', module: 'design', entityType: 'SalesOrder', entityId: so._id, entityNumber: so.number, actorName: 'System', message: 'Automatic: handed over to Production on the freeze (O2C-309)' });
+      await tell('production.update', { order: so, title: `${so.number} handed over to Production`, body: 'Drawings and BOM are frozen. Plan and schedule its work orders (O2C-401).' });
+    }
     return lc;
   });
 }

@@ -44,6 +44,14 @@ router.get('/process', read, run(async (req, res) => send(res, { phases: PHASES,
 router.get('/policy', read, run(async (req, res) => send(res, await policy.getPolicy())));
 router.put('/policy', admin, json, run(async (req, res) => send(res, await policy.setPolicy(req.body || {}, req.user))));
 
+/* Round 110 — automation from sales to dispatch (services/orderAutomation.js). */
+const auto = () => import('../../services/orderAutomation.js');
+const anyDesk = guard('sales.update', 'design.update', 'production.update', 'inventory.update', 'purchase.update', 'quality.update', 'dispatch.update', 'accounts.update', 'approvals.approve', 'admin.update', { label: 'Remind a desk' });
+router.get('/automation', read, run(async (req, res) => send(res, await (await auto()).automationView())));
+router.put('/automation', admin, json, run(async (req, res) => send(res, await (await auto()).saveAutomationSettings({ value: req.body?.settings || {}, reason: req.body?.reason, actor: req.user }))));
+router.get('/orders/:id/automation', read, run(async (req, res) => send(res, await (await auto()).orderAutomationView(id(req)))));
+router.post('/orders/:id/remind', anyDesk, run(async (req, res) => send(res, await (await auto()).sendOrderReminders({ soId: id(req), force: true, actor: req.user }))));
+
 router.get('/orders', read, run(async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 60, 1), 200);
   const q = { deletedAt: null };

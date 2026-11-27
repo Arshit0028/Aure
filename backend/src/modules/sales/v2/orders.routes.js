@@ -282,6 +282,11 @@ router.post('/:id/dispatch-decision', can('sales.dispatch.edit', 'sales.order.ed
     actor: req.user,
     session
   }));
+  /* Round 110: released — Dispatch is told what can ship now (once committed, so it reads the release). */
+  if (order?.dispatchDecision === 'YES') {
+    const { dispatchReadinessSafe } = await import('../../../services/orderAutomation.js');
+    await dispatchReadinessSafe(order._id, { cause: 'Sales released the order for dispatch', actor: req.user });
+  }
   ok(res, order);
 }));
 

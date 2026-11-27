@@ -7,6 +7,8 @@ import { StageStatus, Answer, words } from "./common.jsx";
 import { JourneyStepper, Facts } from "./journey.jsx";
 import { DOC_SHORT } from "./OrderDocuments.jsx";
 import { openDocument } from "../../api/businessDocumentsApi.js";
+import { OrderNextStep } from "./OrderAutomation.jsx";
+import "../../styles/dispatch.css";
 
 /**
  * SO control tower — one sales order from receipt to closure, read-only.
@@ -62,6 +64,8 @@ export default function ControlTower() {
           <Link className="btn btn--sm twr-now__go" to={desk.href(order._id)}>Open the {desk.label.toLowerCase()} <ArrowRight size={13} aria-hidden="true" /></Link>
         )}
       </div>
+
+      {current.journey !== "CLOSED" && <OrderNextStep orderId={order._id} />}
 
       <JourneyStepper journey={t.journey} current={current.journey} />
 
