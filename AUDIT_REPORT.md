@@ -9019,3 +9019,123 @@ All on a scratch copy (seeded fresh, never your data).
 2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
 3. Nothing to migrate. If a dispatch approval policy was ever created, it is simply not used. Shipments already waiting for approval: **Release to dispatch** on their page.
 4. Accounts needs nothing new (its existing accounts edit / post rights); Sales keeps read access to invoices.
+
+## §109 — The dispatch flow checked end to end; reminders, less typing, and a record of every step
+
+You asked: check that the whole flow works; add the best features without changing the flow —
+automation, less activity — and record every process.
+
+**The flow is unchanged** (round 108): Dispatch creates the shipment → Accounts raises and posts its
+sales invoice → Dispatch records the packing → Dispatch gives the clearance, which issues the challan
+→ the gate checks the vehicle out → Dispatch records the delivery (POD). No approval on dispatch.
+Nothing below adds a step, an approval or a required field.
+
+### 1. The flow checked
+
+| Check | Result |
+|---|---|
+| The round-108 flow, every rule (no approval, one shipment per click, remaining quantity only, invoice by Accounts only, packing → clearance → challan → gate, e-way bill at the gate, transport final after the gate, cancel rules, three-copy print) | 47 / 47 |
+| Dispatch only after quality passed and the work order's output is in FG (built-not-inspected, inspected-not-in-FG, partial FG, no PDI, FG stock from elsewhere) | 21 / 21 |
+| The same flow with the new features, end to end, through the delivery | 62 / 62 (API), 22 / 22 (browser) |
+| Every earlier round, fresh database, two passes | see *Tested* |
+
+Weak spots found and fixed while checking:
+
+- **Printed challans and gate passes were registered under the wrong number.** The document register
+  (what *Verify document* checks a copy against) recorded the delivery challan as `DC-2026-00002`
+  — the file name — instead of `DC/2026/00002`; the same for gate passes and Finance's delivery
+  challans. They are now registered under their real number. Copies printed earlier are still found
+  (the process record looks up both spellings).
+- **No seeded role holds the gate desk permission.** Gate-out works (Dispatch can do it), but nobody
+  would be reminded about the gate step — so a gate reminder goes to Dispatch when nobody holds the
+  gate desk. If a gate person is set up later with *gate update*, they get it instead.
+
+### 2. Less chasing, less typing (automation)
+
+**The next step on every shipment.** The Dispatch desk's *Shipments* list has a **Next step** column:
+the step the shipment is waiting on, whose desk it is (Accounts, Dispatch, Gate) and how long it has
+waited — red when it is late, with how many reminders went. Two new filters:
+
+- **Waiting on my desk** — only the shipments whose next step is yours (Dispatch, Accounts or Gate,
+  from your permissions);
+- **Late** — only the ones past their reminder time.
+
+The Accounts queue (*Shipment invoices — to raise*) shows how long each invoice has waited.
+
+**Automatic reminders.** Every 15 minutes the server checks the open shipments. When one has waited
+longer than the time set for its step, the desk that owns the step is told (a notification with a
+link straight to the invoice or the shipment):
+
+| Step | Desk reminded | After (default) |
+|---|---|---|
+| Release (older shipments) | Dispatch | 4 h |
+| Raise and post the invoice | Accounts | 4 h |
+| Record the packing | Dispatch | 8 h |
+| Vehicle and LR on the invoice | Accounts | 4 h |
+| Dispatch clearance | Dispatch | 4 h |
+| Challan (older shipments) | Dispatch | 8 h |
+| Gate-out | Gate (Dispatch if none) | 12 h |
+| Delivery (POD) | Dispatch | 72 h |
+
+Then again every 12 h; **from the 3rd reminder management is told as well**; after 6 reminders it
+stays red on the desk without more messages; and a step waiting more than 30 days is treated as
+backlog (shown late, not reminded) — so switching this on does not flood anyone with old shipments.
+The moment the step is done the reminders stop and the next step starts its own clock. Two servers
+never send the same reminder (each is claimed with one conditional update — tested with two at once).
+
+**Remind now.** On the shipment page, *Remind Accounts* (or whichever desk is next) sends one at once
+— recorded with your name; not twice within 15 minutes.
+
+**Reminder settings** (*Dispatch desk › Shipments › Reminders*): every desk can read them; **Admin**
+(or anyone given *dispatch approve*) changes them — the hours per step, repeat, escalation, stop,
+backlog limit, or switch them off — always **with a reason**, kept in a history (who, when, why,
+what changed) and in the audit trail. `DISPATCH_REMINDERS=off` on the server stops the timer.
+
+**Less typing on the invoice.** A new shipment's invoice starts with the **mode, transporter, its ID
+(GSTIN / TRANSIN), freight terms and destination of that customer's last shipment** — the form says
+so ("taken from INV/2026/00007, this customer's last shipment — change them if this one goes
+differently"). The vehicle, LR, e-way bill and freight amount are never carried over (they belong to
+one trip). The *Transporter* field suggests the transporters used before; picking one fills its ID.
+
+**Less clicking at clearance.** The clearance has **Mark the desk checks OK** — one click for the
+checks not yet answered; each is still saved one by one, and any can be changed to *Not OK* first.
+The system's own checks (invoice posted, packed, QC and PDI, vehicle and LR…) are untouched.
+
+### 3. A record of every step
+
+The shipment page's *Tracking and history* is now the **Process record**:
+
+- **Now:** the step it is waiting on, whose it is, since when, and what is missing — with *Remind …*;
+- **Milestones:** created → invoiced → packed → cleared (challan) → left the gate → delivered, each
+  with **when, who, and how long it took** after the one before; the total time;
+- **Everything that happened**, in order, from both the shipment and its invoice: created, released,
+  invoice generated, details entered, invoice posted, packed, cleared, challan, gate-out, tracking,
+  documents, delivery, cancellations, **every reminder** (automatic or by hand, to how many people,
+  escalated or not), and **every copy printed** — tax invoice, delivery challan — with who printed
+  it and its **verify ID**. Filters: everything / steps / prints / reminders.
+
+Who can read it: Dispatch, Sales, Accounts, Production — each only for their own plant's shipments,
+as the shipment page.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 473 pass, 0 fail (8 new for the next step, milestones, timeline and reminder settings) |
+| Frontend production build | ok |
+| **Round 109, API** — next step per shipment (whose, since when, late, reminders); the record readable by Accounts and Sales; reminders: none before the time, reminder 1 to Accounts with a link to the invoice, Dispatch not told, in the audit trail by the system, not again before the repeat time, two servers at once → sent once, reminder 3 escalated to management, the desk list shows *late · reminded 3×*; *Remind now* by Dispatch recorded with her name, Sales refused; after posting the next step starts its own count and Dispatch is told; settings: read by Dispatch, changed only by Admin, with a reason, bad values refused, history and audit, stop-after and switch-off work; the next shipment's invoice starts from the last one (never the vehicle / LR / e-way bill / freight amount); transporter suggestions with ID; the Accounts queue's waiting time; the whole flow through delivery; the record: six milestones with who and how long, every step present, both prints with their verify IDs, in order, all six reminders, the invoice's own entries | 62 / 62 |
+| **Round 109, browser** — the desk's Next step column and *Waiting on my desk*; the process record and *Remind Accounts*; settings read-only for Dispatch, Admin saves with a reason and sees it in the history; the Accounts queue's waiting time; the invoice started from the last shipment, transporter suggestions filling the ID; one click for the desk checks at clearance; the finished record (six milestones, who received it, how long each step took, prints with verify IDs); on a phone (390 px) no sideways scrolling; no console errors | 22 / 22 |
+| **Round 109, after review** — backlog limit (31 days: not reminded; 60-day setting: reminded); *Remind now* twice within 15 minutes refused; the record follows the plant scope like the shipment page | 9 / 9 |
+| Round 108 flow / quality-and-FG before dispatch | 47 / 47 API, 16 / 16 browser; 21 / 21 |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57 / 57, browser71 18 ok in pass B); exchange67 33 / 33 in A, stops in B; books71 40 / 40 in A, 39 / 40 in B; r72c 61 / 62 in B. Five end-to-end chains 80, 80, 78, 78, 78; e2e68 80 / 80; e2e99 85 / 85; rounds 100–108 all pass; rounds 105–106 38 / 38, 21 / 21, 29 / 29 |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths). The four stray
+   costing-reader copies are already deleted on `main`, so there is nothing to delete this time.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. Reminders start on their own 1 minute after the backend starts, with the
+   defaults above; to keep them off, set `DISPATCH_REMINDERS=off` on Render, or switch them off in
+   *Reminders*. To let a dispatch manager change the settings, give their role *dispatch approve*.
