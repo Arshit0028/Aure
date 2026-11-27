@@ -1,7 +1,17 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
-import { ArrowRight, ShieldCheck } from "lucide-react";
+import {
+  ArrowRight,
+  ShieldCheck,
+  LockKeyhole,
+  Mail,
+  Activity,
+  Boxes,
+  Factory,
+  CheckCircle2,
+} from "lucide-react";
+
 import { useAuth } from "../context/AuthContext.jsx";
 import {
   Banner,
@@ -12,18 +22,30 @@ import {
   TextInput,
 } from "../components/ui.jsx";
 
-/* The pipelines are the product. They tell a new operator what this system
-   does before they have an account to log into. */
 const FLOWS = [
-  "ENQUIRY → QUOTE → ORDER → WORK ORDER → QC → DISPATCH",
-  "REQUISITION → RFQ → PO → GRN → INSPECTION → STOCK → BILL",
-  "DESIGN REVISION → REVIEW → FREEZE → WORK ORDER RELEASE",
+  {
+    icon: Activity,
+    name: "SALES & OPERATIONS",
+    line1: "ENQUIRY → FOLLOW-UP → QUOTATION → APPROVAL",
+    line2: "ORDER → PRODUCTION → QC → DISPATCH → INVOICE",
+  },
+  {
+    icon: Boxes,
+    name: "PROCUREMENT & INVENTORY",
+    line1: "REQUISITION → RFQ → SUPPLIER COMPARISON → PO",
+    line2: "GRN → INSPECTION → STOCK → BILL",
+  },
+  {
+    icon: Factory,
+    name: "ENGINEERING & PRODUCTION",
+    line1: "DESIGN → DRAWING APPROVAL → BOM → COSTING",
+    line2: "REVISION → REVIEW → FREEZE → WORK ORDER RELEASE",
+  },
 ];
 
-/* The seeded demo accounts and their shared password are shown — and the form pre-filled — only in
-   local development, or where VITE_SHOW_DEMO_LOGINS=on. A live login page never prints a password:
-   the condition is a build-time constant, so a production build drops the list and the password. */
-const SHOW_DEMO = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_LOGINS === "on";
+const SHOW_DEMO =
+  import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_LOGINS === "on";
+
 const DEMO_PASSWORD = "Admin@12345";
 
 const DEMO = [
@@ -36,6 +58,7 @@ const DEMO = [
 
 export default function Login() {
   const { signIn } = useAuth();
+
   const [email, setEmail] = useState(SHOW_DEMO ? "admin@factory.local" : "");
   const [password, setPassword] = useState(SHOW_DEMO ? DEMO_PASSWORD : "");
   const [busy, setBusy] = useState(false);
@@ -45,6 +68,7 @@ export default function Login() {
     e.preventDefault();
     setBusy(true);
     setError(null);
+
     try {
       await signIn(email, password);
     } catch (err) {
@@ -58,167 +82,317 @@ export default function Login() {
   };
 
   return (
-    <div className="grid min-h-dvh lg:grid-cols-[1.05fr_0.95fr]">
-      {/* ---- Left: gradient rail, aurora wash, drafting grid ---- */}
-      <aside className="relative hidden flex-col justify-between overflow-hidden bg-rail p-12 lg:flex">
-        <div className="absolute -inset-[20%] bg-aurora blur-[6px]" />
-        <div className="absolute inset-0 bg-drafting" />
+    <main className="relative grid min-h-dvh overflow-hidden bg-[#f5f7fb] lg:grid-cols-[1.12fr_0.88fr]">
+      {/* LEFT PANEL */}
+      <aside className="relative hidden min-h-dvh flex-col justify-between overflow-hidden bg-[#0b1220] px-10 py-9 text-white lg:flex xl:px-16 xl:py-12">
+        {/* Background effects */}
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_15%_10%,rgba(79,70,229,0.25),transparent_42%),radial-gradient(ellipse_at_85%_85%,rgba(14,165,233,0.14),transparent_38%)]" />
 
-        <div className="relative flex items-center gap-3">
-          <img
-            src="./nemr.jpg"
-            alt="NEMR ERP logo"
-            className="size-50 rounded-[40px] object-cover shadow-iris"
-          />
+        <div className="pointer-events-none absolute inset-0 opacity-[0.12] [background-image:linear-gradient(rgba(255,255,255,0.12)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.12)_1px,transparent_1px)] [background-size:48px_48px]" />
+
+        <div className="pointer-events-none absolute -right-40 top-1/4 size-[440px] rounded-full border border-white/[0.06]" />
+        <div className="pointer-events-none absolute -right-24 top-[30%] size-[310px] rounded-full border border-white/[0.07]" />
+
+        {/* Brand */}
+        <motion.div
+          initial={{ opacity: 0, y: -12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5 }}
+          className="relative z-10 flex items-center gap-4"
+        >
+          <div className="flex size-[58px] items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-white/10 shadow-xl">
+            <img
+              src="/nemr.jpg"
+              alt="NEMR"
+              className="size-full object-cover"
+            />
+          </div>
+
           <div>
-            <div className="font-display text-[15px] font-bold text-white">
-              NEMR ERP
+            <div className="font-display text-xl font-extrabold tracking-tight">
+              NEMR <span className="text-indigo-400">ERP</span>
             </div>
-            <div className="font-mono text-[10px] tracking-wide text-white/55">
-              Empowering the nation
+            <div className="mt-1 font-mono text-[10px] tracking-[0.22em] text-white/45">
+              ENTERPRISE RESOURCE PLATFORM
             </div>
           </div>
-        </div>
+        </motion.div>
 
-        <div className="relative">
-          <motion.h1
-            initial={{ opacity: 0, y: 16 }}
+        {/* Main content */}
+        <div className="relative z-10 my-12 max-w-[780px]">
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, ease: EASE }}
-            className="max-w-[14ch] font-display text-[clamp(2rem,3.6vw,3.125rem)] font-extrabold leading-[1.02] tracking-[-0.035em] text-white"
+            transition={{ duration: 0.55, ease: EASE }}
           >
-            Every movement of material, money and approval, on one ledger.
-          </motion.h1>
+            <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-indigo-400/25 bg-indigo-400/10 px-3.5 py-2">
+              <span className="size-1.5 animate-pulse rounded-full bg-emerald-400" />
+              <span className="font-mono text-[10px] tracking-[0.16em] text-indigo-200">
+                ONE CONNECTED BUSINESS ECOSYSTEM
+              </span>
+            </div>
 
-          <div className="mt-7 space-y-1.5 font-mono text-[11.5px] leading-relaxed tracking-wide text-white/66">
-            {FLOWS.map((line, i) => (
-              <motion.div
-                key={line}
-                initial={{ opacity: 0, x: -8 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{
-                  delay: 0.25 + i * 0.12,
-                  duration: 0.4,
-                  ease: EASE,
-                }}
-              >
-                {line}
-              </motion.div>
-            ))}
+            <h1 className="max-w-[700px] font-display text-[clamp(2.7rem,4.5vw,4.5rem)] font-extrabold leading-[1.04] tracking-[-0.055em]">
+              One Platform.
+              <br />
+              Every Process.
+              <br />
+              <span className="bg-gradient-to-r from-indigo-300 via-blue-300 to-cyan-300 bg-clip-text text-transparent">
+                Complete Control.
+              </span>
+            </h1>
+
+            <p className="mt-6 max-w-[520px] text-[14px] leading-7 text-slate-400">
+              From the first enquiry to final dispatch. Manage engineering,
+              procurement, production, inventory and finance through one
+              intelligent enterprise platform.
+            </p>
+          </motion.div>
+
+          {/* Workflow cards */}
+          <div className="mt-11 space-y-3">
+            {FLOWS.map((flow, i) => {
+              const Icon = flow.icon;
+
+              return (
+                <motion.div
+                  key={flow.name}
+                  initial={{ opacity: 0, x: -18 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{
+                    delay: 0.25 + i * 0.13,
+                    duration: 0.45,
+                    ease: EASE,
+                  }}
+                  className="group rounded-xl border border-white/[0.09] bg-white/[0.045] p-4 backdrop-blur-md transition-all duration-300 hover:border-indigo-400/30 hover:bg-white/[0.075]"
+                >
+                  <div className="mb-2.5 flex items-center gap-2.5">
+                    <div className="flex size-7 items-center justify-center rounded-lg bg-indigo-400/15 text-indigo-300">
+                      <Icon className="size-3.5" />
+                    </div>
+
+                    <span className="font-mono text-[9px] font-bold tracking-[0.18em] text-indigo-200/80">
+                      {flow.name}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 overflow-x-auto">
+                    <p className="whitespace-nowrap font-mono text-[10px] tracking-wide text-white/75 xl:text-[11px]">
+                      {flow.line1}
+                    </p>
+                    <p className="whitespace-nowrap font-mono text-[10px] tracking-wide text-white/45 xl:text-[11px]">
+                      {flow.line2}
+                    </p>
+                  </div>
+                </motion.div>
+              );
+            })}
           </div>
         </div>
 
-        <motion.p
+        {/* Bottom branding */}
+        <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ delay: 0.7, duration: 0.4 }}
-          className="relative font-mono text-[11.5px] text-white/55"
+          transition={{ delay: 0.8 }}
+          className="relative z-10 flex flex-wrap items-end justify-between gap-4 border-t border-white/10 pt-6"
         >
-          Approvals are enforced on the server, not in the browser.
-        </motion.p>
+          <div>
+            <p className="text-[13px] font-medium text-white/85">
+              Every movement. Every decision. One ledger.
+            </p>
+            <p className="mt-1.5 font-mono text-[10px] text-white/40">
+              MATERIAL · MONEY · APPROVAL
+            </p>
+          </div>
+
+          <span className="font-mono text-[10px] text-white/30">
+            NEMR INDUSTRIES
+          </span>
+        </motion.div>
       </aside>
 
-      {/* ---- Right: the form ---- */}
-      <section className="grid place-items-center p-6 sm:p-8">
-        <div className="flex w-[min(25rem,100%)] flex-col items-center">
-        <motion.div
-          initial={{ opacity: 0, y: 14 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.42, ease: EASE }}
-          className="w-[min(25rem,100%)] rounded-3xl border border-line surface p-8 shadow-lg"
-        >
-          <Eyebrow>Sign in</Eyebrow>
-          <h1 className="mb-1.5 mt-2 text-[22px] text-primary">Welcome back</h1>
-          <p className="mb-6 text-[13px] text-secondary">
-            Use your plant account. Your role decides what you can see.
-          </p>
+      {/* RIGHT PANEL */}
+      <section className="relative flex min-h-dvh items-center justify-center overflow-hidden px-5 py-10 sm:px-10">
+        {/* Mobile background */}
+        <div className="pointer-events-none absolute inset-0 lg:hidden">
+          <div className="absolute -right-32 -top-32 size-80 rounded-full bg-indigo-200/40 blur-[90px]" />
+          <div className="absolute -bottom-32 -left-32 size-80 rounded-full bg-blue-200/40 blur-[90px]" />
+        </div>
 
-          <form onSubmit={submit}>
-            <Field label="Work e-mail or User ID">
-              <TextInput
-                type="text"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                autoComplete="username"
-                required
-              />
-            </Field>
+        <div className="relative z-10 w-full max-w-[410px]">
+          {/* Mobile logo */}
+          <div className="mb-9 flex items-center justify-center gap-3 lg:hidden">
+            <img
+              src="/nemr.jpg"
+              alt="NEMR ERP"
+              className="size-12 rounded-xl object-cover shadow-md"
+            />
+            <div>
+              <p className="font-display text-lg font-extrabold text-[#111827]">
+                NEMR ERP
+              </p>
+              <p className="font-mono text-[9px] tracking-[0.15em] text-slate-500">
+                ENTERPRISE RESOURCE PLATFORM
+              </p>
+            </div>
+          </div>
 
-            <Field label="Password">
-              <TextInput
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                required
-              />
-            </Field>
+          {/* Login card */}
+          <motion.div
+            initial={{ opacity: 0, y: 22 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.55, ease: EASE }}
+            className="rounded-[28px] border border-slate-200/80 bg-white/95 p-7 shadow-[0_25px_80px_-25px_rgba(15,23,42,0.18)] backdrop-blur-xl sm:p-9"
+          >
+            {/* Login header */}
+            <div className="mb-8">
+              <div className="mb-5 flex size-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+                <LockKeyhole className="size-5" />
+              </div>
 
-            {error && (
-              <motion.div
-                initial={{ opacity: 0, y: -6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.22, ease: EASE }}
-                className="mb-3.5"
-              >
-                <Banner tone="risk">{error}</Banner>
-              </motion.div>
+              <Eyebrow>SECURE ACCESS</Eyebrow>
+
+              <h2 className="mt-3 font-display text-[29px] font-extrabold tracking-tight text-[#111827]">
+                Welcome back.
+              </h2>
+
+              <p className="mt-2 text-[13px] leading-6 text-slate-500">
+                Sign in to access your workspace and manage your business
+                operations.
+              </p>
+            </div>
+
+            {/* Login form */}
+            <form onSubmit={submit} className="space-y-1">
+              <Field label="Work e-mail or User ID">
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+
+                  <div className="[&_input]:!pl-11 [&_input]:!h-12 [&_input]:!rounded-xl [&_input]:!border-slate-200 [&_input]:!bg-slate-50/70 [&_input]:focus:!border-indigo-400">
+                    <TextInput
+                      type="text"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoComplete="username"
+                      required
+                    />
+                  </div>
+                </div>
+              </Field>
+
+              <Field label="Password">
+                <div className="[&_input]:!h-12 [&_input]:!rounded-xl [&_input]:!border-slate-200 [&_input]:!bg-slate-50/70 [&_input]:focus:!border-indigo-400">
+                  <TextInput
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="current-password"
+                    required
+                  />
+                </div>
+              </Field>
+
+              {error && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.22, ease: EASE }}
+                  className="mb-4 pt-2"
+                >
+                  <Banner tone="risk">{error}</Banner>
+                </motion.div>
+              )}
+
+              <div className="pt-4">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  disabled={busy}
+                  className="group h-12 w-full justify-center rounded-xl !bg-[#292e83] shadow-lg shadow-indigo-900/15 transition-all hover:!bg-[#202568] hover:shadow-indigo-900/25"
+                >
+                  {busy ? (
+                    "Signing in…"
+                  ) : (
+                    <>
+                      Sign in to workspace
+                      <ArrowRight className="ml-2 size-4 transition-transform group-hover:translate-x-1" />
+                    </>
+                  )}
+                </Button>
+              </div>
+            </form>
+
+            {/* Demo accounts */}
+            {SHOW_DEMO && (
+              <div className="mt-7 border-t border-slate-100 pt-6">
+                <div className="mb-3 flex items-center justify-between">
+                  <Eyebrow>DEMO ACCOUNTS</Eyebrow>
+                  <span className="rounded-md bg-amber-50 px-2 py-1 text-[9px] font-bold tracking-wide text-amber-700">
+                    DEVELOPMENT
+                  </span>
+                </div>
+
+                <div className="space-y-1">
+                  {DEMO.map(([mail, role]) => (
+                    <button
+                      key={mail}
+                      type="button"
+                      onClick={() => {
+                        setEmail(mail);
+                        setPassword(DEMO_PASSWORD);
+                      }}
+                      className="group flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-indigo-50"
+                    >
+                      <span className="truncate font-mono text-[11px] text-slate-600 group-hover:text-indigo-700">
+                        {mail}
+                      </span>
+
+                      <span className="shrink-0 text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                        {role}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                <p className="mt-3 text-[11px] text-slate-400">
+                  Seed password:{" "}
+                  <span className="font-mono text-slate-600">
+                    {DEMO_PASSWORD}
+                  </span>
+                </p>
+              </div>
             )}
 
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              disabled={busy}
-              className="w-full"
+            {/* Security footer */}
+            <div className="mt-7 flex items-center justify-center gap-2 border-t border-slate-100 pt-5 text-[11px] text-slate-400">
+              <ShieldCheck className="size-4 text-emerald-500" />
+              Secure, role-based enterprise access
+            </div>
+          </motion.div>
+
+          {/* Document verification */}
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.4 }}
+          >
+            <Link
+              to="/verify"
+              className="mt-6 flex items-center justify-center gap-2 text-[12px] font-medium text-slate-500 transition-colors hover:text-indigo-700"
             >
-              {busy ? (
-                "Signing in…"
-              ) : (
-                <>
-                  Sign in <ArrowRight className="size-4" />
-                </>
-              )}
-            </Button>
-          </form>
+              <ShieldCheck className="size-4" />
+              Received a document from us? Verify it
+              <ArrowRight className="size-3" />
+            </Link>
+          </motion.div>
 
-          {SHOW_DEMO && (<>
-          <hr className="my-5 border-line" />
-
-          <Eyebrow className="mb-1">Seeded accounts</Eyebrow>
-          <div className="flex flex-col">
-            {DEMO.map(([mail, role]) => (
-              <button
-                key={mail}
-                type="button"
-                onClick={() => {
-                  setEmail(mail);
-                  setPassword(DEMO_PASSWORD);
-                }}
-                className="group flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-iris-50"
-              >
-                <span className="font-mono text-[11.5px] text-secondary group-hover:text-iris-700">
-                  {mail}
-                </span>
-                <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-tertiary">
-                  {role}
-                </span>
-              </button>
-            ))}
-          </div>
-          <p className="mt-2.5 px-2 text-[11.5px] text-tertiary">
-            Seed password: <span className="font-mono">{DEMO_PASSWORD}</span>
+          <p className="mt-8 text-center font-mono text-[9px] tracking-[0.16em] text-slate-400">
+            POWERED BY NEMR INDUSTRIES PRIVATE LIMITED
           </p>
-          </>)}
-        </motion.div>
-        <Link
-          to="/verify"
-          className="mt-4 inline-flex items-center gap-1.5 text-[12px] font-medium text-secondary transition-colors hover:text-iris-700"
-        >
-          <ShieldCheck className="size-3.5" /> Received a document from us? Verify it
-        </Link>
         </div>
       </section>
-    </div>
+    </main>
   );
 }
