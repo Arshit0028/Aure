@@ -290,9 +290,17 @@ export async function ensureDraft({ shipmentId, actor } = {}) {
   }
   await recordAudit({ action: 'CREATE', module: 'sales', entityType: 'SalesInvoice', entityId: doc._id, entityNumber: doc.number, actor,
     message: `Sales invoice generated with dispatch plan ${sh.number} (${so.number}) — draft for Sales to complete and post` });
+  /* Its own notice per invoice — not folded into the order's running order-to-cash notice, which
+     the next step (gate-out, delivery) would overwrite before Sales has read it. */
   try {
-    const { tell } = await import('./o2c/lifecycle.js');
-    await tell('sales.update', { order: { _id: so._id, number: so.number }, title: `${sh.number}: complete the sales invoice`, body: `Dispatch planned ${sh.number}. Enter the vehicle, LR and e-way bill details on its invoice and post it — posting sends the goods.`, link: `/accounts/sales-invoices?draft=${doc._id}` });
+    const { notify, usersWithPermission } = await import('./salesNotifications.js');
+    const to = [...await usersWithPermission('sales.update'), so.owner].filter(Boolean);
+    await notify({
+      recipients: to, type: 'SALES_INVOICE_TO_COMPLETE', module: 'sales', severity: 'INFO',
+      title: `${sh.number}: complete the sales invoice`,
+      body: `Dispatch posted plan ${sh.number} for ${so.number}. Enter the vehicle, LR and e-way bill details on its invoice and post it — posting sends the goods.`,
+      entityType: 'SalesInvoice', entityId: doc._id, entityNumber: doc.number, link: `/accounts/sales-invoices?draft=${doc._id}`,
+    });
   } catch { /* the Invoices › To complete list shows it */ }
   return doc.toObject();
 }
