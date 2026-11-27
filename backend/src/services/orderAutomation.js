@@ -190,6 +190,9 @@ export function deskFor(current = {}, order = {}) {
   const code = current.code;
   const stage = STAGE[code];
   if (!stage) return null;
+  /* Confirmed before the workflow went live: tracked, not gated — its early steps were never
+     recorded, so a reminder would chase a step nobody can complete. */
+  if (order.enforced === false) return null;
   if (stage.phase === 'FINANCE' || SHIPMENT_STEPS.has(code)) return null;
   if ((code === 'O2C-505' || code === 'O2C-601') && order.hasShipment) return null;
   if (code === 'O2C-601' && (order.dispatchDecision || 'PENDING') !== 'YES') {
@@ -376,8 +379,8 @@ export async function sendOrderReminders({ now = new Date(), soId = null, force 
       const lc = lcOf.get(S(d.order._id));
       if (!so || !lc) continue;
       if (['CANCELLED', 'CLOSED'].includes(d.order.status)) continue;
-      const owner = deskFor(d.current, { dispatchDecision: so.dispatchDecision, hasShipment: hasShip.has(S(so._id)) });
-      if (!owner) { if (force) throw conflict(`${so.number} is at ${d.current.code} ${d.current.name} — ${d.current.code >= 'O2C-602' ? 'its shipment\'s own reminders cover it' : 'nothing for a desk to do there'}.`); continue; }
+      const owner = deskFor(d.current, { dispatchDecision: so.dispatchDecision, hasShipment: hasShip.has(S(so._id)), enforced: d.enforced });
+      if (!owner) { if (force) throw conflict(`${so.number} is at ${d.current.code} ${d.current.name} — ${d.enforced === false ? 'it was confirmed before the workflow went live (tracked only)' : d.current.code >= 'O2C-602' ? 'its shipment\'s own reminders cover it' : 'nothing for a desk to do there'}.`); continue; }
       /* Production on plan: not late before the planned end. */
       if (!force && d.current.code === 'O2C-501' && productionOnPlan(wos.filter((w) => S(w.salesOrder) === S(so._id)), now)) continue;
       const key = `${d.current.code}|${owner.desk}`;
@@ -426,7 +429,7 @@ export async function orderAutomationView(soId, { now = new Date() } = {}) {
   const so = await M('SalesOrder').findById(soId).select('number owner dispatchDecision').setOptions({ skipPlantScope: true, skipOwnerScope: true }).lean();
   const lc = await M('OrderLifecycle').findOne({ salesOrder: soId }).select('current stepReminder stepOwner automationLog readyNotice').lean();
   const hasShipment = Boolean(await M('Shipment').exists({ salesOrder: soId, status: { $ne: 'CANCELLED' } }));
-  const owner = deskFor(d.current, { dispatchDecision: so?.dispatchDecision, hasShipment });
+  const owner = deskFor(d.current, { dispatchDecision: so?.dispatchDecision, hasShipment, enforced: d.enforced });
   const key = owner ? `${d.current.code}|${owner.desk}` : null;
   const since = owner && lc ? await seenOwner(lc, key, d.current.code, now) : null;
   const settings = await getAutomationSettings();
@@ -434,7 +437,7 @@ export async function orderAutomationView(soId, { now = new Date() } = {}) {
   return {
     current: { code: d.current.code, name: d.current.name, status: d.current.status, summary: d.current.summary, go: d.current.go || null },
     owner: owner ? { desk: owner.desk, action: owner.action, phase: owner.phase } : null,
-    coveredBy: !owner && hasShipment && ['O2C-505', 'O2C-601', 'O2C-602', 'O2C-603', 'O2C-604', 'O2C-605'].includes(d.current.code) ? 'SHIPMENT' : !owner && STAGE[d.current.code]?.phase === 'FINANCE' ? 'PAYMENT_FOLLOW_UP' : null,
+    coveredBy: !owner && d.enforced === false ? 'TRACKED_ONLY' : !owner && hasShipment && ['O2C-505', 'O2C-601', 'O2C-602', 'O2C-603', 'O2C-604', 'O2C-605'].includes(d.current.code) ? 'SHIPMENT' : !owner && STAGE[d.current.code]?.phase === 'FINANCE' ? 'PAYMENT_FOLLOW_UP' : null,
     since: since || null,
     waitedHours: waited,
     late: Boolean(owner && since && waited >= (settings.reminders.afterHours[owner.phase] ?? Infinity)),

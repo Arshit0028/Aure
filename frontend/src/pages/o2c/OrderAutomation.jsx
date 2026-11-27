@@ -50,7 +50,7 @@ export function OrderNextStep({ orderId }) {
         </div>
       ) : (
         <p className="oa-covered" role="note">
-          {a.coveredBy === "SHIPMENT" ? "The shipment's own steps (invoice, packing, clearance, gate, POD) are reminded from the shipment." : a.coveredBy === "PAYMENT_FOLLOW_UP" ? "Payment is followed up from Receivables." : "Nothing waiting on a desk."}
+          {a.coveredBy === "TRACKED_ONLY" ? "Confirmed before the workflow went live — tracked here, not chased by reminders." : a.coveredBy === "SHIPMENT" ? "The shipment's own steps (invoice, packing, clearance, gate, POD) are reminded from the shipment." : a.coveredBy === "PAYMENT_FOLLOW_UP" ? "Payment is followed up from Receivables." : "Nothing waiting on a desk."}
         </p>
       )}
       <button className="oa-toggle" onClick={() => setOpen(!open)} aria-expanded={open}>

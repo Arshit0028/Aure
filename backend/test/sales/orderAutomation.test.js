@@ -41,6 +41,7 @@ test('the release for dispatch is Sales\'; after a shipment exists, the shipment
   const shp = deskFor({ code: 'O2C-505', department: 'Quality / Dispatch', go: { label: 'Create the shipment', perm: ['dispatch.create', 'dispatch.update'] } }, { dispatchDecision: 'YES' });
   assert.deepEqual([shp.desk, shp.phase, shp.toOwner], ['Dispatch', 'DISPATCH', false]);
   assert.equal(deskFor({ code: 'NOPE' }, {}), null);
+  assert.equal(deskFor({ code: 'O2C-401', department: 'Production' }, { enforced: false }), null, 'confirmed before go-live: tracked, not chased');
 });
 
 test('ready for dispatch: Sales while unreleased, Dispatch once released, nobody on hold', () => {
