@@ -142,11 +142,11 @@ export default function Login() {
               </span>
             </h1>
 
-            <p className="mt-6 max-w-[520px] text-[14px] leading-7 text-slate-400">
+            {/* <p className="mt-6 max-w-[520px] text-[14px] leading-7 text-slate-400">
               From the first enquiry to final dispatch. Manage engineering,
               procurement, production, inventory and finance through one
               intelligent enterprise platform.
-            </p>
+            </p> */}
           </motion.div>
 
           {/* Workflow cards */}
