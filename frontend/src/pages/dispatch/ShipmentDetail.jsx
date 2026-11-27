@@ -10,6 +10,7 @@ import { FileUpload } from "../../components/FileUpload.jsx";
 import PrintButton from "../../components/PrintButton.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import ShipmentControls from "../o2c/ShipmentControls.jsx";
+import { ProcessPanel } from "./ShipmentProcess.jsx";
 import "../../styles/dispatch.css";
 
 /**
@@ -17,7 +18,8 @@ import "../../styles/dispatch.css";
  *   Created by Dispatch → Invoiced (Accounts posts the sales invoice, attached here) → Packed →
  *   Cleared (the delivery challan is issued; stock leaves FG) → Left the gate → Delivered
  * with its lines and the work orders they draw on, transport, documents
- * (LR, e-way bill, PDI, POD…), tracking and the audit history.
+ * (LR, e-way bill, PDI, POD…) and the process record (round 109): who did each step, when, how long
+ * it took, every entry of the audit trail, the copies printed and the reminders sent.
  * Shipments planned before (no invoice with the plan) keep: Planned → Dispatched → Delivered.
  */
 const FLOW = [["created", "Created"], ["invoiced", "Invoiced"], ["packed", "Packed"], ["cleared", "Cleared — challan"], ["out", "Left the gate"], ["delivered", "Delivered"]];
@@ -128,16 +130,20 @@ export default function ShipmentDetail() {
           <Documents s={s} canWrite={mayWrite && !closed} onChanged={reload} />
         </Panel>
 
-        <Panel title="Tracking and history">
-          <ol className="dsk-timeline">
-            {[...(s.tracking || [])].reverse().map((t, i) => (
-              <li key={`t${i}`}><span className="dsk-timeline__dot" /><div><b>{String(t.status).toLowerCase().replace(/_/g, " ")}</b>{t.location ? ` · ${t.location}` : ""}{t.note ? ` — ${t.note}` : ""}<div className="muted cr-small">{fmtDateTime(t.at)}{t.byName ? ` · ${t.byName}` : ""}</div></div></li>
-            ))}
-            {(s.history || []).map((h) => (
-              <li key={h._id} className="is-audit"><span className="dsk-timeline__dot" /><div>{h.message || h.action}<div className="muted cr-small">{fmtDateTime(h.createdAt)}{h.actorName ? ` · ${h.actorName}` : ""}</div></div></li>
-            ))}
-          </ol>
-        </Panel>
+        {s.salesOrder
+          ? <ProcessPanel shipmentId={s._id} canRemind={can("dispatch.update", "dispatch.approve", "admin.update")} />
+          : (
+            <Panel title="Tracking and history">
+              <ol className="dsk-timeline">
+                {[...(s.tracking || [])].reverse().map((t, i) => (
+                  <li key={`t${i}`}><span className="dsk-timeline__dot" /><div><b>{String(t.status).toLowerCase().replace(/_/g, " ")}</b>{t.location ? ` · ${t.location}` : ""}{t.note ? ` — ${t.note}` : ""}<div className="muted cr-small">{fmtDateTime(t.at)}{t.byName ? ` · ${t.byName}` : ""}</div></div></li>
+                ))}
+                {(s.history || []).map((h) => (
+                  <li key={h._id} className="is-audit"><span className="dsk-timeline__dot" /><div>{h.message || h.action}<div className="muted cr-small">{fmtDateTime(h.createdAt)}{h.actorName ? ` · ${h.actorName}` : ""}</div></div></li>
+                ))}
+              </ol>
+            </Panel>
+          )}
       </div>
 
       {modal === "post" && <PostModal s={s} busy={busy} onClose={() => setModal(null)} onSubmit={(body) => run(() => post(`/dispatch/desk/shipments/${s._id}/post`, body, { notify: "Dispatched — stock issued from finished goods" }))} />}

@@ -23,3 +23,8 @@
   .shi-queue__row { grid-template-columns: 1fr; }
 }
 .shi-later { border-style: dashed; color: var(--text-2, #334155); }
+
+/* Round 109: the draft started from the customer's last shipment. */
+.shi-prefill { margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; background: var(--sky-50, #f0f9ff); color: var(--sky-800, #075985); }
+.shi-wait-age { color: var(--muted, #64748b); white-space: nowrap; }
+.shi-wait-age.is-late { color: var(--rose-700, #be123c); font-weight: 600; }

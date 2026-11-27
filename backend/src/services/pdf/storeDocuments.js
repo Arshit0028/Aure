@@ -126,7 +126,7 @@ export async function renderGatePassPdf(id) {
   ]);
   signatures(doc, x, y + 4, w, ['Prepared by (stores)', `Authorised signatory\nFor ${lh.company.legalName}`, 'Security (gate out)', "Receiver's signature, date & seal"]);
   finalise(doc, lh, { documentNumber: gp.number });
-  return { buffer: await toBuffer(doc), filename: `${String(gp.number).replace(/\//g, '-')}.pdf` };
+  return { buffer: await toBuffer(doc), filename: `${String(gp.number).replace(/\//g, '-')}.pdf`, number: gp.number };
 }
 
 const DC_PURPOSE = {
@@ -206,7 +206,7 @@ export async function renderDeliveryChallanPdf(id, { copies = 3 } = {}) {
     signatures(doc, x, y + 4, w, ['Prepared by', `Authorised signatory\nFor ${company.legalName}`, 'Transporter / driver', 'Received in good condition:\nsignature, date & seal']);
   }
   finalise(doc, lh, { documentNumber: dc.number });
-  return { buffer: await toBuffer(doc), filename: `${String(dc.number).replace(/\//g, '-')}.pdf` };
+  return { buffer: await toBuffer(doc), filename: `${String(dc.number).replace(/\//g, '-')}.pdf`, number: dc.number };
 }
 
 export async function renderDispatchNotePdf(id) {
@@ -257,7 +257,7 @@ export async function renderDispatchNotePdf(id) {
   y = drawNarrative(doc, lh, story.closing, y, { onNewPage: top });
   signatures(doc, x, y + 6, w, ['Dispatched by', 'Security (out)', 'Driver', 'Received by customer']);
   finalise(doc, lh, { documentNumber: docNo });
-  return { buffer: await toBuffer(doc), filename: `${String(docNo).replace(/\//g, '-')}.pdf` };
+  return { buffer: await toBuffer(doc), filename: `${String(docNo).replace(/\//g, '-')}.pdf`, number: docNo };
 }
 
 export default { renderGatePassPdf, renderDispatchNotePdf, renderDeliveryChallanPdf };

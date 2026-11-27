@@ -91,6 +91,18 @@ export const Shipment = model('Shipment', makeSchema({
   /* Written by the invoicing service when Finance raises the tax invoice for this shipment. */
   salesInvoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' },
   salesInvoiceNumber: String,
+
+  /* ---- Step reminders (services/shipmentProcess.js, round 109) ----
+     The step the shipment is waiting on, how many reminders went for it and when the next may
+     go; claimed with one conditional update so two processes never send the same reminder. */
+  stepReminder: {
+    step: String, count: Number, lastAt: Date, nextAt: Date,
+  },
+  /* Every reminder sent — when, for which step, after how long, to how many, escalated or not. */
+  reminderLog: [{
+    _id: false, at: Date, step: String, label: String, waitedHours: Number, recipients: Number, escalated: Boolean,
+    kind: { type: String, enum: ['AUTO', 'MANUAL'], default: 'AUTO' }, byName: String,
+  }],
 }));
 
 Shipment.schema.index({ requestKey: 1 }, { unique: true, partialFilterExpression: { requestKey: { $type: 'string' } } });

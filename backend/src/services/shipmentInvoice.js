@@ -287,6 +287,24 @@ export async function ensureDraft({ shipmentId, actor } = {}) {
     customerPoDate: so.customerPoDate || so.poDate || null,
     placeOfSupplyCode: validStateCode(so.placeOfSupplyCode || so.placeOfSupply) || customerStateCode(customer) || null,
   };
+  /* Less typing (round 109): when Dispatch knew no transporter, start from how this customer's last
+     shipment went — mode, transporter and its ID, freight terms, destination. Accounts can change any
+     of it; the vehicle, LR and e-way bill are never carried over (they belong to one trip). */
+  if (!dispatchDetails.transporter) {
+    const last = await M('SalesInvoice').findOne({ customer: customer._id, origin: 'DISPATCH_PLAN', status: 'POSTED', 'dispatchDetails.mode': { $exists: true } })
+      .sort({ postedAt: -1, createdAt: -1 }).select('number dispatchDetails').setOptions(SYS).lean();
+    const ld = last?.dispatchDetails;
+    if (ld && (ld.transporter || ld.destination || ld.mode !== 'TRANSPORTER')) {
+      if (!sh.mode && MODES.includes(ld.mode)) dispatchDetails.mode = ld.mode;
+      if (dispatchDetails.mode === 'TRANSPORTER' && ld.mode === 'TRANSPORTER') {
+        dispatchDetails.transporter = ld.transporter || null;
+        dispatchDetails.transporterGstin = ld.transporterGstin || null;
+      }
+      dispatchDetails.freightTerms = FREIGHT.includes(ld.freightTerms) ? ld.freightTerms : null;
+      dispatchDetails.destination = ld.destination || null;
+      dispatchDetails.prefilledFrom = last.number;
+    }
+  }
   const make = (number) => M('SalesInvoice').create({
     number, customer: customer._id, salesOrder: so._id, plant: so.plant || undefined,
     date: new Date(), status: 'DRAFT', origin: 'DISPATCH_PLAN',
@@ -591,7 +609,7 @@ export async function toComplete({ q, limit = 100 } = {}) {
   const and = (...parts) => ({ $and: parts.filter(Boolean) });
   /* Through the models: a plant sees its own. */
   const invoices = await M('SalesInvoice').find(and({ origin: 'DISPATCH_PLAN', status: { $in: ['DRAFT', 'POSTED'] } }, rx ? { $or: [{ number: rx }, { shipmentNumber: rx }] } : null))
-    .select('number status shipment shipmentNumber salesOrder customer createdAt postingError dispatchDetails grandTotal')
+    .select('number status shipment shipmentNumber salesOrder customer createdAt postedAt postingError dispatchDetails grandTotal')
     .populate('customer', 'name').populate('salesOrder', 'number').sort({ createdAt: 1 }).limit(n * 2).lean();
   const ships = invoices.length ? await M('Shipment').find({ _id: { $in: invoices.map((d) => d.shipment) } }).select('number status plannedDate lines.quantity lines.sku lines.name packing.at clearance.at gateOut.at challanNumber').setOptions(SYS).lean() : [];
   const byId = new Map(ships.map((x) => [S(x._id), x]));
@@ -604,6 +622,8 @@ export async function toComplete({ q, limit = 100 } = {}) {
     if (i.status === 'POSTED' && (sh.gateOut?.at || ['COMPLETED', 'CANCELLED'].includes(sh.status) || !forDispatch.length)) continue;
     rows.push({
       _id: i._id, number: i.number, status: i.status, postingError: i.postingError || null, createdAt: i.createdAt,
+      /* Waiting on Accounts since: the plan (to raise) or the posting (transport to add). */
+      since: (i.status === 'POSTED' ? i.postedAt : i.createdAt) || i.createdAt,
       shipment: { _id: i.shipment, number: i.shipmentNumber, status: sh.status || null, plannedDate: sh.plannedDate || null, packed: Boolean(sh.packing?.at), cleared: Boolean(sh.clearance?.at), challanNumber: sh.challanNumber || null },
       salesOrder: i.salesOrder ? { _id: i.salesOrder._id, number: i.salesOrder.number } : null,
       customer: i.customer?.name || null,
@@ -630,4 +650,22 @@ export async function toComplete({ q, limit = 100 } = {}) {
   };
 }
 
-export default { ensureDraft, cancelForShipment, draftView, saveDraft, postInvoice, toComplete, cleanDetails, missingDetails, missingForInvoice, missingForDispatch, clearanceFacts, transportBody, draftNumber, DETAIL_KEYS, TRANSPORT_KEYS };
+/**
+ * Transporters used before, most used first, each with the ID (GSTIN / TRANSIN) last typed for it —
+ * Accounts picks one and the ID fills itself.
+ */
+export async function transporterSuggestions({ q, limit = 30 } = {}) {
+  const rx = q ? new RegExp(String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+  const rows = await M('SalesInvoice').aggregate([
+    { $match: { 'dispatchDetails.transporter': rx || { $type: 'string', $ne: '' }, status: { $in: ['DRAFT', 'POSTED'] } } },
+    { $sort: { updatedAt: -1 } },
+    { $group: { _id: { $toUpper: { $trim: { input: '$dispatchDetails.transporter' } } }, name: { $first: '$dispatchDetails.transporter' },
+      /* Newest first (sorted above): the first ID in the list is the one typed last. */
+      gstins: { $push: '$dispatchDetails.transporterGstin' }, uses: { $sum: 1 }, lastAt: { $max: '$updatedAt' } } },
+    { $sort: { uses: -1, lastAt: -1 } },
+    { $limit: Math.min(Number(limit) || 30, 100) },
+  ]);
+  return rows.map((r) => ({ name: r.name, gstin: (r.gstins || []).find((g) => g) || null, uses: r.uses }));
+}
+
+export default { ensureDraft, cancelForShipment, draftView, saveDraft, postInvoice, toComplete, transporterSuggestions, cleanDetails, missingDetails, missingForInvoice, missingForDispatch, clearanceFacts, transportBody, draftNumber, DETAIL_KEYS, TRANSPORT_KEYS };

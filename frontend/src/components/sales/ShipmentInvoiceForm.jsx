@@ -17,6 +17,10 @@ import "../../styles/shipment-invoice.css";
  * LR and e-way bill can still be added after posting, until the vehicle leaves. Quantities are the
  * plan's, rates and GST the order's; neither is typed here.
  *
+ * Less typing (round 109): a new invoice starts with the transporter, its ID, freight terms and
+ * destination of this customer's last shipment (said so above the form); the transporter field
+ * suggests the ones used before and fills their ID.
+ *
  *   <ShipmentInvoiceForm id={invoiceId} onClose onPosted={(out) => …} />
  */
 const MODES = [["TRANSPORTER", "Transporter"], ["OWN_VEHICLE", "Own vehicle"], ["CUSTOMER_PICKUP", "Customer pickup"]];
@@ -46,6 +50,7 @@ export default function ShipmentInvoiceForm({ id, onClose, onPosted }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [carriers, setCarriers] = useState([]);
 
   const load = async () => {
     try {
@@ -54,6 +59,16 @@ export default function ShipmentInvoiceForm({ id, onClose, onPosted }) {
     } catch (e) { setError(e.message); }
   };
   useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { get("/sales/invoices/transporters", undefined, { silent: true }).then(({ data }) => setCarriers(data || [])).catch(() => {}); }, []);
+  /* Picking a known transporter fills its ID unless one was typed for this invoice. */
+  const pickTransporter = (e) => {
+    const name = e.target.value;
+    const known = carriers.find((c) => c.name.trim().toUpperCase() === name.trim().toUpperCase());
+    const prevKnown = carriers.find((c) => c.name.trim().toUpperCase() === String(f.transporter || "").trim().toUpperCase());
+    const idIsAuto = !f.transporterGstin || (prevKnown && prevKnown.gstin === f.transporterGstin);
+    setF({ ...f, transporter: name, ...(known?.gstin && idIsAuto ? { transporterGstin: known.gstin } : {}) });
+    setSaved(false);
+  };
 
   const dirty = useMemo(() => v && f && KEYS.some((k) => String(formOf(v.details)[k] ?? "") !== String(f[k] ?? "")), [v, f]);
   const draft = v?.invoice?.status === "DRAFT";
@@ -124,11 +139,15 @@ export default function ShipmentInvoiceForm({ id, onClose, onPosted }) {
           )}
           {posted && <div className="shi-ready" role="status"><Check size={15} aria-hidden="true" /> Posted {fmtDateTime(v.invoice.postedAt)} and attached to {v.shipment.number}{v.shipment.challanNumber ? ` — challan ${v.shipment.challanNumber}` : " — Dispatch packs and clears it next"}.</div>}
 
+          {draft && v.details?.prefilledFrom && (
+            <p className="shi-prefill cr-small" role="note">Mode, transporter, freight terms and destination are taken from {v.details.prefilledFrom}, this customer's last shipment — change them if this one goes differently.</p>
+          )}
           <fieldset className="shi-set" disabled={!transportOpen && readOnly}>
             <legend><Truck size={14} aria-hidden="true" /> Dispatch details</legend>
             <div className="dsk-form-grid">
               <Field label="How it goes"><select className="input" value={f.mode} onChange={set("mode")}>{MODES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
-              <Field label="Transporter"><TextInput value={f.transporter} onChange={set("transporter")} /></Field>
+              <Field label="Transporter"><TextInput value={f.transporter} onChange={pickTransporter} list="shi-transporters" autoComplete="off" /></Field>
+              <datalist id="shi-transporters">{carriers.map((c) => <option key={c.name} value={c.name}>{c.gstin ? `${c.gstin} · used ${c.uses}×` : `used ${c.uses}×`}</option>)}</datalist>
               <Field label="Transporter ID" hint="GSTIN or TRANSIN, for the e-way bill"><TextInput value={f.transporterGstin} onChange={(e) => setF({ ...f, transporterGstin: e.target.value.toUpperCase() })} maxLength={15} /></Field>
               <Field label="Vehicle no."><TextInput value={f.vehicleNumber} onChange={(e) => setF({ ...f, vehicleNumber: e.target.value.toUpperCase() })} /></Field>
               <Field label="Driver"><TextInput value={f.driverName} onChange={set("driverName")} /></Field>

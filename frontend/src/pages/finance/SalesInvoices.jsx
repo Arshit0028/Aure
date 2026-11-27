@@ -7,6 +7,7 @@ import { api, get, post, unwrap } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, StatusPill, EmptyState, TableSkeleton, Drawer, Field, TextInput, TextArea, fmtDate, fmtDateTime, fmtMoney } from "../../components/primitives.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import { fmtWait } from "../dispatch/ShipmentProcess.jsx";
 import ShipmentInvoiceForm from "../../components/sales/ShipmentInvoiceForm.jsx";
 import "../../styles/dispatch.css";
 import "../../styles/shipment-invoice.css";
@@ -371,6 +372,12 @@ function ToComplete({ onOpen }) {
     catch { /* toast shown */ } finally { setBusy(null); }
   };
   const lineText = (ls) => ls.map((l) => `${l.item} × ${l.quantity}`).join(", ");
+  /* How long each has waited on Accounts (round 109): the oldest first, as the list is ordered. */
+  const waited = (since) => {
+    if (!since) return null;
+    const h = (Date.now() - new Date(since).getTime()) / 3_600_000;
+    return <span className={`shi-wait-age${h >= 24 ? " is-late" : ""}`}>waiting {fmtWait(h)}</span>;
+  };
   return (
     <div className="shi-queue"><Panel padded={false}>
       <div className="queue-bar"><h2><Truck size={15} aria-hidden="true" /> Shipment invoices — {drafts.length} to raise{pending.length ? `, ${pending.length} with transport to add` : ""}{older.length ? `, ${older.length} planned earlier` : ""}</h2></div>
@@ -379,7 +386,7 @@ function ToComplete({ onOpen }) {
           <div><b className="mono-xs">{d.shipment.number}</b> <StatusPill value={d.shipment.status} /><div className="muted cr-small">{d.salesOrder?.number} · {d.customer}</div></div>
           <div className="cr-small">{lineText(d.lines)}</div>
           <div className="cr-small">
-            <span className="shi-pill">Invoice to raise</span>{" "}
+            <span className="shi-pill">Invoice to raise</span>{" "}{waited(d.since)}
             {d.postingError && <span className="dsk-warn"> {d.postingError}</span>}
           </div>
           <button className="btn btn--primary btn--sm" onClick={() => onOpen(d._id)}>Complete &amp; post</button>
@@ -389,7 +396,7 @@ function ToComplete({ onOpen }) {
         <div key={d._id} className="shi-queue__row">
           <div><b className="mono-xs">{d.number}</b> <span className="muted cr-small">· {d.shipment.number}</span><div className="muted cr-small">{d.salesOrder?.number} · {d.customer}</div></div>
           <div className="cr-small">{lineText(d.lines)}</div>
-          <div className="cr-small"><span className="shi-pill shi-pill--wait">Posted — to add: {d.transportMissing.join(", ")}</span></div>
+          <div className="cr-small"><span className="shi-pill shi-pill--wait">Posted — to add: {d.transportMissing.join(", ")}</span> {waited(d.since)}</div>
           <button className="btn btn--sm" onClick={() => onOpen(d._id)}>Add transport</button>
         </div>
       ))}

@@ -92,6 +92,8 @@ async function start() {
   import("./services/followUps.js").then((m) => m.startReminderTimer()).catch((err) => logger.warn({ err }, "follow-up reminders not started"));
   /* Overdue returnable gate passes: Store and Accounts reminded at the configured interval. */
   import("./services/gatePassReminders.js").then((m) => m.startGatePassReminderTimer()).catch((err) => logger.warn({ err }, "gate pass reminders not started"));
+  /* Shipments waiting on a desk (invoice, packing, clearance, gate, POD): that desk reminded, then management. DISPATCH_REMINDERS=off stops it. */
+  import("./services/shipmentProcess.js").then((m) => m.startDispatchReminderTimer()).catch((err) => logger.warn({ err }, "dispatch step reminders not started"));
 
   /* Live updates. Optional: if it cannot start, the ERP runs exactly as before. */
   await attachRealtime(server, { origins: String(env.clientOrigin || "").split(",").map((s) => s.trim()).filter(Boolean) })

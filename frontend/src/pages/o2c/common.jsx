@@ -66,6 +66,16 @@ export function ChecklistDialog({ title, intro, items = [], initial = [], allowN
         </button>
       </>}>
       {intro && <p className="o2c-muted" style={{ marginTop: 0 }}>{intro}</p>}
+      {/* Less clicking (round 109): the checks not yet answered marked OK in one go — each is still
+          recorded one by one, and any can be changed to Not OK before saving. */}
+      {editable.length > 1 && missing.length > 0 && (
+        <div className="o2c-allok">
+          <button type="button" className="btn btn--sm" onClick={() => setAns((a) => ({ ...a, ...Object.fromEntries(missing.map((i) => [i.key, { ...(a[i.key] || {}), result: "OK" }])) }))}>
+            Mark the {missing.length === editable.length ? `${missing.length} desk checks` : `${missing.length} remaining check${missing.length === 1 ? "" : "s"}`} OK
+          </button>
+          <span className="o2c-muted cr-small"> — only after checking them; change any to Not OK before saving.</span>
+        </div>
+      )}
       {items.map((i) => (
         <div key={i.key} className="o2c-check">
           <div><b>{i.label}</b></div>

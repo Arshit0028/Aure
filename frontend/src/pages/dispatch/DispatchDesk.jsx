@@ -7,6 +7,7 @@ import { post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, StatusPill, EmptyState, TableSkeleton, Modal, Field, TextInput, TextArea, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import { NextStepCell, ReminderSettingsButton } from "./ShipmentProcess.jsx";
 import "../../styles/dispatch.css";
 
 /**
@@ -17,7 +18,9 @@ import "../../styles/dispatch.css";
  *   dispatched, planned, available now, remaining. "Plan dispatch" takes any
  *   part of what is available; the rest goes on a later shipment.
  *
- *   Shipments — planned → approved → dispatched (stock leaves FG) → delivered.
+ *   Shipments — created → invoiced (Accounts) → packed → cleared (challan) → left the gate →
+ *   delivered, each with the step it waits on, whose it is and for how long (round 109); "Waiting
+ *   on my desk" and "Late" narrow the list to what needs doing.
  */
 const SHIP_VIEWS = [["", "All"], ["DRAFT,PENDING_APPROVAL,APPROVED", "Planned"], ["POSTED", "On the road"], ["COMPLETED", "Delivered"], ["CANCELLED,REJECTED", "Closed"]];
 const q3 = (n) => (n == null ? "—" : fmtNum(n, Number.isInteger(Number(n)) ? 0 : 3));
@@ -201,9 +204,16 @@ function PlanModal({ order, onClose, onPlanned }) {
 
 function Shipments() {
   const [view, setView] = useState("");
+  const [focus, setFocus] = useState("");
   const [search, setSearch] = useState("");
   const navigate = useNavigate();
-  const { data: rows, loading, error, reload } = useResource("/dispatch/desk/shipments", { status: view || undefined, q: search || undefined }, { live: ["Shipment"] });
+  const { can } = useAuth();
+  /* The desks this person works: a shipment waiting on one of them is "mine". */
+  const myDesks = [can("dispatch.update") && "Dispatch", can("accounts.post") && "Accounts", can("gate.update") && "Gate"].filter(Boolean);
+  const { data: all, loading, error, reload } = useResource("/dispatch/desk/shipments", { status: view || undefined, q: search || undefined }, { live: ["Shipment", "SalesInvoice"] });
+  const rows = all ? all.filter((s) => (focus === "mine" ? myDesks.includes(s.next?.owner) : focus === "late" ? s.next?.late : true)) : all;
+  const lateCount = (all || []).filter((s) => s.next?.late).length;
+  const mineCount = (all || []).filter((s) => myDesks.includes(s.next?.owner)).length;
   return (
     <Panel padded={false}>
       <div className="queue-bar">
@@ -211,19 +221,28 @@ function Shipments() {
         <label className="queue-search"><Search size={14} aria-hidden="true" /><span className="sr-only">Search shipments</span>
           <input className="input" placeholder="Shipment, SO, vehicle, LR" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
       </div>
+      <div className="queue-bar prc-focus">
+        <div className="queue-views" role="group" aria-label="Narrow the list">
+          <button className={`chip${focus === "" ? " is-on" : ""}`} onClick={() => setFocus("")} aria-pressed={focus === ""}>Every desk</button>
+          {myDesks.length > 0 && <button className={`chip${focus === "mine" ? " is-on" : ""}`} onClick={() => setFocus("mine")} aria-pressed={focus === "mine"}>Waiting on my desk{all ? ` (${mineCount})` : ""}</button>}
+          <button className={`chip${focus === "late" ? " is-on" : ""}`} onClick={() => setFocus("late")} aria-pressed={focus === "late"}>Late{all ? ` (${lateCount})` : ""}</button>
+        </div>
+        <ReminderSettingsButton canEdit={can("dispatch.approve", "admin.update")} />
+      </div>
       {loading && !rows && <TableSkeleton rows={5} cols={6} />}
       {error && !rows && <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "Shipments could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>}
-      {rows && !rows.length && <EmptyState title="No shipments" body="Plan one from Orders to dispatch." />}
+      {rows && !rows.length && <EmptyState title={focus === "mine" ? "Nothing is waiting on your desk" : focus === "late" ? "Nothing is late" : "No shipments"} body={focus ? "Every shipment in this view has moved on." : "Plan one from Orders to dispatch."} />}
       {rows?.length > 0 && (
         <div className="table-wrap">
           <table className="grid-table dsk-table dsk-table--rows">
-            <thead><tr><th>Shipment</th><th>Order</th><th>Customer</th><th>Goods</th><th>Vehicle / LR</th><th>Dates</th><th>Status</th></tr></thead>
+            <thead><tr><th>Shipment</th><th>Order</th><th>Customer</th><th>Goods</th><th>Next step</th><th>Vehicle / LR</th><th>Dates</th><th>Status</th></tr></thead>
             <tbody>{rows.map((s) => (
               <tr key={s._id} className="row-link" tabIndex={0} onClick={() => navigate(`/dispatch/desk/shipments/${s._id}`)} onKeyDown={(e) => { if (e.key === "Enter") navigate(`/dispatch/desk/shipments/${s._id}`); }}>
                 <td data-label="Shipment"><Link to={`/dispatch/desk/shipments/${s._id}`} className="mono-xs" onClick={(e) => e.stopPropagation()}>{s.number}</Link></td>
                 <td data-label="Order" className="mono-xs">{s.salesOrderNumber || s.workOrderNumber || "—"}</td>
                 <td data-label="Customer">{s.customer?.name || "—"}</td>
                 <td data-label="Goods">{(s.lines || []).length ? `${q3(s.lines.reduce((a, l) => a + (l.quantity || 0), 0))} · ${s.lines.map((l) => l.name || l.sku).filter(Boolean).slice(0, 2).join(", ")}` : "—"}</td>
+                <td data-label="Next step"><NextStepCell next={s.next} /></td>
                 <td data-label="Vehicle / LR">{s.vehicleNumber || "—"}{s.lrNumber ? <div className="muted cr-small">LR {s.lrNumber}</div> : null}</td>
                 <td data-label="Dates">{s.dispatchedAt ? `left ${fmtDate(s.dispatchedAt)}` : s.plannedDate ? `plan ${fmtDate(s.plannedDate)}` : "—"}{s.deliveredAt ? <div className="muted cr-small">delivered {fmtDate(s.deliveredAt)}</div> : null}</td>
                 <td data-label="Status"><StatusPill value={s.status} />{s.status === "POSTED" && s.transitStatus && <div className="muted cr-small">{s.transitStatus.toLowerCase().replace(/_/g, " ")}</div>}</td>

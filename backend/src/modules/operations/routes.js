@@ -62,6 +62,14 @@ export function installOperations(app, { authenticate, requirePermission }) {
   d.get('/desk/orders/:id', READ, desk(async (req) => (await sod()).orderPosition(req.params.id)));
   d.post('/desk/orders/:id/shipments', WRITE, json, desk(async (req) => (await sod()).planShipment({ salesOrder: req.params.id, body: req.body || {}, actor: req.user })));
   d.get('/desk/shipments', READ, desk(async (req) => (await sod()).listShipments(req.query)));
+  /* Round 109: where each shipment is, the record of every step, reminders (services/shipmentProcess.js). */
+  const proc = () => import('../../services/shipmentProcess.js');
+  d.get('/desk/reminder-settings', READ, desk(async () => (await proc()).reminderSettingsView()));
+  d.put('/desk/reminder-settings', requirePermission('dispatch.approve', 'admin.update'), json,
+    run(async (req, res) => send(res, await (await proc()).saveReminderSettings({ value: req.body?.settings || {}, reason: req.body?.reason, actor: req.user }))));
+  d.get('/desk/shipments/:id/process', requirePermission('dispatch.read', 'sales.read', 'production.read', 'accounts.read'), desk(async (req) => (await proc()).processView(req.params.id)));
+  d.post('/desk/shipments/:id/remind', requirePermission('dispatch.update', 'dispatch.approve', 'admin.update'),
+    run(async (req, res) => send(res, await (await proc()).sendStepReminders({ shipmentId: req.params.id, force: true, actor: req.user }))));
   d.get('/desk/shipments/:id', READ, desk(async (req) => (await sod()).shipmentView(req.params.id)));
   d.patch('/desk/shipments/:id', WRITE, json, desk(async (req) => (await sod()).updatePlan({ id: req.params.id, body: req.body || {}, actor: req.user })));
   d.post('/desk/shipments/:id/submit', WRITE, desk(async (req) => (await sod()).submitShipment({ id: req.params.id, actor: req.user })));

@@ -283,6 +283,8 @@ export const SalesInvoice = model('SalesInvoice', makeSchema({
     customerPoDate: Date,
     placeOfSupplyCode: String,
     remarks: String,
+    /* The invoice the transporter / freight / destination were first taken from (round 109). */
+    prefilledFrom: String,
     updatedAt: Date,
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     updatedByName: String,
