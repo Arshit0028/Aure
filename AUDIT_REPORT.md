@@ -8872,3 +8872,77 @@ Costing workbook reader (round 104 tests, on this branch): 31 / 31 API, 16 / 16 
    `npm run products:remove-voltage -- --apply`. Or use **Review and remove** on the Product Master —
    the same thing.
 4. Check the costing upload: it should no longer say *"…in row 1"*.
+
+
+## §107 — Dispatch posts the plan; Sales completes and posts the sales invoice; three copies
+
+You asked for:
+- the sales invoice in three print copies (only one was generated);
+- every detail Dispatch enters on the invoice, entered by Sales;
+- Dispatch to post only the dispatch plan, with the sales invoice generated from it and attached to the shipment number;
+- a sales order posted more than once only for the quantity still to dispatch, and no duplicates.
+
+### What was wrong
+
+| | Before |
+|---|---|
+| Print copies | The printer printed one copy unless told otherwise, and **View PDF** asked for one. Only the download button asked for three. |
+| Details on the invoice | Only LR no., LR date, transporter / vehicle and e-way bill no. The shipment no., delivery challan no., dispatch date, mode of transport, driver, e-way bill date (or why none is needed), packages, freight, destination, gate pass and transporter ID were missing — Dispatch typed most of them, but they never reached the invoice. |
+| Who entered them | Dispatch, in **Dispatch now** on the shipment (vehicle, LR, e-way bill, driver, freight). Finance then raised the invoice from the posted shipment, copying four of those fields. Sales had no part in it. |
+| The plan and the invoice | Separate steps by separate desks. There was no invoice until after the goods had been issued and the challan raised. |
+
+### How it works now
+
+| Step | Who | What happens |
+|---|---|---|
+| 1. Release for dispatch | Sales | As before (dispatch decision on the order). |
+| 2. **Post dispatch plan** | Dispatch | Which order lines and how many, the planned date, remarks — **nothing else** (the vehicle / transporter / driver fields are gone from the form). The plan is sent for approval in the same step (approved at once where no dispatch approval policy applies). |
+| 3. The invoice is generated | the system | With the plan, at once: a **draft sales invoice attached to the shipment number** (the shipment shows it; the invoice shows its shipment). Sales gets a notice linking to it. |
+| 4. Physical checks | Dispatch | Only where the company's order-to-cash dispatch controls are on (Setup › Order-to-cash policy, on by default): packing and dispatch clearance, as before. These are checks on the goods, not invoice data. |
+| 5. **Complete & post the invoice** | Sales (or Accounts) | Sales › Invoices › **To complete**: mode of transport, transporter and its ID (GSTIN / TRANSIN), vehicle no., driver and phone, LR no. and date & time, e-way bill no. and date (or the reason none is needed), freight and terms, destination; customer PO no. and date, place of supply, remarks. The form shows the lines priced from the order, the GST, and exactly what is still missing or what Dispatch still has to do. **Post invoice & dispatch** issues the goods on the delivery challan (FG stock out, order delivered quantity, gate pass no.) and then the tax invoice (number from the plant's series, journal, receivable, advances applied). |
+| 6. Gate-out, POD, receipt | Gate, Dispatch, Accounts | As before; the gate checks the posted invoice and the e-way bill. |
+
+Dispatch's own **Dispatch now** is removed for these plans; the server refuses it too ("goes out when Sales posts its sales invoice"). The draft has no amounts and no GST number — nothing counts it as revenue, as a receivable or as billed quantity, and no number of the invoice series is taken until it is posted. Its lines and totals are worked out from the plan and the order each time it is shown.
+
+### Duplicates and the remaining quantity
+
+| Case | What happens |
+|---|---|
+| The order planned again | Allowed as often as needed, each plan only for what is still to go: ordered − dispatched − already planned, within what is released to FG. More is refused with the figures. |
+| The same plan form sent twice (double click, retry) | One plan, one invoice — the second request returns the first. |
+| Two plans for the last units at the same moment | One posts, the other is refused (lock on the order, quantities re-checked inside it). |
+| Two clicks on **Post invoice & dispatch** | Posted once: one challan, one stock issue, one journal, one invoice number; the other is refused. |
+| A second invoice for the same shipment | Impossible: one live invoice per shipment (a unique index) and Finance's old route refuses a shipment already invoiced. |
+| Billing more than ordered | Refused at posting (ordered − already invoiced on each order line). |
+| A plan cancelled | Its draft invoice is withdrawn with it and the quantity is free again. |
+| A posted invoice edited | Refused — a credit note. |
+
+### Three copies
+
+The tax invoice now prints the plant's copies (Setup › Plant documents › Tax invoice copies; by default all three — **ORIGINAL FOR RECIPIENT**, **DUPLICATE FOR TRANSPORTER**, **TRIPLICATE FOR SUPPLIER**, CGST Rule 48) one after the other, each a full invoice with the copy name in its header. **Print** and **Download** give all three; **Original only** in the invoice drawer gives one. Every copy has a **Dispatch details** block: shipment no., delivery challan no., dispatch date & time, mode of transport, transporter (with its ID), vehicle no., LR no., LR date & time, e-way bill no. & date (or "Not required — reason"), and where entered: driver and phone, packages, weight and packing list, freight and terms, destination, gate pass no. Invoices raised before this change print their shipment's details too.
+
+### Plans made before this change
+
+A shipment planned before this change has no invoice draft. It appears in Sales › Invoices › To complete with **Prepare invoice**, which generates the draft for it. Until that is done, Dispatch can still send it the old way. A shipment already dispatched without an invoice is invoiced by Finance as before (**Invoice an earlier shipment**). Nothing needs migrating.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend; 4 new: details cleaning, what is missing, three copies by default / one on request / a plant's own count, every dispatch row) | 464 pass, 0 fail |
+| Frontend production build | ok |
+| **Round 107, API** — an order with 4 units in FG: Sales cannot plan; plan of 2 posted and approved at once with its invoice draft attached both ways; Sales notified with a link; the draft has no amounts; the same form again → the same plan, one invoice; two plans for the last 2 at once → one posted, one refused; nothing left → refused; cancelling a plan withdraws its draft and frees the 2; Dispatch's own post refused; both drafts in "To complete"; the draft priced from the order and waiting for packing / clearance; Dispatch and the store cannot post or edit it; malformed e-way bill refused; Sales enters the details (cleaned); two clicks on Post at once → posted once (one challan, one stock issue, one journal); invoice number, challan, receivable; order 2 delivered, partly invoiced; Finance cannot invoice the shipment again; a posted invoice not edited; the gate lets it out; PDF: three copies with every dispatch detail, `?copies=1` the original only, a draft not printed; a plan made before → Prepare invoice, once | 53 / 53 |
+| **Round 107, browser** — Dispatch's plan form has no transport fields and says the invoice comes with it; the shipment shows its draft invoice and no "Dispatch now"; Sales finds it in "To complete", sees what is missing, enters the details, posts; the notice names the invoice, shipment and challan; Print returns 3 pages with what Sales entered; no console errors | 13 / 13 |
+| Permission matrix (26 actions × 10 desks, 3 new: post a dispatch plan — Dispatch only; enter details / post the invoice — Sales and Accounts only) | 1 / 1, no mismatch |
+| End-to-end chain on the new flow (order → design → costing → purchase → production → QC → FG → **plan → Sales posts invoice & dispatch** → gate-out → POD → receipt → close), five variants | 80 / 80, 80 / 80, 78 / 78, 78 / 78, 78 / 78; e2e68 80 / 80; e2e99 85 / 85 |
+| Full regression of every earlier round on a fresh database (two passes) | every suite passes with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c and browser71 stop in pass A (r71 57/57 and browser71 18 ok in pass B); exchange67 33/33 in A, stops in B; books71 40/40 in A, 39/40 in B; r72c 61/62 in B |
+| Rounds 105–106 on the old-style product master (voltage ratio, Review and remove, seed file) | 38 / 38, 21 / 21, 29 / 29 |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths and delete the files in `DELETE-THESE-FILES.txt`).
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render. The new index (one live invoice per shipment) is created when the backend starts.
+3. Nothing to migrate. Plans already open: Sales uses **Prepare invoice** on them, or Dispatch sends them as before.
+4. The Sales role needs nothing new: completing an invoice uses its existing sales edit right, posting it its sales create right. Accounts can do the same.
