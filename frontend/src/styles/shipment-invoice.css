@@ -22,3 +22,4 @@
 @media (max-width: 720px) {
   .shi-queue__row { grid-template-columns: 1fr; }
 }
+.shi-later { border-style: dashed; color: var(--text-2, #334155); }

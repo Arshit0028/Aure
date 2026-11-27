@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
-import { cleanDetails, missingDetails, draftNumber, DETAIL_KEYS } from '../../src/services/shipmentInvoice.js';
+import { cleanDetails, missingDetails, missingForInvoice, missingForDispatch, draftNumber, DETAIL_KEYS, TRANSPORT_KEYS } from '../../src/services/shipmentInvoice.js';
 import { renderTaxInvoice, dispatchRows, DEFAULT_COPIES } from '../../src/services/pdf/taxInvoicePdf.js';
 
 /*
@@ -29,7 +29,18 @@ test('Sales\' dispatch details are cleaned: vehicle, e-way bill, transporter ID,
   assert.ok(DETAIL_KEYS.includes('ewayBillDate') && DETAIL_KEYS.includes('customerPoNumber'));
 });
 
-test('what must be entered before posting', () => {
+test('Accounts posts with the PO and place of supply; vehicle and LR come before clearance, the e-way bill at the gate', () => {
+  const base = { customerPoNumber: 'PO-1', customerPoDate: new Date(), placeOfSupplyCode: '06' };
+  assert.deepEqual(missingForInvoice({ ...base, mode: 'TRANSPORTER' }), [], 'no transport needed to post the invoice');
+  assert.ok(missingForInvoice({}).includes("Customer's PO number") && missingForInvoice({}).includes('Place of supply'));
+  const t = missingForDispatch({ mode: 'TRANSPORTER' }, { value: 424800 });
+  assert.ok(t.includes('Vehicle number') && t.includes('Transporter') && t.includes('LR number and LR date'));
+  assert.ok(!t.some((m) => /E-way/.test(m)), 'where the dispatch controls apply the e-way bill is checked at the gate');
+  assert.ok(missingForDispatch({ mode: 'OWN_VEHICLE', vehicleNumber: 'X' }, { value: 424800, ewayAtGate: false }).some((m) => /E-way/.test(m)), 'without them, at the challan');
+  assert.deepEqual(TRANSPORT_KEYS.filter((k) => ['customerPoNumber', 'customerPoDate', 'placeOfSupplyCode', 'remarks'].includes(k)), [], 'after posting only the transport can change');
+});
+
+test('what a complete invoice carries', () => {
   const base = { customerPoNumber: 'PO-1', customerPoDate: new Date(), placeOfSupplyCode: '06' };
   const t = missingDetails({ ...base, mode: 'TRANSPORTER' }, { value: 10000 });
   assert.ok(t.includes('Vehicle number') && t.includes('Transporter') && t.includes('LR number and LR date'));

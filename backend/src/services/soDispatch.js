@@ -257,10 +257,11 @@ export function allocate(position, requested, { preferWorkOrder } = {}) {
 }
 
 /**
- * Posts a dispatch plan (round 107): the shipment, sent for approval at once (approved straight
- * away where no dispatch approval policy applies), with its sales invoice generated as a draft for
- * Sales to complete (services/shipmentInvoice.js). Quantities are held against other plans until it
- * is posted or cancelled; a plan can only take what is still to go on the order.
+ * Posts a dispatch plan (round 107): the shipment, released to dispatch at once — there is no
+ * approval on dispatch — with its sales invoice generated as a draft for Accounts to complete and
+ * post (services/shipmentInvoice.js). Then Dispatch records the packing and gives the clearance,
+ * which issues the delivery challan: the shipment is ready for the gate. Quantities are held against
+ * other plans until it is posted or cancelled; a plan can only take what is still to go on the order.
  *
  * `invoiceDraft: false` / `autoSubmit: false` are for the work-order screen's dispatch, which
  * follows its own invoice and submits itself.
@@ -271,8 +272,8 @@ export async function planShipment({ salesOrder, body = {}, actor, invoiceDraft 
     if (again) return again;
   }
   const planned = await planLocked({ salesOrder, body, actor });
-  if (autoSubmit) {
-    try { await submitShipment({ id: planned._id, actor }); } catch (err) { console.error(`[dispatch] ${planned.number} not sent for approval:`, err.message); }
+  if (autoSubmit && planned.status === 'DRAFT') {
+    try { await submitShipment({ id: planned._id, actor }); } catch (err) { console.error(`[dispatch] ${planned.number} not released:`, err.message); }
   }
   let invoice = null;
   if (invoiceDraft) {
@@ -329,23 +330,26 @@ async function loadShipment(id, session) {
   return sh;
 }
 
-/** Sends a planned shipment for approval; no policy → approved at once. */
+/**
+ * Releases a planned shipment to dispatch. There is no approval on dispatch (round 107): a plan is
+ * ready as soon as Dispatch posts it, whatever approval policies exist for the "dispatch" module.
+ * A plan left waiting for an approver from before is released here too, and its open approval
+ * request closed.
+ */
 export async function submitShipment({ id, actor }) {
   const sh = await loadShipment(id);
-  if (!sh.salesOrder) throw conflict(`${sh.number} is a single work-order shipment and has no approval step.`);
-  if (!['DRAFT', 'REJECTED'].includes(sh.status)) throw conflict(`${sh.number} is ${sh.status.toLowerCase().replace(/_/g, ' ')} — only a planned shipment is sent for approval.`);
-  const { submitForApproval } = await import('./approvalEngine.js');
-  const { required, state } = await submitForApproval({
-    module: 'dispatch', entityType: 'Shipment', entityId: sh._id, entityNumber: sh.number,
-    amount: 0, requester: actor, attachments: (sh.documents || []).map((d) => d.file).filter(Boolean),
+  if (!sh.salesOrder) throw conflict(`${sh.number} is a single work-order shipment.`);
+  if (!['DRAFT', 'REJECTED', 'PENDING_APPROVAL'].includes(sh.status)) throw conflict(`${sh.number} is ${sh.status.toLowerCase().replace(/_/g, ' ')} — it is already released to dispatch.`);
+  if (sh.status === 'PENDING_APPROVAL' && sh.approval?.requestId && M('ApprovalRequest')) {
+    await M('ApprovalRequest').updateOne({ _id: sh.approval.requestId, status: 'PENDING' }, { $set: { status: 'CANCELLED', closedAt: new Date() } }).catch(() => {});
+  }
+  const upd = await M('Shipment').updateOne({ _id: sh._id, status: { $in: ['DRAFT', 'REJECTED', 'PENDING_APPROVAL'] } }, {
+    $set: { status: 'APPROVED', 'approval.status': 'NOT_REQUIRED', updatedBy: actor?._id },
   });
-  sh.approval = { ...(sh.approval?.toObject?.() || sh.approval || {}), ...state };
-  sh.status = required ? 'PENDING_APPROVAL' : 'APPROVED';
-  if (!required) { sh.approval.status = 'NOT_REQUIRED'; }
-  await sh.save();
+  if (upd.modifiedCount !== 1) throw conflict(`${sh.number} changed a moment ago — reload it.`);
   await recordAudit({ action: 'SUBMIT', module: 'dispatch', entityType: 'Shipment', entityId: sh._id, entityNumber: sh.number, actor,
-    message: required ? 'Sent for dispatch approval' : 'No dispatch approval policy applies — approved to dispatch' });
-  return sh.toObject();
+    message: 'Dispatch plan released — no approval on dispatch' });
+  return M('Shipment').findById(sh._id).lean();
 }
 
 /* -------------------------------------------------------------------------- *
@@ -360,20 +364,20 @@ export async function submitShipment({ id, actor }) {
 export async function postShipment({ id, body = {}, actor, viaInvoice = null }) {
   const first = await loadShipment(id);
   if (SHIPPED.includes(first.status)) throw conflict(`${first.number} was already dispatched.`, { code: 'ALREADY_POSTED' });
-  /* Round 107: a plan with its sales invoice goes out when Sales posts that invoice — it carries the
-     vehicle, LR and e-way bill. Dispatch's part was the plan. Plans made before keep this path. */
+  /* Round 107: a plan with its sales invoice gets its delivery challan on dispatch clearance — after
+     Accounts has posted the invoice (which carries the vehicle, LR and e-way bill) and the packing
+     is recorded. Plans made before keep this path. */
   if (!viaInvoice && first.salesInvoice) {
     const inv = await M('SalesInvoice').findById(first.salesInvoice).select('number status origin').setOptions({ skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true }).lean();
-    if (inv?.origin === 'DISPATCH_PLAN' && inv.status === 'DRAFT') {
-      throw Object.assign(conflict(`${first.number} goes out when Sales posts its sales invoice (${inv.number}) with the vehicle, LR and e-way bill details — Dispatch's part was the plan.`, { invoice: { _id: inv._id, number: inv.number } }), { code: 'INVOICE_DRIVEN' });
+    if (inv?.origin === 'DISPATCH_PLAN' && inv.status !== 'CANCELLED') {
+      throw Object.assign(conflict(`${first.number} gets its delivery challan on dispatch clearance: Accounts posts its sales invoice (${inv.number}), you record the packing and give the clearance — then it is ready for the gate.`, { invoice: { _id: inv._id, number: inv.number } }), { code: 'INVOICE_DRIVEN' });
     }
   }
   if (first.status !== 'APPROVED') {
     throw conflict(`${first.number} is ${first.status.toLowerCase().replace(/_/g, ' ')} — it must be approved before it can be dispatched.`);
   }
   if (!first.salesOrder) throw conflict(`${first.number} is not against a sales order.`);
-  const { assertApproved } = await import('./approvalEngine.js');
-  await assertApproved({ entityType: 'Shipment', entityId: first._id });
+  /* No approval on dispatch (round 107): an approved status means "released", nothing more to check. */
   /* Order-to-cash: packed and cleared before the challan (O2C-505 / 601). Under those controls
      the challan is not the vehicle leaving — the gate checks it out with its invoice (O2C-604). */
   const logistics = await import('./o2c/logistics.js');
@@ -398,8 +402,8 @@ export async function postShipment({ id, body = {}, actor, viaInvoice = null }) 
        * the order-to-cash controls the e-way bill is checked at the gate instead, against the
        * invoice, because the invoice now comes between the challan and the vehicle leaving.
        */
-      /* Posted from the sales invoice: the dispatch checklist is Dispatch's own record on the
-         shipment (ticked there), not a condition Sales can answer. */
+      /* Posted on dispatch clearance with the sales invoice's details: the clearance is the
+         dispatch check; the older checklist is not asked again. */
       const v = validateDispatch({ ...sh.toObject(), ...body, mode: body.mode || sh.mode }, { invoiceTotal: controls ? 0 : logistics.consignmentValue(so, sh.lines), ...(viaInvoice ? { checklist: [] } : {}) });
 
       const lines = allocate(position, sh.lines.map((l) => ({ salesOrderLine: l.salesOrderLine, quantity: l.quantity })), { preferWorkOrder: sh.workOrder });
@@ -570,6 +574,12 @@ export async function confirmDelivery({ id, body = {}, actor }) {
 export async function cancelShipment({ id, body = {}, actor }) {
   const sh = await loadShipment(id);
   if (SHIPPED.includes(sh.status)) throw conflict(`${sh.number} has left the plant. Goods coming back are a sales return, not a cancelled dispatch.`);
+  if (sh.salesInvoice) {
+    const inv = await M('SalesInvoice').findById(sh.salesInvoice).select('number status origin').setOptions({ skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true }).lean();
+    if (inv?.origin === 'DISPATCH_PLAN' && inv.status === 'POSTED') {
+      throw Object.assign(conflict(`${sh.number} has a posted tax invoice (${inv.number}). Accounts cancels it with a credit note before the plan can be cancelled.`), { code: 'INVOICE_POSTED' });
+    }
+  }
   if (sh.status === 'CANCELLED') throw conflict(`${sh.number} is already cancelled.`);
   const reason = String(body.reason || '').trim().slice(0, 300);
   if (reason.length < 3) throw badRequest('Give a reason for cancelling the dispatch plan.');
@@ -619,9 +629,13 @@ export async function shipmentView(id) {
   if (!sh) throw notFound('Shipment not found');
   const audit = M('AuditEvent') ? await M('AuditEvent').find({ entityType: 'Shipment', entityId: sh._id }).sort({ createdAt: -1 }).limit(50).select('action message actorName createdAt').lean().catch(() => []) : [];
   /* Its sales invoice (round 107): a draft Sales completes and posts — that sends the goods. */
-  const inv = sh.salesInvoice ? await M('SalesInvoice').findById(sh.salesInvoice).select('number status origin grandTotal postedAt').setOptions({ skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true }).lean() : null;
-  const invoice = inv ? { _id: inv._id, number: inv.number, status: inv.status, origin: inv.origin || null, draft: inv.status === 'DRAFT' && /^DRAFT-/.test(String(inv.number)), grandTotal: inv.status === 'DRAFT' ? null : inv.grandTotal, postedAt: inv.postedAt || null } : null;
-  return { ...sh, invoice, invoiceDriven: Boolean(inv && inv.origin === 'DISPATCH_PLAN' && inv.status === 'DRAFT'), history: audit };
+  const inv = sh.salesInvoice ? await M('SalesInvoice').findById(sh.salesInvoice).select('number status origin grandTotal postedAt dispatchDetails').setOptions({ skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true }).lean() : null;
+  const invoice = inv ? { _id: inv._id, number: inv.number, status: inv.status, origin: inv.origin || null, draft: inv.status === 'DRAFT' && /^DRAFT-/.test(String(inv.number)), grandTotal: inv.status === 'DRAFT' ? null : inv.grandTotal, postedAt: inv.postedAt || null,
+    /* The transport Accounts entered — the shipment takes it when the challan is issued. */
+    transport: inv.origin === 'DISPATCH_PLAN' ? (({ updatedAt, updatedBy, updatedByName, customerPoNumber, customerPoDate, placeOfSupplyCode, remarks, ...t }) => t)(inv.dispatchDetails || {}) : null } : null; // eslint-disable-line no-unused-vars
+  /* A plan with its invoice: shipment → invoice (Accounts) → packing → clearance (challan) → gate. */
+  const invoiceDriven = Boolean(inv && inv.origin === 'DISPATCH_PLAN' && inv.status !== 'CANCELLED');
+  return { ...sh, invoice, invoiceDriven, history: audit };
 }
 
 export async function listShipments({ status, salesOrder, q, limit = 100 } = {}) {

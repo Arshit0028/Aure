@@ -806,7 +806,10 @@ export async function invoiceView(invoiceId) {
       lrNumber: 1, lrDate: 1, ewayBillNumber: 1, ewayExemptReason: 1, freightCost: 1, packages: 1, packing: 1,
     } })
     : null;
-  const pk = b.packages || (sh ? { count: (sh.packages || []).length, weightKg: round2((sh.packages || []).reduce((t, p) => t + (Number(p.weightKg) || 0), 0)), packingListNo: sh.packing?.packingListNo || null } : null);
+  /* Packing is recorded on the shipment — after the invoice, in the round 108 order — so it is read there. */
+  const pk = sh && (sh.packages || []).length
+    ? { count: sh.packages.length, weightKg: round2(sh.packages.reduce((t, p) => t + (Number(p.weightKg) || 0), 0)), packingListNo: sh.packing?.packingListNo || null }
+    : b.packages || null;
   const party = (a) => ({
     name: customer?.name,
     addressLines: a.lines,

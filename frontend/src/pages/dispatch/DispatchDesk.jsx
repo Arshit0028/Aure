@@ -93,7 +93,7 @@ function OrderCard({ o, open, onToggle, mayPlan, onPlan }) {
           <span className="dsk-progress" aria-label={`${pct}% dispatched`}><span style={{ width: `${pct}%` }} /></span>
           <span className="muted">{q3(o.totals.dispatched)} / {q3(o.totals.ordered)} sent</span>
           {o.ready ? <span className="pill pill--ok">{q3(o.totals.available)} ready</span> : <span className="pill pill--warn">not ready</span>}
-          {mayPlan && <button className="btn btn--primary btn--sm" disabled={!o.ready} onClick={onPlan}><Truck size={13} aria-hidden="true" /> Plan dispatch</button>}
+          {mayPlan && <button className="btn btn--primary btn--sm" disabled={!o.ready} onClick={onPlan}><Truck size={13} aria-hidden="true" /> Create shipment</button>}
         </div>
       </div>
       {o.blockers?.length > 0 && <div className="dsk-blockers" role="note">{o.blockers.map((b) => <p key={b}><CircleAlert size={13} aria-hidden="true" /> {b}</p>)}</div>}
@@ -156,17 +156,17 @@ function PlanModal({ order, onClose, onPlanned }) {
   const save = async () => {
     setBusy(true); setError(null);
     try {
-      const { data } = await post(`/dispatch/desk/orders/${order._id}/shipments`, { ...f, lines, requestKey }, { notify: "Dispatch plan posted — its sales invoice is with Sales", silent: false });
+      const { data } = await post(`/dispatch/desk/orders/${order._id}/shipments`, { ...f, lines, requestKey }, { notify: "Shipment created — its sales invoice is with Accounts", silent: false });
       onPlanned(data);
     } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
   return (
-    <Modal open onClose={onClose} width={760} title={`Plan dispatch — ${order.number}`}
+    <Modal open onClose={onClose} width={760} title={`Create shipment — ${order.number}`}
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn--primary" disabled={busy || !lines.length || bad.length > 0} onClick={save}>{busy ? "Posting…" : `Post plan — ${lines.length} line${lines.length === 1 ? "" : "s"}`}</button>
+        <button className="btn btn--primary" disabled={busy || !lines.length || bad.length > 0} onClick={save}>{busy ? "Creating…" : `Create shipment — ${lines.length} line${lines.length === 1 ? "" : "s"}`}</button>
       </>}>
-      <p className="muted" style={{ marginTop: 0 }}>Send what is ready now; the rest stays on the order for a later plan — an order can be planned again only for what is still to go. Quantities are held for this plan until it is dispatched or cancelled. Its sales invoice is generated with it: Sales enters the vehicle, LR and e-way bill there and posts it, which sends the goods.</p>
+      <p className="muted" style={{ marginTop: 0 }}>Send what is ready now; the rest stays on the order for a later shipment — an order can be planned again only for what is still to go. No approval is needed. Its sales invoice comes with it: Accounts completes and posts it; then you record the packing and give the dispatch clearance, which issues the challan for the gate.</p>
       <div className="table-wrap">
         <table className="grid-table dsk-table">
           <thead><tr><th>Product</th><th className="num">Remaining</th><th className="num">Available</th><th className="num">Dispatch now</th></tr></thead>

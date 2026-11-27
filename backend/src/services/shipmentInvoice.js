@@ -13,25 +13,28 @@ import { gstinProblem, invoiceable, lineOf, isRef, uomResolver, lineFigures, ite
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 
 /**
- * The sales invoice of a dispatch plan (round 107).
+ * The sales invoice of a dispatch plan (rounds 107–108).
  *
- *   Dispatch   posts the dispatch plan: which order lines, how much, when. Nothing else.
- *   the plan   generates the shipment's sales invoice at once — a DRAFT attached to the shipment
- *              number (Shipment.salesInvoice ⇄ SalesInvoice.shipment). One live invoice per
- *              shipment: the unique `shipmentKey` index and the claim on the shipment hold it even
- *              when two people act at the same moment.
- *   Sales      enters everything the invoice carries about the dispatch — mode, transporter and
- *              its GSTIN, vehicle, driver, LR number and date, e-way bill number and date (or why
- *              none is needed), freight, destination — and the customer's PO and place of supply.
- *   posting    issues the goods (the shipment is posted: FG stock out, challan and gate pass
- *              numbers, the order's delivered quantity) and then the tax invoice (number from the
- *              plant's series, lines priced from the order, journal, receivable, advances) — in
- *              that order, each step idempotent, under a lock on the order. Rule 46/48: the
- *              invoice is issued at the removal of the goods and printed in three copies.
+ *   1. Dispatch   creates the shipment (the dispatch plan): which order lines, how much, when.
+ *                 There is no approval on dispatch — it is ready at once.
+ *   2. the plan   generates the shipment's sales invoice: a DRAFT attached to the shipment number
+ *                 (Shipment.salesInvoice ⇄ SalesInvoice.shipment). One live invoice per shipment:
+ *                 the unique `shipmentKey` index and the claim on the shipment hold it even when two
+ *                 people act at the same moment.
+ *   3. Accounts   completes and posts it: customer PO, place of supply, and the dispatch details the
+ *                 invoice carries — mode, transporter and its ID, vehicle, driver, LR, e-way bill,
+ *                 freight, destination. Posting numbers the invoice from the plant's series, prices
+ *                 the lines from the order and posts the journal and the receivable. It does not move
+ *                 the goods. Until the vehicle leaves, Accounts can still add what comes later — the
+ *                 LR when the truck is loaded, the e-way bill generated against the invoice.
+ *   4. Dispatch   records the packing, then gives the dispatch clearance; the clearance issues the
+ *                 delivery challan (FG stock out, gate pass number) on the invoice's details, and
+ *                 the shipment is ready for the gate (o2c/logistics.clearShipment).
+ *   5. the gate   lets it out with the posted invoice and, above the limit, the e-way bill.
  *
  * A draft has no lines, no amounts and no tax-invoice number (it is "DRAFT-<shipment no.>"):
  * nothing sums it as revenue, as a receivable or as billed quantity, and no number of the GST
- * series is taken until it is issued. Its lines and totals are worked out from the shipment and
+ * series is taken until it is posted. Its lines and totals are worked out from the shipment and
  * the order each time it is shown, so they are always the plan's.
  *
  * An order may be dispatched in as many plans as it takes; each plan can only take what is still
@@ -44,7 +47,6 @@ const M = (n) => mongoose.models[n];
 const S = (v) => String(v?._id ?? v ?? '');
 const SYS = { skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true };
 const PLANNED = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED'];
-const SHIPPED = ['POSTED', 'COMPLETED'];
 const MODES = ['TRANSPORTER', 'OWN_VEHICLE', 'CUSTOMER_PICKUP'];
 const FREIGHT = ['PAID', 'TO_PAY', 'INCLUDED'];
 const txt = (v, n = 120) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
@@ -53,11 +55,17 @@ export const draftNumber = (shipmentNumber) => `DRAFT-${shipmentNumber}`;
 const isDraftNumber = (n) => /^DRAFT-/.test(String(n || ''));
 const nameOf = (u) => u?.name || u?.email || null;
 
-/** The fields Sales enters (and nothing else is taken from the form). */
+/** The fields Accounts enters (and nothing else is taken from the form). */
 export const DETAIL_KEYS = [
   'mode', 'transporter', 'transporterGstin', 'vehicleNumber', 'driverName', 'driverPhone', 'lrNumber', 'lrDate',
   'ewayBillNumber', 'ewayBillDate', 'ewayExemptReason', 'freightCost', 'freightTerms', 'destination',
   'customerPoNumber', 'customerPoDate', 'placeOfSupplyCode', 'remarks',
+];
+/* What may still be added or corrected after posting, until the vehicle leaves the gate: the
+   transport — never the PO, place of supply or remarks, which the posted tax figures rest on. */
+export const TRANSPORT_KEYS = [
+  'mode', 'transporter', 'transporterGstin', 'vehicleNumber', 'driverName', 'driverPhone', 'lrNumber', 'lrDate',
+  'ewayBillNumber', 'ewayBillDate', 'ewayExemptReason', 'freightCost', 'freightTerms', 'destination',
 ];
 
 /* -------------------------------------------------------------------------- *
@@ -71,7 +79,7 @@ const dateOrNull = (v, label) => {
   return d;
 };
 
-/** Cleans what Sales typed. Formats are checked here; completeness is checked when posting. */
+/** Cleans what Accounts typed. Formats are checked here; completeness when posting and at clearance. */
 export function cleanDetails(body = {}, before = {}) {
   const out = { ...before };
   const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
@@ -112,11 +120,25 @@ export function cleanDetails(body = {}, before = {}) {
   return out;
 }
 
+/** What the tax invoice itself needs before it is posted, as plain sentences. */
+export function missingForInvoice(d = {}, { gstinError = null, lineProblems = [] } = {}) {
+  const out = [];
+  if (!d.customerPoNumber) out.push("Customer's PO number");
+  if (!d.customerPoDate) out.push('PO date');
+  if (!d.placeOfSupplyCode) out.push('Place of supply');
+  if (gstinError) out.push(`Customer GSTIN — ${gstinError} (correct it on the customer master)`);
+  if (d.ewayBillNumber && !d.ewayBillDate) out.push('E-way bill date');
+  out.push(...lineProblems);
+  return out;
+}
+
 /**
- * What still has to be entered before the invoice can be posted, as plain sentences.
- * `value` is the consignment value with GST (for the e-way bill rule).
+ * What the goods need before the delivery challan is issued (at dispatch clearance): the vehicle,
+ * and for a transporter its name, LR number and date. The e-way bill is checked at the gate where
+ * the dispatch controls apply (`ewayAtGate`); otherwise here, above the limit, on the consignment
+ * value with GST.
  */
-export function missingDetails(d = {}, { value = 0, gstinError = null, lineProblems = [] } = {}) {
+export function missingForDispatch(d = {}, { value = 0, ewayAtGate = true } = {}) {
   const out = [];
   const mode = d.mode || 'TRANSPORTER';
   if (!d.vehicleNumber) out.push('Vehicle number');
@@ -124,17 +146,14 @@ export function missingDetails(d = {}, { value = 0, gstinError = null, lineProbl
     if (!d.transporter) out.push('Transporter');
     if (!d.lrNumber || !d.lrDate) out.push('LR number and LR date');
   } else if (Boolean(d.lrNumber) !== Boolean(d.lrDate)) out.push('LR number and LR date together (or neither)');
-  if (!d.ewayBillNumber && value > EWAY_THRESHOLD() && txt(d.ewayExemptReason, 200).length < 5) {
+  if (!ewayAtGate && !d.ewayBillNumber && value > EWAY_THRESHOLD() && txt(d.ewayExemptReason, 200).length < 5) {
     out.push(`E-way bill number — the consignment is worth ₹${Number(value).toLocaleString('en-IN')} with GST, above ₹${EWAY_THRESHOLD().toLocaleString('en-IN')} (or the reason none is needed)`);
   }
-  if (d.ewayBillNumber && !d.ewayBillDate) out.push('E-way bill date');
-  if (!d.customerPoNumber) out.push("Customer's PO number");
-  if (!d.customerPoDate) out.push('PO date');
-  if (!d.placeOfSupplyCode) out.push('Place of supply');
-  if (gstinError) out.push(`Customer GSTIN — ${gstinError} (correct it on the customer master)`);
-  out.push(...lineProblems);
   return out;
 }
+
+/** Both lists — what a complete invoice would carry. */
+export const missingDetails = (d = {}, opts = {}) => [...missingForDispatch(d, { ...opts, ewayAtGate: false }), ...missingForInvoice(d, opts)];
 
 /* -------------------------------------------------------------------------- *
  * Loading
@@ -201,29 +220,36 @@ async function context(inv, sh) {
   };
 }
 
-/** What stops posting that Sales cannot fix on the invoice — the dispatch side. */
+/** What stops Accounts posting that is not on the invoice: only the plan itself. Packing,
+    clearance and QC are checked at clearance, after the invoice. */
 async function waitingFor(sh) {
-  const out = [];
   if (sh.status === 'CANCELLED') return [`${sh.number} was cancelled.`];
-  if (sh.status === 'DRAFT') out.push(`Dispatch has not sent ${sh.number} for approval yet.`);
-  if (sh.status === 'REJECTED') out.push(`${sh.number} was rejected — Dispatch changes the plan and sends it again.`);
-  if (sh.status === 'PENDING_APPROVAL') out.push(`${sh.number} is waiting for dispatch approval.`);
-  if (!PLANNED.includes(sh.status)) return out;
-  try {
-    const sod = await import('./soDispatch.js');
-    const [position] = await sod.positions([sh.salesOrder], { excludeShipment: sh._id });
-    if (position?.blockers?.length) out.push(...position.blockers);
-    for (const l of sh.lines || []) {
-      const pl = position?.lines?.find((x) => S(x._id) === S(l.salesOrderLine));
-      if (pl && !pl.hasPdi) out.push(`${pl.sku || pl.name}: no PDI report is attached to its final inspection.`);
-    }
-  } catch { /* the posting re-checks everything */ }
-  const logistics = await import('./o2c/logistics.js');
-  if (await logistics.controlsApply(sh)) {
-    if (!sh.packing?.at) out.push(`Dispatch has not recorded the packing of ${sh.number} yet (O2C-505).`);
-    if (!sh.clearance?.at) out.push(`Dispatch has not cleared ${sh.number} yet (O2C-601).`);
-  }
-  return out;
+  if (['DRAFT', 'REJECTED', 'PENDING_APPROVAL'].includes(sh.status)) return [`${sh.number} is not released to dispatch yet — Dispatch releases it from the shipment.`];
+  return [];
+}
+
+/** The transport on an invoice, in the shape soDispatch.postShipment takes. */
+export const transportBody = (d = {}) => ({
+  mode: d.mode || 'TRANSPORTER', transporter: d.transporter, vehicleNumber: d.vehicleNumber,
+  driverName: d.driverName, driverPhone: d.driverPhone, lrNumber: d.lrNumber, lrDate: d.lrDate,
+  ewayBillNumber: d.ewayBillNumber, ewayExemptReason: d.ewayExemptReason, freightCost: d.freightCost, remarks: d.remarks,
+});
+
+/**
+ * For dispatch clearance (o2c/logistics.js): is this a plan with its own invoice, is it posted, and
+ * what is still missing for the challan. Null for a shipment planned before (no plan invoice).
+ */
+export async function clearanceFacts(sh, { controls = true } = {}) {
+  const inv = sh.salesInvoice ? await M('SalesInvoice').findById(sh.salesInvoice).setOptions(SYS).lean() : null;
+  if (!inv || inv.origin !== 'DISPATCH_PLAN' || inv.status === 'CANCELLED') return null;
+  const d = inv.dispatchDetails || {};
+  const value = inv.status === 'POSTED' ? round2(inv.grandTotal) : 0;
+  return {
+    invoice: { _id: inv._id, number: inv.number, status: inv.status },
+    posted: inv.status === 'POSTED',
+    missing: missingForDispatch(d, { value, ewayAtGate: controls }),
+    body: transportBody(d),
+  };
 }
 
 /* -------------------------------------------------------------------------- *
@@ -249,7 +275,7 @@ export async function ensureDraft({ shipmentId, actor } = {}) {
   const customer = so.customer ? await M('Customer').findById(so.customer).setOptions(SYS).lean() : null;
   if (!customer) throw conflict(`${so.number} has no customer.`);
 
-  /* Whatever Dispatch already knew (a transporter, a vehicle) is the starting point; Sales owns it from here. */
+  /* Whatever Dispatch already knew (a transporter, a vehicle) is the starting point; Accounts owns it from here. */
   const dispatchDetails = {
     mode: MODES.includes(sh.mode) ? sh.mode : 'TRANSPORTER',
     transporter: sh.transporter || null, vehicleNumber: sh.vehicleNumber || null,
@@ -289,16 +315,16 @@ export async function ensureDraft({ shipmentId, actor } = {}) {
     throw conflict(`${sh.number} was invoiced by someone else a moment ago. Reload.`);
   }
   await recordAudit({ action: 'CREATE', module: 'sales', entityType: 'SalesInvoice', entityId: doc._id, entityNumber: doc.number, actor,
-    message: `Sales invoice generated with dispatch plan ${sh.number} (${so.number}) — draft for Sales to complete and post` });
+    message: `Sales invoice generated with dispatch plan ${sh.number} (${so.number}) — draft for Accounts to complete and post` });
   /* Its own notice per invoice — not folded into the order's running order-to-cash notice, which
-     the next step (gate-out, delivery) would overwrite before Sales has read it. */
+     the next step (packing, gate-out) would overwrite before Accounts has read it. */
   try {
     const { notify, usersWithPermission } = await import('./salesNotifications.js');
-    const to = [...await usersWithPermission('sales.update'), so.owner].filter(Boolean);
+    const to = [...await usersWithPermission('accounts.post')].filter(Boolean);
     await notify({
-      recipients: to, type: 'SALES_INVOICE_TO_COMPLETE', module: 'sales', severity: 'INFO',
-      title: `${sh.number}: complete the sales invoice`,
-      body: `Dispatch posted plan ${sh.number} for ${so.number}. Enter the vehicle, LR and e-way bill details on its invoice and post it — posting sends the goods.`,
+      recipients: to, type: 'SALES_INVOICE_TO_COMPLETE', module: 'accounts', severity: 'INFO',
+      title: `${sh.number}: raise and post the sales invoice`,
+      body: `Dispatch created shipment ${sh.number} for ${so.number}. Complete its sales invoice (PO, vehicle, LR, e-way bill) and post it; Dispatch then packs and clears it for the gate.`,
       entityType: 'SalesInvoice', entityId: doc._id, entityNumber: doc.number, link: `/accounts/sales-invoices?draft=${doc._id}`,
     });
   } catch { /* the Invoices › To complete list shows it */ }
@@ -324,7 +350,7 @@ export async function cancelForShipment({ shipmentId, reason, actor }) {
 }
 
 /* -------------------------------------------------------------------------- *
- * The Sales form
+ * The Accounts form
  * -------------------------------------------------------------------------- */
 
 export async function draftView(id) {
@@ -332,10 +358,12 @@ export async function draftView(id) {
   const sh = await M('Shipment').findById(inv.shipment).setOptions(SYS).lean();
   if (!sh) throw notFound('The shipment of this invoice no longer exists.');
   const ctx = await context(inv, sh);
-  const value = round2(ctx.calc.totals.grandTotal);
-  const missing = inv.status === 'DRAFT' ? missingDetails(ctx.details, { value, gstinError: ctx.gstinError, lineProblems: ctx.lineProblems }) : [];
+  const value = round2(inv.status === 'POSTED' ? inv.grandTotal : ctx.calc.totals.grandTotal);
+  const missing = inv.status === 'DRAFT' ? missingForInvoice(ctx.details, { gstinError: ctx.gstinError, lineProblems: ctx.lineProblems }) : [];
   const waiting = inv.status === 'DRAFT' ? await waitingFor(sh) : [];
   const logistics = await import('./o2c/logistics.js');
+  const controls = await logistics.controlsApply(sh);
+  const transportOpen = ['DRAFT', 'POSTED'].includes(inv.status) && !sh.gateOut?.at && sh.status !== 'COMPLETED' && sh.status !== 'CANCELLED';
   return {
     invoice: {
       _id: inv._id, number: inv.number, status: inv.status, draft: isDraftNumber(inv.number), postingError: inv.postingError || null,
@@ -346,7 +374,7 @@ export async function draftView(id) {
       challanNumber: sh.challanNumber || null, gatePassNumber: sh.gatePass?.number || null, postedAt: sh.postedAt || null,
       gateOutAt: sh.gateOut?.at || null, approval: sh.approval?.status || null,
       packing: sh.packing?.at ? { packingListNo: sh.packing.packingListNo, packages: (sh.packages || []).length, weightKg: round2((sh.packages || []).reduce((t, p) => t + (Number(p.weightKg) || 0), 0)) } : null,
-      cleared: Boolean(sh.clearance?.at), controls: await logistics.controlsApply(sh),
+      cleared: Boolean(sh.clearance?.at), controls,
       lines: (sh.lines || []).map((l) => ({ salesOrderLine: l.salesOrderLine, sku: l.sku, name: l.name, quantity: l.quantity })),
     },
     salesOrder: { _id: ctx.so._id, number: ctx.so.number },
@@ -357,34 +385,76 @@ export async function draftView(id) {
     supplyType: ctx.supplyType,
     companyStateCode: ctx.companyCode,
     eway: { threshold: EWAY_THRESHOLD(), value, required: value > EWAY_THRESHOLD() },
-    readiness: { canPost: inv.status === 'DRAFT' && !missing.length && !waiting.length, missing, waitingFor: waiting },
+    readiness: {
+      canPost: inv.status === 'DRAFT' && !missing.length && !waiting.length, missing, waitingFor: waiting,
+      /* Needed later, at dispatch clearance (vehicle, LR) and at the gate (e-way bill) — not to post. */
+      forDispatch: missingForDispatch(ctx.details, { value, ewayAtGate: controls }),
+      ewayAtGate: controls,
+      transportEditable: transportOpen,
+    },
     states: GST_STATES,
   };
 }
 
+/**
+ * Saves what Accounts entered. On a draft: everything. On a posted invoice: the transport only
+ * (vehicle, LR, e-way bill… — what comes when the truck is loaded), until the vehicle has left the
+ * gate; the invoice's printed transport block and, once the challan is issued, the shipment follow.
+ */
 export async function saveDraft({ id, body = {}, actor }) {
   const inv = await loadInvoice(id);
-  if (inv.status !== 'DRAFT') throw conflict(`${inv.number} is ${String(inv.status).toLowerCase()} — a posted invoice is not edited; raise a credit note.`);
-  if (inv.postingError && !isDraftNumber(inv.number)) {
-    /* The goods already left on these details (the shipment is posted); only what the invoice prints may still change. */
-  }
-  const picked = Object.fromEntries(Object.entries(body || {}).filter(([k]) => DETAIL_KEYS.includes(k)));
+  if (!['DRAFT', 'POSTED'].includes(inv.status)) throw conflict(`${inv.number} is ${String(inv.status).toLowerCase()}.`);
+  const posted = inv.status === 'POSTED';
+  const sh = await M('Shipment').findById(inv.shipment).select('number status gateOut challanNumber').setOptions(SYS).lean();
+  const allowed = posted ? TRANSPORT_KEYS : DETAIL_KEYS;
+  const offered = Object.keys(body || {}).filter((k) => DETAIL_KEYS.includes(k));
   const before = { ...(inv.dispatchDetails || {}) };
+  if (posted) {
+    /* The form may send the whole invoice back: only a changed PO / place of supply / remark is refused. */
+    const probe = cleanDetails(Object.fromEntries(offered.filter((k) => !TRANSPORT_KEYS.includes(k)).map((k) => [k, body[k]])), before);
+    const same = (a, b) => (a instanceof Date || b instanceof Date ? (a ? new Date(a).toISOString().slice(0, 10) : '') === (b ? new Date(b).toISOString().slice(0, 10) : '') : String(a ?? '') === String(b ?? ''));
+    const locked = offered.filter((k) => !TRANSPORT_KEYS.includes(k) && !same(probe[k], before[k]));
+    if (locked.length) throw conflict(`${inv.number} is posted — ${locked.join(', ')} cannot change; raise a credit note. Only the transport can still be completed.`);
+    if (sh?.gateOut?.at || sh?.status === 'COMPLETED') throw conflict(`${sh.number} has left the gate — its transport details are final.`);
+  }
+  const picked = Object.fromEntries(Object.entries(body || {}).filter(([k]) => allowed.includes(k)));
   const next = cleanDetails(picked, before);
-  const changed = DETAIL_KEYS.filter((k) => String(before[k] ?? '') !== String(next[k] ?? ''));
+  const changed = allowed.filter((k) => String(before[k] ?? '') !== String(next[k] ?? ''));
   if (changed.length) {
-    await M('SalesInvoice').collection.updateOne({ _id: inv._id, status: 'DRAFT' }, { $set: {
-      dispatchDetails: { ...next, updatedAt: new Date(), updatedBy: actor?._id || null, updatedByName: nameOf(actor) },
-      updatedBy: actor?._id || null,
-    } });
-    await recordAudit({ action: 'UPDATE', module: 'sales', entityType: 'SalesInvoice', entityId: inv._id, entityNumber: inv.number, actor,
-      message: `Dispatch details entered on the invoice of ${inv.shipmentNumber}: ${changed.join(', ')}` });
+    const $set = { dispatchDetails: { ...next, updatedAt: new Date(), updatedBy: actor?._id || null, updatedByName: nameOf(actor) }, updatedBy: actor?._id || null };
+    if (posted) {
+      /* The printed transport block. */
+      Object.assign($set, {
+        'soBilling.transportMode': next.mode || 'TRANSPORTER',
+        'soBilling.transporter': next.transporter || (next.mode === 'OWN_VEHICLE' ? 'Own vehicle' : next.mode === 'CUSTOMER_PICKUP' ? 'Customer pickup' : null),
+        'soBilling.transporterGstin': next.transporterGstin || null, 'soBilling.vehicleNumber': next.vehicleNumber || null,
+        'soBilling.driverName': next.driverName || null, 'soBilling.driverPhone': next.driverPhone || null,
+        'soBilling.lrNumber': next.lrNumber || null, 'soBilling.lrDate': next.lrDate || null,
+        'soBilling.ewayBillNumber': next.ewayBillNumber || null, 'soBilling.ewayBillDate': next.ewayBillDate || null,
+        'soBilling.ewayExemptReason': next.ewayBillNumber ? null : next.ewayExemptReason || null,
+        'soBilling.freightCost': next.freightCost ?? null, 'soBilling.freightTerms': next.freightTerms || null,
+        'soBilling.destination': next.destination || null, 'soBilling.transportUpdatedAt': new Date(),
+      });
+    }
+    const upd = await M('SalesInvoice').collection.updateOne({ _id: inv._id, status: inv.status }, { $set });
+    if (upd.matchedCount !== 1) throw conflict(`${inv.number} changed a moment ago — reload it.`);
+    /* The challan is out: the shipment carries the same transport (the gate reads it). */
+    if (posted && sh?.challanNumber) {
+      const shSet = {};
+      for (const [k, v] of Object.entries({ transporter: next.transporter, driverName: next.driverName, driverPhone: next.driverPhone, lrNumber: next.lrNumber, lrDate: next.lrDate, ewayBillNumber: next.ewayBillNumber, ewayExemptReason: next.ewayBillNumber ? null : next.ewayExemptReason })) {
+        if (changed.includes(k) || (k === 'ewayExemptReason' && changed.includes('ewayBillNumber'))) shSet[k] = v ?? null;
+      }
+      if (changed.includes('vehicleNumber')) shSet.vehicleNumber = next.vehicleNumber || null;
+      if (Object.keys(shSet).length) await M('Shipment').collection.updateOne({ _id: sh._id, 'gateOut.at': { $exists: false } }, { $set: shSet });
+    }
+    await recordAudit({ action: 'UPDATE', module: 'accounts', entityType: 'SalesInvoice', entityId: inv._id, entityNumber: inv.number, actor,
+      message: `${posted ? 'Transport completed on posted invoice' : 'Details entered on the invoice'} of ${inv.shipmentNumber}: ${changed.join(', ')}` });
   }
   return draftView(inv._id);
 }
 
 /* -------------------------------------------------------------------------- *
- * Post: the goods, then the tax invoice
+ * Post the tax invoice (Accounts). The goods go later, on dispatch clearance.
  * -------------------------------------------------------------------------- */
 
 export async function postInvoice({ id, body = {}, actor }) {
@@ -401,16 +471,15 @@ async function postLocked(id, actor) {
   const SalesInvoice = M('SalesInvoice');
   const inv = await SalesInvoice.findById(id).setOptions(SYS).lean();
   if (inv.status !== 'DRAFT') throw Object.assign(conflict(`${inv.number} was posted by someone else a moment ago.`), { code: 'ALREADY_POSTED' });
-  let sh = await M('Shipment').findById(inv.shipment).setOptions(SYS).lean();
+  const sh = await M('Shipment').findById(inv.shipment).setOptions(SYS).lean();
   if (!sh || sh.status === 'CANCELLED') throw conflict(`The dispatch plan ${inv.shipmentNumber} was cancelled.`);
   if (S(sh.salesInvoice) !== S(inv._id)) throw conflict(`${sh.number} is attached to another invoice (${sh.salesInvoiceNumber || '—'}).`);
 
   const ctx = await context(inv, sh);
-  const value = round2(ctx.calc.totals.grandTotal);
-  const missing = missingDetails(ctx.details, { value, gstinError: ctx.gstinError, lineProblems: ctx.lineProblems });
+  const missing = missingForInvoice(ctx.details, { gstinError: ctx.gstinError, lineProblems: ctx.lineProblems });
   if (missing.length) throw Object.assign(badRequest(`Before posting, enter: ${missing.join('; ')}.`), { code: 'INVOICE_INCOMPLETE', details: { missing } });
   const waiting = await waitingFor(sh);
-  if (waiting.length) throw Object.assign(conflict(`${sh.number} cannot go yet: ${waiting.join(' ')}`), { code: 'NOT_READY', details: { waitingFor: waiting } });
+  if (waiting.length) throw Object.assign(conflict(`${sh.number}: ${waiting.join(' ')}`), { code: 'NOT_READY', details: { waitingFor: waiting } });
 
   /* Never bill a unit twice: what is left to bill on each order line, without this invoice. */
   const billed = await invoicedBySoLine(ctx.so, { exceptInvoice: inv._id });
@@ -427,23 +496,8 @@ async function postLocked(id, actor) {
     if (Math.abs(dr - cr) > 0.01) throw conflict(`The invoice would post unbalanced (debit ${dr.toFixed(2)}, credit ${cr.toFixed(2)}). Nothing was posted.`);
   }
 
-  /* ---- 1. The goods leave: the shipment is posted on the details Sales entered ---- */
+  /* ---- The tax invoice: number, lines, journal. The goods leave later, on dispatch clearance. ---- */
   const d = ctx.details;
-  if (PLANNED.includes(sh.status)) {
-    const sod = await import('./soDispatch.js');
-    await sod.postShipment({
-      id: sh._id, actor, viaInvoice: inv._id,
-      body: {
-        mode: d.mode || 'TRANSPORTER', transporter: d.transporter, vehicleNumber: d.vehicleNumber,
-        driverName: d.driverName, driverPhone: d.driverPhone, lrNumber: d.lrNumber, lrDate: d.lrDate,
-        ewayBillNumber: d.ewayBillNumber, ewayExemptReason: d.ewayExemptReason, freightCost: d.freightCost, remarks: d.remarks,
-      },
-    });
-    sh = await M('Shipment').findById(sh._id).setOptions(SYS).lean();
-  }
-  if (!SHIPPED.includes(sh.status)) throw conflict(`${sh.number} did not post — nothing was invoiced.`);
-
-  /* ---- 2. The tax invoice: number, lines, journal ---- */
   const now = new Date();
   const number = isDraftNumber(inv.number) ? await nextDocumentNumber('SALES_INVOICE', {
     plant: ctx.so.plant, date: now, actor,
@@ -461,7 +515,7 @@ async function postLocked(id, actor) {
   const packages = sh.packages || [];
   const soBilling = {
     salesOrder: ctx.so._id, salesOrderNumber: ctx.so.number, plant: ctx.so.plant || null,
-    shipment: sh._id, shipmentNumber: sh.number, dispatchedAt: sh.dispatchedAt || sh.postedAt || now, transportMode: d.mode || 'TRANSPORTER',
+    shipment: sh._id, shipmentNumber: sh.number, dispatchedAt: sh.postedAt || sh.dispatchedAt || null, transportMode: d.mode || 'TRANSPORTER',
     challanNumber: sh.challanNumber || null, gatePassNumber: sh.gatePass?.number || null,
     lines: ctx.chosen.map((c) => ({ soLine: c.soLine, quantity: c.qty })),
     customerPoNumber: d.customerPoNumber, customerPoDate: new Date(d.customerPoDate),
@@ -470,7 +524,7 @@ async function postLocked(id, actor) {
     driverName: d.driverName || null, driverPhone: d.driverPhone || null,
     ewayBillNumber: d.ewayBillNumber || null, ewayBillDate: d.ewayBillDate || null, ewayExemptReason: d.ewayBillNumber ? null : d.ewayExemptReason || null,
     freightCost: d.freightCost ?? null, freightTerms: d.freightTerms || null, destination: d.destination || null,
-    packages: { count: packages.length, weightKg: round2(packages.reduce((t, p) => t + (Number(p.weightKg) || 0), 0)), packingListNo: sh.packing?.packingListNo || null },
+    ...(packages.length ? { packages: { count: packages.length, weightKg: round2(packages.reduce((t, p) => t + (Number(p.weightKg) || 0), 0)), packingListNo: sh.packing?.packingListNo || null } } : {}),
     placeOfSupplyCode: ctx.placeOfSupplyCode, companyStateCode: ctx.companyCode, supplyType: ctx.supplyType,
     gst: { cgst: ctx.calc.totals.cgst, sgst: ctx.calc.totals.sgst, igst: ctx.calc.totals.igst },
     taxableValue: ctx.calc.totals.taxable, hsnSummary: ctx.calc.hsnSummary, terms,
@@ -510,14 +564,13 @@ async function postLocked(id, actor) {
   try { const { reconcileSalesOrder } = await import('./salesOrderLifecycle.js'); await reconcileSalesOrder(ctx.so._id, { actor, trigger: `invoice ${number} posted` }); } catch (err) { console.error(`[invoice] ${number}: order not reconciled:`, err.message); }
 
   await recordAudit({ action: 'POST', module: 'sales', entityType: 'SalesInvoice', entityId: inv._id, entityNumber: number, actor,
-    message: `Tax invoice ${number} posted with ${sh.number} (${ctx.so.number}, challan ${sh.challanNumber || '—'}): ${ctx.chosen.length} line(s), ${ctx.supplyType === 'INTRA' ? 'CGST+SGST' : 'IGST'}, total ${t.grandTotal}; vehicle ${d.vehicleNumber}${d.lrNumber ? `, LR ${d.lrNumber}` : ''}${d.ewayBillNumber ? `, e-way bill ${d.ewayBillNumber}` : ''}.` });
+    message: `Tax invoice ${number} posted for shipment ${sh.number} (${ctx.so.number}): ${ctx.chosen.length} line(s), ${ctx.supplyType === 'INTRA' ? 'CGST+SGST' : 'IGST'}, total ${t.grandTotal}${d.vehicleNumber ? `; vehicle ${d.vehicleNumber}` : ''}${d.lrNumber ? `, LR ${d.lrNumber}` : ''}${d.ewayBillNumber ? `, e-way bill ${d.ewayBillNumber}` : ''}.` });
+  await recordAudit({ action: 'UPDATE', module: 'dispatch', entityType: 'Shipment', entityId: sh._id, entityNumber: sh.number, actor,
+    message: `Tax invoice ${number} posted by Accounts and attached — next: packing, then dispatch clearance` });
   try {
-    const logistics = await import('./o2c/logistics.js');
-    if (await logistics.controlsApply(sh)) {
-      const { tell } = await import('./o2c/lifecycle.js');
-      await tell('dispatch.update', { order: { _id: ctx.so._id, number: ctx.so.number }, title: `${sh.number}: invoice ${number} posted`, body: `Challan ${sh.challanNumber || ''} and tax invoice ${number} are ready — the vehicle ${d.vehicleNumber} may leave the gate (O2C-604).` });
-    }
-  } catch { /* the gate queue shows it */ }
+    const { tell } = await import('./o2c/lifecycle.js');
+    await tell('dispatch.update', { order: { _id: ctx.so._id, number: ctx.so.number }, title: `${sh.number}: invoice ${number} posted — pack and clear`, body: `Accounts posted tax invoice ${number}. Record the packing and give the dispatch clearance: the delivery challan is issued and the shipment is ready for the gate.`, link: `/dispatch/desk/shipments/${sh._id}` });
+  } catch { /* the dispatch desk shows it */ }
 
   return {
     invoice: { _id: inv._id, number, grandTotal: t.grandTotal, status: 'POSTED' },
@@ -529,40 +582,52 @@ async function postLocked(id, actor) {
 }
 
 /* -------------------------------------------------------------------------- *
- * Sales' list: invoices to complete
+ * Accounts' list: invoices to raise, and posted ones whose transport is still to come
  * -------------------------------------------------------------------------- */
 
 export async function toComplete({ q, limit = 100 } = {}) {
   const n = Math.min(Number(limit) || 100, 300);
   const rx = q ? new RegExp(String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null;
+  const and = (...parts) => ({ $and: parts.filter(Boolean) });
   /* Through the models: a plant sees its own. */
-  const drafts = await M('SalesInvoice').find({ origin: 'DISPATCH_PLAN', status: 'DRAFT', ...(rx ? { $or: [{ number: rx }, { shipmentNumber: rx }] } : {}) })
-    .select('number shipment shipmentNumber salesOrder customer createdAt postingError dispatchDetails')
-    .populate('customer', 'name').populate('salesOrder', 'number').sort({ createdAt: 1 }).limit(n).lean();
-  const ships = drafts.length ? await M('Shipment').find({ _id: { $in: drafts.map((d) => d.shipment) } }).select('number status plannedDate lines.quantity lines.sku lines.name packing.at clearance.at').setOptions(SYS).lean() : [];
-  const byId = new Map(ships.map((s) => [S(s._id), s]));
-  /* Plans made before this change have no invoice yet: Sales prepares it from here. */
-  const older = await M('Shipment').find({ status: { $in: PLANNED }, salesOrder: { $ne: null }, $or: [{ salesInvoice: { $exists: false } }, { salesInvoice: null }], ...(rx ? { $or: [{ number: rx }, { salesOrderNumber: rx }] } : {}) })
-    .select('number status salesOrderNumber salesOrder customer plannedDate lines.quantity lines.sku lines.name createdAt').populate('customer', 'name').sort({ createdAt: 1 }).limit(n).lean();
-  const filled = (dd = {}) => Boolean(dd.vehicleNumber && (dd.mode !== 'TRANSPORTER' || (dd.transporter && dd.lrNumber && dd.lrDate)));
+  const invoices = await M('SalesInvoice').find(and({ origin: 'DISPATCH_PLAN', status: { $in: ['DRAFT', 'POSTED'] } }, rx ? { $or: [{ number: rx }, { shipmentNumber: rx }] } : null))
+    .select('number status shipment shipmentNumber salesOrder customer createdAt postingError dispatchDetails grandTotal')
+    .populate('customer', 'name').populate('salesOrder', 'number').sort({ createdAt: 1 }).limit(n * 2).lean();
+  const ships = invoices.length ? await M('Shipment').find({ _id: { $in: invoices.map((d) => d.shipment) } }).select('number status plannedDate lines.quantity lines.sku lines.name packing.at clearance.at gateOut.at challanNumber').setOptions(SYS).lean() : [];
+  const byId = new Map(ships.map((x) => [S(x._id), x]));
+  const logistics = await import('./o2c/logistics.js');
+  const rows = [];
+  for (const i of invoices) {
+    const sh = byId.get(S(i.shipment)) || {};
+    const forDispatch = missingForDispatch(i.dispatchDetails || {}, { value: i.status === 'POSTED' ? Number(i.grandTotal) || 0 : 0, ewayAtGate: false });
+    /* A posted invoice stays on the list while its shipment has not left and something is missing. */
+    if (i.status === 'POSTED' && (sh.gateOut?.at || ['COMPLETED', 'CANCELLED'].includes(sh.status) || !forDispatch.length)) continue;
+    rows.push({
+      _id: i._id, number: i.number, status: i.status, postingError: i.postingError || null, createdAt: i.createdAt,
+      shipment: { _id: i.shipment, number: i.shipmentNumber, status: sh.status || null, plannedDate: sh.plannedDate || null, packed: Boolean(sh.packing?.at), cleared: Boolean(sh.clearance?.at), challanNumber: sh.challanNumber || null },
+      salesOrder: i.salesOrder ? { _id: i.salesOrder._id, number: i.salesOrder.number } : null,
+      customer: i.customer?.name || null,
+      lines: (sh.lines || []).map((l) => ({ item: l.sku || l.name, quantity: l.quantity })),
+      transportMissing: forDispatch, vehicleNumber: i.dispatchDetails?.vehicleNumber || null,
+      ewayAtGate: i.status === 'POSTED' && sh._id ? await logistics.controlsApply(sh).catch(() => true) : null,
+    });
+    if (rows.length >= n) break;
+  }
+  /* Plans made before this change have no invoice yet: Accounts prepares it from here. */
+  const older = await M('Shipment').find(and(
+    { status: { $in: PLANNED }, salesOrder: { $ne: null } },
+    { $or: [{ salesInvoice: { $exists: false } }, { salesInvoice: null }] },
+    rx ? { $or: [{ number: rx }, { salesOrderNumber: rx }] } : null,
+  )).select('number status salesOrderNumber salesOrder customer plannedDate lines.quantity lines.sku lines.name createdAt').populate('customer', 'name').sort({ createdAt: 1 }).limit(n).lean();
   return {
-    drafts: drafts.map((i) => {
-      const s = byId.get(S(i.shipment)) || {};
-      return {
-        _id: i._id, number: i.number, postingError: i.postingError || null, createdAt: i.createdAt,
-        shipment: { _id: i.shipment, number: i.shipmentNumber, status: s.status || null, plannedDate: s.plannedDate || null, packed: Boolean(s.packing?.at), cleared: Boolean(s.clearance?.at) },
-        salesOrder: i.salesOrder ? { _id: i.salesOrder._id, number: i.salesOrder.number } : null,
-        customer: i.customer?.name || null,
-        lines: (s.lines || []).map((l) => ({ item: l.sku || l.name, quantity: l.quantity })),
-        detailsEntered: filled(i.dispatchDetails), vehicleNumber: i.dispatchDetails?.vehicleNumber || null,
-      };
-    }),
-    withoutInvoice: older.map((s) => ({
-      shipment: { _id: s._id, number: s.number, status: s.status, plannedDate: s.plannedDate || null },
-      salesOrder: { _id: s.salesOrder, number: s.salesOrderNumber }, customer: s.customer?.name || null,
-      lines: (s.lines || []).map((l) => ({ item: l.sku || l.name, quantity: l.quantity })),
+    drafts: rows.filter((r) => r.status === 'DRAFT'),
+    transportPending: rows.filter((r) => r.status === 'POSTED'),
+    withoutInvoice: older.map((x) => ({
+      shipment: { _id: x._id, number: x.number, status: x.status, plannedDate: x.plannedDate || null },
+      salesOrder: { _id: x.salesOrder, number: x.salesOrderNumber }, customer: x.customer?.name || null,
+      lines: (x.lines || []).map((l) => ({ item: l.sku || l.name, quantity: l.quantity })),
     })),
   };
 }
 
-export default { ensureDraft, cancelForShipment, draftView, saveDraft, postInvoice, toComplete, cleanDetails, missingDetails, draftNumber, DETAIL_KEYS };
+export default { ensureDraft, cancelForShipment, draftView, saveDraft, postInvoice, toComplete, cleanDetails, missingDetails, missingForInvoice, missingForDispatch, clearanceFacts, transportBody, draftNumber, DETAIL_KEYS, TRANSPORT_KEYS };

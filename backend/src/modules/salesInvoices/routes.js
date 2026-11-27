@@ -35,14 +35,14 @@ router.post('/orders/:soId', authenticate, requirePermission('accounts.post'), a
   created(res, await si.raiseFromSalesOrder(req.params.soId, req.body || {}, req.user))));
 
 /*
- * Invoices generated with a dispatch plan (round 107). Dispatch posts the plan; Sales enters the
- * dispatch details on its invoice and posts it, which sends the goods and issues the tax invoice.
- * Sales (sales.update / sales.create) or Accounts (accounts.update / accounts.post) do it.
+ * Invoices generated with a dispatch plan (rounds 107–108). Dispatch creates the shipment; Accounts
+ * completes its invoice (PO, place of supply, vehicle, LR, e-way bill…) and posts it; Dispatch then
+ * packs and clears the shipment, which issues the challan for the gate. Accounts writes; Sales reads.
  */
 router.get('/to-complete', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
   ok(res, await shi.toComplete({ q: req.query.q, limit: req.query.limit }))));
 
-router.post('/shipments/:shipmentId/draft', authenticate, requirePermission('sales.create', 'sales.update', 'accounts.create', 'accounts.post'), asyncHandler(async (req, res) => {
+router.post('/shipments/:shipmentId/draft', authenticate, requirePermission('accounts.create', 'accounts.post'), asyncHandler(async (req, res) => {
   const inv = await shi.ensureDraft({ shipmentId: req.params.shipmentId, actor: req.user });
   created(res, await shi.draftView(inv._id));
 }));
@@ -50,10 +50,10 @@ router.post('/shipments/:shipmentId/draft', authenticate, requirePermission('sal
 router.get('/:id/draft', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
   ok(res, await shi.draftView(req.params.id))));
 
-router.patch('/:id/draft', authenticate, requirePermission('sales.update', 'accounts.update', 'accounts.post'), asyncHandler(async (req, res) =>
+router.patch('/:id/draft', authenticate, requirePermission('accounts.update', 'accounts.post'), asyncHandler(async (req, res) =>
   ok(res, await shi.saveDraft({ id: req.params.id, body: req.body || {}, actor: req.user }))));
 
-router.post('/:id/post', authenticate, requirePermission('sales.create', 'accounts.post'), asyncHandler(async (req, res) =>
+router.post('/:id/post', authenticate, requirePermission('accounts.post'), asyncHandler(async (req, res) =>
   created(res, await shi.postInvoice({ id: req.params.id, body: req.body || {}, actor: req.user }))));
 
 router.get('/:id', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
@@ -64,7 +64,7 @@ router.get('/:id', authenticate, requirePermission(...READ), asyncHandler(async 
 router.get('/:id/pdf', authenticate, requirePermission(...READ), asyncHandler(async (req, res) => {
   const view = await si.invoiceView(req.params.id);
   if (view.status === 'DRAFT' && /^DRAFT-/.test(String(view.number || ''))) {
-    throw Object.assign(conflict(`${view.number} is a draft — the tax invoice is printed once Sales posts it.`), { code: 'INVOICE_DRAFT' });
+    throw Object.assign(conflict(`${view.number} is a draft — the tax invoice is printed once Accounts posts it.`), { code: 'INVOICE_DRAFT' });
   }
   const lh = await loadLetterhead({ plant: view.plant, documentLabel: view.number });
   const { protectPdf } = await import('../../services/pdf/protect.js');

@@ -8,19 +8,21 @@ import ItemCell from "../ItemCell.jsx";
 import "../../styles/shipment-invoice.css";
 
 /**
- * The sales invoice of a dispatch plan (round 107).
+ * The sales invoice of a dispatch plan (rounds 107–108).
  *
- * Dispatch posted the plan; the invoice was generated with it and is attached to the shipment
- * number. Sales enters what the invoice carries about the dispatch — mode, transporter, vehicle,
- * driver, LR, e-way bill, freight — and the customer's PO, then posts it: the goods leave on the
- * challan and the tax invoice is numbered and posted, in one step. Quantities are the plan's, rates
- * and GST the order's; neither is typed here.
+ * Dispatch created the shipment; the invoice was generated with it and is attached to the shipment
+ * number. Accounts completes it — the customer's PO, place of supply, and what the invoice carries
+ * about the dispatch (mode, transporter, vehicle, driver, LR, e-way bill, freight) — and posts it.
+ * Then Dispatch packs and clears the shipment, which issues the challan for the gate. The vehicle,
+ * LR and e-way bill can still be added after posting, until the vehicle leaves. Quantities are the
+ * plan's, rates and GST the order's; neither is typed here.
  *
  *   <ShipmentInvoiceForm id={invoiceId} onClose onPosted={(out) => …} />
  */
 const MODES = [["TRANSPORTER", "Transporter"], ["OWN_VEHICLE", "Own vehicle"], ["CUSTOMER_PICKUP", "Customer pickup"]];
 const FREIGHT = [["", "—"], ["PAID", "Paid"], ["TO_PAY", "To pay"], ["INCLUDED", "Included in price"]];
-const KEYS = ["mode", "transporter", "transporterGstin", "vehicleNumber", "driverName", "driverPhone", "lrNumber", "lrDate", "ewayBillNumber", "ewayBillDate", "ewayExemptReason", "freightCost", "freightTerms", "destination", "customerPoNumber", "customerPoDate", "placeOfSupplyCode", "remarks"];
+const TRANSPORT = ["mode", "transporter", "transporterGstin", "vehicleNumber", "driverName", "driverPhone", "lrNumber", "lrDate", "ewayBillNumber", "ewayBillDate", "ewayExemptReason", "freightCost", "freightTerms", "destination"];
+const KEYS = [...TRANSPORT, "customerPoNumber", "customerPoDate", "placeOfSupplyCode", "remarks"];
 const local = (d) => (d ? new Date(new Date(d).getTime() - new Date(d).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "");
 const day = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
 
@@ -37,8 +39,8 @@ function formOf(details = {}) {
 
 export default function ShipmentInvoiceForm({ id, onClose, onPosted }) {
   const { can } = useAuth();
-  const mayEdit = can("sales.update") || can("accounts.update") || can("accounts.post");
-  const mayPost = can("sales.create") || can("accounts.post");
+  const mayEdit = can("accounts.update") || can("accounts.post");
+  const mayPost = can("accounts.post");
   const [v, setV] = useState(null);
   const [f, setF] = useState(null);
   const [error, setError] = useState(null);
@@ -55,9 +57,15 @@ export default function ShipmentInvoiceForm({ id, onClose, onPosted }) {
 
   const dirty = useMemo(() => v && f && KEYS.some((k) => String(formOf(v.details)[k] ?? "") !== String(f[k] ?? "")), [v, f]);
   const draft = v?.invoice?.status === "DRAFT";
+  const posted = v?.invoice?.status === "POSTED";
   const readOnly = !draft || !mayEdit;
+  /* After posting, only the transport can still be completed — until the vehicle leaves. */
+  const transportOpen = mayEdit && Boolean(v?.readiness?.transportEditable);
   const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setSaved(false); };
-  const payload = () => ({ ...f, lrDate: f.lrDate ? new Date(f.lrDate).toISOString() : "", freightCost: f.freightCost === "" ? "" : Number(f.freightCost) });
+  const payload = () => {
+    const all = { ...f, lrDate: f.lrDate ? new Date(f.lrDate).toISOString() : "", freightCost: f.freightCost === "" ? "" : Number(f.freightCost) };
+    return posted ? Object.fromEntries(TRANSPORT.map((k) => [k, all[k]])) : all;
+  };
 
   const save = async () => {
     setBusy(true); setError(null);
@@ -73,18 +81,17 @@ export default function ShipmentInvoiceForm({ id, onClose, onPosted }) {
   };
 
   const r = v?.readiness;
-  const transporter = f?.mode === "TRANSPORTER";
   return (
     <Drawer open onClose={onClose} width={760}
       title={v ? (draft ? `Sales invoice — ${v.shipment.number}` : v.invoice.number) : "Sales invoice"}
       subtitle={v ? `${v.customer?.name || ""} · ${v.salesOrder.number} · shipment ${v.shipment.number}` : ""}
-      footer={v && draft && mayEdit && (
+      footer={v && (draft ? mayEdit : transportOpen) && (
         <div className="shi-foot">
           <span className="muted cr-small">{saved && !dirty ? <><Check size={13} aria-hidden="true" /> Saved</> : dirty ? "Unsaved changes" : ""}</span>
-          <button className="btn" disabled={busy || !dirty} onClick={save}><Save size={14} /> Save</button>
-          {mayPost && <button className="btn btn--primary" disabled={busy || !(r?.waitingFor?.length === 0)} onClick={postIt}
-            title={r?.waitingFor?.length ? "Waiting for Dispatch — see above" : undefined}>
-            <Send size={14} /> {busy ? "Posting…" : "Post invoice & dispatch"}</button>}
+          <button className="btn" disabled={busy || !dirty} onClick={save}><Save size={14} /> {posted ? "Save transport" : "Save"}</button>
+          {draft && mayPost && <button className="btn btn--primary" disabled={busy || !(r?.waitingFor?.length === 0)} onClick={postIt}
+            title={r?.waitingFor?.length ? "See above" : undefined}>
+            <Send size={14} /> {busy ? "Posting…" : "Post invoice"}</button>}
         </div>
       )}>
       {!v && !error && <TableSkeleton rows={6} cols={2} />}
@@ -110,22 +117,27 @@ export default function ShipmentInvoiceForm({ id, onClose, onPosted }) {
           {draft && r?.missing?.length > 0 && (
             <div className="shi-missing" role="status"><b>Still to enter before posting</b><ul>{r.missing.map((m) => <li key={m}>{m}</li>)}</ul></div>
           )}
-          {draft && r?.canPost && <div className="shi-ready" role="status"><Check size={15} aria-hidden="true" /> Ready to post — the goods leave on the challan and the tax invoice is numbered.</div>}
+          {draft && r?.canPost && <div className="shi-ready" role="status"><Check size={15} aria-hidden="true" /> Ready to post — the invoice is numbered and attached to {v.shipment.number}; Dispatch then packs and clears it for the gate.</div>}
+          {r?.forDispatch?.length > 0 && (draft || transportOpen) && (
+            <div className="shi-missing shi-later" role="note"><b>Needed before dispatch clearance (can be added after posting)</b><ul>{r.forDispatch.map((m) => <li key={m}>{m}</li>)}</ul>
+              {r.ewayAtGate && v.eway.required && !f.ewayBillNumber && <p className="cr-small" style={{ margin: 0 }}>The e-way bill (above ₹{v.eway.threshold.toLocaleString("en-IN")}) is checked at the gate.</p>}</div>
+          )}
+          {posted && <div className="shi-ready" role="status"><Check size={15} aria-hidden="true" /> Posted {fmtDateTime(v.invoice.postedAt)} and attached to {v.shipment.number}{v.shipment.challanNumber ? ` — challan ${v.shipment.challanNumber}` : " — Dispatch packs and clears it next"}.</div>}
 
-          <fieldset className="shi-set" disabled={readOnly}>
+          <fieldset className="shi-set" disabled={!transportOpen && readOnly}>
             <legend><Truck size={14} aria-hidden="true" /> Dispatch details</legend>
             <div className="dsk-form-grid">
               <Field label="How it goes"><select className="input" value={f.mode} onChange={set("mode")}>{MODES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
-              <Field label={`Transporter${transporter ? " *" : ""}`}><TextInput value={f.transporter} onChange={set("transporter")} /></Field>
+              <Field label="Transporter"><TextInput value={f.transporter} onChange={set("transporter")} /></Field>
               <Field label="Transporter ID" hint="GSTIN or TRANSIN, for the e-way bill"><TextInput value={f.transporterGstin} onChange={(e) => setF({ ...f, transporterGstin: e.target.value.toUpperCase() })} maxLength={15} /></Field>
-              <Field label="Vehicle no. *"><TextInput value={f.vehicleNumber} onChange={(e) => setF({ ...f, vehicleNumber: e.target.value.toUpperCase() })} /></Field>
+              <Field label="Vehicle no."><TextInput value={f.vehicleNumber} onChange={(e) => setF({ ...f, vehicleNumber: e.target.value.toUpperCase() })} /></Field>
               <Field label="Driver"><TextInput value={f.driverName} onChange={set("driverName")} /></Field>
               <Field label="Driver's phone"><TextInput inputMode="tel" value={f.driverPhone} onChange={set("driverPhone")} /></Field>
-              <Field label={`LR no.${transporter ? " *" : ""}`}><TextInput value={f.lrNumber} onChange={set("lrNumber")} /></Field>
-              <Field label={`LR date & time${transporter ? " *" : ""}`}><TextInput type="datetime-local" value={f.lrDate} onChange={set("lrDate")} /></Field>
-              <Field label={`E-way bill no.${v.eway.required ? " *" : ""}`} hint={v.eway.required ? `needed above ₹${v.eway.threshold.toLocaleString("en-IN")}` : "12 digits"}><TextInput inputMode="numeric" value={f.ewayBillNumber} onChange={set("ewayBillNumber")} maxLength={14} /></Field>
+              <Field label="LR no."><TextInput value={f.lrNumber} onChange={set("lrNumber")} /></Field>
+              <Field label="LR date & time"><TextInput type="datetime-local" value={f.lrDate} onChange={set("lrDate")} /></Field>
+              <Field label="E-way bill no." hint={v.eway.required ? `needed above ₹${v.eway.threshold.toLocaleString("en-IN")}` : "12 digits"}><TextInput inputMode="numeric" value={f.ewayBillNumber} onChange={set("ewayBillNumber")} maxLength={14} /></Field>
               {f.ewayBillNumber
-                ? <Field label="E-way bill date *"><TextInput type="date" value={f.ewayBillDate} onChange={set("ewayBillDate")} /></Field>
+                ? <Field label="E-way bill date"><TextInput type="date" value={f.ewayBillDate} onChange={set("ewayBillDate")} /></Field>
                 : <Field label="No e-way bill because…" hint="only when none is needed"><TextInput value={f.ewayExemptReason} onChange={set("ewayExemptReason")} /></Field>}
               <Field label="Freight (₹)"><TextInput inputMode="decimal" value={f.freightCost} onChange={set("freightCost")} /></Field>
               <Field label="Freight terms"><select className="input" value={f.freightTerms} onChange={set("freightTerms")}>{FREIGHT.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
