@@ -21,7 +21,8 @@ import { withoutDivisionScope } from '../../tenancy/divisionScope.js';
  *            terms, vehicle) — before the challan is issued
  *   O2C-602  posting issues the delivery challan (DC series) and the outward gate pass (GPO
  *            series); the goods leave the FG store on the challan
- *   O2C-603  Finance raises the tax invoice from the posted shipment; the e-way bill is needed
+ *   O2C-603  the tax invoice — generated with the dispatch plan and posted by Sales with the
+ *            vehicle, LR and e-way bill (round 107; Finance for plans made before); the e-way bill is needed
  *            when the consignment value (with GST) is above the limit
  *   O2C-604  the gate lets the vehicle out only with the posted invoice and, above the limit,
  *            the e-way bill (or the stated reason none is needed)
@@ -230,7 +231,7 @@ export async function gateBlockers(sh, { ewayBillNumber, ewayExemptReason } = {}
   let inv = null;
   if (sh.salesInvoice) inv = await M('SalesInvoice').collection.findOne({ _id: new mongoose.Types.ObjectId(S(sh.salesInvoice)) }, proj);
   if (!inv) inv = await M('SalesInvoice').collection.findOne({ 'soBilling.shipment': new mongoose.Types.ObjectId(S(sh._id)), status: { $ne: 'CANCELLED' } }, proj);
-  if (controls && (!inv || inv.status !== 'POSTED')) out.push(inv ? `Tax invoice ${inv.number} is ${String(inv.status).toLowerCase()} — it must be posted before the goods leave (O2C-603).` : `No tax invoice is raised for ${sh.number} — Finance raises it from the challan before the goods leave (O2C-603).`);
+  if (controls && (!inv || inv.status !== 'POSTED')) out.push(inv ? `Tax invoice ${inv.number} is ${String(inv.status).toLowerCase()} — Sales posts it before the goods leave (O2C-603).` : `No tax invoice is raised for ${sh.number} — it is raised before the goods leave (O2C-603).`);
   const value = inv && inv.status !== 'CANCELLED' ? r2(inv.grandTotal) : await shipmentValue(sh);
   const eway = String(ewayBillNumber || sh.ewayBillNumber || inv?.soBilling?.ewayBillNumber || '').replace(/\s+/g, '');
   const reason = txt(ewayExemptReason || sh.ewayExemptReason, 200);

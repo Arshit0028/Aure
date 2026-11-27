@@ -143,7 +143,9 @@ export function LineTable({ lines }) {
 
 function PlanModal({ order, onClose, onPlanned }) {
   const [qty, setQty] = useState(() => Object.fromEntries(order.lines.map((l) => [l._id, l.available > 0 ? String(l.available) : ""])));
-  const [f, setF] = useState({ plannedDate: new Date().toISOString().slice(0, 10), mode: "TRANSPORTER", transporter: "", vehicleNumber: "", driverName: "", driverPhone: "", remarks: "" });
+  /* Dispatch posts the plan only: quantities, date, remarks. The vehicle, LR and e-way bill are entered by
+     Sales on the sales invoice generated with the plan (round 107). */
+  const [f, setF] = useState({ plannedDate: new Date().toISOString().slice(0, 10), remarks: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   /* One key per opened form: a double click sends the same plan twice and gets one shipment. */
@@ -154,7 +156,7 @@ function PlanModal({ order, onClose, onPlanned }) {
   const save = async () => {
     setBusy(true); setError(null);
     try {
-      const { data } = await post(`/dispatch/desk/orders/${order._id}/shipments`, { ...f, lines, requestKey }, { notify: "Dispatch planned", silent: false });
+      const { data } = await post(`/dispatch/desk/orders/${order._id}/shipments`, { ...f, lines, requestKey }, { notify: "Dispatch plan posted — its sales invoice is with Sales", silent: false });
       onPlanned(data);
     } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
@@ -162,9 +164,9 @@ function PlanModal({ order, onClose, onPlanned }) {
     <Modal open onClose={onClose} width={760} title={`Plan dispatch — ${order.number}`}
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn--primary" disabled={busy || !lines.length || bad.length > 0} onClick={save}>{busy ? "Saving…" : `Plan ${lines.length} line${lines.length === 1 ? "" : "s"}`}</button>
+        <button className="btn btn--primary" disabled={busy || !lines.length || bad.length > 0} onClick={save}>{busy ? "Posting…" : `Post plan — ${lines.length} line${lines.length === 1 ? "" : "s"}`}</button>
       </>}>
-      <p className="muted" style={{ marginTop: 0 }}>Send what is ready now; the rest stays on the order for a later shipment. Quantities are held for this plan until it is dispatched or cancelled.</p>
+      <p className="muted" style={{ marginTop: 0 }}>Send what is ready now; the rest stays on the order for a later plan — an order can be planned again only for what is still to go. Quantities are held for this plan until it is dispatched or cancelled. Its sales invoice is generated with it: Sales enters the vehicle, LR and e-way bill there and posts it, which sends the goods.</p>
       <div className="table-wrap">
         <table className="grid-table dsk-table">
           <thead><tr><th>Product</th><th className="num">Remaining</th><th className="num">Available</th><th className="num">Dispatch now</th></tr></thead>
@@ -188,13 +190,6 @@ function PlanModal({ order, onClose, onPlanned }) {
       </div>
       <div className="dsk-form-grid">
         <Field label="Planned date"><TextInput type="date" value={f.plannedDate} onChange={set("plannedDate")} /></Field>
-        <Field label="How it goes">
-          <select className="input" value={f.mode} onChange={set("mode")}><option value="TRANSPORTER">Transporter</option><option value="OWN_VEHICLE">Own vehicle</option><option value="CUSTOMER_PICKUP">Customer pickup</option></select>
-        </Field>
-        <Field label="Transporter"><TextInput value={f.transporter} onChange={set("transporter")} /></Field>
-        <Field label="Vehicle no." hint="can be filled at dispatch"><TextInput value={f.vehicleNumber} onChange={(e) => setF({ ...f, vehicleNumber: e.target.value.toUpperCase() })} /></Field>
-        <Field label="Driver"><TextInput value={f.driverName} onChange={set("driverName")} /></Field>
-        <Field label="Driver's phone"><TextInput inputMode="tel" value={f.driverPhone} onChange={set("driverPhone")} /></Field>
       </div>
       <Field label="Remarks"><TextArea rows={2} value={f.remarks} onChange={set("remarks")} /></Field>
       {error && <div className="dsk-error" role="alert"><CircleAlert size={15} aria-hidden="true" /> {error}</div>}

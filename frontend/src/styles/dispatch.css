@@ -99,3 +99,6 @@
   .mro-line__item { grid-column: 1 / -1; }
   .mro-line__note { grid-column: 1 / -1; }
 }
+.dsk-invoice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--line, #e2e8f0); border-radius: 12px; background: var(--surface-2, #f8fafc); font-size: 13px; }
+.dsk-invoice > span { flex: 1 1 320px; }
+.dsk-invoice.is-waiting { border-color: var(--color-amber-200, #fde68a); background: var(--color-amber-50, #fffbeb); color: var(--color-amber-900, #78350f); }

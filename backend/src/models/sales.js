@@ -252,8 +252,44 @@ export const SalesInvoice = model('SalesInvoice', makeSchema({
   approval: approvalStateField(),
   journalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   attachments: attachmentRef(),
-  remarks: String
+  remarks: String,
+
+  /* ---- Raised from a dispatch plan (services/shipmentInvoice.js, round 107) ----
+     Dispatch posts the plan; the invoice is generated with it, attached to the shipment, and
+     stays a DRAFT (no lines, no amounts, no tax-invoice number) while Sales enters the dispatch
+     details. Posting it issues the goods and numbers the invoice. */
+  origin: { type: String, enum: ['DISPATCH_PLAN', 'FINANCE', 'WORK_ORDER'] },
+  shipment: { type: Schema.Types.ObjectId, ref: 'Shipment', index: true },
+  shipmentNumber: String,
+  /* One live invoice per shipment: the shipment's id while the invoice is not cancelled. */
+  shipmentKey: String,
+  /* What Sales enters on the draft — printed on every copy of the invoice. */
+  dispatchDetails: {
+    mode: { type: String, enum: ['TRANSPORTER', 'OWN_VEHICLE', 'CUSTOMER_PICKUP'] },
+    transporter: String,
+    transporterGstin: String,
+    vehicleNumber: String,
+    driverName: String,
+    driverPhone: String,
+    lrNumber: String,
+    lrDate: Date,
+    ewayBillNumber: String,
+    ewayBillDate: Date,
+    ewayExemptReason: String,
+    freightCost: Number,
+    freightTerms: { type: String, enum: ['PAID', 'TO_PAY', 'INCLUDED'] },
+    destination: String,
+    customerPoNumber: String,
+    customerPoDate: Date,
+    placeOfSupplyCode: String,
+    remarks: String,
+    updatedAt: Date,
+    updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    updatedByName: String,
+  },
+  postingError: String,
 }));
+SalesInvoice.schema.index({ shipmentKey: 1 }, { unique: true, partialFilterExpression: { shipmentKey: { $type: 'string' } }, name: 'one_live_invoice_per_shipment' });
 
 export const CustomerReceipt = model('CustomerReceipt', makeSchema({
   number: { type: String, unique: true, required: true },

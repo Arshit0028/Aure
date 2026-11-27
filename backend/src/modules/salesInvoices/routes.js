@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
 import si from '../../services/salesInvoicing.js';
+import shi from '../../services/shipmentInvoice.js';
+import { conflict } from '../../utils/errors.js';
 import { loadLetterhead } from '../../services/companySettings.js';
 import { renderTaxInvoice } from '../../services/pdf/taxInvoicePdf.js';
 
@@ -32,15 +34,41 @@ router.get('/orders/:soId/draft', authenticate, requirePermission(...READ), asyn
 router.post('/orders/:soId', authenticate, requirePermission('accounts.post'), asyncHandler(async (req, res) =>
   created(res, await si.raiseFromSalesOrder(req.params.soId, req.body || {}, req.user))));
 
+/*
+ * Invoices generated with a dispatch plan (round 107). Dispatch posts the plan; Sales enters the
+ * dispatch details on its invoice and posts it, which sends the goods and issues the tax invoice.
+ * Sales (sales.update / sales.create) or Accounts (accounts.update / accounts.post) do it.
+ */
+router.get('/to-complete', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
+  ok(res, await shi.toComplete({ q: req.query.q, limit: req.query.limit }))));
+
+router.post('/shipments/:shipmentId/draft', authenticate, requirePermission('sales.create', 'sales.update', 'accounts.create', 'accounts.post'), asyncHandler(async (req, res) => {
+  const inv = await shi.ensureDraft({ shipmentId: req.params.shipmentId, actor: req.user });
+  created(res, await shi.draftView(inv._id));
+}));
+
+router.get('/:id/draft', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
+  ok(res, await shi.draftView(req.params.id))));
+
+router.patch('/:id/draft', authenticate, requirePermission('sales.update', 'accounts.update', 'accounts.post'), asyncHandler(async (req, res) =>
+  ok(res, await shi.saveDraft({ id: req.params.id, body: req.body || {}, actor: req.user }))));
+
+router.post('/:id/post', authenticate, requirePermission('sales.create', 'accounts.post'), asyncHandler(async (req, res) =>
+  created(res, await shi.postInvoice({ id: req.params.id, body: req.body || {}, actor: req.user }))));
+
 router.get('/:id', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
   ok(res, await si.invoiceView(req.params.id))));
 
-/* PDF with the invoice number as the file name. ?copies=1..3, ?download=1. */
+/* PDF with the invoice number as the file name: every copy (original for recipient, duplicate for
+   transporter, triplicate for supplier) unless ?copies=1 asks for the original only; ?download=1. */
 router.get('/:id/pdf', authenticate, requirePermission(...READ), asyncHandler(async (req, res) => {
   const view = await si.invoiceView(req.params.id);
+  if (view.status === 'DRAFT' && /^DRAFT-/.test(String(view.number || ''))) {
+    throw Object.assign(conflict(`${view.number} is a draft — the tax invoice is printed once Sales posts it.`), { code: 'INVOICE_DRAFT' });
+  }
   const lh = await loadLetterhead({ plant: view.plant, documentLabel: view.number });
   const { protectPdf } = await import('../../services/pdf/protect.js');
-  const buf = await protectPdf(await renderTaxInvoice(lh, view, { copies: Number(req.query.copies) || 1 }), { kind: 'SALES_INVOICE', number: view.number, plant: view.plant, actor: req.user });
+  const buf = await protectPdf(await renderTaxInvoice(lh, view, { copies: req.query.copies ? Number(req.query.copies) : undefined }), { kind: 'SALES_INVOICE', number: view.number, plant: view.plant, actor: req.user });
   const name = `${String(view.number || 'invoice').replace(/[^A-Za-z0-9_-]+/g, '-')}.pdf`;
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Length', buf.length);

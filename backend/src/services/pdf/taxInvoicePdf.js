@@ -82,6 +82,43 @@ function cellValues(line) {
   };
 }
 
+const MODE_LABEL = { TRANSPORTER: 'By road — transporter', OWN_VEHICLE: 'By road — own vehicle', CUSTOMER_PICKUP: 'Customer pickup' };
+const FREIGHT_LABEL = { PAID: 'paid', TO_PAY: 'to pay', INCLUDED: 'included in price' };
+
+/** Every dispatch detail the invoice goes with — the shipment, challan, transport, LR, e-way bill. */
+export function dispatchRows(v) {
+  const eway = v.ewayBillNumber
+    ? `${v.ewayBillNumber}${v.ewayBillDate ? ` · ${fmtDate(v.ewayBillDate)}` : ''}`
+    : v.ewayExemptReason ? `Not required — ${v.ewayExemptReason}` : null;
+  const pk = v.packages;
+  const rows = [
+    ['Shipment no.', v.shipmentNumber],
+    ['Delivery challan no.', v.challanNumber],
+    ['Dispatch date & time', v.dispatchedAt ? fmtDateTime(v.dispatchedAt) : null],
+    ['Mode of transport', MODE_LABEL[v.transportMode] || v.transportMode],
+    ['Transporter', [v.transporter, v.transporterGstin ? `ID ${v.transporterGstin}` : null].filter(Boolean).join(' · ') || null],
+    ['Vehicle no.', v.vehicleNumber],
+    ['LR no.', v.lrNumber],
+    ['LR date & time', v.lrDate ? fmtDateTime(v.lrDate) : null],
+    ['E-way bill no. & date', eway],
+  ];
+  const optional = [
+    ['Driver', [v.driverName, v.driverPhone].filter(Boolean).join(' · ') || null],
+    ['Packages', pk?.count ? `${pk.count}${pk.weightKg ? ` · ${fmtQty(pk.weightKg)} kg` : ''}${pk.packingListNo ? ` · packing list ${pk.packingListNo}` : ''}` : null],
+    ['Freight', v.freightCost != null && v.freightCost !== '' ? `${fmtMoney(v.freightCost)}${v.freightTerms ? ` (${FREIGHT_LABEL[v.freightTerms] || v.freightTerms})` : ''}` : v.freightTerms ? FREIGHT_LABEL[v.freightTerms] : null],
+    ['Destination', v.destination],
+    ['Gate pass no.', v.gatePassNumber],
+  ].filter(([, val]) => val);
+  return [...rows, ...optional];
+}
+
+function drawDispatch(doc, lh, v, x, y, w) {
+  const rows = dispatchRows(v);
+  if (!rows.some(([, val]) => val)) return y;
+  doc.font(FONT.BOLD).fontSize(6.8).fillColor(lh.settings.accentColor).text('DISPATCH DETAILS', x + 6, y, { width: w - 12, characterSpacing: 0.4 });
+  return drawKeyValueGrid(doc, x, doc.y + 2, w, rows, { columns: 3 }) + 4;
+}
+
 function renderCopy(doc, lh, v, copyLabel, isFirst) {
   if (!isFirst) doc.addPage();
   const x = doc.page.margins.left;
@@ -100,12 +137,11 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
     ['PO date', v.customerPoDate ? fmtDate(v.customerPoDate) : '—'],
     ['Reverse charge', v.reverseCharge ? 'Yes' : 'No'],
     ['Sales order', v.salesOrderNumber],
-    ['Work order', v.workOrderNumber],
-    ['E-way bill no.', v.ewayBillNumber],
-    ['LR no.', v.lrNumber],
-    ['LR date & time', v.lrDate ? fmtDateTime(v.lrDate) : '—'],
-    ['Transporter / vehicle', [v.transporter, v.vehicleNumber].filter(Boolean).join(' / ') || '—'],
+    ...(v.workOrderNumber ? [['Work order', v.workOrderNumber]] : []),
   ], { columns: 3 });
+
+  /* ------------------------------------------------------------ dispatch */
+  y = drawDispatch(doc, lh, v, x, y + 4, w);
 
   /* ------------------------------------------------------------- parties */
   const half = w / 2;
@@ -295,18 +331,22 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
   }
 }
 
+/** CGST Rule 48: the original for the recipient, the duplicate for the transporter, the triplicate for the supplier. */
+export const DEFAULT_COPIES = ['ORIGINAL FOR RECIPIENT', 'DUPLICATE FOR TRANSPORTER', 'TRIPLICATE FOR SUPPLIER'];
+
 /**
  * @param {object} lh    from companySettings.loadLetterhead()
  * @param {object} view  from workOrderBilling.invoiceView()
- * @param {object} opts  { copies: number } — 1..3, labels from settings.invoiceCopies
+ * @param {object} opts  { copies: number } — how many of the plant's copies (Setup › Plant documents;
+ *                       the three Rule 48 copies by default). Omitted: all of them, one after the other.
  */
-export async function renderTaxInvoice(lh, view, { copies = 1 } = {}) {
-  const labels = lh.settings.invoiceCopies?.length ? lh.settings.invoiceCopies : ['ORIGINAL FOR RECIPIENT'];
-  const n = Math.min(Math.max(Number(copies) || 1, 1), labels.length);
+export async function renderTaxInvoice(lh, view, { copies } = {}) {
+  const labels = lh.settings.invoiceCopies?.length ? lh.settings.invoiceCopies : DEFAULT_COPIES;
+  const n = copies == null || copies === '' || Number.isNaN(Number(copies)) ? labels.length : Math.min(Math.max(Number(copies), 1), labels.length);
   const doc = await createDocument(lh, { title: `Tax invoice ${view.number}` });
   for (let i = 0; i < n; i += 1) renderCopy(doc, lh, view, labels[i], i === 0);
   finalise(doc, lh, { documentNumber: view.number });
   return toBuffer(doc);
 }
 
-export default { renderTaxInvoice };
+export default { renderTaxInvoice, dispatchRows, DEFAULT_COPIES };

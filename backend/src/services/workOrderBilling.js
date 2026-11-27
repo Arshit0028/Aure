@@ -788,7 +788,7 @@ export async function invoiceView(invoiceId) {
     };
   }), supplyType);
 
-  if ((b.workOrder || b.salesOrder) && Math.abs(calc.totals.grandTotal - Number(inv.grandTotal)) > 0.5) {
+  if ((b.workOrder || b.salesOrder) && inv.status !== 'DRAFT' && Math.abs(calc.totals.grandTotal - Number(inv.grandTotal)) > 0.5) {
     throw conflict(
       `${inv.number}: the stored total (${inv.grandTotal}) does not match its lines (${calc.totals.grandTotal}). ` +
       'The lines have been edited after posting. Printing refused so the PDF cannot disagree with the ledger.',
@@ -797,6 +797,16 @@ export async function invoiceView(invoiceId) {
 
   const addr = addressOf(customer || {});
   const ship = shippingOf(customer || {});
+  /* The dispatch the invoice goes with (round 107): what Sales entered on the invoice (soBilling),
+     and for invoices raised before, what the shipment itself recorded. */
+  const shipmentId = b.shipment || inv.shipment || null;
+  const sh = shipmentId && mongoose.models.Shipment
+    ? await mongoose.models.Shipment.collection.findOne({ _id: new mongoose.Types.ObjectId(String(shipmentId)) }, { projection: {
+      number: 1, challanNumber: 1, gatePass: 1, postedAt: 1, dispatchedAt: 1, mode: 1, transporter: 1, vehicleNumber: 1, driverName: 1, driverPhone: 1,
+      lrNumber: 1, lrDate: 1, ewayBillNumber: 1, ewayExemptReason: 1, freightCost: 1, packages: 1, packing: 1,
+    } })
+    : null;
+  const pk = b.packages || (sh ? { count: (sh.packages || []).length, weightKg: round2((sh.packages || []).reduce((t, p) => t + (Number(p.weightKg) || 0), 0)), packingListNo: sh.packing?.packingListNo || null } : null);
   const party = (a) => ({
     name: customer?.name,
     addressLines: a.lines,
@@ -816,11 +826,25 @@ export async function invoiceView(invoiceId) {
     salesOrderNumber: b.salesOrderNumber || so?.number || null,
     customerPoNumber: b.customerPoNumber || so?.customerPoNumber || so?.poNumber || null,
     customerPoDate: b.customerPoDate || so?.customerPoDate || so?.poDate || null,
-    lrNumber: b.lrNumber || null,
-    lrDate: b.lrDate || null,
-    transporter: b.transporter || null,
-    vehicleNumber: b.vehicleNumber || null,
-    ewayBillNumber: b.ewayBillNumber || null,
+    lrNumber: b.lrNumber || sh?.lrNumber || null,
+    lrDate: b.lrDate || sh?.lrDate || null,
+    transporter: b.transporter || sh?.transporter || null,
+    vehicleNumber: b.vehicleNumber || sh?.vehicleNumber || null,
+    ewayBillNumber: b.ewayBillNumber || sh?.ewayBillNumber || null,
+    ewayBillDate: b.ewayBillDate || null,
+    ewayExemptReason: b.ewayExemptReason || (b.ewayBillNumber ? null : sh?.ewayExemptReason) || null,
+    shipmentNumber: b.shipmentNumber || sh?.number || null,
+    challanNumber: b.challanNumber || sh?.challanNumber || null,
+    gatePassNumber: b.gatePassNumber || sh?.gatePass?.number || null,
+    dispatchedAt: b.dispatchedAt || sh?.postedAt || sh?.dispatchedAt || null,
+    transportMode: b.transportMode || sh?.mode || null,
+    transporterGstin: b.transporterGstin || null,
+    driverName: b.driverName || sh?.driverName || null,
+    driverPhone: b.driverPhone || sh?.driverPhone || null,
+    freightCost: b.freightCost ?? (sh?.freightCost || null),
+    freightTerms: b.freightTerms || null,
+    destination: b.destination || null,
+    packages: pk && pk.count ? pk : null,
     placeOfSupply: { code: posCode, name: GST_STATES[posCode] },
     supplyType,
     reverseCharge: false,

@@ -64,10 +64,10 @@ const M = (name) => {
  * alone — an order released to production is confirmed even where its stored
  * status lagged behind (see salesOrderLifecycle.js).
  */
-async function hasWorkOrder(soId) {
+export async function hasWorkOrder(soId) {
   return Boolean(await mongoose.model('WorkOrder').exists({ salesOrder: soId }).setOptions({ skipPlantScope: true }));
 }
-async function invoiceable(so) {
+export async function invoiceable(so) {
   if (!so || ['CANCELLED', 'REJECTED', 'CLOSED'].includes(so.status)) return false;
   return isConfirmed(so, await hasWorkOrder(so._id));
 }
@@ -94,15 +94,15 @@ export function gstinProblem(gstin) {
   return null;
 }
 
-const lineOf = (so, id) => (so.lines || []).find((l) => String(l._id) === String(id));
-const isRef = (v) => v != null && (typeof v === 'object' ? Boolean(v._bsontype) : /^[a-f0-9]{24}$/i.test(String(v)));
+export const lineOf = (so, id) => (so.lines || []).find((l) => String(l._id) === String(id));
+export const isRef = (v) => v != null && (typeof v === 'object' ? Boolean(v._bsontype) : /^[a-f0-9]{24}$/i.test(String(v)));
 
 /*
  * Unit of measure as a CODE. Order lines and items store either the code or a
  * reference to the Uom master; a reference printed as-is showed up on the
  * invoice as "1 6aac549b…". References are resolved against the master once.
  */
-async function uomResolver(so, itemOf) {
+export async function uomResolver(so, itemOf) {
   const refs = new Set();
   for (const l of so.lines || []) {
     if (isRef(l.uom)) refs.add(String(l.uom));
@@ -140,7 +140,7 @@ export function transportFromPayload(payload = {}, so = {}) {
   };
 }
 
-const lineFigures = (l, item, uomOf) => ({
+export const lineFigures = (l, item, uomOf) => ({
   rate: Number(l.rate ?? l.unitPrice ?? 0),
   discountPct: Number(l.discountPercent ?? l.discountPct ?? 0),
   taxRate: Number(l.taxRate ?? item?.gstRate ?? item?.taxRate ?? 18),
@@ -149,7 +149,7 @@ const lineFigures = (l, item, uomOf) => ({
   description: l.description || item?.name || '',
 });
 
-async function loadOrder(soId) {
+export async function loadOrder(soId) {
   if (!mongoose.isValidObjectId(soId)) throw notFound('Sales order not found');
   /* Read through the model, so plant scoping applies: a clerk cannot invoice another plant's order. */
   const so = await M('SalesOrder').findById(soId).lean();
@@ -157,7 +157,7 @@ async function loadOrder(soId) {
   return so;
 }
 
-async function itemsFor(so) {
+export async function itemsFor(so) {
   const ids = (so.lines || []).map((l) => l.item?._id || l.item).filter(Boolean);
   const items = ids.length ? await M('Item').find({ _id: { $in: ids } }).select('sku name hsnSac hsnCode hsn uom gstRate taxRate').lean() : [];
   return (id) => items.find((i) => String(i._id) === String(id?._id || id)) || null;
@@ -168,9 +168,11 @@ async function itemsFor(so) {
  * -------------------------------------------------------------------------- */
 
 /** Confirmed orders with something left to bill. */
-/** The draft a failed attempt left for this order (at most one), whose units are not yet billed. */
+/** The draft a failed attempt left for this order (at most one), whose units are not yet billed.
+ *  An invoice generated with a dispatch plan (shipmentInvoice.js) is its shipment's own and never
+ *  taken over here. */
 async function pendingDraft(so) {
-  return M('SalesInvoice').findOne({ salesOrder: so._id, status: 'DRAFT' }).sort({ createdAt: -1 }).select('_id number postingError').lean();
+  return M('SalesInvoice').findOne({ salesOrder: so._id, status: 'DRAFT', origin: { $ne: 'DISPATCH_PLAN' } }).sort({ createdAt: -1 }).select('_id number postingError').lean();
 }
 
 /** Shipments of this order that have left the plant and are not on a live invoice. */
@@ -484,8 +486,8 @@ export async function listInvoices({ page = 1, limit = 25, search, status, sales
   /* Through the model: plant scoping applies — a plant sees its own invoices only. */
   const SalesInvoice = M('SalesInvoice');
   const [rows, total] = await Promise.all([
-    SalesInvoice.find(filter).select('number date createdAt dueDate customer salesOrder status grandTotal amountPaid outstanding plant soBilling.shipmentNumber soBilling.lrNumber soBilling.buyerGstin')
-      .populate('customer', 'name').populate('salesOrder', 'number').sort({ createdAt: -1 }).skip((p - 1) * l).limit(l).lean(),
+    SalesInvoice.find(filter).select('number date createdAt dueDate customer salesOrder status grandTotal amountPaid outstanding plant origin shipment shipmentNumber soBilling.shipmentNumber soBilling.lrNumber soBilling.buyerGstin')
+      .populate('customer', 'name gstin').populate('salesOrder', 'number').sort({ createdAt: -1 }).skip((p - 1) * l).limit(l).lean(),
     SalesInvoice.countDocuments(filter),
   ]);
   const plants = mongoose.models.Plant
@@ -498,7 +500,8 @@ export async function listInvoices({ page = 1, limit = 25, search, status, sales
       plant: plants.find((x) => String(x._id) === String(r.plant))?.code || null,
       grandTotal: r.grandTotal, received: round2(r.amountPaid || 0), outstanding: round2(r.outstanding ?? r.grandTotal),
       paymentStatus: paymentStatus(r), dueDate: r.dueDate || null,
-      shipmentNumber: r.soBilling?.shipmentNumber || null, lrNumber: r.soBilling?.lrNumber || null, gstin: r.soBilling?.buyerGstin || null,
+      shipmentNumber: r.soBilling?.shipmentNumber || r.shipmentNumber || null, lrNumber: r.soBilling?.lrNumber || null, gstin: r.soBilling?.buyerGstin || (r.status === 'DRAFT' ? r.customer?.gstin || null : null),
+      origin: r.origin || null, shipmentId: r.shipment || null, draft: r.status === 'DRAFT' && /^DRAFT-/.test(String(r.number || '')),
     })),
     page: p, limit: l, total,
   };

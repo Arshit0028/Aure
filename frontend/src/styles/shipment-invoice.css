@@ -1,0 +1,24 @@
+/* The sales invoice of a dispatch plan (round 107) — components/sales/ShipmentInvoiceForm.jsx */
+.shi-head { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px 16px; margin: 0 0 12px; padding: 12px 14px; border: 1px solid var(--line, #e2e8f0); border-radius: 12px; background: var(--surface-2, #f8fafc); font-size: 13px; }
+.shi-head > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.shi-label { flex-basis: 100%; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3, #64748b); }
+.shi-wait, .shi-missing, .shi-ready { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; font-size: 13px; }
+.shi-wait { border: 1px solid var(--color-amber-200, #fde68a); background: var(--color-amber-50, #fffbeb); color: var(--color-amber-900, #78350f); }
+.shi-missing { display: block; border: 1px solid var(--line, #e2e8f0); background: var(--surface-2, #f8fafc); color: var(--text-1, #0f172a); }
+.shi-ready { align-items: center; border: 1px solid var(--color-emerald-200, #a7f3d0); background: var(--color-emerald-50, #ecfdf5); color: var(--color-emerald-900, #064e3b); }
+.shi-wait ul, .shi-missing ul { margin: 4px 0 4px 18px; padding: 0; }
+.shi-set { margin: 0 0 12px; padding: 4px 14px 10px; border: 1px solid var(--line, #e2e8f0); border-radius: 12px; min-width: 0; }
+.shi-set legend { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; font-weight: 600; font-size: 13px; }
+.shi-set[disabled] { opacity: .85; }
+.shi-foot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; width: 100%; }
+.shi-foot > span { margin-right: auto; display: inline-flex; align-items: center; gap: 4px; }
+.shi-queue { margin: 0 0 14px; }
+.shi-queue h2 { margin: 0; font-size: 15px; }
+.shi-queue__row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 8px 14px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line, #e2e8f0); font-size: 13px; }
+.shi-queue__row:first-of-type { border-top: 0; }
+.shi-pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; background: var(--surface-2, #f1f5f9); color: var(--text-2, #334155); }
+.shi-pill--ok { background: var(--color-emerald-50, #ecfdf5); color: var(--color-emerald-800, #065f46); }
+.shi-pill--wait { background: var(--color-amber-50, #fffbeb); color: var(--color-amber-800, #92400e); }
+@media (max-width: 720px) {
+  .shi-queue__row { grid-template-columns: 1fr; }
+}

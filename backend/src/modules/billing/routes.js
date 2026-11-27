@@ -66,7 +66,8 @@ router.post(
   } }),
 );
 
-/* Tax invoice PDF for any sales invoice. ?copies=1..3, ?download=1 for attachment. */
+/* Tax invoice PDF for any sales invoice — every copy the plant prints (original, duplicate,
+   triplicate) unless ?copies=1 asks for fewer; ?download=1 for attachment. */
 router.get(
   '/invoices/:id/pdf',
   authenticate,
@@ -76,7 +77,7 @@ router.get(
     const view = await billing.invoiceView(req.params.id);
     const lh = await loadLetterhead({ plant: view.plant, documentLabel: view.number });
     const { protectPdf } = await import('../../services/pdf/protect.js');
-    const buf = await protectPdf(await renderTaxInvoice(lh, view, { copies: Number(req.query.copies) || 1 }), { kind: 'SALES_INVOICE', number: view.number, plant: view.plant, actor: req.user });
+    const buf = await protectPdf(await renderTaxInvoice(lh, view, { copies: req.query.copies ? Number(req.query.copies) : undefined }), { kind: 'SALES_INVOICE', number: view.number, plant: view.plant, actor: req.user });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Length', buf.length);
     res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${pdfName(view.number)}"`);

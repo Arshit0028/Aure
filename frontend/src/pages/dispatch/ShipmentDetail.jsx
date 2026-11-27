@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
-import { Send, Truck, MapPin, PackageCheck, X, CircleAlert, Check, ArrowLeft } from "lucide-react";
+import { Send, Truck, MapPin, PackageCheck, X, CircleAlert, Check, ArrowLeft, Receipt } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { get, post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -31,6 +31,7 @@ export default function ShipmentDetail() {
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState(null);
   const mayWrite = can("dispatch.create", "dispatch.update");
+  const mayInvoice = can("sales.update") || can("accounts.update") || can("accounts.post") || can("sales.read") || can("accounts.read");
 
   if (loading && !s) return <Skeleton height={300} />;
   if (error && !s) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "This shipment could not be loaded."}</div>;
@@ -48,7 +49,7 @@ export default function ShipmentDetail() {
         subtitle={`${s.salesOrderNumber || s.workOrderNumber || ""} · ${s.customer?.name || ""} · ${q3(total)} unit${total === 1 ? "" : "s"}`}
         actions={<div className="dsk-actions">
           {mayWrite && ["DRAFT", "REJECTED"].includes(s.status) && s.salesOrder && <button className="btn btn--primary" disabled={busy} onClick={() => run(() => post(`/dispatch/desk/shipments/${s._id}/submit`, {}, { notify: "Sent for approval" }))}><Send size={14} /> Send for approval</button>}
-          {mayWrite && s.status === "APPROVED" && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("post")}><Truck size={14} /> {s.clearance?.at ? "Issue the delivery challan" : "Dispatch now"}</button>}
+          {mayWrite && s.status === "APPROVED" && !s.invoiceDriven && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("post")}><Truck size={14} /> {s.clearance?.at ? "Issue the delivery challan" : "Dispatch now"}</button>}
           {mayWrite && s.status === "POSTED" && <button className="btn" disabled={busy} onClick={() => setModal("track")}><MapPin size={14} /> Update tracking</button>}
           {mayWrite && s.status === "POSTED" && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("deliver")}><PackageCheck size={14} /> Confirm delivery</button>}
           {["POSTED", "COMPLETED"].includes(s.status) && <PrintButton path={`shipments/${s._id}`} label={s.challanNumber ? "Delivery challan" : "Dispatch note"} />}
@@ -67,6 +68,16 @@ export default function ShipmentDetail() {
       )}
       {s.status === "CANCELLED" && <div className="dsk-blockers" role="note"><p><CircleAlert size={13} /> Cancelled {fmtDateTime(s.cancelledAt)} — {s.cancelReason}</p></div>}
 
+      {s.invoice && s.status !== "CANCELLED" && (
+        <div className={`dsk-invoice${s.invoiceDriven ? " is-waiting" : ""}`} role="note">
+          <Receipt size={15} aria-hidden="true" />
+          {s.invoiceDriven
+            ? <span><b>Sales invoice — draft with this plan.</b> Sales enters the vehicle, LR and e-way bill on it and posts it; the goods leave on the challan then. {s.status === "PENDING_APPROVAL" && "It can be posted once this plan is approved."}</span>
+            : <span><b>Sales invoice {s.invoice.number}</b> — {String(s.invoice.status).toLowerCase()}{s.invoice.postedAt ? `, ${fmtDateTime(s.invoice.postedAt)}` : ""}.</span>}
+          {mayInvoice && <Link className="btn btn--sm" to={s.invoiceDriven ? `/accounts/sales-invoices?draft=${s.invoice._id}` : `/accounts/sales-invoices?invoice=${s.invoice._id}`}>{s.invoiceDriven ? "Open the invoice" : "View invoice"}</Link>}
+        </div>
+      )}
+
       <div className="dsk-detail-grid">
         {s.salesOrder && !closed && <ShipmentControls s={s} onChanged={reload} />}
         <Panel title="Goods">
@@ -82,7 +93,7 @@ export default function ShipmentDetail() {
           </table></div>
         </Panel>
 
-        <Panel title="Transport">
+        <Panel title={s.invoiceDriven ? "Transport — entered by Sales on the invoice" : "Transport"}>
           <dl className="kv">
             <dt>Mode</dt><dd>{String(s.mode || "TRANSPORTER").toLowerCase().replace(/_/g, " ")}</dd>
             <dt>Transporter</dt><dd>{s.transporter || "—"}</dd>
