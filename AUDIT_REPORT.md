@@ -9139,3 +9139,91 @@ All on a scratch copy (seeded fresh, never your data).
 3. Nothing to migrate. Reminders start on their own 1 minute after the backend starts, with the
    defaults above; to keep them off, set `DISPATCH_REMINDERS=off` on Render, or switch them off in
    *Reminders*. To let a dispatch manager change the settings, give their role *dispatch approve*.
+
+## §110 — Automation from sales to dispatch
+
+You asked: automate every step from sales to dispatch where automation is possible.
+
+The rule kept throughout: **who decides what does not change.** Reviews, approvals, the freeze, the
+release for dispatch, the shipment — each stays with its department. What the system now takes over
+is the work between the decisions: handing the order to the next desk, telling the right person the
+moment something is ready, chasing a step that is waiting, and keeping a record of all of it.
+
+### What was already automatic (checked, unchanged)
+
+| Step | Automatic |
+|---|---|
+| Order confirmed | handed to Design with its documents (Order workflow policy) |
+| Work order moved to production | material checked against stock at once; a goods receipt re-checks the work orders waiting on it |
+| Work order sent to quality | its final inspection is opened |
+| Final inspection accepted (quality approval) | goods go into finished goods (server setting `FG_AUTO_RELEASE`) |
+| Shipment created | its sales invoice is generated for Accounts |
+| Dispatch clearance | the delivery challan and gate pass are issued |
+| Shipment steps | reminders for invoice, packing, clearance, gate, POD (round 109) |
+
+### Gaps found and closed
+
+| Gap | Now |
+|---|---|
+| **Sales released an order for dispatch — the store was told, Dispatch was not.** Since round 107 Dispatch creates the shipment. | Dispatch is told *"3 ready to ship — create the shipment"* with the quantity that can go now. If nothing is in finished goods yet, Dispatch is told the moment it arrives. |
+| **Goods reached finished goods — nobody asked Sales to release them.** The only notice went to everyone with sales read access and said the goods "can be dispatched", which they cannot until Sales releases; the usual path (automatic release on quality approval) sent nothing at all; and the release from the store screen did not know which order the goods were for. | The **order's salesperson** is told *"2 in finished goods — release it for dispatch"* — again if more arrive. Every way into finished goods does it (store release, quality approval, management FG receipt). Output with no order behind it keeps the general notice. |
+| **Design froze the drawings and BOM, then had to click "Hand over to Production" separately** — a hand-off, not a decision. | The freeze hands the order to Production at once (a switch, like Sales → Design on confirmation). Design's own click afterwards changes nothing. |
+| **After final inspection, the tracker still said "Record the final inspection" (Quality)** until a shipment was packed — while the order was really waiting on Sales. | The next action says *Release the order for dispatch* (Sales) and, once released, *Create the shipment* (Dispatch). |
+| **Nobody was chased on an order's steps** — an order could sit at "costing awaiting approval" or "material not issued" until someone looked at the board. | **Order step reminders** (below). |
+
+### Order step reminders
+
+Every 15 minutes the server looks at each open order's current step (the order-to-cash tracker already
+knows it and since when). When it has waited longer than the time set for its phase, the desk that
+owns it is reminded — with a link straight to where the step is done:
+
+| Phase | Desk reminded (examples) | After (default) |
+|---|---|---|
+| Sales & order intake | the order's **salesperson** (commercial review, PO clarification, confirmation) | 24 h |
+| Engineering | Design (technical review, drawings, BOM); Production when a work order is still to open | 48 h |
+| Costing, approval & release | Design (cost sheet, margin, submit, freeze); **Management** (approval) | 24 h |
+| Planning & materials | Production (plan), Store (material check, requisition, issue), Purchase (PO, supplier follow-up), Quality (incoming QC) | 48 h |
+| Production & quality | Production (build — not before the planned end), Quality (stage / final inspection), rework | 72 h |
+| Release for dispatch | the order's **salesperson**, then Dispatch to create the shipment | 8 h |
+
+Then again every 24 h; **from the 3rd reminder management is told as well**; after 5 it stays on the
+board without more messages; a step waiting more than 45 days is backlog (shown, not reminded); an
+order confirmed before the workflow went live (tracked, not gated — its early steps were never
+recorded) is not chased at all. Once
+a shipment exists, its own reminders (round 109) take over; payment has its own follow-up. A step
+that changes hands — final inspection done, the same step now waits on Sales — starts the new desk's
+clock and count. Two servers never send the same reminder (each is claimed with one conditional
+update — tested with two at once). `ORDER_REMINDERS=off` on the server stops the timer.
+
+### On the screen
+
+- **SO control tower:** *Next: Release the order for dispatch · Sales · waiting 9 h since …* — red
+  when late, with how many reminders went — **Do it** (opens the screen where it is done) and
+  **Remind Sales** (any desk can send one; not twice within 15 minutes; recorded with the name).
+- **Done automatically for this order:** every reminder (automatic or by hand, to how many people,
+  escalated or not), the hand-over to Production, each ready-for-dispatch notice — newest first.
+- **Setup › Order workflow policy › Automation:** the switches, the reminder time per phase, repeat,
+  escalation, stop and backlog limits — read by every desk, changed by an administrator **with a
+  reason**, kept in a history and in the audit trail — and a list of what is already automatic.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 480 pass, 0 fail (7 new: whose step it is, ready-for-dispatch, settings, the new desk's clock, production on plan, hand-over on freeze, tracked-only orders) |
+| Frontend production build | ok |
+| **Round 110, API** — two orders taken through the real chain. Settings: defaults, read by Sales, changed only by Admin, reason required, bad values refused. Order A: the freeze hands it to Production (record, audit trail, Production told; Design's click afterwards adds nothing). At final inspection: next is Quality; no reminder before 72 h; reminder 1 to Quality with the link; Sales not told; not again before 24 h; two servers at once → sent once; reminder 3 escalated to management; none after 5; *Remind now* by the store still works, recorded by name, refused again within 15 minutes. Quality passes, the store releases 2 then 1 to FG: the salesperson told "2 …" then "3 in finished goods", Dispatch not told, no general broadcast; the tracker's next action is *Release the order for dispatch*; reminder after 9 h to the salesperson only. Sales releases → Dispatch told "3 ready to ship"; next: Dispatch creates the shipment; once created, the shipment's reminders take over. Order B with the hand-over switch off: Design's own hand-over; released before the goods were in → Dispatch told the moment they arrive, Sales not asked again; a step over 45 days old not reminded; switch restored, changes in the audit trail. The order's record: hand-over, notices and reminders, newest first | 49 / 49 |
+| **Round 110, browser** — control tower at final inspection: *Next: Record the final inspection · Quality · waiting*; *Remind Quality*; the record shows the automatic hand-over and the reminder sent by Rahul Sharma; after inspection and FG: *Next: Release the order for dispatch · Sales*, *Do it* opens the sales order, the record shows Sales was told; the salesperson's notifications have it; the Automation panel lists the switches and what is already automatic, Save waits for a reason, the change is in the history; on a phone no sideways scrolling; no console errors | 13 / 13 |
+| Rounds 108–109 (dispatch flow, quality-and-FG before dispatch, shipment reminders and record) | 47 / 47 and 16 / 16 (dispatch flow), 21 / 21 (quality and FG before dispatch), 62 / 62 and 22 / 22 (shipment reminders and record), 9 / 9 (round-109 review fixes) |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57 / 57, browser71 18 ok in pass B); exchange67 33 / 33 in A, stops in B; books71 40 / 40 in A, 39 / 40 in B; r72c 61 / 62 in B. Five end-to-end chains 80, 80, 78, 78, 78; e2e68 80 / 80; e2e99 85 / 85; rounds 100–109 all pass; rounds 105–106 38 / 38, 21 / 21, 29 / 29. **One to note:** in pass A, the round-110 API suite stopped because the end-to-end driver it uses to build its first order stopped short of final inspection (at material issue), so the checks after it failed in a cascade. That run's driver output was not kept. The driver reached final inspection in four runs since (two on their own, 46 / 46 each, and once per r110 run), and r110 passed 49 / 49 in pass B and twice more on the final code. The suite now keeps the driver's output and stops with a clear message if the order is not built, so a repeat would show where it stopped |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths). Nothing to delete.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. The order reminders start on their own 90 seconds after the backend starts,
+   with the defaults above. Orders confirmed before the workflow went live, and steps that have
+   waited more than 45 days, are left alone, so the first run does not flood anyone. To keep them off: `ORDER_REMINDERS=off` on Render, or switch them
+   off under *Setup › Order workflow policy › Automation*.
