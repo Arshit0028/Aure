@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
-import { Send, Truck, MapPin, PackageCheck, X, CircleAlert, Check, ArrowLeft } from "lucide-react";
+import { Send, Truck, MapPin, PackageCheck, X, CircleAlert, Check, ArrowLeft, Receipt } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { get, post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -13,13 +13,26 @@ import ShipmentControls from "../o2c/ShipmentControls.jsx";
 import "../../styles/dispatch.css";
 
 /**
- * One shipment, from plan to delivery:
- *   Planned → (approval) → Approved → Dispatched (stock leaves FG) → Delivered
+ * One shipment, from plan to delivery (round 108 — no approval on dispatch):
+ *   Created by Dispatch → Invoiced (Accounts posts the sales invoice, attached here) → Packed →
+ *   Cleared (the delivery challan is issued; stock leaves FG) → Left the gate → Delivered
  * with its lines and the work orders they draw on, transport, documents
  * (LR, e-way bill, PDI, POD…), tracking and the audit history.
+ * Shipments planned before (no invoice with the plan) keep: Planned → Dispatched → Delivered.
  */
-const STEPS = [["DRAFT", "Planned"], ["APPROVED", "Approved"], ["POSTED", "Dispatched"], ["COMPLETED", "Delivered"]];
-const stepIndex = (s) => ({ DRAFT: 0, REJECTED: 0, PENDING_APPROVAL: 0.5, APPROVED: 1, POSTED: 2, COMPLETED: 3 })[s] ?? 0;
+const FLOW = [["created", "Created"], ["invoiced", "Invoiced"], ["packed", "Packed"], ["cleared", "Cleared — challan"], ["out", "Left the gate"], ["delivered", "Delivered"]];
+const LEGACY = [["created", "Planned"], ["out", "Dispatched"], ["delivered", "Delivered"]];
+function progress(s) {
+  const done = {
+    created: true,
+    invoiced: s.invoice?.status === "POSTED",
+    packed: Boolean(s.packing?.at),
+    cleared: Boolean(s.clearance?.at) && ["POSTED", "COMPLETED"].includes(s.status),
+    out: Boolean(s.gateOut?.at) || (["POSTED", "COMPLETED"].includes(s.status) && !s.invoiceDriven && !s.gateOut) || s.status === "COMPLETED",
+    delivered: s.status === "COMPLETED",
+  };
+  return { steps: s.invoiceDriven ? FLOW : LEGACY, done };
+}
 const q3 = (n) => fmtNum(n, Number.isInteger(Number(n)) ? 0 : 3);
 const DOC_KINDS = [["LR", "LR copy"], ["EWAY_BILL", "E-way bill"], ["INVOICE", "Invoice"], ["PACKING_LIST", "Packing list"], ["PDI", "PDI report"], ["PHOTO", "Loading photo"], ["POD", "Proof of delivery"], ["OTHER", "Other"]];
 
@@ -31,6 +44,7 @@ export default function ShipmentDetail() {
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState(null);
   const mayWrite = can("dispatch.create", "dispatch.update");
+  const mayInvoice = can("sales.update") || can("accounts.update") || can("accounts.post") || can("sales.read") || can("accounts.read");
 
   if (loading && !s) return <Skeleton height={300} />;
   if (error && !s) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "This shipment could not be loaded."}</div>;
@@ -38,7 +52,8 @@ export default function ShipmentDetail() {
 
   const run = async (fn) => { setBusy(true); try { await fn(); setModal(null); } catch { /* the client shows the error */ } finally { setBusy(false); reload(); } };
   const total = (s.lines || []).reduce((a, l) => a + (l.quantity || 0), 0);
-  const idx = stepIndex(s.status);
+  const { steps, done } = progress(s);
+  const next = steps.findIndex(([k]) => !done[k]);
   const closed = ["CANCELLED", "REJECTED"].includes(s.status);
 
   return (
@@ -47,25 +62,35 @@ export default function ShipmentDetail() {
         title={<>{s.number} <StatusPill value={s.status} /></>}
         subtitle={`${s.salesOrderNumber || s.workOrderNumber || ""} · ${s.customer?.name || ""} · ${q3(total)} unit${total === 1 ? "" : "s"}`}
         actions={<div className="dsk-actions">
-          {mayWrite && ["DRAFT", "REJECTED"].includes(s.status) && s.salesOrder && <button className="btn btn--primary" disabled={busy} onClick={() => run(() => post(`/dispatch/desk/shipments/${s._id}/submit`, {}, { notify: "Sent for approval" }))}><Send size={14} /> Send for approval</button>}
-          {mayWrite && s.status === "APPROVED" && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("post")}><Truck size={14} /> {s.clearance?.at ? "Issue the delivery challan" : "Dispatch now"}</button>}
+          {mayWrite && ["DRAFT", "REJECTED", "PENDING_APPROVAL"].includes(s.status) && s.salesOrder && <button className="btn btn--primary" disabled={busy} onClick={() => run(() => post(`/dispatch/desk/shipments/${s._id}/submit`, {}, { notify: "Released to dispatch — no approval needed" }))}><Send size={14} /> Release to dispatch</button>}
+          {mayWrite && s.status === "APPROVED" && !s.invoiceDriven && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("post")}><Truck size={14} /> {s.clearance?.at ? "Issue the delivery challan" : "Dispatch now"}</button>}
           {mayWrite && s.status === "POSTED" && <button className="btn" disabled={busy} onClick={() => setModal("track")}><MapPin size={14} /> Update tracking</button>}
-          {mayWrite && s.status === "POSTED" && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("deliver")}><PackageCheck size={14} /> Confirm delivery</button>}
+          {mayWrite && s.status === "POSTED" && (!s.invoiceDriven || s.gateOut?.at) && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("deliver")}><PackageCheck size={14} /> Confirm delivery</button>}
           {["POSTED", "COMPLETED"].includes(s.status) && <PrintButton path={`shipments/${s._id}`} label={s.challanNumber ? "Delivery challan" : "Dispatch note"} />}
           {mayWrite && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"].includes(s.status) && <button className="btn btn--ghost" disabled={busy} onClick={() => setModal("cancel")}><X size={14} /> Cancel plan</button>}
         </div>} />
 
       {!closed && (
         <ol className="dsk-steps" aria-label="Shipment progress">
-          {STEPS.map(([k, l], i) => (
-            <li key={k} className={`dsk-step${i <= idx ? " is-done" : ""}${Math.ceil(idx) === i && idx % 1 ? " is-waiting" : ""}`} aria-current={Math.floor(idx) === i ? "step" : undefined}>
-              <motion.span className="dsk-step__dot" initial={reduce ? false : { scale: 0.6 }} animate={{ scale: 1 }} transition={{ delay: i * 0.05 }}>{i <= idx ? <Check size={12} /> : i + 1}</motion.span>
-              <span>{l}{k === "APPROVED" && s.status === "PENDING_APPROVAL" ? " — waiting for approver" : ""}</span>
+          {steps.map(([k, l], i) => (
+            <li key={k} className={`dsk-step${done[k] ? " is-done" : ""}`} aria-current={i === next ? "step" : undefined}>
+              <motion.span className="dsk-step__dot" initial={reduce ? false : { scale: 0.6 }} animate={{ scale: 1 }} transition={{ delay: i * 0.05 }}>{done[k] ? <Check size={12} /> : i + 1}</motion.span>
+              <span>{l}</span>
             </li>
           ))}
         </ol>
       )}
       {s.status === "CANCELLED" && <div className="dsk-blockers" role="note"><p><CircleAlert size={13} /> Cancelled {fmtDateTime(s.cancelledAt)} — {s.cancelReason}</p></div>}
+
+      {s.invoice && s.status !== "CANCELLED" && (
+        <div className={`dsk-invoice${s.invoice.status === "DRAFT" ? " is-waiting" : ""}`} role="note">
+          <Receipt size={15} aria-hidden="true" />
+          {s.invoice.status === "DRAFT"
+            ? <span><b>Sales invoice — with Accounts.</b> Accounts completes and posts it; then record the packing and give the dispatch clearance — the clearance issues the delivery challan and the shipment is ready for the gate.</span>
+            : <span><b>Sales invoice {s.invoice.number}</b> — {String(s.invoice.status).toLowerCase()}{s.invoice.postedAt ? ` ${fmtDateTime(s.invoice.postedAt)}` : ""}, attached to this shipment.{s.invoiceDriven && !s.clearance?.at ? (s.packing?.at ? " Next: dispatch clearance." : " Next: record the packing, then the dispatch clearance.") : ""}</span>}
+          {mayInvoice && <Link className="btn btn--sm" to={s.invoice.status === "DRAFT" || s.invoiceDriven ? `/accounts/sales-invoices?draft=${s.invoice._id}` : `/accounts/sales-invoices?invoice=${s.invoice._id}`}>{s.invoice.status === "DRAFT" ? "Open the invoice" : "View invoice"}</Link>}
+        </div>
+      )}
 
       <div className="dsk-detail-grid">
         {s.salesOrder && !closed && <ShipmentControls s={s} onChanged={reload} />}
@@ -82,19 +107,20 @@ export default function ShipmentDetail() {
           </table></div>
         </Panel>
 
-        <Panel title="Transport">
+        <Panel title={s.invoiceDriven ? "Transport — from the sales invoice (Accounts)" : "Transport"}>
+          {(() => { const t = { ...(s.invoice?.transport || {}), ...Object.fromEntries(Object.entries({ mode: s.mode, transporter: s.transporter, vehicleNumber: s.vehicleNumber, driverName: s.driverName, driverPhone: s.driverPhone, lrNumber: s.lrNumber, lrDate: s.lrDate, ewayBillNumber: s.ewayBillNumber, ewayExemptReason: s.ewayExemptReason }).filter(([, x]) => x && !(s.invoiceDriven && !s.challanNumber))) }; return (
           <dl className="kv">
-            <dt>Mode</dt><dd>{String(s.mode || "TRANSPORTER").toLowerCase().replace(/_/g, " ")}</dd>
-            <dt>Transporter</dt><dd>{s.transporter || "—"}</dd>
-            <dt>Vehicle</dt><dd className="mono-xs">{s.vehicleNumber || "—"}</dd>
-            <dt>Driver</dt><dd>{[s.driverName, s.driverPhone].filter(Boolean).join(" · ") || "—"}</dd>
-            <dt>LR</dt><dd>{s.lrNumber ? `${s.lrNumber} · ${fmtDate(s.lrDate)}` : "—"}</dd>
-            <dt>E-way bill</dt><dd>{s.ewayBillNumber || (s.ewayExemptReason ? `not required — ${s.ewayExemptReason}` : "—")}</dd>
+            <dt>Mode</dt><dd>{String(t.mode || "TRANSPORTER").toLowerCase().replace(/_/g, " ")}</dd>
+            <dt>Transporter</dt><dd>{t.transporter || "—"}</dd>
+            <dt>Vehicle</dt><dd className="mono-xs">{t.vehicleNumber || "—"}</dd>
+            <dt>Driver</dt><dd>{[t.driverName, t.driverPhone].filter(Boolean).join(" · ") || "—"}</dd>
+            <dt>LR</dt><dd>{t.lrNumber ? `${t.lrNumber} · ${fmtDate(t.lrDate)}` : "—"}</dd>
+            <dt>E-way bill</dt><dd>{t.ewayBillNumber || (t.ewayExemptReason ? `not required — ${t.ewayExemptReason}` : "—")}</dd>
             <dt>Planned</dt><dd>{fmtDate(s.plannedDate)}</dd>
             <dt>Dispatched</dt><dd>{s.dispatchedAt ? `${fmtDateTime(s.dispatchedAt)}${s.dispatchedByName ? ` by ${s.dispatchedByName}` : ""}` : "—"}</dd>
             <dt>Delivered</dt><dd>{s.deliveredAt ? `${fmtDateTime(s.deliveredAt)} — received by ${s.acknowledgement?.name || "—"}` : "—"}</dd>
-            <dt>Approval</dt><dd>{String(s.approval?.status || "—").toLowerCase().replace(/_/g, " ")}</dd>
           </dl>
+          ); })()}
           {s.remarks && <p className="muted" style={{ whiteSpace: "pre-wrap" }}>{s.remarks}</p>}
         </Panel>
 

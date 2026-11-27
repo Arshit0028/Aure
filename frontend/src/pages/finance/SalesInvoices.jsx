@@ -7,7 +7,9 @@ import { api, get, post, unwrap } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, StatusPill, EmptyState, TableSkeleton, Drawer, Field, TextInput, TextArea, fmtDate, fmtDateTime, fmtMoney } from "../../components/primitives.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import ShipmentInvoiceForm from "../../components/sales/ShipmentInvoiceForm.jsx";
 import "../../styles/dispatch.css";
+import "../../styles/shipment-invoice.css";
 
 /**
  * Finance › Sales invoices.
@@ -28,8 +30,10 @@ const PAY = {
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const isoDate = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
 
-async function openPdf(id, { copies = 1, download = false } = {}) {
-  const res = await api.get(`/sales/invoices/${id}/pdf`, { params: { copies, ...(download ? { download: 1 } : {}) }, responseType: "blob" });
+/* Every copy the plant prints (original for recipient, duplicate for transporter, triplicate for
+   supplier) unless `copies` asks for fewer. */
+async function openPdf(id, { copies, download = false } = {}) {
+  const res = await api.get(`/sales/invoices/${id}/pdf`, { params: { ...(copies ? { copies } : {}), ...(download ? { download: 1 } : {}) }, responseType: "blob" });
   const blob = res.data instanceof Blob ? res.data : new Blob([res.data], { type: "application/pdf" });
   const url = URL.createObjectURL(blob);
   if (download) {
@@ -67,7 +71,10 @@ export default function SalesInvoices() {
   const [creating, setCreating] = useState(false);
   const [params] = useSearchParams();
   const [openId, setOpenId] = useState(params.get("invoice"));
+  const [draftId, setDraftId] = useState(params.get("draft"));
   const [notice, setNotice] = useState(null);
+  /* Accounts raises and posts the shipment invoices; Sales reads them. */
+  const mayComplete = can("accounts.update") || can("accounts.post");
   const { data, loading, error, reload } = useResource("/sales/invoices", { page, limit: 25, q: query || undefined, status: status || undefined }, { live: ["SalesInvoice", "CustomerReceipt"] });
   const rows = data?.rows || [];
   const pages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
@@ -76,8 +83,17 @@ export default function SalesInvoices() {
   return (
     <>
       <PageHeader eyebrow="Finance" title="Sales invoices"
-        subtitle="Tax invoices for dispatched shipments — quantities and LR / vehicle from Dispatch, rates and GST from the sales order — and the money received against each."
-        actions={mayRaise && !creating && <button className="btn btn--primary" onClick={() => { setCreating(true); setNotice(null); }}><Plus size={14} /> New invoice</button>} />
+        subtitle="Dispatch creates a shipment; its invoice comes with it. Accounts completes and posts it (PO, vehicle, LR, e-way bill); Dispatch then packs and clears the shipment for the gate. Printed in three copies. Rates and GST come from the sales order."
+        actions={mayRaise && !creating && <button className="btn btn--ghost" onClick={() => { setCreating(true); setNotice(null); }} title="For shipments dispatched before invoices came with the plan"><Plus size={14} /> Invoice an earlier shipment</button>} />
+
+      {mayComplete && <ToComplete onOpen={(id) => setDraftId(id)} />}
+      {draftId && <ShipmentInvoiceForm id={draftId} onClose={() => setDraftId(null)} onPosted={(out) => {
+        setDraftId(null);
+        const inv = out?.invoice;
+        setNotice(inv ? `${inv.number} posted and attached to ${out.shipment?.number || "the shipment"} — ${fmtMoney(inv.grandTotal)}${out.advancesApplied ? `; advance of ${fmtMoney(out.advancesApplied)} applied` : ""}. Dispatch packs and clears it next. Print it from the list: three copies.${out.advanceWarning ? ` ${out.advanceWarning}` : ""}` : "Invoice posted.");
+        reload();
+        if (inv?._id) setOpenId(inv._id);
+      }} />}
 
       {creating && (
         <NewInvoice onClose={() => setCreating(false)} onRaised={(out) => {
@@ -113,19 +129,21 @@ export default function SalesInvoices() {
           <div className="table-wrap"><table className="grid-table dsk-table">
             <thead><tr><th>Invoice</th><th>Customer / GSTIN</th><th>Order · shipment</th><th className="num">Total</th><th className="num">Received</th><th className="num">Balance</th><th>Payment</th><th /></tr></thead>
             <tbody>{rows.map((r) => (
-              <tr key={r._id} className="row-link" tabIndex={0} onClick={() => setOpenId(r._id)} onKeyDown={(e) => { if (e.key === "Enter") setOpenId(r._id); }}>
-                <td data-label="Invoice"><b className="mono-xs">{r.number}</b><div className="muted cr-small">{fmtDate(r.date)}{r.dueDate ? ` · due ${fmtDate(r.dueDate)}` : ""}</div></td>
+              <tr key={r._id} className="row-link" tabIndex={0} onClick={() => (r.draft ? setDraftId(r._id) : setOpenId(r._id))} onKeyDown={(e) => { if (e.key === "Enter") (r.draft ? setDraftId(r._id) : setOpenId(r._id)); }}>
+                <td data-label="Invoice"><b className="mono-xs">{r.draft ? "Draft" : r.number}</b><div className="muted cr-small">{r.draft ? `with plan ${r.shipmentNumber || ""} — to complete` : <>{fmtDate(r.date)}{r.dueDate ? ` · due ${fmtDate(r.dueDate)}` : ""}</>}</div></td>
                 <td data-label="Customer">{r.customer || "—"}<div className="muted cr-small mono-xs">{r.gstin || "unregistered (B2C)"}</div></td>
                 <td data-label="Order · shipment" className="mono-xs">{r.salesOrder?.number || "—"}{r.shipmentNumber && <div className="muted cr-small">{r.shipmentNumber}{r.lrNumber ? ` · LR ${r.lrNumber}` : ""}</div>}</td>
-                <td data-label="Total" className="num">{fmtMoney(r.grandTotal)}</td>
-                <td data-label="Received" className="num">{fmtMoney(r.received)}</td>
-                <td data-label="Balance" className="num"><b>{fmtMoney(r.outstanding)}</b></td>
+                <td data-label="Total" className="num">{r.draft ? "—" : fmtMoney(r.grandTotal)}</td>
+                <td data-label="Received" className="num">{r.draft ? "—" : fmtMoney(r.received)}</td>
+                <td data-label="Balance" className="num"><b>{r.draft ? "—" : fmtMoney(r.outstanding)}</b></td>
                 <td data-label="Payment"><PayPill value={r.paymentStatus} /></td>
                 <td data-label="" style={{ whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
-                  {r.status !== "CANCELLED" && <>
-                    <button className="btn btn--ghost btn--sm" onClick={() => openPdf(r._id).catch(() => {})} aria-label={`View PDF of ${r.number}`}><FileText size={13} /> PDF</button>
-                    <button className="btn btn--ghost btn--sm" onClick={() => openPdf(r._id, { copies: 3, download: true }).catch(() => {})} aria-label={`Download ${r.number}`}><Download size={13} /></button>
+                  {r.status !== "CANCELLED" && !r.draft && <>
+                    <button className="btn btn--ghost btn--sm" onClick={() => openPdf(r._id).catch(() => {})} aria-label={`Print ${r.number} — three copies`} title="Original, duplicate and triplicate"><FileText size={13} /> Print</button>
+                    <button className="btn btn--ghost btn--sm" onClick={() => openPdf(r._id, { download: true }).catch(() => {})} aria-label={`Download ${r.number}`}><Download size={13} /></button>
                   </>}
+                  {r.draft && mayComplete && <button className="btn btn--sm" onClick={() => setDraftId(r._id)}>Complete</button>}
+                  {!r.draft && r.status === "POSTED" && r.origin === "DISPATCH_PLAN" && mayComplete && <button className="btn btn--ghost btn--sm" onClick={() => setDraftId(r._id)} title="Vehicle, LR, e-way bill — until the vehicle leaves">Transport</button>}
                 </td>
               </tr>
             ))}</tbody>
@@ -149,7 +167,8 @@ function InvoiceDrawer({ id, onClose }) {
   const p = v?.payment;
   return (
     <Drawer open onClose={onClose} title={v?.number || "Invoice"} subtitle={v ? `${v.billTo?.name || ""} · ${fmtDate(v.date)}` : ""} width={620}
-      footer={v && <div style={{ display: "flex", gap: 8 }}><button className="btn" onClick={() => openPdf(id).catch(() => {})}><FileText size={14} /> View PDF</button>
+      footer={v && <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}><button className="btn" onClick={() => openPdf(id).catch(() => {})}><FileText size={14} /> Print — 3 copies</button>
+        <button className="btn btn--ghost" onClick={() => openPdf(id, { copies: 1 }).catch(() => {})}>Original only</button>
         {v.salesOrder?._id && p?.balance > 0.004 && <Link className="btn btn--ghost" to={`/sales/receipts/new?salesOrder=${v.salesOrder._id}`}><Receipt size={14} /> Record receipt</Link>}</div>}>
       {loading && !v && <TableSkeleton rows={4} cols={2} />}
       {error && !v && <div className="dsk-error" role="alert"><CircleAlert size={15} aria-hidden="true" /> {error.message}</div>}
@@ -331,5 +350,57 @@ function NewInvoice({ onClose, onRaised }) {
         {error && <div className="dsk-error" role="alert"><CircleAlert size={15} aria-hidden="true" /> {error}</div>}
       </Panel>
     </motion.div>
+  );
+}
+
+/**
+ * Accounts' queue: invoices generated with a shipment, to complete and post; posted ones whose
+ * vehicle / LR is still to come (needed before Dispatch can clear the shipment); and shipments
+ * planned before invoices came with the plan ("Prepare invoice").
+ */
+function ToComplete({ onOpen }) {
+  const { data, reload } = useResource("/sales/invoices/to-complete", undefined, { live: ["SalesInvoice", "Shipment"] });
+  const [busy, setBusy] = useState(null);
+  const drafts = data?.drafts || [];
+  const pending = data?.transportPending || [];
+  const older = data?.withoutInvoice || [];
+  if (!drafts.length && !pending.length && !older.length) return null;
+  const prepare = async (shipmentId) => {
+    setBusy(shipmentId);
+    try { const { data: v } = await post(`/sales/invoices/shipments/${shipmentId}/draft`, {}, { notify: "Invoice prepared" }); reload(); onOpen(v.invoice._id); }
+    catch { /* toast shown */ } finally { setBusy(null); }
+  };
+  const lineText = (ls) => ls.map((l) => `${l.item} × ${l.quantity}`).join(", ");
+  return (
+    <div className="shi-queue"><Panel padded={false}>
+      <div className="queue-bar"><h2><Truck size={15} aria-hidden="true" /> Shipment invoices — {drafts.length} to raise{pending.length ? `, ${pending.length} with transport to add` : ""}{older.length ? `, ${older.length} planned earlier` : ""}</h2></div>
+      {drafts.map((d) => (
+        <div key={d._id} className="shi-queue__row">
+          <div><b className="mono-xs">{d.shipment.number}</b> <StatusPill value={d.shipment.status} /><div className="muted cr-small">{d.salesOrder?.number} · {d.customer}</div></div>
+          <div className="cr-small">{lineText(d.lines)}</div>
+          <div className="cr-small">
+            <span className="shi-pill">Invoice to raise</span>{" "}
+            {d.postingError && <span className="dsk-warn"> {d.postingError}</span>}
+          </div>
+          <button className="btn btn--primary btn--sm" onClick={() => onOpen(d._id)}>Complete &amp; post</button>
+        </div>
+      ))}
+      {pending.map((d) => (
+        <div key={d._id} className="shi-queue__row">
+          <div><b className="mono-xs">{d.number}</b> <span className="muted cr-small">· {d.shipment.number}</span><div className="muted cr-small">{d.salesOrder?.number} · {d.customer}</div></div>
+          <div className="cr-small">{lineText(d.lines)}</div>
+          <div className="cr-small"><span className="shi-pill shi-pill--wait">Posted — to add: {d.transportMissing.join(", ")}</span></div>
+          <button className="btn btn--sm" onClick={() => onOpen(d._id)}>Add transport</button>
+        </div>
+      ))}
+      {older.map((o) => (
+        <div key={o.shipment._id} className="shi-queue__row">
+          <div><b className="mono-xs">{o.shipment.number}</b> <StatusPill value={o.shipment.status} /><div className="muted cr-small">{o.salesOrder?.number} · {o.customer}</div></div>
+          <div className="cr-small">{lineText(o.lines)}</div>
+          <div className="cr-small muted">Planned before invoices came with the shipment</div>
+          <button className="btn btn--sm" disabled={busy === o.shipment._id} onClick={() => prepare(o.shipment._id)}>{busy === o.shipment._id ? "Preparing…" : "Prepare invoice"}</button>
+        </div>
+      ))}
+    </Panel></div>
   );
 }

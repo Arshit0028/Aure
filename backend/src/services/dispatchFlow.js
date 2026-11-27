@@ -172,9 +172,12 @@ export async function dispatchWorkOrder({ workOrderId, body, actor }) {
       "NO_STOCK",
     );
 
+  /* The work order's own invoice covers this output — no plan invoice; it submits and posts below. */
   const plan = await sod.planShipment({
     salesOrder: wo.salesOrder,
     actor,
+    invoiceDraft: false,
+    autoSubmit: false,
     body: {
       ...body,
       preferWorkOrder: wo._id,

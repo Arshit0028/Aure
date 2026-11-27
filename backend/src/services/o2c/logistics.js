@@ -21,7 +21,9 @@ import { withoutDivisionScope } from '../../tenancy/divisionScope.js';
  *            terms, vehicle) — before the challan is issued
  *   O2C-602  posting issues the delivery challan (DC series) and the outward gate pass (GPO
  *            series); the goods leave the FG store on the challan
- *   O2C-603  Finance raises the tax invoice from the posted shipment; the e-way bill is needed
+ *   O2C-603  the tax invoice — generated with the dispatch plan and posted by Accounts before the
+ *            packing (rounds 107–108; for plans made before, raised after the challan); for such a
+ *            plan the clearance issues the challan on the invoice's vehicle and LR; the e-way bill is needed
  *            when the consignment value (with GST) is above the limit
  *   O2C-604  the gate lets the vehicle out only with the posted invoice and, above the limit,
  *            the e-way bill (or the stated reason none is needed)
@@ -44,7 +46,9 @@ const atGate = (fn) => withoutOwnerScope(() => withoutDivisionScope(fn));
 
 export const CLEARANCE_CHECKS = [
   { key: 'SALES_RELEASED', label: 'Sales has released the order for dispatch', auto: true },
-  { key: 'SHIPMENT_APPROVED', label: 'Shipment approved to dispatch', auto: true },
+  { key: 'SHIPMENT_APPROVED', label: 'Shipment created by Dispatch (no approval on dispatch)', auto: true },
+  { key: 'INVOICE_POSTED', label: 'Tax invoice posted by Accounts and attached to the shipment', auto: true },
+  { key: 'TRANSPORT_ENTERED', label: 'Vehicle and LR entered on the invoice', auto: true },
   { key: 'QC_PASSED', label: 'Final inspection passed, PDI report on file', auto: true },
   { key: 'NO_OPEN_REWORK', label: 'No rework open on the work orders shipped', auto: true },
   { key: 'PACKED', label: 'Packed — packages and packing list recorded', auto: true },
@@ -134,6 +138,19 @@ export async function clearanceView(shipmentId) {
   const wos = woIds.length ? await M('WorkOrder').find({ _id: { $in: woIds } }).select('number productionStage').lean() : [];
   const finals = woIds.length ? await M('Inspection').find({ stage: 'FINAL', referenceType: 'WorkOrder', referenceId: { $in: woIds }, status: 'POSTED' }).select('number referenceId verdict reports').lean() : [];
   const reworks = woIds.length ? await M('ReworkOrder').find({ workOrder: { $in: woIds }, status: { $in: OPEN_RW } }).select('number woNumber').lean() : [];
+  /* Round 108: a plan with its own sales invoice is cleared only once Accounts has posted it, and
+     the challan the clearance issues needs the invoice's vehicle and LR. */
+  const { clearanceFacts } = await import('../shipmentInvoice.js');
+  const facts = await clearanceFacts(sh, { controls: await controlsApply(sh) });
+  const invoiceChecks = facts
+    ? {
+      INVOICE_POSTED: facts.posted ? { result: 'OK', remark: facts.invoice.number } : { result: 'NOT_OK', remark: `Invoice ${facts.invoice.number} is ${String(facts.invoice.status).toLowerCase()} — Accounts posts it` },
+      TRANSPORT_ENTERED: !facts.missing.length ? { result: 'OK' } : { result: 'NOT_OK', remark: `Missing on the invoice: ${facts.missing.join('; ')}` },
+    }
+    : {
+      INVOICE_POSTED: { result: 'OK', remark: 'Planned before invoices came with the plan — invoiced after the challan' },
+      TRANSPORT_ENTERED: { result: 'OK', remark: 'Entered with the challan' },
+    };
   const qcProblems = [];
   for (const w of wos) {
     const mine = finals.filter((f) => S(f.referenceId) === S(w._id));
@@ -147,6 +164,7 @@ export async function clearanceView(shipmentId) {
     QC_PASSED: !wos.length ? { result: 'NOT_OK', remark: 'No work order behind this shipment' } : qcProblems.length ? { result: 'NOT_OK', remark: qcProblems.join('; ') } : { result: 'OK' },
     NO_OPEN_REWORK: reworks.length ? { result: 'NOT_OK', remark: reworks.map((r) => `${r.number} on ${r.woNumber}`).join(', ') } : { result: 'OK' },
     PACKED: sh.packing?.at ? { result: 'OK', remark: `Packing list ${sh.packing.packingListNo}, ${(sh.packages || []).length} package(s)` } : { result: 'NOT_OK', remark: 'Packing not recorded' },
+    ...invoiceChecks,
   };
   const checks = CLEARANCE_CHECKS.map((c) => ({ ...c, ...(c.auto ? auto[c.key] : { result: null }) }));
   return {
@@ -155,6 +173,9 @@ export async function clearanceView(shipmentId) {
     checks,
     systemReady: checks.filter((c) => c.auto).every((c) => c.result === 'OK'),
     clearance: sh.clearance?.at ? sh.clearance : null,
+    /* Clearing this one issues the delivery challan as well (round 108). */
+    issuesChallan: Boolean(facts),
+    invoice: facts ? facts.invoice : null,
   };
 }
 
@@ -185,9 +206,28 @@ export async function clearShipment({ shipmentId, checks, note, actor }) {
   };
   const upd = await M('Shipment').updateOne({ _id: sh._id, status: 'APPROVED', 'clearance.at': { $exists: false } }, { $set: { clearance: record, updatedBy: actor?._id } });
   if (upd.modifiedCount !== 1) throw conflict(`${sh.number} changed a moment ago — reload it.`);
+  /*
+   * A plan with its posted sales invoice: the clearance issues the delivery challan and gate pass
+   * at once (FG stock out on the invoice's vehicle and LR) — the shipment is ready for the gate. If
+   * the challan cannot be issued, the clearance is taken back so nothing is half-done.
+   */
+  let challan = null;
+  if (view.issuesChallan) {
+    const { clearanceFacts } = await import('../shipmentInvoice.js');
+    const facts = await clearanceFacts(sh, { controls: view.controlsApply });
+    try {
+      const sod = await import('../soDispatch.js');
+      const out = await sod.postShipment({ id: sh._id, body: facts.body, actor, viaInvoice: facts.invoice._id });
+      challan = out?.shipment?.challanNumber || null;
+    } catch (err) {
+      await M('Shipment').updateOne({ _id: sh._id, status: 'APPROVED', 'clearance.at': now }, { $unset: { clearance: 1 } });
+      err.message = `${sh.number} is not cleared — the delivery challan could not be issued: ${err.message}`;
+      throw err;
+    }
+  }
   await recordAudit({ action: 'APPROVE', module: 'dispatch', entityType: 'Shipment', entityId: sh._id, entityNumber: sh.number, actor,
-    message: `Dispatch clearance given${record.note ? ` — ${record.note}` : ''}` });
-  await tellOrder('dispatch.update', sh, `${sh.number} cleared for dispatch`, 'Issue the delivery challan and gate pass (O2C-602).');
+    message: `Dispatch clearance given${challan ? ` — delivery challan ${challan} issued, ready for the gate` : ''}${record.note ? ` — ${record.note}` : ''}` });
+  await tellOrder('dispatch.update', sh, `${sh.number} cleared for dispatch`, view.issuesChallan ? `Challan ${challan || ''} issued with invoice ${view.invoice?.number || ''} — ready for the gate (O2C-604).` : 'Issue the delivery challan and gate pass (O2C-602).');
   return clearanceView(sh._id);
 }
 
@@ -230,7 +270,7 @@ export async function gateBlockers(sh, { ewayBillNumber, ewayExemptReason } = {}
   let inv = null;
   if (sh.salesInvoice) inv = await M('SalesInvoice').collection.findOne({ _id: new mongoose.Types.ObjectId(S(sh.salesInvoice)) }, proj);
   if (!inv) inv = await M('SalesInvoice').collection.findOne({ 'soBilling.shipment': new mongoose.Types.ObjectId(S(sh._id)), status: { $ne: 'CANCELLED' } }, proj);
-  if (controls && (!inv || inv.status !== 'POSTED')) out.push(inv ? `Tax invoice ${inv.number} is ${String(inv.status).toLowerCase()} — it must be posted before the goods leave (O2C-603).` : `No tax invoice is raised for ${sh.number} — Finance raises it from the challan before the goods leave (O2C-603).`);
+  if (controls && (!inv || inv.status !== 'POSTED')) out.push(inv ? `Tax invoice ${inv.number} is ${String(inv.status).toLowerCase()} — Sales posts it before the goods leave (O2C-603).` : `No tax invoice is raised for ${sh.number} — it is raised before the goods leave (O2C-603).`);
   const value = inv && inv.status !== 'CANCELLED' ? r2(inv.grandTotal) : await shipmentValue(sh);
   const eway = String(ewayBillNumber || sh.ewayBillNumber || inv?.soBilling?.ewayBillNumber || '').replace(/\s+/g, '');
   const reason = txt(ewayExemptReason || sh.ewayExemptReason, 200);

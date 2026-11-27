@@ -34,7 +34,7 @@ export default function ShipmentControls({ s, onChanged }) {
         <dd>{s.clearance?.at ? <><StatusPill value="Cleared" tone="ok" /> {s.clearance.byName} {fmtDateTime(s.clearance.at)}</> : view && !view.systemReady ? <span className="o2c-muted">waiting: {view.checks.filter((c) => c.auto && c.result !== "OK").map((c) => c.label).join("; ")}</span> : <span className="o2c-muted">not given</span>}</dd>
         <dt>Delivery challan (O2C-602)</dt><dd className="mono-xs">{s.challanNumber || "—"}</dd>
         <dt>Outward gate pass</dt><dd className="mono-xs">{s.gatePass?.number || "—"}</dd>
-        <dt>Tax invoice (O2C-603)</dt><dd className="mono-xs">{s.salesInvoiceNumber || "—"}</dd>
+        <dt>Tax invoice (O2C-603)</dt><dd className="mono-xs">{s.invoice ? (s.invoice.status === "POSTED" ? s.invoice.number : <span className="o2c-muted">with Accounts — not posted yet</span>) : s.salesInvoiceNumber || "—"}</dd>
         <dt>Left the gate (O2C-604)</dt>
         <dd>{s.gateOut?.at ? <>{fmtDateTime(s.gateOut.at)} · {s.gateOut.vehicleNumber} · {s.gateOut.byName}{s.gateOut.remarks ? ` — ${s.gateOut.remarks}` : ""}</> : s.status === "POSTED" && controls ? <span className="o2c-muted">waiting at the gate</span> : "—"}</dd>
       </dl>
@@ -44,9 +44,10 @@ export default function ShipmentControls({ s, onChanged }) {
         {gate && s.status === "POSTED" && !s.gateOut?.at && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg("gate")}>Check out at the gate…</button>}
       </div>
       {dlg === "pack" && <PackingDialog s={s} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/dispatch/shipments/${s._id}/packing`, b, { notify: "Packing recorded" }), { close: () => setDlg(null) })} />}
-      {dlg === "clear" && view && <ChecklistDialog title={`Dispatch clearance — ${s.number}`} intro="The system checks come first; then confirm the desk's own checks. Not applicable needs a reason."
-        items={view.checks} naNeedsRemark remarksLabel="Note" confirmLabel="Clear for dispatch" busy={busy} onClose={() => setDlg(null)}
-        onSubmit={({ checklist, remarks }) => run(() => post(`/dispatch/shipments/${s._id}/clearance`, { checks: checklist, note: remarks }, { notify: "Cleared for dispatch" }), { close: () => setDlg(null) })} />}
+      {dlg === "clear" && view && <ChecklistDialog title={`Dispatch clearance — ${s.number}`}
+        intro={view.issuesChallan ? "The system checks come first (invoice posted by Accounts, packing, QC…); then confirm the desk's own checks. Clearing issues the delivery challan and gate pass — the shipment is then ready for the gate." : "The system checks come first; then confirm the desk's own checks. Not applicable needs a reason."}
+        items={view.checks} naNeedsRemark remarksLabel="Note" confirmLabel={view.issuesChallan ? "Clear — issue the challan" : "Clear for dispatch"} busy={busy} onClose={() => setDlg(null)}
+        onSubmit={({ checklist, remarks }) => run(() => post(`/dispatch/shipments/${s._id}/clearance`, { checks: checklist, note: remarks }, { notify: view.issuesChallan ? "Cleared — challan issued, ready for the gate" : "Cleared for dispatch" }), { close: () => setDlg(null) })} />}
       {dlg === "gate" && <GateOutDialog s={s} busy={busy} onClose={() => setDlg(null)} onSubmit={(b) => run(() => post(`/dispatch/shipments/${s._id}/gate-out`, b, { notify: "Checked out at the gate" }), { close: () => setDlg(null) })} />}
     </Panel>
   );
