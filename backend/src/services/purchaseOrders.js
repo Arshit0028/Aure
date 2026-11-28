@@ -27,6 +27,12 @@ import { derivePlant, homePlant, solePlant } from '../tenancy/plantScope.js';
  *   - tax comes from the Item Master (services/purchaseTax.js), GST split by
  *     supplier vs delivery state; overrides need purchase.approve and a reason;
  *   - a `requestKey` makes a double click return the same PO.
+ *
+ * Round 111: `dryRun` builds the same order — lines, units, tax, totals, terms — without saving it,
+ * taking a number or claiming any quantity: the Review & Confirm screen shows it, the buyer corrects
+ * it, and the confirmed version is created through the same checks. Payment terms come from the
+ * supplier (in words and days; 0 days — an advance — stays 0), each line keeps its requisition
+ * line's unit, and requisition lines in different units are never added up on one line.
  */
 const M = (n) => mongoose.models[n];
 const S = (v) => String(v?._id ?? v ?? '');
@@ -47,6 +53,8 @@ export async function openRequisitionLines({ item, q } = {}) {
       if (!(open > 0)) continue;
       rows.push({
         materialRequest: mr._id, materialRequestNumber: mr.number, materialRequestLine: l._id,
+        /* The line's own unit (round 111): the item's base unit is not always what was requisitioned. */
+        uom: l.uom || null,
         item: l.item, description: l.description, quantity: l.quantity, orderedQty: l.orderedQty || 0, open,
         estimatedRate: l.estimatedRate || 0, requiredBy: l.requiredBy || mr.requiredBy, workOrderNumber: mr.workOrderNumber || null,
         priority: mr.priority, warehouse: mr.warehouse,
@@ -57,6 +65,9 @@ export async function openRequisitionLines({ item, q } = {}) {
     .select('sku name uom hsnSac tax lastPurchaseRate movingAverageCost approvedSuppliers preferredSupplier')
     .populate('uom', 'code').populate('tax', 'code rate type').lean();
   const itemOf = new Map(items.map((i) => [S(i._id), i]));
+  const uoms = await M('Uom').find({ _id: { $in: [...new Set(rows.map((r) => S(r.uom)).filter((x) => mongoose.isValidObjectId(x)))] } }).select('code').lean();
+  const uomCode = new Map(uoms.map((u) => [S(u._id), u.code]));
+  for (const r of rows) r.uomCode = r.uom ? uomCode.get(S(r.uom)) || null : null;
   const groups = new Map();
   for (const r of rows) {
     const i = itemOf.get(S(r.item));
@@ -90,14 +101,14 @@ export async function createPurchaseOrder(args = {}) {
   });
 }
 
-async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, freight = 0,
-  supplierQuotation, rfq, requestKey, actor, session: outer, poType = 'MATERIAL', salesOrder, workOrder }) {
-  if (requestKey) {
+async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, paymentTerms, deliveryTerms, freight = 0,
+  supplierQuotation, rfq, requestKey, actor, session: outer, poType = 'MATERIAL', salesOrder, workOrder, dryRun = false }) {
+  if (requestKey && !dryRun) {
     const again = await M('PurchaseOrder').findOne({ requestKey: String(requestKey) }).lean();
     if (again) return again;
   }
   if (!mongoose.isValidObjectId(S(supplier))) throw badRequest('Choose the supplier.');
-  const sup = await M('Supplier').findById(supplier).select('code name gstin stateCode paymentTermDays isActive').lean();
+  const sup = await M('Supplier').findById(supplier).select('code name gstin stateCode paymentTermDays paymentTerms isActive').lean();
   if (!sup) throw notFound('Supplier not found.');
   if (sup.isActive === false) throw conflict(`${sup.name} is inactive.`);
   if (!Array.isArray(lines) || !lines.length) throw badRequest('Add at least one line.');
@@ -116,9 +127,21 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
   const serviceFor = service ? await serviceTarget({ salesOrder, workOrder }) : {};
   if (service) await assertServiceLines(lines);
   const anyManual = lines.some((l) => !(l.allocations || []).length);
-  if (anyManual && String(manualReason || '').trim().length < 5) {
+  if (anyManual && String(manualReason || '').trim().length < 5 && !dryRun) {
     throw badRequest('A line without a purchase requisition makes this a manual PO — give the reason (at least 5 characters).');
   }
+  /* Payment days as given — 0 is an advance, not "not given"; else the supplier's; else 30 as before. */
+  const givenDays = paymentTermDays !== undefined && paymentTermDays !== null && String(paymentTermDays).trim() !== '';
+  const days = givenDays ? Number(paymentTermDays) : (sup.paymentTermDays ?? 30);
+  if (!Number.isFinite(days) || days < 0 || days > 365 || !Number.isInteger(days)) throw badRequest('Payment terms (days) must be a whole number from 0 to 365.');
+  const termsText = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const payText = paymentTerms !== undefined ? termsText(paymentTerms) : termsText(sup.paymentTerms);
+  const deliveryText = deliveryTerms !== undefined ? termsText(deliveryTerms) : '';
+  const freightAmt = Number(freight || 0);
+  if (!Number.isFinite(freightAmt) || freightAmt < 0) throw badRequest('Freight must be zero or more.');
+  /* A manual line is in the item's own unit (round 111): it used to carry none at all. */
+  const manualItems = lines.filter((l) => !(l.allocations || []).length).map((l) => oid(l.item));
+  const unitOf = new Map(manualItems.length ? (await M('Item').find({ _id: { $in: manualItems } }).select('uom').lean()).map((i) => [S(i._id), i.uom || null]) : []);
 
   const run = async (session) => {
     const mrIds = [...new Set(lines.flatMap((l) => (l.allocations || []).map((a) => S(a.materialRequest))))];
@@ -141,11 +164,16 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       const quantity = allocations.length ? r3(allocations.reduce((t, a) => t + a.quantity, 0)) : r3(l.quantity);
       if (!(quantity > 0)) throw badRequest('Every line needs a quantity above zero.');
       const rate = Number(l.rate);
-      if (!(rate > 0)) throw badRequest('Every line needs a rate above zero.');
+      if (!(rate > 0) && !dryRun) throw badRequest('Every line needs a rate above zero.');
+      /* One PO line, one unit: requisition lines of the same item in different units are not added up. */
+      const units = [...new Set(allocations.map((a) => S(a._ml.uom)).filter(Boolean))];
+      if (units.length > 1) {
+        throw badRequest(`${l.description || allocations[0]?._ml?.description || 'An item'}: the requisition lines are in different units — order them on separate purchase orders, or have the store raise them in one unit.`, { code: 'UOM_MISMATCH' });
+      }
       return {
-        item: l.item, description: l.description || allocations[0]?._ml?.description, quantity, rate,
+        item: l.item, description: l.description || allocations[0]?._ml?.description, quantity, rate: rate > 0 ? rate : 0,
         discountPct: Math.min(100, Math.max(0, Number(l.discountPct || 0))), taxOverride: l.taxOverride,
-        uom: allocations[0]?._ml?.uom, requiredBy: allocations[0]?._ml?.requiredBy || allocations[0]?._mr?.requiredBy,
+        uom: allocations.length ? allocations[0]?._ml?.uom : (unitOf.get(S(l.item)) || undefined), requiredBy: allocations[0]?._ml?.requiredBy || allocations[0]?._mr?.requiredBy,
         warehouse: warehouse || allocations[0]?._mr?.warehouse,
         materialRequestLine: allocations.length === 1 ? allocations[0].materialRequestLine : undefined,
         allocations,
@@ -170,24 +198,27 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       salesOrder: (mrs.length === 1 ? firstMr.salesOrder : undefined) || serviceFor.salesOrder,
       job: serviceFor.job,
     })) || (await homePlant()) || (await solePlant()) || undefined;
-    const tax = await resolvePurchaseTax({ lines: built, supplier: sup, plant: deliveringPlant, warehouse: whId, actor, freight });
+    const tax = await resolvePurchaseTax({ lines: built, supplier: sup, plant: deliveringPlant, warehouse: whId, actor, freight: freightAmt });
     /* A service PO takes the Service PO terms from Setup (copied now, so a later edit of the template never changes it). */
     const terms = service ? await serviceTerms() : null;
     const doc = {
-      number: await nextNumber('PurchaseOrder'),
+      /* A preview takes no number: nothing is saved. */
+      number: dryRun ? null : await nextNumber('PurchaseOrder'),
       supplier: sup._id, supplierQuotation, rfq,
       materialRequest: firstMr?._id, materialRequests: mrs.map((m) => m._id),
-      manual: !mrs.length, manualReason: anyManual ? String(manualReason).trim().slice(0, 300) : undefined,
+      manual: !mrs.length, manualReason: anyManual ? String(manualReason || '').trim().slice(0, 300) : undefined,
       workOrder: mrs.length === 1 ? firstMr.workOrder : undefined, salesOrder: mrs.length === 1 ? firstMr.salesOrder : undefined,
       date: new Date(), expectedDate: expectedDate ? new Date(expectedDate) : firstMr?.requiredBy, warehouse: whId,
       ...(deliveringPlant ? { plant: deliveringPlant } : {}),
-      paymentTermDays: Number(paymentTermDays || sup.paymentTermDays || 30),
+      paymentTermDays: days,
+      ...(payText ? { paymentTerms: payText } : {}),
+      ...(deliveryText ? { deliveryTerms: deliveryText } : {}),
       lines: tax.lines.map(({ taxOverride, ...l }) => ({ ...l, allocations: (l.allocations || []).map(({ _ml, _mr, ...a }) => a) })), // eslint-disable-line no-unused-vars
-      subTotal: tax.subTotal, discountTotal: tax.discountTotal, taxTotal: tax.taxTotal, roundOff: tax.roundOff, grandTotal: tax.grandTotal, freight,
+      subTotal: tax.subTotal, discountTotal: tax.discountTotal, taxTotal: tax.taxTotal, roundOff: tax.roundOff, grandTotal: tax.grandTotal, freight: freightAmt,
       supplyType: tax.supplyType, supplierStateCode: tax.supplierStateCode, deliveryStateCode: tax.deliveryStateCode,
       cgstTotal: tax.cgstTotal, sgstTotal: tax.sgstTotal, igstTotal: tax.igstTotal,
       status: 'DRAFT', requestKey: requestKey ? String(requestKey).slice(0, 80) : undefined,
-      remarks: remarks || (service ? `Service PO — ${String(manualReason).trim()}` : mrs.length ? `Against ${mrs.map((m) => m.number).join(', ')}` : `Manual PO — ${String(manualReason).trim()}`),
+      remarks: remarks || (service ? `Service PO — ${String(manualReason || '').trim()}` : mrs.length ? `Against ${mrs.map((m) => m.number).join(', ')}` : `Manual PO — ${String(manualReason || '').trim()}`),
       createdBy: actor?._id,
       ...(service ? {
         poType: 'SERVICE', manual: true,
@@ -195,6 +226,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
         ...(terms ? { terms: terms.clauses.map((c, i) => ({ heading: c.heading, body: c.text, sortOrder: i + 1 })), termsTitle: terms.title, termsTemplate: terms.template, termsVersion: terms.version } : {}),
       } : {}),
     };
+    if (dryRun) return previewOf(doc, built, sup, { manualReasonNeeded: anyManual && String(manualReason || '').trim().length < 5 });
     const [po] = await M('PurchaseOrder').create([doc], { session });
 
     /* Claim each allocation on its requisition line: only if it is still open. */
@@ -220,7 +252,49 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     }, session);
     return po.toObject();
   };
+  if (dryRun) return run(outer || null);
   return outer ? run(outer) : withTransaction(run);
+}
+
+/**
+ * What the Review & Confirm screen shows (round 111): the order as it would be created — supplier and
+ * its terms, every line with item code, description, unit, quantity (and the most that may be
+ * ordered against its requisition lines), rate, discount, GST and amounts — plus the totals.
+ */
+async function previewOf(doc, built, sup, { manualReasonNeeded = false } = {}) {
+  const itemIds = doc.lines.map((l) => oid(l.item));
+  const uomIds = doc.lines.map((l) => S(l.uom)).filter((x) => mongoose.isValidObjectId(x));
+  const [items, uoms, wh] = await Promise.all([
+    M('Item').find({ _id: { $in: itemIds } }).select('sku name uom').populate('uom', 'code').lean(),
+    M('Uom').find({ _id: { $in: uomIds } }).select('code').lean(),
+    doc.warehouse ? M('Warehouse').findById(doc.warehouse).select('code name').lean() : null,
+  ]);
+  const itemOf = new Map(items.map((i) => [S(i._id), i]));
+  const uomOf = new Map(uoms.map((u) => [S(u._id), u.code]));
+  const lines = doc.lines.map((l, i) => {
+    const it = itemOf.get(S(l.item)) || {};
+    const b = built[i] || {};
+    const maxQty = (b.allocations || []).length ? r3(b.allocations.reduce((t, a) => t + r3(Number(a._ml.quantity || 0) - Number(a._ml.orderedQty || 0)), 0)) : null;
+    return {
+      item: l.item, sku: it.sku || null, name: it.name || null, description: l.description || it.name || null,
+      uom: l.uom || null, uomCode: (l.uom && uomOf.get(S(l.uom))) || null,
+      quantity: l.quantity, maxQuantity: maxQty, rate: l.rate, discountPct: l.discountPct,
+      taxRate: l.taxRate, hsnSac: l.hsnSac || null, taxSource: l.taxSource, taxOverrideReason: l.taxOverrideReason || null,
+      taxableValue: l.taxableValue, cgstAmount: l.cgstAmount, sgstAmount: l.sgstAmount, igstAmount: l.igstAmount, taxAmount: l.taxAmount, lineTotal: l.lineTotal,
+      allocations: (l.allocations || []).map((a) => ({ materialRequest: a.materialRequest, materialRequestNumber: a.materialRequestNumber, materialRequestLine: a.materialRequestLine, quantity: a.quantity })),
+    };
+  });
+  return {
+    preview: true,
+    supplier: { _id: sup._id, code: sup.code, name: sup.name, gstin: sup.gstin || null, stateCode: sup.stateCode || null, paymentTerms: sup.paymentTerms || null, paymentTermDays: sup.paymentTermDays ?? null },
+    warehouse: wh ? { _id: wh._id, code: wh.code, name: wh.name } : null,
+    expectedDate: doc.expectedDate || null, paymentTermDays: doc.paymentTermDays, paymentTerms: doc.paymentTerms || '', deliveryTerms: doc.deliveryTerms || '',
+    freight: doc.freight, remarks: doc.remarks, manual: doc.manual, manualReasonNeeded,
+    supplyType: doc.supplyType, supplierStateCode: doc.supplierStateCode, deliveryStateCode: doc.deliveryStateCode,
+    subTotal: doc.subTotal, discountTotal: doc.discountTotal, taxTotal: doc.taxTotal, cgstTotal: doc.cgstTotal, sgstTotal: doc.sgstTotal, igstTotal: doc.igstTotal, roundOff: doc.roundOff, grandTotal: doc.grandTotal,
+    lines,
+    warnings: lines.filter((l) => !(Number(l.rate) > 0)).map((l) => `${l.sku || l.description}: no rate yet — enter it before confirming.`),
+  };
 }
 
 /* ------------------------------------------------------------------------ *

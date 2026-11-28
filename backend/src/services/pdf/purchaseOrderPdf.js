@@ -70,7 +70,9 @@ async function termsOf(po) {
     .map((t) => (typeof t === 'string' ? { text: t } : { heading: t.heading || t.title, text: t.text ?? t.body }))
     .filter((c) => hasText(c.text));
   const clauses = [];
-  if (Number(po.paymentTermDays)) clauses.push({ heading: 'Payment', text: `${po.paymentTermDays} days from the date of accepted receipt.` });
+  /* The terms in words when the order carries them (round 111), with the days; else the days alone. */
+  if (hasText(po.paymentTerms)) clauses.push({ heading: 'Payment', text: `${String(po.paymentTerms).trim()}${Number(po.paymentTermDays) ? ` (${po.paymentTermDays} days)` : ''}.`.replace(/\.\.$/, '.') });
+  else if (Number(po.paymentTermDays)) clauses.push({ heading: 'Payment', text: `${po.paymentTermDays} days from the date of accepted receipt.` });
   if (hasText(po.deliveryTerms)) clauses.push({ heading: 'Delivery', text: String(po.deliveryTerms) });
   if (own.length) return { title: po.termsTitle || 'Terms and conditions', clauses: [...clauses, ...own] };
 
@@ -103,7 +105,7 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     ['Sales order', so.number ? `${so.number}${so.customerPoNumber ? ` (cust. PO ${so.customerPoNumber})` : ''}` : null],
     ['RFQ', obj(po.rfq).number],
     ['Supplier quotation', sq.number ? `${sq.number}${sq.leadTimeDays ? ` · ${sq.leadTimeDays} days lead` : ''}` : null],
-    ['Payment terms', Number(po.paymentTermDays) ? `${po.paymentTermDays} days` : null],
+    ['Payment terms', hasText(po.paymentTerms) ? `${String(po.paymentTerms).trim()}${Number(po.paymentTermDays) ? ` · ${po.paymentTermDays} days` : ''}` : Number(po.paymentTermDays) ? `${po.paymentTermDays} days` : null],
     ['Approved', po.approvedAt ? `${fmtDate(po.approvedAt)}${obj(po.approvedBy).name ? ` · ${po.approvedBy.name}` : ''}` : (draft ? 'Pending approval' : null)],
   ].filter(([, v]) => v);
 

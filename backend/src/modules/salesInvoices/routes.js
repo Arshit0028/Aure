@@ -42,6 +42,10 @@ router.post('/orders/:soId', authenticate, requirePermission('accounts.post'), a
 router.get('/to-complete', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
   ok(res, await shi.toComplete({ q: req.query.q, limit: req.query.limit }))));
 
+/* Transporters used before, with their GSTIN — so Accounts picks one instead of typing it again. */
+router.get('/transporters', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
+  ok(res, await shi.transporterSuggestions({ q: req.query.q }))));
+
 router.post('/shipments/:shipmentId/draft', authenticate, requirePermission('accounts.create', 'accounts.post'), asyncHandler(async (req, res) => {
   const inv = await shi.ensureDraft({ shipmentId: req.params.shipmentId, actor: req.user });
   created(res, await shi.draftView(inv._id));

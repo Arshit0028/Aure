@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useProcurementDesk } from "./procurementDesk.js";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import {
@@ -18,7 +18,10 @@ import {
   selectQuotation,
   createPurchaseOrder,
   awardRfqLines,
+  previewPurchaseOrder,
+  previewAward,
 } from "../../api/workflowApi.js";
+import PoReviewDialog from "../../components/purchase/PoReviewDialog.jsx";
 import {
   PageHeader,
   Panel,
@@ -84,6 +87,10 @@ export default function QuotationComparison() {
   const [pick, setPick] = useState({});
   const [splitReason, setSplitReason] = useState("");
   const [raised, setRaised] = useState(null); // the orders the last award raised
+  /* Round 111: the order(s) under Review & Confirm — { kind: 'whole' | 'split', drafts, previews? }. */
+  const [review, setReview] = useState(null);
+  const [reviewErr, setReviewErr] = useState(null);
+  const reviewKey = useRef(`aw-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
   useEffect(() => {
     const rows = data?.rows || [];
@@ -218,29 +225,63 @@ export default function QuotationComparison() {
       () => toast.success("Back in the comparison"),
     );
 
+  /* Whole award: the order is built from the quotation (its priced lines) and reviewed first. */
   const orderFromAward = () =>
     run(
-      () =>
-        createPurchaseOrder(requisition._id, {
-          supplierQuotation: awarded.quotationId,
-        }),
-      ({ data: po }) => navigate(`/purchase/orders/${po._id}`),
+      () => previewPurchaseOrder(requisition._id, { supplierQuotation: awarded.quotationId }),
+      ({ data: po }) => { setReviewErr(null); reviewKey.current = `aw-${Date.now()}-${Math.random().toString(36).slice(2)}`; setReview({ kind: "whole", drafts: [{ key: "whole", po, subtitle: `quotation ${awarded.number} · against ${requisition?.number || ""}` }] }); },
     );
 
   const pickLowest = () => setPick((cur) => { const n = { ...cur }; for (const r of openRows) if (r.lowest) n[String(r.lineId)] = String(r.lowest.quotationId); return n; });
   const pickAll = (quotationId) => setPick((cur) => { const n = { ...cur }; for (const r of openRows) { const cell = r.cells.find((c) => String(c.quotationId) === String(quotationId)); if (cell?.quoted) n[String(r.lineId)] = String(quotationId); } return n; });
+  const splitChoices = () => plan.groups.flatMap((g) => g.lines.map(({ row }) => ({ lineId: row.lineId, quotationId: g.quotationId })));
+  /* Award by line: one order per winning supplier, each reviewed before any is raised. */
   const doSplitAward = () =>
     run(
-      () => awardRfqLines(id, {
-        lines: plan.groups.flatMap((g) => g.lines.map(({ row }) => ({ lineId: row.lineId, quotationId: g.quotationId }))),
-        reason: splitReason,
-      }),
+      () => previewAward(id, { lines: splitChoices(), reason: splitReason }),
       ({ data: out }) => {
-        setSplitReason("");
-        setRaised(out?.purchaseOrders || []);
-        toast.success(`${(out?.purchaseOrders || []).length} purchase order(s) raised: ${(out?.purchaseOrders || []).map((p) => p.number).join(", ")}`);
+        setReviewErr(null);
+        setReview({ kind: "split", previews: out.previews, drafts: out.previews.map((p) => ({ key: String(p.quotationId), po: p.po, subtitle: `quotation ${p.quotationNumber}` })) });
       },
     );
+
+  const confirmReview = async (edited) => {
+    setBusy(true); setReviewErr(null);
+    try {
+      if (review.kind === "whole") {
+        const [e] = edited;
+        const po = review.drafts[0].po;
+        const { data } = await createPurchaseOrder(requisition._id, {
+          supplierQuotation: awarded.quotationId,
+          lines: po.lines.flatMap((l, k) => (l.allocations || []).map((a) => ({ requisitionLine: a.materialRequestLine, quantity: l.allocations.length === 1 ? e.lines[k].quantity : a.quantity, rate: e.lines[k].rate, discountPct: e.lines[k].discountPct }))),
+          ...e.header,
+          requestKey: reviewKey.current,
+        });
+        setReview(null);
+        navigate(`/purchase/orders/${data._id}`);
+        return;
+      }
+      /* Split: per quotation, the confirmed terms and, per enquiry line, quantity, rate and discount. */
+      const orders = edited.map((e) => {
+        const p = review.previews.find((x) => String(x.quotationId) === e.key);
+        return {
+          quotationId: e.key, ...e.header,
+          lines: p.po.lines.flatMap((l, k) => (l.allocations || []).map((a) => {
+            const enq = p.lines.find((x) => String(x.requisitionLine) === String(a.materialRequestLine));
+            return enq ? { lineId: enq.lineId, quantity: l.allocations.length === 1 ? e.lines[k].quantity : a.quantity, rate: e.lines[k].rate, discountPct: e.lines[k].discountPct } : null;
+          }).filter(Boolean)),
+        };
+      });
+      const { data: out } = await awardRfqLines(id, { lines: splitChoices(), reason: splitReason, orders });
+      setReview(null);
+      setSplitReason("");
+      setRaised(out?.purchaseOrders || []);
+      toast.success(`${(out?.purchaseOrders || []).length} purchase order(s) raised: ${(out?.purchaseOrders || []).map((p) => p.number).join(", ")}`);
+      reload();
+    } catch (err) {
+      setReviewErr(err.message || "The order could not be created.");
+    } finally { setBusy(false); }
+  };
 
   return (
     <>
@@ -843,6 +884,9 @@ export default function QuotationComparison() {
           />
         </Field>
       </Modal>
+
+      <PoReviewDialog open={Boolean(review)} drafts={review?.drafts || []} busy={busy} error={reviewErr}
+        onClose={() => { if (!busy) { setReview(null); setReviewErr(null); } }} onConfirm={confirmReview} />
 
       {/* -------------------------------- Award -------------------------------- */}
       <Modal

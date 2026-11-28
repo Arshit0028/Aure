@@ -190,6 +190,22 @@ export const OrderLifecycle = model('OrderLifecycle', makeSchema({
   /** The stage the order is at, kept for the board (refreshed whenever the tracker is derived). */
   current: { code: String, name: String, department: String, since: Date, refreshedAt: Date },
   history: [historyEvent],
+
+  /* ---- Automation (services/orderAutomation.js, round 110) ----
+     The step the order waits on and the reminders sent for it — claimed with one conditional
+     update so two servers never send the same one. */
+  stepReminder: { code: String, key: String, count: Number, lastAt: Date, nextAt: Date },
+  /* Whose the current step is (step and desk) and since when: one step can change hands — final
+     inspection done, the same step waits on Sales' release — and the new desk's clock starts then. */
+  stepOwner: { key: String, since: Date },
+  /* The last "ready for dispatch" hand-off sent: to whom (RELEASE = Sales, SHIP = Dispatch) and
+     how much had been released to FG then — a new notice only when that changes. */
+  readyNotice: { kind: String, released: Number, qty: Number, at: Date },
+  /* Everything done automatically for the order: reminders, hand-overs, hand-off notices. */
+  automationLog: [{
+    _id: false, at: Date, kind: { type: String, enum: ['REMINDER', 'HANDOVER', 'NOTICE'] }, code: String, text: String,
+    desk: String, recipients: Number, escalated: Boolean, manual: Boolean, byName: String,
+  }],
 }));
 
 /**

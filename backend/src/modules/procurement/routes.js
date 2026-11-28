@@ -130,7 +130,9 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
     const { resolvePurchaseTax } = await import('../../services/purchaseTax.js');
     res.json(envelope(await resolvePurchaseTax({ lines: (req.body?.lines || []).map((l) => ({ ...l, quantity: Number(l.quantity) || 0, rate: Number(l.rate) || 0 })), supplier: req.body?.supplier, warehouse: req.body?.warehouse, actor: req.user, freight: req.body?.freight })));
   }));
-  r.post('/purchase-orders', can('poCreate'), json, run(async (req, res) => res.status(201).json(envelope(await (await po()).createPurchaseOrder({ ...(req.body || {}), actor: req.user })))));
+  r.post('/purchase-orders', can('poCreate'), json, run(async (req, res) => res.status(201).json(envelope(await (await po()).createPurchaseOrder({ ...(req.body || {}), dryRun: false, actor: req.user })))));
+  /* Round 111: the order as it would be created — the Review & Confirm screen. Saves nothing, takes no number. */
+  r.post('/purchase-orders/preview', can('poCreate'), json, run(async (req, res) => res.json(envelope(await (await po()).createPurchaseOrder({ ...(req.body || {}), requestKey: undefined, dryRun: true, actor: req.user })))));
 
   /* ---- Cancel undelivered quantity: request (buyer) / decide (approver); an approver may cancel directly ---- */
   r.post('/purchase-orders/:id/cancel-remaining', can('cancelRequest'), json, run(async (req, res) => res.json(envelope(await (await desk()).requestCancelRemaining({ poId: req.params.id, lines: req.body?.lines, reason: req.body?.reason, supplierReference: req.body?.supplierReference, actor: req.user })))));
@@ -158,6 +160,8 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   }));
   r.get('/suppliers/:id/items', can('supplierRead'), run(async (req, res) => res.json(envelope(await (await items()).supplierItemsOf(req.params.id)))));
   r.post('/suppliers/:id/items', can('supplierMap'), json, run(async (req, res) => res.json(envelope(await (await items()).mapSupplier({ ...(req.body || {}), supplier: req.params.id, actor: req.user })))));
+  /* Round 111: several items at once (the requisition's "Add Selected Items to Supplier") — already-approved items kept as they are. */
+  r.post('/suppliers/:id/items/bulk', can('supplierMap'), json, run(async (req, res) => res.json(envelope(await (await items()).assignItemsToSupplier({ supplier: req.params.id, items: req.body?.items, requisition: req.body?.requisition, actor: req.user })))));
   r.post('/suppliers/:id/items/:item/remove', can('supplierMap'), json, run(async (req, res) => res.json(envelope(await (await items()).unmapSupplier({ supplier: req.params.id, item: req.params.item, reason: req.body?.reason, actor: req.user })))));
 
   /* ---- Service POs: the Service PO terms they take, and completing the work (no gate, no stock) ---- */

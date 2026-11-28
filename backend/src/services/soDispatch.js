@@ -646,9 +646,12 @@ export async function listShipments({ status, salesOrder, q, limit = 100 } = {})
     const rx = { $regex: String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
     filter.$or = [{ number: rx }, { salesOrderNumber: rx }, { vehicleNumber: rx }, { lrNumber: rx }, { workOrderNumber: rx }];
   }
-  return M('Shipment').find(filter).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 100, 300))
-    .select('number status salesOrderNumber workOrderNumber customer lines.quantity lines.sku lines.name vehicleNumber lrNumber transporter plannedDate dispatchedAt deliveredAt transitStatus approval.status createdAt')
+  const rows = await M('Shipment').find(filter).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 100, 300))
+    .select('number status salesOrder salesOrderNumber workOrderNumber customer lines.quantity lines.sku lines.name vehicleNumber lrNumber transporter plannedDate dispatchedAt deliveredAt transitStatus approval.status createdAt updatedAt salesInvoice salesInvoiceNumber packing.at clearance.at postedAt gateOut.at cancelledAt challanNumber stepReminder')
     .populate('customer', 'code name').lean();
+  /* Each with the step it waits on, whose it is and for how long (services/shipmentProcess.js). */
+  const { withNextSteps } = await import('./shipmentProcess.js');
+  return withNextSteps(rows);
 }
 
 export default { positions, eligibleOrders, orderPosition, planShipment, submitShipment, postShipment, addTracking, addDocuments, confirmDelivery, cancelShipment, updatePlan, shipmentView, listShipments };

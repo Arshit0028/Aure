@@ -16,6 +16,9 @@ export const P2P = {
   requisitionLines: (params) => get("/procurement/requisition-lines", params, { silent: true }),
   taxPreview: (body) => post("/procurement/purchase-orders/tax-preview", body, { silent: true }),
   createPo: (body) => post("/procurement/purchase-orders", body, { silent: true }),
+  /* Round 111: the order as it would be created — for Review & Confirm; saves nothing. */
+  previewPo: (body) => post("/procurement/purchase-orders/preview", body, { silent: true }),
+  assignItems: (supplierId, body) => post(`/procurement/suppliers/${supplierId}/items/bulk`, body, { silent: true }),
   cancelRemaining: (poId, body) => post(`/procurement/purchase-orders/${poId}/cancel-remaining`, body, { silent: true }),
   cancelRequests: (params) => get("/procurement/cancel-requests", params, { silent: true }),
   decideCancel: (id, body) => post(`/procurement/cancel-requests/${id}/decide`, body, { silent: true }),

@@ -281,7 +281,9 @@ export const SupplierQuotation = model(
     date: { type: Date, default: Date.now },
     validUntil: Date,
     leadTimeDays: Number,
-    paymentTermDays: { type: Number, default: 30 },
+    /* Only what the supplier quoted (round 111): no 30-day default, which used to stand in for an
+       unentered value and win over the supplier's own terms on the order. */
+    paymentTermDays: Number,
     warrantyMonths: Number,
     lines: { type: [purchaseLine], default: [] },
     ...totals,
@@ -342,6 +344,9 @@ export const PurchaseOrder = model(
     ...gstHeader,
     requestKey: String,
     paymentTermDays: { type: Number, default: 30 },
+    /* The payment terms as agreed, in words ("100% advance", "45 days from invoice") — taken from the
+       supplier when the order is raised and editable on the review before it is created (round 111). */
+    paymentTerms: String,
     deliveryAddress: String,
     deliveryTerms: String,
     warehouse: { type: Schema.Types.ObjectId, ref: "Warehouse" },

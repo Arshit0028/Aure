@@ -1,14 +1,18 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useProcurementDesk, actionDeskFor, PR_STATUS, PR_TONE } from "./procurementDesk.js";
 import { useParams, Link, useNavigate, Navigate } from "react-router-dom";
-import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers, UserCheck } from "lucide-react";
+import { Send, Check, X, Mail, FileText, Scale, Undo2, Layers, UserCheck, UserPlus } from "lucide-react";
 import AssignBuyer from "./AssignBuyer.jsx";
 import { useResource } from "../../api/hooks.js";
 import {
   decideRequisition,
   createRfq,
   createPurchaseOrder,
+  previewPurchaseOrder,
 } from "../../api/workflowApi.js";
+import { get } from "../../api/client.js";
+import PoReviewDialog from "../../components/purchase/PoReviewDialog.jsx";
+import AssignToSupplier from "./AssignToSupplier.jsx";
 import {
   PageHeader,
   Panel,
@@ -44,7 +48,19 @@ import ItemCell from "../../components/ItemCell.jsx";
  * money goes out to three suppliers and comes back through the comparison
  * sheet. Forcing the RFQ on every requisition is how buyers end up raising
  * fake enquiries to satisfy the software.
+ *
+ * Round 111: every line has a checkbox, with Select All, whatever the requisition's status. The
+ * ticked items can be added to a supplier (the supplier-approval step; items already approved keep
+ * their approval), and the enquiry and the purchase order take only the ticked items — each for what
+ * is still open on it, and an order only with the items approved for its supplier. Every order is
+ * reviewed (Review & Confirm) before it is created.
  */
+const openQty = (l) => Math.max(0, Math.round((Number(l.quantity || 0) - Number(l.orderedQty || 0)) * 1000) / 1000);
+const approvedFor = (l, supplierId) => {
+  const it = l.item || {};
+  return String(it.preferredSupplier || "") === String(supplierId) || (it.approvedSuppliers || []).some((a) => String(a.supplier?._id || a.supplier) === String(supplierId));
+};
+const newKey = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `po-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 const isDraftOf = (mr) => ["DRAFT", "REJECTED"].includes(mr.status);
 
@@ -54,13 +70,7 @@ export default function RequisitionDetail() {
     data: mr,
     reload,
   } = useResource(`/workflow/requisitions/${id}`);
-  const { data: suppliers } = useResource(
-    `/workflow/requisitions/${id}/suppliers`,
-    undefined,
-    {
-      skip: !mr || mr.status !== "APPROVED",
-    },
-  );
+  /* Suppliers are fetched for the ticked items when the enquiry or order dialog opens (round 111). */
 
   const [rfqOpen, setRfqOpen] = useState(false);
   const [rfqForm, setRfqForm] = useState({
@@ -74,6 +84,13 @@ export default function RequisitionDetail() {
     expectedDate: "",
     remarks: "",
   });
+  /* Round 111: ticked lines; the supplier assignment; the order under review. */
+  const [sel, setSel] = useState(() => new Set());
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [review, setReview] = useState(null); // { drafts, lines }
+  const [reviewErr, setReviewErr] = useState(null);
+  const poKey = useRef(newKey());
+  const [rfqSuppliers, setRfqSuppliers] = useState(null);
   const [decideOpen, setDecideOpen] = useState(null); // 'approve' | 'reject'
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
@@ -84,6 +101,19 @@ export default function RequisitionDetail() {
   const { desk, rfqBase, readOnly } = useProcurementDesk();
   /* "submit" | "assign": the buyer picker (AssignBuyer). */
   const [picking, setPicking] = useState(null);
+
+  /* The ticked lines that can still be bought (open quantity, not cancelled) — for the enquiry and the order. */
+  const selKey = useMemo(() => [...sel].sort().join(","), [sel]);
+  const tickedOpenIds = useMemo(() => (mr?.lines || []).filter((l) => sel.has(String(l._id)) && l.status !== "CANCELLED" && openQty(l) > 0).map((l) => String(l._id)), [mr, selKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  /* Suppliers approved for the ticked items, each with the items it covers. */
+  useEffect(() => {
+    if (!(rfqOpen || poOpen) || !tickedOpenIds.length) { setRfqSuppliers(null); return; }
+    let live = true;
+    get(`/workflow/requisitions/${id}/suppliers`, { lines: tickedOpenIds.join(",") }, { silent: true })
+      .then((r) => { if (live) setRfqSuppliers(r.data || []); })
+      .catch(() => { if (live) setRfqSuppliers([]); });
+    return () => { live = false; };
+  }, [id, rfqOpen, poOpen, tickedOpenIds.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!mr) return <Skeleton height={340} />;
 
@@ -148,11 +178,31 @@ export default function RequisitionDetail() {
       },
     );
 
+  /* ---- Round 111: ticked items ---- */
+  const lines = mr.lines || [];
+  const allTicked = lines.length > 0 && lines.every((l) => sel.has(String(l._id)));
+  const someTicked = sel.size > 0 && !allTicked;
+  const toggleAll = (on) => setSel(on ? new Set(lines.map((l) => String(l._id))) : new Set());
+  const toggleLine = (lid, on) => setSel((s) => { const n = new Set(s); if (on) n.add(lid); else n.delete(lid); return n; });
+  const ticked = lines.filter((l) => sel.has(String(l._id)));
+  const tickedOpen = ticked.filter((l) => tickedOpenIds.includes(String(l._id)));
+  const tickedShut = ticked.filter((l) => !tickedOpenIds.includes(String(l._id)));
+  const mayMap = can("purchase.read") && can("purchase.update", "purchase.approve", "inventory.update");
+  const label = (l) => l.item?.sku || l.description || "item";
+  /* Enquiry: the ticked open items some chosen supplier is approved for. */
+  const coveredBy = (lineObj, supplierIds) => supplierIds.some((sid) => approvedFor(lineObj, sid));
+  const rfqLines = tickedOpen.filter((l) => coveredBy(l, rfqForm.supplierIds));
+  const rfqLeftOut = rfqForm.supplierIds.length ? tickedOpen.filter((l) => !coveredBy(l, rfqForm.supplierIds)) : [];
+  /* Order: the ticked open items approved for the chosen supplier. */
+  const poLines = poForm.supplier ? tickedOpen.filter((l) => approvedFor(l, poForm.supplier)) : [];
+  const poLeftOut = poForm.supplier ? tickedOpen.filter((l) => !approvedFor(l, poForm.supplier)) : [];
+
   const raiseRfq = () =>
     run(
       () =>
         createRfq(id, {
           supplierIds: rfqForm.supplierIds,
+          lineIds: rfqLines.map((l) => l._id),
           dueDate: rfqForm.dueDate || undefined,
           remarks: rfqForm.remarks || undefined,
         }),
@@ -162,19 +212,42 @@ export default function RequisitionDetail() {
       },
     );
 
-  const raisePo = () =>
+  /* The order is built by the server (preview) and reviewed before anything is created. */
+  const reviewPo = () =>
     run(
-      () =>
-        createPurchaseOrder(id, {
-          supplier: poForm.supplier,
-          expectedDate: poForm.expectedDate || undefined,
-          remarks: poForm.remarks || undefined,
-        }),
+      () => previewPurchaseOrder(id, {
+        supplier: poForm.supplier,
+        lines: poLines.map((l) => ({ requisitionLine: l._id, quantity: openQty(l) })),
+      }),
       ({ data }) => {
-        setPoOpen(false);
-        navigate(`/purchase/orders/${data._id}`);
+        setReviewErr(null);
+        poKey.current = newKey();
+        setReview({ drafts: [{ key: "po", po: data, subtitle: `against ${mr.number}` }] });
       },
     );
+
+  const confirmPo = async ([edited]) => {
+    setBusy(true); setReviewErr(null);
+    try {
+      const draft = review.drafts[0].po;
+      const { data } = await createPurchaseOrder(id, {
+        supplier: poForm.supplier,
+        lines: draft.lines.flatMap((l, k) => {
+          const e = edited.lines[k];
+          const allocs = l.allocations?.length ? l.allocations : [];
+          return allocs.map((a) => ({ requisitionLine: a.materialRequestLine, quantity: allocs.length === 1 ? e.quantity : a.quantity, rate: e.rate, discountPct: e.discountPct }));
+        }),
+        ...edited.header,
+        requestKey: poKey.current,
+      });
+      setReview(null); setPoOpen(false); setSel(new Set());
+      toast.success(`${data.number} raised as a draft — submit it for approval from the order.`);
+      navigate(`/purchase/orders/${data._id}`);
+    } catch (err) {
+      setReviewErr(err.message || "The order could not be created.");
+      poKey.current = newKey();
+    } finally { setBusy(false); }
+  };
 
   const toggleSupplier = (sid) =>
     setRfqForm((f) => ({
@@ -241,15 +314,19 @@ export default function RequisitionDetail() {
               <>
                 <button
                   className="btn btn-ghost"
+                  disabled={!tickedOpen.length}
+                  title={tickedOpen.length ? undefined : "Tick the items to enquire for"}
                   onClick={() => setRfqOpen(true)}
                 >
-                  <Mail size={14} /> Raise enquiry
+                  <Mail size={14} /> Raise enquiry{tickedOpen.length ? ` (${tickedOpen.length})` : ""}
                 </button>
                 <button
                   className="btn btn-signal"
+                  disabled={!tickedOpen.length}
+                  title={tickedOpen.length ? undefined : "Tick the items to order"}
                   onClick={() => setPoOpen(true)}
                 >
-                  <FileText size={14} /> Purchase order
+                  <FileText size={14} /> Purchase order{tickedOpen.length ? ` (${tickedOpen.length})` : ""}
                 </button>
                 <Link className="btn btn-ghost" to={`/purchase/orders/new?pr=${id}`}>
                   <Layers size={14} /> Consolidate with other PRs
@@ -287,23 +364,50 @@ export default function RequisitionDetail() {
       <div className="pc-grid">
         <div className="stack">
           <Panel title="Requested material" padded={false}>
+            {/* Round 111: tick the items to act on — any status; the actions say what each one can do. */}
+            {lines.length > 0 && (
+              <div className="pr-selbar" role="region" aria-label="Ticked items">
+                <span className="pr-selbar__count">{sel.size ? `${sel.size} of ${lines.length} item${lines.length === 1 ? "" : "s"} ticked` : "Tick items to add them to a supplier, enquire or order them"}</span>
+                {mayMap && (
+                  <button className="btn btn-sm btn-ghost" disabled={!sel.size} onClick={() => setAssignOpen(true)}>
+                    <UserPlus size={13} /> Add Selected Items to Supplier
+                  </button>
+                )}
+                {approved && mayBuy && (
+                  <>
+                    <button className="btn btn-sm btn-ghost" disabled={!tickedOpen.length} onClick={() => setRfqOpen(true)}><Mail size={13} /> Enquiry for ticked</button>
+                    <button className="btn btn-sm btn-ghost" disabled={!tickedOpen.length} onClick={() => setPoOpen(true)}><FileText size={13} /> Order ticked</button>
+                  </>
+                )}
+              </div>
+            )}
             <div className="table-wrap">
               <table className="grid-table">
                 <thead>
                   <tr>
-                    <th>Item</th>
+                    <th className="pr-check">
+                      <input type="checkbox" aria-label="Select all items" checked={allTicked}
+                        ref={(el) => { if (el) el.indeterminate = someTicked; }}
+                        onChange={(e) => toggleAll(e.target.checked)} />
+                    </th>
+                    <th className="pr-item">Item</th>
                     <th className="right">BOM needs</th>
                     <th className="right">Free stock</th>
                     <th className="right">Requested</th>
                     <th className="right">Ordered</th>
+                    <th className="right">Open</th>
                     <th>Purchase orders</th>
                     <th>Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(mr.lines || []).map((l) => (
-                    <tr key={l._id}>
-                      <td>
+                    <tr key={l._id} className={sel.has(String(l._id)) ? "is-selected" : undefined}>
+                      <td className="pr-check">
+                        <input type="checkbox" aria-label={`Select ${l.item?.sku || l.description || "item"}`} checked={sel.has(String(l._id))}
+                          onChange={(e) => toggleLine(String(l._id), e.target.checked)} />
+                      </td>
+                      <td className="pr-item">
                         <ItemCell
                           name={l.item?.name || l.description}
                           sku={l.item?.sku}
@@ -322,6 +426,9 @@ export default function RequisitionDetail() {
                       </td>
                       <td className="right cell-num">
                         {fmtNum(l.orderedQty || 0)}
+                      </td>
+                      <td className="right cell-num">
+                        {l.status === "CANCELLED" ? <span className="muted">—</span> : <>{fmtNum(openQty(l))} {l.uom?.code || ""}</>}
                       </td>
                       <td>
                         {/* Which orders buy this line — no price here: a requisition is a request (round 65). */}
@@ -569,14 +676,19 @@ export default function RequisitionDetail() {
             </button>
             <button
               className="btn btn-signal"
-              disabled={busy || !rfqForm.supplierIds.length}
+              disabled={busy || !rfqForm.supplierIds.length || !rfqLines.length}
               onClick={raiseRfq}
             >
-              Raise enquiry to {rfqForm.supplierIds.length || 0} supplier(s)
+              Raise enquiry for {rfqLines.length} item(s) to {rfqForm.supplierIds.length || 0} supplier(s)
             </button>
           </>
         }
       >
+        <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
+          For the {tickedOpen.length} ticked item{tickedOpen.length === 1 ? "" : "s"}, each at what is still open on it:{" "}
+          {tickedOpen.map((l) => `${label(l)} × ${fmtNum(openQty(l))} ${l.uom?.code || ""}`.trim()).join(", ")}.
+          {tickedShut.length > 0 && <> Left out — fully ordered or cancelled: {tickedShut.map(label).join(", ")}.</>}
+        </div>
         <Field label="Reply by">
           <TextInput
             type="date"
@@ -591,7 +703,7 @@ export default function RequisitionDetail() {
           Suppliers
         </div>
         <div className="s-choices" style={{ maxHeight: 280, overflow: "auto" }}>
-          {(suppliers || []).map((s) => (
+          {(rfqSuppliers || []).map((s) => (
             <button
               key={s._id}
               type="button"
@@ -610,7 +722,7 @@ export default function RequisitionDetail() {
                 )}
                 <div className="muted" style={{ fontSize: 12 }}>
                   {s.code}
-                  {s.totalItems ? ` · covers ${s.coversCount} of ${s.totalItems} item${s.totalItems === 1 ? "" : "s"}` : ""}
+                  {s.totalItems ? ` · approved for ${s.coversCount} of ${s.totalItems} ticked item${s.totalItems === 1 ? "" : "s"}` : ""}
                   {s.rating ? ` · rated ${s.rating}/5` : ""}
                   {s.onTimeDeliveryPct
                     ? ` · ${s.onTimeDeliveryPct}% on time`
@@ -619,14 +731,18 @@ export default function RequisitionDetail() {
               </div>
             </button>
           ))}
-          {(suppliers || []).length === 0 && (
+          {rfqSuppliers && rfqSuppliers.length === 0 && (
             <p className="hint">
-              No approved supplier is mapped to these items. Map suppliers to
-              the items on the supplier's page (Purchase › Suppliers) first —
+              No supplier is approved for the ticked items. Use <b>Add Selected Items to Supplier</b> first —
               enquiries go only to approved suppliers.
             </p>
           )}
         </div>
+        {rfqLeftOut.length > 0 && (
+          <p className="hint" role="status" style={{ marginTop: 8 }}>
+            Not on this enquiry — none of the chosen suppliers is approved for: <b>{rfqLeftOut.map(label).join(", ")}</b>.
+          </p>
+        )}
 
         <Field label="Note to suppliers">
           <TextArea
@@ -651,47 +767,49 @@ export default function RequisitionDetail() {
             </button>
             <button
               className="btn btn-signal"
-              disabled={busy || !poForm.supplier}
-              onClick={raisePo}
+              disabled={busy || !poForm.supplier || !poLines.length}
+              onClick={reviewPo}
             >
-              Raise order
+              Review order — {poLines.length} item{poLines.length === 1 ? "" : "s"}
             </button>
           </>
         }
       >
         <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}>
-          This raises an order for the {outstanding.length} line(s) still
-          outstanding, at the estimated rates. If you have run an enquiry, award
-          it from the comparison sheet instead — that carries the quoted rates
-          and the reason for the choice onto the order.
+          An order for the ticked items approved for the supplier, each at what
+          is still open on it, at the last purchase rate. You review and correct
+          it before it is created. If you have run an enquiry, award it from the
+          comparison sheet instead — that carries the quoted rates and the reason
+          for the choice onto the order.
         </div>
-        <Field label="Supplier">
+        <Field label="Supplier" hint="Suppliers approved for at least one ticked item">
           <Select
             value={poForm.supplier}
             onChange={(e) => setPoForm({ ...poForm, supplier: e.target.value })}
-            options={(suppliers || []).map((s) => ({
+            options={(rfqSuppliers || []).map((s) => ({
               value: s._id,
-              label: `${s.code} — ${s.name}`,
+              label: `${s.code} — ${s.name}${s.totalItems ? ` (approved for ${s.coversCount} of ${s.totalItems})` : ""}`,
             }))}
           />
         </Field>
-        <Field label="Expected delivery">
-          <TextInput
-            type="date"
-            value={poForm.expectedDate}
-            onChange={(e) =>
-              setPoForm({ ...poForm, expectedDate: e.target.value })
-            }
-          />
-        </Field>
-        <Field label="Remarks">
-          <TextArea
-            rows={2}
-            value={poForm.remarks}
-            onChange={(e) => setPoForm({ ...poForm, remarks: e.target.value })}
-          />
-        </Field>
+        {rfqSuppliers && rfqSuppliers.length === 0 && (
+          <p className="hint">No supplier is approved for the ticked items. Use <b>Add Selected Items to Supplier</b> first.</p>
+        )}
+        {poForm.supplier && (
+          <ul className="pr-assign-list" aria-label="Items on this order">
+            {poLines.map((l) => (
+              <li key={l._id}><span><b className="mono">{label(l)}</b> {l.item?.name || l.description}</span><span className="cell-num">{fmtNum(openQty(l))} {l.uom?.code || ""}</span></li>
+            ))}
+            {poLeftOut.map((l) => (
+              <li key={l._id} className="muted"><span><b className="mono">{label(l)}</b> not approved for this supplier — left out</span><span className="cell-num">{fmtNum(openQty(l))} {l.uom?.code || ""}</span></li>
+            ))}
+          </ul>
+        )}
+        {tickedShut.length > 0 && <p className="hint" style={{ marginTop: 8 }}>Left out — fully ordered or cancelled: {tickedShut.map(label).join(", ")}.</p>}
       </Modal>
+      <PoReviewDialog open={Boolean(review)} drafts={review?.drafts || []} busy={busy} error={reviewErr}
+        onClose={() => { if (!busy) { setReview(null); setReviewErr(null); } }} onConfirm={confirmPo} />
+      <AssignToSupplier open={assignOpen} requisition={mr} lines={ticked} onClose={() => setAssignOpen(false)} onDone={() => { setAssignOpen(false); reload(); }} />
       <AssignBuyer mr={mr} mode={picking || "assign"} open={Boolean(picking)} onClose={() => setPicking(null)} onDone={reload} />
     </>
   );

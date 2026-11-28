@@ -131,7 +131,7 @@ export async function outputWarehouseFor(wo, { plant } = {}) {
  */
 export async function quarantineStatus(workOrderId) {
   const wo = await WorkOrder.findById(workOrderId)
-    .select("number item quantity producedQty plant releasedToFgQty")
+    .select("number item quantity producedQty plant releasedToFgQty salesOrder")
     .populate("item", "sku name")
     .lean();
   if (!wo) throw notFound("Work order not found");
@@ -305,8 +305,14 @@ export async function releaseToFinishedGoods({
   });
 
   /* Dispatch and sales both need to know: goods they could not ship an hour
-     ago are now shippable. */
-  announceAsync("WorkOrder.releasedToFg", { ...wo, releasedToFgQty: want }, { actor });
+     ago are now shippable. For an order's goods (round 110) the order says to
+     whom — its salesperson to release them, or Dispatch once released — in one
+     notice; the general one stays for output with no order behind it, or when
+     that automation is switched off. */
+  const auto = await import("./orderAutomation.js");
+  const handOff = wo.salesOrder && (await auto.getAutomationSettings()).readyForDispatchNotices;
+  if (handOff) await auto.dispatchReadinessSafe(wo.salesOrder, { cause: `${want} released to FG from ${wo.number}`, actor });
+  else announceAsync("WorkOrder.releasedToFg", { ...wo, releasedToFgQty: want }, { actor });
 
   return {
     workOrder: wo.number,

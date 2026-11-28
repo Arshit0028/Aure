@@ -346,6 +346,8 @@ export function deriveOne(ctx, so, policy) {
     /* Shipments that left before packing was recorded count as packed (not recorded); new ones carry the record. */
     const packed = ships.filter((s) => s.packing?.at || (!s.packing?.at && ['POSTED', 'COMPLETED'].includes(s.status)));
     set('O2C-505', { status: finalPass.length === wos.length && (!ships.length || packed.length === ships.length) && ships.length ? 'DONE' : finalPass.length || packed.length ? 'IN_PROGRESS' : 'WAITING',
+      /* Every work order through final inspection: what is left of the step is the shipment's packing. */
+      inspected: wos.length > 0 && finalPass.length === wos.length,
       summary: `Final inspection passed on ${finalPass.length} of ${wos.length} work order(s)${ships.length ? `; ${packed.length} of ${ships.length} shipment(s) packed` : ''}`, evidence: finals.map(L.inspection) });
   }
 
@@ -483,8 +485,23 @@ function addGoLinks(ctx, so, stages, wos) {
     'O2C-502': { label: 'Record the stage inspection', href: '/quality/rework', perm: ['quality.update'] },
     'O2C-503': { label: 'Record the stage inspection', href: '/quality/rework', perm: ['quality.update'] },
     'O2C-504': { label: 'Rectify and send for re-inspection', href: '/quality/rework', perm: ['production.update', 'quality.update'] },
-    'O2C-505': (() => { const sh = ships.find((x) => !x.packing?.at); return sh ? { label: `Pack ${sh.number}`, href: `/dispatch/desk/shipments/${sh._id}`, perm: ['dispatch.update', 'quality.update'] } : { label: 'Record the final inspection', href: '/quality/inspections', perm: ['quality.update'] }; })(),
-    'O2C-601': (() => { const sh = ships.find((x) => x.clearance?.status !== 'CLEARED'); return sh ? { label: `Clear ${sh.number} for dispatch`, href: `/dispatch/desk/shipments/${sh._id}`, perm: ['dispatch.update'] } : { label: 'Plan the shipment', href: '/dispatch/desk', perm: ['dispatch.create', 'dispatch.update'] }; })(),
+    'O2C-505': (() => {
+      const sh = ships.find((x) => !x.packing?.at);
+      if (sh) return { label: `Pack ${sh.number}`, href: `/dispatch/desk/shipments/${sh._id}`, perm: ['dispatch.update', 'quality.update'] };
+      /* Inspected, nothing to pack yet: the order waits on Sales' release, then on Dispatch's shipment. */
+      if (stages.find((x) => x.code === 'O2C-505')?.inspected && !ships.length) {
+        return (so.dispatchDecision || 'PENDING') !== 'YES'
+          ? { label: 'Release the order for dispatch', href: `/sales/orders/${soId}`, perm: ['sales.update'] }
+          : { label: 'Create the shipment', href: '/dispatch/desk', perm: ['dispatch.create', 'dispatch.update'] };
+      }
+      return { label: 'Record the final inspection', href: '/quality/inspections', perm: ['quality.update'] };
+    })(),
+    'O2C-601': (() => {
+      /* Sales releases the order first; until then the step is Sales', not Dispatch's. */
+      if ((so.dispatchDecision || 'PENDING') !== 'YES') return { label: 'Release the order for dispatch', href: `/sales/orders/${soId}`, perm: ['sales.update'] };
+      const sh = ships.find((x) => x.clearance?.status !== 'CLEARED');
+      return sh ? { label: `Clear ${sh.number} for dispatch`, href: `/dispatch/desk/shipments/${sh._id}`, perm: ['dispatch.update'] } : { label: 'Create the shipment', href: '/dispatch/desk', perm: ['dispatch.create', 'dispatch.update'] };
+    })(),
     'O2C-602': (() => { const sh = ships.find((x) => !x.challanNumber); return sh ? { label: `Issue the delivery challan for ${sh.number}`, href: `/dispatch/desk/shipments/${sh._id}`, perm: ['dispatch.update'] } : { label: 'Open the dispatch desk', href: '/dispatch/desk', perm: ['dispatch.update'] }; })(),
     'O2C-603': { label: 'Raise the tax invoice and e-way bill', href: '/accounts/sales-invoices', perm: ['accounts.create', 'accounts.update'] },
     'O2C-604': { label: 'Check the vehicle out at the gate', href: '/gate/outward', perm: ['gate.update', 'dispatch.update'] },

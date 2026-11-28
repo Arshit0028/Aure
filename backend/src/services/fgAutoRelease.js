@@ -72,7 +72,21 @@ async function status(workOrderId) {
   return { st, wo, built, accepted, released, need: releasableQty({ accepted, built, released }) };
 }
 
-export async function ensureReleased(workOrderId, { actor, reason } = {}) {
+/** Releases what quality accepted; when something moved, the order's next desk is told (round 110). */
+export async function ensureReleased(workOrderId, opts = {}) {
+  const out = await ensureReleasedInner(workOrderId, opts);
+  if (Number(out?.released) > 0) await tellOrder(workOrderId, `${out.released} released to FG on quality approval`, opts.actor);
+  return out;
+}
+
+async function tellOrder(workOrderId, cause, actor) {
+  const wo = await mongoose.models.WorkOrder.findById(workOrderId).select('salesOrder number').lean().catch(() => null);
+  if (!wo?.salesOrder) return;
+  const { dispatchReadinessSafe } = await import('./orderAutomation.js');
+  await dispatchReadinessSafe(wo.salesOrder, { cause: `${cause} (${wo.number})`, actor });
+}
+
+async function ensureReleasedInner(workOrderId, { actor, reason } = {}) {
   if (!autoReleaseEnabled()) return { released: 0, skipped: 'disabled', reason: 'Automatic finished-goods release is turned off (FG_AUTO_RELEASE=false). Release from the store screen instead.' };
 
   let s = await status(workOrderId);
@@ -278,6 +292,7 @@ export async function manualFgReceipt(workOrderId, { quantity, actor, reason } =
     action: 'POST', module: 'inventory', entityType: 'WorkOrder', entityId: s.wo._id, entityNumber: s.wo.number, actor,
     message: `Manual finished-goods receipt: ${want} posted into ${s.st.fg.code} by management${reason ? ` — ${reason}` : ''}`,
   }).catch(() => {});
+  await tellOrder(s.wo._id, `${want} received into FG by management`, actor);
 
   return { received: r3((Number(auto?.released) || 0) + want), forced: want, ok: true,
     reason: `${want} received into ${s.st.fg.code} as a manual receipt against ${s.wo.number}.` };
