@@ -480,6 +480,8 @@ export const RESOURCES = {
      */
     url: "/masters/materials",
     module: "inventory",
+    /* A new unit on an item already on documents is changed everywhere it is used (round 112). */
+    unitChange: true,
     /* Raw-material group tabs (Transformer, Assets …) with item counts. */
     groupTabs: true,
     /* Click a row to open the item; with inventory.update it can be edited (GST, HSN, reorder …). */

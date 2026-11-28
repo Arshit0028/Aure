@@ -12,6 +12,7 @@ import { Drawer, Field, PageHeader, Select, TextArea, TextInput } from '../compo
 import { useToast } from '../context/ToastContext.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { RESOURCES } from '../config/resources.jsx';
+import UnitChangeDialog from '../components/UnitChangeDialog.jsx';
 
 /** Renders any list screen described in config/resources.jsx. */
 /* `above`: an optional panel between the page header and the list (e.g. what is waiting to be done). */
@@ -203,8 +204,16 @@ export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly 
   useEffect(() => { if (open) setValues(formValues(config, record)); }, [open, record, config]);
 
   const set = (name, value) => setValues((v) => ({ ...v, [name]: value }));
+  /* Round 112: a new unit on an existing item is changed everywhere the item is used — the dialog
+     shows where, then changes it; the rest of the form is saved after. */
+  const [unitAsk, setUnitAsk] = useState(null);
+  const unitBefore = String(record?.uom?._id || record?.uom || '');
 
-  const save = async () => {
+  const save = async (unitDone = false) => {
+    if (!unitDone && config.unitChange && record?._id && values.uom && String(values.uom) !== unitBefore) {
+      setUnitAsk(String(values.uom));
+      return;
+    }
     setBusy(true);
     try {
       /* A form that sets a password (the user's starting password) sends it sealed (lib/passwordSeal.js). */
@@ -225,6 +234,7 @@ export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly 
   };
 
   return (
+    <>
     <Drawer
       open={open}
       onClose={onClose}
@@ -233,7 +243,7 @@ export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly 
       footer={
         <>
           <button className="btn" onClick={onClose}>{readOnly ? 'Close' : 'Cancel'}</button>
-          {!readOnly && <button className="btn btn-signal" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>}
+          {!readOnly && <button className="btn btn-signal" onClick={() => save()} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>}
         </>
       }
     >
@@ -247,6 +257,17 @@ export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly 
         </div>
       </fieldset>
     </Drawer>
+    {config.unitChange && (
+      <UnitChangeDialog open={Boolean(unitAsk)} itemId={record?._id} toUom={unitAsk}
+        onCancel={() => setUnitAsk(null)}
+        onDone={(r) => {
+          setUnitAsk(null);
+          const n = r?.totals?.documents || 0;
+          toast.success(r?.unchanged ? 'Unit unchanged' : `Unit changed ${r.from} → ${r.to}${n ? ` on ${n} document${n === 1 ? '' : 's'}` : ''}`);
+          save(true);
+        }} />
+    )}
+    </>
   );
 }
 
