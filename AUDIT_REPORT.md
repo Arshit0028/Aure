@@ -9227,3 +9227,92 @@ All on a scratch copy (seeded fresh, never your data).
    with the defaults above. Orders confirmed before the workflow went live, and steps that have
    waited more than 45 days, are left alone, so the first run does not flood anyone. To keep them off: `ORDER_REMINDERS=off` on Render, or switch them
    off under *Setup › Order workflow policy › Automation*.
+
+## §111 — Purchase: tick items on the requisition, approve them for a supplier, review every order before it is created
+
+You asked: review the purchase workflow first, change nothing in the flow, the approval hierarchy or
+the business rules, and add only the listed enhancements.
+
+### The flow, as reviewed (unchanged)
+
+1. **Store** raises the purchase requisition (PR) and sends it → **Purchase** accepts, returns or rejects it.
+   Nothing can be ordered until it is accepted.
+2. **Supplier approval for an item** is the existing step on *Purchase › Suppliers › Items* (or the Item
+   Master): whoever holds `purchase.update`, `purchase.approve` or `inventory.update` approves a supplier
+   for an item; it is recorded with who, when and the source (manual, earlier order, comparison sheet).
+   There is no separate approval queue for it — the mapping is the approval.
+3. **Enquiry (RFQ)** goes only to suppliers approved for at least one of its items; a supplier can quote
+   only the items it is approved for.
+4. **Comparison → award** of the whole quotation, or **by line** (one purchase order per supplier), or a
+   **direct purchase order** from the PR, or a **new purchase order** (*Purchase orders › New*, several PRs).
+5. Every purchase order is created by the same code: the supplier must be approved for each item, the
+   open quantity on the PR is claimed (never ordered twice, even on a double click), GST comes from the
+   Item Master, and the order is a **draft for approval** — the approval steps are as they were.
+
+All of this is unchanged. The enhancements sit on top of it.
+
+### What was added
+
+| You asked | Now |
+|---|---|
+| **Checkboxes and Select All on the PR, whatever its status** | Every line of the requisition has a checkbox and the header has *Select all* (shows part-ticked when only some are). Works on a draft, a PR waiting for Purchase, an accepted one and a part-ordered one. A bar shows *2 of 3 items ticked*. |
+| **Add Selected Items to Supplier** | Button on that bar → choose the supplier → before anything is saved, each ticked item says **will be approved** or **already approved — kept** → *Approve 1 item for Steel Traders India*. It goes through the existing supplier-approval step: the same permission, the same record (who, when, source *manual*), one audit line per item (*Approved Steel Traders India as a supplier — from requisition MR/2026/00016*) and a summary on the requisition. It does **not** accept or approve the requisition itself — that stays with Purchase as before. |
+| **Already assigned: keep it, no duplicate, no re-approval** | An item already approved for that supplier (or with it as preferred supplier) is left exactly as it is — same date, same approver, same source, same comparison reference and quoted rate. Each item is added with one conditional update, so two clicks at once still add the supplier once (tested). |
+| **Enquiry and direct PO only for ticked items approved for that supplier** | *Raise enquiry (2)* and *Purchase order (2)* wait until something is ticked and act only on the ticked lines. **Enquiry:** each supplier shows *approved for 2 of 2 ticked items*; a ticked item none of the chosen suppliers is approved for is left out and named (*Not on this enquiry — none of the chosen suppliers is approved for: …*); the server refuses such an item as well. **Direct PO:** the supplier list is the suppliers approved for the ticked items; items not approved for the chosen one are left out and named; the server refuses them as before. |
+| **Remaining quantities; no duplicate or excess purchasing** | The enquiry asks for **what is still open** on each line (requested less ordered), not the full requested quantity. A fully ordered (or cancelled) line can still be ticked — to approve it for a supplier — but is left out of an enquiry or order and named; the server refuses it too. Ordering more than is open is refused — on the direct PO, on the review, and on the award by line (*more than the 4 still open*). Confirming the same order twice creates one order. |
+| **Correct unit, item code, description, quantity throughout** | The unit comes from the item, never converted and never defaulted: PR (*Open 8 KG*), enquiry (*B111-1 × 8 KG*), review (*Item code · Description · UOM · Quantity*), purchase order page (ordered and received quantities with their unit), and the printed order. A new purchase order that would add up PR lines in **different units** is refused instead of summing them; a manual line takes the item's unit. A quotation with no payment days no longer gets a silent 30. |
+| **Supplier's payment terms fetched on award / PO, editable** | The review is filled with the supplier's own terms — in words (*45 days from invoice*, *100% Advance*) and in days — or the quotation's days when the supplier quoted them. Both can be changed on the review. They are saved on the order, shown on its page (*45 days from invoice · 45 days*) and printed on the PDF. |
+| **Review & Confirm PO popup before the order is created** | On every path where the buyer raises an order from a requisition or quotation — direct PO from the PR, award of a whole quotation, award by line (one review per supplier, *Order 1 of 2*), and *Purchase orders › New* — the order is first shown, **editable**: supplier (code, GSTIN, state), each line's item code, description, UOM, quantity (with what is open), rate, discount %, GST rate and HSN, taxable, GST amount and line total; payment terms and days, delivery terms, freight, expected delivery, remarks; sub-total, CGST + SGST or IGST, freight, round-off and **total**. Each change is worked out again by the server (the same GST calculation as the order itself). *Confirm and create order* stays off while a rate is missing or a quantity is above what is open. Nothing is created and no order number is used until it is confirmed; the order is then a draft for approval exactly as before. Rates corrected on the review are in the audit trail (*110 → 105*). |
+
+### Problems found while reviewing (fixed, as they broke the points above)
+
+| Problem | Now |
+|---|---|
+| An order with **0 payment days** (advance) was saved as **30 days**. | 0 is kept. |
+| A **quotation without payment days** was stored as **30 days** (a default in the database), which then replaced the supplier's own terms on the award. | Nothing stored when nothing was quoted; the supplier's terms are used. |
+| The **enquiry asked for the full requested quantity** even when part of it was already ordered. | It asks for what is still open. |
+| **Award of a whole quotation** also ordered requisition lines the quotation had **not priced**. | Only the lines the quotation priced. |
+| *Purchase orders › New* could **add PR lines in different units** into one quantity; a manual line had **no unit**. | Refused with the units named; the manual line takes the item's unit. |
+| The supplier's **written payment terms never reached the order** or its print. | On the order, its page and the PDF. |
+
+### Not changed
+
+- The comparison-sheet (Excel) import raises its orders as before, without the review popup; those
+  orders now also carry the supplier's payment terms in words.
+- Service purchase orders are unchanged.
+- **Who sees Add Selected Items to Supplier:** whoever could already approve suppliers for items
+  (`purchase.update`, `purchase.approve` or `inventory.update`) and can read suppliers — with the
+  standard roles, Purchase, Store and Store manager. Nobody gains a permission.
+
+### Found, not changed (outside the purchase flow — for your decision)
+
+**A work order's shortage requisition can come out a few grams short.** The material check rounds the
+free stock to two decimals before working out the shortage (`backend/src/services/orderWorkflow.js`,
+line 1302). With 0.006 kg of a powder left in stock it counts 0.01, so a work order needing 10.75 kg
+raises a requisition for 10.74; purchase orders and receives exactly 10.74, and the store then cannot
+issue in full (*10.746 available, 10.75 requested*). Found in this round's regression: the round-110
+suite's order stopped at material issue because earlier suites had left 0.006 kg of that item — the
+same stop as in round 110's first pass, now explained (the purchase side carried 10.74 correctly
+throughout: requisition, enquiry, order, receipt). Proposed fix: use the free stock as it is (three
+decimals) and round the shortage **up**, never to the nearest. Not changed here, as you asked for
+nothing outside the purchase enhancements; say the word and it is a small separate change.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 480 pass, 0 fail |
+| Frontend production build | ok |
+| **Round 111, API** — three suppliers with their own terms, four items (three in KG, one in NOS). **Add to supplier** on a draft PR: two approved; again with one more: only the new one, the two kept with the same date and approver; an item mapped from a comparison keeps its quoted rate and reference; two clicks at once → added once; Sales refused; audit: one line per item and a summary on the PR. The store sends it, Purchase accepts it as before. **Enquiry:** the suppliers list says approved for x of y ticked; a ticked item no chosen supplier is approved for: refused, named; a supplier approved for none: refused; the enquiry carries only the ticked items at their open quantity and unit. **Direct order:** the preview fetches the supplier's terms (*45 days from invoice*, 45) with code, description, unit and open quantity; new items have no last price and are flagged; the preview creates nothing and uses no number; an item not approved for the supplier: refused; no rate: refused; confirmed twice at once: one order; the order carries the terms, delivery terms, freight as confirmed, a draft for approval; GST 18 % from the Item Master; totals; the PR shows 6 of 10 ordered; 5 more when 4 are open: refused; a fully ordered line cannot be previewed again; the printed order shows the terms in words, the delivery terms and each line's unit. **Award by line:** quotations with and without payment days (none stored when none given); the preview per supplier (15 days as quoted, *100% Advance* in words); the preview raises nothing; above the open quantity: refused; corrected terms, 0 days kept, freight, corrected rate in the audit trail (110 → 105); PR ordered quantities right. **Whole award:** the order takes only the items the quotation priced. **Units:** different units on one order refused; a manual line gets the item's unit. **Older calls** (no terms given) keep working with the supplier's days | 51 / 51 |
+| **Round 111, browser** — checkboxes and *Select all* on a PR waiting for Purchase (all, part-ticked); *Add Selected Items to Supplier*: *will be approved* / *already approved — kept*, saved once; after acceptance: enquiry and order wait for ticks; the enquiry lists the ticked items with open quantity and unit and *approved for x of y*; with one supplier, the item it is not approved for is left out and named; the direct order leaves out the item not approved; the **Review & Confirm** popup: supplier, item code, description, unit, GST; terms fetched from the supplier and editable; Confirm stays off without a rate and with a quantity above what is open; totals recalculated by the server (₹1,418.00 = 5 × 150 + 4 × 60, GST 18 %, freight 250); the order created as confirmed (5 KG, 30 days, door delivery, freight 250); the order page shows units, terms in words and delivery terms; **award by line** through one review per supplier, the corrected rate on the order; **Purchase orders › New** shows each line's unit and goes through the review; on a phone no sideways scrolling; no console errors | 24 / 24 |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57 / 57, browser71 18 ok in pass B); exchange67 33 / 33 in A, stops in B; books71 40 / 40 in A, 39 / 40 in B; r72c 61 / 62 in B. The purchase suites from earlier rounds all pass: award 39 / 39, comparisons 60 / 60, goods receipt 13 / 13, round 65 23 / 23 (both passes). Seven end-to-end chains through purchase, receipt, production, dispatch and payment: 80, 80, 78 (A) and 80, 80, 78, 78, 78 (B); e2e68 80 / 80; e2e99 85 / 85; rounds 100–110 all pass (round 110 49 / 49 in B — in A it stopped at material issue: the work-order shortage rounding described above, caused by stock left by earlier suites, not by this round); rounds 105–106 38 / 38, 21 / 21, 29 / 29; round 111 51 / 51 and 24 / 24 inside the regression too. Permission probe unchanged from round 110 (the new endpoints are not reachable without the purchase permissions); no double-wrapped responses, no server errors; integrity check clean |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths). Nothing to delete.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. Two fields are added (written payment terms on the purchase order; a quotation's
+   payment days are no longer defaulted). Existing orders keep their days and print as before;
+   existing quotations keep what they have.
