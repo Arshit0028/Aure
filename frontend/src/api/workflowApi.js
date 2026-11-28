@@ -160,6 +160,11 @@ export const selectQuotation = (quotationId, body) =>
 export const awardRfqLines = (rfqId, body) =>
   post(`/workflow/rfqs/${rfqId}/award`, body, { notify: "Purchase orders raised" });
 
+/* Round 111: the order as it would be raised — for Review & Confirm; saves nothing. */
+export const previewPurchaseOrder = (requisitionId, body) =>
+  post(`/workflow/requisitions/${requisitionId}/purchase-order/preview`, body, { silent: true });
+export const previewAward = (rfqId, body) =>
+  post(`/workflow/rfqs/${rfqId}/award/preview`, body, { silent: true });
 export const createPurchaseOrder = (requisitionId, body) =>
   post(`/workflow/requisitions/${requisitionId}/purchase-order`, body, {
     notify: "Purchase order raised",

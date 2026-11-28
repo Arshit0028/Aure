@@ -96,7 +96,9 @@ export async function listRequisitions({
 
 export async function getRequisition(id) {
   const doc = await MaterialRequest.findById(id)
-    .populate("lines.item", "sku name type leadTimeDays preferredSupplier")
+    /* approvedSuppliers: which suppliers each line's item is approved for — the ticked-items actions
+       (add to a supplier, enquiry, order) say per item whether it can go to the chosen supplier. */
+    .populate("lines.item", "sku name type leadTimeDays preferredSupplier approvedSuppliers.supplier approvedSuppliers.source")
     .populate("lines.uom", "code")
     .populate(
       "workOrder",
@@ -670,9 +672,24 @@ export async function createRfq({
       "One or more of the selected suppliers no longer exists or is inactive.",
     );
 
-  const source = lineIds?.length
+  /*
+   * Round 111: the ticked lines (lineIds), each asked for what is still open on it — the quantity
+   * already ordered is not enquired again. A ticked line that is fully ordered or cancelled is named
+   * and refused rather than dropped. Without lineIds (older callers) every open line, at what is open.
+   */
+  const ticked = Array.isArray(lineIds) && lineIds.length > 0;
+  const openOf = (l) => round2(Number(l.quantity || 0) - Number(l.orderedQty || 0));
+  const chosen = ticked
     ? mr.lines.filter((l) => lineIds.map(String).includes(String(l._id)))
-    : mr.lines.filter((l) => l.status !== "CANCELLED");
+    : mr.lines.filter((l) => l.status !== "CANCELLED" && openOf(l) > 0);
+  if (ticked && chosen.length !== new Set(lineIds.map(String)).size) throw badRequest(`One of the ticked lines is not on ${mr.number}.`);
+  if (ticked) {
+    const shut = chosen.filter((l) => l.status === "CANCELLED" || !(openOf(l) > 0));
+    if (shut.length) {
+      throw conflict(`Nothing is left to enquire for ${shut.map((l) => l.description || "a line").join(", ")} — ${shut.length === 1 ? "it is" : "they are"} fully ordered or cancelled on ${mr.number}. Untick ${shut.length === 1 ? "it" : "them"}.`, { code: "NOTHING_OPEN" });
+    }
+  }
+  const source = chosen;
   if (!source.length) throw badRequest("No requisition lines selected.");
 
   /* Only suppliers approved for at least one of these items may be asked. */
@@ -687,6 +704,17 @@ export async function createRfq({
       { code: "SUPPLIER_NOT_MAPPED" },
     );
   }
+  /* Ticked items: each must be approved for at least one supplier asked — nobody could quote it otherwise. */
+  if (ticked) {
+    const uncovered = source.filter((l) => !found.some((f) => map.get(String(asId(l.item)))?.suppliers.has(String(f._id))));
+    if (uncovered.length) {
+      throw badRequest(
+        `None of the suppliers asked is approved for ${uncovered.map((l) => map.get(String(asId(l.item)))?.sku || l.description || "an item").join(", ")}. ` +
+        "Add a supplier approved for it, untick it, or approve a supplier for it first (Add Selected Items to Supplier).",
+        { code: "ITEM_NOT_COVERED", items: uncovered.map((l) => String(l._id)) },
+      );
+    }
+  }
 
   const rfq = await Rfq.create({
     number: await nextNumber("Rfq"),
@@ -699,7 +727,8 @@ export async function createRfq({
     lines: source.map((l) => ({
       item: asId(l.item),
       description: l.description,
-      quantity: l.quantity,
+      /* What is still open on the line, in the line's own unit — never the full quantity again. */
+      quantity: openOf(l),
       uom: asId(l.uom),
       requiredBy: l.requiredBy || mr.requiredBy,
       materialRequestLine: l._id,
@@ -720,7 +749,7 @@ export async function createRfq({
     entityId: rfq._id,
     entityNumber: rfq.number,
     actor,
-    message: `Raised from ${mr.number} to ${suppliers.length} supplier(s)`,
+    message: `Raised from ${mr.number} to ${suppliers.length} supplier(s) for ${source.length} item(s)${ticked ? " (ticked)" : ""}: ${source.map((l) => `${map.get(String(asId(l.item)))?.sku || l.description} × ${openOf(l)}`).join(", ")}`,
   });
 
   notifyAsync("Rfq.raised", rfq.toObject(), { actor, moduleLabel: "Purchase" });
@@ -1335,7 +1364,8 @@ export async function selectQuotation({ quotationId, reason, actor }) {
  * split, per-line requisition allocations, and the conditional claim on the
  * requisition's open quantity.
  */
-export async function createPurchaseOrder({ requisitionId, supplierQuotationId, supplierId, lines, expectedDate, remarks, warehouse, actor, requestKey, session = null }) {
+export async function createPurchaseOrder({ requisitionId, supplierQuotationId, supplierId, lines, expectedDate, remarks, warehouse, actor, requestKey, session = null,
+  paymentTerms, paymentTermDays, deliveryTerms, freight, dryRun = false }) {
   const mr = await MaterialRequest.findById(requisitionId).session(session).lean();
   if (!mr) throw notFound("Purchase requisition not found");
   assertApproved(mr);
@@ -1355,6 +1385,12 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
     .filter((x) => x.remaining > 0);
   if (!outstanding.length) throw conflict(`Everything on ${mr.number} has already been ordered.`);
 
+  /* From an awarded quotation with no lines named: the requisition lines that quotation priced — not
+     every open line, some of which were never on its enquiry (round 111). */
+  const quoted = quote && !lines?.length
+    ? outstanding.filter((x) => (quote.lines || []).some((ql) => (ql.materialRequestLine && String(asId(ql.materialRequestLine)) === String(x.line._id)) || (!ql.materialRequestLine && String(asId(ql.item)) === String(asId(x.line.item)))))
+    : null;
+  if (quoted && !quoted.length) throw conflict(`Nothing quoted on ${quote.number} is still open on ${mr.number}.`);
   const selected = lines?.length
     ? lines.map((input) => {
         const match = outstanding.find((x) => String(x.line._id) === String(input.requisitionLine) || String(asId(x.line.item)) === String(input.item));
@@ -1364,7 +1400,7 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
         if (qty > match.remaining) throw conflict(`${qty} exceeds the ${match.remaining} still outstanding on that requisition line.`);
         return { source: match.line, quantity: qty, rate: input.rate, discountPct: input.discountPct, taxOverride: input.taxOverride };
       })
-    : outstanding.map((x) => ({ source: x.line, quantity: x.remaining }));
+    : (quoted || outstanding).map((x) => ({ source: x.line, quantity: x.remaining }));
 
   /* Quote line by the requisition line it was quoted against, else by item. */
   const quoteLineFor = (itemId, mrLineId) => {
@@ -1390,7 +1426,8 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
   }
   const poLines = [...byItem.values()];
   const rateless = poLines.filter((l) => !(l.rate > 0));
-  if (rateless.length) {
+  /* A preview shows the rateless lines for the buyer to price; only creating refuses them. */
+  if (rateless.length && !dryRun) {
     const named = rateless.slice(0, 5).map((l) => l.description || String(l.item)).join(", ");
     throw badRequest(
       `${rateless.length} line(s) have no rate: ${named}` + (rateless.length > 5 ? ` and ${rateless.length - 5} more` : "") +
@@ -1399,16 +1436,21 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
   }
 
   const { createPurchaseOrder: create } = await import("./purchaseOrders.js");
-  const supplierDoc = await Supplier.findById(supplier).select("paymentTermDays").lean();
+  const supplierDoc = await Supplier.findById(supplier).select("paymentTermDays paymentTerms").lean();
+  /* Terms (round 111): what the buyer confirmed on the review; else what the supplier quoted; else the
+     supplier's own — in words and in days. 0 days (an advance) is kept as 0. */
+  const has = (v) => v !== undefined && v !== null && String(v).trim() !== "";
+  const days = has(paymentTermDays) ? paymentTermDays : has(quote?.paymentTermDays) ? quote.paymentTermDays : supplierDoc?.paymentTermDays;
   return create({
     /* Where the goods land: the store the buyer names, else the requisition's own. It decides which
        plant takes delivery, and so the GST split (round 70) — a requisition raised against a work
        order with no store of its own left the order with nothing to go on. */
     supplier, lines: poLines, expectedDate: expectedDate || mr.requiredBy, warehouse: warehouse || mr.warehouse,
-    paymentTermDays: quote?.paymentTermDays || supplierDoc?.paymentTermDays || 30, freight: Number(quote?.freight || 0),
+    paymentTermDays: has(days) ? days : undefined, paymentTerms: paymentTerms !== undefined ? paymentTerms : supplierDoc?.paymentTerms,
+    deliveryTerms, freight: has(freight) ? Number(freight) : Number(quote?.freight || 0),
     supplierQuotation: quote?._id, rfq: quote?.rfq || (mr.rfqs?.length === 1 ? mr.rfqs[0] : undefined),
     remarks: remarks || `Against ${mr.number}${mr.workOrderNumber ? ` for ${mr.workOrderNumber}` : ""}${quote ? ` from quotation ${quote.number}` : ""}`,
-    requestKey, actor, session,
+    requestKey: dryRun ? undefined : requestKey, actor, session, dryRun,
   });
 }
 
@@ -1455,9 +1497,15 @@ export function groupAwardChoices({ rfq, quotes, choices }) {
  * order it went on; the quotation is marked selected; the enquiry completes
  * once every line is awarded. The reason is kept: the sheet is an audit record.
  */
-export async function awardRfqLines({ rfqId, lines: choices, reason, actor }) {
+/*
+ * Round 111 — `dryRun` returns, per winning supplier, the purchase order as it would be raised (the
+ * Review & Confirm screen); `orders` carries what the buyer confirmed there, per quotation: payment
+ * terms (words and days — the supplier's, fetched), delivery terms, freight, expected date, and per
+ * line the quantity (never above what is open on the requisition line), rate and discount.
+ */
+export async function awardRfqLines({ rfqId, lines: choices, reason, actor, orders: confirmed = null, dryRun = false }) {
   const why = String(reason || "").trim();
-  if (why.length < 5) throw badRequest("Record why these suppliers were chosen (at least 5 characters) — the comparison sheet is an audit document.");
+  if (why.length < 5 && !dryRun) throw badRequest("Record why these suppliers were chosen (at least 5 characters) — the comparison sheet is an audit document.");
   return withLock(`rfq:award:${String(rfqId)}`, async () => {
     const rfq = await Rfq.findById(rfqId).lean();
     if (!rfq) throw notFound("RFQ not found");
@@ -1478,19 +1526,48 @@ export async function awardRfqLines({ rfqId, lines: choices, reason, actor }) {
         if (!(open > 0)) throw conflict(`${l.line.description || "A line"}: ${mr.number} has nothing left to order on that line.`);
         l.requisitionLine = ml._id;
         l.quantity = Math.min(l.quantity, open);
+        l.open = open;
       }
+    }
+
+    /* What the buyer confirmed on the review, per quotation and per line. */
+    const confirmedFor = (qid) => (Array.isArray(confirmed) ? confirmed : []).find((o) => String(o.quotationId) === String(qid)) || null;
+    const has = (v) => v !== undefined && v !== null && String(v).trim() !== "";
+    const rateChanges = [];
+    const orderArgs = (g) => {
+      const o = confirmedFor(g.quotation._id);
+      const lines = g.lines.map((l) => {
+        const ov = (o?.lines || []).find((x) => String(x.lineId) === String(l.line._id)) || null;
+        if (ov && has(ov.quantity)) {
+          const q = round2(Number(ov.quantity));
+          if (!(q > 0)) throw badRequest(`${l.line.description || "A line"}: the quantity must be above zero.`);
+          if (q > l.open + 1e-9) throw conflict(`${l.line.description || "A line"}: ${q} is more than the ${l.open} still open on ${mr.number}.`, { code: "OVER_ORDER" });
+          l.quantity = q;
+        }
+        if (ov && has(ov.rate) && round2(Number(ov.rate)) !== round2(Number(l.quoteLine.rate || 0))) rateChanges.push(`${l.line.description || "a line"} ${l.quoteLine.rate} → ${round2(Number(ov.rate))}`);
+        return { requisitionLine: l.requisitionLine, item: asId(l.line.item), quantity: l.quantity, ...(ov && has(ov.rate) ? { rate: Number(ov.rate) } : {}), ...(ov && has(ov.discountPct) ? { discountPct: Number(ov.discountPct) } : {}) };
+      });
+      return {
+        requisitionId: rfq.materialRequest, supplierQuotationId: g.quotation._id, lines,
+        ...(o ? { paymentTerms: o.paymentTerms, paymentTermDays: o.paymentTermDays, deliveryTerms: o.deliveryTerms, freight: o.freight, expectedDate: o.expectedDate || undefined } : {}),
+        remarks: `Against ${mr.number} from quotation ${g.quotation.number} — ${rfq.number} awarded by line${why ? `: ${why}` : ""}`,
+      };
+    };
+
+    if (dryRun) {
+      const previews = [];
+      for (const g of groups) {
+        const po = await createPurchaseOrder({ ...orderArgs(g), actor, dryRun: true });
+        previews.push({ quotationId: g.quotation._id, quotationNumber: g.quotation.number, lines: g.lines.map((l) => ({ lineId: l.line._id, requisitionLine: l.requisitionLine, open: l.open, quotedRate: l.quoteLine.rate, quotedDiscountPct: l.quoteLine.discountPct || 0 })), po });
+      }
+      return { previews };
     }
 
     const out = await withTransaction(async (session) => {
       const orders = [];
       for (const g of groups) {
         const key = `rfq-award:${rfq._id}:${g.quotation._id}:${g.lines.map((l) => String(l.line._id)).sort().join(",")}`.slice(0, 80);
-        const po = await createPurchaseOrder({
-          requisitionId: rfq.materialRequest, supplierQuotationId: g.quotation._id,
-          lines: g.lines.map((l) => ({ requisitionLine: l.requisitionLine, item: asId(l.line.item), quantity: l.quantity })),
-          remarks: `Against ${mr.number} from quotation ${g.quotation.number} — ${rfq.number} awarded by line: ${why}`,
-          requestKey: key, actor, session,
-        });
+        const po = await createPurchaseOrder({ ...orderArgs(g), requestKey: key, actor, session });
         orders.push({ po, group: g });
       }
       const now = new Date();
@@ -1511,7 +1588,7 @@ export async function awardRfqLines({ rfqId, lines: choices, reason, actor }) {
       }, { session });
       await recordAudit({
         action: "APPROVE", module: "purchase", entityType: "Rfq", entityId: rfq._id, entityNumber: rfq.number, actor,
-        message: `Awarded by line: ${orders.map(({ po, group }) => `${group.lines.length} line(s) → ${po.number} (${group.quotation.number})`).join("; ")}${complete ? " — every line awarded" : ""}. ${why}`,
+        message: `Awarded by line: ${orders.map(({ po, group }) => `${group.lines.length} line(s) → ${po.number} (${group.quotation.number})`).join("; ")}${complete ? " — every line awarded" : ""}. ${why}${rateChanges.length ? ` Rates corrected on the review: ${rateChanges.join("; ")}.` : ""}`,
       }, session);
       return { orders: orders.map((o) => o.po), complete };
     });

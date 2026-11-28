@@ -710,7 +710,9 @@ router.get(
   asyncHandler(async (req, res) => {
     const mr = await pw.getRequisition(req.params.id);
     const { eligibleSuppliers } = await import("../../services/supplierItems.js");
-    const lines = (mr.lines || []).filter((l) => l.status !== "CANCELLED");
+    /* ?lines=a,b — only the ticked lines (round 111): each supplier says which of them it is approved for. */
+    const only = String(req.query.lines || "").split(",").filter(Boolean);
+    const lines = (mr.lines || []).filter((l) => l.status !== "CANCELLED" && (!only.length || only.includes(String(l._id))));
     const rows = await eligibleSuppliers(lines.map((l) => l.item?._id || l.item));
     const preferred = new Set(lines.map((l) => String(l.item?.preferredSupplier || "")).filter(Boolean));
     ok(res, rows.map((s) => ({ ...s, isPreferred: preferred.has(String(s._id)) })), { items: lines.length });
@@ -861,9 +863,20 @@ router.post(
         rfqId: req.params.id,
         lines: req.body?.lines,
         reason: req.body?.reason,
+        /* Round 111: what the buyer confirmed on the Review & Confirm screen, per quotation. */
+        orders: req.body?.orders,
         actor: req.user,
       }),
     );
+  }),
+);
+
+/* Round 111: the purchase orders an award would raise — for the Review & Confirm screen. Saves nothing. */
+router.post(
+  "/rfqs/:id/award/preview",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    ok(res, await pw.awardRfqLines({ rfqId: req.params.id, lines: req.body?.lines, reason: req.body?.reason, orders: req.body?.orders, actor: req.user, dryRun: true }));
   }),
 );
 
@@ -898,9 +911,29 @@ router.post(
       remarks: req.body?.remarks,
       /* The store the goods are delivered into, when the requisition does not name one. */
       warehouse: req.body?.warehouse,
+      /* Round 111: as confirmed on the Review & Confirm screen. */
+      paymentTerms: req.body?.paymentTerms,
+      paymentTermDays: req.body?.paymentTermDays,
+      deliveryTerms: req.body?.deliveryTerms,
+      freight: req.body?.freight,
+      requestKey: req.body?.requestKey,
       actor: req.user,
     });
     created(res, po);
+  }),
+);
+
+/* Round 111: the purchase order as it would be raised — for the Review & Confirm screen. Saves nothing. */
+router.post(
+  "/requisitions/:id/purchase-order/preview",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    ok(res, await pw.createPurchaseOrder({
+      requisitionId: req.params.id, supplierQuotationId: req.body?.supplierQuotation, supplierId: req.body?.supplier,
+      lines: req.body?.lines, expectedDate: req.body?.expectedDate, remarks: req.body?.remarks, warehouse: req.body?.warehouse,
+      paymentTerms: req.body?.paymentTerms, paymentTermDays: req.body?.paymentTermDays, deliveryTerms: req.body?.deliveryTerms, freight: req.body?.freight,
+      actor: req.user, dryRun: true,
+    }));
   }),
 );
 

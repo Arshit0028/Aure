@@ -10,6 +10,7 @@ import ItemCell from "../../components/ItemCell.jsx";
 import RateVsLast, { trendClass, rateTrend } from "../../components/purchase/RateVsLast.jsx";
 import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, fmtMoney, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { P2P, errText, idOf, r3 } from "./p2p.js";
+import PoReviewDialog from "../../components/purchase/PoReviewDialog.jsx";
 import "../../styles/dispatch.css";
 import "../../styles/procurement.css";
 
@@ -30,8 +31,14 @@ import "../../styles/procurement.css";
  *
  * The server re-checks everything (open quantity per PR line, rates, tax,
  * permissions) when the PO is saved; a second click cannot raise it twice.
+ *
+ * Round 111: "Raise purchase order" first opens Review & Confirm — the order as the server would
+ * create it, with the supplier's payment terms fetched, editable — and each requisition line shows
+ * its own unit (lines of one item in different units are never added up).
  */
 const newKey = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `po-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+/* The units an item's open requisition lines are in (round 111) — one unit per PO line. */
+const unitsOf = (g) => [...new Set((g?.lines || []).map((l) => l.uomCode).filter(Boolean))];
 
 export default function PoNew() {
   const [params] = useSearchParams();
@@ -57,6 +64,8 @@ export default function PoNew() {
   const [saveErr, setSaveErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const requestKey = useRef(newKey());
+  const [review, setReview] = useState(null);
+  const [reviewErr, setReviewErr] = useState(null);
 
   useEffect(() => {
     get("/masters/suppliers", { limit: 500 }, { silent: true }).then((r) => setSuppliers((r.data || []).filter((s) => s.isActive !== false))).catch(() => {});
@@ -170,20 +179,41 @@ export default function PoNew() {
   const setAlloc = (itemId, lineId, v) => setPicked((p) => ({ ...p, [itemId]: { ...p[itemId], alloc: { ...p[itemId].alloc, [lineId]: v } } }));
   const setGroupField = (itemId, k, v) => setPicked((p) => ({ ...p, [itemId]: { ...p[itemId], [k]: v } }));
 
-  const save = async () => {
+  const body = () => ({
+    supplier: head.supplier, warehouse: head.warehouse || undefined, expectedDate: head.expectedDate || undefined,
+    paymentTermDays: head.paymentTermDays !== "" ? Number(head.paymentTermDays) : undefined, freight: Number(head.freight) || 0,
+    remarks: head.remarks || undefined, manualReason: hasManual ? head.manualReason.trim() : undefined,
+    lines: lines.map(({ _label, _qty, _manual, ...l }) => l), // eslint-disable-line no-unused-vars
+  });
+
+  /* Round 111: the order as the server would create it, reviewed and corrected first. */
+  const startReview = async () => {
     setBusy(true); setSaveErr(null);
     try {
+      const { data } = await P2P.previewPo(body());
+      setReviewErr(null);
+      setReview({ drafts: [{ key: "po", po: data, subtitle: data.manual ? "manual lines" : undefined }] });
+    } catch (e) { setSaveErr(errText(e)); } finally { setBusy(false); }
+  };
+
+  const save = async ([edited]) => {
+    setBusy(true); setReviewErr(null);
+    try {
+      const base = body();
       const { data } = await P2P.createPo({
-        supplier: head.supplier, warehouse: head.warehouse || undefined, expectedDate: head.expectedDate || undefined,
-        paymentTermDays: head.paymentTermDays ? Number(head.paymentTermDays) : undefined, freight: Number(head.freight) || 0,
-        remarks: head.remarks || undefined, manualReason: hasManual ? head.manualReason.trim() : undefined,
+        ...base, ...edited.header,
         requestKey: requestKey.current,
-        lines: lines.map(({ _label, _qty, _manual, ...l }) => l), // eslint-disable-line no-unused-vars
+        lines: base.lines.map((l, k) => {
+          const e = edited.lines[k];
+          const allocations = (l.allocations || []).map((a) => ({ ...a, quantity: l.allocations.length === 1 ? e.quantity : a.quantity }));
+          return { ...l, rate: e.rate, discountPct: e.discountPct, ...(allocations.length ? { allocations } : { quantity: e.quantity }) };
+        }),
       });
+      setReview(null);
       toast.success(`${data.number} raised as a draft — submit it for approval from the order.`);
       navigate(`/purchase/orders/${data._id}`);
     } catch (e) {
-      setSaveErr(errText(e));
+      setReviewErr(errText(e));
       /* The PR lines may have been ordered by someone else meanwhile: refresh what is open. */
       if (e?.status === 409) P2P.requisitionLines().then((r) => setGroups(r.data || [])).catch(() => {});
       requestKey.current = newKey();
@@ -260,7 +290,7 @@ export default function PoNew() {
                                 <input type="checkbox" checked={Number(v) > 0} onChange={(e) => setAlloc(id, lid, e.target.checked ? String(l.open) : "")} aria-label={`Include ${l.materialRequestNumber}`} />
                                 <span className="mono-xs">{l.materialRequestNumber}</span>
                               </label>
-                              <span className="muted">{l.workOrderNumber ? `${l.workOrderNumber} · ` : ""}{l.requiredBy ? `needed ${fmtDate(l.requiredBy)} · ` : ""}open {fmtNum(l.open)} of {fmtNum(l.quantity)}</span>
+                              <span className="muted">{l.workOrderNumber ? `${l.workOrderNumber} · ` : ""}{l.requiredBy ? `needed ${fmtDate(l.requiredBy)} · ` : ""}open {fmtNum(l.open)} of {fmtNum(l.quantity)} {l.uomCode || ""}</span>
                               <input className={`input pc-num pc-alloc__qty${bad ? " is-invalid" : ""}`} type="number" min="0" step="any" max={l.open} inputMode="decimal" value={v}
                                 aria-label={`Quantity from ${l.materialRequestNumber}`} aria-invalid={bad || undefined}
                                 onChange={(e) => setAlloc(id, lid, e.target.value)} />
@@ -270,7 +300,7 @@ export default function PoNew() {
                         <div className="dsk-form-grid" style={{ marginLeft: 28 }}>
                           <Field label="Rate (₹ per unit) *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={p.rate} onChange={(e) => setGroupField(id, "rate", e.target.value)} /></Field>
                           <Field label="Discount %"><TextInput type="number" min="0" max="100" step="any" inputMode="decimal" value={p.discountPct} onChange={(e) => setGroupField(id, "discountPct", e.target.value)} /></Field>
-                          <Field label="PO quantity"><div style={{ paddingTop: 8 }}><b>{fmtNum(lines.find((x) => x.item === id)?._qty || 0)}</b> {g.item.uom || ""}</div></Field>
+                          <Field label="PO quantity"><div style={{ paddingTop: 8 }}><b>{fmtNum(lines.find((x) => x.item === id)?._qty || 0)}</b> {unitsOf(g).length === 1 ? unitsOf(g)[0] : g.item.uom || ""}</div></Field>
                         </div>
                         {known(id) && Number(p.rate) > 0 && <div style={{ margin: "0 0 8px 28px" }}><RateVsLast rate={p.rate} last={lastBy[id]} /></div>}
                       </motion.div>
@@ -346,8 +376,8 @@ export default function PoNew() {
               )}
               {problems.length > 0 && lines.length > 0 && <ul className="pc-issues">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
               {saveErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {saveErr}</div>}
-              <button className="btn btn-signal" style={{ width: "100%", marginTop: 12, minHeight: 44 }} disabled={busy || problems.length > 0 || Boolean(previewErr)} onClick={save}>
-                {busy ? "Raising…" : "Raise purchase order (draft)"}
+              <button className="btn btn-signal" style={{ width: "100%", marginTop: 12, minHeight: 44 }} disabled={busy || problems.length > 0 || Boolean(previewErr)} onClick={startReview}>
+                {busy ? "Preparing…" : "Review and raise purchase order"}
               </button>
               <p className="hint">The order is saved as a draft; submit it for approval from the order page. Tax is fixed on the order when it is approved.</p>
             </div>
@@ -355,6 +385,8 @@ export default function PoNew() {
         </div>
       </div>
 
+      <PoReviewDialog open={Boolean(review)} drafts={review?.drafts || []} busy={busy} error={reviewErr}
+        onClose={() => { if (!busy) { setReview(null); setReviewErr(null); } }} onConfirm={save} />
       <OverrideModal line={overrideFor} current={overrideFor ? overrides[overrideFor.item] : null} itemRate={overrideFor ? pvLine(overrideFor.item)?.itemTaxRate : null}
         onClose={() => setOverrideFor(null)}
         onSave={(v) => { setOverrides((o) => { const { [overrideFor.item]: _x, ...rest } = o; return v ? { ...rest, [overrideFor.item]: v } : rest; }); setOverrideFor(null); }} />

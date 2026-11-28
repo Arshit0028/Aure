@@ -143,6 +143,61 @@ export async function mapSupplier({ item, supplier, supplierItemCode, leadTimeDa
   return supplierItemsOf(supplier);
 }
 
+/**
+ * Approves a supplier for several items at once — the requisition's "Add Selected Items to Supplier"
+ * (round 111). The same approval step as one item on the supplier's page (supplierMap permission,
+ * audited per item), with two guarantees:
+ *
+ *   an item already approved for the supplier keeps its mapping exactly as it is — source, rates,
+ *   preferred flag, comparison, who approved it and when; nothing is re-approved or re-audited;
+ *   no item gets the supplier twice — each item is added with one conditional update that only
+ *   applies while the supplier is not on it, so two clicks at once add it once.
+ *
+ * Returns what was added and what was already approved (with its source and date).
+ */
+export async function assignItemsToSupplier({ supplier, items = [], requisition = null, actor }) {
+  if (!mongoose.isValidObjectId(S(supplier))) throw badRequest('Choose the supplier.');
+  const ids = [...new Set((Array.isArray(items) ? items : []).map(S))];
+  if (!ids.length) throw badRequest('Tick at least one item.');
+  if (ids.some((x) => !mongoose.isValidObjectId(x))) throw badRequest('One of the ticked items is not an Item Master item.');
+  if (ids.length > 300) throw badRequest('Add at most 300 items at a time.');
+  const sup = await M('Supplier').findById(supplier).select('code name isActive').lean();
+  if (!sup) throw notFound('Supplier not found.');
+  if (sup.isActive === false) throw badRequest(`${sup.name} is inactive — it cannot be approved for items.`);
+  const sid = new mongoose.Types.ObjectId(S(supplier));
+  const found = await M('Item').find({ _id: { $in: ids.map((x) => new mongoose.Types.ObjectId(x)) } })
+    .select('sku name approvedSuppliers preferredSupplier').lean();
+  if (found.length !== ids.length) throw notFound('One of the ticked items is no longer on the Item Master.');
+  const mr = requisition && mongoose.isValidObjectId(S(requisition)) ? await M('MaterialRequest').findById(requisition).select('number').lean() : null;
+  const added = [];
+  const already = [];
+  for (const it of found) {
+    const existing = (it.approvedSuppliers || []).find((a) => S(a.supplier) === S(sid));
+    const viaPreferred = !existing && S(it.preferredSupplier) === S(sid);
+    if (existing || viaPreferred) {
+      already.push({ item: it._id, sku: it.sku, name: it.name, source: existing?.source || 'PREFERRED', since: existing?.addedAt || null, comparisonNumber: existing?.comparisonNumber || null });
+      continue;
+    }
+    const res = await M('Item').updateOne(
+      { _id: it._id, 'approvedSuppliers.supplier': { $ne: sid }, preferredSupplier: { $ne: sid } },
+      { $push: { approvedSuppliers: { supplier: sid, isPreferred: false, source: 'MANUAL', addedBy: actor?._id, addedAt: new Date() } } },
+    );
+    if (res.modifiedCount !== 1) {
+      /* Approved a moment ago by someone else: kept as it is. */
+      already.push({ item: it._id, sku: it.sku, name: it.name, source: 'MANUAL', since: new Date() });
+      continue;
+    }
+    added.push({ item: it._id, sku: it.sku, name: it.name });
+    await recordAudit({ action: 'UPDATE', module: 'purchase', entityType: 'Item', entityId: it._id, entityNumber: it.sku, actor,
+      message: `Approved ${sup.name} as a supplier${mr ? ` — from requisition ${mr.number}` : ''}` });
+  }
+  if (mr) {
+    await recordAudit({ action: 'UPDATE', module: 'purchase', entityType: 'MaterialRequest', entityId: mr._id, entityNumber: mr.number, actor,
+      message: `Items added to supplier ${sup.name}: ${added.length ? `approved ${added.map((a) => a.sku).join(', ')}` : 'none new'}${already.length ? `; already approved, kept as they were: ${already.map((a) => a.sku).join(', ')}` : ''}` });
+  }
+  return { supplier: { _id: sup._id, code: sup.code, name: sup.name }, added, alreadyApproved: already };
+}
+
 export async function unmapSupplier({ item, supplier, reason, actor }) {
   const it = await M('Item').findById(item).select('sku preferredSupplier').lean();
   if (!it) throw notFound('Item not found.');
@@ -178,4 +233,4 @@ export async function recordPurchase({ item, supplier, rate, date = new Date() }
   }
 }
 
-export default { mappingFor, eligibleSuppliers, assertMapped, orderableItems, mapSupplier, unmapSupplier, supplierItemsOf, recordPurchase };
+export default { mappingFor, eligibleSuppliers, assertMapped, orderableItems, mapSupplier, assignItemsToSupplier, unmapSupplier, supplierItemsOf, recordPurchase };

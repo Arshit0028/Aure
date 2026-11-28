@@ -242,9 +242,9 @@ export default function PurchaseOrderDetail() {
                         {/* The store's or buyer's note on the line — in the ERP only (round 69). */}
                         {l.remarks && <div className="po-line-note">{l.remarks}</div>}
                       </td>
-                      <td className="right cell-num">{fmtNum(l.quantity)}</td>
+                      <td className="right cell-num">{fmtNum(l.quantity)} {l.uom?.code || ""}</td>
                       <td className="right cell-num">
-                        {fmtNum(l.receivedQty || 0)}
+                        {fmtNum(l.receivedQty || 0)} {l.uom?.code || ""}
                       </td>
                       <td className="right">
                         <div className="pt-cell">
@@ -327,7 +327,8 @@ export default function PurchaseOrderDetail() {
               <dt>Expected</dt>
               <dd>{fmtDate(po.expectedDate)}</dd>
               <dt>Payment terms</dt>
-              <dd>{po.paymentTermDays} days</dd>
+              <dd>{po.paymentTerms ? `${po.paymentTerms} · ` : ""}{po.paymentTermDays} days</dd>
+              {po.deliveryTerms && (<><dt>Delivery terms</dt><dd>{po.deliveryTerms}</dd></>)}
               <dt>Receipt</dt>
               <dd>
                 <StatusPill value={po.receiptStatus} />
