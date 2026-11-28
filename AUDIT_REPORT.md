@@ -9316,3 +9316,77 @@ All on a scratch copy (seeded fresh, never your data).
 3. Nothing to migrate. Two fields are added (written payment terms on the purchase order; a quotation's
    payment days are no longer defaulted). Existing orders keep their days and print as before;
    existing quotations keep what they have.
+
+## §112 — An item's unit changed on the Item Master follows it everywhere it is used
+
+You asked: if the unit (UOM) is changed on the Item Master, does it update wherever the item is used —
+PO, PR and everywhere else?
+
+### What it did before
+
+It did not. Every document copies the unit onto its line when the line is made, and nothing carried a
+later change across. The Item Master let the unit be changed freely, so the item then said KG while
+its requisitions, enquiries, quotations, orders, gate entries, stock movements, BOMs, work orders,
+issues, gate passes and sales documents went on saying NOS, and screens that read the unit from the
+item showed one unit next to documents showing another. (The Excel item import already refused to
+change an existing item's unit; that is unchanged.)
+
+### What it does now
+
+Changing the unit on an item — on the **Item Master** (Store › Item master) or the **Product Master**
+— and pressing Save opens **Change the unit of …**:
+
+- It shows the change (*NOS → KG*) and **where the item is used**: each kind of document, how many
+  documents and lines, and their numbers (*Purchase requisitions 1 · MR/2026/00004*, *Purchase orders
+  1 · PO/2026/00004* …), and the stock on hand.
+- **Change to KG everywhere** changes the item and every line of that item that is in the old unit,
+  on every kind of document, **in one transaction** (all or nothing). Then the rest of the form is saved.
+- **Quantities stay exactly as they are** — it corrects the unit, it does not convert (12 NOS becomes
+  12 KG). That is what an item created in the wrong unit needs. Converting stock from one unit to
+  another (1 BOX = 10 NOS) is a different operation and is not done here.
+- **Left alone:** lines of the item kept in another unit on purpose (one of the item's alternate
+  units), and every other item on the same documents. Both are counted and named in the dialog.
+- **Warned:** quantities with more decimals than the new unit allows (2.5 → NOS) are named; they are
+  kept as they are.
+- **Refused:** making one of the item's own alternate units its unit (it would be converted to itself)
+  — remove that conversion first.
+- **Recorded:** one line in the item's audit trail — who, when, *Unit changed NOS → KG everywhere the
+  item is used (quantities unchanged): Purchase orders 1, Purchase requisitions 1 …* and the reason
+  typed in the dialog. Documents keep their own last-edited time (a relabel is not an edit of them).
+- **Cancel** changes nothing.
+- An item on no document yet still changes its unit with a plain Save, as before. The Item Master's
+  Save cannot change the unit of an item in use behind its documents' back any more (refused with
+  *UNIT_IN_USE* — the dialog is the way); the server enforces this, not only the screen.
+- Permission: the same as editing the item (`inventory.update`).
+
+**Covered document types** (27 places, read from the data models themselves, so a document type
+added later is covered without a list to maintain): purchase requisitions, enquiries, supplier
+quotations, comparison sheets, purchase orders, gate entries, stock movements (receipts, issues,
+transfers), vendor bills, BOMs (as a component and the BOM's own product), work orders, material
+issues, MRO issues, gate passes, store requisitions, costing requests, order inquiries, sales
+quotations, proforma invoices, sales orders, sales jobs, material requirements, hand-offs, shipments,
+delivery challans, sales invoices, credit notes. Units kept as text (shipment, challan, comparison
+sheet …) are matched by code, in any letter case. Measurement units on quality checks (mm, kV) are not
+item units and are not touched.
+
+**Note:** documents already handed outside the ERP — a printed PDF, an e-way bill filed on the portal
+— are not changed by this; the ERP's copy is.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 483 pass, 0 fail (3 new: every document type with a unit is found; the item itself and quality measurement units are not; text vs reference units) |
+| Frontend production build | ok |
+| **Round 112, API** — an item created in NOS by mistake, taken through requisition → enquiry → supplier quotation → purchase order → stock receipt, plus a BOM, a shipment (unit as text, *"nos "*), a sales invoice, and a requisition line kept in SET on purpose. Preview: NOS → KG, each document type with its numbers, stock on hand 7, the SET line counted apart and named, nothing changed by the preview. The item form alone: refused for the item in use (*UNIT_IN_USE*), still saves other fields, an unused item changes as before; Sales refused (403). An alternate unit as the new unit: blocked and refused. The change: item KG; requisition 12 KG (quantity unchanged); the SET line still SET; the other item on the same documents still NOS; enquiry, supplier quotation, purchase order (12 KG at 50, total unchanged, last-edited time unchanged), stock movement 7 KG, BOM component KG (other component and the BOM's product untouched), shipment text *KG*, sales invoice KG. Screens: requisition and purchase order pages show KG; the PO PDF renders. Audit: one line with the counts and the reason. Again with the same unit: nothing happens, no second audit line. KG → NOS preview names the 2.5 that does not fit. Product Master: form alone refused once quoted; changed to SET, the sales quotation line follows (2 SET) | 35 / 35 |
+| **Round 112, browser** — Item Master drawer: unit changed to KG, Save → the dialog (NOS → KG, not converted) lists the requisition and order by number, sits above the drawer; reason typed; *Change to KG everywhere* → toast, item / requisition line / order line KG, the other item still NOS. Cancel on another item: nothing changed. Requisition page *6 KG*, order page *6 KG*. Product Master form: to SET → the dialog lists the quotation → confirmed, product and quotation line SET. On a 390 px phone the dialog fits. No console errors | 13 / 13 |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57 / 57, browser71 18 ok in pass B); exchange67 33 / 33 in A, stops in B; books71 40 / 40 in A, 39 / 40 in B; r72c 61 / 62 in B; round 110 stops at material issue in pass A (the work-order shortage rounding reported in §111 — *10.746 available, 10.75 requested* — caused by stock left by earlier suites) and passes 49 / 49 in B. Items are used in every suite, so the new guard on the item save ran throughout: nothing else changed. Purchase suites (award 39 / 39, comparisons 60 / 60, goods receipt 13 / 13, round 111 51 / 51 and 24 / 24), seven end-to-end chains (80, 80, 78 and 80, 80, 78, 78, 78), e2e68 80 / 80, e2e99 85 / 85, rounds 100–109 all pass; round 112 35 / 35 and 13 / 13 inside the regression too. Permission probe unchanged; no double-wrapped responses, no server errors; integrity check clean |
+
+### Deploy
+
+1. Copy the ZIP's files at their full paths (only the files changed in this round, plus
+   `AUDIT_REPORT.md`), commit and push. Nothing to delete.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. Existing documents are not touched until a unit is changed on an item.
