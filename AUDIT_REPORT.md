@@ -9605,3 +9605,220 @@ folders), `r113-5-phone.png`.
 The work-order shortage rounding from §111: the store check rounds free stock to two decimals, so a
 shortage requisition can come out a few thousandths short (*10.746 available, 10.75 requested*). It
 needs your decision because it changes how much is requested. It is not part of this round.
+
+
+## §114 — HT / LT panel orders: the BOM written once, carried to every work order
+
+You asked:
+
+1. The BOM of an HT / LT panel is made in the quotation, and it is an approved BOM. It should come
+   through the sales order to the work order, with no re-creating it.
+2. A way to track BOMs: open a product (any HT / LT product) and see each customer, their BOM and
+   their work orders.
+3. You have two orders now (the two JST Nagpur BOQ workbooks). Post all their BOMs, create the
+   sales order and the work orders.
+4. The clearest possible screens for Production and the SO control tower.
+
+### What was wrong
+
+- **The quotation's panel BOM stopped at the quotation.** A panel line on a quotation carries its
+  cost sheet: feeders, components, make, catalogue no., quantity. When the quotation becomes a
+  sales order, that sheet is deliberately left on the quotation, because it holds the prices and
+  margins. The order line only points back to it. A work order takes a BOM only when the order line
+  has one, and only an order inquiry set it. So for every panel, Production had to rebuild the BOM
+  by hand.
+- **A BOQ like yours could not be read at all.** The cost-sheet importer refused both files: they
+  have no price column. The BOM upload refused every line too: a BOQ names components in words
+  ("6A, 10kA 1P MCB - Control", make SIEMENS/SCHNEIDER), while a BOM needs Store Master items.
+- **Large orders could not be handled.** There was no way to open 64 work orders except one at a
+  time, and nowhere to see 87 panels on one screen. The control tower and the sales order listed
+  twelve identical "LT PCC panel" lines, with no way to tell PCC PANEL-1 from PCC PANEL-12.
+
+### What it does now
+
+**1. A sales order from the customer's BOQ** — *Sales › Sales orders › From a panel BOQ*
+
+Choose the workbook. The ERP reads:
+
+- **The panel schedule** (your "Tech" sheet): each panel and how many are ordered.
+- **Each panel sheet:** the title ("BOQ : PCC PANEL-1."), the header row, the feeder sections (A,
+  B, D1-D3, D8-D20 "13 sets" …) and the components under them. Quantities are for one panel.
+
+Sheets are matched to schedule entries by name, ratings counting most:
+
+- "MAIN PCC PANEL-1." ↔ sheet "PCC-1"
+- "APFC PANEL 750kVAR" ↔ "750kvar CAPACITOR PANEL"
+- "UPS SDB-12.1 TO 12.7" × 7 ↔ sheet "UPS SDB-12-1-7"
+
+PANEL-1 is never taken for PANEL-12. The spares list is shown and kept apart, never taken as a
+panel. Anything doubtful is listed under **Check:**.
+
+You then choose the customer, the PO number and date, and the delivery date. You choose one
+Product Master product per kind of panel: PCC, APFC, UPS DB, UPS SDB, UPS PDB, LDB, PDB. Matching
+products are suggested. Rates are optional here: the order is punched as a **draft**, like any
+order, and Sales confirms it the usual way. Each panel's BOM can be opened in the preview. The
+result is one order line per panel, with its quantity, and its panel BOM on the line exactly as the
+BOQ writes it.
+
+**2. A quotation's panel BOM is used as it is.** For an order punched from a quotation, the BOM is
+read from the quotation line the order line points to. The prices stay on the quotation. A
+feeder's set count multiplies its components: 2 MCBs per set × 3 sets = 6.
+
+**3. Materials, matched once** — *Panels board › Match materials*
+
+Each distinct component of the order is shown once: description, make, unit, how many panel lines
+use it, and the quantity in the whole order. Your Cell Line order has 3,535 component lines but
+only 128 distinct materials. Each one is matched to a Store Master item in one of three ways:
+
+- a suggestion (Store Master items worded alike);
+- a search of the Store Master;
+- **Create it as a new item**, in the material group you choose. The code comes from the group
+  (RM-PNL-0001 …), and the name keeps the make: "6A, 10kA 1P MCB - Control (SIEMENS/SCHNEIDER)".
+
+A component whose catalogue no. is an item code, or whose description is exactly an item's name,
+is matched without asking.
+
+**Every match is remembered.** The next order that writes the component the same way is matched
+already. Your second order (Module Line) has 131 materials, and 91 of them were already known from
+the first: only 40 were left.
+
+Who matches:
+
+- **Production planning, Design or the Store** can match to existing items.
+- **Only the Store** (Item Master create permission) can create items. Everyone else is told to
+  ask the store, who can open the same page.
+
+**4. BOMs from the panel sheets, approved with the order** — *Panels board › Make the BOMs*
+
+For each panel line, the sheet becomes the line's BOM:
+
+- **Components:** summed per item for one panel. The same MCB in nine feeders is one line of 98,
+  with "Feeders A, B, D1-D3 …" noted.
+- **Approval:** approved with the confirmed order, as you said, with no second approval. The BOM
+  records where it came from: *"The order's panel BOM (BOQ BOM-CELL-LINE.xlsx, sheet "PCC-1"),
+  approved with SO/…"* or *"(quotation QT/…)"*. Later changes are a BOM revision, as for any
+  approved BOM.
+- **Identical panels share one BOM.** In the Cell Line order four PCC panels are identical, so one
+  approved BOM serves them rather than four copies.
+- **Where it lives:** the line keeps its BOM, and it is filed in the line's order package. **Every
+  work order opened on the line takes it automatically**, and work orders already open without a
+  BOM get it now.
+- **Refusals:** BOMs are refused before the order is confirmed. A line with unmatched materials is
+  named and left. A line that already has a BOM keeps it.
+
+**5. Work orders for every line in one go** — *Panels board › Open every work order*
+
+This goes through the same gate as one at a time: confirmed, handed over, never over-planned.
+Select lines (one, a kind of panel, or all) with a priority and a required-by date, or open them
+all with the order's own. Running it twice opens nothing twice. The 64 work orders of the Cell
+Line order opened in 4 seconds, each with its BOM exploded (the APFC one × 12).
+
+**6. The panels board** — *Production › Panel orders › an order*
+
+One screen per order, for Production and the control tower:
+
+- **Next:** the one thing to do now and who does it, with its button: *Match 40 materials*,
+  *Make all 16 BOMs*, *Open every work order*, or *0 of 17 built · 0 QC passed · 0 dispatched*.
+- **Five steps:** order confirmed → materials matched → BOMs → work orders → built · QC ·
+  dispatched. Each shows done or now and its figures.
+- **Tiles:** panels ordered, BOMs ready, on work orders, built, QC passed, dispatched, with
+  progress bars.
+- **Panel lines grouped by kind** (PCC, APFC, UPS SDB …), with a filter by kind or by stage and a
+  search. Each line shows its panel name, quantity, BOM, work order, stage, built, QC and
+  dispatched. Tick a line, or a whole kind with one box, for the bulk actions.
+- **Phone:** the lines show as cards, with no sideways scrolling.
+- **Links:** Control tower, Order folder (round 113) and Sales order.
+
+**Production › Panel orders** lists every order with panel lines: BOMs made, lines on work orders,
+panels built and dispatched, and whether it came from a BOQ or a quotation.
+
+**7. A product's BOMs by customer** — *BOM status by product › Customers & WOs*
+
+Open any product, for example "LT PCC panel". It shows each customer, each of their orders, each
+line (PCC PANEL-1 … 12), the BOM that line is built to (number, version, approved, its item count,
+"this order's") and the work orders building it, with their stage. It also lists the product's
+library BOMs. The BOM numbering is unchanged: a product has one BOM register number, and each
+order line's BOM is a version of it.
+
+**8. On the control tower, the sales order and the order folder**
+
+- A **panels card** shows lines, panels, BOMs, work orders, built and dispatched, the next step,
+  and a link to the board.
+- Order lines show their own name (PCC PANEL-1 …) beside the product.
+- The control tower lists the first 12 lines and points to the board for the rest.
+
+**Unchanged:**
+
+- Sales punches and confirms the order.
+- Design does the handover and the drawings (one per work order, as today).
+- The store issues and the floor builds.
+- No permission was widened; each action keeps its own.
+
+**Not in a BOQ, so not in these BOMs:**
+
+- **Enclosure sheet steel and busbar copper/aluminium.** A quotation cost sheet has them only as
+  costing weights. If they are issued from the store, add them to the BOM as a revision.
+- **Prices.** Enter rates on the order.
+- **The spares list.** Order it as its own line if it is supplied.
+
+### Your two orders
+
+I cannot post into your live ERP from here: I have no access to it. Both orders were posted end to
+end on a scratch copy:
+
+| | Cell Line (BOM-JST_NAGPUR-CELL_LINE …REV-1) | Module Line + chiller plant (…27NOV26) |
+|---|---|---|
+| Sheets read | 64 panel sheets + Tech schedule + spares list | 16 panel sheets + Tech schedule + spares list |
+| Order lines / panels | 64 lines / **87 panels** (matches the workbook's total of 87) | 16 lines / **17 panels** |
+| Component lines | 3,535 in 64 panels | 1,101 |
+| Distinct materials | 128 (all new on a fresh Store Master) | 131, of which 91 already matched from the first order |
+| BOMs | 64 lines: 60 BOMs made, 4 identical PCC panels share one | 16 made |
+| Work orders | 64, for 87 panels, every one with its BOM | 16, for 17 panels |
+| Notes raised | the spares list "SPARE" is not a panel | the same |
+
+To do the same on your live system:
+
+1. Make sure the **Product Master** has a product for each kind of panel: LT PCC panel, APFC panel,
+   UPS DB / SDB / PDB, LDB, PDB, all with Group "LT Panel" so they land on the LT Panel floor
+   (round 113). Also have a **material group** for panel components.
+2. **Sales:** Sales orders › **From a panel BOQ** › choose the workbook, customer, PO and a product
+   for each kind › **Create the sales order**. Then attach the PO and confirm, as usual.
+3. **Store / Production:** Panels board › **Match materials**: match or create the 128, once.
+4. **Production:** **Make all 64 BOMs**.
+5. **Design** hands over, as usual. Then **Production:** **Open every work order**.
+6. Do the same for the second workbook: only its 40 new materials need matching.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend), 8 new: panel titles and kinds, schedule ↔ sheet names (PANEL-1 is not PANEL-12, ratings count), a panel sheet's feeders, sets and notes, the workbook (schedule quantities, spares kept apart, a sheet off the schedule named), no panel sheet, sheet → components of one panel (sets × per-set quantity), units, confirmation signals | 497 / 497 pass |
+| Round 114 API, 53 checks, with your two workbooks: the BOQ read (64 sheets, 87 panels, 3,535 lines, 128 materials; APFC × 12 with its feeders; UPS SDB-12.1 to 12.7 × 7; LDB × 3); the order punched (87 panels, each line with its BOM); BOMs refused before confirmation; materials (planner matches, cannot create; Sales cannot match; the store creates 127; 128 remembered); 64 BOMs approved with the order (4 shared), the 6A MCB on PCC-1 = the sheet's 98 over nine feeders, nothing duplicated when run again, filed in the order package; Design cannot open work orders; 64 work orders with their BOMs, none twice; the board; the product → customer → 12 PCC panels; the second order (91 of 131 materials already known, 40 left); a quotation's panel BOM to the work order (4 + 2 × 3 sets = 10) | 53 / 53 (on its own; in pass B of the regression; and on a fresh database where the purchase comparison import had already made two items with the same names: the two were used, not duplicated, and the other 125 were created) |
+| Round 114 browser, 20 checks: Sales punches the Module Line order from the screen (16 sheets, 17 panels, 1,101 lines; a product per kind; a rate; a panel's BOM opened); the board's next step; the store creates the materials; the planner makes 16 BOMs from the board, opens the UPS SDB group's 6 work orders as HIGH, then every other one at the order's own priority; panel orders list; the product's customers; the panels card on the control tower; panel names on the sales order; a phone at 390 px; no console errors | 20 / 20 (on its own, and in the regression) |
+| Full regression of every earlier round, fresh database, two passes | Every suite passes, with the same order-dependent exceptions as in earlier rounds, failing the same checks. In pass A, r71, r72c and browser71 stop; in pass B, r71 is 57 / 57 and browser71 18 ok. Round 110 stops in pass A on the §111 rounding and is 49 / 49 in pass B. exchange67 is 33 / 33 in A and stops in B; books71 is 40 / 40 in A and 39 / 40 in B; r72c is 61 / 62 in B. In pass A round 114 stopped because the test assumed an empty Store Master while another suite had already made two of these items; the test now counts what is already there, and passes 53 / 53 in pass B and in the separate check above. Every other suite passes: rounds 100–113 (round 113 32 / 32 and 20 / 20), the round 105/106 data suites (38, 21, 29), the purchase suites, the seven end-to-end chains and e2e99 85 / 85. The permission probe is unchanged; there are no double-wrapped responses and no server errors; the integrity check (work orders, BOMs, drawings, order lines, packages) is clean |
+
+One fault was found while testing and fixed before delivery. On the board, a priority chosen for
+the selected lines stayed set (and hidden), so the next "Open every work order" opened the rest at
+that priority too. Now "Open every work order" always uses the order's own priority, and the
+selection bar resets after each use.
+
+Screenshots: `r114-1-boq-import.png`, `r114-2-board.png` (and `-full`), `r114-3-materials.png`,
+`r114-4-panel-orders.png`, `r114-5-product-customers.png`, `r114-6-control-tower.png`,
+`r114-7-phone.png`.
+
+### Deploying
+
+- **Code only.** Nothing to migrate and nothing to run. No change to existing data until someone
+  uses the new screens. No new setting.
+- One new collection appears by itself: `materialaliases` (the remembered matches).
+- Copy the files from the ZIP over the repository at the same paths, then commit and push. Vercel
+  deploys the frontend; use **Manual Deploy** for the backend on Render.
+- **Files:** the ZIP holds every file that differs from `main` (`14f0f78`): rounds 112, 113 and
+  114. `FILES-BY-ROUND.txt` lists which is which. Nothing to delete.
+
+### Still open (reported earlier, not changed)
+
+The work-order shortage rounding from §111 (*10.746 available, 10.75 requested*) is still waiting
+for your decision.
