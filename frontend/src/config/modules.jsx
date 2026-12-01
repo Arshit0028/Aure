@@ -692,6 +692,14 @@ const ALL_MODULES = [
             badge: "workOrders",
           },
           {
+            /* HT / LT panel orders (round 114): every order with panel lines — its BOMs, work orders and
+               progress, a panel at a time (/o2c/orders/:id/panels). */
+            to: "/production/panel-orders",
+            label: "Panel orders",
+            icon: LayoutGrid,
+            perm: ["production.read", "design.read", "sales.read"],
+          },
+          {
             to: "/production/entries",
             label: "Production entries",
             icon: Gauge,

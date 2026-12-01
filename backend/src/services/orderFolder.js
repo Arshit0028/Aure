@@ -89,7 +89,7 @@ export async function orderFolder(salesOrderId) {
     }
     const floor = shopfloorOf(item);
     return {
-      lineId: l._id, lineNo: i + 1, quantity: l.quantity,
+      lineId: l._id, lineNo: i + 1, quantity: l.quantity, description: l.description || null,
       item: item ? { _id: item._id, sku: item.sku, name: item.name } : { _id: l.item, sku: '', name: l.description || '' },
       shopfloor: { key: floor.key, label: floor.label, named: floor.key !== 'OTHER' },
       package: pkg ? { _id: pkg._id, ref: pkg.ref } : null,

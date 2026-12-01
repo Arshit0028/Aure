@@ -19,6 +19,8 @@ import "../../styles/order-folder.css";
  *                      the line's work order). Nothing here approves, releases or moves anything.
  */
 const words = (s) => String(s || "").toLowerCase().replace(/_/g, " ");
+/* A line's own name when it has one (round 114): twelve "LT PCC panel" lines are PCC PANEL-1 … 12. */
+const lineName = (p) => (p.description && p.description !== p.item?.name ? `${p.description} — ${p.item?.name}` : p.item?.name);
 
 /* -------------------------------------------------------------------------- */
 /* Orders as folders (the Order packages screen's first view)                  */
@@ -91,7 +93,7 @@ export function OrderFolder() {
   const pick = (lineId) => { const n = new URLSearchParams(sp); if (lineId) n.set("line", lineId); else n.delete("line"); setSp(n, { replace: true }); };
   const toggle = (k, open) => setOpenKeys((s) => { const n = new Set(s); if (open) n.add(k); else n.delete(k); return n; });
   const f = filter.trim().toLowerCase();
-  const shown = products.filter((p) => !f || `${p.lineNo} ${p.item.sku} ${p.item.name} ${p.package?.ref || ""}`.toLowerCase().includes(f));
+  const shown = products.filter((p) => !f || `${p.lineNo} ${p.item.sku} ${p.item.name} ${p.description || ""} ${p.package?.ref || ""}`.toLowerCase().includes(f));
   const picked = products.find((p) => String(p.lineId) === pickedLine) || null;
 
   return (
@@ -101,6 +103,7 @@ export function OrderFolder() {
         title={<><FolderOpen size={20} style={{ verticalAlign: -3 }} /> {salesOrder.number}</>}
         subtitle={`${salesOrder.customer?.name || ""} · ${summary.products} product${summary.products === 1 ? "" : "s"} · ${summary.withApprovedBom} with an approved BOM · ${summary.withDrawing} with a drawing · ${summary.workOrders} work order${summary.workOrders === 1 ? "" : "s"}`}
         actions={<>
+          <Link className="btn btn--ghost" to={`/production/panel-orders/${salesOrder._id}`}>Panels board</Link>
           <Link className="btn btn--ghost" to={`/sales/orders/${salesOrder._id}`}>Sales order</Link>
           <Link className="btn btn--ghost" to="/engineering/packages">All orders</Link>
         </>}
@@ -114,7 +117,7 @@ export function OrderFolder() {
           <label className="ofo-pick__label" htmlFor="ofo-product">Product</label>
           <select id="ofo-product" className="select" value={pickedLine} onChange={(e) => pick(e.target.value)}>
             <option value="">Choose a product…</option>
-            {products.map((p) => <option key={p.lineId} value={p.lineId}>{p.lineNo} · {p.item.sku} — {p.item.name}{p.package ? ` (${p.package.ref})` : ""}</option>)}
+            {products.map((p) => <option key={p.lineId} value={p.lineId}>{p.lineNo} · {p.item.sku} — {lineName(p)}{p.package ? ` (${p.package.ref})` : ""}</option>)}
           </select>
         </div>
         {picked ? <LineMaterial soId={salesOrder._id} product={picked} /> : <p className="muted ofo-hint">Pick a product to see its BOM, line by line, against what the store has issued.</p>}
@@ -132,7 +135,7 @@ export function OrderFolder() {
                   <summary className="ofo-folder__sum">
                     {openKeys.has(k) ? <FolderOpen size={18} aria-hidden="true" /> : <Folder size={18} aria-hidden="true" />}
                     <span className="ofo-folder__no">{p.lineNo}</span>
-                    <span className="ofo-folder__name"><b>{p.item.name}</b><span className="mono-xs muted">{p.item.sku}{p.package ? ` · ${p.package.ref}` : ""}</span></span>
+                    <span className="ofo-folder__name"><b>{lineName(p)}</b><span className="mono-xs muted">{p.item.sku}{p.package ? ` · ${p.package.ref}` : ""}</span></span>
                     <span className="ofo-chips">
                       <span className="ofo-chip">{fmtNum(p.quantity, 0)} ordered</span>
                       <span className={`ofo-chip ${p.shopfloor.named ? "" : "ofo-chip--warn"}`}><Factory size={11} aria-hidden="true" /> {p.shopfloor.label}</span>

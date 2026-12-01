@@ -247,7 +247,7 @@ export async function controlTower(soId, { see = {} } = {}) {
       customerPoNumber: full?.customerPoNumber || null, customerPoDate: full?.customerPoDate || null, deliveryDate: full?.deliveryDate || null,
       grandTotal: r2(full?.grandTotal), taxableValue: r2(full?.taxableValue), confirmedAt: so.confirmedAt || null, closedAt: full?.closedAt || null,
       owner: users.get(S(full?.owner)) || users.get(S(full?.createdBy)) || null,
-      lines: (full?.lines || []).map((l) => ({ item: l.item ? `${l.item.sku} — ${l.item.name}` : l.description, quantity: l.quantity, rate: l.rate })),
+      lines: (full?.lines || []).map((l) => ({ item: l.item ? `${l.item.sku} — ${l.item.name}${l.description && l.description !== l.item.name ? ` · ${l.description}` : ''}` : l.description, quantity: l.quantity, rate: l.rate })),
     },
     enforced: derived.enforced,
     current: { journey: currentKey, label: cur?.label, department: cur?.department, person: cur?.person || null, status: cur?.status, code: derived.current.code, step: derived.current.name, stepDepartment: derived.current.department, summary: derived.current.summary },
