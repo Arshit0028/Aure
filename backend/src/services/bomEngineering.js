@@ -237,7 +237,7 @@ export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
     /* A standard-BOM file used for an order: required = per-unit × order quantity. */
     if (t.kind === 'STANDARD') lines.forEach((l) => { l.requiredQty = r3(Number(l.quantity) * (1 + Number(l.scrapPct || 0) / 100) * Number(quantity || 1) / (t.makes || 1)); });
     return {
-      template: { kind: t.kind, number: t.number, version: t.version, productSku: t.productSku, workOrder: t.workOrder },
+      template: { kind: t.kind, number: t.number, version: t.version, productSku: t.productSku, workOrder: t.workOrder, makes: t.makes || 1 },
       routing: t.routing,
       summary: { rows: lines.length, resolved: lines.filter((l) => l.resolved).length, unresolved: lines.filter((l) => !l.resolved).length },
       lines,
@@ -247,6 +247,9 @@ export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
   const p = await bi.previewBom({ buffer, filename, sheet, quantity });
   return {
     summary: p.summary, sheetNames: p.sheetNames,
+    /* Which sheet and heading row were read, and the headings / totals set aside (round 113). */
+    file: { sheet: p.file?.sheet, headerRow: p.file?.headerRow, columns: p.file?.columns },
+    skipped: p.skipped || [],
     lines: p.lines.map((l) => ({
       row: l.row, rawSku: l.rawSku, rawName: l.rawName, match: l.match, resolved: l.resolved,
       item: l.item ? { _id: l.item._id, sku: l.item.sku, name: l.item.name, uom: l.item.uom } : null,

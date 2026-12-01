@@ -84,7 +84,7 @@ export async function designQueue({ tab, search, limit = 200, see = {}, user = n
   const assignedOnly = Boolean(user && !head && policy?.engineersSeeAssignedOnly);
   const myLines = user ? designLinesFor(user) : null;
   const itemIds = [...new Set(sos.flatMap((s) => (s.lines || []).map((l) => S(l.item))).filter(Boolean))];
-  const items = new Map(itemIds.length ? (await M('Item').find({ _id: { $in: itemIds } }).select('category specSheet').lean()).map((i) => [S(i._id), i]) : []);
+  const items = new Map(itemIds.length ? (await M('Item').find({ _id: { $in: itemIds } }).select('category subCategory specSheet').lean()).map((i) => [S(i._id), i]) : []);
   const linesOfOrder = (so) => [...new Set((so.lines || []).map((l) => shopfloorOf(items.get(S(l.item))).key))];
   const derived = await deriveMany(sos.map((s) => s._id));
   const lcs = new Map((await OrderLifecycle.find({ salesOrder: { $in: sos.map((s) => s._id) } }).lean()).map((l) => [S(l.salesOrder), l]));
@@ -150,7 +150,7 @@ export async function productionInbox({ tab = 'NEW', floor, search, user } = {})
   const sos = new Map((await M('SalesOrder').find({ _id: { $in: soIds }, deletedAt: null, status: { $ne: 'CANCELLED' } }).select('number customer customerPoNumber deliveryDate date').populate('customer', 'name code').lean()).map((s) => [S(s._id), s]));
   const wos = await M('WorkOrder').find({ salesOrder: { $in: soIds }, status: { $ne: 'CANCELLED' } })
     .select('number salesOrder item quantity producedQty status productionStage materialStatus plannedStart plannedEnd actualStart requiredBy sentToInspectionAt')
-    .populate('item', 'sku name category specSheet').sort({ number: 1 }).lean();
+    .populate('item', 'sku name category subCategory specSheet').sort({ number: 1 }).lean();
   const mine = floorsFor(user);
   const wanted = floor ? [floor] : mine;
   const byOrder = new Map();

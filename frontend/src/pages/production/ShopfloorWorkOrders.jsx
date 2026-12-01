@@ -53,6 +53,15 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
         </select>
       </div>
       {meta?.floors && <p className="o2c-muted o2c-small" style={{ marginTop: 0 }}>You see the {meta.floors.length === 1 ? "floor" : "floors"} assigned to you on Setup › Access.</p>}
+      {/* Round 113: work orders whose product has no shop-floor group sit under Other — off every named
+          floor's list. Said to whoever sees every floor, with the way to fix it. */}
+      {!meta?.floors && (meta?.counts?.OTHER || 0) > 0 && floor !== "OTHER" && (
+        <div className="banner warn" role="status" style={{ marginBottom: 10, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <CircleAlert size={14} /> {meta.counts.OTHER} work order{meta.counts.OTHER === 1 ? " is" : "s are"} under “Other”: the product has no shop-floor group, so no floor team sees {meta.counts.OTHER === 1 ? "it" : "them"} on their list.
+          Set the product’s Group on the Product Master (e.g. Transformer, HT Panel, LT Panel).
+          <button type="button" className="btn btn-sm" onClick={() => set("floor", "OTHER")}>Show them</button>
+        </div>
+      )}
       <Panel padded={false}>
         {error && !rows.length ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The work orders could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
           : loading && !data ? <TableSkeleton rows={8} cols={6} />

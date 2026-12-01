@@ -14,6 +14,7 @@ const NEMR_PRODUCTS = {
 };
 import { Modal, Field, TextInput, TextArea, Select } from "../../components/primitives.jsx";
 import UnitChangeDialog from "../../components/UnitChangeDialog.jsx";
+import { floorOfGroup } from "../../lib/shopfloorGroup.js";
 
 /**
  * Adding and editing a product.
@@ -219,8 +220,13 @@ export default function ProductForm({ product, onClose, onSaved }) {
 
         <section className="form-row">
           {/* Group and product as in the NEMR product list — the Product Master's tabs and the quotation filters use them. */}
-          <Field label="Group" hint="Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel, Bus Duct or Medical Equipment.">
-            <TextInput list="pm-groups" value={form.category} onChange={(e) => set({ category: e.target.value })} />
+          <Field label="Group" hint={(() => {
+            /* Round 113: which shop floor this puts the product (and its work orders) on — before saving. */
+            const g = floorOfGroup(form.category);
+            if (!form.category?.trim()) return "Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel, Bus Duct or Medical Equipment — decides the shop floor its work orders go to.";
+            return g ? `Shop floor: ${g.floor} (group ${g.name}).` : "Not a known group — work orders for this product would go to “Other”, off every floor's list. Use Transformer, HT Panel, LT Panel, CSS, Bus Duct, Medical Equipment or Powder Coating.";
+          })()}>
+            <TextInput list="pm-groups" aria-label="Group" value={form.category} onChange={(e) => set({ category: e.target.value })} />
             <datalist id="pm-groups">{NEMR_GROUPS.map((g) => <option key={g} value={g} />)}</datalist>
           </Field>
           <Field label="Product" hint="e.g. Distribution Transformer, 33kV MV Panel.">

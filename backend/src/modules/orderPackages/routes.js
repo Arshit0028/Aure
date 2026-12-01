@@ -58,6 +58,29 @@ router.post('/new', packageDesk, asyncHandler(async (req, res) => {
   }));
 }));
 
+/*
+ * The order folder (round 113): a sales order opened as a folder, a sub-folder per product with its
+ * BOMs, drawings and work orders; per product its BOM against what the store issued; and a BOM
+ * uploaded for one product (a draft for the normal BOM approval — production's call, as on the
+ * work order).
+ */
+router.get('/orders', reader, asyncHandler(async (req, res) => {
+  const { orderList } = await import('../../services/orderFolder.js');
+  ok(res, await orderList({ q: req.query.q || req.query.search, limit: req.query.limit }));
+}));
+router.get('/order/:salesOrderId', reader, asyncHandler(async (req, res) => {
+  const { orderFolder } = await import('../../services/orderFolder.js');
+  ok(res, await orderFolder(req.params.salesOrderId), { may: mayOf(req.user) });
+}));
+router.get('/order/:salesOrderId/lines/:lineId/material', reader, asyncHandler(async (req, res) => {
+  const { lineMaterial } = await import('../../services/orderFolder.js');
+  ok(res, await lineMaterial(req.params.salesOrderId, req.params.lineId));
+}));
+router.post('/order/:salesOrderId/lines/:lineId/bom', bomDesk, asyncHandler(async (req, res) => {
+  const { saveLineBom } = await import('../../services/orderFolder.js');
+  ok(res, await saveLineBom({ salesOrderId: req.params.salesOrderId, lineId: req.params.lineId, components: req.body?.components, filename: req.body?.filename, actor: req.user }));
+}));
+
 router.get('/by-order/:salesOrderId', reader, asyncHandler(async (req, res) => {
   ok(res, await op.packagesForOrder(req.params.salesOrderId));
 }));

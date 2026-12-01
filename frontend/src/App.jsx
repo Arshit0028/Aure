@@ -181,6 +181,7 @@ const BomEditor = lazyPage(() => import("./pages/production/BomEditor.jsx"));
 const BomCoverage = lazyPage(() => import("./pages/production/BomCoverage.jsx"));
 const OrderPackageList = lazyPage(() => import("./pages/engineering/OrderPackages.jsx").then((m) => ({ default: m.OrderPackageList })));
 const OrderPackageDetail = lazyPage(() => import("./pages/engineering/OrderPackages.jsx").then((m) => ({ default: m.OrderPackageDetail })));
+const OrderFolder = lazyPage(() => import("./pages/engineering/OrderFolder.jsx").then((m) => ({ default: m.OrderFolder })));
 const WhereUsedPage = lazyPage(() => import("./pages/production/WhereUsedPage.jsx"));
 const Profitability = lazyPage(() => import("./pages/accounts/Profitability.jsx"));
 /* HR workspace — its own shell, outside the ERP modules. */
@@ -737,6 +738,7 @@ function routeTree() {
         {/* ----------------------------- Production -------------------------- */}
         {/* Order packages: BOM & Design package + WO package of one order line, one reference. */}
         <Route path="engineering/packages" element={<OrderPackageList />} />
+        <Route path="engineering/packages/order/:soId" element={<OrderFolder />} />
         <Route path="engineering/packages/:id" element={<OrderPackageDetail />} />
         <Route path="production/boms/products" element={<BomCoverage />} />
         <Route path="production/where-used" element={<WhereUsedPage />} />

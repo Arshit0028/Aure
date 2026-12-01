@@ -51,7 +51,7 @@ export const OPEN_ROUND = ['SENT', 'ON_HOLD'];
 async function productsOf(ids) {
   const list = [...new Set(ids.filter(Boolean).map(S))];
   if (!list.length) return new Map();
-  return new Map((await M('Item').find({ _id: { $in: list } }).select('category specSheet sku name').lean()).map((i) => [S(i._id), i]));
+  return new Map((await M('Item').find({ _id: { $in: list } }).select('category subCategory specSheet sku name').lean()).map((i) => [S(i._id), i]));
 }
 
 /** Pure: the product lines of a record, from its products, else the line chosen for it. */

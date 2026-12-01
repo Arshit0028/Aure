@@ -106,7 +106,7 @@ export async function controlTower(soId, { see = {} } = {}) {
   /* ---- design records ---- */
   const woFull = woIds.length ? await M('WorkOrder').find({ _id: { $in: woIds } })
     .select('number item quantity producedQty status productionStage orderPackage packageRef designPackage designRevision designRevisionNo bom bomVersion plannedStart plannedEnd actualStart actualEnd materialStatus sentToInspectionAt qcApprovedAt releasedToFgQty dispatchedQty requiredBy movedToProductionAt')
-    .populate('item', 'sku name category specSheet').lean() : [];
+    .populate('item', 'sku name category subCategory specSheet').lean() : [];
   const pkgIds = woFull.map((w) => w.designPackage).filter(Boolean);
   const pkgs = new Map((pkgIds.length ? await M('DesignPackage').find({ _id: { $in: pkgIds } }).select('code number title status orderPackage').lean() : []).map((p) => [S(p._id), p]));
   const revIds = woFull.map((w) => w.designRevision).filter(Boolean);

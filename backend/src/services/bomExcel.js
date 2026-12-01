@@ -90,22 +90,28 @@ export function parseTemplate(buffer) {
   try { wb = XLSX.read(buffer, { type: 'buffer' }); } catch { return null; }
   const ws = wb.Sheets.BOM;
   if (!ws) return null;
-  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true, blankrows: true });
   if (String(rows[0]?.[0] || '').trim() !== MARK) return null;
-  const val = (label) => rows.slice(1, HEADER_ROW - 1).find((r) => String(r[0]).trim() === label)?.[1];
-  const header = (rows[HEADER_ROW - 1] || []).map((h) => String(h).trim());
+  /* The table's header row: row 12 as exported, but found by its labels (round 113), so a row or
+     two inserted above it (a note, a revision line) does not break the import. */
+  const isHeader = (r) => (r || []).some((h) => String(h).trim() === 'Item code') && (r || []).some((h) => ['Qty per unit', 'Required for this order'].includes(String(h).trim()));
+  const hIdx = isHeader(rows[HEADER_ROW - 1]) ? HEADER_ROW - 1 : rows.slice(0, 40).findIndex(isHeader);
+  const val = (label) => rows.slice(1, Math.max(hIdx, 1)).find((r) => String(r[0]).trim() === label)?.[1];
+  const header = (rows[hIdx] || []).map((h) => String(h).trim());
   const col = (label) => header.indexOf(label);
   const kind = String(val('Kind') || 'STANDARD').toUpperCase() === 'ORDER' ? 'ORDER' : 'STANDARD';
   const qtyCol = kind === 'ORDER' ? col('Required for this order') : col('Qty per unit');
-  if (col('Item code') < 0 || qtyCol < 0) throw Object.assign(new Error('The BOM sheet\'s header row was moved or renamed. Export a fresh file and copy your changes into it.'), { status: 400, expose: true, code: 'BAD_TEMPLATE' });
+  if (hIdx < 0 || col('Item code') < 0 || qtyCol < 0) throw Object.assign(new Error('The BOM sheet\'s header row was moved or renamed. Export a fresh file and copy your changes into it.'), { status: 400, expose: true, code: 'BAD_TEMPLATE' });
+  /* A quantity typed as text ("2.5", "1,250", "2.5 kg") is read as its number. */
+  const num = (v) => (typeof v === 'number' ? v : Number((String(v ?? '').replace(/,/g, '').match(/-?\d+(\.\d+)?/) || [NaN])[0]));
   const lines = [];
-  for (let i = HEADER_ROW; i < rows.length; i += 1) {
+  for (let i = hIdx + 1; i < rows.length; i += 1) {
     const r = rows[i];
     const sku = String(r[col('Item code')] ?? '').trim();
     if (!sku) continue;
     lines.push({
       row: i + 1, sku: sku.toUpperCase(), name: String(r[col('Item name (for reading)')] ?? '').trim(),
-      quantity: Number(r[qtyCol]), scrapPct: kind === 'STANDARD' ? Number(r[col('Scrap %')] || 0) : 0,
+      quantity: num(r[qtyCol]), scrapPct: kind === 'STANDARD' ? (num(r[col('Scrap %')]) || 0) : 0,
       critical: kind === 'STANDARD' ? /^y/i.test(String(r[col('Critical (Y/N)')] || '')) : false, remarks: String(r[col('Remarks')] ?? '').trim(),
       /* A file exported before the Rate column existed simply has none. */
       rate: kind === 'STANDARD' && col('Rate (₹)') >= 0 ? readRate(r[col('Rate (₹)')]) : null,

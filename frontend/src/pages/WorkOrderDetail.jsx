@@ -41,6 +41,7 @@ import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import PrintButton from "../components/PrintButton.jsx";
+import WorkOrderSteps from "../components/WorkOrderSteps.jsx";
 
 export default function WorkOrderDetail() {
   const { id } = useParams();
@@ -239,12 +240,16 @@ export default function WorkOrderDetail() {
             {wo.packageRef && (
               <Link
                 className="s-chip"
-                title="Order package: the BOM & Design package and WO package of this order line"
-                to={`/engineering/packages/${wo.orderPackage?._id || wo.orderPackage}`}
+                title="Order package: this order's folder, opened on this product — its BOMs, drawings, work orders and material"
+                to={wo.salesOrder
+                  ? `/engineering/packages/order/${wo.salesOrder?._id || wo.salesOrder}?pkg=${wo.orderPackage?._id || wo.orderPackage}`
+                  : `/engineering/packages/${wo.orderPackage?._id || wo.orderPackage}`}
               >
                 {wo.packageRef}
               </Link>
             )}
+            {/* Round 113: the shop floor it is on, and every step — done, now, next — in one place. */}
+            <WorkOrderSteps workOrderId={wo._id} />
             <PrintButton path={`work-orders/${wo._id}`} />
             {wo.status === "DRAFT" && can("production.create") && (
               <button
