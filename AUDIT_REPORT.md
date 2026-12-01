@@ -9390,3 +9390,218 @@ All on a scratch copy (seeded fresh, never your data).
    `AUDIT_REPORT.md`), commit and push. Nothing to delete.
 2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
 3. Nothing to migrate. Existing documents are not touched until a unit is changed on an item.
+
+
+## §113 — Work orders on the right shop floor, "Steps completed", the order package as a folder per product, BOM upload from Excel
+
+You asked:
+
+1. Check the whole path that puts a work order on its product's shop floor. There must be no way for
+   a work order to miss its floor, because then nobody builds the product or posts production.
+2. A product dropdown on the order: pick one product of a big order and see its BOM and the quantity
+   issued against it.
+3. Production must be able to attach the BOM and the drawing to the order package.
+4. A **Steps completed** button at the top of the work order, so the production manager, or anyone,
+   sees where the order is and what to do next.
+5. The order package should work like a folder: one folder per product, holding that product's BOMs
+   and drawings, so an order with 89–100 products is not one long line of BOMs.
+6. BOM upload from Excel must work without errors.
+7. Do not change the workflow.
+
+The workflow is unchanged: no approval, status, permission or step was added, removed or reordered.
+Everything below either reads what is already recorded or uses existing actions.
+
+---
+
+### 1. How a work order reaches its shop floor, and the gaps found
+
+**The path.** A work order is for one item. The item's **Group** (a field on the Product Master) or,
+if that is empty, its **Category** or **Sub-category**, decides the group, and the group decides the
+floor:
+
+| Group | Shop floor |
+|---|---|
+| A – Transformer | Transformer |
+| B – Compact Sub-Station | CSS |
+| C – MV (HT) Panel | HT Panel |
+| D – LV (LT) Panel | LT Panel |
+| E – Bus Duct | Bus Duct |
+| F – Medical Equipment | Medical Equipment |
+| G – Powder Coating | Powder Coating |
+| anything else | Other |
+
+The floor tabs on **Production › Work orders**, the floor name on each row, and the check that stops a
+floor user opening another floor's work order all use this path.
+
+**Gap 1: groups typed in words went to "Other".** The Group field is free text, but it was matched
+only against the letter ("C …") or the exact list name ("MV (HT) Panel"). A product whose group was
+typed as **HT Panel** (the floor's own name), **LT Panel**, **Distribution Transformer**, **Busduct**,
+**PCC** or **MCC** matched nothing. It fell to **Other**, and so did every work order for it. An HT
+Panel floor user never saw those work orders.
+**Now** the group is also read from its words, most specific first:
+
+- "HT Panel", "MV panel", "HT switchgear", "VCB panel" → HT Panel
+- "LT Panel", "LV panel", "PCC", "MCC", "APFC" → LT Panel
+- "Distribution Transformer", "Transformers", "DT" → Transformer
+- "CSS", "Compact Sub-Station", "Package substation" → CSS
+- "Bus duct", "Busduct", "Bus trunking" → Bus Duct
+- anything with "medical" → Medical Equipment
+- anything with "powder coat" → Powder Coating
+
+The letter still wins when it is there, so existing groups read exactly as before. "Compact
+Sub-Station with transformer" is checked as CSS before it could be read as a transformer.
+
+**Gap 2: the floor tab and the row disagreed.** The floor tabs counted only Product Master items.
+A work order for an item not flagged as a product (an FG or sub-assembly item from the Item Master)
+had its row labelled "Transformer" but was counted under **Other**. A Transformer-only user never saw
+it in their list. **Now** every item a work order is raised for is placed the same way for the tab, the
+row label and the access check, so the three always agree.
+
+**Gap 3: nothing told you when a work order was off its floor.** Now:
+
+- **On the work order:** a floor badge at the top (*HT Panel*). It turns amber with a warning if the
+  floor is **Other**.
+- **On Production › Work orders:** when you can see every floor and some work orders are under
+  **Other**, a banner says how many, with **Show them**.
+- **On the Product Master form:** while you type the Group, the form shows *Shop floor: HT Panel
+  (group C – MV (HT) Panel)*. For an unknown group it shows *Not a known group — work orders for
+  this product would go to "Other"*, before you save.
+
+**What still keeps a work order off a floor list (on purpose, unchanged):**
+
+- **The order is still with Design.** The handover gate keeps it off the production list until
+  Design hands it over. The **Waiting** view shows these, and *Steps completed* names the step.
+- **The user has no access to that floor.** Floor access is set on Setup › Access.
+
+**Effect on your existing data:** nothing is written to the database. Products whose group was typed
+in words move from **Other** to their real floor the moment the new code runs. Their work orders
+appear on that floor's tab for that floor's users. A user limited to the **Other** floor only will no
+longer see them there.
+
+### 2. "Steps completed" on the work order
+
+At the top of every work order, next to the floor badge, is a **Steps completed 5/15** button. It
+opens a panel with:
+
+- **Do now:** the one step to do next, who does it, and a button to the screen where it is done.
+- **A progress bar**, then every step in order. For each step: done, now, waiting, skipped or waiting
+  for approval; who does it; when it was done and by whom (from the work order's own history); and
+  a short detail such as *7 components*, *2 of 5 built* or *Invoice SI/…*.
+
+Steps: Order handed to Production (only where the handover gate applies) → BOM attached → Approved
+drawing attached → Released to production → Moved to production (BOM sent to the store) → Material
+checked by the store → Shortage bought in (only when there was one) → Released to the shop floor
+(names the floor) → Material issued to the floor → Production started → Production complete → Sent to
+quality → Quality passed → Received into finished goods → Sent to accounts → Dispatched and closed.
+
+The panel only reads. Each step's button goes to the screen that already does that step. A user who
+may not do that step still gets the same refusal as before. Opening the panel follows the same floor
+rule as opening the work order.
+
+### 3. The order package as a folder per product
+
+**Engineering › Order packages** now opens on **Orders (folders)**. Each sales order is one folder
+row: customer, number of products, how many have an approved BOM, how many have a drawing, and work
+orders. The old line-by-line list is still there under **All lines**. Opening an order shows:
+
+**Product BOM & issued material.** A **Product** dropdown lists every product on the order (*1 ·
+FG-CONV-1200 — Belt conveyor 1200mm (PKG/…-1)*). Pick one and you see its BOM line by line:
+material, unit, **required**, **issued**, **returned**, **balance to issue**, and a state (issued /
+part / not issued) with counts (*1 issued in full · 0 part · 6 not issued*). It also has an **Excel**
+download. When the product has a work order, the figures are that work order's (several work orders
+are added up). Before a work order exists, it shows the BOM × ordered quantity, marked *no work order
+yet, nothing issued*.
+
+**Product folders.** There is one folder per product, numbered as on the order, with a filter box for
+large orders. The closed folder shows chips: quantity ordered, **floor**, BOM and its status, drawing,
+work orders, and *n/m issued*. Open the folder for:
+
+- **Bills of material:** every BOM in the package, its status, components, which is primary, and
+  which work orders use it.
+- **Drawings:** every drawing in the package, and which is current.
+- **Work orders:** quantity, stage, material state, quantity built.
+- **Actions:**
+  - **BOM & issued for this product:** picks it in the dropdown above.
+  - **Add approved BOM** / **Add approved drawing:** choose from the approved BOMs and drawings for
+    this product (order-specific or from the library) and file them in this product's folder.
+  - **Upload BOM (Excel):** see section 4. The BOM is saved as a **draft** in this product's
+    folder, tagged to the customer and order, and approved through the normal BOM approval. Nothing
+    is approved by uploading it.
+  - **Upload drawing:** through the product's open work order, the same upload the work order page
+    has. It goes for approval as before. Before a work order exists, the folder says so.
+
+On the work order, the package chip (*PKG/2026/00022-1*) now opens this folder with the product
+already picked.
+
+**Who can do what (unchanged permissions):** anyone who could read order packages can open the
+folders. Production planning (who could already create packages and BOMs) can add and upload. Design
+keeps what it had.
+
+### 4. BOM upload from Excel
+
+Every BOM upload uses one reader: the work order's *Upload this order's BOM*, the BOM editor's import,
+and the new folder upload. Real files were tried against it, before and after (scratch database,
+items from the seed):
+
+| File | Before | Now |
+|---|---|---|
+| Company title rows, headings on row 6, section rows (*CORE ASSEMBLY*), a *Total* row, a *Sr. No.* column | **Failed:** *Could not find an item column … Found: NEMR ELECTRICALS PVT LTD, __EMPTY …* | Read: headings found on row 6, 3 materials read, *CORE ASSEMBLY*, *WINDING* and *Total* set aside and listed, *1,250* read as 1250 |
+| A cover sheet first, the BOM on sheet 2 | **Failed:** *Could not find an item column … Found: Customer drawing set* | Read from the sheet that has the table |
+| Quantities typed as text (*"2.5 kg"*, *"3 nos"*) | read | read |
+| The ERP's own *Download format*, filled in | read | read |
+| The ERP's own BOM export with a note row inserted above the table | read | read |
+| CSV | read | read |
+| A code with no quantity | flagged | flagged (*no quantity*): a real problem, still reported |
+
+The changes:
+
+- The table is found wherever it starts: in the first 30 rows, on any sheet. The sheet with the best
+  table is taken.
+- Rows without a code that are headings, totals or blank-quantity rows are set aside, not errors.
+  The preview lists them by row number.
+- A **Sr. No.** column is never taken as the quantity.
+- Quantities typed as text with commas are read.
+
+The preview names the sheet and the heading row (*3 of 3 row(s) matched — headings on row 4 …*).
+
+What is **still refused**, on purpose: a material code that is not on the Store Master (no item is
+ever invented), a unit that contradicts the item's unit, a missing or zero quantity, and the same
+material twice. Each refusal says which row and why. The folder upload also refuses two kinds of file:
+
+- a work order's own BOM export, because its quantities are for that order, not per unit;
+- a format file made for another product.
+
+It will not save while any row is unresolved.
+
+### 5. Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend), 6 new for this round: group words, letter priority, floor, a title block and *Sr. No.*, a cover sheet, a file with no table | 489 / 489 pass |
+| Round 113 API, 32 checks: groups in words land on their floor; the floor tab, row label and access check agree for an item off the Product Master; *Other* is counted; the steps of a work order from start to dispatch, with the step to do now; the order folder (products, BOMs, drawings, work orders, BOM against issued with and without a work order); attaching an approved BOM and drawing; uploading a BOM from Excel into a product's folder (draft, tagged, the same file again reuses the BOM instead of copying it, an item listed twice is refused); permissions (a shop-floor operator cannot upload a BOM, a floor user cannot open another floor's steps) | 32 / 32 (on its own, and again in both regression passes) |
+| Round 113 browser, 20 checks: floor badge and *Steps completed* on the work order; the steps panel; the package chip opening the folder with the product picked; BOM and issued; two products in two folders; a messy Excel BOM uploaded into a folder and saved as a draft; orders as folders; the product form naming the floor; a phone at 390 px with no sideways scrolling; no console errors | 20 / 20 (on its own, and again in the regression) |
+| Full regression of every earlier round, fresh database, two passes | Every suite passes, with the same order-dependent exceptions as in earlier rounds, failing the same checks: in pass A, r71, r72c and browser71 stop (in pass B, r71 57 / 57 and browser71 18 ok), and round 110 stops at material issue because of the §111 rounding (49 / 49 in pass B, identical line for line to round 112). exchange67 is 33 / 33 in A and stops in B; books71 is 40 / 40 in A and 39 / 40 in B; r72c is 61 / 62 in B. Purchase suites (comparisons 60, award 39, goods receipt 13, round 111 51 and 24), seven end-to-end chains (80, 80, 78 and 80, 80, 78, 78, 78), e2e68 80, e2e99 85, and rounds 100–112 all pass, including round 112 35 / 35 and 13 / 13 and the round 105/106 data suites (38, 21, 29). The permission probe is unchanged; no double-wrapped responses, no server errors; the integrity check (work orders, BOMs, drawings, order lines, packages) is clean |
+
+Screenshots: `r113-1-steps.png` (the steps panel), `r113-2-order-folder.png` (dropdown with BOM and
+issued), `r113-3-folder-upload.png` (product folders and the upload), `r113-4-orders.png` (orders as
+folders), `r113-5-phone.png`.
+
+### 6. Deploying
+
+- Copy the files from the ZIP into the repository at the same paths, then commit and push.
+  Vercel deploys the frontend; use **Manual Deploy** for the backend on Render.
+- **Code only.** No migration, no script to run, no new setting or environment variable, no data
+  change.
+- After deploying: open **Production › Work orders**. If the *Other* banner shows, open those
+  products and correct their Group; the form now says which floor each Group gives.
+- **Files:** the ZIP holds every file that differs from `main` (`14f0f78`). `main` does not have
+  round 112 yet, so its files (the item unit change) are in the ZIP too, listed separately. If you
+  already copied round 112, only the round 113 files are new. Nothing is deleted this round.
+
+### 7. Still open (reported earlier, not changed)
+
+The work-order shortage rounding from §111: the store check rounds free stock to two decimals, so a
+shortage requisition can come out a few thousandths short (*10.746 available, 10.75 requested*). It
+needs your decision because it changes how much is requested. It is not part of this round.
