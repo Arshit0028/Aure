@@ -34,6 +34,7 @@ import {
 } from "../components/primitives.jsx";
 import { ApprovalPanel } from "../components/ApprovalPanel.jsx";
 import WorkOrderBomPanel from "../components/WorkOrderBomPanel.jsx";
+import WorkOrderLineBom from "../components/WorkOrderLineBom.jsx";
 import ItemCell from "../components/ItemCell.jsx";
 import WorkOrderProfit from "../components/WorkOrderProfit.jsx";
 import "../styles/costing.css";
@@ -352,6 +353,9 @@ export default function WorkOrderDetail() {
               />
             </div>
           </Panel>
+
+          {/* Its order line's BOM, reconciled: BOQ = BOM = this work order (round 115). One line until opened. */}
+          <WorkOrderLineBom woId={id} />
 
           <Panel
             title={bomView?.workOrder?.customised ? "Components — customised for this order" : "Components"}

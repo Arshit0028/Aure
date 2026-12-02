@@ -130,10 +130,9 @@ test('a feeder heading that contradicts its own set count is named; its componen
   assert.equal(p.lines.find((l) => l.description === '32Amp 3P MCCB').qty, 14, 'the component row is taken as written');
 });
 
-test('the Store Master name of a panel component: description and make, the same whether created or imported', () => {
-  assert.equal(itemNameFor('6A, 10kA 1P MCB - Control ', 'SIEMENS/SCHNEIDER'), '6A, 10kA 1P MCB - Control (SIEMENS/SCHNEIDER)');
-  assert.equal(itemNameFor('1250A, 50kA FP EDO ACB with MP Release (LSI)  Protection', ' SIEMENS/SCHNEIDER '), '1250A, 50kA FP EDO ACB with MP Release (LSI) Protection (SIEMENS/SCHNEIDER)');
-  assert.equal(itemNameFor('Brass Neutral Link', 'Reputed'), 'Brass Neutral Link', 'a make that names no maker is left out');
-  assert.equal(itemNameFor('VACANT SPACE FOR GOVT APPROVED ENERGY METER', 'GOVT APPROVED'), 'VACANT SPACE FOR GOVT APPROVED ENERGY METER');
-  assert.equal(itemNameFor('Fan', ''), 'Fan');
+test('the Store Master name of a panel component: its description alone (round 115), the same whether created or imported', () => {
+  assert.equal(itemNameFor('6A, 10kA 1P MCB - Control ', 'SIEMENS/SCHNEIDER'), '6A, 10kA 1P MCB - Control', 'the make is not part of the name');
+  assert.equal(itemNameFor('1250A, 50kA FP EDO ACB with MP Release (LSI)  Protection'), '1250A, 50kA FP EDO ACB with MP Release (LSI) Protection');
+  assert.equal(itemNameFor('Brass Neutral Link'), 'Brass Neutral Link');
+  assert.equal(itemNameFor('Fan'), 'Fan');
 });

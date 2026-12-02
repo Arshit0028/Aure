@@ -272,6 +272,21 @@ router.post('/items/:id/unit-change', authenticate, requirePermission('inventory
   ok(res, await changeItemUnit({ itemId: req.params.id, toUomId: req.body?.uom, note: req.body?.note, actor: req.user }));
 }));
 
+/*
+ * Makes out of item names (round 115, services/itemMakeTidy.js): "6A MCB (SIEMENS/SCHNEIDER)" is
+ * named "6A MCB", its makes listed on it; duplicates that differ only by the make and are on no
+ * document are merged into one. Reviewed first (GET), applied only as reviewed (POST, planId) — the
+ * same permission as the Product Master's voltage tidy.
+ */
+router.get('/items/make-tidy', authenticate, requirePermission('inventory.update', 'admin.update'), asyncHandler(async (req, res) => {
+  const t = await import('../../services/itemMakeTidy.js');
+  ok(res, req.query.count === '1' ? await t.count() : await t.plan());
+}));
+router.post('/items/make-tidy', authenticate, requirePermission('inventory.update', 'admin.update'), idempotent, asyncHandler(async (req, res) => {
+  const { apply } = await import('../../services/itemMakeTidy.js');
+  ok(res, await apply({ planId: req.body?.planId, groups: req.body?.groups, actor: req.user }));
+}));
+
 router.use('/items', itemResource({ withExtras: true }));
 router.use('/materials', itemResource({
   scope: { filter: MATERIALS, onCreate: (p) => { p.isProduct = false; }, outside: 'Not in the Item Master — products are on the Product Master.' },
