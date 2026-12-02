@@ -58,6 +58,11 @@ async function start() {
      reuses a socket this server has just closed — the cause of random 502s under load. */
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
+  /* Round 118: uploads now come straight here (no forwarding host in between). Node gives a request
+     5 minutes to arrive in full by default — a large workbook on a slow line could be cut off.
+     30 minutes, the same as the browser allows a direct request. How long the answer takes was
+     never limited. */
+  server.requestTimeout = Number(process.env.REQUEST_RECEIVE_TIMEOUT_MS || 30 * 60_000);
 
   /*
    * Indexes the screens' queries need — AFTER the server is listening, and never awaited.

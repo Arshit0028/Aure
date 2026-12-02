@@ -1,4 +1,4 @@
-import { accessToken, get } from "./client.js";
+import { accessToken, get, directOrigin } from "./client.js";
 
 /*
  * The Socket.IO client (~90 kB before compression) is fetched when the first connection is made,
@@ -34,6 +34,11 @@ const API = import.meta.env.VITE_API_BASE_URL || "/api";
    VITE_REALTIME_URL sends only live updates straight to the API host (true websockets) while
    /api stays same-origin through the web host's rewrite (Vercel cannot proxy websockets). */
 const ORIGIN = import.meta.env.VITE_REALTIME_URL || (/^https?:\/\//.test(API) ? new URL(API).origin : undefined);
+/* Round 118: with neither set and the page on a forwarding host, the server says where it can be
+   reached directly (api/client.js › directOrigin) and the channel goes there — real WebSockets,
+   instead of a forwarding host that cannot carry them (on Vercel it answered with the web page,
+   so the channel never connected and every tab kept retrying). */
+const channelOrigin = async () => ORIGIN || (await directOrigin().catch(() => null)) || undefined;
 
 let socket = null;
 let token = null;
@@ -84,13 +89,15 @@ function connect() {
   if (socket) { socket.removeAllListeners(); socket.io.removeAllListeners(); socket.disconnect(); socket = null; }
   if (!token) { setStatus("offline"); return; }
   opening = true;
-  loadIo().then((io) => {
+  Promise.all([loadIo(), channelOrigin()]).then(([io, origin]) => {
     if (gen !== generation) return;
     opening = false;
-    socket = io(ORIGIN, {
+    socket = io(origin, {
       path: "/socket.io",
       auth: { token: next },
       transports: ["websocket", "polling"],
+      /* A WebSocket that cannot open (a proxy, a strict network) falls back to polling instead of failing. */
+      tryAllTransports: true,
       reconnection: true,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 15000,

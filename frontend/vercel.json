@@ -3,6 +3,8 @@
   "rewrites": [
     { "source": "/api/:path*", "destination": "https://erp-qhwk.onrender.com/api/:path*" },
     { "source": "/files/local/:path*", "destination": "https://erp-qhwk.onrender.com/files/local/:path*" },
+    { "source": "/socket.io", "destination": "https://erp-qhwk.onrender.com/socket.io/" },
+    { "source": "/socket.io/", "destination": "https://erp-qhwk.onrender.com/socket.io/" },
     { "source": "/socket.io/:path*", "destination": "https://erp-qhwk.onrender.com/socket.io/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
