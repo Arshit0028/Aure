@@ -131,6 +131,42 @@ router.post(
   }),
 );
 
+/*
+ * Accept the whole order and open its work orders in one step (round 116,
+ * services/orderAcceptance.js): what it would do (GET), then do it (POST) — every
+ * line still to plan gets its work order, through the same gate as one at a
+ * time, each on its product's shop floor. The planner's call, as before.
+ */
+router.get(
+  "/orders/:id/accept-plan",
+  production(),
+  asyncHandler(async (req, res) => {
+    const oa = await import("../../services/orderAcceptance.js");
+    ok(res, await oa.plan(req.params.id));
+  }),
+);
+router.post(
+  "/orders/:id/accept-and-open",
+  production(),
+  idempotent,
+  asyncHandler(async (req, res) => {
+    const oa = await import("../../services/orderAcceptance.js");
+    const held = req.user.permissionSet;
+    ok(
+      res,
+      await oa.acceptAndOpen({
+        soId: req.params.id,
+        lineIds: req.body?.lineIds,
+        priority: req.body?.priority,
+        requiredBy: req.body?.requiredBy,
+        note: req.body?.note,
+        mayMakeBoms: Boolean(held?.has("production.create") || held?.has("design.create") || held?.has("design.update")),
+        actor: req.user,
+      }),
+    );
+  }),
+);
+
 /**
  * Reads a BOM spreadsheet and matches it against the Store Master. Writes
  * nothing — this is the preview a planner reviews before committing.
