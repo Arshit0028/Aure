@@ -1,0 +1,36 @@
+/* Accept the whole order and open its work orders (round 116) — components/AcceptOrderDialog.jsx */
+.aod { display: grid; gap: 10px; }
+.aod-lead { margin: 0; font-size: 14px; color: var(--text-1); }
+.aod-h { margin: 6px 0 0; font-size: 14px; }
+.aod-note { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); font-size: 13px; color: var(--text-2); }
+.aod-note svg { flex: none; margin-top: 2px; }
+.aod-note--ok { border-color: var(--color-emer-200, #bfe5d2); background: var(--color-emer-50, #ecfdf5); color: var(--color-emer-800, #065f46); }
+.aod-note--warn { border-color: var(--color-amber-200, #f3d08a); background: var(--color-amber-50, #fffbeb); color: var(--color-amber-800, #854d0e); }
+.aod-note--bad { border-color: var(--color-rose-200, #fecdd3); background: var(--color-rose-50, #fff1f2); color: var(--color-rose-800, #9f1239); }
+.aod-floors, .aod-lines table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.aod-floors th, .aod-lines th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--surface, #fff); }
+.aod-floors td, .aod-lines td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.aod-floors .right, .aod-lines .right { text-align: right; font-variant-numeric: tabular-nums; }
+.aod-floors td svg { vertical-align: -2px; color: var(--text-3); }
+.aod-floors td:first-child, .aod-lines td:nth-child(4) { white-space: nowrap; }
+.aod-lines { max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.aod-lines thead th { position: sticky; top: 0; z-index: 1; }
+.aod-toggle { justify-self: start; display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 2px 0; color: var(--color-iris-700, #4338ca); font-size: 13px; cursor: pointer; }
+.aod-toggle:focus-visible { outline: 2px solid var(--color-iris-500, #6366f1); outline-offset: 2px; border-radius: 4px; }
+.aod-pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); background: var(--surface-2); white-space: nowrap; }
+.aod-pill--ok { border-color: var(--color-emer-200, #bfe5d2); background: var(--color-emer-50, #ecfdf5); color: var(--color-emer-700, #0f7a52); }
+.aod-pill--info { border-color: var(--color-iris-200, #c7d2fe); background: var(--color-iris-50, #eef2ff); color: var(--color-iris-700, #4338ca); }
+.aod-pill--warn { border-color: var(--color-amber-200, #f3d08a); background: var(--color-amber-50, #fffbeb); color: var(--color-amber-700, #a85a06); }
+.aod-pill--muted { color: var(--text-3); }
+.aod-opts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.aod-sent { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.aod-sent li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface, #fff); font-size: 13.5px; }
+.aod-sent li > span { flex: 1 1 260px; }
+.aod-sent li svg { color: var(--color-iris-600, #4f46e5); }
+/* On the Lines to open table: the floor and the BOM state of each line. */
+.wf-floor { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); white-space: nowrap; }
+.wf-floor--OTHER { border-color: var(--color-amber-200, #f3d08a); background: var(--color-amber-50, #fffbeb); color: var(--color-amber-700, #a85a06); }
+@media (max-width: 640px) {
+  .aod-opts { grid-template-columns: minmax(0, 1fr); }
+  .aod-floors th:nth-child(n+4), .aod-floors td:nth-child(n+4) { display: none; }
+}

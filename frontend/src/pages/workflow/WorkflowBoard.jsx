@@ -1,14 +1,16 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Plus, RefreshCw, Check, FileSpreadsheet, Layers, Search, CircleAlert, ListChecks, PackageOpen } from "lucide-react";
+import { Plus, RefreshCw, Check, CheckCheck, FileSpreadsheet, Layers, LayoutGrid, Search, CircleAlert, ListChecks, PackageOpen } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { openWorkOrder, acceptOrder } from "../../api/workflowApi.js";
 import { PageHeader, Panel, Skeleton, Modal, Field, Select, TextInput, EmptyState, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import AcceptOrderDialog from "../../components/AcceptOrderDialog.jsx";
 import "../../styles/material-plan.css";
 import "../../styles/wo-queue.css";
+import "../../styles/accept-order.css";
 
 /**
  * Plant flow › Work order queue (/workflow) — round 65.
@@ -22,6 +24,10 @@ import "../../styles/wo-queue.css";
  * need a work order — accept the order, upload the line's BOM, or open (or split) a work order. That
  * was the "Confirmed orders" board; it is the only place a work order is opened from an order line,
  * so it stays, for the people who do it.
+ *
+ * Round 116: "Accept & open all" accepts the order and opens a work order for every line still to
+ * plan, in one step (components/AcceptOrderDialog.jsx, services/orderAcceptance.js) — each on its
+ * product's shop floor, shown per line. One line at a time stays for splitting a line.
  */
 
 const STAGE = {
@@ -74,6 +80,7 @@ export default function WorkflowBoard() {
   const [openFor, setOpenFor] = useState(null); // { order, line }
   const [form, setForm] = useState({ quantity: "", priority: "NORMAL", requiredBy: "" });
   const [busy, setBusy] = useState(false);
+  const [acceptFor, setAcceptFor] = useState(null); // the order being accepted and opened in one go
 
   const workOrders = useResource("/workflow/work-orders", { search: search || undefined, limit: 200 }, { live: true });
   const orders = useResource("/workflow/orders", { search: search || undefined, limit: 60 }, { skip: !canOpenWo, live: true });
@@ -238,28 +245,37 @@ export default function WorkflowBoard() {
                 <Panel key={order._id} padded={false}
                   title={<span><Link to={`/sales/orders/${order._id}`} className="mono">{order.number}</Link><span className="muted" style={{ fontWeight: 400 }}> · {order.customer?.name || "—"}{order.customerPoNumber ? ` · PO ${order.customerPoNumber}` : ""}</span></span>}
                   actions={<>
-                    {order.stage === "AWAITING_PRODUCTION" && <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => accept(order)}><Check size={13} aria-hidden="true" /> Accept</button>}
+                    <button className="btn btn-sm btn-signal" disabled={busy} onClick={() => setAcceptFor(order)}
+                      title="Accept the order and open a work order for every line still to plan, each on its shop floor">
+                      <CheckCheck size={13} aria-hidden="true" /> Accept &amp; open all ({order.open.length})
+                    </button>
+                    {order.stage === "AWAITING_PRODUCTION" && <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => accept(order)} title="Accept the order without opening work orders yet"><Check size={13} aria-hidden="true" /> Accept only</button>}
                     <Link className="btn btn-sm btn-ghost" to={`/workflow/orders/${order._id}/materials`} title="Material required, issued and short across this order's work orders"><Layers size={13} aria-hidden="true" /> Material plan</Link>
                     <span className="muted woq-small">due {fmtDate(order.deliveryDate || order.promisedDate)}</span>
                   </>}>
                   <div className="table-wrap">
                     <table className="grid-table grid-table--stack">
-                      <thead><tr><th>Item</th><th className="right">Ordered</th><th className="right">Still to open</th><th>Work orders</th><th className="right">Action</th></tr></thead>
+                      <thead><tr><th>Item</th><th className="right">Ordered</th><th className="right">Still to open</th><th>Shop floor</th><th>Work orders</th><th className="right">Action</th></tr></thead>
                       <tbody>
                         {order.open.map((line) => {
                           const wos = lineWos(line);
                           const left = leftOn(line);
                           return (
                             <tr key={line._id}>
-                              <td data-label="Item"><ItemCell name={line.item?.name || line.description} sku={line.item?.sku} /></td>
+                              <td data-label="Item"><ItemCell name={line.item?.name || line.description} sku={line.item?.sku} extra={line.description && line.item?.name && line.description !== line.item.name ? line.description : undefined} /></td>
                               <td data-label="Ordered" className="right cell-num">{fmtNum(line.quantity)} {line.uom?.code || ""}</td>
                               <td data-label="Still to open" className="right cell-num"><b>{fmtNum(left)}</b></td>
+                              <td data-label="Shop floor">{line.floor ? <span className={`wf-floor wf-floor--${line.floor.key}`} title={line.floor.key === "OTHER" ? "The product has no shop-floor group — set it on the Product Master" : "Its product's shop floor: the work order goes on this floor's list"}>{line.floor.label}</span> : "—"}</td>
                               <td data-label="Work orders">
                                 {wos.length ? <div className="wf-wos">{wos.map((w) => <Link key={w._id} to={`/workflow/work-orders/${w._id}`} className="wf-wo"><span className="mono">{w.number}</span><span className="muted cell-num">× {fmtNum(w.quantity)}</span><Chip stage={w.productionStage} /></Link>)}</div> : <span className="muted">none yet</span>}
                               </td>
                               <td data-label="Action" className="right">
                                 <div className="row" style={{ gap: 6, justifyContent: "flex-end" }}>
-                                  {!wos.length && <Link className="btn btn-sm btn-signal" to={`/workflow/orders/${order._id}/lines/${line._id}/bom`}><FileSpreadsheet size={13} aria-hidden="true" /> Upload BOM</Link>}
+                                  {!wos.length && (line.bom
+                                    ? <span className="wf-floor" title="The line's approved BOM — its work order opens with it">BOM ready</span>
+                                    : line.panel?.fromBoq
+                                      ? <Link className="btn btn-sm btn-ghost" to={`/production/panel-orders/${order._id}`} title="This panel's BOM is written on the order (its BOQ sheet): it is made from it on the panels board, or by Accept & open all"><LayoutGrid size={13} aria-hidden="true" /> BOM from the BOQ</Link>
+                                      : <Link className="btn btn-sm btn-ghost" to={`/workflow/orders/${order._id}/lines/${line._id}/bom`}><FileSpreadsheet size={13} aria-hidden="true" /> Upload BOM</Link>)}
                                   <button className="btn btn-sm btn-ghost" onClick={() => startWorkOrder(order, line)} title={wos.length ? `Open another work order for the ${fmtNum(left)} still to plan` : "Open a work order for all or part of this line"}>
                                     <Plus size={13} aria-hidden="true" /> {wos.length ? `Work order for ${fmtNum(left)} left` : "Work order"}
                                   </button>
@@ -276,6 +292,8 @@ export default function WorkflowBoard() {
             </div>
           )
       )}
+
+      {acceptFor && <AcceptOrderDialog order={acceptFor} onClose={() => setAcceptFor(null)} onDone={() => { orders.reload(); workOrders.reload(); }} />}
 
       <Modal open={Boolean(openFor)} onClose={() => setOpenFor(null)} title={openFor ? `Open a work order against ${openFor.order.number}` : ""}
         footer={<>

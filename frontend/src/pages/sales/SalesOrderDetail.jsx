@@ -6,6 +6,8 @@ import OrderPayments from "../../components/sales/OrderPayments.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import OrderCustomerApproval from "../../components/sales/OrderCustomerApproval.jsx";
 import PanelOrderCard from "../../components/PanelOrderCard.jsx";
+import LineBomView from "../../components/LineBomView.jsx";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import DocumentExchange from "../../components/DocumentExchange.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import OrderWorkflowCard from "../o2c/OrderWorkflowCard.jsx";
@@ -44,6 +46,23 @@ export default function SalesOrderDetail() {
   const [flash, setFlash] = useState(useLocation().state?.flash || null);
   /* What stands between this order and confirmation (services/orderPolicy.js). */
   const [check, setCheck] = useState(null);
+  /* Lines whose BOM is open — the ▼ at the end of a line (round 115). "?line=<id>" opens one from a
+     link, e.g. the work order's "on the sales order". */
+  const { search } = useLocation();
+  const linkedLine = new URLSearchParams(search).get("line");
+  const [openBoms, setOpenBoms] = useState(() => new Set(linkedLine ? [linkedLine] : []));
+  const toggleBom = (lineId) => setOpenBoms((cur) => {
+    const next = new Set(cur);
+    const k = String(lineId);
+    if (next.has(k)) next.delete(k); else next.add(k);
+    return next;
+  });
+  useEffect(() => {
+    if (!linkedLine || state.loading) return;
+    setOpenBoms((cur) => (cur.has(linkedLine) ? cur : new Set([...cur, linkedLine])));
+    const t = setTimeout(() => document.getElementById(`line-bom-${linkedLine}`)?.scrollIntoView({ block: "start", behavior: "smooth" }), 150);
+    return () => clearTimeout(t);
+  }, [linkedLine, state.loading]);
 
   const load = async () => {
     try {
@@ -239,6 +258,11 @@ export default function SalesOrderDetail() {
           <section className="card">
             <div className="card__head">
               <h2>Line items</h2>
+              {openBoms.size > 0 && (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpenBoms(new Set())}>
+                  <ChevronUp size={14} aria-hidden="true" /> Close the BOMs
+                </button>
+              )}
             </div>
             <div className="card__body card__body--flush">
               <table className="s-table">
@@ -249,11 +273,16 @@ export default function SalesOrderDetail() {
                     <th className="right">Qty</th>
                     <th className="right">Rate</th>
                     <th className="right">Amount</th>
+                    <th className="right" style={{ width: 44 }}><span className="sr-only">BOM</span></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(o.lines || []).map((l, i) => (
-                    <tr key={l._id || i}>
+                  {(o.lines || []).map((l, i) => {
+                    /* The ▼ at the end of the line opens its BOM, reconciled; ▲ closes it (round 115). */
+                    const open = Boolean(l._id) && openBoms.has(String(l._id));
+                    return (
+                    <Fragment key={l._id || i}>
+                    <tr className={open ? "lbv-open" : undefined}>
                       <td className="s-muted">{i + 1}</td>
                       <td>
                         <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
@@ -267,8 +296,32 @@ export default function SalesOrderDetail() {
                       <td className="right num">
                         {money(l.lineTotal, o.currency)}
                       </td>
+                      <td className="right">
+                        {l._id && (
+                          <button
+                            type="button"
+                            className="lbv-toggle"
+                            aria-expanded={open}
+                            aria-controls={`line-bom-${l._id}`}
+                            aria-label={`${open ? "Hide" : "Show"} the BOM of line ${i + 1}`}
+                            title={open ? "Hide this line's BOM" : "This line's BOM, reconciled with the BOQ and the work orders"}
+                            onClick={() => toggleBom(l._id)}
+                          >
+                            {open ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+                          </button>
+                        )}
+                      </td>
                     </tr>
-                  ))}
+                    {open && (
+                      <tr className="lbv-row" id={`line-bom-${l._id}`}>
+                        <td colSpan={6}>
+                          <LineBomView soId={id} lineId={l._id} />
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
               <dl className="s-totals">

@@ -257,11 +257,29 @@ export async function listOrderQueue({
       "number date customer customerPoNumber deliveryDate promisedDate priority status confirmedAt workflowStatus job lines grandTotal handoffStatus",
     )
     .populate("customer", "code name")
-    .populate("lines.item", "sku name type")
+    .populate("lines.item", "sku name type category subCategory specSheet")
     .populate("lines.uom", "code")
     .lean();
 
   if (!orders.length) return [];
+  /* Each line's shop floor (its product's), and the panel BOM left out: a panel line carries its
+     whole BOQ sheet, and this list is read by the dashboard and the queue every few seconds
+     (round 116). The sheet is read where it is used — the panels board, the line's BOM view. */
+  const { shopfloorOf } = await import("./shopfloors.js");
+  /* Lines of the same product share one populated item: every floor is worked out before any
+     item is trimmed. */
+  for (const o of orders) {
+    for (const l of o.lines || []) {
+      const f = shopfloorOf(l.item);
+      l.floor = { key: f.key, label: f.label };
+      if (l.panel) l.panel = { title: l.panel.title || null, boq: l.panel.boq || null, fromBoq: Boolean(l.panel.sheet) };
+    }
+  }
+  for (const o of orders) {
+    for (const l of o.lines || []) {
+      if (l.item && typeof l.item === "object") { delete l.item.category; delete l.item.subCategory; delete l.item.specSheet; }
+    }
+  }
 
   const workOrders = await WorkOrder.find({
     salesOrder: { $in: orders.map((o) => o._id) },

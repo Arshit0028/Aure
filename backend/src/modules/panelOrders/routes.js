@@ -17,6 +17,7 @@ import po from '../../services/panelOrders.js';
  *   create Store Master items             only with the Item Master create permission (the store)
  *   open the work orders                  production planning (the same as one at a time)
  *   a product's BOMs by customer          anyone who reads production, design or sales
+ *   a line's / work order's BOM, reconciled   who reads the order or the work order (round 115)
  */
 const router = Router();
 router.use(authenticate);
@@ -63,6 +64,16 @@ router.get('/orders/:soId/reconcile.xlsx', reader, asyncHandler(async (req, res)
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.setHeader('Cache-Control', 'private, no-store');
   res.send(buffer);
+}));
+
+/* One line's BOM, reconciled — the ▼ under a sales-order line, a row of the panels board (round 115). */
+router.get('/orders/:soId/lines/:lineId/bom', reader, asyncHandler(async (req, res) => {
+  ok(res, await po.lineBom({ soId: req.params.soId, lineId: req.params.lineId }));
+}));
+/* The work order's line BOM, reconciled, with the work order's own column (round 115). The store
+   reads it too: it issues against these figures. */
+router.get('/work-orders/:woId/bom', guard('production.read', 'design.read', 'sales.read', 'inventory.read'), asyncHandler(async (req, res) => {
+  ok(res, await po.workOrderBom(req.params.woId));
 }));
 
 router.get('/orders/:soId/materials', reader, asyncHandler(async (req, res) => {

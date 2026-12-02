@@ -609,7 +609,7 @@ const PARTIAL_MIN = 6;
  */
 export async function matchRows(parsed, { codeOnly = false, master = null } = {}) {
   const items = await Item.find({ isActive: true })
-    .select("sku name type uom materialGroup category subCategory reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost sellingPrice specifications specSheet tax isProduct isSaleable isManufactured productStatus")
+    .select("sku name description type uom materialGroup category subCategory reorderLevel reorderQty minStock maxStock hsnSac leadTimeDays standardCost sellingPrice specifications specSheet tax isProduct isSaleable isManufactured productStatus")
     .populate("uom", "code")
     .lean();
   return matchAgainst(parsed, items, { codeOnly, master });
@@ -898,6 +898,9 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
           hsnSac: r.hsnSac || null,
           leadTimeDays: r.leadTimeDays,
           standardCost: r.rate,
+          /* A material's Specifications column ("Make: SIEMENS/SCHNEIDER · Cat. no.: …") is kept as its
+             description — the makes are on the item, not in its name (round 115). It used to be dropped. */
+          description: r.specifications ? String(r.specifications).replace(/\s+/g, " ").trim().slice(0, 1000) : null,
         };
     if (r.item && !asProducts && sheetGroup) {
       if (!r.item.materialGroup) fields.materialGroup = sheetGroup._id;

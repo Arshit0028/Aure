@@ -114,6 +114,51 @@ export function sheetComponents(sheet) {
   return out;
 }
 
+const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+/** A make that names a maker — "Reputed", "Govt approved" name none. Pure. */
+export const isNamedMake = (m) => Boolean(clean(m)) && !/^(reputed|govt\.? approved|as approved|approved|any|equivalent)$/i.test(clean(m));
+/** The comparison form of a make: "Salzer / SIEMENS" and "SALZER/Siemens" are the same make. Pure. */
+export const makeKey = (m) => clean(m).toUpperCase().replace(/\s+/g, '');
+
+/**
+ * The Store Master name of a panel component (round 115): its description, as the BOQ writes it —
+ * "6A, 10kA 1P MCB - Control". The make is not part of the name: SIEMENS/SCHNEIDER is who may
+ * supply it, kept on the item as its makes and on each BOM line, not a different material. The same
+ * name whether the store creates the item here or imports it from Excel first. Pure.
+ */
+export function itemNameFor(description) {
+  return clean(description).slice(0, 240);
+}
+
+/** The name rounds 114 gave a panel component — "description (make)" — still matched, so an item
+ *  created or imported then is found until the item-name tidy renames it. Pure. */
+export function legacyItemName(description, make) {
+  const d = clean(description); const m = clean(make);
+  return `${d}${isNamedMake(m) ? ` (${m})` : ''}`.slice(0, 240);
+}
+
+/**
+ * A description or specification with its makes written once: "Make: SIEMENS/SCHNEIDER" becomes
+ * "Makes: SIEMENS/SCHNEIDER; ELEMX/CONNECTWELL" when another make is added; the rest of the text
+ * ("Cat. no.: …") stays as it is. Pure.
+ */
+export function withMakes(text, makes = []) {
+  const t = clean(text);
+  const re = /\bMakes?\s*:\s*([^·|\n]*)/i;
+  const hit = t.match(re);
+  const seen = new Set();
+  const all = [];
+  for (const m of [...(hit ? hit[1].split(/\s*;\s*/) : []), ...makes]) {
+    const c = clean(m);
+    if (!isNamedMake(c) || seen.has(makeKey(c))) continue;
+    seen.add(makeKey(c)); all.push(c);
+  }
+  if (!all.length) return t;
+  const seg = `${all.length > 1 ? 'Makes' : 'Make'}: ${all.join('; ')}`;
+  const out = hit ? t.replace(re, `${seg} `) : [t, seg].filter(Boolean).join(' · ');
+  return clean(out.replace(/\s+·/g, ' ·')).slice(0, 1000);
+}
+
 /* ------------------------------------------------------------------------------------------- *
  * Material resolution
  * ------------------------------------------------------------------------------------------- */
@@ -127,7 +172,9 @@ export async function resolveMaterials(components) {
   const keys = [...new Set(components.map((c) => c.key))];
   const linkedIds = [...new Set(components.map((c) => c.item).filter(Boolean))];
   const cats = [...new Set(components.map((c) => c.catalogueNo.toUpperCase()).filter((x) => x && x.length >= 3))];
-  const names = [...new Set(components.map((c) => c.description))];
+  /* The description — the Store Master name (itemNameFor) — and the "description (make)" name of
+     round 114, for an item not yet tidied. */
+  const names = [...new Set(components.flatMap((c) => [itemNameFor(c.description), legacyItemName(c.description, c.make)]))];
   const sel = 'sku name uom isActive isProduct type';
   const [aliases, linked, byCat, byName] = await Promise.all([
     keys.length ? M('MaterialAlias').find({ key: { $in: keys } }).select('key item source').lean() : [],
@@ -152,7 +199,7 @@ export async function resolveMaterials(components) {
     if (ai && ai.isActive !== false) { out.set(c.key, { item: brief(ai), how: a.source === 'CREATED' ? 'CREATED' : 'REMEMBERED' }); continue; }
     const ci = c.catalogueNo && catBySku.get(c.catalogueNo.toUpperCase());
     if (ci) { out.set(c.key, { item: brief(ci), how: 'CATALOGUE' }); continue; }
-    const ni = byNameN.get(norm(c.description));
+    const ni = byNameN.get(norm(itemNameFor(c.description))) || byNameN.get(norm(legacyItemName(c.description, c.make)));
     if (ni) { out.set(c.key, { item: brief(ni), how: 'NAME' }); continue; }
   }
   return out;
@@ -361,15 +408,20 @@ export async function saveMaterials({ soId, entries = [], materialGroup, actor, 
       if (it.isActive === false) { out.errors.push({ key: m.key, message: `${m.description}: ${it.sku} is inactive.` }); continue; }
       item = it; out.matched += 1;
     } else if (e.create) {
-      const name = `${m.description}${m.make && !/^(reputed|govt approved|as approved|approved)$/i.test(m.make) ? ` (${m.make})` : ''}`.replace(/\s+/g, ' ').trim().slice(0, 240);
-      const twin = await M('Item').findOne({ name, isProduct: { $ne: true } }).collation({ locale: 'en', strength: 2 }).select('sku name isActive').lean();
-      if (twin && twin.isActive !== false) { item = twin; out.reused += 1; }
-      else {
+      /* Named by its description alone (round 115): the same component in another make is the same
+         item — its makes are listed on it, not put in its name. */
+      const name = itemNameFor(m.description);
+      const twin = await M('Item').findOne({ name, isProduct: { $ne: true }, isActive: { $ne: false } }).collation({ locale: 'en', strength: 2 }).select('sku name isActive description').lean();
+      if (twin) {
+        item = twin; out.reused += 1;
+        const desc = withMakes(twin.description, [m.make]);
+        if (desc !== clean(twin.description)) await M('Item').updateOne({ _id: twin._id }, { $set: { description: desc, updatedBy: actor?._id } });
+      } else {
         const { nextItemCode } = await import('./itemCodes.js');
         const uom = uomByCode.get(e.uom) || uomByCode.get(m.unitCode) || fallbackUom;
         const doc = await M('Item').create({
           sku: await nextItemCode(group._id), name, type: 'RAW', uom, materialGroup: group._id, category: group.name,
-          description: [m.make ? `Make: ${m.make}` : '', m.catalogueNo ? `Cat. no.: ${m.catalogueNo}` : ''].filter(Boolean).join(' · ') || undefined,
+          description: withMakes(m.catalogueNo ? `Cat. no.: ${m.catalogueNo}` : '', [m.make]) || undefined,
           isProduct: false, isActive: true, createdBy: actor?._id,
           notes: `Created from the panel BOM of ${view.order.number} (round 114)`,
         });
@@ -429,20 +481,23 @@ export async function makePanelBoms({ soId, lineIds, actor }) {
     const cs = comps.get(S(l._id));
     const missing = [...new Set(cs.filter((c) => !resolved.get(c.key)).map((c) => c.description))];
     if (missing.length) { results.push({ ...base, state: 'UNMATCHED', missing: missing.length, message: `${missing.length} material(s) not matched to the Store Master: ${missing.slice(0, 3).join('; ')}${missing.length > 3 ? ' …' : ''}` }); continue; }
-    /* One component per item: the same item in several feeders is summed; the feeders are noted. */
+    /* One component per item: the same item in several feeders is summed; the feeders and the makes
+       the BOQ allows are noted on the line (the make is not part of the item — round 115). */
     const byItem = new Map();
     for (const c of cs) {
       const it = resolved.get(c.key).item;
-      const x = byItem.get(S(it._id)) || { item: it._id, quantity: 0, feeders: new Set() };
+      const x = byItem.get(S(it._id)) || { item: it._id, quantity: 0, feeders: new Set(), makes: new Map() };
       x.quantity = r6(x.quantity + c.qty);
       if (c.feeder) x.feeders.add(c.feeder);
+      if (isNamedMake(c.make)) x.makes.set(makeKey(c.make), clean(c.make));
       byItem.set(S(it._id), x);
     }
     const itemDocs = await M('Item').find({ _id: { $in: [...byItem.keys()].map(oid) } }).select('uom').lean();
     const uomOf = new Map(itemDocs.map((i) => [S(i._id), i.uom]));
     const components = [...byItem.values()].map((x) => ({
       item: x.item, quantity: x.quantity, uom: uomOf.get(S(x.item)) || undefined, scrapPct: 0,
-      remarks: x.feeders.size ? `Feeders ${[...x.feeders].join(', ')}`.slice(0, 300) : undefined,
+      remarks: [x.makes.size ? `${x.makes.size > 1 ? 'Makes' : 'Make'}: ${[...x.makes.values()].join('; ')}` : '', x.feeders.size ? `Feeders ${[...x.feeders].join(', ')}` : '']
+        .filter(Boolean).join(' · ').slice(0, 300) || undefined,
     }));
     let bom = null; let state = 'MADE';
     const same = await findIdenticalBom({ item: product._id, components: components.map((c) => ({ item: c.item, quantity: c.quantity, scrapPct: 0 })) });
@@ -780,10 +835,11 @@ const close = (a, b) => Math.abs((Number(a) || 0) - (Number(b) || 0)) < 1e-6;
  * panels ordered. Read-only. Nothing is corrected here — a difference is named for the person who
  * owns it (a BOM revision, a work order, the order line).
  */
-export async function reconcileOrder(soId) {
+export async function reconcileOrder(soId, { lineIds = null, detail = false } = {}) {
   const order = await loadOrder(soId);
   const sheets = await sheetsOf(order);
-  const targets = (order.lines || []).map((l, i) => ({ l, no: i + 1 })).filter(({ l }) => sheets.has(S(l._id)));
+  const want = Array.isArray(lineIds) && lineIds.length ? new Set(lineIds.map(String)) : null;
+  const targets = (order.lines || []).map((l, i) => ({ l, no: i + 1 })).filter(({ l }) => sheets.has(S(l._id)) && (!want || want.has(S(l._id))));
   const comps = new Map(targets.map(({ l }) => [S(l._id), sheetComponents(sheets.get(S(l._id)).sheet)]));
   const resolved = await resolveMaterials([...comps.values()].flat());
   const bomIds = [...new Set(targets.map(({ l }) => l.bom).filter(Boolean).map(S))];
@@ -812,8 +868,10 @@ export async function reconcileOrder(soId) {
       const r = resolved.get(c.key);
       if (!r) continue;
       const k = S(r.item._id);
-      const x = sheetBy.get(k) || { qty: 0, rows: 0, feeders: new Set(), written: new Set(), units: new Set() };
+      const x = sheetBy.get(k) || { qty: 0, rows: 0, feeders: new Set(), written: new Set(), units: new Set(), makes: new Map(), descs: new Set() };
+      x.descs.add(c.description);
       x.qty = r6(x.qty + c.qty); x.rows += 1; if (c.feeder) x.feeders.add(c.feeder); x.written.add(`${c.description}${c.make ? ` (${c.make})` : ''}`); if (c.unit) x.units.add(c.unit);
+      if (isNamedMake(c.make)) x.makes.set(makeKey(c.make), clean(c.make));
       sheetBy.set(k, x);
     }
     const bom = l.bom ? bomById.get(S(l.bom)) : null;
@@ -847,6 +905,7 @@ export async function reconcileOrder(soId) {
       const row = {
         lineNo: no, panel: sh.title || l.description, panelsOrdered: qty, item: label(k),
         written: s ? [...s.written].join(' / ') : '', feeders: s ? [...s.feeders].join(', ') : '', boqUnit: s ? [...s.units].join('/') : '',
+        makes: s ? [...s.makes.values()] : [], descriptions: s ? [...s.descs] : [], boqRows: s?.rows || 0, lineId: l._id,
         boqPerPanel: sq, boqTotal: r6(sq * qty), bomPerPanel: bom ? bq : null,
         woPanels: plannedWithBom, woRequired: withBom.length ? woNet : null, woRounding: w?.rounding || 0,
         ok: bomOk && woOk,
@@ -875,6 +934,8 @@ export async function reconcileOrder(soId) {
       quantity: qty, boqQuantity: boqQty, planned, plannedWithBom,
       bom: bom ? { _id: bom._id, label: `${bom.number || bom.code} v${bom.version}`, items: bomBy.size } : null,
       items: sheetBy.size, sheetUnits, bomUnits, woUnits, checks, unmatched: unmatched.length, diffs, status,
+      /* The BOQ rows not matched to an item yet, as written — for the line's own view. */
+      ...(detail ? { unmatchedRows: cs.filter((c) => !resolved.get(c.key)).map((c) => ({ description: c.description, make: c.make, qty: c.qty, unit: c.unit, feeder: c.feeder })) } : {}),
     });
   }
   const count = (k) => lines.filter((x) => x.status.key === k).length;
@@ -891,6 +952,207 @@ export async function reconcileOrder(soId) {
     lines,
     rows,
     totals: [...totals.values()].sort((a, b) => b.boqTotal - a.boqTotal),
+  };
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * 9. One line's BOM, reconciled — under a sales-order line (the ▼ of the line) and on its work order
+ * ------------------------------------------------------------------------------------------- */
+
+const WO_SEL = 'number quantity productionStage status bom salesOrder salesOrderNumber salesOrderLine item components.item components.requiredQty components.roundingQty';
+
+/** A work order's components per item: required, and the rounding up the stock unit added. */
+function woTotals(w) {
+  const m = new Map();
+  for (const c of w?.components || []) {
+    const k = S(c.item);
+    const x = m.get(k) || { required: 0, rounding: 0 };
+    x.required = r6(x.required + Number(c.requiredQty || 0)); x.rounding = r6(x.rounding + Number(c.roundingQty || 0));
+    m.set(k, x);
+  }
+  return m;
+}
+
+async function bomOf(id, cache) {
+  const k = S(id);
+  if (!isId(k)) return null;
+  if (!cache.has(k)) cache.set(k, await M('Bom').findById(k).select('number code version status quantity components').lean());
+  return cache.get(k);
+}
+
+/** item → quantity, from a BOM for `qty` units, by the engine that writes work orders (bomRequirement):
+ *  `requiredQty` (rounded up to the stock unit) or the exact `grossQty`. */
+async function exploded(bom, qty, field = 'requiredQty') {
+  const m = new Map();
+  if (!bom) return m;
+  const { explodeBom } = await import('./bomRequirement.js');
+  const ex = await explodeBom(bom, Number(qty) || 0);
+  for (const l of ex.lines) if (l.ok) m.set(S(l.item), r6((m.get(S(l.item)) || 0) + Number(l[field] || 0)));
+  return m;
+}
+
+const bomLabel = (b) => (b ? `${b.number || b.code} v${b.version}` : null);
+
+/**
+ * A line whose BOM is not a panel sheet (a transformer, a spare): the BOM per unit, for the order
+ * quantity, and every work order on the line against the BOM it was opened with.
+ */
+async function bomOnlyRows({ bom, qty, wos, cache, label }) {
+  const [perUnit, total] = await Promise.all([exploded(bom, 1, 'grossQty'), exploded(bom, qty, 'grossQty')]);
+  const req = new Map(); const exp = new Map();
+  let planned = 0;
+  for (const w of wos.filter((x) => x.bom)) {
+    planned += Number(w.quantity) || 0;
+    for (const [k, v] of woTotals(w)) req.set(k, r6((req.get(k) || 0) + v.required));
+    for (const [k, v] of await exploded(await bomOf(w.bom, cache), w.quantity)) exp.set(k, r6((exp.get(k) || 0) + v));
+  }
+  const keys = [...new Set([...perUnit.keys(), ...req.keys(), ...exp.keys()])];
+  const items = keys.length ? await M('Item').find({ _id: { $in: keys.map(oid) } }).select('sku name uom').populate('uom', 'code').lean() : [];
+  const byId = new Map(items.map((i) => [S(i._id), i]));
+  const hasWo = wos.some((w) => w.bom);
+  return {
+    planned,
+    rows: keys.map((k) => {
+      const i = byId.get(k);
+      const required = hasWo ? (req.get(k) || 0) : null;
+      const expected = hasWo ? (exp.get(k) || 0) : null;
+      return {
+        item: i ? { _id: i._id, sku: i.sku, name: i.name, uom: i.uom?.code || '' } : { _id: k, sku: '?', name: 'Item not found', uom: '' },
+        written: '', descriptions: [], makes: [], feeders: '', boqRows: 0,
+        perUnit: { boq: null, bom: perUnit.has(k) ? perUnit.get(k) : null },
+        orderTotal: total.get(k) ?? null,
+        wo: { panels: planned, required, expected },
+        ok: !hasWo || close(required, expected),
+        from: label,
+      };
+    }).sort((a, b) => String(a.item.sku).localeCompare(String(b.item.sku))),
+  };
+}
+
+/**
+ * One order line's BOM, reconciled (round 115) — what the ▼ under a sales-order line and the work
+ * order's "Reconciled BOM" show:
+ *
+ *   a panel line   the BOQ (or quotation) per panel = the BOM per panel; the work orders = the BOM ×
+ *                  the panels on them (the same figures as the order's reconciliation) — and the BOQ
+ *                  rows not matched to an item yet, as written;
+ *   another line   the BOM per unit and for the order quantity; each work order against its BOM;
+ *   no BOM yet     said so, with the line's work orders.
+ *
+ * `workOrderId` adds that work order's own column: what it requires against its BOM × its quantity.
+ * Read-only.
+ */
+export async function lineBom({ soId, lineId, workOrderId = null }) {
+  const order = await loadOrder(soId);
+  const idx = (order.lines || []).findIndex((l) => S(l._id) === S(lineId));
+  if (idx < 0) throw notFound('That line is not on this order.');
+  const l = order.lines[idx];
+  const qty = Number(l.quantity) || 0;
+  const [product, wos, sheets] = await Promise.all([
+    isId(l.item) ? M('Item').findById(l.item).select('sku name').lean() : null,
+    M('WorkOrder').find({ salesOrder: order._id, salesOrderLine: l._id, status: { $ne: 'CANCELLED' } }).select(WO_SEL).sort({ createdAt: 1 }).lean(),
+    sheetsOf({ ...order, lines: [l] }),
+  ]);
+  const sh = sheets.get(S(l._id));
+  const cache = new Map();
+  const focus = workOrderId ? wos.find((w) => S(w._id) === S(workOrderId)) || null : null;
+  const lineBomDoc = l.bom ? await bomOf(l.bom, cache) : null;
+  const out = {
+    order: { _id: order._id, number: order.number, customer: order.customer },
+    line: { lineId: l._id, lineNo: idx + 1, description: l.description, quantity: qty, product: product ? { _id: product._id, sku: product.sku, name: product.name } : null },
+    workOrders: wos.map((w) => ({
+      _id: w._id, number: w.number, quantity: Number(w.quantity) || 0, stage: STAGE_WORDS[w.productionStage] || w.productionStage || w.status,
+      hasBom: Boolean(w.bom), sameBom: Boolean(w.bom) && S(w.bom) === S(l.bom), focus: Boolean(focus) && S(focus._id) === S(w._id),
+    })),
+    focus: null, unmatched: [], rows: [],
+  };
+  /* The focus work order: what it requires, item by item, against its own BOM × its quantity. */
+  let focusCell = null;
+  if (focus) {
+    const fb = focus.bom ? await bomOf(focus.bom, cache) : null;
+    const req = woTotals(focus);
+    const exp = fb ? await exploded(fb, focus.quantity) : null;
+    const diff = fb ? [...new Set([...req.keys(), ...exp.keys()])].filter((k) => !close(req.get(k)?.required || 0, exp.get(k) || 0)).length : null;
+    out.focus = { _id: focus._id, number: focus.number, quantity: Number(focus.quantity) || 0, bom: fb ? { _id: fb._id, label: bomLabel(fb), status: fb.status } : null, differences: diff, sameBomAsLine: Boolean(fb) && S(fb._id) === S(l.bom) };
+    focusCell = (k) => ({ required: req.get(k)?.required ?? 0, expected: exp ? (exp.get(k) ?? 0) : null, ok: exp ? close(req.get(k)?.required || 0, exp.get(k) || 0) : null });
+  }
+
+  if (sh) {
+    const rec = await reconcileOrder(soId, { lineIds: [S(l._id)], detail: true });
+    const x = rec.lines[0];
+    out.kind = 'PANEL';
+    out.source = sh.source === 'QUOTATION'
+      ? { key: 'QUOTATION', label: `Quotation ${sh.quotationNumber}` }
+      : { key: 'BOQ', label: sh.boq?.file ? `BOQ ${sh.boq.file}, sheet "${sh.boq.sheet}"` : 'The order line' };
+    out.panel = sh.title || l.description;
+    out.bom = x.bom ? { ...x.bom, status: lineBomDoc?.status || null } : null;
+    out.status = x.status;
+    out.facts = {
+      quantity: x.quantity, boqQuantity: x.boqQuantity, planned: x.planned, plannedWithBom: x.plannedWithBom,
+      items: x.items, boqRows: x.checks.componentsOnLine, boqRowsInFile: x.checks.componentsRead,
+      perUnit: { boq: x.checks.sheetUnits, bom: x.bom ? x.bomUnits : null }, unmatched: x.unmatched, differences: x.diffs.length,
+    };
+    out.unmatched = x.unmatchedRows || [];
+    out.rows = rec.rows.map((r) => ({
+      item: r.item, written: r.written, descriptions: r.descriptions, makes: r.makes, feeders: r.feeders, boqUnit: r.boqUnit, boqRows: r.boqRows,
+      perUnit: { boq: r.boqPerPanel, bom: r.bomPerPanel }, orderTotal: r.boqTotal,
+      wo: { panels: r.woPanels, required: r.woRequired, expected: r.woRequired == null ? null : r6((r.bomPerPanel || 0) * r.woPanels) },
+      ok: r.ok,
+      ...(focusCell ? { thisWo: focusCell(S(r.item._id)) } : {}),
+    }));
+    return out;
+  }
+
+  /* Not a panel sheet: the line's BOM, or the BOM its first work order was opened with. */
+  const firstWoBom = wos.find((w) => w.bom);
+  const bom = lineBomDoc || (firstWoBom ? await bomOf(firstWoBom.bom, cache) : null);
+  if (!bom) {
+    out.kind = 'NONE';
+    out.source = null; out.bom = null;
+    out.status = { key: 'NONE', label: wos.length ? 'No BOM on this line or its work orders yet' : 'No BOM on this line yet' };
+    out.facts = { quantity: qty, planned: wos.reduce((u, w) => u + (Number(w.quantity) || 0), 0) };
+    return out;
+  }
+  const r = await bomOnlyRows({ bom, qty, wos, cache, label: bomLabel(bom) });
+  out.kind = 'BOM';
+  out.source = { key: 'BOM', label: lineBomDoc ? `The line's BOM ${bomLabel(bom)}` : `The BOM of ${firstWoBom.number}, ${bomLabel(bom)}` };
+  out.bom = { _id: bom._id, label: bomLabel(bom), status: bom.status, items: (bom.components || []).length };
+  out.rows = r.rows.map((x) => (focusCell ? { ...x, thisWo: focusCell(S(x.item._id)) } : x));
+  const diffs = out.rows.filter((x) => !x.ok).length;
+  out.status = diffs ? { key: 'DIFF', label: `${diffs} item(s) differ` }
+    : r.planned ? { key: 'OK', label: 'BOM = work orders' } : { key: 'OK', label: 'The BOM — no work order on it yet' };
+  out.facts = { quantity: qty, planned: wos.reduce((u, w) => u + (Number(w.quantity) || 0), 0), plannedWithBom: r.planned, items: out.rows.length, differences: diffs };
+  return out;
+}
+
+/** The work order's line BOM, reconciled, with the work order's own column. A work order not on an
+ *  order line (a stock build) is checked against its own BOM. */
+export async function workOrderBom(woId) {
+  if (!isId(woId)) throw notFound('Work order not found');
+  const w = await M('WorkOrder').findById(woId).select(WO_SEL).lean();
+  if (!w) throw notFound('Work order not found');
+  if (w.salesOrder && w.salesOrderLine) {
+    try { return await lineBom({ soId: w.salesOrder, lineId: w.salesOrderLine, workOrderId: w._id }); }
+    catch (e) { if (e?.status !== 404) throw e; }
+  }
+  const cache = new Map();
+  const product = isId(w.item) ? await M('Item').findById(w.item).select('sku name').lean() : null;
+  const bom = w.bom ? await bomOf(w.bom, cache) : null;
+  const base = {
+    order: null, line: { lineId: null, lineNo: null, description: product?.name || '', quantity: Number(w.quantity) || 0, product: product ? { _id: product._id, sku: product.sku, name: product.name } : null },
+    workOrders: [{ _id: w._id, number: w.number, quantity: Number(w.quantity) || 0, stage: STAGE_WORDS[w.productionStage] || w.productionStage || w.status, hasBom: Boolean(w.bom), sameBom: true, focus: true }],
+    unmatched: [],
+  };
+  if (!bom) return { ...base, kind: 'NONE', source: null, bom: null, rows: [], focus: { _id: w._id, number: w.number, quantity: Number(w.quantity) || 0, bom: null, differences: null }, status: { key: 'NONE', label: 'No BOM on this work order yet' }, facts: { quantity: Number(w.quantity) || 0 } };
+  const r = await bomOnlyRows({ bom, qty: w.quantity, wos: [w], cache, label: bomLabel(bom) });
+  const diffs = r.rows.filter((x) => !x.ok).length;
+  return {
+    ...base, kind: 'BOM', source: { key: 'BOM', label: `The work order's BOM ${bomLabel(bom)}` },
+    bom: { _id: bom._id, label: bomLabel(bom), status: bom.status, items: (bom.components || []).length },
+    rows: r.rows.map((x) => ({ ...x, thisWo: { required: x.wo.required, expected: x.wo.expected, ok: x.ok } })),
+    focus: { _id: w._id, number: w.number, quantity: Number(w.quantity) || 0, bom: { _id: bom._id, label: bomLabel(bom), status: bom.status }, differences: diffs, sameBomAsLine: true },
+    status: diffs ? { key: 'DIFF', label: `${diffs} item(s) differ from the BOM` } : { key: 'OK', label: 'BOM = work order' },
+    facts: { quantity: Number(w.quantity) || 0, planned: Number(w.quantity) || 0, plannedWithBom: Number(w.quantity) || 0, items: r.rows.length, differences: diffs },
   };
 }
 
@@ -914,4 +1176,4 @@ export async function reconcileWorkbook(soId) {
   return { buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), filename: `Reconciliation-${String(r.order.number).replace(/[^A-Z0-9-]+/gi, '-')}.xlsx`, summary: r.summary };
 }
 
-export default { reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };
+export default { itemNameFor, legacyItemName, withMakes, isNamedMake, makeKey, lineBom, workOrderBom, reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };

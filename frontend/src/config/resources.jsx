@@ -6,6 +6,7 @@ import {
 } from "../components/primitives.jsx";
 import ItemCell from "../components/ItemCell.jsx";
 import BulkTaxButton from "../components/BulkTaxButton.jsx";
+import ItemMakeTidy from "../components/ItemMakeTidy.jsx";
 import BulkGroupButton from "../components/BulkGroupButton.jsx";
 import StandardChartButton from "../components/StandardChartButton.jsx";
 import ItemRecordSummary from "../components/ItemRecordSummary.jsx";
@@ -490,11 +491,14 @@ export const RESOURCES = {
       <>
         <BulkGroupButton from={query.materialGroup || "none"} onDone={reload} />
         <BulkTaxButton group={query.materialGroup && query.materialGroup !== "none" ? query.materialGroup : ""} onDone={reload} />
+        {/* Items named "description (make)" → the description, makes listed on the item (round 115). */}
+        <ItemMakeTidy onDone={reload} />
       </>
     ) : null),
     recordExtra: (r) => <ItemRecordSummary item={r} />,
     columns: [
-      { key: "name", header: "Item", render: (r) => <ItemCell item={r} /> },
+      /* The makes and specification under the name — "Make: SIEMENS/SCHNEIDER" (round 115). */
+      { key: "name", header: "Item", render: (r) => <ItemCell item={r} extra={r.description ? (r.description.length > 90 ? `${r.description.slice(0, 90)}…` : r.description) : undefined} /> },
       { ...status("type"), header: "Type" },
       { key: "materialGroup.name", header: "Group", render: (r) => r.materialGroup ? <span className="grp-tag"><b>{r.materialGroup.code}</b> {r.materialGroup.name}</span> : <span className="muted">—</span> },
       { key: "category", header: "Category" },
@@ -529,7 +533,9 @@ export const RESOURCES = {
         hint: "Groups the item for searching and filtering, and sets its code series.",
       },
       { name: "sku", label: "Item code", type: "itemCode", groupField: "materialGroup", lockOnEdit: true },
-      { name: "name", label: "Description", required: true },
+      { name: "name", label: "Description", required: true, hint: "What the material is — not who makes it. The make goes below." },
+      /* Makes are a detail of the item, not part of its name (round 115). */
+      { name: "description", label: "Makes and specification", type: "textarea", hint: "e.g. Make: SIEMENS/SCHNEIDER · Cat. no.: 5SL6106-7. Several makes: Makes: SIEMENS/SCHNEIDER; L&T." },
       {
         name: "type",
         label: "Type",

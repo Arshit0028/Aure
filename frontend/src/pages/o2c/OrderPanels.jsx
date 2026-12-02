@@ -1,12 +1,13 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowRight, CheckCircle2, Circle, CircleAlert, Factory, FolderOpen, Layers, ListChecks, Search, Truck } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronDown, ChevronUp, Circle, CircleAlert, Factory, FolderOpen, Layers, ListChecks, Search, Truck } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import PanelReconcile from "../../components/PanelReconcile.jsx";
+import LineBomView from "../../components/LineBomView.jsx";
 import "../../styles/panel-orders.css";
 
 /**
@@ -33,6 +34,14 @@ export default function OrderPanels() {
   const [priority, setPriority] = useState("");
   const [requiredBy, setRequiredBy] = useState("");
   const [result, setResult] = useState(null);
+  /* Rows whose BOM is open — the ▼ at the end of the row (round 115). */
+  const [openRows, setOpenRows] = useState(() => new Set());
+  const toggleOpen = (r) => setOpenRows((cur) => {
+    const next = new Set(cur);
+    const k = String(r.lineId);
+    if (next.has(k)) next.delete(k); else next.add(k);
+    return next;
+  });
 
   const mayBom = can("production.create", "design.create", "design.update");
   const mayWo = can("production.create");
@@ -164,10 +173,13 @@ export default function OrderPanels() {
                 <thead><tr>
                   <th style={{ width: 28 }}><input type="checkbox" aria-label="Select every line shown" checked={allShownPicked} onChange={(e) => toggleAll(shown, e.target.checked)} /></th>
                   <th>#</th><th>Panel</th><th className="right">Qty</th><th>BOM</th><th>Work order</th><th>Stage</th><th className="right">Built</th><th className="right">QC</th><th className="right">Dispatched</th>
+                  <th className="right" style={{ width: 44 }}>{openRows.size > 0
+                    ? <button type="button" className="lbv-toggle" aria-expanded="true" aria-label="Close every BOM" title="Close every BOM" onClick={() => setOpenRows(new Set())}><ChevronUp size={16} aria-hidden="true" /></button>
+                    : <span className="sr-only">BOM</span>}</th>
                 </tr></thead>
                 <tbody>
                   {byType.map(([t, list]) => (
-                    <PanelGroup key={t} type={t} list={list} picked={picked} toggle={toggle} toggleAll={toggleAll} />
+                    <PanelGroup key={t} type={t} list={list} picked={picked} toggle={toggle} toggleAll={toggleAll} orderId={id} openRows={openRows} toggleOpen={toggleOpen} />
                   ))}
                 </tbody>
               </table>
@@ -185,7 +197,11 @@ export default function OrderPanels() {
                     <span>BOM {r.bom ? r.bom.label : "—"}</span>
                     <span>{r.workOrders.length ? r.workOrders.map((w) => w.number).join(", ") : "No work order"}</span>
                     <span>Built {fmtNum(r.built, 0)} · QC {fmtNum(r.qcPassed, 0)} · Disp. {fmtNum(r.dispatched, 0)}</span>
+                    <button type="button" className="lbv-toggle" aria-expanded={openRows.has(String(r.lineId))} aria-label={`${openRows.has(String(r.lineId)) ? "Hide" : "Show"} the BOM of ${r.description}`} onClick={() => toggleOpen(r)}>
+                      BOM {openRows.has(String(r.lineId)) ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+                    </button>
                   </div>
+                  {openRows.has(String(r.lineId)) && <LineBomView soId={id} lineId={r.lineId} compact />}
                 </li>
               ))}
             </ul>
@@ -209,15 +225,18 @@ export default function OrderPanels() {
   );
 }
 
-function PanelGroup({ type, list, picked, toggle, toggleAll }) {
+function PanelGroup({ type, list, picked, toggle, toggleAll, orderId, openRows, toggleOpen }) {
   const all = list.every((r) => picked.has(String(r.lineId)));
   const qty = list.reduce((t, r) => t + r.quantity, 0);
   return (
     <>
       <tr className="pnl-group"><td><input type="checkbox" checked={all} onChange={(e) => toggleAll(list, e.target.checked)} aria-label={`Select every ${type}`} /></td>
-        <td colSpan={9}>{type} — {list.length} line(s), {fmtNum(qty, 0)} panel(s) · BOMs {list.filter((r) => r.bom).length}/{list.length} · on work orders {list.filter((r) => r.workOrders.length).length}/{list.length}</td></tr>
-      {list.map((r) => (
-        <tr key={r.lineId}>
+        <td colSpan={10}>{type} — {list.length} line(s), {fmtNum(qty, 0)} panel(s) · BOMs {list.filter((r) => r.bom).length}/{list.length} · on work orders {list.filter((r) => r.workOrders.length).length}/{list.length}</td></tr>
+      {list.map((r) => {
+        const open = openRows.has(String(r.lineId));
+        return (
+        <Fragment key={r.lineId}>
+        <tr className={open ? "lbv-open" : undefined}>
           <td><input type="checkbox" checked={picked.has(String(r.lineId))} onChange={() => toggle(r)} aria-label={`Select ${r.description}`} /></td>
           <td className="pnl-muted">{r.lineNo}</td>
           <td><span className="pnl-name"><b>{r.description}</b><small>{r.item?.sku}{r.panel ? ` · ${r.panel.components} components · ${r.panel.source === "QUOTATION" ? r.panel.quotationNumber : r.panel.boq?.sheet ? `sheet ${r.panel.boq.sheet}` : "order"}` : ""}{r.floor ? ` · ${r.floor.label}` : ""}</small></span></td>
@@ -228,8 +247,21 @@ function PanelGroup({ type, list, picked, toggle, toggleAll }) {
           <td className="right pnl-mini">{fmtNum(r.built, 0)}/{fmtNum(r.quantity, 0)}</td>
           <td className="right pnl-mini">{fmtNum(r.qcPassed, 0)}</td>
           <td className="right pnl-mini">{r.dispatched ? <><Truck size={12} /> {fmtNum(r.dispatched, 0)}</> : 0}</td>
+          <td className="right">
+            <button type="button" className="lbv-toggle" aria-expanded={open} aria-controls={`row-bom-${r.lineId}`}
+              aria-label={`${open ? "Hide" : "Show"} the BOM of ${r.description}`} title={open ? "Hide this panel's BOM" : "This panel's BOM, reconciled: BOQ = BOM = work orders"} onClick={() => toggleOpen(r)}>
+              {open ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+            </button>
+          </td>
         </tr>
-      ))}
+        {open && (
+          <tr className="lbv-row" id={`row-bom-${r.lineId}`}>
+            <td colSpan={11}><LineBomView soId={orderId} lineId={r.lineId} compact /></td>
+          </tr>
+        )}
+        </Fragment>
+        );
+      })}
     </>
   );
 }

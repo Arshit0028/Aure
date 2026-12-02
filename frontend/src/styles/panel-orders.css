@@ -127,3 +127,49 @@
 .pnl-check li svg { flex: none; margin-top: 2px; }
 .pnl-check .ok { color: var(--color-emer-700, #0f7a52); }
 .pnl-check .warn { color: var(--color-amber-700, #a85a06); }
+
+/* One line's BOM, reconciled (round 115): the ▼ / ▲ at the end of a line, and the view it opens. */
+.lbv-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 32px; min-height: 32px; padding: 0 6px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface, #fff); color: var(--text-2); cursor: pointer; font-size: 12px; white-space: nowrap; }
+.lbv-toggle:hover { border-color: var(--color-iris-300, #a5b4fc); color: var(--color-iris-700, #4338ca); }
+.lbv-toggle:focus-visible { outline: 2px solid var(--color-iris-500, #6366f1); outline-offset: 2px; }
+.lbv-toggle[aria-expanded="true"] { background: var(--color-iris-50, #eef2ff); border-color: var(--color-iris-300, #a5b4fc); color: var(--color-iris-700, #4338ca); }
+tr.lbv-open > td { background: var(--color-iris-50, #eef2ff); }
+tr.lbv-row > td { background: var(--surface-2); padding: 10px 12px 14px !important; }
+.lbv { display: grid; gap: 8px; min-width: 0; }
+.lbv--empty { color: var(--text-3); font-size: 13px; }
+.lbv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface, #fff); font-size: 13px; }
+.lbv-head--ok { border-color: var(--color-emer-200, #bfe5d2); background: var(--color-emer-50, #ecfdf5); color: var(--color-emer-800, #065f46); }
+.lbv-head--bad { border-color: var(--color-rose-200, #fecdd3); background: var(--color-rose-50, #fff1f2); color: var(--color-rose-800, #9f1239); }
+.lbv-head--wait { border-color: var(--color-amber-200, #f3d08a); background: var(--color-amber-50, #fffbeb); color: var(--color-amber-800, #854d0e); }
+.lbv-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface, #fff); color: var(--text-2); font-size: 12px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.lbv-chip--link { text-decoration: none; }
+.lbv-chip--link:hover { border-color: var(--color-iris-300, #a5b4fc); color: var(--color-iris-700, #4338ca); }
+.lbv-chip--focus { border-color: var(--color-iris-500, #6366f1); color: var(--color-iris-700, #4338ca); font-weight: 600; }
+.lbv-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12.5px; color: var(--text-2); align-items: center; }
+.lbv-facts b { font-variant-numeric: tabular-nums; color: var(--text-1); }
+.lbv-only { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; cursor: pointer; }
+.lbv-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface, #fff); max-height: 460px; overflow-y: auto; }
+.lbv-table { margin: 0; }
+.lbv-table thead th { position: sticky; top: 0; z-index: 1; background: var(--surface, #fff); white-space: normal; line-height: 1.2; }
+.lbv-table th, .lbv-table td { padding: 7px 8px; }
+.lbv-table th { overflow-wrap: normal; word-break: keep-all; }
+/* Numbers take what they need; the item name takes the rest. */
+.lbv-table th.right, .lbv-table td.right { width: 1%; min-width: 62px; }
+.lbv-table th.center, .lbv-table td.center { width: 1%; }
+.lbv-table .center { text-align: center; }
+.lbv-item { display: block; min-width: 180px; }
+.lbv-sub { display: block; color: var(--text-3); font-size: 11.5px; margin-top: 1px; }
+tr.lbv-diff > td { background: var(--color-rose-50, #fff1f2); }
+.lbv-ok { color: var(--color-emer-600, #059669); }
+.lbv-bad { color: var(--color-rose-700, #be123c); }
+.lbv-empty-note { margin: 0; font-size: 13px; color: var(--text-3); }
+.lbv-unmatched { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--color-amber-200, #f3d08a); background: var(--color-amber-50, #fffbeb); font-size: 12.5px; }
+.lbv-unmatched ul { margin: 6px 0 8px; padding-left: 18px; columns: 2 320px; column-gap: 24px; }
+.lbv-unmatched li { break-inside: avoid; margin-bottom: 2px; }
+.lbv--compact .lbv-table-wrap { max-height: 340px; }
+.pnl-card .lbv { margin-top: 8px; }
+@media (max-width: 760px) {
+  .lbv-only { margin-left: 0; }
+  .lbv-item { min-width: 160px; }
+}
