@@ -9822,3 +9822,105 @@ Screenshots: `r114-1-boq-import.png`, `r114-2-board.png` (and `-full`), `r114-3-
 
 The work-order shortage rounding from §111 (*10.746 available, 10.75 requested*) is still waiting
 for your decision.
+
+
+## §114a — Panel BOMs reconcile with the quantities: BOQ = BOM = work orders
+
+You asked: make sure these BOMs reconcile with the quantities.
+
+### The answer, for your two orders
+
+Both workbooks were taken all the way to work orders on a scratch copy. Every number was then
+compared with an **independent** reading of your Excel files: a separate program that reads the
+cells directly and shares no code with the ERP.
+
+| | Cell Line (64 sheets) | Module Line + chiller plant (16 sheets) |
+|---|---|---|
+| Panels: schedule = read = ordered = on work orders | 87 = 87 = 87 = 87 | 17 = 17 = 17 = 17 |
+| Component rows: Excel = read = carried on the order lines | 3,535 = 3,535 = 3,535, none set aside | 1,101 = 1,101 = 1,101, none set aside |
+| Each sheet's row count and quantity total = the order line's | 64 of 64 | 16 of 16 |
+| BOM per panel = BOQ per panel, item by item | 1,738 BOM lines across 60 BOMs, 0 differences | 454 BOM lines across 13 BOMs, 0 differences |
+| Work order = BOM × panels, item by item | 1,839 work-order lines, 0 differences | 539 work-order lines, 0 differences |
+| Order totals per item: BOQ × panels = work orders | 128 items, 27,543 units, 0 differences | 131 items, 7,952 units, 0 differences |
+
+How the quantities are carried:
+
+- **A sheet is one panel.** Each multi-panel sheet has a single incomer, and the APFC banks add up
+  to one panel's rating: 4 × 50 + 2 × 25 = 250 kVAR, and on the Module Line 400 + 200 + 100 + 30
+  + 20 = 750 kVAR. The ERP multiplies by the panels on the schedule: APFC × 12, UPS SDB-12.1 to
+  12.7 × 7, LDB-1 to 3 × 3, UPS PDB-1 to 5 × 5, APFC 750 kVAR × 2.
+- **Component quantities are taken exactly as written.** Every one is a whole number; none is text.
+  The same item in several feeders is added up (the 6A MCB on PCC-1: 98 over nine feeders).
+
+**Checked that it catches errors.** I deliberately set one APFC work-order line to 13 instead of
+12. The reconciliation flagged that line and that item: "BOM 1 × 12 panels = 12". I then changed a
+BOM line from 1 to 3, and it was flagged against the BOQ's 1. After restoring both, every line
+agreed again.
+
+### Three feeder headings in the Cell Line BOQ to check with Design
+
+Of 360 feeders in the two files, 357 are consistent. In three, the heading text disagrees with the
+feeder's own set count. In each case **the components follow the set count**, and the ERP takes
+the components as written, so the BOM matches the rows. Only the heading text differs.
+
+| Sheet, row | Feeder | Heading says | Set count / components |
+|---|---|---|---|
+| UPS DB-3, row 55 | B5-B6 | "125A TP MCCB = 1 NOS for PCVD vacuum & spare" | 2 (1 + spare: consistent) |
+| UPS SDB-3, row 19 | B1-B14 | "MCCB-32A TP = 10 NOS …" | 14 |
+| UPS SDB-12.12, row 31 | B6-B10 | "63A TP MCCB = 4 NOS" | 5 |
+
+If 10 and 4 are the true numbers, correct the component rows in the BOQ before importing; the
+BOMs follow the rows.
+
+### What was added so you can check it yourself, on every order
+
+- **Totals check on the BOQ import**, before anything is created:
+  - panel schedule against panels read, with anything on the schedule that is not a panel named
+    (the spares list);
+  - component rows read, and any row set aside;
+  - feeder headings that contradict their own set count (the three above).
+
+  Each panel row also shows its **quantity for one panel** (all its components added up).
+- **The order line keeps the BOQ's own figures:** panels on the schedule, component rows, and their
+  total for one panel. The reconciliation can then show if the line ever stops carrying every row.
+- **Quantities panel on the panels board.** "Every line agrees — 64 of 64", with:
+  - panels ordered / in the BOQ / on work orders, component rows, the order's material quantity,
+    and the number of differences;
+  - any difference listed by line and item: BOQ per panel, BOM per panel, panels on work orders,
+    work-order required;
+  - lines without a BOM yet, counted and checked once their BOM is made.
+- **Reconciliation (Excel)**, with three sheets:
+  - **Panels:** each line with its BOQ sheet, panels ordered and in the BOQ, BOM, component rows,
+    quantities and result.
+  - **Items by panel:** each line × item: as the BOQ writes it, feeders, BOQ per panel and total,
+    BOM per panel, work-order required, rounding added, agrees yes/no.
+  - **Order totals:** each item for the whole order, BOQ against work orders, with the difference.
+
+  Use it to tick off against the customer's BOQ.
+
+The reconciliation only reads. If something differs, it names who fixes it: a BOM revision, a work
+order, or the order line. Rounding a unit adds (a unit with no decimals) is shown separately, never
+hidden in a difference.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests, including a new one: a heading that contradicts its set count is named, and its components are taken as written | 498 / 498 pass |
+| Reconciliation against the independent reading of your two workbooks: every figure in the table above, both corruptions caught and cleared, the workbook (64 panels, 1,839 item rows all "Yes", 128 order totals all 0) | 24 / 24: on its own, and in both regression passes, where the database already held some 36 earlier orders and items |
+| Browser: totals check before creating (schedule 17 = 17 read, 1,101 rows, none set aside, headings agree); the board's quantities panel (16 of 16, 17 = 17 = 17, 0 differences); the workbook downloaded; and every earlier round 114 check | 23 / 23 (on its own, and in the regression) |
+| Full regression of every earlier round, fresh database, two passes | Every suite passes, with the same order-dependent exceptions as before, failing the same checks. In pass A, r71, r72c and browser71 stop, and round 110 stops on the §111 rounding; in pass B they are 57 / 57, 18 ok and 49 / 49. exchange67 is 33 / 33 in A and stops in B; books71 is 40 / 40 in A and 39 / 40 in B; r72c is 61 / 62 in B. Round 114's API test (53 checks) failed one check in pass A: it still expected a single note on the Cell Line file, but the file now correctly shows the three feeder headings as well. The test now expects those four notes and passes 53 / 53 in pass B. Rounds 100–113, the round 105/106 data suites, the purchase suites, the end-to-end chains, the permission probe, the envelope and server-error checks and the integrity check are all unchanged and pass |
+
+Screenshots: `R114-8-totals-check.png` (Module Line), `R114-10-cell-totals-check.png` (Cell Line,
+with the three headings), `R114-9-reconcile.png` (the board's quantities panel). Also attached:
+`Reconciliation-CELL-LINE-scratch.xlsx`, the reconciliation workbook of the Cell Line order posted
+on the scratch copy (its item codes are scratch codes).
+
+### Deploying
+
+- Code only: nothing to migrate, nothing to delete.
+- Orders posted before this update reconcile too. They leave out "panels in the BOQ", because that
+  figure is recorded only from now on.
+- The ZIP holds every file that differs from `main` (`9140229`).
