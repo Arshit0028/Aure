@@ -116,3 +116,16 @@ test('confirmed: the same signals as the floor gate', () => {
   assert.equal(isConfirmed({ status: 'DRAFT', confirmedAt: new Date() }), true);
   assert.equal(isConfirmed({ status: 'CANCELLED', confirmedAt: new Date() }), false);
 });
+
+test('a feeder heading that contradicts its own set count is named; its components are taken as written', () => {
+  const sheet = [['BOQ : UPS SDB-3.'], ['Sr.NO.', 'Item Description', 'Make', 'CAT NO', 'QTY', 'UNIT'],
+    ['A', 'INCOMER FEEDER:', '', '', 1, 'SET'], [1, '250Amp 4P MCCB', 'SIEMENS', '', 1, 'Nos'],
+    ['B1-B14', 'MCCB-32A TP = 10 NOS FOR LOADS', '', '', 14, 'SET'], [1, '32Amp 3P MCCB', 'SIEMENS', '', 14, 'Nos'], [2, 'Extended Rotary Handle', 'SIEMENS', '', 14, 'Nos'],
+    ['B15-B17', '16A TP MCB = 3NOS', '', '', 3, 'SET'], [1, '16A TP MCB', 'SIEMENS', '', 3, 'Nos']];
+  const out = readPanelBoq(book([['UPS SDB-3', sheet]]), 'x.xlsx');
+  const feeder = out.warnings.filter((w) => w.kind === 'FEEDER');
+  assert.equal(feeder.length, 1, 'only B1-B14 (B15-B17 agrees)');
+  assert.match(feeder[0].message, /B1-B14.*says 10 NOS.*14 set\(s\).*components are for 14/);
+  const p = out.panels[0];
+  assert.equal(p.lines.find((l) => l.description === '32Amp 3P MCCB').qty, 14, 'the component row is taken as written');
+});

@@ -53,6 +53,18 @@ router.get('/orders/:soId', reader, asyncHandler(async (req, res) => {
   ok(res, await po.orderPanels(req.params.soId));
 }));
 
+/* BOQ = BOM = work orders, panel by panel and item by item (round 114). Read-only. */
+router.get('/orders/:soId/reconcile', reader, asyncHandler(async (req, res) => {
+  ok(res, await po.reconcileOrder(req.params.soId));
+}));
+router.get('/orders/:soId/reconcile.xlsx', reader, asyncHandler(async (req, res) => {
+  const { buffer, filename } = await po.reconcileWorkbook(req.params.soId);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(buffer);
+}));
+
 router.get('/orders/:soId/materials', reader, asyncHandler(async (req, res) => {
   const out = await po.orderMaterials(req.params.soId, { suggest: req.query.suggest !== '0' });
   const held = req.user.permissionSet;

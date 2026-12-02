@@ -6,6 +6,7 @@ import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtDate, fmtNum } from "../../components/primitives.jsx";
+import PanelReconcile from "../../components/PanelReconcile.jsx";
 import "../../styles/panel-orders.css";
 
 /**
@@ -140,6 +141,8 @@ export default function OrderPanels() {
         <div className="banner warn pnl-note"><CircleAlert size={14} /> {order.handoverReason}</div>
       )}
       {result && <ResultNote result={result} onClose={() => setResult(null)} />}
+
+      <PanelReconcile orderId={id} />
 
       <Panel title={<span className="pnl-h"><ListChecks size={15} /> Panel lines</span>} padded={false}>
         <div className="pnl-filters">

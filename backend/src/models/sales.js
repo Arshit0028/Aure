@@ -36,7 +36,7 @@ const panelSchema = new Schema({
   warnings: [{ _id: false, code: String, message: String }],
   calculatedAt: Date,
   /* A panel read from a BOQ workbook (round 114, services/panelBoq.js): the file and its sheet. */
-  boq: { file: String, sheet: String, name: String }
+  boq: { file: String, sheet: String, name: String, quantity: Number, components: Number, units: Number }
 }, { _id: false, minimize: false });
 
 const salesLine = new Schema({

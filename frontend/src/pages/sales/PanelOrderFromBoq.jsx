@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ChevronDown, ChevronRight, CircleAlert, FileSpreadsheet, Search, Upload } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, FileSpreadsheet, Search, Upload } from "lucide-react";
 import { api, UPLOAD_TIMEOUT_MS } from "../../api/client.js";
 import { fetchReference } from "../../api/salesApi.js";
 import { useToast } from "../../context/ToastContext.jsx";
@@ -105,6 +105,7 @@ export default function PanelOrderFromBoq() {
             <div className="pnl-tile"><span>Component lines</span><b>{fmtNum(pv.summary.lines, 0)}</b></div>
             <div className="pnl-tile"><span>Distinct materials</span><b>{pv.summary.materials}</b><small>{pv.summary.materialsKnown} already on the Store Master</small></div>
           </div>
+          {pv.summary.check && <TotalsCheck c={pv.summary.check} panels={pv.summary.panels} />}
           {pv.warnings.length > 0 && <div className="banner warn pnl-note"><CircleAlert size={14} /><div><b>Check:</b><ul>{pv.warnings.map((w, i) => <li key={i}>{w.message}</li>)}</ul></div></div>}
 
           <Panel title="The order">
@@ -146,7 +147,7 @@ export default function PanelOrderFromBoq() {
             <div className="pnl-filters"><label className="pnl-search" style={{ marginLeft: 0 }}><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a panel" aria-label="Find a panel" /></label></div>
             <div style={{ overflowX: "auto" }}>
               <table className="table pnl-table">
-                <thead><tr><th style={{ width: 28 }}>On</th><th>#</th><th>Panel</th><th>Kind</th><th className="right">Qty</th><th className="right">Feeders</th><th className="right">Components</th><th className="right">Rate (₹)</th><th>BOM</th></tr></thead>
+                <thead><tr><th style={{ width: 28 }}>On</th><th>#</th><th>Panel</th><th>Kind</th><th className="right">Qty</th><th className="right">Feeders</th><th className="right">Components</th><th className="right" title="All component quantities of one panel, added up">Qty, one panel</th><th className="right">Rate (₹)</th><th>BOM</th></tr></thead>
                 <tbody>
                   {shown.map((p) => (
                     <PreviewRow key={p.sheet} p={p} line={lines[p.sheet] || {}} setLine={setLine} open={open === p.sheet} onOpen={() => setOpen(open === p.sheet ? null : p.sheet)} />
@@ -183,11 +184,12 @@ function PreviewRow({ p, line, setLine, open, onOpen }) {
         <td className="right"><input className="input pnl-qty" type="number" min="1" step="1" value={line.quantity ?? p.quantity} onChange={(e) => setLine(p.sheet, "quantity", e.target.value)} aria-label={`Quantity of ${p.name}`} /></td>
         <td className="right pnl-mini" title="Feeders with components">{new Set(p.lines.map((l) => l[0])).size}</td>
         <td className="right pnl-mini">{p.components}</td>
+        <td className="right pnl-mini">{fmtNum(p.units, 0)}</td>
         <td className="right"><input className="input pnl-rate" type="number" min="0" step="1" placeholder="on the order" value={line.rate ?? ""} onChange={(e) => setLine(p.sheet, "rate", e.target.value)} aria-label={`Rate of ${p.name}`} /></td>
         <td><button type="button" className="btn btn-ghost btn-sm" onClick={onOpen} aria-expanded={open}>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />} View</button></td>
       </tr>
       {open && (
-        <tr><td colSpan={9}>
+        <tr><td colSpan={10}>
           <div className="pnl-bom">
             {groups.map((g) => (
               <div key={g.code || "general"}>
@@ -199,5 +201,20 @@ function PreviewRow({ p, line, setLine, open, onOpen }) {
         </td></tr>
       )}
     </>
+  );
+}
+
+/* The totals, before anything is created: what the schedule says against what was read. */
+function TotalsCheck({ c, panels }) {
+  const okPanels = c.scheduledPanels == null || c.scheduledPanels === c.panelsRead;
+  const Row = ({ ok, children }) => <li className={ok ? "ok" : "warn"}>{ok ? <CheckCircle2 size={15} /> : <CircleAlert size={15} />}<span>{children}</span></li>;
+  return (
+    <Panel title="Totals check">
+      <ul className="pnl-check">
+        <Row ok={okPanels}>{c.scheduledPanels == null ? `No panel schedule: ${c.panelsRead} panel(s) from ${panels} sheet(s).` : `Panel schedule ${c.scheduledPanels} = ${c.panelsRead} panel(s) read from ${panels} sheet(s)${c.scheduleNotPanels.length ? ` (not panels: ${c.scheduleNotPanels.join(", ")})` : ""}.`}</Row>
+        <Row ok={c.skippedRows === 0}>{c.componentRows.toLocaleString("en-IN")} component row(s) read{c.skippedRows ? ` — ${c.skippedRows} row(s) set aside (listed with each panel)` : ", none set aside"}. Each order line carries them all; its BOM is checked against them.</Row>
+        <Row ok={c.feederHeadings === 0}>{c.feederHeadings ? `${c.feederHeadings} feeder heading(s) disagree with their own set count — the components are taken as written; see Check below.` : "Every feeder heading agrees with its set count."}</Row>
+      </ul>
+    </Panel>
   );
 }

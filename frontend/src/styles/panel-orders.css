@@ -116,3 +116,14 @@
 .pnl-back:hover { text-decoration: underline; }
 .pnl-inline { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pnl-inline__label { font-weight: 600; font-size: 13px; }
+
+/* Quantities reconciliation (round 114) */
+.pnl-rec { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); }
+.pnl-rec--ok { background: var(--color-emer-50, #ecfdf5); border-color: var(--color-emer-200, #bfe5d2); color: var(--color-emer-800, #065f46); }
+.pnl-rec--bad { background: var(--color-rose-50, #fff1f2); border-color: var(--color-rose-200, #fecdd3); color: var(--color-rose-800, #9f1239); }
+.pnl-rec__facts { display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 12.5px; margin-top: 3px; color: var(--text-2); }
+.pnl-check { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.pnl-check li { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; }
+.pnl-check li svg { flex: none; margin-top: 2px; }
+.pnl-check .ok { color: var(--color-emer-700, #0f7a52); }
+.pnl-check .warn { color: var(--color-amber-700, #a85a06); }

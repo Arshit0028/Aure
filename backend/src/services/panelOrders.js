@@ -213,11 +213,23 @@ export async function previewBoq({ buffer, filename }) {
   const known = await resolveMaterials(comps);
   const products = await productChoices(boq.summary.types);
   return {
-    file: boq.file, schedule: boq.schedule, spares: boq.spares, warnings: boq.warnings, summary: { ...boq.summary, materialsKnown: known.size },
+    file: boq.file, schedule: boq.schedule, spares: boq.spares, warnings: boq.warnings,
+    summary: {
+      ...boq.summary, materialsKnown: known.size,
+      /* The totals check shown before anything is created. */
+      check: {
+        scheduledPanels: boq.schedule ? boq.schedule.entries.filter((e) => e.sheet).reduce((u, e) => u + (Number(e.qty) || 0), 0) : null,
+        scheduleNotPanels: boq.schedule ? boq.schedule.entries.filter((e) => !e.sheet).map((e) => `${e.name} (${e.qty})`) : [],
+        panelsRead: boq.summary.units,
+        componentRows: boq.summary.lines,
+        skippedRows: boq.panels.reduce((u, p) => u + p.skipped.length, 0),
+        feederHeadings: boq.warnings.filter((w) => w.kind === 'FEEDER').length,
+      },
+    },
     panels: boq.panels.map((p, i) => ({
       no: i + 1, sheet: p.sheet, name: p.name, type: p.type, quantity: p.quantity, quantitySource: p.quantitySource, scheduleName: p.scheduleName || null,
       feeders: p.sections.map((s) => ({ code: s.code, title: s.title, sets: s.sets, note: s.note })),
-      components: p.lines.length, skipped: p.skipped,
+      components: p.lines.length, units: r6(p.lines.reduce((u, l) => u + l.qty, 0)), skipped: p.skipped,
       lines: p.lines.map((l) => [l.section, l.description, l.make, l.catalogueNo, l.qty, l.uom]),
     })),
     products,
@@ -251,7 +263,9 @@ export async function createOrderFromBoq({ buffer, filename, body = {}, actor, s
     lines.push({
       item: product, quantity, rate,
       description: `${p.name}${p.scheduleName && norm(p.scheduleName) !== norm(p.name) ? ` (${p.scheduleName.replace(/\.$/, '')})` : ''}`.slice(0, 300),
-      panel: { title: p.name.slice(0, 120), printBom: true, sheet, boq: { file: boq.file, sheet: p.sheet, name: p.name } },
+      /* The BOQ's own figures, kept for the reconciliation: panels on its schedule, component rows, and the
+         total of their quantities for one panel. */
+      panel: { title: p.name.slice(0, 120), printBom: true, sheet, boq: { file: boq.file, sheet: p.sheet, name: p.name, quantity: p.quantity, components: p.lines.length, units: r6(p.lines.reduce((u, l) => u + l.qty, 0)) } },
     });
   }
   if (missing.length) throw badRequest(`Choose the product for: ${missing.slice(0, 6).join('; ')}${missing.length > 6 ? ` and ${missing.length - 6} more` : ''}.`);
@@ -747,4 +761,157 @@ export async function panelOrderList({ q, limit = 100 } = {}) {
   });
 }
 
-export default { panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };
+/* ------------------------------------------------------------------------------------------- *
+ * 8. Reconciliation — the BOQ, the BOM and the work orders agree, panel by panel, item by item
+ * ------------------------------------------------------------------------------------------- */
+
+const close = (a, b) => Math.abs((Number(a) || 0) - (Number(b) || 0)) < 1e-6;
+
+/**
+ * For every panel line: the panel BOM as written (the order line's sheet or its quotation line),
+ * the BOM the line carries, and the work orders on the line — compared item by item:
+ *
+ *   BOQ per panel  = the sum of the sheet's component rows of that item (all feeders)
+ *   BOM per panel  = the BOM's quantity of the item                      → must equal the BOQ
+ *   work orders    = the required quantity on the line's work orders, less any rounding the unit
+ *                    added                                               → must equal BOM × panels on them
+ *
+ * and the line itself: panels on the order = panels in the BOQ schedule; panels on work orders =
+ * panels ordered. Read-only. Nothing is corrected here — a difference is named for the person who
+ * owns it (a BOM revision, a work order, the order line).
+ */
+export async function reconcileOrder(soId) {
+  const order = await loadOrder(soId);
+  const sheets = await sheetsOf(order);
+  const targets = (order.lines || []).map((l, i) => ({ l, no: i + 1 })).filter(({ l }) => sheets.has(S(l._id)));
+  const comps = new Map(targets.map(({ l }) => [S(l._id), sheetComponents(sheets.get(S(l._id)).sheet)]));
+  const resolved = await resolveMaterials([...comps.values()].flat());
+  const bomIds = [...new Set(targets.map(({ l }) => l.bom).filter(Boolean).map(S))];
+  const [boms, wos] = await Promise.all([
+    bomIds.length ? M('Bom').find({ _id: { $in: bomIds.map(oid) } }).select('number code version status components.item components.quantity components.scrapPct').lean() : [],
+    M('WorkOrder').find({ salesOrder: order._id, status: { $ne: 'CANCELLED' } }).select('number quantity salesOrderLine bom components.item components.requiredQty components.roundingQty').lean(),
+  ]);
+  const bomById = new Map(boms.map((b) => [S(b._id), b]));
+  const itemIds = new Set();
+  for (const r of resolved.values()) itemIds.add(S(r.item._id));
+  for (const b of boms) for (const c of b.components || []) itemIds.add(S(c.item));
+  const items = itemIds.size ? await M('Item').find({ _id: { $in: [...itemIds].map(oid) } }).select('sku name uom').populate('uom', 'code').lean() : [];
+  const itemById = new Map(items.map((i) => [S(i._id), i]));
+  const label = (id) => { const i = itemById.get(S(id)); return i ? { _id: i._id, sku: i.sku, name: i.name, uom: i.uom?.code || '' } : { _id: id, sku: '?', name: 'Item not found', uom: '' }; };
+
+  const lines = [];
+  const rows = [];
+  const totals = new Map();
+  for (const { l, no } of targets) {
+    const sh = sheets.get(S(l._id));
+    const cs = comps.get(S(l._id));
+    const qty = Number(l.quantity) || 0;
+    const unmatched = [...new Set(cs.filter((c) => !resolved.get(c.key)).map((c) => c.description))];
+    const sheetBy = new Map();
+    for (const c of cs) {
+      const r = resolved.get(c.key);
+      if (!r) continue;
+      const k = S(r.item._id);
+      const x = sheetBy.get(k) || { qty: 0, rows: 0, feeders: new Set(), written: new Set(), units: new Set() };
+      x.qty = r6(x.qty + c.qty); x.rows += 1; if (c.feeder) x.feeders.add(c.feeder); x.written.add(`${c.description}${c.make ? ` (${c.make})` : ''}`); if (c.unit) x.units.add(c.unit);
+      sheetBy.set(k, x);
+    }
+    const bom = l.bom ? bomById.get(S(l.bom)) : null;
+    const bomBy = new Map();
+    for (const c of bom?.components || []) bomBy.set(S(c.item), r6((bomBy.get(S(c.item)) || 0) + Number(c.quantity || 0) * (1 + (Number(c.scrapPct) || 0) / 100)));
+    const lw = wos.filter((w) => S(w.salesOrderLine) === S(l._id));
+    const withBom = lw.filter((w) => w.bom);
+    const planned = lw.reduce((u, w) => u + (Number(w.quantity) || 0), 0);
+    const plannedWithBom = withBom.reduce((u, w) => u + (Number(w.quantity) || 0), 0);
+    const woBy = new Map();
+    for (const w of withBom) {
+      const wbom = S(w.bom) === S(l.bom) ? bomBy : null;
+      for (const c of w.components || []) {
+        const k = S(c.item);
+        const x = woBy.get(k) || { required: 0, rounding: 0, other: !wbom };
+        x.required = r6(x.required + Number(c.requiredQty || 0)); x.rounding = r6(x.rounding + Number(c.roundingQty || 0));
+        woBy.set(k, x);
+      }
+    }
+    const keys = new Set([...sheetBy.keys(), ...bomBy.keys(), ...woBy.keys()]);
+    const diffs = [];
+    let sheetUnits = 0; let bomUnits = 0; let woUnits = 0;
+    for (const k of keys) {
+      const s = sheetBy.get(k); const bq = bomBy.get(k) ?? 0; const w = woBy.get(k);
+      const sq = s?.qty ?? 0;
+      const woNet = w ? r6(w.required - w.rounding) : 0;
+      const expected = r6(bq * plannedWithBom);
+      sheetUnits = r6(sheetUnits + sq); bomUnits = r6(bomUnits + bq); woUnits = r6(woUnits + woNet);
+      const bomOk = !bom || close(sq, bq);
+      const woOk = !withBom.length || close(woNet, expected);
+      const row = {
+        lineNo: no, panel: sh.title || l.description, panelsOrdered: qty, item: label(k),
+        written: s ? [...s.written].join(' / ') : '', feeders: s ? [...s.feeders].join(', ') : '', boqUnit: s ? [...s.units].join('/') : '',
+        boqPerPanel: sq, boqTotal: r6(sq * qty), bomPerPanel: bom ? bq : null,
+        woPanels: plannedWithBom, woRequired: withBom.length ? woNet : null, woRounding: w?.rounding || 0,
+        ok: bomOk && woOk,
+      };
+      rows.push(row);
+      if (!row.ok) diffs.push(row);
+      const tot = totals.get(k) || { item: label(k), boqTotal: 0, woRequired: 0 };
+      tot.boqTotal = r6(tot.boqTotal + sq * qty); tot.woRequired = r6(tot.woRequired + woNet);
+      totals.set(k, tot);
+    }
+    const boqQty = sh.boq?.quantity ?? null;
+    const checks = {
+      qtyMatchesBoq: boqQty == null ? null : close(boqQty, qty),
+      componentsRead: sh.boq?.components ?? null, componentsOnLine: cs.length,
+      boqUnits: sh.boq?.units ?? null, sheetUnits: r6(cs.reduce((u, c) => u + c.qty, 0)),
+    };
+    let status;
+    if (unmatched.length) status = { key: 'UNMATCHED', label: `${unmatched.length} material(s) not matched yet` };
+    else if (!bom) status = { key: 'NO_BOM', label: 'No BOM yet' };
+    else if (diffs.length) status = { key: 'DIFF', label: `${diffs.length} item(s) differ` };
+    else if (checks.qtyMatchesBoq === false) status = { key: 'DIFF', label: `Order says ${qty}, the BOQ ${boqQty}` };
+    else if (checks.componentsRead != null && (checks.componentsRead !== checks.componentsOnLine || !close(checks.boqUnits, checks.sheetUnits))) status = { key: 'DIFF', label: 'The line no longer carries every BOQ row' };
+    else status = { key: 'OK', label: withBom.length ? 'BOQ = BOM = work orders' : 'BOQ = BOM' };
+    lines.push({
+      lineId: l._id, lineNo: no, panel: sh.title || l.description, source: sh.source, sheet: sh.boq?.sheet || null, quotationNumber: sh.quotationNumber || null,
+      quantity: qty, boqQuantity: boqQty, planned, plannedWithBom,
+      bom: bom ? { _id: bom._id, label: `${bom.number || bom.code} v${bom.version}`, items: bomBy.size } : null,
+      items: sheetBy.size, sheetUnits, bomUnits, woUnits, checks, unmatched: unmatched.length, diffs, status,
+    });
+  }
+  const count = (k) => lines.filter((x) => x.status.key === k).length;
+  const sum = (f) => r6(lines.reduce((u, x) => u + f(x), 0));
+  return {
+    order: { _id: order._id, number: order.number, customer: order.customer },
+    summary: {
+      lines: lines.length, ok: count('OK'), diff: count('DIFF'), noBom: count('NO_BOM'), unmatched: count('UNMATCHED'),
+      panelsOrdered: sum((x) => x.quantity), panelsInBoq: lines.every((x) => x.boqQuantity != null) ? sum((x) => x.boqQuantity) : null,
+      panelsOnWorkOrders: sum((x) => Math.min(x.planned, x.quantity)),
+      componentRows: sum((x) => x.checks.componentsOnLine), boqUnitsAll: sum((x) => x.checks.sheetUnits * x.quantity),
+      differences: lines.reduce((u, x) => u + x.diffs.length, 0),
+    },
+    lines,
+    rows,
+    totals: [...totals.values()].sort((a, b) => b.boqTotal - a.boqTotal),
+  };
+}
+
+/** The reconciliation as a workbook: Panels, Items (line × item), Order totals. */
+export async function reconcileWorkbook(soId) {
+  const XLSX = (await import('xlsx')).default;
+  const r = await reconcileOrder(soId);
+  const wb = XLSX.utils.book_new();
+  const panels = [['Line', 'Panel', 'BOQ sheet / quotation', 'Panels ordered', 'Panels in BOQ', 'On work orders', 'BOM', 'BOQ component rows', 'Items', 'BOQ qty, one panel', 'BOM qty, one panel', 'Work-order required', 'Result']];
+  for (const x of r.lines) panels.push([x.lineNo, x.panel, x.sheet || x.quotationNumber || '', x.quantity, x.boqQuantity ?? '', x.planned, x.bom?.label || '', x.checks.componentsOnLine, x.items, x.sheetUnits, x.bom ? x.bomUnits : '', x.plannedWithBom ? x.woUnits : '', x.status.label]);
+  const itemsRows = [['Line', 'Panel', 'Panels ordered', 'Item code', 'Item', 'Unit', 'As the BOQ writes it', 'Feeders', 'BOQ unit', 'BOQ qty, one panel', 'BOQ total (× panels)', 'BOM qty, one panel', 'Panels on work orders', 'Work-order required', 'Rounding added', 'Agrees']];
+  for (const x of r.rows) itemsRows.push([x.lineNo, x.panel, x.panelsOrdered, x.item.sku, x.item.name, x.item.uom, x.written, x.feeders, x.boqUnit, x.boqPerPanel, x.boqTotal, x.bomPerPanel ?? '', x.woPanels, x.woRequired ?? '', x.woRounding || '', x.ok ? 'Yes' : 'NO']);
+  const tot = [['Item code', 'Item', 'Unit', 'BOQ total for the order', 'Work-order required', 'Difference']];
+  for (const x of r.totals) tot.push([x.item.sku, x.item.name, x.item.uom, x.boqTotal, x.woRequired, r6(x.woRequired - x.boqTotal)]);
+  const s1 = XLSX.utils.aoa_to_sheet(panels); s1['!cols'] = [{ wch: 6 }, { wch: 34 }, { wch: 16 }, { wch: 9 }, { wch: 9 }, { wch: 9 }, { wch: 20 }, { wch: 10 }, { wch: 7 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 28 }];
+  const s2 = XLSX.utils.aoa_to_sheet(itemsRows); s2['!cols'] = [{ wch: 6 }, { wch: 28 }, { wch: 8 }, { wch: 16 }, { wch: 46 }, { wch: 6 }, { wch: 50 }, { wch: 22 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 9 }, { wch: 11 }, { wch: 9 }, { wch: 7 }];
+  const s3 = XLSX.utils.aoa_to_sheet(tot); s3['!cols'] = [{ wch: 16 }, { wch: 50 }, { wch: 6 }, { wch: 14 }, { wch: 14 }, { wch: 11 }];
+  XLSX.utils.book_append_sheet(wb, s1, 'Panels');
+  XLSX.utils.book_append_sheet(wb, s2, 'Items by panel');
+  XLSX.utils.book_append_sheet(wb, s3, 'Order totals');
+  return { buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), filename: `Reconciliation-${String(r.order.number).replace(/[^A-Z0-9-]+/gi, '-')}.xlsx`, summary: r.summary };
+}
+
+export default { reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };
