@@ -10003,3 +10003,185 @@ All on a scratch copy (seeded fresh, never your data), through the real screens'
 | The requirement file | totals 27,543 + 7,952 = 35,495, the reconciled figures; refused by the Opening stock import |
 | Unit tests | 499 (one new: the item name), 0 failed |
 | Full regression, two passes | every suite passes, with the same order-dependent exceptions as before (r71, r72c, browser71 and round 110 stop in pass A and pass in B; exchange67, books71 and r72c as before in B). The reconciliation suite stopped at 16 / 24 at the end of pass A. The ERP's own reconciliation agreed everywhere (64 / 64 and 16 / 16 lines, 0 differences), but the test's independent check did not yet know the item name rule. It also compared names letter for letter, while the ERP treats "LV Capacitor- 33.1 kVar 525V 50Hz" and "LV Capacitor 33.1 kVar 525V 50Hz" (same make) as the one material they are. With the test corrected, the pass-A order (round 114, its browser test, then the reconciliation suite) reran at 53 / 53, 23 / 23 and 24 / 24, and pass B gave 24 / 24 |
+
+## §115 — Item names without the make; each line's BOM, reconciled, on the sales order and the work order
+
+You asked for three things:
+
+1. Take SIEMENS / SCHNEIDER and every other make out of the item names on the Item Master.
+2. You could not check the reconciled BOM on the sales order or on the work order.
+3. A drop-down at the end of each product line, with an up arrow to close it.
+
+### 1. Item names: the description only, the make kept as a detail of the item
+
+**The rule now.** A panel component is named by its description, as the BOQ writes it:
+"6A, 10kA 1P MCB - Control". The make is no longer part of the name. It is kept in two places:
+
+- **on the item**: "Make: SIEMENS/SCHNEIDER", or "Makes: SIEMENS/SCHNEIDER; ELEMX/CONNECTWELL" when
+  the BOQs allow more than one;
+- **on each BOM line**: "Make: SIEMENS/SCHNEIDER · Feeders A, B, E", so purchase and the store see
+  which makes the customer allowed for that panel.
+
+A component the BOQs write in two makes is therefore **one item**. In the two orders this happens
+13 times (for example "CT Shorting TB" in ELEMX/CONNECTWELL and in SIEMENS/SCHNEIDER), so the
+168 materials of round 114 are **153 items**.
+
+**Matching.** An order's materials are matched by the description first. The round-114 name
+("description (make)") is still matched as well, so nothing stops working when you deploy, even
+before the tidy below. When the store creates a component from an order, it gets the plain name.
+If the same component comes again in another make, it is matched to that item and the make is
+added to the item's makes. No second item is created.
+
+**Items already named with the make: Store › Item master › "Makes in names (N)".** The button
+appears for anyone who may edit the Item Master, and only when there is something to tidy. It opens
+a review, and nothing changes until you apply it.
+
+For each material, the review shows:
+
+- **the item kept**, its new name and the makes that will be listed on it;
+- **the duplicates merged into it**: the same material in another make, used on no document;
+- **the duplicates left as they are**: in use (stock, a requisition, a BOM, an order …), each with
+  what uses it.
+
+You can untick a material to leave it out. The rules:
+
+- Codes, units, stock and history never change, and nothing is deleted.
+- Which item is kept: one already named by its description; otherwise the one in use; otherwise the
+  oldest.
+- A merged duplicate is made inactive. It keeps its code, and its notes say which item it was merged
+  into ("merged into RM-PNL-0036 … make Salzer is listed on RM-PNL-0036"). Remembered BOQ matches that
+  pointed at it move to the kept item.
+- A duplicate that is in use is never merged automatically: its stock and documents would have to
+  move, and that is a person's decision. It stays as it is and is listed, so you can see it.
+- A review is applied only if the Item Master is still as it was when you reviewed it. Otherwise it
+  is refused and you review again.
+- Every item renamed or merged gets its own audit entry, and the run gets one more entry.
+
+**What counts as a make.** Only a make the ERP knows is taken out of a name. It knows a make when
+the make is:
+
+- written in the panel BOM of an order or a quotation;
+- part of a remembered BOQ match;
+- or listed on the item.
+
+A bracket that is not a known make stays in the name. For example, "… with MP Release (LSI)
+Protection" stays as it is.
+
+**Found and fixed on the way: the Item Master import dropped the Specifications column for
+materials.** Only the Product Master import kept it. So the "Make: …" of the round-114 import file
+never reached your items. The import now keeps a material's Specifications as its description. The
+Item Master shows it in two places: under the item's name in the list, and as "Makes and
+specification" on the item form.
+
+### 2 and 3. Each line's BOM, reconciled, under the line: ▼ opens it, ▲ closes it
+
+**On the sales order.** Every line now has a **▼** at its end. It opens that line's BOM right
+under the line, and the button turns to **▲** to close it again.
+
+- Several lines can be open at once. **"Close the BOMs"** in the Line items heading closes all of
+  them.
+- A link to an order with `?line=…` opens that line's BOM directly. The work order uses this to
+  link back to its order line.
+
+What the open line shows:
+
+- **its status**: "BOQ = BOM = work orders", or "N item(s) differ", "N material(s) not matched
+  yet", "No BOM on this line yet";
+- **where the BOM came from**: the BOQ file and sheet, or the quotation. Then the BOM (number,
+  version, status) and the line's work orders, each a link;
+- **the counts**: panels ordered, in the BOQ and on work orders; the BOQ rows and the items they
+  become; the units for one panel in the BOQ and in the BOM;
+- **one row per item**, with the code, name, unit, makes, feeders and how many BOQ rows it comes
+  from. The figures: BOQ for one panel, BOM for one panel, for the order, and on the work orders.
+  A work-order figure that differs shows the expected figure next to it in red, and the row turns
+  red. "Only the N that differ" filters to those rows;
+- **the BOQ rows not matched yet**, as the BOQ writes them, with a link to match them.
+
+It works for **every** line, not only panels:
+
+- **A panel line** (from a BOQ or a quotation): checked as above.
+- **A line with an ordinary BOM** (a transformer, say): the BOM for one unit and for the order. Each
+  work order is checked against the BOM it was opened with, by the same calculation that writes
+  work orders.
+- **A line with no BOM**: says so.
+
+**On the panels board.** Each row has the same **▼**. The **▲** in the table heading closes every
+open row. On a phone, each card has a **"BOM ▼"** button.
+
+**On the work order.** A **"Reconciled BOM"** panel now sits above Components:
+
+- Closed, it is one line: the status in the title, and whether this work order agrees with its
+  BOM.
+- **▼** opens every item, with a **"This WO"** column: what this work order requires, against its
+  BOM × its quantity.
+- It opens by itself when something differs.
+- **"SO/… · line N"** in its heading goes to the sales order with that line's BOM open.
+- The store can read it too, since it issues against these figures.
+
+**Who sees it.** Anyone who reads sales, production or design sees it, and on a work order the
+store as well. Someone with none of these gets nothing (403). This was tested for every role.
+
+### On your live system, in this order
+
+1. **Deploy** the code ZIP: copy the files over, commit and push, then Manual Deploy on Render.
+   Vercel deploys the frontend by itself.
+2. **Item names.** Your screenshot shows SO/2026/00007 with 124 materials still to match.
+   - **If you imported the earlier file** (Stock-Import-Items, names with the make in brackets):
+     once deployed, those items are matched to the order's materials by themselves. Then go to
+     **Store › Item master › "Makes in names"**, review and apply. The makes are known from the
+     BOQs you imported as orders. If the Module-line BOQ is not an order yet, the module-only makes
+     show up once it is. Do **not** import the new file as well. It is not needed, and it would
+     create nothing anyway (tested: 0 to create).
+   - **If you have not imported any item file**: create the material group "Panel components"
+     (Masters › Material groups, e.g. code PNL), then go to Store › Stock import / export ›
+     Import items and choose the new `Stock-Import-Items-Panel-Projects.xlsx`. The preview must
+     say 153 to create.
+3. **SO/2026/00007 › Panels board › Match the materials.** The 124 should now read 0 to match.
+   Then make the BOMs and open the work orders as before.
+4. **Check**: open SO/2026/00007 and press **▼** on any line.
+
+### The files
+
+- **`Stock-Import-Items-Panel-Projects.xlsx`**: the Item Master import, **153 items**, each named
+  by its description only. The makes are under Specifications ("Makes: Salzer / SIEMENS; Salzer;
+  Trinity/AE/Procom" where more than one is allowed). No name carries a make. The Read me says
+  what to do if the earlier file is already imported.
+- **`Material-Requirement-Panel-Projects.xlsx`**: what each project needs, per item: 153 rows, the
+  makes allowed, and the quantities for the Cell line, the Module line and in total. The totals
+  are unchanged: **27,543 + 7,952 = 35,495**, recalculated with no formula errors. This is not an
+  import file, and the Opening stock import refuses it.
+
+### Tested
+
+All on a scratch copy, seeded fresh, never your data, through the real screens' APIs and in the
+browser.
+
+| Check | Result |
+|---|---|
+| Unit tests | 503 tests: 502 passed, 0 failed (1 skipped). 4 new: the name rule, makes, the makes listed on an item, a bracket taken out only when it is a known make |
+| Before the tidy (the round-114 file imported: 168 items, 157 named with a make) | the module BOQ still matches 131 of 131 materials by the old names; the button counts 157 |
+| The review | 157 items → 142 materials, as worked out independently; 13 written in two or more makes; "(LSI)" kept; 142 kept + 14 merged + 1 left = 157 |
+| An item in use | the two "CT Shorting TB" items, both put on a requisition: one kept and renamed, the other left as it is, listed with "Material Request" |
+| Applying it | 142 renamed, 14 merged (inactive, noting the item kept, none deleted, every code unchanged), remembered matches moved, an audit entry per item; a stale review refused (409), the same review refused a second time (409); a planner may not see it (403) |
+| After the tidy | module order 131/131 matched to active items; cell BOQ 128/128 known; 16 BOMs and 16 work orders; reconcile 16/16, 17 = 17 = 17 panels, 0 differences; 7,952 units = the requirement file; the make on the BOM lines |
+| The new import file on an empty master | 153 created (RM-PNL-0001 … 0153), no name with a make, every make on its item; imported again: 153 kept, 0 created |
+| Both BOQs on those items | Cell: 128 materials → 115 items, 64 BOMs and work orders, 64/64 lines, 87 = 87 = 87 panels, 27,543 units. Module: 131 → 118 items, 16/16, 17 = 17 = 17, 7,952 units. The BOM under each of the 80 lines agrees, item by item |
+| The line view | all 16 module lines: BOQ for one panel = BOM, work orders = BOM × panels, units add up. A component changed by hand on a work order is named, on the work order and on the line. A BOQ row not matched is named as written. A transformer line: "No BOM" until production attaches one, then "BOM = work orders". A line with no BOM says so. Another order's line: 404 |
+| A new component from an order | created as "Mystery isolator … 63A" with "Make: ACME"; the same component in make ZENITH is matched to it by name; "create" again makes nothing, and its makes read "Makes: ACME; ZENITH" |
+| Who sees it | every role as its permissions say (11 roles); someone with no sales, production, design or store desk: 403 on both views and on the tidy |
+| In the browser (sales order, panels board, phone, work order, Item Master) | 26 of 26: ▼ at the end of all 64 lines; ▲ closes one; "Close the BOMs" closes the rest; `?line=` opens one; the board's ▼, header ▲ and phone "BOM ▼" (no sideways scroll); the work order's panel for the store, the This WO column, a difference opening it by itself in red, the link back to the order line; "Makes in names (N)", the review, one material unticked, "Apply (2)" applied as ticked; no page or console errors |
+| Full regression | two passes on freshly seeded databases, then the round-105 suites on their own data, then this round's on fresh databases (r115 57/57, imp115 19/19, b115 26/26). Every suite passes, with the same order-dependent exceptions as earlier rounds: in pass A, r71, r72c and browser71 stop and round 110 reads 4/5 (the §111 rounding); in pass B, exchange67 stops, books71 reads 39/40 and r72c 61/62. Each of these passes in the other pass. Round 114 read 52/53 in both passes: one check still expected the old name "description (SIEMENS/SCHNEIDER)". The check was changed to the new rule. On a fresh database, r114 now reads 53/53, b114 23/23 and rec114 24/24, the last with its independent count matching names the way the ERP now does |
+
+### Not done, and why
+
+- **A duplicate that is in use is not merged.** For example, an item that has stock under both
+  makes. Merging it would mean moving its stock and re-pointing its documents. That is a stock
+  transfer for a person to decide, not a rename. The review lists such items with where they are
+  used.
+- **A make the ERP has never seen is not taken out of a name.** That is a make written in no BOQ,
+  quotation, remembered match or item. A bracket is removed only when it is known to be a make, so
+  "(LSI)" or "(50 mm)" are never cut off.
+- **Still open from §111:** the shortage rounding (10.746 available against 10.75 requested) is
+  waiting for your decision.
+
+Nothing to delete this time.
