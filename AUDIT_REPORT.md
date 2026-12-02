@@ -10515,3 +10515,135 @@ On a scratch copy, never your data, through the real APIs and in the browser.
 | Full regression | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases (r115 57/57, imp115 19/19, b115 26/26, r116 29/29, b116 15/15). Every suite passes, with the same order-dependent exceptions as earlier rounds. In pass A, r71, r72c and browser71 stop, and round 110 reads 4/5 (the §111 rounding). In pass B, exchange67 stops and books71 reads 39/40. Each of these passes in the other pass. r72c gives exactly the same output as in round 116 in both passes: it stops in pass A, and in pass B its one failing check expects a tax invoice that an earlier suite leaves behind. r114 and rec114 stopped in both passes: both test scripts read the sheet off the order line, where it no longer is. Changed to read it from its new place (r114 also now checks that no line keeps its sheet inline), then on a fresh database: r114 53/53, b114 23/23, rec114 24/24, the same counts as round 116 |
 
 Nothing to delete this time.
+
+## §118 — No timeouts: long work and live updates go straight to the server
+
+You reported timeout errors and a "request timeout 403", and said you don't want any timeouts.
+
+### What I found
+
+I looked at your live system from outside: aure-xi.vercel.app and erp-qhwk.onrender.com.
+
+1. **The server itself was healthy.** It has been up since you deployed "Speed", with no restart
+   and no crash. The database answers in 2 ms.
+2. **The web app does not talk to the server directly.** On Vercel, every `/api/…` request is
+   forwarded to Render by Vercel (`frontend/vercel.json`). Vercel ends any forwarded request at
+   **120 seconds**, and nothing in Vercel raises that limit. The ERP itself allows much longer for
+   heavy work:
+   - reading a BOQ workbook and creating the order from it: 15 minutes;
+   - matching materials, making the BOMs, opening the work orders: 10 minutes;
+   - any other save: 3 minutes.
+
+   When one of these took more than 2 minutes, for example on a big order or while the server was
+   busy, Vercel cut it off. The person then saw *"The server is not answering yet — it may be
+   starting up or being updated"* or a timeout, while the server **finished the work anyway**.
+3. **Reads were cut off by the app itself at 45 seconds**, even when the server was still working
+   on them.
+4. **Live updates never connected on aure-xi.vercel.app.**
+   - The address they use, `/socket.io/`, was answered by Vercel with the web page itself; the
+     rewrite rule did not match it.
+   - Vercel cannot carry WebSockets at all.
+
+   So every open tab retried, again and again. The browser console filled with *"WebSocket
+   connection … failed"* and timeouts, and screens only refreshed when you reloaded them.
+5. **About the 403:** nothing in the server answers 403 because of time. Its 403s are permission
+   refusals, such as "Missing permission: …". I could not see which screen showed yours. If it
+   comes back after this update, send me a screenshot and I will trace it.
+
+### What changed
+
+- **The server says where it can be reached directly.** On Render this is automatic: Render gives
+  every web service its own address (`RENDER_EXTERNAL_URL`), and you set nothing.
+- **Saves, uploads, imports and the big one-click actions go straight to the server**, not through
+  Vercel. Render allows a request up to 100 minutes, and the app now waits up to 30 minutes for
+  one. Nothing ordinary takes that long.
+- **Reads stay on the web app's own address.** That stays fastest, because the browser needs no
+  extra check per new address. They now wait up to 115 seconds instead of 45. If Vercel cuts a
+  read off, the app asks the server directly, once, by itself, and the person never sees it.
+- **Live updates connect straight to the server**, with real WebSockets. If a network blocks
+  WebSockets, they fall back to polling.
+- **If someone's network cannot reach the server directly**, the app notices on the first check and
+  carries on through Vercel exactly as before.
+- **Nothing is ever saved twice.** If a direct save loses its connection before any answer, it is
+  not resent, because it may have gone through. The person is told: *"The connection dropped before
+  the server answered. It may have been saved — check before trying again."*
+- **vercel.json** now forwards `/socket.io` and `/socket.io/` properly. This is only the fallback
+  path for live updates.
+- **The server now accepts an upload that takes up to 30 minutes to arrive** (Node's default is
+  5 minutes), for a large file on a slow line.
+
+### The dependency changes on main
+
+`main` had `npm audit fix --force` applied. `--force` installs whatever removes a warning, even a
+different major version:
+- exceljs went **back** to 3.4.0, a 2019 release;
+- zod went to version 4;
+- openai went to version 7.
+
+It also brought real security fixes, including a critical one in `proxy-addr`.
+
+I merged `main` and tested on exactly those versions:
+- backend unit tests;
+- Excel annexures (the one place exceljs is used);
+- sign-in validation (the one place zod is used);
+- the full regression.
+
+Everything passes, so I kept them. OpenAI is not used on your server (it runs in offline mode).
+
+Next time, run `npm audit fix` **without** `--force` and send me what it leaves. One warning has
+no fix at all: `xlsx` (SheetJS). Its npm package is no longer updated. Moving to SheetJS's own
+download is a separate job.
+
+### Found, not changed
+
+On a quotation, the small **"Add files" box at the top of the Annexures card has never worked**.
+It fails in three places:
+- it sends no sign-in;
+- it sends the file under the wrong field;
+- the server then cannot store the link in the quotation.
+
+The **Annexures section further down** the same page works; use that one. Shall I remove the old
+box, or make it work? Making it work means changing how quotations keep their attachments, so I
+did not do it in this round.
+
+### On your live system
+
+1. Deploy as usual: copy the files over, commit and push, then Manual Deploy on Render. Vercel
+   deploys the web app by itself; it is needed this time, for the new `vercel.json` and the
+   updated app.
+2. **Nothing to set.** Render already allows aure-xi.vercel.app to call it directly. I checked this
+   on your live server, for both the API and live updates.
+3. Settings, only if you need them:
+   - If the API ever moves to its own domain, set `PUBLIC_API_URL` to that address.
+   - `DIRECT_API=off` keeps everything going through Vercel, as before.
+4. To check after deploying:
+   - Open any screen with the browser's developer tools on the Network tab. The bell's and the
+     lists' live refresh should show one WebSocket to erp-qhwk.onrender.com, with status 101, and
+     no more failed WebSocket lines in the Console.
+   - A big action, such as creating the order from a BOQ or "Open every work order", now finishes
+     however long it takes.
+
+### Tested
+
+On a scratch copy, never your data. In front of it ran a stand-in for Vercel that behaves like
+aure-xi.vercel.app does today:
+- it forwards `/api`, and ends a forwarded request with a 502 after a set time;
+- it answers `/socket.io/` and every WebSocket with the web page.
+
+The time limit was set to 20 ms for the panel screens, instead of Vercel's 120 s, so that every one
+of their requests was cut and the test runs quickly. The old build (what is live) and the new build
+ran side by side.
+
+| Check | Result |
+|---|---|
+| Old build (b118) | Live updates never connect (4 WebSocket attempts on the forwarding address within a few seconds, the console full of failures). Reading the BOQ is cut off; the person reads *"The server is not answering yet — it may be starting up or being updated."* |
+| New build: live updates | Connected straight to the server with a WebSocket |
+| New build: the whole panel flow, behind the same forwarding host | On a fresh database:<br>• the BOQ read (16 sheets, 17 panels), its upload going straight to the server;<br>• the order created;<br>• the board and its reconciliation: reads the forwarding host cut, asked directly and answered;<br>• 129 materials matched by the store in one long save;<br>• 16 BOMs made and 16 work orders opened, each with its BOM, straight to the server.<br>The forwarding host cut 13 requests along the way; **none reached the person as an error**; no page errors. 18 of 18 |
+| New build when the server cannot be reached directly | The check fails, so everything carries on through the forwarding host; a save answered 200 through it |
+| The direct address (unit tests) | `PUBLIC_API_URL` wins, only its origin; Render's `RENDER_EXTERNAL_URL` otherwise; none when unset, `DIRECT_API=off`, or not a web address |
+| Your live server (read-only checks from here) | Up since the deploy; database 2 ms; Render answers aure-xi.vercel.app's calls for both the API and live updates; `/socket.io/` on Vercel answers with the web page |
+| Dependencies as on main | Backend unit tests pass; an Excel annexure reads correctly on exceljs 3.4.0 |
+| Unit tests | 524 tests: 518 passed, 0 failed, 6 skipped (the database and Redis ones). With the scratch database, in the regression: 523 passed, 0 failed |
+| Full regression, on the dependency versions now on main | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases.<br>• **Rounds 114–116**: r114 53/53 and rec114 24/24 in both passes, b114 23/23, r115 57/57, imp115 19/19, b115 26/26, r116 29/29, b116 15/15.<br>• **The same order-dependent exceptions as earlier rounds**: in pass A, r71, r72c and browser71 stop, and round 110 reads 4/5; in pass B, exchange67 stops and books71 reads 39/40. r72c gives the same output as in rounds 116 and 117.<br>• **comparisons stopped in pass A.** The test script loaded exceljs by a file path only version 4 has. Fixed to load it by name, then on a fresh database: 60/60, including the step that re-saves a workbook with exceljs 3.4.0.<br>• **r71 read 56/57 in pass B.** Its "due in 3 days" check takes today's date in UTC; the server counts days by Indian time. The pass ran at 01:44 Indian time, when the two dates differ, so it read 2. In round 117 the same check passed earlier in the day, and the receivables code is unchanged |
+
+Nothing to delete this time.
