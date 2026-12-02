@@ -10185,3 +10185,115 @@ browser.
   waiting for your decision.
 
 Nothing to delete this time.
+
+## §116 — Accept the whole order: a work order for every product, each on its shop floor
+
+You asked to stop opening one product at a time. You wanted to accept the entire order, have a
+work order opened for every product automatically, and send each work order to its designated
+floor.
+
+### What you do now
+
+**Plant flow › Work order queue › Lines to open**: each order now has **"Accept & open all (N)"**.
+
+1. **It shows what will happen first.** Nothing is opened until you confirm.
+   - How many work orders, and how much to build, **per shop floor**.
+   - Each line's BOM, in one of five states:
+     - **BOM ready**: the line has its approved BOM.
+     - **BOM of its first WO**: the line was split earlier, and the rest takes the same BOM.
+     - **BOM made now**: a panel whose BOM is written on the order (its BOQ sheet) and whose
+       materials are all on the Item Master. The BOM is made now and approved with the order.
+     - **Materials to match**: the work order opens without a BOM.
+     - **No BOM yet**: engineering attaches it on the work order.
+   - **Priority** and **needed-by** for all the work orders. They default to the order's priority
+     and each line's own delivery date.
+   - It warns about three things: Design has not handed the order over yet; a product has no
+     shop-floor group; some work orders will open without a BOM.
+2. **One click: "Accept and open N work orders".** In one go:
+   - **The order is accepted.** This records the same thing "Accept" did (the production handoff
+     acknowledged), plus the handover from Design if Design has made it.
+   - **Panel BOMs are made from the order's BOQ** where every material is matched. Each is approved
+     with the order, and an identical approved BOM is reused instead of copied.
+   - **One work order is opened per line**, for what is left on it, with its BOM.
+3. **The result, by shop floor.** For example: "LT Panel — 64 work orders, 87 to build". Each floor
+   has a link to its list. Any line that could not be opened is listed with the reason.
+
+**Each line also shows its shop floor** in Lines to open (LT Panel, HT Panel, Transformer …).
+A panel line from a BOQ now says **"BOM from the BOQ"** (to the panels board) instead of
+"Upload BOM", and a line with its BOM says **"BOM ready"**. **"Accept only"** is still there, for
+accepting an order without opening its work orders yet. **"Work order"** on a line is still there,
+for splitting a line by hand.
+
+### How each work order reaches its floor
+
+A work order's floor is its product's group on the Product Master (round 113): an LT panel
+product goes to the LT Panel floor, an HT panel to HT Panel, and so on. Every work order is on its
+floor from the moment it is opened. Nobody has to send it there.
+
+**When the floor team sees it.** Your setting in Setup › Order workflow says that "Management
+approves the order's costing and margin, drawings and BOM are frozen and handed to production
+before any work order is released". It is on, and it is unchanged. So the floor team sees the work
+orders on its list once Design hands the order over. Until then, they are under **Work orders ›
+Incoming › Still with Design**, and the result screen links there. If you want floors to see work
+orders without that step, you can switch that setting off. That is your decision; I have not
+touched it.
+
+### What stays the same, and what it refuses
+
+- Only **production planning** (production.create) can do it, as with one work order at a time.
+  Sales, the store and floor operators cannot (403).
+- **Every line goes through the same check** as opening one work order by hand:
+  - the order must be confirmed;
+  - engineering must not be frozen;
+  - never more than was ordered on a line;
+  - only an approved BOM.
+- If the order cannot be accepted, the reason is shown and nothing is opened. For example: "not
+  confirmed".
+- **Two clicks at once** open nothing twice: the second waits or is refused.
+- **Run again**, it opens only what is still left.
+- The order's history records it, for example: "Accepted and 64 work order(s) opened in one go —
+  LT Panel 64 (87); BOMs: 60 made, 4 reused from the panel BOM".
+
+### Faster for everyone
+
+Since round 114, every panel line carries its whole BOQ sheet. Both "Lines to open" and the
+dashboard read the order list, and they refresh it live, so that list carried every sheet of every
+panel order. For a 64-line panel order that was **868 KB**. The list now leaves the sheets out and
+sends **57 KB**. The sheets are read only where they are used: the panels board and a line's BOM.
+
+### On your live system
+
+1. Deploy the ZIP: copy the files over, commit and push, then Manual Deploy on Render. Vercel
+   deploys the frontend by itself.
+2. If the materials of SO/2026/00007 are not matched yet, see §115: deploy, then "Makes in names",
+   or the item import.
+3. **Plant flow › Work order queue › Lines to open › SO/2026/00007 › "Accept & open all"**:
+   1. check the preview;
+   2. choose a priority if you want one;
+   3. accept.
+4. Each work order is on its floor's list as soon as Design hands the order over. Until then, it
+   is under Work orders › Incoming.
+
+### Tested
+
+On a scratch copy, seeded fresh, never your data, through the real APIs and in the browser.
+
+| Check | Result |
+|---|---|
+| The Cell-line BOQ (64 lines, 87 panels) as a confirmed order, items on the master, no BOM, no work order | Lines to open: 64 lines, each on the LT Panel floor, each "BOM from the BOQ"; the order's lines in the list 57 KB instead of 868 KB |
+| The preview | 64 work orders for 87 panels, all on LT Panel, 64 BOMs to be made from the BOQ |
+| Who may do it | Sales, the store and a floor operator: 403 on both the preview and the action. Production planning: allowed |
+| One click | 64 work orders, 87 panels, every one with its BOM (60 BOMs made, 4 identical ones reused), in 12 s. In the database: one work order per line, each for the line's quantity, with its components, its product on the LT Panel floor |
+| Accepted | The order's history has "Accepted by production" (as with "Accept") and "Accepted and 64 work order(s) opened in one go — LT Panel 64 (87) …" |
+| On the floor | Design had not handed the order over, so all 64 are under "Still with Design". With the release hold switched off (for the test only, then put back), all 64 are on the LT Panel floor's list |
+| The quantities | Reconciled 64/64 lines, 87 = 87 = 87 panels, 0 differences |
+| Run again | Nothing left, nothing opened twice; the order is off Lines to open |
+| A mixed order (LT panel, HT panel, a conveyor already split 2 of 5 by hand) | 3 work orders, one each on LT Panel, HT Panel and Other; the conveyor's remaining 3 take the BOM of its first work order; the priority and needed-by chosen land on every new work order; the conveyor line is exactly 5 |
+| A panel line with a material not matched | Named in the preview; its work order opens without a BOM. Once the material is matched and the BOMs are made, the BOM attaches itself to that work order |
+| Two clicks at once | 2 work orders for 2 lines, none twice |
+| An order not confirmed | The preview says why; accepting is refused (409); nothing opened |
+| In the browser (b116) | 15 of 15: the floor and "BOM from the BOQ" on all 16 lines of the Module-line order; "Accept & open all (16)"; the preview by floor (LT Panel 16 / 17 / 16 BOMs made now); ▼ the 16 lines; priority "high"; the result "16 work orders opened for 17 to build — 16 with their BOM", "LT Panel — 16 work orders, 17 to build"; "See them (still with Design)" lists all 16; the order is off Lines to open; on a phone the dialog fits and opens the work orders; no page or console errors |
+| Unit tests | 503 tests: 502 passed, 0 failed (1 skipped) |
+| Full regression | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases (r115 57/57, imp115 19/19, b115 26/26, r116 29/29, b116 15/15). Every suite passes, with the same order-dependent exceptions as earlier rounds. In pass A, r71, r72c and browser71 stop, and round 110 reads 4/5 (the §111 rounding). In pass B, exchange67 stops, books71 reads 39/40 and r72c 61/62. Each passes in the other pass. r114 53/53, b114 23/23 and rec114 24/24 in both passes |
+
+Nothing to delete this time.
