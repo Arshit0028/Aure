@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readPanelBoq, readPanelSheet, panelTitle, panelType, nameScore, materialKey, numOf, panelToSheet } from '../../src/services/panelBoq.js';
-import { sheetComponents, unitCode, isConfirmed } from '../../src/services/panelOrders.js';
+import { sheetComponents, unitCode, isConfirmed, itemNameFor } from '../../src/services/panelOrders.js';
 import { normalizeSheet } from '../../src/services/costSheet/engine.js';
 
 /* Round 114 — reading an HT / LT panel BOQ workbook (a sheet per panel + a panel schedule) and
@@ -128,4 +128,12 @@ test('a feeder heading that contradicts its own set count is named; its componen
   assert.match(feeder[0].message, /B1-B14.*says 10 NOS.*14 set\(s\).*components are for 14/);
   const p = out.panels[0];
   assert.equal(p.lines.find((l) => l.description === '32Amp 3P MCCB').qty, 14, 'the component row is taken as written');
+});
+
+test('the Store Master name of a panel component: description and make, the same whether created or imported', () => {
+  assert.equal(itemNameFor('6A, 10kA 1P MCB - Control ', 'SIEMENS/SCHNEIDER'), '6A, 10kA 1P MCB - Control (SIEMENS/SCHNEIDER)');
+  assert.equal(itemNameFor('1250A, 50kA FP EDO ACB with MP Release (LSI)  Protection', ' SIEMENS/SCHNEIDER '), '1250A, 50kA FP EDO ACB with MP Release (LSI) Protection (SIEMENS/SCHNEIDER)');
+  assert.equal(itemNameFor('Brass Neutral Link', 'Reputed'), 'Brass Neutral Link', 'a make that names no maker is left out');
+  assert.equal(itemNameFor('VACANT SPACE FOR GOVT APPROVED ENERGY METER', 'GOVT APPROVED'), 'VACANT SPACE FOR GOVT APPROVED ENERGY METER');
+  assert.equal(itemNameFor('Fan', ''), 'Fan');
 });

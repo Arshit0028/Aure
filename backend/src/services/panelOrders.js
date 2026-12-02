@@ -114,6 +114,18 @@ export function sheetComponents(sheet) {
   return out;
 }
 
+/**
+ * The Store Master name a panel component gets: its description and, unless the make says nothing
+ * ("Reputed"), the make in brackets — "6A, 10kA 1P MCB - Control (SIEMENS/SCHNEIDER)". The same
+ * name whether the store creates the item here or imports it from Excel first, so an imported item
+ * is matched without asking. Pure.
+ */
+export function itemNameFor(description, make) {
+  const d = String(description || '').replace(/\s+/g, ' ').trim();
+  const m = String(make || '').replace(/\s+/g, ' ').trim();
+  return `${d}${m && !/^(reputed|govt\.? approved|as approved|approved)$/i.test(m) ? ` (${m})` : ''}`.slice(0, 240);
+}
+
 /* ------------------------------------------------------------------------------------------- *
  * Material resolution
  * ------------------------------------------------------------------------------------------- */
@@ -127,7 +139,8 @@ export async function resolveMaterials(components) {
   const keys = [...new Set(components.map((c) => c.key))];
   const linkedIds = [...new Set(components.map((c) => c.item).filter(Boolean))];
   const cats = [...new Set(components.map((c) => c.catalogueNo.toUpperCase()).filter((x) => x && x.length >= 3))];
-  const names = [...new Set(components.map((c) => c.description))];
+  /* The description as written, and the Store Master name an item made for it carries (itemNameFor). */
+  const names = [...new Set(components.flatMap((c) => [c.description, itemNameFor(c.description, c.make)]))];
   const sel = 'sku name uom isActive isProduct type';
   const [aliases, linked, byCat, byName] = await Promise.all([
     keys.length ? M('MaterialAlias').find({ key: { $in: keys } }).select('key item source').lean() : [],
@@ -152,7 +165,7 @@ export async function resolveMaterials(components) {
     if (ai && ai.isActive !== false) { out.set(c.key, { item: brief(ai), how: a.source === 'CREATED' ? 'CREATED' : 'REMEMBERED' }); continue; }
     const ci = c.catalogueNo && catBySku.get(c.catalogueNo.toUpperCase());
     if (ci) { out.set(c.key, { item: brief(ci), how: 'CATALOGUE' }); continue; }
-    const ni = byNameN.get(norm(c.description));
+    const ni = byNameN.get(norm(itemNameFor(c.description, c.make))) || byNameN.get(norm(c.description));
     if (ni) { out.set(c.key, { item: brief(ni), how: 'NAME' }); continue; }
   }
   return out;
@@ -361,7 +374,7 @@ export async function saveMaterials({ soId, entries = [], materialGroup, actor, 
       if (it.isActive === false) { out.errors.push({ key: m.key, message: `${m.description}: ${it.sku} is inactive.` }); continue; }
       item = it; out.matched += 1;
     } else if (e.create) {
-      const name = `${m.description}${m.make && !/^(reputed|govt approved|as approved|approved)$/i.test(m.make) ? ` (${m.make})` : ''}`.replace(/\s+/g, ' ').trim().slice(0, 240);
+      const name = itemNameFor(m.description, m.make);
       const twin = await M('Item').findOne({ name, isProduct: { $ne: true } }).collation({ locale: 'en', strength: 2 }).select('sku name isActive').lean();
       if (twin && twin.isActive !== false) { item = twin; out.reused += 1; }
       else {
@@ -914,4 +927,4 @@ export async function reconcileWorkbook(soId) {
   return { buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), filename: `Reconciliation-${String(r.order.number).replace(/[^A-Z0-9-]+/gi, '-')}.xlsx`, summary: r.summary };
 }
 
-export default { reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };
+export default { itemNameFor, reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };
