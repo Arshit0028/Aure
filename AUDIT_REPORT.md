@@ -10297,3 +10297,221 @@ On a scratch copy, seeded fresh, never your data, through the real APIs and in t
 | Full regression | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases (r115 57/57, imp115 19/19, b115 26/26, r116 29/29, b116 15/15). Every suite passes, with the same order-dependent exceptions as earlier rounds. In pass A, r71, r72c and browser71 stop, and round 110 reads 4/5 (the §111 rounding). In pass B, exchange67 stops, books71 reads 39/40 and r72c 61/62. Each passes in the other pass. r114 53/53, b114 23/23 and rec114 24/24 in both passes |
 
 Nothing to delete this time.
+
+## §117 — Speed: measured, then fixed in seven levels
+
+You said the whole app had become slow and asked for the best approach, Redis or a cache
+included, from level 1 to level 7. I measured first, so each fix goes after a cost that was
+really there.
+
+### What was slow, and why
+
+I replayed 17 everyday screens in a real browser, on the production build, against a copy of your
+data with both panel orders on it. For each screen I counted every API call, its size, and the
+server's own time, database queries and CPU.
+
+- **The database was not the problem.** Your live API and Atlas are in the same region: a round
+  trip is about 2 ms. Every query that scanned a whole collection was on a collection of a few
+  rows.
+- **Most screens were already quick**: 20–90 ms of server time.
+- **The panel orders were the problem.** Since round 114, every panel line carried its whole BOQ
+  sheet inside the sales order. A 64-panel order weighed **about 890 KB**, of which 839 KB were
+  sheets. Every screen that read the order read all of it, and several screens refresh live:
+  - the order page;
+  - the panels board;
+  - the work order page;
+  - dispatch;
+  - the order flow.
+
+  One walk through the panel screens read **11.6 MB** from the sales orders.
+- **The work order page made 182 database queries.** Its material check asked for stock one
+  component at a time, two queries each. The dispatch check asked one line at a time.
+
+| Before (production build, warm) | Sent | Queries | Server time | Server CPU |
+|---|---|---|---|---|
+| Sales order with 64 panels | 1,064 KB | 136 | 1.37 s | 2.06 s |
+| Work order (a panel) | 148 KB | 182 | 1.35 s | 2.04 s |
+| Panels board | 1,054 KB | 29 | 0.25 s | 0.31 s |
+
+### The seven levels
+
+**Level 1. See where the time goes.**
+- **Every API answer now says what it cost.** It carries a Server-Timing header: total time,
+  database time and number of queries, and CPU. In the browser: DevTools › Network › a request ›
+  Timing.
+- **The server keeps per-route figures**: calls, average and slowest time, queries, CPU, size,
+  errors.
+- **It also keeps the last 100 slow requests.** Slow means over 800 ms; `PERF_SLOW_MS` changes
+  that. Each one is also written to the log.
+- **New screen: Setup › Performance** (admins). It shows all of the above, plus memory,
+  event-loop delay, and how the cache is doing. It is in memory only, so a restart starts it
+  again.
+
+**Level 2. The database.**
+- **Indexes: nothing was missing.** I checked the query plans behind the screens I measured.
+  The only full scans were on collections of a handful of rows.
+- **The one repeated query was cheap but constant.** The store-type lookup behind every
+  "available stock" figure ran once per item. It is now cached (level 5).
+- **The new sheet collection has its own indexes**, including a unique one on order + sheet.
+- **Pool settings:** the pool was already sized (100 / 5). It is unchanged.
+
+**Level 3. Queries and payloads.** This is where the time was.
+- **Panel sheets moved to their own collection**, one document per panel line. The order line
+  keeps a key to it.
+  - A 64-panel order is now **48 KB instead of about 890 KB**.
+  - The sheets are read only by the screens that use them (the panels board, a line's BOM, a work
+    order's BOM), and only the ones they need.
+  - Orders punched before are moved once at start-up, ten seconds after the server is up:
+    1. each sheet is copied;
+    2. it is read back and compared;
+    3. only then is it taken off the line.
+
+    If anything stops half way, nothing is lost; the next start carries on. On the copy of your
+    data: 80 sheets moved, none skipped. Every panel screen gave **exactly the same answers**
+    before and after: 167 answers, 0 differences.
+- **Work order material check**: stock for all components in **one** query, instead of two per
+  component.
+- **Dispatch readiness**: finished-goods stock for all lines in one query, instead of one per line.
+  One figure changes, for the better: an item held in the finished-goods store in more than one
+  batch now counts all of its batches. Before, only the first batch found was counted, so
+  "available" could read short.
+- **Reconciled BOM**: the panels board asks only for the totals it shows. The rows come when you
+  open them (▼).
+- **Sales order page**: from the quotation it reads only the quantities it needs, not a panel
+  quotation's cost sheets.
+- **One small thing you may notice**: when you edit a *draft* order punched from a BOQ, its lines
+  no longer show the "Cost sheet" price tag. The line keeps its link to its sheet, and the panel
+  screens read it as before. Quotations are not affected: their cost sheets stay on the quotation.
+
+**Level 4. The network.**
+- Answers were already compressed (gzip). What changed is what is sent: level 3 cut the panel
+  screens by 75–90 %.
+- The duplicate call found on the work order page is gone (level 7).
+
+**Level 5. A cache in the server.**
+- **It holds only what is the same for everyone.** Nothing that depends on who is asking (plant,
+  division, owner) is ever cached.
+- **What it holds:**
+  - the panel sheets. Each is cached under its last-saved time, so a changed sheet can never be
+    served old;
+  - the list of scrap / quarantine / WIP stores;
+  - the order-to-cash policy;
+  - the list of which product is on which shop floor.
+- **It is cleared at once when the data changes:**
+  - any save, update or delete of those records through the ERP;
+  - again when a transaction commits, so a screen reading at that moment cannot keep the old value;
+  - for writes made outside the ERP, the database's change notifications (Atlas has them).
+
+  Each value also expires after 30 s to 1 hour.
+- **Two other guarantees:**
+  - a value is computed once, however many people ask at the same moment;
+  - memory is capped: 5,000 values or 64 MB, whichever comes first.
+- `CACHE=off` turns it off without a deploy.
+
+**Level 6. Redis (optional, shared).**
+- **Set `REDIS_URL` and the cache is shared by every server process**, and survives restarts and
+  deploys. A value one process computes is found by the others. Clearing it in one clears it in
+  all.
+- **Without `REDIS_URL`, nothing changes.** If Redis stops answering, the ERP carries on with its
+  own cache and gives the same answers. It never waits on Redis more than 5 seconds at start.
+- **Tested against a real Redis with two separate server processes**: values shared, invalidation
+  shared. A Redis that does not answer delays the start by at most 5 s.
+
+**Level 7. The screens.**
+- **A browser tab nobody is looking at no longer refreshes live.** It refreshes once when you go
+  back to it. Before, every open tab of every user refreshed on every change it listens to.
+- **Live refreshes are spread out a little** (up to 0.8 s), so one change does not bring every open
+  screen in the company to the server in the same instant.
+- **The work order page no longer loads its BOM twice** at start.
+
+### After
+
+Same screens, same data, same production build, warm server.
+
+| Screen | Sent | Queries | Server time | Server CPU |
+|---|---|---|---|---|
+| Sales order with 64 panels | 1,064 → **245 KB** | 136 → **72** | 1.37 → **0.62 s** | 2.06 → **0.63 s** |
+| Work order (a panel) | 148 → **140 KB** | 182 → **78** | 1.35 → **0.46 s** | 2.04 → **0.43 s** |
+| Panels board | 1,054 → **130 KB** | 29 → 34 | 0.25 → **0.20 s** | 0.31 → **0.25 s** |
+| Plant flow queue | 252 KB | 18 → 16 | 0.12 → **0.07 s** | 0.18 → **0.08 s** |
+| Other 13 screens | unchanged | about the same | 20–100 ms, as before | |
+
+"Server time" adds up every call a screen makes. The screen's calls run at the same time and share
+one CPU, so each one waits for the others. One at a time, the 64-panel order page's 17 calls now
+take **179 ms in total**; its slowest takes 58 ms.
+
+### What Setup › Performance already points at
+
+On the copy, the screen's own figures name the next costs. They are not everyday screens.
+
+| Action | Time | Queries |
+|---|---|---|
+| Opening all 64 work orders of a panel order in one go | 2.4 s on average | about 1,470 |
+| Making its 64 BOMs | 1.2 s | about 640 |
+
+Both are one click per order, so I left them as they are. Send me what your live screen shows
+after a few days of use, and I will take the top of that list next.
+
+**Memory.** A fresh server uses about 175 MB. Importing a big BOQ workbook or producing PDFs
+pushed it to **435–570 MB** in my tests (the same on main). If your Render plan has 512 MB,
+heavy moments can push it over and the service restarts. Setup › Performance shows both the
+memory and "Up for".
+
+### On your live system
+
+1. Deploy the ZIP: copy the files over, commit and push, then Manual Deploy on Render. Vercel
+   deploys the frontend by itself.
+   - `backend/package.json` has one new package, `redis` (the client; used only if you set
+     REDIS_URL). Render installs it on deploy.
+2. **About 10 seconds after the new version starts, it moves your panel sheets** out of the orders.
+   The log says, for example, "SO/2026/00007: 64 panel sheet(s) moved out of the order". It runs
+   once; later starts find nothing to move.
+   - `PANEL_SHEET_RELOCATE=off` stops it. The sheets are then read from the order lines as before.
+3. **Setup › Performance** shows what the live server spends its time on, from the moment it
+   starts.
+4. **Redis — when it is worth it:**
+   - you run more than one backend instance;
+   - or you deploy and restart often, and want the cache warm straight after.
+
+   With one instance, the in-server cache already does the job. If you want it: on Render, create
+   a Key Value instance (Redis-compatible) in the same region, then set its internal URL as
+   `REDIS_URL` on the backend. Setup › Performance then shows "Redis on".
+5. **Check your Render plan.** This is the one thing I cannot see from here.
+   - On the free plan, the service goes to sleep after about 15 minutes without requests. The
+     first request after that waits for it to wake up, which takes up to a minute, and that feels
+     like "the app is slow".
+   - The small plans also have a fraction of one CPU. CPU is exactly what the panel screens used.
+   - If mornings or the first click after a break are slow, the plan is the cause, not the code.
+   - Setup › Performance shows "Up for": if it keeps restarting from zero minutes, the service is
+     going to sleep.
+
+Settings, all optional:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `REDIS_URL` | not set | the shared cache (level 6) |
+| `CACHE` | on | `off` turns the cache off |
+| `CACHE_L1_MB` / `CACHE_L1_MAX` | 64 / 5000 | the in-server cache's memory cap |
+| `CACHE_CHANGE_STREAM` | on | `off` stops watching the database for outside writes |
+| `PERF_SLOW_MS` | 800 | what counts as a slow request |
+| `PANEL_SHEET_RELOCATE` | on | `off` leaves the panel sheets on the order lines |
+
+### Tested
+
+On a scratch copy, never your data, through the real APIs and in the browser.
+
+| Check | Result |
+|---|---|
+| Panel sheets moved | 80 sheets (64 + 16) from both panel orders. Each copied, read back, compared, then taken off; 0 skipped. Order sizes about 890 → 48 KB and 274 → 13 KB |
+| Same answers after the move | Every panel answer before and after, field by field: the panel order list, both boards, both reconciled BOMs with rows, all 80 line BOMs, all 80 work-order BOMs, both materials lists. 167 answers, **0 differences** |
+| The move, on its own (test) | Sheets off the lines; everything else on the panel kept; read back identical; served from the cache the second time, each caller its own copy; a second run moves nothing |
+| The cache (13 tests, a real database and a real Redis) | Computed once for 50 callers at once. Cleared after each kind of write: save, update, find-and-update, insert-many, bulk write, delete. A reader during a transaction cannot keep the old value after the commit. A write made straight on the database is seen through the change notifications. The memory cap holds. A model compiled before the cache is never cached. `CACHE=off` |
+| Redis | Two server processes share a value and an invalidation. A Redis that does not answer: the process carries on with its own cache, start delayed at most 5 s |
+| Batched stock reads (tests) | A component or line with no item (or a deleted one) reads as zero and never breaks the read; the same item asked twice is read once; every batch counts |
+| Server-Timing and Setup › Performance (tests) | Header on every answer; calls counted under the route's pattern, ids masked; slow requests listed |
+| In the browser (b117, production build) | 14 of 14. Setup › Performance: process, cache, routes, ordering by "Most called", in the Setup menu, on a phone no sideways scroll. Live refresh: a visible screen refreshes once after a change; a hidden tab refreshes for neither of two changes; shown again, it refreshes exactly once. The work order page asks for its BOM once. No page or console errors |
+| Memory, this version vs main | A fresh server: about 175 MB at rest on both, about 200–220 MB after a burst of reads on both. The cache and the timings add nothing that matters |
+| Unit tests | 521 tests: 515 passed, 0 failed, 6 skipped (the database and Redis ones). With a database and Redis: the 18 round-117 tests, 18 passed |
+| Full regression | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases (r115 57/57, imp115 19/19, b115 26/26, r116 29/29, b116 15/15). Every suite passes, with the same order-dependent exceptions as earlier rounds. In pass A, r71, r72c and browser71 stop, and round 110 reads 4/5 (the §111 rounding). In pass B, exchange67 stops and books71 reads 39/40. Each of these passes in the other pass. r72c gives exactly the same output as in round 116 in both passes: it stops in pass A, and in pass B its one failing check expects a tax invoice that an earlier suite leaves behind. r114 and rec114 stopped in both passes: both test scripts read the sheet off the order line, where it no longer is. Changed to read it from its new place (r114 also now checks that no line keeps its sheet inline), then on a fresh database: r114 53/53, b114 23/23, rec114 24/24, the same counts as round 116 |
+
+Nothing to delete this time.
