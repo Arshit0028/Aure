@@ -270,7 +270,8 @@ function ModuleGrid() {
 export default function Dashboard() {
   const { can } = useAuth();
   const [sp] = useSearchParams();
-  if (can("admin.read", "approvals.approve") && sp.get("view") !== "desk") return <AdminDashboard />;
+  if (can("admin.read", "approvals.approve") && sp.get("view") !== "desk")
+    return <AdminDashboard />;
   return <DeskDashboard />;
 }
 
@@ -278,19 +279,21 @@ function DeskDashboard() {
   const navigate = useNavigate();
   const { user, can } = useAuth();
 
-  const { data: kpis, loading } = useResource("/dashboard/kpis", null, { live: true });
+  const { data: kpis, loading } = useResource("/dashboard/kpis", null, {
+    live: true,
+  });
   /* Only for those allowed to read it: for everyone else the call was refused, raised an error
      toast and wrote a DENY to the audit log — which itself broadcast a change to every admin. */
   const seesActivity = can("admin.read", "reports.read");
-  const { data: activity, loading: activityLoading } = useResource("/dashboard/activity", { limit: 10 }, { live: true, skip: !seesActivity });
+  const { data: activity, loading: activityLoading } = useResource(
+    "/dashboard/activity",
+    { limit: 10 },
+    { live: true, skip: !seesActivity },
+  );
 
   /* The order → work order strip is Production's and the store's (round 65): Purchase works its
      requisitions and orders on its own desk, and seeing sales orders here too confused people. */
-  const seesPlant = can(
-    "production.read",
-    "inventory.read",
-    "admin.read",
-  );
+  const seesPlant = can("production.read", "inventory.read", "admin.read");
   const { data: workOrders, loading: woLoading } = useResource(
     "/workflow/work-orders",
     { limit: 100 },
@@ -329,125 +332,143 @@ function DeskDashboard() {
         eyebrow="Plant overview"
         title={`${greeting}, ${user?.name?.split(" ")[0] || "there"}`}
         subtitle="Live figures from the database. Every tile drills through to its records."
-        actions={can("admin.read", "approvals.approve") ? <Link className="btn btn-sm" to="/">Management dashboard</Link> : null}
+        actions={
+          can("admin.read", "approvals.approve") ? (
+            <Link className="btn btn-sm" to="/">
+              Management dashboard
+            </Link>
+          ) : null
+        }
       />
 
       <div className="ms-split">
         <div className="stack ms-main" style={{ gap: 14 }}>
-        {!ready ? (
-          <div className="grid grid-kpi" aria-busy="true" aria-label="Loading your figures">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <Skeleton key={i} height={112} />
-            ))}
-          </div>
-        ) : (<>
-        <NeedsAttention
-          workOrders={workOrders}
-          requisitions={requisitions}
-          kpis={kpis}
-        />
+          {!ready ? (
+            <div
+              className="grid grid-kpi"
+              aria-busy="true"
+              aria-label="Loading your figures"
+            >
+              {Array.from({ length: 8 }).map((_, i) => (
+                <Skeleton key={i} height={112} />
+              ))}
+            </div>
+          ) : (
+            <>
+              <NeedsAttention
+                workOrders={workOrders}
+                requisitions={requisitions}
+                kpis={kpis}
+              />
 
-        {seesPlant && <ChainStrip workOrders={workOrders} orders={orders} />}
+              {seesPlant && (
+                <ChainStrip workOrders={workOrders} orders={orders} />
+              )}
 
-        <div className="grid grid-kpi">
-          {(kpis || []).map((kpi, i) => (
-              <button
-                type="button"
-                key={kpi.key}
-                className={`kpi rise-in tone-${kpi.tone || "neutral"}`}
-                onClick={() => kpi.link && navigate(kpi.link)}
-                style={{
-                  "--i": i,
-                  textAlign: "left",
-                  cursor: kpi.link ? "pointer" : "default",
-                }}
-              >
-                <div className="kpi-label">{kpi.label}</div>
-                <div className="kpi-value">
-                  <KpiNumber
-                    value={kpi.value}
-                    format={formatterFor(kpi)}
-                  />
-                </div>
-                {kpi.secondary != null && (
-                  <div className="muted" style={{ fontSize: 11.5 }}>
-                    {fmtMoney(kpi.secondary)}
-                  </div>
-                )}
-              </button>
-            ))}
-        </div>
-
-        <ModuleGrid />
-
-        {seesMachines && (machines || []).length > 0 && (
-          <Panel title="Machines" padded={false}>
-            <table className="grid-table">
-              <thead>
-                <tr>
-                  <th>Machine</th>
-                  <th>Work centre</th>
-                  <th>Status</th>
-                  <th>Next service</th>
-                </tr>
-              </thead>
-              <tbody>
-                {machines.slice(0, 8).map((m) => (
-                  <tr key={m._id}>
-                    <td className="cell-key mono">{m.code}</td>
-                    <td>{m.workCenter?.name || "—"}</td>
-                    <td>
-                      <StatusPill value={m.status} />
-                    </td>
-                    <td>{fmtDate(m.nextMaintenanceAt)}</td>
-                  </tr>
+              <div className="grid grid-kpi">
+                {(kpis || []).map((kpi, i) => (
+                  <button
+                    type="button"
+                    key={kpi.key}
+                    className={`kpi rise-in tone-${kpi.tone || "neutral"}`}
+                    onClick={() => kpi.link && navigate(kpi.link)}
+                    style={{
+                      "--i": i,
+                      textAlign: "left",
+                      cursor: kpi.link ? "pointer" : "default",
+                    }}
+                  >
+                    <div className="kpi-label">{kpi.label}</div>
+                    <div className="kpi-value">
+                      <KpiNumber value={kpi.value} format={formatterFor(kpi)} />
+                    </div>
+                    {kpi.secondary != null && (
+                      <div className="muted" style={{ fontSize: 11.5 }}>
+                        {fmtMoney(kpi.secondary)}
+                      </div>
+                    )}
+                  </button>
                 ))}
-              </tbody>
-            </table>
-          </Panel>
-        )}
-        </>)}
+              </div>
+
+              <ModuleGrid />
+
+              {seesMachines && (machines || []).length > 0 && (
+                <Panel title="Machines" padded={false}>
+                  <table className="grid-table">
+                    <thead>
+                      <tr>
+                        <th>Machine</th>
+                        <th>Work centre</th>
+                        <th>Status</th>
+                        <th>Next service</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {machines.slice(0, 8).map((m) => (
+                        <tr key={m._id}>
+                          <td className="cell-key mono">{m.code}</td>
+                          <td>{m.workCenter?.name || "—"}</td>
+                          <td>
+                            <StatusPill value={m.status} />
+                          </td>
+                          <td>{fmtDate(m.nextMaintenanceAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </Panel>
+              )}
+            </>
+          )}
         </div>
 
         {/* The person's corner: profile, the coming holidays directly under it, then activity. */}
         <aside className="ms-aside" aria-label="My space">
           <ProfileCard />
           <UpcomingHolidays limit={4} />
-          {seesActivity && <Panel title="Recent activity" padded={false}>
-            {activityLoading && !activity ? (
-              /* Not "Nothing yet" while the list is still on its way. */
-              <div style={{ padding: "12px 14px", display: "grid", gap: 10 }} aria-busy="true">
-                {[0, 1, 2, 3].map((i) => <Skeleton key={i} height={30} />)}
-              </div>
-            ) : (activity || []).length === 0 ? (
-              <div style={{ padding: 20 }}>
-                <EmptyState
-                  title="Nothing yet"
-                  body="Actions across the plant appear here as they happen."
-                />
-              </div>
-            ) : (
-              <ul
-                className="timeline"
-                style={{ padding: "12px 14px", margin: 0 }}
-              >
-                {activity.map((a) => (
-                  <li className="timeline__node" key={a._id}>
-                    <span className="timeline__dot timeline__dot--ok" />
-                    <div className="timeline__title">
-                      {a.entityNumber ? (
-                        <strong className="mono">{a.entityNumber}</strong>
-                      ) : null}{" "}
-                      {String(a.action || "").toLowerCase()} · {a.entityType}
-                    </div>
-                    <div className="timeline__meta">
-                      {a.actor?.name || "System"} · {fmtDateTime(a.createdAt)}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Panel>}
+          {seesActivity && (
+            <Panel title="Recent activity" padded={false}>
+              {activityLoading && !activity ? (
+                /* Not "Nothing yet" while the list is still on its way. */
+                <div
+                  style={{ padding: "12px 14px", display: "grid", gap: 10 }}
+                  aria-busy="true"
+                >
+                  {[0, 1, 2, 3].map((i) => (
+                    <Skeleton key={i} height={30} />
+                  ))}
+                </div>
+              ) : (activity || []).length === 0 ? (
+                <div style={{ padding: 20 }}>
+                  <EmptyState
+                    title="Nothing yet"
+                    body="Actions across the plant appear here as they happen."
+                  />
+                </div>
+              ) : (
+                <ul
+                  className="timeline"
+                  style={{ padding: "12px 14px", margin: 0 }}
+                >
+                  {activity.map((a) => (
+                    <li className="timeline__node" key={a._id}>
+                      <span className="timeline__dot timeline__dot--ok" />
+                      <div className="timeline__title">
+                        {a.entityNumber ? (
+                          <strong className="mono">{a.entityNumber}</strong>
+                        ) : null}{" "}
+                        {String(a.action || "").toLowerCase()} · {a.entityType}
+                      </div>
+                      <div className="timeline__meta">
+                        {a.actor?.name || "System"} · {fmtDateTime(a.createdAt)}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+          )}
         </aside>
       </div>
     </>
