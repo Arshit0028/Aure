@@ -128,6 +128,11 @@ export function useResource(
  * Bursts are coalesced (one refresh per ~1.2 s), and nothing refreshes while
  * the person is typing in a field — it waits until they leave it, so a live
  * update never overwrites unsaved input.
+ *
+ * Round 117: a tab nobody is looking at does not refresh at all — it refreshes
+ * once when it is shown again. And each screen waits a little longer at random
+ * (up to 0.8 s), so one change does not bring every open screen in the company
+ * to the server in the same instant.
  */
 export function useLive(live, onChange) {
   const cb = useRef(onChange);
@@ -138,8 +143,10 @@ export function useLive(live, onChange) {
     const wanted = Array.isArray(live) ? new Set(live) : null;
     let timer = null;
     let waitingForBlur = false;
+    let missedWhileHidden = false;
     const fire = () => {
       timer = null;
+      if (document.hidden) { missedWhileHidden = true; return; }
       if (isEditing()) {
         if (!waitingForBlur) {
           waitingForBlur = true;
@@ -149,12 +156,21 @@ export function useLive(live, onChange) {
       }
       cb.current?.();
     };
-    const schedule = () => { if (!timer) timer = setTimeout(fire, 1200); };
+    const schedule = () => {
+      if (document.hidden) { missedWhileHidden = true; return; }
+      if (!timer) timer = setTimeout(fire, 1200 + Math.floor(Math.random() * 800));
+    };
+    const onVisible = () => {
+      if (document.hidden || !missedWhileHidden) return;
+      missedWhileHidden = false;
+      schedule();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     const offChange = onRealtime("entity:changed", (e) => {
       if (!wanted || wanted.has(e?.entityType) || wanted.has(e?.module)) schedule();
     });
     const offResync = onRealtime("realtime:resync", schedule);
-    return () => { offChange(); offResync(); if (timer) clearTimeout(timer); };
+    return () => { offChange(); offResync(); document.removeEventListener("visibilitychange", onVisible); if (timer) clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 }

@@ -15,7 +15,7 @@ import { badRequest, conflict, notFound } from '../../utils/errors.js';
 import { round2 } from '../../utils/totals.js';
 import { nextNumber, numberFromSalesOrder } from '../../services/numberSeries.js';
 import { withTransaction } from '../../config/db.js';
-import { postMovementLine, postOutbound, consumeReservation, availableQty, reserveStock, releaseReservation } from '../../services/stockService.js';
+import { postMovementLine, postOutbound, consumeReservation, availableQty, availableQtyMany, reserveStock, releaseReservation } from '../../services/stockService.js';
 import fg from '../../services/finishedGoods.js';
 import fgAuto from '../../services/fgAutoRelease.js';
 import wod from '../../services/workOrderDesign.js';
@@ -474,8 +474,11 @@ router.use('/work-orders', crudRouter({
       const wo = await WorkOrder.findById(req.params.id).populate('components.item', 'sku name').lean();
       if (!wo) throw notFound('Work order not found');
       const rows = [];
+      /* One stock read for every component (it was two queries per component, one after another —
+         98 for a 48-item panel; round 117). The same figures as availableQty. */
+      const stock = await availableQtyMany(wo.components.map((c) => c.item?._id || c.item), wo.warehouseSource);
       for (const c of wo.components) {
-        const avail = await availableQty(c.item._id || c.item, wo.warehouseSource);
+        const avail = stock.get(String(c.item?._id || c.item)) || { quantity: 0, reserved: 0, free: 0 };
         /* Net of returns: material that came back is owed again. */
         const netIssued = q6((c.issuedQty || 0) - (c.returnedQty || 0));
         const shortage = q6(Math.max(0, c.requiredQty - netIssued - avail.free));

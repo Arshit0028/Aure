@@ -1012,6 +1012,12 @@ const ALL_MODULES = [
             perm: "admin.read",
           },
           {
+            to: "/admin/performance",
+            label: "Performance",
+            icon: Settings,
+            perm: "admin.read",
+          },
+          {
             to: "/admin/visibility",
             label: "Record visibility",
             icon: Settings,

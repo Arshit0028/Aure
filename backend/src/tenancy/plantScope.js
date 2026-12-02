@@ -161,6 +161,9 @@ export function invalidatePlantScope(userId) {
   if (userId) cache.delete(String(userId)); else cache.clear();
 }
 
+/** The current request's store ({ req, … }) — read by services/perf.js to attribute database time. */
+export const getRequestStore = () => als.getStore();
+
 /** Express middleware — opens the per-request scope. Mount once, early. */
 export function plantContext(req, res, next) {
   als.run({ req, bypass: 0, access: undefined }, next);
