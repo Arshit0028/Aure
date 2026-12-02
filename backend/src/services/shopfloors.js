@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { remember, dependsOn } from './cache.js';
 import { groupOf } from './productCatalog.js';
 
 /**
@@ -86,12 +87,22 @@ export async function floorCondition(keys) {
  * else alike — a work order's floor is its item's, whether or not the item is on the Product Master
  * — so a floor tab, the row's floor label and the floor access check always agree.
  */
+/* Every plant's work-order items, bucketed: a floor is a property of the product, and the work
+   orders it filters are plant-scoped already, so one answer serves every user. Cached a minute;
+   out the moment a work order or an item is written (round 117). */
+dependsOn('shopfloor:wo-items', ['WorkOrder', 'Item']);
+const SYS = { skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true };
+
 export async function workOrderItemFloors() {
-  const ids = await mongoose.model('WorkOrder').distinct('item');
-  const items = ids.length ? await mongoose.model('Item').find({ _id: { $in: ids } }).select('_id category subCategory specSheet').lean() : [];
-  const out = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, []]));
-  for (const i of items) out[shopfloorOf(i).key].push(i._id);
-  return out;
+  const byFloor = await remember('shopfloor:wo-items', 'all', 60, async () => {
+    const ids = await mongoose.model('WorkOrder').distinct('item').setOptions(SYS);
+    const items = ids.length ? await mongoose.model('Item').find({ _id: { $in: ids } }).select('_id category subCategory specSheet').setOptions(SYS).lean() : [];
+    const out = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, []]));
+    for (const i of items) out[shopfloorOf(i).key].push(String(i._id));
+    return out;
+  });
+  const oid = (id) => new mongoose.Types.ObjectId(id);
+  return Object.fromEntries(Object.entries(byFloor).map(([k, ids]) => [k, ids.map(oid)]));
 }
 
 export default { SHOPFLOORS, SHOPFLOOR_KEYS, shopfloorOf, shopfloorLabel, floorsFor, designLinesFor, expandLines, floorCondition, workOrderItemFloors };

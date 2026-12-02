@@ -171,7 +171,8 @@ export async function dispatchReadiness(orderId) {
     .findById(orderId)
     .select(
       "number customerName confirmedAt status workflowStatus dispatchDecision dispatchDecisionReason " +
-      "dispatchDecisionAt dispatchPlannedFor dispatchStatus dispatchInvoice dispatchInvoiceNumber lines",
+      "dispatchDecisionAt dispatchPlannedFor dispatchStatus dispatchInvoice dispatchInvoiceNumber " +
+      "lines._id lines.item lines.description lines.productName lines.quantity lines.deliveredQty",
     )
     .populate("dispatchDecisionBy", "name")
     .populate("dispatchInvoice", "number grandTotal date")
@@ -186,9 +187,15 @@ export async function dispatchReadiness(orderId) {
   const lines = [];
   if (fg) {
     const StockBalance = mongoose.model("StockBalance");
+    /* One read for every line (it was one query per line — 64 on a 64-panel order; round 117). Every
+       batch of the item in the store counts, not only the first one found. */
+    const items = [...new Set((order.lines || []).map((l) => l.item).filter((id) => mongoose.isValidObjectId(id)).map(String))];
+    const inStore = new Map();
+    for (const b of items.length ? await StockBalance.find({ item: { $in: items }, warehouse: fg._id }).select("item quantity").lean() : []) {
+      inStore.set(String(b.item), (inStore.get(String(b.item)) || 0) + (Number(b.quantity) || 0));
+    }
     for (const line of order.lines || []) {
-      const held = await StockBalance.findOne({ item: line.item, warehouse: fg._id }).lean();
-      const available = held?.quantity || 0;
+      const available = inStore.get(String(line.item)) || 0;
       const outstanding = (line.quantity || 0) - (line.deliveredQty || 0);
       lines.push({
         item: line.item,

@@ -1,0 +1,20 @@
+/* Setup › Performance (round 117) */
+.pf-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.pf-kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.pf-kpi { display: grid; gap: 2px; padding: 12px 14px; border-radius: 12px; background: var(--surface, #fff); border: 1px solid var(--line, #e5e7eb); }
+.pf-kpi span { font-size: 12px; color: var(--text-3, #64748b); }
+.pf-kpi strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.pf-kpi small { font-size: 12px; color: var(--text-3, #64748b); }
+.pf-kpi--ok strong { color: #047857; }
+.pf-kpi--warn strong { color: #b45309; }
+.pf-kpi--bad strong { color: #be123c; }
+.pf-scroll { overflow-x: auto; }
+.pf-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pf-table th, .pf-table td { padding: 7px 10px; border-bottom: 1px solid var(--line, #eef1f5); text-align: left; vertical-align: top; }
+.pf-table th { font-size: 12px; font-weight: 600; color: var(--text-3, #64748b); white-space: nowrap; }
+.pf-table .r { text-align: right; }
+.pf-route { word-break: break-all; min-width: 220px; }
+.pf-nowrap { white-space: nowrap; }
+.pf-warn { color: #b45309; font-weight: 600; }
+.pf-bad { color: #be123c; font-weight: 600; }
+.pf-muted { font-size: 12.5px; color: var(--text-3, #64748b); margin: 8px 0 0; }

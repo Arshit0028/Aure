@@ -31,7 +31,10 @@ export async function connectDb(uri = env.mongoUri) {
       maxPoolSize: Number(process.env.MONGO_POOL_SIZE || 100),
       minPoolSize: Number(process.env.MONGO_POOL_MIN || 5),
       maxIdleTimeMS: 60_000,
+      /* The driver's command events: every request's database time and query count (services/perf.js). */
+      monitorCommands: true,
     });
+    (await import('../services/perf.js')).attachClient(mongoose.connection.getClient());
   } catch (err) {
     const host = hostsOf(uri);
     const local = /^(localhost|127\.0\.0\.1)(:|$)/.test(host);

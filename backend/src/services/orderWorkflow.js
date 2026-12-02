@@ -272,7 +272,7 @@ export async function listOrderQueue({
     for (const l of o.lines || []) {
       const f = shopfloorOf(l.item);
       l.floor = { key: f.key, label: f.label };
-      if (l.panel) l.panel = { title: l.panel.title || null, boq: l.panel.boq || null, fromBoq: Boolean(l.panel.sheet) };
+      if (l.panel) l.panel = { title: l.panel.title || null, boq: l.panel.boq || null, fromBoq: Boolean(l.panel.sheet || l.panel.sheetKey) };
     }
   }
   for (const o of orders) {

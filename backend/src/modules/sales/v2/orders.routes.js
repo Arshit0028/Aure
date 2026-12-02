@@ -75,7 +75,8 @@ router.get('/:id', can('sales.order.view'), load('SalesOrder', {
   populate: [
     { path: 'customer', select: 'name code gstin email phone contactPerson billingAddress shippingAddress city state stateCode pincode country creditHold' },
     { path: 'lead', select: 'number companyName stage billingAddress shippingAddress' },
-    { path: 'quotation', select: 'number revisionNo grandTotal status lines freightCharges packingCharges otherCharges orderBalanceClosed' },
+    /* Only what the ordered / balance position reads — not a panel quotation's cost sheets (round 117). */
+    { path: 'quotation', select: 'number revisionNo grandTotal status freightCharges packingCharges otherCharges orderBalanceClosed lines._id lines.quantity lines.item lines.productName lines.productCode lines.description lines.uom lines.rate lines.taxRate lines.discountPercent lines.discountPct lines.discountAmount' },
     { path: 'proformaInvoice', select: 'number status advanceReceived grandTotal' },
     { path: 'lines.item', select: 'sku name hsnCode' },
     { path: 'lines.uom', select: 'code' },

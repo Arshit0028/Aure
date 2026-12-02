@@ -46,6 +46,11 @@ async function start() {
     );
   }
   const app = createApp();
+  /* Round 117 cache: Redis when REDIS_URL is set (optional — without it each server process keeps
+     its own), and a change stream so writes from anywhere clear it. Neither can stop the start. */
+  const cache = await import("./services/cache.js");
+  await cache.connectRedis().catch(() => null);
+  cache.watchChanges().catch(() => {});
   const server = app.listen(env.port, () =>
     logger.info(`Factory ERP API listening on http://localhost:${env.port}`),
   );
@@ -74,6 +79,23 @@ async function start() {
       })
       .catch((err) => logger.warn({ err }, "performance indexes: check skipped"));
   }, 8_000).unref();
+
+  /*
+   * Panel BOQ sheets out of the sales orders (round 117): an order punched from a BOQ before this
+   * carries every panel's sheet inside its lines (~880 KB for 64 panels), and every screen that
+   * reads the order reads all of it. Each is copied to its own document, read back, compared, and
+   * only then taken off the line; nothing is lost if it stops half way, and the next start carries
+   * on. A few seconds in, like the indexes. PANEL_SHEET_RELOCATE=off leaves them where they are
+   * (they are read from either place).
+   */
+  if (String(process.env.PANEL_SHEET_RELOCATE || "on").toLowerCase() !== "off") {
+    setTimeout(() => {
+      import("./services/orderPanelSheets.js")
+        .then((m) => m.relocateInline({ log: (msg) => logger.info(msg) }))
+        .then((r) => { if (r.sheets || r.skipped) logger.info(r, "panel sheets moved out of the sales orders"); })
+        .catch((err) => logger.warn({ err }, "panel sheets: move skipped — they stay on the order lines and are read from there"));
+    }, 10_000).unref();
+  }
 
   /*
    * Ask Cloudinary whether the three credentials actually work together, rather than only

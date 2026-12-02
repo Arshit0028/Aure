@@ -4,10 +4,13 @@
  * models are compiled by imports further down this file.
  */
 import { plantContext, scopedModels } from "./tenancy/plantScope.js";
+/* Second, for the same reason: every model gets the cache's write hooks as it compiles. */
+import "./services/cache.js";
 import express from "express";
 import mongoose from "mongoose";
 import helmet from "helmet";
 import compression from "compression";
+import { perfTiming } from "./services/perf.js";
 import cors from "cors";
 import pinoHttp from "pino-http";
 import crypto from "node:crypto";
@@ -177,6 +180,9 @@ export function createApp() {
     the signed-in user may see (see tenancy/plantScope.js).
   */
   app.use(plantContext);
+  /* What each request costs — time, database queries, CPU — as a Server-Timing header, per-route
+     figures and a slow-request log (services/perf.js, Setup › Performance). */
+  app.use(perfTiming);
 
   app.use(
     pinoHttp({

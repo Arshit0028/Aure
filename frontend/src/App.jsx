@@ -266,6 +266,7 @@ const QuotationComparison = lazyPage(
    -------------------------------------------------------------------------- */
 const CompanyDocuments = lazyPage(() => import("./pages/admin/CompanyDocuments.jsx"));
 const MailCentre = lazyPage(() => import("./pages/admin/MailCentre.jsx"));
+const PerformancePage = lazyPage(() => import("./pages/admin/Performance.jsx"));
 const TermsTemplates = lazyPage(() => import("./pages/admin/TermsTemplates.jsx"));
 const QuotationTerms = lazyPage(() => import("./pages/sales/TermsTemplates.jsx"));
 const PlantDocuments = lazyPage(() => import("./pages/admin/PlantDocuments.jsx"));
@@ -858,6 +859,7 @@ function routeTree() {
         <Route path="admin/company-settings" element={<Navigate to="/admin/company-documents" replace />} />
         <Route path="admin/company-documents" element={<CompanyDocuments />} />
         <Route path="admin/mail" element={<MailCentre />} />
+        <Route path="admin/performance" element={<PerformancePage />} />
         <Route
           path="admin/terms-templates"
           element={<TermsTemplates />}

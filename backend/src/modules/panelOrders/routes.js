@@ -56,7 +56,12 @@ router.get('/orders/:soId', reader, asyncHandler(async (req, res) => {
 
 /* BOQ = BOM = work orders, panel by panel and item by item (round 114). Read-only. */
 router.get('/orders/:soId/reconcile', reader, asyncHandler(async (req, res) => {
-  ok(res, await po.reconcileOrder(req.params.soId));
+  /* The panel shows the totals and the lines that differ; every item of every line (~1 MB on a
+     64-panel order) only with ?rows=1 — the workbook below builds them itself (round 117). */
+  const r = await po.reconcileOrder(req.params.soId);
+  if (req.query.rows === '1') return ok(res, r);
+  const { rows: _rows, totals: _totals, ...brief } = r;
+  ok(res, { ...brief, rowsOmitted: true });
 }));
 router.get('/orders/:soId/reconcile.xlsx', reader, asyncHandler(async (req, res) => {
   const { buffer, filename } = await po.reconcileWorkbook(req.params.soId);

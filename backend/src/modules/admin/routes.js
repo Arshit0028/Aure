@@ -156,6 +156,19 @@ router.use('/approval-policies', crudRouter({
  * someone a read permission and handing them an approval look different at the
  * moment of the click rather than after the audit.
  */
+/* What requests cost on this server since it started (round 117, services/perf.js): per route —
+   count, average and slowest time, database queries, CPU, size — the last slow requests and the
+   process (memory, event-loop delay). In memory only; a restart starts it again. */
+router.get('/performance', authenticate, requirePermission('admin.read'), asyncHandler(async (req, res) => {
+  const perf = await import('../../services/perf.js');
+  const cache = await import('../../services/cache.js').catch(() => null);
+  ok(res, { ...perf.snapshot({ sort: req.query.sort, limit: req.query.limit }), cache: cache?.stats ? await cache.stats() : null });
+}));
+router.post('/performance/reset', authenticate, requirePermission('admin.update'), asyncHandler(async (req, res) => {
+  (await import('../../services/perf.js')).reset();
+  ok(res, { reset: true });
+}));
+
 router.get('/permissions', authenticate, requirePermission('admin.read'), asyncHandler(async (req, res) =>
   ok(res, {
     permissions: ALL_PERMISSIONS,

@@ -144,6 +144,8 @@ async function knownMakes(items) {
   const lists = await Promise.all([
     db.collection(coll('MaterialAlias') || 'materialaliases').distinct('make').catch(() => []),
     coll('SalesOrder') ? db.collection(coll('SalesOrder')).distinct('lines.panel.sheet.groups.lines.make').catch(() => []) : [],
+    /* Order panel sheets are kept beside the order since round 117. */
+    coll('OrderPanelSheet') ? db.collection(coll('OrderPanelSheet')).distinct('sheet.groups.lines.make').catch(() => []) : [],
     coll('Quotation') ? db.collection(coll('Quotation')).distinct('lines.panel.sheet.groups.lines.make').catch(() => []) : [],
   ]);
   const set = new Set();

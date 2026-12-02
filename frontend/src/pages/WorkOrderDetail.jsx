@@ -47,7 +47,7 @@ import WorkOrderSteps from "../components/WorkOrderSteps.jsx";
 export default function WorkOrderDetail() {
   const { id } = useParams();
   /* This order's BOM against the product's standard — shown in the Components table. */
-  const { data: bomView, reload: reloadBom } = useResource(`/bom-engineering/work-orders/${id}/bom`);
+  const { data: bomView, loading: bomLoading, reload: reloadBom } = useResource(`/bom-engineering/work-orders/${id}/bom`);
   const stdOf = (itemId) => bomView?.lines?.find((l) => String(l.item) === String(itemId));
   const {
     data: wo,
@@ -367,7 +367,7 @@ export default function WorkOrderDetail() {
             }
           >
             {/* Change this order's BOM (by hand or Excel) → approval; or make it the standard. */}
-            <WorkOrderBomPanel woId={id} view={bomView} bar onChanged={() => { reload(); reloadBom(); }} />
+            <WorkOrderBomPanel woId={id} view={bomView} viewLoading={bomLoading} bar onChanged={() => { reload(); reloadBom(); }} />
             <div className="table-wrap">
               <table className="grid-table">
                 <thead>

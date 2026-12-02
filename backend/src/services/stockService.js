@@ -3,6 +3,7 @@ import { StockLedgerEntry, StockBalance, Item, StockReservation } from '../model
 import { env } from '../config/env.js';
 import { conflict, badRequest } from '../utils/errors.js';
 import { recordAudit } from './audit.js';
+import { remember, dependsOn } from './cache.js';
 
 const round = (n, d = 4) => Number(Number(n || 0).toFixed(d));
 
@@ -226,6 +227,18 @@ export async function postMovement(lines, context, session = null) {
  * the issue itself draws FIFO across all batches and would have succeeded.
  */
 export const UNUSABLE_STORE_TYPES = ['SCRAP', 'QUARANTINE', 'WIP'];
+
+/* The scrap / quarantine / WIP stores, every plant's: the stock read beside it is plant-scoped
+   already, so one list serves every user. Cached a minute, and out the moment a store changes. */
+dependsOn('stock:unusable-stores', ['Warehouse']);
+const SYS = { skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true };
+async function unusableStoreIds() {
+  const Warehouse = mongoose.models.Warehouse;
+  if (!Warehouse) return [];
+  const ids = await remember('stock:unusable-stores', 'all', 60, async () =>
+    (await Warehouse.find({ type: { $in: UNUSABLE_STORE_TYPES } }).select('_id').setOptions(SYS).lean()).map((w) => String(w._id)));
+  return ids.map((id) => new mongoose.Types.ObjectId(id));
+}
 export async function availableQty(item, warehouse, batchNo) {
   const filter = { item };
   if (batchNo != null && batchNo !== '') filter.batchNo = batchNo;
@@ -233,9 +246,8 @@ export async function availableQty(item, warehouse, batchNo) {
   else {
     /* "Any store" means any store material can be issued from — not rejected
        (scrap), held (quarantine) or already on the shop floor (WIP). */
-    const Warehouse = mongoose.models.Warehouse;
-    const unusable = Warehouse ? await Warehouse.find({ type: { $in: UNUSABLE_STORE_TYPES } }).select('_id').lean() : [];
-    if (unusable.length) filter.warehouse = { $nin: unusable.map((w) => w._id) };
+    const unusable = await unusableStoreIds();
+    if (unusable.length) filter.warehouse = { $nin: unusable };
   }
   const rows = await StockBalance.find(filter).lean();
   const quantity = rows.reduce((s, r) => s + r.quantity, 0);
@@ -248,15 +260,15 @@ export async function availableQty(item, warehouse, batchNo) {
  * warehouse is named), from one stock read instead of two queries per item. Map item id → figures.
  */
 export async function availableQtyMany(items, warehouse) {
-  const ids = [...new Set((items || []).map((i) => String(i)))];
+  /* Ids only: a missing item (null, a deleted product) has no stock and must not break the read. */
+  const ids = [...new Set((items || []).map((i) => String(i?._id ?? i ?? '')).filter((id) => mongoose.isValidObjectId(id)))];
   const out = new Map(ids.map((id) => [id, { quantity: 0, reserved: 0, free: 0 }]));
   if (!ids.length) return out;
   const filter = { item: { $in: ids } };
   if (warehouse) filter.warehouse = warehouse;
   else {
-    const Warehouse = mongoose.models.Warehouse;
-    const unusable = Warehouse ? await Warehouse.find({ type: { $in: UNUSABLE_STORE_TYPES } }).select('_id').lean() : [];
-    if (unusable.length) filter.warehouse = { $nin: unusable.map((w) => w._id) };
+    const unusable = await unusableStoreIds();
+    if (unusable.length) filter.warehouse = { $nin: unusable };
   }
   const sums = new Map();
   for (const r of await StockBalance.find(filter).lean()) {

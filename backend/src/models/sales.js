@@ -36,7 +36,10 @@ const panelSchema = new Schema({
   warnings: [{ _id: false, code: String, message: String }],
   calculatedAt: Date,
   /* A panel read from a BOQ workbook (round 114, services/panelBoq.js): the file and its sheet. */
-  boq: { file: String, sheet: String, name: String, quantity: Number, components: Number, units: Number }
+  boq: { file: String, sheet: String, name: String, quantity: Number, components: Number, units: Number },
+  /* A sales order line's BOQ sheet is kept in OrderPanelSheet under this key (round 117), so the order
+     stays a normal-sized document; it travels with the line through an edit. */
+  sheetKey: String
 }, { _id: false, minimize: false });
 
 const salesLine = new Schema({

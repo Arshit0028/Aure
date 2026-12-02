@@ -69,13 +69,19 @@ async function loadOrder(soId) {
   return so;
 }
 
-/** lineId → { sheet, title, source ORDER | QUOTATION, quotationNumber, boq }. */
+/** lineId → { sheet, title, source ORDER | QUOTATION, quotationNumber, boq }. An order line's sheet
+ *  is kept in OrderPanelSheet under lines.panel.sheetKey (round 117); one not moved yet is still on
+ *  the line, and is read from there. */
 async function sheetsOf(order) {
   const out = new Map();
   const viaQuote = [];
+  const inline = (l) => l.panel?.sheet && typeof l.panel.sheet === 'object';
+  const keys = (order.lines || []).filter((l) => !inline(l) && l.panel?.sheetKey).map((l) => l.panel.sheetKey);
+  const stored = keys.length ? await (await import('./orderPanelSheets.js')).sheetsByKey(order._id, keys) : new Map();
   for (const l of order.lines || []) {
-    if (l.panel?.sheet && typeof l.panel.sheet === 'object') {
-      out.set(S(l._id), { sheet: l.panel.sheet, title: l.panel.title || l.panel.sheet.title || l.description, source: 'ORDER', boq: l.panel.boq || null });
+    const sheet = inline(l) ? l.panel.sheet : (l.panel?.sheetKey ? stored.get(l.panel.sheetKey) : null);
+    if (sheet && typeof sheet === 'object') {
+      out.set(S(l._id), { sheet, title: l.panel.title || sheet.title || l.description, source: 'ORDER', boq: l.panel.boq || null });
     } else if (l.quotationLine) viaQuote.push(l);
   }
   if (viaQuote.length) {
@@ -296,6 +302,9 @@ export async function createOrderFromBoq({ buffer, filename, body = {}, actor, s
   const perSheet = new Map((Array.isArray(body.lines) ? body.lines : []).map((l) => [String(l.sheet), l]));
   const missing = [];
   const lines = [];
+  /* The sheets are stored beside the order (OrderPanelSheet), each under the key its line keeps. */
+  const sheetEntries = [];
+  const { keyFor, saveSheets } = await import('./orderPanelSheets.js');
   for (const p of boq.panels) {
     const choice = perSheet.get(p.sheet) || {};
     if (choice.include === false) continue;
@@ -307,12 +316,15 @@ export async function createOrderFromBoq({ buffer, filename, body = {}, actor, s
     if (!(rate >= 0)) throw badRequest(`${p.name}: the rate cannot be negative.`);
     let sheet;
     try { sheet = normalizeSheet(panelToSheet(p)); } catch (e) { throw badRequest(`${p.name}: ${e.message}`); }
+    const sheetKey = keyFor();
+    sheetEntries.push({ sheetKey, title: p.name.slice(0, 120), sheet, source: `BOQ ${boq.file}, sheet "${p.sheet}"` });
     lines.push({
       item: product, quantity, rate,
       description: `${p.name}${p.scheduleName && norm(p.scheduleName) !== norm(p.name) ? ` (${p.scheduleName.replace(/\.$/, '')})` : ''}`.slice(0, 300),
       /* The BOQ's own figures, kept for the reconciliation: panels on its schedule, component rows, and the
          total of their quantities for one panel. */
-      panel: { title: p.name.slice(0, 120), printBom: true, sheet, boq: { file: boq.file, sheet: p.sheet, name: p.name, quantity: p.quantity, components: p.lines.length, units: r6(p.lines.reduce((u, l) => u + l.qty, 0)) } },
+      panel: { title: p.name.slice(0, 120), printBom: true, sheetKey,
+        boq: { file: boq.file, sheet: p.sheet, name: p.name, quantity: p.quantity, components: p.lines.length, units: r6(p.lines.reduce((u, l) => u + l.qty, 0)) } },
     });
   }
   if (missing.length) throw badRequest(`Choose the product for: ${missing.slice(0, 6).join('; ')}${missing.length > 6 ? ` and ${missing.length - 6} more` : ''}.`);
@@ -325,6 +337,9 @@ export async function createOrderFromBoq({ buffer, filename, body = {}, actor, s
     remarks: [body.remarks, `Panels from BOQ ${boq.file} (${boq.panels.length} sheets, ${lines.reduce((t, l) => t + l.quantity, 0)} panels)`].filter(Boolean).join('\n').slice(0, 2000),
   };
   const result = await os.punchManual({ payload, actor, session });
+  /* Only the sheets of the lines that are on the order. */
+  const onOrder = new Set((result.order.lines || []).map((l) => l.panel?.sheetKey).filter(Boolean));
+  await saveSheets(result.order, sheetEntries.filter((e) => onOrder.has(e.sheetKey)), { session });
   await recordAudit({ action: 'CREATE', module: 'sales', entityType: 'SalesOrder', entityId: result.order._id, entityNumber: result.order.number, actor,
     message: `Punched from panel BOQ ${boq.file}: ${lines.length} panel line(s), ${lines.reduce((t, l) => t + l.quantity, 0)} panel(s), each with its BOM` }).catch(() => {});
   return result;
@@ -776,7 +791,7 @@ const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export async function panelOrderList({ q, limit = 100 } = {}) {
   const lim = Math.min(300, Math.max(1, Number(limit) || 100));
-  const match = { status: { $ne: 'CANCELLED' }, $or: [{ 'lines.panel.sheet': { $exists: true } }, { 'lines.quotationLine': { $exists: true } }] };
+  const match = { status: { $ne: 'CANCELLED' }, $or: [{ 'lines.panel.sheet': { $exists: true } }, { 'lines.panel.sheetKey': { $exists: true } }, { 'lines.quotationLine': { $exists: true } }] };
   const text = String(q || '').trim();
   if (text) {
     const rx = new RegExp(esc(text), 'i');

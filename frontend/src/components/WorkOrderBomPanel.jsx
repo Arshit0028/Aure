@@ -26,13 +26,16 @@ const BADGE = { ADDED: ["Added", "cr-pill--new"], CHANGED: ["Changed", "cr-pill-
  * `bar`: the compact form shown above the work order's Components table — the
  * table itself carries the standard-vs-order column, so the BOM appears once.
  * `view`: the BOM view already loaded by the page (then `onChanged` reloads it).
+ * `viewLoading`: the page is loading that view — wait for it rather than fetch a
+ * second copy while the page's is on its way (round 117).
  */
-export default function WorkOrderBomPanel({ woId, onChanged, view = null, bar = false }) {
+export default function WorkOrderBomPanel({ woId, onChanged, view = null, viewLoading, bar = false }) {
   const { can } = useAuth();
   const toast = useToast();
-  const own = useResource(view ? null : `/bom-engineering/work-orders/${woId}/bom`);
+  const fromPage = viewLoading !== undefined;
+  const own = useResource(view || fromPage ? null : `/bom-engineering/work-orders/${woId}/bom`);
   const v = view || own.data;
-  const loading = !view && own.loading;
+  const loading = fromPage ? Boolean(viewLoading) && !view : !view && own.loading;
   const reload = view ? () => {} : own.reload;
   const [edit, setEdit] = useState(null); // { rows:[{item, sku, name, requiredQty}], reason, source }
   const [busy, setBusy] = useState(false);
