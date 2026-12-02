@@ -9924,3 +9924,82 @@ on the scratch copy (its item codes are scratch codes).
 - Orders posted before this update reconcile too. They leave out "panels in the BOQ", because that
   figure is recorded only from now on.
 - The ZIP holds every file that differs from `main` (`9140229`).
+
+
+## §114b — Item Master import of every panel component, both projects
+
+You asked for the stock import master of all these items, for both projects.
+
+### The files
+
+**1. `Stock-Import-Items-Panel-Projects.xlsx`: the Item Master import.**
+
+It has one row for each distinct component of both BOQs (Cell line; Module line + chiller
+plant): **168 materials**. Of these, 128 are in the Cell line, 131 in the Module line, and 91 in
+both. It is in the format of *Store › Stock import / export › Import items*.
+
+| Column | What it holds |
+|---|---|
+| Material Group | "Panel components" |
+| Item Code | empty: each new item takes the next code of the group (RM-PNL-0001 …) |
+| Description | the component as the BOQ writes it, with the make in brackets: "6A, 10kA 1P MCB - Control (SIEMENS/SCHNEIDER)". "Reputed" and "Govt approved" are left out, as they name no maker. |
+| Type | RAW |
+| UOM | from the BOQ (NO / Nos → NOS, Set → SET). No material is written in two units. |
+| HSN, GST % | empty, yellow: for the store to fill in before importing if known. They are not guessed, because they decide tax. |
+| Specifications | "Make: …" (and a catalogue no. where the BOQ has one) |
+| Remarks | which project uses it, and in how many panel sheets |
+
+The file has **no quantity column**, on purpose: it creates items, never stock. The Opening stock
+import refuses it.
+
+**2. `Material-Requirement-Panel-Projects.xlsx`: what each project needs (not an import file).**
+
+For each of the 168 materials it gives the quantity needed by the Cell line and by the Module line,
+and the total. Each quantity is the quantity for one panel × the panels on the schedule, added over
+every panel. The totals are exactly the reconciled figures:
+
+- Cell line: 27,543 units.
+- Module line: 7,952 units.
+- Both projects: 35,495 units.
+
+The total row and the check on the Projects sheet are Excel formulas, recalculated with no errors.
+Its columns are worded "… needed", so neither stock import can read them as stock: the Opening
+stock import refuses the file.
+
+### One change in the ERP
+
+The ERP now has **one name** for a panel component: description plus make. It uses that name both
+when the store creates the component from an order's materials and in this import. When an order's
+materials are matched, an item with that name is matched by itself. So once these 168 items are
+imported, **every material of both BOQs is matched with nothing to do by hand**.
+
+Before this change, only an item named exactly as the bare description matched. Deploy this update
+**before** importing the BOQs as orders.
+
+### On your live system, in this order
+
+1. **Deploy** the code ZIP: copy the files over, commit, push, then use Manual Deploy on Render.
+2. **Masters › Material groups:** add **Panel components** (code e.g. PNL, prefix RM).
+   Or choose your own group for it on the import screen, under "Codes for new items".
+3. **Store › Stock import / export › Import items:** choose `Stock-Import-Items-Panel-Projects.xlsx`
+   and check the preview: **168 to create**. Then import. Admin or Management only.
+4. **Sales › Sales orders › From a panel BOQ:** import the two BOQs. Their materials show as
+   already on the Store Master (128 of 128, 131 of 131).
+5. Confirm the orders, make the BOMs, open the work orders, as in §114.
+6. The quantities panel reconciles each order; it read 64/64 and 16/16 in the test.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data), through the real screens' APIs.
+
+| Check | Result |
+|---|---|
+| The import file read by the ERP's own stock reader | sheet "Items", 168 rows, all 9 columns recognised, no quantity column |
+| Import preview | 168 to create, 0 skipped, 0 warnings |
+| Import | 168 items, RM-PNL-0001 … RM-PNL-0168, names and units exactly as in the file; a planner cannot run it (403) |
+| The same file imported again | 0 created, 168 kept: no duplicates |
+| Both BOQs after the import | 128 / 128 and 131 / 131 materials matched to the RM-PNL items, none by hand |
+| BOMs, work orders, reconciliation | 64 and 16 BOMs and work orders, all from the imported items; 64 / 64 and 16 / 16 lines agree, 87 = 87 = 87 and 17 = 17 = 17 panels, 0 differences |
+| The requirement file | totals 27,543 + 7,952 = 35,495, the reconciled figures; refused by the Opening stock import |
+| Unit tests | 499 (one new: the item name), 0 failed |
+| Full regression, two passes | every suite passes, with the same order-dependent exceptions as before (r71, r72c, browser71 and round 110 stop in pass A and pass in B; exchange67, books71 and r72c as before in B). The reconciliation suite stopped at 16 / 24 at the end of pass A. The ERP's own reconciliation agreed everywhere (64 / 64 and 16 / 16 lines, 0 differences), but the test's independent check did not yet know the item name rule. It also compared names letter for letter, while the ERP treats "LV Capacitor- 33.1 kVar 525V 50Hz" and "LV Capacitor 33.1 kVar 525V 50Hz" (same make) as the one material they are. With the test corrected, the pass-A order (round 114, its browser test, then the reconciliation suite) reran at 53 / 53, 23 / 23 and 24 / 24, and pass B gave 24 / 24 |
