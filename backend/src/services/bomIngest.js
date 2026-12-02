@@ -114,6 +114,8 @@ function detectColumns(headers) {
       if (used.has(header)) continue;
       const h = norm(header);
       if (field === "rate" && NOT_A_RATE.test(h)) continue;
+      /* "S.No", "Sr. No.", "Sl No" contain "no" — a row number, never the quantity (round 113). */
+      if (field === "quantity" && SERIAL.test(h)) continue;
       const alias =
         aliases.find((a) => h === a) || aliases.find((a) => h.includes(a));
       if (!alias) continue;
@@ -128,35 +130,86 @@ function detectColumns(headers) {
   return map;
 }
 
-/** Reads the first sheet into raw rows plus the detected column map. */
-export function parseWorkbook(buffer, { sheet } = {}) {
-  const wb = XLSX.read(buffer, { type: "buffer", cellDates: true });
-  const name = sheet && wb.Sheets[sheet] ? sheet : wb.SheetNames[0];
-  if (!name) throw badRequest("That file has no sheets in it.");
+/** A serial-number header ("S.No", "Sr No", "Sl. No.", "Serial No"). */
+const SERIAL = /^(s|sr|sl|serial|sno)(no|number|num)?$|^(srno|slno|sno|serialno|serialnumber)$/;
+/* Header labels are short; a cell of prose is not a header (as in services/stockIngest.js). */
+const HEADER_CELL_MAX = 48;
+const HEADER_SCAN_ROWS = 30;
 
-  const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], {
-    defval: "",
-    raw: false,
-  });
-  if (!rows.length)
-    throw badRequest("That sheet has headers but no data rows.");
-
-  const headers = Object.keys(rows[0]);
-  const columns = detectColumns(headers);
-
-  if (!columns.sku && !columns.name) {
-    throw badRequest(
-      `Could not find an item column. Name one of them something like "Part No", "Item Code" or "Description". Found: ${headers.join(", ")}`,
-    );
+/**
+ * Finds the BOM table on one sheet (round 113): the header row is the row within the first 30
+ * that names an item column and a quantity column and binds the most fields — so a sheet that
+ * opens with the company name, "BILL OF MATERIALS", the product and the date still reads.
+ * It used to take row 1 as the header, and such a sheet failed with "Could not find an item column".
+ */
+export function inspectBomSheet(ws) {
+  if (!ws?.["!ref"]) return { suitable: false, rows: [] };
+  const first = XLSX.utils.decode_range(ws["!ref"]).s.r;
+  const text = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false, blankrows: true });
+  const raw = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: true, blankrows: true });
+  let best = null;
+  for (let i = 0; i < Math.min(text.length, HEADER_SCAN_ROWS); i += 1) {
+    const cells = (text[i] || []).map((c) => String(c ?? "").replace(/\s+/g, " ").trim());
+    const seen = new Map();
+    const headers = cells.map((c, j) => {
+      const base = c && c.length <= HEADER_CELL_MAX ? c : `Column ${XLSX.utils.encode_col(j)}`;
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      return n > 1 ? `${base} (${n})` : base;
+    });
+    const labels = headers.filter((h, j) => cells[j] && cells[j].length <= HEADER_CELL_MAX);
+    if (labels.length < 2) continue;
+    const columns = detectColumns(labels);
+    if (!(columns.sku || columns.name) || !columns.quantity) continue;
+    const fields = Object.keys(columns).length;
+    if (!best || fields > best.fields) best = { index: i, headers, columns, fields };
   }
-  if (!columns.quantity) {
-    throw badRequest(
-      `Could not find a quantity column. Name one of them "Qty" or "Quantity". Found: ${headers.join(", ")}`,
-    );
+  if (!best) return { suitable: false, rows: [] };
+  const rows = [];
+  for (let i = best.index + 1; i < text.length; i += 1) {
+    const cells = text[i] || [];
+    if (!cells.some((c) => String(c ?? "").trim() !== "")) continue;
+    const row = { __row: first + i + 1, __raw: {} };
+    best.headers.forEach((h, j) => {
+      row[h] = cells[j] ?? "";
+      row.__raw[h] = raw[i]?.[j] ?? "";
+    });
+    rows.push(row);
   }
-
-  return { sheetNames: wb.SheetNames, sheet: name, headers, columns, rows };
+  return { suitable: rows.length > 0, headerRow: first + best.index + 1, headers: best.headers, columns: best.columns, fields: best.fields, rows };
 }
+
+/**
+ * Reads the BOM table out of a workbook plus the detected column map. Without a sheet named, the
+ * sheet whose table binds the most fields is used (more rows breaks a tie) — not simply the first,
+ * which on a real file is often a cover or instructions sheet.
+ */
+export function parseWorkbook(buffer, { sheet } = {}) {
+  let wb;
+  try { wb = XLSX.read(buffer, { type: "buffer", cellDates: true }); }
+  catch { throw badRequest("That file could not be read as a spreadsheet. Save it as .xlsx (or .xls / .csv) and try again."); }
+  if (!wb.SheetNames.length) throw badRequest("That file has no sheets in it.");
+  const looked = wb.SheetNames.map((name) => ({ name, ...inspectBomSheet(wb.Sheets[name]) }));
+  const chosen = sheet && wb.Sheets[sheet]
+    ? looked.find((l) => l.name === sheet)
+    : looked.filter((l) => l.suitable).sort((a, b) => b.fields - a.fields || b.rows.length - a.rows.length)[0];
+  if (!chosen?.suitable) {
+    const where = sheet && wb.Sheets[sheet] ? `Sheet "${sheet}" has no` : "No sheet has a";
+    throw badRequest(
+      `${where} BOM table: a header row with an item column ("Item Code", "Part No" or "Description") and a quantity column ("Qty" or "Quantity"). Sheets: ${wb.SheetNames.join(", ")}`,
+    );
+  }
+  return { sheetNames: wb.SheetNames, sheet: chosen.name, headerRow: chosen.headerRow, headers: chosen.headers, columns: chosen.columns, rows: chosen.rows };
+}
+
+/** A number from a cell: the value itself, else the first number in its text ("2.5 kg", "1,250"). */
+function cellNumber(raw, text) {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  const m = String(text ?? raw ?? "").replace(/,/g, "").match(/-?\d+(\.\d+)?/);
+  return m ? Number(m[0]) : NaN;
+}
+/* A row that is a section heading or a total, not a component (round 113): reported as skipped. */
+const TOTAL_ROW = /^(sub\s*-?\s*total|grand\s*total|total)\b/i;
 
 /* -------------------------------------------------------------------------- *
  * Matching against the Store Master
@@ -182,27 +235,41 @@ const key = (s) =>
  *   UNMATCHED    nothing close; the row is reported, never invented
  */
 export async function matchRows(rows, columns) {
-  const parsed = rows
-    .map((row, i) => ({
-      row: i + 2, // +2: one for the header, one for 1-based spreadsheet rows
-      rawSku: columns.sku ? String(row[columns.sku] || "").trim() : "",
-      rawName: columns.name ? String(row[columns.name] || "").trim() : "",
-      rawUom: columns.uom ? String(row[columns.uom] || "").trim() : "",
-      quantity: Number(
-        String(row[columns.quantity] ?? "").replace(/[^0-9.\-]/g, ""),
-      ),
-      scrapPct: columns.scrapPct
-        ? Number(String(row[columns.scrapPct] || 0).replace(/[^0-9.]/g, "")) ||
-          0
-        : 0,
-      remarks: columns.remarks ? String(row[columns.remarks] || "").trim() : "",
-      rate: columns.rate ? readRate(row[columns.rate]) : null,
-    }))
-    .filter((r) => r.rawSku || r.rawName);
+  /*
+   * Rows that are not components are set aside and reported, not refused (round 113): a section
+   * heading ("CORE ASSEMBLY" — a description with no code and no quantity) and a total row
+   * ("Total", "Sub-total", "Grand total" with no code). A row WITH a code but no quantity is still
+   * a row to fix — that one is a component somebody forgot to quantify.
+   */
+  const skipped = [];
+  const parsed = [];
+  rows.forEach((row, i) => {
+    const at = (field) => (columns[field] ? String(row[columns[field]] ?? "").trim() : "");
+    const rawSku = at("sku");
+    const rawName = at("name");
+    if (!rawSku && !rawName) return;
+    const sheetRow = row.__row ?? i + 2; // the sheet's own row number
+    const qtyText = at("quantity");
+    if (!rawSku && TOTAL_ROW.test(rawName)) { skipped.push({ row: sheetRow, text: rawName, reason: "a total row" }); return; }
+    if (!rawSku && qtyText === "") { skipped.push({ row: sheetRow, text: rawName, reason: "a heading (no code, no quantity)" }); return; }
+    parsed.push({
+      row: sheetRow,
+      rawSku,
+      rawName,
+      rawUom: at("uom"),
+      /* The cell's value, not its display text: "#,##0" shows 2.5 as "3". */
+      quantity: cellNumber(row.__raw?.[columns.quantity], qtyText),
+      scrapPct: columns.scrapPct ? (cellNumber(row.__raw?.[columns.scrapPct], at("scrapPct")) || 0) : 0,
+      remarks: at("remarks"),
+      rate: columns.rate ? readRate(row.__raw?.[columns.rate] ?? row[columns.rate]) : null,
+    });
+  });
 
   if (!parsed.length)
     throw badRequest(
-      "No rows in that file carry an item code or a description.",
+      skipped.length
+        ? `No component rows found: ${skipped.length} row(s) look like headings or totals (no item code and no quantity). Put the item code or description and the quantity on each component row.`
+        : "No rows in that file carry an item code or a description.",
     );
 
   /* One pass over the master. These files are tens of rows; the master is
@@ -237,7 +304,7 @@ export async function matchRows(rows, columns) {
     uom: i.uom?.code || null,
   });
 
-  return parsed.map((r) => {
+  const out = parsed.map((r) => {
     const base = {
       ...r,
       uom: r.rawUom ? uomByCode.get(r.rawUom.toUpperCase()) || null : null,
@@ -337,6 +404,8 @@ export async function matchRows(rows, columns) {
         "Not on the Store Master. Add the item first, or map this row to an existing one — nothing is created automatically.",
     };
   });
+  out.skipped = skipped;
+  return out;
 }
 
 const RESOLVED = ["EXACT_SKU", "NORMALISED", "EXACT_NAME", "PARTIAL_NAME"];
@@ -359,11 +428,13 @@ export async function previewBom({
   const {
     sheetNames,
     sheet: used,
+    headerRow,
     headers,
     columns,
     rows,
   } = parseWorkbook(buffer, { sheet });
   const matched = await matchRows(rows, columns);
+  const skipped = matched.skipped || [];
 
   /* A reviewer can bind an unmatched or ambiguous row to an item by hand; the
      override is keyed by spreadsheet row so it survives a re-parse. */
@@ -431,7 +502,9 @@ export async function previewBom({
   const shortages = resolved.filter((l) => l.shortageQty > 0);
 
   return {
-    file: { name: filename, sheet: used, sheetNames, headers, columns },
+    file: { name: filename, sheet: used, sheetNames, headerRow, headers, columns },
+    /* Headings and totals set aside (round 113) — listed so nothing disappears silently. */
+    skipped,
     quantity: Number(quantity || 1),
     lines,
     summary: {
@@ -448,6 +521,7 @@ export async function previewBom({
         ["EXACT_NAME", "PARTIAL_NAME"].includes(l.match),
       ).length,
       shortages: shortages.length,
+      skipped: skipped.length,
       canCommit: resolved.length > 0 && lines.length === resolved.length,
     },
   };

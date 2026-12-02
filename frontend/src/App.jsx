@@ -181,6 +181,13 @@ const BomEditor = lazyPage(() => import("./pages/production/BomEditor.jsx"));
 const BomCoverage = lazyPage(() => import("./pages/production/BomCoverage.jsx"));
 const OrderPackageList = lazyPage(() => import("./pages/engineering/OrderPackages.jsx").then((m) => ({ default: m.OrderPackageList })));
 const OrderPackageDetail = lazyPage(() => import("./pages/engineering/OrderPackages.jsx").then((m) => ({ default: m.OrderPackageDetail })));
+const OrderFolder = lazyPage(() => import("./pages/engineering/OrderFolder.jsx").then((m) => ({ default: m.OrderFolder })));
+/* HT / LT panel orders (round 114). */
+const PanelOrderFromBoq = lazyPage(() => import("./pages/sales/PanelOrderFromBoq.jsx"));
+const OrderPanels = lazyPage(() => import("./pages/o2c/OrderPanels.jsx"));
+const PanelMaterials = lazyPage(() => import("./pages/o2c/PanelMaterials.jsx"));
+const PanelOrders = lazyPage(() => import("./pages/production/PanelOrders.jsx"));
+const ProductBomTracker = lazyPage(() => import("./pages/production/ProductBomTracker.jsx"));
 const WhereUsedPage = lazyPage(() => import("./pages/production/WhereUsedPage.jsx"));
 const Profitability = lazyPage(() => import("./pages/accounts/Profitability.jsx"));
 /* HR workspace — its own shell, outside the ERP modules. */
@@ -553,9 +560,12 @@ function routeTree() {
 
         <Route path="sales/orders" element={<SalesOrderList />} />
         <Route path="sales/orders/new" element={<OrderForm />} />
+        <Route path="sales/orders/from-boq" element={<PanelOrderFromBoq />} />
         <Route path="sales/orders/:id" element={<SalesOrderDetail />} />
         <Route path="o2c" element={<O2cBoard />} />
         <Route path="o2c/orders/:id" element={<ControlTower />} />
+        <Route path="production/panel-orders/:id" element={<OrderPanels />} />
+        <Route path="production/panel-orders/:id/materials" element={<PanelMaterials />} />
         {/* Department dashboards: the hub, one dashboard per module, the records behind each figure. */}
         <Route path="dashboards" element={<DashboardHub />} />
         <Route path="dashboards/:id" element={<ModuleDashboard />} />
@@ -737,8 +747,11 @@ function routeTree() {
         {/* ----------------------------- Production -------------------------- */}
         {/* Order packages: BOM & Design package + WO package of one order line, one reference. */}
         <Route path="engineering/packages" element={<OrderPackageList />} />
+        <Route path="engineering/packages/order/:soId" element={<OrderFolder />} />
         <Route path="engineering/packages/:id" element={<OrderPackageDetail />} />
         <Route path="production/boms/products" element={<BomCoverage />} />
+        <Route path="production/boms/products/:id" element={<ProductBomTracker />} />
+        <Route path="production/panel-orders" element={<PanelOrders />} />
         <Route path="production/where-used" element={<WhereUsedPage />} />
         <Route path="production/boms/new" element={<BomEditor />} />
         <Route path="production/boms/:id/edit" element={<BomEditor />} />

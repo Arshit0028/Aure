@@ -13,6 +13,8 @@ const NEMR_PRODUCTS = {
   "Bus Duct": ["Air Insulated Busduct", "Sandwich Type Busduct"],
 };
 import { Modal, Field, TextInput, TextArea, Select } from "../../components/primitives.jsx";
+import UnitChangeDialog from "../../components/UnitChangeDialog.jsx";
+import { floorOfGroup } from "../../lib/shopfloorGroup.js";
 
 /**
  * Adding and editing a product.
@@ -65,6 +67,8 @@ export default function ProductForm({ product, onClose, onSaved }) {
   const [error, setError] = useState(null);
 
   const [refsFailed, setRefsFailed] = useState(false);
+  /* Round 112: a new unit on a product already on documents is changed everywhere it is used. */
+  const [unitAsk, setUnitAsk] = useState(null);
 
   useEffect(() => {
     Promise.all([get("/masters/uoms"), get("/masters/taxes")])
@@ -89,7 +93,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
   const setSpec = (i, patchObj) =>
     set({ specSheet: form.specSheet.map((s, idx) => (idx === i ? { ...s, ...patchObj } : s)) });
 
-  const save = async () => {
+  const save = async (unitDone = false) => {
     setError(null);
 
     if (!form.sku.trim()) return setError("A product needs a code.");
@@ -107,6 +111,11 @@ export default function ProductForm({ product, onClose, onSaved }) {
       return setError(
         "A draft product cannot be quoted. Set the status to Active, or leave 'Sales can quote' off until it is ready.",
       );
+    }
+
+    if (!unitDone && isEdit && form.uom && String(form.uom) !== String(product.uom?._id || product.uom || "")) {
+      setUnitAsk(String(form.uom));
+      return;
     }
 
     setBusy(true);
@@ -137,6 +146,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
   };
 
   return (
+    <>
     <Modal
       open
       onClose={onClose}
@@ -144,7 +154,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
       footer={
         <>
           <button className="btn btn--ghost" onClick={onClose} disabled={busy}>Cancel</button>
-          <button className="btn btn--primary" onClick={save} disabled={busy}>
+          <button className="btn btn--primary" onClick={() => save()} disabled={busy}>
             {busy ? "Saving…" : isEdit ? "Save changes" : "Add product"}
           </button>
         </>
@@ -210,8 +220,13 @@ export default function ProductForm({ product, onClose, onSaved }) {
 
         <section className="form-row">
           {/* Group and product as in the NEMR product list — the Product Master's tabs and the quotation filters use them. */}
-          <Field label="Group" hint="Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel, Bus Duct or Medical Equipment.">
-            <TextInput list="pm-groups" value={form.category} onChange={(e) => set({ category: e.target.value })} />
+          <Field label="Group" hint={(() => {
+            /* Round 113: which shop floor this puts the product (and its work orders) on — before saving. */
+            const g = floorOfGroup(form.category);
+            if (!form.category?.trim()) return "Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel, Bus Duct or Medical Equipment — decides the shop floor its work orders go to.";
+            return g ? `Shop floor: ${g.floor} (group ${g.name}).` : "Not a known group — work orders for this product would go to “Other”, off every floor's list. Use Transformer, HT Panel, LT Panel, CSS, Bus Duct, Medical Equipment or Powder Coating.";
+          })()}>
+            <TextInput list="pm-groups" aria-label="Group" value={form.category} onChange={(e) => set({ category: e.target.value })} />
             <datalist id="pm-groups">{NEMR_GROUPS.map((g) => <option key={g} value={g} />)}</datalist>
           </Field>
           <Field label="Product" hint="e.g. Distribution Transformer, 33kV MV Panel.">
@@ -311,5 +326,16 @@ export default function ProductForm({ product, onClose, onSaved }) {
         </Field>
       </div>
     </Modal>
+    {isEdit && (
+      <UnitChangeDialog open={Boolean(unitAsk)} itemId={product._id} toUom={unitAsk}
+        onCancel={() => setUnitAsk(null)}
+        onDone={(r) => {
+          setUnitAsk(null);
+          const n = r?.totals?.documents || 0;
+          if (!r?.unchanged) toast.success(`Unit changed ${r.from} → ${r.to}${n ? ` on ${n} document${n === 1 ? "" : "s"}` : ""}`);
+          save(true);
+        }} />
+    )}
+    </>
   );
 }

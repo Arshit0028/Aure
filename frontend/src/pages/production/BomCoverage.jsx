@@ -89,7 +89,7 @@ export default function BomCoverage() {
                         </div>
                       )}
                     </td>
-                    <td className="r">{action(p)}</td>
+                    <td className="r"><span style={{ display: "inline-flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>{action(p)}<Link className="btn btn--sm btn--ghost" to={`/production/boms/products/${p._id}`} title="Which customer, which BOM, which work order">Customers &amp; WOs</Link></span></td>
                   </tr>
                 ))}
               </tbody>

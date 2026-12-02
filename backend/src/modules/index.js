@@ -23,6 +23,7 @@ import notificationRoutes from "./notifications/routes.js";
 import complaintRoutes from "./complaints/routes.js";
 import workflowRoutes from "./workflow/routes.js";
 import orderPackageRoutes from "./orderPackages/routes.js";
+import panelOrderRoutes from "./panelOrders/routes.js";
 
 export const apiRouter = Router();
 
@@ -81,5 +82,6 @@ apiRouter.use("/complaints", complaintRoutes);
 
 /* Order packages: the BOM & Design package and WO package of a sales-order line, one reference. */
 apiRouter.use("/order-packages", orderPackageRoutes);
+apiRouter.use("/panel-orders", panelOrderRoutes);
 
 apiRouter.use("/workflow", workflowRoutes);

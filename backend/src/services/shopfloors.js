@@ -76,9 +76,22 @@ export function designLinesFor(user) {
  */
 export async function floorCondition(keys) {
   const want = new Set(keys);
-  const items = await mongoose.model('Item').find({ isProduct: true }).select('_id category specSheet').lean();
-  if (want.has('OTHER')) return { $nin: items.filter((i) => { const k = shopfloorOf(i).key; return k !== 'OTHER' && !want.has(k); }).map((i) => i._id) };
-  return { $in: items.filter((i) => want.has(shopfloorOf(i).key)).map((i) => i._id) };
+  const byFloor = await workOrderItemFloors();
+  if (want.has('OTHER')) return { $nin: SHOPFLOOR_KEYS.filter((k) => k !== 'OTHER' && !want.has(k)).flatMap((k) => byFloor[k]) };
+  return { $in: SHOPFLOOR_KEYS.filter((k) => want.has(k)).flatMap((k) => byFloor[k]) };
 }
 
-export default { SHOPFLOORS, SHOPFLOOR_KEYS, shopfloorOf, shopfloorLabel, floorsFor, designLinesFor, expandLines, floorCondition };
+/**
+ * The items work orders are raised for, bucketed by shop floor (round 113). Products and anything
+ * else alike — a work order's floor is its item's, whether or not the item is on the Product Master
+ * — so a floor tab, the row's floor label and the floor access check always agree.
+ */
+export async function workOrderItemFloors() {
+  const ids = await mongoose.model('WorkOrder').distinct('item');
+  const items = ids.length ? await mongoose.model('Item').find({ _id: { $in: ids } }).select('_id category subCategory specSheet').lean() : [];
+  const out = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, []]));
+  for (const i of items) out[shopfloorOf(i).key].push(i._id);
+  return out;
+}
+
+export default { SHOPFLOORS, SHOPFLOOR_KEYS, shopfloorOf, shopfloorLabel, floorsFor, designLinesFor, expandLines, floorCondition, workOrderItemFloors };

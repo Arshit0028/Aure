@@ -5,6 +5,7 @@ import DispatchDecision from "../../components/sales/DispatchDecision.jsx";
 import OrderPayments from "../../components/sales/OrderPayments.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import OrderCustomerApproval from "../../components/sales/OrderCustomerApproval.jsx";
+import PanelOrderCard from "../../components/PanelOrderCard.jsx";
 import DocumentExchange from "../../components/DocumentExchange.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import OrderWorkflowCard from "../o2c/OrderWorkflowCard.jsx";
@@ -256,6 +257,7 @@ export default function SalesOrderDetail() {
                       <td className="s-muted">{i + 1}</td>
                       <td>
                         <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
+                        {l.description && l.description !== (l.item?.name || "") && l.item?.name && <div className="s-muted">{l.description}</div>}
                         {l.voltageRatio && <div className="s-muted">Voltage ratio {l.voltageRatio}</div>}
                       </td>
                       <td className="right num">
@@ -290,6 +292,9 @@ export default function SalesOrderDetail() {
               </dl>
             </div>
           </section>
+
+          {/* HT / LT panel lines (round 114): where the panels stand, and the panels board. */}
+          <PanelOrderCard orderId={id} />
 
           {/*
             The customer's PO and the files they sent. Confirming needs a PO or

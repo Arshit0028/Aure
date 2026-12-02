@@ -106,7 +106,7 @@ export async function controlTower(soId, { see = {} } = {}) {
   /* ---- design records ---- */
   const woFull = woIds.length ? await M('WorkOrder').find({ _id: { $in: woIds } })
     .select('number item quantity producedQty status productionStage orderPackage packageRef designPackage designRevision designRevisionNo bom bomVersion plannedStart plannedEnd actualStart actualEnd materialStatus sentToInspectionAt qcApprovedAt releasedToFgQty dispatchedQty requiredBy movedToProductionAt')
-    .populate('item', 'sku name category specSheet').lean() : [];
+    .populate('item', 'sku name category subCategory specSheet').lean() : [];
   const pkgIds = woFull.map((w) => w.designPackage).filter(Boolean);
   const pkgs = new Map((pkgIds.length ? await M('DesignPackage').find({ _id: { $in: pkgIds } }).select('code number title status orderPackage').lean() : []).map((p) => [S(p._id), p]));
   const revIds = woFull.map((w) => w.designRevision).filter(Boolean);
@@ -247,7 +247,7 @@ export async function controlTower(soId, { see = {} } = {}) {
       customerPoNumber: full?.customerPoNumber || null, customerPoDate: full?.customerPoDate || null, deliveryDate: full?.deliveryDate || null,
       grandTotal: r2(full?.grandTotal), taxableValue: r2(full?.taxableValue), confirmedAt: so.confirmedAt || null, closedAt: full?.closedAt || null,
       owner: users.get(S(full?.owner)) || users.get(S(full?.createdBy)) || null,
-      lines: (full?.lines || []).map((l) => ({ item: l.item ? `${l.item.sku} — ${l.item.name}` : l.description, quantity: l.quantity, rate: l.rate })),
+      lines: (full?.lines || []).map((l) => ({ item: l.item ? `${l.item.sku} — ${l.item.name}${l.description && l.description !== l.item.name ? ` · ${l.description}` : ''}` : l.description, quantity: l.quantity, rate: l.rate })),
     },
     enforced: derived.enforced,
     current: { journey: currentKey, label: cur?.label, department: cur?.department, person: cur?.person || null, status: cur?.status, code: derived.current.code, step: derived.current.name, stepDepartment: derived.current.department, summary: derived.current.summary },

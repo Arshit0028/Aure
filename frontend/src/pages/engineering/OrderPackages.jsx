@@ -7,7 +7,9 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, StatusPill, Select, Field, fmtDate, fmtNum, fmtDateTime } from "../../components/primitives.jsx";
 import "../../styles/order-packages.css";
+import "../../styles/tower.css";
 import NewFullPackageDialog from "../../components/NewFullPackageDialog.jsx";
+import { OrderFolderList } from "./OrderFolder.jsx";
 
 /**
  * Order packages (round 99).
@@ -29,8 +31,10 @@ export function OrderPackageList() {
   const { can } = useAuth();
   const mayCreate = can("production.create", "design.update");
   const [creating, setCreating] = useState(false);
+  /* Round 113: orders as folders first (a folder per product inside); every line in one list second. */
+  const [view, setView] = useState("orders");
   const params = useMemo(() => ({ q: q.trim() || undefined, limit: 100 }), [q]);
-  const { data, loading } = useResource("/order-packages", params, { live: ["OrderPackage", "WorkOrder", "Bom", "DesignPackage"] });
+  const { data, loading } = useResource(view === "lines" ? "/order-packages" : null, params, { live: ["OrderPackage", "WorkOrder", "Bom", "DesignPackage"] });
   const rows = data || [];
   return (
     <>
@@ -45,6 +49,11 @@ export function OrderPackageList() {
         ) : null}
       />
       <NewFullPackageDialog open={creating} onClose={() => setCreating(false)} />
+      <div className="twr-tabs" role="tablist" aria-label="Order packages view">
+        <button type="button" role="tab" aria-selected={view === "orders"} className={`twr-tab${view === "orders" ? " is-on" : ""}`} onClick={() => setView("orders")}>Orders (folders)</button>
+        <button type="button" role="tab" aria-selected={view === "lines"} className={`twr-tab${view === "lines" ? " is-on" : ""}`} onClick={() => setView("lines")}>All lines</button>
+      </div>
+      {view === "orders" ? <OrderFolderList /> : (
       <Panel padded={false}>
         <div className="opk-filters">
           <label className="opk-search"><Search size={14} aria-hidden="true" />
@@ -81,6 +90,7 @@ export function OrderPackageList() {
           </div>
         )}
       </Panel>
+      )}
     </>
   );
 }

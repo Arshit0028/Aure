@@ -207,6 +207,17 @@ const itemResource = ({ scope = null, withExtras = false } = {}) => crudRouter({
     for (const k of ['tax', 'preferredSupplier']) if (body[k] === '') body[k] = null;
     if (body.uom === '') delete body.uom; // the unit is required; a blank select leaves it unchanged
     /*
+     * A new unit on an item already on documents goes through "change the unit" (round 112), which
+     * carries it to every line of the item in one go — saved here alone, the item would say one unit
+     * and its requisitions, orders and stock another. An item on no document yet saves as before.
+     */
+    if (body.uom && String(body.uom?._id || body.uom) !== String(doc.uom?._id || doc.uom || '')) {
+      const { unitInUse } = await import('../../services/itemUnit.js');
+      if (await unitInUse(doc._id)) {
+        throw conflict(`${doc.sku} is already on documents in its current unit — change the unit with "Change unit everywhere" so every requisition, order and stock line follows.`, { code: 'UNIT_IN_USE' });
+      }
+    }
+    /*
      * Owned elsewhere: the average cost by the stock ledger, the approved suppliers by the supplier-mapping
      * step (procurement, supplierMap permission, audited), the costing stamp by an approved cost sheet.
      * A form that sends them back unchanged is fine; a changed value is refused, not saved.
@@ -246,6 +257,20 @@ const itemResource = ({ scope = null, withExtras = false } = {}) => crudRouter({
       ok(res, await pm.canRaiseWorkOrder(req.params.id))));
   } : undefined,
 });
+
+/*
+ * Change an item's unit everywhere it is used (round 112): what it would touch, then the change —
+ * the item and every document line of it in the old unit, in one transaction, quantities unchanged.
+ * For any item (Item Master or Product Master); the same permission as editing the item.
+ */
+router.get('/items/:id/unit-change', authenticate, requirePermission('inventory.update'), asyncHandler(async (req, res) => {
+  const { unitChangePreview } = await import('../../services/itemUnit.js');
+  ok(res, await unitChangePreview({ itemId: req.params.id, toUomId: req.query.to }));
+}));
+router.post('/items/:id/unit-change', authenticate, requirePermission('inventory.update'), idempotent, asyncHandler(async (req, res) => {
+  const { changeItemUnit } = await import('../../services/itemUnit.js');
+  ok(res, await changeItemUnit({ itemId: req.params.id, toUomId: req.body?.uom, note: req.body?.note, actor: req.user }));
+}));
 
 router.use('/items', itemResource({ withExtras: true }));
 router.use('/materials', itemResource({

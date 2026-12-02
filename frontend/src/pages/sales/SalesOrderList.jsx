@@ -27,9 +27,15 @@ export default function SalesOrderList() {
           <p className="s-muted">{meta.total ?? 0} in view</p>
         </div>
         <Can any="sales.order.create">
-          <button className="btn btn--primary" onClick={() => navigate('/sales/orders/new')}>
-            Punch an order
-          </button>
+          <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {/* HT / LT panels (round 114): an order from the customer's BOQ, a line and a BOM per panel. */}
+            <button className="btn" onClick={() => navigate('/sales/orders/from-boq')}>
+              From a panel BOQ
+            </button>
+            <button className="btn btn--primary" onClick={() => navigate('/sales/orders/new')}>
+              Punch an order
+            </button>
+          </span>
         </Can>
       </header>
 

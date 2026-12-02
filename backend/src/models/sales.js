@@ -34,7 +34,9 @@ const panelSchema = new Schema({
   deviationPct: Number,
   marginOnCostPct: Number,
   warnings: [{ _id: false, code: String, message: String }],
-  calculatedAt: Date
+  calculatedAt: Date,
+  /* A panel read from a BOQ workbook (round 114, services/panelBoq.js): the file and its sheet. */
+  boq: { file: String, sheet: String, name: String }
 }, { _id: false, minimize: false });
 
 const salesLine = new Schema({

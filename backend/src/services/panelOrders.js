@@ -1,0 +1,750 @@
+import mongoose from 'mongoose';
+import { badRequest, conflict, notFound } from '../utils/errors.js';
+import { recordAudit } from './audit.js';
+import { readPanelBoq, panelToSheet, materialKey, panelType, norm } from './panelBoq.js';
+import { normalizeSheet } from './costSheet/engine.js';
+
+/**
+ * HT / LT panel orders (round 114) — the panel BOM written once, at the quotation (or in the BOQ
+ * the customer ordered against), carried to every work order without being typed again.
+ *
+ *   1. The order's panels.  A quotation line for a panel carries its cost sheet (feeders and
+ *      components — services/quotationPanels.js); the order line points back at it
+ *      (quotationLine). An order punched from a BOQ workbook carries the sheet on its own line.
+ *   2. Materials.  A sheet names components in words ("6A, 10kA 1P MCB - Control", SIEMENS/
+ *      SCHNEIDER); a BOM needs Store Master items. Each distinct component of the order is matched
+ *      once — to an item, or by creating the item — and remembered (models/materialAlias.js), so the
+ *      next order that writes it the same way needs nothing.
+ *   3. BOMs.  Per order line, the sheet becomes the line's BOM: components summed per item, for one
+ *      panel. It is approved with the order (the sheet is what the customer approved and ordered);
+ *      an identical approved BOM of the same product is used instead of a copy. The line keeps it
+ *      (line.bom), so every work order opened on the line takes it (services/orderWorkflow.js) and
+ *      any work order already open without a BOM gets it now.
+ *   4. Work orders.  One per line, opened in one go, through the same openWorkOrder as one at a time
+ *      — the same gates (confirmed, handed over, not over-planned).
+ *
+ * Nothing here changes who does what: Sales punches the order, Production / Design make the BOMs,
+ * the planner opens the work orders, the store issues, the floor builds.
+ */
+
+const M = (n) => mongoose.model(n);
+const S = (v) => String(v?._id ?? v ?? '');
+const isId = (v) => mongoose.isValidObjectId(String(v || '')) && /^[a-f0-9]{24}$/i.test(String(v));
+const oid = (v) => new mongoose.Types.ObjectId(String(v));
+const r6 = (n) => Math.round((Number(n) || 0) * 1e6) / 1e6;
+const nameOf = (a) => a?.name || a?.fullName || a?.email || '';
+const CONFIRMED = ['CONFIRMED', 'APPROVED', 'RELEASED', 'PARTIAL', 'COMPLETED', 'IN_PRODUCTION', 'READY', 'PARTIALLY_DELIVERED', 'DELIVERED', 'CLOSED'];
+/** The same signals as the floor gate (services/orderWorkflow.js floorReadiness). */
+export const isConfirmed = (o) => Boolean(o) && o.status !== 'CANCELLED'
+  && Boolean(o.confirmedAt || o.workflowStatus || o.job || o.productionHandoff || o.storeHandoff || CONFIRMED.includes(String(o.status || '')));
+
+/* ------------------------------------------------------------------------------------------- *
+ * Units
+ * ------------------------------------------------------------------------------------------- */
+
+const UNIT_WORDS = {
+  NOS: ['no', 'nos', 'number', 'numbers', 'pc', 'pcs', 'piece', 'pieces', 'ea', 'each', 'unit', 'units', 'nr'],
+  SET: ['set', 'sets', 'lot', 'lots'],
+  MTR: ['m', 'mtr', 'mtrs', 'meter', 'metre', 'meters', 'metres', 'rmt', 'rm'],
+  KG: ['kg', 'kgs', 'kilogram', 'kilograms'],
+  LTR: ['l', 'ltr', 'ltrs', 'litre', 'liter', 'litres', 'liters'],
+};
+/** Pure: the unit code a BOQ's unit text means ("NO", "Nos", "Set" …), or null. Tested. */
+export function unitCode(t) {
+  const n = norm(t).replace(/\./g, '');
+  if (!n) return null;
+  return Object.keys(UNIT_WORDS).find((c) => c.toLowerCase() === n || UNIT_WORDS[c].includes(n)) || null;
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * The order's panel sheets
+ * ------------------------------------------------------------------------------------------- */
+
+async function loadOrder(soId) {
+  if (!isId(soId)) throw notFound('Sales order not found');
+  const so = await M('SalesOrder').findById(soId)
+    .select('number customer status confirmedAt workflowStatus job productionHandoff storeHandoff customerPoNumber customerPoDate deliveryDate promisedDate date lines quotation plant')
+    .populate('customer', 'name code').lean();
+  if (!so) throw notFound('Sales order not found');
+  return so;
+}
+
+/** lineId → { sheet, title, source ORDER | QUOTATION, quotationNumber, boq }. */
+async function sheetsOf(order) {
+  const out = new Map();
+  const viaQuote = [];
+  for (const l of order.lines || []) {
+    if (l.panel?.sheet && typeof l.panel.sheet === 'object') {
+      out.set(S(l._id), { sheet: l.panel.sheet, title: l.panel.title || l.panel.sheet.title || l.description, source: 'ORDER', boq: l.panel.boq || null });
+    } else if (l.quotationLine) viaQuote.push(l);
+  }
+  if (viaQuote.length) {
+    const ids = viaQuote.map((l) => oid(l.quotationLine));
+    const qs = await M('Quotation').find({ 'lines._id': { $in: ids } }).select('number status lines._id lines.panel').lean();
+    const byLine = new Map();
+    for (const q of qs) for (const ql of q.lines || []) byLine.set(S(ql._id), { q, ql });
+    for (const l of viaQuote) {
+      const hit = byLine.get(S(l.quotationLine));
+      if (hit?.ql?.panel?.sheet) out.set(S(l._id), { sheet: hit.ql.panel.sheet, title: hit.ql.panel.title || l.description, source: 'QUOTATION', quotationNumber: hit.q.number, boq: hit.ql.panel.boq || null });
+    }
+  }
+  return out;
+}
+
+/** The components of a sheet for ONE panel: [{ key, description, make, catalogueNo, unit, qty, feeder, item }]. */
+export function sheetComponents(sheet) {
+  const s = sheet || {};
+  const sections = Array.isArray(s.enclosure?.sections) ? s.enclosure.sections.length : 0;
+  const out = [];
+  for (const g of Array.isArray(s.groups) ? s.groups : []) {
+    if (g?.include === false) continue;
+    const count = Number(g?.count ?? 1);
+    for (const l of Array.isArray(g?.lines) ? g.lines : []) {
+      const desc = String(l?.description || '').replace(/\s+/g, ' ').trim();
+      if (!desc) continue;
+      const qty = r6(Number(l?.qtyPer || 0) * (Number.isFinite(count) ? count : 1) * (l?.perSection ? Math.max(1, sections) : 1));
+      if (!(qty > 0)) continue;
+      out.push({
+        key: materialKey(desc, l?.make), description: desc, make: String(l?.make || '').trim(),
+        catalogueNo: String(l?.catalogueNo || '').trim(), unit: String(l?.uom || '').trim(),
+        qty, feeder: String(g?.code || '').trim() || String(g?.title || '').slice(0, 20), item: isId(l?.item) ? S(l.item) : null,
+      });
+    }
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * Material resolution
+ * ------------------------------------------------------------------------------------------- */
+
+/**
+ * key → { item, how } for every component that can be told: the sheet's own link to an item
+ * (LINKED), the remembered match (REMEMBERED), the catalogue no. being an item code (CATALOGUE),
+ * or an item named exactly like the description (NAME). Everything else is unmatched.
+ */
+export async function resolveMaterials(components) {
+  const keys = [...new Set(components.map((c) => c.key))];
+  const linkedIds = [...new Set(components.map((c) => c.item).filter(Boolean))];
+  const cats = [...new Set(components.map((c) => c.catalogueNo.toUpperCase()).filter((x) => x && x.length >= 3))];
+  const names = [...new Set(components.map((c) => c.description))];
+  const sel = 'sku name uom isActive isProduct type';
+  const [aliases, linked, byCat, byName] = await Promise.all([
+    keys.length ? M('MaterialAlias').find({ key: { $in: keys } }).select('key item source').lean() : [],
+    linkedIds.length ? M('Item').find({ _id: { $in: linkedIds.map(oid) } }).select(sel).populate('uom', 'code').lean() : [],
+    cats.length ? M('Item').find({ sku: { $in: cats }, isProduct: { $ne: true }, isActive: { $ne: false } }).select(sel).populate('uom', 'code').lean() : [],
+    names.length ? M('Item').find({ name: { $in: names }, isProduct: { $ne: true }, isActive: { $ne: false } }).collation({ locale: 'en', strength: 2 }).select(sel).populate('uom', 'code').lean() : [],
+  ]);
+  const aliasItems = aliases.length ? await M('Item').find({ _id: { $in: aliases.map((a) => a.item) } }).select(sel).populate('uom', 'code').lean() : [];
+  const itemById = new Map([...linked, ...aliasItems].map((i) => [S(i._id), i]));
+  const aliasByKey = new Map(aliases.map((a) => [a.key, a]));
+  const catBySku = new Map(byCat.map((i) => [i.sku.toUpperCase(), i]));
+  const byNameN = new Map(byName.map((i) => [norm(i.name), i]));
+  const brief = (i) => ({ _id: i._id, sku: i.sku, name: i.name, uom: i.uom?.code || null, active: i.isActive !== false });
+  const out = new Map();
+  for (const c of components) {
+    if (out.has(c.key) && out.get(c.key).how !== 'LINKED') continue;
+    const l = c.item && itemById.get(c.item);
+    if (l && l.isActive !== false) { out.set(c.key, { item: brief(l), how: 'LINKED' }); continue; }
+    if (out.has(c.key)) continue;
+    const a = aliasByKey.get(c.key);
+    const ai = a && itemById.get(S(a.item));
+    if (ai && ai.isActive !== false) { out.set(c.key, { item: brief(ai), how: a.source === 'CREATED' ? 'CREATED' : 'REMEMBERED' }); continue; }
+    const ci = c.catalogueNo && catBySku.get(c.catalogueNo.toUpperCase());
+    if (ci) { out.set(c.key, { item: brief(ci), how: 'CATALOGUE' }); continue; }
+    const ni = byNameN.get(norm(c.description));
+    if (ni) { out.set(c.key, { item: brief(ni), how: 'NAME' }); continue; }
+  }
+  return out;
+}
+
+/** Up to `limit` Store Master items worded like a description (text search), products excluded. */
+async function suggestFor(description, limit = 4) {
+  const words = norm(description).split(' ').filter((w) => w.length > 1 && !/^(and|with|for|the|of|to|in|on)$/.test(w)).slice(0, 12);
+  if (!words.length) return [];
+  try {
+    const rows = await M('Item').find({ $text: { $search: words.join(' ') }, isProduct: { $ne: true }, isActive: { $ne: false } }, { score: { $meta: 'textScore' } })
+      .sort({ score: { $meta: 'textScore' } }).limit(limit).select('sku name uom').populate('uom', 'code').lean();
+    return rows.map((i) => ({ _id: i._id, sku: i.sku, name: i.name, uom: i.uom?.code || null }));
+  } catch { return []; }
+}
+
+async function mapLimit(list, n, fn) {
+  const out = new Array(list.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => {
+    while (i < list.length) { const k = i++; out[k] = await fn(list[k], k); }
+  }));
+  return out;
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * 1. A BOQ workbook → a sales order
+ * ------------------------------------------------------------------------------------------- */
+
+const TYPE_WORDS = {
+  'PCC panel': /\bpcc\b|power control/i, 'MCC panel': /\bmcc\b|motor control/i, 'APFC panel': /apfc|capacitor|power factor/i,
+  'UPS DB': /ups.*\bdb\b|ups.*distribution/i, 'UPS SDB': /ups.*sdb|sub.?distribution/i, 'UPS PDB': /ups.*pdb|power distribution/i,
+  LDB: /\bldb\b|lighting/i, PDB: /\bpdb\b|power distribution/i, 'HT panel': /\bht\b|\bmv\b|vcb|rmu/i,
+};
+
+/** Product Master products that can stand for each panel type (HT / LT panel groups first). */
+async function productChoices(types) {
+  const { groupOf } = await import('./productCatalog.js');
+  const products = await M('Item').find({ isProduct: true, isActive: { $ne: false } })
+    .select('sku name category subCategory specSheet productStatus isSaleable').sort({ name: 1 }).limit(2000).lean();
+  const panels = products.filter((p) => ['C', 'D'].includes(groupOf(p).letter) || /panel|board|\bdb\b|pcc|mcc|apfc/i.test(`${p.name} ${p.category || ''}`))
+    .filter((p) => p.productStatus !== 'RETIRED');
+  const brief = (p) => ({ _id: p._id, sku: p.sku, name: p.name, group: groupOf(p).label });
+  const suggest = {};
+  for (const t of types) {
+    const rx = TYPE_WORDS[t];
+    const hits = rx ? panels.filter((p) => rx.test(`${p.name} ${p.sku} ${p.category || ''} ${p.subCategory || ''}`)) : [];
+    suggest[t] = hits.slice(0, 6).map(brief);
+  }
+  return { options: panels.slice(0, 400).map(brief), suggest };
+}
+
+/** Reads a BOQ for the "new order from a BOQ" screen. Nothing is saved. */
+export async function previewBoq({ buffer, filename }) {
+  if (!buffer?.length) throw badRequest('Choose the BOQ workbook (.xlsx).');
+  const boq = readPanelBoq(buffer, filename || 'workbook.xlsx');
+  const comps = boq.panels.flatMap((p) => p.lines.map((l) => ({ key: materialKey(l.description, l.make), description: l.description, make: l.make, catalogueNo: l.catalogueNo, unit: l.uom, item: null })));
+  const known = await resolveMaterials(comps);
+  const products = await productChoices(boq.summary.types);
+  return {
+    file: boq.file, schedule: boq.schedule, spares: boq.spares, warnings: boq.warnings, summary: { ...boq.summary, materialsKnown: known.size },
+    panels: boq.panels.map((p, i) => ({
+      no: i + 1, sheet: p.sheet, name: p.name, type: p.type, quantity: p.quantity, quantitySource: p.quantitySource, scheduleName: p.scheduleName || null,
+      feeders: p.sections.map((s) => ({ code: s.code, title: s.title, sets: s.sets, note: s.note })),
+      components: p.lines.length, skipped: p.skipped,
+      lines: p.lines.map((l) => [l.section, l.description, l.make, l.catalogueNo, l.qty, l.uom]),
+    })),
+    products,
+  };
+}
+
+/**
+ * Punches the sales order from a BOQ: one line per panel (quantity from the schedule), the panel's
+ * BOM on the line as its cost sheet, the product chosen per panel type. Read again from the file —
+ * what the screen sent is not trusted for the BOM. A DRAFT order, like any punched order: Sales
+ * enters the rates and confirms it the usual way.
+ */
+export async function createOrderFromBoq({ buffer, filename, body = {}, actor, session }) {
+  const boq = readPanelBoq(buffer, filename || 'workbook.xlsx');
+  if (!isId(body.customer)) throw badRequest('Choose the customer.');
+  const products = body.products && typeof body.products === 'object' ? body.products : {};
+  const perSheet = new Map((Array.isArray(body.lines) ? body.lines : []).map((l) => [String(l.sheet), l]));
+  const missing = [];
+  const lines = [];
+  for (const p of boq.panels) {
+    const choice = perSheet.get(p.sheet) || {};
+    if (choice.include === false) continue;
+    const product = choice.product || products[p.type];
+    if (!isId(product)) { missing.push(`${p.name} (${p.type})`); continue; }
+    const quantity = Number(choice.quantity ?? p.quantity);
+    if (!(quantity > 0)) throw badRequest(`${p.name}: the quantity must be more than 0.`);
+    const rate = Number(choice.rate ?? 0);
+    if (!(rate >= 0)) throw badRequest(`${p.name}: the rate cannot be negative.`);
+    let sheet;
+    try { sheet = normalizeSheet(panelToSheet(p)); } catch (e) { throw badRequest(`${p.name}: ${e.message}`); }
+    lines.push({
+      item: product, quantity, rate,
+      description: `${p.name}${p.scheduleName && norm(p.scheduleName) !== norm(p.name) ? ` (${p.scheduleName.replace(/\.$/, '')})` : ''}`.slice(0, 300),
+      panel: { title: p.name.slice(0, 120), printBom: true, sheet, boq: { file: boq.file, sheet: p.sheet, name: p.name } },
+    });
+  }
+  if (missing.length) throw badRequest(`Choose the product for: ${missing.slice(0, 6).join('; ')}${missing.length > 6 ? ` and ${missing.length - 6} more` : ''}.`);
+  if (!lines.length) throw badRequest('No panel is left on the order.');
+  const os = (await import('./orderService.js')).default;
+  const payload = {
+    customer: body.customer, lines,
+    customerPoNumber: body.customerPoNumber || undefined, customerPoDate: body.customerPoDate || undefined,
+    deliveryDate: body.deliveryDate || undefined, promisedDate: body.deliveryDate || undefined,
+    remarks: [body.remarks, `Panels from BOQ ${boq.file} (${boq.panels.length} sheets, ${lines.reduce((t, l) => t + l.quantity, 0)} panels)`].filter(Boolean).join('\n').slice(0, 2000),
+  };
+  const result = await os.punchManual({ payload, actor, session });
+  await recordAudit({ action: 'CREATE', module: 'sales', entityType: 'SalesOrder', entityId: result.order._id, entityNumber: result.order.number, actor,
+    message: `Punched from panel BOQ ${boq.file}: ${lines.length} panel line(s), ${lines.reduce((t, l) => t + l.quantity, 0)} panel(s), each with its BOM` }).catch(() => {});
+  return result;
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * 2. Materials of an order
+ * ------------------------------------------------------------------------------------------- */
+
+/** Every distinct component of the order's panels, matched or not, with suggestions for the rest. */
+export async function orderMaterials(soId, { suggest = true } = {}) {
+  const order = await loadOrder(soId);
+  const sheets = await sheetsOf(order);
+  const agg = new Map();
+  const all = [];
+  for (const [i, l] of (order.lines || []).entries()) {
+    const sh = sheets.get(S(l._id));
+    if (!sh) continue;
+    for (const c of sheetComponents(sh.sheet)) {
+      all.push(c);
+      const a = agg.get(c.key) || { key: c.key, description: c.description, make: c.make, catalogueNo: c.catalogueNo, unit: c.unit, panels: new Set(), perPanel: [], totalQty: 0 };
+      a.panels.add(i + 1);
+      a.totalQty = r6(a.totalQty + c.qty * (Number(l.quantity) || 1));
+      if (!a.catalogueNo && c.catalogueNo) a.catalogueNo = c.catalogueNo;
+      agg.set(c.key, a);
+    }
+  }
+  const resolved = await resolveMaterials(all);
+  const rows = [...agg.values()].map((a) => {
+    const r = resolved.get(a.key);
+    return { key: a.key, description: a.description, make: a.make, catalogueNo: a.catalogueNo, unit: a.unit, unitCode: unitCode(a.unit),
+      panels: a.panels.size, lineNos: [...a.panels].sort((x, y) => x - y), totalQty: a.totalQty,
+      matched: Boolean(r), how: r?.how || null, item: r?.item || null };
+  }).sort((x, y) => Number(x.matched) - Number(y.matched) || y.panels - x.panels || x.description.localeCompare(y.description));
+  if (suggest) {
+    const open = rows.filter((r) => !r.matched);
+    await mapLimit(open, 6, async (r) => { r.suggestions = await suggestFor(r.description); });
+  }
+  return {
+    order: { _id: order._id, number: order.number, customer: order.customer, confirmed: isConfirmed(order) },
+    materials: rows,
+    summary: { total: rows.length, matched: rows.filter((r) => r.matched).length, unmatched: rows.filter((r) => !r.matched).length },
+  };
+}
+
+/**
+ * Saves matches: { key, item } picks a Store Master item; { key, create: true } creates the item
+ * (needs Item Master create permission — `mayCreate`) in the chosen material group. Remembered for
+ * every later order. Descriptions are taken from the order, not from the request.
+ */
+export async function saveMaterials({ soId, entries = [], materialGroup, actor, mayCreate = false }) {
+  if (!Array.isArray(entries) || !entries.length) throw badRequest('Nothing to save.');
+  if (entries.length > 1000) throw badRequest('At most 1000 materials at a time.');
+  const view = await orderMaterials(soId, { suggest: false });
+  const byKey = new Map(view.materials.map((m) => [m.key, m]));
+  const wantsCreate = entries.some((e) => e?.create);
+  if (wantsCreate && !mayCreate) throw Object.assign(new Error('Creating items on the Store Master needs the Item Master create permission — ask the store, or match these to existing items.'), { status: 403, statusCode: 403, expose: true, code: 'FORBIDDEN' });
+  let group = null;
+  if (wantsCreate) {
+    if (!isId(materialGroup)) throw badRequest('Choose the material group the new items go in — their codes come from it.');
+    group = await M('MaterialGroup').findById(materialGroup).select('code name isActive').lean();
+    if (!group || group.isActive === false) throw badRequest('That material group is not available.');
+  }
+  const pickIds = [...new Set(entries.filter((e) => e?.item).map((e) => S(e.item)))];
+  if (pickIds.some((id) => !isId(id))) throw badRequest('An item chosen is not valid.');
+  const picked = pickIds.length ? await M('Item').find({ _id: { $in: pickIds.map(oid) } }).select('sku name isProduct isActive').lean() : [];
+  const pickedById = new Map(picked.map((i) => [S(i._id), i]));
+  const uoms = await M('Uom').find({}).select('code').lean();
+  const uomByCode = new Map(uoms.map((u) => [u.code, u._id]));
+  const fallbackUom = uomByCode.get('NOS') || uoms[0]?._id;
+  const out = { matched: 0, created: 0, reused: 0, errors: [] };
+  const now = new Date();
+  for (const e of entries) {
+    const m = byKey.get(String(e?.key || ''));
+    if (!m) { out.errors.push({ key: e?.key, message: 'Not a material of this order.' }); continue; }
+    let item = null; let source = 'MATCHED';
+    if (e.item) {
+      const it = pickedById.get(S(e.item));
+      if (!it) { out.errors.push({ key: m.key, message: `${m.description}: the item chosen is not on the Store Master.` }); continue; }
+      if (it.isProduct) { out.errors.push({ key: m.key, message: `${m.description}: ${it.sku} is a product, not a material.` }); continue; }
+      if (it.isActive === false) { out.errors.push({ key: m.key, message: `${m.description}: ${it.sku} is inactive.` }); continue; }
+      item = it; out.matched += 1;
+    } else if (e.create) {
+      const name = `${m.description}${m.make && !/^(reputed|govt approved|as approved|approved)$/i.test(m.make) ? ` (${m.make})` : ''}`.replace(/\s+/g, ' ').trim().slice(0, 240);
+      const twin = await M('Item').findOne({ name, isProduct: { $ne: true } }).collation({ locale: 'en', strength: 2 }).select('sku name isActive').lean();
+      if (twin && twin.isActive !== false) { item = twin; out.reused += 1; }
+      else {
+        const { nextItemCode } = await import('./itemCodes.js');
+        const uom = uomByCode.get(e.uom) || uomByCode.get(m.unitCode) || fallbackUom;
+        const doc = await M('Item').create({
+          sku: await nextItemCode(group._id), name, type: 'RAW', uom, materialGroup: group._id, category: group.name,
+          description: [m.make ? `Make: ${m.make}` : '', m.catalogueNo ? `Cat. no.: ${m.catalogueNo}` : ''].filter(Boolean).join(' · ') || undefined,
+          isProduct: false, isActive: true, createdBy: actor?._id,
+          notes: `Created from the panel BOM of ${view.order.number} (round 114)`,
+        });
+        item = doc.toObject(); source = 'CREATED'; out.created += 1;
+        await recordAudit({ action: 'CREATE', module: 'inventory', entityType: 'Item', entityId: doc._id, entityNumber: doc.sku, actor,
+          message: `Item ${doc.name} created from the panel BOM of ${view.order.number}` }).catch(() => {});
+      }
+    } else { out.errors.push({ key: m.key, message: `${m.description}: choose an item or create one.` }); continue; }
+    await M('MaterialAlias').updateOne({ key: m.key }, {
+      $set: { description: m.description, make: m.make, unit: m.unit, item: item._id, itemSku: item.sku, itemName: item.name, source, setBy: actor?._id, setByName: nameOf(actor), setAt: now, updatedBy: actor?._id },
+      $setOnInsert: { firstSeenOn: view.order.number, createdBy: actor?._id },
+    }, { upsert: true });
+  }
+  await recordAudit({ action: 'UPDATE', module: 'production', entityType: 'SalesOrder', entityId: view.order._id, entityNumber: view.order.number, actor,
+    message: `Panel materials matched: ${out.matched} to existing items, ${out.created} item(s) created${out.reused ? `, ${out.reused} already on the master` : ''}${out.errors.length ? `; ${out.errors.length} not saved` : ''}` }).catch(() => {});
+  return { ...out, ...(await orderMaterials(soId)) };
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * 3. BOMs from the panel sheets
+ * ------------------------------------------------------------------------------------------- */
+
+/**
+ * Makes the BOM of each panel line (all, or `lineIds`) from its sheet. A line that already has a
+ * BOM keeps it (a change is a BOM revision); a line with an unmatched material is left, named.
+ */
+export async function makePanelBoms({ soId, lineIds, actor }) {
+  const order = await loadOrder(soId);
+  if (!isConfirmed(order)) throw conflict(`${order.number} is not confirmed yet. The panel BOMs are approved with the order — confirm it first.`);
+  const sheets = await sheetsOf(order);
+  const want = Array.isArray(lineIds) && lineIds.length ? new Set(lineIds.map(String)) : null;
+  const targets = (order.lines || []).map((l, i) => ({ l, no: i + 1 })).filter(({ l }) => (!want || want.has(S(l._id))) && sheets.has(S(l._id)));
+  if (!targets.length) throw badRequest('None of the lines chosen carries a panel BOM.');
+  const comps = new Map(targets.map(({ l }) => [S(l._id), sheetComponents(sheets.get(S(l._id)).sheet)]));
+  const resolved = await resolveMaterials([...comps.values()].flat());
+  const existingIds = targets.map(({ l }) => l.bom).filter(Boolean);
+  const existing = existingIds.length ? await M('Bom').find({ _id: { $in: existingIds } }).select('number code version status').lean() : [];
+  const exById = new Map(existing.map((b) => [S(b._id), b]));
+  const productIds = [...new Set(targets.map(({ l }) => S(l.item)))];
+  const products = await M('Item').find({ _id: { $in: productIds.map(oid) } }).select('sku name uom').lean();
+  const productById = new Map(products.map((p) => [S(p._id), p]));
+  const { fingerprint, bomNumberFor, findIdenticalBom } = await import('./bomNumbering.js');
+  const op = await import('./orderPackages.js');
+  const { attachEngineering } = await import('./orderWorkflow.js');
+  const results = [];
+  for (const { l, no } of targets) {
+    const sh = sheets.get(S(l._id));
+    const label = sh.title || l.description || `line ${no}`;
+    const base = { lineId: l._id, lineNo: no, name: label };
+    if (l.bom) {
+      const b = exById.get(S(l.bom));
+      results.push({ ...base, state: 'HAS_BOM', bom: b ? { _id: b._id, label: `${b.number || b.code} v${b.version}`, status: b.status } : null, message: 'Already has its BOM — a change is a revision of it.' });
+      continue;
+    }
+    const product = productById.get(S(l.item));
+    if (!product) { results.push({ ...base, state: 'SKIPPED', message: 'The line has no product.' }); continue; }
+    const cs = comps.get(S(l._id));
+    const missing = [...new Set(cs.filter((c) => !resolved.get(c.key)).map((c) => c.description))];
+    if (missing.length) { results.push({ ...base, state: 'UNMATCHED', missing: missing.length, message: `${missing.length} material(s) not matched to the Store Master: ${missing.slice(0, 3).join('; ')}${missing.length > 3 ? ' …' : ''}` }); continue; }
+    /* One component per item: the same item in several feeders is summed; the feeders are noted. */
+    const byItem = new Map();
+    for (const c of cs) {
+      const it = resolved.get(c.key).item;
+      const x = byItem.get(S(it._id)) || { item: it._id, quantity: 0, feeders: new Set() };
+      x.quantity = r6(x.quantity + c.qty);
+      if (c.feeder) x.feeders.add(c.feeder);
+      byItem.set(S(it._id), x);
+    }
+    const itemDocs = await M('Item').find({ _id: { $in: [...byItem.keys()].map(oid) } }).select('uom').lean();
+    const uomOf = new Map(itemDocs.map((i) => [S(i._id), i.uom]));
+    const components = [...byItem.values()].map((x) => ({
+      item: x.item, quantity: x.quantity, uom: uomOf.get(S(x.item)) || undefined, scrapPct: 0,
+      remarks: x.feeders.size ? `Feeders ${[...x.feeders].join(', ')}`.slice(0, 300) : undefined,
+    }));
+    let bom = null; let state = 'MADE';
+    const same = await findIdenticalBom({ item: product._id, components: components.map((c) => ({ item: c.item, quantity: c.quantity, scrapPct: 0 })) });
+    if (same && same.status === 'APPROVED') { bom = same; state = 'REUSED'; }
+    else {
+      const sourceText = sh.source === 'QUOTATION' ? `quotation ${sh.quotationNumber}` : sh.boq?.file ? `BOQ ${sh.boq.file}, sheet "${sh.boq.sheet}"` : 'the order line';
+      const now = new Date();
+      for (let attempt = 0; attempt < 4 && !bom; attempt += 1) {
+        const top = await M('Bom').find({ item: product._id }).select('version').sort({ version: -1 }).limit(1).lean();
+        try {
+          const doc = await M('Bom').create({
+            fingerprint: fingerprint(components.map((c) => ({ item: c.item, quantity: c.quantity, scrapPct: 0 }))),
+            code: `BOM-${product.sku}`, item: product._id, version: (top[0]?.version || 0) + 1, kind: 'MANUFACTURING', quantity: 1, uom: product.uom,
+            components, status: 'APPROVED',
+            approval: { status: 'APPROVED', approvedBy: actor?._id, approvedAt: now },
+            activatedBy: actor?._id, activatedAt: now,
+            customer: order.customer?._id, customerName: order.customer?.name, customerCode: order.customer?.code,
+            salesOrder: order._id, salesOrderNumber: order.number,
+            importSource: `Panel BOM of ${order.number} line ${no} — ${label} (from ${sourceText})`.slice(0, 300),
+            changeReason: `The order's panel BOM (${sourceText}), approved with ${order.number}`,
+            notes: `${label}: made from the panel BOM written at ${sh.source === 'QUOTATION' ? 'the quotation' : 'order entry'}, one panel. Approved with the order ${order.number}; changes are a revision.`,
+            createdBy: actor?._id,
+          });
+          bom = doc.toObject();
+        } catch (err) {
+          if (err?.code !== 11000) throw err;
+        }
+      }
+      if (!bom) { results.push({ ...base, state: 'SKIPPED', message: 'The BOM could not be numbered — try again.' }); continue; }
+      bom.number = await bomNumberFor({ item: product._id, plant: bom.plant });
+      await M('Bom').collection.updateOne({ _id: bom._id }, { $set: { number: bom.number } });
+      await recordAudit({ action: 'CREATE', module: 'production', entityType: 'Bom', entityId: bom._id, entityNumber: bom.number, actor,
+        message: `${bom.number} v${bom.version} made from the panel BOM of ${order.number} line ${no} (${label}, from ${sourceText}): ${components.length} component(s), approved with the order` }).catch(() => {});
+    }
+    await M('SalesOrder').collection.updateOne({ _id: order._id, 'lines._id': l._id }, { $set: { 'lines.$.bom': bom._id, 'lines.$.bomVersion': bom.version } });
+    const pkg = await op.ensurePackage({ salesOrder: order._id, lineId: l._id, actor });
+    if (pkg) {
+      await op.noteBom(pkg._id, bom._id, { source: state === 'MADE' ? 'ORDER' : 'LIBRARY', actor, note: "The order's panel BOM" });
+      if (state === 'MADE') await M('Bom').collection.updateOne({ _id: bom._id }, { $set: { orderPackage: pkg._id, packageRef: pkg.ref } });
+    }
+    /* Work orders already open on the line without a BOM take it now. */
+    const open = await M('WorkOrder').find({ salesOrder: order._id, salesOrderLine: l._id, bom: null, pendingBom: null, status: { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED'] } }).select('number').lean();
+    const attached = []; const notAttached = [];
+    for (const w of open) {
+      try { await attachEngineering({ workOrderId: w._id, bomId: bom._id, actor }); attached.push(w.number); }
+      catch (err) { notAttached.push(`${w.number}: ${err.message}`); }
+    }
+    results.push({ ...base, state, bom: { _id: bom._id, label: `${bom.number || bom.code} v${bom.version}`, status: bom.status, components: (bom.components || components).length }, attached, notAttached });
+  }
+  const made = results.filter((r) => r.state === 'MADE').length;
+  const reused = results.filter((r) => r.state === 'REUSED').length;
+  if (made || reused) {
+    await recordAudit({ action: 'UPDATE', module: 'production', entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number, actor,
+      message: `Panel BOMs: ${made} made, ${reused} identical approved BOM(s) used, ${results.length - made - reused} left` }).catch(() => {});
+  }
+  return { results, summary: { made, reused, hasBom: results.filter((r) => r.state === 'HAS_BOM').length, unmatched: results.filter((r) => r.state === 'UNMATCHED').length, skipped: results.filter((r) => r.state === 'SKIPPED').length } };
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * 4. Work orders for many lines
+ * ------------------------------------------------------------------------------------------- */
+
+/** Opens one work order per line for what is left to plan, through the normal gate. */
+export async function openPanelWorkOrders({ soId, lineIds, priority, requiredBy, actor }) {
+  const order = await loadOrder(soId);
+  const ow = await import('./orderWorkflow.js');
+  const ready = ow.floorReadiness(order);
+  if (!ready.ready) throw conflict(ready.reason);
+  const want = Array.isArray(lineIds) && lineIds.length ? new Set(lineIds.map(String)) : null;
+  const targets = (order.lines || []).map((l, i) => ({ l, no: i + 1 })).filter(({ l }) => !want || want.has(S(l._id)));
+  if (!targets.length) throw badRequest('Choose the lines to open work orders for.');
+  if (targets.length > 300) throw badRequest('At most 300 lines at a time.');
+  const results = [];
+  for (const { l, no } of targets) {
+    try {
+      const wo = await ow.openWorkOrder({ orderId: order._id, lineId: l._id, payload: { priority: priority || undefined, requiredBy: requiredBy || undefined }, actor });
+      results.push({ lineId: l._id, lineNo: no, name: l.description, state: 'OPENED', workOrder: { _id: wo._id, number: wo.number, quantity: wo.quantity, bom: Boolean(wo.bom) } });
+    } catch (err) {
+      const planned = /fully planned/i.test(err.message);
+      results.push({ lineId: l._id, lineNo: no, name: l.description, state: planned ? 'PLANNED' : 'FAILED', message: err.message });
+    }
+  }
+  const opened = results.filter((r) => r.state === 'OPENED');
+  if (opened.length) {
+    await recordAudit({ action: 'CREATE', module: 'production', entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number, actor,
+      message: `${opened.length} work order(s) opened in one go: ${opened.slice(0, 8).map((r) => r.workOrder.number).join(', ')}${opened.length > 8 ? ' …' : ''}` }).catch(() => {});
+  }
+  return { results, summary: { opened: opened.length, withBom: opened.filter((r) => r.workOrder.bom).length, planned: results.filter((r) => r.state === 'PLANNED').length, failed: results.filter((r) => r.state === 'FAILED').length } };
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * 5. The panels board — every line of the order, where it stands
+ * ------------------------------------------------------------------------------------------- */
+
+const STAGE_WORDS = {
+  ORDER_RECEIVED: 'Opened', ENGINEERING: 'Engineering', READY_FOR_PRODUCTION: 'Ready', MATERIAL_CHECK: 'Store check', MATERIAL_SHORTAGE: 'Shortage',
+  MATERIAL_READY: 'Material ready', IN_PRODUCTION: 'In production', COMPLETED: 'Built', INSPECTION: 'Quality', QC_PASSED: 'QC passed',
+  INVOICING: 'Accounts', CLOSED: 'Closed', CANCELLED: 'Cancelled',
+};
+const STAGE_RANK = Object.fromEntries(Object.keys(STAGE_WORDS).map((k, i) => [k, i]));
+
+export async function orderPanels(soId) {
+  const order = await loadOrder(soId);
+  const [sheets, wos, pkgs] = await Promise.all([
+    sheetsOf(order),
+    M('WorkOrder').find({ salesOrder: order._id, status: { $ne: 'CANCELLED' } })
+      .select('number quantity producedQty scrapQty status productionStage materialStatus salesOrderLine bom pendingBom qcApprovedAt releasedToFgQty dispatchedQty actualStart sentToInspectionAt designRevision designApprovalRequired')
+      .sort({ createdAt: 1 }).lean(),
+    M('OrderPackage').find({ salesOrder: order._id }).select('ref salesOrderLine').lean(),
+  ]);
+  const bomIds = [...new Set((order.lines || []).map((l) => l.bom).filter(Boolean).map(S))];
+  const [boms, items] = await Promise.all([
+    bomIds.length ? M('Bom').find({ _id: { $in: bomIds.map(oid) } }).select('number code version status components.item').lean() : [],
+    M('Item').find({ _id: { $in: [...new Set((order.lines || []).map((l) => S(l.item)))].filter(isId).map(oid) } }).select('sku name category subCategory specSheet').lean(),
+  ]);
+  const { shopfloorOf } = await import('./shopfloors.js');
+  const bomById = new Map(boms.map((b) => [S(b._id), b]));
+  const itemById = new Map(items.map((i) => [S(i._id), i]));
+  const pkgByLine = new Map(pkgs.map((p) => [S(p.salesOrderLine), p.ref]));
+  const allComps = [];
+  const compsByLine = new Map();
+  for (const l of order.lines || []) {
+    const sh = sheets.get(S(l._id));
+    if (!sh) continue;
+    const cs = sheetComponents(sh.sheet);
+    compsByLine.set(S(l._id), cs);
+    allComps.push(...cs);
+  }
+  const resolved = await resolveMaterials(allComps);
+  const unmatchedKeys = new Set(allComps.filter((c) => !resolved.get(c.key)).map((c) => c.key));
+  const wosByLine = new Map();
+  for (const w of wos) { const k = S(w.salesOrderLine); if (!wosByLine.has(k)) wosByLine.set(k, []); wosByLine.get(k).push(w); }
+
+  const rows = (order.lines || []).map((l, i) => {
+    const sh = sheets.get(S(l._id));
+    const cs = compsByLine.get(S(l._id)) || [];
+    const keys = new Set(cs.map((c) => c.key));
+    const unmatched = [...keys].filter((k) => unmatchedKeys.has(k)).length;
+    const b = l.bom ? bomById.get(S(l.bom)) : null;
+    const lw = wosByLine.get(S(l._id)) || [];
+    const qty = Number(l.quantity) || 0;
+    const planned = lw.reduce((t, w) => t + (Number(w.quantity) || 0), 0);
+    const built = lw.reduce((t, w) => t + (Number(w.producedQty) || 0), 0);
+    const qcPassed = lw.filter((w) => w.qcApprovedAt || ['QC_PASSED', 'INVOICING', 'CLOSED'].includes(w.productionStage)).reduce((t, w) => t + (Number(w.quantity) || 0), 0);
+    const dispatched = lw.reduce((t, w) => t + (Number(w.dispatchedQty) || 0), 0);
+    const item = itemById.get(S(l.item));
+    const floor = item ? shopfloorOf(item) : null;
+    let state;
+    if (!sh) state = { key: 'NO_PANEL', label: 'No panel BOM' };
+    else if (!b && unmatched) state = { key: 'MATCH', label: `${unmatched} material(s) to match` };
+    else if (!b) state = { key: 'BOM', label: 'Ready to make the BOM' };
+    else if (planned < qty) state = { key: 'WO', label: planned ? `${qty - planned} to put on a work order` : 'Open the work order' };
+    else if (dispatched >= qty && qty > 0) state = { key: 'DONE', label: 'Dispatched' };
+    else if (qcPassed >= qty && qty > 0) state = { key: 'DISPATCH', label: 'QC passed — to dispatch' };
+    else if (built >= qty && qty > 0) state = { key: 'QUALITY', label: 'Built — with quality' };
+    else {
+      const low = lw.reduce((m, w) => (STAGE_RANK[w.productionStage] ?? 0) < (STAGE_RANK[m] ?? 99) ? w.productionStage : m, 'CLOSED');
+      state = { key: 'PRODUCTION', label: STAGE_WORDS[low] || low };
+    }
+    return {
+      lineId: l._id, lineNo: i + 1, description: l.description, quantity: qty,
+      item: item ? { _id: item._id, sku: item.sku, name: item.name } : null,
+      floor: floor ? { key: floor.key, label: floor.label } : null,
+      type: panelType(sh?.title || l.description || item?.name || ''),
+      panel: sh ? {
+        title: sh.title, source: sh.source, quotationNumber: sh.quotationNumber || null, boq: sh.boq || null,
+        feeders: Array.isArray(sh.sheet?.groups) ? sh.sheet.groups.length : 0, components: cs.length,
+      } : null,
+      materials: { distinct: keys.size, unmatched },
+      bom: b ? { _id: b._id, label: `${b.number || b.code} v${b.version}`, status: b.status, components: (b.components || []).length } : null,
+      packageRef: pkgByLine.get(S(l._id)) || null,
+      workOrders: lw.map((w) => ({
+        _id: w._id, number: w.number, quantity: w.quantity, stage: w.productionStage, stageLabel: STAGE_WORDS[w.productionStage] || w.productionStage,
+        status: w.status, material: w.materialStatus, produced: Number(w.producedQty) || 0, bom: Boolean(w.bom), pendingBom: Boolean(w.pendingBom),
+        drawing: Boolean(w.designRevision) || w.designApprovalRequired === false, fg: Number(w.releasedToFgQty) || 0, dispatched: Number(w.dispatchedQty) || 0,
+      })),
+      planned, built, qcPassed, dispatched, state,
+    };
+  });
+  const panelRows = rows.filter((r) => r.panel);
+  const sum = (f) => rows.reduce((t, r) => t + f(r), 0);
+  const summary = {
+    lines: rows.length, units: sum((r) => r.quantity), panelLines: panelRows.length,
+    materialsUnmatched: unmatchedKeys.size, materialsDistinct: new Set(allComps.map((c) => c.key)).size,
+    withBom: rows.filter((r) => r.bom).length, linesWithWo: rows.filter((r) => r.workOrders.length).length,
+    unitsPlanned: sum((r) => Math.min(r.planned, r.quantity)), built: sum((r) => Math.min(r.built, r.quantity)),
+    qcPassed: sum((r) => Math.min(r.qcPassed, r.quantity)), dispatched: sum((r) => Math.min(r.dispatched, r.quantity)),
+  };
+  const { floorReadiness } = await import('./orderWorkflow.js');
+  const handover = floorReadiness(order);
+  let next;
+  if (!isConfirmed(order)) next = { key: 'CONFIRM', label: 'Sales confirms the order', who: 'Sales' };
+  else if (summary.materialsUnmatched) next = { key: 'MATCH', label: `Match ${summary.materialsUnmatched} material(s) to the Store Master`, who: 'Production / Design' };
+  else if (panelRows.some((r) => !r.bom)) next = { key: 'BOM', label: `Make the BOM of ${panelRows.filter((r) => !r.bom).length} panel line(s)`, who: 'Production / Design' };
+  else if (!handover.ready) next = { key: 'HANDOVER', label: handover.reason, who: 'Design' };
+  else if (rows.some((r) => r.planned < r.quantity)) next = { key: 'WO', label: `Open work orders for ${rows.filter((r) => r.planned < r.quantity).length} line(s)`, who: 'Production planning' };
+  else if (summary.dispatched >= summary.units && summary.units) next = { key: 'DONE', label: 'Every panel dispatched', who: '' };
+  else next = { key: 'PRODUCTION', label: `${summary.built} of ${summary.units} built · ${summary.qcPassed} QC passed · ${summary.dispatched} dispatched`, who: 'Store / floor / quality' };
+  return {
+    order: {
+      _id: order._id, number: order.number, customer: order.customer, status: order.status, confirmed: isConfirmed(order),
+      customerPoNumber: order.customerPoNumber, deliveryDate: order.deliveryDate || order.promisedDate || null, handedOver: handover.ready, handoverReason: handover.ready ? null : handover.reason,
+    },
+    summary, next, rows,
+    types: [...new Set(rows.map((r) => r.type))],
+  };
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * 6. A product's BOMs by customer — which customer, which BOM, which work orders
+ * ------------------------------------------------------------------------------------------- */
+
+export async function productBomTracker(itemId) {
+  if (!isId(itemId)) throw notFound('Product not found');
+  const product = await M('Item').findById(itemId).select('sku name category subCategory specSheet isProduct').lean();
+  if (!product) throw notFound('Product not found');
+  const [boms, wos, orders] = await Promise.all([
+    M('Bom').find({ item: product._id }).select('number code version status customer customerName salesOrder salesOrderNumber packageRef importSource components.item createdAt').sort({ createdAt: -1 }).limit(2000).lean(),
+    M('WorkOrder').find({ item: product._id }).select('number quantity producedQty productionStage status salesOrder salesOrderNumber salesOrderLine customer bom dispatchedQty createdAt').sort({ createdAt: -1 }).limit(3000).lean(),
+    M('SalesOrder').find({ 'lines.item': product._id }).select('number customer status date confirmedAt lines._id lines.item lines.description lines.quantity lines.bom').sort({ date: -1 }).limit(1000).lean(),
+  ]);
+  const custIds = [...new Set([...orders.map((o) => S(o.customer)), ...boms.map((b) => S(b.customer)), ...wos.map((w) => S(w.customer))].filter(isId))];
+  const customers = custIds.length ? await M('Customer').find({ _id: { $in: custIds.map(oid) } }).select('name code').lean() : [];
+  const custById = new Map(customers.map((c) => [S(c._id), c]));
+  const bomById = new Map(boms.map((b) => [S(b._id), b]));
+  const bomBrief = (b) => (b ? { _id: b._id, label: `${b.number || b.code} v${b.version}`, status: b.status, components: (b.components || []).length, source: b.importSource || null, orderSpecific: Boolean(b.salesOrder) } : null);
+  const woBrief = (w) => ({ _id: w._id, number: w.number, quantity: w.quantity, produced: Number(w.producedQty) || 0, dispatched: Number(w.dispatchedQty) || 0, stage: STAGE_WORDS[w.productionStage] || w.productionStage, bom: w.bom ? S(w.bom) : null });
+  const byCustomer = new Map();
+  const ensure = (cid) => {
+    const k = cid || 'NONE';
+    if (!byCustomer.has(k)) byCustomer.set(k, { customer: cid ? (custById.get(cid) || { _id: cid, name: '—' }) : null, orders: new Map(), boms: 0, workOrders: 0, units: 0 });
+    return byCustomer.get(k);
+  };
+  const seenWo = new Set();
+  for (const o of orders) {
+    const c = ensure(S(o.customer));
+    for (const [i, l] of (o.lines || []).entries()) {
+      if (S(l.item) !== S(product._id)) continue;
+      const lw = wos.filter((w) => S(w.salesOrder) === S(o._id) && S(w.salesOrderLine) === S(l._id));
+      lw.forEach((w) => seenWo.add(S(w._id)));
+      const b = l.bom ? bomById.get(S(l.bom)) : null;
+      const ord = c.orders.get(S(o._id)) || { _id: o._id, number: o.number, status: o.status, date: o.date, lines: [] };
+      ord.lines.push({ lineId: l._id, lineNo: i + 1, description: l.description, quantity: l.quantity, bom: bomBrief(b) || (lw[0]?.bom ? bomBrief(bomById.get(S(lw[0].bom))) : null), workOrders: lw.map(woBrief) });
+      c.orders.set(S(o._id), ord);
+      c.units += Number(l.quantity) || 0;
+      c.workOrders += lw.length;
+    }
+  }
+  /* Work orders not tied to an order line seen above (stock orders, older data). */
+  const loose = wos.filter((w) => !seenWo.has(S(w._id)));
+  for (const w of loose) {
+    const c = ensure(isId(w.customer) ? S(w.customer) : null);
+    const key = w.salesOrder ? S(w.salesOrder) : 'STOCK';
+    const ord = c.orders.get(key) || { _id: w.salesOrder || null, number: w.salesOrderNumber || 'Without a sales order', lines: [] };
+    ord.lines.push({ lineId: null, lineNo: null, description: '', quantity: w.quantity, bom: bomBrief(w.bom ? bomById.get(S(w.bom)) : null), workOrders: [woBrief(w)] });
+    c.orders.set(key, ord); c.workOrders += 1;
+  }
+  for (const b of boms) if (b.customer) ensure(S(b.customer)).boms += 1;
+  const list = [...byCustomer.values()].map((c) => ({ ...c, orders: [...c.orders.values()] }))
+    .sort((a, b) => (a.customer ? 0 : 1) - (b.customer ? 0 : 1) || String(a.customer?.name || '').localeCompare(String(b.customer?.name || '')));
+  const { groupOf } = await import('./productCatalog.js');
+  return {
+    product: { _id: product._id, sku: product.sku, name: product.name, group: groupOf(product).label },
+    summary: { customers: list.filter((c) => c.customer).length, boms: boms.length, approved: boms.filter((b) => b.status === 'APPROVED').length, workOrders: wos.length, open: wos.filter((w) => !['CLOSED', 'CANCELLED'].includes(w.productionStage)).length },
+    customers: list,
+    library: boms.filter((b) => !b.customer && !b.salesOrder).map(bomBrief),
+  };
+}
+
+
+/* ------------------------------------------------------------------------------------------- *
+ * 7. Orders with panels — the list production works from
+ * ------------------------------------------------------------------------------------------- */
+
+const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export async function panelOrderList({ q, limit = 100 } = {}) {
+  const lim = Math.min(300, Math.max(1, Number(limit) || 100));
+  const match = { status: { $ne: 'CANCELLED' }, $or: [{ 'lines.panel.sheet': { $exists: true } }, { 'lines.quotationLine': { $exists: true } }] };
+  const text = String(q || '').trim();
+  if (text) {
+    const rx = new RegExp(esc(text), 'i');
+    const cust = await M('Customer').find({ name: rx }).select('_id').limit(200).lean();
+    match.$and = [{ $or: [{ number: rx }, { customerPoNumber: rx }, ...(cust.length ? [{ customer: { $in: cust.map((c) => c._id) } }] : [])] }];
+  }
+  const orders = await M('SalesOrder').find(match)
+    .select('number customer status confirmedAt workflowStatus job productionHandoff storeHandoff date deliveryDate promisedDate customerPoNumber lines._id lines.quantity lines.bom lines.panel.title lines.panel.boq lines.quotationLine')
+    .populate('customer', 'name').sort({ date: -1, _id: -1 }).limit(lim * 3).lean();
+  const qLines = orders.flatMap((o) => (o.lines || []).filter((l) => !l.panel?.title && l.quotationLine).map((l) => l.quotationLine));
+  const quoted = new Set();
+  if (qLines.length) {
+    const rows = await M('Quotation').aggregate([
+      { $match: { 'lines._id': { $in: qLines } } }, { $unwind: '$lines' },
+      { $match: { 'lines._id': { $in: qLines }, 'lines.panel.sheet': { $exists: true } } }, { $project: { id: '$lines._id' } },
+    ]);
+    rows.forEach((r) => quoted.add(S(r.id)));
+  }
+  const isPanel = (l) => Boolean(l.panel?.title || l.panel?.boq) || quoted.has(S(l.quotationLine));
+  const withPanels = orders.filter((o) => (o.lines || []).some(isPanel)).slice(0, lim);
+  const ids = withPanels.map((o) => o._id);
+  const wo = ids.length ? await M('WorkOrder').aggregate([
+    { $match: { salesOrder: { $in: ids }, status: { $ne: 'CANCELLED' } } },
+    { $group: { _id: '$salesOrder', lines: { $addToSet: '$salesOrderLine' }, planned: { $sum: '$quantity' }, built: { $sum: { $ifNull: ['$producedQty', 0] } }, dispatched: { $sum: { $ifNull: ['$dispatchedQty', 0] } }, count: { $sum: 1 } } },
+  ]) : [];
+  const woBy = new Map(wo.map((w) => [S(w._id), w]));
+  return withPanels.map((o) => {
+    const pl = (o.lines || []).filter(isPanel);
+    const w = woBy.get(S(o._id));
+    const units = (o.lines || []).reduce((t, l) => t + (Number(l.quantity) || 0), 0);
+    return {
+      _id: o._id, number: o.number, customer: o.customer, customerPoNumber: o.customerPoNumber, date: o.date, deliveryDate: o.deliveryDate || o.promisedDate || null,
+      confirmed: isConfirmed(o), source: pl.some((l) => l.panel?.boq) ? 'BOQ' : 'QUOTATION',
+      lines: (o.lines || []).length, panelLines: pl.length, units, withBom: pl.filter((l) => l.bom).length,
+      workOrders: w?.count || 0, linesWithWo: w?.lines?.length || 0, planned: w?.planned || 0, built: w?.built || 0, dispatched: w?.dispatched || 0,
+    };
+  });
+}
+
+export default { panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };

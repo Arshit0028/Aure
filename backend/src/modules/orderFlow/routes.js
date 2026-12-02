@@ -204,9 +204,11 @@ export const productionFloor = Router();
      * which is where an item with no category lands too — so a work order can never fall out of
      * every floor and vanish from the screen.
      */
-    const products = await mongoose.model('Item').find({ isProduct: true }).select('_id category specSheet').lean();
-    const idsByFloor = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, []]));
-    for (const p of products) idsByFloor[shopfloorOf(p).key].push(p._id);
+    /* Every item a work order is raised for — not only Product Master items (round 113): a work
+       order for an FG or sub-assembly item off the Product Master used to be counted under
+       "Other" while its row said "Transformer", so a Transformer-only user never saw it. */
+    const { workOrderItemFloors } = await import('../../services/shopfloors.js');
+    const idsByFloor = await workOrderItemFloors();
     const namedIds = SHOPFLOOR_KEYS.filter((k) => k !== 'OTHER').flatMap((k) => idsByFloor[k]);
     const condFor = (k) => (k === 'OTHER' ? { item: { $nin: namedIds } } : { item: { $in: idsByFloor[k] } });
     const floorsIMaySee = mine || SHOPFLOOR_KEYS;
@@ -252,7 +254,7 @@ export const productionFloor = Router();
     const from = Math.max(Number(req.query.skip) || 0, 0);
     const wos = await WorkOrder.find(and(gate, onFloors(floor ? [floor] : floorsIMaySee)))
       .select('number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
-      .populate('item', 'sku name category specSheet').populate('customer', 'name')
+      .populate('item', 'sku name category subCategory specSheet').populate('customer', 'name')
       .sort({ priority: -1, requiredBy: 1, createdAt: -1 }).skip(from).limit(take).lean();
 
     const soIds = [...new Set(wos.map((w) => String(w.salesOrder || '')).filter(Boolean))];
@@ -278,7 +280,7 @@ async function floorGuard(req, res, next) {
     const { floorsFor, shopfloorOf } = await import('../../services/shopfloors.js');
     const mine = floorsFor(req.user);
     if (!mine || !mongoose.isValidObjectId(req.params.id)) return next();
-    const wo = await mongoose.model('WorkOrder').findById(req.params.id).select('item').populate('item', 'category specSheet').lean();
+    const wo = await mongoose.model('WorkOrder').findById(req.params.id).select('item').populate('item', 'category subCategory specSheet').lean();
     if (!wo || mine.includes(shopfloorOf(wo.item).key)) return next();
     return res.status(403).json({ data: null, meta: null, error: { code: 'FORBIDDEN', message: 'This work order is on another shop floor. Ask an administrator to add that floor to your access on Setup › Access.' } });
   } catch (err) { return next(err); }
@@ -409,6 +411,11 @@ export function installOrderFlow(app) {
   app.use('/api/production/handovers', productionFlow);
   app.use('/api/production/floor', productionFloor);
   app.get('/api/production/work-orders/:id', authenticate, floorGuard);
+  /* "Steps completed" (round 113): every step of the work order, done / now / waiting, who and where.
+     Read-only; the same floor rule as opening the work order. */
+  app.get('/api/production/work-orders/:id/steps', authenticate, floorGuard,
+    guard('production.read', 'design.read', 'inventory.read', 'quality.read', { label: 'Work order steps' }),
+    run(async (req, res) => send(res, await (await import('../../services/woSteps.js')).workOrderSteps(req.params.id))));
   app.use('/api/quality', qualityFlow);
   app.use('/api/dispatch', dispatchFlow);
   app.use('/api/accounts/receivables', receivablesFlow);

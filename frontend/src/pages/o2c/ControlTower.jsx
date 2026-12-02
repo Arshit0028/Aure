@@ -8,6 +8,7 @@ import { JourneyStepper, Facts } from "./journey.jsx";
 import { DOC_SHORT } from "./OrderDocuments.jsx";
 import { openDocument } from "../../api/businessDocumentsApi.js";
 import { OrderNextStep } from "./OrderAutomation.jsx";
+import PanelOrderCard from "../../components/PanelOrderCard.jsx";
 import "../../styles/dispatch.css";
 
 /**
@@ -66,6 +67,7 @@ export default function ControlTower() {
       </div>
 
       {current.journey !== "CLOSED" && <OrderNextStep orderId={order._id} />}
+      <PanelOrderCard orderId={order._id} />
 
       <JourneyStepper journey={t.journey} current={current.journey} />
 
@@ -83,7 +85,8 @@ export default function ControlTower() {
           ]} />
           {order.lines?.length > 0 && <>
             <div className="twr-sub">Lines</div>
-            <ul className="twr-history">{order.lines.map((l, i) => <li key={i}>{l.item} <span className="twr-muted">× {fmtNum(l.quantity, 0)}</span></li>)}</ul>
+            <ul className="twr-history">{order.lines.slice(0, 12).map((l, i) => <li key={i}>{l.item} <span className="twr-muted">× {fmtNum(l.quantity, 0)}</span></li>)}
+              {order.lines.length > 12 && <li className="twr-muted">… and {order.lines.length - 12} more line(s) — every line on the panels board or the order folder</li>}</ul>
           </>}
         </Panel>
 

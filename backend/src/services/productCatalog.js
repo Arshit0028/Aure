@@ -284,13 +284,39 @@ export const GROUPS = [
 ];
 const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-/** A product's group: from its "Group" spec, else its category; anything else is "Other". */
+/*
+ * How people actually write a group (round 113). The Group field is free text, and it used to be
+ * matched only against the exact list names — so "HT Panel" (the shop floor's own name),
+ * "LT Panel", "Distribution Transformer" or "Busduct" all fell to "Other": the product dropped off
+ * its shop floor, and so did every work order for it. Checked in this order, most specific first,
+ * so "Compact Sub-Station with transformer" is a CSS and not a transformer.
+ */
+const GROUP_WORDS = [
+  { letter: 'B', exact: ['css'], has: ['compactsubstation', 'compactsubstn', 'packagesubstation', 'unitsubstation'] },
+  { letter: 'C', exact: [], has: ['htpanel', 'mvpanel', 'htswitchgear', 'mvswitchgear', 'htswitchboard', 'mvswitchboard', 'vcbpanel'] },
+  { letter: 'D', exact: ['pcc', 'mcc', 'apfc', 'pccpanel', 'mccpanel', 'apfcpanel'], has: ['ltpanel', 'lvpanel', 'ltswitchgear', 'lvswitchgear', 'ltswitchboard', 'lvswitchboard'] },
+  { letter: 'E', exact: [], has: ['busduct', 'bustrunking', 'busway'] },
+  { letter: 'F', exact: [], has: ['medical'] },
+  { letter: 'G', exact: [], has: ['powdercoat'] },
+  { letter: 'A', exact: ['dt'], has: ['transformer'] },
+];
+
+/** Pure: a group from words ("HT Panel", "Transformers", "C – MV (HT) Panel" …), or null. Tested. */
+export function groupFromText(text) {
+  const n = norm(text);
+  if (!n) return null;
+  const named = GROUPS.find((g) => norm(g.name) === n || norm(`${g.name}s`) === n);
+  if (named) return named;
+  const w = GROUP_WORDS.find((x) => x.exact.includes(n) || x.has.some((h) => n.includes(h)));
+  return w ? GROUPS.find((g) => g.letter === w.letter) : null;
+}
+
+/** A product's group: from its "Group" spec, else its category (or sub-category); anything else is "Other". */
 export function groupOf(p) {
   const tag = specOf(p, 'Group');
   const letter = /^([A-Z])\b/.exec(String(tag || ''))?.[1];
   const byLetter = GROUPS.find((g) => g.letter === letter);
-  const byName = GROUPS.find((g) => norm(g.name) === norm(p.category) || norm(`${g.name}s`) === norm(p.category));
-  const g = byLetter || byName;
+  const g = byLetter || groupFromText(tag) || groupFromText(p?.category) || groupFromText(p?.subCategory);
   return g ? { letter: g.letter, name: g.name, label: `${g.letter} – ${g.name}` } : { letter: 'Z', name: 'Other', label: 'Other' };
 }
 
