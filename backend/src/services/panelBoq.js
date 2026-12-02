@@ -129,6 +129,10 @@ export function readPanelSheet(ws, sheetName) {
       const sets = (qty != null && qty > 0 ? qty : null) ?? setsIn(make, cat, desc);
       const note = [make, cat].filter((x) => x && !/\bqty\b/i.test(x)).join(' · ');
       current = { code: sno.replace(/\.$/, '').toUpperCase().slice(0, 12), title: desc.replace(/\s*[:\-–]\s*$/, ''), sets, note, row: i + 1 };
+      /* A heading that contradicts itself: "B1-B14 MCCB-32A TP = 10 NOS" with 14 sets (round 114).
+         The components are taken as written either way; the BOQ is named for Design to check. */
+      const said = /=\s*(\d+)\s*nos\b/i.exec(desc);
+      if (said && sets && Number(said[1]) !== sets) current.mismatch = { heading: Number(said[1]), sets };
       sections.push(current);
       continue;
     }
@@ -254,6 +258,10 @@ export function readPanelBoq(buffer, fileName = 'workbook.xlsx') {
     else if (p.titleQty != null) { p.quantity = p.titleQty; p.quantitySource = 'TITLE'; }
     else if (rangeQty) { p.quantity = rangeQty; p.quantitySource = 'RANGE'; }
     else { p.quantity = 1; p.quantitySource = 'DEFAULT'; }
+    for (const s of p.sections.filter((x) => x.mismatch)) {
+      const first = p.lines.find((l) => l.section === s.code);
+      warnings.push({ sheet: p.sheet, kind: 'FEEDER', message: `${p.name}, feeder ${s.code} (row ${s.row}): the heading says ${s.mismatch.heading} NOS but the feeder is ${s.mismatch.sets} set(s)${first ? ` and its components are for ${s.mismatch.sets} (e.g. ${first.qty} × ${first.description.length > 44 ? `${first.description.slice(0, 44).trim()}…` : first.description})` : ''}. The components are taken as written — check the heading with Design.` });
+    }
     if (p.scheduleQty != null && p.titleQty != null && p.scheduleQty !== p.titleQty) {
       warnings.push({ sheet: p.sheet, message: `${p.name}: the schedule says ${p.scheduleQty}, the sheet title says ${p.titleQty} — ${p.scheduleQty} taken.` });
     }
