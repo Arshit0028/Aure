@@ -10647,3 +10647,227 @@ ran side by side.
 | Full regression, on the dependency versions now on main | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases.<br>• **Rounds 114–116**: r114 53/53 and rec114 24/24 in both passes, b114 23/23, r115 57/57, imp115 19/19, b115 26/26, r116 29/29, b116 15/15.<br>• **The same order-dependent exceptions as earlier rounds**: in pass A, r71, r72c and browser71 stop, and round 110 reads 4/5; in pass B, exchange67 stops and books71 reads 39/40. r72c gives the same output as in rounds 116 and 117.<br>• **comparisons stopped in pass A.** The test script loaded exceljs by a file path only version 4 has. Fixed to load it by name, then on a fresh database: 60/60, including the step that re-saves a workbook with exceljs 3.4.0.<br>• **r71 read 56/57 in pass B.** Its "due in 3 days" check takes today's date in UTC; the server counts days by Indian time. The pass ran at 01:44 Indian time, when the two dates differ, so it read 2. In round 117 the same check passed earlier in the day, and the receivables code is unchanged |
 
 Nothing to delete this time.
+
+## §119 — Biometric attendance on the HR dashboard; sign in with Google; send through your own Gmail
+
+You sent the OnTime biometric bridge (NEMR_ERP_Biometric_Complete.zip) and asked for three things:
+1. Show every biometric record on the HR dashboard (attendance, half-days, leave), clearly
+   organised, and **not** in ERP Employees.
+2. Let everyone sign in with their work Google account, such as tarun@nemrgroup.com.
+3. Let people send ERP mail, with POs and other documents attached, from their own Gmail, using
+   the e-mail buttons that already exist.
+
+### About the keys in your message
+
+- **The API key** reached me only as "[redacted API KEY]". Nothing needs it: Google sign-in uses an
+  OAuth client (below), not an API key.
+- **The 64-character value at the end of your message** looks like the bridge's sync token. I did
+  not store it anywhere: not in the code, not in git, not in this report. The bridge's own
+  instructions say a token that has been in a chat must be retired. Make a new one with
+  `New-Token.ps1` on the HR PC and put the **new** one on Render (below).
+- Put the Google client secret on Render, not in a chat.
+
+### What I found in the bridge
+
+The ZIP's files were read as documents only. None of its scripts were run here.
+
+1. **How it works.** The bridge runs on the HR PC: Secureye devices → OnTime (SQL Server 2008) →
+   `sync.ps1` → HTTPS → the ERP. It sends four things:
+   - the OnTime employee list;
+   - every raw punch, in batches of 500;
+   - OnTime's own processed day, `FinalDay_Attendance`, as a daily snapshot sent in parts and then
+     confirmed;
+   - a heartbeat.
+
+   It signs every call with one token (`BIOMETRIC_SYNC_TOKEN`) and names itself with
+   `BIOMETRIC_SOURCE_ID`.
+2. **The ERP had no address for it.** Nothing answered `/api/biometric`. The handover expects it
+   on the Render server, over HTTPS, not on Vercel. `Configure-Agent.ps1` refuses any other
+   address.
+3. **OnTime's status codes are not documented.** The day status and the first- and second-half
+   statuses arrive as bare codes. What "Half day" or "Leave" is depends on how your OnTime is set
+   up, so HR has to say once what each code means.
+4. **One of the three devices is the canteen.** Its punches must not count as attendance.
+
+### What changed: biometric
+
+**The server receives the bridge.**
+- **The address.** `/api/biometric` takes employees, punches, the daily snapshot (in parts, then
+  "complete") and the heartbeat, exactly as `sync.ps1` sends them.
+- **The token.** Only the token is accepted. It must be 64 characters, and it is compared in a way
+  that does not leak how much of it matched.
+  - Without a token on Render, the address answers "not configured" and stores nothing.
+  - A wrong token is refused. After 30 wrong tries from one address, that address waits 15
+    minutes.
+  - No ERP login reaches this address, and the token reaches nothing else.
+- **Sending again is safe.** A punch or employee that arrives twice is stored once. This matters
+  because the bridge re-sends its last 500 punches on every run.
+- **A daily snapshot appears only once complete.** It is published when every part has arrived;
+  until then HR keeps seeing the previous one.
+- **Kept apart from ERP Employees.** The bridge's data is stored in its own collections
+  (`ontime_…`). It never creates or changes an ERP employee, and it never touches HR attendance.
+
+**HR › Biometric, a new page in HR**, for anyone with HR read access:
+
+| Tab | What it shows |
+|---|---|
+| **Day** | Everyone for one day: first in, last out, hours on site, number of punches, canteen punches, OnTime's status for the day and for each half, late, overtime, and what the day counts as. Counts at the top: punched in, present, half day, leave, absent, missing out-punch, canteen. |
+| **Month** | One line per person: present, half days, leave, absent, off, codes not yet mapped, late days, overtime, days and hours on site, and days with only one punch. |
+| **Leave & half days** | Every leave and half-day of the month, one line each: what the day counts as, OnTime's status for each half, and the in and out times. |
+| **Punches** | The raw punch log for a day, filtered by device: device, attendance or canteen, direction, how the person was verified. |
+| **OnTime people** | The employee list as OnTime has it: code, name, company, department, joined, left, last punch. It can show people still working, people who have left, or everyone. |
+| **Setup** | What each OnTime code means; which device is the canteen; names for OnTime's companies and departments; which plant each company belongs to. |
+
+How the page behaves:
+- **Filters.** Day, Month, Leave & half days and OnTime people filter by company, department and
+  code or name. Punches filter by day and device.
+- **Excel.** The month downloads as one workbook: a summary per person, every leave and half-day,
+  and the chosen day's register.
+- **The HR dashboard** has a new card, "Biometric today": how many have punched in, missing
+  out-punches, half days, leave, and when the HR PC last synced. It opens the page.
+- **Codes HR has not confirmed.** Obvious ones (P, A, HD, L, CL, WO, HO…) are suggested and shown with a
+  question mark until HR confirms them. Only someone with HR approval rights can confirm a code.
+- **Unknown codes** show as "Code not mapped" and are never counted as anything.
+- **The canteen device**, once HR marks it in Setup, is listed under Punches but never counts as
+  attendance. Until then every device counts, so mark it first.
+- **Plants.** HR with access to every plant sees everyone. HR limited to some plants sees only the
+  OnTime companies tied to those plants in Setup. A company tied to no plant is visible only to HR
+  with every plant.
+- **Before the first sync**, the page says what is missing: the token on Render, or the agent on
+  the HR PC.
+
+### What changed: sign in with Google
+
+- **The sign-in page** now has **Sign in with Google**, with "Use your work account
+  (@nemrgroup.com)". The e-mail and password form stays below it, unchanged.
+- **The flow.** The person picks their work account at Google, comes back, and is signed in.
+- **Who may sign in.** Only an **existing, active ERP login whose e-mail is exactly that work
+  address**. Nobody gets a new login by signing in with Google.
+- **What is refused,** each with its own message on the sign-in page:
+  - a personal Gmail;
+  - another company's Google account;
+  - an address Google has not verified;
+  - a work address with no ERP login;
+  - an inactive login;
+  - cancelling at Google.
+- **How it is protected:**
+  - The server checks Google's signed answer itself: signature, issuer, this app, expiry,
+    verified address, and the company domain.
+  - Each sign-in link works once, for 10 minutes, and only in the browser that started it.
+  - The one-time pass that finishes the sign-in lasts 2 minutes and never appears in a server log.
+- **A temporary password.** Signing in with Google clears the "change your temporary password"
+  prompt. The person proved who they are through Google.
+- **The record.** Every Google sign-in is written to the sign-in history and the audit log as
+  "Signed in with Google".
+- **In the phone app** the Google button is hidden. Google blocks its sign-in inside apps like ours,
+  so the app keeps e-mail and password. In the phone's browser the button works.
+
+### What changed: sending through Gmail
+
+- **Permission once.** At the first Google sign-in, Google also asks to allow **"Send email on your
+  behalf"**. The ERP can only send; it cannot read anyone's mail.
+- **Which mail goes through Gmail.** Once allowed, every document that person e-mails from the
+  ERP's existing buttons leaves from their own Gmail, with its attachments and Cc/Bcc:
+  - purchase orders, with the PO PDF;
+  - quotations, with their attachments;
+  - proforma invoices;
+  - invoices Accounts e-mails to customers.
+
+  The ERP's own notices (approvals, reminders, e-mail verification codes) still go from the
+  company mailbox.
+
+  Each mail is kept in their Gmail **Sent** folder.
+- **The mail window** says "Sends from your Gmail (tarun@nemrgroup.com) … kept in your Gmail Sent
+  folder".
+- **Without Gmail.** For someone who has not allowed it, mail goes from the company mailbox exactly
+  as before, and the window offers "connect Gmail".
+- **My profile › Gmail** shows whether it is connected and when it last sent. It has **Connect
+  Gmail** and **Disconnect**; Disconnect also withdraws the permission at Google.
+- **If Google withdraws the permission** (the person removed it in their Google account, or the
+  Workspace admin did):
+  - that mail is **not** quietly sent from the company mailbox instead;
+  - the person is told to connect Gmail again, and their profile shows why;
+  - until they reconnect, their mail goes from the company mailbox, as for anyone who has not
+    connected Gmail, and the mail window offers "connect Gmail".
+- **Gmail's limit** is 35 MB per mail with attachments. A larger mail is refused with that reason.
+- **Admins.** Setup › Mail centre now shows who sends through Gmail.
+- **How the permission is kept.** It is stored sealed (AES-256-GCM). If the server's secret changes,
+  people simply connect Gmail again.
+- **If an admin changes someone's work e-mail,** Gmail sending stops for that person until they
+  connect again with the new address.
+
+**A fault I fixed on the way.** E-mailing a PO or a quotation wrote an audit entry the audit log
+did not accept, so the e-mail was never recorded. It now is.
+
+### Found, not changed
+
+- **New-employee form.** HR › Joining suggests `name@nemr.in` as the work e-mail. Your Google
+  accounts are `@nemrgroup.com`. If both domains are yours, set
+  `GOOGLE_WORKSPACE_DOMAINS=nemrgroup.com,nemr.in`. If not, tell me and I will change the hint.
+- **Linking OnTime people to ERP employees.** OnTime's people are not linked to ERP employees, as
+  you asked. If you later want payroll to read biometric attendance, the link (OnTime code ↔
+  employee) is a separate step.
+
+### On your live system
+
+1. **Deploy as usual:** copy the files over, commit and push, then Manual Deploy on Render. Vercel
+   deploys the web app by itself.
+2. **The biometric bridge.**
+   - On the HR PC, make a **new** token with `New-Token.ps1`, as its START_HERE.md says.
+   - On Render, set `BIOMETRIC_SYNC_TOKEN` to that new token and `BIOMETRIC_SOURCE_ID` to
+     `nemr-ontime-01` (the agent must hold the same two values).
+   - In `Configure-Agent.ps1`, the server address is
+     **`https://erp-qhwk.onrender.com/api/biometric`**.
+   - Then follow START_HERE in order: Probe, CheckApi, the first run (it sends the whole punch
+     history), then Loop and the DailySnapshot task.
+3. **Google Cloud,** in a project under your nemrgroup.com Google organisation:
+   - Enable the **Gmail API**.
+   - OAuth consent screen: user type **Internal**, so only nemrgroup.com accounts can use it and
+     Google needs no review. Scopes: `openid`, `email`, `profile`, `gmail.send`.
+   - Credentials → Create OAuth client ID → **Web application**. Authorised redirect URI:
+     **`https://erp-qhwk.onrender.com/api/auth/google/callback`**.
+   - On Render, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and
+     `GOOGLE_WORKSPACE_DOMAINS=nemrgroup.com`.
+   - If Google says the app is blocked, your Workspace admin marks it Trusted under Security › Access and
+     data control › API controls.
+   - Optional settings:
+     - `GOOGLE_GMAIL_SEND=off` gives Google sign-in without Gmail sending;
+     - `GOOGLE_TOKEN_KEY` gives the sealed permissions their own key.
+4. **Each person's login e-mail.** In Setup › Users, set each person's **Work email** to their
+   Google address (for example tarun@nemrgroup.com). Their password keeps working with that
+   address.
+5. **In HR › Biometric › Setup:**
+   - confirm what each OnTime code means;
+   - mark the canteen device;
+   - name the companies and departments;
+   - tie each company to its plant.
+6. **To check after deploying:**
+   - The sign-in page shows "Sign in with Google".
+   - HR › Biometric fills after the HR PC's first run.
+   - The HR dashboard's card shows today's punches.
+
+`render.yaml` and `backend/.env.example` now list the new settings, with no values.
+
+### Tested
+
+All on a scratch database with made-up people and punches, never your data. In place of Google
+ran a stand-in that behaves like Google where the ERP depends on it:
+- the sign-in page;
+- the token exchange with PKCE;
+- signed ID tokens;
+- refresh;
+- revoke;
+- Gmail's upload send.
+
+Nothing real was contacted.
+
+| Check | Result |
+|---|---|
+| The bridge, played as `sync.ps1` | The first sync for 120 people over 45 days: 10,199 punches in 21 batches, then a daily snapshot of 5,355 rows in 11 parts, completed and published, and the heartbeat. All in under 2 seconds, with the same rows, SQL date formats and batch sizes as `sync.ps1`. |
+| The bridge and HR screens through the API | 35 of 35:<br>• a batch sent again adds nothing, and an edit in OnTime updates the row;<br>• a wrong token gives 401 and no token is refused;<br>• bad rows are refused, naming the row and field;<br>• an incomplete snapshot is not published, and a published one can be sent again safely;<br>• the day, month, leave and half-day, punch and people reads;<br>• codes, devices, names and plants saved in Setup;<br>• only HR with approval rights can decide codes;<br>• HR limited to one plant sees only that plant's companies;<br>• the Excel workbook;<br>• no ERP employee record created from OnTime. |
+| Sign in with Google and Gmail sending through the API | 53 of 53:<br>• sign-in;<br>• the eight reasons for refusal (cancelled, personal Gmail, another company, unverified, no ERP login, inactive, expired, failed);<br>• a used or forged sign-in link;<br>• a sign-in link started in someone else's browser;<br>• a PO PDF sent through Gmail with Cc and the archive Bcc;<br>• a sales document with two attachments;<br>• connect without permission to send, connecting someone else's account, connecting again;<br>• access withdrawn at Google: the person is asked to reconnect, and nothing goes from the company mailbox;<br>• Disconnect withdraws at Google;<br>• the admin view;<br>• no write without a permission check;<br>• no token in the server log. |
+| In the browser | **Google, 11 of 11:**<br>• the button on the sign-in page;<br>• a full sign-in through the stand-in Google;<br>• My profile › Gmail;<br>• a PO e-mailed from the PO page, leaving from tarun@'s Gmail with its PDF;<br>• the cancelled, no-login and personal-Gmail messages;<br>• the page on a phone;<br>• no page errors.<br>**HR › Biometric, 12 of 12:**<br>• the dashboard card ("104 punched in of 119, 7 missing out-punch, 6 half day, 7 on leave, synced just now") opens the page;<br>• Day, Month, Leave & half days (42), Punches, OnTime people and Setup all filled;<br>• the Excel download;<br>• HR for one plant sees 89 of 119;<br>• no sideways scroll on a phone;<br>• no page errors. |
+| Unit tests | 15 new tests (bridge rows, IST days, the token, codes and how a day counts; Google token checks, sealed tokens, the raw mail). All backend unit tests: 538 passed, 0 failed. |
+| Full regression | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases.<br>• **Everything passes, with the same order-dependent exceptions as round 118**: in pass A, r71, r72c and browser71 stop, and round 110 reads 4/5; in pass B, exchange67 stops, books71 reads 39/40 and r72c 61/62. In their other pass they read 57/57, 18 ok, 49/49, 33/33, 40/40.<br>• **Rounds 100–116** pass in both passes.<br>• **The envelope and server-error probe** stopped in pass A. The probe calls every address and follows redirects, so it followed the new Google return address (a redirect back to the sign-in page, by design) to a web app that was not running. The probe now skips that browser-only address. Run again: no double-wrapped answers and no server errors, including the new HR biometric reads.<br>• **main's "TIMEOUT" commit** is the round-118 delivery. Merged: one conflict in `backend/src/app.js`, where this round's two new lines sat next to it. The merged code is identical to what was tested. |
+
+Nothing to delete this time.
