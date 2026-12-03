@@ -173,7 +173,7 @@ export async function sendDocumentEmail({
   if (!requested.length) throw new Error('No recipient address — add an email to the customer contact first.');
   /* Mail centre: sender (the user's own verified address, or the company mailbox
      on their behalf), verified senders only, archive BCC, validated recipients. */
-  const { envelope } = await import('./mail/mailCentre.js');
+  const { envelope, transportFor } = await import('./mail/mailCentre.js');
   const env = await envelope({ actor, to: requested, cc, bcc });
   const recipients = env.to;
   cc = env.cc;
@@ -226,7 +226,8 @@ export async function sendDocumentEmail({
   );
 
   try {
-    const transport = await getTransport();
+    /* The sender's own Gmail when they connected it (round 119), else the server's mail transport. */
+    const transport = env.mode === 'GMAIL' ? await transportFor(env) : await getTransport();
     const result = await transport.sendMail({
       from: env.from,
       to: recipients.join(', '),
@@ -268,6 +269,8 @@ export async function sendDocumentEmail({
       title: `Email failed for ${entity.number}`, body: err.message,
       entityType, entityId: entity._id, entityNumber: entity.number, badge: 'FAILED', actor
     });
+    /* Gmail problems the person can fix (reconnect, too large) keep their status so the message reaches them. */
+    if (err.expose && Number(err.status) < 500) throw Object.assign(new Error(`Email could not be sent: ${err.message}`), { status: err.status, statusCode: err.status, expose: true, code: err.code });
     throw new Error(`Email could not be sent: ${err.message}`);
   }
 }

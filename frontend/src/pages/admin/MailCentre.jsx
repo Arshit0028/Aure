@@ -87,7 +87,7 @@ function Users() {
           <tbody>{rows.map((u) => (
             <tr key={u._id}>
               <td>{u.name}{!u.active && <span className="ml-muted"> (inactive)</span>}</td><td>{u.email}</td>
-              <td>{u.verified ? <span className="mc-badge mc-badge--ok">verified {when(u.verifiedAt)}</span> : !u.deliverable ? <span className="mc-badge mc-badge--bad">not a real address</span> : <span className="mc-badge mc-badge--warn">not verified</span>}</td>
+              <td>{u.gmail && <span className="mc-badge mc-badge--ok" title="Mail this person sends from the ERP leaves from their own Gmail">Gmail</span>} {u.verified ? <span className="mc-badge mc-badge--ok">verified {when(u.verifiedAt)}</span> : !u.deliverable ? <span className="mc-badge mc-badge--bad">not a real address</span> : <span className="mc-badge mc-badge--warn">not verified</span>}</td>
               <td>{!u.verified && u.deliverable && can("admin.update") && (
                 <div className="ml-row">
                   <button className="btn btn--sm" onClick={() => send(u)}>{sent[u._id] ? "Send again" : "Send code"}</button>

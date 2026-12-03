@@ -3,6 +3,8 @@ import mongoose from 'mongoose';
 import { MailSetting, EmailOtp } from '../../models/mail.js';
 import { recordAudit } from '../audit.js';
 import { derivedSecret } from '../../config/env.js';
+import { gmailSenderOf, gmailTransport } from '../google/gmail.js';
+import googleOauth from '../google/oauth.js';
 
 /**
  * Mail centre — one set of rules for every mail the ERP sends.
@@ -120,9 +122,21 @@ export async function verificationOf(userId) {
 
 export async function senderFor(actor) {
   const [v, settings] = await Promise.all([verificationOf(actor?._id), getSettings()]);
+  const g = googleOauth.config();
+  const gmail = await gmailSenderOf(actor?._id, v?.email || actor?.email).catch(() => null);
+  const google = { available: g.enabled && g.gmailSend, connected: Boolean(gmail) };
+  /* Connected Gmail (round 119): the mail leaves from the person's own mailbox. Google has
+     confirmed the address, so it counts as verified. */
+  if (gmail) {
+    const name = v?.name || actor?.name || '';
+    return { mode: 'GMAIL', fromName: name, fromAddress: gmail.email, replyTo: gmail.email, verified: true, email: gmail.email, requireVerifiedSender: settings.requireVerifiedSender, alwaysBcc: settings.alwaysBcc, smtpConfigured: true, google };
+  }
   const sender = resolveSender({ user: v || actor, verified: Boolean(v?.verified), settings, companyAddress: companyAddress(), companyName: settings.companyName });
-  return { ...sender, verified: Boolean(v?.verified), email: v?.email || actor?.email, requireVerifiedSender: settings.requireVerifiedSender, alwaysBcc: settings.alwaysBcc, smtpConfigured: settings.smtp.configured };
+  return { ...sender, verified: Boolean(v?.verified), email: v?.email || actor?.email, requireVerifiedSender: settings.requireVerifiedSender, alwaysBcc: settings.alwaysBcc, smtpConfigured: settings.smtp.configured, google };
 }
+
+/** The transport for this envelope: the sender's own Gmail, or the server's SMTP (console without one). */
+export const transportFor = (env) => (env?.mode === 'GMAIL' && env.userId ? gmailTransport(env.userId) : getTransport());
 
 /** Everything a document mail needs: from, reply-to and the final recipient lists. Refuses unverified senders. */
 export async function envelope({ actor, to, cc, bcc }) {
@@ -138,7 +152,7 @@ export async function envelope({ actor, to, cc, bcc }) {
     throw E(403, `Verify your e-mail address (${s.email}) before sending mail from the ERP — a code will be sent to it.`, 'EMAIL_NOT_VERIFIED');
   }
   const r = mergeRecipients({ to, cc, bcc, alwaysBcc: s.alwaysBcc });
-  return { ...r, from: formatFrom(s), fromName: s.fromName, fromAddress: s.fromAddress, replyTo: s.replyTo, mode: s.mode };
+  return { ...r, from: formatFrom(s), fromName: s.fromName, fromAddress: s.fromAddress, replyTo: s.replyTo, mode: s.mode, ...(s.mode === 'GMAIL' ? { userId: actor._id } : {}) };
 }
 
 /* ------------------------------------------------------------------------ *
@@ -182,7 +196,7 @@ export async function sendAndLog({ actor, env, subject, html, text, attachments 
     attachments: attachments.map((a) => ({ filename: a.filename, size: a.content?.length, source: a.source || 'GENERATED_PDF' })),
   });
   try {
-    const t = await getTransport();
+    const t = await transportFor(env);
     const r = await t.sendMail({
       from: env.from, to: env.to.join(', '), cc: env.cc.length ? env.cc.join(', ') : undefined, bcc: env.bcc.length ? env.bcc.join(', ') : undefined,
       replyTo: env.replyTo, subject, html, text: text || String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
@@ -192,6 +206,7 @@ export async function sendAndLog({ actor, env, subject, html, text, attachments 
     return { ...log.toObject(), status: 'SENT', providerMessageId: r.messageId, transport: t.mode };
   } catch (err) {
     await EmailLog.updateOne({ _id: log._id }, { $set: { status: 'FAILED', error: String(err.message).slice(0, 500) } });
+    if (/^GMAIL_(RECONNECT|NOT_CONNECTED)$|^TOO_LARGE$/.test(err.code || '')) throw err; // says what to do
     throw E(502, `The mail could not be sent: ${err.message}`, 'SEND_FAILED');
   }
 }
@@ -276,9 +291,14 @@ export async function confirmVerificationCode({ userId, code, actor }) {
 }
 
 export async function usersWithVerification() {
-  const users = await M('User').collection.find({}, { projection: { name: 1, email: 1, emailVerifiedAt: 1, emailVerifiedFor: 1, isActive: 1 } }).sort({ name: 1 }).limit(2000).toArray();
+  const [users, gmail] = await Promise.all([
+    M('User').collection.find({}, { projection: { name: 1, email: 1, emailVerifiedAt: 1, emailVerifiedFor: 1, isActive: 1 } }).sort({ name: 1 }).limit(2000).toArray(),
+    M('GoogleAccount').find({}).select('user email sendReady').lean(), // round 119: who sends from their own Gmail
+  ]);
+  const g = new Map(gmail.map((a) => [S(a.user), a]));
   return users.map((u) => ({ _id: u._id, name: u.name, email: u.email, active: u.isActive !== false, deliverable: isEmail(u.email),
-    verified: Boolean(u.emailVerifiedAt && String(u.emailVerifiedFor || '').toLowerCase() === String(u.email || '').toLowerCase()), verifiedAt: u.emailVerifiedAt || null }));
+    verified: Boolean(u.emailVerifiedAt && String(u.emailVerifiedFor || '').toLowerCase() === String(u.email || '').toLowerCase()), verifiedAt: u.emailVerifiedAt || null,
+    gmail: Boolean(g.get(S(u._id))?.sendReady && g.get(S(u._id)).email === String(u.email || '').toLowerCase()) }));
 }
 
 /* ------------------------------------------------------------------------ *
@@ -329,5 +349,5 @@ export async function sendPurchaseOrder({ id, to, cc, bcc, subject, body, actor 
 
 export default {
   isEmail, parseAddresses, mergeRecipients, resolveSender, formatFrom, getSettings, saveSettings, verificationOf, senderFor, envelope,
-  getTransport, sendAndLog, history, historyItem, hashCode, sendVerificationCode, confirmVerificationCode, usersWithVerification, composePurchaseOrder, sendPurchaseOrder,
+  getTransport, transportFor, sendAndLog, history, historyItem, hashCode, sendVerificationCode, confirmVerificationCode, usersWithVerification, composePurchaseOrder, sendPurchaseOrder,
 };

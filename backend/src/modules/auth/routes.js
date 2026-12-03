@@ -10,6 +10,7 @@ import { unauthorized, badRequest } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
 import { issueSeal } from '../../services/passwordSeal.js';
 import sessions from '../../services/authSessions.js';
+import googleRoutes, { publicUser } from './google.js';
 
 const router = Router();
 
@@ -35,13 +36,8 @@ function passwordProblem(next, current) {
   return null;
 }
 
-const publicUser = (user) => ({
-  id: user._id, name: user.name, email: user.email,
-  roles: (user.roles || []).map((r) => ({ id: r._id, code: r.code, name: r.name })),
-  roleCodes: user.roleCodes, permissions: user.permissions,
-  department: user.department, mustChangePassword: user.mustChangePassword,
-  avatarUrl: user.avatarUrl || null
-});
+/* Sign in with Google and Gmail sending (round 119) — /api/auth/google/* */
+router.use('/google', googleRoutes);
 
 /* The key and one-time challenge the browser seals a password with (services/passwordSeal.js). The
    seal is opened before this router (app.js), so /login and /change-password read the fields as before. */

@@ -4,6 +4,8 @@ import * as hr from '../../services/hr.js';
 import * as access from '../../services/hrAccess.js';
 import { currentPlantScope } from '../../tenancy/plantScope.js';
 import * as joining from '../../services/hrOnboarding.js';
+import * as bio from '../../services/biometric/hrView.js';
+import * as bioExport from '../../services/biometric/export.js';
 
 /**
  * HRMS — /api/hr
@@ -107,6 +109,23 @@ export function createHrRouter({ authenticate, requirePermission, service = hr }
   r.post('/holidays/bulk', can('hr.update'), json, run(async (req, res) => send(res, await service.addHolidays(req.body || {}, req.user), 201)));
   r.patch('/holidays/:id', can('hr.update'), json, run(async (req, res) => send(res, await service.updateHoliday(req.params.id, req.body || {}, req.user))));
   r.delete('/holidays/:id', can('hr.update'), run(async (req, res) => send(res, await service.removeHoliday(req.params.id, req.user, { everyPlant: req.query.everyPlant === '1' }))));
+
+  /* Biometric (round 119): what the OnTime bridge delivered — kept apart from the employee records above. */
+  r.get('/biometric/today', can('hr.read'), run(async (req, res) => send(res, await bio.today())));
+  r.get('/biometric/status', can('hr.read'), run(async (req, res) => send(res, await bio.status())));
+  r.get('/biometric/day', can('hr.read'), run(async (req, res) => send(res, await bio.dayRegister(req.query))));
+  r.get('/biometric/month', can('hr.read'), run(async (req, res) => send(res, await bio.monthSummary(req.query))));
+  r.get('/biometric/records', can('hr.read'), run(async (req, res) => send(res, await bio.records(req.query))));
+  r.get('/biometric/punches', can('hr.read'), run(async (req, res) => send(res, await bio.punchLog(req.query))));
+  r.get('/biometric/employees', can('hr.read'), run(async (req, res) => send(res, await bio.employees(req.query))));
+  r.get('/biometric/export.xlsx', can('hr.read'), run(async (req, res) => {
+    const { buffer, filename } = await bioExport.workbook(req.query);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  }));
+  /* Names, devices and plants: hr.update. What a status code means decides leave and absence: hr.approve. */
+  r.put('/biometric/settings', can('hr.update'), json, run(async (req, res) => send(res, await bio.saveSettings(req.body || {}, req.user, { canDecideCodes: has(req, 'hr.approve') }))));
 
   // eslint-disable-next-line no-unused-vars
   r.use((err, req, res, next) => {

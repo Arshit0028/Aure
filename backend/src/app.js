@@ -12,6 +12,7 @@ import helmet from "helmet";
 import compression from "compression";
 import { perfTiming } from "./services/perf.js";
 import { directAddress } from "./services/directAddress.js";
+import { createBiometricRouter } from "./modules/biometric/routes.js";
 import cors from "cors";
 import pinoHttp from "pino-http";
 import crypto from "node:crypto";
@@ -298,6 +299,10 @@ export function createApp() {
    * itself. DIRECT_API=off keeps everything on the forwarding host. Public: it is the address the
    * web host already forwards to.
    */
+  /* Round 119: the OnTime biometric bridge delivers here, with its own token — before the general
+     request limits, because the first sync sends the whole punch history in one go. */
+  app.use("/api/biometric", createBiometricRouter());
+
   app.get("/api/meta/direct", (req, res) => {
     res.set("Cache-Control", "no-store");
     res.json({ data: { url: directAddress() }, meta: null, error: null });

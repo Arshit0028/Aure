@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X, Paperclip, ShieldCheck, Mail, Send } from "lucide-react";
 import { api } from "../api/client.js";
+import { connectGmail } from "../lib/googleSignIn.js";
 import "../styles/mail.css";
 
 /**
@@ -83,9 +84,14 @@ export default function EmailComposer({ title = "Send by e-mail", initial = {}, 
 
         {me && (
           <div className={`ml-from${needsVerify ? " ml-from--warn" : ""}`}>
-            {me.mode === "AS_USER"
+            {me.mode === "GMAIL"
+              ? <>Sends <strong>from your Gmail</strong>: {me.fromName} &lt;{me.fromAddress}&gt; — it will be in your Gmail Sent folder.</>
+              : me.mode === "AS_USER"
               ? <>Sends <strong>from you</strong>: {me.fromName} &lt;{me.fromAddress}&gt;</>
               : <>Sends from <strong>{me.fromAddress}</strong> as "{me.fromName}"{me.replyTo ? <> · replies come to {me.replyTo}</> : null}</>}
+            {me.google?.available && !me.google.connected && (
+              <div className="ml-muted">To send from your own Gmail instead, <button type="button" className="ml-link" onClick={() => connectGmail(window.location.pathname).catch((e) => setError(errText(e)))}>connect Gmail</button> first — Google opens and brings you back to this page; this draft is not kept.</div>
+            )}
             {me.alwaysBcc?.length > 0 && <div className="ml-muted">An archive copy goes to {me.alwaysBcc.join(", ")} (not shown to recipients).</div>}
             {!me.smtpConfigured && <div className="ml-muted">Mail server not configured — the mail will be logged, not delivered.</div>}
           </div>

@@ -100,3 +100,15 @@ services:
         sync: false
       - key: SMTP_FROM
         sync: false
+      # Biometric bridge (round 119): the OnTime agent on the HR PC posts to /api/biometric.
+      - key: BIOMETRIC_SYNC_TOKEN
+        sync: false            # 64 hex characters from New-Token.ps1 — the same value the agent holds
+      - key: BIOMETRIC_SOURCE_ID
+        sync: false            # e.g. nemr-ontime-01 — the same value the agent holds
+      # Sign in with Google and send through Gmail (round 119). Off until all three are set.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_WORKSPACE_DOMAINS
+        sync: false            # nemrgroup.com — only these Workspace domains may sign in

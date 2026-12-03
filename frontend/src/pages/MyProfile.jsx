@@ -7,6 +7,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import UserAvatar from "../components/UserAvatar.jsx";
 import UpcomingHolidays from "../components/UpcomingHolidays.jsx";
+import GmailCard from "../components/GmailCard.jsx";
 import "../styles/profile.css";
 
 /**
@@ -261,6 +262,9 @@ export default function MyProfile() {
 
       {/* The company's coming holidays, directly under the profile — for everyone, on the rolls or not. */}
       <UpcomingHolidays limit={6} />
+
+      {/* Send ERP mail from my own Gmail (round 119) — only when the server has Google sign-in. */}
+      <GmailCard />
 
       {!e && (
         <div className="pf-note">
