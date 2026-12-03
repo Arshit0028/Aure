@@ -11,6 +11,7 @@ import mongoose from "mongoose";
 import helmet from "helmet";
 import compression from "compression";
 import { perfTiming } from "./services/perf.js";
+import { directAddress } from "./services/directAddress.js";
 import cors from "cors";
 import pinoHttp from "pino-http";
 import crypto from "node:crypto";
@@ -288,6 +289,19 @@ export function createApp() {
   app.use("/api/auth/login", sealedSecrets({ purpose: "login", fields: ["password"] }));
   app.use("/api/auth/change-password", sealedSecrets({ purpose: "change-password", fields: ["currentPassword", "newPassword"] }));
   app.use("/api/admin/users", sealedSecrets({ purpose: "user-password", fields: ["password"] }));
+
+  /*
+   * Where this server can be reached directly (round 118). When the web app is on another host
+   * that forwards /api here (Vercel), that forwarding ends any request at 120 s and cannot carry
+   * WebSockets. The browser asks this once and sends saves, uploads and the live channel straight
+   * here instead. PUBLIC_API_URL names the address; on Render, RENDER_EXTERNAL_URL is used by
+   * itself. DIRECT_API=off keeps everything on the forwarding host. Public: it is the address the
+   * web host already forwards to.
+   */
+  app.get("/api/meta/direct", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json({ data: { url: directAddress() }, meta: null, error: null });
+  });
 
   /* ---------------------------------------------------------------------------
      Sales module v2.

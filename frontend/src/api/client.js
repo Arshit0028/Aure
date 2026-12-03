@@ -10,17 +10,81 @@ export const baseURL = import.meta.env.VITE_API_BASE_URL || "/api";
  * Forty-five seconds is long enough for a host that has to wake from idle, and short enough that a
  * stall becomes a message a person can act on.
  */
-export const REQUEST_TIMEOUT_MS = 45_000;          /* a read, or an ordinary save */
+/* Round 118: a read waits just under the 120 s at which a forwarding web host (Vercel) gives up —
+   it was 45 s, which cut off slow but working reads. Past that, the read is asked of the server
+   directly (below), where nothing ends it early. */
+export const REQUEST_TIMEOUT_MS = 115_000;         /* a read */
 export const WRITE_TIMEOUT_MS = 180_000;          /* a save that does real work behind it */
 export const UPLOAD_TIMEOUT_MS = 900_000;         /* a spreadsheet of a few thousand rows */
+export const DIRECT_TIMEOUT_MS = 30 * 60_000;     /* straight to the server: real work is never cut short */
 export const api = axios.create({ baseURL, timeout: REQUEST_TIMEOUT_MS });
 
+/*
+ * Straight to the server (round 118).
+ *
+ * On Vercel the web app reaches the API through a rewrite: /api/… is forwarded to Render. That
+ * forwarding ends every request at 120 seconds — an import, "make the BOMs" or "open the work
+ * orders" for a big order, a large upload — while the server goes on and finishes the work, so
+ * the person saw a timeout for something that was done. It also cannot carry WebSockets.
+ *
+ * The server says where it can be reached directly (GET /api/meta/direct). Saves, uploads and
+ * long actions go there; reads stay on the same origin (no extra preflight round trip per new
+ * address) and go direct only when the forwarding host gave up on them. The address is checked
+ * once — reachable and willing to answer this page (CORS) — and if it is not, everything stays
+ * on the forwarding host exactly as before.
+ */
+const direct = { base: null, promise: null, off: false };
+const pageOrigin = typeof window !== "undefined" ? window.location.origin : "";
+export function discoverDirect() {
+  if (direct.off || !pageOrigin || /^https?:\/\//i.test(baseURL)) return Promise.resolve(null);
+  if (direct.promise) return direct.promise;
+  direct.promise = axios.get(`${baseURL}/meta/direct`, { timeout: 15_000 })
+    .then(async (r) => {
+      const url = r.data?.data?.url;
+      if (!url) { direct.off = true; return null; }
+      const origin = new URL(url).origin;
+      if (origin === pageOrigin) { direct.off = true; return null; }
+      const base = `${origin}${new URL(baseURL, pageOrigin).pathname.replace(/\/$/, "")}`;
+      try {
+        await axios.get(`${base}/meta/direct`, { timeout: 15_000 });
+      } catch {
+        direct.off = true; // blocked from here, or not allowed to answer this page
+        return null;
+      }
+      direct.base = base;
+      return base;
+    })
+    .catch((e) => {
+      /* An older server without the route: the forwarding host, for good. A blip: ask again later. */
+      if (e?.response) direct.off = true;
+      else setTimeout(() => { direct.promise = null; }, 60_000);
+      return null;
+    });
+  return direct.promise;
+}
+/** The server's own origin when the page reaches it through a forwarding host, else null. */
+export const directOrigin = async () => {
+  const b = await discoverDirect();
+  return b ? new URL(b).origin : null;
+};
+const isAuthCall = (url) => /^\/?auth\//.test(String(url || ""));
+
 /* A write is given longer than a read: posting a month of entries, building a PDF or importing a
-   sheet is real work, and it must not be cut off at the time a list is allowed. */
-api.interceptors.request.use((config) => {
-  if (config.timeout && config.timeout !== REQUEST_TIMEOUT_MS) return config;
+   sheet is real work, and it must not be cut off at the time a list is allowed. Saves, uploads and
+   long actions — and a read the forwarding host gave up on — go straight to the server, with all
+   the time they need. Signing in stays on the page's own origin. */
+api.interceptors.request.use(async (config) => {
   const m = String(config.method || "get").toLowerCase();
-  if (!["get", "head"].includes(m)) config.timeout = WRITE_TIMEOUT_MS;
+  const write = !["get", "head"].includes(m);
+  if (write && (!config.timeout || config.timeout === REQUEST_TIMEOUT_MS)) config.timeout = WRITE_TIMEOUT_MS;
+  if ((write || config.direct) && !config.viaProxy && !isAuthCall(config.url)) {
+    const base = await discoverDirect();
+    if (base) {
+      config.baseURL = base;
+      config._direct = true;
+      config.timeout = Math.max(config.timeout || 0, DIRECT_TIMEOUT_MS);
+    }
+  }
   return config;
 });
 
@@ -177,6 +241,30 @@ api.interceptors.response.use(
     const blip = error.response
       ? TRANSIENT.has(status) || hostLevel
       : !axios.isCancel(error) && Boolean(original.url);
+
+    /* Round 118. Sent straight to the server and no answer at all came back (the address blocked
+       on this network, the connection gone): back to the forwarding host for the rest of this
+       visit. A read — or a save carrying an idempotency key, which the server never applies twice
+       — is sent again that way; any other save is not, because it may have been done. */
+    const idemKey = typeof original.headers?.get === "function" ? original.headers.get("Idempotency-Key") : original.headers?.["Idempotency-Key"];
+    if (original._direct && !error.response && !axios.isCancel(error) && !timedOut) {
+      direct.off = true;
+      if ((read || idemKey) && !original.viaProxy) {
+        Object.assign(original, { viaProxy: true, direct: false, _direct: false, baseURL, timeout: read ? REQUEST_TIMEOUT_MS : WRITE_TIMEOUT_MS });
+        return api(original);
+      }
+    }
+    /* A read the forwarding host gave up on — its 120 s limit, or our own wait just under it: asked
+       of the server directly, once, with all the time it needs. */
+    if (read && !original._direct && !original.viaProxy && !original._directTried && (timedOut || (hostLevel && (status === 502 || status === 504)))) {
+      const base = await discoverDirect();
+      if (base) {
+        original._directTried = true;
+        original.direct = true;
+        return api(original);
+      }
+    }
+
     if (read && timedOut && (original._attempt || 0) < 1) {
       original._attempt = (original._attempt || 0) + 1;
       return api(original);
@@ -244,8 +332,12 @@ api.interceptors.response.use(
     const staleServer = status === 404 && payload?.code === "NOT_FOUND" && /^No route for /.test(payload?.message || "")
       ? "This screen needs a newer server than the one running. The backend has not been updated to this release yet — ask your administrator to deploy it."
       : null;
+    /* A save whose connection dropped before any answer: say what that means for the person. */
+    const dropped = !error.response && !read && !axios.isCancel(error)
+      ? "The connection dropped before the server answered. It may have been saved — check before trying again."
+      : null;
     const err = Object.assign(
-      new Error(hostMessage || staleServer || payload?.message || error.message || "Request failed"),
+      new Error(hostMessage || staleServer || dropped || payload?.message || error.message || "Request failed"),
       {
         code: payload?.code,
         details: payload?.details,
