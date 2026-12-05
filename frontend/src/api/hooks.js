@@ -8,7 +8,7 @@ import { onRealtime, isEditing } from "./realtime.js";
 export function useResource(
   url,
   params,
-  { skip = false, notifyError = false, errorTitle, live = false, quiet = false } = {},
+  { skip = false, notifyError = false, errorTitle, live = false, quiet = false, reportLiveError = false } = {},
 ) {
   const [state, setState] = useState({
     data: null,
@@ -64,7 +64,7 @@ export function useResource(
      */
     const sameUrl = shown.current.url === url;
     const sameQuery = sameUrl && shown.current.key === key;
-    setState((s) => (sameUrl && s.data != null
+    setState((s) => (sameUrl && s.data != null && !(reportLiveError && s.error)
       ? { ...s, refreshing: true, error: null }
       : { data: null, meta: null, loading: true, refreshing: false, error: null }));
     try {
@@ -89,7 +89,7 @@ export function useResource(
       settle(id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, key, skip, notifyError, quiet]);
+  }, [url, key, skip, notifyError, quiet, reportLiveError]);
 
   useEffect(() => {
     load();
@@ -106,12 +106,12 @@ export function useResource(
       if (mounted.current && id === requestId.current) { shown.current = { url, key }; setState({ data, meta, loading: false, refreshing: false, error: null }); }
     } catch (err) {
       /* Keep what is on screen — but a first load that never landed must not stay a skeleton. */
-      if (mounted.current && id === requestId.current) setState((s) => (s.loading ? { ...s, loading: false, refreshing: false, error: err } : s));
+      if (mounted.current && id === requestId.current) setState((s) => (s.loading || reportLiveError ? { ...s, loading: false, refreshing: false, error: err } : s));
     } finally {
       settle(id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, key, skip]);
+  }, [url, key, skip, reportLiveError]);
   refreshRef.current = refresh;
 
   useLive(live, refresh);

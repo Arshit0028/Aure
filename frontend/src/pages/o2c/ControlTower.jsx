@@ -90,7 +90,7 @@ function Materials({rows,steps,openRegister}) {
   return <><Panel title="Material readiness by work order">
     <div className="ctd-metrics">{[["Not checked",counts.unchecked],["Shortage / partial",counts.short],["Available",counts.available],["Issued",counts.issued],["Other / unknown",counts.other]].map(([label,value])=><Metric key={label} label={label} value={value}/>)}</div>
     <p className="twr-muted twr-small">Counts are work orders, not mixed material quantities. A material marked available is not necessarily issued. Check the source material records for quantities, reservations and receipts.</p><button type="button" className="btn" onClick={openRegister}>Review work-order materials</button>
-    </Panel><Panel title="Procurement and store workflow">{!materialSteps.length?<p className="twr-empty">No material workflow steps returned.</p>:<div className="ctd-step-list">{materialSteps.map(s=><section key={s.code}><div className="ctd-step-title"><b>{s.name}</b><StageStatus status={s.status}/></div>{s.summary&&<p className="twr-muted twr-small">{s.summary}</p>}{s.evidence?.length>0&&<details><summary>{s.evidence.length} source reference(s)</summary><div className="twr-links">{s.evidence.map((e,i)=><Link key={i} to={e.href}>{e.label}</Link>)}</div></details>}</section>)}</div>}</Panel></>;
+    </Panel><Panel title="Procurement and store workflow">{counts.unchecked+counts.other>0&&<p className="o2c-note" role="note">Material checks are incomplete on {counts.unchecked+counts.other} work order(s). Recorded workflow decisions below do not establish availability for the entire order.</p>}{!materialSteps.length?<p className="twr-empty">No material workflow steps returned.</p>:<div className="ctd-step-list">{materialSteps.map(s=><section key={s.code}><div className="ctd-step-title"><b>{s.name}</b><StageStatus status={s.status}/></div>{s.summary&&<p className="twr-muted twr-small">{s.summary}</p>}{s.evidence?.length>0&&<details><summary>{s.evidence.length} source reference(s)</summary><div className="twr-links">{s.evidence.map((e,i)=><Link key={i} to={e.href}>{e.label}</Link>)}</div></details>}</section>)}</div>}</Panel></>;
 }
 
 export default function ControlTower() {
@@ -100,31 +100,31 @@ export default function ControlTower() {
 function TowerOrder({id}) {
   const {can}=useAuth();
   const [tab,setTab]=useState("overview");
-  const {data:t,loading,error,refreshing,reload}=useResource(`/o2c/orders/${id}/tower`,null,{live:["SalesOrder","WorkOrder","Bom","DesignRevision","OrderLifecycle","MaterialRequest","PurchaseOrder","GoodsReceipt","MaterialIssue","Shipment","SalesInvoice","Inspection","CustomerReceipt"]});
+  const {data:t,loading,error,refreshing,reload}=useResource(`/o2c/orders/${id}/tower`,null,{reportLiveError:true,quiet:true,live:["SalesOrder","WorkOrder","Bom","DesignRevision","OrderLifecycle","MaterialRequest","PurchaseOrder","GoodsReceipt","MaterialIssue","Shipment","SalesInvoice","Inspection","CustomerReceipt"]});
   const rows=useMemo(()=>joinWorkOrders(t?.production?.workOrders,t?.design?.workOrders),[t]);
   if (loading&&!t) return <Skeleton height={360}/>;
-  if (!t) return <div className="dsk-error" role="alert"><CircleAlert size={15}/>{error?.message || "This order could not be loaded."} <button type="button" className="btn btn--sm" onClick={reload}>Retry</button></div>;
+  if (error || !t) return <div className="dsk-error" role="alert"><CircleAlert size={15}/>{error ? "Could not verify this order. Previously loaded details are hidden until the server responds successfully." : "This order could not be loaded."} <button type="button" className="btn btn--sm" disabled={refreshing || loading} onClick={reload}>Retry</button> <Link className="btn btn--sm" to="/o2c">Return to Control Tower</Link></div>;
   const {order,current,design,production,quality,dispatch,finance,profitability}=t;
   if (!order||!current||!design||!production||!quality||!dispatch||!finance) return <div role="alert" className="dsk-error">Incomplete order response. <button type="button" className="btn" onClick={reload}>Retry</button></div>;
   const counts=workOrderCounts(rows);
   const desk=DESK[current.journey];
   const route=t.routing;
   const handover=design.productionHandover;
-  const showParallel=Boolean(route?.parallelPlanning || (handover?.at && current.journey==="DESIGN"));
+  const showParallel=Boolean(!["CANCELLED","CLOSED"].includes(order.status) && current.journey!=="CLOSED" && (route?.parallelPlanning || (handover?.at && current.journey==="DESIGN")));
   const attention=t.attention||[];
   return <div className="ctd-workspace">
     <PageHeader eyebrow={<Link to="/o2c" className="dsk-back"><ArrowLeft size={13}/> SO control tower</Link>}
       title={<>{order.number}<span className="o2c-head-pills"><StatusPill value={words(order.status)}/>{!t.enforced&&<StatusPill value="Tracked before go-live" tone="neutral"/>}</span></>}
       subtitle={`${order.customer?.name || ""}${order.customerPoNumber?` · PO ${order.customerPoNumber}`:""} · ${fmtDate(order.date)}`}
       actions={<div className="ctd-header-actions"><button type="button" className="btn" disabled={refreshing} onClick={reload}><RefreshCw size={14}/> {refreshing?"Refreshing…":"Refresh"}</button>{can("sales.read")&&<Link className="btn" to={`/sales/orders/${order._id}`}>Open sales order</Link>}</div>}/>
-    {error&&<div className="o2c-note" role="alert"><b>Refresh failed.</b> Showing last loaded information; verify current records before making decisions. <button type="button" className="btn btn--sm" onClick={reload}>Retry</button></div>}
+    {refreshing&&<p role="status" className="twr-small twr-muted">Refreshing order information…</p>}
     <section className="ctd-metrics" aria-label="Order summary">
       <Metric label="Delivery commitment" value={order.deliveryDate?fmtDate(order.deliveryDate):"Not set"}/>
       <Metric label="Order value (with GST)" value={order.grandTotal==null?"Not available":fmtMoney(order.grandTotal)} note={Number(order.grandTotal)===0?"Zero recorded — verify commercial value":undefined}/>
       <Metric label="Order lines" value={order.lines?.length??"—"}/>
       <Metric label="Work orders" value={rows.length}/>
       <Metric label="BOM attached" value={`${counts.bom}/${rows.length}`} note="Work-order count; not approval"/>
-      <Metric label="Material shortages" value={counts.short} note={`${counts.unchecked} not checked`}/>
+      <Metric label="Jobs with material shortage" value={counts.short} note={`${counts.unchecked} not checked · ${counts.other} unknown`}/>
     </section>
     <JourneyStepper journey={t.journey} current={current.journey}/>
     <nav className="ctd-nav" aria-label="Order departments">{TABS.map(([key,label])=><button key={key} type="button" aria-pressed={tab===key} className={`ctd-nav-button${tab===key?" is-active":""}`} onClick={()=>setTab(key)}>{label}</button>)}</nav>
@@ -160,7 +160,7 @@ function TowerOrder({id}) {
           ]} />
           <p className="twr-muted">BOM revisions, drawings and work-order status are available together in the work-order register.</p>
           <button type="button" className="btn" onClick={()=>setTab("work")}>Open work-order register <ArrowRight size={13}/></button>
-          {t.sees.designCost && (
+          {t.sees?.designCost && (
             <>
               <div className="twr-sub">Design finalised cost</div>
               {design.finalizedCost ? (
@@ -237,7 +237,7 @@ function TowerOrder({id}) {
           )}
           {finance.receipts.length > 0 && <p className="twr-muted twr-small">Receipts: {finance.receipts.map((r) => `${r.number} ${fmtMoney(r.amount)}`).join(" · ")}</p>}
         </Panel><Panel title="Cost and margin">
-          {!t.sees.profit ? <p className="twr-empty"><Lock size={13} style={{ verticalAlign: -2 }} /> Cost and margin are shown to Finance and management.</p> : !profitability ? <p className="twr-empty">Not available for this order.</p> : (
+          {!t.sees?.profit ? <p className="twr-empty"><Lock size={13} style={{ verticalAlign: -2 }} /> Cost and margin are shown to Finance and management.</p> : !profitability ? <p className="twr-empty">Not available for this order.</p> : (
             <>
               <ul className="twr-money">
                 <li><div className="twr-money__label">Revenue</div><div className="twr-money__value">{fmtMoney(profitability.revenue)}</div><div className="twr-money__note">{profitability.revenueBasis === "INVOICED" ? "as invoiced, before GST" : "order value, before GST"}</div></li>
