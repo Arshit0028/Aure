@@ -196,6 +196,15 @@ export const productionFloor = Router();
        be seen and chased rather than only counted. */
     const waiting = req.query.view === 'waiting';
     const status = ['open', 'done', 'all'].includes(req.query.status) ? req.query.status : 'open';
+    const pageInt = (value, fallback, min, max) => {
+      const n = Number(value);
+      return Number.isSafeInteger(n) ? Math.max(min, Math.min(max, n)) : fallback;
+    };
+    const take = pageInt(req.query.limit, 25, 1, 300);
+    const from = pageInt(req.query.skip, 0, 0, Number.MAX_SAFE_INTEGER);
+    if (Array.isArray(mine) && mine.length === 0) {
+      return send(res, [], { counts: { ALL: 0 }, floors: [], floorScopeMode: 'UNASSIGNED', shopfloors: [], waitingOnDesign: 0, offMyFloors: 0, view: waiting ? 'waiting' : 'floor', count: 0, total: 0, page: { limit: take, skip: from } });
+    }
 
     const base = { status: status === 'open' ? { $nin: ['CANCELLED', 'COMPLETED', 'CLOSED'] } : status === 'done' ? { $in: ['COMPLETED', 'CLOSED'] } : { $ne: 'CANCELLED' } };
     if (req.query.search) {
@@ -254,8 +263,6 @@ export const productionFloor = Router();
     const offMyFloors = 0; // Never disclose the size of another floor's queue.
     const total = floor ? (counts[floor] || 0) : counts.ALL;
 
-    const take = Math.min(Math.max(Number(req.query.limit) || 100, 1), 300);
-    const from = Math.max(Number(req.query.skip) || 0, 0);
     const wos = await WorkOrder.find(and(gate, onFloors(floor ? [floor] : floorsIMaySee)))
       .select('number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
       .populate('item', 'sku name category subCategory specSheet').populate('customer', 'name')

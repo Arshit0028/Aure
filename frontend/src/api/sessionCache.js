@@ -65,6 +65,8 @@ const ttlFor = (url) =>
 const inFlight = new Map();
 /** Answers, by key: { at, value, keep } */
 let cache = new Map();
+let generation = 0;
+let activeFingerprint = fingerprint();
 
 function persist() {
   try {
@@ -97,6 +99,8 @@ function hydrate() {
 
 /** Forgets everything. Called on sign-in, sign-out and after any write. */
 export function invalidateSession() {
+  generation += 1;
+  activeFingerprint = fingerprint();
   cache = new Map();
   inFlight.clear();
   try {
@@ -112,6 +116,8 @@ export function invalidateSession() {
  */
 /* `async`, so a cached answer is a promise too: callers use `.then()` as they would on `get`. */
 export async function cachedGet(url, params, config) {
+  const identity = fingerprint();
+  if (identity !== activeFingerprint) invalidateSession();
   const ttl = ttlFor(url);
   const key = keyOf(url, params, config);
 
@@ -131,14 +137,18 @@ export async function cachedGet(url, params, config) {
   const live = inFlight.get(key);
   if (live) return live;
 
+  const started = generation;
   const p = get(url, params, config)
     .then((value) => {
-      cache.set(key, { at: Date.now(), value, keep: SESSION_READS.has(url) });
-      if (SESSION_READS.has(url)) persist();
+      // A pre-invalidation response must never repopulate a later session.
+      if (started === generation && identity === fingerprint()) {
+        cache.set(key, { at: Date.now(), value, keep: SESSION_READS.has(url) });
+        if (SESSION_READS.has(url)) persist();
+      }
       return value;
     })
     .finally(() => {
-      inFlight.delete(key);
+      if (inFlight.get(key) === p) inFlight.delete(key);
     });
   inFlight.set(key, p);
   return p;
