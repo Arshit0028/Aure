@@ -16,17 +16,17 @@ import "../styles/panel-orders.css";
  *
  * Read-only: a difference is named for whoever owns it (a BOM revision, a work order, the order line).
  */
-const n = (v, d = 3) => (v == null ? "—" : fmtNum(v, Number.isInteger(Number(v)) ? 0 : d));
+const n = (v, d = 6) => (v == null ? "—" : fmtNum(v, Number.isInteger(Number(v)) ? 0 : d));
 const STATUS_ICON = { OK: CheckCircle2, DIFF: CircleAlert, UNMATCHED: CircleAlert, NO_BOM: CircleDashed, NONE: CircleDashed };
 
 export const lineBomUrl = ({ soId, lineId, woId }) => (woId ? `/panel-orders/work-orders/${woId}/bom` : soId && lineId ? `/panel-orders/orders/${soId}/lines/${lineId}/bom` : null);
 
-export default function LineBomView({ soId, lineId, woId, compact = false, data: given = null }) {
+export default function LineBomView({ soId, lineId, woId, compact = false, data: given = null, material = null }) {
   /* `data` given: a parent already read it (the work order's panel shows the status in its title). */
   const { data: fetched, loading, error } = useResource(given ? null : lineBomUrl({ soId, lineId, woId }), null, { live: ["WorkOrder", "Bom", "SalesOrder"], quiet: true });
   const data = given || fetched;
   const [onlyDiff, setOnlyDiff] = useState(false);
-  const rows = useMemo(() => (data?.rows || []).filter((r) => !onlyDiff || !r.ok || (r.thisWo && r.thisWo.ok === false)), [data, onlyDiff]);
+  const rows = useMemo(() => (data?.rows || []).filter((r) => material || !onlyDiff || !r.ok || (r.thisWo && r.thisWo.ok === false)), [data, onlyDiff, material]);
 
   if (loading && !data) return <div className="lbv" aria-busy="true"><Skeleton height={64} /></div>;
   if (error && !data) {
@@ -68,7 +68,7 @@ export default function LineBomView({ soId, lineId, woId, compact = false, data:
             <span>Items <b>{n(f.items)}</b></span>
           </>}
           {focus && <span>This work order: <b>{focus.number}</b> · {n(focus.quantity)} {focus.bom ? `· ${focus.bom.label}` : "· no BOM"}{focus.differences != null ? (focus.differences ? <b className="lbv-bad"> · {focus.differences} differ</b> : " · agrees") : ""}</span>}
-          {diffs > 0 && <label className="lbv-only"><input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> Only the {diffs} that differ</label>}
+          {!material && diffs > 0 && <label className="lbv-only"><input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> Only the {diffs} that differ</label>}
         </div>
       )}
 
@@ -90,6 +90,7 @@ export default function LineBomView({ soId, lineId, woId, compact = false, data:
                 <th className="right" title={panel ? "BOQ for one panel × panels ordered" : "BOM × the order quantity"}>Order</th>
                 <th className="right" title="What the work orders on this line require (the BOM × their quantity, when it differs)">Work orders</th>
                 {focus && <th className="right" title={`What ${focus.number} requires (its BOM × ${focus.quantity}, when it differs)`}>This WO</th>}
+                {material && <><th className="right">Issued</th><th className="right">Returned</th><th className="right">Allocated free</th><th className="right">Shortage</th></>}
                 <th className="center" aria-label="Agrees" />
               </tr>
             </thead>
@@ -99,6 +100,7 @@ export default function LineBomView({ soId, lineId, woId, compact = false, data:
                 const other = (r.descriptions || []).filter((d) => d.trim().toLowerCase() !== String(r.item.name || "").trim().toLowerCase());
                 const unit = r.item.uom || r.boqUnit || "";
                 const agrees = r.ok && (!r.thisWo || r.thisWo.ok !== false);
+                const stock = material?.get(String(r.item._id));
                 return (
                 <tr key={String(r.item._id)} className={agrees ? "" : "lbv-diff"}>
                   <td>
@@ -119,6 +121,7 @@ export default function LineBomView({ soId, lineId, woId, compact = false, data:
                       {r.thisWo ? <>{n(r.thisWo.required)}{r.thisWo.ok === false ? <small className="lbv-bad"> / {n(r.thisWo.expected)}</small> : null}</> : "—"}
                     </td>
                   )}
+                  {material && <><td className="right pnl-mini">{n(stock?.issued)}</td><td className="right pnl-mini">{n(stock?.returned)}</td><td className="right pnl-mini">{n(stock?.allocatedFree)}</td><td className={`right pnl-mini${stock?.shortage > 0 ? " lbv-bad" : ""}`}>{n(stock?.shortage)}</td></>}
                   <td className="center">{agrees ? <CheckCircle2 size={14} className="lbv-ok" aria-label="Agrees" /> : <CircleAlert size={14} className="lbv-bad" aria-label="Differs" />}</td>
                 </tr>
                 );

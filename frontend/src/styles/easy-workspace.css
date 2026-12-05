@@ -30,3 +30,11 @@
 .easy-page-summary>div{border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:12px;min-width:0}
 .easy-page-summary strong,.easy-page-summary small{display:block}.easy-page-summary strong{font-size:22px;font-variant-numeric:tabular-nums}.easy-page-summary small{color:var(--text-2);font-size:12px;margin-top:3px}
 @media(max-width:520px){.easy-page-summary{grid-template-columns:1fr;gap:6px}.easy-page-summary>div{display:flex;align-items:center;gap:12px}.easy-page-summary small{margin:0}}
+
+/* Work-order detail: calm hierarchy, generous spacing, single-column on narrow screens. */
+.wo-workspace-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);align-items:start;gap:16px}
+.wo-workspace-grid>.stack{min-width:0;gap:16px}
+.wo-mode-note{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:14px}
+.wo-mode-note strong{flex-basis:100%;font-size:15px}.wo-mode-note span{flex:1;min-width:200px;font-size:13px;color:var(--text-2);line-height:1.5}.wo-mode-note a{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+.wo-workspace-grid .table-wrap,.wo-workspace-grid .lbv-table-wrap{max-width:100%;overflow-x:auto}
+@media(max-width:1100px){.wo-workspace-grid{grid-template-columns:1fr}}

@@ -38,6 +38,7 @@ import WorkOrderLineBom from "../components/WorkOrderLineBom.jsx";
 import ItemCell from "../components/ItemCell.jsx";
 import WorkOrderProfit from "../components/WorkOrderProfit.jsx";
 import "../styles/costing.css";
+import "../styles/easy-workspace.css";
 import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
@@ -48,10 +49,10 @@ export default function WorkOrderDetail() {
   const { id } = useParams();
   /* This order's BOM against the product's standard — shown in the Components table. */
   const { data: bomView, loading: bomLoading, reload: reloadBom } = useResource(`/bom-engineering/work-orders/${id}/bom`);
-  const stdOf = (itemId) => bomView?.lines?.find((l) => String(l.item) === String(itemId));
   const {
     data: wo,
     loading,
+    error: woError,
     reload,
   } = useResource(`/production/work-orders/${id}`);
   /* The same work order as seen by the cross-department chain: which stage the
@@ -101,6 +102,7 @@ export default function WorkOrderDetail() {
   const toast = useToast();
   const { can } = useAuth();
 
+  if (woError) return <Panel title="Work order unavailable"><p role="alert">{woError.message || "The work order could not be loaded."}</p><button type="button" className="btn" onClick={reload}>Try again</button> <Link className="btn" to="/production/work-orders">Back to work orders</Link></Panel>;
   if (loading || !wo) return <Skeleton height={320} />;
 
   const refreshAll = () => {
@@ -223,7 +225,6 @@ export default function WorkOrderDetail() {
     }
   };
 
-  const shortages = (availability || []).filter((a) => a.shortage > 0);
   const progress = wo.quantity
     ? Math.min(100, (wo.producedQty / wo.quantity) * 100)
     : 0;
@@ -233,7 +234,7 @@ export default function WorkOrderDetail() {
       <PageHeader
         eyebrow="Work order"
         title={wo.number}
-        subtitle={`${wo.item?.name || ""} — ${wo.item?.sku || ""} · ${fmtNum(wo.quantity, 0)} planned`}
+        subtitle={`${wo.item?.name || ""} — ${wo.item?.sku || ""} · ${fmtNum(wo.quantity, 6)} planned`}
         actions={
           <>
             <StatusPill value={wo.priority} />
@@ -318,20 +319,15 @@ export default function WorkOrderDetail() {
         </div>
       )}
 
+      {flow?.parallelDesignActive && <div className="wo-mode-note"><strong>Production and Design in parallel</strong><span>Plan this job now. Design can continue documents and clarifications with Sales. Approved BOM and required drawing controls remain before material release.</span><Link to="/production/work-orders?view=incoming">Plan and schedule <ArrowRight size={14} /></Link></div>}
       {flow && <WorkflowStrip flow={flow} id={id} can={can} bomView={bomView} onChanged={() => { reload(); reloadBom(); reloadFlow(); }} />}
 
-      <div
-        className="grid"
-        style={{
-          gridTemplateColumns: "minmax(0, 2fr) minmax(320px, 1fr)",
-          alignItems: "start",
-        }}
-      >
+      <div className="wo-workspace-grid">
         <div className="stack">
           <Panel title="Progress">
             <div className="spread" style={{ marginBottom: 8 }}>
               <span className="mono-xs muted">
-                {fmtNum(wo.producedQty, 0)} of {fmtNum(wo.quantity, 0)} produced
+                {fmtNum(wo.producedQty, 6)} of {fmtNum(wo.quantity, 6)} produced
                 · {fmtNum(wo.scrapQty, 0)} scrap · {fmtNum(wo.reworkQty, 0)}{" "}
                 rework
               </span>
@@ -354,88 +350,9 @@ export default function WorkOrderDetail() {
             </div>
           </Panel>
 
-          {/* Its order line's BOM, reconciled: BOQ = BOM = this work order (round 115). One line until opened. */}
-          <WorkOrderLineBom woId={id} />
-
-          <Panel
-            title={bomView?.workOrder?.customised ? "Components — customised for this order" : "Components"}
-            padded={false}
-            actions={
-              shortages.length > 0 && (
-                <StatusPill value={`${shortages.length} SHORT`} tone="alert" />
-              )
-            }
-          >
-            {/* Change this order's BOM (by hand or Excel) → approval; or make it the standard. */}
-            <WorkOrderBomPanel woId={id} view={bomView} viewLoading={bomLoading} bar onChanged={() => { reload(); reloadBom(); }} />
-            <div className="table-wrap">
-              <table className="grid-table">
-                <thead>
-                  <tr>
-                    <th>Item</th>
-                    <th className="right" title="What the BOM revision this work order was planned from needs for this quantity">Planned</th>
-                    <th className="right">Required</th>
-                    <th className="right">Issued</th>
-                    <th className="right">Returned</th>
-                    <th className="right">Free stock</th>
-                    <th className="right">Shortage</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {wo.components?.map((c, i) => {
-                    const avail = (availability || []).find(
-                      (a) =>
-                        String(a.item?._id || a.item) ===
-                        String(c.item?._id || c.item),
-                    );
-                    return (
-                      <tr key={String(c._id || i)}>
-                        <td>
-                          <ItemCell item={c.item} />
-                        </td>
-                        <td className="right cell-num muted">
-                          {(() => {
-                            const st = stdOf(c.item?._id || c.item);
-                            if (!st) return "—";
-                            const tag = { ADDED: ["added", "cr-pill--new"], CHANGED: ["changed", "cr-pill--warn"] }[st.change];
-                            return <>{st.standardQty ? fmtNum(st.standardQty) : "—"}{tag && <div><span className={`cr-pill ${tag[1]}`}>{tag[0]}</span></div>}</>;
-                          })()}
-                        </td>
-                        <td className="right cell-num">
-                          {fmtNum(c.requiredQty)}
-                        </td>
-                        <td className="right cell-num">
-                          {fmtNum(c.issuedQty || 0)}
-                        </td>
-                        <td className="right cell-num">
-                          {fmtNum(c.returnedQty || 0)}
-                        </td>
-                        <td className="right cell-num">
-                          {avail ? fmtNum(avail.free) : "—"}
-                        </td>
-                        <td
-                          className="right cell-num"
-                          style={{
-                            color:
-                              avail?.shortage > 0 ? "var(--alert)" : undefined,
-                          }}
-                        >
-                          {avail?.shortage > 0 ? fmtNum(avail.shortage) : "—"}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {(bomView?.lines || []).filter((l) => l.change === "REMOVED").map((l) => (
-                    <tr key={`removed-${l.item}`} className="muted">
-                      <td><ItemCell name={l.name} sku={l.sku} /></td>
-                      <td className="right cell-num">{fmtNum(l.standardQty)}<div><span className="cr-pill cr-pill--bad">removed for this order</span></div></td>
-                      <td colSpan={5} />
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Panel>
+          <WorkOrderLineBom key={id} woId={id} wo={wo} availability={availability}>
+            <WorkOrderBomPanel woId={id} view={bomView} viewLoading={bomLoading} bar onChanged={() => { reload(); reloadBom(); reloadAvailability(); reloadFlow(); }} />
+          </WorkOrderLineBom>
 
           <Panel title="Routing" padded={false}>
             <div className="table-wrap">
@@ -843,7 +760,7 @@ function WorkflowStrip({ flow, id, can, bomView, onChanged }) {
 
   const bomDone = Boolean(flow.bom && flow.components?.length);
   const designNeeded = flow.designApprovalRequired !== false;
-  const designDone = Boolean(flow.designRevision);
+  const designDone = flow.designRevision?.status === "APPROVED" || Boolean(flow.designApprovedAt && flow.designRevision);
   const engineeringDone = bomDone && (designDone || !designNeeded);
   /* Everything but the two engineering stages counts as moved. A hand-written
      list of the downstream ones goes stale the moment a stage is added — which
@@ -916,7 +833,7 @@ function WorkflowStrip({ flow, id, can, bomView, onChanged }) {
                   {newer && <div className="cr-small" style={{ fontWeight: 400 }}>Rev {newer.revisionNo} is approved — this order is still on Rev {flow.designRevisionNo}.</div>}
                   {moveErr && <div className="cr-small" role="alert" style={{ color: "#b91c1c", fontWeight: 400 }}>{moveErr}</div>}</>
               : designNeeded
-                ? "Not attached"
+                ? (flow.designRevision ? "Awaiting drawing approval" : "Not attached")
                 : "Not required"
           }
           action={
@@ -951,11 +868,8 @@ function WorkflowStrip({ flow, id, can, bomView, onChanged }) {
 
       {!engineeringDone && (
         <div className="s-nudge s-nudge--warn" style={{ marginTop: 12 }}>
-          Engineering is not finished, so the store has nothing to check
-          against. Complete the BOM and drawing on the{" "}
-          <Link to={`/workflow/work-orders/${id}`}>engineering screen</Link>,
-          then move this work order on — that is what puts the BOM in front of
-          the store.
+          {flow.parallelDesignActive ? "This job is visible for Production planning now. Complete any missing approved BOM or required drawing before releasing material. Review the " : "Complete the approved BOM and required drawing on the "}
+          <Link to={`/workflow/work-orders/${id}`}>engineering screen</Link>.
         </div>
       )}
 

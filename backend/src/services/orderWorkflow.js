@@ -1065,7 +1065,7 @@ export async function moveToProduction({ workOrderId, actor, note }) {
     entityNumber: wo.number,
     actor,
     message:
-      "Moved to production — BOM sent to store for material verification",
+      "Moved to production — BOM sent to store for material verification" + ((await (await import("./o2c/gates.js")).parallelDesignForOrder(wo.salesOrder)) ? " (temporary parallel Design mode)" : ""),
   });
 
   const fresh = await getWorkOrder(wo._id);
@@ -2233,6 +2233,7 @@ export async function getWorkOrder(id) {
     )
     .lean();
   if (!wo) throw notFound("Work order not found");
+  wo.parallelDesignActive = await (await import("./o2c/gates.js")).parallelDesignForOrder(wo.salesOrder);
   /* The voltage ratio is written on the sales order line (round 105), not on the product. */
   if (wo.salesOrder && wo.salesOrderLine) {
     const so = await salesOrderModel().findOne({ _id: wo.salesOrder._id || wo.salesOrder, "lines._id": wo.salesOrderLine }, { "lines.$": 1 }).lean();

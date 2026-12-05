@@ -60,7 +60,7 @@ export default function Handovers({ embedded = false }) {
                       <StatusPill value={r.tab === "NEW" ? "New" : r.tab === "TO_PLAN" ? "To plan" : "Planned"} tone={r.tab === "NEW" ? "signal" : r.tab === "TO_PLAN" ? "info" : "ok"} />
                       <span className="twr-muted twr-small">{r.order.customer?.name || "—"}{r.order.customerPoNumber ? ` · PO ${r.order.customerPoNumber}` : ""}{r.order.deliveryDate ? ` · delivery ${fmtDate(r.order.deliveryDate)}` : ""} · {r.shopfloors.join(", ")}</span>
                     </div>
-                    <div className="twr-small">From Design {fmtDate(r.handover.at)} ({r.handover.byName || "—"}){r.frozen ? ` · drawings and BOM frozen ${fmtDate(r.frozen.at)}` : ""}{r.handover.acknowledgedAt ? ` · received by ${r.handover.acknowledgedByName}` : ""}</div>
+                    <div className="twr-small">{r.parallelDesign ? "Available for planning · Design continues separately" : `From Design ${fmtDate(r.handover.at)} (${r.handover.byName || "—"})`}{r.frozen ? ` · drawings and BOM frozen ${fmtDate(r.frozen.at)}` : ""}{r.handover.acknowledgedAt ? ` · received by ${r.handover.acknowledgedByName}` : ""}</div>
                     {r.handover.note && <div className="twr-small twr-muted">“{r.handover.note}”</div>}
                     <table className="twr-table">
                       <thead><tr><th>Work order</th><th>Floor</th><th className="num">Built</th><th>Stage</th><th>Plan</th></tr></thead>
@@ -68,14 +68,14 @@ export default function Handovers({ embedded = false }) {
                         <tr key={w._id}>
                           <td data-label="Work order"><Link to={`/production/work-orders/${w._id}`}><b>{w.number}</b></Link><div className="twr-muted twr-small">{w.item?.name}</div></td>
                           <td data-label="Floor">{w.shopfloorLabel}</td>
-                          <td data-label="Built" className="num">{fmtNum(w.producedQty, 0)} / {fmtNum(w.quantity, 0)}</td>
+                          <td data-label="Built" className="num">{fmtNum(w.producedQty, 6)} / {fmtNum(w.quantity, 6)}</td>
                           <td data-label="Stage">{words(w.productionStage)}<div className="twr-muted twr-small">material {words(w.materialStatus)}{w.sentToQualityAt ? ` · to Quality ${fmtDate(w.sentToQualityAt)}` : ""}</div></td>
                           <td data-label="Plan" className="twr-small">{w.plannedStart ? `${fmtDate(w.plannedStart)} → ${fmtDate(w.plannedEnd)}` : "Not planned"}</td>
                         </tr>
                       ))}</tbody>
                     </table>
                     <div className="twr-card__actions">
-                      {mayPlan && !r.handover.acknowledgedAt && <button type="button" className="btn btn--primary" disabled={busy} onClick={() => run(() => post(`/production/handovers/${r.order._id}/acknowledge`, {}, { notify: `${r.order.number} received in Production` }))}>Receive the handover</button>}
+                      {mayPlan && !r.parallelDesign && !r.handover.acknowledgedAt && <button type="button" className="btn btn--primary" disabled={busy} onClick={() => run(() => post(`/production/handovers/${r.order._id}/acknowledge`, {}, { notify: `${r.order.number} received in Production` }))}>Receive the handover</button>}
                       {mayPlan && <button type="button" className={`btn${r.tab === "TO_PLAN" ? " btn--primary" : ""}`} disabled={busy} onClick={() => setDlg(r)}>{r.planning ? "Re-plan" : "Plan and schedule"}</button>}
                       {can("sales.read", "design.read", "production.read") && <Link className="btn btn--ghost" to={`/o2c/orders/${r.order._id}`}><RadioTower size={13} aria-hidden="true" /> Track the order</Link>}
                     </div>

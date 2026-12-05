@@ -234,9 +234,14 @@ export const productionFloor = Router();
      * orders for stock and every order when the release gate is switched off.
      */
     const policy = await getPolicy();
-    const blocked = policy.managementApprovalBeforeRelease
+    let blocked = policy.managementApprovalBeforeRelease
       ? (await OrderLifecycle.find({ enforced: true, 'productionHandover.at': null }).select('salesOrder').lean()).map((l) => l.salesOrder)
       : [];
+    if (policy.parallelDesignActive && blocked.length) {
+      const confirmed = await mongoose.model('SalesOrder').find({ _id: { $in: blocked }, confirmedAt: { $ne: null }, deletedAt: null, status: { $nin: ['CANCELLED','CLOSED'] } }).select('_id confirmedAt').lean();
+      const eligible = new Set(confirmed.filter(o => o.confirmedAt).map(o => String(o._id)));
+      blocked = blocked.filter(id => !eligible.has(String(id)));
+    }
     const ON_FLOOR = ['RELEASED', 'IN_PROGRESS', 'PARTIAL', 'COMPLETED', 'CLOSED'];
     const BUILT_OR_BUILDING = ['IN_PRODUCTION', 'COMPLETED', 'INSPECTION', 'QC_PASSED', 'INVOICING', 'CLOSED'];
     const started = { $or: [{ status: { $in: ON_FLOOR } }, { productionStage: { $in: BUILT_OR_BUILDING } }] };
@@ -281,7 +286,7 @@ export const productionFloor = Router();
         withDesign: waiting,
       };
     });
-    send(res, rows, { counts, floors: mine, floorScopeMode: mine===null?'ALL':mine.length?'ASSIGNED':'UNASSIGNED', shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
+    send(res, rows, { counts, floors: mine, floorScopeMode: mine===null?'ALL':mine.length?'ASSIGNED':'UNASSIGNED', shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, parallelDesignActive: policy.parallelDesignActive, parallelDesignUntil: policy.parallelDesignUntil, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
   }));
 }
 

@@ -70,6 +70,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
           </form>
         </div>
       </section>
+      {scope && meta.parallelDesignActive && <div className="banner info" role="status">Temporary parallel Design: confirmed jobs are visible for planning without waiting for Design handover. Approved material and drawing controls still apply before manufacture.</div>}
       {scope && assigned && meta.floors.length === 0 &&
         <div className="banner warn" role="alert"><CircleAlert size={14} /> Your account has no shop-floor assignment. Ask management to assign your floor in Setup › Assign employee access, then refresh.</div>}
       {scope && rows.length > 0 && (
