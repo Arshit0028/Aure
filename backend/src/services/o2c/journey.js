@@ -250,6 +250,11 @@ export async function controlTower(soId, { see = {} } = {}) {
       lines: (full?.lines || []).map((l) => ({ item: l.item ? `${l.item.sku} — ${l.item.name}${l.description && l.description !== l.item.name ? ` · ${l.description}` : ''}` : l.description, quantity: l.quantity, rate: l.rate })),
     },
     enforced: derived.enforced,
+    routing: {
+      parallelPlanning: Boolean(policy.parallelDesignActive && so.confirmedAt && !['CANCELLED','CLOSED'].includes(so.status)),
+      until: policy.parallelDesignUntil || null,
+      directForward: Boolean(lc.directForward?.at),
+    },
     current: { journey: currentKey, label: cur?.label, department: cur?.department, person: cur?.person || null, status: cur?.status, code: derived.current.code, step: derived.current.name, stepDepartment: derived.current.department, summary: derived.current.summary },
     journey,
     attention: derived.attention,
