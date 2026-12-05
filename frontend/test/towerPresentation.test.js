@@ -1,0 +1,10 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {joinWorkOrders,filterWorkOrders,pageOf,workOrderCounts} from "../src/lib/towerPresentation.js";
+const p=Array.from({length:64},(_,i)=>({_id:String(i+1),number:"WO-"+(i+1),item:{name:"Panel "+(i+1)},shopfloor:i%2?"HT Panel":"LT Panel",materialStatus:i===0?"SHORTAGE":i===1?"NOT_CHECKED":i===2?"ISSUED":undefined,quantity:1,producedQty:i===2?.5:0}));
+const d=p.map(w=>({workOrder:{_id:w._id,number:w.number},bom:{number:"B-"+w._id},drawings:[]}));
+test("64 jobs join by id without duplicate design rows; natural sorting",()=>{const rows=joinWorkOrders(p,d);assert.equal(rows.length,64);assert.equal(rows[9].number,"WO-10");assert.equal(rows[0].bom.number,"B-1")});
+test("search and filter only records already returned by the server",()=>{const r=joinWorkOrders(p,d);assert.equal(filterWorkOrders(r,{floor:"LT Panel"}).length,32);assert.equal(filterWorkOrders(r,{search:"WO-64"}).length,1);assert.equal(filterWorkOrders(r,{material:"SHORTAGE"}).length,1)});
+test("page limits and shrinkage",()=>{const r=joinWorkOrders(p,d);assert.equal(pageOf(r,0,10).rows.length,10);assert.equal(pageOf(r,99,25).rows.length,14);assert.equal(pageOf([],9,50).total,0);assert.equal(pageOf(r,0,0).size,10)});
+test("unknown material status not reported as checked, fractional output preserved",()=>{const c=workOrderCounts(joinWorkOrders(p,d));assert.equal(c.other,61);assert.equal(c.unchecked,1);assert.equal(c.withOutput,1);assert.equal(c.short,1);assert.equal(c.issued,1)});
+test("missing data not invented",()=>{assert.equal(joinWorkOrders(undefined,[{workOrder:{_id:"x"}}])[0].producedQty,undefined);assert.equal(joinWorkOrders(null,null).length,0)});
