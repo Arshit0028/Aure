@@ -322,9 +322,23 @@ export default function WorkOrderDetail() {
       {flow?.parallelDesignActive && <div className="wo-mode-note"><strong>Production and Design in parallel</strong><span>Plan this job now. Design can continue documents and clarifications with Sales. Approved BOM and required drawing controls remain before material release.</span><Link to="/production/work-orders?view=incoming">Plan and schedule <ArrowRight size={14} /></Link></div>}
       {flow && <WorkflowStrip flow={flow} id={id} can={can} bomView={bomView} onChanged={() => { reload(); reloadBom(); reloadFlow(); }} />}
 
+      <section className="wo-quick-summary" aria-label="Work order overview">
+        <div><small>Planned quantity</small><strong>{fmtNum(wo.quantity, 6)}</strong></div>
+        <div><small>Produced</small><strong>{fmtNum(wo.producedQty, 6)}</strong></div>
+        <div><small>Remaining to produce</small><strong>{fmtNum(Math.max(0, Number(wo.quantity || 0) - Number(wo.producedQty || 0)), 6)}</strong></div>
+        <div><small>Material</small><strong>{flow?.materialStatus === "ISSUED" ? "Issued" : flow?.materialStatus === "AVAILABLE" ? "Available" : ["SHORTAGE","PARTIAL"].includes(flow?.materialStatus) ? "Shortage" : "Check pending"}</strong></div>
+      </section>
+      <nav className="wo-section-nav" aria-label="Work order sections">
+        <a href="#wo-bom">BOM &amp; materials</a><a href="#wo-production">Production records</a><a href="#wo-controls">Approvals &amp; dispatch</a>
+      </nav>
+      <section id="wo-bom" className="wo-section">
+          <WorkOrderLineBom key={id} woId={id} wo={wo} availability={availability}>
+            <WorkOrderBomPanel woId={id} view={bomView} viewLoading={bomLoading} bar onChanged={() => { reload(); reloadBom(); reloadAvailability(); reloadFlow(); }} />
+          </WorkOrderLineBom>
+      </section>
       <div className="wo-workspace-grid">
-        <div className="stack">
-          <Panel title="Progress">
+        <div className="stack wo-section" id="wo-production">
+          <Panel title="Production progress">
             <div className="spread" style={{ marginBottom: 8 }}>
               <span className="mono-xs muted">
                 {fmtNum(wo.producedQty, 6)} of {fmtNum(wo.quantity, 6)} produced
@@ -349,10 +363,6 @@ export default function WorkOrderDetail() {
               />
             </div>
           </Panel>
-
-          <WorkOrderLineBom key={id} woId={id} wo={wo} availability={availability}>
-            <WorkOrderBomPanel woId={id} view={bomView} viewLoading={bomLoading} bar onChanged={() => { reload(); reloadBom(); reloadAvailability(); reloadFlow(); }} />
-          </WorkOrderLineBom>
 
           <Panel title="Routing" padded={false}>
             <div className="table-wrap">
@@ -462,7 +472,7 @@ export default function WorkOrderDetail() {
           </div>
         </div>
 
-        <div className="stack">
+        <div className="stack wo-section" id="wo-controls">
           {/* Profit on this order — admin and finance only; renders nothing for others. */}
           <WorkOrderProfit woId={id} />
           <Panel title="Approval">
