@@ -1,3 +1,4 @@
+import { allowedFloors } from '../tenancy/shopfloorPolicy.js';
 import mongoose from 'mongoose';
 import { remember, dependsOn } from './cache.js';
 import { groupOf } from './productCatalog.js';
@@ -53,21 +54,10 @@ export const shopfloorLabel = (key) => BY_KEY[key]?.label || 'Other';
 
 /** Pure: the floors a user may see — null means every floor. */
 export function floorsFor(user) {
-  const perms = user?.permissionSet;
-  if (perms?.has?.('production.approve') || perms?.has?.('admin.update') || perms?.has?.('*')) return null;
-  const mine = (user?.shopfloors || []).filter((k) => BY_KEY[k]);
-  return mine.length ? expandLines(mine) : null;
+  return allowedFloors(user, { requireAssignment: true });
 }
-
-/**
- * Pure: the product lines a person in Design works — null means every line. Management and
- * administrators see all; a Design Head or engineer with lines set (Setup › Access) sees those.
- */
 export function designLinesFor(user) {
-  const perms = user?.permissionSet;
-  if (perms?.has?.('approvals.approve') || perms?.has?.('admin.update') || perms?.has?.('*')) return null;
-  const mine = (user?.shopfloors || []).filter((k) => BY_KEY[k]);
-  return mine.length ? expandLines(mine) : null;
+  return allowedFloors(user, { requireAssignment: true });
 }
 
 /**
@@ -78,7 +68,6 @@ export function designLinesFor(user) {
 export async function floorCondition(keys) {
   const want = new Set(keys);
   const byFloor = await workOrderItemFloors();
-  if (want.has('OTHER')) return { $nin: SHOPFLOOR_KEYS.filter((k) => k !== 'OTHER' && !want.has(k)).flatMap((k) => byFloor[k]) };
   return { $in: SHOPFLOOR_KEYS.filter((k) => want.has(k)).flatMap((k) => byFloor[k]) };
 }
 
@@ -91,7 +80,7 @@ export async function floorCondition(keys) {
    orders it filters are plant-scoped already, so one answer serves every user. Cached a minute;
    out the moment a work order or an item is written (round 117). */
 dependsOn('shopfloor:wo-items', ['WorkOrder', 'Item']);
-const SYS = { skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true };
+const SYS = { skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true, skipShopfloorScope: true };
 
 export async function workOrderItemFloors() {
   const byFloor = await remember('shopfloor:wo-items', 'all', 60, async () => {

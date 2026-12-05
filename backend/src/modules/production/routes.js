@@ -521,7 +521,7 @@ router.use('/work-orders', crudRouter({
       if (!usable.ok) blockers.push(usable.reason || 'The BOM is not approved');
       /* Same reconciliation as the workflow's move to production: the requirement must match the locked revision. */
       if (usable.ok) {
-        const recon = await reconcileWorkOrder(wo._id, { actor: req.user, persist: true });
+        const recon = await reconcileWorkOrder(wo._id, { actor: req.user, persist: false });
         blockers.push(...recon.blockers);
       }
 
@@ -551,22 +551,27 @@ router.use('/work-orders', crudRouter({
         throw conflict('This work order cannot be released yet', { blockers });
       }
 
-      for (const c of wo.components) {
+      const released = await withTransaction(async (session) => {
+      const fresh = await WorkOrder.findById(wo._id).session(session);
+      if (!fresh || fresh.status !== 'APPROVED') throw conflict('Work order status changed; refresh before release');
+      if (fresh.updatedAt?.getTime() !== wo.updatedAt?.getTime()) throw conflict('Work order changed during release; refresh and retry');
+      for (const c of fresh.components) {
         const owed = q6(c.requiredQty - (c.issuedQty || 0) + (c.returnedQty || 0));
         if (!(owed > 0)) continue;
         await reserveStock({
-          item: c.item, warehouse: wo.warehouseSource, quantity: owed,
-          referenceType: 'WorkOrder', referenceId: wo._id, referenceNumber: wo.number
-        });
+          item: c.item, warehouse: fresh.warehouseSource, quantity: owed,
+          referenceType: 'WorkOrder', referenceId: fresh._id, referenceNumber: fresh.number
+        }, session);
       }
 
-      wo.status = 'RELEASED';
-      wo.releasedAt = new Date();
-      wo.releasedBy = req.user._id;
-      await wo.save();
-
-      await recordAudit({ action: 'RELEASE', module: 'production', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor: req.user, message: 'Released to the shop floor' });
-      ok(res, wo);
+      fresh.status = 'RELEASED';
+      fresh.releasedAt = new Date();
+      fresh.releasedBy = req.user._id;
+      await fresh.save({ session });
+      await recordAudit({ action: 'RELEASE', module: 'production', entityType: 'WorkOrder', entityId: fresh._id, entityNumber: fresh.number, actor: req.user, message: 'Released to the shop floor' }, session);
+      return fresh;
+      });
+      ok(res, released);
     }));
 
     /*
@@ -666,12 +671,13 @@ router.use('/material-issues', crudRouter({
             user: req.user, remarks: mi.overrideReason || line.remarks
           };
           /* An issue draws FIFO across batches (or the named batch), like the workflow issue screens. */
+          if (!isReturn) await consumeReservation({ referenceType: 'WorkOrder', referenceId: wo._id, item: line.item, warehouse: ctx.warehouse, quantity: line.quantity }, session);
           const outs = isReturn
             ? [await postMovementLine({ ...ctx, direction: 'IN', ...(rate != null ? { unitCost: rate } : {}) }, session)]
             : await postOutbound(ctx, session);
           const entry = { value: round2(outs.reduce((a, e) => a + (e.value || 0), 0)), unitCost: line.quantity ? round2(outs.reduce((a, e) => a + (e.value || 0), 0) / line.quantity) : 0 };
           if (isReturn) drawDown(held, line.batchNo || '', line.quantity, entry.value);
-          else await consumeReservation({ referenceType: 'WorkOrder', referenceId: wo._id, item: line.item, quantity: line.quantity }, session);
+
           line.unitCost = entry.unitCost;
           line.batchesUsed = outs.map((e) => ({ batchNo: e.batchNo || '', quantity: e.quantity, unitCost: e.unitCost }));
           if (comp && !line.component) line.component = comp._id;
@@ -679,8 +685,8 @@ router.use('/material-issues', crudRouter({
           materialCost = round2(materialCost + entry.value * (isReturn ? -1 : 1));
 
           if (comp) {
-            if (isReturn) comp.returnedQty = round2((comp.returnedQty || 0) + line.quantity);
-            else comp.issuedQty = round2((comp.issuedQty || 0) + line.quantity);
+            if (isReturn) comp.returnedQty = q6((comp.returnedQty || 0) + line.quantity);
+            else comp.issuedQty = q6((comp.issuedQty || 0) + line.quantity);
             syncConsumed(comp);
           }
         }
@@ -771,7 +777,7 @@ router.use('/entries', crudRouter({
         }
         const isOutput = isFinal || pe.operationSeq == null;
         const totalBooked = round2((isOutput ? wo.producedQty : (op?.completedQty || 0)) + pe.okQty);
-        if (totalBooked > wo.quantity && !req.body.allowOverProduction) {
+        if (totalBooked > wo.quantity) {
           throw conflict(isOutput
             ? `Booking ${pe.okQty} would take output to ${totalBooked} against an order quantity of ${wo.quantity}.`
             : `Booking ${pe.okQty} would take operation ${pe.operationSeq} to ${totalBooked} against an order quantity of ${wo.quantity}.`);

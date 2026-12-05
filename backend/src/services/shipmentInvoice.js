@@ -1,3 +1,4 @@
+import { withTransaction } from '../config/db.js';
 import mongoose from 'mongoose';
 import {
   computeInvoice, customerStateCode, validStateCode, companyStateCode, journalLines, resolveAccounts,
@@ -550,31 +551,35 @@ async function postLocked(id, actor) {
     raisedAt: now, raisedBy: actor?._id || null, raisedByName: nameOf(actor), origin: 'DISPATCH_PLAN',
   };
   const t = ctx.calc.totals;
+  const journal = await withTransaction(async (session) => {
+    // Serialize all invoice postings on the same order, not just a single process's lock.
+    const claim = await M('SalesOrder').collection.updateOne({ _id: ctx.so._id }, { $inc: { billingPostingVersion: 1 } }, { session });
+    if (!claim.matchedCount) throw conflict('Sales order no longer exists.');
+    const live = await SalesInvoice.collection.findOne({ _id: inv._id, status: 'DRAFT' }, { session });
+    if (!live || String(live.updatedAt || '') !== String(inv.updatedAt || '')) throw conflict('Invoice changed; refresh before posting.');
+    const billedNow = await invoicedBySoLine(ctx.so, { exceptInvoice: inv._id, session });
+    for (const c of ctx.chosen) if (c.qty > round2(c.ordered - (billedNow.get(S(c.soLine)) || 0)) + 1e-9) throw conflict('Another invoice consumed the remaining quantity. Refresh.');
   const upd = await SalesInvoice.collection.updateOne({ _id: inv._id, status: 'DRAFT' }, { $set: {
     number, date: now, dueDate: new Date(now.getTime() + creditDays * 86400000), lines: check.toObject().lines,
     subTotal: t.taxable, taxTotal: t.taxTotal, roundOff: t.roundOff, grandTotal: t.grandTotal, taxableValue: t.taxable,
     cgstTotal: t.cgst, sgstTotal: t.sgst, igstTotal: t.igst, amountPaid: 0, outstanding: t.grandTotal,
     placeOfSupply: ctx.placeOfSupplyCode, remarks: d.remarks || inv.remarks || null, soBilling, updatedBy: actor?._id || null,
-  } });
+  } }, { session });
   if (upd.modifiedCount !== 1) throw Object.assign(conflict(`${inv.number} was posted by someone else a moment ago.`), { code: 'ALREADY_POSTED' });
-  await M('Shipment').collection.updateOne({ _id: sh._id, salesInvoice: inv._id }, { $set: { salesInvoiceNumber: number } });
+  await M('Shipment').collection.updateOne({ _id: sh._id, salesInvoice: inv._id }, { $set: { salesInvoiceNumber: number } }, { session });
 
-  let journal;
-  try {
-    journal = await postJournal({
+    const journal = await postJournal({
       date: now, type: 'SALES', lines: journalLines({ number }, ctx.calc, accounts, customer._id),
       narration: `Sales invoice ${number} — ${ctx.so.number} / ${sh.number}`,
       referenceType: 'SalesInvoice', referenceId: inv._id, referenceNumber: number,
       user: actor, idempotencyKey: `so-invoice:${inv._id}`,
-    });
-  } catch (err) {
-    /* The goods have left on the challan; the invoice keeps its number and posts on the next attempt. */
-    await SalesInvoice.collection.updateOne({ _id: inv._id }, { $set: { status: 'DRAFT', postingError: err.message } });
-    err.message = `${sh.number} is dispatched (challan ${sh.challanNumber || '—'}); invoice ${number} is saved but could not be posted: ${err.message}. Post it again — it keeps ${number}.`;
-    throw err;
-  }
-  const done = await SalesInvoice.collection.updateOne({ _id: inv._id, status: 'DRAFT' }, { $set: { status: 'POSTED', journalEntry: journal._id, postedAt: new Date() }, $unset: { postingError: 1 } });
-  if (done.modifiedCount === 1) await M('Customer').updateOne({ _id: customer._id }, { $inc: { outstanding: t.grandTotal } }).setOptions(SYS);
+    }, session);
+    const done = await SalesInvoice.collection.updateOne({ _id: inv._id, status: 'DRAFT' }, { $set: { status: 'POSTED', journalEntry: journal._id, postedAt: new Date() }, $unset: { postingError: 1 } }, { session });
+    if (done.modifiedCount !== 1) throw conflict('Invoice changed before posting completed.');
+    const customerUpdate = await M('Customer').updateOne({ _id: customer._id }, { $inc: { outstanding: t.grandTotal } }, { session }).setOptions(SYS);
+    if (customerUpdate.matchedCount !== 1) throw conflict('Customer account is missing.');
+    return journal;
+  });
 
   const { applyAdvances } = await import('./customerReceipts.js');
   const applied = await applyAdvances({ invoiceId: inv._id, actor }).catch((e) => ({ error: e.message }));

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { CircleAlert, Factory } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
@@ -31,6 +31,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
   const total = meta?.total ?? rows.length;
   const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); setShown(PAGE); };
   const typing = useRef(null);
+  useEffect(() => () => clearTimeout(typing.current), []);
   const floors = (meta?.shopfloors || []).filter((f) => !meta?.floors || meta.floors.includes(f.key));
 
   return (
@@ -39,7 +40,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
         subtitle="Work orders Design has handed over, by shop floor. Open one to issue material, book production, track WIP and complete it for Quality."
         actions={<Link className="btn" to="/production/work-orders?view=incoming">Handovers from Design</Link>} />}
       <div className="twr-tabs" role="tablist" aria-label="Shop floors">
-        {!meta?.floors && <button type="button" role="tab" aria-selected={!floor} className={`twr-tab${!floor ? " is-on" : ""}`} onClick={() => set("floor", "")}>All floors<b>{meta?.counts?.ALL ?? 0}</b></button>}
+        {meta && !meta.floors && <button type="button" role="tab" aria-selected={!floor} className={`twr-tab${!floor ? " is-on" : ""}`} onClick={() => set("floor", "")}>All floors<b>{meta?.counts?.ALL ?? 0}</b></button>}
         {meta?.floors && meta.floors.length > 1 && <button type="button" role="tab" aria-selected={!floor} className={`twr-tab${!floor ? " is-on" : ""}`} onClick={() => set("floor", "")}>My floors<b>{meta?.counts?.ALL ?? 0}</b></button>}
         {floors.map((f) => (
           <button key={f.key} type="button" role="tab" aria-selected={floor === f.key} className={`twr-tab${floor === f.key ? " is-on" : ""}`} onClick={() => set("floor", f.key)}>{f.label}<b>{meta?.counts?.[f.key] ?? 0}</b></button>
@@ -52,7 +53,9 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
           {STATUS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </select>
       </div>
-      {meta?.floors && <p className="o2c-muted o2c-small" style={{ marginTop: 0 }}>You see the {meta.floors.length === 1 ? "floor" : "floors"} assigned to you on Setup › Access.</p>}
+      {Array.isArray(meta?.floors) && (meta.floors.length
+        ? <p className="o2c-muted o2c-small" style={{ marginTop: 0 }}>Your assigned shop floors: {floors.map(f => f.label).join(" · ")}. Other floors are restricted.</p>
+        : <div className="banner warn" role="alert"><CircleAlert size={14} /> No shop floor is assigned to your account. Ask management to assign it in Setup › Access.</div>)}
       {/* Round 113: work orders whose product has no shop-floor group sit under Other — off every named
           floor's list. Said to whoever sees every floor, with the way to fix it. */}
       {!meta?.floors && (meta?.counts?.OTHER || 0) > 0 && floor !== "OTHER" && (
@@ -95,7 +98,7 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
         <p className="o2c-muted o2c-small">
           {rows.length === total ? `${total} work order(s)` : `${rows.length} of ${total} work order(s)`} shown.
           {meta.waitingOnDesign ? <> {meta.waitingOnDesign} more {meta.waitingOnDesign === 1 ? "is" : "are"} still with Design — <Link to="/production/work-orders?view=incoming">see which</Link>.</> : null}
-          {meta.offMyFloors ? <> {meta.offMyFloors} on floors you were not given {meta.offMyFloors === 1 ? "is" : "are"} not shown (Setup › Access).</> : null}
+
         </p>
       )}
     </>

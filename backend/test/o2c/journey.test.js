@@ -78,10 +78,10 @@ test('shop floor from the Product Master group; managers and unassigned users se
   assert.equal(shopfloorOf(null).key, 'OTHER');
   const user = (perms, shopfloors) => ({ permissionSet: new Set(perms), shopfloors });
   assert.deepEqual(floorsFor(user(['production.update'], ['HT_PANEL'])), ['HT_PANEL']);
-  assert.equal(floorsFor(user(['production.update'], [])), null, 'none assigned = every floor');
-  assert.equal(floorsFor(user(['production.approve'], ['HT_PANEL'])), null, 'a production manager sees every floor');
+  assert.deepEqual(floorsFor(user(['production.update'], [])), [], 'none assigned = no floor');
+  assert.deepEqual(floorsFor(user(['production.approve'], ['HT_PANEL'])), ['HT_PANEL'], 'floor manager stays assigned');
   assert.deepEqual(floorsFor(user(['production.read'], ['ROOF', 'MEDICAL'])), ['MEDICAL'], 'unknown keys are ignored');
-  assert.deepEqual(floorsFor(user(['production.read'], ['OTHER'])).sort(), ['BUS_DUCT', 'CSS', 'OTHER'], '"Other" given before keeps CSS and Bus Duct, which it covered then');
+  assert.deepEqual(floorsFor(user(['production.read'], ['OTHER'])).sort(), ['OTHER'], 'Other never grants named floors');
 });
 
 test('SO profit against the design baseline: only an approved round is a baseline', () => {

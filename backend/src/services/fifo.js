@@ -34,7 +34,7 @@ import { conflict, badRequest } from "../utils/errors.js";
  * that means what FIFO means.
  */
 
-const round = (n, d = 3) => Number(Number(n || 0).toFixed(d));
+const round = (n, d = 6) => Number(Number(n || 0).toFixed(d));
 const round2 = (n) => Number(Number(n || 0).toFixed(2));
 
 /**
@@ -105,7 +105,7 @@ export async function batchesForMany(items, warehouse) {
 
 /** Issue order: earliest first receipt first; batches with no receipt date last, by batch number. */
 export function fifoOrder(a, b) {
-  if (a.receivedAt && b.receivedAt) return new Date(a.receivedAt) - new Date(b.receivedAt);
+  if (a.receivedAt && b.receivedAt) return (new Date(a.receivedAt) - new Date(b.receivedAt)) || String(a.batchNo).localeCompare(String(b.batchNo));
   if (a.receivedAt) return -1;
   if (b.receivedAt) return 1;
   return String(a.batchNo).localeCompare(String(b.batchNo));

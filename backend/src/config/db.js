@@ -50,9 +50,7 @@ export async function connectDb(uri = env.mongoUri) {
 }
 
 /**
- * Transactions need a replica set. In single-node dev setups we degrade to a
- * non-transactional path instead of crashing — every caller is written so the
- * same code runs with or without a session.
+ * Transactions require a replica set or sharded cluster. Never degrade to partial writes.
  */
 export async function supportsTransactions() {
   if (transactionsSupported !== null) return transactionsSupported;
@@ -60,18 +58,20 @@ export async function supportsTransactions() {
     const admin = mongoose.connection.db.admin();
     const info = await admin.command({ hello: 1 });
     transactionsSupported = Boolean(info.setName || info.msg === 'isdbgrid');
-  } catch {
-    transactionsSupported = false;
+  } catch (err) {
+    logger.warn({ err: err.message }, 'MongoDB transaction capability could not be verified');
+    return false;
   }
   return transactionsSupported;
 }
 
 /**
- * Runs `fn(session)` inside a transaction when available, otherwise inline.
- * Business services must never assume a session exists.
+ * Runs fn(session) inside a required transaction.
  */
 export async function withTransaction(fn) {
-  if (!(await supportsTransactions())) return fn(null);
+  if (!(await supportsTransactions())) {
+    throw Object.assign(new Error('Posting requires a MongoDB replica set or sharded cluster; no changes were made.'), { status: 503, statusCode: 503, expose: true, code: 'TRANSACTIONS_REQUIRED' });
+  }
   const session = await mongoose.startSession();
   try {
     let out;

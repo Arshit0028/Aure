@@ -31,7 +31,7 @@ test('an engineer is assigned only within their division and product line', () =
   assert.match(engineerProblem({ user: lt, divisions: ['MEDICAL'], record }), /TRANSFORMER division/);
   const ht = user(['design.update'], { shopfloors: ['HT_PANEL'] });
   assert.match(engineerProblem({ user: ht, divisions: null, record }), /works on HT Panel, not LT Panel/);
-  assert.equal(engineerProblem({ user: user(['design.update']), divisions: null, record }), null, 'no lines set = every line');
+  assert.match(engineerProblem({ user: user(['design.update']), divisions: null, record }), /works on|no shop floor/);
   assert.match(engineerProblem({ user: user(['design.read']), divisions: null, record }), /not in Design/);
   assert.match(engineerProblem({ user: { ...lt, isActive: false }, divisions: null, record }), /not an active user/);
 });
@@ -42,8 +42,8 @@ test('product lines: from the products, else what Sales chose; "Other" keeps CSS
   assert.deepEqual(linesOf({ products: [], chosen: 'POWDER_COATING' }), ['POWDER_COATING']);
   assert.deepEqual(linesOf({ products: [] }), []);
   assert.deepEqual(expandLines(['OTHER']).sort(), ['BUS_DUCT', 'CSS', 'OTHER']);
-  assert.equal(designLinesFor(user(['design.update'])), null);
-  assert.equal(designLinesFor(user(['approvals.approve'], { shopfloors: ['LT_PANEL'] })), null, 'management sees every line');
+  assert.deepEqual(designLinesFor(user(['design.update'])), []);
+  assert.deepEqual(designLinesFor(user(['approvals.approve'], { shopfloors: ['LT_PANEL'] })), ['LT_PANEL'], 'approval alone is not global access');
   assert.deepEqual(designLinesFor(user(['design.approve'], { shopfloors: ['HT_PANEL'] })), ['HT_PANEL'], 'a line head sees their line');
 });
 

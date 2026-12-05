@@ -131,7 +131,8 @@ export async function positions(orderIds, { session, excludeShipment } = {}) {
       const produced = lineWos.length ? sum((w) => w.producedQty) : null;
       const qcApproved = lineWos.length ? r3(finals.filter((f) => lineWos.some((w) => S(w._id) === S(f.referenceId))).reduce((s, f) => s + (f.acceptedQty || 0), 0)) : null;
       const releasedToFg = lineWos.length ? sum((w) => w.releasedToFgQty) : null;
-      const hasPdi = !lineWos.length || finals.some((f) => lineWos.some((w) => S(w._id) === S(f.referenceId)) && (f.reports || []).some((r) => r.type === 'PDI'));
+      const pdiWorkOrders = lineWos.filter(w => finals.some(f => S(f.referenceId) === S(w._id) && Number(f.acceptedQty || 0) > 0 && (f.reports || []).some(r => r.type === 'PDI' && r.file))).map(w => S(w._id));
+      const hasPdi = lineWos.length > 0 && pdiWorkOrders.length === lineWos.length;
       let dispatched = 0;
       let planned = 0;
       for (const sh of soShips) {
@@ -159,7 +160,7 @@ export async function positions(orderIds, { session, excludeShipment } = {}) {
       return {
         _id: l._id, item: l.item, sku: l.productCode || itemOf.get(S(l.item))?.sku, name: l.productName || l.description || itemOf.get(S(l.item))?.name, uom: l.uom,
         ordered, produced, qcApproved, releasedToFg, dispatched, planned, remaining, available,
-        fgFree: fgFreeQty, inFg, invoiced: invoicedQty, hasPdi,
+        fgFree: fgFreeQty, inFg, invoiced: invoicedQty, hasPdi, pdiWorkOrders,
         note: !lineWos.length
           ? (fgFreeQty > 0 ? `No work order on this line — the ${fgFreeQty} in the FG store were not made by production for this order and cannot be dispatched against it.` : 'No work order on this line yet.')
           : null,
@@ -410,7 +411,7 @@ export async function postShipment({ id, body = {}, actor, viaInvoice = null }) 
       const problems = [];
       for (const l of lines) {
         const pl = position.lines.find((x) => S(x._id) === S(l.salesOrderLine));
-        if (!pl.hasPdi) problems.push(`${pl.sku || pl.name}: no PDI report is attached to its final inspection.`);
+        for (const a of l.allocations || []) if (!pl.pdiWorkOrders.includes(S(a.workOrder))) problems.push(`${pl.sku || pl.name}: ${a.workOrderNumber || a.workOrder} has no accepted final inspection with an attached PDI report.`);
       }
       if (problems.length) throw conflict(problems.join(' '), { code: 'NOT_READY', blockers: problems });
 

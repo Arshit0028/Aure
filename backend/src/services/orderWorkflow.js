@@ -2072,6 +2072,8 @@ async function issueMaterialUnlocked({
          * order's material cost is the sum of what those specific goods
          * actually cost.
          */
+        const { consumeReservation } = await import("./stockService.js");
+        await consumeReservation({ referenceType: "WorkOrder", referenceId: wo._id, item: line.item, warehouse: store, quantity: line.quantity }, session);
         const out = await issueFifo(
           { ...context, quantity: line.quantity },
           session,
@@ -2088,8 +2090,7 @@ async function issueMaterialUnlocked({
         issue.lines[lineIndex].batchNo = used.map((u) => u.batchNo || "unbatched").join(", ");
         issue.lines[lineIndex].unitCost = line.quantity ? round2(lineValue / line.quantity) : 0;
         /* What is issued no longer needs holding for this work order. */
-        const { consumeReservation } = await import("./stockService.js");
-        await consumeReservation({ referenceType: "WorkOrder", referenceId: wo._id, item: line.item, quantity: line.quantity }, session);
+
       }
 
       cost = round2(cost + lineValue * (isReturn ? -1 : 1));

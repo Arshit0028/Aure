@@ -159,7 +159,7 @@ export const productionFlow = Router();
   r.use(authenticate);
   r.get('/', read, run(async (req, res) => {
     const out = await productionInbox({ tab: req.query.tab || 'NEW', floor: req.query.floor || undefined, search: req.query.search, user: req.user });
-    send(res, out.rows, { counts: out.counts, tabs: out.tabs, floors: out.floors, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), count: out.rows.length });
+    send(res, out.rows, { counts: out.counts, tabs: out.tabs, floors: out.floors, shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), count: out.rows.length });
   }));
   r.post('/:id/acknowledge', planner, json, thenTracker((req) => life.acknowledgeProductionHandover({ soId: id(req), note: req.body?.note, actor: req.user })));
   r.put('/:id/plan', planner, json, thenTracker((req) => life.planProduction({ soId: id(req), workOrders: req.body?.workOrders, note: req.body?.note, actor: req.user })));
@@ -186,6 +186,7 @@ export const productionFloor = Router();
     const WorkOrder = mongoose.model('WorkOrder');
     const mine = floorsFor(req.user);
     const floor = req.query.floor && SHOPFLOOR_KEYS.includes(req.query.floor) ? req.query.floor : null;
+    if (req.query.floor && !floor) throw Object.assign(new Error('Unknown shop floor.'), { status:400,statusCode:400,expose:true });
     if (floor && mine && !mine.includes(floor)) throw Object.assign(new Error('That shop floor is not one of yours — ask an administrator to add it on Setup › Access.'), { status: 403, statusCode: 403, expose: true, code: 'FORBIDDEN' });
     /* view=waiting lists the work orders still with Design instead of the floor queue, so they can
        be seen and chased rather than only counted. */
@@ -239,15 +240,14 @@ export const productionFloor = Router();
      * worked out in JavaScript over a find() capped at 600, so a plant past that cap silently lost
      * rows AND showed wrong totals on the floor tabs, with nothing to say so.
      */
-    const [countPairs, everyFloorTotal, waitingOnDesign] = await Promise.all([
+    const [countPairs, waitingOnDesign] = await Promise.all([
       Promise.all(floorsIMaySee.map((k) => WorkOrder.countDocuments(and(gate, condFor(k))).then((n) => [k, n]))),
-      mine ? WorkOrder.countDocuments(and(gate)) : Promise.resolve(null),
       WorkOrder.countDocuments(and(withDesign, onFloors(floorsIMaySee))),
     ]);
     const counts = Object.fromEntries(countPairs);
     counts.ALL = floorsIMaySee.reduce((t, k) => t + (counts[k] || 0), 0);
     /* Work orders held on a floor this person was not given — reported rather than silently gone. */
-    const offMyFloors = mine ? Math.max(0, (everyFloorTotal || 0) - counts.ALL) : 0;
+    const offMyFloors = 0; // Never disclose the size of another floor's queue.
     const total = floor ? (counts[floor] || 0) : counts.ALL;
 
     const take = Math.min(Math.max(Number(req.query.limit) || 100, 1), 300);
@@ -270,7 +270,7 @@ export const productionFloor = Router();
         withDesign: waiting,
       };
     });
-    send(res, rows, { counts, floors: mine, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
+    send(res, rows, { counts, floors: mine, shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
   }));
 }
 
@@ -281,7 +281,8 @@ async function floorGuard(req, res, next) {
     const mine = floorsFor(req.user);
     if (!mine || !mongoose.isValidObjectId(req.params.id)) return next();
     const wo = await mongoose.model('WorkOrder').findById(req.params.id).select('item').populate('item', 'category subCategory specSheet').lean();
-    if (!wo || mine.includes(shopfloorOf(wo.item).key)) return next();
+    if (!wo) return next(notFound('Work order not found.'));
+    if (mine.includes(shopfloorOf(wo.item).key)) return next();
     return res.status(403).json({ data: null, meta: null, error: { code: 'FORBIDDEN', message: 'This work order is on another shop floor. Ask an administrator to add that floor to your access on Setup › Access.' } });
   } catch (err) { return next(err); }
 }

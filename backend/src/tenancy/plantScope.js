@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as ownerScope from './ownerScope.js';
 import * as divisionScope from './divisionScope.js';
+import * as shopfloorScope from './shopfloorScope.js';
 import mongoose from 'mongoose';
 import { UserPlantAccess } from '../models/userPlantAccess.js';
 
@@ -64,6 +65,7 @@ const als = new AsyncLocalStorage();
 /* Record ownership (tenancy/ownerScope.js) reads the same request store. */
 ownerScope.bindStore(() => als.getStore());
 divisionScope.bindStore(() => als.getStore());
+shopfloorScope.bindStore(() => als.getStore());
 ownerScope.useDenialLog(divisionScope.installDenialLog);
 /* Strict = a user with no plant assignment sees no plant. Switched by PLANT_SCOPE_STRICT=true or, after its
    pre-flight, from Setup › Plant setup (accesspolicy.plantStrict). */
@@ -554,7 +556,7 @@ const proto = mongoose.Mongoose.prototype;
 if (!proto._model.$plantWrapped) {
   const original = proto._model;
   const wrapped = function _model(name, schema, ...rest) {
-    if (typeof name === 'string' && schema) { ownerScope.install(name, schema); divisionScope.install(name, schema); } // whose record, which division
+    if (typeof name === 'string' && schema) { ownerScope.install(name, schema); divisionScope.install(name, schema); shopfloorScope.install(name, schema); } // whose record, which division
     if (typeof name === 'string' && schema && !schema.$plantScoped && !schema.$plantClassified) {
       const mode = classify(name, schema);
       schema.$plantClassified = true;

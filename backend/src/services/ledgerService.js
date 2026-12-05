@@ -1,3 +1,4 @@
+import { withTransaction } from '../config/db.js';
 import { JournalEntry, Account, FiscalPeriod } from '../models/index.js';
 import { nextNumber } from './numberSeries.js';
 import { recordAudit } from './audit.js';
@@ -6,13 +7,28 @@ import { badRequest, conflict } from '../utils/errors.js';
 const round2 = (n) => Number(Number(n || 0).toFixed(2));
 
 export function assertBalanced(lines) {
-  const debit = round2(lines.reduce((s, l) => s + (l.debit || 0), 0));
-  const credit = round2(lines.reduce((s, l) => s + (l.credit || 0), 0));
-  if (!lines.length) throw badRequest('A journal entry needs at least one line');
+  if (!Array.isArray(lines) || !lines.length) throw badRequest('A journal entry needs at least one line');
+  let debitSum = 0;
+  let creditSum = 0;
+  const amount = (v) => {
+    if (v == null || v === '') return 0;
+    if (typeof v !== 'number' && typeof v !== 'string') throw badRequest('Invalid journal line');
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) throw badRequest('Invalid journal line');
+    return n;
+  };
   for (const l of lines) {
-    if ((l.debit || 0) > 0 && (l.credit || 0) > 0) throw badRequest('A line cannot carry both a debit and a credit');
-    if ((l.debit || 0) === 0 && (l.credit || 0) === 0) throw badRequest('Every line needs a debit or a credit amount');
+    if (!l || typeof l !== 'object' || Array.isArray(l)) throw badRequest('Invalid journal line');
+    const d = amount(l.debit);
+    const c = amount(l.credit);
+    if (d > 0 && c > 0) throw badRequest('A line cannot carry both a debit and a credit');
+    if (d === 0 && c === 0) throw badRequest('Every line needs a debit or a credit amount');
+    debitSum += d;
+    creditSum += c;
   }
+  if (!Number.isFinite(debitSum) || !Number.isFinite(creditSum)) throw badRequest('Invalid journal total');
+  const debit = round2(debitSum);
+  const credit = round2(creditSum);
   if (debit !== credit) {
     throw badRequest(`Journal is out of balance by ${round2(debit - credit)}. Debit ${debit}, credit ${credit}.`, { debit, credit });
   }
@@ -30,12 +46,16 @@ export async function postJournal({
   date = new Date(), type = 'JOURNAL', lines, narration,
   referenceType, referenceId, referenceNumber, user, idempotencyKey, number, id
 }, session = null) {
+  if (!session) return withTransaction(s => postJournal({ date, type, lines, narration, referenceType, referenceId, referenceNumber, user, idempotencyKey, number, id }, s));
+  if (!session.inTransaction()) throw conflict('Journal posting requires an active transaction');
   if (idempotencyKey) {
     const existing = await JournalEntry.findOne({ idempotencyKey }).session(session);
     if (existing) return existing;
   }
 
   const { debit, credit } = assertBalanced(lines);
+  // The arithmetic helper also serves previews/tests; posting must reference real accounts.
+  if (lines.some(l => !l.account)) throw badRequest('Invalid journal line: account is required');
   await assertPeriodOpen(date, session);
 
   /*
@@ -92,7 +112,7 @@ export async function postJournal({
 async function applyToAccounts(lines, sign, session) {
   for (const l of lines) {
     const account = await Account.findById(l.account).session(session);
-    if (!account) continue;
+    if (!account) throw badRequest(`Journal account ${l.account} was not found or is outside your access`);
     // Assets/expenses increase on debit; liabilities/equity/income increase on credit.
     const natural = ['ASSET', 'EXPENSE'].includes(account.type) ? 1 : -1;
     const delta = natural * ((l.debit || 0) - (l.credit || 0)) * sign;
@@ -106,6 +126,7 @@ async function applyToAccounts(lines, sign, session) {
  * entry that points back at the original.
  */
 export async function reverseJournal({ journalId, user, date = new Date(), reason }, session = null) {
+  if (!session) return withTransaction(s => reverseJournal({ journalId, user, date, reason }, s));
   const original = await JournalEntry.findById(journalId).session(session);
   if (!original) throw badRequest('Journal entry not found');
   if (original.status !== 'POSTED') throw conflict('Only posted entries can be reversed');

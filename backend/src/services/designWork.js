@@ -179,7 +179,8 @@ export function engineerProblem({ user, divisions, record }) {
   if (!has(user, 'design.update')) return 'is not in Design (needs design.update)';
   if (divisions && record.division && !divisions.includes(record.division)) return `does not work in the ${record.division} division`;
   const lines = designLinesFor(user);
-  if (lines && record.lines?.length && !record.lines.some((l) => lines.includes(l))) {
+  if (lines && !lines.length) return 'has no shop floor assigned';
+  if (lines && record.lines?.length && !record.lines.every((l) => lines.includes(l))) {
     return `works on ${lines.map(shopfloorLabel).join(', ')}, not ${record.lines.map(shopfloorLabel).join(', ')}`;
   }
   return null;
