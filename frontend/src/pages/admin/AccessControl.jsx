@@ -442,22 +442,22 @@ export default function AccessControl() {
         </section>
       )}
 
-      {plantStatus?.strict && plantStatus.recordsWithoutPlant > 0 && (
-        <section className="access-bulk" aria-label="Records without a plant">
+      {plantStatus?.recordsWithoutPlantBy?.some(m=>m.model!=="AuditEvent" && m.withoutPlant>0) && (
+        <section className="access-bulk" aria-label="Business records without a plant">
           <div className="access-bulk__head">
-            <strong>{plantStatus.recordsWithoutPlant.toLocaleString('en-IN')} record{plantStatus.recordsWithoutPlant === 1 ? ' has' : 's have'} no plant</strong>
-            <span className="muted">
-              People assigned to a plant see only that plant's records, so these stay hidden from them however their plants are set
-              ({(plantStatus.recordsWithoutPlantBy || []).slice(0, 4).map((m) => `${m.model.replace(/([a-z])([A-Z])/g, '$1 $2')} ${m.withoutPlant}`).join(', ')}
-              {(plantStatus.recordsWithoutPlantBy || []).length > 4 ? ' …' : ''}).
+            <strong>Business records need plant verification</strong>
+            <span className="muted">New documents receive their plant automatically. Unresolved historical records remain protected.
+              {" "}{plantStatus.recordsWithoutPlantBy.filter(m=>m.model!=="AuditEvent").map(m=>`${m.model} ${m.withoutPlant}`).join(", ")}.
             </span>
           </div>
-          {mayEdit && (
-            <div className="access-bulk__row">
-              <Link className="btn btn--primary btn--sm" to="/admin/masters">Give them a plant on Plant setup</Link>
-            </div>
-          )}
+          {mayEdit && <div className="access-bulk__row"><Link className="btn btn--primary btn--sm" to="/admin/masters">Review source references</Link></div>}
         </section>
+      )}
+      {plantStatus?.recordsWithoutPlantBy?.some(m=>m.model==="AuditEvent" && m.withoutPlant>0) && (
+        <details style={{padding:"8px 12px",fontSize:13}}>
+          <summary className="muted">{plantStatus.recordsWithoutPlantBy.find(m=>m.model==="AuditEvent").withoutPlant} audit event(s) without plant context — administrator review</summary>
+          <p className="muted">These are audit records, not stock or order documents. They may be organization-wide or historical events. Their original history is preserved; do not assign a plant without evidence.</p>
+        </details>
       )}
 
       <div className="access-layout">

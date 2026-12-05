@@ -2,7 +2,8 @@ import mongoose from 'mongoose';
 import '../tenancy/plantScope.js'; // must load before models compile, as in app.js
 import { connectDb } from '../config/db.js';
 import '../models/index.js';
-import { MODES, derivePlant, scopedModels } from '../tenancy/plantScope.js';
+import { MODES, linkedPlants, scopedModels } from '../tenancy/plantScope.js';
+import { safeLegacyPlant } from '../tenancy/plantWritePolicy.js';
 
 /**
  * Gives legacy records a plant, in every plant-owned collection.
@@ -41,15 +42,12 @@ async function main() {
   const { missed } = scopedModels();
   if (missed.length) console.log(`  ✘ not isolated (compiled before the plugin): ${missed.join(', ')}`);
 
-  let fallback = null;
-  if (plantCode) {
-    fallback = await mongoose.model('Plant').findOne({ code: { $in: [plantCode, plantCode.toUpperCase()] } }).select('code name').lean();
-    if (!fallback) throw new Error(`Plant ${plantCode} not found.`);
-  }
+  if(plantCode) throw new Error('Fallback plant assignment is disabled; only verified linked records may be repaired.');
+  const fallback = null;
 
   const owned = [...MODES.entries()].filter(([n, m]) => (m === 'plant' || m === 'added') && mongoose.models[n]).map(([n]) => n);
   const targets = owned
-    .filter((n) => (only ? only.includes(n) : n !== 'Warehouse'))
+    .filter(n => n !== 'Warehouse' && n !== 'AuditEvent' && (!only || only.includes(n)))
     .sort((a, b) => {
       const ia = PARENTS_FIRST.indexOf(a); const ib = PARENTS_FIRST.indexOf(b);
       return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
@@ -69,9 +67,9 @@ async function main() {
     const cursor = Model.find(NO_PLANT).setOptions({ skipPlantScope: true }).lean().cursor();
     const ops = [];
     for await (const doc of cursor) {
-      const p = await derivePlant(name, doc);
+      const p = safeLegacyPlant(await linkedPlants(name,doc));
       if (p) inherited += 1; else if (fallback) fell += 1; else continue;
-      ops.push({ updateOne: { filter: { _id: doc._id }, update: { $set: { plant: p || fallback._id } } } });
+      ops.push({ updateOne: { filter: { _id: doc._id, ...NO_PLANT }, update: { $set: { plant: p } } } });
       if (APPLY && ops.length >= 500) await Model.bulkWrite(ops.splice(0), { ordered: false });
     }
     if (APPLY && ops.length) await Model.bulkWrite(ops, { ordered: false });
@@ -80,15 +78,9 @@ async function main() {
     console.log(`  ${name.padEnd(30)}${String(missing).padStart(8)}${String(inherited).padStart(9)}${String(fell).padStart(10)}${String(left).padStart(7)}`);
   }
 
-  /* Invoices raised from a work order also carry the plant in their billing block. */
-  const inv = mongoose.models.SalesInvoice?.collection;
-  if (inv && APPLY) {
-    const rows = await inv.find({ plant: { $ne: null }, 'woBilling.plant': { $in: [null] }, 'woBilling.workOrder': { $exists: true } }).project({ plant: 1 }).toArray();
-    for (const r of rows) await inv.updateOne({ _id: r._id }, { $set: { 'woBilling.plant': r.plant } });
-  }
+  if(leftTotal) console.log(`\n  ${leftTotal} unresolved row(s) remain unchanged. Review original document evidence.`);
+  console.log(APPLY ? '\\nApplied evidence-based assignments only.\\n' : '\\nDry run only. Use --apply after backup and review.\\n');
 
-  if (!fallback && leftTotal) console.log(`\n  ${leftTotal} row(s) have nothing to inherit from — re-run with --plant <CODE> to place them.`);
-  console.log(APPLY ? '\n✔ Applied.\n' : '\nDry run. Add --plant <CODE> --apply to assign.\n');
 }
 
 main()

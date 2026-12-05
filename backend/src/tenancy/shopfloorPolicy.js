@@ -6,7 +6,7 @@ export function allowedFloors(user, { requireAssignment = false } = {}) {
   const roles = (user.roleCodes || []).map(x => String(x).toUpperCase());
   if (roles.some(x => ['ADMIN','MANAGEMENT'].includes(x)) || user.permissionSet?.has?.('admin.update') || user.permissionSet?.has?.('*')) return null;
   const configured = Array.isArray(user.shopfloors) ? user.shopfloors : [];
-  if (configured.length) return [...new Set(configured.filter(x => FLOOR_KEYS.includes(x)))];
+  if (configured.length) return [...new Set(configured.map(x=>String(x).trim().toUpperCase()).filter(x => FLOOR_KEYS.includes(x)))];
   if (requireAssignment || roles.some(x => FLOOR_ROLES.has(x))) return [];
   return null; // shared sales/store/accounts/dispatch team with no floor assignment
 }

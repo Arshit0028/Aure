@@ -1,0 +1,62 @@
+[
+  {
+    "path": "backend/src/tenancy/plantWritePolicy.js",
+    "existed": false,
+    "after": "fe96843dc52cae7628f5ef2241732e8040f0bded9b6d247e3eb9949bf506f9c4"
+  },
+  {
+    "path": "backend/src/tenancy/plantScope.js",
+    "existed": true,
+    "after": "e52927cf9806b7eaf86a33c3ae9d41ee69687b4f3e13edb9db19003c8129c0bf"
+  },
+  {
+    "path": "backend/src/services/plantIsolation.js",
+    "existed": true,
+    "after": "455fe43cf711cef1e2f4838af937dacddc5e53d93587bcbc78effb5b5e12c426"
+  },
+  {
+    "path": "backend/src/seed/backfillPlant.js",
+    "existed": true,
+    "after": "66498c921d605c46b339f41f283201aef318346fe38753802e9035b9d094e079"
+  },
+  {
+    "path": "frontend/src/pages/admin/AccessControl.jsx",
+    "existed": true,
+    "after": "6a645921c2203de21073f3f0c7bd462ad419da03f033607b5ce53363904a4530"
+  },
+  {
+    "path": "frontend/src/components/PlantIsolationPanel.jsx",
+    "existed": true,
+    "after": "77d47f6f69df0ec36d286c04855d308fa6433c9e27552277d323d944e40a9740"
+  },
+  {
+    "path": "backend/src/modules/admin/routes.js",
+    "existed": true,
+    "after": "e1e32c223671196d5ff615f221bf3c2f2ac22da91e390a77f1b844752fe59422"
+  },
+  {
+    "path": "backend/src/tenancy/shopfloorPolicy.js",
+    "existed": true,
+    "after": "ca68a84b401d1360dac210422455e23ed9c4cc4dd359971c0df5d082e3a921ee"
+  },
+  {
+    "path": "backend/src/modules/orderFlow/routes.js",
+    "existed": true,
+    "after": "55ebc0b75a350dd5133e4aa20ac5ef275d090905052b18a3d0102382bf104ea0"
+  },
+  {
+    "path": "backend/src/services/authCache.js",
+    "existed": true,
+    "after": "bc0832871065bf01e275a72b11f1bf0ec757ecd368e60fc88ec3a4a5a561f8e1"
+  },
+  {
+    "path": "backend/src/seed/reviewMissingPlant.js",
+    "existed": false,
+    "after": "13274bc34cd06791c42dd1059bc88f81e989cf01f2398a9ffcab18561c8f73a4"
+  },
+  {
+    "path": "backend/test/plantSafetyUpgrade.test.js",
+    "existed": false,
+    "after": "1d1027d0b3ba67d0c8b2d0bd6148b4302a4e416064dbc7f9f21a1e81116c35db"
+  }
+]

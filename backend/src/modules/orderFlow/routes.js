@@ -274,7 +274,7 @@ export const productionFloor = Router();
         withDesign: waiting,
       };
     });
-    send(res, rows, { counts, floors: mine, shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
+    send(res, rows, { counts, floors: mine, floorScopeMode: mine===null?'ALL':mine.length?'ASSIGNED':'UNASSIGNED', shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
   }));
 }
 

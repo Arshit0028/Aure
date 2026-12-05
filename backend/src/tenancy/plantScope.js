@@ -4,6 +4,7 @@ import * as divisionScope from './divisionScope.js';
 import * as shopfloorScope from './shopfloorScope.js';
 import mongoose from 'mongoose';
 import { UserPlantAccess } from '../models/userPlantAccess.js';
+import { resolveWritePlant, plantUpdateFields } from './plantWritePolicy.js';
 
 /**
  * Plant isolation for every collection, enforced where the data is read and
@@ -57,8 +58,7 @@ import { UserPlantAccess } from '../models/userPlantAccess.js';
  *
  * Records created before this have no plant and are invisible to restricted
  * users until `node src/seed/backfillPlant.js` assigns them (it uses the same
- * derivation). A user with no plant-access record sees every plant until
- * PLANT_SCOPE_STRICT=true.
+ * derivation). A non-exempt user with no plant-access record sees no plant.
  */
 
 const als = new AsyncLocalStorage();
@@ -69,7 +69,7 @@ shopfloorScope.bindStore(() => als.getStore());
 ownerScope.useDenialLog(divisionScope.installDenialLog);
 /* Strict = a user with no plant assignment sees no plant. Switched by PLANT_SCOPE_STRICT=true or, after its
    pre-flight, from Setup › Plant setup (accesspolicy.plantStrict). */
-const STRICT = () => process.env.PLANT_SCOPE_STRICT === 'true' || Boolean(divisionScope.cachedPolicy()?.plantStrict);
+const STRICT = () => true; // Unassigned operational users must never inherit every plant.
 const ALWAYS_ALL_ROLES = () => String(process.env.VISIBILITY_ALL_ROLES || 'ADMIN,MANAGEMENT').split(',').map((r) => r.trim().toUpperCase());
 const list = (v) => new Set(String(v || '').split(',').map((s) => s.trim()).filter(Boolean));
 /** Whether a person with no plant assignment sees nothing (production) — for screens that say so. */
@@ -157,7 +157,7 @@ function classify(name, schema) {
  * Request context and the user's access
  * -------------------------------------------------------------------------- */
 
-const CACHE_MS = 30_000;
+const CACHE_MS = Math.max(0, Number(process.env.PLANT_ACCESS_CACHE_SECONDS || 0)) * 1000;
 const cache = new Map(); // userId -> { at, access }
 export function invalidatePlantScope(userId) {
   if (userId) cache.delete(String(userId)); else cache.clear();
@@ -175,8 +175,7 @@ export function plantContext(req, res, next) {
 export async function withoutPlantScope(fn) {
   const store = als.getStore();
   if (!store) return fn();
-  store.bypass += 1;
-  try { return await fn(); } finally { store.bypass -= 1; }
+  return als.run({ ...store, bypass: (store.bypass || 0) + 1 }, fn);
 }
 
 function forbidden(message) {
@@ -217,7 +216,7 @@ async function access() {
 
   const key = String(user._id);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) { store.access = narrowToSelected(hit.access, selectedOf(store.req)); return store.access; }
+  if (CACHE_MS && hit && Date.now() - hit.at < CACHE_MS) { store.access = narrowToSelected(hit.access, selectedOf(store.req)); return store.access; }
 
   if (!store.pending) {
     /* The access policy and this person's plant assignment are two independent reads. They
@@ -235,9 +234,9 @@ async function access() {
       else if (a.allPlants) acc = { restricted: false, ids: [], home: a.defaultPlant ? oid(a.defaultPlant) : null };
       else {
         const ids = (a.plants || []).map(oid);
-        acc = { restricted: true, ids, home: a.defaultPlant ? oid(a.defaultPlant) : ids[0] || null };
+        acc = { restricted: true, ids, home: a.defaultPlant && ids.some(id => String(id) === String(a.defaultPlant)) ? oid(a.defaultPlant) : ids[0] || null };
       }
-      cache.set(key, { at: Date.now(), access: acc });
+      if (CACHE_MS) cache.set(key, { at: Date.now(), access: acc });
       store.access = narrowToSelected(acc, selectedOf(store.req));
       return store.access;
     });
@@ -261,6 +260,13 @@ export async function homePlant() {
  */
 export async function currentPlantScope() {
   const a = await access();
+  const header=selectedOf(als.getStore()?.req);
+  if (a && header && !mongoose.isValidObjectId(header)) throw forbidden('Invalid working plant. Select a plant again.');
+  if (a?.selectedIgnored) throw forbidden('The selected working plant is not assigned to you. Choose an authorized plant.');
+  if (a?.restricted && a.ids.length > 1 && !a.selected) {
+    const home = a.home && inSet(a.ids, a.home) ? a.home : null;
+    return { ids: home ? [home] : [], default: home };
+  }
   return a?.restricted ? { ids: a.ids, default: a.home } : null;
 }
 
@@ -306,31 +312,35 @@ export async function assertPlantAccess(plantId, what = 'This record') {
  * record is invisible to everyone assigned to the plant: a manual PO or a requisition raised by
  * management never reached Purchase. With one plant there is no other place it could belong.
  */
-let sole = { at: 0, id: null };
 export async function solePlant() {
-  if (Date.now() - sole.at < 60_000) return sole.id;
-  const Plant = mongoose.models.Plant;
-  if (!Plant) return null;
-  const rows = await Plant.find({}).select('_id').limit(2).setOptions({ skipPlantScope: true }).lean();
-  sole = { at: Date.now(), id: rows.length === 1 ? rows[0]._id : null };
-  return sole.id;
+  const store=als.getStore();
+  const lookup=async()=> {
+    const Plant=mongoose.models.Plant;
+    if(!Plant) return null;
+    const rows=await Plant.find({}).select('_id').limit(2).setOptions({skipPlantScope:true}).lean();
+    return rows.length===1 ? rows[0]._id : null;
+  };
+  if(!store) return lookup();
+  return store.solePlantPromise ||= lookup();
 }
-export const forgetSolePlant = () => { sole = { at: 0, id: null }; };
+export const forgetSolePlant = () => { const store=als.getStore(); if(store) delete store.solePlantPromise; };
 
 const unscoped = (q) => q.setOptions({ skipPlantScope: true });
 
-async function plantOfRef(modelName, id) {
+async function plantOfRef(modelName, id, session = null) {
   const Model = mongoose.models[modelName];
   if (!Model || !id || !mongoose.isValidObjectId(String(id?._id || id))) return null;
   const mode = MODES.get(modelName);
   if (mode === 'plant' || mode === 'added' || modelName === 'Warehouse') {
-    const d = await unscoped(Model.findById(id?._id || id).select('plant')).lean();
+    const d = await Model.collection.findOne({ _id: oid(id) }, { projection: {plant:1}, ...(session ? {session} : {}) });
     return d?.plant || null;
   }
   if (mode === 'warehouse') {
     const paths = Model.schema.$plantScopePaths || [];
-    const d = await unscoped(Model.findById(id?._id || id).select(paths.join(' '))).lean();
-    for (const p of paths) { const pl = await plantOfRef('Warehouse', d?.[p]); if (pl) return pl; }
+    const d = await Model.collection.findOne({ _id: oid(id) }, { projection: Object.fromEntries(paths.map(p=>[p,1])), ...(session ? {session} : {}) });
+    const plants=[];
+    for (const p of paths) if(d?.[p]) plants.push(await plantOfRef('Warehouse', d[p], session));
+    return plants.length && plants.every(Boolean) && new Set(plants.map(String)).size===1 ? plants[0] : null;
   }
   return null;
 }
@@ -339,7 +349,7 @@ async function plantOfRef(modelName, id) {
  * The plant a record belongs to, from what it references. Exported so the
  * backfill script assigns legacy rows exactly as live writes are assigned.
  */
-export async function derivePlant(modelName, doc) {
+export async function derivePlant(modelName, doc, session = null) {
   const Model = mongoose.models[modelName];
   if (!Model || !doc) return null;
   const schema = Model.schema;
@@ -353,14 +363,14 @@ export async function derivePlant(modelName, doc) {
     if (!ref || typeof ref !== 'string' || ref === 'Plant' || MODES.get(ref) === 'shared') continue;
     const v = get(p);
     if (!v) continue;
-    const pl = await plantOfRef(ref, v);
+    const pl = await plantOfRef(ref, v, session);
     if (pl) return pl;
   }
   for (const [typeField, idField] of POLY_REFS) {
     const type = get(typeField);
     const id = get(idField);
     if (type && id && MODES.get(type) && MODES.get(type) !== 'shared') {
-      const pl = await plantOfRef(type, id);
+      const pl = await plantOfRef(type, id, session);
       if (pl) return pl;
     }
   }
@@ -371,26 +381,73 @@ export async function derivePlant(modelName, doc) {
  * The plant a record's strict parent is in, with that parent's name — or null.
  * Used to refuse a record whose plant contradicts its own work order or PO.
  */
-async function strictParent(modelName, doc) {
+export async function linkedPlants(modelName, doc, session = null, requireComplete = false) {
   const Model = mongoose.models[modelName];
-  if (!Model) return null;
-  const get = (p) => (typeof doc.get === 'function' ? doc.get(p) : doc[p]);
-  for (const p of STRICT_PARENTS) {
+  if (!Model || !doc) return [];
+  const get = p => typeof doc.get === 'function' ? doc.get(p) : doc[p];
+  const out=[];
+  // Check each explicit operational parent, not simply the first match.
+  for (const p of new Set([...STRICT_PARENTS, ...INHERIT_FROM, 'lead','invoice','gateEntry','employee','requisition','orderPackage'])) {
     const ref = Model.schema.path(p)?.options?.ref;
     const v = get(p);
-    if (!ref || !v) continue;
-    const plant = await plantOfRef(ref, v);
-    if (plant) return { path: p, ref, plant };
+    if (!ref || !v || !['plant','added','warehouse'].includes(MODES.get(ref))) continue;
+    const plant = await plantOfRef(ref, v, session);
+    if (!plant) { if(requireComplete) throw forbidden('A linked document has no verified plant. Review its original record.'); out.push(null); }
+    else out.push(plant);
   }
-  return null;
+  for (const [typeField,idField] of POLY_REFS) {
+    const type=get(typeField), id=get(idField);
+    if(type && id && MODES.get(type) && MODES.get(type)!=='shared') {
+      const plant=await plantOfRef(type,id,session);
+      if(!plant) { if(requireComplete) throw forbidden('A linked document has no verified plant. Review its original record.'); out.push(null); }
+      else out.push(plant);
+    }
+  }
+  return out;
 }
 
-function mismatch(modelName, parent, plant) {
-  return Object.assign(
-    new Error(`This ${modelName} is for plant ${String(plant)} but its ${parent.path} is in another plant. ` +
-      'A record belongs to the plant of its work order / purchase order.'),
-    { status: 409, statusCode: 409, code: 'PLANT_MISMATCH', expose: true },
-  );
+async function verifyPlant(plant,session=null) {
+  const store=als.getStore();
+  const key=String(plant);
+  const lookup=async()=> {
+    const Plant=mongoose.models.Plant;
+    if(!Plant || !mongoose.isValidObjectId(key)) throw forbidden('Unknown plant.');
+    const row=await Plant.collection.findOne({_id:oid(plant),isActive:{$ne:false}},{projection:{_id:1},...(session?{session}:{})});
+    if(!row) throw forbidden('The plant does not exist or is inactive.');
+  };
+  // Plant lookup is shared only within one request, never across users.
+  if(session || !store) return lookup();
+  store.verifiedPlants ||= new Map();
+  if(!store.verifiedPlants.has(key)) store.verifiedPlants.set(key,lookup());
+  return store.verifiedPlants.get(key);
+}
+
+async function stampPlant(name, doc, session, isNew=true) {
+  const store=als.getStore();
+  const actor=store?.bypass ? null : store?.req?.user;
+  const audit=name==='AuditEvent';
+  try {
+    const a=await access();
+    const c=await currentPlantScope();
+    const working=a?.selected ? a.home : c?.default || a?.home || null;
+    const parents=await linkedPlants(name,doc,session,Boolean(actor)&&!audit);
+    if(!parents.length) {
+      const inherited=await derivePlant(name,doc,session);
+      if(inherited) parents.push(inherited);
+    }
+    // Audit records with unresolved or contradictory context are retained without plant.
+    if(audit && parents.some(v=>!v)) {doc.plant=undefined;return null;}
+    const explicit=doc.plant;
+    const plant=resolveWritePlant({parentPlants:parents,explicit,working,
+      sole: audit || parents.length || explicit || working ? null : await solePlant(),
+      allowed:c?.ids??null,requirePlant:Boolean(actor)&&!audit});
+    if(actor && plant) await verifyPlant(plant,session);
+    if(plant && (isNew || !doc.plant)) doc.plant=plant;
+    return plant;
+  } catch(e) {
+    if(audit && ['PLANT_MISMATCH','PLANT_FORBIDDEN','PLANT_REQUIRED'].includes(e.code)) {doc.plant=undefined;return null;}
+    throw e;
+  }
 }
 
 /* -------------------------------------------------------------------------- *
@@ -463,12 +520,47 @@ function install(name, schema, mode) {
     if (byPlant) return { s, allowed: s.ids, cond: { plant: { $in: s.ids } } };
     const w = await allowedWarehouses(s);
     const ors = whPaths.map((p) => ({ [p]: { $in: w } }));
-    return { s, allowed: w, cond: ors.length === 1 ? ors[0] : { $or: ors } };
+    return { s, allowed: w, cond: ors.length === 1 ? ors[0] : { $and: [
+      { $or: ors },
+      ...whPaths.map(p=>({ $or: [{[p]:null},{[p]:{$in:w}}] })),
+    ] } };
   }
 
   schema.pre(QUERY_OPS, { document: false, query: true }, async function scopeQuery() {
     if (this.getOptions?.().skipPlantScope) return;
     const c = await condition();
+    const store=als.getStore();
+    const actor=store?.bypass ? null : store?.req?.user;
+    if (actor && UPSERTING.has(this.op)) {
+      if (['replaceOne','findOneAndReplace'].includes(this.op)) throw forbidden('Replacing a plant-owned record is not permitted.');
+      const update=this.getUpdate() || {};
+      const mutations=plantUpdateFields(update, schema.$plantScopePaths);
+      if(byPlant) {
+        const parentPaths=[...new Set([...STRICT_PARENTS,...INHERIT_FROM,'lead','invoice','gateEntry','employee','requisition','orderPackage'])].filter(p=>schema.path(p)?.options?.ref && ['plant','added','warehouse'].includes(MODES.get(schema.path(p).options.ref)));
+        for(const m of plantUpdateFields(update,parentPaths)) {
+          if(!['$set','$setOnInsert','$unset'].includes(m.op) || m.key.includes('.')) throw forbidden('Unsupported change to a plant-linked reference.');
+          if(!m.value || m.op==='$unset') continue;
+          const ref=schema.path(m.key)?.options?.ref;
+          const linked=await plantOfRef(ref,m.value,this.getOptions?.().session);
+          if(!linked) throw forbidden('The linked record has no verified plant.');
+          if(c && !inSet(c.allowed,linked)) throw forbidden('The linked record belongs to another plant.');
+          this.and([{plant:linked}]);
+          if(this.getOptions?.().upsert) {
+            const existing=update.plant || update.$set?.plant || update.$setOnInsert?.plant;
+            if(existing && String(existing)!==String(linked)) throw forbidden('The linked record conflicts with the document plant.');
+            if(!existing) {update.$setOnInsert={...(update.$setOnInsert||{}),plant:linked};this.setUpdate(update);}
+          }
+        }
+      }
+
+      for(const m of mutations) {
+        if (!['$set','$setOnInsert'].includes(m.op) || !mongoose.isValidObjectId(String(m.value?._id || m.value || ''))) throw forbidden('Plant and warehouse ownership cannot be removed or rewritten.');
+        if (c && !inSet(c.allowed,m.value)) throw forbidden('That belongs to a different plant.');
+        // Existing rows must already carry the exact ownership value being supplied.
+        // This also prevents an administrator's ordinary update from replanting a record.
+        if(m.op==='$set' || !this.getOptions?.().upsert) this.and([{[m.key]:m.value}]);
+      }
+    }
     if (UPSERTING.has(this.op) && byPlant && this.getOptions?.().upsert) {
       /* An upsert that inserts must still land in a plant. */
       const update = this.getUpdate() || {};
@@ -477,11 +569,16 @@ function install(name, schema, mode) {
          landed on plant 1 ("plant … already exists"). */
       const f = this.getFilter?.() || {};
       const inFilter = f.plant != null && (typeof f.plant !== 'object' || f.plant instanceof mongoose.Types.ObjectId || f.plant.$eq != null);
-      const named = update.plant || update.$set?.plant || update.$setOnInsert?.plant || inFilter;
-      if (!named) {
-        const a = await access();
-        const home = c?.s.default || a?.home || (await solePlant()) || null;
-        if (home) this.setUpdate({ ...update, $setOnInsert: { ...(update.$setOnInsert || {}), plant: home } });
+      const named = update.plant || update.$set?.plant || update.$setOnInsert?.plant || (inFilter ? (f.plant?.$eq || f.plant) : null);
+      const namedValues=[update.plant,update.$set?.plant,update.$setOnInsert?.plant,inFilter?(f.plant?.$eq||f.plant):null].filter(Boolean);
+      if(new Set(namedValues.map(String)).size>1) throw forbidden('Conflicting plants in upsert.');
+      const a=await access();
+      const working=a?.selected ? a.home : c?.s.default || a?.home || null;
+      const plant=resolveWritePlant({explicit:named,working,sole:named||working?null:await solePlant(),allowed:c?.allowed??null,requirePlant:Boolean(actor)});
+      if(plant) {
+        if(actor) await verifyPlant(plant,this.getOptions?.().session);
+        if(!named) this.setUpdate({ ...update, $setOnInsert: { ...(update.$setOnInsert || {}), plant } });
+        this.and([{plant}]);
       }
     }
     if (!c) return;
@@ -494,58 +591,60 @@ function install(name, schema, mode) {
     const c = await condition();
     if (!c) return;
     const first = this.pipeline()[0];
-    if (first && (first.$geoNear || first.$search || first.$vectorSearch)) return;
+    if (first && (first.$geoNear || first.$search || first.$vectorSearch)) throw forbidden('This search requires an explicitly plant-scoped pipeline.');
     this.pipeline().unshift({ $match: c.cond });
   });
 
   schema.pre('save', async function stampAndCheck() {
+    const session=this.$session();
+    const store=als.getStore();
+    const actor=store?.bypass ? null : store?.req?.user;
     if (byPlant) {
-      if (!this.plant && this.isNew) {
-        const a = await access();
-        this.plant = (await derivePlant(name, this)) || a?.home || (await solePlant()) || undefined;
-      } else if (this.plant && (this.isNew || this.isModified('plant') || STRICT_PARENTS.some((p) => this.isModified?.(p)))) {
-        /* Accuracy, not only isolation: it must agree with its own work order / PO. */
-        const parent = await strictParent(name, this);
-        if (parent && String(parent.plant) !== String(this.plant)) throw mismatch(name, parent, this.plant);
-      }
-      const c = await condition();
-      if (!c) return;
-      if ((this.isNew || this.isModified('plant')) && !inSet(c.allowed, this.plant)) {
-        throw forbidden(this.plant
-          ? 'You cannot create or move records into a plant you are not assigned to.'
-          : 'This record needs a plant, and you have no default plant. Ask an administrator to set one on Setup › Access.');
-      }
+      if(actor && !this.isNew && this.isModified('plant')) throw forbidden('Existing document plant ownership is immutable.');
+      if(this.isNew || this.isModified('plant') || [...INHERIT_FROM,...STRICT_PARENTS,'lead','invoice','gateEntry','employee','requisition','orderPackage',...POLY_REFS.flat()].some(p=>this.isModified(p))) await stampPlant(name,this,session,this.isNew);
+      if(name==='AuditEvent' && !this.plant) return;
+      const c=await condition();
+      if(c && !inSet(c.allowed,this.plant)) throw forbidden('The document is outside your working plant.');
       return;
     }
-    const c = await condition();
-    if (!c) return;
-    /* Warehouse-scoped: at least one side must be the user's (a storekeeper may
-       receive a transfer from another plant, not post into another plant's store). */
-    const touched = whPaths.filter((p) => this.get(p) && (this.isNew || this.isModified(p)));
-    if (touched.length && !whPaths.some((p) => inSet(c.allowed, this.get(p)))) {
-      throw forbidden('That store belongs to a plant you are not assigned to.');
+    const c=await condition();
+    if(actor && !this.isNew && whPaths.some(p=>this.isModified(p))) throw forbidden('Existing stock warehouse ownership is immutable.');
+    const values=whPaths.map(p=>this.get(p)).filter(Boolean);
+    if(c && (!values.length || values.some(v=>!inSet(c.allowed,v)))) throw forbidden('Every warehouse on this transaction must belong to your working plant.');
+    if(actor && this.isNew) {
+      const plants=[]; for(const v of values) plants.push(await plantOfRef('Warehouse',v,session));
+      if(!values.length || plants.some(v=>!v) || new Set(plants.map(String)).size!==1) throw forbidden('Stock transactions require warehouses in one verified plant. Use an approved cross-plant transfer procedure.');
+      const parents=await linkedPlants(name,this,session,true);
+      resolveWritePlant({parentPlants:parents,explicit:plants[0],working:c?.s.default||null,allowed:c?.s.ids??null});
+
     }
   });
 
-  /* insertMany hooks receive (next, docs); callback-style for an unambiguous signature. */
-  schema.pre('insertMany', function checkMany(next, docs) {
+  schema.pre('insertMany', function checkMany(next, docs, options) {
     (async () => {
-      const a = await access();
-      const c = await condition();
-      for (const d of [].concat(docs || [])) {
-        if (byPlant) {
-          if (!d.plant) d.plant = (await derivePlant(name, d)) || a?.home || (await solePlant()) || undefined;
-          else {
-            const parent = await strictParent(name, d);
-            if (parent && String(parent.plant) !== String(d.plant)) throw mismatch(name, parent, d.plant);
+      const c=name==='AuditEvent'?null:await condition();
+      const store=als.getStore();
+    const actor=store?.bypass ? null : store?.req?.user;
+      const session=options?.session || null;
+      for(const d of [].concat(docs||[])) {
+        if(byPlant) {
+          await stampPlant(name,d,session,true);
+          if(c && !(name==='AuditEvent' && !d.plant) && !inSet(c.allowed,d.plant)) throw forbidden('One or more rows are outside your working plant.');
+        } else {
+          const values=whPaths.map(p=>d[p]).filter(Boolean);
+          if(c && (!values.length || values.some(v=>!inSet(c.allowed,v)))) throw forbidden('One or more rows name a warehouse outside the working plant.');
+          if(actor) {
+            const plants=[]; for(const v of values) plants.push(await plantOfRef('Warehouse',v,session));
+            if(!values.length || plants.some(v=>!v) || new Set(plants.map(String)).size!==1) throw forbidden('Warehouse ownership could not be verified.');
+            const parents=await linkedPlants(name,d,session,true);
+            resolveWritePlant({parentPlants:parents,explicit:plants[0],working:c?.s.default||null,allowed:c?.s.ids??null});
+
           }
-          if (c && !inSet(c.allowed, d.plant)) throw forbidden('One or more rows name a plant you are not assigned to.');
-        } else if (c && !whPaths.some((p) => inSet(c.allowed, d[p]))) {
-          throw forbidden('One or more rows name a store you are not assigned to.');
         }
       }
-    })().then(() => next(), next);
+    })().then(()=>next(),next);
   });
+
 }
 
 /* -------------------------------------------------------------------------- *
