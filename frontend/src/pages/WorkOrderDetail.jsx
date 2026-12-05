@@ -105,13 +105,7 @@ export default function WorkOrderDetail() {
   if (woError) return <Panel title="Work order unavailable"><p role="alert">{woError.message || "The work order could not be loaded."}</p><button type="button" className="btn" onClick={reload}>Try again</button> <Link className="btn" to="/production/work-orders">Back to work orders</Link></Panel>;
   if (loading || !wo) return <Skeleton height={320} />;
 
-  const refreshAll = () => {
-    reload();
-    reloadAvailability();
-    reloadIssues();
-    reloadEntries();
-    reloadFlow();
-  };
+  const refreshAll = () => Promise.all([reload(), reloadAvailability(), reloadIssues(), reloadEntries(), reloadFlow(), reloadBom()]);
 
   const submit = async () => {
     setBusy(true);
@@ -250,8 +244,6 @@ export default function WorkOrderDetail() {
                 {wo.packageRef}
               </Link>
             )}
-            {/* Round 113: the shop floor it is on, and every step — done, now, next — in one place. */}
-            <WorkOrderSteps workOrderId={wo._id} />
             <PrintButton path={`work-orders/${wo._id}`} />
             {wo.status === "DRAFT" && can("production.create") && (
               <button
@@ -269,7 +261,7 @@ export default function WorkOrderDetail() {
                   disabled={busy}
                   onClick={release}
                 >
-                  <PlayCircle size={14} /> Release
+                  <PlayCircle size={14} /> Release to production
                 </button>
               )}
             {["RELEASED", "PARTIAL"].includes(wo.status) &&
@@ -320,7 +312,6 @@ export default function WorkOrderDetail() {
       )}
 
       {flow?.parallelDesignActive && <div className="wo-mode-note"><strong>Production and Design in parallel</strong><span>Plan this job now. Design can continue documents and clarifications with Sales. Approved BOM and required drawing controls remain before material release.</span><Link to="/production/work-orders?view=incoming">Plan and schedule <ArrowRight size={14} /></Link></div>}
-      {flow && <WorkflowStrip flow={flow} id={id} can={can} bomView={bomView} onChanged={() => { reload(); reloadBom(); reloadFlow(); }} />}
 
       <section className="wo-quick-summary" aria-label="Work order overview">
         <div><small>Planned quantity</small><strong>{fmtNum(wo.quantity, 6)}</strong></div>
@@ -328,15 +319,27 @@ export default function WorkOrderDetail() {
         <div><small>Remaining to produce</small><strong>{fmtNum(Math.max(0, Number(wo.quantity || 0) - Number(wo.producedQty || 0)), 6)}</strong></div>
         <div><small>Material</small><strong>{flow?.materialStatus === "ISSUED" ? "Issued" : flow?.materialStatus === "AVAILABLE" ? "Available" : ["SHORTAGE","PARTIAL"].includes(flow?.materialStatus) ? "Shortage" : "Check pending"}</strong></div>
       </section>
+      <section id="wo-actions" className="wo-section wo-top-actions">
+        <WorkOrderTail key={id} workOrderId={id} stage={wo.productionStage} status={wo.status}
+          revision={wo.updatedAt} producedQty={wo.producedQty} plannedQty={wo.quantity}
+          onChanged={refreshAll} context={<WorkOrderSteps workOrderId={id} inline />} />
+      </section>
       <nav className="wo-section-nav" aria-label="Work order sections">
-        <a href="#wo-bom">BOM &amp; materials</a><a href="#wo-production">Production records</a><a href="#wo-controls">Approvals &amp; dispatch</a>
+        <a href="#wo-actions">Workflow actions</a><a href="#wo-readiness">Job readiness</a><a href="#wo-bom">BOM &amp; materials</a><a href="#wo-production">Production records</a><a href="#wo-controls">Approvals &amp; documents</a>
       </nav>
+      <section id="wo-readiness" className="wo-section">
+        {flow && <WorkflowStrip flow={flow} id={id} can={can} bomView={bomView} onChanged={refreshAll} />}
+        <details className="wo-fold" open={wo.status === "PENDING_APPROVAL" || wo.status === "PENDING"}>
+          <summary>Work order approval <StatusPill value={wo.approval?.status || wo.status} /></summary>
+          <div className="wo-fold-body"><ApprovalPanel requestId={wo.approval?.requestId} decisionUrl={`/production/work-orders/${id}/decision`} onDecided={refreshAll} /></div>
+        </details>
+      </section>
       <section id="wo-bom" className="wo-section">
           <WorkOrderLineBom key={id} woId={id} wo={wo} availability={availability}>
             <WorkOrderBomPanel woId={id} view={bomView} viewLoading={bomLoading} bar onChanged={() => { reload(); reloadBom(); reloadAvailability(); reloadFlow(); }} />
           </WorkOrderLineBom>
       </section>
-      <div className="wo-workspace-grid">
+      <div className="wo-workspace-sections">
         <div className="stack wo-section" id="wo-production">
           <Panel title="Production progress">
             <div className="spread" style={{ marginBottom: 8 }}>
@@ -364,7 +367,7 @@ export default function WorkOrderDetail() {
             </div>
           </Panel>
 
-          <Panel title="Routing" padded={false}>
+          <details className="wo-fold"><summary>Routing · {(wo.operations || []).length} operations</summary><div className="wo-fold-body"><Panel padded={false}>
             <div className="table-wrap">
               <table className="grid-table">
                 <thead>
@@ -403,9 +406,9 @@ export default function WorkOrderDetail() {
                 </tbody>
               </table>
             </div>
-          </Panel>
+          </Panel></div></details>
 
-          <div className="grid grid-2">
+          <div className="wo-record-grid">
             <Panel title="Material issues" padded={false}>
               {(!issues || issues.length === 0) && (
                 <div className="empty">
@@ -413,7 +416,7 @@ export default function WorkOrderDetail() {
                 </div>
               )}
               {issues?.length > 0 && (
-                <table className="grid-table">
+                <div className="table-wrap"><table className="grid-table">
                   <thead>
                     <tr>
                       <th>Number</th>
@@ -434,7 +437,7 @@ export default function WorkOrderDetail() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></div>
               )}
             </Panel>
 
@@ -443,7 +446,7 @@ export default function WorkOrderDetail() {
                 <div className="empty">No output booked yet.</div>
               )}
               {entries?.length > 0 && (
-                <table className="grid-table">
+                <div className="table-wrap"><table className="grid-table">
                   <thead>
                     <tr>
                       <th>Number</th>
@@ -456,9 +459,9 @@ export default function WorkOrderDetail() {
                     {entries.map((e) => (
                       <tr key={e._id}>
                         <td className="cell-key">{e.number}</td>
-                        <td className="right cell-num">{fmtNum(e.okQty, 0)}</td>
+                        <td className="right cell-num">{fmtNum(e.okQty, 6)}</td>
                         <td className="right cell-num">
-                          {fmtNum(e.scrapQty, 0)}
+                          {fmtNum(e.scrapQty, 6)}
                         </td>
                         <td>
                           <StatusPill value={e.status} />
@@ -466,50 +469,19 @@ export default function WorkOrderDetail() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></div>
               )}
             </Panel>
           </div>
         </div>
 
         <div className="stack wo-section" id="wo-controls">
-          {/* Profit on this order — admin and finance only; renders nothing for others. */}
-          <WorkOrderProfit woId={id} />
-          <Panel title="Approval">
-            <ApprovalPanel
-              requestId={wo.approval?.requestId}
-              decisionUrl={`/production/work-orders/${id}/decision`}
-              onDecided={reload}
-            />
-          </Panel>
-
-          {/*
-            Design control, replaced.
-            The old block linked out to a DesignPackage and said "release is
-            blocked without it" — which made a separate package mandatory, and
-            told an engineer nothing about the drawing itself. This panel takes
-            the uploads here, keeps the package invisible behind them, and shows
-            the thing loose attachments cannot: which other work orders are
-            running on this design, and which revision each is on.
-          */}
-          <DesignControl workOrderId={id} onChanged={reload} />
-
-          {/*
-            Everything after the floor. COMPLETED used to be the end of this
-            screen as well as the end of the stage list, so four departments
-            still had work to do and nowhere to see it.
-          */}
-          <WorkOrderTail
-            workOrderId={id}
-            stage={wo.productionStage}
-            onChanged={reload}
-          />
-
-          {/*
-            Costing lives on its own page now (estimated vs actual material,
-            labour and overhead, variance, attachments, history). The work order
-            keeps only the headline and the way in.
-          */}
+          <details className="wo-fold"><summary>Design, drawings &amp; engineering release</summary>
+            <div className="wo-fold-body"><DesignControl key={id} workOrderId={id} onChanged={refreshAll} /></div>
+          </details>
+          <details className="wo-fold"><summary>Planning, costing &amp; financial information</summary>
+            <div className="wo-fold-body stack">
+              <WorkOrderProfit woId={id} />
           <Panel title="Costing">
             <dl className="kv">
               <dt>Estimated total</dt>
@@ -528,7 +500,9 @@ export default function WorkOrderDetail() {
             )}
           </Panel>
 
-          <Panel title="Attachments">
+            </div>
+          </details>
+          <details className="wo-fold"><summary>Attachments</summary><div className="wo-fold-body"><Panel>
             <FileUpload
               category="work-orders"
               entityType="WorkOrder"
@@ -536,7 +510,7 @@ export default function WorkOrderDetail() {
               existing={files || []}
               onUploaded={reloadFiles}
             />
-          </Panel>
+          </Panel></div></details>
         </div>
       </div>
 
