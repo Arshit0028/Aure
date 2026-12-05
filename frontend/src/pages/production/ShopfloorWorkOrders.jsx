@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { CircleAlert, Factory } from "lucide-react";
+import { CircleAlert, Factory, ArrowRight, RefreshCw } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, TableSkeleton, EmptyState, StatusPill, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { words } from "../o2c/common.jsx";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
+import "../../styles/easy-workspace.css";
 
 /**
  * Production's work orders, by shop floor: HT Panel | LT Panel | Transformer | Medical Equipment |
@@ -16,6 +17,14 @@ import "../../styles/tower.css";
 const STATUS = [["open", "Open"], ["done", "Completed"], ["all", "All"]];
 const PRIORITY_TONE = { URGENT: "alert", HIGH: "warn", NORMAL: "neutral", LOW: "neutral" };
 
+function nextAction(w) {
+  if (["COMPLETED", "CLOSED"].includes(w.status) || ["QC_PASSED", "INVOICING", "CLOSED", "INSPECTION", "COMPLETED"].includes(w.productionStage)) return "View progress";
+  if (["SHORTAGE", "PARTIAL"].includes(w.materialStatus)) return "Review shortage";
+  if (w.materialStatus === "NOT_CHECKED" || !w.materialStatus) return "Check materials";
+  if (w.materialStatus === "AVAILABLE") return "Review material issue";
+  return w.productionStage === "IN_PRODUCTION" ? "Open production" : "Open job";
+}
+
 export default function ShopfloorWorkOrders({ embedded = false }) {
   const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
@@ -24,14 +33,14 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
   const search = sp.get("search") || "";
   /* The queue is read a screenful at a time: the floor tabs above still count every work order,
      so switching floor or searching shows the same totals it always did. */
-  const PAGE = 100;
-  const [shown, setShown] = useState(PAGE);
-  const { data, meta, loading, error, reload } = useResource("/production/floor/work-orders", { floor: floor || undefined, status, search: search || undefined, limit: shown }, { live: ["WorkOrder", "ProductionEntry"] });
+  const PAGE = 25;
+  const [offset, setOffset] = useState(0);
+  const { data, meta, loading, refreshing, error, reload } = useResource("/production/floor/work-orders", { floor: floor || undefined, status, search: search || undefined, limit: PAGE, skip: offset }, { live: ["WorkOrder", "ProductionEntry"], quiet: true });
   const rows = data || [];
   const total = meta?.total ?? rows.length;
-  const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); setShown(PAGE); };
-  const typing = useRef(null);
-  useEffect(() => () => clearTimeout(typing.current), []);
+  const set = (k, v) => { setSp((prev) => { const n = new URLSearchParams(prev); if (v) n.set(k, v); else n.delete(k); return n; }, { replace: true }); setOffset(0); };
+  const [draftSearch, setDraftSearch] = useState(search);
+  useEffect(() => setDraftSearch(search), [search]);
   const floors = (meta?.shopfloors || []).filter((f) => !meta?.floors || meta.floors.includes(f.key));
 
   return (
@@ -39,20 +48,30 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
       {!embedded && <PageHeader eyebrow="Production" title={<><Factory size={20} style={{ verticalAlign: -3 }} /> Shop-floor work orders</>}
         subtitle="Work orders Design has handed over, by shop floor. Open one to issue material, book production, track WIP and complete it for Quality."
         actions={<Link className="btn" to="/production/work-orders?view=incoming">Handovers from Design</Link>} />}
-      <div className="twr-tabs" role="tablist" aria-label="Shop floors">
-        {meta && !meta.floors && <button type="button" role="tab" aria-selected={!floor} className={`twr-tab${!floor ? " is-on" : ""}`} onClick={() => set("floor", "")}>All floors<b>{meta?.counts?.ALL ?? 0}</b></button>}
-        {meta?.floors && meta.floors.length > 1 && <button type="button" role="tab" aria-selected={!floor} className={`twr-tab${!floor ? " is-on" : ""}`} onClick={() => set("floor", "")}>My floors<b>{meta?.counts?.ALL ?? 0}</b></button>}
-        {floors.map((f) => (
-          <button key={f.key} type="button" role="tab" aria-selected={floor === f.key} className={`twr-tab${floor === f.key ? " is-on" : ""}`} onClick={() => set("floor", f.key)}>{f.label}<b>{meta?.counts?.[f.key] ?? 0}</b></button>
-        ))}
-      </div>
-      <div className="o2c-toolbar">
-        <input className="input" type="search" placeholder="Work order, sales order or customer PO…" defaultValue={search}
-          onChange={(e) => { clearTimeout(typing.current); const v = e.target.value.trim(); typing.current = setTimeout(() => set("search", v), 350); }} aria-label="Search work orders" />
-        <select className="select" value={status} onChange={(e) => set("status", e.target.value === "open" ? "" : e.target.value)} aria-label="Status">
-          {STATUS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-        </select>
-      </div>
+      <section className="easy-surface">
+        <div className="easy-heading">
+          <div><h2>Work orders</h2><p>{meta ? `${total} matching work orders` : "Loading your work orders"}{meta?.waitingOnDesign ? ` · ${meta.waitingOnDesign} still with Design` : ""}</p></div>
+          <button type="button" className="btn btn--ghost" onClick={reload} disabled={loading || refreshing}><RefreshCw size={14} /> Refresh</button>
+        </div>
+        <div className="easy-filters">
+          <label>Shop floor
+            <select className="select" value={floor} onChange={(e) => set("floor", e.target.value)} disabled={!meta || floors.length === 0 || (meta?.floors?.length === 1 && !floor)}>
+              <option value="">{meta?.floors?.length === 1 ? floors[0]?.label || "My floor" : meta?.floors ? "My assigned floors" : "All floors"}</option>
+              {floors.map(f => <option key={f.key} value={f.key}>{f.label} ({meta?.counts?.[f.key] ?? 0})</option>)}
+            </select>
+          </label>
+          <label>Order status
+            <select className="select" value={status} onChange={(e) => set("status", e.target.value === "open" ? "" : e.target.value)}>
+              {STATUS.map(([k,l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+          </label>
+          <form className="easy-search" onSubmit={(e) => { e.preventDefault(); set("search", draftSearch.trim()); }}>
+            <label>Find a job<input className="input" type="search" value={draftSearch} onChange={(e) => setDraftSearch(e.target.value)} placeholder="WO, sales order or PO number" /></label>
+            <button className="btn" type="submit">Search</button>
+            {search && <button className="btn btn--ghost" type="button" onClick={() => { setDraftSearch(""); set("search", ""); }}>Clear</button>}
+          </form>
+        </div>
+      </section>
       {Array.isArray(meta?.floors) && (meta.floors.length
         ? <p className="o2c-muted o2c-small" style={{ marginTop: 0 }}>Your assigned shop floors: {floors.map(f => f.label).join(" · ")}. Other floors are restricted.</p>
         : <div className="banner warn" role="alert"><CircleAlert size={14} /> No shop floor is assigned to your account. Ask management to assign it in Setup › Access.</div>)}
@@ -66,13 +85,13 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
         </div>
       )}
       <Panel padded={false}>
-        {error && !rows.length ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The work orders could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
-          : loading && !data ? <TableSkeleton rows={8} cols={6} />
+        {error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The work orders could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
+          : (loading || refreshing) ? <TableSkeleton rows={4} cols={6} />
             : !rows.length ? <EmptyState title="No work orders" body={status === "open" ? "Nothing open on this floor. Orders arrive here when Design hands them over to Production." : "Nothing here."} />
               : (
                 <div className="table-wrap">
                   <table className="grid-table o2c-table">
-                    <thead><tr><th>Work order</th><th>Product</th><th>Floor</th><th className="num">Built</th><th>Stage</th><th>Plan</th><th>Priority</th></tr></thead>
+                    <thead><tr><th>Work order</th><th>Product</th><th>Floor</th><th className="num">Built</th><th>Stage</th><th>Plan</th><th>Priority</th><th>Next action</th></tr></thead>
                     <tbody>{rows.map((w) => (
                       <tr key={w._id} className="o2c-row" tabIndex={0} onClick={() => navigate(`/production/work-orders/${w._id}`)} onKeyDown={(e) => { if (e.key === "Enter") navigate(`/production/work-orders/${w._id}`); }}>
                         <td data-label="Work order"><Link to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}><b>{w.number}</b></Link><div className="o2c-muted o2c-small">{w.salesOrderNumber || "For stock"}{w.customer ? ` · ${w.customer}` : ""}</div></td>
@@ -82,21 +101,23 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
                         <td data-label="Stage">{words(w.productionStage)}<div className="o2c-muted o2c-small">{words(w.status)} · material {words(w.materialStatus)}</div></td>
                         <td data-label="Plan" className="o2c-small">{w.plannedStart ? `${fmtDate(w.plannedStart)} → ${fmtDate(w.plannedEnd)}` : "Not planned"}{w.requiredBy ? <div className="o2c-muted">due {fmtDate(w.requiredBy)}</div> : null}</td>
                         <td data-label="Priority"><StatusPill value={words(w.priority)} tone={PRIORITY_TONE[w.priority] || "neutral"} /></td>
+                        <td data-label="Next action"><Link className="btn btn--sm" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>{nextAction(w)} <ArrowRight size={13} /></Link></td>
                       </tr>
                     ))}</tbody>
                   </table>
                 </div>
               )}
       </Panel>
-      {total > rows.length && (
+      {(offset > 0 || total > PAGE) && (
         <div className="o2c-more">
-          <span className="o2c-muted o2c-small">Showing {rows.length} of {total} work order(s)</span>
-          <button type="button" className="btn btn--ghost" onClick={() => setShown((n) => n + PAGE)} disabled={Boolean(data) && loading}>{data && loading ? "Loading…" : `Show ${Math.min(PAGE, total - rows.length)} more`}</button>
+          <button type="button" className="btn" disabled={offset === 0 || loading || refreshing} onClick={() => setOffset(n => Math.max(0,n-PAGE))}>Previous</button>
+          <span className="o2c-muted o2c-small">Page {Math.floor(offset / PAGE) + 1} of {Math.max(1, Math.ceil(total / PAGE))}</span>
+          <button type="button" className="btn" disabled={offset + PAGE >= total || loading || refreshing} onClick={() => setOffset(n => n+PAGE)}>Next</button>
         </div>
       )}
       {meta && (
         <p className="o2c-muted o2c-small">
-          {rows.length === total ? `${total} work order(s)` : `${rows.length} of ${total} work order(s)`} shown.
+          {rows.length ? `${offset + 1}–${offset + rows.length} of ${total} work order(s)` : `${total} matching work order(s)`} shown.
           {meta.waitingOnDesign ? <> {meta.waitingOnDesign} more {meta.waitingOnDesign === 1 ? "is" : "are"} still with Design — <Link to="/production/work-orders?view=incoming">see which</Link>.</> : null}
 
         </p>

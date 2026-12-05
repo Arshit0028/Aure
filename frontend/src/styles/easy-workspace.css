@@ -1,0 +1,26 @@
+/* Scoped, theme-aware task workspace. No extra dependencies. */
+.easy-choice-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 12px}
+.easy-choice{display:flex;align-items:center;text-align:left;gap:12px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text-1);min-width:0;cursor:pointer}
+.easy-choice span{flex:1;min-width:0}
+.easy-choice strong,.easy-choice small{display:block}
+.easy-choice small,.easy-hint,.easy-heading p,.easy-roster-floor{color:var(--text-2);font-size:12px;line-height:1.5}
+.easy-choice small{margin-top:4px}
+.easy-choice.is-selected{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.easy-choice.is-selected>svg:first-child{color:var(--accent)}
+.easy-choice:hover{border-color:var(--accent)}
+.easy-choice:focus-visible,.easy-steps button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.easy-hint{margin:8px 0 16px}
+.easy-surface{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+.easy-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.easy-heading h2{font-size:17px;font-weight:650;margin:0}
+.easy-heading p{margin:3px 0 0}
+.easy-filters{display:grid;grid-template-columns:minmax(140px,1fr) minmax(120px,.65fr) minmax(240px,1.7fr);gap:12px;align-items:end}
+.easy-filters label{display:flex;flex-direction:column;gap:6px;min-width:0;color:var(--text-2);font-weight:500;font-size:12px}
+.easy-filters label .input,.easy-filters label .select{width:100%;min-width:0}
+.easy-search{display:flex;align-items:end;gap:6px;min-width:0}
+.easy-search label{flex:1}
+.easy-steps{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.easy-steps .btn{white-space:normal;text-align:left}
+.easy-roster-floor{display:block;margin-top:4px}
+@media(max-width:900px){.easy-choice-grid{grid-template-columns:1fr}.easy-choice{padding:12px}.easy-filters{grid-template-columns:1fr 1fr}.easy-search{grid-column:1/-1}}
+@media(max-width:520px){.easy-filters{grid-template-columns:1fr}.easy-steps .btn{flex:1 1 42%}.easy-heading{align-items:flex-start}.easy-surface{padding:12px}}

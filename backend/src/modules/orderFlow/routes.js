@@ -13,7 +13,7 @@ import collections from '../../services/o2c/collections.js';
 import { tracker } from '../../services/o2c/tracker.js';
 import { controlTower } from '../../services/o2c/journey.js';
 import { designQueue, designStepOf, productionInbox } from '../../services/o2c/queues.js';
-import { SHOPFLOORS } from '../../services/shopfloors.js';
+import { SHOPFLOORS, floorsFor as assignedFloorsFor } from '../../services/shopfloors.js';
 import dw from '../../services/designWork.js';
 import { installOrderInquiry } from '../orderInquiry/routes.js';
 import { badRequest, forbidden, notFound } from '../../utils/errors.js';
@@ -158,8 +158,12 @@ export const productionFlow = Router();
   const planner = guard('production.create', { label: 'Production planning' });
   r.use(authenticate);
   r.get('/', read, run(async (req, res) => {
-    const out = await productionInbox({ tab: req.query.tab || 'NEW', floor: req.query.floor || undefined, search: req.query.search, user: req.user });
-    send(res, out.rows, { counts: out.counts, tabs: out.tabs, floors: out.floors, shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), count: out.rows.length });
+    const mine = assignedFloorsFor(req.user);
+    const floor = req.query.floor || undefined;
+    if (floor && !SHOPFLOORS.some(f => f.key === floor)) throw badRequest('Unknown shop floor.');
+    if (floor && mine && !mine.includes(floor)) throw forbidden('That shop floor is not assigned to you.');
+    const out = await productionInbox({ tab: req.query.tab || 'NEW', floor, search: req.query.search, user: req.user });
+    send(res, out.rows, { counts: out.counts, tabs: out.tabs, floors: mine, shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), count: out.rows.length });
   }));
   r.post('/:id/acknowledge', planner, json, thenTracker((req) => life.acknowledgeProductionHandover({ soId: id(req), note: req.body?.note, actor: req.user })));
   r.put('/:id/plan', planner, json, thenTracker((req) => life.planProduction({ soId: id(req), workOrders: req.body?.workOrders, note: req.body?.note, actor: req.user })));
@@ -213,7 +217,7 @@ export const productionFloor = Router();
     const namedIds = SHOPFLOOR_KEYS.filter((k) => k !== 'OTHER').flatMap((k) => idsByFloor[k]);
     const condFor = (k) => (k === 'OTHER' ? { item: { $nin: namedIds } } : { item: { $in: idsByFloor[k] } });
     const floorsIMaySee = mine || SHOPFLOOR_KEYS;
-    const onFloors = (keys) => (keys.length >= SHOPFLOOR_KEYS.length ? null : { $or: keys.map(condFor) });
+    const onFloors = (keys) => (keys.length === 0 ? { _id: null } : keys.length >= SHOPFLOOR_KEYS.length ? null : { $or: keys.map(condFor) });
 
     /*
      * Production sees a sales order's work orders once Design has handed the order over (O2C-309).
@@ -255,7 +259,7 @@ export const productionFloor = Router();
     const wos = await WorkOrder.find(and(gate, onFloors(floor ? [floor] : floorsIMaySee)))
       .select('number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
       .populate('item', 'sku name category subCategory specSheet').populate('customer', 'name')
-      .sort({ priority: -1, requiredBy: 1, createdAt: -1 }).skip(from).limit(take).lean();
+      .sort({ priority: -1, requiredBy: 1, createdAt: -1, _id: 1 }).skip(from).limit(take).lean();
 
     const soIds = [...new Set(wos.map((w) => String(w.salesOrder || '')).filter(Boolean))];
     const lcs = new Map((soIds.length ? await OrderLifecycle.find({ salesOrder: { $in: soIds } }).select('salesOrder productionHandover').lean() : []).map((l) => [String(l.salesOrder), l]));
