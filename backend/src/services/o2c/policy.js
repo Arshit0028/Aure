@@ -2,6 +2,7 @@ import { O2cPolicy } from '../../models/orderLifecycle.js';
 import { recordAudit } from '../audit.js';
 import { badRequest } from '../../utils/errors.js';
 import { remember, dependsOn } from '../cache.js';
+import { parallelDesignWindow } from './parallelDesign.js';
 
 /**
  * Company switches for the order-to-cash gates. Defaults follow the flowchart; an administrator
@@ -41,7 +42,7 @@ export async function getPolicy() {
   for (const k of Object.keys(DEFAULTS)) if (stored && stored[k] != null) p[k] = stored[k];
   const off = gatesOffByServer();
   if (off) for (const k of Object.keys(SWITCHES)) p[k] = false;
-  return { ...p, overriddenByServer: off, note: stored?.note || '', updatedAt: stored?.updatedAt ? new Date(stored.updatedAt) : null, updatedBy: stored?.updatedByName || null, switches: SWITCHES };
+  return { ...p, ...parallelDesignWindow(process.env.O2C_PARALLEL_DESIGN_UNTIL), overriddenByServer: off, note: stored?.note || '', updatedAt: stored?.updatedAt ? new Date(stored.updatedAt) : null, updatedBy: stored?.updatedByName || null, switches: SWITCHES };
 }
 
 export async function setPolicy(body = {}, actor) {

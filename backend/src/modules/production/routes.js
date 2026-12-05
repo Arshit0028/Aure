@@ -31,6 +31,7 @@ import { syncJobFromWorkOrders, createQcForCompletedWorkOrder } from '../../serv
 import { explodeBom, componentRows, problemText, quantityProblem, q6 } from '../../services/bomRequirement.js';
 import { linePlan, planText, bomUsable, reconcileWorkOrder } from '../../services/woMaterialPlan.js';
 import { componentFigures, syncConsumed, loadHoldings, chargedRate, drawDown } from '../../services/woMaterialCost.js';
+import { allocateAvailability } from '../../services/woAvailability.js';
 import { runRateFor, outputValue, absorbedSoFar, scrapStoreFor } from '../../services/woOutputCost.js';
 
 const router = Router();
@@ -477,13 +478,7 @@ router.use('/work-orders', crudRouter({
       /* One stock read for every component (it was two queries per component, one after another —
          98 for a 48-item panel; round 117). The same figures as availableQty. */
       const stock = await availableQtyMany(wo.components.map((c) => c.item?._id || c.item), wo.warehouseSource);
-      for (const c of wo.components) {
-        const avail = stock.get(String(c.item?._id || c.item)) || { quantity: 0, reserved: 0, free: 0 };
-        /* Net of returns: material that came back is owed again. */
-        const netIssued = q6((c.issuedQty || 0) - (c.returnedQty || 0));
-        const shortage = q6(Math.max(0, c.requiredQty - netIssued - avail.free));
-        rows.push({ component: c._id, item: c.item, requiredQty: c.requiredQty, issuedQty: c.issuedQty || 0, returnedQty: c.returnedQty || 0, netIssuedQty: netIssued, remainingQty: q6(Math.max(0, c.requiredQty - netIssued)), onHand: avail.quantity, free: avail.free, shortage });
-      }
+      rows.push(...allocateAvailability(wo.components, stock));
       ok(res, rows, { shortages: rows.filter((x) => x.shortage > 0).length });
     }));
 
@@ -512,7 +507,9 @@ router.use('/work-orders', crudRouter({
       if (wo.status === 'RELEASED') throw conflict('This work order is already released');
       if (wo.status !== 'APPROVED') throw conflict(`Work order is ${wo.status.toLowerCase()} — it must be approved before release`);
       /* Order-to-cash: costing approved, engineering frozen, handed over and planned (O2C-304..401). */
-      await (await import('../../services/o2c/gates.js')).assertReleasable(wo);
+      const gates = await import('../../services/o2c/gates.js');
+      await gates.assertReleasable(wo);
+      const parallelDesign = await gates.parallelDesignForOrder(wo.salesOrder);
 
       const blockers = [];
 
@@ -568,7 +565,7 @@ router.use('/work-orders', crudRouter({
       fresh.releasedAt = new Date();
       fresh.releasedBy = req.user._id;
       await fresh.save({ session });
-      await recordAudit({ action: 'RELEASE', module: 'production', entityType: 'WorkOrder', entityId: fresh._id, entityNumber: fresh.number, actor: req.user, message: 'Released to the shop floor' }, session);
+      await recordAudit({ action: 'RELEASE', module: 'production', entityType: 'WorkOrder', entityId: fresh._id, entityNumber: fresh.number, actor: req.user, message: 'Released to the shop floor' + (parallelDesign ? ' (temporary parallel Design mode; BOM and drawing requirements checked)' : '') }, session);
       return fresh;
       });
       ok(res, released);

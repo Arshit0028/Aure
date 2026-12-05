@@ -497,7 +497,8 @@ export async function planProduction({ soId, workOrders = [], note, actor }) {
   return withOrderLock(so._id, async () => {
     const lc = await ensureLifecycle(so);
     const policy = await getPolicy();
-    if (lc.enforced && policy.managementApprovalBeforeRelease && !lc.productionHandover?.at) throw conflict(`${so.number} has not been handed over to Production yet (O2C-309) — it is planned once drawings and BOM are frozen.`);
+    const parallel = policy.parallelDesignActive && Boolean(so.confirmedAt) && !lc.productionHandover?.at && !['CANCELLED','CLOSED'].includes(so.status);
+    if (lc.enforced && policy.managementApprovalBeforeRelease && !lc.productionHandover?.at && !parallel) throw conflict(`${so.number} has not been handed over to Production yet (O2C-309) — it is planned once drawings and BOM are frozen.`);
     const live = await M('WorkOrder').find({ salesOrder: so._id, status: LIVE_WO }).select('number productionStage plannedStart plannedEnd').lean();
     const byId = new Map(live.map((w) => [S(w._id), w]));
     const wcIds = workOrders.map((w) => w.workCenter).filter(Boolean);
@@ -527,10 +528,10 @@ export async function planProduction({ soId, workOrders = [], note, actor }) {
     if (lc.productionHandover?.at && !lc.productionHandover.acknowledgedAt) Object.assign(lc.productionHandover, { acknowledgedBy: actor?._id, acknowledgedByName: nameOf(actor), acknowledgedAt: now, acknowledgeNote: 'Acknowledged by planning' });
     Object.assign(lc.planning, { status: all ? 'PLANNED' : 'NOT_PLANNED', by: actor?._id, byName: nameOf(actor), at: now });
     lc.planning.workOrders = planned;
-    pushHistory(lc, 'PRODUCTION_PLANNING', `${rows.length} work order(s) planned${all ? ' — plan complete' : ` (${planned.length} of ${live.length})`}`, actor, note);
+    pushHistory(lc, 'PRODUCTION_PLANNING', `${rows.length} work order(s) planned${all ? ' — plan complete' : ` (${planned.length} of ${live.length})`}${parallel ? ' — temporary parallel Design mode' : ''}`, actor, note);
     await lc.save();
     await recordAudit({ action: 'UPDATE', module: 'production', entityType: 'SalesOrder', entityId: so._id, entityNumber: so.number, actor,
-      message: `Production plan: ${rows.map((r) => `${r.number} ${r.plannedStart.toISOString().slice(0, 10)} → ${r.plannedEnd.toISOString().slice(0, 10)}${r.sequence ? ` #${r.sequence}` : ''}`).join('; ')}` });
+      message: `Production plan${parallel ? ' (temporary parallel Design)' : ''}: ${rows.map((r) => `${r.number} ${r.plannedStart.toISOString().slice(0, 10)} → ${r.plannedEnd.toISOString().slice(0, 10)}${r.sequence ? ` #${r.sequence}` : ''}`).join('; ')}` });
     return lc;
   });
 }

@@ -142,12 +142,14 @@ export const PRODUCTION_TABS = [
  * floors. An order with none of its work orders on the person's floors is not theirs.
  */
 export async function productionInbox({ tab = 'NEW', floor, search, user } = {}) {
-  const lq = { 'productionHandover.at': { $ne: null }, 'closure.status': { $nin: ['CLOSED', 'SHORT_CLOSED'] } };
+  const policy = await getPolicy();
+  const lq = { 'closure.status': { $nin: ['CLOSED', 'SHORT_CLOSED'] } };
+  if (!policy.parallelDesignActive) lq['productionHandover.at'] = { $ne: null };
   if (search) lq.soNumber = rx(search);
   const lcs = await OrderLifecycle.find(lq).sort({ 'productionHandover.at': -1 }).limit(300).lean();
   if (!lcs.length) return { rows: [], counts: Object.fromEntries(PRODUCTION_TABS.map((t) => [t.key, 0])), tabs: PRODUCTION_TABS };
   const soIds = lcs.map((l) => l.salesOrder);
-  const sos = new Map((await M('SalesOrder').find({ _id: { $in: soIds }, deletedAt: null, status: { $ne: 'CANCELLED' } }).select('number customer customerPoNumber deliveryDate date').populate('customer', 'name code').lean()).map((s) => [S(s._id), s]));
+  const sos = new Map((await M('SalesOrder').find({ _id: { $in: soIds }, deletedAt: null, status: { $ne: 'CANCELLED' } }).select('number customer customerPoNumber deliveryDate date confirmedAt status').populate('customer', 'name code').lean()).map((s) => [S(s._id), s]));
   const wos = await M('WorkOrder').find({ salesOrder: { $in: soIds }, status: { $ne: 'CANCELLED' } })
     .select('number salesOrder item quantity producedQty status productionStage materialStatus plannedStart plannedEnd actualStart requiredBy sentToInspectionAt')
     .populate('item', 'sku name category subCategory specSheet').sort({ number: 1 }).lean();
@@ -169,12 +171,14 @@ export async function productionInbox({ tab = 'NEW', floor, search, user } = {})
     const so = sos.get(S(lc.salesOrder));
     const list = byOrder.get(S(lc.salesOrder)) || [];
     if (!so || !list.length) continue;
-    const ph = lc.productionHandover;
+    const ph = lc.productionHandover || {};
+    const parallel = !ph.at && policy.parallelDesignActive && Boolean(so.confirmedAt) && !['CANCELLED','CLOSED'].includes(so.status);
+    if (!ph.at && !parallel) continue;
     const planned = lc.planning?.status === 'PLANNED';
-    const key = !ph.acknowledgedAt ? 'NEW' : !planned ? 'TO_PLAN' : 'PLANNED';
+    const key = parallel ? (planned ? 'PLANNED' : 'NEW') : !ph.acknowledgedAt ? 'NEW' : !planned ? 'TO_PLAN' : 'PLANNED';
     all.push({
       order: { _id: so._id, number: so.number, customer: so.customer || null, customerPoNumber: so.customerPoNumber || null, deliveryDate: so.deliveryDate || null },
-      tab: key,
+      tab: key, parallelDesign: parallel,
       handover: { at: ph.at, byName: ph.byName, note: ph.note || null, acknowledgedAt: ph.acknowledgedAt || null, acknowledgedByName: ph.acknowledgedByName || null },
       frozen: lc.freeze?.at ? { at: lc.freeze.at, byName: lc.freeze.byName } : null,
       planning: planned ? { at: lc.planning.at, byName: lc.planning.byName, workOrders: (lc.planning.workOrders || []).length } : null,
