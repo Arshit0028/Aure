@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Factory, RefreshCw, Send, Trash2, Scissors, CheckCircle2, Play } from "lucide-react";
 import { useResource } from "../api/hooks.js";
 import { api, post } from "../api/client.js";
@@ -68,9 +68,11 @@ const blankForm = (b) => ({
   remarks: "",
 });
 
-export default function ProductionBookingPanel({ workOrderId, onChange }) {
+export default function ProductionBookingPanel({ workOrderId, onChange, stage, hideStartAction = false }) {
   const { can } = useAuth();
   const { data: b, loading, reload } = useResource(`/shopfloor/work-orders/${workOrderId}/booking`);
+  const previousStage = useRef(stage);
+  useEffect(() => { if (previousStage.current !== stage) { previousStage.current = stage; reload(); } }, [stage, reload]);
 
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(null);
@@ -230,7 +232,7 @@ export default function ProductionBookingPanel({ workOrderId, onChange }) {
         )}
 
         {/* ---------------------------------------------------- start gate */}
-        {b.canStart && (
+        {b.canStart && !hideStartAction && (
           <section className="dc-step dc-step--live">
             <div className="dc-step__head">
               <div className="dc-step__title"><Play size={14} /> Production not started</div>
