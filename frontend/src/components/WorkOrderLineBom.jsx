@@ -13,9 +13,11 @@ export default function WorkOrderLineBom({ woId, wo, availability, children }) {
   const [open, setOpen] = useState(true);
   const printable = useRef(null);
   const material = useMemo(() => materialByItem(availability), [availability]);
-  const hasRows = Boolean(data?.rows?.length);
-  // The fallback is the authorized work-order requirement, not a fabricated reconciliation.
+  // Do not hide saved components that a reconciliation response omitted.
   const fallback = wo?.components || [];
+  const reconciledIds = new Set((data?.rows || []).map(r=>String(r.item?._id || "")));
+  const missing = fallback.filter(c=>!reconciledIds.has(String(c.item?._id || c.item || "")));
+  const hasRows = !error && Boolean(data?.rows?.length) && missing.length === 0;
   const print = () => {
     if (!printable.current) return;
     const win = window.open("", "_blank");
@@ -33,7 +35,7 @@ export default function WorkOrderLineBom({ woId, wo, availability, children }) {
     d.body.append(h,note,copy);
     win.focus(); win.print();
   };
-  const status = data?.status?.label || (loading ? "Checking reconciliation…" : "Reconciliation unavailable");
+  const status = loading ? "Checking reconciliation…" : hasRows ? (data?.status?.label || "Review reconciliation") : "Reconciliation unavailable or incomplete";
   return <Panel title={<span className="pnl-h"><Scale size={15}/> Reconciled BOM <span className="lbv-chip">{status}</span></span>}
     actions={<span className="pnl-inline">
       {data?.order && data.line?.lineId && <Link className="btn btn-ghost btn-sm" to={`/sales/orders/${data.order._id}?line=${data.line.lineId}`}>{data.order.number} · line {data.line.lineNo}</Link>}
@@ -41,10 +43,10 @@ export default function WorkOrderLineBom({ woId, wo, availability, children }) {
       <button type="button" className="lbv-toggle" aria-expanded={open} onClick={() => setOpen(v=>!v)} aria-label={open ? "Collapse BOM" : "Expand BOM"}>{open ? <ChevronUp size={16}/> : <ChevronDown size={16}/>}</button>
     </span>}>
     {children}
-    {error && <p role="alert" className="muted">Reconciliation could not be loaded. The work-order requirement is shown below. <button type="button" className="btn btn-sm" onClick={reload}>Retry</button></p>}
+    {(error || (!loading && missing.length > 0)) && <p role="alert" className="muted">Reconciliation is unavailable or does not cover every saved component. The work-order requirement is shown below; review the mismatch before release. <button type="button" className="btn btn-sm" onClick={reload}>Retry</button></p>}
     {open && <div ref={printable}>
       {hasRows ? <LineBomView woId={woId} data={data} material={material} /> :
-        <><p className="lbv-empty-note">{loading ? "Checking the order-line BOM. " : "No reconciled order-line BOM is available. "}These are the saved work-order components, not a reconciliation result.</p>
+        <><p className="lbv-empty-note">{loading ? "Checking the order-line BOM. " : "No complete reconciled order-line BOM is available. "}These are the saved work-order components, not a reconciliation result.</p>
           {fallback.length > 0 && <div className="table-wrap"><table className="grid-table"><thead><tr><th>Item</th><th>Required</th><th>Issued</th><th>Returned</th><th>Allocated free</th><th>Shortage</th></tr></thead><tbody>
           {fallback.map((c,i)=>{const a=(availability||[]).find(x=>String(x.component)===String(c._id));return <tr key={String(c._id||i)}><td>{c.item?.name || c.item?.sku || "Component"}<small className="muted">{c.item?.sku}</small></td><td>{num(c.requiredQty)}</td><td>{num(c.issuedQty||0)}</td><td>{num(c.returnedQty||0)}</td><td>{num(a?.allocatedFree)}</td><td>{num(a?.shortage)}</td></tr>})}</tbody></table></div>}
         </>}

@@ -33,7 +33,7 @@ import "../../styles/easy-workspace.css";
 const TABS = [
   { key: "list", label: "My work orders", detail: "Check materials, build and complete jobs", icon: Factory },
   { key: "board", label: "Progress board", detail: "See jobs by production stage", icon: LayoutGrid },
-  { key: "incoming", label: "Incoming from Design", detail: "Receive and plan new work", icon: Inbox },
+  { key: "incoming", label: "Incoming & planning", detail: "Receive and schedule new jobs", icon: Inbox },
 ];
 
 /**
@@ -108,7 +108,7 @@ export default function WorkOrders() {
           </button>
         ))}
       </nav>
-      <p className="easy-hint">{view === "list" ? "Open a job to see its material status and the next permitted production action." : view === "incoming" ? "Receive the design handover, then plan the work order. Jobs still with Design cannot be started." : "Use the progress board to identify blocked jobs and follow their progress."}</p>
+      <p className="easy-hint">{view === "list" ? "Open a job to see its material status and the next permitted production action." : view === "incoming" ? "Plan available jobs here. Manufacturing still follows the required material and approval checks." : "Use the progress board to identify blocked jobs and follow their progress."}</p>
       {view === "list" && <ShopfloorWorkOrders embedded />}
       {view === "board" && <PlantFlow embedded />}
       {view === "incoming" && (

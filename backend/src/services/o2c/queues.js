@@ -145,6 +145,10 @@ export async function productionInbox({ tab = 'NEW', floor, search, user } = {})
   const policy = await getPolicy();
   const lq = { 'closure.status': { $nin: ['CLOSED', 'SHORT_CLOSED'] } };
   if (!policy.parallelDesignActive) lq['productionHandover.at'] = { $ne: null };
+  else {
+    const confirmed = await M('SalesOrder').find({ confirmedAt: { $ne: null }, deletedAt: null, status: { $nin: ['CANCELLED','CLOSED'] } }).select('_id confirmedAt').lean();
+    lq.$or = [{ 'productionHandover.at': { $ne: null } }, { salesOrder: { $in: confirmed.filter(o=>o.confirmedAt).map(o=>o._id) } }];
+  }
   if (search) lq.soNumber = rx(search);
   const lcs = await OrderLifecycle.find(lq).sort({ 'productionHandover.at': -1 }).limit(300).lean();
   if (!lcs.length) return { rows: [], counts: Object.fromEntries(PRODUCTION_TABS.map((t) => [t.key, 0])), tabs: PRODUCTION_TABS };
