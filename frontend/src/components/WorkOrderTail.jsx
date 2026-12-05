@@ -18,7 +18,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { Panel, Skeleton, StatusPill, fmtDate } from "./primitives.jsx";
 import ProductionBookingPanel from "./ProductionBookingPanel.jsx";
-import { lifecycleCardState } from "../lib/woLifecyclePresentation.js";
+import { lifecycleCardState, matchesLifecycleStage } from "../lib/woLifecyclePresentation.js";
 
 /**
  * What happens to a work order after the floor has finished with it.
@@ -177,7 +177,7 @@ export default function WorkOrderTail({ workOrderId, stage, status, revision, pr
   const current = data?.workOrder?.stage || stage;
   const locked = status === "CANCELLED" || Boolean(stage && current !== stage);
   const checking = loading || refreshing || Boolean(error) || !data || locked;
-  const active = ACTIONS.find(a => a.from.includes(current));
+  const active = ACTIONS.find(a => matchesLifecycleStage(current, a.from));
   const activeReason = locked ? (status === "CANCELLED" ? "This work order is cancelled." : "The work order has changed. Refresh its latest status.") : error ? "Readiness could not be checked. Retry before performing an action." : active?.path === "start" && data?.material?.anyIssued !== true ? "Store must issue material before production starts." : active?.path === "complete" && !(Number(producedQty) > 0) ? "Record production output before marking the job complete." : active && !can(...active.perms) ? "The current step requires an authorized employee." : active?.path === "close" && !data?.canDispatch ? (data?.blockers?.[0] || "Waiting for dispatch clearance.") : active ? active.label : current === "CLOSED" ? "This work order is closed." : "Complete the work-order approval, engineering and material checks first.";
   const openBooking = () => {
     if (bookingRef.current) { bookingRef.current.open = true; bookingRef.current.scrollIntoView({ block: "start", behavior: "smooth" }); }

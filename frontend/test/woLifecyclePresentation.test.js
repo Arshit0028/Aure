@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lifecycleCardState } from "../src/lib/woLifecyclePresentation.js";
+import { lifecycleCardState, matchesLifecycleStage } from "../src/lib/woLifecyclePresentation.js";
 const cases=[
   [
     {
@@ -173,3 +173,22 @@ const cases=[
   ]
 ];
 for(const [i,[args,enabled,passed]] of cases.entries()) test("Lifecycle card "+(i+1),()=>{const s=lifecycleCardState(args);assert.equal(s.enabled,enabled);assert.equal(s.passed,passed);});
+
+
+// Regression: use the same mixed stage representation as WorkOrderTail.jsx.
+import { readFileSync } from "node:fs";
+const componentSource = readFileSync(new URL("../src/components/WorkOrderTail.jsx", import.meta.url), "utf8");
+const actualActions = [...componentSource.matchAll(/from:\s*(\[[^\]]*\]|"[^"]*"),\s*path:\s*"([^"]+)"/g)].map(m=>({from:JSON.parse(m[1]),path:m[2]}));
+test("actual production lifecycle action definitions are covered",()=>assert.equal(actualActions.length,6));
+for(const stage of [undefined,null,"ORDER_RECEIVED",...["MATERIAL_CHECK","MATERIAL_SHORTAGE","MATERIAL_READY","READY_FOR_PRODUCTION","IN_PRODUCTION","COMPLETED","INSPECTION","QC_PASSED","INVOICING","CLOSED"]]) {
+  for(const action of actualActions) test("renders actual "+action.path+" action at "+stage,()=>{
+    const result=lifecycleCardState({...action,stage,allowed:true,anyIssued:true,producedQty:1,canDispatch:true});
+    const expected=(Array.isArray(action.from)?action.from:[action.from]).includes(stage);
+    assert.equal(result.live,expected);
+    assert.equal(result.enabled,expected);
+  });
+}
+test("invalid stage configurations remain disabled",()=>{
+  for(const from of [null,undefined,[],{},42,"UNKNOWN",["UNKNOWN","IN_PRODUCTION"]]) assert.equal(lifecycleCardState({stage:"IN_PRODUCTION",from,path:"complete",allowed:true,producedQty:1}).enabled,false);
+});
+test("stage match is exact, not a substring",()=>assert.equal(matchesLifecycleStage("PRODUCTION","IN_PRODUCTION"),false));
