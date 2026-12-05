@@ -76,7 +76,7 @@ function StillWithDesign() {
                 </td>
                 <td data-label="Product">{w.item?.name || "—"}<div className="o2c-muted o2c-small">{w.item?.sku}</div></td>
                 <td data-label="Floor">{w.shopfloorLabel}</td>
-                <td data-label="Qty" className="num">{fmtNum(w.quantity, 0)}</td>
+                <td data-label="Qty" className="num">{fmtNum(w.quantity, 6)}</td>
                 <td data-label="Needed by" className="o2c-small">{w.requiredBy ? fmtDate(w.requiredBy) : "—"}<div className="o2c-muted">{words(w.productionStage)}</div></td>
               </tr>
             ))}</tbody>
@@ -97,7 +97,7 @@ export default function WorkOrders() {
   return (
     <>
       <PageHeader eyebrow="Production" title="Production work desk"
-        subtitle="Choose what you need to do. Your assigned shop floors are enforced by the server." />
+        subtitle="Start with your work orders. Check materials, follow progress or receive new jobs from Design." />
       <nav className="easy-choice-grid" aria-label="Production tasks">
         {TABS.map((t) => (
           <button key={t.key} type="button" aria-pressed={view === t.key}
