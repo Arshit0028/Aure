@@ -23,14 +23,14 @@ const MODULE_OF = (type = '') => {
   return 'sales';
 };
 
-export async function notify({ recipients, type, title, body, severity = 'INFO', entityType, entityId, entityNumber, link, lead, createdBy, module }) {
+export async function notify({ recipients, type, title, body, severity = 'INFO', entityType, entityId, entityNumber, link, lead, createdBy, module, dedupeKey }) {
   const ids = [...new Set((Array.isArray(recipients) ? recipients : [recipients])
     .filter(Boolean)
     .map((r) => String(r._id || r)))];
   if (!ids.length) return [];
   try {
     return await writeNotifications(ids.map((recipient) => ({
-      recipient, type, title, body, severity, entityType, entityId, entityNumber, link, lead,
+      recipient, type, title, body, severity, entityType, entityId, entityNumber, link, lead, dedupeKey,
       module: module || MODULE_OF(type),
       createdBy: createdBy?._id || createdBy
     })));

@@ -63,7 +63,7 @@ export async function writeNotifications(rows = []) {
     await Notification.bulkWrite(ops, { ordered: false, timestamps: false });
   } catch (err) {
     /* E11000: a parallel request wrote the same unread row first — that row stands. */
-    if (err?.code !== 11000 && !(err?.writeErrors || []).every((e) => e.code === 11000)) {
+    if (err?.code !== 11000 && !(err?.writeErrors?.length && err.writeErrors.every((e) => e.code === 11000))) {
       logger.error({ err, count: ops.length }, '[notifications] write failed');
       return [];
     }
