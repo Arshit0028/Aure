@@ -30,10 +30,11 @@ export function useResource(
   const busy = useRef(false);
   const again = useRef(false);
   const refreshRef = useRef(null);
+  const trailing = useRef(null);
   const settle = (id) => {
     if (id !== requestId.current) return;
     busy.current = false;
-    if (again.current) { again.current = false; setTimeout(() => refreshRef.current?.(), 0); }
+    if (again.current && mounted.current) { again.current = false; if (trailing.current !== null) clearTimeout(trailing.current); trailing.current = setTimeout(() => { trailing.current = null; if (mounted.current && id === requestId.current) refreshRef.current?.(); }, 0); }
   };
 
   useEffect(() => {
@@ -44,6 +45,10 @@ export function useResource(
     mounted.current = true;
     return () => {
       mounted.current = false;
+      requestId.current += 1;
+      busy.current = false; again.current = false;
+      if (trailing.current !== null) clearTimeout(trailing.current);
+      trailing.current = null;
     };
   }, []);
 
@@ -51,7 +56,7 @@ export function useResource(
      out now — what the refresh button on a dashboard means. A plain reload (and the click
      handler that passes an event) leaves the server's caching alone. */
   const load = useCallback(async (opts) => {
-    if (skip || !url) return;
+    if (!mounted.current || skip || !url) return;
     const fresh = opts?.fresh === true;
     const sendParams = fresh ? { ...(params || {}), refresh: 1 } : params;
     const id = ++requestId.current;
@@ -97,7 +102,7 @@ export function useResource(
 
   /* Quiet re-read for live updates: no skeleton, and a failed refresh keeps what is on screen. */
   const refresh = useCallback(async () => {
-    if (skip || !url) return;
+    if (!mounted.current || skip || !url) return;
     if (busy.current) { again.current = true; return; }
     const id = ++requestId.current;
     busy.current = true;
@@ -144,19 +149,24 @@ export function useLive(live, onChange) {
     let timer = null;
     let waitingForBlur = false;
     let missedWhileHidden = false;
+    let disposed = false;
+    let blurTimer = null;
+    const onBlur = () => { waitingForBlur = false; if (!disposed) blurTimer = setTimeout(() => { blurTimer = null; schedule(); }, 50); };
     const fire = () => {
       timer = null;
+      if (disposed) return;
       if (document.hidden) { missedWhileHidden = true; return; }
       if (isEditing()) {
         if (!waitingForBlur) {
           waitingForBlur = true;
-          document.addEventListener("focusout", () => { waitingForBlur = false; setTimeout(schedule, 50); }, { once: true });
+          document.addEventListener("focusout", onBlur, { once: true });
         }
         return;
       }
       cb.current?.();
     };
     const schedule = () => {
+      if (disposed) return;
       if (document.hidden) { missedWhileHidden = true; return; }
       if (!timer) timer = setTimeout(fire, 1200 + Math.floor(Math.random() * 800));
     };
@@ -170,7 +180,7 @@ export function useLive(live, onChange) {
       if (!wanted || wanted.has(e?.entityType) || wanted.has(e?.module)) schedule();
     });
     const offResync = onRealtime("realtime:resync", schedule);
-    return () => { offChange(); offResync(); document.removeEventListener("visibilitychange", onVisible); if (timer) clearTimeout(timer); };
+    return () => { disposed = true; offChange(); offResync(); document.removeEventListener("visibilitychange", onVisible); document.removeEventListener("focusout", onBlur); if (timer !== null) clearTimeout(timer); if (blurTimer !== null) clearTimeout(blurTimer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 }
