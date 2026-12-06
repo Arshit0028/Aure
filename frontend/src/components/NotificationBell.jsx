@@ -3,9 +3,9 @@ import push from "../lib/pushNotifications.js";
 import { motion } from "framer-motion";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useNavigate } from "react-router-dom";
-import { Bell, Check, CircleAlert, CircleCheck, Info, TriangleAlert } from "lucide-react";
+import { Bell, Check, CircleAlert, CircleCheck, Info, TriangleAlert, RefreshCw, X } from "lucide-react";
 import { get, post } from "../api/client.js";
-import { cachedGet } from "../api/sessionCache.js";
+import "../styles/notifications-enterprise.css";
 import { onRealtime, onRealtimeStatus, realtimeStatus } from "../api/realtime.js";
 
 /**
@@ -79,6 +79,10 @@ function when(date) {
 }
 
 export default function NotificationBell() {
+  const {user}=useAuth();
+  return user ? <PersonalBell key={String(user.id||user._id)} user={user}/> : null;
+}
+function PersonalBell({user}) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   /* Only the app can buzz a phone; on the web this stays hidden. */
@@ -96,27 +100,32 @@ export default function NotificationBell() {
    * every time, on every load. Harmless but noisy, and a console full of
    * expected 401s is a console nobody reads when a real one appears.
    */
-  const { user } = useAuth();
+  const uid=String(user.id||user._id);
+  const [unreadOnly,setUnreadOnly]=useState(false);
+  const [error,setError]=useState(false);
+  const [saving,setSaving]=useState(false);
+  const request=useRef(0);
+  const active=useRef(true);
+  const opened=useRef(open); opened.current=open;
+  const trigger=useRef(null);
+  useEffect(()=>{active.current=true;return()=>{active.current=false;request.current++;}},[]);
 
-  const load = useCallback(async () => {
-    if (!user) return;
-    setLoading(true);
+  const load = useCallback(async (full=opened.current) => {
+    const id=++request.current;
+    if(full)setLoading(true);
     try {
       /* Silent: the bell polls every minute in the background — a server that is waking up or
          being redeployed must not raise an error toast over whatever the person is doing (round 102). */
-      const { data: d } = await cachedGet("/notifications", { limit: 40 }, { silent: true });
-      setData(d || { rows: [], unread: 0, byModule: {} });
-    } catch {
-      /* A bell that cannot reach the server should be quiet, not alarming. */
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
+      const { data: d } = await get(full?"/notifications":"/notifications/unread-count", full?{limit:40}:undefined,{silent:true});
+      if(active.current&&id===request.current){setData(prev=>full?(d||{rows:[],unread:0,byModule:{}}):{...prev,unread:d?.unread||0,byModule:d?.byModule||{}});setError(false);}
+    } catch { if(active.current&&id===request.current)setError(true); } finally { if(active.current&&id===request.current)setLoading(false); }
+  }, [uid]);
 
   useEffect(() => {
     if (!user) { setData({ rows: [], unread: 0, byModule: {} }); return; }
-    load();
-  }, [load, user]);
+    load(false);
+  }, [load, uid]);
+  useEffect(()=>{if(open)load(true);},[open,load]);
 
   /* Paused while the tab is hidden: a backgrounded tab polling all afternoon is
      load nobody asked for, and the count is refreshed on focus anyway. */
@@ -129,6 +138,7 @@ export default function NotificationBell() {
     const offNew = onRealtime("notification:new", (row) => {
       /* /auth/me returns `id` (not `_id`). The server only sends a person their own rows; this is a second check. */
       if (!row?._id || String(row.recipient) !== String(user.id || user._id)) return;
+      request.current++; setLoading(false);
       setData((d) => {
         const known = d.rows.find((r) => r._id === row._id);
         const unread = known ? d.unread : d.unread + (row.isRead ? 0 : 1);
@@ -137,29 +147,29 @@ export default function NotificationBell() {
       });
     });
     const offCount = onRealtime("notification:count", ({ unread, read } = {}) => {
-      if (read) load(); else if (Number.isFinite(unread)) setData((d) => ({ ...d, unread }));
+      if (read) load(opened.current); else if (Number.isFinite(unread)) setData((d) => ({ ...d, unread }));
     });
-    const offResync = onRealtime("realtime:resync", load);
+    const offResync = onRealtime("realtime:resync", ()=>load(opened.current));
     return () => { offNew(); offCount(); offResync(); };
-  }, [user, load]);
+  }, [uid, load]);
 
   useEffect(() => {
     if (!user) return undefined;
     let timer = null;
     const tick = () => { if (!document.hidden) load(); };
-    const start = () => { timer = setInterval(tick, live ? LIVE_POLL_MS : POLL_MS); };
+    const start = () => { if(!timer&&!document.hidden)timer = setInterval(tick, live ? LIVE_POLL_MS : POLL_MS); };
     const stop = () => { if (timer) clearInterval(timer); timer = null; };
 
     start();
     const onVisible = () => { if (document.hidden) stop(); else { load(); start(); } };
     document.addEventListener("visibilitychange", onVisible);
     return () => { stop(); document.removeEventListener("visibilitychange", onVisible); };
-  }, [load, user, live]);
+  }, [load, uid, live]);
 
   useEffect(() => {
     if (!open) return;
     const away = (e) => { if (panelRef.current && !panelRef.current.contains(e.target)) setOpen(false); };
-    const esc = (e) => { if (e.key === "Escape") setOpen(false); };
+    const esc = (e) => { if (e.key === "Escape") {setOpen(false);trigger.current?.focus();} };
     document.addEventListener("mousedown", away);
     document.addEventListener("keydown", esc);
     return () => {
@@ -169,8 +179,8 @@ export default function NotificationBell() {
   }, [open]);
 
   const rows = useMemo(
-    () => (filter ? data.rows.filter((r) => r.module === filter) : data.rows),
-    [data.rows, filter],
+    () => data.rows.filter(r=>(!filter||r.module===filter)&&(!unreadOnly||!r.isRead)),
+    [data.rows, filter, unreadOnly],
   );
 
   const modules = useMemo(
@@ -179,20 +189,19 @@ export default function NotificationBell() {
   );
 
   const markAll = async () => {
-    await post("/notifications/read", {}, { silent: true });
-    load();
+    if(saving||!window.confirm("Mark all your notifications as read?"))return;
+    setSaving(true);try{await post("/notifications/read", {}, { silent: true });await load(true);}catch{setError(true);}finally{setSaving(false);}
   };
 
   const openItem = async (row) => {
-    if (!row.isRead) await post("/notifications/read", { ids: [row._id] }, { silent: true });
-    setOpen(false);
-    if (row.link) navigate(row.link);
-    load();
+    if(saving)return;setSaving(true);
+    try{if(!row.isRead)await post("/notifications/read",{ids:[row._id]},{silent:true});if(row.link&&/^\/(?!\/)/.test(row.link)){setOpen(false);navigate(row.link);await load(false);}else await load(true);}catch{setError(true);}finally{setSaving(false);}
   };
 
   return (
     <div className="bell" ref={panelRef}>
       <button
+        ref={trigger}
         className="bell__trigger"
         onClick={() => setOpen((v) => !v)}
         aria-label={data.unread ? `${data.unread} unread notifications` : "Notifications"}
@@ -208,9 +217,9 @@ export default function NotificationBell() {
         <motion.div className="bell__panel" role="dialog" aria-label="Notifications"
           initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}>
           <header className="bell__head">
-            <strong>Notifications</strong>
+            <div><strong>Notifications</strong><small className="ne-subtitle">Your personal inbox</small></div>
             {data.unread > 0 && (
-              <button className="bell__mark" onClick={markAll}>
+              <button className="bell__mark" disabled={saving} onClick={markAll}>
                 <Check size={12} aria-hidden="true" /> Mark all read
               </button>
             )}
@@ -221,6 +230,8 @@ export default function NotificationBell() {
             {data.unread > 0 && <span className="bell__unread">{data.unread} unread</span>}
           </div>
 
+          <div className="ne-toolbar"><button type="button" className={`chip chip--tiny${!unreadOnly?" is-on":""}`} aria-pressed={!unreadOnly} onClick={()=>setUnreadOnly(false)}>All</button><button type="button" className={`chip chip--tiny${unreadOnly?" is-on":""}`} aria-pressed={unreadOnly} onClick={()=>setUnreadOnly(true)}>Unread</button><button type="button" className="ne-icon" aria-label="Refresh notifications" onClick={()=>load(true)} disabled={loading}><RefreshCw size={15}/></button><button type="button" className="ne-icon" aria-label="Close notifications" onClick={()=>{setOpen(false);trigger.current?.focus();}}><X size={16}/></button></div>
+          {error&&<div className="ne-warning" role="status">Unable to refresh. Showing last received information.</div>}
           {/* One switch, for this phone. Android's own per-app setting sits on
               top of it, and someone who turns it off there turns off everything
               including the urgent ones — which is why this exists separately. */}
@@ -266,7 +277,7 @@ export default function NotificationBell() {
 
             {!loading && !rows.length && (
               <div className="bell__empty">
-                {filter ? "Nothing from that desk." : "Nothing needs you right now."}
+                {error ? "Notifications could not be verified." : filter || unreadOnly ? "No matching notifications in recent activity." : "You’re all caught up."}
               </div>
             )}
 
@@ -277,6 +288,7 @@ export default function NotificationBell() {
                 <button
                   key={row._id}
                   className={`bell__item is-${sev.tone}${row.isRead ? "" : " is-unread"}`}
+                  disabled={saving}
                   onClick={() => openItem(row)}
                 >
                   <Icon size={15} className="bell__icon" aria-hidden="true" />
