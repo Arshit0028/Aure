@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {needsCurrentWrite,impossibleIn,bucketIndex,percentileUpperBound,singleFlight} from '../../src/services/performancePolicy.js';
+import {needsCurrentWrite,impossibleIn,bucketIndex,percentileUpperBound,singleFlight,stockHistoryNeedsAll} from '../../src/services/performancePolicy.js';
 test('skip only redundant or nonexistent lifecycle writes',()=>{assert.equal(needsCurrentWrite({current:{code:'A'}},{code:'A'}),false);assert.equal(needsCurrentWrite({current:{code:'A'}},{code:'B'}),true);assert.equal(needsCurrentWrite(null,{code:'B'}),false);assert.equal(needsCurrentWrite({}, {code:'A'}),true)});
 test('only direct empty positive $in is impossible',()=>{assert.ok(impossibleIn({_id:{$in:[]}}));assert.ok(!impossibleIn({$or:[{_id:{$in:[]}},{salesOrder:1}]}));assert.ok(!impossibleIn({_id:{$nin:[]}}));assert.ok(!impossibleIn({_id:{$in:[1]}}))});
 test('fixed percentile buckets include overflow and empty observations',()=>{assert.equal(bucketIndex(51,[50,100]),1);assert.equal(bucketIndex(101,[50,100]),2);assert.equal(percentileUpperBound([95,5,0],[50,100],95,70),50);assert.equal(percentileUpperBound([0,0,1],[50,100],95,111.2),112);assert.equal(percentileUpperBound([0,0,0],[50,100],95,0),null)});
 test('scheduled jobs cannot overlap and recover after rejection',async()=>{let release,runs=0;const f=singleFlight(()=>{runs++;return new Promise(r=>release=r)},()=>{});const p=f();assert.equal(await f(),false);assert.equal(runs,1);release();assert.equal(await p,true);const q=f();release();assert.equal(await q,true);assert.equal(runs,2);let errs=0;const g=singleFlight(async()=>{throw Error('test')},()=>errs++);assert.equal(await g(),false);assert.equal(await g(),false);assert.equal(errs,2)});
+
+test('movement history is only needed before pagination for movement-dependent sorts',()=>{for(const s of ['name','available','value',undefined,'invalid']) assert.equal(stockHistoryNeedsAll(s),false);for(const s of ['issued','recent'])assert.equal(stockHistoryNeedsAll(s),true)});
