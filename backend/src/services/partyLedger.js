@@ -50,6 +50,8 @@ export async function partyLedger({partyType,partyId,from,to}={}){
   entries.forEach(trackPlant);
   const documents={};let documentPaise=0;
   const primary=new Map(entries.map(j=>[S(j._id),j]));
+  const sourceCounts=new Map();
+  for(const j of entries){if(!j.referenceId||j.reversedBy||j.reverses||j.type==='REVERSAL')continue;if(!['SalesInvoice','VendorBill'].includes(j.referenceType)||!['SALES','PURCHASE'].includes(j.type))continue;const key=j.referenceType+':'+S(j.referenceId)+':'+j.type;if(sourceCounts.has(key))issues.push('Possible duplicate source posting: '+sourceCounts.get(key)+' / '+j.number);else sourceCounts.set(key,j.number);}
   const current=!to;
   for(const d of side.documents){
    const model=M(d.model);if(!model){issues.push('Document model unavailable: '+d.model);documents[d.model]=[];continue;}
@@ -73,11 +75,12 @@ export async function partyLedger({partyType,partyId,from,to}={}){
   if(party.currency&&party.currency!=='INR')issues.push('Party currency is not INR; currency reconciliation required.');
   if(ac.some(a=>a.currency&&a.currency!=='INR'))issues.push('Non-INR control account; currency reconciliation required.');
   if(untagged)issues.push('One or more source records have no verified plant.');
+  if(!plants.size)issues.push('No recorded plant identity for this statement.');
   if(plants.size>1)issues.push('Multiple plants represented; issue plant-specific statements after reconciliation.');
   if(!current)issues.push('Historical document balances are not reconstructed. Journal balance only; internal draft.');
   if(scope!==null)issues.push('Party master is company-wide and cannot be compared to a plant-filtered balance.');
   const master=scope===null&&current?money(party.outstanding):null;
-  const tieOut=reconcile({closing:result.closing,documentBalance:current?documentPaise/100:null,master,comparable:{documents:current,master:scope===null&&current},issues});
+  const tieOut=reconcile({closing:result.closing,documentBalance:current?documentPaise/100:null,master,comparable:{documents:current,master:scope===null&&current},issues:[...new Set(issues)]});
   const plant=plants.size===1&&!untagged?[...plants][0]:null;
   // Single-plant identity required for branded export; no inference from the user's current plant.
   const exportReady=Boolean(plant&&tieOut.verified);

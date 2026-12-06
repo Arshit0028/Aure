@@ -1,164 +1,75 @@
-import { useState } from "react";
+import { useState, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
-import { CircleAlert, Users, Truck, CheckCircle2, TriangleAlert } from "lucide-react";
+import { CircleAlert, Users, Truck, CheckCircle2, TriangleAlert, Download, RefreshCw, Search } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
+import { api, getWorkingPlant } from "../../api/client.js";
+import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, TableSkeleton, EmptyState, StatusPill, fmtDate, fmtMoney } from "../../components/primitives.jsx";
 import "../../styles/o2c.css";
-
-/**
- * Finance › Party ledger — one customer's or one supplier's account.
- *
- * The statement an accountant sends a customer to confirm a balance: every entry against that
- * party in date order, with a running balance, and a plain statement of whether the ledger agrees
- * with their open documents.
- *
- * It reads the posted ledger and nothing else. Where the ledger and the documents differ, the
- * difference is shown with the reason, because the usual cause is a balance brought in by journal
- * — an opening balance from the system you came off — which no invoice knows about.
- */
-
-const SIDES = [
-  ["customers", "Customers", Users, "owed to us"],
-  ["suppliers", "Suppliers", Truck, "owed by us"],
-];
-
-export default function PartyLedger() {
-  const [sp, setSp] = useSearchParams();
-  const side = SIDES.some(([k]) => k === sp.get("side")) ? sp.get("side") : "customers";
-  const partyId = sp.get("party") || "";
-  const [range, setRange] = useState({ from: "", to: "" });
-  const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
-
-  const list = useResource(`/accounts/party-balances/${side}`, null, { quiet: true });
-  const rows = list.data?.rows || [];
-  const ledger = useResource(partyId ? `/accounts/party-ledger/${side}/${partyId}` : null,
-    { from: range.from || undefined, to: range.to || undefined }, { skip: !partyId, quiet: true });
-  const L = ledger.data;
-  const what = SIDES.find(([k]) => k === side)[3];
-
-  return (
-    <>
-      <PageHeader eyebrow="Finance" title="Party ledger"
-        subtitle="One customer's or one supplier's account, entry by entry, with a running balance — and whether it agrees with their open documents." />
-
-      <div className="o2c-chips" role="tablist" aria-label="Side">
-        {SIDES.map(([k, label, Icon]) => (
-          <button key={k} type="button" role="tab" aria-selected={side === k} className={`o2c-chip${side === k ? " is-on" : ""}`}
-            onClick={() => { set("side", k === "customers" ? "" : k); set("party", ""); }}>
-            <Icon size={14} style={{ verticalAlign: -2 }} /> {label}
-          </button>
-        ))}
-      </div>
-
-      <div className="pl-grid">
-        <Panel padded={false} className="pl-list">
-          <div className="pl-head">
-            <b>Balances</b>
-            <span className="o2c-muted o2c-small">{what}</span>
-          </div>
-          {list.loading && !list.data ? <TableSkeleton rows={6} cols={2} />
-            : !rows.length ? <EmptyState title="No balances" body={`No ${side === "customers" ? "customer" : "supplier"} has a balance on the ledger or on their master.`} />
-              : (
-                <div className="table-wrap">
-                  {/* Two columns, not three: this panel sits beside the account, so the master
-                      figure and any difference go under the name, not in columns of their own. */}
-                  <table className="grid-table o2c-table">
-                  <thead><tr><th>Party</th><th className="num">Balance</th></tr></thead>
-                  <tbody>{rows.map((r) => (
-                    <tr key={r._id} className={`o2c-row${String(partyId) === String(r._id) ? " is-on" : ""}`} tabIndex={0}
-                      onClick={() => set("party", r._id)} onKeyDown={(e) => { if (e.key === "Enter") set("party", r._id); }}>
-                      <td data-label="Party"><b>{r.name}</b>
-                        <div className="o2c-muted o2c-small">{r.code}{r.creditHold ? " · on credit hold" : ""}</div>
-                        {Math.abs(r.difference) > 0.005 && <div className="pl-diff">master {fmtMoney(r.master)} · off by {fmtMoney(r.difference)}</div>}</td>
-                      <td data-label="Balance" className="num">{fmtMoney(r.ledger)}</td>
-                    </tr>
-                  ))}</tbody>
-                  <tfoot><tr><th>Total</th><th className="num">{fmtMoney(list.data?.totals?.ledger || 0)}</th></tr></tfoot>
-                </table></div>
-              )}
-        </Panel>
-
-        <Panel padded={false} className="pl-detail">
-          {!partyId ? <EmptyState title="Choose a party" body="Pick a customer or a supplier to see their account." />
-            : ledger.error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {ledger.error.message || "That ledger could not be read."}</div>
-              : ledger.loading && !L ? <TableSkeleton rows={8} cols={5} />
-                : !L ? null
-                  : (
-                    <>
-                      <div className="pl-head pl-head--party">
-                        <div>
-                          <b>{L.party.name}</b> <span className="o2c-muted">{L.party.code}</span>
-                          <div className="o2c-muted o2c-small">
-                            {L.control.code} {L.control.name}
-                            {L.party.gstin ? ` · GSTIN ${L.party.gstin}` : ""}
-                            {L.party.paymentTermDays != null ? ` · ${L.party.paymentTermDays} day terms` : ""}
-                          </div>
-                        </div>
-                        <div className="pl-dates">
-                          <input type="date" className="input" value={range.from} max={range.to || undefined} onChange={(e) => setRange({ ...range, from: e.target.value })} aria-label="From" />
-                          <span className="o2c-muted">to</span>
-                          <input type="date" className="input" value={range.to} min={range.from || undefined} onChange={(e) => setRange({ ...range, to: e.target.value })} aria-label="To" />
-                        </div>
-                      </div>
-
-                      <div className="table-wrap"><table className="grid-table o2c-table">
-                        <thead><tr><th>Date</th><th>Entry</th><th>Particulars</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead>
-                        <tbody>
-                          <tr className="pl-opening">
-                            <td data-label="Date">{range.from ? fmtDate(range.from) : "—"}</td>
-                            <td data-label="Entry" colSpan={2}><i>Opening balance</i></td>
-                            <td /><td />
-                            <td data-label="Balance" className="num"><b>{fmtMoney(L.opening)}</b></td>
-                          </tr>
-                          {L.rows.map((r, i) => (
-                            <tr key={i} className="o2c-row">
-                              <td data-label="Date">{fmtDate(r.date)}</td>
-                              <td data-label="Entry"><b>{r.document?.number || r.journal.number}</b>
-                                <div className="o2c-muted o2c-small">{r.document?.number ? r.journal.number : r.journal.type}</div></td>
-                              <td data-label="Particulars" className="o2c-small">{r.narration || "—"}</td>
-                              <td data-label="Debit" className="num">{r.debit ? fmtMoney(r.debit) : ""}</td>
-                              <td data-label="Credit" className="num">{r.credit ? fmtMoney(r.credit) : ""}</td>
-                              <td data-label="Balance" className="num">{fmtMoney(r.balance)}</td>
-                            </tr>
-                          ))}
-                          {!L.rows.length && <tr><td colSpan={6}><EmptyState title="No entries" body="Nothing is posted against this party in this period." /></td></tr>}
-                        </tbody>
-                        <tfoot><tr><th colSpan={5}>Closing balance</th><th className="num">{fmtMoney(L.closing)}</th></tr></tfoot>
-                      </table></div>
-
-                      <div className={`pl-tie${Math.abs(L.tieOut.difference) > 0.02 ? " is-off" : ""}`}>
-                        {Math.abs(L.tieOut.difference) > 0.02 ? <TriangleAlert size={15} /> : <CheckCircle2 size={15} />}
-                        <div>
-                          <b>{L.tieOut.note}</b>
-                          <div className="o2c-muted o2c-small">
-                            Ledger {fmtMoney(L.tieOut.ledger)} · open documents {fmtMoney(L.tieOut.documents)}
-                            {Math.abs(L.tieOut.difference) > 0.02 ? ` · difference ${fmtMoney(L.tieOut.difference)}` : ""}
-                            {" · "}balance on the master {fmtMoney(L.party.masterOutstanding)}
-                          </div>
-                        </div>
-                      </div>
-
-                      {Object.entries(L.documents).filter(([, v]) => v.length).map(([kind, list2]) => (
-                        <div key={kind} className="pl-docs">
-                          <div className="pl-head"><b>{list2[0].label}s</b><span className="o2c-muted o2c-small">{list2.length}</span></div>
-                          <div className="table-wrap"><table className="grid-table o2c-table">
-                            <thead><tr><th>Number</th><th>Date</th><th className="num">Total</th><th className="num">Still open</th><th>Status</th></tr></thead>
-                            <tbody>{list2.map((d) => (
-                              <tr key={d.number}>
-                                <td data-label="Number"><b>{d.number}</b></td>
-                                <td data-label="Date">{fmtDate(d.date)}{d.dueDate ? <div className="o2c-muted o2c-small">due {fmtDate(d.dueDate)}</div> : null}</td>
-                                <td data-label="Total" className="num">{fmtMoney(d.total)}</td>
-                                <td data-label="Still open" className="num">{d.outstanding != null ? fmtMoney(d.outstanding) : d.unapplied ? `${fmtMoney(d.unapplied)} unapplied` : "—"}</td>
-                                <td data-label="Status"><StatusPill value={d.status} tone={d.status === "CLOSED" ? "ok" : d.status === "PARTIAL" ? "info" : "neutral"} /></td>
-                              </tr>
-                            ))}</tbody>
-                          </table></div>
-                        </div>
-                      ))}
-                    </>
-                  )}
-        </Panel>
-      </div>
-    </>
-  );
+import "../../styles/party-statement.css";
+const SIDES=[["customers","Customers",Users],["suppliers","Suppliers",Truck]];
+const money=v=>v==null?"Not verified":fmtMoney(v);
+const amount=v=>v==null?"—":fmtMoney(v);
+const balance=(v,side)=>v==null?"Not verified":v===0?fmtMoney(0):fmtMoney(Math.abs(v))+" "+((side==="customers"?v>0:v<0)?"Dr":"Cr");
+const date=v=>v?fmtDate(v):"—";
+function Metric({label,value}){return <div className="ps-metric"><small>{label}</small><strong>{value}</strong></div>}
+function Pager({page,size,total,setPage}){const max=Math.max(1,Math.ceil(total/size));return <div className="ps-pager"><span>{total?Math.min((page-1)*size+1,total):0}–{Math.min(page*size,total)} of {total}</span><button className="btn btn--sm" disabled={page<=1} onClick={()=>setPage(page-1)}>Previous</button><button className="btn btn--sm" disabled={page>=max} onClick={()=>setPage(page+1)}>Next</button></div>}
+export default function PartyLedger(){
+ const [sp,setSp]=useSearchParams();const side=sp.get("side")==="suppliers"?"suppliers":"customers",partyId=sp.get("party")||"";
+ const {can,user}=useAuth();
+ const plant=getWorkingPlant()||"all";
+ const select=(s,id)=>{const next=new URLSearchParams(sp);if(s==="customers")next.delete("side");else next.set("side",s);if(id)next.set("party",id);else next.delete("party");setSp(next,{replace:true});};
+ const mayRead=s=>can("accounts.read",...(s==="customers"?["sales.create","sales.update","sales.approve"]:["purchase.create","purchase.update","purchase.approve"]));
+ return <div className="ps-workspace"><PageHeader eyebrow="Finance / Statements" title="Party ledger" subtitle="Posted transactions, advance accounts and reconciliation in one place."/>
+ <div className="o2c-chips" role="tablist" aria-label="Ledger type">{SIDES.filter(([k])=>mayRead(k)).map(([k,label,Icon])=><button key={k} type="button" role="tab" aria-selected={side===k} className={`o2c-chip${side===k?" is-on":""}`} onClick={()=>select(k,"")}><Icon size={15}/> {label}</button>)}</div>
+ {mayRead(side)?<LedgerWorkspace key={String(user?._id||user?.id||"")+":"+plant+":"+side} side={side} partyId={partyId} select={id=>select(side,id)} exportAllowed={can("accounts.read")}/>:<EmptyState title="Ledger access restricted" body="Choose a permitted ledger type."/>}
+ </div>
+}
+function LedgerWorkspace({side,partyId,select,exportAllowed}){
+ const [input,setInput]=useState(""),[query,setQuery]=useState(""),[page,setPage]=useState(1);
+ const list=useResource(`/accounts/party-balances/${side}`,{search:query||undefined,page,limit:25},{quiet:true,reportLiveError:true,live:["JournalEntry","CustomerReceipt","SupplierPayment","SalesInvoice","VendorBill"]});
+ const rows=list.data?.rows||[];
+ return <div className="ps-layout"><Panel title={side==="customers"?"Customers":"Suppliers"} className="ps-sidebar">
+ <form className="ps-search" onSubmit={e=>{e.preventDefault();setPage(1);setQuery(input.trim());}}><label className="ps-search-label"><Search size={14}/><input aria-label="Find a party" placeholder="Name, code or GSTIN" value={input} onChange={e=>setInput(e.target.value)}/></label><button className="btn btn--sm" type="submit">Search</button></form>
+ <p className="ps-muted">Balances include posted advances. {list.data?.scope?.restricted?"Company master figures hidden in plant view.":""}</p>
+ {list.error?<div role="alert">Unable to verify party balances. <button className="btn btn--sm" onClick={list.reload}>Retry</button></div>:list.loading||list.refreshing?<TableSkeleton rows={5} cols={2}/>:!rows.length?<EmptyState title="No matching parties"/>:<div className="ps-parties">{rows.map(row=><button type="button" className={`ps-party${String(row._id)===partyId?" is-selected":""}`} key={row._id} onClick={()=>select(String(row._id))}><span><b>{row.name}</b><small>{row.code}</small>{row.difference!=null&&row.difference!==0&&<small className="ps-warning">Master differs: {fmtMoney(Math.abs(row.difference))}</small>}</span><strong>{balance(row.ledger,side)}</strong></button>)}</div>}
+ {!list.error&&!list.loading&&!list.refreshing&&list.data&&<><Pager page={page} size={25} total={list.data.total||0} setPage={setPage}/><p className="ps-muted">Page net balance: {balance(list.data.totals?.ledger,side)}</p></>}
+ </Panel><div className="ps-detail">{partyId?<Statement key={partyId} side={side} partyId={partyId} exportAllowed={exportAllowed}/>:<Panel><EmptyState title="Choose a customer or supplier" body="Select a party to review their financial statement."/></Panel>}</div></div>
+}
+function Statement({side,partyId,exportAllowed}){
+ const [draft,setDraft]=useState({from:"",to:""}),[range,setRange]=useState({from:"",to:""});
+ return <><Panel title="Statement period"><form className="ps-datebar" onSubmit={e=>{e.preventDefault();if(!draft.from||!draft.to||draft.from<=draft.to)setRange({...draft});}}><label>From<input type="date" className="input" value={draft.from} max={draft.to||undefined} onChange={e=>setDraft({...draft,from:e.target.value})}/></label><label>To<input type="date" className="input" value={draft.to} min={draft.from||undefined} onChange={e=>setDraft({...draft,to:e.target.value})}/></label><button className="btn btn--primary" type="submit">Apply dates</button><button type="button" className="btn" onClick={()=>{setDraft({from:"",to:""});setRange({from:"",to:""});}}>All recorded dates</button></form></Panel>
+ <StatementView key={range.from+":"+range.to} side={side} partyId={partyId} range={range} exportAllowed={exportAllowed}/></>
+}
+function StatementView({side,partyId,range,exportAllowed}){
+ const url=`/accounts/party-ledger/${side}/${partyId}`,params={from:range.from||undefined,to:range.to||undefined};
+ const ledger=useResource(url,params,{quiet:true,reportLiveError:true,live:["JournalEntry","CustomerReceipt","SupplierPayment","SalesInvoice","VendorBill"]});
+ const [tab,setTab]=useState("entries"),[search,setSearch]=useState(""),[page,setPage]=useState(1),[saving,setSaving]=useState(false),[error,setError]=useState("");
+ const lock=useRef(false);
+ const L=ledger.data;
+ const filtered=useMemo(()=> (L?.rows||[]).filter(r=>[r.journal?.number,r.document?.number,r.narration,r.account].some(s=>String(s||"").toLowerCase().includes(search.trim().toLowerCase()))),[L,search]);
+ const currentPage=Math.max(1,Math.min(page,Math.ceil(filtered.length/25)||1));
+ const download=async draft=>{if(lock.current||ledger.loading||ledger.refreshing||ledger.error||!L||(!draft&&!L.scope?.exportReady))return;lock.current=true;setSaving(true);setError("");try{const res=await api.get(url+"/pdf",{params:{...params,draft:draft?"1":undefined},responseType:"blob",silent:true});if(!String(res.headers["content-type"]||"").includes("application/pdf"))throw Error("Unexpected statement response");const file=URL.createObjectURL(res.data);const a=document.createElement("a");a.href=file;a.download=(draft?"DRAFT-":"")+String(L.party.code).replace(/[^A-Za-z0-9_-]/g,"-")+"-Statement.pdf";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(file),30000);}catch(e){setError("Statement download failed. Check reconciliation, permissions and the plant letterhead, then retry.");}finally{lock.current=false;setSaving(false);}};
+ if(ledger.error)return <Panel><div role="alert" className="ps-warning">Ledger could not be verified. <button className="btn" onClick={ledger.reload}>Retry</button></div></Panel>;
+ if(ledger.loading||!L)return <Panel><TableSkeleton rows={7} cols={4}/></Panel>;
+ const verified=L.scope?.exportReady===true,issues=L.tieOut?.issues||[];
+ return <>
+ <Panel><div className="ps-party-head"><div><small className="ps-muted">{L.party.type.toUpperCase()} ACCOUNT</small><h2>{L.party.name}</h2><p className="ps-muted">{L.party.code}{L.party.gstin?" · GSTIN "+L.party.gstin:""}{L.party.paymentTermDays!=null?" · "+L.party.paymentTermDays+" day terms":""}</p></div><button className="btn" disabled={ledger.refreshing||saving} onClick={ledger.reload}><RefreshCw size={14}/> {ledger.refreshing?"Refreshing…":"Refresh"}</button></div>
+ <div className="ps-metrics"><Metric label="Opening balance" value={balance(L.opening,side)}/><Metric label="Period debit" value={money(L.debit)}/><Metric label="Period credit" value={money(L.credit)}/><Metric label="Closing balance" value={balance(L.closing,side)}/></div>
+ <div className="ps-scope"><small>{L.period.from||"All earlier records"} → {L.period.to||"All posted dates"} · INR · {side==="customers"?"Positive balance: owed to us":"Positive balance: owed by us"} · Trade and advance accounts</small></div>
+ <div className={`ps-check${verified?" is-ok":" is-review"}`}>{verified?<CheckCircle2 size={20}/>:<TriangleAlert size={20}/>}<div><b>{verified?"Reconciled statement":"Reconciliation required"}</b><p>{L.tieOut?.note}</p><small>Generated {new Date(L.generatedAt).toLocaleString("en-IN")}</small></div></div>
+ <div className="ps-metrics"><Metric label="Document net" value={money(L.tieOut?.documents)}/><Metric label="Ledger/document difference" value={money(L.tieOut?.difference)}/><Metric label="Company master" value={money(L.party.masterOutstanding)}/><Metric label="Master difference" value={money(L.tieOut?.masterDifference)}/></div>
+ {!!issues.length&&<details className="ps-issues"><summary>{issues.length} reconciliation issue(s)</summary><ul>{issues.map((s,i)=><li key={i}>{s}</li>)}</ul></details>}
+ {error&&<p role="alert" className="ps-warning">{error}</p>}
+ {exportAllowed&&<div className="ps-actions"><button type="button" className="btn btn--primary" disabled={!verified||saving||ledger.refreshing} onClick={()=>download(false)}><Download size={15}/> Download reconciled PDF</button><button type="button" className="btn" disabled={saving||ledger.refreshing} onClick={()=>download(true)}><Download size={15}/> Internal draft PDF</button><small className="ps-muted">PDF includes all statement entries, not just the visible page. Server revalidates at download.</small></div>}
+ </Panel>
+ <Panel><div className="ps-tabs"><button className={`btn${tab==="entries"?" btn--primary":""}`} aria-pressed={tab==="entries"} onClick={()=>setTab("entries")}>Transactions ({L.rows.length})</button><button className={`btn${tab==="documents"?" btn--primary":""}`} aria-pressed={tab==="documents"} onClick={()=>setTab("documents")}>Documents &amp; allocations</button></div>
+ {tab==="entries"?<><label className="ps-search-label"><Search size={15}/><input value={search} aria-label="Search transactions" placeholder="Find document, journal or particulars" onChange={e=>{setSearch(e.target.value);setPage(1);}}/></label><div className="table-wrap ps-table"><table className="grid-table"><thead><tr><th>Date</th><th>Reference</th><th>Particulars</th><th className="num">Debit</th><th className="num">Credit</th><th className="num">Balance</th></tr></thead><tbody>
+ {filtered.slice((currentPage-1)*25,currentPage*25).map(r=><tr key={r.id}><td>{date(r.date)}</td><td><b>{r.document?.number||r.journal.number}</b><small>{r.journal.number} · {r.account}</small></td><td>{r.narration||r.journal.type}</td><td className="num">{amount(r.debit)}</td><td className="num">{amount(r.credit)}</td><td className="num">{balance(r.balance,side)}</td></tr>)}
+ {!filtered.length&&<tr><td colSpan={6}>No matching entries.</td></tr>}</tbody></table></div><Pager page={currentPage} size={25} total={filtered.length} setPage={setPage}/><p className="ps-muted">Running balances reflect the full period, including entries hidden by search.</p></>:<>{L.period.to&&<p className="ps-warning">Historical open balances and allocations are not verified. Refer to the dated posted journals.</p>}{Object.entries(L.documents||{}).filter(([,docs])=>docs.length).map(([kind,docs])=><DocumentList key={kind} docs={docs} historical={Boolean(L.period.to)}/>)}</>}
+ </Panel></>
+}
+function DocumentList({docs,historical}){
+ const [page,setPage]=useState(1),p=Math.max(1,Math.min(page,Math.ceil(docs.length/25)||1));
+ return <section className="ps-docs"><h3>{docs[0]?.label} records ({docs.length})</h3><div className="table-wrap ps-table"><table className="grid-table"><thead><tr><th>Document</th><th>Status</th><th className="num">Amount</th><th className="num">Open / unapplied</th></tr></thead><tbody>{docs.slice((p-1)*25,p*25).map(d=><tr key={d._id}><td><b>{d.number}</b><small>{date(d.date)}{d.dueDate?" · due "+date(d.dueDate):""}</small>{!historical&&d.allocations?.length>0&&<details><summary>{d.allocations.length} allocation(s)</summary>{d.allocations.map((a,i)=><div key={i}>{a.number||"Unresolved reference"} · {fmtMoney(a.amount)}{a.reversedAt?" · reversed":""}</div>)}</details>}</td><td><StatusPill value={d.status}/></td><td className="num">{amount(d.total)}</td><td className="num">{amount(d.outstanding??d.unapplied)}</td></tr>)}</tbody></table></div><Pager page={p} size={25} total={docs.length} setPage={setPage}/></section>
 }
