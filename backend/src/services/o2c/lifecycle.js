@@ -539,7 +539,7 @@ export async function planProduction({ soId, workOrders = [], note, actor }) {
 }
 
 /** One date window for explicitly selected, authorized pre-production work orders.
- * The existing individual planning endpoint is unchanged. No raw writes or scope bypass. */
+ * The existing individual planning endpoint is unchanged. All writes use normal authorization; internal aggregate counts are explicitly parent-plant bound. */
 export async function planSharedProduction({soId,workOrderIds,plannedStart,plannedEnd,note,actor}) {
   if(!Array.isArray(workOrderIds)||!workOrderIds.length||workOrderIds.length>1000||workOrderIds.some(v=>typeof v!=='string'||!mongoose.isValidObjectId(v))||new Set(workOrderIds).size!==workOrderIds.length) throw badRequest('Choose distinct work orders to plan (maximum 1000).');
   if(!validDateRange(plannedStart,plannedEnd)) throw badRequest('Give valid start and end dates, with end on or after start.');
@@ -566,13 +566,13 @@ export async function planSharedProduction({soId,workOrderIds,plannedStart,plann
         const old=merged.get(S(w._id))||{};
         merged.set(S(w._id),{...old,workOrder:w._id,number:w.number,plannedStart:start,plannedEnd:end,sequence:w.planSequence??old.sequence,workCenter:w.planWorkCenter??old.workCenter});
       }
-      // Do not delete earlier planning entries that may belong to another authorized floor.
-      const all=live.length>0&&live.every(w=>{const entry=merged.get(S(w._id));return entry?.plannedStart&&entry?.plannedEnd;});
-      // Only a full-floor user can mark an aggregate complete from a scoped query; otherwise
-      // keep an existing completed planning state, or conservatively leave it for review.
-      const {allowedFloors}=await import('../../tenancy/shopfloorPolicy.js');
-      const full=allowedFloors(actor)===null;
-      const status=all&&(full||lc.planning?.status==='PLANNED')?'PLANNED':'NOT_PLANNED';
+      // Never mark the entire order planned from a floor-filtered subset. These internal
+      // counts are restricted to the already authorized SO and its explicit plant.
+      // Only counts are used; no other floor's records or IDs are returned or modified.
+      const total=await M('WorkOrder').countDocuments(filter).setOptions({skipShopfloorScope:true}).session(session);
+      const datedIds=[...merged.values()].filter(p=>p.plannedStart&&p.plannedEnd).map(p=>p.workOrder);
+      const dated=await M('WorkOrder').countDocuments({...filter,_id:{$in:datedIds},plannedStart:{$ne:null},plannedEnd:{$ne:null}}).setOptions({skipShopfloorScope:true}).session(session);
+      const status=total>0&&total===dated?'PLANNED':'NOT_PLANNED';
       if(lc.productionHandover?.at&&!lc.productionHandover.acknowledgedAt) Object.assign(lc.productionHandover,{acknowledgedBy:actor?._id,acknowledgedByName:nameOf(actor),acknowledgedAt:now,acknowledgeNote:'Acknowledged by planning'});
       Object.assign(lc.planning,{status,by:actor?._id,byName:nameOf(actor),at:now});
       lc.planning.workOrders=[...merged.values()];

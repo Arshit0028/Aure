@@ -155,7 +155,7 @@ export async function productionInbox({ tab = 'NEW', floor, search, user } = {})
   const soIds = lcs.map((l) => l.salesOrder);
   const sos = new Map((await M('SalesOrder').find({ _id: { $in: soIds }, deletedAt: null, status: { $ne: 'CANCELLED' } }).select('number customer customerPoNumber deliveryDate date confirmedAt status').populate('customer', 'name code').lean()).map((s) => [S(s._id), s]));
   const wos = await M('WorkOrder').find({ salesOrder: { $in: soIds }, status: { $ne: 'CANCELLED' } })
-    .select('number salesOrder item quantity producedQty status productionStage materialStatus plannedStart plannedEnd actualStart requiredBy sentToInspectionAt')
+    .select('number salesOrder item quantity producedQty status productionStage materialStatus plannedStart plannedEnd planSequence planWorkCenter actualStart requiredBy sentToInspectionAt')
     .populate('item', 'sku name category subCategory specSheet').sort({ number: 1 }).lean();
   const mine = floorsFor(user);
   const wanted = floor ? [floor] : mine;
@@ -167,7 +167,7 @@ export async function productionInbox({ tab = 'NEW', floor, search, user } = {})
     byOrder.get(S(w.salesOrder)).push({
       _id: w._id, number: w.number, item: w.item ? { sku: w.item.sku, name: w.item.name } : null, shopfloor: f.key, shopfloorLabel: f.label,
       quantity: w.quantity, producedQty: w.producedQty || 0, status: w.status, productionStage: w.productionStage, materialStatus: w.materialStatus,
-      plannedStart: w.plannedStart || null, plannedEnd: w.plannedEnd || null, actualStart: w.actualStart || null, requiredBy: w.requiredBy || null, sentToQualityAt: w.sentToInspectionAt || null,
+      plannedStart: w.plannedStart || null, plannedEnd: w.plannedEnd || null, planSequence: w.planSequence ?? null, planWorkCenter: w.planWorkCenter || null, actualStart: w.actualStart || null, requiredBy: w.requiredBy || null, sentToQualityAt: w.sentToInspectionAt || null,
     });
   }
   const all = [];
@@ -178,14 +178,18 @@ export async function productionInbox({ tab = 'NEW', floor, search, user } = {})
     const ph = lc.productionHandover || {};
     const parallel = !ph.at && policy.parallelDesignActive && Boolean(so.confirmedAt) && !['CANCELLED','CLOSED'].includes(so.status);
     if (!ph.at && !parallel) continue;
-    const planned = lc.planning?.status === 'PLANNED';
+    const priorPlans=new Map((lc.planning?.workOrders||[]).map(p=>[S(p.workOrder),p]));
+    for(const w of list) w.planNote=priorPlans.get(S(w._id))?.note || '';
+    // Classify the current visible floor's queue from its own saved dates.
+    // The lifecycle aggregate is still the order-wide source of truth.
+    const planned = list.every(w=>Boolean(w.plannedStart && w.plannedEnd));
     const key = parallel ? (planned ? 'PLANNED' : 'NEW') : !ph.acknowledgedAt ? 'NEW' : !planned ? 'TO_PLAN' : 'PLANNED';
     all.push({
       order: { _id: so._id, number: so.number, customer: so.customer || null, customerPoNumber: so.customerPoNumber || null, deliveryDate: so.deliveryDate || null },
       tab: key, parallelDesign: parallel,
       handover: { at: ph.at, byName: ph.byName, note: ph.note || null, acknowledgedAt: ph.acknowledgedAt || null, acknowledgedByName: ph.acknowledgedByName || null },
       frozen: lc.freeze?.at ? { at: lc.freeze.at, byName: lc.freeze.byName } : null,
-      planning: planned ? { at: lc.planning.at, byName: lc.planning.byName, workOrders: (lc.planning.workOrders || []).length } : null,
+      planning: planned ? { at: lc.planning.at, byName: lc.planning.byName, workOrders: list.length } : null,
       workOrders: list,
       shopfloors: [...new Set(list.map((w) => w.shopfloorLabel))],
     });

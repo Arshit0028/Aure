@@ -207,7 +207,7 @@ export default function O2cBoard() {
                         <div className="o2c-small ct-ellipsis" title={r.order.customer?.name || ""}>{r.order.customer?.name || "—"}</div>
                         {(r.packages || []).length > 0 && <div className="ct-refs ct-refs-compact">
                           {r.packages.length === 1 ? <Link to={`/engineering/packages/${r.packages[0]._id}`} onClick={e=>e.stopPropagation()} className="mono">{r.packages[0].ref}</Link> :
-                            <Link to={`/o2c/orders/${r.order._id}`} onClick={e=>e.stopPropagation()}>{r.packages.length} packages · View order</Link>}
+                            <details className="ct-package-details" onClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}><summary>{r.packages.length} packages</summary><div className="ct-package-list">{r.packages.map(pk=><Link key={pk._id} to={`/engineering/packages/${pk._id}`} className="mono">{pk.ref}</Link>)}</div></details>}
                         </div>}
                       </td>
                       <td data-label="Where it is" className="ct-stage">
