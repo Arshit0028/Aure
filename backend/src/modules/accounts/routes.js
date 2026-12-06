@@ -361,11 +361,23 @@ const partySide = (req, res, next) => {
 };
 router.get('/party-balances/:partyType', authenticate, partySide, asyncHandler(async (req, res) => {
   const { partyBalances } = await import('../../services/partyLedger.js');
-  ok(res, await partyBalances({ partyType: partyKind(req), search: req.query.search, limit: req.query.limit }));
+  ok(res, await partyBalances({ partyType: partyKind(req), search: req.query.search, limit: req.query.limit, page: req.query.page }));
 }));
 router.get('/party-ledger/:partyType/:partyId', authenticate, partySide, asyncHandler(async (req, res) => {
   const { partyLedger } = await import('../../services/partyLedger.js');
   ok(res, await partyLedger({ partyType: partyKind(req), partyId: req.params.partyId, from: req.query.from, to: req.query.to }));
+}));
+
+// Same authenticated desk and scope as the ledger; server recomputes all rows at export time.
+router.get('/party-ledger/:partyType/:partyId/pdf', authenticate, partySide, asyncHandler(async(req,res)=>{
+  if(!req.user?.permissionSet?.has?.('accounts.read'))throw forbidden('Accounts access is required to export statements.');
+  const {partyLedger}=await import('../../services/partyLedger.js');
+  const L=await partyLedger({partyType:partyKind(req),partyId:req.params.partyId,from:req.query.from,to:req.query.to});
+  const draft=req.query.draft==='1';
+  if(!draft&&!L.scope.exportReady)throw conflict('Statement requires reconciliation. Download an internal draft or ask Accounts to review.');
+  const {renderPartyStatement}=await import('../../services/pdf/partyStatement.js');
+  const {buffer,filename}=await renderPartyStatement(L,{draft});
+  res.set('Cache-Control','private, no-store').set('Content-Type','application/pdf').set('Content-Disposition',`attachment; filename="${filename}"`).send(buffer);
 }));
 
 router.get('/outstanding/customers', authenticate, requirePermission('accounts.read', 'sales.read'), asyncHandler(async (req, res) =>
