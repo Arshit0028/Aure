@@ -27,7 +27,7 @@ export default function Handovers({ embedded = false }) {
   const [individual, setIndividual] = useState(null);
   const { busy, run } = useRunner(reload);
   const rows = data || [];
-  const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
+  const set = (k, v) => { setDlg(null); setIndividual(null); const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
   const floors = (meta?.shopfloors || []).filter((f) => !meta?.floors || meta.floors.includes(f.key));
   const mayPlan = can("production.create");
 
@@ -92,9 +92,9 @@ export default function Handovers({ embedded = false }) {
               </div>
             )}
 
-      {dlg && !error && <SharedPlanDialog key={dlg.order._id} order={dlg.order} workOrders={dlg.workOrders} busy={busy || refreshing} onClose={()=>setDlg(null)}
+      {dlg && !error && <SharedPlanDialog key={dlg.order._id} order={dlg.order} workOrders={dlg.workOrders} busy={busy || refreshing || loading} onClose={()=>setDlg(null)}
         onSubmit={b=>run(()=>put(`/production/handovers/${dlg.order._id}/shared-plan`,b,{notify:"Production plan saved"}),{close:()=>setDlg(null)})}/>}
-      {individual && !error && <PlanDialog workOrders={individual.workOrders.filter(eligibleForSharedPlan)} planned={individual.workOrders.map(w=>({workOrder:w._id,plannedStart:w.plannedStart,plannedEnd:w.plannedEnd,sequence:w.planSequence,workCenter:w.planWorkCenter}))} busy={busy || refreshing} onClose={()=>setIndividual(null)}
+      {individual && !error && <PlanDialog workOrders={individual.workOrders.filter(eligibleForSharedPlan)} planned={individual.workOrders.map(w=>({workOrder:w._id,plannedStart:w.plannedStart,plannedEnd:w.plannedEnd,sequence:w.planSequence,workCenter:w.planWorkCenter,note:w.planNote}))} busy={busy || refreshing} onClose={()=>setIndividual(null)}
         onSubmit={b=>run(()=>put(`/production/handovers/${individual.order._id}/plan`,b,{notify:"Production plan saved"}),{close:()=>setIndividual(null)})}/>}
 
     </>

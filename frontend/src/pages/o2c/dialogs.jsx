@@ -215,14 +215,14 @@ export function PlanDialog({ workOrders = [], planned = [], busy, onClose, onSub
   const wos = workOrders.map((w) => ({ workOrder: w._id, number: w.number, quantity: w.quantity }));
   const [rows, setRows] = useState(() => Object.fromEntries(wos.map((w, i) => {
     const p = planned.find((x) => String(x.workOrder) === String(w.workOrder)) || {};
-    return [w.workOrder, { plannedStart: ymd(p.plannedStart), plannedEnd: ymd(p.plannedEnd), sequence: p.sequence ?? i + 1, note: p.note || "" }];
+    return [w.workOrder, { plannedStart: ymd(p.plannedStart), plannedEnd: ymd(p.plannedEnd), sequence: p.sequence ?? i + 1, workCenter: p.workCenter || undefined, note: p.note || "" }];
   })));
   const [note, setNote] = useState("");
   const complete = wos.length > 0 && wos.every((w) => rows[w.workOrder]?.plannedStart && rows[w.workOrder]?.plannedEnd && rows[w.workOrder].plannedEnd >= rows[w.workOrder].plannedStart);
   const set = (id, k, v) => setRows({ ...rows, [id]: { ...rows[id], [k]: v } });
   return (
     <Modal open onClose={onClose} width={820} title="Production planning and scheduling (O2C-401)"
-      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !complete} onClick={() => onSubmit({ note: note.trim() || undefined, workOrders: wos.map((w) => ({ workOrder: w.workOrder, plannedStart: rows[w.workOrder].plannedStart, plannedEnd: rows[w.workOrder].plannedEnd, sequence: Number(rows[w.workOrder].sequence) || undefined, note: rows[w.workOrder].note || undefined })) })}>Save the plan</button></>}>
+      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !complete} onClick={() => onSubmit({ note: note.trim() || undefined, workOrders: wos.map((w) => ({ workOrder: w.workOrder, plannedStart: rows[w.workOrder].plannedStart, plannedEnd: rows[w.workOrder].plannedEnd, sequence: Number(rows[w.workOrder].sequence) || undefined, workCenter: rows[w.workOrder].workCenter, note: rows[w.workOrder].note || undefined })) })}>Save the plan</button></>}>
       {!wos.length ? <p className="o2c-note">No work order on this order yet.</p> : (
         <div className="table-wrap"><table className="grid-table o2c-table">
           <thead><tr><th>Work order</th><th>Start</th><th>Finish</th><th className="num">Sequence</th><th>Note</th></tr></thead>
