@@ -167,6 +167,7 @@ export const productionFlow = Router();
   }));
   r.post('/:id/acknowledge', planner, json, thenTracker((req) => life.acknowledgeProductionHandover({ soId: id(req), note: req.body?.note, actor: req.user })));
   r.put('/:id/plan', planner, json, thenTracker((req) => life.planProduction({ soId: id(req), workOrders: req.body?.workOrders, note: req.body?.note, actor: req.user })));
+  r.put('/:id/shared-plan', planner, json, run(async(req,res)=>send(res,await life.planSharedProduction({soId:id(req),workOrderIds:req.body?.workOrderIds,plannedStart:req.body?.plannedStart,plannedEnd:req.body?.plannedEnd,note:req.body?.note,actor:req.user}))));
 }
 
 /**
