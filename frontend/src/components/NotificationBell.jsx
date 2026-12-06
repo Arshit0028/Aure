@@ -135,10 +135,12 @@ function PersonalBell({user}) {
   /* Live delivery: a new or repeated notification, and count changes from other tabs. */
   useEffect(() => {
     if (!user) return undefined;
+    let refreshTimer=null;
+    const scheduleRefresh=()=>{if(opened.current&&!document.hidden&&refreshTimer===null)refreshTimer=setTimeout(()=>{refreshTimer=null;load(true);},500);};
     const offNew = onRealtime("notification:new", (row) => {
       /* /auth/me returns `id` (not `_id`). The server only sends a person their own rows; this is a second check. */
       if (!row?._id || String(row.recipient) !== String(user.id || user._id)) return;
-      request.current++; setLoading(false);
+      request.current++; setLoading(false); scheduleRefresh();
       setData((d) => {
         const known = d.rows.find((r) => r._id === row._id);
         const unread = known ? d.unread : d.unread + (row.isRead ? 0 : 1);
@@ -150,7 +152,7 @@ function PersonalBell({user}) {
       if (read) load(opened.current); else if (Number.isFinite(unread)) setData((d) => ({ ...d, unread }));
     });
     const offResync = onRealtime("realtime:resync", ()=>load(opened.current));
-    return () => { offNew(); offCount(); offResync(); };
+    return () => { offNew(); offCount(); offResync(); clearTimeout(refreshTimer); };
   }, [uid, load]);
 
   useEffect(() => {
