@@ -63,6 +63,7 @@ export default function PoNew() {
   const [previewErr, setPreviewErr] = useState(null);
   const [previewPending,setPreviewPending]=useState(false);
   const savingRef=useRef(false);
+  const attemptRef=useRef(null);
   const [saveErr, setSaveErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const requestKey = useRef(newKey());
@@ -204,16 +205,12 @@ export default function PoNew() {
     if(savingRef.current)return;savingRef.current=true;
     setBusy(true); setReviewErr(null);
     try {
-      const base = body();
-      const { data } = await P2P.createPo({
-        ...base, ...edited.header,
-        requestKey: requestKey.current,
-        lines: base.lines.map((l, k) => {
-          const e = edited.lines[k];
-          const allocations = (l.allocations || []).map((a) => ({ ...a, quantity: l.allocations.length === 1 ? e.quantity : a.quantity }));
-          return { ...l, rate: e.rate, discountPct: e.discountPct, ...(allocations.length ? { allocations } : { quantity: e.quantity }) };
-        }),
-      });
+      const base=body();
+      const payload={...base,...edited.header,requestKey:requestKey.current,lines:base.lines.map((l,k)=>{const e=edited.lines[k];const allocations=(l.allocations||[]).map(a=>({...a,quantity:l.allocations.length===1?e.quantity:a.quantity}));return {...l,rate:e.rate,discountPct:e.discountPct,...(allocations.length?{allocations}:{quantity:e.quantity})};})};
+      const fingerprint=JSON.stringify(payload);
+      if(attemptRef.current&&attemptRef.current!==fingerprint)throw Error("The previous save may already have created a PO. Retry the exact original values or check the PO register before starting a new order.");
+      attemptRef.current=fingerprint;
+      const {data}=await P2P.createPo(payload);
       setReview(null);
       toast.success(`${data.number} raised as a draft — submit it for approval from the order.`);
       navigate(`/purchase/orders/${data._id}`);
@@ -221,7 +218,8 @@ export default function PoNew() {
       setReviewErr(errText(e));
       /* The PR lines may have been ordered by someone else meanwhile: refresh what is open. */
       if (e?.status === 409) P2P.requisitionLines().then((r) => setGroups(r.data || [])).catch(() => {});
-      // Keep the same key after a timeout: the first request may already have committed.
+      // Explicit validation refusals may be corrected. Ambiguous failures retain the payload and key.
+      if([400,401,403,404,422].includes(e?.status||e?.response?.status)){attemptRef.current=null;requestKey.current=newKey();}
     } finally { savingRef.current=false;setBusy(false); }
   };
 
