@@ -1,4 +1,7 @@
 import mongoose from 'mongoose';
+import { salesProductInput } from '../../services/procurement/upgrade13Policy.js';
+import { withTransaction } from '../../config/db.js';
+import { recordAudit } from '../../services/audit.js';
 import { nextItemCode, previewItemCode } from '../../services/itemCodes.js';
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
@@ -432,6 +435,29 @@ router.get('/products', authenticate, requirePermission('sales.read', 'inventory
     .lean();
 
   ok(res, rows, { count: rows.length });
+}));
+
+// Sales commercial catalogue: narrow projection and create-only permission. Same Item identity.
+router.get('/sales-products',authenticate,requirePermission('sales.read'),asyncHandler(async(req,res)=>{
+ const page=Math.max(1,Math.min(100000,Math.floor(Number(req.query.page)||1))),limit=25;
+ const q={isProduct:true};if(req.query.search){const escaped=String(req.query.search).slice(0,100).replace(/[.*+?^${}()|[\]\\]/g,'\\router.use('/customers', crudRouter({');const rx=new RegExp(escaped,'i');q.$or=[{sku:rx},{name:rx},{category:rx}];}
+ const [rows,total]=await Promise.all([Item.find(q).select('sku name category subCategory uom tax hsnSac sellingPrice isSaleable isManufactured productStatus isActive').populate('uom','code').populate('tax','code rate').sort({name:1,_id:1}).skip((page-1)*limit).limit(limit).lean(),Item.countDocuments(q)]);
+ ok(res,rows,{page,limit,total,pages:Math.max(1,Math.ceil(total/limit))});
+}));
+router.post('/sales-products',authenticate,requirePermission('sales.create'),idempotent,asyncHandler(async(req,res)=>{
+ let payload;try{payload=salesProductInput(req.body||{});}catch(e){throw badRequest(e.message);}
+ // Do not let this route edit or reclassify existing stock or assign protected fields.
+ const [uom,tax]=await Promise.all([Uom.exists({_id:payload.uom,isActive:true}),Tax.exists({_id:payload.tax,isActive:true})]);
+ if(!uom||!tax)throw badRequest('Choose an active unit and tax rate.');
+ try{
+ const result=await withTransaction(async session=>{
+  if(await Item.exists({sku:payload.sku}).session(session))throw conflict('This product code already exists in the Item or Product Master. Use the existing record.');
+  const [doc]=await Item.create([{...payload,createdBy:req.user._id,updatedBy:req.user._id}],{session});
+  await recordAudit({action:'CREATE',module:'sales',entityType:'Item',entityId:doc._id,entityNumber:doc.sku,actor:req.user,message:'Commercial product created in Sales Product Master; no BOM or stock approved.'},session);
+  return {_id:doc._id,sku:doc.sku,name:doc.name};
+ });
+ ok(res,result);
+ }catch(e){if(e?.code===11000)throw conflict('This product code already exists. Search for it in the Product Master.');throw e;}
 }));
 
 router.use('/customers', crudRouter({
