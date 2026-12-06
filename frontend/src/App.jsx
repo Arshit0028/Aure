@@ -172,6 +172,8 @@ const InspectionDetail = lazyPage(
 const BomRevisions = lazyPage(() => import("./pages/production/BomRevisions.jsx"));
 const CostSheet = lazyPage(() => import("./pages/production/CostSheet.jsx"));
 const ProductMaster = lazyPage(() => import("./pages/masters/ProductMaster.jsx"));
+const SalesProducts = lazyPage(() => import("./pages/sales/SalesProducts.jsx"));
+const PurchaseDesk = lazyPage(() => import("./pages/purchase/PurchaseDesk.jsx"));
 const CostingRequests = lazyPage(() => import("./pages/costing/CostingRequests.jsx"));
 const WoCosting = lazyPage(() => import("./pages/costing/WoCosting.jsx"));
 const WoCostingDetail = lazyPage(() => import("./pages/costing/WoCosting.jsx").then((m) => ({ default: m.WoCostingDetail })));
@@ -542,6 +544,7 @@ function routeTree() {
 
         <Route path="sales/quotations" element={<QuotationList />} />
         <Route path="sales/quotations/new" element={<QuotationForm />} />
+        <Route path="sales/products" element={<SalesProducts />} />
         <Route
           path="sales/quotations/:id"
           element={<QuotationDetail />}
@@ -656,6 +659,7 @@ function routeTree() {
         />
         <Route path="purchase/suppliers/import" element={<SupplierImport />} />
         <Route path="purchase/suppliers/:id" element={<Supplier360 />} />
+        <Route path="purchase/desk" element={<PurchaseDesk />} />
         <Route path="purchase/orders/new" element={<PoNew />} />
         <Route path="purchase/service-orders/new" element={<ServicePoNew />} />
         <Route path="purchase/service-orders" element={resource("servicePurchaseOrders")} />

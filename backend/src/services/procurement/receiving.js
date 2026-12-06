@@ -1,7 +1,8 @@
 import mongoose from 'mongoose';
+import { sumReceiptLines } from './upgrade13Policy.js';
 import { PoLineClosure, IncomingInspection } from '../../models/procurementControl.js';
 import {
-  positionOf, computePosition, loadFacts, lineRate, tolerancePct, reconcilePurchaseOrder, reconcileLater,
+  positionOf, computePosition, loadFacts, loadFactsMany, lineRate, tolerancePct, reconcilePurchaseOrder, reconcileLater,
 } from './poPosition.js';
 import { nextNumber } from '../numberSeries.js';
 import { recordAudit } from '../audit.js';
@@ -88,10 +89,9 @@ export async function checkGateEntry({ purchaseOrder, lines = [] }) {
   const { po, position } = await positionOf(purchaseOrder);
   assertPoReceivable(po, position);
   const problems = [];
-  for (const l of lines) {
-    const qty = Number(l.documentQty ?? l.quantity ?? 0);
-    if (!(qty > 0)) continue;
-    const r = receivableFor(position, l.purchaseOrderLine);
+  let totals;try{totals=sumReceiptLines(lines);}catch(e){throw bad(e.message,'QTY_INVALID');}
+  for (const [lineId,qty] of totals) {
+    const r = receivableFor(position, lineId);
     if (!r) { problems.push(`a line that is not on ${po.number}`); continue; }
     if (qty > r.max + EPS) {
       problems.push(`${r.line.sku || r.line.description || 'item'}: paperwork says ${fmt(qty)}, but only ${fmt(r.line.receivable)} is still receivable on ${po.number}` +
@@ -109,11 +109,12 @@ export async function openOrdersForGate({ supplier, search, limit = 50 } = {}) {
   const filter = { status: { $in: [...RECEIVABLE_PO_STATUSES, 'COMPLETED'] }, procurementState: { $nin: ['RECEIVED', 'SHORT_CLOSED'] }, poType: { $ne: 'SERVICE' } };
   if (supplier && isId(supplier)) filter.supplier = oid(supplier);
   if (search) filter.number = new RegExp(String(search).slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-  const pos = await PO.find(filter).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 50, 200))
+  const pos = await PO.find(filter).sort({ createdAt: -1 }).limit(Math.max(1,Math.min(Math.floor(Number(limit)||50),200)))
     .populate('supplier', 'code name').populate('lines.item', 'sku name type category inspectionRequired qcRequired').populate('lines.uom', 'code').lean();
   const out = [];
+  const factsByPo=await loadFactsMany(pos.map(po=>po._id));
   for (const po of pos) {
-    const facts = await loadFacts(po._id);
+    const facts = factsByPo.get(S(po._id));
     const p = computePosition({ po, ...facts, tolerance: tolerancePct() });
     if (!p.lines.some((l) => l.receivable > 0)) continue;
     out.push({
@@ -161,6 +162,7 @@ async function receiveFromGateEntryUnlocked({ id, warehouse, lines = [], actor }
   if (po.poType === 'SERVICE') throw conflict(`${po.number} is a service PO — its work is recorded as a service completion on the PO, not received into stock.`, 'SERVICE_PO');
 
   const input = new Map(lines.map((l) => [S(l.gateEntryLine), l]));
+  if(input.size!==lines.length||lines.some(l=>!(gate.lines||[]).some(gl=>S(gl._id)===S(l.gateEntryLine))))throw bad('Each counted gate line must occur once and belong to this entry.','GATE_LINE_INVALID');
   const grnLines = [];
   const gateUpdates = [];
   for (const gl of gate.lines || []) {
@@ -168,7 +170,9 @@ async function receiveFromGateEntryUnlocked({ id, warehouse, lines = [], actor }
     if (declared <= EPS) continue;
     const req = input.get(S(gl._id));
     if (!req) continue; // not counted in this round; stays at the gate
-    const counted = round(req.countedQty ?? req.receivedQty);
+    const rawCount=req.countedQty??req.receivedQty;
+    if(rawCount==null||rawCount===''||!Number.isFinite(Number(rawCount))||Number(rawCount)<0)throw bad('Enter a valid counted quantity.','QTY_INVALID');
+    const counted = round(rawCount);
     if (!(counted >= 0) || !Number.isFinite(counted)) throw bad('Counted quantities must be zero or more.', 'QTY_INVALID');
 
     const pl = position.lines.find((x) => S(x._id) === S(gl.purchaseOrderLine));

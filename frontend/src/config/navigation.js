@@ -69,6 +69,7 @@ export const NAV = [
     perm: "sales.read",
     items: [
       { to: "/sales/leads", label: "Leads", icon: Users, perm: "sales.read" },
+      {to:"/sales/products",label:"Product master",icon:Boxes,perm:"sales.read"},
       {
         to: "/sales/customers",
         label: "Customers",
@@ -111,6 +112,7 @@ export const NAV = [
     group: "Purchase",
     perm: "purchase.read",
     items: [
+      {to:"/purchase/desk",label:"Purchase work desk",icon:LayoutDashboard,perm:"purchase.read"},
       {
         to: "/purchase/suppliers",
         label: "Suppliers",

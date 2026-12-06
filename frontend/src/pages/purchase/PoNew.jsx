@@ -61,6 +61,8 @@ export default function PoNew() {
   const [overrideFor, setOverrideFor] = useState(null);
   const [preview, setPreview] = useState(null);
   const [previewErr, setPreviewErr] = useState(null);
+  const [previewPending,setPreviewPending]=useState(false);
+  const savingRef=useRef(false);
   const [saveErr, setSaveErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const requestKey = useRef(newKey());
@@ -91,7 +93,8 @@ export default function PoNew() {
   }, [prFocus]);
 
   const supplier = suppliers.find((s) => s._id === head.supplier);
-  const groupOf = (itemId) => (groups || []).find((g) => idOf(g.item._id) === itemId);
+  const groupMap=useMemo(()=>new Map((groups||[]).map(g=>[idOf(g.item._id),g])),[groups]);
+  const groupOf = (itemId) => groupMap.get(itemId);
 
   /* The PO lines as the server will receive them. */
   const lines = useMemo(() => {
@@ -161,14 +164,15 @@ export default function PoNew() {
 
   /* Server-side tax preview, debounced. */
   useEffect(() => {
-    if (!head.supplier || !lines.length || lines.some((l) => !(l._qty > 0))) { setPreview(null); setPreviewErr(null); return undefined; }
+    if (!head.supplier || !lines.length || lines.some((l) => !(l._qty > 0) || !(l.rate>0))) { setPreview(null); setPreviewErr(null);setPreviewPending(false); return undefined; }
+    let cancelled=false;setPreview(null);setPreviewErr(null);setPreviewPending(true);
     const t = setTimeout(() => {
       P2P.taxPreview({
         supplier: head.supplier, warehouse: head.warehouse || undefined, freight: Number(head.freight) || 0,
         lines: lines.map((l) => ({ item: l.item, quantity: l._qty, rate: l.rate, discountPct: l.discountPct, taxOverride: l.taxOverride })),
-      }).then((r) => { setPreview(r.data); setPreviewErr(null); }).catch((e) => { setPreview(null); setPreviewErr(errText(e)); });
-    }, 350);
-    return () => clearTimeout(t);
+      }).then((r) => { if(!cancelled){setPreview(r.data);setPreviewErr(null);} }).catch((e) => {if(!cancelled){setPreview(null);setPreviewErr(errText(e));}}).finally(()=>{if(!cancelled)setPreviewPending(false);});
+    }, 650);
+    return () => {cancelled=true;clearTimeout(t);};
   }, [head.supplier, head.warehouse, head.freight, JSON.stringify(lines.map((l) => [l.item, l._qty, l.rate, l.discountPct, l.taxOverride]))]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggleGroup = (g, on) => setPicked((p) => {
@@ -197,6 +201,7 @@ export default function PoNew() {
   };
 
   const save = async ([edited]) => {
+    if(savingRef.current)return;savingRef.current=true;
     setBusy(true); setReviewErr(null);
     try {
       const base = body();
@@ -216,8 +221,8 @@ export default function PoNew() {
       setReviewErr(errText(e));
       /* The PR lines may have been ordered by someone else meanwhile: refresh what is open. */
       if (e?.status === 409) P2P.requisitionLines().then((r) => setGroups(r.data || [])).catch(() => {});
-      requestKey.current = newKey();
-    } finally { setBusy(false); }
+      // Keep the same key after a timeout: the first request may already have committed.
+    } finally { savingRef.current=false;setBusy(false); }
   };
 
   const pvLine = (itemId) => preview?.lines?.find((l) => idOf(l.item) === itemId);
@@ -363,7 +368,8 @@ export default function PoNew() {
               </table></div>
             )}
             <div style={{ padding: "10px 14px" }}>
-              {previewErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {previewErr}</div>}
+              {previewPending&&<p role="status" className="muted">Calculating current taxes…</p>}
+               {previewErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {previewErr}</div>}
               {preview && (
                 <dl className="pc-sum">
                   <dt>Supply</dt><dd>{preview.supplyType === "INTRA" ? "Within the state" : "Inter-state"} ({preview.supplierStateCode} → {preview.deliveryStateCode})</dd>
@@ -376,7 +382,7 @@ export default function PoNew() {
               )}
               {problems.length > 0 && lines.length > 0 && <ul className="pc-issues">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
               {saveErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {saveErr}</div>}
-              <button className="btn btn-signal" style={{ width: "100%", marginTop: 12, minHeight: 44 }} disabled={busy || problems.length > 0 || Boolean(previewErr)} onClick={startReview}>
+              <button className="btn btn-signal" style={{ width: "100%", marginTop: 12, minHeight: 44 }} disabled={busy || previewPending || problems.length > 0 || Boolean(previewErr)} onClick={startReview}>
                 {busy ? "Preparing…" : "Review and raise purchase order"}
               </button>
               <p className="hint">The order is saved as a draft; submit it for approval from the order page. Tax is fixed on the order when it is approved.</p>

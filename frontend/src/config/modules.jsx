@@ -235,6 +235,7 @@ const ALL_MODULES = [
       {
         label: "Pipeline",
         items: [
+          {to:"/sales/products",label:"Product master",icon:Boxes,perm:"sales.read"},
           {
             to: "/sales/leads",
             label: "Leads",
@@ -434,7 +435,7 @@ const ALL_MODULES = [
     caption: "Requisition through to bill",
     icon: Truck,
     hue: "amber",
-    home: "/purchase/orders",
+    home: "/purchase/desk",
     match: (p) => p.startsWith("/purchase") || dash("purchase", "vendors")(p),
     /* Purchase works the requisitions and RFQs raised on work orders, and reads the store's GRNs. */
     uses: ["/workflow/requisitions", "/workflow/rfqs", "/inventory/grns"],
@@ -442,6 +443,7 @@ const ALL_MODULES = [
       {
         label: "Buying",
         items: [
+          {to:"/purchase/desk",label:"Purchase work desk",icon:LayoutGrid,perm:"purchase.read"},
           { to: "/dashboards/purchase", label: "Purchase dashboards", icon: ChartNoAxesColumn, perm: "purchase.read" },
           {
             to: "/purchase/requests",
