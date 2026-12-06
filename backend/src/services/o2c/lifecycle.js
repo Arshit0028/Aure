@@ -3,6 +3,8 @@ import { OrderLifecycle } from '../../models/orderLifecycle.js';
 import { COMMERCIAL_CHECKLIST, TECHNICAL_CHECKLIST, codeOf } from './stages.js';
 import { getPolicy } from './policy.js';
 import { withLock } from '../locks.js';
+import { withTransaction } from '../../config/db.js';
+import { eligibleForSharedPlan, validDateRange } from './sharedProductionPlan.js';
 import { recordAudit } from '../audit.js';
 import { nextNumber } from '../numberSeries.js';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/errors.js';
@@ -536,7 +538,55 @@ export async function planProduction({ soId, workOrders = [], note, actor }) {
   });
 }
 
+/** One date window for explicitly selected, authorized pre-production work orders.
+ * The existing individual planning endpoint is unchanged. No raw writes or scope bypass. */
+export async function planSharedProduction({soId,workOrderIds,plannedStart,plannedEnd,note,actor}) {
+  if(!Array.isArray(workOrderIds)||!workOrderIds.length||workOrderIds.length>1000||workOrderIds.some(v=>typeof v!=='string'||!mongoose.isValidObjectId(v))||new Set(workOrderIds).size!==workOrderIds.length) throw badRequest('Choose distinct work orders to plan (maximum 1000).');
+  if(!validDateRange(plannedStart,plannedEnd)) throw badRequest('Give valid start and end dates, with end on or after start.');
+  const so=await loadOrder(soId);
+  if(!so.plant) throw conflict('Sales order has no verified plant. Ask management to review its original plant.');
+  return withOrderLock(so._id,async()=>{
+    const result=await withTransaction(async session=>{
+      const order=await M('SalesOrder').findOne({_id:so._id,plant:so.plant,deletedAt:null,status:{$nin:['CANCELLED','CLOSED']}}).session(session);
+      if(!order||!order.confirmedAt) throw conflict('Only confirmed open sales orders can be planned.');
+      const lc=await ensureLifecycle(order,{session});
+      const policy=await getPolicy();
+      const parallel=policy.parallelDesignActive&&!lc.productionHandover?.at;
+      if(lc.enforced&&policy.managementApprovalBeforeRelease&&!lc.productionHandover?.at&&!parallel) throw conflict('Production handover is required for this order.');
+      const filter={salesOrder:order._id,plant:order.plant,status:LIVE_WO};
+      const live=await M('WorkOrder').find(filter).select('number status productionStage actualStart producedQty plannedStart plannedEnd planSequence planWorkCenter').session(session).lean();
+      const byId=new Map(live.map(w=>[S(w._id),w]));
+      const chosen=workOrderIds.map(v=>byId.get(v));
+      if(chosen.some(w=>!w||!eligibleForSharedPlan(w))) throw conflict('One or more work orders are no longer eligible or authorized. Refresh the order and try again.');
+      const start=new Date(plannedStart),end=new Date(plannedEnd),now=new Date();
+      const updated=await M('WorkOrder').updateMany({...filter,_id:{$in:chosen.map(w=>w._id)},productionStage:{$in:['ORDER_RECEIVED','ENGINEERING','READY_FOR_PRODUCTION','MATERIAL_CHECK','MATERIAL_SHORTAGE','MATERIAL_READY']},actualStart:null,$or:[{producedQty:{$lte:0}},{producedQty:null}]},{$set:{plannedStart:start,plannedEnd:end,plannedAt:now,plannedBy:actor?._id}},{session});
+      if(updated.matchedCount!==chosen.length) throw conflict('Work order status changed during planning. No dates were saved.');
+      const merged=new Map((lc.planning?.workOrders||[]).map(p=>[S(p.workOrder),p.toObject?.()||p]));
+      for(const w of chosen) {
+        const old=merged.get(S(w._id))||{};
+        merged.set(S(w._id),{...old,workOrder:w._id,number:w.number,plannedStart:start,plannedEnd:end,sequence:w.planSequence??old.sequence,workCenter:w.planWorkCenter??old.workCenter});
+      }
+      // Do not delete earlier planning entries that may belong to another authorized floor.
+      const all=live.length>0&&live.every(w=>{const entry=merged.get(S(w._id));return entry?.plannedStart&&entry?.plannedEnd;});
+      // Only a full-floor user can mark an aggregate complete from a scoped query; otherwise
+      // keep an existing completed planning state, or conservatively leave it for review.
+      const {allowedFloors}=await import('../../tenancy/shopfloorPolicy.js');
+      const full=allowedFloors(actor)===null;
+      const status=all&&(full||lc.planning?.status==='PLANNED')?'PLANNED':'NOT_PLANNED';
+      if(lc.productionHandover?.at&&!lc.productionHandover.acknowledgedAt) Object.assign(lc.productionHandover,{acknowledgedBy:actor?._id,acknowledgedByName:nameOf(actor),acknowledgedAt:now,acknowledgeNote:'Acknowledged by planning'});
+      Object.assign(lc.planning,{status,by:actor?._id,byName:nameOf(actor),at:now});
+      lc.planning.workOrders=[...merged.values()];
+      pushHistory(lc,'PRODUCTION_PLANNING',`Shared planning window ${plannedStart} → ${plannedEnd} for ${chosen.length} work order(s)`,actor,note);
+      await lc.save({session});
+      return {updated:chosen.length,plannedStart,plannedEnd,status};
+    });
+    await recordAudit({action:'UPDATE',module:'production',entityType:'SalesOrder',entityId:so._id,entityNumber:so.number,actor,message:`Shared production plan: ${result.updated} WO(s), ${plannedStart} → ${plannedEnd}`});
+    return result;
+  });
+}
+
 export default {
+  planSharedProduction,
   ensureLifecycle, pushHistory, tell, withOrderLock, orderDocuments, documentsLine,
   commercialReview, raiseClarification, sendClarification, recordClarificationResponse, closeClarification,
   onOrderConfirmed, handOverToDesign, acknowledgeDesignHandover, technicalReview,

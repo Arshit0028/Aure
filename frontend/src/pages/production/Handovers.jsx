@@ -6,7 +6,8 @@ import { post, put } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, EmptyState, Skeleton, StatusPill, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { useRunner, words } from "../o2c/common.jsx";
-import { PlanDialog } from "../o2c/dialogs.jsx";
+import { PlanDialog, SharedPlanDialog } from "../o2c/dialogs.jsx";
+import { eligibleForSharedPlan, commonPlanDates } from "../../lib/sharedProductionPlan.js";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 
@@ -21,8 +22,9 @@ export default function Handovers({ embedded = false }) {
   const [sp, setSp] = useSearchParams();
   const tab = sp.get("tab") || "NEW";
   const floor = sp.get("floor") || "";
-  const { data, meta, loading, error, reload } = useResource("/production/handovers", { tab, floor: floor || undefined }, { live: ["SalesOrder", "WorkOrder"] });
+  const { data, meta, loading, error, refreshing, reload } = useResource("/production/handovers", { tab, floor: floor || undefined }, { reportLiveError: true, quiet: true, live: ["SalesOrder", "WorkOrder", "OrderLifecycle"] });
   const [dlg, setDlg] = useState(null);
+  const [individual, setIndividual] = useState(null);
   const { busy, run } = useRunner(reload);
   const rows = data || [];
   const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
@@ -48,12 +50,12 @@ export default function Handovers({ embedded = false }) {
         </div>
       )}
 
-      {error && !rows.length ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The handovers could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
+      {error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The handovers could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
         : loading && !data ? <Skeleton height={240} />
           : !rows.length ? <EmptyState title="Nothing here" body={tab === "NEW" ? "No new handover from Design for your shop floors." : "No order in this list."} />
             : (
               <div className="twr-cards">
-                {rows.map((r) => (
+                {rows.map((r) => { const eligible = r.workOrders.filter(eligibleForSharedPlan); const dates=commonPlanDates(eligible); return (
                   <article key={r.order._id} className="twr-card">
                     <div className="twr-card__head">
                       <span className="twr-card__title">{r.order.number}</span>
@@ -62,7 +64,18 @@ export default function Handovers({ embedded = false }) {
                     </div>
                     <div className="twr-small">{r.parallelDesign ? "Available for planning · Design continues separately" : `From Design ${fmtDate(r.handover.at)} (${r.handover.byName || "—"})`}{r.frozen ? ` · drawings and BOM frozen ${fmtDate(r.frozen.at)}` : ""}{r.handover.acknowledgedAt ? ` · received by ${r.handover.acknowledgedByName}` : ""}</div>
                     {r.handover.note && <div className="twr-small twr-muted">“{r.handover.note}”</div>}
-                    <table className="twr-table">
+                    <div className="twr-plan-summary">
+                      <div><small>Visible work orders</small><strong>{r.workOrders.length}</strong></div>
+                      <div><small>Eligible for planning</small><strong>{eligible.length}</strong></div>
+                      <div><small>Current plan for eligible jobs</small><strong>{dates.start && dates.end ? `${fmtDate(dates.start)} → ${fmtDate(dates.end)}` : eligible.some(w=>w.plannedStart||w.plannedEnd) ? "Mixed / incomplete dates" : "Not planned"}</strong></div>
+                    </div>
+                    <div className="twr-card__actions twr-plan-actions">
+                      {mayPlan && !r.parallelDesign && !r.handover.acknowledgedAt && <button type="button" className="btn" disabled={busy || refreshing} onClick={() => run(() => post(`/production/handovers/${r.order._id}/acknowledge`, {}, { notify: `${r.order.number} received in Production` }))}>Receive the handover</button>}
+                      {mayPlan && <button type="button" className="btn btn--primary" disabled={busy || refreshing || !eligible.length} onClick={() => setDlg(r)}>{eligible.some(w=>w.plannedStart) ? "Re-plan order" : "Plan order"}</button>}
+                      {mayPlan && <button type="button" className="btn btn--ghost" disabled={busy || refreshing || !eligible.length} onClick={()=>setIndividual(r)}>Individual scheduling</button>}
+                      {can("sales.read", "design.read", "production.read") && <Link className="btn btn--ghost" to={`/o2c/orders/${r.order._id}`}><RadioTower size={13} /> Track the order</Link>}
+                    </div>
+                    <details className="twr-plan-details"><summary>View {r.workOrders.length} work orders</summary><div className="table-wrap twr-plan-table"><table className="twr-table">
                       <thead><tr><th>Work order</th><th>Floor</th><th className="num">Built</th><th>Stage</th><th>Plan</th></tr></thead>
                       <tbody>{r.workOrders.map((w) => (
                         <tr key={w._id}>
@@ -73,19 +86,17 @@ export default function Handovers({ embedded = false }) {
                           <td data-label="Plan" className="twr-small">{w.plannedStart ? `${fmtDate(w.plannedStart)} → ${fmtDate(w.plannedEnd)}` : "Not planned"}</td>
                         </tr>
                       ))}</tbody>
-                    </table>
-                    <div className="twr-card__actions">
-                      {mayPlan && !r.parallelDesign && !r.handover.acknowledgedAt && <button type="button" className="btn btn--primary" disabled={busy} onClick={() => run(() => post(`/production/handovers/${r.order._id}/acknowledge`, {}, { notify: `${r.order.number} received in Production` }))}>Receive the handover</button>}
-                      {mayPlan && <button type="button" className={`btn${r.tab === "TO_PLAN" ? " btn--primary" : ""}`} disabled={busy} onClick={() => setDlg(r)}>{r.planning ? "Re-plan" : "Plan and schedule"}</button>}
-                      {can("sales.read", "design.read", "production.read") && <Link className="btn btn--ghost" to={`/o2c/orders/${r.order._id}`}><RadioTower size={13} aria-hidden="true" /> Track the order</Link>}
-                    </div>
+                    </table></div></details>
                   </article>
-                ))}
+                ); })}
               </div>
             )}
 
-      {dlg && <PlanDialog workOrders={dlg.workOrders} planned={dlg.workOrders.map((w) => ({ workOrder: w._id, plannedStart: w.plannedStart, plannedEnd: w.plannedEnd }))} busy={busy} onClose={() => setDlg(null)}
-        onSubmit={(b) => run(() => put(`/production/handovers/${dlg.order._id}/plan`, b, { notify: "Production plan saved" }), { close: () => setDlg(null) })} />}
+      {dlg && !error && <SharedPlanDialog key={dlg.order._id} order={dlg.order} workOrders={dlg.workOrders} busy={busy || refreshing} onClose={()=>setDlg(null)}
+        onSubmit={b=>run(()=>put(`/production/handovers/${dlg.order._id}/shared-plan`,b,{notify:"Production plan saved"}),{close:()=>setDlg(null)})}/>}
+      {individual && !error && <PlanDialog workOrders={individual.workOrders.filter(eligibleForSharedPlan)} planned={individual.workOrders.map(w=>({workOrder:w._id,plannedStart:w.plannedStart,plannedEnd:w.plannedEnd,sequence:w.planSequence,workCenter:w.planWorkCenter}))} busy={busy || refreshing} onClose={()=>setIndividual(null)}
+        onSubmit={b=>run(()=>put(`/production/handovers/${individual.order._id}/plan`,b,{notify:"Production plan saved"}),{close:()=>setIndividual(null)})}/>}
+
     </>
   );
 }
