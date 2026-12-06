@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { StockBalance, StockLedgerEntry, StockReservation, Item } from '../models/index.js';
 import { UNUSABLE_STORE_TYPES } from './stockService.js';
+import { stockHistoryNeedsAll } from './performancePolicy.js';
 
 /**
  * Stock on Hand — one row per item, read from the balances the ledger keeps (never recomputed into
@@ -47,9 +48,9 @@ function itemMatch({ scope = 'materials', group, type, q, itemIds }) {
 
 async function onOrderByItem(itemIds) {
   const PurchaseOrder = mongoose.models.PurchaseOrder;
-  if (!PurchaseOrder) return new Map();
+  if (!PurchaseOrder || (Array.isArray(itemIds) && !itemIds.length)) return new Map();
   const rows = await PurchaseOrder.aggregate([
-    { $match: { status: { $in: ['APPROVED', 'PARTIAL'] }, poType: { $ne: 'SERVICE' } } },
+    { $match: { status: { $in: ['APPROVED', 'PARTIAL'] }, poType: { $ne: 'SERVICE' }, ...(itemIds ? { 'lines.item': { $in: itemIds } } : {}) } },
     { $unwind: '$lines' },
     ...(itemIds ? [{ $match: { 'lines.item': { $in: itemIds } } }] : []),
     { $group: { _id: '$lines.item', open: { $sum: { $max: [0, { $subtract: [{ $subtract: [{ $ifNull: ['$lines.quantity', 0] }, { $ifNull: ['$lines.cancelledQty', 0] }] }, { $ifNull: ['$lines.receivedQty', 0] }] }] } } } },
@@ -58,6 +59,7 @@ async function onOrderByItem(itemIds) {
 }
 
 async function movedByItem({ warehouse, itemIds }) {
+  if (Array.isArray(itemIds) && !itemIds.length) return new Map();
   const match = {};
   if (warehouse) match.warehouse = oid(warehouse);
   if (itemIds) match.item = { $in: itemIds };
@@ -132,11 +134,12 @@ export async function stockOnHand({ warehouse, group, scope, type, q, filter = '
   const ids = items.map((i) => i._id);
   const balFilter = { item: { $in: ids } };
   if (warehouse && mongoose.isValidObjectId(warehouse)) balFilter.warehouse = oid(warehouse);
-  const [balances, moved, onOrder, unusable] = await Promise.all([
-    StockBalance.find(balFilter).populate('warehouse', 'code name type').lean(),
-    movedByItem({ warehouse: mongoose.isValidObjectId(warehouse) ? warehouse : null, itemIds: ids }),
-    onOrderByItem(ids),
-    unusableStores(),
+  const historyAll = stockHistoryNeedsAll(sort);
+  const movementWarehouse = mongoose.isValidObjectId(warehouse) ? warehouse : null;
+  const [balances, moved, unusable] = await Promise.all([
+    ids.length ? StockBalance.find(balFilter).select('item warehouse quantity reserved valuation').populate('warehouse', 'code name type').lean() : [],
+    historyAll ? movedByItem({ warehouse: movementWarehouse, itemIds: ids }) : new Map(),
+    ids.length ? unusableStores() : new Set(),
   ]);
   const byItem = new Map();
   for (const b of balances) { const k = S(b.item); if (!byItem.has(k)) byItem.set(k, []); byItem.get(k).push(b); }
@@ -147,7 +150,7 @@ export async function stockOnHand({ warehouse, group, scope, type, q, filter = '
       _id: i._id, sku: i.sku, name: i.name, type: i.type, uom: i.uom?.code || '', materialGroup: i.materialGroup ? { _id: i.materialGroup._id, code: i.materialGroup.code, name: i.materialGroup.name } : null,
       ...f,
       issued: r4(m?.issued), returned: r4(m?.returned), received: r4(m?.received), lastMovementAt: m?.lastMovementAt || null, movements: m?.movements || 0,
-      onOrder: onOrder.get(S(i._id)) || 0,
+      onOrder: 0,
     };
   });
   const counts = Object.fromEntries(FILTERS.map((k) => [k, all.filter((r) => matchesFilter(r, k)).length]));
@@ -168,7 +171,19 @@ export async function stockOnHand({ warehouse, group, scope, type, q, filter = '
   const per = limit === 'all' ? rows.length || 1 : Math.min(Math.max(Number(limit) || 50, 1), 500);
   const pages = Math.max(1, Math.ceil(rows.length / per));
   const p = Math.min(Math.max(Number(page) || 1, 1), pages);
-  return { rows: rows.slice((p - 1) * per, p * per), meta: { page: p, pages, total: rows.length, limit: per, filter: f, counts, totals } };
+  const visible = rows.slice((p - 1) * per, p * per);
+  const pageIds = visible.map(r => r._id);
+  // History and on-order quantities are display-only for non-history sorts.
+  // Every balance-derived filter, count and total still uses the full matching dataset.
+  const [pageMoved, onOrder] = await Promise.all([
+    historyAll ? moved : movedByItem({ warehouse: movementWarehouse, itemIds: pageIds }),
+    onOrderByItem(pageIds),
+  ]);
+  for (const row of visible) {
+    const m = pageMoved.get(S(row._id));
+    Object.assign(row, { issued: r4(m?.issued), returned: r4(m?.returned), received: r4(m?.received), lastMovementAt: m?.lastMovementAt || null, movements: m?.movements || 0, onOrder: onOrder.get(S(row._id)) || 0 });
+  }
+  return { rows: visible, meta: { page: p, pages, total: rows.length, limit: per, filter: f, counts, totals } };
 }
 
 /**
