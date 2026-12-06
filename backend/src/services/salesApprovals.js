@@ -401,6 +401,7 @@ export async function decide({
     afterCommit(session,()=>{notify({
       recipients: [request.requestedBy].filter(Boolean),
       type: "APPROVAL_REJECTED",
+      privateOutcome:true,plant:doc.plant?._id||doc.plant,
       dedupeKey: approvalDedupeKey(request._id,"REJECTED"),
       severity: "CRITICAL",
       title: `${doc.number} was rejected`,
@@ -450,6 +451,7 @@ export async function decide({
     afterCommit(session,()=>{notify({
       recipients: [request.requestedBy].filter(Boolean),
       type: "APPROVAL_CHANGES",
+      privateOutcome:true,plant:doc.plant?._id||doc.plant,
       dedupeKey: approvalDedupeKey(request._id,"CHANGES_REQUESTED"),
       severity: "WARNING",
       title: `${doc.number} — changes requested`,
@@ -532,6 +534,7 @@ export async function decide({
   afterCommit(session,()=>{notify({
     recipients: [request.requestedBy].filter(Boolean),
     type: "APPROVAL_APPROVED",
+      privateOutcome:true,plant:doc.plant?._id||doc.plant,
       dedupeKey: approvalDedupeKey(request._id,"APPROVED"),
     severity: "SUCCESS",
     title: `${doc.number} approved`,

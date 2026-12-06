@@ -25,6 +25,7 @@ router.get("/", asyncHandler(async (req, res) =>
     module: req.query.module,
     limit: req.query.limit,
     before: req.query.before,
+    beforeId: req.query.beforeId,
     priority: req.query.priority,
     q: req.query.q,
   })),

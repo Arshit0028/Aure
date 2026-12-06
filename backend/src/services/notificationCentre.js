@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { resolveRecipients, eventAudience } from "./notifications/recipients.js";
+import { resolveRecipients, eventAudience, notificationScope } from "./notifications/recipients.js";
 import { EVENTS } from "./notifications/events.js";
 import { notifyAsync } from "./notifications/notify.js";
 import { logger } from "../config/logger.js";
@@ -120,7 +120,8 @@ export async function announce(eventKey, doc, ctx = {}) {
      * archive bcc have no inbox).
      */
     audience=await eventAudience(eventKey,event,doc,ctx);
-    resolved=await resolveRecipients(audience.spec,{plant:doc.plant?._id||doc.plant,actor:ctx.actor?._id});
+    const scope=await notificationScope(event,doc);
+    resolved=await resolveRecipients(audience.spec,{...scope,actor:ctx.actor?._id});
     recipients = Array.isArray(resolved) ? resolved : [...(resolved.to || []), ...(resolved.cc || [])];
   } catch (err) {
     logger.error({ err, eventKey }, "[announce] could not resolve recipients");
@@ -180,7 +181,7 @@ export function announceAsync(eventKey, doc, ctx = {}) {
  * Scoped to `recipient: user._id` and nothing else — the row scope is the
  * permission, which is why these endpoints need no separate guard.
  */
-export async function inbox(userId, { unreadOnly = false, module, limit = 30, before, priority, q } = {}) {
+export async function inbox(userId, { unreadOnly = false, module, limit = 30, before, beforeId, priority, q } = {}) {
   const Notification = mongoose.models.SalesNotification || mongoose.models.Notification;
   if (!Notification) return { rows: [], unread: 0, byModule: {} };
 
@@ -189,7 +190,7 @@ export async function inbox(userId, { unreadOnly = false, module, limit = 30, be
   if (module) filter.module = { $in: String(module).split(",") };
   if (priority) filter.priority = { $in: String(priority).split(",") };
   /* History: older pages by cursor (createdAt of the last row seen). */
-  if (before && !Number.isNaN(Date.parse(before))) filter.createdAt = { $lt: new Date(before) };
+  if(before&&!Number.isNaN(Date.parse(before))){const at=new Date(before);if(/^[a-f\\d]{24}$/i.test(String(beforeId||"")))filter.$and=[{$or:[{createdAt:{$lt:at}},{createdAt:at,_id:{$lt:beforeId}}]}];else filter.createdAt={$lt:at};}
   if (q) {
     const rx = new RegExp(String(q).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     filter.$or = [{ title: rx }, { body: rx }, { entityNumber: rx }];
@@ -197,7 +198,7 @@ export async function inbox(userId, { unreadOnly = false, module, limit = 30, be
 
   /* The unread total is the sum of the per-module counts — one query, not two. */
   const [rows, byModule] = await Promise.all([
-    Notification.find(filter).sort({ createdAt: -1 }).limit(Math.max(1,Math.min(Math.floor(Number(limit)||30),100))).lean(),
+    Notification.find(filter).sort({ createdAt: -1, _id: -1 }).limit(Math.max(1,Math.min(Math.floor(Number(limit)||30),100))).lean(),
     Notification.aggregate([
       { $match: { recipient: new mongoose.Types.ObjectId(String(userId)), isRead: false } },
       { $group: { _id: "$module", count: { $sum: 1 } } },

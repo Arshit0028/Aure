@@ -2,6 +2,8 @@ import { User, Role } from "../../models/index.js";
 import mongoose from "mongoose";
 import { userId, plantAllows, isPrivateOutcome, privateApprovalAudience, approvalDedupeKey } from "./audiencePolicy.js";
 import { unrestrictedRoles } from "../../tenancy/plantScope.js";
+import { allowedFloors } from "../../tenancy/shopfloorPolicy.js";
+import { expand, withImplied } from "../../utils/permissions.js";
 
 /**
  * Who gets told.
@@ -41,11 +43,12 @@ export async function usersWithPermission(permission) {
   /* Implied keys count too: costing.update is also held through design.update (utils/permissions.js › IMPLIED). */
   const { grantingKeys } = await import("../../utils/permissions.js");
   const keys = grantingKeys(permission);
+  const grantKeys=[...new Set([...keys,"*",...keys.map(k=>`${String(k).split(".")[0]}.*`)])];
   const roles = await Role.find({
     /* "purchase.*" grants purchase.approve as much as the literal key does. */
     $or: [{ permissions: { $in: keys } }, { permissions: "*" }, ...keys.map((k) => ({ permissions: `${String(k).split(".")[0]}.*` }))],
   })
-    .select("_id")
+    .select("_id permissions")
     .lean();
 
   const users = await User.find({
@@ -53,13 +56,14 @@ export async function usersWithPermission(permission) {
     deletedAt: null,
     $or: [
       { roles: { $in: roles.map((r) => r._id) } },
-      { extraPermissions: { $in: keys } },
+      { extraPermissions: { $in: grantKeys } },
     ],
   })
-    .select("name email roles extraPermissions deniedPermissions department")
+    .select("name email roles extraPermissions deniedPermissions department shopfloors")
     .lean();
 
-  return users.filter((u) => !(u.deniedPermissions || []).includes(permission));
+  const roleById=new Map(roles.map(r=>[String(r._id),r]));
+  return users.filter(u=>{const permissions=withImplied(expand([...(u.extraPermissions||[]),...(u.roles||[]).flatMap(id=>roleById.get(String(id))?.permissions||[])]));for(const denied of u.deniedPermissions||[])permissions.delete(denied);return permissions.has(permission);});
 }
 
 /** A single user by id, when the event knows exactly who to tell. */
@@ -82,11 +86,11 @@ export async function eventAudience(eventKey,event,doc,ctx={}) {
 
 /** One resolution for email and in-app; explicit IDs, active accounts, no permission-based FYI CC.
  * Known plant access is checked for every user recipient. Unknown plant ownership is not inferred. */
-export async function resolveRecipients(spec={}, {plant, actor}={}) {
+export async function resolveRecipients(spec={}, {plant, actor, floorKeys}={}) {
   const entries=v=>[].concat(v||[]).filter(Boolean);
   const direct=new Set();
   for(const entry of [...entries(spec.to),...entries(spec.cc),...entries(spec.exclude),actor]) {const id=userId(entry);if(id)direct.add(id);}
-  const users=direct.size?await User.find({_id:{$in:[...direct]},isActive:{$ne:false},deletedAt:null}).select("_id name email roles").lean():[];
+  const users=direct.size?await User.find({_id:{$in:[...direct]},isActive:{$ne:false},deletedAt:null}).select("_id name email roles shopfloors extraPermissions deniedPermissions").lean():[];
   const known=new Map(users.map(u=>[String(u._id),u]));
   const grants=new Map();
   const collect=async(values,allowPermissions)=>{
@@ -108,18 +112,48 @@ export async function resolveRecipients(spec={}, {plant, actor}={}) {
   const actorId=userId(actor);
   for(const key of [...excluded.keys(),...(!spec.privateOutcome&&actorId?[actorId]:[])]){to.delete(key);cc.delete(key);}
   for(const key of to.keys())cc.delete(key);
-  if(plant){
+  if(plant||floorKeys!==undefined){
     const all=[...to.values(),...cc.values()].filter(u=>u._id);
     const Access=mongoose.models.UserPlantAccess;
     const [access,roles]=await Promise.all([
-      Access&&all.length?Access.find({user:{$in:all.map(u=>u._id)}}).lean():[],
-      all.length?Role.find({_id:{$in:all.flatMap(u=>u.roles||[])}}).select("code").lean():[]
+      plant&&Access&&all.length?Access.find({user:{$in:all.map(u=>u._id)}}).lean():[],
+      all.length?Role.find({_id:{$in:all.flatMap(u=>u.roles||[])}}).select("code permissions").lean():[]
     ]);
     const byUser=new Map(access.map(a=>[String(a.user),a]));
-    const byRole=new Map(roles.map(a=>[String(a._id),a.code]));
-    for(const map of [to,cc])for(const [key,u] of map)if(!u._id||!plantAllows(byUser.get(key),(u.roles||[]).map(id=>byRole.get(String(id))),plant,unrestrictedRoles()))map.delete(key);
+    const byRole=new Map(roles.map(a=>[String(a._id),a]));
+    for(const map of [to,cc])for(const [key,u] of map){
+      if(!u._id){map.delete(key);continue;}
+      const assigned=(u.roles||[]).map(id=>byRole.get(String(id))).filter(Boolean);
+      const roleCodes=assigned.map(r=>r.code);
+      const permissionSet=withImplied(expand([...(u.extraPermissions||[]),...assigned.flatMap(r=>r.permissions||[])]));
+      for(const denied of u.deniedPermissions||[])permissionSet.delete(denied);
+      if(plant&&!permissionSet.has("admin.update")&&!plantAllows(byUser.get(key),roleCodes,plant,unrestrictedRoles())){map.delete(key);continue;}
+      const floors=allowedFloors({...u,roleCodes,permissionSet});
+      if(floorKeys!==undefined&&floors!==null&&(!floorKeys.length||!floorKeys.every(f=>floors.includes(f))))map.delete(key);
+    }
   }
   const archive=process.env.NOTIFY_ARCHIVE_EMAIL;
   return {to:[...to.values()],cc:[...cc.values()],bcc:!spec.privateOutcome&&archive&&EMAIL_RE.test(archive)?[{email:archive.toLowerCase(),name:"Archive"}]:[]};
 }
-export default {resolveRecipients,usersWithPermission,eventAudience};
+/** Known product-floor events: use the document or linked WO, never the actor's floor. */
+export async function notificationScope(event,doc){
+  let source=doc, type=event.entityType, plant=doc.plant?._id||doc.plant;
+  if(type==="ApprovalRequest"&&["WorkOrder","Bom","SalesOrder","Quotation","MaterialRequest","DesignPackage","DesignRevision"].includes(doc.entityType)){
+    type=doc.entityType;
+    source=await mongoose.models[type]?.findById(doc.entityId).select("plant item lines.item workOrder package").lean() || {};
+    plant=plant||source.plant;
+  }
+  if(source.workOrder){
+    const wo=await mongoose.models.WorkOrder?.findById(source.workOrder?._id||source.workOrder).select("plant item").lean();
+    if(wo){source=wo;plant=plant||wo.plant;type="WorkOrder";}
+    else return {plant,floorKeys:[]};
+  }
+  if(!["WorkOrder","Bom","SalesOrder","Quotation","DesignPackage","DesignRevision"].includes(type))return {plant};
+  const ids=["SalesOrder","Quotation"].includes(type)?(source.lines||[]).map(l=>l.item?._id||l.item):[source.item?._id||source.item];
+  if(!ids.length||ids.some(v=>!userId(v)))return {plant,floorKeys:[]};
+  const items=await mongoose.models.Item.find({_id:{$in:ids}}).select("_id category subCategory specSheet name specifications").lean();
+  if(items.length!==new Set(ids.map(String)).size)return {plant,floorKeys:[]};
+  const {shopfloorOf}=await import("../shopfloors.js");
+  return {plant,floorKeys:[...new Set(items.map(i=>shopfloorOf(i).key))]};
+}
+export default {resolveRecipients,usersWithPermission,eventAudience,notificationScope};

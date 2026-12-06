@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { EVENTS } from "./events.js";
-import { resolveRecipients, eventAudience } from "./recipients.js";
+import { resolveRecipients, eventAudience, notificationScope } from "./recipients.js";
 import { esc } from "./format.js";
 import { buildAttachment } from "./attachments.js";
 
@@ -182,7 +182,7 @@ export async function notify(eventKey, doc, ctx = {}) {
 
   let log = null;
   try {
-    const resolved = ctx.resolvedRecipients || await resolveRecipients((await eventAudience(eventKey,event,doc,ctx)).spec,{plant:doc.plant?._id||doc.plant,actor:ctx.actor?._id});
+    const resolved = ctx.resolvedRecipients || await resolveRecipients((await eventAudience(eventKey,event,doc,ctx)).spec,{...await notificationScope(event,doc),actor:ctx.actor?._id});
     const recipients = {to:resolved.to.filter(r=>r.email),cc:resolved.cc.filter(r=>r.email),bcc:resolved.bcc||[]};
     if (!recipients.to.length && recipients.cc.length) recipients.to=recipients.cc.splice(0);
     if (!recipients.to.length) {

@@ -40,8 +40,8 @@ function PersonalInbox() {
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;seq.current++;}},[]);
   useEffect(()=>onRealtimeStatus(s=>setLive(s==="live")),[]);
 
-  const params = useCallback((before) => ({
-    limit: PAGE, unread: state === "unread" ? "true" : undefined, priority: priority || undefined, module: module || undefined, q: search || undefined, before,
+  const params = useCallback((before,beforeId) => ({
+    limit: PAGE, unread: state === "unread" ? "true" : undefined, priority: priority || undefined, module: module || undefined, q: search || undefined, before, beforeId,
   }), [state, priority, module, search]);
 
   const load = useCallback(async () => {
@@ -62,7 +62,7 @@ function PersonalInbox() {
     const last = rows[rows.length - 1];
     if (!last||pageBusy.current||loading)return;
     pageBusy.current=true;setPaging(true);const id=seq.current;
-    try{const {data}=await get("/notifications",params(last.createdAt),{silent:true});if(!mounted.current||id!==seq.current)return;const next=data?.rows||[];setRows(r=>[...r,...next.filter(n=>!r.some(x=>x._id===n._id))]);setMore(next.length===PAGE);}catch{if(mounted.current&&id===seq.current)setError(true);}finally{pageBusy.current=false;if(mounted.current)setPaging(false);}
+    try{const {data}=await get("/notifications",params(last.createdAt,last._id),{silent:true});if(!mounted.current||id!==seq.current)return;const next=data?.rows||[];setRows(r=>[...r,...next.filter(n=>!r.some(x=>x._id===n._id))]);setMore(next.length===PAGE);}catch{if(mounted.current&&id===seq.current)setError(true);}finally{pageBusy.current=false;if(mounted.current)setPaging(false);}
   };
 
   const markAll = async () => {if(saving||!window.confirm("Mark all your notifications as read?"))return;setSaving(true);try{await post("/notifications/read",{},{silent:true});await load();}catch{setError(true);}finally{setSaving(false);}};
