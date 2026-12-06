@@ -1,35 +1,13 @@
 import mongoose from 'mongoose';
 import { notFound, badRequest } from '../utils/errors.js';
-
-/**
- * One party's account, the way an accountant reads it: every entry against that customer or
- * supplier in date order, with a running balance, and a statement of whether it ties to the
- * documents.
- *
- * The ERP already held all of this — every receivable and payable line of every journal carries
- * the party it belongs to — but nothing read it party by party. The ledger report showed one
- * ACCOUNT, so "Trade receivables" mixed every customer into a single running balance, and the only
- * per-customer figure anywhere was a total. There was no statement of account to send a customer
- * for confirmation, and no way to see how a balance was arrived at.
- *
- * It reads; it posts nothing. The balance it shows is the posted ledger, not a figure of its own:
- *
- *   debtor   (Customer, Trade receivables 1200)  debit − credit, so a positive balance is owed to us
- *   creditor (Supplier, Trade payables 2000)     credit − debit, so a positive balance is owed by us
- *
- * The tie-out at the end is the point of it. A party's ledger should equal their open documents —
- * invoices less receipts, or bills less payments. Where it does not, the difference is shown and
- * named rather than hidden, because the usual reason is a balance brought in by journal (an opening
- * balance from the previous system), which the documents do not know about.
- */
-
-const M = (n) => mongoose.models[n];
-const S = (v) => String(v?._id ?? v ?? '');
-const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-
+import { allowedPlantIds } from '../tenancy/plantScope.js';
+import { dayStartIST, dayEndIST } from './ledgerService.js';
+import { paise, add, validDay, summarize, unapplied, reconcile } from './partyLedgerMath.js';
+const M=n=>mongoose.models[n];
+const S=v=>String(v?._id??v??'');
 const SIDES = {
   Customer: {
-    control: '1200',
+    control: '1200', advance: '2600',
     master: 'Customer',
     /* A debtor's balance rises with a debit (an invoice) and falls with a credit (a receipt). */
     sign: 1,
@@ -39,7 +17,7 @@ const SIDES = {
     ],
   },
   Supplier: {
-    control: '2000',
+    control: '2000', advance: '1700',
     master: 'Supplier',
     /* A creditor's balance rises with a credit (a bill) and falls with a debit (a payment). */
     sign: -1,
@@ -50,131 +28,77 @@ const SIDES = {
   },
 };
 
-const dayStart = (v) => { const d = new Date(`${String(v).slice(0, 10)}T00:00:00.000Z`); return Number.isNaN(d.getTime()) ? null : d; };
-const dayEnd = (v) => { const d = new Date(`${String(v).slice(0, 10)}T23:59:59.999Z`); return Number.isNaN(d.getTime()) ? null : d; };
 
-/**
- * `partyType` is 'Customer' or 'Supplier'; `from`/`to` are optional yyyy-mm-dd.
- * Entries before `from` are added up into the opening balance, so the running balance is right
- * whatever window is asked for.
- */
-export async function partyLedger({ partyType, partyId, from, to } = {}) {
-  const side = SIDES[partyType];
-  if (!side) throw badRequest("Ask for a 'Customer' or a 'Supplier'.");
-  if (!mongoose.isValidObjectId(String(partyId))) throw notFound(`${partyType} not found.`);
-
-  const party = await M(side.master).findById(partyId).select('code name gstin phone email paymentTermDays creditLimit creditHold outstanding').lean();
-  if (!party) throw notFound(`${partyType} not found.`);
-  const control = await M('Account').findOne({ code: side.control }).select('code name type').lean();
-  if (!control) throw badRequest(`The chart of accounts has no ${partyType === 'Customer' ? 'Trade receivables (1200)' : 'Trade payables (2000)'}. Add it with Finance › Chart of accounts › Standard accounts.`);
-
-  const fromAt = from ? dayStart(from) : null;
-  const toAt = to ? dayEnd(to) : null;
-
-  /* Every posted journal that touches this party on the control account. */
-  const entries = await M('JournalEntry').find({
-    status: 'POSTED',
-    lines: { $elemMatch: { account: control._id, party: partyId } },
-    ...(toAt ? { date: { $lte: toAt } } : {}),
-  }).select('number date type narration referenceType referenceNumber lines').sort({ date: 1, number: 1 }).lean();
-
-  let opening = 0;
-  const rows = [];
-  for (const je of entries) {
-    const mine = (je.lines || []).filter((l) => S(l.account) === S(control._id) && S(l.party) === S(partyId));
-    for (const l of mine) {
-      const debit = r2(l.debit);
-      const credit = r2(l.credit);
-      const move = r2(side.sign * (debit - credit));
-      if (fromAt && new Date(je.date) < fromAt) { opening = r2(opening + move); continue; }
-      rows.push({
-        date: je.date,
-        journal: { number: je.number, type: je.type },
-        document: je.referenceType ? { type: je.referenceType, number: je.referenceNumber || null } : null,
-        narration: l.narration || je.narration || null,
-        debit, credit, movement: move,
-      });
-    }
+function sideOf(type){if(!Object.hasOwn(SIDES,type))throw badRequest("Choose Customer or Supplier.");return SIDES[type];}
+async function snapshot(fn){const session=await mongoose.startSession();try{let result;await session.withTransaction(async()=>{result=await fn(session);},{readConcern:{level:'snapshot'}});return result;}finally{await session.endSession();}}
+async function accounts(side,session){const rows=await M('Account').find({code:{$in:[side.control,side.advance]}}).select('code name currency').session(session).lean();if(!rows.some(a=>a.code===side.control))throw badRequest('Trade control account missing. Review Chart of accounts.');return rows;}
+const money=v=>paise(v)/100;
+export async function partyLedger({partyType,partyId,from,to}={}){
+ const side=sideOf(partyType);
+ if(!mongoose.isValidObjectId(String(partyId)))throw notFound('Party not found.');
+ if((from&&!validDay(from))||(to&&!validDay(to))||(from&&to&&from>to))throw badRequest('Choose a valid statement date range.');
+ const scope=await allowedPlantIds();
+ return snapshot(async session=>{
+  const party=await M(side.master).findById(partyId).select('code name gstin billingAddress city state pincode currency paymentTermDays outstanding').session(session).lean();
+  if(!party)throw notFound('Party not found.');
+  const ac=await accounts(side,session),accountIds=Object.fromEntries(ac.map(a=>[S(a._id),a]));
+  const control=ac.find(a=>a.code===side.control);
+  const entries=await M('JournalEntry').find({status:'POSTED',lines:{$elemMatch:{account:{$in:ac.map(a=>a._id)},party:partyId}},...(to?{date:{$lte:dayEndIST(to)}}:{})}).select('number date type narration referenceType referenceId referenceNumber lines plant idempotencyKey reversedBy reverses').sort({date:1,number:1,_id:1}).session(session).lean();
+  const result=summarize(entries,{accountIds,partyId,partyType,sign:side.sign,fromAt:from?dayStartIST(from):null});
+  const issues=[...result.issues],plants=new Set();let untagged=false;
+  const trackPlant=x=>{if(x.plant)plants.add(S(x.plant));else untagged=true;};
+  entries.forEach(trackPlant);
+  const documents={};let documentPaise=0;
+  const primary=new Map(entries.map(j=>[S(j._id),j]));
+  const current=!to;
+  for(const d of side.documents){
+   const model=M(d.model);if(!model){issues.push('Document model unavailable: '+d.model);documents[d.model]=[];continue;}
+   const list=await model.find({[d.party]:partyId,status:{$in:['POSTED','PARTIAL','CLOSED']},...(to?{[d.date]:{$lte:dayEndIST(to)}}:{})}).select(`number ${d.date} ${d.total} ${d.open||''} allocations status dueDate journalEntry plant referenceNo mode quotationNumber salesOrderNumber`).sort({[d.date]:1,number:1,_id:1}).session(session).lean();
+   documents[d.model]=[];
+   for(const x of list){
+    trackPlant(x);
+    if(current&&(!x.journalEntry||!primary.has(S(x.journalEntry))))issues.push('Missing linked posted party journal: '+x.number);
+    const total=money(x[d.total]);let remaining=null;
+    if(d.open){remaining=money(x[d.open]);if(remaining<0||remaining>total)issues.push('Invalid outstanding amount: '+x.number);if(current)documentPaise=add(documentPaise,paise(remaining));}
+    else {remaining=unapplied(x)/100;if(remaining<0)issues.push('Over-allocated payment: '+x.number);if(current)documentPaise=add(documentPaise,-paise(remaining));}
+    documents[d.model].push({_id:x._id,label:d.label,number:x.number,date:x[d.date],status:x.status,total,outstanding:current&&d.open?remaining:null,unapplied:current&&!d.open?remaining:null,dueDate:x.dueDate||null,referenceNo:x.referenceNo||null,mode:x.mode||null,quotationNumber:x.quotationNumber||null,salesOrderNumber:x.salesOrderNumber||null,allocations:(x.allocations||[]).map(a=>({documentId:S(a.invoice||a.bill),amount:money(a.amount),appliedAt:a.appliedAt||null,reversedAt:a.reversedAt||null}))});
+   }
   }
-  let running = opening;
-  for (const r of rows) { running = r2(running + r.movement); r.balance = running; }
-  const closing = running;
-
-  /* The documents, for the tie-out and so the statement shows what is still open. */
-  const documents = {};
-  let documentBalance = 0;
-  for (const d of side.documents) {
-    const model = M(d.model);
-    if (!model) { documents[d.model] = []; continue; }
-    const q = { [d.party]: partyId, status: { $in: ['POSTED', 'PARTIAL', 'CLOSED'] }, ...(toAt ? { [d.date]: { $lte: toAt } } : {}) };
-    const list = await model.find(q).select(`number ${d.date} ${d.total} ${d.open || ''} amountPaid allocations status dueDate`).sort({ [d.date]: 1 }).lean();
-    documents[d.model] = list.map((x) => ({
-      label: d.label, number: x.number, date: x[d.date], status: x.status,
-      total: r2(x[d.total]), outstanding: d.open ? r2(x[d.open]) : null, dueDate: x.dueDate || null,
-      unapplied: d.open ? null : r2(Number(x[d.total] || 0) - (x.allocations || []).reduce((t, a) => t + Number(a.amount || 0), 0)),
-    }));
-    if (d.open) documentBalance = r2(documentBalance + list.reduce((t, x) => t + Number(x[d.open] || 0), 0));
-    else documentBalance = r2(documentBalance - list.reduce((t, x) => t + Math.max(0, Number(x[d.total] || 0) - (x.allocations || []).reduce((s, a) => s + Number(a.amount || 0), 0)), 0));
-  }
-
-  const difference = r2(closing - documentBalance);
-  return {
-    party: { _id: party._id, type: partyType, code: party.code, name: party.name, gstin: party.gstin || null, phone: party.phone || null, email: party.email || null, paymentTermDays: party.paymentTermDays ?? null, creditLimit: party.creditLimit ?? null, creditHold: Boolean(party.creditHold), masterOutstanding: r2(party.outstanding) },
-    control: { code: control.code, name: control.name },
-    period: { from: from || null, to: to || null },
-    opening: r2(opening),
-    rows,
-    closing,
-    documents,
-    tieOut: {
-      ledger: closing,
-      documents: documentBalance,
-      difference,
-      /* Said in words, because a difference almost always has one of two causes. */
-      note: Math.abs(difference) < 0.02
-        ? 'The ledger agrees with the open documents.'
-        : `The ledger is ${difference > 0 ? 'above' : 'below'} the open documents by ${Math.abs(difference)}. A balance brought in by journal — an opening balance from a previous system — is in the ledger but not in any document, which is the usual reason.`,
-    },
-  };
+  // Resolve allocation references only through the same authorized party and plant scope.
+  const targetModel=side.documents[0].model;
+  const refs=[...new Set(Object.values(documents).flatMap(ds=>ds.flatMap(d=>d.allocations.map(a=>a.documentId))).filter(x=>mongoose.isValidObjectId(x)))];
+  const targets=refs.length?await M(targetModel).find({_id:{$in:refs},[side.documents[0].party]:partyId}).select('number').session(session).lean():[];
+  const names=new Map(targets.map(x=>[S(x._id),x.number]));
+  for(const docs of Object.values(documents))for(const d of docs)for(const a of d.allocations){a.number=names.get(a.documentId)||null;if(current&&!a.reversedAt&&!a.number)issues.push('Unresolved allocation: '+d.number);delete a.documentId;}
+  if(party.currency&&party.currency!=='INR')issues.push('Party currency is not INR; currency reconciliation required.');
+  if(ac.some(a=>a.currency&&a.currency!=='INR'))issues.push('Non-INR control account; currency reconciliation required.');
+  if(untagged)issues.push('One or more source records have no verified plant.');
+  if(plants.size>1)issues.push('Multiple plants represented; issue plant-specific statements after reconciliation.');
+  if(!current)issues.push('Historical document balances are not reconstructed. Journal balance only; internal draft.');
+  if(scope!==null)issues.push('Party master is company-wide and cannot be compared to a plant-filtered balance.');
+  const master=scope===null&&current?money(party.outstanding):null;
+  const tieOut=reconcile({closing:result.closing,documentBalance:current?documentPaise/100:null,master,comparable:{documents:current,master:scope===null&&current},issues});
+  const plant=plants.size===1&&!untagged?[...plants][0]:null;
+  // Single-plant identity required for branded export; no inference from the user's current plant.
+  const exportReady=Boolean(plant&&tieOut.verified);
+  return {party:{_id:party._id,type:partyType,code:party.code,name:party.name,gstin:party.gstin||null,billingAddress:party.billingAddress||null,city:party.city||null,state:party.state||null,pincode:party.pincode||null,paymentTermDays:party.paymentTermDays??null,masterOutstanding:master},control:{code:control.code,name:control.name},accounts:ac.map(a=>({code:a.code,name:a.name})),period:{from:from||null,to:to||null},scope:{plant,restricted:scope!==null,exportReady},generatedAt:new Date().toISOString(),...result,tieOut:{...tieOut,note:exportReady?'Balances agree across posted journals, documents and company master.':'Reconciliation or statement scope requires review before external issue.'},documents};
+ });
 }
-
-/** Every party with a balance, for the list the ledger is opened from. */
-export async function partyBalances({ partyType, search, limit = 200 } = {}) {
-  const side = SIDES[partyType];
-  if (!side) throw badRequest("Ask for a 'Customer' or a 'Supplier'.");
-  const control = await M('Account').findOne({ code: side.control }).select('_id').lean();
-  const q = {};
-  if (search) {
-    const rx = new RegExp(String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    q.$or = [{ name: rx }, { code: rx }];
+export async function partyBalances({partyType,search,limit=50,page=1}={}){
+ const side=sideOf(partyType),scope=await allowedPlantIds();
+ const per=Math.max(1,Math.min(100,Math.floor(Number(limit)||50))),idx=Math.max(1,Math.min(100000,Math.floor(Number(page)||1)));
+ const q={};if(search){const safe=String(search).slice(0,100).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');const rx=new RegExp(safe,'i');q.$or=[{name:rx},{code:rx},{gstin:rx}];}
+ return snapshot(async session=>{
+  const ac=await accounts(side,session);
+  const total=await M(side.master).countDocuments(q).session(session);
+  const parties=await M(side.master).find(q).select('code name outstanding creditHold').sort({name:1,_id:1}).skip((idx-1)*per).limit(per).session(session).lean();
+  const byParty=new Map();
+  if(parties.length){const ids=parties.map(p=>p._id),accountIds=ac.map(a=>a._id),matches=new Set(accountIds.map(S)),visible=new Set(ids.map(S));
+    const cursor=M('JournalEntry').find({status:'POSTED',lines:{$elemMatch:{account:{$in:accountIds},party:{$in:ids}}}}).select('lines').session(session).lean().cursor();
+    for await(const je of cursor)for(const l of je.lines||[]){const k=S(l.party);if(!visible.has(k)||!matches.has(S(l.account))||(l.partyType&&l.partyType!==partyType))continue;byParty.set(k,add(byParty.get(k)||0,side.sign*add(paise(l.debit??0),-paise(l.credit??0))));}
   }
-  const parties = await M(side.master).find(q).select('code name outstanding creditHold').sort({ name: 1 }).limit(Math.min(Number(limit) || 200, 500)).lean();
-
-  /* One pass over the posted journals: the ledger balance of every party at once. */
-  const byParty = new Map();
-  if (control) {
-    const entries = await M('JournalEntry').find({ status: 'POSTED', 'lines.account': control._id }).select('lines').lean();
-    for (const je of entries) {
-      for (const l of je.lines || []) {
-        if (S(l.account) !== S(control._id) || !l.party) continue;
-        const k = S(l.party);
-        byParty.set(k, r2((byParty.get(k) || 0) + side.sign * (Number(l.debit || 0) - Number(l.credit || 0))));
-      }
-    }
-  }
-  const rows = parties.map((p) => ({
-    _id: p._id, code: p.code, name: p.name, creditHold: Boolean(p.creditHold),
-    ledger: r2(byParty.get(S(p._id)) || 0),
-    master: r2(p.outstanding),
-    difference: r2((byParty.get(S(p._id)) || 0) - Number(p.outstanding || 0)),
-  })).filter((r) => Math.abs(r.ledger) > 0.005 || Math.abs(r.master) > 0.005);
-  return {
-    rows,
-    totals: {
-      ledger: r2(rows.reduce((t, r) => t + r.ledger, 0)),
-      master: r2(rows.reduce((t, r) => t + r.master, 0)),
-    },
-  };
+  const rows=parties.map(p=>{const ledger=(byParty.get(S(p._id))||0)/100,master=scope===null?money(p.outstanding):null;return {_id:p._id,code:p.code,name:p.name,creditHold:Boolean(p.creditHold),ledger,master,difference:master===null?null:add(paise(ledger),-paise(master))/100};});
+  return {rows,total,page:idx,limit:per,totals:{ledger:rows.reduce((n,r)=>add(n,paise(r.ledger)),0)/100},scope:{restricted:scope!==null}};
+ });
 }
-
-export default { partyLedger, partyBalances };
+export default {partyLedger,partyBalances};
