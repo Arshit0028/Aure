@@ -1,3 +1,4 @@
+import { singleFlight } from './performancePolicy.js';
 import mongoose from 'mongoose';
 import { recordAudit } from './audit.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
@@ -447,10 +448,11 @@ export async function orderAutomationView(soId, { now = new Date() } = {}) {
   };
 }
 
+// Only the scheduled scan is coalesced; explicit manual reminders remain unchanged.
 let timer = null;
 export function startOrderAutomationTimer({ everyMs = (Number(process.env.ORDER_REMINDER_EVERY_MIN) || 15) * 60_000 } = {}) {
   if (timer || String(process.env.ORDER_REMINDERS || '').toLowerCase() === 'off') return timer;
-  const tick = () => sendOrderReminders().catch((err) => console.error('[order reminders]', err.message));
+  const tick = singleFlight(() => sendOrderReminders(), err => console.error('[order reminders]', err.message));
   timer = setInterval(tick, everyMs);
   if (timer.unref) timer.unref();
   setTimeout(tick, 90_000).unref?.();

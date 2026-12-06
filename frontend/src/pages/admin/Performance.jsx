@@ -16,6 +16,9 @@ import "../../styles/performance.css";
 const SORTS = [
   ["total", "Most time in total"],
   ["avg", "Slowest on average"],
+  ["p95", "Slowest p95 (estimated)"],
+  ["totalQueries", "Most database commands in total"],
+  ["totalKb", "Largest total response volume"],
   ["count", "Most called"],
   ["queries", "Most database queries"],
   ["kb", "Largest answers"],
@@ -27,7 +30,7 @@ export default function Performance() {
   const { can } = useAuth();
   const toast = useToast();
   const [sort, setSort] = useState("total");
-  const { data, loading, reload } = useResource("/admin/performance", { sort, limit: 40 });
+  const { data, loading, error, refreshing, reload } = useResource("/admin/performance", { sort, limit: 40 });
 
   const reset = async () => {
     if (!window.confirm("Start the figures again from now? Nothing else changes.")) return;
@@ -45,12 +48,13 @@ export default function Performance() {
         subtitle="Where this server's time goes: the costliest routes, the last slow requests, the cache and the process."
         actions={
           <div className="pf-actions">
-            <button className="btn" onClick={reload}><Gauge size={14} /> Refresh</button>
+            <button className="btn" disabled={loading || refreshing} onClick={reload}><Gauge size={14} /> {refreshing ? "Refreshing…" : "Refresh"}</button>
             {can("admin.update") && <button className="btn btn--ghost" onClick={reset}><RotateCcw size={14} /> Reset figures</button>}
           </div>
         }
       />
 
+      {error && <p role="alert" className="pf-muted">Performance figures could not be refreshed. Retry before comparing results.</p>}
       {loading && !data ? <Skeleton height={220} /> : !data ? null : (
         <>
           <div className="pf-kpis">
@@ -83,7 +87,7 @@ export default function Performance() {
               <div className="pf-scroll">
                 <table className="pf-table">
                   <thead>
-                    <tr><th>Route</th><th className="r">Calls</th><th className="r">Avg ms</th><th className="r">Max ms</th><th className="r">Queries</th><th className="r">DB ms</th><th className="r">CPU ms</th><th className="r">KB</th><th className="r">Slow</th><th className="r">Errors</th></tr>
+                    <tr><th>Route</th><th className="r">Calls</th><th className="r">Avg ms</th><th className="r">p95 ≤ ms</th><th className="r">Max ms</th><th className="r">Queries/call</th><th className="r">Total queries</th><th className="r">DB ms</th><th className="r">CPU ms</th><th className="r">KB/call</th><th className="r">Total KB</th><th className="r">Slow</th><th className="r">Errors</th></tr>
                   </thead>
                   <tbody>
                     {data.routes.map((r) => (
@@ -91,11 +95,14 @@ export default function Performance() {
                         <td className="mono pf-route">{r.route}</td>
                         <td className="r">{num(r.count)}</td>
                         <td className={`r${r.avgMs > data.slowMs ? " pf-bad" : r.avgMs > data.slowMs / 2 ? " pf-warn" : ""}`}>{num(r.avgMs)}</td>
+                        <td className="r">{r.p95Ms == null ? "—" : num(r.p95Ms)}</td>
                         <td className="r">{num(r.maxMs)}</td>
                         <td className={`r${r.avgQueries > 50 ? " pf-warn" : ""}`}>{r.avgQueries}</td>
+                        <td className="r">{r.totalQueries == null ? "—" : num(r.totalQueries)}</td>
                         <td className="r">{num(r.avgDbMs)}</td>
                         <td className="r">{num(r.avgCpuMs)}</td>
                         <td className={`r${r.avgKb > 500 ? " pf-warn" : ""}`}>{num(r.avgKb)}</td>
+                        <td className="r">{r.totalKb == null ? "—" : num(r.totalKb)}</td>
                         <td className="r">{r.slow || ""}</td>
                         <td className={`r${r.errors ? " pf-bad" : ""}`}>{r.errors || ""}</td>
                       </tr>
@@ -104,7 +111,7 @@ export default function Performance() {
                 </table>
               </div>
             )}
-            <p className="pf-muted">Average per call. Queries and DB ms are MongoDB commands sent while answering; CPU is the server's while the request was open (other requests at the same moment share it).</p>
+            <p className="pf-muted">p95 is a bucketed upper-bound estimate, not an exact percentile. Response KB is application-observed volume, not hosting invoice bandwidth. Average per call. Queries and DB ms are MongoDB commands sent while answering; CPU is the server's while the request was open (other requests at the same moment share it).</p>
           </Panel>
 
           <Panel title={`Slow requests (over ${num(data.slowMs)} ms)`}>
