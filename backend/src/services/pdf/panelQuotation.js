@@ -1,4 +1,5 @@
 import { drawWatermark, watermarkLogo } from './letterhead.js';
+import {brandAsset,isNemr} from './officialBrand.js';
 import { PALETTE, kit } from './nemrQuotation.js';
 import { computeSheet, normalizeSheet } from '../costSheet/engine.js';
 
@@ -21,7 +22,7 @@ import { computeSheet, normalizeSheet } from '../costSheet/engine.js';
  * the pages chosen in the download dialog.
  */
 
-const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase } = kit;
+const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase, sectionStart } = kit;
 const BAND = '#EAF1F8';
 const RULE = '#C9D3E0';
 const qtyText = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 });
@@ -71,6 +72,7 @@ function gridTable(doc, startY, cols, { headRow, rows, size = 8 }) {
   };
   drawRow(headRow);
   for (const r of rows) drawRow(r);
+  doc.y=y;
   return y;
 }
 
@@ -148,19 +150,20 @@ function cover(doc, v, enclosures) {
     y += 24;
     enclosures.forEach((t, i) => {
       doc.font(F.T).fontSize(8.8).fillColor(PALETTE.ink).text(`${i + 1}.  ${t}`, M + 8, y, { width: W - 2 * M - 16 });
-      y = doc.y + 4;
+      y=doc.y+4;
     });
   }
+  doc.y=y;
 }
 
 /* -------------------------------------------------------------------------- *
  * Offer summary — the commercial offer, terms and account details
  * -------------------------------------------------------------------------- */
 
-function summary(doc, v, { withTerms }) {
-  doc.addPage();
-  const W = doc.page.width;
-  let y = pageTitle(doc, 'Offer summary', { eyebrow: 'Commercial offer', size: 20 });
+function summary(doc,v,{withTerms}){
+  const startY=sectionStart(doc,150);
+  const W=doc.page.width;
+  let y=pageTitle(doc,'Offer summary',{eyebrow:'Commercial offer',size:15,startY});
   const cols = [
     { label: 'S.No', w: 34, align: 'center' },
     { label: 'Description', w: null },
@@ -268,10 +271,10 @@ export function bomSections(panel) {
   return out.map((s, i) => ({ ...s, letter: LETTERS[i] || String(i + 1) }));
 }
 
-function bom(doc, v, p) {
-  doc.addPage();
-  const W = doc.page.width;
-  let y = pageTitle(doc, p.title || 'Panel', { eyebrow: `Bill of material${p.lineNo ? ` · Item ${p.lineNo} of the offer` : ''}`, size: 19 });
+function bom(doc,v,p){
+  const startY=sectionStart(doc,150);
+  const W=doc.page.width;
+  let y=pageTitle(doc,p.title||'Panel',{eyebrow:`Bill of material${p.lineNo?` · Item ${p.lineNo} of the offer`:''}`,size:15,startY});
   if (has(p.feederDescription) || has(p.feederRating)) {
     const rows = [['Feeder description', p.feederDescription], ['Feeder rating', p.feederRating]].filter(([, x]) => has(x));
     for (const [k, val] of rows) {
@@ -299,7 +302,7 @@ function bom(doc, v, p) {
     doc.font(F.T).fontSize(9).fillColor(PALETTE.muted).text('This panel’s cost sheet has no counted lines yet.', M, y);
     return;
   }
-  gridTable(doc, y, cols, { headRow: { cells: cols.map((c) => c.label) }, rows, size: 8 });
+  doc.y=gridTable(doc,y,cols,{headRow:{cells:cols.map(c=>c.label)},rows,size:8});
 }
 
 /* -------------------------------------------------------------------------- *
@@ -308,9 +311,9 @@ function bom(doc, v, p) {
 
 function technical(doc, v) {
   if (!v.technical.length) return;
-  doc.addPage();
-  const W = doc.page.width;
-  let y = pageTitle(doc, 'Technical specifications', { size: 19 });
+  const startY=sectionStart(doc,110);
+  const W=doc.page.width;
+  let y=pageTitle(doc,'Technical specifications',{size:15,startY});
   for (const b of v.technical) {
     if (b.title) { if (y + 40 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; } y = sectionHeading(doc, b.title, y); }
     if (has(b.text)) {
@@ -358,7 +361,7 @@ export async function renderPanelQuotation(view, { insertPages = 0, include = nu
     info: { Title: `Quotation ${view.number}`, Author: view.company.name, Subject: `Quotation for ${view.customer.name || ''}`, Creator: 'Aure ERP' },
   });
   registerFonts(doc);
-  const markLogo = await watermarkLogo(view.logo);
+  const markLogo=(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
   doc.on('pageAdded', () => { drawWatermark(doc, markLogo); header(doc, view); });
 
   const withTerms = wants('terms');
