@@ -378,7 +378,7 @@ export function drawNarrative(doc, lh, block, y, { onNewPage } = {}) {
   return y + 6;
 }
 
-export function drawTerms(doc,lh,terms,y,{onNewPage,values,compactPurchase=false,reserveAfter=0}={}){
+export function drawTerms(doc,lh,terms,y,{onNewPage,values,compactPurchase=false,reserveAfter=0,freshPageTop=180}={}){
   if (!terms?.clauses?.length) return y;
   /* {{plant.gstin}}, {{bank.ifsc}} … filled from THIS document's plant, so a
      shared template never prints another plant's GSTIN or bank account. */
@@ -399,7 +399,6 @@ export function drawTerms(doc,lh,terms,y,{onNewPage,values,compactPurchase=false
     doc.save().moveTo(x,y).lineTo(x+w,y).lineWidth(.5).strokeColor(PALETTE.line).stroke().restore();y+=compactPurchase?3:5;
   };
   ensure(compactPurchase?26:36);heading();
-  const firstClauseY=y;
   terms.clauses.forEach((c,i)=>{
     const label=compactPurchase?String(c.heading||'').trim().replace(/:+\s*$/,''):c.heading;
     const text=`${label?`${label}: `:''}${c.text}`;
@@ -409,7 +408,7 @@ export function drawTerms(doc,lh,terms,y,{onNewPage,values,compactPurchase=false
     const last=i===terms.clauses.length-1;
     // Keep the last clause beside the approval block, not on an otherwise empty sheet.
     const tail=compactPurchase&&last?reserveAfter+4:0;
-    const roomOnFresh=bottomLimit(doc)-Math.max(firstClauseY,doc.page.margins.top+150);
+    const roomOnFresh=bottomLimit(doc)-freshPageTop-30;
     if(y+h+gap>bottomLimit(doc)||(tail&&h+gap+tail<=roomOnFresh&&y+h+gap+tail>bottomLimit(doc))){doc.addPage();y=onNewPage?onNewPage():doc.page.margins.top;heading(true);}
     doc.font(FONT.BOLD).fontSize(8).fillColor(PALETTE.navy).text(String(i+1)+'.',x,y,{width:20});
     doc.font(FONT.REG).fontSize(8).fillColor(PALETTE.text).text(text,x+23,y,options);
