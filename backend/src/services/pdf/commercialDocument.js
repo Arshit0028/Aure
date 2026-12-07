@@ -101,7 +101,8 @@ export async function renderCommercialDocument(lh, spec) {
   const money = (n) => (spec.currency && spec.currency !== 'INR'
     ? `${spec.currency} ${fmtMoney(n, { symbol: false })}`
     : fmtMoney(n));
-  const header=()=>drawHeader(doc,lh,{title:spec.title,subtitle:compactPurchase&&doc.bufferedPageRange().count===1&&spec.meta?.some(([k,v])=>k==='PO no.'&&v===spec.number)?undefined:spec.number,copyLabel:spec.copyLabel,compactPurchase});
+  let firstHeaderEnd;
+  const header=()=>{const end=drawHeader(doc,lh,{title:spec.title,subtitle:compactPurchase&&doc.bufferedPageRange().count===1&&spec.meta?.some(([k,v])=>k==='PO no.'&&v===spec.number)?undefined:spec.number,copyLabel:spec.copyLabel,compactPurchase});firstHeaderEnd??=end;return end;};
 
   let y = header();
 
@@ -208,7 +209,7 @@ export async function renderCommercialDocument(lh, spec) {
   const bandH=compactPurchase&&!b?Math.max(62,Math.ceil(12+signHeadH+(imageAllowed?27:12)+signNameH+signDesignationH+4),Math.ceil(ackH+38)):compactPurchase?94:80;
   const reserveAfter=compactPurchase&&!spec.narrative?.about&&!spec.narrative?.closing?bandH+4:0;
   /* Terms */
-  y=drawTerms(doc,lh,spec.terms,y,{onNewPage:header,values:placeholderValues(lh,{number:spec.number,date:spec.date,validUntil:spec.validUntil}),compactPurchase,reserveAfter});
+  y=drawTerms(doc,lh,spec.terms,y,{onNewPage:header,values:placeholderValues(lh,{number:spec.number,date:spec.date,validUntil:spec.validUntil}),compactPurchase,reserveAfter,freshPageTop:firstHeaderEnd+32});
 
   /* About the company, then the closing, just above the signature. */
   y = drawNarrative(doc, lh, spec.narrative?.about, y, { onNewPage: header });
