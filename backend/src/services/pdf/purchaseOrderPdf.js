@@ -4,6 +4,7 @@ import { snapshot as termsSnapshot } from '../termsLibrary.js';
 import { renderCommercialDocument } from './commercialDocument.js';
 import { narrativeFor } from './quotationContent.js';
 import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
+import {unitCode,recordedTaxRows} from '../purchaseUnitPolicy.js';
 
 /**
  * Purchase order PDF.
@@ -40,7 +41,7 @@ function supplierParty(s) {
       [addr?.city || s.city, addr?.state || s.state, addr?.pincode || s.pincode].filter(Boolean).join(', '),
     ];
   return {
-    heading: 'Supplier',
+    heading: 'To / Supplier',
     name: [s.name, s.code && `(${s.code})`].filter(Boolean).join(' ') || '—',
     lines: lines.filter(Boolean),
     gstin: s.gstin,
@@ -52,7 +53,7 @@ function supplierParty(s) {
 function deliverTo(lh) {
   const a = lh.company.address || {};
   return {
-    heading: 'Deliver to',
+    heading: 'Bill to / Deliver to',
     name: lh.company.legalName,
     lines: [
       /* Which of the plant's stores the goods land in is the plant's own business: the supplier
@@ -122,10 +123,10 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
       detail: null,
       hsn: l.hsnSac || l.hsnCode || item.hsnSac || item.hsnCode,
       qty,
-      uom: obj(l.uom).code || (typeof l.uom === 'string' ? l.uom : '') || item.uom || '',
+      uom:unitCode(l.uom)||(l.uomDisplay?.code?(l.uomDisplay.code+(l.uomDisplay.source==='MASTER_FALLBACK'?'*':'')):'Not set'),
       rate,
       discountPct,
-      taxRate: Number(l.taxRate) || 0,
+      taxRate:l.taxRate==null?null:Number(l.taxRate),taxAmount:l.taxAmount==null?null:Number(l.taxAmount),
       amount: Number(l.lineTotal ?? l.amount ?? qty * rate * (1 - discountPct / 100)) || 0,
     };
   });
@@ -145,14 +146,15 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
 
   return renderCommercialDocument(lh, {
     title: po.poType === 'SERVICE' ? (lh.settings.titles?.SERVICE_PURCHASE_ORDER || 'SERVICE ORDER') : (lh.settings.titles?.PURCHASE_ORDER || 'PURCHASE ORDER'),
-    number: po.number,
+    number:po.number,purchaseLayout:true,
+    unitNote:po.lines?.some(l=>l.uomDisplay?.source==='MASTER_FALLBACK')?'* Unit from current Item Master; original order did not record a unit. Verify before external issue.':po.lines?.some(l=>!unitCode(l.uom))?'One or more order units are missing or unresolved. Verify before external issue.':null,
     meta,
-    parties: [supplierParty(supplier), deliverTo(lh)],
+    parties:[supplierParty(supplier),{...deliverTo(lh),lines:[...deliverTo(lh).lines,...(hasText(po.deliveryAddress)?['Delivery address: '+po.deliveryAddress]:[])]}],
     lines,
     totals: [
       ['Sub-total', po.subTotal],
       ['Discount', po.discountTotal ? -Math.abs(po.discountTotal) : 0],
-      ['Tax', po.taxTotal],
+      ...recordedTaxRows(po),
       ['Freight', po.freight],
       ['Other charges', po.otherCharges],
       ['Round off', po.roundOff],

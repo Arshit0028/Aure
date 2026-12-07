@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import {choosePurchaseUnit} from './purchaseUnitPolicy.js';
 import { withTransaction } from '../config/db.js';
 import { recordAudit } from './audit.js';
 import { nextNumber } from './numberSeries.js';
@@ -140,8 +141,8 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
   const freightAmt = Number(freight || 0);
   if (!Number.isFinite(freightAmt) || freightAmt < 0) throw badRequest('Freight must be zero or more.');
   /* A manual line is in the item's own unit (round 111): it used to carry none at all. */
-  const manualItems = lines.filter((l) => !(l.allocations || []).length).map((l) => oid(l.item));
-  const unitOf = new Map(manualItems.length ? (await M('Item').find({ _id: { $in: manualItems } }).select('uom').lean()).map((i) => [S(i._id), i.uom || null]) : []);
+  const itemIds=lines.map(l=>oid(l.item));
+  const unitOf=new Map((await M('Item').find({_id:{$in:itemIds}}).select('uom').lean()).map(i=>[S(i._id),i.uom||null]));
 
   const run = async (session) => {
     const mrIds = [...new Set(lines.flatMap((l) => (l.allocations || []).map((a) => S(a.materialRequest))))];
@@ -166,14 +167,13 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       const rate = Number(l.rate);
       if (!(rate > 0) && !dryRun) throw badRequest('Every line needs a rate above zero.');
       /* One PO line, one unit: requisition lines of the same item in different units are not added up. */
-      const units = [...new Set(allocations.map((a) => S(a._ml.uom)).filter(Boolean))];
-      if (units.length > 1) {
-        throw badRequest(`${l.description || allocations[0]?._ml?.description || 'An item'}: the requisition lines are in different units — order them on separate purchase orders, or have the store raise them in one unit.`, { code: 'UOM_MISMATCH' });
-      }
+      const selectedUnit=choosePurchaseUnit(unitOf.get(S(l.item)),allocations.map(a=>a._ml.uom));
+      if(!selectedUnit.ok)throw badRequest((l.description||allocations[0]?._ml?.description||'Material')+': '+selectedUnit.reason,{code:'UOM_MISMATCH'});
+      if(!mongoose.isValidObjectId(selectedUnit.unit))throw badRequest('A valid unit is required for each PO line.',{code:'UOM_REQUIRED'});
       return {
         item: l.item, description: l.description || allocations[0]?._ml?.description, quantity, rate: rate > 0 ? rate : 0,
         discountPct: Math.min(100, Math.max(0, Number(l.discountPct || 0))), taxOverride: l.taxOverride,
-        uom: allocations.length ? allocations[0]?._ml?.uom : (unitOf.get(S(l.item)) || undefined), requiredBy: allocations[0]?._ml?.requiredBy || allocations[0]?._mr?.requiredBy,
+        uom:selectedUnit.unit, requiredBy: allocations[0]?._ml?.requiredBy || allocations[0]?._mr?.requiredBy,
         warehouse: warehouse || allocations[0]?._mr?.warehouse,
         materialRequestLine: allocations.length === 1 ? allocations[0].materialRequestLine : undefined,
         allocations,

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveFonts, drawWatermark, watermarkLogo } from './letterhead.js';
+import { resolveFonts, drawWatermark, watermarkLogo, triRule } from './letterhead.js';
 
 /**
  * The NEMR quotation, as the sales team sends it.
@@ -83,17 +83,18 @@ function label(doc, t, x, y, opts = {}) {
 
 function header(doc, v) {
   const W = doc.page.width;
-  const top = 28;
-  let tx = M;
+  const top=24;
+  let tx=M;
   if (v.logo) {
-    try { doc.image(v.logo, M, top - 2, { fit: [34, 34] }); tx = M + 44; } catch { /* a bad logo never costs the page */ }
+    try { doc.image(v.logo, M, top - 2, { fit:[40,40]});tx=M+48; } catch { /* a bad logo never costs the page */ }
   }
-  doc.font(F.H).fontSize(11.5).fillColor(PALETTE.navy).text(v.company.name, tx, top + 2, { width: 300, lineBreak: false });
-  if (v.company.tagline) label(doc, v.company.tagline, tx, top + 20, { size: 6, width: 300 });
-  label(doc, v.refLabel, W - M - 200, top + 1, { width: 200, align: 'right' });
-  doc.font(F.H).fontSize(11).fillColor(PALETTE.orange).text(v.number, W - M - 200, top + 10, { width: 200, align: 'right', lineBreak: false });
-  if (v.company.gstin) doc.font(F.T).fontSize(6.4).fillColor(PALETTE.muted).text(`GSTIN ${v.company.gstin}`, W - M - 200, top + 27, { width: 200, align: 'right', lineBreak: false });
-  hairline(doc, M, HEADER_H - 4, W - M);
+  const companyW=W-M-174-tx-10;
+  doc.font(F.H).fontSize(11.2).fillColor(PALETTE.navy).text(v.company.name,tx,top+1,{width:companyW,height:30,ellipsis:true});
+  if(v.company.tagline)doc.font(F.T).fontSize(6.5).fillColor(PALETTE.muted).text(v.company.tagline,tx,top+30,{width:companyW,height:12,ellipsis:true});
+  label(doc, v.refLabel, W-M-174,top+1,{width:174,align:'right'});
+  doc.font(F.H).fontSize(11).fillColor(PALETTE.orange).text(v.number, W-M-174,top+10,{width:174,align:'right',height:25,ellipsis:true});
+  if (v.company.gstin) doc.font(F.T).fontSize(6.4).fillColor(PALETTE.muted).text(`GSTIN ${v.company.gstin}`, W-M-174,top+32,{width:174,align:'right',lineBreak:false});
+  triRule(doc,M,HEADER_H-4,W-2*M,2);
 }
 
 function footer(doc, v, pageNo, total) {
@@ -101,9 +102,10 @@ function footer(doc, v, pageNo, total) {
   const y = doc.page.height - FOOTER_H;
   const saved = doc.page.margins.bottom;
   doc.page.margins.bottom = 0;
-  hairline(doc, M, y, W - M);
+  triRule(doc,M,y,W-2*M,1.5);
   doc.font(F.TB).fontSize(6.6).fillColor(PALETTE.muted).text(v.company.name, M, y + 10, { width: W - 2 * M - 130, lineBreak: false });
-  if (v.company.address) doc.font(F.T).fontSize(6.2).fillColor(PALETTE.faint).text(v.company.address, M, y + 20, { width: W - 2 * M - 130 });
+  const details=[v.company.address,v.company.contact].filter(Boolean).join(' | ');
+  if(details)doc.font(F.T).fontSize(6.2).fillColor(PALETTE.muted).text(details,M,y+20,{width:W-2*M-130,height:18,ellipsis:true});
   doc.font(F.HM).fontSize(7.4).fillColor(PALETTE.navy).text(`${pageNo} / ${total}`, W - M - 120, y + 9, { width: 120, align: 'right', lineBreak: false });
   doc.font(F.T).fontSize(6).fillColor(PALETTE.faint).text(`${v.refLabel} ${v.number}`, W - M - 160, y + 21, { width: 160, align: 'right', characterSpacing: 0.8, lineBreak: false });
   doc.page.margins.bottom = saved;
