@@ -201,12 +201,12 @@ export async function watermarkLogo(plantLogo) {
  * The logo watermark: centred, faint, behind whatever the page draws next. PDF_WATERMARK sets the
  * strength (opacity 0–0.3, default 0.07) or "off". The cursor is put back, so the layout never moves.
  */
-export function drawWatermark(doc, logo) {
+export function drawWatermark(doc,logo,{defaultOpacity=.035,scale=.45}={}) {
   if (!logo || String(process.env.PDF_WATERMARK || '').toLowerCase() === 'off') return;
   const raw = Number(process.env.PDF_WATERMARK);
-  const opacity = Number.isFinite(raw) && raw > 0 && raw <= 0.3 ? raw : 0.035;
+  const opacity = Number.isFinite(raw) && raw > 0 && raw <= 0.3 ? raw : defaultOpacity;
   const { x, y } = doc;
-  const side = Math.min(doc.page.width, doc.page.height) * 0.45;
+  const side = Math.min(doc.page.width,doc.page.height)*scale;
   doc.save();
   try {
     doc.opacity(opacity).image(logo, (doc.page.width - side) / 2, (doc.page.height - side) / 2, { fit: [side, side], align: 'center', valign: 'center' });

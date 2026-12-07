@@ -539,7 +539,7 @@ router.get(
       {kind:"QUOTATION",number:req.doc.number,plant:req.doc.plant,actor:req.user,reformatted:copy});
     res.setHeader("Cache-Control","private, no-store");
     res.setHeader("X-Quotation-PDF-Source",currentLayout?"current-renderer":result.regenerated?"generated":"archive");
-    res.setHeader("X-PDF-Layout-Revision","nemr-letterhead-16-hotfix-1");
+    res.setHeader("X-PDF-Layout-Revision",currentLayout||result.regenerated?"nemr-classic-20":"archived");
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(

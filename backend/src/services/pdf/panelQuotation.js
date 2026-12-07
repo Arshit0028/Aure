@@ -22,7 +22,7 @@ import { computeSheet, normalizeSheet } from '../costSheet/engine.js';
  * the pages chosen in the download dialog.
  */
 
-const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase, sectionStart, quotationFooterHeight } = kit;
+const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase, quotationFooterHeight } = kit;
 const BAND = '#EAF1F8';
 const RULE = '#C9D3E0';
 const qtyText = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 });
@@ -32,7 +32,7 @@ const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
  * A bordered table that breaks across pages and repeats its header
  * -------------------------------------------------------------------------- */
 
-function gridTable(doc,startY,cols,{headRow,rows,size=8,tailHeight=0}) {
+function gridTable(doc, startY, cols, { headRow, rows, size = 8 }) {
   const W = doc.page.width;
   let cx = M;
   const fixed = cols.reduce((t, c) => t + (c.w || 0), 0);
@@ -43,7 +43,7 @@ function gridTable(doc,startY,cols,{headRow,rows,size=8,tailHeight=0}) {
     if (t == null || t === '') return 0;
     return doc.font(font).fontSize(fs).heightOfString(String(t), { width: c.w - 8, lineGap: 1 }) + 7;
   }));
-  const drawRow=(row,last=false)=>{
+  const drawRow = (row) => {
     const isHead = row === headRow;
     const font = isHead || row.band ? F.TB : F.T;
     const fs = isHead ? size - 0.4 : size;
@@ -59,8 +59,7 @@ function gridTable(doc,startY,cols,{headRow,rows,size=8,tailHeight=0}) {
       return;
     }
     const h = cellH(row, font, fs);
-    const fresh=limit(doc)-HEADER_H-24-cellH(headRow,F.TB,size-.4);
-    if(y+h>limit(doc)||(last&&h+tailHeight<=fresh&&y+h+tailHeight>limit(doc))){doc.addPage();y=HEADER_H+24;if(!isHead)drawRow(headRow);}
+    if (y + h > limit(doc)) { doc.addPage(); y = HEADER_H + 24; if (!isHead) drawRow(headRow); }
     if (isHead) doc.save().rect(M, y, W - 2 * M, h).fill(PALETTE.navy).restore();
     cols.forEach((c, i) => {
       doc.save().rect(c.x, y, c.w, h).lineWidth(0.5).strokeColor(RULE).stroke().restore();
@@ -72,8 +71,7 @@ function gridTable(doc,startY,cols,{headRow,rows,size=8,tailHeight=0}) {
     y += h;
   };
   drawRow(headRow);
-  rows.forEach((r,i)=>drawRow(r,i===rows.length-1));
-  doc.y=y;
+  for (const r of rows) drawRow(r);
   return y;
 }
 
@@ -145,28 +143,25 @@ function cover(doc, v, enclosures) {
     y = para(doc, p, y, { size: 8.8 });
   }
   if (enclosures.length) {
-    if(y+45>limit(doc)){doc.addPage();y=HEADER_H+10;}
+    if (y + 20 + enclosures.length * 14 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
     doc.save().rect(M, y, W - 2 * M, 18).fill(BAND).restore();
     doc.font(F.H).fontSize(8.6).fillColor(PALETTE.navy).text('ENCLOSURES', M + 8, y + 5, { lineBreak: false });
     y += 24;
-    enclosures.forEach((t,i)=>{
-      const h=doc.font(F.T).fontSize(8.8).heightOfString(`${i+1}.  ${t}`,{width:W-2*M-16})+4;
-      if(y+h>limit(doc)){doc.addPage();y=HEADER_H+10;}
+    enclosures.forEach((t, i) => {
       doc.font(F.T).fontSize(8.8).fillColor(PALETTE.ink).text(`${i + 1}.  ${t}`, M + 8, y, { width: W - 2 * M - 16 });
-      y=doc.y+4;
+      y = doc.y + 4;
     });
   }
-  doc.y=y;
 }
 
 /* -------------------------------------------------------------------------- *
  * Offer summary — the commercial offer, terms and account details
  * -------------------------------------------------------------------------- */
 
-function summary(doc,v,{withTerms}){
-  const startY=sectionStart(doc,150);
-  const W=doc.page.width;
-  let y=pageTitle(doc,'Offer summary',{eyebrow:'Commercial offer',size:15,startY});
+function summary(doc, v, { withTerms }) {
+  doc.addPage();
+  const W = doc.page.width;
+  let y = pageTitle(doc, 'Offer summary', { eyebrow: 'Commercial offer', size: 20 });
   const cols = [
     { label: 'S.No', w: 34, align: 'center' },
     { label: 'Description', w: null },
@@ -179,6 +174,8 @@ function summary(doc,v,{withTerms}){
   const rows = v.lines.map((l, i) => ({
     cells: [String(i + 1), [l.summaryText, l.detail].filter(has).join('\n'), qtyText(l.qty), l.uom || 'Nos', cur(v, l.rate), cur(v, l.amount)],
   }));
+  y = gridTable(doc, y, cols, { headRow, rows, size: 8.2 });
+
   /* Totals beneath the Gross column. */
   const t = v.totals;
   const tot = [['Taxable value', cur(v, t.taxable)]];
@@ -187,11 +184,9 @@ function summary(doc,v,{withTerms}){
   else tot.push(['GST', 'Extra as applicable']);
   if (t.freight) tot.push(['Freight', cur(v, t.freight)]);
   if (t.roundOff) tot.push(['Round off', cur(v, t.roundOff)]);
-  const tw=214;
-  const tx=W-M-tw;
-  const wordsH=t.amountInWords?doc.font(F.TB).fontSize(8.4).heightOfString('In words: '+t.amountInWords,{width:W-2*M-16})+24:0;
-  y=gridTable(doc,y,cols,{headRow,rows,size:8.2,tailHeight:tot.length*16+30+wordsH});
-  if(y+tot.length*16+60>limit(doc)){doc.addPage();y=pageTitle(doc,'Offer summary (continued)',{size:13,startY:HEADER_H+10});}
+  const tw = 214;
+  const tx = W - M - tw;
+  if (y + tot.length * 16 + 60 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
   for (const [k, val] of tot) {
     doc.save().rect(tx, y, tw, 16).lineWidth(0.5).strokeColor(RULE).stroke().restore();
     doc.font(F.T).fontSize(8.2).fillColor(PALETTE.muted).text(k, tx + 6, y + 4, { width: tw - 110, lineBreak: false });
@@ -244,7 +239,6 @@ function summary(doc,v,{withTerms}){
   hairline(doc, M, y, M + 180);
   doc.font(F.H).fontSize(10).fillColor(PALETTE.ink).text(v.rep.name || v.company.signatory || '', M, y + 8);
   if (v.rep.email || v.rep.phone) doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text([v.rep.email, v.rep.phone].filter(Boolean).join('  ·  '), M, doc.y + 1);
-  doc.y+=5;
 }
 
 /* -------------------------------------------------------------------------- *
@@ -275,10 +269,10 @@ export function bomSections(panel) {
   return out.map((s, i) => ({ ...s, letter: LETTERS[i] || String(i + 1) }));
 }
 
-function bom(doc,v,p){
-  const startY=sectionStart(doc,150);
-  const W=doc.page.width;
-  let y=pageTitle(doc,p.title||'Panel',{eyebrow:`Bill of material${p.lineNo?` · Item ${p.lineNo} of the offer`:''}`,size:15,startY});
+function bom(doc, v, p) {
+  doc.addPage();
+  const W = doc.page.width;
+  let y = pageTitle(doc, p.title || 'Panel', { eyebrow: `Bill of material${p.lineNo ? ` · Item ${p.lineNo} of the offer` : ''}`, size: 19 });
   if (has(p.feederDescription) || has(p.feederRating)) {
     const rows = [['Feeder description', p.feederDescription], ['Feeder rating', p.feederRating]].filter(([, x]) => has(x));
     for (const [k, val] of rows) {
@@ -306,7 +300,7 @@ function bom(doc,v,p){
     doc.font(F.T).fontSize(9).fillColor(PALETTE.muted).text('This panel’s cost sheet has no counted lines yet.', M, y);
     return;
   }
-  doc.y=gridTable(doc,y,cols,{headRow:{cells:cols.map(c=>c.label)},rows,size:8});
+  gridTable(doc, y, cols, { headRow: { cells: cols.map((c) => c.label) }, rows, size: 8 });
 }
 
 /* -------------------------------------------------------------------------- *
@@ -315,9 +309,9 @@ function bom(doc,v,p){
 
 function technical(doc, v) {
   if (!v.technical.length) return;
-  const startY=sectionStart(doc,110);
-  const W=doc.page.width;
-  let y=pageTitle(doc,'Technical specifications',{size:15,startY});
+  doc.addPage();
+  const W = doc.page.width;
+  let y = pageTitle(doc, 'Technical specifications', { size: 19 });
   for (const b of v.technical) {
     if (b.title) { if (y + 40 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; } y = sectionHeading(doc, b.title, y); }
     if (has(b.text)) {
@@ -331,14 +325,13 @@ function technical(doc, v) {
       y = gridTable(doc, y, cols, { headRow: { cells: ['Parameter', 'Value'] }, rows: b.rows.map(([k, val]) => ({ cells: [k, String(val)] })), size: 8.2 }) + 14;
     }
   }
-  doc.y=y;
 }
 
 function sheetAnnexure(doc, v, a) {
   for (const sheet of a.sheets) {
-    const startY=sectionStart(doc,120);
-    const W=doc.page.width;
-    const y=pageTitle(doc,a.title,{eyebrow:`Annexure${a.sheets.length>1?` · ${sheet.name}`:''}`,size:15,startY});
+    doc.addPage();
+    const W = doc.page.width;
+    const y = pageTitle(doc, a.title, { eyebrow: `Annexure${a.sheets.length > 1 ? ` · ${sheet.name}` : ''}`, size: 17 });
     const n = Math.max(1, ...sheet.rows.map((r) => r.length));
     const cols = Array.from({ length: n }, () => ({ w: (W - 2 * M) / n }));
     const [first, ...rest] = sheet.rows;
@@ -368,7 +361,7 @@ export async function renderPanelQuotation(view, { insertPages = 0, include = nu
   registerFonts(doc);
   const markLogo=(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
   let footerReserve;
-  doc.on('pageAdded',()=>{footerReserve??=quotationFooterHeight(doc,view)+14;doc.page.margins.bottom=footerReserve;drawWatermark(doc,markLogo);header(doc,view);});
+  doc.on('pageAdded',()=>{footerReserve??=quotationFooterHeight(doc,view)+14;doc.page.margins.bottom=footerReserve;drawWatermark(doc,markLogo,{defaultOpacity:.07,scale:.62});header(doc,view);});
 
   const withTerms = wants('terms');
   const boms = view.panels.filter((p) => wants(p.key));
