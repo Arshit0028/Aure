@@ -236,11 +236,12 @@ export async function supplierItemsOf(supplier){
 
 /** Records a real purchase (posted GRN) on the mapping: rate and date. Adds the mapping if missing. */
 export async function recordPurchase({ item, supplier, rate, date = new Date() }, session = null) {
+  if(!mongoose.isValidObjectId(S(supplier))||!Number.isFinite(Number(rate))||Number(rate)<0)return;
   const opts = session ? { session } : {};
   const res = await M('Item').updateOne({ _id: item, 'approvedSuppliers.supplier': supplier },
     { $set: { 'approvedSuppliers.$.lastRate': Number(rate) || 0, 'approvedSuppliers.$.lastPurchasedAt': date } }, opts);
   if (!res.matchedCount) {
-    await M('Item').updateOne({ _id: item }, { $push: { approvedSuppliers: { supplier, lastRate: Number(rate) || 0, lastPurchasedAt: date, source: 'PO_HISTORY', addedAt: date } } }, opts);
+    await M('Item').updateOne({ _id: item,'approvedSuppliers.supplier':{$ne:supplier} }, { $push: { approvedSuppliers: { supplier, lastRate: Number(rate) || 0, lastPurchasedAt: date, source: 'PO_HISTORY', addedAt: date } } }, opts);
   }
 }
 

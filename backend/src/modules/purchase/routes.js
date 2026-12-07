@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
 import {
   MaterialRequest, Rfq, SupplierQuotation, PurchaseOrder, Grn, VendorBill,
-  SupplierPayment, PurchaseReturn, Supplier, Account, Item, StockBalance
+  SupplierPayment, PurchaseReturn, Supplier, Account, Item, StockBalance, StockLedgerEntry
 } from '../../models/index.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { idempotent } from '../../middleware/idempotency.js';
@@ -20,7 +20,7 @@ import { refreshMaterialAvailability } from '../../services/salesJobWorkflow.js'
 import { refreshMaterialAfterReceipt } from '../../services/orderWorkflow.js';
 import { createPurchaseOrder, releaseRequisitionQty, assertItemMasterLines } from '../../services/procurementWorkflow.js';
 import { guard } from '../../middleware/authz.js';
-import { tolerancePct } from '../../services/procurement/poPosition.js';
+import { tolerancePct, lineRate } from '../../services/procurement/poPosition.js';
 
 const router = Router();
 
@@ -241,6 +241,34 @@ router.use('/grns', crudRouter({
         if (grn.kind === 'SERVICE') throw conflict(`${grn.number} is a service completion — it never moves stock.`);
         if (grn.qcStatus === 'PENDING') throw conflict('Inspection is still pending on this GRN');
 
+        // Preserve stock identity and the actual agreed net price before any posting.
+        // Existing posted receipts are immutable. New receipt lots must not blend with another receipt.
+        const po=grn.purchaseOrder?await PurchaseOrder.findById(grn.purchaseOrder).session(session):null;
+        if(grn.purchaseOrder&&!po)throw conflict('Linked purchase order is missing or outside this plant.');
+        const sid=v=>String(v?._id||v||'');
+        if(po&&(sid(po.supplier)!==sid(grn.supplier)||!po.plant||sid(po.plant)!==sid(grn.plant)))throw conflict('Receipt supplier or plant does not match the purchase order.');
+        const keys=new Set(),accepted=[];
+        for(const l of grn.lines){
+          const q=Number(l.acceptedQty??l.receivedQty);
+          if(!Number.isFinite(q)||q<0||q>Number(l.receivedQty))throw badRequest('Invalid accepted quantity.');
+          if(!(q>0))continue;
+          if(!l.batchNo)l.batchNo=grn.number+'-'+sid(l._id);
+          const key=sid(l.item)+'|'+l.batchNo;
+          if(keys.has(key))throw conflict('Repeated receipt batch '+l.batchNo+' for the same item. Use a distinct receipt lot for each line.');
+          keys.add(key);accepted.push(l);
+          if(po){
+            const matches=po.lines.filter(x=>sid(x.item)===sid(l.item));
+            const pl=l.purchaseOrderLine?po.lines.id(l.purchaseOrderLine):(matches.length===1?matches[0]:null);
+            if(!pl||sid(pl.item)!==sid(l.item))throw conflict('Receipt line must match its exact purchase order line.');
+            const actual=Number(l.rate),expected=lineRate(pl);
+            if(!Number.isFinite(actual)||actual<0||Math.abs(actual-expected)>0.0001)throw conflict('Receipt rate differs from the agreed PO net rate. Correct the draft receipt or use an authorized PO amendment before posting.');
+            l.purchaseOrderLine=pl._id;
+          }
+        }
+        if(accepted.length){
+          const old=await StockLedgerEntry.find({warehouse:grn.warehouse,direction:'IN',$or:accepted.map(l=>({item:l.item,batchNo:l.batchNo}))}).select('item batchNo').session(session).lean();
+          if(old.length)throw conflict('Receipt lot '+old[0].batchNo+' already has inbound history. Use a new internal lot (for example '+grn.number+') and retain the supplier batch in remarks. Existing stock is unchanged.');
+        }
         const entries = [];
         for (const line of grn.lines) {
           const acceptedQty = line.acceptedQty ?? line.receivedQty;
@@ -271,7 +299,6 @@ router.use('/grns', crudRouter({
         }
 
         if (grn.purchaseOrder) {
-          const po = await PurchaseOrder.findById(grn.purchaseOrder).session(session);
           if (po) {
             for (const line of grn.lines) {
               const poLine = po.lines.id(line.purchaseOrderLine) || po.lines.find((l) => String(l.item) === String(line.item));
