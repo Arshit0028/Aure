@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import { lastPurchases } from './purchasePriceHistory.js';
+import { internalSupplierItemCode, leadDays } from './supplierCostPolicy.js';
 import { recordAudit } from './audit.js';
 import { AppError, badRequest, notFound } from '../utils/errors.js';
 
@@ -208,19 +210,28 @@ export async function unmapSupplier({ item, supplier, reason, actor }) {
 }
 
 /** Items a supplier is approved for. */
-export async function supplierItemsOf(supplier) {
-  const sid = new mongoose.Types.ObjectId(S(supplier));
-  const items = await M('Item').find({ $or: [{ 'approvedSuppliers.supplier': sid }, { preferredSupplier: sid }] })
-    .select('sku name hsnSac tax approvedSuppliers preferredSupplier lastPurchaseRate').populate('tax', 'code rate').lean();
-  return items.map((i) => {
-    const a = (i.approvedSuppliers || []).find((x) => S(x.supplier) === S(sid));
-    return {
-      _id: i._id, sku: i.sku, name: i.name, hsnSac: i.hsnSac, taxRate: i.tax?.rate ?? null,
-      supplierItemCode: a?.supplierItemCode || null, leadTimeDays: a?.leadTimeDays ?? null,
-      lastRate: a?.lastRate ?? null, lastPurchasedAt: a?.lastPurchasedAt || null,
-      isPreferred: Boolean(a?.isPreferred) || S(i.preferredSupplier) === S(sid), source: a?.source || 'PREFERRED',
-    };
-  }).sort((x, y) => String(x.sku).localeCompare(String(y.sku)));
+export async function supplierItemsOf(supplier){
+ const sid=new mongoose.Types.ObjectId(S(supplier));
+ const items=await M('Item').find({$or:[{'approvedSuppliers.supplier':sid},{preferredSupplier:sid}]})
+ .select('sku name hsnSac tax uom approvedSuppliers preferredSupplier').populate('tax','code rate').lean();
+ const ids=items.map(i=>i._id),uoms=new Map(items.map(i=>[S(i._id),i.uom]));
+ const [last,receipts]=await Promise.all([
+ lastPurchases({items:ids,supplier:sid,uoms}),
+ ids.length?M('Grn').aggregate([{$match:{supplier:sid,status:'POSTED',kind:{$ne:'SERVICE'},'lines.item':{$in:ids}}},{$unwind:'$lines'},{$match:{'lines.item':{$in:ids},'lines.rate':{$gt:0},$expr:{$gt:[{$ifNull:['$lines.acceptedQty','$lines.receivedQty']},0]}}},{$sort:{postedAt:-1,date:-1,_id:-1,'lines._id':1}},{$group:{_id:'$lines.item',row:{$first:{number:'$number',date:'$date',postedAt:'$postedAt',rate:'$lines.rate',purchaseOrder:'$purchaseOrder',purchaseOrderLine:'$lines.purchaseOrderLine',plant:'$plant'}}}}]):[]
+ ]);
+ const pos=await M('PurchaseOrder').find({_id:{$in:receipts.map(x=>x.row.purchaseOrder).filter(Boolean)},supplier:sid}).select('number approvedAt date plant lines._id lines.item lines.uom').lean();
+ const byPo=new Map(pos.map(x=>[S(x._id),x])),byReceipt=new Map(receipts.map(x=>[S(x._id),x.row]));
+ return items.map(i=>{
+ const a=(i.approvedSuppliers||[]).find(x=>S(x.supplier)===S(sid)),order=last.get(S(i._id)),receipt=byReceipt.get(S(i._id)),po=byPo.get(S(receipt?.purchaseOrder));
+ const line=po?.lines?.find(x=>S(x._id)===S(receipt?.purchaseOrderLine));
+ const comparable=receipt&&(!receipt.purchaseOrder||(po&&line&&S(line.item)===S(i._id)&&S(line.uom)===S(i.uom)));
+ return {_id:i._id,sku:i.sku,name:i.name,hsnSac:i.hsnSac,taxRate:i.tax?.rate??null,
+ supplierItemCode:a?.supplierItemCode||null,internalSupplierItemCode:internalSupplierItemCode(sid,i._id),
+ leadTimeDays:a?.leadTimeDays??null,actualLeadTimeDays:comparable?leadDays(po?.approvedAt,receipt.date):null,
+ lastOrderedRate:order?.rate??null,lastOrderedAt:order?.date??null,lastOrderNumber:order?.poNumber??null,
+ lastRate:comparable?receipt.rate:null,lastPurchasedAt:comparable?(receipt.postedAt||receipt.date):null,lastReceiptNumber:comparable?receipt.number:null,
+ receiptHistoryUnverified:Boolean(receipt&&!comparable),isPreferred:Boolean(a?.isPreferred)||S(i.preferredSupplier)===S(sid),source:a?.source||'PREFERRED'};
+ }).sort((x,y)=>String(x.sku).localeCompare(String(y.sku)));
 }
 
 /** Records a real purchase (posted GRN) on the mapping: rate and date. Adds the mapping if missing. */

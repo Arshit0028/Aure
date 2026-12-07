@@ -992,7 +992,14 @@ router.get(
     const units = String(req.query.uoms || "").split(",");
     const uoms = new Map(items.map((id, i) => [id, units[i] || null]).filter(([, u]) => /^[a-f0-9]{24}$/i.test(String(u || ""))));
     const { lastPurchases } = await import("../../services/purchasePriceHistory.js");
-    const map = await lastPurchases({ items, uoms });
+    const supplier=String(req.query.supplier||"");
+    let plant=null;
+    if(req.query.warehouse){const wh=await mongoose.models.Warehouse.findById(req.query.warehouse).select("plant").lean();if(!wh?.plant)return ok(res,{});plant=wh.plant;}
+    const {allowedPlantIds}=await import("../../tenancy/plantScope.js");
+    const allowed=await allowedPlantIds();
+    if(!plant&&allowed?.length===1)plant=allowed[0];
+    // All-plants view must choose a receiving warehouse before comparing.
+    const map=plant?await lastPurchases({items,uoms,supplier,plant}):new Map();
     ok(res, Object.fromEntries([...map.entries()].map(([k, v]) => [k, { rate: v.rate, poNumber: v.poNumber, poId: v.poId, reference: v.reference || null, date: v.date, supplierName: v.supplierName || null, source: v.source }])));
   }),
 );
