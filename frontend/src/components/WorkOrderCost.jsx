@@ -104,6 +104,7 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
           {v.workOrder.item?.name} — {v.workOrder.item?.sku} · {v.workOrder.quantity} off{v.workOrder.salesOrderNumber ? ` · ${v.workOrder.salesOrderNumber}` : ""}
         </div>
       )}
+      {v.ledgerCheck&&<div className={v.ledgerCheck.ok?'s-nudge':'s-nudge s-nudge--warn'} style={{marginBottom:10}}>Posted actual material: <b>{fmtMoney(v.ledgerCheck.actual)}</b> · {v.ledgerCheck.ok?'Matches WO recorded cost':`Reconciliation difference ${fmtMoney(v.ledgerCheck.difference)} — review before finalising`}</div>}
       {v.stale && <div className="s-nudge s-nudge--warn" style={{ marginBottom: 10 }}>{v.staleNote}</div>}
       {v.final && (
         <div className="muted cr-small" style={{ marginBottom: 8 }}>

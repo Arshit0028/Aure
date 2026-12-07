@@ -116,7 +116,8 @@ export default function BomDetail() {
             </div>
             <div className="card__body">
               <dl className="kv">
-                <dt>Material</dt><dd className="num">{fmt.money(cost?.materialCost ?? 0)}</dd>
+                <dt>Baseline material</dt><dd className="num">{fmt.money(cost?.materialCost ?? 0)}</dd>
+                <dt>Live replacement material</dt><dd className="num">{cost?.livePurchase?.material!=null?fmt.money(cost.livePurchase.material):'Incomplete estimate'}</dd>
                 <dt>Operations</dt><dd className="num">{fmt.money(cost?.operationCost ?? 0)}</dd>
                 {(cost?.heads || []).map((h) => (
                   <Fragment key={h.key}>
@@ -128,6 +129,7 @@ export default function BomDetail() {
                 <dt style={{ fontWeight: 600, color: 'var(--text)' }}>Total per unit</dt>
                 <dd className="num" style={{ fontWeight: 600 }}>{fmt.money(cost?.unitCost ?? 0)}</dd>
               </dl>
+              {cost?.livePurchase&&<details style={{marginTop:12}}><summary>Latest verified receipt rates · {cost.livePurchase.missing} unpriced</summary>{cost.livePurchase.lines.map((l,i)=><div key={i} className="muted" style={{fontSize:12,marginTop:5}}>{bom.components[i]?.item?.sku||'Component '+(i+1)} — {l.latest?`${fmt.money(l.latest.rate)} · ${l.latest.supplier||'Supplier unavailable'} · ${l.latest.grn}`:'No comparable posted receipt'}{l.value!=null?` · ${fmt.money(l.value)}`:''}</div>)}<p className="muted" style={{fontSize:12}}>Live estimate only. Approved BOM rates and historical WO costs are not changed.</p></details>}
               {cost?.pricing && (
                 <p style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 10 }}>
                   {cost.pricing.fromBom} line{cost.pricing.fromBom === 1 ? '' : 's'} at the BOM's own rate

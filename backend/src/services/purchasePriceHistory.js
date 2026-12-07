@@ -1,15 +1,7 @@
 import mongoose from 'mongoose';
 import { netRate } from './supplierCostPolicy.js';
 
-/**
- * The last price paid for an item, so a purchase order shows at a glance whether a line is bought
- * dearer (red) or cheaper (green) than last time (round 65).
- *
- * "Last purchase" is the item's most recent purchase order line before this one — from any supplier,
- * not cancelled, rejected or still a draft — in the same unit. An item never ordered through a
- * purchase order falls back to the Item Master's last purchase price (recorded when goods are
- * received), as long as it was recorded before this order. Read only: nothing here changes a price.
- */
+/** Supplier + item + stock unit + plant; only earlier approved PO net rates. Never fall back to another supplier. */
 
 const M = (n) => mongoose.models[n];
 const S = (v) => String(v?._id || v || '');
@@ -52,18 +44,19 @@ export async function lastPurchases({items=[],supplier,plant,before=null,beforeC
  if(!pairs.length)return out;
  const rows=await M('PurchaseOrder').aggregate([
  {$match:match},{$unwind:'$lines'},{$match:{$or:pairs,'lines.rate':{$gt:0}}},
- {$sort:{date:-1,createdAt:-1,_id:-1,'lines._id':1}},
- {$group:{_id:'$lines.item',row:{$first:{poId:'$_id',poNumber:'$number',date:'$date',supplier:'$supplier',rate:'$lines.rate',discount:'$lines.discountPct',uom:'$lines.uom',plant:'$plant'}},distinctRates:{$addToSet:'$lines.rate'}}}
+ {$group:{_id:{po:'$_id',item:'$lines.item'},row:{$first:{poId:'$_id',poNumber:'$number',date:'$date',createdAt:'$createdAt',supplier:'$supplier',rate:'$lines.rate',discount:'$lines.discountPct',uom:'$lines.uom',plant:'$plant'}},rates:{$addToSet:{rate:'$lines.rate',discount:{$ifNull:['$lines.discountPct',0]}}}}},
+ {$sort:{'row.date':-1,'row.createdAt':-1,'_id.po':-1}},
+ {$group:{_id:'$_id.item',row:{$first:'$row'},rates:{$first:'$rates'}}}
  ]);
  const sup=await M('Supplier').findById(supplier).select('name').lean();
- for(const x of rows){const v=x.row,rate=netRate(v.rate,v.discount);if(rate==null)continue;out.set(S(x._id),{...v,rate,supplierName:sup?.name||null,source:'SUPPLIER_PO'});}
+ for(const x of rows){const v=x.row,rate=netRate(v.rate,v.discount);if(rate==null||x.rates.length!==1)continue;out.set(S(x._id),{...v,rate,supplierName:sup?.name||null,source:'SUPPLIER_PO'});}
  return out;
 }
 export async function withPriceHistory(po){
  if(!po?.lines?.length)return po;
  const uoms=new Map(po.lines.map(l=>[S(l.item),l.uom?._id||l.uom||null]));
  const last=po.plant?await lastPurchases({items:po.lines.map(l=>l.item),supplier:po.supplier,plant:po.plant,before:po.date||po.createdAt,beforeCreated:po.createdAt,excludePo:po._id,uoms}):new Map();
- return {...po,lines:po.lines.map(l=>{const lp=last.get(S(l.item))||null;const currentNetRate=netRate(l.rate,l.discountPct);return {...l,currentNetRate,lastPurchase:lp,...rateTrend(currentNetRate,lp)};})};
+ return {...po,lines:po.lines.map(l=>{const candidate=last.get(S(l.item));const lp=candidate&&l.uom&&S(candidate.uom)===S(l.uom)?candidate:null;const currentNetRate=netRate(l.rate,l.discountPct);return {...l,currentNetRate,lastPurchase:lp,...rateTrend(currentNetRate,lp)};})};
 }
 
 export default { rateTrend, lastPurchases, withPriceHistory };
