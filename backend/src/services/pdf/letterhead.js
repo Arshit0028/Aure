@@ -154,7 +154,7 @@ export function amountInWords(amount) {
  * Document lifecycle
  * -------------------------------------------------------------------------- */
 
-export const PAGE = { margin: 32, footerHeight: 88 };
+export const PAGE = { margin: 34, footerHeight: 66 };
 
 export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
   const { default: PDFDocument } = await import('pdfkit');
@@ -204,9 +204,9 @@ export async function watermarkLogo(plantLogo) {
 export function drawWatermark(doc, logo) {
   if (!logo || String(process.env.PDF_WATERMARK || '').toLowerCase() === 'off') return;
   const raw = Number(process.env.PDF_WATERMARK);
-  const opacity = Number.isFinite(raw) && raw > 0 && raw <= 0.3 ? raw : 0.07;
+  const opacity = Number.isFinite(raw) && raw > 0 && raw <= 0.3 ? raw : 0.035;
   const { x, y } = doc;
-  const side = Math.min(doc.page.width, doc.page.height) * 0.62;
+  const side = Math.min(doc.page.width, doc.page.height) * 0.45;
   doc.save();
   try {
     doc.opacity(opacity).image(logo, (doc.page.width - side) / 2, (doc.page.height - side) / 2, { fit: [side, side], align: 'center', valign: 'center' });
@@ -230,7 +230,7 @@ export function drawHeader(doc,lh,{title,copyLabel,subtitle}={}){
   const {company:c,settings:s}=lh;
   const x=doc.page.margins.left,w=contentWidth(doc),top=doc.page.margins.top;
   const compact=w<400,logoSize=compact?42:48;
-  const branded=s.showLogo!==false?officialHeader(doc,c.legalName,x,top,w,compact?64:88):null;
+  const branded=s.showLogo!==false?officialHeader(doc,c.legalName,x,top,w,compact?48:67):null;
   let lineY;
   if(branded!=null){doc.y=branded+3;}
   else {
@@ -245,7 +245,7 @@ export function drawHeader(doc,lh,{title,copyLabel,subtitle}={}){
   if(reg)doc.font(FONT.BOLD).fontSize(7).fillColor(PALETTE.navy).text(reg,x,doc.y,{width:w,align:'right'});
   if(s.headerNote)doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.orange).text(s.headerNote,x,doc.y+1,{width:w});
   lineY=doc.y+5;
-  doc.save().rect(x,lineY,w,1.6).fill(BRAND_TEAL).restore();
+  doc.save().rect(x,lineY,w,.9).fill(BRAND_TEAL).restore();
   doc.font(FONT.HEAD_BOLD).fontSize(compact?11:14).fillColor(PALETTE.navy).text(String(title||'').toUpperCase(),x,lineY+9,{width:w,align:'center'});
   const ref=[subtitle,copyLabel].filter(Boolean).join('  |  ');
   if(ref)doc.font(FONT.BOLD).fontSize(compact?7.5:9).fillColor(PALETTE.orange).text(ref,x,doc.y+1,{width:w,align:'center'});
@@ -266,7 +266,7 @@ export function finalise(doc, lh, { documentNumber } = {}) {
     const y=bottomLimit(doc)+8;
     const savedBottom=doc.page.margins.bottom;
     doc.page.margins.bottom=0;
-    doc.save().rect(x,y,w,2).fill(BRAND_TEAL).restore();
+    doc.save().rect(x,y,w,.9).fill(BRAND_TEAL).restore();
     doc.font(FONT.BOLD).fontSize(7.4).fillColor(PALETTE.navy).text(lh.company?.legalName||'',x,y+6,{width:w});
     const details=footerDetails(lh.company||{},s);
     // The document's actual plant supplies the address/contact, never another plant's artwork.

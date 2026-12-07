@@ -16,7 +16,7 @@ export function officialHeader(doc,name,x,y,w,maxHeight=92){
  if(!isNemr(name))return null;
  const image=brandAsset('header');if(!image)return null;
  const h=Math.min(maxHeight,w*192/832),iw=h*832/192;
- try{doc.image(image,x+(w-iw)/2,y,{fit:[iw,h],align:'center',valign:'center'});return y+h;}catch{return null;}
+ try{doc.image(image,x,y,{fit:[iw,h],align:'left',valign:'center'});return y+h;}catch{return null;}
 }
 export function footerDetails(company,settings={}){
  const a=company.address;

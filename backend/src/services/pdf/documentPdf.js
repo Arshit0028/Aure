@@ -266,7 +266,8 @@ async function quotationView(doc, lh, { include = null } = {}) {
     date: fmtD(doc.date || doc.createdAt),
     validUntil: fmtD(doc.validUntil),
     currency: doc.currency && doc.currency !== 'INR' ? doc.currency : 'INR',
-    logo: lh.logo,
+    logo:lh.logo,
+    presentation:lh.settings,
     signature: lh.settings.showSignature !== false ? lh.signature : null,
     company: {
       name: lh.company.legalName,
