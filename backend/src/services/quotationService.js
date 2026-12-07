@@ -535,13 +535,13 @@ export async function revisionChain(rootId) {
  * produce a document that differs from the one the customer holds — different fonts, a since-
  * edited company profile — and then the file on record no longer proves what was sent.
  */
-export async function generatePdf({ quote, actor, force = false, watermark, include = null }) {
+export async function generatePdf({ quote, actor, force = false, watermark, include = null, currentLayout = false }) {
   /* `include`: the pages chosen in the download dialog (services/quotationPages.js). A part of the
      document is built fresh every time and never archived: the archived copy is the whole one,
      the one the customer was sent. */
   const partial = Boolean(include);
   /* A frozen revision prints the same every time: its archived copy is served when it can be read. */
-  if (!partial && quote.pdfFile && quote.isLocked && !force) {
+  if (!currentLayout && !partial && quote.pdfFile && quote.isLocked && !force) {
     try {
       return { fileId: quote.pdfFile, buffer: await fileService.readBuffer(quote.pdfFile), regenerated: false };
     } catch (e) {
@@ -574,7 +574,7 @@ export async function generatePdf({ quote, actor, force = false, watermark, incl
    */
   const filename = `${String(quote.number).replace(/[/\\]/g, "-")}.pdf`;
   let stored = null;
-  if (quote.status !== "DRAFT" && !partial) {
+  if (!currentLayout && quote.status !== "DRAFT" && !partial) {
     try {
       stored = await fileService.store({
         buffer,

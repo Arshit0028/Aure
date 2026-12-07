@@ -444,8 +444,9 @@ export default function QuotationDetail() {
           target="_blank"
           rel="noreferrer"
         >
-          View PDF
+          {q.isLocked && q.pdfFile ? "View original PDF" : "View PDF"}
         </a>
+        {q.isLocked && <a className="btn btn--ghost" href={`${quotationsApi.pdfUrl(id)}?layout=current`} target="_blank" rel="noreferrer" title="Render with today’s letterhead without replacing the archived issued PDF">View current layout</a>}
         {/* Round 100: choose the pages — the commercial offer is always included. */}
         <button type="button" className="btn btn--ghost" onClick={() => setDialog({ type: "download" })}>
           Download
