@@ -144,11 +144,13 @@ function cover(doc, v, enclosures) {
     y = para(doc, p, y, { size: 8.8 });
   }
   if (enclosures.length) {
-    if (y + 20 + enclosures.length * 14 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
+    if(y+45>limit(doc)){doc.addPage();y=HEADER_H+10;}
     doc.save().rect(M, y, W - 2 * M, 18).fill(BAND).restore();
     doc.font(F.H).fontSize(8.6).fillColor(PALETTE.navy).text('ENCLOSURES', M + 8, y + 5, { lineBreak: false });
     y += 24;
-    enclosures.forEach((t, i) => {
+    enclosures.forEach((t,i)=>{
+      const h=doc.font(F.T).fontSize(8.8).heightOfString(`${i+1}.  ${t}`,{width:W-2*M-16})+4;
+      if(y+h>limit(doc)){doc.addPage();y=HEADER_H+10;}
       doc.font(F.T).fontSize(8.8).fillColor(PALETTE.ink).text(`${i + 1}.  ${t}`, M + 8, y, { width: W - 2 * M - 16 });
       y=doc.y+4;
     });
@@ -327,13 +329,14 @@ function technical(doc, v) {
       y = gridTable(doc, y, cols, { headRow: { cells: ['Parameter', 'Value'] }, rows: b.rows.map(([k, val]) => ({ cells: [k, String(val)] })), size: 8.2 }) + 14;
     }
   }
+  doc.y=y;
 }
 
 function sheetAnnexure(doc, v, a) {
   for (const sheet of a.sheets) {
-    doc.addPage();
-    const W = doc.page.width;
-    const y = pageTitle(doc, a.title, { eyebrow: `Annexure${a.sheets.length > 1 ? ` · ${sheet.name}` : ''}`, size: 17 });
+    const startY=sectionStart(doc,120);
+    const W=doc.page.width;
+    const y=pageTitle(doc,a.title,{eyebrow:`Annexure${a.sheets.length>1?` · ${sheet.name}`:''}`,size:15,startY});
     const n = Math.max(1, ...sheet.rows.map((r) => r.length));
     const cols = Array.from({ length: n }, () => ({ w: (W - 2 * M) / n }));
     const [first, ...rest] = sheet.rows;

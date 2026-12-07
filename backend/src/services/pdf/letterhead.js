@@ -230,7 +230,7 @@ export function drawHeader(doc,lh,{title,copyLabel,subtitle}={}){
   const {company:c,settings:s}=lh;
   const x=doc.page.margins.left,w=contentWidth(doc),top=doc.page.margins.top;
   const compact=w<400,logoSize=compact?42:48;
-  const branded=s.showLogo!==false?officialHeader(doc,c.legalName,x,top,w):null;
+  const branded=s.showLogo!==false?officialHeader(doc,c.legalName,x,top,w,compact?64:88):null;
   let lineY;
   if(branded!=null){doc.y=branded+3;}
   else {
