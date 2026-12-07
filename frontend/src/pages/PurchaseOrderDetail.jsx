@@ -242,9 +242,9 @@ export default function PurchaseOrderDetail() {
                         {/* The store's or buyer's note on the line — in the ERP only (round 69). */}
                         {l.remarks && <div className="po-line-note">{l.remarks}</div>}
                       </td>
-                      <td className="right cell-num">{fmtNum(l.quantity)} {l.uom?.code || ""}</td>
+                      <td className="right cell-num">{fmtNum(l.quantity)} {l.uom?.code || (l.uomDisplay?.code ? `${l.uomDisplay.code}${l.uomDisplay.source === "MASTER_FALLBACK" ? "*" : ""}` : "Unit not set")}</td>
                       <td className="right cell-num">
-                        {fmtNum(l.receivedQty || 0)} {l.uom?.code || ""}
+                        {fmtNum(l.receivedQty || 0)} {l.uom?.code || (l.uomDisplay?.code ? `${l.uomDisplay.code}${l.uomDisplay.source === "MASTER_FALLBACK" ? "*" : ""}` : "Unit not set")}
                       </td>
                       <td className="right">
                         <div className="pt-cell">

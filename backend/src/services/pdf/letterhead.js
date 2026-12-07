@@ -153,7 +153,7 @@ export function amountInWords(amount) {
  * Document lifecycle
  * -------------------------------------------------------------------------- */
 
-export const PAGE = { margin: 32, footerHeight: 34 };
+export const PAGE = { margin: 32, footerHeight: 42 };
 
 export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
   const { default: PDFDocument } = await import('pdfkit');
@@ -204,12 +204,11 @@ export function drawWatermark(doc, logo) {
   const opacity = Number.isFinite(raw) && raw > 0 && raw <= 0.3 ? raw : 0.07;
   const { x, y } = doc;
   const side = Math.min(doc.page.width, doc.page.height) * 0.62;
+  doc.save();
   try {
-    doc.save().opacity(opacity)
-      .image(logo, (doc.page.width - side) / 2, (doc.page.height - side) / 2, { fit: [side, side], align: 'center', valign: 'center' })
-      .restore();
+    doc.opacity(opacity).image(logo, (doc.page.width - side) / 2, (doc.page.height - side) / 2, { fit: [side, side], align: 'center', valign: 'center' });
   } catch { /* a bad logo never costs the page */ }
-  doc.x = x; doc.y = y;
+  finally { doc.restore(); doc.opacity(1); doc.x=x; doc.y=y; }
 }
 
 export const contentWidth = (doc) => doc.page.width - doc.page.margins.left - doc.page.margins.right;
@@ -224,45 +223,32 @@ const addressLines = (a = {}) => [
  * Draws the letterhead at the top of the current page and returns the y
  * position below it.
  */
-export function drawHeader(doc, lh, { title, copyLabel, subtitle } = {}) {
-  const { company: c, settings: s } = lh;
-  const x = doc.page.margins.left;
-  const w = contentWidth(doc);
-  const top = doc.page.margins.top;
-  const showLogo = s.showLogo !== false && lh.logo;
-  const rightW = 190;
-  /* Right: the document — its name, its number in orange, the copy label. */
-  doc.font(FONT.HEAD).fontSize(6.6).fillColor(PALETTE.muted)
-    .text(String(title || '').toUpperCase(), x + w - rightW, top + 2, { width: rightW, align: 'right', characterSpacing: 1.4 });
-  if (subtitle) doc.font(FONT.HEAD_BOLD).fontSize(13).fillColor(PALETTE.orange).text(subtitle, x + w - rightW, doc.y + 2, { width: rightW, align: 'right', characterSpacing: 0.4 });
-  if (copyLabel) doc.font(FONT.HEAD).fontSize(6.2).fillColor(PALETTE.navy).text(copyLabel, x + w - rightW, doc.y + 2, { width: rightW, align: 'right', characterSpacing: 0.8 });
-  const reg = [s.showGstin !== false && c.gstin && `GSTIN ${c.gstin}`, s.showPan !== false && c.pan && `PAN ${c.pan}`, s.showCin && c.cin && `CIN ${c.cin}`].filter(Boolean).join('  ·  ');
-  if (reg) doc.font(FONT.REG).fontSize(6.6).fillColor(PALETTE.muted).text(reg, x + w - rightW, doc.y + 3, { width: rightW, align: 'right' });
-  const rightBottom = doc.y;
-  /* Left: logo, a hairline, the company. */
-  let tx = x;
-  if (showLogo) {
-    try {
-      doc.image(lh.logo, x, top - 2, { fit: [54, 54], align: 'center', valign: 'center' });
-      tx = x + 66;
-      doc.save().moveTo(tx - 8, top + 2).lineTo(tx - 8, top + 50).lineWidth(0.6).strokeColor(PALETTE.line).stroke().restore();
-    } catch { /* a bad logo never costs the document */ }
-  }
-  const idW = w - rightW - (tx - x) - 12;
-  doc.font(FONT.HEAD).fontSize(12.5).fillColor(PALETTE.navy).text(c.legalName, tx, top + 2, { width: idW });
-  if (c.tagline) doc.font(FONT.REG).fontSize(6.4).fillColor(PALETTE.muted).text(String(c.tagline).toUpperCase(), tx, doc.y + 1, { width: idW, characterSpacing: 1.1 });
-  doc.font(FONT.REG).fontSize(7.2).fillColor(PALETTE.text);
-  const lines = addressLines(c.address);
-  if (lines.length) doc.text(lines.join(', '), tx, doc.y + 3, { width: idW });
-  if (s.showContact !== false) {
-    const contact = [c.phone, c.email, c.website].filter(Boolean).join('   |   ');
-    if (contact) doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.muted).text(contact, tx, doc.y + 1, { width: idW });
-  }
-  if (s.headerNote) doc.font(FONT.REG).fontSize(6.8).fillColor(PALETTE.orange).text(s.headerNote, tx, doc.y + 1, { width: idW });
-  const bottom = Math.max(doc.y, rightBottom, showLogo ? top + 52 : 0) + 7;
-  triRule(doc, x, bottom, w);
-  doc.fillColor(PALETTE.text);
-  return bottom + 12;
+export function drawHeader(doc,lh,{title,copyLabel,subtitle}={}){
+  const {company:c,settings:s}=lh;
+  const x=doc.page.margins.left,w=contentWidth(doc),top=doc.page.margins.top;
+  const compact=w<400,logoSize=compact?42:58;
+  const logo=s.showLogo!==false&&lh.logo;
+  let tx=x;
+  if(logo){try{doc.image(lh.logo,x,top,{fit:[logoSize,logoSize],align:'center',valign:'center'});tx=x+logoSize+12;}catch{}}
+  const cw=w-(tx-x);
+  doc.font(FONT.HEAD_BOLD).fontSize(compact?12:16).fillColor(PALETTE.navy).text(c.legalName||'',tx,top,{width:cw});
+  if(c.tagline)doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.muted).text(String(c.tagline),tx,doc.y+1,{width:cw});
+  const address=addressLines(c.address).join(', ');
+  if(address)doc.font(FONT.REG).fontSize(compact?7:8).fillColor(PALETTE.text).text(address,tx,doc.y+2,{width:cw});
+  const contact=s.showContact===false?'':[c.phone,c.email,c.website].filter(Boolean).join('  |  ');
+  if(contact)doc.font(FONT.REG).fontSize(compact?6.6:7.5).fillColor(PALETTE.text).text(contact,tx,doc.y+1,{width:cw});
+  const reg=[s.showGstin!==false&&c.gstin&&`GSTIN: ${c.gstin}`,s.showPan!==false&&c.pan&&`PAN: ${c.pan}`,s.showCin&&c.cin&&`CIN: ${c.cin}`].filter(Boolean).join('  |  ');
+  if(reg)doc.font(FONT.BOLD).fontSize(compact?6.6:7.5).fillColor(PALETTE.navy).text(reg,tx,doc.y+2,{width:cw});
+  if(s.headerNote)doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.orange).text(s.headerNote,tx,doc.y+1,{width:cw});
+  const lineY=Math.max(doc.y,logo?top+logoSize:top)+8;
+  triRule(doc,x,lineY,w,2);
+  doc.font(FONT.HEAD_BOLD).fontSize(compact?11:14).fillColor(PALETTE.navy).text(String(title||'').toUpperCase(),x,lineY+9,{width:w,align:'center'});
+  const ref=[subtitle,copyLabel].filter(Boolean).join('  |  ');
+  if(ref)doc.font(FONT.BOLD).fontSize(compact?7.5:9).fillColor(PALETTE.orange).text(ref,x,doc.y+1,{width:w,align:'center'});
+  const bottom=doc.y+7;
+  doc.save().moveTo(x,bottom).lineTo(x+w,bottom).lineWidth(.6).strokeColor(PALETTE.line).stroke().restore();
+  doc.x=x;doc.y=bottom+9;
+  return doc.y;
 }
 
 /** Footer and page numbers on every buffered page. Call once, just before doc.end(). */
@@ -272,8 +258,9 @@ export function finalise(doc, lh, { documentNumber } = {}) {
   for (let i = range.start; i < range.start + range.count; i += 1) {
     doc.switchToPage(i);
     const x = doc.page.margins.left;
-    const w = contentWidth(doc);
-    const y = doc.page.height - PAGE.margin - PAGE.footerHeight + 10;
+    const w=contentWidth(doc);
+    const right=Math.min(155,w*.38),leftW=w-right-8;
+    const y=doc.page.height-PAGE.margin-PAGE.footerHeight+8;
     /* The footer sits inside the bottom margin; lift the margin while drawing so
        PDFKit does not treat it as overflow and add a blank page. */
     const savedBottom = doc.page.margins.bottom;
@@ -281,12 +268,12 @@ export function finalise(doc, lh, { documentNumber } = {}) {
 
     /* The logo watermark is behind the content already (drawWatermark, as each page opened). */
     triRule(doc, x, y, w, 1.8);
-    doc.font(FONT.HEAD).fontSize(6.6).fillColor(PALETTE.navy).text(String(lh.company?.legalName || '').toUpperCase(), x, y + 6, { width: w - 150, lineBreak: false, characterSpacing: 0.8 });
+    doc.font(FONT.HEAD).fontSize(6.6).fillColor(PALETTE.navy).text(String(lh.company?.legalName || '').toUpperCase(), x, y + 6, { width: leftW, lineBreak: false, characterSpacing: 0.3, ellipsis:true });
     const left = [s.footerText, s.jurisdiction].filter(Boolean).join('  ·  ') || 'This is a computer-generated document.';
-    doc.font(FONT.REG).fontSize(6.2).fillColor(PALETTE.muted).text(left, x, y + 15, { width: w - 150, lineBreak: true });
+    doc.font(FONT.REG).fontSize(6.2).fillColor(PALETTE.muted).text(left, x, y + 15, { width:leftW,height:24,ellipsis:true });
     if (s.showPageNumbers !== false) {
-      doc.font(FONT.HEAD_BOLD).fontSize(8).fillColor(PALETTE.navy).text(`${i - range.start + 1} / ${range.count}`, x + w - 140, y + 5, { width: 140, align: 'right' });
-      if (documentNumber) doc.font(FONT.REG).fontSize(6).fillColor(PALETTE.muted).text(String(documentNumber), x + w - 140, y + 16, { width: 140, align: 'right', characterSpacing: 0.8 });
+      doc.font(FONT.HEAD_BOLD).fontSize(8).fillColor(PALETTE.navy).text(`${i - range.start + 1} / ${range.count}`, x+w-right,y+5,{width:right,align:'right'});
+      if (documentNumber) doc.font(FONT.REG).fontSize(6).fillColor(PALETTE.muted).text(String(documentNumber), x+w-right,y+16,{width:right,align:'right',characterSpacing:.3});
     }
     doc.page.margins.bottom = savedBottom;
   }
@@ -314,8 +301,8 @@ export function drawKeyValueGrid(doc, x, y, width, pairs, { columns = 3, labelCo
       const p = pairs[r * columns + cIdx];
       if (!p) continue;
       const cx = x + cIdx * colW + 6;
-      doc.font(FONT.REG).fontSize(6.5).fillColor(labelColor).text(String(p[0]).toUpperCase(), cx, rowY + 4, { width: colW - 12, characterSpacing: 0.3 });
-      doc.font(FONT.BOLD).fontSize(8).fillColor('#0E2557').text(p[1] == null || p[1] === '' ? '—' : String(p[1]), cx, doc.y + 1, { width: colW - 12 });
+      doc.font(FONT.BOLD).fontSize(7).fillColor(labelColor).text(String(p[0]).toUpperCase(), cx, rowY + 4, { width: colW - 12, characterSpacing: 0.3 });
+      doc.font(FONT.BOLD).fontSize(8.5).fillColor('#0E2557').text(p[1] == null || p[1] === '' ? '—' : String(p[1]), cx, doc.y + 1, { width: colW - 12 });
       rowH = Math.max(rowH, doc.y - rowY + 4);
     }
     doc.save().rect(x, rowY, width, rowH).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
@@ -385,15 +372,20 @@ export function drawTerms(doc, lh, terms, y, { onNewPage, values } = {}) {
   const ensure = (h) => {
     if (y + h > bottomLimit(doc)) { doc.addPage(); y = onNewPage ? onNewPage() : doc.page.margins.top; }
   };
-  ensure(30);
-  doc.font(FONT.BOLD).fontSize(8.5).fillColor(lh.settings.accentColor).text(terms.title || 'Terms and conditions', x, y, { width: w });
-  y = doc.y + 3;
-  terms.clauses.forEach((c, i) => {
-    const text = `${i + 1}. ${c.heading ? `${c.heading}: ` : ''}${c.text}`;
-    const h = doc.font(FONT.REG).fontSize(7.2).heightOfString(text, { width: w });
-    ensure(h + 2);
-    doc.fillColor('#3A4250').text(text, x, y, { width: w });
-    y = doc.y + 1.5;
+  const heading=()=>{
+    doc.font(FONT.HEAD).fontSize(9.5).fillColor(lh.settings.accentColor).text(terms.title||'Terms and conditions',x,y,{width:w});
+    y=doc.y+3;
+    doc.save().moveTo(x,y).lineTo(x+w,y).lineWidth(.5).strokeColor(PALETTE.line).stroke().restore();y+=5;
+  };
+  ensure(36);heading();
+  terms.clauses.forEach((c,i)=>{
+    const text=`${c.heading?`${c.heading}: `:''}${c.text}`;
+    const options={width:w-23,lineGap:1.2};
+    const h=doc.font(FONT.REG).fontSize(8).heightOfString(text,options);
+    if(y+h+4>bottomLimit(doc)){doc.addPage();y=onNewPage?onNewPage():doc.page.margins.top;heading();}
+    doc.font(FONT.BOLD).fontSize(8).fillColor(PALETTE.navy).text(String(i+1)+'.',x,y,{width:20});
+    doc.font(FONT.REG).fontSize(8).fillColor(PALETTE.text).text(text,x+23,y,options);
+    y=doc.y+4;
   });
-  return y + 4;
+  return y+5;
 }

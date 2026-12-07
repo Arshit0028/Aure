@@ -1,3 +1,4 @@
+import {ruledRow,measuredHead} from './gridStyle.js';
 import {
   FONT, createDocument, drawHeader, finalise, toBuffer, contentWidth, bottomLimit,
   drawKeyValueGrid, drawTerms, drawNarrative, fmtMoney, fmtQty, fmtDate, fmtDateTime, amountInWords,
@@ -59,13 +60,7 @@ function partyBlock(doc, lh, x, y, w, heading, p) {
   return doc.y + 5;
 }
 
-function drawTableHeader(doc, lh, cols, x, y) {
-  const h = 18;
-  doc.save().rect(x, y, cols.reduce((s, c) => s + c.w, 0), h).fill(lh.settings.accentColor).restore();
-  doc.font(FONT.BOLD).fontSize(6.8).fillColor('#FFFFFF');
-  for (const c of cols) doc.text(c.label, x + c.x + 3, y + 5.5, { width: c.w - 6, align: c.align, lineBreak: false });
-  return y + h;
-}
+function drawTableHeader(doc,lh,cols,x,y){return measuredHead(doc,x,y,cols,{size:7,pad:3});}
 
 function cellValues(line) {
   return {
@@ -159,14 +154,15 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
 
   /* --------------------------------------------------------------- lines */
   const cols = layoutColumns(w);
-  y = drawTableHeader(doc, lh, cols, x, y);
+  if(y+55>bottomLimit(doc)){doc.addPage();y=header();}
+  y=drawTableHeader(doc,lh,cols,x,y);
 
   v.lines.forEach((line, idx) => {
     const cells = cellValues(line);
     /* Measured in the font it is drawn in — bold runs wider than regular. */
     const descH = doc.font(FONT.BOLD).fontSize(7.4).heightOfString(cells.description, { width: cols[1].w - 6 });
     const subH = line.sku ? doc.font(FONT.REG).fontSize(6.4).heightOfString(line.sku, { width: cols[1].w - 6 }) : 0;
-    const rowH = Math.max(16, descH + subH + 7);
+    const rowH=Math.max(21,descH+subH+9,...cols.filter(c=>c.key!=='description').map(c=>doc.font(FONT.REG).fontSize(7.4).heightOfString(String(cells[c.key]??''),{width:c.w-6})+9));
 
     if (y + rowH > bottomLimit(doc) - 10) {
       doc.addPage();
@@ -175,7 +171,7 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
       y = drawTableHeader(doc, lh, cols, x, doc.y + 3);
     }
 
-    if (idx % 2) doc.save().rect(x, y, w, rowH).fill('#F6F8FB').restore();
+    ruledRow(doc,x,y,w,rowH,cols,{alternate:idx%2===1});
     doc.fillColor('#0E2557').font(FONT.REG).fontSize(7.4);
     for (const c of cols) {
       if (c.key === 'description') {
@@ -183,7 +179,7 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
         if (line.sku) doc.font(FONT.REG).fontSize(6.4).fillColor('#8A93A3').text(line.sku, { width: c.w - 6 });
         doc.font(FONT.REG).fontSize(7.4).fillColor('#0E2557');
       } else {
-        doc.text(cells[c.key], x + c.x + 3, y + 4, { width: c.w - 6, align: c.align, lineBreak: false });
+        doc.text(cells[c.key], x + c.x + 3, y + 4, {width:c.w-6,align:c.align});
       }
     }
     doc.save().moveTo(x, y + rowH).lineTo(x + w, y + rowH).lineWidth(0.4).strokeColor('#E3E8EF').stroke().restore();

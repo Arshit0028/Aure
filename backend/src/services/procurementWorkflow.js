@@ -1703,8 +1703,8 @@ export async function getPurchaseOrder(id) {
       "supplier",
       "code name email phone gstin billingAddress city state pincode paymentTermDays",
     )
-    .populate("lines.item", "sku name hsnSac type")
-    .populate("lines.uom", "code")
+    .populate({path:"lines.item",select:"sku name hsnSac type uom",populate:{path:"uom",select:"code name"}})
+    .populate("lines.uom","code name")
     .populate("materialRequest", "number status workOrderNumber")
     .populate(
       "workOrder",
@@ -1717,7 +1717,13 @@ export async function getPurchaseOrder(id) {
     .populate("warehouse", "code name")
     .populate("approvedBy", "name email")
     .lean();
-  if (!po) throw notFound("Purchase order not found");
+  if(!po)throw notFound("Purchase order not found");
+  const {unitCode,displayPurchaseUnit}=await import("./purchaseUnitPolicy.js");
+  if(po.lines?.some(l=>!unitCode(l.uom))){
+    const raw=await PurchaseOrder.findById(id).select("lines._id lines.uom").lean();
+    const rawById=new Map((raw?.lines||[]).map(l=>[String(l._id),l]));
+    po.lines=po.lines.map(l=>({...l,uomDisplay:displayPurchaseUnit(l,rawById.get(String(l._id)))}));
+  }
   return po;
 }
 
