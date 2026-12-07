@@ -1,4 +1,6 @@
 import { useEffect, useState, useRef } from "react";
+import { useLive } from "../../api/hooks.js";
+import { getWorkingPlant } from "../../api/client.js";
 import { Link, useParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
 import { ArrowLeft, CircleAlert, Eye, EyeOff, Pencil, Plus, Star, Trash2 } from "lucide-react";
@@ -43,7 +45,9 @@ export default function Supplier360() {
   const mayEdit = can("purchase.update", "admin.update");
   const seq=useRef(0);
   const load=()=>{const n=++seq.current;return P2P.supplier360(id).then(r=>{if(n===seq.current){setD(r.data);setErr(null);}}).catch(e=>{if(n===seq.current)setErr(errText(e));});};
-  useEffect(()=>{setD(null);load();return()=>{seq.current++;};},[id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const scope=String(getWorkingPlant()||"all");
+  useEffect(()=>{setD(null);load();return()=>{seq.current++;};},[id,scope]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLive(["Grn","PurchaseOrder","Item"],()=>{if(!adding&&!removing&&!editing)load();});
 
   if (err && !d) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {err} <button className="btn btn--sm" onClick={load}>Retry</button></div>;
   if (!d) return <TableSkeleton rows={8} cols={5} />;
@@ -60,6 +64,7 @@ export default function Supplier360() {
           {mayEdit && <button className="btn" onClick={() => setEditing(true)}><Pencil size={14} /> Edit details</button>}
         </>} />
 
+      {err&&<div role="alert" className="dsk-error">Supplier data may be stale: {err} <button className="btn btn--sm" onClick={load}>Retry</button></div>}
       <SupplierProfile s={s} />
       <RecordDrawer
         open={editing}

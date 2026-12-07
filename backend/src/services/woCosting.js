@@ -96,9 +96,10 @@ async function pricingContext(itemIds,plant) {
   ]);
   /* Latest open PO line still expecting quantity, per item — the price the next receipt arrives at. */
   const po = new Map();
+  const itemById=new Map(items.map(i=>[S(i._id),i]));
   for (const o of pos) for (const l of o.lines || []) {
     const k = S(l.item);
-    if(!plant||!l.uom||S(l.uom)!==S(items.find(i=>S(i._id)===k)?.uom))continue;
+    if(!plant||!l.uom||S(l.uom)!==S(itemById.get(k)?.uom))continue;
     if (po.has(k) || !(Number(l.quantity) > Number(l.receivedQty || 0)+Number(l.cancelledQty||0)) || !(Number(l.rate) > 0)) continue;
     po.set(k, { rate: r4(Number(l.rate) * (1 - Number(l.discountPct || 0) / 100)), number: o.number,supplier:o.supplier?.name||null });
   }

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ArrowLeft, CircleAlert, Layers, Plus, Percent, Trash2, ShieldCheck } from "lucide-react";
-import { get } from "../../api/client.js";
+import { get, getWorkingPlant } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
@@ -119,7 +119,7 @@ export default function PoNew() {
   /* The last price paid for each item on the order — each line shows dearer (red) or cheaper (green) as the rate is typed (round 65). */
   const priceItems = useMemo(() => [...new Set([...(groups || []).map((g) => idOf(g.item._id)), ...Object.keys(picked), ...manual.filter((m) => m.item).map((m) => String(m.item._id))])].sort().join(","), [groups, picked, manual]);
   const [priceHistory,setPriceHistory]=useState({key:"",rows:{}});
-  const historyKey=head.supplier+"|"+head.warehouse+"|"+priceItems;
+  const historyKey=String(getWorkingPlant()||"all")+"|"+head.supplier+"|"+head.warehouse+"|"+priceItems;
   const lastBy=priceHistory.key===historyKey?priceHistory.rows:{};
   useEffect(()=>{
     if(!priceItems||!head.supplier)return undefined;
@@ -241,7 +241,7 @@ export default function PoNew() {
           <Panel title="Supplier and delivery">
             <div className="dsk-form-grid">
               <Field label="Supplier *">
-                <select className="select" aria-label="Supplier" value={head.supplier} onChange={(e) => setHead({ ...head, supplier: e.target.value })} aria-required="true">
+                <select className="select" aria-label="Supplier" value={head.supplier} onChange={(e)=>{const supplier=e.target.value;setHead(h=>({...h,supplier}));setPicked(prev=>Object.fromEntries(Object.entries(prev).map(([id,x])=>[id,{...x,rate:"",discountPct:""}])));setManual(prev=>prev.map(x=>({...x,rate:"",discountPct:""})));setOverrides({});}} aria-required="true">
                   <option value="">Choose…</option>
                   {suppliers.map((s) => <option key={s._id} value={s._id}>{s.code} — {s.name}{s.gstin ? "" : " (no GSTIN)"}</option>)}
                 </select>
