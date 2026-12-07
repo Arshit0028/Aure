@@ -154,7 +154,7 @@ export function amountInWords(amount) {
  * Document lifecycle
  * -------------------------------------------------------------------------- */
 
-export const PAGE = { margin: 34, footerHeight: 66 };
+export const PAGE = { margin: 34, footerHeight: 88 };
 
 export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
   const { default: PDFDocument } = await import('pdfkit');

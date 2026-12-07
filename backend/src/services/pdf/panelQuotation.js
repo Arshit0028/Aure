@@ -22,7 +22,7 @@ import { computeSheet, normalizeSheet } from '../costSheet/engine.js';
  * the pages chosen in the download dialog.
  */
 
-const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase, sectionStart } = kit;
+const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase, sectionStart, quotationFooterHeight } = kit;
 const BAND = '#EAF1F8';
 const RULE = '#C9D3E0';
 const qtyText = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 });
@@ -32,7 +32,7 @@ const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
  * A bordered table that breaks across pages and repeats its header
  * -------------------------------------------------------------------------- */
 
-function gridTable(doc, startY, cols, { headRow, rows, size = 8 }) {
+function gridTable(doc,startY,cols,{headRow,rows,size=8,tailHeight=0}) {
   const W = doc.page.width;
   let cx = M;
   const fixed = cols.reduce((t, c) => t + (c.w || 0), 0);
@@ -43,7 +43,7 @@ function gridTable(doc, startY, cols, { headRow, rows, size = 8 }) {
     if (t == null || t === '') return 0;
     return doc.font(font).fontSize(fs).heightOfString(String(t), { width: c.w - 8, lineGap: 1 }) + 7;
   }));
-  const drawRow = (row) => {
+  const drawRow=(row,last=false)=>{
     const isHead = row === headRow;
     const font = isHead || row.band ? F.TB : F.T;
     const fs = isHead ? size - 0.4 : size;
@@ -59,7 +59,8 @@ function gridTable(doc, startY, cols, { headRow, rows, size = 8 }) {
       return;
     }
     const h = cellH(row, font, fs);
-    if (y + h > limit(doc)) { doc.addPage(); y = HEADER_H + 24; if (!isHead) drawRow(headRow); }
+    const fresh=limit(doc)-HEADER_H-24-cellH(headRow,F.TB,size-.4);
+    if(y+h>limit(doc)||(last&&h+tailHeight<=fresh&&y+h+tailHeight>limit(doc))){doc.addPage();y=HEADER_H+24;if(!isHead)drawRow(headRow);}
     if (isHead) doc.save().rect(M, y, W - 2 * M, h).fill(PALETTE.navy).restore();
     cols.forEach((c, i) => {
       doc.save().rect(c.x, y, c.w, h).lineWidth(0.5).strokeColor(RULE).stroke().restore();
@@ -71,7 +72,7 @@ function gridTable(doc, startY, cols, { headRow, rows, size = 8 }) {
     y += h;
   };
   drawRow(headRow);
-  for (const r of rows) drawRow(r);
+  rows.forEach((r,i)=>drawRow(r,i===rows.length-1));
   doc.y=y;
   return y;
 }
@@ -178,8 +179,6 @@ function summary(doc,v,{withTerms}){
   const rows = v.lines.map((l, i) => ({
     cells: [String(i + 1), [l.summaryText, l.detail].filter(has).join('\n'), qtyText(l.qty), l.uom || 'Nos', cur(v, l.rate), cur(v, l.amount)],
   }));
-  y = gridTable(doc, y, cols, { headRow, rows, size: 8.2 });
-
   /* Totals beneath the Gross column. */
   const t = v.totals;
   const tot = [['Taxable value', cur(v, t.taxable)]];
@@ -188,8 +187,10 @@ function summary(doc,v,{withTerms}){
   else tot.push(['GST', 'Extra as applicable']);
   if (t.freight) tot.push(['Freight', cur(v, t.freight)]);
   if (t.roundOff) tot.push(['Round off', cur(v, t.roundOff)]);
-  const tw = 214;
-  const tx = W - M - tw;
+  const tw=214;
+  const tx=W-M-tw;
+  const wordsH=t.amountInWords?doc.font(F.TB).fontSize(8.4).heightOfString('In words: '+t.amountInWords,{width:W-2*M-16})+24:0;
+  y=gridTable(doc,y,cols,{headRow,rows,size:8.2,tailHeight:tot.length*16+30+wordsH});
   if(y+tot.length*16+60>limit(doc)){doc.addPage();y=pageTitle(doc,'Offer summary (continued)',{size:13,startY:HEADER_H+10});}
   for (const [k, val] of tot) {
     doc.save().rect(tx, y, tw, 16).lineWidth(0.5).strokeColor(RULE).stroke().restore();
@@ -366,7 +367,8 @@ export async function renderPanelQuotation(view, { insertPages = 0, include = nu
   });
   registerFonts(doc);
   const markLogo=(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
-  doc.on('pageAdded', () => { drawWatermark(doc, markLogo); header(doc, view); });
+  let footerReserve;
+  doc.on('pageAdded',()=>{footerReserve??=quotationFooterHeight(doc,view)+14;doc.page.margins.bottom=footerReserve;drawWatermark(doc,markLogo);header(doc,view);});
 
   const withTerms = wants('terms');
   const boms = view.panels.filter((p) => wants(p.key));
