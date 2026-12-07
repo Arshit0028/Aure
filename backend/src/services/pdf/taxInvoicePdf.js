@@ -133,7 +133,7 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
     ['Reverse charge', v.reverseCharge ? 'Yes' : 'No'],
     ['Sales order', v.salesOrderNumber],
     ...(v.workOrderNumber ? [['Work order', v.workOrderNumber]] : []),
-  ], { columns: 3 });
+  ],{columns:3,onNewPage:header});
 
   /* ------------------------------------------------------------ dispatch */
   y = drawDispatch(doc, lh, v, x, y + 4, w);

@@ -147,7 +147,7 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
   return renderCommercialDocument(lh, {
     title: po.poType === 'SERVICE' ? (lh.settings.titles?.SERVICE_PURCHASE_ORDER || 'SERVICE ORDER') : (lh.settings.titles?.PURCHASE_ORDER || 'PURCHASE ORDER'),
     number:po.number,purchaseLayout:true,
-    unitNote:po.lines?.some(l=>l.uomDisplay?.source==='MASTER_FALLBACK')?'* Unit from current Item Master; original order did not record a unit. Verify before external issue.':po.lines?.some(l=>!unitCode(l.uom))?'One or more order units are missing or unresolved. Verify before external issue.':null,
+    unitNote:[po.lines?.some(l=>l.uomDisplay?.source==='MASTER_FALLBACK')?'* Unit from current Item Master; original order did not record a unit. Verify before external issue.':null,po.lines?.some(l=>!unitCode(l.uom)&&l.uomDisplay?.source!=='MASTER_FALLBACK')?'One or more order units are missing or unresolved. Verify before external issue.':null].filter(Boolean).join('\n'),
     meta,
     parties:[supplierParty(supplier),{...deliverTo(lh),lines:[...deliverTo(lh).lines,...(hasText(po.deliveryAddress)?['Delivery address: '+po.deliveryAddress]:[])]}],
     lines,

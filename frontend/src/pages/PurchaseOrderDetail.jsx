@@ -222,6 +222,7 @@ export default function PurchaseOrderDetail() {
         <div className="stack">
           <Panel title="Order lines" padded={false}>
             {po.lines?.some((l) => l.lastPurchase) && <RateLegend />}
+            {po.lines?.some(l=>l.uomDisplay&&l.uomDisplay.source!=="ORDER")&&<div role="alert" className="s-nudge s-nudge--warn" style={{margin:10}}>Some historical order units are missing or unresolved. An asterisk (*) means the current Item Master unit, not a verified historical PO unit. Confirm the original unit before sharing the PDF.</div>}
             <div className="table-wrap">
               <table className="grid-table">
                 <thead>

@@ -273,7 +273,7 @@ async function quotationView(doc, lh, { include = null } = {}) {
       tagline: lh.company.tagline || lh.company.tradeName || '',
       gstin: lh.settings.showGstin !== false ? lh.company.gstin : null,
       address: [oneLine(lh.company.address), lh.company.address?.country].filter(Boolean).join(', '),
-      contact:[lh.company.phone,lh.company.email,lh.company.website].filter(Boolean).join(' | '),
+      contact:lh.settings.showContact===false?'':[lh.company.phone,lh.company.email,lh.company.website].filter(Boolean).join(' | '),
       signatory: lh.company.signatoryName,
       signatoryDesignation: lh.company.signatoryDesignation,
     },
