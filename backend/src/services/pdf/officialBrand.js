@@ -12,11 +12,11 @@ export function brandAsset(kind){
 }
 export function correctTagline(value){return String(value||'').replace(/emplowering|empowring|empwering/gi,m=>m===m.toUpperCase()?'EMPOWERING':m[0]===m[0].toUpperCase()?'Empowering':'empowering');}
 export function isNemr(name){return /^nemr\s+industries\b/i.test(String(name||'').trim());}
-export function officialHeader(doc,name,x,y,w){
+export function officialHeader(doc,name,x,y,w,maxHeight=92){
  if(!isNemr(name))return null;
  const image=brandAsset('header');if(!image)return null;
- const h=w*192/832;
- try{doc.image(image,x,y,{fit:[w,h],align:'center',valign:'center'});return y+h;}catch{return null;}
+ const h=Math.min(maxHeight,w*192/832),iw=h*832/192;
+ try{doc.image(image,x+(w-iw)/2,y,{fit:[iw,h],align:'center',valign:'center'});return y+h;}catch{return null;}
 }
 export function footerDetails(company,settings={}){
  const a=company.address;

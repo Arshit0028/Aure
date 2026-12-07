@@ -59,7 +59,7 @@ function registerFonts(doc) {
 }
 
 const M = 36; // side margin
-const HEADER_H = 158;
+const HEADER_H = 142;
 const FOOTER_H = 88;
 const inr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = (n) => inr.format(Math.round((Number(n) || 0) * 100) / 100);
@@ -84,7 +84,7 @@ function label(doc, t, x, y, opts = {}) {
 
 function header(doc,v){
  const W=doc.page.width,w=W-2*M,top=22;
- const end=officialHeader(doc,v.company.name,M,top,w);
+ const end=officialHeader(doc,v.company.name,M,top,w,82);
  if(end==null){
   let tx=M;
   if(v.logo){try{doc.image(v.logo,M,top,{fit:[48,48]});tx+=58;}catch{}}
@@ -95,7 +95,7 @@ function header(doc,v){
  doc.font(F.TB).fontSize(8).fillColor(PALETTE.navy).text([v.refLabel,v.number].filter(Boolean).join('  ·  '),M,y,{width:w*.6});
  if(v.company.gstin)doc.font(F.T).fontSize(7).fillColor(PALETTE.muted).text('GSTIN '+v.company.gstin,M+w*.61,y,{width:w*.39,align:'right'});
  doc.save().rect(M,HEADER_H-8,w,1.8).fill(BRAND_TEAL).restore();
- doc.x=M;doc.y=HEADER_H+5;
+ doc.x=M;doc.y=doc.page.margins.top;
 }
 function footer(doc,v,pageNo,total){
  const W=doc.page.width,w=W-2*M,y=doc.page.height-FOOTER_H;
@@ -395,9 +395,11 @@ function sheetAnnexure(doc, v, a) {
       hairline(doc, M, y, W - M, PALETTE.line, 0.5);
     };
     sheet.rows.forEach((r, i) => drawRow(r, i === 0));
-    if (sheet.truncated) {
-      doc.font(F.T).fontSize(7).fillColor(PALETTE.muted).text(`Showing the first ${sheet.rows.length - 1} rows. The full sheet is available on request.`, M, y + 8);
+    if(sheet.truncated){
+      if(y+30>limit(doc)){doc.addPage();y=HEADER_H+10;}
+      doc.font(F.T).fontSize(7).fillColor(PALETTE.muted).text(`Showing the first ${sheet.rows.length-1} rows. The full sheet is available on request.`,M,y+8);y=doc.y;
     }
+    doc.y=y;
   }
 }
 
@@ -408,7 +410,8 @@ function closing(doc,v,{separate=false}={}){
   let y;
   if(separate){doc.addPage();y=HEADER_H+10;}else y=sectionStart(doc,Math.min(needed,limit(doc)-HEADER_H-20));
   for (const p of v.content.closing || []) y = para(doc, p, y);
-  y += 16;
+  y+=9;
+  if(y+100>limit(doc)){doc.addPage();y=HEADER_H+10;}
   doc.font(F.HM).fontSize(10.5).fillColor(PALETTE.navy).text('Thanks and regards,', M, y);
   y = doc.y + 16;
   doc.font(F.H).fontSize(10).fillColor(PALETTE.navy).text(`For ${v.company.name}`, M, y);

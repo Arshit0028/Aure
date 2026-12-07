@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {correctTagline,isNemr,footerDetails,needsPage} from '../../src/services/pdf/officialBrand.js';
+test('official wording and entity scope',()=>{assert.equal(correctTagline('Emplowering nation with quality products'),'Empowering nation with quality products');assert.equal(correctTagline('EMPLOWERING'),'EMPOWERING');assert.equal(isNemr('NEMR Industries Pvt. Ltd.'),true);assert.equal(isNemr('Another Industries'),false);});
+test('footer uses its own plant and respects contact visibility',()=>{assert.deepEqual(footerDetails({address:{line1:'Plant 2',city:'Town'},phone:'123'},{showContact:false}),['Plant 2, Town']);assert.equal(footerDetails({address:'Plant 1',contact:'Office'})[0],'Plant 1');});
+test('page break threshold',()=>{assert.equal(needsPage(100,50,150),false);assert.equal(needsPage(100,51,150),true);});
