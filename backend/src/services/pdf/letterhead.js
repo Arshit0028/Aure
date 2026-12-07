@@ -91,7 +91,7 @@ export function triRule(doc, x, y, w, h = 2.4) {
  * -------------------------------------------------------------------------- */
 
 const inr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const qtyFmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 });
+const qtyFmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 6 });
 
 export const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 export const fmtMoney = (n, { symbol = true } = {}) => {
@@ -175,6 +175,8 @@ export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
   if (process.env.PDF_BRAND !== 'plant' && lh?.settings) lh.settings.accentColor = PALETTE.navy;
   /* The logo as a watermark behind the content of every page — drawn as each page opens. */
   const logo = await watermarkLogo(lh?.logo);
+  // Use the same configured NEMR asset in the header if this plant has no separate logo.
+  if(lh&&!lh.logo&&logo)lh.logo=logo;
   const mark = () => drawWatermark(doc, logo);
   doc.on('pageAdded', mark);
   mark();
@@ -291,12 +293,20 @@ export function toBuffer(doc) {
 }
 
 /** A labelled grid of key/value cells — the meta block most documents open with. */
-export function drawKeyValueGrid(doc, x, y, width, pairs, { columns = 3, labelColor = '#8A93A3' } = {}) {
+export function drawKeyValueGrid(doc,x,y,width,pairs,{columns=3,labelColor='#64748B',onNewPage}={}) {
   const colW = width / columns;
   const rows = Math.ceil(pairs.length / columns);
   let rowY = y;
   for (let r = 0; r < rows; r += 1) {
-    let rowH = 0;
+    let needed=0;
+    for(let cIdx=0;cIdx<columns;cIdx++){
+      const pair=pairs[r*columns+cIdx];if(!pair)continue;
+      const labelH=doc.font(FONT.BOLD).fontSize(7).heightOfString(String(pair[0]).toUpperCase(),{width:colW-12,characterSpacing:.3});
+      const valH=doc.font(FONT.BOLD).fontSize(8.5).heightOfString(pair[1]==null||pair[1]===''?'—':String(pair[1]),{width:colW-12});
+      needed=Math.max(needed,labelH+valH+12);
+    }
+    if(onNewPage&&rowY+needed>bottomLimit(doc)){doc.addPage();rowY=onNewPage();}
+    let rowH=0;
     for (let cIdx = 0; cIdx < columns; cIdx += 1) {
       const p = pairs[r * columns + cIdx];
       if (!p) continue;

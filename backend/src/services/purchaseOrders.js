@@ -180,7 +180,10 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       };
     });
 
-    const whId = warehouse || built.find((b) => b.warehouse)?.warehouse;
+    const unitIds=[...new Set(built.map(l=>String(l.uom)))];
+    const units=await M('Uom').find({_id:{$in:unitIds}}).select('code').session(session).lean();
+    if(units.length!==unitIds.length||units.some(u=>!String(u.code||'').trim()))throw badRequest('One or more PO units are missing from the Unit Master. Correct the unit before creating the order.',{code:'UOM_REQUIRED'});
+    const whId=warehouse||built.find(b=>b.warehouse)?.warehouse;
     const firstMr = mrs[0];
     /*
      * Which plant takes delivery — decided once, before the GST split and before the record is

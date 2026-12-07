@@ -45,7 +45,7 @@ const COLS = [
 ];
 
 function layout(width,purchase=false){
-  const definitions=COLS.map(c=>purchase?{...c,...(c.key==='gst'?{label:'GST % / Amt',w:53}:c.key==='amount'?{label:'Total incl. GST',w:76}:c.key==='uom'?{label:'Unit',w:40}:c.key==='rate'?{w:62}:c.key==='hsn'?{w:44}:{})}:c);
+  const definitions=COLS.map(c=>purchase?{...c,...(c.key==='gst'?{label:'GST % / Amt',w:53}:c.key==='amount'?{label:'Total incl. GST',w:76}:c.key==='uom'?{label:'UOM',w:40}:c.key==='rate'?{w:62}:c.key==='hsn'?{w:44}:{})}:c);
   const fixed=definitions.filter(c=>c.w).reduce((s,c)=>s+c.w,0);
   let x=0;
   return definitions.map(c=>{
@@ -105,7 +105,7 @@ export async function renderCommercialDocument(lh, spec) {
   let y = header();
 
   /* Meta */
-  if(spec.meta?.length&&!spec.purchaseLayout)y=drawKeyValueGrid(doc,x,y,w,spec.meta,{columns:3})+6;
+  if(spec.meta?.length&&!spec.purchaseLayout)y=drawKeyValueGrid(doc,x,y,w,spec.meta,{columns:3,onNewPage:header})+6;
 
   /* Parties */
   const parties = (spec.parties || []).filter(Boolean);
@@ -118,7 +118,7 @@ export async function renderCommercialDocument(lh, spec) {
     y = bottom + 8;
   }
 
-  if(spec.purchaseLayout&&spec.meta?.length)y=drawKeyValueGrid(doc,x,y,w,spec.meta,{columns:3})+10;
+  if(spec.purchaseLayout&&spec.meta?.length)y=drawKeyValueGrid(doc,x,y,w,spec.meta,{columns:3,onNewPage:header})+10;
 
   /* The plant's opening letter, when it is ticked for this document (Setup › Plant documents › Document text). */
   y = drawNarrative(doc, lh, spec.narrative?.opening, y, { onNewPage: header });
@@ -151,7 +151,7 @@ export async function renderCommercialDocument(lh, spec) {
     y += rowH;
   });
 
-  if(spec.unitNote){doc.font(FONT.REG).fontSize(7.5).fillColor(PALETTE.text).text(spec.unitNote,x,y+5,{width:w});y=doc.y+5;}
+  if(spec.unitNote){const h=doc.font(FONT.REG).fontSize(7.5).heightOfString(spec.unitNote,{width:w});if(y+h+10>bottomLimit(doc)){doc.addPage();y=header();}doc.fillColor(PALETTE.text).text(spec.unitNote,x,y+5,{width:w});y=doc.y+5;}
   /* Totals + words */
   const rows = (spec.totals || []).filter(([, v]) => Number(v));
   if (y + rows.length * 15 + 72 + (spec.afterTotal?.length||0)*16 > bottomLimit(doc)) { doc.addPage(); y = header(); }
