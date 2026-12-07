@@ -94,13 +94,14 @@ export function wordsFor(amount, currency = 'INR') {
 }
 
 export async function renderCommercialDocument(lh, spec) {
-  const doc = await createDocument(lh, { title: `${spec.title} ${spec.number || ''}`.trim() });
+  const compactPurchase=Boolean(spec.purchaseLayout);
+  const doc=await createDocument(lh,{title:`${spec.title} ${spec.number||''}`.trim(),compactPurchase});
   const x = doc.page.margins.left;
   const w = contentWidth(doc);
   const money = (n) => (spec.currency && spec.currency !== 'INR'
     ? `${spec.currency} ${fmtMoney(n, { symbol: false })}`
     : fmtMoney(n));
-  const header = () => drawHeader(doc, lh, { title: spec.title, subtitle: spec.number, copyLabel: spec.copyLabel });
+  const header=()=>drawHeader(doc,lh,{title:spec.title,subtitle:compactPurchase&&doc.bufferedPageRange().count===1&&spec.meta?.some(([k,v])=>k==='PO no.'&&v===spec.number)?undefined:spec.number,copyLabel:spec.copyLabel,compactPurchase});
 
   let y = header();
 
@@ -115,10 +116,10 @@ export async function renderCommercialDocument(lh, spec) {
     const bottoms = parties.map((p, i) => party(doc, lh, x + i * pw, top, pw, p));
     const bottom = Math.max(...bottoms);
     parties.forEach((_, i) => doc.save().rect(x + i * pw, top, pw, bottom - top).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore());
-    y = bottom + 8;
+    y=bottom+(compactPurchase?5:8);
   }
 
-  if(spec.purchaseLayout&&spec.meta?.length)y=drawKeyValueGrid(doc,x,y,w,spec.meta,{columns:3,onNewPage:header})+10;
+  if(compactPurchase&&spec.meta?.length)y=drawKeyValueGrid(doc,x,y,w,spec.meta,{columns:spec.meta.length<=4?4:3,onNewPage:header,compactPurchase:true})+6;
 
   /* The plant's opening letter, when it is ticked for this document (Setup › Plant documents › Document text). */
   y = drawNarrative(doc, lh, spec.narrative?.opening, y, { onNewPage: header });
@@ -154,8 +155,10 @@ export async function renderCommercialDocument(lh, spec) {
   if(spec.unitNote){const h=doc.font(FONT.REG).fontSize(7.5).heightOfString(spec.unitNote,{width:w});if(y+h+10>bottomLimit(doc)){doc.addPage();y=header();}doc.fillColor(PALETTE.text).text(spec.unitNote,x,y+5,{width:w});y=doc.y+5;}
   /* Totals + words */
   const rows = (spec.totals || []).filter(([, v]) => Number(v));
-  if (y + rows.length * 15 + 72 + (spec.afterTotal?.length||0)*16 > bottomLimit(doc)) { doc.addPage(); y = header(); }
-  const tw = 235;
+  const tw=235;
+  const wordsHeight=doc.font(FONT.BOLD).fontSize(8).heightOfString(wordsFor(spec.grandTotal,spec.currency),{width:w-tw-16});
+  const totalNeed=compactPurchase?Math.max(30+wordsHeight,rows.length*15+32+(spec.afterTotal?.length||0)*16):rows.length*15+72+(spec.afterTotal?.length||0)*16;
+  if(y+totalNeed>bottomLimit(doc)){doc.addPage();y=header();}
   const tx = x + w - tw;
   y += 6;
   const wordsTop = y;
@@ -190,19 +193,30 @@ export async function renderCommercialDocument(lh, spec) {
     y = doc.y + 8;
   }
 
+  /* Measure the signature band using the actual names and designation. No fixed
+     94pt empty box for a short PO, and no signature overlapping the footer. */
+  const sig=spec.signatory||{};
+  const bw=w*.55,sw=w-bw,b=spec.bank;
+  const signText=`For ${sig.forName||lh.company.legalName}`;
+  const signName=sig.name||lh.company.signatoryName||'Authorised signatory';
+  const signDesignation=sig.designation||lh.company.signatoryDesignation||'Authorised signatory';
+  const imageAllowed=!spec.watermark&&lh.settings.showSignature!==false&&lh.signature;
+  const signHeadH=doc.font(FONT.BOLD).fontSize(7.8).heightOfString(signText,{width:sw-12,align:'right'});
+  const signNameH=doc.font(FONT.BOLD).fontSize(7.4).heightOfString(signName,{width:sw-12,align:'right'});
+  const signDesignationH=doc.font(FONT.REG).fontSize(6.8).heightOfString(signDesignation,{width:sw-12,align:'right'});
+  const ackH=doc.font(FONT.BOLD).fontSize(8).heightOfString('Supplier acknowledgement',{width:bw-16})+doc.font(FONT.REG).fontSize(7.6).heightOfString('Accepted as per the order and its terms.',{width:bw-16});
+  const bandH=compactPurchase&&!b?Math.max(62,Math.ceil(12+signHeadH+(imageAllowed?27:12)+signNameH+signDesignationH+4),Math.ceil(ackH+38)):compactPurchase?94:80;
+  const reserveAfter=compactPurchase&&!spec.narrative?.about&&!spec.narrative?.closing?bandH+4:0;
   /* Terms */
-  y = drawTerms(doc, lh, spec.terms, y, { onNewPage: header, values: placeholderValues(lh, { number: spec.number, date: spec.date, validUntil: spec.validUntil }) });
+  y=drawTerms(doc,lh,spec.terms,y,{onNewPage:header,values:placeholderValues(lh,{number:spec.number,date:spec.date,validUntil:spec.validUntil}),compactPurchase,reserveAfter});
 
   /* About the company, then the closing, just above the signature. */
   y = drawNarrative(doc, lh, spec.narrative?.about, y, { onNewPage: header });
   y = drawNarrative(doc, lh, spec.narrative?.closing, y, { onNewPage: header });
 
   /* Bank + signature band */
-  const bandH=spec.purchaseLayout?94:80;
-  if (y + bandH > bottomLimit(doc)) { doc.addPage(); y = header(); }
-  const top = y;
-  const bw = w * 0.55;
-  const b = spec.bank;
+  if(y+bandH+2>bottomLimit(doc)){doc.addPage();y=header();}
+  const top=y;
   if (b && (b.accountNumber || b.bankName)) {
     doc.font(FONT.BOLD).fontSize(6.8).fillColor(lh.settings.accentColor).text('BANK DETAILS', x + 6, y + 5, { width: bw - 12, characterSpacing: 0.4 });
     [
@@ -221,17 +235,17 @@ export async function renderCommercialDocument(lh, spec) {
     doc.font(FONT.REG).fontSize(7).text('Name / signature / date',x+8,top+bandH-20,{width:bw-16});
   }
   const sx = x + bw;
-  const sw = w - bw;
-  const sig = spec.signatory || {};
-  doc.font(FONT.BOLD).fontSize(7.8).fillColor('#0E2557').text(`For ${sig.forName || lh.company.legalName}`, sx + 6, top + 5, { width: sw - 12, align: 'right' });
-  if (!spec.watermark && lh.settings.showSignature !== false && lh.signature) {
-    try { doc.image(lh.signature, sx + sw - 116, top + 20, { fit: [110, 36] }); } catch { /* never cost the document */ }
+  doc.font(FONT.BOLD).fontSize(7.8).fillColor('#0E2557').text(signText,sx+6,top+5,{width:sw-12,align:'right'});
+  const nameY=compactPurchase&&!b?top+bandH-5-signNameH-signDesignationH:top+bandH-22;
+  if(imageAllowed){
+    const imgY=compactPurchase&&!b?top+5+signHeadH+2:top+20;
+    try{doc.image(lh.signature,sx+sw-116,imgY,{fit:[110,compactPurchase&&!b?24:36]});}catch{}
   }
   doc.font(FONT.BOLD).fontSize(7.4).fillColor('#0E2557')
-    .text(sig.name || lh.company.signatoryName || 'Authorised signatory', sx + 6, top + bandH - 22, { width: sw - 12, align: 'right' });
+    .text(signName,sx+6,nameY,{width:sw-12,align:'right'});
   doc.font(FONT.REG).fontSize(6.8).fillColor('#8A93A3')
-    .text(sig.designation || lh.company.signatoryDesignation || 'Authorised signatory', sx + 6, doc.y, { width: sw - 12, align: 'right' });
-  const bottom = Math.max(doc.y + 5, top + bandH);
+    .text(signDesignation,sx+6,doc.y,{width:sw-12,align:'right'});
+  const bottom=Math.max(doc.y+5,top+bandH);
   doc.save().rect(x, top, bw, bottom - top).rect(sx, top, sw, bottom - top).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
 
   if (spec.watermark) watermark(doc, spec.watermark);
