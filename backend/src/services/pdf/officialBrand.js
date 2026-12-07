@@ -11,7 +11,7 @@ export function brandAsset(kind){
  try{const data=fs.readFileSync(file);cache.set(file,data);return data;}catch{return null;}
 }
 export function correctTagline(value){return String(value||'').replace(/emplowering|empowring|empwering/gi,m=>m===m.toUpperCase()?'EMPOWERING':m[0]===m[0].toUpperCase()?'Empowering':'empowering');}
-export function isNemr(name){return /^nemr\s+industries\b/i.test(String(name||'').trim());}
+export function isNemr(name){return /^nemr\s+industr(?:y|ies)\b/i.test(String(name||'').trim());}
 export function officialHeader(doc,name,x,y,w,maxHeight=92){
  if(!isNemr(name))return null;
  const image=brandAsset('header');if(!image)return null;
