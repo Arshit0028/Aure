@@ -8,7 +8,7 @@ import "../../styles/price-trend.css";
  *   dearer than last time   red, ▲ and the rise in %
  *   cheaper                 green, ▼ and the saving in %
  *   the same                neutral
- *   never bought before     muted "first purchase"
+ *   never bought before     muted "no comparable rate"
  * Colour is never the only signal: the arrow, the sign and the words say it too.
  * The figures come from the server (GET /workflow/items/last-purchase, or the PO's own lines).
  */
@@ -22,7 +22,7 @@ export function rateTrend(rate, last) {
   if (!(now > 0) || !(before > 0)) return { trend: "NONE", delta: null, deltaPct: null };
   if (Math.abs(now - before) < SAME) return { trend: "SAME", delta: 0, deltaPct: 0 };
   const delta = Math.round((now - before) * 100) / 100;
-  return { trend: delta > 0 ? "HIGHER" : "LOWER", delta, deltaPct: Math.round(((now - before) / before) * 1000) / 10 };
+  return { trend: now > before ? "HIGHER" : "LOWER", delta, deltaPct: Math.round(((now - before) / before) * 1000) / 10 };
 }
 
 /** The row class for a line: red tint when dearer, green when cheaper. */
@@ -34,10 +34,10 @@ export const trendClass = (trend) => (trend === "HIGHER" ? "pt-row--higher" : tr
  */
 export default function RateVsLast({ rate, last, trend: given, deltaPct: givenPct, compact = false, mini = false }) {
   const t = given ? { trend: given, deltaPct: givenPct } : rateTrend(rate, last);
-  if (!last) return <span className="pt pt--none">{mini ? "first purchase" : "First purchase — no earlier price"}</span>;
+  if (!last) return <span className="pt pt--none">{mini ? "first purchase" : "No comparable earlier supplier PO"}</span>;
   const where = last.poNumber ? (last.poId ? <Link to={`/purchase/orders/${last.poId}`}>{last.poNumber}</Link> : last.poNumber) : last.reference || "goods receipt";
   const when = last.date ? fmtDate(last.date) : null;
-  const tip = `Last bought at ${fmtMoney(last.rate)}${last.supplierName ? ` from ${last.supplierName}` : ""}${when ? ` on ${when}` : ""}`;
+  const tip = `Prior supplier PO net rate ${fmtMoney(last.rate)}${last.supplierName ? ` from ${last.supplierName}` : ""}${when ? ` on ${when}` : ""}`;
   if (t.trend === "NONE") return <span className="pt pt--none" title={tip}>Last {fmtMoney(last.rate)}</span>;
   const Icon = t.trend === "HIGHER" ? ArrowUpRight : t.trend === "LOWER" ? ArrowDownRight : Equal;
   const word = t.trend === "HIGHER" ? "dearer" : t.trend === "LOWER" ? "cheaper" : "same price";
@@ -62,7 +62,7 @@ export default function RateVsLast({ rate, last, trend: given, deltaPct: givenPc
 export function RateLegend() {
   return (
     <p className="pt-legend">
-      Rate against the item's last purchase: <span className="pt pt--higher"><ArrowUpRight size={12} aria-hidden="true" /> dearer</span>{" "}
+      Net rate before GST against the same supplier's earlier PO, same unit: <span className="pt pt--higher"><ArrowUpRight size={12} aria-hidden="true" /> dearer</span>{" "}
       <span className="pt pt--lower"><ArrowDownRight size={12} aria-hidden="true" /> cheaper</span>{" "}
       <span className="pt pt--same"><Equal size={12} aria-hidden="true" /> same</span>
     </p>

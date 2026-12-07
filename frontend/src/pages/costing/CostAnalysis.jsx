@@ -79,16 +79,16 @@ export default function CostAnalysis() {
       )}
 
       {tab === "BOM" && (
-        <Panel title="BOM at standard and at today's purchase prices">
+        <Panel title="BOM: standard vs live purchase estimate">
           <select className="input" value={bomId} onChange={(e) => setBomId(e.target.value)}><option value="">Choose an approved BOM…</option>{boms.map((b) => <option key={b._id} value={b._id}>{b.number || b.code} v{b.version} · {b.item?.name}</option>)}</select>
           {bom && <>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10, margin: "12px 0" }}>
               {[["Material", bom.totals.material.standard, bom.totals.material.actual], ["Labour (routing)", bom.totals.labour, bom.totals.labour], [`Overhead ${bom.overheadPct}%`, bom.totals.overhead.standard, bom.totals.overhead.actual], ["Total cost", bom.totals.total.standard, bom.totals.total.actual]].map(([l, a, b]) => (
-                <div key={l} className="card" style={{ padding: 10 }}><div className="muted" style={{ fontSize: 12 }}>{l}</div><div>Standard {inr(a)}</div><div style={{ color: b > a ? RED : b < a ? GREEN : undefined, fontWeight: 600 }}>Actual {inr(b)}</div></div>
+                <div key={l} className="card" style={{ padding: 10 }}><div className="muted" style={{ fontSize: 12 }}>{l}</div><div>Standard {inr(a)}</div><div style={{ color: b > a ? RED : b < a ? GREEN : undefined, fontWeight: 600 }}>Estimate {inr(b)}</div></div>
               ))}
             </div>
             <div className="table-wrap"><table className="grid-table">
-              <thead><tr><th>Component</th><th className="right">Qty / unit</th><th className="right">Standard</th><th className="right">Last paid</th><th className="right">Variance</th><th className="right">Impact</th><th>Why</th></tr></thead>
+              <thead><tr><th>Component</th><th className="right">Qty / unit</th><th className="right">Standard</th><th className="right">Latest receipt rate</th><th className="right">Variance</th><th className="right">Impact</th><th>Why</th></tr></thead>
               <tbody>{bom.lines.map((l) => (
                 <tr key={l.item._id}><td><ItemCell item={l.item} /></td><td className="right">{num(l.qty)} {l.item.uom}</td><td className="right">{inr(l.standard)}</td>
                   <td className="right" style={{ color: tone(l.kind) }}>{inr(l.actual)}</td><td className="right"><Var v={{ ...l, impact: l.perUnit }} /></td>
@@ -115,7 +115,7 @@ export default function CostAnalysis() {
                 <tr key={l.item._id}><td><ItemCell item={l.item} /></td><td className="right">{num(l.required)}</td><td className="right" style={{ color: tone(l.usage.kind) }}>{num(l.issued)}</td>
                   <td className="right">{inr(l.standardRate)}</td><td className="right" style={{ color: tone(l.price.kind) }}>{inr(l.actualRate)}</td>
                   <td className="right"><Var v={l.price} /></td><td className="right" style={{ color: tone(l.usage.kind), fontWeight: 600 }}>{l.usage.kind === "NONE" ? "—" : signed(l.usage.impact)}</td>
-                  <td className="muted" style={{ fontSize: 12 }}>{l.batches.map((b) => `${b.batchNo} ${num(b.qty)}@${inr(b.unitCost)}`).join(" · ") || "—"}</td></tr>))}</tbody>
+                  <td className="muted" style={{ fontSize: 12 }}>{l.batches.map((b) => `${b.batchNo} ${num(b.qty)}@${inr(b.unitCost)} · ${b.origin?.status==='VERIFIED'?b.origin.supplier?.name||'Verified supplier':b.origin?.status||'UNKNOWN'}`).join(" · ") || "—"}</td></tr>))}</tbody>
             </table></div>
             <p className="muted" style={{ fontSize: 12 }}>{wo.note}</p>
           </>}

@@ -250,7 +250,7 @@ export default function PurchaseOrderDetail() {
                         <div className="pt-cell">
                           <span className="cell-num">{fmtMoney(l.rate)}</span>
                           {/* Against the item's last purchase before this order: dearer red, cheaper green (round 65). */}
-                          {l.trend !== undefined && <RateVsLast rate={l.rate} last={l.lastPurchase} trend={l.trend} deltaPct={l.deltaPct} compact />}
+                          {l.trend !== undefined && <RateVsLast rate={l.currentNetRate??l.rate} last={l.lastPurchase} trend={l.trend} deltaPct={l.deltaPct} compact />}
                         </div>
                       </td>
                       <td className="right cell-num">

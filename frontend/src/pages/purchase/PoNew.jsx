@@ -83,7 +83,7 @@ export default function PoNew() {
           const mine = grp.lines.filter((l) => idOf(l.materialRequest) === prFocus);
           if (!mine.length) continue;
           next[idOf(grp.item._id)] = {
-            rate: String(grp.lastPurchaseRate || ""),
+            rate: "",
             discountPct: "",
             alloc: Object.fromEntries(mine.map((l) => [idOf(l.materialRequestLine), String(l.open)])),
           };
@@ -118,17 +118,22 @@ export default function PoNew() {
 
   /* The last price paid for each item on the order — each line shows dearer (red) or cheaper (green) as the rate is typed (round 65). */
   const priceItems = useMemo(() => [...new Set([...(groups || []).map((g) => idOf(g.item._id)), ...Object.keys(picked), ...manual.filter((m) => m.item).map((m) => String(m.item._id))])].sort().join(","), [groups, picked, manual]);
-  const [lastBy, setLastBy] = useState({});
-  useEffect(() => {
-    if (!priceItems) return undefined;
-    const t = setTimeout(() => {
-      get("/workflow/items/last-purchase", { items: priceItems }, { silent: true })
-        .then((r) => setLastBy((m) => ({ ...m, ...Object.fromEntries(priceItems.split(",").map((id) => [id, r.data?.[id] || null])) })))
-        .catch(() => {});
-    }, 250);
-    return () => clearTimeout(t);
-  }, [priceItems]);
-  const known = (id) => Object.prototype.hasOwnProperty.call(lastBy, String(id));
+  const [priceHistory,setPriceHistory]=useState({key:"",rows:{}});
+  const historyKey=head.supplier+"|"+head.warehouse+"|"+priceItems;
+  const lastBy=priceHistory.key===historyKey?priceHistory.rows:{};
+  useEffect(()=>{
+    if(!priceItems||!head.supplier)return undefined;
+    let cancelled=false;
+    const timer=setTimeout(async()=>{
+      try{const ids=priceItems.split(",");const batches=[];for(let i=0;i<ids.length;i+=200)batches.push(ids.slice(i,i+200));
+        const results=await Promise.all(batches.map(b=>get("/workflow/items/last-purchase",{items:b.join(","),supplier:head.supplier,warehouse:head.warehouse||undefined},{silent:true})));
+        if(!cancelled)setPriceHistory({key:historyKey,rows:Object.assign({},...results.map(r=>r.data||{}))});
+      }catch{if(!cancelled)setPriceHistory({key:historyKey,rows:{}});}
+    },350);
+    return()=>{cancelled=true;clearTimeout(timer);};
+  },[historyKey]); // historyKey includes all query inputs
+  const known=id=>priceHistory.key===historyKey&&Boolean(head.supplier)&&Object.hasOwn(lastBy,String(id));
+  const net=(rate,discount)=>Number(rate)*(1-Number(discount||0)/100);
 
   const dupItems = useMemo(() => {
     const seen = new Map();
@@ -179,7 +184,7 @@ export default function PoNew() {
   const toggleGroup = (g, on) => setPicked((p) => {
     const id = idOf(g.item._id);
     if (!on) { const { [id]: _drop, ...rest } = p; return rest; } // eslint-disable-line no-unused-vars
-    return { ...p, [id]: { rate: String(lastBy[id]?.rate || g.lastPurchaseRate || ""), discountPct: "", alloc: Object.fromEntries(g.lines.map((l) => [idOf(l.materialRequestLine), String(l.open)])) } };
+    return { ...p, [id]: { rate: String(lastBy[id]?.rate || ""), discountPct: "", alloc: Object.fromEntries(g.lines.map((l) => [idOf(l.materialRequestLine), String(l.open)])) } };
   });
   const setAlloc = (itemId, lineId, v) => setPicked((p) => ({ ...p, [itemId]: { ...p[itemId], alloc: { ...p[itemId].alloc, [lineId]: v } } }));
   const setGroupField = (itemId, k, v) => setPicked((p) => ({ ...p, [itemId]: { ...p[itemId], [k]: v } }));
@@ -272,7 +277,7 @@ export default function PoNew() {
                     <label className="pc-group__title">
                       <input type="checkbox" checked={Boolean(p)} onChange={(e) => toggleGroup(g, e.target.checked)} aria-label={`Order ${g.item.sku}`} />
                       <span><ItemCell item={g.item} />
-                        <div className="muted cr-small">{fmtNum(g.open)} {g.item.uom || ""} open on {g.lines.length} PR line{g.lines.length === 1 ? "" : "s"} · last bought {known(idOf(g.item._id)) ? (lastBy[idOf(g.item._id)] ? `${fmtMoney(lastBy[idOf(g.item._id)].rate)}${lastBy[idOf(g.item._id)].poNumber ? ` on ${lastBy[idOf(g.item._id)].poNumber}` : ""}` : "never") : "…"}</div>
+                        <div className="muted cr-small">{fmtNum(g.open)} {g.item.uom || ""} open on {g.lines.length} PR line{g.lines.length === 1 ? "" : "s"} · same-supplier prior PO {known(idOf(g.item._id)) ? (lastBy[idOf(g.item._id)] ? `${fmtMoney(lastBy[idOf(g.item._id)].rate)}${lastBy[idOf(g.item._id)].poNumber ? ` on ${lastBy[idOf(g.item._id)].poNumber}` : ""}` : "never") : "No comparable rate"}</div>
                       </span>
                     </label>
                     <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -305,7 +310,7 @@ export default function PoNew() {
                           <Field label="Discount %"><TextInput type="number" min="0" max="100" step="any" inputMode="decimal" value={p.discountPct} onChange={(e) => setGroupField(id, "discountPct", e.target.value)} /></Field>
                           <Field label="PO quantity"><div style={{ paddingTop: 8 }}><b>{fmtNum(lines.find((x) => x.item === id)?._qty || 0)}</b> {unitsOf(g).length === 1 ? unitsOf(g)[0] : g.item.uom || ""}</div></Field>
                         </div>
-                        {known(id) && Number(p.rate) > 0 && <div style={{ margin: "0 0 8px 28px" }}><RateVsLast rate={p.rate} last={lastBy[id]} /></div>}
+                        {known(id) && Number(p.rate) > 0 && <div style={{ margin: "0 0 8px 28px" }}><RateVsLast rate={net(p.rate,p.discountPct)} last={lastBy[id]} /></div>}
                       </motion.div>
                     )}
                   </AnimatePresence>
@@ -320,14 +325,14 @@ export default function PoNew() {
               <div key={m.key} className="dsk-form-grid" style={{ alignItems: "end", borderTop: i ? "1px solid var(--border, #e5e7eb)" : 0, paddingTop: i ? 8 : 0 }}>
                 <Field label="Item *" hint={m.item && head.supplier && m.mappedTo !== head.supplier ? `Not approved for ${supplier?.name || "this supplier"} — pick again` : undefined}>
                   <ItemPicker supplier={supplier ? { _id: supplier._id, name: supplier.name } : null} value={m.item}
-                    onChange={(it) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, item: it, mappedTo: it ? head.supplier : undefined, rate: x.rate || String(it?.mapping?.lastRate || it?.lastPurchaseRate || "") } : x)))}
+                    onChange={(it) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, item: it, mappedTo: it ? head.supplier : undefined, rate: "" } : x)))}
                     invalid={Boolean(m.item && (dupItems.includes(m.item._id) || m.mappedTo !== head.supplier))} />
                 </Field>
                 <Field label="Quantity *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={m.quantity} onChange={(e) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, quantity: e.target.value } : x)))} /></Field>
                 <Field label="Rate (₹) *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={m.rate} onChange={(e) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, rate: e.target.value } : x)))} /></Field>
                 <Field label="Discount %"><TextInput type="number" min="0" max="100" step="any" inputMode="decimal" value={m.discountPct} onChange={(e) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, discountPct: e.target.value } : x)))} /></Field>
                 <div className="field"><button className="btn btn--ghost btn--sm" onClick={() => setManual((xs) => xs.filter((x) => x.key !== m.key))} aria-label="Remove manual line"><Trash2 size={14} /> Remove</button></div>
-                {m.item && known(m.item._id) && Number(m.rate) > 0 && <div style={{ gridColumn: "1 / -1" }}><RateVsLast rate={m.rate} last={lastBy[String(m.item._id)]} /></div>}
+                {m.item && known(m.item._id) && Number(m.rate) > 0 && <div style={{ gridColumn: "1 / -1" }}><RateVsLast rate={net(m.rate,m.discountPct)} last={lastBy[String(m.item._id)]} /></div>}
               </div>
             ))}
             {hasManual && (
@@ -350,11 +355,11 @@ export default function PoNew() {
                   const pv = pvLine(l.item);
                   const last = known(l.item) ? lastBy[String(l.item)] : undefined;
                   return (
-                    <tr key={l.item} className={trendClass(rateTrend(l.rate, last).trend)}>
+                    <tr key={l.item} className={trendClass(rateTrend(net(l.rate,l.discountPct), last).trend)}>
                       <td data-label="Item">{l._label}{l._manual && <span className="pc-tag" style={{ marginLeft: 6 }}>manual</span>}
                         {l.allocations && <div className="muted cr-small">{l.allocations.length} PR allocation{l.allocations.length === 1 ? "" : "s"}</div>}</td>
                       <td data-label="Qty × rate" className="num">{fmtNum(l._qty)} × {fmtMoney(l.rate)}
-                        {last !== undefined && l.rate > 0 && <div><RateVsLast rate={l.rate} last={last} mini /></div>}</td>
+                        {last !== undefined && l.rate > 0 && <div><RateVsLast rate={net(l.rate,l.discountPct)} last={last} mini /></div>}</td>
                       <td data-label="GST" className="num">
                         {pv ? <>{pv.taxRate}%{pv.taxSource === "OVERRIDE" && <span className="pc-tag pc-tag--warn" style={{ marginLeft: 4 }}>override</span>}</> : "—"}
                         {mayOverride && <button className="btn btn--ghost btn--sm" onClick={() => setOverrideFor(l)} aria-label={`Override GST for ${l._label}`}><Percent size={12} /></button>}

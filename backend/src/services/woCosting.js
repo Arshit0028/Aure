@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import { mergeRequired } from './supplierCostPolicy.js';
+import { receiptProvenance } from './receiptProvenance.js';
 import { WoCostSheet } from '../models/woCostSheet.js';
 import { COST_HEADS, applyBasis } from './costing.js';
 import { recordAudit } from './audit.js';
@@ -85,7 +87,7 @@ async function pricingContext(itemIds) {
     M('Item').find({ _id: { $in: ids } }).select('sku name uom lastPurchaseRate movingAverageCost standardCost').populate('uom', 'code').lean(),
     purchasePrices(ids).catch(() => new Map()),
     M('PurchaseOrder').find({ status: { $in: ['APPROVED', 'RELEASED', 'PARTIAL'] }, 'lines.item': { $in: ids } })
-      .select('number date lines.item lines.rate lines.discountPct lines.quantity lines.receivedQty').sort({ date: -1, createdAt: -1 }).limit(500).lean(),
+      .select('number date supplier lines.item lines.rate lines.discountPct lines.quantity lines.receivedQty lines.cancelledQty').populate('supplier','name').sort({ date: -1, createdAt: -1 }).limit(500).lean(),
     M('StockBalance').find({ item: { $in: ids }, quantity: { $gt: 0 } }).select('item warehouse batchNo quantity avgCost').lean(),
     M('StockLedgerEntry').aggregate([
       { $match: { item: { $in: ids }, direction: 'IN' } },
@@ -96,8 +98,8 @@ async function pricingContext(itemIds) {
   const po = new Map();
   for (const o of pos) for (const l of o.lines || []) {
     const k = S(l.item);
-    if (po.has(k) || !(Number(l.quantity) > Number(l.receivedQty || 0)) || !(Number(l.rate) > 0)) continue;
-    po.set(k, { rate: r4(Number(l.rate) * (1 - Number(l.discountPct || 0) / 100)), number: o.number });
+    if (po.has(k) || !(Number(l.quantity) > Number(l.receivedQty || 0)+Number(l.cancelledQty||0)) || !(Number(l.rate) > 0)) continue;
+    po.set(k, { rate: r4(Number(l.rate) * (1 - Number(l.discountPct || 0) / 100)), number: o.number,supplier:o.supplier?.name||null });
   }
   const ageOf = new Map(ages.map((a) => [`${S(a._id.item)}|${S(a._id.warehouse)}|${a._id.batch || ''}`, a.firstAt]));
   const batches = new Map();
@@ -117,7 +119,7 @@ async function pricingContext(itemIds) {
 function toBuyRate(itemId, ctx) {
   const k = S(itemId);
   const po = ctx.po.get(k);
-  if (po) return { rate: po.rate, source: `Open PO ${po.number}` };
+  if (po) return { rate: po.rate, source: `Open PO ${po.number}${po.supplier?` · ${po.supplier}`:''} (estimate)` };
   const g = ctx.grn.get(k)?.latest;
   if (g?.rate > 0) return { rate: g.rate, source: `Last purchase ${g.grn}${g.supplier ? ` · ${g.supplier}` : ''}` };
   const it = ctx.items.get(k);
@@ -135,12 +137,14 @@ async function issuedTo(woIds) {
   if (!issues.length) return out;
   const woOf = new Map(issues.map((i) => [S(i._id), S(i.workOrder)]));
   const entries = await M('StockLedgerEntry').find({ referenceType: 'MaterialIssue', referenceId: { $in: issues.map((i) => i._id) } })
-    .select('item direction quantity value unitCost referenceId').lean();
+    .select('item warehouse batchNo postedAt direction quantity value unitCost referenceId referenceNumber').lean();
+  const origins=await receiptProvenance(entries);
   for (const e of entries) {
     const per = out.get(woOf.get(S(e.referenceId)));
     if (!per) continue;
     const sign = e.direction === 'OUT' ? 1 : -1;
-    const cur = per.get(S(e.item)) || { qty: 0, value: 0 };
+    const cur = per.get(S(e.item)) || { qty: 0, value: 0, movements:[] };
+    cur.movements.push({batchNo:e.batchNo||'',qty:sign*Number(e.quantity),value:sign*Number(e.value??Number(e.quantity)*Number(e.unitCost)),unitCost:e.unitCost,issue:e.referenceNumber,origin:origins.get(S(e._id))||{status:'UNKNOWN'}});
     cur.qty += sign * Number(e.quantity || 0);
     cur.value += sign * Number(e.value ?? Number(e.quantity || 0) * Number(e.unitCost || 0));
     per.set(S(e.item), cur);
@@ -158,10 +162,13 @@ function priceLines(wo, ctx, issued, manualRates) {
     const auto = priceMaterial({ required: r.qty, issued: issued?.get(r.item) || { qty: 0, value: 0 }, batches, toBuy: toBuyRate(r.item, ctx) });
     const m = manual.get(r.item);
     const rate = m ? Number(m.rate) : auto.rate;
-    const amount = m ? r2(r.qty * Number(m.rate)) : auto.priced ? auto.value : null;
+    const booked=issued?.get(r.item)||{qty:0,value:0,movements:[]};
+    const remaining=Math.max(0,r.qty-booked.qty);
+    const amount=m?r2(booked.value+remaining*Number(m.rate)):auto.priced?auto.value:null;
     return {
       item: r.item, sku: it?.sku || '', name: it?.name || '', uom: it?.uom?.code || '', qty: r.qty,
-      rate: amount == null ? null : rate, amount,
+      rate: amount == null ? null : (m&&r.qty>0?r4(amount/Math.max(r.qty,issued?.get(r.item)?.qty||0)):rate), amount,
+      actualIssuedQty:booked.qty,actualIssuedValue:r2(booked.value),issuedMovements:booked.movements||[],
       source: m ? 'MANUAL' : auto.priced ? 'AUTO' : 'UNPRICED',
       auto: { rate: auto.rate, amount: auto.priced ? auto.value : null, parts: auto.parts, unpricedQty: auto.unpricedQty },
       manualRate: m ? Number(m.rate) : null,
@@ -198,9 +205,7 @@ export function computeTotals({ lines = [], heads = [], quantity = 1 }) {
 }
 
 /** The material the work order needs right now, as [{ item, qty }]. */
-const liveMaterial = (wo) => (wo.components || [])
-  .filter((c) => c.item && Number(c.requiredQty) > 0)
-  .map((c) => ({ item: S(c.item), qty: r4(c.requiredQty) }));
+const liveMaterial=wo=>mergeRequired(wo.components);
 
 const fingerprint = (rows) => rows.map((r) => `${r.item}:${r.qty}`).sort().join('|');
 
