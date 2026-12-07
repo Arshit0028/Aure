@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {cleanPrintText,keepTail,commercialHeight} from '../../src/services/pdf/printLayout.js';
+test('strip unsupported decorative symbols only in printed prose',()=>{assert.equal(cleanPrintText('✅ Precision engineering'),'Precision engineering');assert.equal(cleanPrintText('11/0.433 kV ± 2.5%'),'11/0.433 kV ± 2.5%');});
+test('keep last row and totals together when possible',()=>{assert.equal(keepTail(600,70,140,750,630),true);assert.equal(keepTail(400,70,140,750,630),false);assert.equal(keepTail(600,600,140,750,630),false);assert.equal(commercialHeight([30,45],48,140),263);});

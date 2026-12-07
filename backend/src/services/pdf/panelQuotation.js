@@ -190,7 +190,7 @@ function summary(doc,v,{withTerms}){
   if (t.roundOff) tot.push(['Round off', cur(v, t.roundOff)]);
   const tw = 214;
   const tx = W - M - tw;
-  if (y + tot.length * 16 + 60 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
+  if(y+tot.length*16+60>limit(doc)){doc.addPage();y=pageTitle(doc,'Offer summary (continued)',{size:13,startY:HEADER_H+10});}
   for (const [k, val] of tot) {
     doc.save().rect(tx, y, tw, 16).lineWidth(0.5).strokeColor(RULE).stroke().restore();
     doc.font(F.T).fontSize(8.2).fillColor(PALETTE.muted).text(k, tx + 6, y + 4, { width: tw - 110, lineBreak: false });
@@ -243,6 +243,7 @@ function summary(doc,v,{withTerms}){
   hairline(doc, M, y, M + 180);
   doc.font(F.H).fontSize(10).fillColor(PALETTE.ink).text(v.rep.name || v.company.signatory || '', M, y + 8);
   if (v.rep.email || v.rep.phone) doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text([v.rep.email, v.rep.phone].filter(Boolean).join('  ·  '), M, doc.y + 1);
+  doc.y+=5;
 }
 
 /* -------------------------------------------------------------------------- *

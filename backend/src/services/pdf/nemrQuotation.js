@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveFonts, drawWatermark, watermarkLogo, triRule } from './letterhead.js';
 import {brandAsset,officialHeader,correctTagline,isNemr,footerDetails,BRAND_TEAL,needsPage} from './officialBrand.js';
+import {cleanPrintText,keepTail,commercialHeight} from './printLayout.js';
 
 /**
  * The NEMR quotation, as the sales team sends it.
@@ -58,9 +59,9 @@ function registerFonts(doc) {
   doc.registerFont(F.TB, pick('Lato-Bold.ttf', fb.bold || 'Helvetica-Bold'));
 }
 
-const M = 36; // side margin
-const HEADER_H = 142;
-const FOOTER_H = 88;
+const M = 34; // shared A4 content grid
+const HEADER_H = 112;
+const FOOTER_H = 70;
 const inr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = (n) => inr.format(Math.round((Number(n) || 0) * 100) / 100);
 const has = (v) => v != null && String(v).trim() !== '' && String(v).trim() !== '0';
@@ -83,30 +84,31 @@ function label(doc, t, x, y, opts = {}) {
 }
 
 function header(doc,v){
- const W=doc.page.width,w=W-2*M,top=22;
- const end=officialHeader(doc,v.company.name,M,top,w,82);
+ const W=doc.page.width,w=W-2*M,top=20;
+ const end=v.presentation?.showLogo===false?null:officialHeader(doc,v.company.name,M,top,w,67);
  if(end==null){
   let tx=M;
-  if(v.logo){try{doc.image(v.logo,M,top,{fit:[48,48]});tx+=58;}catch{}}
+  if(v.presentation?.showLogo!==false&&v.logo){try{doc.image(v.logo,M,top,{fit:[48,48]});tx+=58;}catch{}}
   doc.font(F.H).fontSize(15).fillColor(PALETTE.navy).text(v.company.name,tx,top,{width:W-M-tx});
   doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(correctTagline(v.company.tagline),tx,doc.y+2,{width:W-M-tx});
  }
- const y=HEADER_H-28;
+ const y=HEADER_H-20;
  doc.font(F.TB).fontSize(8).fillColor(PALETTE.navy).text([v.refLabel,v.number].filter(Boolean).join('  ·  '),M,y,{width:w*.6});
  if(v.company.gstin)doc.font(F.T).fontSize(7).fillColor(PALETTE.muted).text('GSTIN '+v.company.gstin,M+w*.61,y,{width:w*.39,align:'right'});
- doc.save().rect(M,HEADER_H-8,w,1.8).fill(BRAND_TEAL).restore();
+ hairline(doc,M,HEADER_H-5,W-M,BRAND_TEAL,0.9);
  doc.x=M;doc.y=doc.page.margins.top;
 }
 function footer(doc,v,pageNo,total){
  const W=doc.page.width,w=W-2*M,y=doc.page.height-FOOTER_H;
  const saved=doc.page.margins.bottom;doc.page.margins.bottom=0;
- doc.save().rect(M,y,w,2).fill(BRAND_TEAL).restore();
- doc.font(F.TB).fontSize(7.6).fillColor(PALETTE.navy).text(v.company.name,M,y+7,{width:w});
- doc.font(F.T).fontSize(7.4).fillColor(PALETTE.text);
- for(const line of footerDetails(v.company))doc.text(line,M,doc.y+2,{width:w,lineGap:1});
- const refY=doc.y+5;
- doc.font(F.T).fontSize(6.8).fillColor(PALETTE.muted).text(v.refLabel+' '+v.number,M,refY,{width:w*.73});
- doc.font(F.TB).fontSize(7.2).fillColor(PALETTE.navy).text(pageNo+' / '+total,M+w*.75,refY,{width:w*.25,align:'right'});
+ hairline(doc,M,y,W-M,BRAND_TEAL,.9);
+ doc.font(F.TB).fontSize(7.5).fillColor(PALETTE.navy).text(v.company.name,M,y+6,{width:w});
+ const lines=footerDetails(v.company,v.presentation||{});
+ doc.font(F.T).fontSize(7).fillColor(PALETTE.muted);
+ for(const line of lines)doc.text(line,M,doc.y+1,{width:w,lineGap:.6});
+ const refY=Math.max(doc.y+4,y+37);
+ doc.font(F.T).fontSize(6.8).fillColor(PALETTE.muted).text(v.refLabel+' '+v.number,M,refY,{width:w*.75,lineBreak:false});
+ if(v.presentation?.showPageNumbers!==false)doc.font(F.TB).fontSize(7).fillColor(PALETTE.navy).text('Page '+pageNo+' / '+total,M+w*.76,refY,{width:w*.24,align:'right',lineBreak:false});
  doc.page.margins.bottom=saved;
 }
 /** Start a new section only when its heading and first content cannot fit. */
@@ -130,7 +132,7 @@ function sectionHeading(doc, t, y) {
 
 function para(doc, t, y, opts = {}) {
   doc.font(F.T).fontSize(opts.size || 9).fillColor(PALETTE.text)
-    .text(t, M, y, { width: doc.page.width - 2 * M, lineGap: 1.6, ...opts });
+    .text(cleanPrintText(t), M, y, { width: doc.page.width - 2 * M, lineGap: 1.6, ...opts });
   return doc.y+5;
 }
 
@@ -165,8 +167,8 @@ function cover(doc, v) {
     for (const [k, val, strong] of pairs) {
       if (!has(val)) continue;
       doc.font(F.T).fontSize(7.8).fillColor(PALETTE.faint).text(k, x, py, { width: 74, lineBreak: false });
-      doc.font(strong ? F.TB : F.T).fontSize(8).fillColor(strong ? PALETTE.navy : PALETTE.ink).text(String(val), x + 76, py, { width: cw - 76, lineBreak: false });
-      py += 13;
+      doc.font(strong?F.TB:F.T).fontSize(8).fillColor(strong?PALETTE.navy:PALETTE.ink).text(String(val),x+76,py,{width:cw-76});
+      py=Math.max(py+13,doc.y+3);
     }
     return py;
   };
@@ -174,12 +176,18 @@ function cover(doc, v) {
     ['Attention', v.customer.attention], ['Email', v.customer.email], ['Phone', v.customer.phone], ['GSTIN', v.customer.gstin],
   ]);
   const rightEnd = block(M + cw + 30, 'Prepared by', v.rep.name, v.company.name, [
-    ['Email', v.rep.email], ['Phone', v.rep.phone], ['Reference', v.number, true], ['Date', fmtDay(v.date)], ['Valid till', fmtDay(v.validUntil), true],
+    ['Email', v.rep.email], ['Phone', v.rep.phone],
   ]);
   y = Math.max(leftEnd, rightEnd) + 10;
   hairline(doc, M, y, W - M);
   y+=12;
 
+  doc.y=y;
+}
+
+function introduction(doc,v){
+  const W=doc.page.width;
+  let y=sectionStart(doc,60);
   /* Greetings */
   if (v.content.greetingTitle || v.content.greeting?.length) {
     y = sectionHeading(doc, v.content.greetingTitle || 'Greetings', y);
@@ -211,7 +219,8 @@ function about(doc, v) {
     y += 10;
     y = sectionHeading(doc, (c.capabilitiesTitle || 'Key capabilities').replace(/:$/, ''), y);
     const W = doc.page.width;
-    for (const cap of c.capabilities) {
+    for (const raw of c.capabilities) {
+      const cap=cleanPrintText(raw);if(!cap)continue;
       const h = doc.font(F.T).fontSize(9).heightOfString(cap, { width: W - 2 * M - 18 });
       if (y + h + 8 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
       doc.save().circle(M + 3, y + 5.5, 1.8).fill(PALETTE.navy).restore();
@@ -224,86 +233,70 @@ function about(doc, v) {
 }
 
 function commercials(doc,v,letter){
-  const startY=sectionStart(doc,150);
-  const W=doc.page.width;
-  let y=pageTitle(doc,'Commercial offer',{eyebrow:`Annexure ${letter}`,size:15,startY});
-  const cols = [
-    { k: 'sno', label: '#', w: 26, align: 'left' },
-    { k: 'part', label: 'Particulars', w: null, align: 'left' },
-    { k: 'qty', label: 'Qty', w: 60, align: 'right' },
-    { k: 'rate', label: 'Unit rate', w: 96, align: 'right' },
-    { k: 'amt', label: 'Taxable amount', w: 104, align: 'right' },
-  ];
-  const fixed = cols.reduce((sum, c) => sum + (c.w || 0), 0);
-  let cx = M;
-  for (const c of cols) { c.w = c.w || W - 2 * M - fixed; c.x = cx; cx += c.w; }
-
-  const head = () => {
-    for (const c of cols) label(doc, c.label, c.x + (c.align === 'right' ? 0 : 0), y, { width: c.w - (c.align === 'right' ? 0 : 8), align: c.align, size: 6.4 });
-    y += 13;
-    hairline(doc, M, y, W - M, PALETTE.navy, 0.8);
-    y += 1;
-  };
-  head();
-
-  v.lines.forEach((l, i) => {
-    const pw = cols[1].w - 16;
-    const titleH = doc.font(F.HM).fontSize(9.6).heightOfString(l.title || '—', { width: pw });
-    const descH = has(l.description) ? doc.font(F.T).fontSize(7.8).heightOfString(l.description, { width: pw, lineGap: 1.6 }) + 3 : 0;
-    const rh=Math.max(25,titleH+descH+12);
-    if (y + rh > limit(doc)) { doc.addPage(); y = HEADER_H + 24; head(); }
-    const ty=y+6;
-    doc.font(F.T).fontSize(8.6).fillColor(PALETTE.faint).text(String(i + 1), cols[0].x, ty + 1, { width: cols[0].w, lineBreak: false });
-    doc.font(F.HM).fontSize(9.6).fillColor(PALETTE.ink).text(l.title || '—', cols[1].x, ty, { width: pw });
-    if (has(l.description)) doc.font(F.T).fontSize(7.8).fillColor(PALETTE.muted).text(l.description, cols[1].x, doc.y + 3, { width: pw, lineGap: 1.6 });
-    doc.font(F.T).fontSize(8.8).fillColor(PALETTE.text).text(l.qtyText, cols[2].x, ty + 1, { width: cols[2].w, align: 'right', lineBreak: false });
-    doc.text(cur(v, l.rate), cols[3].x, ty + 1, { width: cols[3].w, align: 'right', lineBreak: false });
-    doc.font(F.TB).fillColor(PALETTE.ink).text(cur(v, l.amount), cols[4].x, ty + 1, { width: cols[4].w, align: 'right', lineBreak: false });
-    y += rh;
-    hairline(doc, M, y, W - M);
-  });
-
-  /* Totals: a quiet right-hand column, then one clear grand-total line */
-  const tw = 250;
-  const tx = W - M - tw;
-  const rows = [['Taxable value', cur(v, v.totals.taxable)]];
-  if (v.totals.igst > 0) rows.push(['IGST', cur(v, v.totals.igst)]);
-  else if (v.totals.cgst > 0 || v.totals.sgst > 0) rows.push(['CGST', cur(v, v.totals.cgst)], ['SGST', cur(v, v.totals.sgst)]);
-  else rows.push(['GST', 'Extra as applicable']); // never "0.00" on a quote that carries no tax
-  if (v.totals.freight) rows.push(['Freight', cur(v, v.totals.freight)]);
-  if (v.totals.roundOff) rows.push(['Round off', cur(v, v.totals.roundOff)]);
-  y += 12;
-  if (y + rows.length * 17 + 60 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
-  for (const [k, val] of rows) {
-    doc.font(F.T).fontSize(8.8).fillColor(PALETTE.muted).text(k, tx, y, { width: tw - 120, lineBreak: false });
-    doc.font(F.T).fontSize(8.8).fillColor(PALETTE.ink).text(val, tx + tw - 130, y, { width: 130, align: 'right', lineBreak: false });
-    y += 17;
-  }
-  y += 2;
-  hairline(doc, tx, y, W - M, PALETTE.navy, 0.9);
-  y += 9;
-  doc.font(F.H).fontSize(10).fillColor(PALETTE.navy).text('Grand total', tx, y + 3, { width: 110, lineBreak: false });
-  doc.font(F.H).fontSize(14).fillColor(PALETTE.navy).text(cur(v, v.totals.grand), tx + 100, y, { width: tw - 100, align: 'right', lineBreak: false });
-  y += 26;
-  if (v.totals.amountInWords) {
-    doc.font(F.T).fontSize(7.8).fillColor(PALETTE.muted).text(v.totals.amountInWords, tx, y, { width: tw, align: 'right' });
-    y = doc.y;
-  }
-
-  /* Signatory */
-  y+=14;
-  if (y+100>limit(doc)) { doc.addPage(); y = HEADER_H + 30; }
-  doc.font(F.HM).fontSize(8.6).fillColor(PALETTE.navy).text(`For ${v.company.name}`, M, y);
-  y = doc.y + 8;
-  if (v.signature) {
-    try { doc.image(v.signature, M, y, { fit: [120, 38] }); } catch { /* ignore */ }
-    y += 44;
-  } else {
-    y += 26;
-  }
-  hairline(doc, M, y, M + 180);
-  doc.font(F.H).fontSize(10).fillColor(PALETTE.ink).text(v.rep.name || v.company.signatory || '', M, y + 8);
-  if(v.rep.email)doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(v.rep.email,M,doc.y+1);
+ const W=doc.page.width,w=W-2*M;
+ if(!doc.bufferedPageRange().count)doc.addPage();
+ const cols=[{k:'no',label:'#',w:23},{k:'part',label:'Description',w:w-23-54-91-105},{k:'qty',label:'Qty / UOM',w:54,align:'right'},{k:'rate',label:'Unit rate',w:91,align:'right'},{k:'amt',label:'Taxable amount',w:105,align:'right'}];
+ let cx=M;for(const c of cols){c.x=cx;cx+=c.w;}
+ const pw=cols[1].w-12;
+ const t=v.totals,rows=[['Taxable value',cur(v,t.taxable)]];
+ if(t.igst>0)rows.push(['IGST',cur(v,t.igst)]);
+ else if(t.cgst>0||t.sgst>0)rows.push(['CGST',cur(v,t.cgst)],['SGST',cur(v,t.sgst)]);
+ else rows.push(['GST','Extra as applicable']);
+ if(t.freight)rows.push(['Freight',cur(v,t.freight)]);
+ if(t.roundOff)rows.push(['Round off',cur(v,t.roundOff)]);
+ const tw=250,tx=W-M-tw;
+ const wordsH=t.amountInWords?doc.font(F.T).fontSize(8).heightOfString(t.amountInWords,{width:w-16})+14:0;
+ const tailH=10+rows.length*15+28+wordsH+65;
+ const rowHeight=l=>Math.max(28,doc.font(F.HM).fontSize(9.4).heightOfString(l.title||'—',{width:pw})+(has(l.description)?doc.font(F.T).fontSize(8.2).heightOfString(l.description,{width:pw,lineGap:1.2})+4:0)+12,
+ ...[l.qtyText,cur(v,l.rate),cur(v,l.amount)].map((s,i)=>doc.font(F.T).fontSize(8.3).heightOfString(String(s??''),{width:cols[i+2].w-10})+12));
+ const heights=v.lines.map(rowHeight);
+ const capacity=limit(doc)-HEADER_H-10;
+ const whole=commercialHeight(heights,48,tailH);
+ let y=sectionStart(doc,whole<=capacity?whole:Math.min(capacity,48+(heights[0]||28)));
+ const head=()=>{
+   doc.save().roundedRect(M,y,w,23,3).fill(PALETTE.navy).restore();
+   for(const c of cols)doc.font(F.TB).fontSize(7.3).fillColor('#FFFFFF').text(c.label,c.x+5,y+7,{width:c.w-10,align:c.align||'left',lineBreak:false});
+   y+=23;
+ };
+ const heading=(continued=false)=>{y=pageTitle(doc,continued?'Commercial offer (continued)':'Commercial offer',{eyebrow:letter?'Annexure '+letter:undefined,size:15,startY:y});head();};
+ heading();
+ v.lines.forEach((l,i)=>{
+   const h=heights[i],last=i===v.lines.length-1;
+   if(y+h>limit(doc)||(last&&keepTail(y,h,tailH,limit(doc),capacity-55))){doc.addPage();y=HEADER_H+10;heading(true);}
+   if(h>capacity-55){
+     // Pathological descriptions may span pages. Numeric fields are printed once, then description flows.
+     doc.font(F.TB).fontSize(9).fillColor(PALETTE.navy).text(String(i+1)+'. '+(l.title||'—'),M,y,{width:w});
+     y=doc.y+4;
+     doc.font(F.TB).fontSize(8.5).fillColor(PALETTE.ink).text([l.qtyText,cur(v,l.rate),cur(v,l.amount)].join('  |  '),M,y,{width:w});
+     y=doc.y+4;
+     doc.font(F.T).fontSize(8.5).fillColor(PALETTE.text).text(l.description||'',M,y,{width:w,lineGap:1.3});
+     y=doc.y+8;return;
+   }
+   if(i%2===1)doc.save().fillOpacity(.7).rect(M,y,w,h).fill(PALETTE.light).restore();
+   doc.font(F.T).fontSize(8.3).fillColor(PALETTE.muted).text(String(i+1),M+5,y+6,{width:13});
+   doc.font(F.HM).fontSize(9.4).fillColor(PALETTE.ink).text(l.title||'—',cols[1].x+6,y+6,{width:pw});
+   if(has(l.description))doc.font(F.T).fontSize(8.2).fillColor(PALETTE.text).text(l.description,cols[1].x+6,doc.y+3,{width:pw,lineGap:1.2});
+   [l.qtyText,cur(v,l.rate),cur(v,l.amount)].forEach((value,j)=>{const c=cols[j+2];doc.font(j===2?F.TB:F.T).fontSize(8.3).fillColor(PALETTE.ink).text(String(value??''),c.x+5,y+6,{width:c.w-10,align:'right'});});
+   y+=h;hairline(doc,M,y,W-M);
+ });
+ if(y+tailH>limit(doc)){doc.addPage();y=pageTitle(doc,'Commercial offer (continued)',{startY:HEADER_H+10,size:14});}
+ y+=10;
+ for(const [k,val] of rows){
+   doc.font(F.T).fontSize(8.8).fillColor(PALETTE.muted).text(k,tx+6,y,{width:108,lineBreak:false});
+   doc.font(F.TB).fontSize(8.8).fillColor(PALETTE.ink).text(val,tx+113,y,{width:tw-119,align:'right',lineBreak:false});
+   y+=15;
+ }
+ doc.save().roundedRect(tx,y,tw,25,4).fill(PALETTE.navy).restore();
+ doc.font(F.TB).fontSize(9).fillColor('#FFFFFF').text('Grand total',tx+8,y+7,{width:100});
+ doc.font(F.H).fontSize(12).fillColor('#FFFFFF').text(cur(v,t.grand),tx+100,y+5,{width:tw-108,align:'right',lineBreak:false});y+=28;
+ if(t.amountInWords){doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(t.amountInWords,M+8,y+4,{width:w-16,align:'right'});y=doc.y+10;}
+ if(y+65>limit(doc)){doc.addPage();y=HEADER_H+10;}
+ doc.font(F.TB).fontSize(8.8).fillColor(PALETTE.navy).text('For '+v.company.name,M,y,{width:w});
+ y=doc.y+3;
+ if(v.signature){try{doc.image(v.signature,M,y,{fit:[100,28]});y+=31;}catch{}}
+ doc.font(F.TB).fontSize(9.3).fillColor(PALETTE.ink).text(v.rep.name||v.company.signatory||'',M,y,{width:w});
+ if(v.rep.email)doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(v.rep.email,M,doc.y+1,{width:w});
+ doc.y=doc.y+5;
 }
 
 function terms(doc, v, letter) {
@@ -319,7 +312,7 @@ function terms(doc, v, letter) {
     const bodyH = doc.font(F.T).fontSize(8.8).heightOfString(t.text, { width: bW, lineGap: 2.6 });
     const headH = doc.font(F.TB).fontSize(8.6).heightOfString(t.heading || '', { width: hW - 16 });
     const rh=Math.max(23,bodyH+11,headH+11);
-    if (y + rh > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
+    if(y+rh>limit(doc)){doc.addPage();y=pageTitle(doc,'Terms & conditions (continued)',{size:13,startY:HEADER_H+10});}
     doc.font(F.HM).fontSize(8.6).fillColor(PALETTE.faint).text(String(i + 1).padStart(2, '0'), M, y + 3, { width: nW, lineBreak: false });
     doc.font(F.TB).fontSize(8.6).fillColor(PALETTE.navy).text(t.heading || '', M + nW, y + 3, { width: hW - 16 });
     doc.font(F.T).fontSize(8.8).fillColor(PALETTE.text).text(t.text, M + nW + hW, y + 3, { width: bW, lineGap: 2.6 });
@@ -455,11 +448,12 @@ export async function renderNemrQuotation(view, { insertPages = 0, include = nul
   doc.on('pageAdded', furnish);
 
   if (wants('cover')) cover(doc, view);
-  if (wants('about')) about(doc, view);
   const L = Object.fromEntries(view.annexures.map((a) => [a.key, a.letter]));
   commercials(doc, view, L.commercials);
   if (L.terms) terms(doc, view, L.terms);
   if (L.technical) technical(doc, view, L.technical);
+  if(wants('cover'))introduction(doc,view);
+  if(wants('about'))about(doc,view);
   for (const a of view.annexures.filter((x) => x.kind === 'sheet')) sheetAnnexure(doc, view, a);
 
   const beforeClosing = doc.bufferedPageRange().count;
