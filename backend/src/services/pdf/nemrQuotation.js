@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveFonts, drawWatermark, watermarkLogo, triRule } from './letterhead.js';
+import {brandAsset,officialHeader,correctTagline,isNemr,footerDetails,BRAND_TEAL,needsPage} from './officialBrand.js';
 
 /**
  * The NEMR quotation, as the sales team sends it.
@@ -57,9 +58,9 @@ function registerFonts(doc) {
   doc.registerFont(F.TB, pick('Lato-Bold.ttf', fb.bold || 'Helvetica-Bold'));
 }
 
-const M = 50; // side margin
-const HEADER_H = 74;
-const FOOTER_H = 50;
+const M = 36; // side margin
+const HEADER_H = 158;
+const FOOTER_H = 88;
 const inr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = (n) => inr.format(Math.round((Number(n) || 0) * 100) / 100);
 const has = (v) => v != null && String(v).trim() !== '' && String(v).trim() !== '0';
@@ -81,43 +82,45 @@ function label(doc, t, x, y, opts = {}) {
     .text(String(t).toUpperCase(), x, y, { characterSpacing: 1.2, lineBreak: false, ...opts });
 }
 
-function header(doc, v) {
-  const W = doc.page.width;
-  const top=24;
+function header(doc,v){
+ const W=doc.page.width,w=W-2*M,top=22;
+ const end=officialHeader(doc,v.company.name,M,top,w);
+ if(end==null){
   let tx=M;
-  if (v.logo) {
-    try { doc.image(v.logo, M, top - 2, { fit:[40,40]});tx=M+48; } catch { /* a bad logo never costs the page */ }
-  }
-  const companyW=W-M-174-tx-10;
-  doc.font(F.H).fontSize(11.2).fillColor(PALETTE.navy).text(v.company.name,tx,top+1,{width:companyW,height:30,ellipsis:true});
-  if(v.company.tagline)doc.font(F.T).fontSize(6.5).fillColor(PALETTE.muted).text(v.company.tagline,tx,top+30,{width:companyW,height:12,ellipsis:true});
-  label(doc, v.refLabel, W-M-174,top+1,{width:174,align:'right'});
-  doc.font(F.H).fontSize(11).fillColor(PALETTE.orange).text(v.number, W-M-174,top+10,{width:174,align:'right',height:25,ellipsis:true});
-  if (v.company.gstin) doc.font(F.T).fontSize(6.4).fillColor(PALETTE.muted).text(`GSTIN ${v.company.gstin}`, W-M-174,top+32,{width:174,align:'right',lineBreak:false});
-  triRule(doc,M,HEADER_H-4,W-2*M,2);
+  if(v.logo){try{doc.image(v.logo,M,top,{fit:[48,48]});tx+=58;}catch{}}
+  doc.font(F.H).fontSize(15).fillColor(PALETTE.navy).text(v.company.name,tx,top,{width:W-M-tx});
+  doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(correctTagline(v.company.tagline),tx,doc.y+2,{width:W-M-tx});
+ }
+ const y=HEADER_H-28;
+ doc.font(F.TB).fontSize(8).fillColor(PALETTE.navy).text([v.refLabel,v.number].filter(Boolean).join('  ·  '),M,y,{width:w*.6});
+ if(v.company.gstin)doc.font(F.T).fontSize(7).fillColor(PALETTE.muted).text('GSTIN '+v.company.gstin,M+w*.61,y,{width:w*.39,align:'right'});
+ doc.save().rect(M,HEADER_H-8,w,1.8).fill(BRAND_TEAL).restore();
+ doc.x=M;doc.y=HEADER_H+5;
 }
-
-function footer(doc, v, pageNo, total) {
-  const W = doc.page.width;
-  const y = doc.page.height - FOOTER_H;
-  const saved = doc.page.margins.bottom;
-  doc.page.margins.bottom = 0;
-  triRule(doc,M,y,W-2*M,1.5);
-  doc.font(F.TB).fontSize(6.6).fillColor(PALETTE.muted).text(v.company.name, M, y + 10, { width: W - 2 * M - 130, lineBreak: false });
-  const details=[v.company.address,v.company.contact].filter(Boolean).join(' | ');
-  if(details)doc.font(F.T).fontSize(6.2).fillColor(PALETTE.muted).text(details,M,y+20,{width:W-2*M-130,height:18,ellipsis:true});
-  doc.font(F.HM).fontSize(7.4).fillColor(PALETTE.navy).text(`${pageNo} / ${total}`, W - M - 120, y + 9, { width: 120, align: 'right', lineBreak: false });
-  doc.font(F.T).fontSize(6).fillColor(PALETTE.faint).text(`${v.refLabel} ${v.number}`, W - M - 160, y + 21, { width: 160, align: 'right', characterSpacing: 0.8, lineBreak: false });
-  doc.page.margins.bottom = saved;
+function footer(doc,v,pageNo,total){
+ const W=doc.page.width,w=W-2*M,y=doc.page.height-FOOTER_H;
+ const saved=doc.page.margins.bottom;doc.page.margins.bottom=0;
+ doc.save().rect(M,y,w,2).fill(BRAND_TEAL).restore();
+ doc.font(F.TB).fontSize(7.6).fillColor(PALETTE.navy).text(v.company.name,M,y+7,{width:w});
+ doc.font(F.T).fontSize(7.4).fillColor(PALETTE.text);
+ for(const line of footerDetails(v.company))doc.text(line,M,doc.y+2,{width:w,lineGap:1});
+ const refY=doc.y+5;
+ doc.font(F.T).fontSize(6.8).fillColor(PALETTE.muted).text(v.refLabel+' '+v.number,M,refY,{width:w*.73});
+ doc.font(F.TB).fontSize(7.2).fillColor(PALETTE.navy).text(pageNo+' / '+total,M+w*.75,refY,{width:w*.25,align:'right'});
+ doc.page.margins.bottom=saved;
 }
-
+/** Start a new section only when its heading and first content cannot fit. */
+function sectionStart(doc,needed=100){
+ if(doc.bufferedPageRange().count===0||needsPage(doc.y+12,needed,limit(doc))){doc.addPage();return HEADER_H+10;}
+ return Math.max(HEADER_H+10,doc.y+12);
+}
 /** Left-aligned page title: a grey eyebrow, then the title. */
-function pageTitle(doc, title, { eyebrow, size = 18 } = {}) {
-  const W = doc.page.width;
-  let y = HEADER_H + 22;
+function pageTitle(doc,title,{eyebrow,size=15,startY}={}){
+  const W=doc.page.width;
+  let y=startY??HEADER_H+10;
   if (eyebrow) { label(doc, eyebrow, M, y, { color: PALETTE.orange, size: 6.8 }); y += 13; }
   doc.font(F.H).fontSize(size).fillColor(PALETTE.navy).text(title, M, y, { width: W - 2 * M });
-  return doc.y + 16;
+  return doc.y+9;
 }
 
 function sectionHeading(doc, t, y) {
@@ -127,8 +130,8 @@ function sectionHeading(doc, t, y) {
 
 function para(doc, t, y, opts = {}) {
   doc.font(F.T).fontSize(opts.size || 9).fillColor(PALETTE.text)
-    .text(t, M, y, { width: doc.page.width - 2 * M, lineGap: 3.4, ...opts });
-  return doc.y + 8;
+    .text(t, M, y, { width: doc.page.width - 2 * M, lineGap: 1.6, ...opts });
+  return doc.y+5;
 }
 
 const limit = (doc) => doc.page.height - FOOTER_H - 18;
@@ -142,17 +145,17 @@ const titleCase = (t) => { const s = String(t || ''); return s === s.toUpperCase
 function cover(doc, v) {
   doc.addPage();
   const W = doc.page.width;
-  let y = HEADER_H + 26;
-  doc.font(F.H).fontSize(26).fillColor(PALETTE.navy).text(titleCase(v.title), M, y, { width: W - 2 * M });
+  let y=HEADER_H+10;
+  doc.font(F.H).fontSize(20).fillColor(PALETTE.navy).text(titleCase(v.title), M, y, { width: W - 2 * M });
   y = doc.y + 2;
   const sub = [v.number, v.date && `Dated ${fmtDay(v.date)}`, v.validUntil && `Valid till ${fmtDay(v.validUntil)}`].filter(Boolean).join('   ·   ');
   doc.font(F.T).fontSize(9).fillColor(PALETTE.muted).text(sub, M, y, { width: W - 2 * M });
-  y = doc.y + 22;
+  y=doc.y+12;
 
   /* Prepared for / prepared by — two open columns between hairlines */
   const cw = (W - 2 * M - 30) / 2;
   hairline(doc, M, y, W - M);
-  const top = y + 16;
+  const top=y+9;
   const block = (x, heading, name, sub2, pairs) => {
     label(doc, heading, x, top);
     doc.font(F.H).fontSize(12).fillColor(PALETTE.ink).text(name || '—', x, top + 12, { width: cw });
@@ -175,7 +178,7 @@ function cover(doc, v) {
   ]);
   y = Math.max(leftEnd, rightEnd) + 10;
   hairline(doc, M, y, W - M);
-  y += 26;
+  y+=12;
 
   /* Greetings */
   if (v.content.greetingTitle || v.content.greeting?.length) {
@@ -190,19 +193,19 @@ function cover(doc, v) {
   y += 4;
   for (const a of v.annexures) {
     const rh = 22;
-    if (y + rh > limit(doc)) break;
+    if(y+rh>limit(doc)){doc.addPage();y=HEADER_H+10;}
     label(doc, `Annexure ${a.letter}`, M, y + 7, { color: PALETTE.muted, size: 6.6 });
     doc.font(F.T).fontSize(9).fillColor(PALETTE.ink).text(a.title, M + 92, y + 5.5, { width: W - 2 * M - 92, lineBreak: false });
     hairline(doc, M, y + rh, W - M);
-    y += rh;
+    y+=rh;
   }
+  doc.y=y;
 }
 
 function about(doc, v) {
   const c = v.content;
   if (!c.about?.length && !c.capabilities?.length) return false;
-  doc.addPage();
-  let y = pageTitle(doc, c.aboutTitle || 'About us', { size: 20 });
+  let y=pageTitle(doc,c.aboutTitle||'About us',{size:15,startY:sectionStart(doc,90)});
   for (const p of c.about || []) y = para(doc, p, y);
   if (c.capabilities?.length) {
     y += 10;
@@ -216,13 +219,14 @@ function about(doc, v) {
       y = doc.y + 6;
     }
   }
+  doc.y=y;
   return true;
 }
 
-function commercials(doc, v, letter) {
-  doc.addPage();
-  const W = doc.page.width;
-  let y = pageTitle(doc, 'Commercial offer', { eyebrow: `Annexure ${letter}`, size: 20 });
+function commercials(doc,v,letter){
+  const startY=sectionStart(doc,150);
+  const W=doc.page.width;
+  let y=pageTitle(doc,'Commercial offer',{eyebrow:`Annexure ${letter}`,size:15,startY});
   const cols = [
     { k: 'sno', label: '#', w: 26, align: 'left' },
     { k: 'part', label: 'Particulars', w: null, align: 'left' },
@@ -246,9 +250,9 @@ function commercials(doc, v, letter) {
     const pw = cols[1].w - 16;
     const titleH = doc.font(F.HM).fontSize(9.6).heightOfString(l.title || '—', { width: pw });
     const descH = has(l.description) ? doc.font(F.T).fontSize(7.8).heightOfString(l.description, { width: pw, lineGap: 1.6 }) + 3 : 0;
-    const rh = Math.max(34, titleH + descH + 22);
+    const rh=Math.max(25,titleH+descH+12);
     if (y + rh > limit(doc)) { doc.addPage(); y = HEADER_H + 24; head(); }
-    const ty = y + 11;
+    const ty=y+6;
     doc.font(F.T).fontSize(8.6).fillColor(PALETTE.faint).text(String(i + 1), cols[0].x, ty + 1, { width: cols[0].w, lineBreak: false });
     doc.font(F.HM).fontSize(9.6).fillColor(PALETTE.ink).text(l.title || '—', cols[1].x, ty, { width: pw });
     if (has(l.description)) doc.font(F.T).fontSize(7.8).fillColor(PALETTE.muted).text(l.description, cols[1].x, doc.y + 3, { width: pw, lineGap: 1.6 });
@@ -287,8 +291,8 @@ function commercials(doc, v, letter) {
   }
 
   /* Signatory */
-  y += 34;
-  if (y + 100 > limit(doc)) { doc.addPage(); y = HEADER_H + 30; }
+  y+=14;
+  if (y+100>limit(doc)) { doc.addPage(); y = HEADER_H + 30; }
   doc.font(F.HM).fontSize(8.6).fillColor(PALETTE.navy).text(`For ${v.company.name}`, M, y);
   y = doc.y + 8;
   if (v.signature) {
@@ -299,14 +303,14 @@ function commercials(doc, v, letter) {
   }
   hairline(doc, M, y, M + 180);
   doc.font(F.H).fontSize(10).fillColor(PALETTE.ink).text(v.rep.name || v.company.signatory || '', M, y + 8);
-  if (v.rep.email) doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(v.rep.email, M, doc.y + 1);
+  if(v.rep.email)doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(v.rep.email,M,doc.y+1);
 }
 
 function terms(doc, v, letter) {
   if (!v.terms.length && !has(v.notes)) return false;
-  doc.addPage();
-  const W = doc.page.width;
-  let y = pageTitle(doc, 'Terms & conditions', { eyebrow: `Annexure ${letter}${v.termsRef ? ` · Terms ${v.termsRef}` : ''}`, size: 20 });
+  const startY=sectionStart(doc,100);
+  const W=doc.page.width;
+  let y=pageTitle(doc,'Terms & conditions',{eyebrow:`Annexure ${letter}${v.termsRef?` · Terms ${v.termsRef}`:''}`,size:15,startY});
   const nW = 26;
   const hW = 130;
   const bW = W - 2 * M - nW - hW;
@@ -314,7 +318,7 @@ function terms(doc, v, letter) {
   v.terms.forEach((t, i) => {
     const bodyH = doc.font(F.T).fontSize(8.8).heightOfString(t.text, { width: bW, lineGap: 2.6 });
     const headH = doc.font(F.TB).fontSize(8.6).heightOfString(t.heading || '', { width: hW - 16 });
-    const rh = Math.max(26, bodyH + 18, headH + 18);
+    const rh=Math.max(23,bodyH+11,headH+11);
     if (y + rh > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
     doc.font(F.HM).fontSize(8.6).fillColor(PALETTE.faint).text(String(i + 1).padStart(2, '0'), M, y + 3, { width: nW, lineBreak: false });
     doc.font(F.TB).fontSize(8.6).fillColor(PALETTE.navy).text(t.heading || '', M + nW, y + 3, { width: hW - 16 });
@@ -329,16 +333,18 @@ function terms(doc, v, letter) {
     if (y + nh > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
     doc.save().roundedRect(M, y, W - 2 * M, nh, 6).fill(PALETTE.light).restore();
     doc.font(F.H).fontSize(9).fillColor(PALETTE.navy).text('Special notes', M + 18, y + 13);
-    doc.font(F.T).fontSize(8.8).fillColor(PALETTE.text).text(v.notes, M + 18, doc.y + 5, { width: W - 2 * M - 36, lineGap: 2.6 });
+    doc.font(F.T).fontSize(8.8).fillColor(PALETTE.text).text(v.notes,M+18,doc.y+5,{width:W-2*M-36,lineGap:2.6});
+    y=Math.max(doc.y,y+nh);
   }
+  doc.y=y;
   return true;
 }
 
 function technical(doc, v, letter) {
   if (!v.technical.length) return false;
-  doc.addPage();
-  const W = doc.page.width;
-  let y = pageTitle(doc, 'Technical specifications', { eyebrow: `Annexure ${letter}`, size: 20 });
+  const startY=sectionStart(doc,100);
+  const W=doc.page.width;
+  let y=pageTitle(doc,'Technical specifications',{eyebrow:`Annexure ${letter}`,size:15,startY});
   for (const block of v.technical) {
     if (block.title) {
       if (y + 40 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
@@ -364,15 +370,16 @@ function technical(doc, v, letter) {
       y += 14;
     }
   }
+  doc.y=y;
   return true;
 }
 
 /** An attached Excel workbook, drawn as tables in the document's own style. */
 function sheetAnnexure(doc, v, a) {
   for (const sheet of a.sheets) {
-    doc.addPage();
-    const W = doc.page.width;
-    let y = pageTitle(doc, a.title, { eyebrow: `Annexure ${a.letter}${a.sheets.length > 1 ? ` · ${sheet.name}` : ''}`, size: 17 });
+    const startY=sectionStart(doc,120);
+    const W=doc.page.width;
+    let y=pageTitle(doc,a.title,{eyebrow:`Annexure ${a.letter}${a.sheets.length>1?` · ${sheet.name}`:''}`,size:15,startY});
     const cols = Math.max(1, ...sheet.rows.map((r) => r.length));
     const colW = (W - 2 * M) / cols;
     const fs_ = cols > 8 ? 6.4 : cols > 5 ? 7.2 : 8;
@@ -394,9 +401,12 @@ function sheetAnnexure(doc, v, a) {
   }
 }
 
-function closing(doc, v) {
-  doc.addPage();
-  let y = HEADER_H + 40;
+function closing(doc,v,{separate=false}={}){
+  const paragraphs=v.content.closing||[];
+  const w=doc.page.width-2*M;
+  const needed=paragraphs.reduce((n,t)=>n+doc.font(F.T).fontSize(9).heightOfString(t,{width:w,lineGap:1.6})+5,0)+110;
+  let y;
+  if(separate){doc.addPage();y=HEADER_H+10;}else y=sectionStart(doc,Math.min(needed,limit(doc)-HEADER_H-20));
   for (const p of v.content.closing || []) y = para(doc, p, y);
   y += 16;
   doc.font(F.HM).fontSize(10.5).fillColor(PALETTE.navy).text('Thanks and regards,', M, y);
@@ -437,7 +447,7 @@ export async function renderNemrQuotation(view, { insertPages = 0, include = nul
   registerFonts(doc);
 
   /* Each page opens with the logo watermark behind its content, then the header. */
-  const markLogo = await watermarkLogo(view.logo);
+  const markLogo=(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
   const furnish = () => { drawWatermark(doc, markLogo); header(doc, view); };
   doc.on('pageAdded', furnish);
 
@@ -450,7 +460,7 @@ export async function renderNemrQuotation(view, { insertPages = 0, include = nul
   for (const a of view.annexures.filter((x) => x.kind === 'sheet')) sheetAnnexure(doc, view, a);
 
   const beforeClosing = doc.bufferedPageRange().count;
-  if (wants('closing')) closing(doc, view);
+  if(wants('closing'))closing(doc,view,{separate:insertPages>0});
 
   const range = doc.bufferedPageRange();
   const total = range.count + insertPages;
@@ -471,6 +481,6 @@ export async function renderNemrQuotation(view, { insertPages = 0, include = nul
 }
 
 /** The page furniture and type, for the panel quotation layout (panelQuotation.js) to share. */
-export const kit = Object.freeze({ F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, money, cur, has, fmtDay, titleCase });
+export const kit = Object.freeze({ F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, money, cur, has, fmtDay, titleCase, sectionStart });
 
 export default { renderNemrQuotation, PALETTE, kit };

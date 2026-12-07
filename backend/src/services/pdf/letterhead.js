@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
+import {brandAsset,officialHeader,correctTagline,isNemr,footerDetails,BRAND_TEAL} from './officialBrand.js';
 
 /**
  * The letterhead every Aure PDF draws, in one place.
@@ -153,7 +154,7 @@ export function amountInWords(amount) {
  * Document lifecycle
  * -------------------------------------------------------------------------- */
 
-export const PAGE = { margin: 32, footerHeight: 42 };
+export const PAGE = { margin: 32, footerHeight: 88 };
 
 export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
   const { default: PDFDocument } = await import('pdfkit');
@@ -174,7 +175,7 @@ export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
   /* One look for every document: the quotation's navy, unless PDF_BRAND=plant. */
   if (process.env.PDF_BRAND !== 'plant' && lh?.settings) lh.settings.accentColor = PALETTE.navy;
   /* The logo as a watermark behind the content of every page — drawn as each page opens. */
-  const logo = await watermarkLogo(lh?.logo);
+  const logo = (isNemr(lh?.company?.legalName)&&brandAsset('logo')) || await watermarkLogo(lh?.logo);
   // Use the same configured NEMR asset in the header if this plant has no separate logo.
   if(lh&&!lh.logo&&logo)lh.logo=logo;
   const mark = () => drawWatermark(doc, logo);
@@ -228,22 +229,23 @@ const addressLines = (a = {}) => [
 export function drawHeader(doc,lh,{title,copyLabel,subtitle}={}){
   const {company:c,settings:s}=lh;
   const x=doc.page.margins.left,w=contentWidth(doc),top=doc.page.margins.top;
-  const compact=w<400,logoSize=compact?42:58;
-  const logo=s.showLogo!==false&&lh.logo;
-  let tx=x;
-  if(logo){try{doc.image(lh.logo,x,top,{fit:[logoSize,logoSize],align:'center',valign:'center'});tx=x+logoSize+12;}catch{}}
-  const cw=w-(tx-x);
-  doc.font(FONT.HEAD_BOLD).fontSize(compact?12:16).fillColor(PALETTE.navy).text(c.legalName||'',tx,top,{width:cw});
-  if(c.tagline)doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.muted).text(String(c.tagline),tx,doc.y+1,{width:cw});
-  const address=addressLines(c.address).join(', ');
-  if(address)doc.font(FONT.REG).fontSize(compact?7:8).fillColor(PALETTE.text).text(address,tx,doc.y+2,{width:cw});
-  const contact=s.showContact===false?'':[c.phone,c.email,c.website].filter(Boolean).join('  |  ');
-  if(contact)doc.font(FONT.REG).fontSize(compact?6.6:7.5).fillColor(PALETTE.text).text(contact,tx,doc.y+1,{width:cw});
+  const compact=w<400,logoSize=compact?42:48;
+  const branded=s.showLogo!==false?officialHeader(doc,c.legalName,x,top,w):null;
+  let lineY;
+  if(branded!=null){doc.y=branded+3;}
+  else {
+    let tx=x;
+    if(s.showLogo!==false&&lh.logo){try{doc.image(lh.logo,x,top,{fit:[logoSize,logoSize]});tx=x+logoSize+10;}catch{}}
+    const cw=w-(tx-x);
+    doc.font(FONT.HEAD_BOLD).fontSize(compact?11:15).fillColor(PALETTE.navy).text(c.legalName||'',tx,top,{width:cw});
+    if(c.tagline)doc.font(FONT.REG).fontSize(7.5).fillColor(PALETTE.muted).text(correctTagline(c.tagline),tx,doc.y+2,{width:cw});
+    doc.y=Math.max(doc.y,tx>x?top+logoSize:top)+3;
+  }
   const reg=[s.showGstin!==false&&c.gstin&&`GSTIN: ${c.gstin}`,s.showPan!==false&&c.pan&&`PAN: ${c.pan}`,s.showCin&&c.cin&&`CIN: ${c.cin}`].filter(Boolean).join('  |  ');
-  if(reg)doc.font(FONT.BOLD).fontSize(compact?6.6:7.5).fillColor(PALETTE.navy).text(reg,tx,doc.y+2,{width:cw});
-  if(s.headerNote)doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.orange).text(s.headerNote,tx,doc.y+1,{width:cw});
-  const lineY=Math.max(doc.y,logo?top+logoSize:top)+8;
-  triRule(doc,x,lineY,w,2);
+  if(reg)doc.font(FONT.BOLD).fontSize(7).fillColor(PALETTE.navy).text(reg,x,doc.y,{width:w,align:'right'});
+  if(s.headerNote)doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.orange).text(s.headerNote,x,doc.y+1,{width:w});
+  lineY=doc.y+5;
+  doc.save().rect(x,lineY,w,1.6).fill(BRAND_TEAL).restore();
   doc.font(FONT.HEAD_BOLD).fontSize(compact?11:14).fillColor(PALETTE.navy).text(String(title||'').toUpperCase(),x,lineY+9,{width:w,align:'center'});
   const ref=[subtitle,copyLabel].filter(Boolean).join('  |  ');
   if(ref)doc.font(FONT.BOLD).fontSize(compact?7.5:9).fillColor(PALETTE.orange).text(ref,x,doc.y+1,{width:w,align:'center'});
@@ -261,22 +263,18 @@ export function finalise(doc, lh, { documentNumber } = {}) {
     doc.switchToPage(i);
     const x = doc.page.margins.left;
     const w=contentWidth(doc);
-    const right=Math.min(155,w*.38),leftW=w-right-8;
-    const y=doc.page.height-PAGE.margin-PAGE.footerHeight+8;
-    /* The footer sits inside the bottom margin; lift the margin while drawing so
-       PDFKit does not treat it as overflow and add a blank page. */
-    const savedBottom = doc.page.margins.bottom;
-    doc.page.margins.bottom = 0;
-
-    /* The logo watermark is behind the content already (drawWatermark, as each page opened). */
-    triRule(doc, x, y, w, 1.8);
-    doc.font(FONT.HEAD).fontSize(6.6).fillColor(PALETTE.navy).text(String(lh.company?.legalName || '').toUpperCase(), x, y + 6, { width: leftW, lineBreak: false, characterSpacing: 0.3, ellipsis:true });
-    const left = [s.footerText, s.jurisdiction].filter(Boolean).join('  ·  ') || 'This is a computer-generated document.';
-    doc.font(FONT.REG).fontSize(6.2).fillColor(PALETTE.muted).text(left, x, y + 15, { width:leftW,height:24,ellipsis:true });
-    if (s.showPageNumbers !== false) {
-      doc.font(FONT.HEAD_BOLD).fontSize(8).fillColor(PALETTE.navy).text(`${i - range.start + 1} / ${range.count}`, x+w-right,y+5,{width:right,align:'right'});
-      if (documentNumber) doc.font(FONT.REG).fontSize(6).fillColor(PALETTE.muted).text(String(documentNumber), x+w-right,y+16,{width:right,align:'right',characterSpacing:.3});
-    }
+    const y=bottomLimit(doc)+8;
+    const savedBottom=doc.page.margins.bottom;
+    doc.page.margins.bottom=0;
+    doc.save().rect(x,y,w,2).fill(BRAND_TEAL).restore();
+    doc.font(FONT.BOLD).fontSize(7.4).fillColor(PALETTE.navy).text(lh.company?.legalName||'',x,y+6,{width:w});
+    const details=footerDetails(lh.company||{},s);
+    // The document's actual plant supplies the address/contact, never another plant's artwork.
+    doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.text);
+    for(const line of details)doc.text(line,x,doc.y+1,{width:w,lineGap:1});
+    const refY=doc.y+4;
+    if(documentNumber)doc.font(FONT.REG).fontSize(6.6).fillColor(PALETTE.muted).text(String(documentNumber),x,refY,{width:w*.72});
+    if(s.showPageNumbers!==false)doc.font(FONT.BOLD).fontSize(7).fillColor(PALETTE.navy).text(`${i-range.start+1} / ${range.count}`,x+w*.74,refY,{width:w*.26,align:'right'});
     doc.page.margins.bottom = savedBottom;
   }
 }
