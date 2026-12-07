@@ -156,12 +156,12 @@ export function amountInWords(amount) {
 
 export const PAGE = { margin: 34, footerHeight: 88 };
 
-export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
+export async function createDocument(lh,{title,subject,size='A4',compactPurchase=false}={}){
   const { default: PDFDocument } = await import('pdfkit');
   const doc = new PDFDocument({
     /* A4 for documents; A5 for slips (store / MRO issue) — the same letterhead, half the paper. */
     size: ['A4', 'A5'].includes(size) ? size : 'A4',
-    margins: { top: PAGE.margin, left: PAGE.margin, right: PAGE.margin, bottom: PAGE.margin + PAGE.footerHeight },
+    margins:{top:compactPurchase?24:PAGE.margin,left:PAGE.margin,right:PAGE.margin,bottom:PAGE.margin+PAGE.footerHeight},
     bufferPages: true, // footers and "page x of y" are drawn once the page count is known
     info: {
       Title: title || 'Document',
@@ -178,7 +178,20 @@ export async function createDocument(lh, { title, subject, size = 'A4' } = {}) {
   const logo = (isNemr(lh?.company?.legalName)&&brandAsset('logo')) || await watermarkLogo(lh?.logo);
   // Use the same configured NEMR asset in the header if this plant has no separate logo.
   if(lh&&!lh.logo&&logo)lh.logo=logo;
-  const mark = () => drawWatermark(doc, logo);
+  // Reserve the actual footer height for purchase documents, including a separate
+  // security verification line near the physical bottom of every page.
+  let footerReserve;
+  if(compactPurchase){
+    const w=contentWidth(doc);
+    const nameH=doc.font(FONT.BOLD).fontSize(7.4).heightOfString(lh.company?.legalName||'',{width:w});
+    const detailsH=footerDetails(lh.company||{},lh.settings).reduce((sum,line)=>sum+1+doc.font(FONT.REG).fontSize(7).heightOfString(line,{width:w,lineGap:1}),0);
+    const refH=doc.font(FONT.REG).fontSize(6.6).heightOfString(title||'',{width:w*.72});
+    footerReserve=Math.max(65,Math.ceil(8+6+nameH+detailsH+4+Math.max(10,refH)+22));
+  }
+  const mark=()=>{
+    if(compactPurchase)doc.page.margins.bottom=footerReserve;
+    drawWatermark(doc,logo,compactPurchase?{defaultOpacity:.07,scale:.62}:undefined);
+  };
   doc.on('pageAdded', mark);
   mark();
   return doc;
@@ -226,11 +239,11 @@ const addressLines = (a = {}) => [
  * Draws the letterhead at the top of the current page and returns the y
  * position below it.
  */
-export function drawHeader(doc,lh,{title,copyLabel,subtitle}={}){
+export function drawHeader(doc,lh,{title,copyLabel,subtitle,compactPurchase=false}={}){
   const {company:c,settings:s}=lh;
   const x=doc.page.margins.left,w=contentWidth(doc),top=doc.page.margins.top;
   const compact=w<400,logoSize=compact?42:48;
-  const branded=s.showLogo!==false?officialHeader(doc,c.legalName,x,top,w,compact?48:67):null;
+  const branded=s.showLogo!==false?officialHeader(doc,c.legalName,x,top,w,compact?48:compactPurchase?62:67):null;
   let lineY;
   if(branded!=null){doc.y=branded+3;}
   else {
@@ -246,12 +259,12 @@ export function drawHeader(doc,lh,{title,copyLabel,subtitle}={}){
   if(s.headerNote)doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.orange).text(s.headerNote,x,doc.y+1,{width:w});
   lineY=doc.y+5;
   doc.save().rect(x,lineY,w,.9).fill(BRAND_TEAL).restore();
-  doc.font(FONT.HEAD_BOLD).fontSize(compact?11:14).fillColor(PALETTE.navy).text(String(title||'').toUpperCase(),x,lineY+9,{width:w,align:'center'});
+  doc.font(FONT.HEAD_BOLD).fontSize(compact?11:14).fillColor(PALETTE.navy).text(String(title||'').toUpperCase(),x,lineY+(compactPurchase?5:9),{width:w,align:'center'});
   const ref=[subtitle,copyLabel].filter(Boolean).join('  |  ');
   if(ref)doc.font(FONT.BOLD).fontSize(compact?7.5:9).fillColor(PALETTE.orange).text(ref,x,doc.y+1,{width:w,align:'center'});
-  const bottom=doc.y+7;
+  const bottom=doc.y+(compactPurchase?4:7);
   doc.save().moveTo(x,bottom).lineTo(x+w,bottom).lineWidth(.6).strokeColor(PALETTE.line).stroke().restore();
-  doc.x=x;doc.y=bottom+9;
+  doc.x=x;doc.y=bottom+(compactPurchase?5:9);
   return doc.y;
 }
 
@@ -291,7 +304,7 @@ export function toBuffer(doc) {
 }
 
 /** A labelled grid of key/value cells — the meta block most documents open with. */
-export function drawKeyValueGrid(doc,x,y,width,pairs,{columns=3,labelColor='#64748B',onNewPage}={}) {
+export function drawKeyValueGrid(doc,x,y,width,pairs,{columns=3,labelColor='#64748B',onNewPage,compactPurchase=false}={}) {
   const colW = width / columns;
   const rows = Math.ceil(pairs.length / columns);
   let rowY = y;
@@ -301,7 +314,7 @@ export function drawKeyValueGrid(doc,x,y,width,pairs,{columns=3,labelColor='#647
       const pair=pairs[r*columns+cIdx];if(!pair)continue;
       const labelH=doc.font(FONT.BOLD).fontSize(7).heightOfString(String(pair[0]).toUpperCase(),{width:colW-12,characterSpacing:.3});
       const valH=doc.font(FONT.BOLD).fontSize(8.5).heightOfString(pair[1]==null||pair[1]===''?'—':String(pair[1]),{width:colW-12});
-      needed=Math.max(needed,labelH+valH+12);
+      needed=Math.max(needed,labelH+valH+(compactPurchase?8:12));
     }
     if(onNewPage&&rowY+needed>bottomLimit(doc)){doc.addPage();rowY=onNewPage();}
     let rowH=0;
@@ -309,9 +322,9 @@ export function drawKeyValueGrid(doc,x,y,width,pairs,{columns=3,labelColor='#647
       const p = pairs[r * columns + cIdx];
       if (!p) continue;
       const cx = x + cIdx * colW + 6;
-      doc.font(FONT.BOLD).fontSize(7).fillColor(labelColor).text(String(p[0]).toUpperCase(), cx, rowY + 4, { width: colW - 12, characterSpacing: 0.3 });
+      doc.font(FONT.BOLD).fontSize(7).fillColor(labelColor).text(String(p[0]).toUpperCase(), cx,rowY+(compactPurchase?2:4),{width:colW-12,characterSpacing:.3});
       doc.font(FONT.BOLD).fontSize(8.5).fillColor('#0E2557').text(p[1] == null || p[1] === '' ? '—' : String(p[1]), cx, doc.y + 1, { width: colW - 12 });
-      rowH = Math.max(rowH, doc.y - rowY + 4);
+      rowH=Math.max(rowH,doc.y-rowY+(compactPurchase?2:4));
     }
     doc.save().rect(x, rowY, width, rowH).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
     for (let cIdx = 1; cIdx < columns; cIdx += 1) {
@@ -365,7 +378,7 @@ export function drawNarrative(doc, lh, block, y, { onNewPage } = {}) {
   return y + 6;
 }
 
-export function drawTerms(doc, lh, terms, y, { onNewPage, values } = {}) {
+export function drawTerms(doc,lh,terms,y,{onNewPage,values,compactPurchase=false,reserveAfter=0}={}){
   if (!terms?.clauses?.length) return y;
   /* {{plant.gstin}}, {{bank.ifsc}} … filled from THIS document's plant, so a
      shared template never prints another plant's GSTIN or bank account. */
@@ -380,20 +393,27 @@ export function drawTerms(doc, lh, terms, y, { onNewPage, values } = {}) {
   const ensure = (h) => {
     if (y + h > bottomLimit(doc)) { doc.addPage(); y = onNewPage ? onNewPage() : doc.page.margins.top; }
   };
-  const heading=()=>{
-    doc.font(FONT.HEAD).fontSize(9.5).fillColor(lh.settings.accentColor).text(terms.title||'Terms and conditions',x,y,{width:w});
-    y=doc.y+3;
-    doc.save().moveTo(x,y).lineTo(x+w,y).lineWidth(.5).strokeColor(PALETTE.line).stroke().restore();y+=5;
+  const heading=(continued=false)=>{
+    doc.font(FONT.HEAD).fontSize(9.5).fillColor(lh.settings.accentColor).text((terms.title||'Terms and conditions')+(continued&&compactPurchase?' (continued)':''),x,y,{width:w});
+    y=doc.y+(compactPurchase?2:3);
+    doc.save().moveTo(x,y).lineTo(x+w,y).lineWidth(.5).strokeColor(PALETTE.line).stroke().restore();y+=compactPurchase?3:5;
   };
-  ensure(36);heading();
+  ensure(compactPurchase?26:36);heading();
+  const firstClauseY=y;
   terms.clauses.forEach((c,i)=>{
-    const text=`${c.heading?`${c.heading}: `:''}${c.text}`;
-    const options={width:w-23,lineGap:1.2};
+    const label=compactPurchase?String(c.heading||'').trim().replace(/:+\s*$/,''):c.heading;
+    const text=`${label?`${label}: `:''}${c.text}`;
+    const options={width:w-23,lineGap:compactPurchase?.6:1.2};
+    const gap=compactPurchase?2:4;
     const h=doc.font(FONT.REG).fontSize(8).heightOfString(text,options);
-    if(y+h+4>bottomLimit(doc)){doc.addPage();y=onNewPage?onNewPage():doc.page.margins.top;heading();}
+    const last=i===terms.clauses.length-1;
+    // Keep the last clause beside the approval block, not on an otherwise empty sheet.
+    const tail=compactPurchase&&last?reserveAfter+4:0;
+    const roomOnFresh=bottomLimit(doc)-Math.max(firstClauseY,doc.page.margins.top+150);
+    if(y+h+gap>bottomLimit(doc)||(tail&&h+gap+tail<=roomOnFresh&&y+h+gap+tail>bottomLimit(doc))){doc.addPage();y=onNewPage?onNewPage():doc.page.margins.top;heading(true);}
     doc.font(FONT.BOLD).fontSize(8).fillColor(PALETTE.navy).text(String(i+1)+'.',x,y,{width:20});
     doc.font(FONT.REG).fontSize(8).fillColor(PALETTE.text).text(text,x+23,y,options);
-    y=doc.y+4;
+    y=doc.y+gap;
   });
-  return y+5;
+  return y+(compactPurchase?3:5);
 }
