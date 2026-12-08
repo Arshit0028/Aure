@@ -33,7 +33,7 @@ export default function InquiryCoordination({ inquiry: d, designSide, busy, run 
       {(d.documentRequests || []).map(r => {
         const draft = drafts[r._id] || {};
         const awaitingDesign = ["REQUESTED", "REVISION_REQUIRED"].includes(r.status);
-        const late = r.status !== "ACCEPTED" && String(r.dueDate).slice(0,10) < new Date().toISOString().slice(0,10);
+        const late = r.status !== "ACCEPTED" && String(r.dueDate).slice(0,10) < new Date(Date.now() + 330 * 60000).toISOString().slice(0,10);
         const choices = (d.requestDocuments || []).filter(doc => doc.docType === r.docType && String(doc._id) !== String(r.document || ""));
         return <article key={r._id} className="twr-card" style={{ marginTop: 10 }}>
           <div className="twr-card__head"><b>{r.docType}</b><StatusPill value={label(r.status)} tone={r.status === "ACCEPTED" ? "ok" : "signal"} />{late && <StatusPill value="Overdue" tone="alert" />}</div>
