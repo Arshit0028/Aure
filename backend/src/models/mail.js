@@ -3,26 +3,28 @@ import mongoose from 'mongoose';
 /**
  * Mail centre.
  *
- *   MailSetting  one document ("default"): who mail is sent as, which domains a
- *                user may send as, the archive BCC every document mail carries,
- *                and whether only verified addresses may send.
- *   EmailOtp     a one-time code proving an address is real and reachable:
- *                6 digits, stored only as a hash, 10 minutes, 5 attempts.
- *                Expired codes are removed by a TTL index.
+ *   MailSetting  one document ("default"): the archive BCC every document mail carries and the
+ *                company name shown in the "Sent by" line.
  *
- * SMTP credentials are NOT here — they stay in backend/.env (SMTP_*), so a
- * database dump never contains the mail password.
+ * Round 121: every mail leaves from the sender's own Gmail (services/google/gmail.js), and an
+ * administrator verifies each person's address (fields on the users collection, see
+ * services/mail/verified.js). There is no company mailbox, so no SMTP password anywhere.
+ *
+ *   sendAs / senderDomains / requireVerifiedSender  read by nothing since round 121; kept in the
+ *                schema only so existing settings documents load unchanged.
+ *   EmailOtp     the mailed verification codes of rounds 119–120. Nothing writes or reads it any
+ *                more; the model stays so old rows expire through their TTL index instead of
+ *                lingering, and so an older backup still restores.
  * Both collections are shared across plants (see SHARED in tenancy/plantScope.js).
  */
 const { Schema } = mongoose;
 
 const mailSettingSchema = new Schema({
   key: { type: String, default: 'default', unique: true },
-  /** USER: documents go out from the sender's own verified address (domain must be listed below).
-   *  COMPANY: from the company mailbox (SMTP_FROM), "Name via Company", replies to the sender. */
+  /** Unused since round 121 (always the sender's own Gmail). */
   sendAs: { type: String, enum: ['USER', 'COMPANY'], default: 'COMPANY' },
   senderDomains: { type: [String], default: [] },
-  /** Archive copy of every document mail (quotations, proformas, POs). Never on verification codes. */
+  /** Archive copy on every mail the ERP sends (quotations, proformas, POs, reminders, the test mail). */
   alwaysBcc: { type: [String], default: [] },
   requireVerifiedSender: { type: Boolean, default: true },
   companyName: { type: String, maxlength: 120 },

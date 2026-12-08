@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { proformaApi, quotationsApi } from '../../api/salesApi.js';
+import { api, unwrap } from '../../api/client.js';
+import { connectGmail } from '../../lib/googleSignIn.js';
 import ProformaPayments from '../../components/sales/ProformaPayments.jsx';
 import PlaceOrderDialog from '../../components/sales/PlaceOrderDialog.jsx';
 import { AddressText } from '../../components/sales/AddressFields.jsx';
@@ -286,6 +288,9 @@ function SendPiDialog({ proforma, busy, onClose, onSubmit }) {
   const [to, setTo] = useState(proforma.customer?.email || '');
   const [subject, setSubject] = useState(`Proforma invoice ${proforma.number}`);
   const [body, setBody] = useState('');
+  /* Round 121: the mail leaves from the sender's own Gmail — say which, or why it cannot go yet. */
+  const [me, setMe] = useState(null);
+  useEffect(() => { api.get('/mail/me').then((r) => setMe(unwrap(r))).catch(() => setMe({ ready: false, message: 'Could not check your Gmail. Close this and try again.' })); }, []);
 
   return (
     <div className="s-modal__backdrop" onClick={onClose}>
@@ -301,9 +306,12 @@ function SendPiDialog({ proforma, busy, onClose, onSubmit }) {
             <span>Message</span>
             <textarea rows={4} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Leave blank for the standard note with the advance request and bank details." />
           </label>
+          {!me ? <p style={{ color: '#64748b', fontSize: 13 }}>Checking your Gmail…</p> : me.ready
+            ? <p style={{ color: '#64748b', fontSize: 13 }}>Sent from your Gmail: {me.fromAddress}</p>
+            : <p role="alert" style={{ color: '#9a3412' }}>{me.message}{me.reason === 'NOT_CONNECTED' && <> <button type="button" className="btn btn--sm" onClick={() => connectGmail(window.location.pathname).catch(() => {})}>Connect Gmail</button></>}</p>}
           <div className="s-modal__actions">
             <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn--primary" disabled={busy}>{busy ? 'Sending…' : 'Send'}</button>
+            <button type="submit" className="btn btn--primary" disabled={busy || !me?.ready}>{busy ? 'Sending…' : 'Send'}</button>
           </div>
         </form>
       </div>

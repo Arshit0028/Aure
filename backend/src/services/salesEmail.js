@@ -40,48 +40,9 @@ export function readToken(token) {
 }
 
 /* ------------------------------------------------------------------ *
- * Transport
+ * Transport — round 121: the sender's own Gmail, through the mail centre. There is no SMTP server
+ * and no company mailbox; envelope() refuses a sender who cannot send yet and says why.
  * ------------------------------------------------------------------ */
-
-let cachedTransport = null;
-
-/**
- * Resolves a nodemailer transport from env. When SMTP is not configured the module falls
- * back to a console transport that logs the message and marks it SENT — the workflow stays
- * demonstrable on a laptop without giving the impression a real mail went out.
- */
-async function getTransport() {
-  if (cachedTransport) return cachedTransport;
-
-  if (!process.env.SMTP_HOST) {
-    console.warn('[sales-v2] SMTP_HOST not set — email runs in console mode, no mail is delivered.');
-    cachedTransport = {
-      mode: 'console',
-      async sendMail(msg) {
-        console.log('─'.repeat(70));
-        console.log('[sales-v2] CONSOLE EMAIL');
-        console.log('to      :', msg.to);
-        console.log('subject :', msg.subject);
-        console.log('attach  :', (msg.attachments || []).map((a) => a.filename).join(', ') || 'none');
-        console.log('─'.repeat(70));
-        return { messageId: `console-${Date.now()}@localhost`, response: 'logged to console' };
-      }
-    };
-    return cachedTransport;
-  }
-
-  const { default: nodemailer } = await import('nodemailer');
-  cachedTransport = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: String(process.env.SMTP_SECURE || 'false') === 'true',
-    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } : undefined,
-    pool: true,
-    maxConnections: 3
-  });
-  cachedTransport.mode = 'smtp';
-  return cachedTransport;
-}
 
 /* ------------------------------------------------------------------ *
  * Body rendering
@@ -173,8 +134,8 @@ export async function sendDocumentEmail({
 }) {
   const requested = (Array.isArray(to) ? to : [to]).filter(Boolean);
   if (!requested.length) throw new Error('No recipient address — add an email to the customer contact first.');
-  /* Mail centre: sender (the user's own verified address, or the company mailbox
-     on their behalf), verified senders only, archive BCC, validated recipients. */
+  /* Mail centre: the sender's own Gmail (address verified by an administrator, Gmail connected),
+     archive BCC, validated recipients. Refused with the reason before anything is logged. */
   const { envelope, transportFor } = await import('./mail/mailCentre.js');
   const env = await envelope({ actor, to: requested, cc, bcc });
   const recipients = env.to;
@@ -233,8 +194,8 @@ export async function sendDocumentEmail({
   );
 
   try {
-    /* The sender's own Gmail when they connected it (round 119), else the server's mail transport. */
-    const transport = env.mode === 'GMAIL' ? await transportFor(env) : await getTransport();
+    /* The sender's own Gmail — the only way out (round 121). */
+    const transport = transportFor(env);
     const result = await transport.sendMail({
       from: env.from,
       to: recipients.join(', '),

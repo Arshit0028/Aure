@@ -4,15 +4,19 @@ import * as mc from '../../services/mail/mailCentre.js';
 /**
  * Mail centre — /api/mail
  *
- *   GET  /me                                  how I send (as me / on my behalf), am I verified
- *   POST /me/verify/send · /me/verify/confirm  verify my own address with a code
- *   GET  /settings · PUT /settings            admin
- *   POST /settings/test                       admin: test mail to myself through the real path
- *   GET  /users                               admin: every login with its verification
- *   POST /users/:id/verify/send|confirm       admin: verify a user while setting them up
+ *   GET  /me                                  can I send now (from my own Gmail), and if not, why
+ *   POST /me/test                             a test mail from my own Gmail to myself
+ *   GET  /settings · PUT /settings            admin: archive copy, company name in the "Sent by" line
+ *   POST /settings/test                       admin: the same test mail (kept for the settings screen)
+ *   GET  /users                               admin: every login, its address, verified / waiting, Gmail
+ *   POST /users/:id/verify    { email }       admin: verify that exact address (round 121)
+ *   POST /users/:id/unverify  { reason }      admin: remove it — Google sign-in and Gmail stop
  *   GET  /history?q=&status=&entityType=&from=&to=&page=   admin: all mail; others: their own
  *   GET  /history/:id
  *   GET  /purchase-orders/:id/compose · POST /purchase-orders/:id/send
+ *
+ * Round 121: there is no company mailbox and no code mailed to verify an address — an
+ * administrator verifies it, and every mail leaves from the sender's own Gmail.
  */
 export function createMailRouter({ authenticate, requirePermission, service = mc }) {
   const r = Router();
@@ -23,19 +27,17 @@ export function createMailRouter({ authenticate, requirePermission, service = mc
   r.use(authenticate);
 
   r.get('/me', run(async (req, res) => send(res, await service.senderFor(req.user))));
-  r.post('/me/verify/send', run(async (req, res) => send(res, await service.sendVerificationCode({ userId: req.user._id, actor: req.user }))));
-  r.post('/me/verify/confirm', json, run(async (req, res) => send(res, await service.confirmVerificationCode({ userId: req.user._id, code: req.body?.code, actor: req.user }))));
+  r.post('/me/test', run(async (req, res) => {
+    req.authz = { decided: true, rule: 'own-test-mail' }; // to yourself, from your own Gmail
+    send(res, await service.sendTestMail(req.user));
+  }));
 
   r.get('/settings', requirePermission('admin.read'), run(async (req, res) => send(res, await service.getSettings())));
   r.put('/settings', requirePermission('admin.update'), json, run(async (req, res) => send(res, await service.saveSettings(req.body || {}, req.user))));
-  r.post('/settings/test', requirePermission('admin.update'), run(async (req, res) => {
-    const env = await service.envelope({ actor: req.user, to: [req.user.email] });
-    const log = await service.sendAndLog({ actor: req.user, env, subject: 'Test mail from the ERP', html: `<p>This test went out through the ERP's mail settings.</p><p>From: ${env.from}<br>Reply-To: ${env.replyTo || '—'}<br>Archive BCC: ${env.bcc.join(', ') || 'none'}</p>`, entityType: 'User', entityId: req.user._id, entityNumber: req.user.email, templateCode: 'TEST' });
-    send(res, { sent: true, from: env.from, bcc: env.bcc, transport: log.transport });
-  }));
+  r.post('/settings/test', requirePermission('admin.update'), run(async (req, res) => send(res, await service.sendTestMail(req.user))));
   r.get('/users', requirePermission('admin.read'), run(async (req, res) => send(res, await service.usersWithVerification())));
-  r.post('/users/:id/verify/send', requirePermission('admin.update'), run(async (req, res) => send(res, await service.sendVerificationCode({ userId: req.params.id, actor: req.user }))));
-  r.post('/users/:id/verify/confirm', requirePermission('admin.update'), json, run(async (req, res) => send(res, await service.confirmVerificationCode({ userId: req.params.id, code: req.body?.code, actor: req.user }))));
+  r.post('/users/:id/verify', requirePermission('admin.update'), json, run(async (req, res) => send(res, await service.verifyAddress({ userId: req.params.id, email: req.body?.email, actor: req.user }))));
+  r.post('/users/:id/unverify', requirePermission('admin.update'), json, run(async (req, res) => send(res, await service.unverifyAddress({ userId: req.params.id, reason: req.body?.reason, actor: req.user }))));
 
   r.get('/history', run(async (req, res) => send(res, await service.history(req.query, req.user, { all: has(req, 'admin.read') }))));
   r.get('/history/:id', run(async (req, res) => send(res, await service.historyItem(req.params.id, req.user, { all: has(req, 'admin.read') }))));

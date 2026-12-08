@@ -2,7 +2,8 @@ import { Capacitor } from "@capacitor/core";
 import { get, post } from "../api/client.js";
 
 /**
- * Sign in with Google (work account) and connect Gmail for sending — round 119.
+ * Sign in with Google (work account) and connect Gmail for sending — rounds 119, 121.
+ * Both work only for an address an administrator has verified (Setup › Mail › Google addresses).
  *
  * The browser makes a random value for each sign-in and keeps it in this tab only (sessionStorage).
  * The server keeps just its hash, and the one-time ticket Google's answer produces is exchanged only
@@ -68,6 +69,7 @@ export const GOOGLE_MESSAGES = {
   NO_ACCOUNT: "There is no ERP login with that work address. Ask your administrator to set your work e-mail on your login.",
   INACTIVE: "Your ERP login is not active. Ask your administrator.",
   MISMATCH: "That Google account is not the one on your ERP login. Choose your own work account.",
+  NOT_APPROVED: "Your Google address has not been verified by the administrator yet. They have been told — try again once they verify it. You can still sign in with your password.",
   FAILED: "Google sign-in did not complete. Try again.",
   NO_SEND: "Google is connected, but sending was not allowed. Connect again and tick “Send email on your behalf”.",
   CONNECTED: "Gmail connected — mail you send from the ERP now leaves from your own Gmail.",

@@ -1,5 +1,6 @@
 import XLSX from 'xlsx';
 import { monthSummary, records, dayRegister } from './hrView.js';
+import { savedMonth, MARKS } from './months.js';
 
 /**
  * HR › Biometric › Excel (round 119): the month for one OnTime view — a summary sheet per person,
@@ -37,4 +38,52 @@ export async function workbook({ month, day, company, department, q } = {}) {
   return { buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), filename: `biometric-${sum.month || 'month'}.xlsx` };
 }
 
-export default { workbook };
+/**
+ * A saved (closed) month, as kept (round 121): the summary per person, the muster roll (one column
+ * per day: P, HD, HL, L, A, WO, H), and a sheet saying who closed it, when, from which OnTime data
+ * and with which code meanings. A reopened month's last saved version is marked "not final".
+ */
+export async function savedWorkbook(month, { version, company, department, q } = {}) {
+  const m = await savedMonth(month, { version, company, department, q });
+  const h = m.header || {};
+  const wb = XLSX.utils.book_new();
+  const fmtDT = (d) => (d ? new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+  const s1 = [['Code', 'Name', 'Company', 'Department', 'Present (days)', 'Half days', 'Leave (days)', 'Absent (days)', 'Weekly off', 'Holidays', 'Not counted', 'Days without OnTime row', 'Late days', 'Late (min)', 'Early out (min)', 'Overtime (h)', 'Worked (h, OnTime)', 'Days on site (punches)', 'Days with one punch', 'On site (h, punches)']];
+  for (const r of m.rows) {
+    const t = r.totals || {};
+    s1.push([r.code, r.name || '', r.companyName || r.company || '', r.departmentName || r.department || '', t.present, t.halfDays, t.leave, t.absent, t.weeklyOff, t.holidays, t.ignored, t.noRow, t.lateDays, t.lateMinutes, t.earlyMinutes, hrs(t.overtimeMinutes), hrs(t.workingMinutes), r.punches?.daysOnSite ?? 0, r.punches?.daysOneP ?? 0, hrs(r.punches?.onSiteMinutes)]);
+  }
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s1), 'Summary');
+
+  const dayNums = Array.from({ length: m.days }, (_, i) => i + 1);
+  const s2 = [['Code', 'Name', 'Department', ...dayNums.map(String), 'Present', 'Leave', 'Absent', 'WO', 'H']];
+  for (const r of m.rows) {
+    const t = r.totals || {};
+    s2.push([r.code, r.name || '', r.departmentName || r.department || '', ...dayNums.map((d) => r.grid?.[d - 1] ?? ''), t.present, t.leave, t.absent, t.weeklyOff, t.holidays]);
+  }
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s2), 'Muster roll');
+
+  const s3 = [
+    ['Month', m.month],
+    ['Status', m.final ? 'Closed — final' : (m.latest ? `Reopened — this saved version is not final${h.reopenReason ? ` (${h.reopenReason})` : ''}` : 'An earlier saved version')],
+    ['Version', m.version],
+    ['Closed by', (h.history || []).find((x) => x.action === 'CLOSED' && x.version === m.version)?.byName || ''],
+    ['Closed at', fmtDT((h.history || []).find((x) => x.action === 'CLOSED' && x.version === m.version)?.at)],
+    ['OnTime data published', fmtDT(h.snapshot?.publishedAt)],
+    ['People in this file', m.rows.length],
+    [],
+    ['Marks'], ...MARKS.map(([k, v]) => [k || '(blank)', v]),
+    [],
+    ['OnTime day code', 'Counted as'], ...((h.legendUsed?.day) || []).map((x) => [x.code, x.meaning]),
+    [],
+    ['OnTime half-day code', 'Counted as'], ...((h.legendUsed?.half) || []).map((x) => [x.code, x.meaning]),
+    [],
+    ['History'], ...(h.history || []).map((x) => [x.action === 'CLOSED' ? `Closed (version ${x.version})` : 'Reopened', fmtDT(x.at), x.byName || '', x.reason || '']),
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(s3), 'About');
+
+  return { buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), filename: `attendance-${m.month}-v${m.version}${m.final ? '' : '-not-final'}.xlsx` };
+}
+
+export default { workbook, savedWorkbook };

@@ -1,7 +1,6 @@
 import mongoose from "mongoose";
 import { resolveRecipients, eventAudience, notificationScope } from "./notifications/recipients.js";
 import { EVENTS } from "./notifications/events.js";
-import { notifyAsync } from "./notifications/notify.js";
 import { logger } from "../config/logger.js";
 import { writeNotifications, pushUnreadCount } from "./notificationStore.js";
 
@@ -93,8 +92,8 @@ const MODULE_OF = {
 };
 
 /**
- * Fires one notification: email where the event defines one, an in-app row
- * always.
+ * Fires one notification: an in-app row (and the phone push for urgent ones).
+ * No e-mail — see round 121 below.
  *
  * `doc` is the document the event is about; `ctx.actor` is whoever caused it.
  * The actor is excluded from their own notification by default — telling someone
@@ -128,9 +127,9 @@ export async function announce(eventKey, doc, ctx = {}) {
     return null;
   }
 
-  /* Email keeps the existing path, unawaited — a slow SMTP server must never
-     hold up the request that triggered it. */
-  if (!event.inAppOnly && (resolved.to.length || resolved.cc.length)) notifyAsync(eventKey, doc, {...ctx,resolvedRecipients:resolved});
+  /* Round 121: no notification e-mail. Mail leaves only from a person's own Gmail when they press
+     Send, and the ERP has no mailbox of its own — so automatic notifications are the bell and the
+     phone push below, never a mail. */
   if (!recipients.length) logger.warn({eventKey,entityId:doc?._id}, "[announce] no eligible recipients; check assignment/submission");
 
   const action = event.action?.(doc) || {};

@@ -1012,6 +1012,16 @@ Object.assign(EVENTS, {
     facts: (d) => [line("User", d.name), line("Roles", (d.roles || []).join(", "))],
     action: () => ({ label: "Open access control", path: "/admin/access" }),
   },
+
+  /* Round 121: someone tried "Sign in with Google" (or to connect Gmail) before an administrator
+     verified their address. Bell only; mailCentre.noteGoogleRequest raises it at most twice a day. */
+  "User.googleSignInRequested": {
+    entityType: "User", inAppOnly: true,
+    subject: (d) => `${d.name || d.number} wants to sign in with Google — verify ${d.number}`,
+    recipients: () => ({ to: ["admin.update"] }),
+    intro: (d) => `${d.number} has not been verified yet. Until an administrator verifies it, Google sign-in and sending mail from that Gmail are refused.`,
+    action: () => ({ label: "Verify the address", path: "/admin/mail?tab=google" }),
+  },
 });
 
 export const eventKeys = () => Object.keys(EVENTS);

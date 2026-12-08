@@ -55,15 +55,18 @@ import { isCloudinaryConfigured, isOpenAIConfigured, isAnthropicConfigured } fro
 import { cloudinaryStatus } from "./services/fileService.js";
 import { installWebApp } from "./web/serveWebApp.js";
 import { localFiles } from "./modules/files/routes.js";
+import { config as googleConfig } from "./services/google/oauth.js";
 
 /**
- * Notifications degrade the same way uploads and AI do: without SMTP_HOST the
- * transport prints to the console and marks the EmailLog row QUEUED rather than
- * SENT, so the workflow stays demonstrable on a laptop without anyone believing
- * a real mail went out. Reported on /health so that state is visible rather
- * than inferred.
+ * Mail (round 121): the ERP has no mailbox of its own. A document mail leaves from the
+ * sender's own Gmail, so mail works only when Google sign-in is set up with Gmail sending
+ * on; automatic notifications are the bell and the phone push, never a mail. Reported on
+ * /health so that state is visible rather than inferred.
  */
-const isMailConfigured = () => Boolean(process.env.SMTP_HOST);
+const mailState = () => {
+  const g = googleConfig();
+  return g.enabled && g.gmailSend ? "per-user-gmail" : "off";
+};
 
 /* One round trip to the database. A server far from its database pays this on every query, so it
    is shown on /health rather than guessed at. Bounded, so a slow database never holds up the check. */
@@ -256,13 +259,9 @@ export function createApp() {
             : "local-fallback",
           openai: isOpenAIConfigured() ? "configured" : "offline-mode",
           claude: isAnthropicConfigured() ? "configured" : "offline-mode",
-          /*
-            "console-only" rather than "not-configured": the distinction that
-            matters to whoever is reading this is not whether a variable is set,
-            it is whether a requisition sent for approval actually reaches an
-            approver's inbox. It does not, and this says so.
-          */
-          mail: isMailConfigured() ? "configured" : "console-only",
+          /* "per-user-gmail": each person sends from their own Gmail once an administrator has
+             verified their address. "off": nobody can send mail (Google is not set up). */
+          mail: mailState(),
         },
       },
       meta: null,
@@ -460,7 +459,7 @@ export function createApp() {
     received anything, with no error anywhere to explain it.
   */
   const degraded = [
-    !isMailConfigured() && "mail (notifications print to the console)",
+    mailState() === "off" && "mail (Google sign-in with Gmail sending is not set up, so no mail can be sent)",
     !isCloudinaryConfigured() && "uploads (local disk)",
     !isOpenAIConfigured() && !isAnthropicConfigured() && "AI (offline mode)",
     process.env.NODE_ENV === "production" &&

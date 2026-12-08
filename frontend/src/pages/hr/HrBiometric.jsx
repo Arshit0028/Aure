@@ -13,13 +13,15 @@ import "../../styles/biometric.css";
  *
  *   Day            everyone on a day: first in, last out, hours on site, canteen, OnTime's reading
  *   Month          per person: present, half days, leave, absent, off, late, overtime, days on site
+ *   Saved months   (round 121) each closed month as it was saved — summary, muster roll, Excel,
+ *                  one person across months; close a month that has ended, reopen with a reason
  *   Leave & half   every leave and half-day of the month, with OnTime's own codes
  *   Punches        the raw punches
  *   OnTime people  OnTime's employee list
  *   Setup          sync health; what OnTime's codes mean; devices (canteen); names; plants
  */
 
-const TABS = [["day", "Day"], ["month", "Month"], ["records", "Leave & half days"], ["punches", "Punches"], ["people", "OnTime people"], ["setup", "Setup"]];
+const TABS = [["day", "Day"], ["month", "Month"], ["saved", "Saved months"], ["records", "Leave & half days"], ["punches", "Punches"], ["people", "OnTime people"], ["setup", "Setup"]];
 const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 const time = (d) => (d ? new Date(d).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }) : "—");
 const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
@@ -104,7 +106,8 @@ export default function HrBiometric() {
           } />
         )}
         {tab === "day" && <DayTab day={day} filters={filters} />}
-        {tab === "month" && <MonthTab month={month} filters={filters} />}
+        {tab === "month" && <MonthTab month={month} filters={filters} onSaved={() => setTab("saved")} />}
+        {tab === "saved" && <SavedTab />}
         {tab === "records" && <RecordsTab month={month} filters={filters} />}
         {tab === "punches" && <PunchesTab st={st} />}
         {tab === "people" && <PeopleTab filters={filters} />}
@@ -208,13 +211,21 @@ function FragmentRow({ r, open, onToggle }) {
   </>;
 }
 
-function MonthTab({ month, filters }) {
+function MonthTab({ month, filters, onSaved }) {
   const { data: d, loading } = useResource("/hr/biometric/month", { month, ...filters });
   if (loading && !d) return <Loading />;
   const t = d?.totals || {};
   const n = (v) => (v === null || v === undefined ? "—" : Number.isInteger(v) ? v : v.toFixed(1));
+  const sv = d?.saved;
   return (
     <div className="hr-card">
+      {sv && (
+        <div className="bio-banner bio-banner--saved" data-saved={sv.status}>
+          {sv.final ? <>{month} is closed — saved as version {sv.version} by {sv.closedByName || "HR"} on {when(sv.closedAt)}. What you see below is OnTime's live data; the saved register does not change.</>
+            : <>{month} was reopened by {sv.reopenedByName || "HR"} on {when(sv.reopenedAt)} ({sv.reopenReason}) — the last saved version ({sv.version}) is not final until it is closed again.</>}
+          {" "}<button className="link-btn" onClick={onSaved}>Open Saved months</button>
+        </div>
+      )}
       <div className="bio-stats">
         <Stat label="People" value={t.people ?? 0} />
         <Stat label="Present days" value={n(t.present)} />
@@ -456,3 +467,213 @@ function CodeTable({ rows, opts, value, disabled, onChange }) {
 }
 
 const SaveBtn = ({ show, busy, onClick }) => (show ? <div className="hr-actions bio-save"><button className="btn btn--primary" disabled={busy} onClick={onClick}><Save size={14} /> {busy ? "Saving…" : "Save"}</button></div> : null);
+
+/* ------------------------------------------------------------------------------------------- *
+ * Saved months (round 121)
+ * ------------------------------------------------------------------------------------------- */
+
+const num1 = (v) => (v === null || v === undefined ? "—" : Number.isInteger(v) ? v : Number(v).toFixed(1));
+const MARK_CLS = { P: "present", HD: "half", HL: "half", L: "leave", "L½": "leave", A: "absent", WO: "off", H: "off", "-": "nopunch", "?": "unmapped" };
+const download = async (url, params, name, toast) => {
+  try {
+    const r = await api.get(url, { params, responseType: "blob" });
+    const href = URL.createObjectURL(r.data);
+    const a = Object.assign(document.createElement("a"), { href, download: name });
+    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(href);
+  } catch (e) { toast.error(err(e)); }
+};
+const problemsOf = (e) => e?.response?.data?.error?.problems || null;
+
+function SavedTab() {
+  const toast = useToast();
+  const { can } = useAuth();
+  const { data: list, loading, reload } = useResource("/hr/biometric/months");
+  const [sel, setSel] = useState(null);
+  const [act, setAct] = useState(null); // { month, kind: "close" | "reopen", check?, problems?, reason }
+  const [busy, setBusy] = useState(false);
+  if (loading && !list) return <Loading />;
+  const months = list?.months || [];
+  const canClose = Boolean(list?.canClose && can("hr.approve"));
+
+  const check = async (month) => {
+    setBusy(true); setAct({ month, kind: "close" });
+    try { const c = unwrap(await api.get(`/hr/biometric/months/${month}/check`)); setAct({ month, kind: "close", check: c, problems: c.problems }); }
+    catch (e) { setAct({ month, kind: "close", problems: problemsOf(e) || [{ message: err(e) }] }); }
+    finally { setBusy(false); }
+  };
+  const close = async (month) => {
+    setBusy(true);
+    try { const r = unwrap(await api.post(`/hr/biometric/months/${month}/close`)); toast.success(`${month} closed — ${r.people} people saved as version ${r.version}`); setAct(null); setSel(month); reload(); }
+    catch (e) { setAct((a) => ({ ...a, problems: problemsOf(e) || [{ message: err(e) }] })); }
+    finally { setBusy(false); }
+  };
+  const reopen = async (month, reason) => {
+    setBusy(true);
+    try { await api.post(`/hr/biometric/months/${month}/reopen`, { reason }); toast.success(`${month} reopened — the saved version is kept`); setAct(null); reload(); }
+    catch (e) { toast.error(err(e)); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div className="hr-card">
+      <p className="hr-small hr-muted" style={{ marginTop: 0 }}>
+        When a month is over and checked, HR closes it: every person's month — counted days, the day-by-day muster roll, late and overtime minutes, days on site — is saved as it is, and later OnTime data no longer changes it.
+        A closed month can be reopened with a reason and closed again; each closing is kept as its own version.
+        {!canClose && " Closing and reopening needs HR approval rights and access to all plants."}
+      </p>
+      <div className="hr-table-wrap"><table className="hr-table bio-table" data-testid="saved-months">
+        <thead><tr><th>Month</th><th>Status</th><th>Closed</th><th className="r">People</th><th className="r">OnTime rows now</th><th /></tr></thead>
+        <tbody>
+          {months.map((m) => (
+            <tr key={m.month} data-month={m.month} className={sel === m.month ? "is-sel" : ""}>
+              <td className="hr-mono">{m.month}</td>
+              <td>{m.status === "CLOSED" ? <span className="hr-pill bio-kind bio-kind--present">Closed · v{m.version}</span>
+                : m.status === "REOPENED" ? <span className="hr-pill bio-kind bio-kind--half" title={m.reopenReason || ""}>Reopened · v{m.version} not final</span>
+                  : <span className="hr-pill bio-kind bio-kind--nopunch">{m.ended ? "Not closed" : "Month running"}</span>}</td>
+              <td>{m.closedAt ? <>{when(m.closedAt)}<div className="hr-small hr-muted">{m.closedByName}</div></> : "—"}</td>
+              <td className="r">{m.version ? m.people : "—"}</td>
+              <td className="r">{m.ontimeRows ? m.ontimeRows.toLocaleString("en-IN") : "—"}</td>
+              <td className="bio-actions">
+                {m.version > 0 && <button className="btn btn--sm" onClick={() => setSel(sel === m.month ? null : m.month)}>{sel === m.month ? "Hide" : "View"}</button>}
+                {m.version > 0 && <button className="btn btn--sm" onClick={() => download(`/hr/biometric/months/${m.month}/export.xlsx`, {}, `attendance-${m.month}.xlsx`, toast)}><Download size={13} /> Excel</button>}
+                {canClose && m.status !== "CLOSED" && m.ended && <button className="btn btn--sm btn--primary" disabled={busy} onClick={() => check(m.month)}>{m.status === "REOPENED" ? "Check & close again" : "Check & close"}</button>}
+                {canClose && m.status === "CLOSED" && <button className="btn btn--sm" disabled={busy} onClick={() => setAct({ month: m.month, kind: "reopen", reason: "" })}>Reopen</button>}
+              </td>
+            </tr>
+          ))}
+          {!months.length && <tr><td colSpan={6} className="hr-empty">No months yet — they appear once OnTime has sent its processed days.</td></tr>}
+        </tbody>
+      </table></div>
+
+      {act?.kind === "close" && (
+        <div className="bio-close" role="region" aria-label={`Close ${act.month}`}>
+          <h3>Close {act.month}</h3>
+          {busy && !act.check && !act.problems && <p className="hr-muted">Checking {act.month}…</p>}
+          {act.problems?.length > 0 && (
+            <div className="bio-problems" role="alert">
+              <b>{act.month} cannot be closed yet:</b>
+              <ul>{act.problems.map((p, i) => <li key={i}>{p.message}{p.items?.length ? <ul>{p.items.slice(0, 12).map((x, j) => <li key={j} className="hr-small">{x}</li>)}{p.items.length > 12 && <li className="hr-small hr-muted">…and {p.items.length - 12} more</li>}</ul> : null}</li>)}</ul>
+            </div>
+          )}
+          {act.check?.closable && !act.problems?.length && (
+            <p>Ready: <b>{act.check.people}</b> people, read from <b>{act.check.ontimeRows.toLocaleString("en-IN")}</b> OnTime day rows, will be saved as version {act.check.nextVersion}. After closing, later OnTime data no longer changes this month.</p>
+          )}
+          <div className="hr-actions">
+            <button className="btn" disabled={busy} onClick={() => setAct(null)}>Cancel</button>
+            {act.check?.closable && !act.problems?.length && <button className="btn btn--primary" disabled={busy} onClick={() => close(act.month)}>{busy ? "Closing…" : `Close ${act.month}`}</button>}
+            {act.problems?.length > 0 && <button className="btn" disabled={busy} onClick={() => check(act.month)}><RefreshCw size={13} /> Check again</button>}
+          </div>
+        </div>
+      )}
+      {act?.kind === "reopen" && (
+        <div className="bio-close" role="region" aria-label={`Reopen ${act.month}`}>
+          <h3>Reopen {act.month}</h3>
+          <p className="hr-small hr-muted">The saved version stays and can still be read and downloaded; the month shows as "not final" until it is closed again, which saves a new version.</p>
+          <input className="input" autoFocus placeholder="Reason (kept with the month)" value={act.reason} onChange={(e) => setAct({ ...act, reason: e.target.value })} />
+          <div className="hr-actions">
+            <button className="btn" disabled={busy} onClick={() => setAct(null)}>Cancel</button>
+            <button className="btn btn--primary" disabled={busy || act.reason.trim().length < 5} onClick={() => reopen(act.month, act.reason.trim())}>Reopen {act.month}</button>
+          </div>
+        </div>
+      )}
+
+      {sel && <SavedMonth key={sel} month={sel} />}
+    </div>
+  );
+}
+
+function SavedMonth({ month }) {
+  const toast = useToast();
+  const [version, setVersion] = useState("");
+  const [view, setView] = useState("summary");
+  const [q, setQ] = useState("");
+  const [person, setPerson] = useState(null);
+  const { data: d, loading, error } = useResource(`/hr/biometric/months/${month}`, { version: version || undefined, q: q.trim() || undefined });
+  if (loading && !d) return <Loading />;
+  if (error && !d) return <p className="hr-warn-text">{err(error)}</p>;
+  if (!d) return null;
+  const h = d.header || {};
+  const days = Array.from({ length: d.days }, (_, i) => i + 1);
+  return (
+    <div className="bio-saved" data-testid="saved-month">
+      <div className="bio-saved__head">
+        <div>
+          <h3>{month} · version {d.version} {d.final ? <span className="hr-pill bio-kind bio-kind--present">final</span> : <span className="hr-pill bio-kind bio-kind--half">{d.latest ? "reopened — not final" : "earlier version"}</span>}</h3>
+          <div className="hr-small hr-muted">
+            {(h.history || []).filter((x) => x.action === "CLOSED" && x.version === d.version).map((x) => <span key={x.at}>Closed by {x.byName || "HR"} on {when(x.at)}. </span>)}
+            {h.snapshot?.publishedAt && <>From OnTime data published {when(h.snapshot.publishedAt)}. </>}
+            {d.rows.length} people.
+          </div>
+        </div>
+        <div className="hr-actions">
+          {h.version > 1 && (
+            <select className="input" aria-label="Version" value={version || String(h.version)} onChange={(e) => setVersion(e.target.value === String(h.version) ? "" : e.target.value)}>
+              {Array.from({ length: h.version }, (_, i) => h.version - i).map((v) => <option key={v} value={String(v)}>Version {v}{v === h.version ? " (latest)" : ""}</option>)}
+            </select>
+          )}
+          <button className={`btn btn--sm${view === "summary" ? " btn--primary" : ""}`} onClick={() => setView("summary")}>Summary</button>
+          <button className={`btn btn--sm${view === "muster" ? " btn--primary" : ""}`} onClick={() => setView("muster")}>Muster roll</button>
+          <button className="btn btn--sm" onClick={() => download(`/hr/biometric/months/${month}/export.xlsx`, { version: version || undefined }, `attendance-${month}-v${d.version}.xlsx`, toast)}><Download size={13} /> Excel</button>
+        </div>
+      </div>
+      <input className="input" style={{ maxWidth: 280, margin: "6px 0" }} placeholder="Find a person" value={q} onChange={(e) => setQ(e.target.value)} />
+      {view === "summary" ? (
+        <div className="hr-table-wrap"><table className="hr-table bio-table">
+          <thead><tr><th>Code</th><th>Name</th><th>Department</th><th className="r">Present</th><th className="r">Half days</th><th className="r">Leave</th><th className="r">Absent</th><th className="r">Off</th><th className="r">No row</th><th className="r">Late days</th><th className="r">OT</th><th className="r bio-sep">Days on site</th></tr></thead>
+          <tbody>{d.rows.map((r) => {
+            const t = r.totals || {};
+            return (
+              <tr key={r.employee}>
+                <td className="hr-mono">{r.code}</td>
+                <td><button className="link-btn" onClick={() => setPerson(person === r.employee ? null : r.employee)}>{r.name || "(not in OnTime's list)"}</button></td>
+                <td>{dept(r)}</td>
+                <td className="r">{num1(t.present)}</td><td className="r">{t.halfDays || ""}</td><td className="r">{num1(t.leave) || ""}</td><td className="r">{t.absent ? num1(t.absent) : ""}</td>
+                <td className="r">{(t.weeklyOff + t.holidays) || ""}</td><td className="r">{t.noRow ? <span className="hr-muted">{t.noRow}</span> : ""}</td>
+                <td className="r">{t.lateDays ? `${t.lateDays} (${t.lateMinutes}m)` : ""}</td><td className="r">{t.overtimeMinutes ? hm(t.overtimeMinutes) : ""}</td>
+                <td className="r bio-sep">{r.punches?.daysOnSite || ""}</td>
+              </tr>
+            );
+          })}
+          {!d.rows.length && <tr><td colSpan={12} className="hr-empty">Nobody here.</td></tr>}</tbody>
+        </table></div>
+      ) : (
+        <div className="hr-table-wrap"><table className="hr-table bio-muster">
+          <thead><tr><th>Code</th><th>Name</th>{days.map((n) => <th key={n} className="c">{n}</th>)}<th className="r">P</th><th className="r">L</th><th className="r">A</th></tr></thead>
+          <tbody>{d.rows.map((r) => (
+            <tr key={r.employee}>
+              <td className="hr-mono">{r.code}</td><td className="bio-muster__name">{r.name || "—"}</td>
+              {days.map((n) => { const m = r.grid?.[n - 1] || ""; return <td key={n} className={`c${m ? ` bio-m bio-kind--${MARK_CLS[m] || "nopunch"}` : ""}`}>{m}</td>; })}
+              <td className="r">{num1(r.totals?.present)}</td><td className="r">{num1(r.totals?.leave)}</td><td className="r">{num1(r.totals?.absent)}</td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+      )}
+      <p className="hr-small hr-muted">{(d.marks || []).filter(([k]) => k).map(([k, v]) => `${k} = ${v}`).join(" · ")} · blank = no OnTime row that day.</p>
+      {person !== null && <PersonMonths employee={person} onClose={() => setPerson(null)} />}
+    </div>
+  );
+}
+
+function PersonMonths({ employee, onClose }) {
+  const { data: d, loading } = useResource(`/hr/biometric/employee-months/${employee}`);
+  if (loading && !d) return <Loading />;
+  return (
+    <div className="bio-close" data-testid="person-months">
+      <div className="bio-saved__head"><h3>{d?.code} {d?.name} — every saved month</h3><button className="btn btn--sm" onClick={onClose}>Close</button></div>
+      <div className="hr-table-wrap"><table className="hr-table bio-table">
+        <thead><tr><th>Month</th><th>Status</th><th className="r">Present</th><th className="r">Half days</th><th className="r">Leave</th><th className="r">Absent</th><th className="r">Off</th><th className="r">Late days</th><th className="r">OT</th><th className="r">Days on site</th></tr></thead>
+        <tbody>{(d?.rows || []).map((r) => {
+          const t = r.totals || {};
+          return (
+            <tr key={r.month}>
+              <td className="hr-mono">{r.month}</td><td>{r.final ? `v${r.version}` : `v${r.version} · reopened`}</td>
+              <td className="r">{num1(t.present)}</td><td className="r">{t.halfDays || ""}</td><td className="r">{num1(t.leave) || ""}</td><td className="r">{t.absent ? num1(t.absent) : ""}</td>
+              <td className="r">{(t.weeklyOff + t.holidays) || ""}</td><td className="r">{t.lateDays || ""}</td><td className="r">{t.overtimeMinutes ? hm(t.overtimeMinutes) : ""}</td><td className="r">{r.punches?.daysOnSite || ""}</td>
+            </tr>
+          );
+        })}
+        {!d?.rows?.length && <tr><td colSpan={10} className="hr-empty">No saved months for this person.</td></tr>}</tbody>
+      </table></div>
+    </div>
+  );
+}

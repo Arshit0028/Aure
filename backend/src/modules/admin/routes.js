@@ -91,7 +91,14 @@ router.use('/users', crudRouter({
     }
     await assignNewUserDivisions(doc, req);
   },
-  beforeUpdate: async (doc, body) => {
+  beforeUpdate: async (doc, body, req) => {
+    /* Round 121: a new address is not verified. Its old verification and Gmail connection end here,
+       before the save — if the save then fails, the worst case is verifying again, never a
+       verification that carries over to an address nobody checked. */
+    if (body.email !== undefined && String(body.email || '').trim().toLowerCase() !== String(doc.email || '').toLowerCase()) {
+      const { addressChanged } = await import('../../services/mail/mailCentre.js');
+      await addressChanged({ userId: doc._id, from: doc.email, to: String(body.email || '').trim(), actor: req?.user });
+    }
     if (body.password) {
       doc.passwordHash = await argon2.hash(body.password);
       doc.mustChangePassword = true;

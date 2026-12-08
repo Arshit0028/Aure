@@ -1,6 +1,5 @@
 /* HR workspace — its own shell; teal identity to tell it apart from the ERP. */
 .hr-app { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; background: var(--bg, #f6f7fb); color: var(--text, #0f172a); }
-@media (max-width: 860px) { .hr-app { grid-template-columns: 1fr; } .hr-side { position: static; height: auto; } }
 .hr-side { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 14px; padding: 18px 12px; background: linear-gradient(180deg, #0f3d3e, #0b2b33); color: #e6fffb; }
 .hr-brand { display: flex; gap: 10px; align-items: center; padding: 4px 8px 10px; }
 .hr-brand__mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: #14b8a6; color: #04201f; font-weight: 800; }
@@ -12,6 +11,21 @@
 .hr-side__foot { margin-top: auto; display: grid; gap: 6px; border-top: 1px solid rgba(255, 255, 255, .1); padding-top: 12px; }
 .hr-user { padding: 4px 10px; font-size: 13px; } .hr-user small { display: block; opacity: .65; font-size: 11px; }
 .hr-main { min-width: 0; }
+/* Phones and narrow windows (HR and the Gate desk share this shell): the menu is a band at the top
+   that scrolls away with the page, its items one row that scrolls sideways. This rule has to come
+   after the ones above — placed before them, it lost, and the full-height menu stayed pinned over
+   the page on a phone. */
+@media (max-width: 860px) {
+  .hr-app { grid-template-columns: minmax(0, 1fr); }
+  .hr-side { position: static; height: auto; min-width: 0; gap: 8px; padding: 10px 10px 8px; }
+  .hr-brand { padding: 2px 6px 0; }
+  .hr-nav { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .hr-nav::-webkit-scrollbar { display: none; }
+  .hr-nav__item { width: auto; flex: 0 0 auto; white-space: nowrap; padding: 7px 10px; }
+  .hr-side__foot { margin-top: 0; padding-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .hr-side__foot .hr-nav__item { width: auto; }
+  .hr-user { flex: 1 1 auto; min-width: 0; }
+}
 .hr-page { padding: 22px 26px 40px; display: grid; gap: 16px; }
 /* Grid children may shrink: a wide table scrolls inside its card instead of widening the page. */
 .hr-page > * { min-width: 0; }
@@ -63,8 +77,10 @@
 .hr-skel { height: 220px; border-radius: 14px; background: #eef2f6; animation: hr-sh 1.4s ease-in-out infinite; }
 @keyframes hr-sh { 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .hr-skel { animation: none; } }
-.hr-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line, #e5e7eb); }
-.hr-tab { border: 0; background: transparent; padding: 9px 12px; font: inherit; font-size: 13.5px; color: #64748b; border-bottom: 2px solid transparent; cursor: pointer; }
+/* More tabs than fit (a phone) scroll sideways inside the row instead of widening the page. */
+.hr-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line, #e5e7eb); overflow-x: auto; scrollbar-width: none; }
+.hr-tabs::-webkit-scrollbar { display: none; }
+.hr-tab { border: 0; background: transparent; padding: 9px 12px; font: inherit; font-size: 13.5px; color: #64748b; border-bottom: 2px solid transparent; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
 .hr-tab.is-on { color: #0f766e; border-bottom-color: #14b8a6; font-weight: 600; }
 .hr-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .hr-kv { display: grid; grid-template-columns: 130px 1fr; gap: 8px; font-size: 13px; padding: 4px 0; } .hr-kv dt { color: #64748b; } .hr-kv dd { margin: 0; }

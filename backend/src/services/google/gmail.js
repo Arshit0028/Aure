@@ -5,9 +5,9 @@ import oauth from './oauth.js';
 /**
  * Sending as the person, through their own Gmail (round 119).
  *
- * The mail is built exactly as the SMTP path builds it (nodemailer's composer: the same From, To,
- * Cc, Bcc, Reply-To, HTML, text and attachments) and handed to the Gmail API, so it leaves from the
- * person's own mailbox and sits in their Sent folder. Gmail delivers to the Bcc addresses and drops
+ * The mail is built with nodemailer's composer (From, To, Cc, Bcc, Reply-To, HTML, text and
+ * attachments) and handed to the Gmail API, so it leaves from the person's own mailbox and sits in
+ * their Sent folder. Since round 121 this is the only way the ERP sends mail. Gmail delivers to the Bcc addresses and drops
  * the header. The access token comes from the person's refresh token (kept encrypted) and lives in
  * memory for under an hour. If Google has withdrawn access (password reset, admin removed the app,
  * the person disconnected it), the connection is marked as needing to be made again and the mail is
@@ -62,7 +62,7 @@ async function accessToken(userId) {
   return t.access_token;
 }
 
-/** A transport with nodemailer's sendMail shape, so callers treat it like SMTP. */
+/** A transport with nodemailer's sendMail shape (callers hand it the same mail object). */
 export function gmailTransport(userId) {
   const cfg = oauth.config();
   const url = `${cfg.gmailUrl}/upload/gmail/v1/users/me/messages/send?uploadType=media`;
@@ -91,4 +91,21 @@ export function gmailTransport(userId) {
 
 export const forgetToken = (userId) => tokens.delete(sid(userId));
 
-export default { buildMime, gmailSenderOf, gmailTransport, forgetToken };
+/**
+ * Ends a person's Gmail connection: the permission is withdrawn at Google (best effort — a token
+ * Google already dropped is fine) and the stored token is deleted. Used when they disconnect, when
+ * an administrator removes their address's verification, and when their login's address changes.
+ * Returns true when there was a connection.
+ */
+export async function disconnectGmail(userId) {
+  if (!userId) return false;
+  const a = await GoogleAccount.findOne({ user: userId }).select('+refreshTokenEnc').lean();
+  if (a?.refreshTokenEnc) {
+    try { await oauth.revoke(oauth.config(), oauth.unseal(a.refreshTokenEnc)); } catch { /* already unusable */ }
+  }
+  const r = await GoogleAccount.deleteOne({ user: userId });
+  forgetToken(userId);
+  return Boolean(a || r.deletedCount);
+}
+
+export default { buildMime, gmailSenderOf, gmailTransport, forgetToken, disconnectGmail };

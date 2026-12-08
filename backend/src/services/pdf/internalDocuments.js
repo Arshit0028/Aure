@@ -12,8 +12,8 @@ import { loadPlantLetterhead, pickPlant } from '../plantDocuments.js';
  * Every one is described as data — facts, a table, totals, sign-offs — and
  * drawn by the same blocks as the gate pass and dispatch note: the plant's own
  * letterhead (logo, GSTIN, address), the navy/green/orange rule, navy table
- * band in Poppins, page "x / y" and the document number in the footer. The
- * emailed copy (notifications/attachments.js) and the printed copy come from
+ * band in Poppins, page "x / y" and the document number in the footer. Every
+ * copy (printed, or attached to a mail sent from someone's Gmail) comes from
  * here, so they can never differ.
  */
 

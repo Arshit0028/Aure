@@ -44,3 +44,18 @@
 .bio-filters .input, .bio-card-tools .input { width: auto; flex: 0 1 210px; min-width: 150px; }
 .bio-filters input[type="search"] { flex: 1 1 220px; }
 .hr-card .hr-toolbar > .input { width: auto; }
+
+/* Saved months (round 121) */
+.bio-banner--saved { background: #e0f2fe; color: #0c4a6e; margin-bottom: 10px; }
+.bio-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.bio-table tr.is-sel td { background: var(--surface-2, #f8fafc); }
+.bio-close { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line, #e5e7eb); border-radius: 12px; display: grid; gap: 8px; }
+.bio-close h3, .bio-saved h3 { margin: 0; font-size: 15px; }
+.bio-problems { padding: 10px 12px; border-radius: 10px; background: #fff1f2; color: #881337; font-size: 13px; }
+.bio-problems ul { margin: 6px 0 0; padding-left: 18px; }
+.bio-saved { margin-top: 14px; border-top: 1px solid var(--line, #e5e7eb); padding-top: 12px; }
+.bio-saved__head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.bio-muster { font-size: 12px; }
+.bio-muster th.c, .bio-muster td.c { text-align: center; padding: 4px 3px; min-width: 24px; }
+.bio-muster td.bio-m { font-weight: 600; }
+.bio-muster__name { white-space: nowrap; }

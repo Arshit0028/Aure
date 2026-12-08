@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { X, Paperclip, ShieldCheck, Mail, Send } from "lucide-react";
-import { api } from "../api/client.js";
+import { api, unwrap } from "../api/client.js";
 import { connectGmail } from "../lib/googleSignIn.js";
 import "../styles/mail.css";
 
 /**
  * The one mail dialog: To / Cc / Bcc as address chips (checked as you type),
- * subject, message, attachments, and — before anything is sent — who it goes
- * out as ("from you" or "from the company mailbox on your behalf"), plus the
- * archive copy. If your address is not verified yet, it verifies it here with
- * a code sent to your mailbox, then sends.
+ * subject, message, attachments, and — before anything is sent — the Gmail it
+ * leaves from, plus the archive copy.
+ *
+ * Round 121: mail leaves only from the signed-in person's own Gmail. Send stays
+ * off until the server says this person can send: their address verified by an
+ * administrator and their Gmail connected. Otherwise the dialog says which of
+ * the two is missing, and what to do about it.
  */
 const RX = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]{2,}$/;
-import { unwrap } from "../api/client.js";
 const errText = (e) => e?.response?.data?.error?.message || e?.message || "That did not work.";
 
 function AddressField({ label, value, onChange, placeholder, autoFocus }) {
@@ -50,31 +52,26 @@ export default function EmailComposer({ title = "Send by e-mail", initial = {}, 
   const [subject, setSubject] = useState(initial.subject || "");
   const [body, setBody] = useState(initial.body || "");
   const [me, setMe] = useState(null);
-  const [code, setCode] = useState("");
-  const [verify, setVerify] = useState({ step: "idle", msg: null });
+  const [meError, setMeError] = useState(null);
   const [error, setError] = useState(null);
 
-  const loadMe = () => api.get("/mail/me").then((r) => setMe(unwrap(r))).catch(() => setMe(null));
-  useEffect(() => { loadMe(); }, []);
+  const loadMe = () => { setMeError(null); return api.get("/mail/me").then((r) => setMe(unwrap(r))).catch((e) => { setMe(null); setMeError(errText(e)); }); };
+  useEffect(() => { loadMe(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setTo(initial.to || []); }, [String(initial.to)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const invalid = [...to, ...cc, ...bcc].filter((a) => !RX.test(a));
-  const needsVerify = me && me.requireVerifiedSender && !me.verified;
-  const sendCode = async () => {
-    setVerify({ step: "sending", msg: null });
-    try { const r = unwrap(await api.post("/mail/me/verify/send")); setVerify({ step: "sent", msg: `A 6-digit code went to ${r.email}. It expires in ${r.expiresInMinutes} minutes.` }); }
-    catch (e) { setVerify({ step: "idle", msg: errText(e) }); }
-  };
-  const confirm = async () => {
-    try { await api.post("/mail/me/verify/confirm", { code }); setVerify({ step: "done", msg: "Verified." }); setCode(""); await loadMe(); }
-    catch (e) { setVerify((v) => ({ ...v, msg: errText(e) })); }
-  };
+  const ready = Boolean(me?.ready);
   const submit = async () => {
     setError(null);
     if (!to.length) return setError("Add at least one recipient.");
     if (invalid.length) return setError(`Not e-mail addresses: ${invalid.join(", ")}`);
     if (!subject.trim()) return setError("Add a subject.");
-    try { await onSend({ to, cc, bcc, subject: subject.trim(), body }); } catch (e) { setError(errText(e)); }
+    try { await onSend({ to, cc, bcc, subject: subject.trim(), body }); }
+    catch (e) {
+      setError(errText(e));
+      /* The server refused because of the sender (not verified, Gmail not connected or withdrawn): show the current state. */
+      if (/EMAIL_NOT_VERIFIED|GMAIL_NOT_CONNECTED|MAIL_OFF|NO_SENDER/.test(String(e?.response?.data?.error?.code || ""))) loadMe();
+    }
   };
 
   return (
@@ -82,37 +79,24 @@ export default function EmailComposer({ title = "Send by e-mail", initial = {}, 
       <div className="ml-modal" onClick={(e) => e.stopPropagation()}>
         <div className="ml-head"><strong><Mail size={15} /> {title}</strong><button type="button" className="btn btn--ghost btn--sm" onClick={onClose} aria-label="Close"><X size={14} /></button></div>
 
-        {me && (
-          <div className={`ml-from${needsVerify ? " ml-from--warn" : ""}`}>
-            {me.mode === "GMAIL"
-              ? <>Sends <strong>from your Gmail</strong>: {me.fromName} &lt;{me.fromAddress}&gt; — it will be in your Gmail Sent folder.</>
-              : me.mode === "AS_USER"
-              ? <>Sends <strong>from you</strong>: {me.fromName} &lt;{me.fromAddress}&gt;</>
-              : <>Sends from <strong>{me.fromAddress}</strong> as "{me.fromName}"{me.replyTo ? <> · replies come to {me.replyTo}</> : null}</>}
-            {me.google?.available && !me.google.connected && (
-              <div className="ml-muted">To send from your own Gmail instead, <button type="button" className="ml-link" onClick={() => connectGmail(window.location.pathname).catch((e) => setError(errText(e)))}>connect Gmail</button> first — Google opens and brings you back to this page; this draft is not kept.</div>
-            )}
+        {!me && !meError && <div className="ml-from ml-muted">Checking your Gmail…</div>}
+        {meError && <div className="ml-error" role="alert">Could not check who this mail would be sent from: {meError} <button type="button" className="ml-link" onClick={loadMe}>Try again</button></div>}
+        {me && ready && (
+          <div className="ml-from">
+            Sends <strong>from your Gmail</strong>: {me.fromName} &lt;{me.fromAddress}&gt; — it will be in your Gmail Sent folder.
             {me.alwaysBcc?.length > 0 && <div className="ml-muted">An archive copy goes to {me.alwaysBcc.join(", ")} (not shown to recipients).</div>}
-            <div className="ml-muted">A line at the bottom, added by the ERP, says you sent it{me.email ? <> ({me.email})</> : null} and gives its Mail history reference.</div>
-            {!me.smtpConfigured && <div className="ml-muted">Mail server not configured — the mail will be logged, not delivered.</div>}
+            <div className="ml-muted">A line at the bottom, added by the ERP, says you sent it ({me.fromAddress}) and gives its Mail history reference.</div>
           </div>
         )}
-
-        {needsVerify && (
-          <div className="ml-verify">
+        {me && !ready && (
+          <div className="ml-verify" role="status" data-reason={me.reason}>
             <ShieldCheck size={16} />
             <div>
-              <div><strong>Verify your e-mail first.</strong> Mail is only sent from addresses that have proved they are real — {me.email}.</div>
-              {verify.step !== "sent" ? (
-                <button type="button" className="btn btn--sm btn--primary" disabled={verify.step === "sending"} onClick={sendCode}>{verify.step === "sending" ? "Sending…" : "Send me a code"}</button>
-              ) : (
-                <div className="ml-row">
-                  <input className="input ml-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} placeholder="6-digit code" aria-label="Verification code" />
-                  <button type="button" className="btn btn--sm btn--primary" disabled={code.length !== 6} onClick={confirm}>Verify</button>
-                  <button type="button" className="btn btn--sm" onClick={sendCode}>Send again</button>
-                </div>
-              )}
-              {verify.msg && <div className="ml-muted">{verify.msg}</div>}
+              {me.reason === "NOT_VERIFIED" && <><div><strong>Your address is not verified yet.</strong> Mail leaves only from your own Gmail, and only after the administrator verifies your address{me.email ? <> ({me.email})</> : null} in Setup › Mail › Google addresses.</div><div>Ask them to verify it, then open this again.</div></>}
+              {me.reason === "NOT_CONNECTED" && <><div><strong>Connect your Gmail to send.</strong> Mail leaves only from your own Gmail ({me.email}), never from a company mailbox.</div>
+                <div><button type="button" className="btn btn--sm btn--primary" onClick={() => connectGmail(window.location.pathname).catch((e) => setError(errText(e)))}>Connect Gmail</button> <span className="ml-muted">Google opens and brings you back to this page; this draft is not kept.</span></div></>}
+              {me.reason === "GOOGLE_OFF" && <div><strong>Mail cannot be sent yet.</strong> {me.message}</div>}
+              {!["NOT_VERIFIED", "NOT_CONNECTED", "GOOGLE_OFF"].includes(me.reason) && <div>{me.message || "You cannot send mail yet."}</div>}
             </div>
           </div>
         )}
@@ -127,7 +111,7 @@ export default function EmailComposer({ title = "Send by e-mail", initial = {}, 
         {error && <div className="ml-error" role="alert">{error}</div>}
         <div className="ml-actions">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button type="button" className="btn btn--primary" disabled={busy || needsVerify || !to.length || invalid.length > 0} onClick={submit}><Send size={14} /> {busy ? "Sending…" : "Send"}</button>
+          <button type="button" className="btn btn--primary" disabled={busy || !ready || !to.length || invalid.length > 0} onClick={submit}><Send size={14} /> {busy ? "Sending…" : "Send"}</button>
         </div>
       </div>
     </div>

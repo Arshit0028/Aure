@@ -8,7 +8,9 @@ import { recordAudit } from '../../services/audit.js';
 import { env as appEnv } from '../../config/env.js';
 import sessions from '../../services/authSessions.js';
 import google from '../../services/google/oauth.js';
-import { forgetToken } from '../../services/google/gmail.js';
+import { forgetToken, disconnectGmail } from '../../services/google/gmail.js';
+import { VERIFY_PROJECTION, isAdminVerified, lower } from '../../services/mail/verified.js';
+import { noteGoogleRequest } from '../../services/mail/mailCentre.js';
 
 /**
  * Sign in with Google (work account) and connect Gmail for sending — /api/auth/google  (round 119)
@@ -27,6 +29,11 @@ import { forgetToken } from '../../services/google/gmail.js';
  * value — a sign-in link cannot be used to put someone into another person's account. The ticket
  * is single use and lives two minutes. Only an existing, active ERP login whose e-mail is exactly
  * the Google address may sign in; nobody gets an account by signing in.
+ *
+ * Round 121: and only when an administrator has verified that address (Setup › Mail › Google
+ * addresses). Until then sign-in and connecting Gmail are refused with NOT_APPROVED, and the
+ * attempt is noted so the administrator sees who is waiting. Google saying the address is real
+ * does not verify it.
  */
 
 const router = Router();
@@ -79,6 +86,10 @@ router.post('/connect', authenticate, asyncHandler(async (req, res) => {
   const o = pickOrigin(req.body?.origin || req.headers.origin);
   if (!o) throw badRequest('This web address is not one the ERP is served from.');
   if (!cfg().gmailSend) throw badRequest('Sending from Gmail is switched off on this server.');
+  const raw = await User.collection.findOne({ _id: req.user._id }, { projection: VERIFY_PROJECTION });
+  if (!isAdminVerified(raw)) {
+    throw Object.assign(new Error(`Your address (${raw?.email || req.user.email}) has not been verified by the administrator yet. Ask them to verify it in Setup › Mail, then connect Gmail.`), { status: 409, statusCode: 409, code: 'NOT_APPROVED', expose: true });
+  }
   ok(res, { url: await begin({ mode: 'CONNECT', origin: o, returnTo: safePath(req.body?.return), user: req.user._id, loginHint: req.user.email }) });
 }));
 
@@ -111,6 +122,16 @@ router.get('/callback', asyncHandler(async (req, res) => {
   if (!user) return failTo('NO_ACCOUNT', who.email);
   if (!user.isActive) return failTo('INACTIVE', who.email);
   if (st.mode === 'CONNECT' && String(st.user) !== String(user._id)) return failTo('MISMATCH', who.email);
+  /* Round 121: only an address an administrator verified. */
+  const raw = await User.collection.findOne({ _id: user._id }, { projection: VERIFY_PROJECTION });
+  if (!isAdminVerified(raw)) {
+    await noteGoogleRequest(raw, who.email).catch(() => {});
+    /* Google has just granted this ERP access that it will not use: withdraw it — unless this login
+       still holds an earlier Gmail connection (withdrawing the grant would end that one too). */
+    const grant = tok.refresh_token || tok.access_token;
+    if (grant && !(await GoogleAccount.exists({ user: user._id }))) google.revoke(c, grant).catch(() => {});
+    return failTo('NOT_APPROVED', who.email);
+  }
 
   /* The Google account belongs to this login now (a Google ID once used by another login is let go). */
   const scopes = String(tok.scope || '').split(/\s+/).filter(Boolean);
@@ -144,14 +165,19 @@ router.post('/finish', authIpLimiter, asyncHandler(async (req, res) => {
   }
   const user = await User.findById(t.user);
   if (!user?.isActive) throw unauthorized('This login is not active. Ask your administrator.');
+  /* Checked again: the administrator may have removed the verification, or changed the address, in
+     the two minutes since Google answered. */
+  const raw = await User.collection.findOne({ _id: user._id }, { projection: VERIFY_PROJECTION });
+  if (!isAdminVerified(raw) || lower(raw.email) !== lower(t.email)) {
+    await LoginHistory.create({ user: user._id, email: t.email, success: false, ip: req.ip, userAgent: req.headers['user-agent'], reason: 'google: address not verified by an administrator' });
+    throw Object.assign(new Error('Your Google address has not been verified by the administrator. Sign in with your password, or ask them to verify it.'), { status: 403, statusCode: 403, code: 'NOT_APPROVED', expose: true });
+  }
 
   const { accessToken, refreshToken } = await sessions.openSession(user, req);
   const now = new Date();
   const $set = { lastLoginAt: now };
-  /* Google confirmed the address: it is verified for sending. A temporary password set by an
-     administrator no longer has to be changed — the person signs in with Google. */
-  const seen = await User.collection.findOne({ _id: user._id }, { projection: { emailVerifiedFor: 1 } });
-  if (String(user.email).toLowerCase() === t.email && seen?.emailVerifiedFor !== t.email) Object.assign($set, { emailVerifiedAt: now, emailVerifiedFor: t.email });
+  /* A temporary password set by an administrator no longer has to be changed — the person signs in
+     with Google, on an address the administrator verified. (Signing in never verifies anything.) */
   if (user.mustChangePassword) $set.mustChangePassword = false;
   await User.collection.updateOne({ _id: user._id }, { $set });
   await LoginHistory.create({ user: user._id, email: t.email, success: true, ip: req.ip, userAgent: req.headers['user-agent'], reason: 'google' });
@@ -163,22 +189,24 @@ router.post('/finish', authIpLimiter, asyncHandler(async (req, res) => {
 
 router.get('/status', authenticate, asyncHandler(async (req, res) => {
   const c = cfg();
-  const a = await GoogleAccount.findOne({ user: req.user._id }).lean();
-  const login = String(req.user.email || '').toLowerCase();
+  const [a, raw] = await Promise.all([
+    GoogleAccount.findOne({ user: req.user._id }).lean(),
+    User.collection.findOne({ _id: req.user._id }, { projection: VERIFY_PROJECTION }),
+  ]);
+  const login = String(raw?.email || req.user.email || '').toLowerCase();
+  const verified = isAdminVerified(raw);
   ok(res, {
     enabled: c.enabled, gmailSend: c.enabled && c.gmailSend, domains: c.enabled ? c.domains : [],
     loginEmail: login, domainOk: c.domains.includes(login.split('@')[1] || ''),
-    connected: Boolean(a), email: a?.email || null, sendReady: Boolean(a?.sendReady && a.email === login),
+    verified, verifiedAt: verified ? raw.emailVerifiedAt : null, verifiedByName: verified ? (raw.emailVerifiedByName || null) : null,
+    connected: Boolean(a), email: a?.email || null, sendReady: Boolean(verified && a?.sendReady && a.email === login),
     connectedAt: a?.connectedAt || null, lastSignInAt: a?.lastSignInAt || null, lastSentAt: a?.lastSentAt || null, lastError: a?.lastError || null,
   });
 }));
 
 router.post('/disconnect', authenticate, asyncHandler(async (req, res) => {
   decided(req, 'google-disconnect-own-account');
-  const a = await GoogleAccount.findOne({ user: req.user._id }).select('+refreshTokenEnc');
-  if (a?.refreshTokenEnc) { try { await google.revoke(cfg(), google.unseal(a.refreshTokenEnc)); } catch { /* already unusable */ } }
-  await GoogleAccount.deleteOne({ user: req.user._id });
-  forgetToken(req.user._id);
+  await disconnectGmail(req.user._id);
   await recordAudit({ action: 'UPDATE', module: 'admin', entityType: 'User', entityId: req.user._id, actor: req.user, ip: req.ip, message: 'Disconnected Gmail' }).catch(() => {});
   ok(res, { disconnected: true });
 }));
