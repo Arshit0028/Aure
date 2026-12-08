@@ -426,6 +426,8 @@ router.get('/work-orders/:id/approved-order-documents/:docId/file', authenticate
   res.setHeader('Content-Disposition', contentDisposition(f.name, { inline: false }));
   await pipeline(f.stream(), res);
 }));
+router.get('/work-orders/:id/product-serials', authenticate, requirePermission('production.read'), asyncHandler(async (req,res)=>ok(res,await (await import('../../services/productSerials.js')).workOrderSerials(req.params.id))));
+router.post('/work-orders/:id/product-serials', authenticate, requirePermission('production.update'), asyncHandler(async (req,res)=>ok(res,await (await import('../../services/productSerials.js')).assignWorkOrderSerials({id:req.params.id,serialIds:req.body?.serialIds,actor:req.user}))));
 router.use('/work-orders', crudRouter({
   model: WorkOrder, module: 'production', entityType: 'WorkOrder',
   searchable: ['number'], filters: ['status', 'priority', 'item', 'salesOrder'],
