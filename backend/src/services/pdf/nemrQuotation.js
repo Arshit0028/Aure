@@ -177,8 +177,8 @@ function cover(doc, v) {
   const leftEnd = block(M, 'Prepared for', v.customer.name, v.customer.address, [
     ['Attention', v.customer.attention], ['Email', v.customer.email], ['Phone', v.customer.phone], ['GSTIN', v.customer.gstin],
   ]);
-  const rightEnd = block(M + cw + 30, 'Prepared by', v.rep.name, v.company.name, [
-    ['Email', v.rep.email], ['Phone', v.rep.phone], ['Reference', v.number, true], ['Date', fmtDay(v.date)], ['Valid till', fmtDay(v.validUntil), true],
+  const rightEnd = block(M + cw + 30, 'Prepared by', v.company.name, v.company.address, [
+    ['Reference', v.number, true], ['Date', fmtDay(v.date)], ['Valid till', fmtDay(v.validUntil), true],
   ]);
   y = Math.max(leftEnd, rightEnd) + 10;
   hairline(doc, M, y, W - M);
@@ -307,7 +307,7 @@ function commercials(doc, v, letter) {
   }
   hairline(doc, M, y, M + 180);
   doc.font(F.H).fontSize(10).fillColor(PALETTE.ink).text(v.rep.name || v.company.signatory || '', M, y + 8);
-  if (v.rep.email) doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(v.rep.email, M, doc.y + 1);
+  if (v.rep.designation || v.rep.email || v.rep.phone) doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text([v.rep.designation, v.rep.email, v.rep.phone].filter(Boolean).join(' · '), M, doc.y + 1);
 }
 
 function terms(doc, v, letter) {

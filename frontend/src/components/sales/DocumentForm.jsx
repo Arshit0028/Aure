@@ -504,6 +504,7 @@ export default function DocumentForm({
               />
             </label>
             </>)}
+            <label className="s-field"><span>Warranty months (blank = not recorded; 0 = no warranty)</span><input type="number" min="0" max="1200" step="1" value={form.warrantyMonths ?? ""} onChange={e=>setForm(f=>({...f,warrantyMonths:e.target.value===""?null:Number(e.target.value)}))}/><small className="s-muted">Coverage activates on Sales Order closure, dated from each unit’s own dispatch.</small></label>
             <label className="s-field">
               <span>Notes to the customer</span>
               <textarea

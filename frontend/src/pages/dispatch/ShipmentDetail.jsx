@@ -1,3 +1,4 @@
+import ProductSerialPanel from "../../components/ProductSerialPanel.jsx";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
@@ -96,6 +97,7 @@ export default function ShipmentDetail() {
 
       <div className="dsk-detail-grid">
         {s.salesOrder && !closed && <ShipmentControls s={s} onChanged={reload} />}
+        {s.salesOrder && <ProductSerialPanel kind="shipment" id={id} canEdit={can("dispatch.update")} onChanged={reload}/>}
         <Panel title="Goods">
           <div className="table-wrap"><table className="grid-table dsk-table">
             <thead><tr><th>Product</th><th>From work order(s)</th><th className="num">Quantity</th></tr></thead>

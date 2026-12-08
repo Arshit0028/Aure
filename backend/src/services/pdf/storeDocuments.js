@@ -241,8 +241,9 @@ export async function renderDispatchNotePdf(id) {
   /* A dispatch that prints as the delivery challan carries the same text as one. */
   const story = dc ? narrativeFor(lh.quotationContent, 'DELIVERY_CHALLAN', (t) => fillPlaceholders(t, placeholderValues(lh, { number: docNo, date: s.dispatchedAt || s.date }))) : {};
   y = drawNarrative(doc, lh, story.opening, y, { onNewPage: top });
+  const serials = s.productSerials?.length ? await M('ProductSerial').find({_id:{$in:s.productSerials},shipment:s._id}).select('number salesOrderLine').lean() : [];
   const goods = (s.lines || []).length
-    ? s.lines.map((l, i) => ({ n: i + 1, what: `${l.sku || ''} — ${l.name || ''}`, from: (l.allocations || []).map((a) => `${a.workOrderNumber || ''} × ${fmtQty(a.quantity)}`).join(', '), qty: fmtQty(l.quantity) }))
+    ? s.lines.map((l, i) => ({ n: i + 1, what: [`${l.sku || ''} — ${l.name || ''}`, ...serials.filter(r=>String(r.salesOrderLine)===String(l.salesOrderLine)).map(r=>r.number)].join('\n'), from: (l.allocations || []).map((a) => `${a.workOrderNumber || ''} × ${fmtQty(a.quantity)}`).join(', '), qty: fmtQty(l.quantity) }))
     : [{ n: 1, what: `${s.product?.sku || ''} — ${s.product?.name || ''}`, from: s.workOrderNumber || '', qty: fmtQty(s.product?.quantity || 0) }];
   y = table(doc, x, y, w, [{ key: 'n', label: '#', w: 26, align: 'center' }, { key: 'what', label: 'Goods', w: w - 26 - 150 - 90, bold: true }, { key: 'from', label: 'Work order(s)', w: 150 }, { key: 'qty', label: 'Quantity', w: 90, align: 'right' }],
     goods, { onNewPage: top });

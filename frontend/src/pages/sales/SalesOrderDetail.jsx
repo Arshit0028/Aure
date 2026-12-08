@@ -11,6 +11,7 @@ import { ChevronDown, ChevronUp } from "lucide-react";
 import DocumentExchange from "../../components/DocumentExchange.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import OrderWorkflowCard from "../o2c/OrderWorkflowCard.jsx";
+import ProductSerialPanel from "../../components/ProductSerialPanel.jsx";
 import { AddressText } from "../../components/sales/AddressFields.jsx";
 import DeliveryAddressDialog from "../../components/sales/DeliveryAddressDialog.jsx";
 import {
@@ -360,6 +361,7 @@ export default function SalesOrderDetail() {
           />
 
           {/* Drawings Design sent for the customer's approval, and the decision Sales records. */}
+          <ProductSerialPanel kind="order" id={id}/>
           <OrderCustomerApproval orderId={id} confirmed={Boolean(o.confirmedAt)} />
 
           {/* Documents between Sales and Design, each answered Accepted / Not accepted / On hold. */}
