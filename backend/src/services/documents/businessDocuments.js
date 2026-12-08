@@ -265,6 +265,7 @@ function toDto(d, entityType, entityId) {
     voidReason: d.voidReason || null,
     duplicateAck: d.duplicateAck?.at ? { at: d.duplicateAck.at, byName: d.duplicateAck.byName, reason: d.duplicateAck.reason, orders: d.duplicateAck.orders || [] } : null,
     headerSync: d.headerSync?.action ? d.headerSync : null,
+    carriedFrom: d.carriedFrom?.doc ? d.carriedFrom : null,
     url: `${ROUTE_BASE}/${entityType}/${entityId}/${d._id}/file`,
   };
 }
@@ -723,10 +724,10 @@ export async function voidDocument({ entityType, entityId, docId, reason, actor 
  * The stored file of one document, for streaming. Checked every time: the
  * user can see the parent (plant scope), and the document belongs to it.
  */
-export async function openDocumentFile({ entityType, entityId, docId, actor, range }) {
+export async function openDocumentFile({ entityType, entityId, docId, actor, range, approvedOnly = false }) {
   const { cfg, parent } = await loadParent(entityType, entityId);
   if (!isId(String(docId || ''))) throw notFound('That document was not found.');
-  const doc = await BusinessDocument.findOne({ _id: oid(docId), entityType, entityId: parent._id }).lean();
+  const doc = await BusinessDocument.findOne({ _id: oid(docId), entityType, entityId: parent._id, ...(approvedOnly ? { status: 'ACTIVE', docType: { $in: APPROVABLE_TYPES }, 'approval.status': 'APPROVED' } : {}) }).lean();
   if (!doc) throw notFound('That document was not found.');
 
   audit({ action: 'DOWNLOAD', entityType, entityId: parent._id, entityNumber: cfg.numberOf(parent), actor, message: `Opened "${doc.title}" (${doc.file.name})` });
@@ -739,6 +740,12 @@ export async function openDocumentFile({ entityType, entityId, docId, actor, ran
     inlineAllowed: Boolean(type?.inline),
     stream: () => documentStore.openFile(doc.file.id, range || {}),
   };
+}
+
+export async function approvedOrderDocuments(orderId) {
+  const { parent } = await loadParent('SalesOrder', orderId);
+  const rows = await BusinessDocument.find({ entityType: 'SalesOrder', entityId: parent._id, status: 'ACTIVE', docType: { $in: APPROVABLE_TYPES }, 'approval.status': 'APPROVED' }).sort({ docType: 1, createdAt: 1 }).lean();
+  return rows.map(d => toDto(d, 'SalesOrder', String(parent._id)));
 }
 
 /** Whether a sales order has a customer commitment (PO or LOI) on file. */

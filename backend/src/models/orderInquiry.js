@@ -112,11 +112,13 @@ const inquirySchema = makeSchema({
     dueDate: { type: Date, required: true },
     status: { type: String, enum: ['REQUESTED', 'SUBMITTED', 'ACCEPTED', 'REVISION_REQUIRED'], default: 'REQUESTED' },
     requestedAt: Date, requestedBy: oid('User'), requestedByName: String,
+    reminder: { count: Number, nextAt: Date, lastAt: Date },
     document: oid('BusinessDocument'), documentVersion: Number,
     events: [{ _id: false, at: Date, by: oid('User'), byName: String, action: String, note: String, document: oid('BusinessDocument'), version: Number }],
   }],
   sentToDesignAt: Date, sentToDesignBy: oid('User'), sentToDesignByName: String,
   design: designWorkFields,
+  coordinationReminder: { key: String, count: Number, nextAt: Date, lastAt: Date },
 
   /* Conversion — set once, atomically (services/orderInquiry.js convertToOrder). */
   salesOrder: { ...oid('SalesOrder'), index: true },
@@ -135,5 +137,6 @@ const inquirySchema = makeSchema({
 inquirySchema.index({ status: 1, createdAt: -1 });
 inquirySchema.index({ 'design.engineer': 1, status: 1 });
 inquirySchema.index({ 'documentRequests.status': 1, 'documentRequests.dueDate': 1 });
+inquirySchema.index({ status: 1, 'design.dueDate': 1 });
 
 export const OrderInquiry = model('OrderInquiry', inquirySchema);
