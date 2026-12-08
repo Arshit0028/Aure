@@ -28,9 +28,9 @@ export default function InquiryList() {
   const rows = data || [];
   return (
     <>
-      <PageHeader eyebrow="Sales" title={<><MessageSquareText size={20} style={{ verticalAlign: -3 }} /> Order inquiries</>}
+      <PageHeader eyebrow="Sales" title={<><MessageSquareText size={20} style={{ verticalAlign: -3 }} /> Design inquiry tracking</>}
         subtitle="The customer's requirement taken to Design before there is an order: drawings, GTP, BOM and an approved price — then one click to the sales order."
-        actions={<>{coordinator && <Link className="btn" to="/sales/inquiries/coordination">Coordination desk</Link>}{can("sales.create") && <Link className="btn btn--primary" to="/sales/inquiries/new"><Plus size={14} aria-hidden="true" /> New inquiry</Link>}</>} />
+        actions={<>{coordinator && <Link className="btn" to="/sales/inquiries/coordination">Coordination desk</Link>}{can("sales.create") && <Link className="btn" to="/sales/leads">Open leads</Link>}</>} />
       <div className="o2c-toolbar">
         <input className="input" type="search" placeholder="Number, title or customer…" defaultValue={q} aria-label="Search inquiries"
           onChange={(e) => { clearTimeout(typing.current); const v = e.target.value.trim(); typing.current = setTimeout(() => set("q", v), 350); }} />
@@ -43,7 +43,7 @@ export default function InquiryList() {
       </div>
       {error && !rows.length ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The inquiries could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
         : loading && !data ? <Skeleton height={240} />
-          : !rows.length ? <EmptyState title="No inquiries here" body={tab === "OPEN" ? "Start one with New inquiry: the customer's requirement, then send it to Design." : "Nothing in this list."} />
+          : !rows.length ? <EmptyState title="No inquiries here" body={tab === "OPEN" ? "Start a Design inquiry from a customer lead." : "Nothing in this list."} />
             : (
               <table className="twr-table inq-table">
                 <thead><tr><th>Inquiry</th><th>Customer</th><th>Line</th><th>Status</th><th>Design</th><th className="num">Value</th><th>Needed by</th></tr></thead>

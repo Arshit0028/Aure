@@ -203,7 +203,28 @@ async function settleLine(inq) {
   if (p) inq.productLine = shopfloorOf(p).key;
 }
 
-export async function createInquiry({ body = {}, actor }) {
+export async function inquiriesForLead({leadId,actor}){
+  if(!isId(leadId))throw notFound('Lead not found.');
+  const lead=await M('Lead').findById(leadId).select('number title companyName contactName phone mobile customer owner plant').populate('customer','name').lean();
+  if(!lead)throw notFound('Lead not found.');
+  const rows=await OrderInquiry.find({lead:lead._id,deletedAt:null}).select('number title status').sort({createdAt:-1}).lean();
+  return {lead,rows};
+}
+export async function createInquiry({body={},actor}){
+  if(!body.lead)return createInquiryRecord({body,actor});
+  return withLock('design-inquiry:lead:'+S(body.lead),async()=>{
+    const {lead,rows}=await inquiriesForLead({leadId:body.lead,actor});
+    const {withoutOwnerScope}=await import('../tenancy/ownerScope.js');
+    const exists=await withoutOwnerScope(()=>OrderInquiry.exists({lead:lead._id,deletedAt:null}));
+    if(exists){
+      if(rows.length===1)return rows[0];
+      throw conflict('A Design inquiry already exists for this lead. Open its existing records; ask the coordinator if access is restricted.');
+    }
+    if(body.customer&&lead.customer&&S(body.customer)!==S(lead.customer))throw badRequest('The inquiry customer must match its lead.');
+    return createInquiryRecord({body:{...body,lead:lead._id,...(lead.customer?{customer:lead.customer._id||lead.customer}:{}),customerName:lead.customer?.name||lead.companyName||body.customerName,contactName:body.contactName||lead.contactName,contactPhone:body.contactPhone||lead.phone||lead.mobile},actor});
+  },{ttlMs:120000});
+}
+async function createInquiryRecord({ body = {}, actor }) {
   const head = await headerFrom({ ...body, title: body.title ?? '' });
   const lines = await readLines(body.lines || []);
   const inq = new OrderInquiry({
@@ -222,6 +243,7 @@ export async function updateInquiry({ id, body = {}, actor }) {
   return withInquiryLock(id, async () => {
     const inq = await load(id);
     if (CLOSED.includes(inq.status)) throw conflict(`${inq.number} is ${STATUS_WORD[inq.status]} — it can no longer change.`);
+    if(body.lead!==undefined&&S(body.lead)!==S(inq.lead))throw conflict('The source lead cannot be changed after an inquiry is created.');
     const head = await headerFrom(body, inq);
     if (body.lines !== undefined) {
       if (!LINE_EDITABLE.includes(inq.status)) throw conflict(`${inq.number} is ${STATUS_WORD[inq.status]} — its lines change while it is a draft, or when the customer asked for changes.`);
@@ -893,7 +915,7 @@ export async function bomLines({ id, lineId }) {
 }
 
 export default {
-  createInquiry, updateInquiry, sendToDesign, closeInquiry, setLineDesign, requestCosting, syncCosting,
+  createInquiry, inquiriesForLead, updateInquiry, sendToDesign, closeInquiry, setLineDesign, requestCosting, syncCosting,
   recordCostingDecision, requestDocument, actOnDocumentRequest, coordinationQueue, createInquiryQuotation, validateLinkedQuotation, ensureInquiryHandover,
   readiness, orderLines, convertToOrder, directForwardInquiry, getInquiry, listInquiries, designInquiries, bomLines, bomChoices,
   SALES_TABS, DESIGN_TABS, OPEN, INQUIRY_STATUSES,
