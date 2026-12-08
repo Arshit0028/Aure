@@ -10,6 +10,7 @@ import { getPolicy } from './o2c/policy.js';
 import { SHOPFLOOR_KEYS, shopfloorLabel, designLinesFor } from './shopfloors.js';
 import dw from './designWork.js';
 import { inquiryQuoteProblems } from './inquiryQuotationPolicy.js';
+import {cleanTechnicalHeader,missingDesignHeader} from './designRequestHeader.js';
 import { COORDINATION_TYPES, fingerprintOf, costingDecisionView, requestNext, responsibleSide, canCoordinate } from './inquiryCoordinationPolicy.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 
@@ -171,6 +172,7 @@ async function headerFrom(body = {}, current = {}) {
   for (const [k, max] of [['contactName', 120], ['contactPhone', 40], ['requirements', 6000], ['specifications', 6000]]) {
     if (body[k] !== undefined) out[k] = txt(body[k], max) || undefined;
   }
+  if(body.technicalHeader!==undefined)out.technicalHeader=cleanTechnicalHeader(body.technicalHeader);
   if (body.requiredBy !== undefined) out.requiredBy = dateOrNull(body.requiredBy, '"Required by"') || undefined;
   if (body.priority !== undefined) {
     const p = String(body.priority || 'NORMAL').toUpperCase();
@@ -239,7 +241,7 @@ export async function sendToDesign({ id, note, actor }) {
   return withInquiryLock(id, async () => {
     const inq = await load(id);
     if (inq.status !== 'DRAFT') throw conflict(`${inq.number} is ${STATUS_WORD[inq.status]} — it was sent to Design on ${inq.sentToDesignAt ? new Date(inq.sentToDesignAt).toISOString().slice(0, 10) : '—'}.`);
-    const missing = [];
+    const missing = missingDesignHeader(inq);
     if (!inq.lines?.length) missing.push('at least one line (what and how many)');
     if (!inq.customer && !inq.customerName) missing.push('the customer');
     const docs = await BusinessDocument.countDocuments({ entityType: 'OrderInquiry', entityId: inq._id, status: 'ACTIVE' });
@@ -247,6 +249,7 @@ export async function sendToDesign({ id, note, actor }) {
     if (!inq.productLine) missing.push('the product line (Transformer, LT, HT, …) so the Design Head can route it');
     if (missing.length) throw badRequest(`Before Design can work on ${inq.number}, add ${missing.join('; ')}.`);
     const now = new Date();
+    inq.designRequestNumber ||= await nextNumber('DesignRequest');
     Object.assign(inq, { status: 'WITH_DESIGN', sentToDesignAt: now, sentToDesignBy: actor?._id, sentToDesignByName: nameOf(actor) });
     log(inq, actor, 'SENT_TO_DESIGN', `With ${docs} document(s)${note ? ` — ${txt(note, 300)}` : ''}`);
     await inq.save();
@@ -682,10 +685,11 @@ export async function requestDocument({ id, body, actor }) {
     const inq = await load(id);
     assertOpenInquiry(inq);
     if (inq.status === 'DRAFT') throw conflict('Send the inquiry to Design first.');
+    const missing=missingDesignHeader(inq);if(missing.length)throw badRequest('Complete the Design Request header: '+missing.join(', '));
     if (inq.documentRequests.length >= 100) throw conflict('This inquiry has reached its document request limit.');
     if (inq.documentRequests.some((r) => r.status !== 'ACCEPTED' && r.docType === body.docType && r.description === description)) throw conflict('An open request for this document already exists.');
     const now = new Date();
-    inq.documentRequests.push({ docType: body.docType, description, dueDate, requestedAt: now, requestedBy: actor._id, requestedByName: nameOf(actor), events: [{ at: now, by: actor._id, byName: nameOf(actor), action: 'REQUESTED', note: description }] });
+    inq.documentRequests.push({ number:await nextNumber('DesignRequest'), docType: body.docType, description, dueDate, requestedAt: now, requestedBy: actor._id, requestedByName: nameOf(actor), events: [{ at: now, by: actor._id, byName: nameOf(actor), action: 'REQUESTED', note: description }] });
     log(inq, actor, 'DOCUMENT_REQUESTED', body.docType + ': ' + description);
     await inq.save();
     await audit(inq, actor, 'UPDATE', 'Requested ' + body.docType);
@@ -763,6 +767,7 @@ export async function getInquiry({ id, actor }) {
     _id: inq._id, number: inq.number, status: inq.status, statusLabel: STATUS_WORD[inq.status], title: inq.title,
     customer: docInq.customer || null, customerName: inq.customerName || docInq.customer?.name || null, lead: inq.lead || null,
     contactName: inq.contactName || null, contactPhone: inq.contactPhone || null, requirements: inq.requirements || '', specifications: inq.specifications || '',
+    technicalHeader:inq.technicalHeader||{}, designRequestNumber:inq.designRequestNumber||null,
     requiredBy: inq.requiredBy || null, priority: inq.priority, division: inq.division || null,
     productLine: inq.productLine ? { key: inq.productLine, label: shopfloorLabel(inq.productLine) } : null,
     owner: inq.owner ? { _id: inq.owner, name: inq.ownerName } : null,
@@ -784,7 +789,7 @@ export async function getInquiry({ id, actor }) {
       edit: salesWriter && !CLOSED.includes(inq.status), editLines: salesWriter && LINE_EDITABLE.includes(inq.status),
       sendToDesign: salesWriter && inq.status === 'DRAFT', decide: salesWriter && ['SENT', 'ON_HOLD'].includes(inq.design?.approvalStatus),
       convert: salesWriter && inq.status === 'APPROVED' && !inq.salesOrder, close: salesWriter && !CLOSED.includes(inq.status),
-      assign: dw.isDesignHead(actor) && WITH_DESIGN.includes(inq.status), work: WITH_DESIGN.includes(inq.status) && dw.canWork(inq.design, actor).ok && has(actor, 'design.update'),
+      assign: dw.canAssignDesign(actor) && WITH_DESIGN.includes(inq.status), work: WITH_DESIGN.includes(inq.status) && dw.canWork(inq.design, actor).ok && has(actor, 'design.update'),
       waive: dw.isDesignHead(actor) && WITH_DESIGN.includes(inq.status), directForward: dw.isManagement(actor) && OPEN.includes(inq.status) && !inq.salesOrder,
     },
     mine,
@@ -843,7 +848,7 @@ const designTabOf = (i) => (i.status === 'WITH_DESIGN' && !i.design?.engineer ? 
 /** Design's inquiries: the head sees every one on their lines; an engineer, when kept to assigned work, theirs. */
 export async function designInquiries({ tab, q, engineer, actor } = {}) {
   const policy = await getPolicy();
-  const head = dw.isDesignHead(actor);
+  const head = dw.canAssignDesign(actor);
   const assignedOnly = !head && policy.engineersSeeAssignedOnly;
   const lines = designLinesFor(actor);
   const f = { deletedAt: null, status: { $in: WITH_DESIGN } };

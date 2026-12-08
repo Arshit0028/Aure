@@ -17,7 +17,7 @@ import "../../styles/inquiry.css";
  */
 export default function InquiryList() {
   const { can, user } = useAuth();
-  const coordinator = (user?.roleCodes || []).some(r => ["ADMIN","MANAGEMENT","COORDINATOR","SALES_COORDINATOR"].includes(r));
+  const coordinator = (user?.roleCodes || []).some(r => ["ADMIN","MANAGEMENT","COORDINATOR","SALES_COORDINATOR","DESIGN_COORDINATOR"].includes(r));
   const [sp, setSp] = useSearchParams();
   const tab = sp.get("tab") || "OPEN";
   const q = sp.get("q") || "";

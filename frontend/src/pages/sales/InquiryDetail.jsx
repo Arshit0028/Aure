@@ -43,7 +43,7 @@ function InquiryForm({ initial = {}, linesEditable = true, busy, onSubmit, onCan
   const [f, setF] = useState(() => ({
     title: initial.title || "", customer: initial.customer?._id || "", customerName: initial.customerName || "", contactName: initial.contactName || "", contactPhone: initial.contactPhone || "",
     productLine: initial.productLine?.key || "", priority: initial.priority || "NORMAL", requiredBy: initial.requiredBy ? String(initial.requiredBy).slice(0, 10) : "",
-    requirements: initial.requirements || "", specifications: initial.specifications || "",
+    requirements: initial.requirements || "", specifications: initial.specifications || "", technicalHeader:initial.technicalHeader||{},
   }));
   const [lines, setLines] = useState(() => (initial.lines?.length ? initial.lines.map((l) => ({ key: l._id, _id: l._id, description: l.description, quantity: l.quantity, uom: l.uom || "NOS", specification: l.specification || "", product: l.product })) : [blankLine()]));
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
@@ -77,6 +77,7 @@ function InquiryForm({ initial = {}, linesEditable = true, busy, onSubmit, onCan
         <Field label="Contact person"><TextInput value={f.contactName} onChange={set("contactName")} /></Field>
         <Field label="Contact phone"><TextInput value={f.contactPhone} onChange={set("contactPhone")} /></Field>
       </div>
+      <div className="inq-grid">{[["rating","kVA rating"],["voltageRatio","Voltage ratio"],["vectorGroup","Vector group"],["cooling","Cooling"],["tapChanger","Tap changer"],["standard","Standard (IS / IEC)"],["losses","Losses"],["impedance","Impedance"]].map(([k,label])=><Field key={k} label={label+" *"}><TextInput value={f.technicalHeader[k]||""} onChange={e=>setF(s=>({...s,technicalHeader:{...s.technicalHeader,[k]:e.target.value}}))}/></Field>)}</div><p className="twr-small muted">For non-applicable specifications, enter N/A with the reason; do not invent ratings.</p>
       <Field label="Requirement" hint="What the customer wants, in their words: ratings, standards, site conditions, delivery"><TextArea rows={4} value={f.requirements} onChange={set("requirements")} /></Field>
       <Field label="Technical specification"><TextArea rows={3} value={f.specifications} onChange={set("specifications")} /></Field>
       <div className="twr-sub">Lines</div>
@@ -102,7 +103,7 @@ function InquiryForm({ initial = {}, linesEditable = true, busy, onSubmit, onCan
       <div className="inq-form__bar">
         {onCancel && <button type="button" className="btn" onClick={onCancel}>Cancel</button>}
         <button type="button" className="btn" disabled={busy || !valid} onClick={() => onSubmit(payload(false))}>{submitLabels?.[0] || "Save"}</button>
-        {submitLabels?.[1] && <button type="button" className="btn btn--primary" disabled={busy || !valid} onClick={() => onSubmit(payload(true))}><Send size={14} /> {submitLabels[1]}</button>}
+        {submitLabels?.[1] && <button type="button" className="btn btn--primary" disabled={busy || !valid || !f.requiredBy || !["rating","voltageRatio","vectorGroup","cooling","tapChanger","standard","losses","impedance"].every(k=>String(f.technicalHeader[k]||"").trim())} onClick={() => onSubmit(payload(true))}><Send size={14} /> {submitLabels[1]}</button>}
       </div>
     </div>
   );

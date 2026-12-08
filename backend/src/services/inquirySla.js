@@ -8,7 +8,7 @@ import { notify } from './salesNotifications.js';
 const statuses = ['REQUESTED', 'SUBMITTED', 'REVISION_REQUIRED'];
 const open = ['WITH_DESIGN','IN_DESIGN','CUSTOMER_REVIEW','REVISION','APPROVED'];
 const designing = ['WITH_DESIGN','IN_DESIGN','REVISION'];
-const roleCodes = ['ADMIN','MANAGEMENT','COORDINATOR','SALES_COORDINATOR'];
+const roleCodes = ['ADMIN','MANAGEMENT','COORDINATOR','SALES_COORDINATOR','DESIGN_COORDINATOR'];
 const eligible = (now, settings, extra = {}) => ({ ...extra, $or: [{ 'reminder.nextAt': null }, { 'reminder.nextAt': { $lte: now } }], 'reminder.count': { $not: { $gte: settings.stopAfterReminders } } });
 async function tell(i, side, label, plan, key, coordinators, management) {
   // The background scanner has no HTTP tenant context: scope each recipient explicitly.
@@ -23,7 +23,7 @@ export async function sendInquiryReminders({ now = new Date(), limit = 200 } = {
   const roles = await mongoose.model('Role').find({ code: { $in: roleCodes } }).select('_id code').lean();
   const people = await mongoose.model('User').find({ isActive: { $ne: false }, deletedAt: null, roles: { $in: roles.map(r => r._id) } }).select('_id roles').lean();
   const idsOf = codes => people.filter(p => p.roles.some(id => roles.some(r => String(r._id) === String(id) && codes.includes(r.code)))).map(p => p._id);
-  const coordinators = idsOf(['COORDINATOR','SALES_COORDINATOR']);
+  const coordinators = idsOf(['COORDINATOR','SALES_COORDINATOR','DESIGN_COORDINATOR']);
   const management = idsOf(['ADMIN','MANAGEMENT']);
   const latest = new Date(+now - (24 * 60 - 330) * 60000);
   const earliest = new Date(+latest - settings.ignoreOlderThanDays * 86400000);
