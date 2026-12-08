@@ -14,6 +14,7 @@ const schema = makeSchema({
   state: { type: String, enum: ['ALLOCATED','ASSIGNED','SHIPPED','VOID'], default: 'ALLOCATED', index: true },
   assignedAt: Date, assignedBy: ref('User'), shippedAt: Date,
   voidedAt: Date, voidReason: String, warrantyReminderAt: Date,
+  historicalEvidence: String,
 });
 schema.index({ salesOrder: 1, salesOrderLine: 1, ordinal: 1 }, { unique: true });
 schema.index({ salesOrder: 1, state: 1, salesOrderLine: 1 });

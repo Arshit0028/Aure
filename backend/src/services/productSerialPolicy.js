@@ -11,15 +11,16 @@ export function addMonthsClamped(date, months) {
 }
 export function actualDispatch(shipment) {
   if (!shipment || !['POSTED','COMPLETED'].includes(shipment.status)) return null;
-  if (shipment.gateOut?.at) return new Date(shipment.gateOut.at);
+  if (shipment.gateOut?.at) { const d=new Date(shipment.gateOut.at); return Number.isFinite(+d)?d:null; }
   if (shipment.serialRequiresGateOut) return null;
   if (!['IN_TRANSIT','DELAYED','AT_DESTINATION','DELIVERED'].includes(shipment.transitStatus) && shipment.status !== 'COMPLETED') return null;
-  return shipment.dispatchedAt ? new Date(shipment.dispatchedAt) : null;
+  const d=shipment.dispatchedAt?new Date(shipment.dispatchedAt):null;
+  return d&&Number.isFinite(+d)?d:null;
 }
 export function warrantyView(order, shipment, serial, now = new Date()) {
   if (serial.state === 'VOID') return { status:'VOID', start:null, end:null };
   if (order.status === 'CANCELLED') return { status:'CANCELLED', start:null, end:null };
-  const start = actualDispatch(shipment);
+  const start = serial.state==='SHIPPED' ? actualDispatch(shipment) : null;
   if (!start) return { status: order.status === 'CLOSED' ? 'NOT_DISPATCHED' : 'AWAITING_DISPATCH', start:null, end:null };
   if (order.status !== 'CLOSED') return { status:'AWAITING_ORDER_CLOSE', start:null, end:null };
   const months = order.warrantyMonths;

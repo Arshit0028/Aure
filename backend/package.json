@@ -8,6 +8,7 @@
   "type": "module",
   "main": "src/index.js",
   "scripts": {
+    "backfill:product-serials": "node src/seed/backfillProductSerials.js",
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
     "seed": "node src/seed/seed.js",

@@ -126,7 +126,9 @@ export function contentHash(doc) {
     grandTotal: Number(doc.grandTotal) || 0,
     terms: (doc.terms || []).map((t) => `${t.heading}:${t.body}`),
     paymentTerms: doc.paymentTerms,
-    deliveryTerms: doc.deliveryTerms
+    deliveryTerms: doc.deliveryTerms,
+    warrantyTerms: doc.warrantyTerms,
+    warrantyMonths: doc.warrantyMonths
   };
   return crypto.createHash('sha256').update(JSON.stringify(material)).digest('hex');
 }

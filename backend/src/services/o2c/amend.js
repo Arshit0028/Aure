@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import { withTransaction } from '../../config/db.js';
+import { initialiseSerials } from '../productSerials.js';
 import { ensureLifecycle, pushHistory, tell, withOrderLock } from './lifecycle.js';
 import { computeSalesTotals } from '../salesTotals.js';
 import { nextNumber } from '../numberSeries.js';
@@ -79,6 +81,11 @@ export async function amendOrder({ soId, changes = {}, reason, customerReference
       const v = String(changes[k] ?? '').trim().slice(0, 2000);
       if (v !== String(so[k] ?? '')) { diff.push({ field: k, before: so[k] ?? null, after: v }); so[k] = v; }
     }
+    if (changes.warrantyMonths !== undefined) {
+      const v=changes.warrantyMonths;
+      if(v!==null&&(!Number.isInteger(v)||v<0||v>1200)) throw badRequest('Warranty months must be a whole number from 0 to 1200, or null.');
+      if(v!==(so.warrantyMonths??null)){diff.push({field:'warrantyMonths',before:so.warrantyMonths??null,after:v});so.warrantyMonths=v;}
+    }
     for (const k of DATES) {
       if (changes[k] === undefined) continue;
       const d = changes[k] ? new Date(changes[k]) : null;
@@ -96,7 +103,8 @@ export async function amendOrder({ soId, changes = {}, reason, customerReference
     so.statusHistory = so.statusHistory || [];
     so.statusHistory.push({ from: so.status, to: so.status, at: now, by: actor?._id, byName: nameOf(actor), reason: `Amendment ${number}: ${why}` });
     so.updatedBy = actor?._id;
-    await so.save();
+    if(so.serialTrackingVersion) await withTransaction(async session=>{await so.save({session});await initialiseSerials(so,session);});
+    else await so.save();
 
     lc.amendments.push({ number, reason: why, customerReference: String(customerReference || '').trim().slice(0, 200) || undefined, changes: diff, orderValueBefore: valueBefore, orderValueAfter: r2(so.taxableValue), by: actor?._id, byName: nameOf(actor), at: now });
     /* Back to Design: the amended order is reviewed again before it is costed. */
