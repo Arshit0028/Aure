@@ -669,6 +669,11 @@ export async function sendQuotation({
     );
   }
 
+  if (quote.inquirySource) {
+    const { validateLinkedQuotation } = await import("./orderInquiry.js");
+    const linked = await validateLinkedQuotation({ quote, session });
+    if (linked.fingerprint !== quote.inquiryCostingFingerprint) throw conflict("The inquiry costing changed. Revise this quotation before sending.");
+  }
   // Sending is what freezes the document: from here the customer holds these figures.
   lockQuotation(quote, quote.isLocked ? quote.lockReason : "SENT", actor);
 

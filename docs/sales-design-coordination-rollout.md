@@ -1,17 +1,24 @@
-# Sales–Design coordination — incremental implementation
+# Sales–Design coordination — rollout and verification
 
-This change extends OrderInquiry, BusinessDocument and existing Sales v2 reports. It does not replace inquiry conversion, quotation ordering, existing customer drawing approvals or the BOM/work-order gates.
+This PR extends existing inquiry, quotation, Sales Order, work-order document and approval services without replacing standalone quotation partial ordering or engineering gates.
 
-- Sales records customer acceptance/rejection against a fingerprint of the currently approved line costing versions, products, quantities and prices.
-- Sales requests a technical document with a deadline; assigned Design staff submit a current file revision already in the inquiry document register; Sales reviews it internally or requests a revision. Existing customer approval remains the authority for production.
-- Admin, Management and the configured COORDINATOR or SALES_COORDINATOR roles (with sales.read and existing record scope) can see a read-only open document-request queue. Configure roles and scope in the existing admin UI; this PR grants no new data access automatically.
-- Confidential salesperson performance is available on Sales dashboard only to ADMIN and MANAGEMENT. It uses existing tenant/owner scoping and the sales report permission.
-- Existing inquiry-to-SO conversion is untouched.
+## Integration
 
-## Remaining work before full rollout
+- Sales records customer costing acceptance against exact versions and quantities, then creates a linked quotation draft using the existing quotation engine. The link persists through revisions. A unique root and the existing unique SalesOrder.inquiry reference prevent parallel conversion. Linked quotations require a full order (the existing one-inquiry/one-SO contract); standalone quotations retain partial ordering.
+- At order creation the accepted quotation and approved inquiry are validated; the source inquiry, line BOM references and quote receipt linkage travel through the existing punch service. Customer documents and design approval history use the existing idempotent carry-forward service; a failed carry must be retried before confirmation. Documents retain source version and approval. The original inquiry remains the history.
+- Work orders automatically display/download current approved technical documents from their linked Sales Order using a WO-scoped read endpoint. This is an order-level reference, not a substitute for product-specific engineering revision approval; the existing drawings-to-work-order release action remains authoritative.
+- The coordinator queue includes costing/design work and explicit document requests. Automated overdue reminders use the existing order automation settings (repeat interval, escalation threshold, cap and age limit); the scheduler starts with the API and can be disabled using INQUIRY_REMINDERS=off. Notification recipient resolution checks plant and floor.
+- ADMIN and MANAGEMENT alone can view individual salesperson analytics; additional target, invoice revenue and delay attribution metrics remain outside this change.
 
-- Link inquiry-origin quotations through the existing quotation revision and partial-order services. Existing inquiry conversion is one-inquiry/one-order while quotations can be part-ordered; reconcile these semantics, receipt allocation and retry safety before adding a create-quotation action.
-- Confirm late documents after Sales Order conversion, approved work-order revision mapping, and existing transmittal/approval carry-forward with integration tests.
-- Expand the coordinator queue to costing requests and customer holds; implement configurable SLA reminders/escalation using the existing job and notification infrastructure.
-- Add management target, invoice revenue, division/customer drill-down, time-to-conversion and delay attribution metrics after their business definitions are confirmed.
-- Run backend tests, frontend build, permission and workflow regression tests against a staging database. No production data migration or deployment is included.
+## Required pre-merge verification
+
+Use a disposable replica-set test database, never production data. Run backend tests and frontend build; then verify:
+1. Create inquiry; send to Design; assign engineer; complete costing; reject and accept the exact latest costing.
+2. Create quotation twice; verify one root; edit commercial terms; revise and send. Change costing and confirm the old quotation cannot be sent or converted.
+3. Request GTP and drawing with deadline; submit, reject, upload new version and accept internally; confirm only technical customer-approved files qualify.
+4. Attempt partial conversion of linked quote (blocked); standalone quote partial conversion still works. Place full accepted quotation; repeat concurrently; verify exactly one order and linked quote, inquiry, line BOM and receipt records.
+5. Verify SO customer-approved document status/source version and design history, retry on a simulated carry failure, then confirm. Verify WO order-document list and download; a different plant/floor and unapproved or superseded doc must be refused. Confirm existing design revision, BOM approval and release rules still work.
+6. Test reminder due date, repeated scans from multiple processes, escalation recipients, resolution and configuration switches.
+7. Verify ordinary Sales/Design users cannot access individual performance API and coordinator visibility stays within assigned scope.
+
+The full application build and database/browser E2E suite require a runnable checkout and staging data. Pure policy tests cover costing revisions, request transitions, role rules, quotation line identity, full conversion and reminder timing. The PR must remain draft until checks and staging scenarios are verified.

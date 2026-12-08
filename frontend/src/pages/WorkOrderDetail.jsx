@@ -44,6 +44,7 @@ import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import PrintButton from "../components/PrintButton.jsx";
 import WorkOrderSteps from "../components/WorkOrderSteps.jsx";
+import ApprovedOrderDocuments from "../components/ApprovedOrderDocuments.jsx";
 
 export default function WorkOrderDetail() {
   const { id } = useParams();
@@ -477,7 +478,7 @@ export default function WorkOrderDetail() {
 
         <div className="stack wo-section" id="wo-controls">
           <details className="wo-fold"><summary>Design, drawings &amp; engineering release</summary>
-            <div className="wo-fold-body"><DesignControl key={id} workOrderId={id} onChanged={refreshAll} /></div>
+            <div className="wo-fold-body"><DesignControl key={id} workOrderId={id} onChanged={refreshAll} />{wo.salesOrder && can("production.read") && <ApprovedOrderDocuments workOrderId={id} />}</div>
           </details>
           <details className="wo-fold"><summary>Planning, costing &amp; financial information</summary>
             <div className="wo-fold-body stack">

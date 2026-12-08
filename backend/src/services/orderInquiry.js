@@ -715,6 +715,7 @@ export async function actOnDocumentRequest({ id, requestId, body, actor }) {
       if (action === 'ACCEPT' && !(await BusinessDocument.exists({ _id: request.document, entityType: 'OrderInquiry', entityId: inq._id, status: 'ACTIVE' }))) throw conflict('This document revision is no longer current.');
     }
     request.status = next;
+    request.reminder = undefined;
     request.events.push({ at: new Date(), by: actor._id, byName: nameOf(actor), action, note, document: request.document, version: request.documentVersion });
     log(inq, actor, 'DOCUMENT_REQUEST_' + next, request.docType + (note ? ': ' + note : ''));
     await inq.save();
@@ -737,10 +738,12 @@ export async function coordinationQueue({ actor }) {
     { $limit: 501 },
     { $project: { number: 1, customerName: 1, ownerName: 1, engineer: '$design.engineerName', request: '$documentRequests' } },
   ]);
-  return { truncated: rows.length > 500, rows: rows.slice(0, 500).map(({ request, ...i }) => ({
-    ...i, requestId: request._id, docType: request.docType, description: request.description, dueDate: request.dueDate,
-    status: request.status, waitingOn: responsibleSide(request.status),
-  })) };
+  const designRows = await OrderInquiry.find({ deletedAt: null, status: { $in: ['WITH_DESIGN', 'IN_DESIGN', 'REVISION'] } }).select('number customerName ownerName status sentToDesignAt design.engineerName design.dueDate lines.costingStatus lines.approvedPrice').sort({ 'design.dueDate': 1, _id: 1 }).limit(501).lean();
+  const merged = [
+    ...rows.map(({ request, ...i }) => ({ ...i, requestId: request._id, docType: request.docType, description: request.description, dueDate: request.dueDate, status: request.status, waitingOn: responsibleSide(request.status) })),
+    ...designRows.map(i => ({ _id: i._id, number: i.number, customerName: i.customerName, ownerName: i.ownerName, engineer: i.design?.engineerName, requestId: 'design:' + i._id, docType: 'COSTING / DESIGN', description: (i.lines || []).filter(l => l.approvedPrice == null).length + ' line(s) awaiting approved price', dueDate: i.design?.dueDate || null, status: i.status, waitingOn: 'DESIGN' })),
+  ].sort((a,b) => (a.dueDate ? new Date(a.dueDate).getTime() : Infinity) - (b.dueDate ? new Date(b.dueDate).getTime() : Infinity));
+  return { truncated: merged.length > 500, rows: merged.slice(0, 500) };
 }
 
 export async function getInquiry({ id, actor }) {

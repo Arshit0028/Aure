@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { pipeline } from 'node:stream/promises';
+import { contentDisposition } from '../../services/documents/fileInspection.js';
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import { crudRouter } from '../crudFactory.js';
@@ -393,6 +395,37 @@ router.post('/work-orders/from-bom', authenticate, requirePermission('production
   created(res, wo);
 }));
 
+// Approved order-level references visible only through a scoped WO. Engineering approval
+// and the existing drawings-to-work-order revision action remain separate.
+async function orderOfWorkOrder(id) {
+  if (!mongoose.isValidObjectId(id)) throw notFound('Work order not found.');
+  const wo = await WorkOrder.findById(id).select('salesOrder plant').lean();
+  if (!wo) throw notFound('Work order not found.');
+  if (!wo.salesOrder) return null;
+  const so = await mongoose.model('SalesOrder').findById(wo.salesOrder).select('plant status').lean();
+  if (!so || String(so.plant || '') !== String(wo.plant || '') || so.status === 'CANCELLED') throw notFound('Linked sales order not available.');
+  return so._id;
+}
+router.get('/work-orders/:id/approved-order-documents', authenticate, requirePermission('production.read'), asyncHandler(async (req, res) => {
+  const order = await orderOfWorkOrder(req.params.id);
+  if (!order) return ok(res, []);
+  const { approvedOrderDocuments } = await import('../../services/documents/businessDocuments.js');
+  const docs = await approvedOrderDocuments(order);
+  ok(res, docs.map(d => ({ _id: d._id, title: d.title, docType: d.docType, version: d.version, sourceVersion: d.carriedFrom?.version || null, sourceNumber: d.carriedFrom?.entityNumber || null, approvedAt: d.approval?.at, file: { name: d.file.name }, url: '/production/work-orders/' + req.params.id + '/approved-order-documents/' + d._id + '/file' })));
+}));
+router.get('/work-orders/:id/approved-order-documents/:docId/file', authenticate, requirePermission('production.read'), asyncHandler(async (req, res) => {
+  const order = await orderOfWorkOrder(req.params.id);
+  if (!order) throw notFound('Linked sales order not available.');
+  const { openDocumentFile } = await import('../../services/documents/businessDocuments.js');
+  const f = await openDocumentFile({ entityType: 'SalesOrder', entityId: order, docId: req.params.docId, actor: req.user, approvedOnly: true });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  res.setHeader('Content-Type', f.mimeType);
+  res.setHeader('Content-Length', f.size);
+  res.setHeader('Content-Disposition', contentDisposition(f.name, { inline: false }));
+  await pipeline(f.stream(), res);
+}));
 router.use('/work-orders', crudRouter({
   model: WorkOrder, module: 'production', entityType: 'WorkOrder',
   searchable: ['number'], filters: ['status', 'priority', 'item', 'salesOrder'],

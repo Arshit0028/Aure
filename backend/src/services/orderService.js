@@ -414,7 +414,7 @@ export async function updateOrder({ order, payload, actor, session }) {
   const before = snapshot(order);
   /* Status, approval, confirmation and the roll-ups are moved by their own actions, never by
      an edit — a PATCH carrying `status` must not walk a draft past the PO check. */
-  const SERVER_OWNED = ['number', 'origin', 'createdBy', 'confirmedAt', 'confirmedBy', 'invoices', 'shipments',
+  const SERVER_OWNED = ['inquiry', 'inquiryNumber', 'number', 'origin', 'createdBy', 'confirmedAt', 'confirmedBy', 'invoices', 'shipments',
     'status', 'statusHistory', 'approval', 'handoffStatus', 'invoiceStatus', 'invoicedAmount', 'dispatchStatus',
     'productionHandoff', 'storeHandoff', 'punchedAt', 'punchedBy', 'deletedAt', 'deletedBy', 'cancelledAt', 'cancelledBy'];
   for (const [key, value] of Object.entries(payload)) {
