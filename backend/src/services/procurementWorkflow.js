@@ -663,7 +663,7 @@ export async function createRfq({
 
   const found = await Supplier.find({
     _id: { $in: suppliers },
-    isActive: { $ne: false },
+    ...(await import('./supplierRegistration.js')).eligibleSupplierFilter(),
   })
     .select("_id name")
     .lean();
@@ -817,6 +817,8 @@ export async function updateRfq({ id, payload = {}, actor }) {
   if (payload.remarks !== undefined) rfq.remarks = payload.remarks;
 
   if (Array.isArray(payload.supplierIds)) {
+    const added=payload.supplierIds.filter(s=>!rfq.suppliers.map(String).includes(String(s)));
+    if(added.length)await (await import('./supplierRegistration.js')).assertRegistered(added);
     const quoted = await SupplierQuotation.find({
       rfq: rfq._id,
       status: { $ne: "CANCELLED" },

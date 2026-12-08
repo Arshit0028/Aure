@@ -196,6 +196,9 @@ export const Customer = model('Customer', customerSchema);
 
 const supplierSchema = makeSchema({
   ...partyBase,
+  registrationStatus: { type: String, enum: ['DRAFT','SUBMITTED','APPROVED','BLOCKED'], index: true },
+  registrationCategories: { type: String, trim: true, maxlength: 1000 },
+  registrationHistory: [{ _id: false, from: String, to: String, note: String, at: Date, by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: String }],
   /* GST state code (two digits). Read from the GSTIN when there is one; kept for
      unregistered suppliers. Decides CGST+SGST vs IGST on purchases. */
   stateCode: String,
@@ -223,6 +226,7 @@ const supplierSchema = makeSchema({
   onTimeDeliveryPct: { type: Number, default: 0 },
   qualityRejectPct: { type: Number, default: 0 }
 });
+supplierSchema.pre('validate',function(){if(this.isNew&&!this.registrationStatus)this.registrationStatus='DRAFT';});
 supplierSchema.index({ code: 1 }, { unique: true });
 supplierSchema.index({ name: 'text', code: 'text' });
 export const Supplier = model('Supplier', supplierSchema);

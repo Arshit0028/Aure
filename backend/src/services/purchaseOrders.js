@@ -109,6 +109,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     if (again) return again;
   }
   if (!mongoose.isValidObjectId(S(supplier))) throw badRequest('Choose the supplier.');
+  await (await import('./supplierRegistration.js')).assertRegistered([supplier]);
   const sup = await M('Supplier').findById(supplier).select('code name gstin stateCode paymentTermDays paymentTerms isActive').lean();
   if (!sup) throw notFound('Supplier not found.');
   if (sup.isActive === false) throw conflict(`${sup.name} is inactive.`);
