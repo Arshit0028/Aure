@@ -10871,3 +10871,572 @@ Nothing real was contacted.
 | Full regression | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases.<br>• **Everything passes, with the same order-dependent exceptions as round 118**: in pass A, r71, r72c and browser71 stop, and round 110 reads 4/5; in pass B, exchange67 stops, books71 reads 39/40 and r72c 61/62. In their other pass they read 57/57, 18 ok, 49/49, 33/33, 40/40.<br>• **Rounds 100–116** pass in both passes.<br>• **The envelope and server-error probe** stopped in pass A. The probe calls every address and follows redirects, so it followed the new Google return address (a redirect back to the sign-in page, by design) to a web app that was not running. The probe now skips that browser-only address. Run again: no double-wrapped answers and no server errors, including the new HR biometric reads.<br>• **main's "TIMEOUT" commit** is the round-118 delivery. Merged: one conflict in `backend/src/app.js`, where this round's two new lines sat next to it. The merged code is identical to what was tested. |
 
 Nothing to delete this time.
+
+## §120 — "Sent by" at the foot of every mail; notification mails that never went out; Google setup, step by step
+
+> **Superseded in part by §121 (the next round).** The "Sent by" line stays exactly as described here.
+> But round 121 removed the company mailbox (part A of the Google steps below), the mailed
+> verification codes and the notification mails. Mail now leaves only from each person's own Gmail,
+> after an administrator verifies their address, and notifications are bell and phone only. For
+> setting up today, follow the steps at the end of §121, not parts A and C below.
+
+You asked: *"Add the sent by line in every mail, and give me the full steps of Google setup."*
+
+### The line
+
+Every mail the ERP sends now ends with one short grey line, added by the server:
+
+> Sent by Tarun Kumar (tarun@nemrgroup.com) from the NEMR Industries ERP · Ref EMA/2026/00123
+
+A mail that nobody sent by hand says so, and names the person whose action set it off:
+
+> Sent automatically by the NEMR Industries ERP · after an action by Tarun Kumar (tarun@nemrgroup.com) · Ref EMA/2026/00124
+
+- **The name and address are the ERP login's.** They are read from the user record when the mail
+  goes out, not from the mail window. The line names the person who pressed Send even when the
+  mail leaves from the company mailbox (erp@…) as "Tarun Kumar via NEMR Industries".
+- **The Ref is the mail's number in Setup › Mail › Mail history.** That record holds everything:
+  To, Cc, Bcc (including the archive copy), the attachments, the time, the status and the full body.
+- **It cannot be removed or faked from the mail window.** The server adds it after the person has
+  written the message. If someone types their own "Sent by …" into the message, it stays ordinary
+  message text above the real line. Only one line carries the ERP's mark, and it is always last.
+- **It is in both parts of the mail**, the formatted (HTML) part and the plain-text part, so it
+  shows in every mail program.
+- **Where it sits:**
+
+| Mail | Where the line goes |
+|---|---|
+| Quotation, proforma, sales invoice (letterhead mails) | Inside the letterhead card, under the company address |
+| Purchase order (from the company mailbox or from the person's own Gmail) | After the message |
+| Verification code, Setup › Mail test mail | After the message |
+| Automatic notifications (submitted for approval, approved, material request, RFQ, work order, gate pass…) | In the footer, as "Sent automatically … after an action by …" |
+
+- **The mail window** now says so, under the archive-copy note: "A line at the bottom, added by
+  the ERP, says you sent it (your address) and gives its Mail history reference."
+- **Mail history** shows each mail's Ref under its time. The search box finds a mail by its Ref:
+  type `EMA/2026/00123` and only that mail is listed.
+- **Who can see what.** Unchanged. Admins see every mail; everyone else sees only the mail they
+  sent.
+
+Only three places in the ERP hand a mail to a mail server: letterhead documents, the mail centre
+(PO, codes, test) and notifications. Gmail sending is a route inside the first two. All three add
+the line, and no path re-sends a stored body, so no mail can carry the line twice.
+
+### Found and fixed: notification mails were not going out
+
+While testing that automatic mails carry the line, it turned out almost none of them were being
+sent. Three separate faults, each enough to stop them:
+
+1. **Every notification mail after the very first one was refused.** Notification mail logs were
+   written without a number. The mail log allows only one mail without a number, so from the
+   second notification on, saving the log failed and the mail was never sent. The failure was
+   caught and printed to the server log, so nothing on screen showed it. **Fixed:** every
+   notification log gets its number (`EMA/…`), which is also the Ref in its line.
+2. **Bell notifications and their mails were lost for anything tied to a plant.** This came with
+   the latest main (commit e4a41ee, 6 Dec, "Check notification plant and product-floor
+   audiences"). The plant check expected one kind of list and was given another, so it failed
+   every time. Every plant-scoped notification (PO submitted / approved, material requests,
+   approvals, work orders…) lost **both** its bell entry and its mail. Its unit test passed only
+   because the test used a different kind of list from the real code. **Fixed:** the check accepts
+   both kinds. A new test uses exactly what the real code passes.
+   *If your live server already runs main from 6 December or later, people are not getting these
+   bell notifications today. This round restores them.*
+3. **Mails about nine kinds of document were refused by the mail log.** Its list of allowed
+   documents held only the sales documents, purchase orders and users. Mails about approvals,
+   material requests, RFQs, work orders, gate passes, BOMs, complaints, delivery challans and
+   inspections failed and were never sent. **Fixed:** the list now has every document a
+   notification can be about. A new test fails if a notification ever names a document the list
+   does not hold.
+
+Notification logs now also store the document number (PO/2026/00009 and so on), so Mail history
+shows which document each one was about, and the search finds it.
+
+**What you will notice after deploying:** once the mail server is set on Render (round 119's
+steps), people start getting the notification mails they should always have had. For example,
+management gets "submitted for approval" and the requester gets "approved". To stop every
+notification mail and keep only the bell, set `NOTIFY_ENABLED=false` on Render. Document mails
+(PO, quotation…) are not affected by that setting.
+
+### Not changed
+
+- **Who gets what.** The recipient rules are as they were.
+- **The company mailbox, Gmail sending, Cc/Bcc and the archive copy.** As in round 119.
+- **The company name in the line** comes from the same place as the rest of that mail:
+  - letterhead mails use the company profile's name;
+  - PO, code and test mails use the "Company name in the sender" from Setup › Mail;
+  - notifications use the sales company profile.
+
+  Set both to the same name if you want them identical.
+
+### Google setup, step by step
+
+Do these in order. Have your Google Workspace administrator login ready, and the Render
+dashboard for the server **erp-qhwk**. Never paste a password, client secret or token into a chat,
+WhatsApp or a screenshot. Type it straight into Google or Render.
+
+**Before anything else: deploy rounds 119 and 120.** The live server still answers 404 on the
+Google address, so the code is not there yet. Deploy the backend (Render) and the frontend
+(Vercel) from this branch first.
+
+**A. The company mailbox (for PO mail, codes and notifications)**
+
+1. admin.google.com → Users → **Add new user**: `erp@nemrgroup.com` (or the address you want the
+   ERP to send from).
+2. Security → Authentication → **2-Step Verification**: allow users to turn it on.
+3. Sign in to Gmail as erp@nemrgroup.com once and turn on 2-Step Verification for it
+   (myaccount.google.com → Security).
+4. myaccount.google.com → Security → **App passwords** → create one named "ERP". Google shows
+   16 letters once. Copy them straight into Render (step 5); do not save them anywhere else.
+5. Render → erp-qhwk → **Environment** → add:
+
+| Key | Value |
+|---|---|
+| `SMTP_HOST` | `smtp.gmail.com` |
+| `SMTP_PORT` | `587` |
+| `SMTP_SECURE` | `false` |
+| `SMTP_USER` | `erp@nemrgroup.com` |
+| `SMTP_PASSWORD` | the 16-letter app password, without spaces |
+| `SMTP_FROM` | `erp@nemrgroup.com` |
+
+   Save. Render restarts the server.
+6. In the ERP: Setup › Mail › Settings:
+   - set **Archive BCC** (for example archive@nemrgroup.com);
+   - set **Company name in the sender** (for example NEMR Industries);
+   - keep **Send as** on the company mailbox.
+
+   Press **Send test mail**. It arrives with "Sent by … · Ref EMA/…" at the bottom.
+
+**B. Google Cloud (for "Sign in with Google" and sending from each person's own Gmail)**
+
+1. console.cloud.google.com, signed in as the Workspace administrator → project list →
+   **New project**, named "NEMR ERP", under the nemrgroup.com organisation.
+2. APIs & Services → Library → **Gmail API** → Enable.
+3. APIs & Services → **OAuth consent screen** (Google Auth Platform → Branding / Audience):
+   - User type **Internal**, so only nemrgroup.com accounts can use it and Google needs no review.
+   - App name "NEMR ERP", support e-mail, developer e-mail.
+   - Data access / scopes: `openid`, `email`, `profile`, `.../auth/gmail.send`.
+4. APIs & Services → **Credentials** → Create credentials → **OAuth client ID**:
+   - Application type **Web application**, name "NEMR ERP".
+   - Authorised redirect URI, exactly:
+     **`https://erp-qhwk.onrender.com/api/auth/google/callback`**
+   - Create. Google shows the **Client ID** (ends in `.apps.googleusercontent.com`) and the
+     **Client secret** (starts with `GOCSPX-`).
+5. Render → erp-qhwk → Environment → add:
+
+| Key | Value |
+|---|---|
+| `GOOGLE_CLIENT_ID` | the Client ID |
+| `GOOGLE_CLIENT_SECRET` | the Client secret |
+| `GOOGLE_WORKSPACE_DOMAINS` | `nemrgroup.com` |
+
+   Save; Render restarts. (`GOOGLE_GMAIL_SEND=off` would give sign-in without Gmail sending.)
+6. If someone gets "This app is blocked": admin.google.com → Security → Access and data control →
+   **API controls** → Manage third-party app access → find the client ID → **Trusted**.
+
+**C. In the ERP**
+
+1. Setup › Employee accounts: set each person's **work e-mail** to their exact Google address
+   (tarun@nemrgroup.com). Their password keeps working.
+2. Each person: sign-in page → **Sign in with Google** → pick the work account. The first time,
+   Google asks to "Send email on your behalf": **Allow**.
+3. Anyone who skipped that: My profile → **Gmail** → **Connect Gmail** → Allow.
+4. From then on, the e-mail buttons (PO, quotation…) send from that person's own Gmail, with the
+   archive Bcc and the "Sent by" line. The mail also sits in their Gmail Sent folder.
+
+**D. Checking it worked**
+
+- The sign-in page shows "Sign in with Google".
+- My profile › Gmail says "leaves from you@nemrgroup.com".
+- A PO e-mailed from the PO page arrives with "Sent by Your Name (you@nemrgroup.com) … · Ref
+  EMA/…" at the bottom. Its Ref finds it in Setup › Mail › Mail history.
+- Optional: admin.google.com → Reporting → **Email log search** shows each message Google
+  delivered: sender, recipients, time.
+
+### Merged
+
+origin/main up to 2aa1dad was merged into this branch, with no conflicts. Fault 2 above is in
+that main code; its fix is in this round.
+
+### Tested
+
+Everything below ran on a scratch database with made-up users, suppliers and documents. The mail
+server was a local stand-in that accepts mail over TLS exactly as smtp.gmail.com does and keeps
+each mail as it arrived (headers, both parts, envelope). Gmail was the round-119 stand-in. Nothing
+real was contacted.
+
+| Check | Result |
+|---|---|
+| Unit tests | 9 new tests:<br>• the line's wording, escaping, no extra lines, placing in HTML and text;<br>• the plant check with the list the real code passes;<br>• every mailing notification has a document the mail log accepts. This one fails without fault 3's fix.<br>All backend unit tests: **606 passed, 0 failed** (6 skipped as before). |
+| Every mail path, read from the mail server | **33 of 33:**<br>• verification code (TLS, the line, the Ref = its Mail history number, the code still not stored);<br>• PO from the company mailbox with Cc and Bcc (envelope reaches supplier, Cc, Bcc and archive; Bcc hidden; From "Tarun Purchase via NEMR Industries"; Reply-To; the real line last; a typed fake "Sent by" stays message text; text part; PDF still attached; stored body has the line);<br>• notifications: 4 mails for one PO (approval requested, submitted, approval decided, approved), each "Sent automatically … after an action by …" with its own number, SENT, with the PO number;<br>• quotation letterhead mail (line inside the card; link tracking unchanged);<br>• admin verifying a user; the test mail;<br>• the same PO from tarun's own Gmail;<br>• Mail history search by Ref returns exactly that mail; a non-admin still sees only their own;<br>• no "[notify] failed" and no recipient error in the server log. |
+| In the browser | **6 of 6:**<br>• the note in the PO mail window, with the person's address;<br>• Mail history shows a Ref on every row and the PO number on notification rows;<br>• searching a Ref lists one mail whose stored body ends with the line;<br>• the note on a phone, no sideways scroll;<br>• no page errors. |
+| Round 119 again, on this code | Bridge simulation (120 people, 9,930 punches, snapshot of 5,355 rows);<br>• HR API 35/35;<br>• Google API 53/53;<br>• browser: HR 12/12, Google 11/11, Google switched off 6/6. |
+| API contract | 288 GET routes: no double-wrapped answer, no server error. |
+| Full regression (pass A, fresh database), compared with main | **The same as main, suite for suite.** Unit tests: 611 passed here (main: 587). Every suite that passes on main passes here. b100, b104, b111 and b112 had one failure each on main and none here.<br>r65 (8), r72c (3) and books71 (1) failed identically on both.<br>30 older suites stopped early on **both**. Round 121 traced this to rules main had added (shop floors for design and production people, and later supplier registration and product serials): the seeded test users and suppliers did not meet them. It is not a fault in this round; see §121. |
+
+Screenshots: r120-composer.png, r120-history.png, r120-composer-phone.png (in the ZIP).
+
+### Files
+
+New:
+- `backend/src/services/mail/sentBy.js`
+- `backend/test/notifications/sentBy.test.js`
+- `backend/test/notifications/emailLogTypes.test.js`
+
+Changed:
+- `backend/src/services/salesEmail.js`
+- `backend/src/services/mail/mailCentre.js`
+- `backend/src/services/notifications/notify.js`
+- `backend/src/services/notifications/audiencePolicy.js`
+- `backend/src/models/salesCrm.js`
+- `backend/test/notifications/audiencePolicy.test.js`
+- `frontend/src/components/EmailComposer.jsx`
+- `frontend/src/pages/admin/MailCentre.jsx`
+
+No new settings, and nothing to delete.
+
+## §121 — Mail only from your own Gmail; Google sign-in only after an admin verifies the address; attendance kept month by month
+
+You asked for three things:
+1. Mail goes out **only from the logged-in person's own Gmail**, never from one ERP mail ID.
+2. **Sign in with Google**, but a Google address works **only after the administrator has verified it**.
+3. Steps for the HR punch system, and the punch-machine attendance **kept month by month** for every
+   employee.
+
+You also asked for a pull request that merges cleanly.
+
+### In short
+
+| Before (rounds 119–120) | Now |
+|---|---|
+| Mail could leave from a company mailbox (`SMTP_*`, e.g. erp@…) or from the person's Gmail | Mail leaves **only** from the person's own Gmail. There is no company mailbox. |
+| A person proved their address with a 6-digit code mailed to them | The **administrator verifies** each address in Setup › Mail › Google addresses. No codes. |
+| Any active login whose address matched could use Google sign-in | Google sign-in works **only for an address the administrator has verified** |
+| Notifications went to the bell, the phone and by mail | Notifications go to the **bell and the phone only** |
+| HR saw OnTime's attendance live; it changed whenever OnTime sent new data | HR **closes each month**. The closed month is saved and never changes. Reopening keeps the old version. |
+
+### 1. Mail: only from your own Gmail
+
+**How a mail goes out now.** Someone presses the e-mail button on a PO, quotation, proforma, sales
+invoice or payment reminder. The mail leaves from **their own Gmail**, using the Google connection
+they made when they signed in with Google. It sits in their Gmail Sent folder. Everything else
+stays as before:
+- the archive Bcc;
+- the "Sent by … · Ref EMA/…" line at the bottom (§120);
+- the Mail history entry.
+
+**When it cannot go out.** The mail is refused, with the reason shown in the mail window. It is
+**never** sent from another address instead:
+
+| Situation | What the person sees |
+|---|---|
+| Google is not set up on the server | **"Mail cannot be sent yet."** with the reason |
+| Their address is not verified yet | **"Your address is not verified yet."** Mail leaves only from your own Gmail, and only after the administrator verifies your address. |
+| Verified, but Gmail is not connected | **"Connect your Gmail to send."** A **Connect Gmail** button takes them to Google and brings them back to the same page. |
+| Google withdrew the access (password change, app removed) | "Connect Gmail" again, as above |
+
+The server applies these rules itself, whatever the screen shows. A request from a script or an
+old page is refused the same way.
+
+**The administrator verifies each address.** Setup › Mail › **Google addresses** lists every
+login with its state:
+- **waiting**: they tried Google sign-in; these come first;
+- **not verified**;
+- **verified**, with when and by whom;
+- **not a work address**: not on your Google Workspace domain, so it cannot be verified;
+- **not a real address**: for example `admin@factory.local`.
+
+To verify, press **Verify**, then **Yes, verify**. Before you verify, check that the address
+really is that person's own work mailbox.
+
+**Removing a verification.** Press **Remove** and give a reason, which goes into the audit log.
+This also:
+- disconnects their Gmail at once;
+- refuses their Google sign-in from then on;
+- ends their open sessions within 15 minutes.
+
+Their password login keeps working.
+
+**Changing a person's e-mail** (Setup › Employee accounts) clears the verification and disconnects
+their Gmail, because the verification belonged to the old address. Verify the new address again.
+
+**Notifications no longer send mail.** "Submitted for approval", "approved", material requests,
+work orders and the rest still reach the right people, in the bell and as a phone push. They are
+no longer e-mailed, because there is no company mailbox to send them from. This also covers the
+two coordinator updates that came with the latest main ("design request status changed"): bell
+and phone, no mail.
+
+**Removed:**
+- the company-mailbox code, the mailed verification codes and the notification mailer
+  (`services/notifications/notify.js`, `attachments.js`);
+- the settings `SMTP_*` and `OTP_SECRET` (they are ignored now);
+- `NOTIFY_ENABLED`, which no longer does anything.
+
+The settings page no longer shows "Send as" or the code buttons.
+
+### 2. Sign in with Google: only for a verified address
+
+- **Not verified yet.** The person sees: *"Your Google address has not been verified by the
+  administrator yet. They have been told — try again once they verify it. You can still sign in
+  with your password."* At the same time:
+  - everyone with Setup rights gets **one** bell notification, at most one every 12 hours per
+    person, and the person moves to the top of Google addresses as **waiting**;
+  - the attempt is in **Login history** ("google: NOT_APPROVED");
+  - the access Google had just granted is **handed back to Google** at once, so the ERP holds
+    nothing for an unverified address. If that person already had a Gmail connection, it is left
+    alone.
+- **Verified.** They are signed in. The same Google sign-in also connects their Gmail for
+  sending, so most people never need the separate "Connect Gmail" step.
+- The other refusals are unchanged: an address outside your Workspace domain, no ERP login with
+  that address, or an inactive login.
+
+### 3. HR punch data, month by month
+
+**The flow.**
+1. The punch machines (Secureye) feed OnTime on the HR PC.
+2. The bridge (`sync.ps1`) sends OnTime's people, punches and its processed days to the ERP every
+   few minutes.
+3. HR sees today and the running month live in HR › Biometric (Day, Month, Leave & half days,
+   Punches).
+4. When a month is over, HR **checks and closes** it.
+
+The closed month is saved inside the ERP as its own register and **never changes again**, even if
+OnTime later sends different data.
+
+**HR › Biometric › Saved months** lists every month with:
+- its status: **Closed · v1**, **Reopened · v1 not final**, **Not closed** or **Month running**;
+- who closed it and when;
+- the number of people;
+- how many OnTime rows there are now.
+
+**Check & close** first checks the month. Each check below must pass, or the month is not closed
+and the screen says exactly what to fix:
+
+| Check | Why |
+|---|---|
+| The month is over | A running month would be saved half-empty |
+| OnTime's latest data has fully arrived and been read | Closing mid-sync would save a mix of old and new |
+| OnTime sent day rows for that month | Nothing to save otherwise |
+| **OnTime's data covers the whole month, 1st to last day** (new) | Days missing from the bridge would be saved blank for everyone, which looks like absence on the muster roll. Have the bridge send the whole month, then close. |
+| Every day code and half-day code OnTime used has a meaning HR confirmed (Setup › Status codes) | An unknown code cannot be counted as present, leave or absent |
+| Every OnTime day row has a status (or half-day statuses that cover the whole day) | Otherwise reprocess the month in OnTime and let the bridge sync |
+| No person has two OnTime rows for one day that say different things | Otherwise correct them in OnTime and let the bridge sync |
+| Nobody else is closing it at that moment | One close at a time. A close interrupted for over 10 minutes can be taken over. |
+
+When the check passes: *"Ready: N people, read from M OnTime day rows, will be saved as version
+1."* Press **Close**.
+
+**Reading a saved month.** Choose the month to see:
+- **Summary** per person: present, half days, leave, absent, off, no row, late days, overtime,
+  days on site;
+- **Muster roll**: one letter per day;
+- **Excel** of exactly that version;
+- **Find a person**.
+
+Click a name to see **that person's every saved month**, one row per month.
+
+**Reopening.** If something was wrong (a code was mapped wrongly, OnTime was corrected), press
+**Reopen** and give a reason (at least 5 characters):
+- the month shows as **"not final"**;
+- the closed version stays readable and downloadable as an "earlier version";
+- **Check & close again** saves version 2.
+
+Every close and reopen is in the audit log with who, when and why.
+
+**Who can do what:**
+- HR people with read rights see saved months and download Excel;
+- closing and reopening needs HR approval rights (`hr.approve`).
+
+Plant scope applies as everywhere else: someone limited to one plant sees and exports only that
+plant's people.
+
+### 4. Phones: HR and the Gate desk
+
+On a phone, the HR menu was a full-height panel pinned over the page, so the page under it could
+not be used. The same applied to the Gate desk. The phone rule existed but was written before the
+desktop rule, so it never applied. This came from main, not this round.
+
+Now, on a phone:
+- the menu is a band at the top that scrolls away with the page;
+- its items sit in one row that scrolls sideways;
+- the Biometric tab row scrolls sideways instead of making the page wider than the phone.
+
+Desktop is unchanged.
+
+### Found and fixed while testing
+
+1. **Partial months.** A month could be closed when OnTime's snapshot started after the 1st or
+   ended before the last day. The missing days would have been saved blank for everybody. Now
+   refused ("PARTIAL_MONTH"), naming the first or last day that did arrive.
+2. **Unused Google access.** A refused Google sign-in left Google's grant to the ERP in place. It
+   is now handed back to Google straight away. It is not handed back when that person already had
+   a Gmail connection, because that would also end the connection they use.
+3. **Phone layout** (part 4 above).
+4. **After merging main.** Round 120's test "every mailing notification names a document type the
+   mail log accepts" failed on main's new design-request event. Since this round no notification
+   mails, that test no longer applied. It is replaced by one that fails if anything on the
+   notification path ever imports a mail sender.
+
+   Main's rollout checklist (`docs/serial-warranty-production-rollout.md`) said to test with
+   "configured SMTP". It now says to sign in with Google and send from your own Gmail.
+
+### Merged
+
+The latest main (14 commits up to c3dfcac: product serials and warranty, supplier registration,
+numbered design requests, coordinator routing) was merged into this branch with no conflicts.
+Every place where main's new code touches mail or notifications was checked:
+- it uses the bell (`salesNotifications`) or `announce`, which this branch keeps unchanged apart
+  from the removed mail step;
+- nothing in main uses the removed files.
+
+**Two rules that came with main** (not with this round) will change day-to-day work after you
+deploy. They showed up in testing:
+- **Shop floors.** Design, production and costing people now see orders and design work only for
+  the shop floors set on their login. A design engineer with no floors cannot be given design
+  work: *"… has no shop floor assigned … set their divisions and lines on Setup › Access."* Set
+  each such person's floors before you deploy.
+- **Supplier registration.** A **new** supplier cannot get an RFQ or a PO until its registration
+  is approved in Supplier 360: *"Every selected supplier must be active and eligible in Supplier
+  360."* Existing suppliers keep working.
+
+### Tested
+
+Everything ran on a scratch database with made-up people, suppliers and documents. Google and Gmail
+were a local stand-in that behaves like Google: sign-in, the "send mail" permission, sending,
+withdrawn access, refresh refused. A local mail server stood ready to catch any mail sent the old
+way; it received **none**. Nothing real was contacted.
+
+| Check | Result |
+|---|---|
+| Unit tests | 10 new tests:<br>• month blockers, including a partial month at either end;<br>• versions; the verification rule;<br>• notifications import no mail sender.<br>All backend unit tests on the merged code: **632 passed, 0 failed** (6 skipped as before). |
+| Mail and Google sign-in, through the API | **46 of 46.** Covered:<br>• the old code routes are gone;<br>• an unverified person cannot send;<br>• notifications reach the bell, never mail;<br>• refused Google sign-in: one admin bell (not two), Google's grant handed back, login history, the waiting list;<br>• verifying: a stale address is refused, a non-admin is refused, a non-work address is refused;<br>• Gmail not connected → Google sign-in → ready → a PO sent from that person's Gmail, with the "Sent by" line and its Mail history entry;<br>• the test mail; a background document mail with no sender refused;<br>• e-mail change clears the verification and Gmail;<br>• verification removed between Google's answer and the ERP's: refused;<br>• removing a verification disconnects Gmail, blocks the refresh and Google sign-in, and is audited;<br>• the local mail server received nothing;<br>• no unguarded write or mail error in the server log. |
+| Saved months, through the API | **50 of 50.** Covered:<br>• list and permissions;<br>• every blocker: partial month at either end, unknown day and half-day codes, a snapshot still syncing;<br>• two people pressing Close at once: one wins, the other is told; a stale close is taken over;<br>• the saved register re-counted independently from OnTime's rows;<br>• later OnTime data leaves the saved month unchanged;<br>• reopen with reason, then version 2, with version 1 still readable;<br>• Excel per version;<br>• a person's months;<br>• plant scope; the audit log. |
+| In the browser | **23 of 23.** Covered:<br>• the sign-in page message;<br>• Google addresses: waiting, "not a work address", Verify → verified;<br>• the mail window: "not verified", "Connect your Gmail", then Connect Gmail → Google → back → Send via Gmail;<br>• Saved months: list, the partial-month problem shown, version 2 with version 1 as "earlier version", muster roll search, a person's months, reopen (reason required), close again to version 3;<br>• iPhone 13 width: no sideways scroll;<br>• HR executive view;<br>• no page errors. |
+| The same three on the merged code | Again **50/50, 46/46, 23/23** after merging main |
+| Round 119's attendance suites, on the final code | The bridge contract and HR › Biometric reads, permissions and plant scope: **35 of 35**. HR › Biometric in the browser, including a phone: **12 of 12** |
+| GitHub's checks, run locally | On a clean copy of the merged code:<br>• install;<br>• syntax of every backend file;<br>• `npm test`;<br>• both frontend builds (`build`, `build:sales`).<br>All pass, after the test replaced in "Found and fixed" 4. |
+| Full regression (fresh database, every earlier round's suite), compared with main | **No difference from main.** Both ran the same 52 suites on a fresh database, compared check by check:<br>• unit tests: 637 passed, 0 failed (main: 604; this branch adds 33);<br>• 27 suites pass in full on both;<br>• 23 fail or stop at the same checks, with the same errors, on both. The ones traced come from rules main added after those suites were written: shop floors, supplier registration, required design-request fields and exact serial numbers;<br>• the integrity audit has the same 8 findings (all in the test data);<br>• the no-permission probe reaches the same 11 routes on both. The new one since round 120 is main's "Work order not found" for a work order outside your floors.<br>The only text that differs between the two runs is a random PO number in the test data. |
+
+Screenshots: r121-*.png (in the ZIP).
+
+### Files
+
+New:
+- `backend/src/services/mail/verified.js`
+- `backend/src/services/biometric/months.js`
+- `backend/test/biometric/months.test.js`
+- `backend/test/google/verified.test.js`
+- `backend/test/notifications/notificationsNoMail.test.js`
+
+Changed:
+- `backend/.env.example`, `render.yaml`
+- `backend/src/app.js`
+- `backend/src/models/mail.js`
+- `backend/src/modules/admin/routes.js`, `auth/google.js`, `hr/routes.js`, `mail/routes.js`
+- `backend/src/services/biometric/export.js`
+- `backend/src/services/google/gmail.js`
+- `backend/src/services/hrAccess.js`
+- `backend/src/services/mail/mailCentre.js`
+- `backend/src/services/notificationCentre.js`, `notifications/events.js`
+- `backend/src/services/pdf/internalDocuments.js`, `pdf/purchaseOrderPdf.js`
+- `backend/src/services/push/fcm.js`
+- `backend/src/services/salesEmail.js`
+- `frontend/src/components/EmailComposer.jsx`, `GmailCard.jsx`
+- `frontend/src/lib/googleSignIn.js`
+- `frontend/src/pages/admin/MailCentre.jsx`
+- `frontend/src/pages/hr/HrBiometric.jsx`
+- `frontend/src/pages/o2c/Receivables.jsx`, `sales/ProformaDetail.jsx`
+- `frontend/src/styles/biometric.css`, `hr.css`
+- `docs/serial-warranty-production-rollout.md`
+
+Deleted:
+- `backend/src/services/notifications/notify.js`
+- `backend/src/services/notifications/attachments.js`
+- `backend/test/notifications/emailLogTypes.test.js`
+
+**On Render you can delete:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
+`SMTP_PASSWORD`, `SMTP_FROM`, `OTP_SECRET` and `NOTIFY_ENABLED`. Nothing new to add beyond the
+Google settings from round 119.
+
+### Setting it up, step by step
+
+Never paste a password, client secret or token into a chat, WhatsApp or a screenshot. Type it
+straight into Google or Render.
+
+**A. Deploy.** Merge the pull request. Then deploy the backend on Render (erp-qhwk) and the frontend
+on Vercel. Automatic deploys are off, so start both by hand. Before that, set each design,
+production and costing person's shop floors (Setup › Access); main's rule needs them.
+
+**B. Google Cloud: once, by the Google Workspace administrator**
+1. console.cloud.google.com → **New project** "NEMR ERP", under the nemrgroup.com organisation.
+2. APIs & Services → Library → **Gmail API** → Enable.
+3. APIs & Services → **OAuth consent screen**:
+   - user type **Internal**: only nemrgroup.com accounts, and no Google review;
+   - app name "NEMR ERP";
+   - scopes `openid`, `email`, `profile` and `.../auth/gmail.send`.
+4. APIs & Services → Credentials → Create credentials → **OAuth client ID**:
+   - type **Web application**;
+   - authorised redirect URI exactly `https://erp-qhwk.onrender.com/api/auth/google/callback`.
+
+   Google shows a Client ID and a Client secret.
+5. Render → erp-qhwk → Environment:
+   - **add** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_WORKSPACE_DOMAINS` =
+     `nemrgroup.com`;
+   - **delete** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`,
+     `SMTP_FROM`, `OTP_SECRET` and `NOTIFY_ENABLED` if they are there.
+
+   Save; Render restarts.
+6. If someone gets "This app is blocked": admin.google.com → Security → Access and data control →
+   API controls → Manage third-party app access → the client ID → **Trusted**.
+
+**C. In the ERP: the administrator**
+1. Setup › Employee accounts: make each person's e-mail **exactly** their Google work address
+   (tarun@nemrgroup.com).
+2. Setup › Mail › **Google addresses**:
+   - check each address is that person's own mailbox;
+   - press **Verify** → **Yes, verify**;
+   - people who already tried Google sign-in are at the top as **waiting**.
+3. Setup › Mail › Settings: set the **Archive BCC** and the **Company name** for the "Sent by"
+   line.
+
+**D. Each person: once**
+1. Sign-in page → **Sign in with Google** → choose the work account.
+2. When Google asks to "Send email on your behalf", press **Allow**. That also connects their Gmail
+   for sending.
+3. From then on, every e-mail button sends from their own Gmail:
+   - the mail is in their Sent folder;
+   - it carries the archive Bcc;
+   - it ends with "Sent by Name (address) … · Ref EMA/…".
+
+   If the mail window says "Connect your Gmail to send", press **Connect Gmail**.
+
+**E. The HR punch system**
+1. **On the HR PC.** OnTime keeps running as now. Install the bridge from the round-119 handover:
+   - make a **new** token with `New-Token.ps1`; the one that was in our chat must not be used;
+   - run `Configure-Agent.ps1` with the server `https://erp-qhwk.onrender.com`, the new token and
+     a source ID such as `nemr-ontime-01`.
+2. **On Render.** Set `BIOMETRIC_SYNC_TOKEN` (the same new token) and `BIOMETRIC_SOURCE_ID` (the same
+   source ID). Save.
+3. **HR › Biometric › Setup, once.** Receiving shows the last heartbeat and data. Then:
+   - **OnTime day status codes**: say what each code means (Present, Half day, Absent, Leave,
+     Weekly off, Holiday or Ignore);
+   - **OnTime first / second half codes**: the same (Present, Absent, Leave, Off or Ignore). A month
+     cannot be closed while a code it uses has no meaning;
+   - **Devices**: mark the canteen machine **Canteen**, so its punches do not count as attendance;
+   - **Companies and plants**: put each OnTime company under its plant;
+   - **Department names**: name the department numbers.
+4. **Every day.** Day tab, which shows each person's in, out, time on site and how the day counts.
+   - If the yellow note says "No sync for over 30 minutes", check the HR PC and the bridge.
+   - Leave & half days and Punches are there for checking.
+5. **Each month, in the first days of the next month.**
+   - HR › Biometric › **Saved months** → the month → **Check & close**. Fix anything it lists,
+     usually a new code to confirm in Setup or a correction in OnTime. Let the bridge sync, then
+     press **Check again** → **Close**.
+   - Download the **Excel** for payroll.
+   - Close soon after the month ends. If the check says OnTime's data starts after the 1st, the
+     bridge is no longer sending the start of that month: have it send the whole month, let it
+     sync, then close.
+6. **A mistake found later.** **Reopen** the month with a reason. Correct it in OnTime or in Setup,
+   let the bridge sync, then **Check & close again**. Version 2 is saved and version 1 stays
+   readable.
+7. **One employee's history.** Open any saved month and click the person's name: every saved month
+   for them, one row each.
