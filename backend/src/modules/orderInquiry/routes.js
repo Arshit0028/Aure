@@ -47,6 +47,7 @@ export const salesInquiries = Router();
   }));
   r.post('/', write, json, run(async (req, res) => { const doc = await inq.createInquiry({ body: req.body || {}, actor: req.user }); res.status(201); send(res, await inq.getInquiry({ id: doc._id, actor: req.user })); }));
   r.get('/coordination', read, run(async (req, res) => { const out = await inq.coordinationQueue({ actor: req.user }); send(res, out.rows, { truncated: out.truncated }); }));
+  r.get('/by-lead/:leadId',read,run(async(req,res)=>send(res,await inq.inquiriesForLead({leadId:req.params.leadId,actor:req.user}))));
   r.get('/:id', read, run(async (req, res) => send(res, await view(req))));
   r.post('/:id/quotation', write, json, run(async (req, res) => {
     if (!hasSalesPermission(req.user, 'sales.quotation.create')) throw forbidden('Quotation creation permission is required.');

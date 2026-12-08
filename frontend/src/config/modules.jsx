@@ -245,9 +245,10 @@ const ALL_MODULES = [
           {
             /* Pre-sales: the customer's requirement worked with Design before there is an order. */
             to: "/sales/inquiries",
-            label: "Order inquiries",
+            label: "Design inquiry tracking",
             icon: MessageSquareText,
             perm: "sales.read",
+            hidden: true,
           },
           {
             /* Documents between Sales and Design: what Design sent back to answer, and what Sales sent. */
@@ -373,7 +374,7 @@ const ALL_MODULES = [
     home: "/design/home",
     match: (p) => p.startsWith("/costing") || p.startsWith("/design") || dash("engineering")(p),
     /* Sales hold costing.create to raise requests; the rail entry is for the design desk. */
-    visibleWith: ["design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
+    visibleWith: ["design.read","design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
     /* A design job opens its work order and its order. */
     uses: ["/workflow/work-orders", "/production/work-orders", "/o2c/orders"],
     sections: [
@@ -389,34 +390,9 @@ const ALL_MODULES = [
       {
         label: "Work",
         items: [
-          /* Pre-sales inquiries Sales sent to Design (assigned by the Design Head). */
-          { to: "/design/inquiries", label: "Order inquiries", icon: MessageSquareText, perm: "design.read" },
-          /* The design desk: SO → handover → technical review → BOM → drawings → final cost → approval → handover to Production. */
-          { to: "/design", label: "Sales orders (design desk)", icon: PencilRuler, perm: "design.read", end: true },
-          /* The engineer's own desk: the work the Design Head assigned to them. */
-          { to: "/design/my-work", label: "My design work", icon: UserCheck, perm: "design.update" },
-          /* The Design Head's desk: allocation, load, deadlines, handovers. */
-          { to: "/design/head", label: "Design Head dashboard", icon: Crown, perm: ["design.approve", "approvals.approve"] },
-        ],
-      },
-      {
-        label: "Engineering",
-        items: [
-          /* Round 99: one reference per order line for its BOMs, drawings and work orders. */
-          { to: "/engineering/packages", label: "Order packages (BOM · design · WO)", icon: Boxes, perm: ["production.read", "design.read"] },
-          { to: "/design/packages", label: "Design packages (drawings)", icon: PencilRuler, perm: "design.read" },
-          { to: "/production/boms", label: "Bills of material", icon: Layers, perm: ["production.read", "design.read"] },
-          { to: "/production/boms/products", label: "BOM status by product", icon: Layers, perm: ["production.read", "design.read"] },
-        ],
-      },
-      {
-        label: "Costing & pricing",
-        items: [
-          { to: "/costing/requests", label: "Costing requests", icon: Calculator, perm: "costing.read" },
-          /* Round 67: an inquiry's lines and the workbook-style summary — for those who see cost. */
-          { to: "/costing/inquiries", label: "Inquiry costing", icon: ClipboardList, perm: ["costing.update", "costing.approve", "profit.read"] },
-          { to: "/costing/work-orders", label: "Work order costing", icon: Calculator, perm: "costing.read" },
-          { to: "/masters/products", label: "Product prices", icon: ShoppingCart, perm: "costing.read" },
+          {to:"/design/workspace",label:"Design inquiries",icon:MessageSquareText,perm:"design.read"},
+          {to:"/design/library",label:"Design Product Library",icon:Boxes,perm:"design.read"},
+          {to:"/costing/workspace",label:"Costing",icon:Calculator,perm:"costing.read"},
         ],
       },
       {

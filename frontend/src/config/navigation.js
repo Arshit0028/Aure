@@ -90,7 +90,7 @@ export const NAV = [
       },
       {
         to: "/sales/inquiries",
-        label: "Order inquiries",
+        label: "Design inquiry tracking",
         icon: FileText,
         perm: "sales.read",
       },

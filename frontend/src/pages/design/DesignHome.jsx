@@ -31,14 +31,9 @@ export default function DesignHome() {
   const k = d.kpis || {};
 
   const MODULES = [
-    { to: "/design/inquiries", icon: MessageSquareText, title: "Order inquiries", body: "Requirements Sales sent before there is an order: product, BOM, costing and the customer's approval.", n: inquiries.length, nLabel: "open", show: can("design.read") },
-    { to: "/design", icon: PencilRuler, title: "Sales orders", body: "Confirmed orders handed over by Sales: technical review, BOM, drawings, final cost, freeze and hand-over to Production.", n: orders.length, nLabel: "on the desk", show: can("design.read") },
-    { to: "/design/documents", icon: FileCheck2, title: "Document exchange", body: "Documents from Sales to answer Accepted, Not accepted or On hold — and the answers to what Design sent.", n: toAnswer, nLabel: "to answer", alert: toAnswer > 0, show: can("design.read") },
-    { to: "/design/my-work", icon: UserCheck, title: "My design work", body: "What the Design Head assigned to you, most urgent first.", n: head ? null : k.total, nLabel: "open", show: can("design.update") },
-    { to: "/design/head", icon: Crown, title: "Design Head dashboard", body: "Allocation, each engineer's load, deadlines, customer approvals and hand-overs.", n: head ? k.unassigned : null, nLabel: "to assign", alert: head && k.unassigned > 0, show: head },
-    { to: "/design/packages", icon: Layers, title: "Engineering", body: "Design packages and drawings, bills of material and BOM status by product.", show: can("design.read"), more: [["/production/boms", "Bills of material"], ["/production/boms/products", "BOM status by product"]] },
-    { to: "/costing/requests", icon: Calculator, title: "Costing & pricing", body: "Costing requests, work order costing and product prices.", show: can("costing.read"), more: [["/costing/work-orders", "Work order costing"], ["/masters/products", "Product prices"]] },
-    { to: "/dashboards/engineering", icon: ChartNoAxesColumn, title: "Reports", body: "The Design dashboard: throughput, approvals and turnaround.", show: can("design.read", "costing.read", "production.read") },
+    {to:"/design/workspace",icon:MessageSquareText,title:"Design inquiries",body:"One desk for requests from Sales, active order design, assignments and customer responses.",n:inquiries.length+orders.length,nLabel:"open",show:can("design.read")},
+    {to:"/design/library",icon:Layers,title:"Design Product Library",body:"Product specifications, media, GTP, drawings and BOM revisions in one catalogue.",show:can("design.read")},
+    {to:"/costing/workspace",icon:Calculator,title:"Costing",body:"Review inquiry estimates, product pricing and actual Work Order costs.",show:can("costing.read")},
   ].filter((m) => m.show);
 
   const urgent = open.filter((i) => i.flags.overdue || i.flags.unassigned || i.flags.revision).slice(0, 8);

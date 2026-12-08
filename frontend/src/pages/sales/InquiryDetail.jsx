@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, CircleAlert, ClipboardList, Send, ShoppingCart, Truck, XCircle, Plus, Trash2, Layers, Calculator, Pencil, PackageSearch } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { get, post, put } from "../../api/client.js";
@@ -227,19 +227,26 @@ export default function InquiryDetail({ side = "sales", create = false }) {
   const { can } = useAuth();
   const seesCost = can("costing.update") || can("costing.approve") || can("profit.read");
   const designSide = side === "design";
+  const [params]=useSearchParams();const leadId=create?params.get("lead"):null;
+  const {data:leadContext,loading:leadLoading,error:leadError}=useResource(leadId?`/sales/inquiries/by-lead/${leadId}`:null);
   const url = designSide ? `/design/inquiries/${id}` : `/sales/inquiries/${id}`;
   const { data: d, loading, error, reload } = useResource(create ? null : url, null, { skip: create, live: ["OrderInquiry"] });
   const { busy, run } = useRunner(reload);
   const [dlg, setDlg] = useState(null);
-  const back = designSide ? <Link to="/design/inquiries" className="dsk-back"><ArrowLeft size={13} /> Design inquiries</Link> : <Link to="/sales/inquiries" className="dsk-back"><ArrowLeft size={13} /> Order inquiries</Link>;
+  const back = designSide ? <Link to="/design/workspace" className="dsk-back"><ArrowLeft size={13} /> Design inquiries</Link> : <Link to="/sales/inquiries" className="dsk-back"><ArrowLeft size={13} /> Order inquiries</Link>;
 
   if (create) {
+    if(!leadId)return <Panel title="Start from a Sales lead"><p>Create a single Design inquiry from the customer lead, or open an existing inquiry from the tracking list.</p><Link className="btn btn--primary" to="/sales/leads">Open leads</Link> <Link className="btn" to="/sales/inquiries">Existing inquiries</Link></Panel>;
+    if(leadLoading&&!leadContext)return <Skeleton height={220}/>;
+    if(leadError||!leadContext)return <Panel title="Lead unavailable"><p role="alert">{leadError?.message||"Could not read the lead."}</p><Link to="/sales/leads">Back to leads</Link></Panel>;
+    if(leadContext.rows.length)return <Panel title="Existing Design inquiry"><p>Continue the existing request instead of creating a duplicate.</p>{leadContext.rows.map(r=><p key={r._id}><Link to={`/sales/inquiries/${r._id}`}>{r.number} · {r.title}</Link> · {r.status}</p>)}<Link to={`/sales/leads/${leadId}`}>Back to lead</Link></Panel>;
+    const source=leadContext.lead;
     return (
       <>
-        <PageHeader eyebrow={back} title="New order inquiry" subtitle="The customer's requirement, for Design to work on before there is an order. Attach the enquiry and specification after saving." />
+        <PageHeader eyebrow={back} title="New Design inquiry" subtitle={`From lead ${source.number} · add requirements, request costing and documents in one place.`} />
         <Panel title="The requirement">
-          <InquiryForm busy={busy} submitLabels={["Save as draft", "Save and send to Design"]} onCancel={() => navigate("/sales/inquiries")}
-            onSubmit={(body) => run(async () => { const { data } = await post("/sales/inquiries", body, { notify: body.sendToDesign ? "Inquiry sent to Design" : "Inquiry saved" }); navigate(`/sales/inquiries/${data._id}`); })} />
+          <InquiryForm key={leadId} initial={{title:source.title||source.companyName||"",customer:source.customer,customerName:source.companyName||"",contactName:source.contactName,contactPhone:source.phone||source.mobile}} busy={busy} submitLabels={["Save as draft", "Save and send to Design"]} onCancel={() => navigate(`/sales/leads/${leadId}`)}
+            onSubmit={(body) => run(async () => { const { data } = await post("/sales/inquiries", {...body,lead:leadId}, { notify: body.sendToDesign ? "Inquiry sent to Design" : "Inquiry saved" }); navigate(`/sales/inquiries/${data._id}`); })} />
         </Panel>
       </>
     );

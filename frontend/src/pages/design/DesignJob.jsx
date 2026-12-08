@@ -79,7 +79,7 @@ export default function DesignJob() {
 
   return (
     <>
-      <PageHeader eyebrow={<Link to="/design" className="dsk-back"><ArrowLeft size={13} /> Design desk</Link>}
+      <PageHeader eyebrow={<Link to="/design/workspace?view=orders" className="dsk-back"><ArrowLeft size={13} /> Design desk</Link>}
         title={<>{order.number}<span className="o2c-head-pills"><StatusPill value={(FLOW.find(([k]) => k === step)?.[1]) || words(d.step)} tone={d.attention.length ? "alert" : d.step === "DONE" ? "ok" : "info"} />{!d.enforced && <StatusPill value="Confirmed before go-live" tone="neutral" />}</span></>}
         subtitle={`${order.customer?.name || ""}${order.customerPoNumber ? ` · PO ${order.customerPoNumber}` : ""}${order.deliveryDate ? ` · delivery ${fmtDate(order.deliveryDate)}` : ""}`}
         actions={<Link className="btn" to={`/o2c/orders/${id}`}><RadioTower size={14} aria-hidden="true" /> SO control tower</Link>} />
@@ -90,7 +90,7 @@ export default function DesignJob() {
       {work.directForward && <div className="o2c-note" role="note"><b>Forwarded straight to Production by {work.directForward.byName}</b> ({fmtDate(work.directForward.at)}): {work.directForward.reason}</div>}
       {d.attention.length > 0 && <div className="o2c-note" role="note"><b>Needs attention:</b> {d.attention.map((a) => `${a.name}${a.summary ? ` (${a.summary})` : ""}`).join(" · ")}</div>}
 
-      <div className="twr-grid">
+      <div className="twr-grid design-job-grid">
         {/* 1. Received from Sales */}
         <Panel title="1 · Received from Sales">
           <Facts rows={[

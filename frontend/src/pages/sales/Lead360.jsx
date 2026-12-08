@@ -5,6 +5,7 @@ import { ScheduleFollowUpDialog, CompleteFollowUpDialog, RescheduleDialog } from
 import '../../styles/followups.css';
 import LeadTimeline from '../../components/sales/LeadTimeline.jsx';
 import BusinessDocuments from '../../components/BusinessDocuments.jsx';
+import { useResource } from '../../api/hooks.js';
 import {
   StatusChip, Can, useCan, money, compactMoney, day, dayTime, ago,
   Skeleton, ErrorNote, Empty, ReasonDialog
@@ -29,6 +30,7 @@ export default function Lead360() {
   const { id } = useParams();
   const navigate = useNavigate();
   const can = useCan();
+  const {data:designRequest,loading:designLoading,error:designError,reload:reloadDesign}=useResource(`/sales/inquiries/by-lead/${id}`,null,{live:['OrderInquiry']});
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -96,6 +98,9 @@ export default function Lead360() {
           <Can any="sales.followup.create">
             <button className="btn btn--ghost" onClick={() => setDialog({ type: 'followup' })}>Log follow-up</button>
           </Can>
+          <Can any={["sales.create","sales.update"]}>
+            <Link className="btn" to={designRequest?.rows?.length===1?`/sales/inquiries/${designRequest.rows[0]._id}`:`/sales/inquiries/new?lead=${id}`}>{designRequest?.rows?.length?"Open Design inquiry":"Design inquiry"}</Link>
+          </Can>
           <Can any="sales.quotation.create">
             <button className="btn btn--primary" onClick={() => navigate(`/sales/quotations/new?lead=${id}`)}>
               New quotation
@@ -108,6 +113,9 @@ export default function Lead360() {
       </header>
 
       {flash && <div className={`s-flash s-flash--${flash.tone}`}>{flash.message}</div>}
+      {designError&&<p role="alert">Design inquiry status could not be loaded. <button className="btn btn--sm" onClick={reloadDesign}>Retry</button></p>}
+      {designRequest?.rows?.length>0&&<section className="s-nudge"><div><strong>Design inquiry</strong>{designRequest.rows.map(r=><p key={r._id}><Link to={`/sales/inquiries/${r._id}`}>{r.number} · {r.title}</Link> · <StatusChip status={r.status}/></p>)}</div></section>}
+      {designLoading&&!designRequest&&<p className="s-muted">Checking existing Design inquiry…</p>}
 
       {/* Accepted quotations with no order yet are the one thing that should never wait. */}
       {awaitingOrder.length > 0 && (
