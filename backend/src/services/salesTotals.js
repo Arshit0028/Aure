@@ -156,6 +156,8 @@ export function copyCommercials(from, overrides = {}, { keepPanels = false } = {
     otherCharges: from.otherCharges || 0,
     paymentTerms: from.paymentTerms,
     deliveryTerms: from.deliveryTerms,
+    warrantyTerms: from.warrantyTerms,
+    warrantyMonths: from.warrantyMonths,
     terms: (from.terms || []).map((t) => ({ heading: t.heading, body: t.body, sortOrder: t.sortOrder, key: t.key, mandatory: t.mandatory, source: t.source })),
     bankAccount: from.bankAccount,
     notes: from.notes,
