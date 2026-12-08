@@ -557,6 +557,14 @@ async function postLocked(id, actor) {
     if (!claim.matchedCount) throw conflict('Sales order no longer exists.');
     const live = await SalesInvoice.collection.findOne({ _id: inv._id, status: 'DRAFT' }, { session });
     if (!live || String(live.updatedAt || '') !== String(inv.updatedAt || '')) throw conflict('Invoice changed; refresh before posting.');
+    const currentShipment=await M('Shipment').findById(sh._id).setOptions(SYS).session(session).lean();
+    if(!currentShipment||currentShipment.status==='CANCELLED'||S(currentShipment.salesInvoice)!==S(inv._id))throw conflict('Shipment changed; refresh.');
+    const serialSnapshot=await (await import('./productSerials.js')).selectedSerialSnapshot(currentShipment,session);
+    if(serialSnapshot.length){
+      soBilling.productSerials=serialSnapshot;
+      const locked=await M('Shipment').collection.updateOne({_id:sh._id,salesInvoice:inv._id,serialSelectionLockedAt:null},{$set:{serialSelectionLockedAt:now}},{session});
+      if(!locked.matchedCount)throw conflict('Serial selection already locked; review the invoice.');
+    }
     const billedNow = await invoicedBySoLine(ctx.so, { exceptInvoice: inv._id, session });
     for (const c of ctx.chosen) if (c.qty > round2(c.ordered - (billedNow.get(S(c.soLine)) || 0)) + 1e-9) throw conflict('Another invoice consumed the remaining quantity. Refresh.');
   const upd = await SalesInvoice.collection.updateOne({ _id: inv._id, status: 'DRAFT' }, { $set: {

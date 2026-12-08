@@ -116,6 +116,7 @@ const HandoffDetail = lazyPage(() => import("./pages/sales/HandoffDetail.jsx"));
 const ProformaList = lazyPage(() => import("./pages/sales/ProformaList.jsx"));
 const ProformaDetail = lazyPage(() => import("./pages/sales/ProformaDetail.jsx"));
 const SalesOrderList = lazyPage(() => import("./pages/sales/SalesOrderList.jsx"));
+const WarrantyRegister = lazyPage(() => import("./pages/sales/WarrantyRegister.jsx"));
 const SalesOrderDetail = lazyPage(
   () => import("./pages/sales/SalesOrderDetail.jsx"),
 );
@@ -564,6 +565,7 @@ function routeTree() {
         />
 
         <Route path="sales/orders" element={<SalesOrderList />} />
+        <Route path="sales/orders/warranty" element={<WarrantyRegister />} />
         <Route path="sales/orders/new" element={<OrderForm />} />
         <Route path="sales/orders/from-boq" element={<PanelOrderFromBoq />} />
         <Route path="sales/orders/:id" element={<SalesOrderDetail />} />

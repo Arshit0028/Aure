@@ -75,6 +75,8 @@ export default function InspectionDetail() {
 
   const [type, setType] = useState("PDI");
   const [number, setNumber] = useState("");
+  const [reportSerials,setReportSerials]=useState([]);
+  const {data:serialChoices}=useResource(`/quality/inspections/${id}/product-serials`,null,{live:["ProductSerial"]});
   const [busy, setBusy] = useState(false);
 
   const mayUpload = can("quality.update");
@@ -155,13 +157,14 @@ export default function InspectionDetail() {
       const form = new FormData();
       form.append("file", file);
       form.append("type", type);
+      form.append("productSerials",JSON.stringify(reportSerials));
       if (number.trim()) form.append("number", number.trim());
 
       await api.post(`/quality/inspections/${id}/reports`, form, {
         headers: { "Content-Type": "multipart/form-data" },
       });
       toast.success(`${type.replace(/_/g, " ")} attached`);
-      setNumber("");
+      setNumber("");setReportSerials([]);
       refresh();
     } catch (err) {
       toast.error(err.response?.data?.error?.message || err.message || "The upload did not go through");
@@ -307,6 +310,7 @@ export default function InspectionDetail() {
                       {r.number && <span className="mono-xs"> · {r.number}</span>}
                     </span>
                     <span className="report-list__name">{r.name}</span>
+                    {r.serialNumbers?.length>0&&<span className="muted">Serials: {r.serialNumbers.join(", ")}</span>}
                     <span className="muted" style={{ fontSize: 11 }}>
                       {readableSize(r.size)}
                       {r.uploadedAt ? ` · ${fmtDate(r.uploadedAt)}` : ""}
@@ -343,6 +347,7 @@ export default function InspectionDetail() {
                 <TextInput value={number} onChange={(e) => setNumber(e.target.value)} />
               </Field>
 
+              {serialChoices?.length>0&&["PDI","ROUTINE_TEST","ROUTINE_TEST_CERT","GUARANTEE"].includes(type)&&<Field label="Serial numbers on the attached report"><p className="muted">Select only units actually printed on this report.</p>{serialChoices.map(r=><label key={r._id} style={{display:"block"}}><input type="checkbox" checked={reportSerials.includes(r._id)} onChange={()=>setReportSerials(v=>v.includes(r._id)?v.filter(x=>x!==r._id):[...v,r._id])}/> {r.number}</label>)}</Field>}
               {type === "PDI" && !isFinal && (
                 <div className="banner banner--warn" role="note">
                   A PDI belongs on a final inspection; this one is{" "}

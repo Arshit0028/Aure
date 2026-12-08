@@ -238,7 +238,7 @@ function summary(doc, v, { withTerms }) {
   if (v.signature) { try { doc.image(v.signature, M, y, { fit: [120, 38] }); } catch { /* ignore */ } y += 44; } else y += 26;
   hairline(doc, M, y, M + 180);
   doc.font(F.H).fontSize(10).fillColor(PALETTE.ink).text(v.rep.name || v.company.signatory || '', M, y + 8);
-  if (v.rep.email || v.rep.phone) doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text([v.rep.email, v.rep.phone].filter(Boolean).join('  ·  '), M, doc.y + 1);
+  if (v.rep.designation || v.rep.email || v.rep.phone) doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text([v.rep.designation, v.rep.email, v.rep.phone].filter(Boolean).join('  ·  '), M, doc.y + 1);
 }
 
 /* -------------------------------------------------------------------------- *

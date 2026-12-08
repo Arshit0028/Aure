@@ -31,6 +31,7 @@ export const Shipment = model('Shipment', makeSchema({
   salesOrderNumber: String,
   productSerials: [{ type: Schema.Types.ObjectId, ref: 'ProductSerial' }],
   serialRequiresGateOut: Boolean,
+  serialSelectionLockedAt: Date,
   workOrder: { type: Schema.Types.ObjectId, ref: 'WorkOrder', index: true },
   workOrderNumber: String,
   plant: { type: Schema.Types.ObjectId, ref: 'Plant', index: true },
