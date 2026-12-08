@@ -5,6 +5,7 @@ import { WoCostSheet } from '../models/woCostSheet.js';
 import { COST_HEADS, applyBasis } from './costing.js';
 import { recordAudit } from './audit.js';
 import { purchasePrices } from './costAnalysis.js';
+import {netIssuedMovements} from './woIssueValuation.js';
 
 /**
  * Work-order cost sheet — who does what:
@@ -133,25 +134,16 @@ function toBuyRate(itemId, ctx) {
 
 /** What has actually been issued to each work order, per item, at ledger (batch) cost. */
 async function issuedTo(woIds,{trace=true}={}) {
-  const out = new Map(woIds.map((w) => [S(w), new Map()]));
-  if (!woIds.length || !M('MaterialIssue')) return out;
-  const issues = await M('MaterialIssue').find({ workOrder: { $in: woIds } }).select('workOrder').lean();
-  if (!issues.length) return out;
-  const woOf = new Map(issues.map((i) => [S(i._id), S(i.workOrder)]));
-  const entries = await M('StockLedgerEntry').find({ referenceType: 'MaterialIssue', referenceId: { $in: issues.map((i) => i._id) } })
-    .select('item warehouse batchNo postedAt direction quantity value unitCost referenceId referenceNumber').lean();
-  const origins=trace?await receiptProvenance(entries):new Map();
-  for (const e of entries) {
-    const per = out.get(woOf.get(S(e.referenceId)));
-    if (!per) continue;
-    const sign = e.direction === 'OUT' ? 1 : -1;
-    const cur = per.get(S(e.item)) || { qty: 0, value: 0, movements:[] };
-    cur.movements.push({batchNo:e.batchNo||'',qty:sign*Number(e.quantity),value:sign*Number(e.value??Number(e.quantity)*Number(e.unitCost)),unitCost:e.unitCost,issue:e.referenceNumber,origin:origins.get(S(e._id))||{status:'UNKNOWN'}});
-    cur.qty += sign * Number(e.quantity || 0);
-    cur.value += sign * Number(e.value ?? Number(e.quantity || 0) * Number(e.unitCost || 0));
-    per.set(S(e.item), cur);
-  }
-  return out;
+  if(!woIds.length)return new Map();
+  const refs=await Promise.all(['MaterialIssue','StoreRequisition'].map(async referenceType=>{
+    if(!M(referenceType))return [];
+    return (await M(referenceType).find({workOrder:{$in:woIds}}).select('workOrder').lean()).map(r=>({...r,referenceType}));
+  }));
+  const references=refs.flat();
+  const clauses=['MaterialIssue','StoreRequisition'].map(referenceType=>({referenceType,referenceId:{$in:references.filter(r=>r.referenceType===referenceType).map(r=>r._id)}})).filter(q=>q.referenceId.$in.length);
+  const entries=clauses.length?await M('StockLedgerEntry').find({$or:clauses}).select('item warehouse batchNo postedAt direction quantity value unitCost referenceType referenceId referenceNumber').sort({postedAt:1,_id:1}).lean():[];
+  const origins=trace&&entries.length?await receiptProvenance(entries):new Map();
+  return netIssuedMovements(woIds,references,entries,origins);
 }
 
 /** Live-priced material lines for one work order. Batches are filtered to its source warehouse when it has one. */
@@ -173,7 +165,7 @@ function priceLines(wo, ctx, issued, manualRates) {
     return {
       item: r.item, sku: it?.sku || '', name: it?.name || '', uom: it?.uom?.code || '', qty: r.qty,
       rate: amount == null ? null : (m&&r.qty>0?r4(amount/Math.max(r.qty,issued?.get(r.item)?.qty||0)):rate), amount,
-      actualIssuedQty:booked.qty,actualIssuedValue:r2(booked.value),issuedMovements:booked.movements||[],
+      actualIssuedQty:booked.qty,actualIssuedValue:r2(booked.value),actualIssuedRate:booked.qty>0?r4(booked.value/booked.qty):null,issuedMovements:booked.movements||[],
       source: m ? 'MANUAL' : auto.priced ? 'AUTO' : 'UNPRICED',
       auto: { rate: auto.rate, amount: auto.priced ? auto.value : null, parts: auto.parts, unpricedQty: auto.unpricedQty },
       manualRate: m ? Number(m.rate) : null,
@@ -229,7 +221,8 @@ export async function view(woId) {
   const wo = await loadWo(woId);
   const sheet = await WoCostSheet.findOne({ workOrder: wo._id }).lean();
   const rows = liveMaterial(wo);
-  const [ctx, issued] = await Promise.all([pricingContext(rows.map((r) => r.item),wo.plant), issuedTo([wo._id])]);
+  const issued=await issuedTo([wo._id]);
+  const ctx=await pricingContext([...rows.map(r=>r.item),...issued.get(S(wo._id)).keys()],wo.plant);
   const lines = priceLines(wo, ctx, issued.get(S(wo._id)), sheet?.materialRates);
   const headOf = new Map((sheet?.heads || []).map((h) => [h.key, h]));
   const heads = WO_HEADS.map((h) => {
@@ -372,8 +365,9 @@ export async function queue({ status, search, limit = 200 } = {}) {
     .select('number status quantity item components plant salesOrderNumber requiredBy warehouseSource').populate('item', 'sku name').lean();
   const sheets = new Map((await WoCostSheet.find({ workOrder: { $in: wos.map((w) => w._id) } })
     .select('workOrder status materialRates heads finalisedAt snapshot.summary.totalCost snapshot.fingerprint').lean()).map((x) => [S(x.workOrder), x]));
-  const perPlant=new Map();for(const w of wos){const k=S(w.plant);if(!perPlant.has(k))perPlant.set(k,[]);perPlant.get(k).push(...liveMaterial(w).map(m=>m.item));}
-  const [contexts,issued]=await Promise.all([Promise.all([...perPlant].map(async([plant,items])=>[plant,await pricingContext(items,plant||null)])),issuedTo(wos.map(w=>w._id),{trace:false})]);
+  const issued=await issuedTo(wos.map(w=>w._id),{trace:false});
+  const perPlant=new Map();for(const w of wos){const k=S(w.plant);if(!perPlant.has(k))perPlant.set(k,[]);perPlant.get(k).push(...liveMaterial(w).map(m=>m.item),...(issued.get(S(w._id))?.keys()||[]));}
+  const contexts=await Promise.all([...perPlant].map(async([plant,items])=>[plant,await pricingContext(items,plant||null)]));
   const ctxByPlant=new Map(contexts);
   const headsOf = (sh) => WO_HEADS.map((h) => {
     const set = (sh?.heads || []).find((x) => x.key === h.key);
@@ -389,8 +383,9 @@ export async function queue({ status, search, limit = 200 } = {}) {
     return {
       _id: wo._id, number: wo.number, woStatus: wo.status, item: wo.item, quantity: wo.quantity,
       salesOrderNumber: wo.salesOrderNumber || null, requiredBy: wo.requiredBy || null,
-      costStatus: state, materials: mat.length, priced: live.pricedLines,
+      costStatus: state, materials: lines.length, priced: live.pricedLines,
       manual: lines.filter((l) => l.source === 'MANUAL').length,
+      actualMaterial:r2(lines.reduce((n,l)=>n+l.actualIssuedValue,0)),
       liveTotal: live.totalCost, finalTotal,
       totalCost: finalTotal ?? live.totalCost,
       drift: finalTotal == null ? null : r2(live.totalCost - finalTotal),
