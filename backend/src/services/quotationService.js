@@ -128,8 +128,10 @@ export function lockQuotation(quote, reason, actor) {
  * Create
  * ------------------------------------------------------------------ */
 
-export async function createQuotation({ payload, actor, session }) {
+export async function createQuotation({ payload, actor, session, inquiryLink = null }) {
   const Quotation = Q();
+  const { inquirySource, inquiryRoot, inquiryCostingFingerprint, ...clean } = payload;
+  payload = clean;
 
   /* Terms from an approved template, rendered with this quotation's values and copied on
      (services/quotationTerms.js): out-of-range values, a dropped mandatory clause or a reworded
@@ -166,6 +168,7 @@ export async function createQuotation({ payload, actor, session }) {
 
   const doc = new Quotation({
     ...payload,
+    ...(inquiryLink ? { inquirySource: inquiryLink.id, inquiryRoot: inquiryLink.id, inquiryCostingFingerprint: inquiryLink.fingerprint } : {}),
     number: await nextNumber("Quotation"),
     revisionNo: 0,
     isLatestRevision: true,
@@ -235,6 +238,9 @@ export async function duplicateQuotation({
   session,
 }) {
   const Quotation = Q();
+  if (source.inquirySource) throw conflict("This quotation belongs to an inquiry — revise it rather than duplicating the negotiation.");
+  const { inquirySource, inquiryRoot, inquiryCostingFingerprint, ...clean } = payload;
+  payload = clean;
 
   const doc = new Quotation({
     ...copyCommercials(source, termsCarry(source), { keepPanels: true }),
@@ -318,7 +324,13 @@ export async function updateQuotation({ quote, payload, actor, session }) {
   await preparePanelPayload(payload, { current: quote });
   await applyTermsToPayload(payload, { current: quote });
 
+  if (quote.inquirySource) {
+    const { validateLinkedQuotation } = await import("./orderInquiry.js");
+    const linked = await validateLinkedQuotation({ quote: { customer: payload.customer ?? quote.customer, lines: payload.lines ?? quote.lines, inquirySource: quote.inquirySource }, session });
+    quote.inquiryCostingFingerprint = linked.fingerprint;
+  }
   const immutable = [
+    "inquirySource", "inquiryRoot", "inquiryCostingFingerprint",
     "number",
     "revisionNo",
     "rootQuotation",
@@ -416,6 +428,9 @@ export async function createRevision({
     ...(changes ? await applyTermsToPayload(await preparePanelPayload({ ...changes }, { current: source }), { current: source }) : {}),
     number: revisionNumber(source.number, revisionNo),
     rootQuotation: root,
+    inquirySource: source.inquirySource || undefined,
+    inquiryRoot: undefined,
+    inquiryCostingFingerprint: source.inquiryCostingFingerprint || undefined,
     revisionNo,
     revisionOf: source._id,
     revisionReason: reason,
@@ -443,6 +458,11 @@ export async function createRevision({
     }),
   });
 
+  if (revision.inquirySource) {
+    const { validateLinkedQuotation } = await import("./orderInquiry.js");
+    const linked = await validateLinkedQuotation({ quote: revision, session });
+    revision.inquiryCostingFingerprint = linked.fingerprint;
+  }
   computeSalesTotals(revision, { companyStateCode: await companyState() });
 
   /* The account of what moved, computed now while both documents are settled. */

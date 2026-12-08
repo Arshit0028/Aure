@@ -750,6 +750,7 @@ router.post(
       return punchFromQuotation({ quote, payload: body, actor: req.user, session });
     });
 
+    if (result.order?.inquiry && result.order?.quotation) await (await import('../../../services/orderInquiry.js')).ensureInquiryHandover({ order: result.order, actor: req.user });
     /* Confirming here is optional but usual: a customer who has accepted is waiting, and a
      * second click to release the same work to production adds nothing. It goes through the
      * same check as the order's own Confirm (services/orderPolicy.js) — it used to confirm

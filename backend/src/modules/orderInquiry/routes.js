@@ -7,7 +7,8 @@ import dw from '../../services/designWork.js';
 import { workbench } from '../../services/designWorkbench.js';
 import { SHOPFLOORS } from '../../services/shopfloors.js';
 import { documentExchangeRouter } from '../documentExchange/routes.js';
-import { notFound } from '../../utils/errors.js';
+import { notFound, forbidden } from '../../utils/errors.js';
+import { hasSalesPermission } from '../../config/salesPermissions.js';
 
 /**
  * Order inquiries and the design workbench.
@@ -47,6 +48,11 @@ export const salesInquiries = Router();
   r.post('/', write, json, run(async (req, res) => { const doc = await inq.createInquiry({ body: req.body || {}, actor: req.user }); res.status(201); send(res, await inq.getInquiry({ id: doc._id, actor: req.user })); }));
   r.get('/coordination', read, run(async (req, res) => { const out = await inq.coordinationQueue({ actor: req.user }); send(res, out.rows, { truncated: out.truncated }); }));
   r.get('/:id', read, run(async (req, res) => send(res, await view(req))));
+  r.post('/:id/quotation', write, json, run(async (req, res) => {
+    if (!hasSalesPermission(req.user, 'sales.quotation.create')) throw forbidden('Quotation creation permission is required.');
+    const out = await inq.createInquiryQuotation({ id: id(req), actor: req.user });
+    res.status(out.created ? 201 : 200); send(res, out);
+  }));
   r.post('/:id/costing-decision', write, json, thenView((req) => inq.recordCostingDecision({ id: id(req), decision: req.body?.decision, note: req.body?.note, actor: req.user })));
   r.post('/:id/document-requests', write, json, thenView((req) => inq.requestDocument({ id: id(req), body: req.body || {}, actor: req.user })));
   r.post('/:id/document-requests/:requestId', write, json, thenView((req) => { if (!['ACCEPT', 'REVISE'].includes(req.body?.action)) throw notFound('Document review action not found.'); return inq.actOnDocumentRequest({ id: id(req), requestId: req.params.requestId, body: req.body, actor: req.user }); }));

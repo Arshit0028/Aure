@@ -261,8 +261,8 @@ export default function InquiryDetail({ side = "sales", create = false }) {
         actions={<>
           {d.salesOrder && <Link className="btn btn--primary" to={`/sales/orders/${d.salesOrder._id}`}><ShoppingCart size={14} aria-hidden="true" /> {d.salesOrder.number}</Link>}
           {!designSide && d.can.sendToDesign && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg({ k: "send" })}><Send size={14} aria-hidden="true" /> Request costing / design</button>}
-          {!designSide && d.can.convert && <button className="btn btn--primary" disabled={busy || d.readiness.length > 0} title={d.readiness.length ? "See what is still needed" : undefined} onClick={() => setDlg({ k: "convert" })}><ShoppingCart size={14} aria-hidden="true" /> Convert to sales order</button>}
-          {d.can.directForward && <button className="btn btn--ghost" disabled={busy} onClick={() => setDlg({ k: "forward" })}><Truck size={14} aria-hidden="true" /> Forward to Production…</button>}
+          {!designSide && d.can.convert && !d.quotation && <button className="btn btn--primary" disabled={busy || d.readiness.length > 0} title={d.readiness.length ? "See what is still needed" : undefined} onClick={() => setDlg({ k: "convert" })}><ShoppingCart size={14} aria-hidden="true" /> Convert to sales order</button>}
+          {d.can.directForward && !d.quotation && <button className="btn btn--ghost" disabled={busy} onClick={() => setDlg({ k: "forward" })}><Truck size={14} aria-hidden="true" /> Forward to Production…</button>}
           {!designSide && d.can.close && <button className="btn btn--ghost" disabled={busy} onClick={() => setDlg({ k: "close" })}><XCircle size={14} aria-hidden="true" /> Lost / cancel…</button>}
         </>} />
 
