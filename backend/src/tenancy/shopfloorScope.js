@@ -4,7 +4,7 @@ import { allowedFloors, ownsAll } from './shopfloorPolicy.js';
 let getStore = () => null;
 export function bindStore(fn) { getStore = fn; }
 const models = {
-  WorkOrder: 'item', Bom: 'item', OrderPackage: 'item',
+  WorkOrder: 'item', Bom: 'item', OrderPackage: 'item', ProductSerial: 'item',
   MaterialIssue: 'workOrder', ProductionEntry: 'workOrder', JobCard: 'workOrder',
   WoBomChange: 'workOrder', ReworkOrder: 'workOrder', WoCostSheet: 'workOrder',
   DesignPackage: 'design', DesignRevision: 'package', OrderInquiry: 'inquiry',
