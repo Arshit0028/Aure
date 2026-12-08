@@ -28,6 +28,7 @@ export default function LeadList() {
           <h1>Leads</h1>
           <p className="s-muted">{meta.total ?? 0} in view</p>
         </div>
+        <Link className="btn" to="/sales/inquiries">Track Design inquiries</Link>
         <Can any="sales.lead.create">
           <button className="btn btn--primary" onClick={() => navigate('/sales/leads/new')}>New lead</button>
         </Can>

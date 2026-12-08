@@ -171,7 +171,7 @@ export async function actuals(woId, { brief = false } = {}) {
     history,
     notes: [
       est.stale && est.staleNote,
-      !est.ledgerCheck.ok && 'Posted Store ledger value differs from the WO recorded material cost; reconcile before approving costing.',
+      est.ledgerCheck?.ok===false && 'Posted Store ledger value differs from the WO recorded material cost; reconcile before approving costing.',
       !labourLines.length && 'No posted production entries yet — actual labour is zero until the floor books time.',
       est.status === 'NOT_STARTED' && 'The cost sheet has not been started — the estimate uses automatic material rates and no other heads.',
     ].filter(Boolean),

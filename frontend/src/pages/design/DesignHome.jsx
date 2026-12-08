@@ -15,8 +15,8 @@ import "../../styles/exchange.css";
  * (GET /api/document-exchange/inbox?side=DESIGN). Every figure is a count of live records.
  */
 export default function DesignHome() {
-  const { can } = useAuth();
-  const head = can("design.approve", "approvals.approve");
+  const { can,roleCodes } = useAuth();
+  const head = can("design.approve", "approvals.approve","admin.update") || (roleCodes.includes("DESIGN_COORDINATOR")&&can("design.read"));
   const { data: d, loading, error, reload } = useResource("/design/workbench", { view: head ? "head" : "me" }, { live: ["OrderInquiry", "SalesOrder", "WorkOrder"] });
   const { data: inbox, meta: inboxMeta } = useResource("/document-exchange/inbox", { side: "DESIGN", state: "pending" }, { live: ["DocumentTransmittal"], quiet: true });
 

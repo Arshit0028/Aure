@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { Plus } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
 import { post } from '../api/client.js';
@@ -10,8 +10,9 @@ import { useAuth } from '../context/AuthContext.jsx';
 
 export default function DesignPackages() {
   const [query, setQuery] = useState({ page: 1, limit: 25 });
-  const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState({ title: '', item: '', workOrder: '', notes: '' });
+  const selectedProduct=useLocation().state?.product;
+  const [creating, setCreating] = useState(Boolean(selectedProduct));
+  const [form, setForm] = useState({ title: selectedProduct?.name || '', item: selectedProduct?._id || '', workOrder: '', notes: '' });
   const { data, meta, loading, error, reload } = useResource('/design/packages', query);
   const { data: items } = useResource(creating ? '/masters/items' : null, { limit: 200, type: 'FG' }, { skip: !creating });
   const { data: workOrders } = useResource(creating ? '/production/work-orders' : null, { limit: 100 }, { skip: !creating });
@@ -81,7 +82,7 @@ export default function DesignPackages() {
           <TextInput value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. Conveyor 1200mm — customer special" />
         </Field>
         <Field label="Product">
-          <Select value={form.item} onChange={(e) => setForm({ ...form, item: e.target.value })} options={(items || []).map((i) => ({ value: i._id, label: `${i.sku} — ${i.name}` }))} />
+          <Select value={form.item} onChange={(e) => setForm({ ...form, item: e.target.value })} options={[...(selectedProduct&&!(items||[]).some(i=>i._id===selectedProduct._id)?[selectedProduct]:[]),...(items||[])].map((i) => ({ value: i._id, label: `${i.sku} — ${i.name}` }))} />
         </Field>
         <Field label="Work order" hint="Optional now; you can link it later, but before release.">
           <Select value={form.workOrder} onChange={(e) => setForm({ ...form, workOrder: e.target.value })} options={(workOrders || []).map((w) => ({ value: w._id, label: w.number }))} />
