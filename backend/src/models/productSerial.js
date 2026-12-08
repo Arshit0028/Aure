@@ -10,6 +10,8 @@ const schema = makeSchema({
   customer: ref('Customer', { required: true, immutable: true }),
   ordinal: { type: Number, required: true, immutable: true },
   productName: String, salesOrderNumber: String,
+  numberingVersion: Number, serialPrefix: String, orderSequence: Number,
+  previousNumber: String, renumberedAt: Date,
   workOrder: ref('WorkOrder', { index: true }), shipment: ref('Shipment', { index: true }),
   state: { type: String, enum: ['ALLOCATED','ASSIGNED','SHIPPED','VOID'], default: 'ALLOCATED', index: true },
   assignedAt: Date, assignedBy: ref('User'), shippedAt: Date,
@@ -18,4 +20,6 @@ const schema = makeSchema({
 });
 schema.index({ salesOrder: 1, salesOrderLine: 1, ordinal: 1 }, { unique: true });
 schema.index({ salesOrder: 1, state: 1, salesOrderLine: 1 });
+schema.index({salesOrder:1,orderSequence:1},{unique:true,partialFilterExpression:{numberingVersion:2}});
+schema.index({previousNumber:1},{sparse:true});
 export const ProductSerial = model('ProductSerial', schema);

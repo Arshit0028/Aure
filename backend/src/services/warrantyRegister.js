@@ -11,7 +11,7 @@ export async function warrantyRegister({actor,after,limit=50,search=''}) {
   const n=Math.max(1,Math.min(100,Number(limit)||50));
   const q={deletedAt:null,serialTrackingVersion:{$ne:null}};
   if(after){if(!mongoose.isValidObjectId(after)) throw conflict('Invalid page cursor.');q._id={$gt:after};}
-  if(search){const rx=new RegExp(String(search).slice(0,100).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i');const ids=await ProductSerial.distinct('salesOrder',{number:rx});q.$or=[{number:rx},{_id:{$in:ids}}];}
+  if(search){const rx=new RegExp(String(search).slice(0,100).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i');const ids=await ProductSerial.distinct('salesOrder',{$or:[{number:rx},{previousNumber:rx}]});q.$or=[{number:rx},{_id:{$in:ids}}];}
   const orders=await M('SalesOrder').find(q).select('number status warrantyMonths serialTrackingVersion customer owner plant').populate('customer','name').sort({_id:1}).limit(n+1).lean();
   const page=orders.slice(0,n),rows=[];
   for(const order of page){const data=await orderSerials(order);for(const row of data.rows)rows.push({...row,customerName:order.customer?.name||'',orderStatus:order.status});}
