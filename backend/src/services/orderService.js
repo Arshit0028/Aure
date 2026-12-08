@@ -415,7 +415,10 @@ export async function confirmOrder({ order, actor, reason, session, autoHandoff 
 }
 
 export async function updateOrder({ order, payload, actor, session }) {
-  if(!session)return withTransaction(async s=>{const fresh=await SO().findById(order._id).session(s);if(!fresh)throw conflict('Sales Order no longer exists.');return updateOrder({order:fresh,payload,actor,session:s});});
+  if(!session)return withTransaction(s=>updateOrder({order,payload,actor,session:s}));
+  const fresh=await SO().findById(order._id).session(session);
+  if(!fresh||String(fresh.updatedAt)!==String(order.updatedAt))throw conflict('Sales Order changed; reload before editing.');
+  order=fresh;
   if (payload?.lines?.length) payload.lines = await pm.hydrateLines(payload.lines);
 
   if (!['DRAFT'].includes(order.status)) {

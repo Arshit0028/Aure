@@ -34,6 +34,7 @@ export async function initialiseSerials(order, session) {
   if (!session) throw conflict('Serial allocation requires a database transaction.');
   const tracked=new Set((order.serialTrackedLines||[]).map(sid));
   const rows=await ProductSerial.find({salesOrder:order._id}).session(session).lean();
+  if(rows.some(r=>r.numberingVersion===2&&sid(r.plant)!==sid(order.plant)))throw conflict('Plant cannot change after serial numbering has been reserved. Use an authorized order correction.');
   const byLine=new Map(order.lines.map(l=>[sid(l._id),l]));
   const obsolete=rows.filter(r=>r.state!=='VOID'&&(!tracked.has(sid(r.salesOrderLine))||sid(byLine.get(sid(r.salesOrderLine))?.item)!==sid(r.item)||sid(order.customer)!==sid(r.customer)||sid(order.plant)!==sid(r.plant)));
   if(obsolete.length){
@@ -120,19 +121,30 @@ export async function autoAssignWorkOrderSerials({wo,order,actor,session}){
   if(!selected.length)return {assigned:0};
   const out=await ProductSerial.updateMany({...q,_id:{$in:selected.map(r=>r._id)},state:'ALLOCATED',workOrder:null,shipment:null},{$set:{state:'ASSIGNED',workOrder:wo._id,assignedAt:new Date(),assignedBy:actor?._id}},{session});
   if(out.modifiedCount!==selected.length)throw conflict('Serial assignment changed; retry.');
-  await recordAudit({action:'UPDATE',module:'production',entityType:'WorkOrder',entityId:wo._id,entityNumber:wo.number,actor,message:selected.length+' product serials automatically assigned',session});
+  await recordAudit({action:'UPDATE',module:'production',entityType:'WorkOrder',entityId:wo._id,entityNumber:wo.number,actor,message:selected.length+' product serials automatically assigned'},session);
   return {assigned:selected.length};
+}
+export async function previewUnstartedWorkOrder(wo,session=null){
+  if(!wo?.salesOrder||!wo.salesOrderLine||!isSafeExistingWorkOrder(wo))throw conflict('Existing Work Order needs manual serial reconciliation; production may already have started.');
+  const order=await M('SalesOrder').findById(wo.salesOrder).session(session).lean();
+  if(!order||sid(order.plant)!==sid(wo.plant)||!exactOrderLine(order.lines,wo.item,wo.salesOrderLine))throw conflict('Exact Sales Order line or plant is missing.');
+  if(!(order.serialTrackedLines||[]).some(id=>sid(id)===sid(wo.salesOrderLine)))return {untracked:true,needed:0};
+  const assigned=await ProductSerial.find({...woFilter(wo),workOrder:wo._id,state:live}).session(session).lean();
+  if(assigned.length===Number(wo.quantity))return {needed:0};
+  const evidence=await M('Inspection').exists({referenceType:'WorkOrder',referenceId:wo._id}).session(session);
+  const output=await M('ProductionEntry').exists({workOrder:wo._id}).session(session);
+  const issue=await M('MaterialIssue').exists({workOrder:wo._id}).session(session);
+  if(evidence||output||issue)throw conflict('Existing production, quality or material evidence requires manual reconciliation.');
+  const available=await ProductSerial.find({...woFilter(wo),state:'ALLOCATED',workOrder:null,shipment:null}).session(session).lean();
+  const selection=serialAssignmentPlan({quantity:wo.quantity,assigned,available});
+  return {needed:selection.length,numbers:selection.map(r=>r.number)};
 }
 export async function reconcileUnstartedWorkOrder(id,actor){
   const first=await workOrder(id);
   if(!first.salesOrder||!isSafeExistingWorkOrder(first))throw conflict('Existing Work Order needs manual serial reconciliation; production may already have started.');
   return lock(first.salesOrder,()=>withTransaction(async session=>{
     const wo=await workOrder(id,session);
-    if(!isSafeExistingWorkOrder(wo))throw conflict('Work Order has advanced; manual review required.');
-    const evidence=await M('Inspection').exists({referenceType:'WorkOrder',referenceId:wo._id}).session(session);
-    const output=await M('ProductionEntry').exists({workOrder:wo._id}).session(session);
-    const issue=await M('MaterialIssue').exists({workOrder:wo._id}).session(session);
-    if(evidence||output||issue)throw conflict('Existing production, quality or material evidence requires manual reconciliation.');
+    await previewUnstartedWorkOrder(wo,session);
     return autoAssignWorkOrderSerials({wo,actor,session});
   }));
 }

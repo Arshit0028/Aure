@@ -72,7 +72,7 @@ async function main(){
   applySalesUpgrade();
   await connectDb();
   if(apply){expect(flag('database')===mongoose.connection.name,'--apply requires --database matching the connected database name.');await ProductSerial.init();}
-  const query={deletedAt:null,confirmedAt:{$ne:null},status:{$ne:'CANCELLED'},...(flag('order')?{number:flag('order')}:{})};
+  const query={deletedAt:null,status:{$nin:['CANCELLED','REJECTED']},...(flag('order')?{number:flag('order')}:{})};
   const summary={};const found=new Set();
   for await(const raw of M('SalesOrder').find(query).sort({_id:1}).cursor()){
     const entry=manifest.get(raw.number);if(entry)found.add(raw.number);
@@ -81,7 +81,7 @@ async function main(){
       tallyObject(summary,p.kind);
       if(!apply||!['SAFE_NEW_ALLOCATION','VERIFIED_MANIFEST'].includes(p.kind))continue;
       await withTransaction(async session=>{
-        const so=await M('SalesOrder').findOne({_id:raw._id,status:raw.status,confirmedAt:raw.confirmedAt,updatedAt:raw.updatedAt}).session(session);
+        const so=await M('SalesOrder').findOne({_id:raw._id,status:raw.status,confirmedAt:raw.confirmedAt||null,updatedAt:raw.updatedAt}).session(session);
         expect(so,'Order changed since preview; retry.');
         const fresh=await plan(so,entry,session);expect(fresh.kind===p.kind,'Evidence changed since preview; retry.');
         if(fresh.kind==='SAFE_NEW_ALLOCATION'){
@@ -99,7 +99,7 @@ async function main(){
       tallyObject(summary,'APPLIED');
     }catch(err){console.error(JSON.stringify({order:raw.number,action:'REVIEW',reason:err.message}));tallyObject(summary,'REVIEW');}
   }
-  for(const number of manifest.keys())if(!found.has(number)){console.error(JSON.stringify({order:number,action:'REVIEW',reason:'Confirmed order not found in selected data.'}));tallyObject(summary,'REVIEW');}
+  for(const number of manifest.keys())if(!found.has(number)){console.error(JSON.stringify({order:number,action:'REVIEW',reason:'Sales Order not found in selected data.'}));tallyObject(summary,'REVIEW');}
   console.log(JSON.stringify({mode:apply?'APPLY':'DRY_RUN',database:mongoose.connection.name,summary}));
   if(summary.REVIEW||summary.REVIEW_HISTORICAL)process.exitCode=2;
 }
