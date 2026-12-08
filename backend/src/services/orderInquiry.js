@@ -619,6 +619,9 @@ export async function ensureInquiryHandover({ order, actor }) {
   if (!order?.inquiry) return null;
   return withLock('inq-handover:' + S(order._id), async () => {
     const source = await load(order.inquiry);
+    if (S(source.salesOrder) !== S(order._id)) throw conflict('Inquiry does not reference this order.');
+    const lifecycle = await OrderLifecycle.findOne({ salesOrder: order._id }).select('designWork.fromInquiry').lean();
+    if (lifecycle?.designWork?.fromInquiry?.inquiry) return { alreadyCompleted: true };
     const docs = await carryDocuments(source, order, actor);
     if (docs.failed.length) throw conflict('Inquiry document handover incomplete: ' + docs.failed.join('; ') + '. Retry before confirmation.');
     await importDesignWork(source, order, actor);
