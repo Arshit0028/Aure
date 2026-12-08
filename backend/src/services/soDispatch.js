@@ -427,8 +427,9 @@ export async function postShipment({ id, body = {}, actor, viaInvoice = null }) 
       }
 
       const now = new Date();
+      await (await import('./productSerials.js')).claimShipmentSerials({sh,lines,session,now});
       const upd = await M('Shipment').updateOne({ _id: sh._id, status: 'APPROVED' }, { $set: {
-        status: 'POSTED', postedAt: now, dispatchedAt: now, lines,
+        status: 'POSTED', postedAt: now, dispatchedAt: now, lines, serialRequiresGateOut: controls,
         mode: v.mode, transporter: v.transporter, vehicleNumber: v.vehicleNumber, driverName: v.driverName, driverPhone: v.driverPhone,
         lrNumber: v.lrNumber, lrDate: v.lrDate, ewayBillNumber: v.ewayBillNumber, ewayExemptReason: v.ewayExemptReason,
         freightCost: v.freightCost, packages: v.packages, remarks: v.remarks || sh.remarks,

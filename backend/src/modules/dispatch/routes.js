@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
 import { Shipment, DeliveryChallan } from '../../models/index.js';
-import { requirePermission } from '../../middleware/auth.js';
+import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { conflict, notFound } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
@@ -18,6 +18,8 @@ const DEFAULT_CHECKLIST = [
   'Driver details recorded'
 ];
 
+router.get('/shipments/:id/product-serials', authenticate, requirePermission('dispatch.read'), asyncHandler(async (req,res)=>ok(res,await (await import('../../services/productSerials.js')).shipmentSerials(req.params.id))));
+router.post('/shipments/:id/product-serials', authenticate, requirePermission('dispatch.update'), asyncHandler(async (req,res)=>ok(res,await (await import('../../services/productSerials.js')).selectShipmentSerials({id:req.params.id,serialIds:req.body?.serialIds,actor:req.user}))));
 router.use('/shipments', crudRouter({
   model: Shipment, module: 'dispatch', entityType: 'Shipment',
   searchable: ['number', 'vehicleNumber', 'lrNumber'], filters: ['customer', 'status'],
