@@ -85,7 +85,7 @@ export const designInquiries = Router();
     send(res, out.rows, { counts: out.counts, tabs: out.tabs, scope: out.scope, count: out.rows.length });
   }));
   r.get('/:id', read, run(async (req, res) => { await dw.assertCanSee({ kind: 'inquiry', id: id(req), actor: req.user }); send(res, await view(req)); }));
-  r.post('/:id/assign', head, json, thenView((req) => dw.assign({ kind: 'inquiry', id: id(req), engineerId: req.body?.engineer, dueDate: req.body?.dueDate, note: req.body?.note, actor: req.user })));
+  r.post('/:id/assign', (req,res,next)=>dw.canAssignDesign(req.user)?next():head(req,res,next), json, thenView((req) => dw.assign({ kind: 'inquiry', id: id(req), engineerId: req.body?.engineer, dueDate: req.body?.dueDate, note: req.body?.note, actor: req.user })));
   r.post('/:id/document-requests/:requestId', design, json, thenView((req) => inq.actOnDocumentRequest({ id: id(req), requestId: req.params.requestId, body: { ...req.body, action: 'SUBMIT' }, actor: req.user })));
   r.post('/:id/start', design, json, thenView((req) => dw.start({ kind: 'inquiry', id: id(req), actor: req.user })));
   r.get('/:id/lines/:lineId/boms', read, run(async (req, res) => send(res, await inq.bomChoices({ id: id(req), lineId: req.params.lineId }))));
@@ -108,7 +108,7 @@ export const designBench = Router();
     const { seeOf } = await import('../orderFlow/routes.js');
     send(res, await workbench({ user: req.user, view: req.query.view === 'head' ? 'head' : 'me', see: seeOf(req) }));
   }));
-  r.get('/engineers', authenticate, head, run(async (req, res) => {
+  r.get('/engineers', authenticate, (req,res,next)=>dw.canAssignDesign(req.user)?next():head(req,res,next), run(async (req, res) => {
     const kind = req.query.kind === 'order' ? 'order' : 'inquiry';
     if (!mongoose.isValidObjectId(String(req.query.id || ''))) throw notFound('Say which record: ?kind=inquiry|order&id=…');
     send(res, await dw.engineersFor({ kind, id: req.query.id }));

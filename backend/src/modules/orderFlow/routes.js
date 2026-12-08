@@ -124,7 +124,7 @@ export const designFlow = Router();
   const head = guard('design.approve', 'approvals.approve', 'admin.update', { label: 'Design Head' });
   const managementOnly = guard('approvals.approve', 'admin.update', { label: 'Forward an order to Production' });
   const workThen = (fn) => run(async (req, res) => { await fn(req); send(res, await dw.orderDesignWork(id(req), req.user)); });
-  r.post('/:id/assign', head, json, workThen((req) => dw.assign({ kind: 'order', id: id(req), engineerId: req.body?.engineer, dueDate: req.body?.dueDate, note: req.body?.note, actor: req.user })));
+  r.post('/:id/assign', (req,res,next)=>dw.canAssignDesign(req.user)?next():head(req,res,next), json, workThen((req) => dw.assign({ kind: 'order', id: id(req), engineerId: req.body?.engineer, dueDate: req.body?.dueDate, note: req.body?.note, actor: req.user })));
   r.post('/:id/start', design, json, workThen((req) => dw.start({ kind: 'order', id: id(req), actor: req.user })));
   r.post('/:id/send-for-approval', design, json, workThen((req) => dw.sendForApproval({ kind: 'order', id: id(req), documentIds: req.body?.documentIds, note: req.body?.note, actor: req.user })));
   r.post('/:id/waive', head, json, workThen((req) => dw.waiveApproval({ kind: 'order', id: id(req), reason: req.body?.reason, actor: req.user })));

@@ -7,7 +7,7 @@ import "../../styles/tower.css";
 import "../../styles/inquiry.css";
 export default function CoordinationDesk() {
   const { user } = useAuth();
-  if (!(user?.roleCodes || []).some(r => ["ADMIN","MANAGEMENT","COORDINATOR","SALES_COORDINATOR"].includes(r))) return <p role="alert">You do not have access to the coordination desk.</p>;
+  if (!(user?.roleCodes || []).some(r => ["ADMIN","MANAGEMENT","COORDINATOR","SALES_COORDINATOR","DESIGN_COORDINATOR"].includes(r))) return <p role="alert">You do not have access to the coordination desk.</p>;
   return <Desk />;
 }
 function Desk() {

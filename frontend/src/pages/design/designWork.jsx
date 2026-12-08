@@ -38,7 +38,7 @@ export function AssignDialog({ kind, id, current, busy, onClose, onSubmit }) {
   return (
     <Modal open onClose={onClose} title={current?.engineer ? "Reassign the design work" : "Assign an engineer"}
       footer={<><button className="btn" onClick={onClose}>Back</button>
-        <button className="btn btn--primary" disabled={busy || !chosen?.eligible} onClick={() => onSubmit({ engineer, dueDate: dueDate || undefined, note: note.trim() || undefined })}>{busy ? "Saving…" : current?.engineer ? "Reassign" : "Assign"}</button></>}>
+        <button className="btn btn--primary" disabled={busy || !chosen?.eligible || !dueDate} onClick={() => onSubmit({ engineer, dueDate: dueDate || undefined, note: note.trim() || undefined })}>{busy ? "Saving…" : current?.engineer ? "Reassign" : "Assign"}</button></>}>
       {list?.record && <p className="o2c-muted" style={{ marginTop: 0 }}>{list.record.number} · {list.record.division || "no division"} · {list.record.lines?.join(", ") || "product line not known yet"}</p>}
       {error && <div className="o2c-note" role="alert">{error}</div>}
       {!list && !error && <p className="o2c-muted">Loading engineers…</p>}
