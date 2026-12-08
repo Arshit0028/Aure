@@ -93,6 +93,7 @@ export default function EmailComposer({ title = "Send by e-mail", initial = {}, 
               <div className="ml-muted">To send from your own Gmail instead, <button type="button" className="ml-link" onClick={() => connectGmail(window.location.pathname).catch((e) => setError(errText(e)))}>connect Gmail</button> first — Google opens and brings you back to this page; this draft is not kept.</div>
             )}
             {me.alwaysBcc?.length > 0 && <div className="ml-muted">An archive copy goes to {me.alwaysBcc.join(", ")} (not shown to recipients).</div>}
+            <div className="ml-muted">A line at the bottom, added by the ERP, says you sent it{me.email ? <> ({me.email})</> : null} and gives its Mail history reference.</div>
             {!me.smtpConfigured && <div className="ml-muted">Mail server not configured — the mail will be logged, not delivered.</div>}
           </div>
         )}

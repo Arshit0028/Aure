@@ -111,7 +111,7 @@ function History() {
   return (
     <Panel title="Mail history">
       <div className="ml-row" style={{ marginBottom: 10 }}>
-        <input className="input" placeholder="Subject, recipient or document" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value, page: 1 })} />
+        <input className="input" placeholder="Subject, recipient, document or Ref" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value, page: 1 })} />
         <select className="input" value={f.entityType} onChange={(e) => setF({ ...f, entityType: e.target.value, page: 1 })}><option value="">All documents</option>{["Quotation", "ProformaInvoice", "PurchaseOrder", "SalesInvoice", "User"].map((t) => <option key={t} value={t}>{t === "User" ? "Verification / test" : t}</option>)}</select>
         <select className="input" value={f.status} onChange={(e) => setF({ ...f, status: e.target.value, page: 1 })}><option value="">Any status</option><option value="SENT">Sent</option><option value="FAILED">Failed</option><option value="SENDING">Sending</option></select>
         <input className="input" type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value, page: 1 })} /><input className="input" type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value, page: 1 })} />
@@ -121,7 +121,7 @@ function History() {
         <tbody>{rows.map((m) => (
           <Fragment key={m._id}>
             <tr style={{ cursor: "pointer" }} onClick={() => setOpen(open === m._id ? null : m._id)}>
-              <td>{when(m.sentAt || m.createdAt)}</td><td>{m.entityType === "User" ? "verification / test" : `${m.entityType} ${m.entityNumber || ""}`}</td>
+              <td>{when(m.sentAt || m.createdAt)}{m.number ? <div className="ml-muted">{m.number}</div> : null}</td><td>{m.entityType === "User" ? "verification / test" : `${m.entityType} ${m.entityNumber || ""}`}</td>
               <td>{m.fromName}<div className="ml-muted">{m.fromAddress}{m.sentBy ? ` · by ${m.sentBy.name}` : ""}</div></td>
               <td>{(m.to || []).join(", ")}{m.cc?.length ? <div className="ml-muted">cc {m.cc.join(", ")}</div> : null}</td>
               <td>{m.subject}{m.attachments?.length ? <div className="ml-muted">📎 {m.attachments.map((a) => a.filename).join(", ")}</div> : null}</td>

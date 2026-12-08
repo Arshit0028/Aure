@@ -3,6 +3,7 @@ import { EVENTS } from "./events.js";
 import { resolveRecipients, eventAudience, notificationScope } from "./recipients.js";
 import { esc } from "./format.js";
 import { buildAttachment } from "./attachments.js";
+import { whoSent, sentByLine, appendToText } from "../mail/sentBy.js";
 
 /**
  * Internal notification: tell the right people a document moved, and attach the
@@ -122,7 +123,7 @@ async function companyName() {
  * being a stripped copy of the HTML, so it stays readable rather than becoming a
  * pile of orphaned link text.
  */
-function render({ event, doc, ctx, company }) {
+function render({ event, doc, ctx, company, sentBy }) {
   const facts = (event.facts?.(doc, ctx) || []).filter(Boolean);
   const action = event.action?.(doc, ctx);
   const intro = event.intro?.(doc, ctx) || "";
@@ -152,13 +153,15 @@ function render({ event, doc, ctx, company }) {
     </td></tr>
     <tr><td style="padding:14px 24px;border-top:1px solid #E5E7EB;color:#9CA3AF;font-size:11px">
       Sent by ${esc(company.name)} because you hold the permission to act on this document.
+      ${sentBy ? `<div class="erp-sent-by" style="margin-top:6px">${esc(sentBy.text)}</div>` : ""}
     </td></tr>
   </table>
 </body></html>`;
 
-  const text = [intro, "", ...facts, url ? `\n${action.label}: ${url}` : ""]
+  const body = [intro, "", ...facts, url ? `\n${action.label}: ${url}` : ""]
     .filter((l) => l !== null)
     .join("\n");
+  const text = sentBy ? appendToText(body, sentBy) : body;
 
   return { html, text };
 }
@@ -194,12 +197,20 @@ export async function notify(eventKey, doc, ctx = {}) {
 
     const company = await companyName();
     const subject = event.subject(doc, ctx);
-    const { html, text } = render({ event, doc, ctx, company });
+    /* Round 120: every mail log has a number. These used to be created without one, and the
+       unique index on `number` then refused every notification after the first (duplicate null),
+       so the mail never went out. The number is also the Ref in the "Sent automatically" line. */
+    const { nextNumber } = await import("../numberSeries.js");
+    const number = await nextNumber("EmailLog");
+    const sentBy = sentByLine({ who: await whoSent(ctx.actor), number, company: company.name, automatic: true });
+    const { html, text } = render({ event, doc, ctx, company, sentBy });
 
     // Log first: a send that dies still leaves a record of the attempt.
     log = await EmailLog.create({
+      number,
       entityType: event.entityType,
       entityId: doc?._id,
+      entityNumber: doc?.number || doc?.entityNumber, // Mail history shows and searches it
       to: recipients.to.map((r) => r.email),
       cc: recipients.cc.map((r) => r.email),
       bcc: recipients.bcc.map((r) => r.email),

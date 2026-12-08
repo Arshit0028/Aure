@@ -5,6 +5,7 @@ import { timeline } from './leadTimeline.js';
 import { audit } from './salesAudit.js';
 import { nextNumber } from './numberSeries.js';
 import { derivedSecret } from '../config/env.js';
+import { whoSent, sentByLine, appendToText } from './mail/sentBy.js';
 
 /**
  * Outbound customer email for the sales module.
@@ -118,7 +119,7 @@ export function renderTemplate(text, vars) {
  * informational only: customers do not get action buttons because quotation decisions
  * are recorded by the Sales team or an administrator inside the ERP.
  */
-function buildHtml({ bodyHtml, profile, decision, trackingUrl, signature }) {
+function buildHtml({ bodyHtml, profile, decision, trackingUrl, signature, sentBy }) {
   const accent = profile?.pdfAccentColor || '#B45309';
   const buttons = '';
 
@@ -140,6 +141,7 @@ function buildHtml({ bodyHtml, profile, decision, trackingUrl, signature }) {
     ${profile?.phone ? `<br>${esc(profile.phone)}` : ''}${profile?.email ? ` &nbsp;·&nbsp; ${esc(profile.email)}` : ''}
     ${profile?.website ? `<br><a href="${esc(profile.website)}" style="color:${accent}">${esc(profile.website)}</a>` : ''}
   </td></tr>
+  ${sentBy ? `<tr><td class="erp-sent-by" style="padding:10px 32px 18px;border-top:1px solid #E2E8F0;color:#64748B;font-size:11.5px;line-height:1.5">${esc(sentBy.text)}</td></tr>` : ''}
 </table>
 </td></tr></table>
 <img src="${trackingUrl}" width="1" height="1" alt="" style="display:block">
@@ -214,11 +216,16 @@ export async function sendDocumentEmail({
     reviseUrl: `${BASE()}/portal/decision/${token}?action=revise`
   } : null;
 
+  /* Round 120: who pressed Send and the mail's number, at the foot of the mail — added here, after
+     the sender wrote the message, so it cannot be edited out. */
+  const sentBy = sentByLine({ who: await whoSent(actor), number: log.number, company: companyName(profile) });
+
   const html = trackLinks(
     buildHtml({
       bodyHtml,
       profile,
       decision,
+      sentBy,
       trackingUrl: `${BASE()}/api/sales/track/${token}/open.gif`,
       signature: actor ? `${esc(actor.name)}${actor.designation ? `<br><span style="color:#64748B">${esc(actor.designation)}</span>` : ''}${actor.phone ? `<br><span style="color:#64748B">${esc(actor.phone)}</span>` : ''}` : profile?.emailSignature
     }),
@@ -235,7 +242,7 @@ export async function sendDocumentEmail({
       bcc: bcc.length ? bcc.join(', ') : undefined,
       replyTo: replyTo || env.replyTo,
       subject,
-      text: bodyText || String(bodyHtml).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+      text: appendToText(bodyText || String(bodyHtml).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), sentBy),
       html,
       attachments: attachments.map((a) => ({ filename: a.filename, content: a.content, contentType: a.contentType }))
     });

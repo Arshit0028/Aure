@@ -5,6 +5,7 @@ import { recordAudit } from '../audit.js';
 import { derivedSecret } from '../../config/env.js';
 import { gmailSenderOf, gmailTransport } from '../google/gmail.js';
 import googleOauth from '../google/oauth.js';
+import { whoSent, sentByLine, appendToHtml, appendToText } from './sentBy.js';
 
 /**
  * Mail centre — one set of rules for every mail the ERP sends.
@@ -195,11 +196,17 @@ export async function sendAndLog({ actor, env, subject, html, text, attachments 
     subject, templateCode, status: 'SENDING', attempts: 1, sentBy: actor?._id, createdBy: actor?._id,
     attachments: attachments.map((a) => ({ filename: a.filename, size: a.content?.length, source: a.source || 'GENERATED_PDF' })),
   });
+  /* Round 120: who pressed Send and this mail's number, at the foot of the mail. Added after the
+     sender wrote the message, so it cannot be edited out; stored with the body below. */
   try {
+    const [who, settings] = await Promise.all([whoSent(actor), getSettings()]);
+    const line = sentByLine({ who, number: log.number, company: settings.companyName });
+    html = appendToHtml(html, line);
+    text = text ? appendToText(text, line) : String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     const t = await transportFor(env);
     const r = await t.sendMail({
       from: env.from, to: env.to.join(', '), cc: env.cc.length ? env.cc.join(', ') : undefined, bcc: env.bcc.length ? env.bcc.join(', ') : undefined,
-      replyTo: env.replyTo, subject, html, text: text || String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+      replyTo: env.replyTo, subject, html, text,
       attachments: attachments.map((a) => ({ filename: a.filename, content: a.content, contentType: a.contentType })),
     });
     await EmailLog.updateOne({ _id: log._id }, { $set: { status: 'SENT', sentAt: new Date(), providerMessageId: r.messageId, providerResponse: String(r.response || '').slice(0, 500), ...(storeBody ? { bodyHtml: html } : {}) } });
