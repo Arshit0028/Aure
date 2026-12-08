@@ -1,5 +1,6 @@
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Link } from 'react-router-dom';
+import {useAuth} from '../../context/AuthContext.jsx';
 import OrderPolicyCard from '../../components/sales/OrderPolicyCard.jsx';
 import { ordersApi } from '../../api/salesApi.js';
 import useList from '../../components/sales/useList.js';
@@ -13,6 +14,7 @@ const STATUSES = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'CONFIRMED', 'IN_PROD
 
 export default function SalesOrderList() {
   const navigate = useNavigate();
+  const {user}=useAuth();
   const [search] = useSearchParams();
   const { data, meta, loading, error, params, setFilter, setPage, reload } = useList(ordersApi.list, {
     awaitingHandoff: search.get('awaitingHandoff') || undefined,
@@ -39,6 +41,7 @@ export default function SalesOrderList() {
         </Can>
       </header>
 
+      {(user?.roleCodes||[]).some(r=>["ADMIN","MANAGEMENT"].includes(r))&&<Link className="btn" to="/sales/orders/warranty">Warranty register</Link>}
       <OrderPolicyCard />
 
       <div className="s-filters">

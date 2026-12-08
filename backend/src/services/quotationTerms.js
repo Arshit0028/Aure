@@ -357,6 +357,8 @@ export async function applyTermsToPayload(payload, { current = null } = {}) {
     return payload;
   }
   const values = resolveValues(template, payload.termsValues ?? current?.termsValues ?? {});
+  if(payload.warrantyMonths!=null&&values.warrantyMonths!=null&&Number(values.warrantyMonths)!==Number(payload.warrantyMonths))throw badRequest('Warranty duration must match the warranty variable in the commercial terms.');
+  if(values.warrantyMonths!=null&&Number.isInteger(Number(values.warrantyMonths))&&payload.warrantyMonths===undefined&&payload.warrantyTerms===undefined)payload.warrantyMonths=Number(values.warrantyMonths);
   const headline = {};
   for (const k of ['paymentTerms', 'deliveryTerms', 'warrantyTerms']) {
     if (payload[k] !== undefined) headline[k] = payload[k];

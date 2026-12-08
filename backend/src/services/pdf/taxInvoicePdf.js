@@ -321,6 +321,11 @@ function renderCopy(doc, lh, v, copyLabel, isFirst) {
   y = drawTerms(doc, lh, v.terms, y, { onNewPage: header, values: placeholderValues(lh, { number: v.number, date: v.date }) });
   y = drawNarrative(doc, lh, story.about, y, { onNewPage: header });
 
+  if(v.productSerials?.length){
+    if(y+42>bottomLimit(doc)){doc.addPage();y=header();}
+    doc.font(FONT.BOLD).fontSize(9).fillColor('#0E2557').text('Product serial numbers — invoice allocation',x,y,{width:w});y=doc.y+5;
+    for(const r of v.productSerials){const label=r.number+' — '+(r.productName||'');const height=doc.font(FONT.REG).fontSize(7.5).heightOfString(label,{width:w})+4;if(y+height>bottomLimit(doc)){doc.addPage();y=header();}doc.font(FONT.REG).fontSize(7.5).fillColor('#3A4250').text(label,x,y,{width:w});y=doc.y+4;}
+  }
   if (v.remarks) {
     if (y + 24 > bottomLimit(doc)) { doc.addPage(); y = header(); }
     doc.font(FONT.REG).fontSize(7).fillColor('#3A4250').text(`Remarks: ${v.remarks}`, x, y, { width: w });

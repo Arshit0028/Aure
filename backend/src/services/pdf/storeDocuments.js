@@ -243,10 +243,11 @@ export async function renderDispatchNotePdf(id) {
   y = drawNarrative(doc, lh, story.opening, y, { onNewPage: top });
   const serials = s.productSerials?.length ? await M('ProductSerial').find({_id:{$in:s.productSerials},shipment:s._id}).select('number salesOrderLine').lean() : [];
   const goods = (s.lines || []).length
-    ? s.lines.map((l, i) => ({ n: i + 1, what: [`${l.sku || ''} — ${l.name || ''}`, ...serials.filter(r=>String(r.salesOrderLine)===String(l.salesOrderLine)).map(r=>r.number)].join('\n'), from: (l.allocations || []).map((a) => `${a.workOrderNumber || ''} × ${fmtQty(a.quantity)}`).join(', '), qty: fmtQty(l.quantity) }))
+    ? s.lines.map((l, i) => ({ n: i + 1, what: `${l.sku || ''} — ${l.name || ''}`, from: (l.allocations || []).map((a) => `${a.workOrderNumber || ''} × ${fmtQty(a.quantity)}`).join(', '), qty: fmtQty(l.quantity) }))
     : [{ n: 1, what: `${s.product?.sku || ''} — ${s.product?.name || ''}`, from: s.workOrderNumber || '', qty: fmtQty(s.product?.quantity || 0) }];
   y = table(doc, x, y, w, [{ key: 'n', label: '#', w: 26, align: 'center' }, { key: 'what', label: 'Goods', w: w - 26 - 150 - 90, bold: true }, { key: 'from', label: 'Work order(s)', w: 150 }, { key: 'qty', label: 'Quantity', w: 90, align: 'right' }],
     goods, { onNewPage: top });
+  if(serials.length)y=table(doc,x,y,w,[{key:'number',label:'Product serial',w:w*.64},{key:'product',label:'Product',w:w*.36}],serials.map(r=>({number:r.number,product:(s.lines||[]).find(l=>String(l.salesOrderLine)===String(r.salesOrderLine))?.name||''})),{onNewPage:top});
   if ((s.packages || []).length) {
     y = table(doc, x, y, w, [{ key: 'packageNo', label: 'Package', w: 70 }, { key: 'contents', label: 'Contents', w: w - 70 - 80 - 110 }, { key: 'dimensions', label: 'Dimensions', w: 110 }, { key: 'weight', label: 'Weight kg', w: 80, align: 'right' }],
       s.packages.map((p) => ({ ...p, weight: p.weightKg ? fmtQty(p.weightKg) : '' })), { onNewPage: top });

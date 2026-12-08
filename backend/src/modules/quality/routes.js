@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { crudRouter } from '../crudFactory.js';
-import { InspectionPlan, Inspection, Ncr, Grn, WorkOrder } from '../../models/index.js';
+import { InspectionPlan, Inspection, Ncr, Grn, WorkOrder, ProductSerial } from '../../models/index.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
 import { conflict, notFound, badRequest } from '../../utils/errors.js';
@@ -53,6 +53,7 @@ router.post('/inspections/for-work-order/:workOrderId', authenticate, requirePer
   (out.created ? created : ok)(res, { _id: out.inspection._id, number: out.inspection.number, created: out.created });
 }));
 
+router.get('/inspections/:id/product-serials',authenticate,requirePermission('quality.read'),asyncHandler(async(req,res)=>{const i=await Inspection.findById(req.params.id).select('referenceType referenceId').lean();if(!i)throw notFound('Inspection not found');if(i.referenceType!=='WorkOrder')return ok(res,[]);const wo=await WorkOrder.findById(i.referenceId).select('_id').lean();if(!wo)throw notFound('Work Order not found');ok(res,await ProductSerial.find({workOrder:wo._id,state:{$in:['ASSIGNED','SHIPPED']}}).select('number').sort({number:1}).lean());}));
 router.use('/inspections', crudRouter({
   model: Inspection, module: 'quality', entityType: 'Inspection',
   searchable: ['number', 'referenceNumber', 'batchNo'],
@@ -102,6 +103,18 @@ router.use('/inspections', crudRouter({
         );
       }
 
+      let serialRows=[];
+      if(insp.referenceType==='WorkOrder'&&insp.referenceId){
+        const wo=await WorkOrder.findById(insp.referenceId).select('salesOrder salesOrderLine').lean();
+        if(!wo)throw notFound('Work Order not found.');
+        const tracked=await ProductSerial.exists({salesOrder:wo.salesOrder,salesOrderLine:wo.salesOrderLine,state:{$ne:'VOID'}});
+        if(tracked&&['PDI','ROUTINE_TEST','ROUTINE_TEST_CERT','GUARANTEE'].includes(type)){
+          let ids;try{ids=JSON.parse(req.body.productSerials||'[]');}catch{throw badRequest('Invalid serial selection.');}
+          if(!Array.isArray(ids)||!ids.length||ids.length>5000||new Set(ids).size!==ids.length||ids.some(id=>! /^[a-f0-9]{24}$/i.test(id)))throw badRequest('Select the actual serial numbers printed on this report.');
+          serialRows=await ProductSerial.find({_id:{$in:ids},workOrder:wo._id,state:{$in:['ASSIGNED','SHIPPED']}}).select('number').lean();
+          if(serialRows.length!==ids.length)throw badRequest('One or more serials are not assigned to this Work Order.');
+        }
+      }
       const asset = await storeFile({
         buffer: req.file.buffer,
         filename: req.file.originalname,
@@ -125,6 +138,7 @@ router.use('/inspections', crudRouter({
           ? String(req.body.shareWithCustomer) === 'true'
           : ['PDI', 'ROUTINE_TEST_CERT', 'GUARANTEE', 'PACKING_LIST'].includes(type),
         number: req.body.number,
+        productSerials:serialRows.map(r=>r._id),serialNumbers:serialRows.map(r=>r.number),
         issuedAt: req.body.issuedAt ? new Date(req.body.issuedAt) : new Date(),
         uploadedBy: req.user._id,
         uploadedAt: new Date(),

@@ -52,6 +52,8 @@ export const Inspection = model('Inspection', makeSchema({
     /** Customer-facing reports travel with the dispatch; internal ones do not. */
     shareWithCustomer: { type: Boolean, default: false },
     number: String,
+    productSerials: [{type:Schema.Types.ObjectId,ref:'ProductSerial'}],
+    serialNumbers:[String],
     issuedAt: Date,
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     uploadedAt: Date,
