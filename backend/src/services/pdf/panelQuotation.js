@@ -1,4 +1,5 @@
 import { drawWatermark, watermarkLogo } from './letterhead.js';
+import {brandAsset,isNemr} from './officialBrand.js';
 import { PALETTE, kit } from './nemrQuotation.js';
 import { computeSheet, normalizeSheet } from '../costSheet/engine.js';
 
@@ -21,7 +22,7 @@ import { computeSheet, normalizeSheet } from '../costSheet/engine.js';
  * the pages chosen in the download dialog.
  */
 
-const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase } = kit;
+const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase, quotationFooterHeight } = kit;
 const BAND = '#EAF1F8';
 const RULE = '#C9D3E0';
 const qtyText = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 });
@@ -358,8 +359,9 @@ export async function renderPanelQuotation(view, { insertPages = 0, include = nu
     info: { Title: `Quotation ${view.number}`, Author: view.company.name, Subject: `Quotation for ${view.customer.name || ''}`, Creator: 'Aure ERP' },
   });
   registerFonts(doc);
-  const markLogo = await watermarkLogo(view.logo);
-  doc.on('pageAdded', () => { drawWatermark(doc, markLogo); header(doc, view); });
+  const markLogo=(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
+  let footerReserve;
+  doc.on('pageAdded',()=>{footerReserve??=quotationFooterHeight(doc,view)+14;doc.page.margins.bottom=footerReserve;drawWatermark(doc,markLogo,{defaultOpacity:.07,scale:.62});header(doc,view);});
 
   const withTerms = wants('terms');
   const boms = view.panels.filter((p) => wants(p.key));

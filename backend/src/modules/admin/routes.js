@@ -209,12 +209,13 @@ router.get('/login-history', authenticate, requirePermission('admin.read'), asyn
  */
 /**
  * The production shop floors a user works (Setup › Access): their work-order queue and the
- * handovers they see are limited to those floors' product groups. Empty = every floor.
+ * handovers they see are limited to those floors' product groups. Empty = no floor for restricted Production/Design users.
  */
 router.post('/users/:id/shopfloors', authenticate, requirePermission('admin.update'), asyncHandler(async (req, res) => {
+  if(String(req.params.id)===String(req.user._id)) throw forbidden('Ask another administrator to change your shop-floor access.');
   const { SHOPFLOOR_KEYS } = await import('../../services/shopfloors.js');
   const keys = Array.isArray(req.body?.shopfloors) ? [...new Set(req.body.shopfloors.map(String))] : null;
-  if (!keys) throw badRequest('Send the shop floors: { shopfloors: ["HT_PANEL", …] } — an empty list means every floor.');
+  if (!keys) throw badRequest('Send the shop floors: { shopfloors: ["HT_PANEL", …] } — an empty list blocks restricted production/design users.');
   const bad = keys.filter((k) => !SHOPFLOOR_KEYS.includes(k));
   if (bad.length) throw badRequest(`Not a shop floor: ${bad.join(', ')}. Use ${SHOPFLOOR_KEYS.join(', ')}.`);
   const user = await User.findById(req.params.id);
@@ -226,7 +227,7 @@ router.post('/users/:id/shopfloors', authenticate, requirePermission('admin.upda
   await recordAudit({
     action: 'UPDATE', module: 'admin', entityType: 'User', entityId: user._id, entityNumber: user.email, actor: req.user, ip: req.ip, requestId: req.id,
     before: { shopfloors: before }, after: { shopfloors: keys },
-    message: `Shop floors: ${before.join(', ') || 'every floor'} → ${keys.join(', ') || 'every floor'}${req.body?.reason ? ` — ${req.body.reason}` : ''}`,
+    message: `Shop floors: ${before.join(', ') || 'unassigned'} → ${keys.join(', ') || 'unassigned'}${req.body?.reason ? ` — ${req.body.reason}` : ''}`,
   });
   ok(res, { id: user._id, shopfloors: keys });
 }));

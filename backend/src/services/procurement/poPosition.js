@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { groupFacts } from './upgrade13Policy.js';
 import { PoLineClosure, SupplierInvoiceMatch } from '../../models/procurementControl.js';
 
 /**
@@ -226,6 +227,22 @@ export async function loadFacts(poId) {
       .select('number supplierBillNo status lines grnLinks grandTotal amountPaid outstanding freight otherCharges match invoiceTotal date').sort({ date: 1 }).lean() : [],
   ]);
   return { gateEntries, grns, closures, matches, bills };
+}
+
+/** Batch only already-authorized PO ids, using the same scoped models and facts. */
+export async function loadFactsMany(poIds) {
+  if(!poIds.length)return new Map();
+  const poId={$in:poIds};
+  const [gateEntries, grns, closures, matches, bills] = await Promise.all([
+    mongoose.models.GateEntry ? mongoose.models.GateEntry.find({ purchaseOrder: poId }).select('purchaseOrder number gateStatus lines entryDate vehicleNumber supplierInvoiceNo grns').lean() : [],
+    M('Grn').find({ purchaseOrder: poId }).select('purchaseOrder number status qcStatus date lines postedAt').lean(),
+    PoLineClosure.find({ purchaseOrder: poId }).sort({ at: 1 }).lean(),
+    SupplierInvoiceMatch.find({ purchaseOrder: poId, status: { $ne: 'CANCELLED' } }).select('purchaseOrder number status invoiceNo invoiceDate lines invoiceTotal vendorBill').lean(),
+    /* grnLinks is outside the bill's schema; a lean read returns it as stored. */
+    mongoose.models.VendorBill ? mongoose.models.VendorBill.find({ purchaseOrder: poId, status: { $ne: 'CANCELLED' } })
+      .select('purchaseOrder number supplierBillNo status lines grnLinks grandTotal amountPaid outstanding freight otherCharges match invoiceTotal date').sort({ date: 1 }).lean() : [],
+  ]);
+  return groupFacts(poIds,{gateEntries,grns,closures,matches,bills});
 }
 
 export async function positionOf(poId) {

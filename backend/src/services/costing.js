@@ -450,7 +450,12 @@ export async function bomRolledUp(bomId) {
   const operations = round(ops.labour + ops.machine);
   const charges = chargesOn({ material: mat.total, operations, heads: bom.costHeads || [] });
   const fromBom = mat.lines.filter((l) => l.rateSource === "BOM").length;
+  const {purchasePrices}=await import('./costAnalysis.js');
+  const livePrices=bom.plant?await purchasePrices((bom.components||[]).map(c=>c.item?._id||c.item).filter(Boolean),{plant:bom.plant}):new Map();
+  let replacementMaterial=0,missing=0;
+  const livePurchase=(bom.components||[]).map((c,i)=>{const latest=livePrices.get(String(c.item?._id||c.item))?.latest||null;const qty=mat.lines[i]?.effectiveQty;const valid=latest&&Number.isFinite(Number(qty))&&qty!=null&&!mat.lines[i]?.problem;const value=valid?round(Number(qty)*latest.rate):null;if(value==null)missing++;else replacementMaterial+=value;return {item:c.item?._id||c.item,latest,quantity:qty??null,value};});
   return {
+    livePurchase:{material:missing?null:round(replacementMaterial),pricedSubtotal:round(replacementMaterial),missing,lines:livePurchase,asOf:new Date()},
     bom: { _id: bom._id, code: bom.code, version: bom.version, status: bom.status, makes: Number(bom.quantity || 1) },
     components: (bom.components || []).map((c, i) => {
       const l = mat.lines[i] || {};

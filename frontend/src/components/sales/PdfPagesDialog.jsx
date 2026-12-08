@@ -17,6 +17,7 @@ export default function PdfPagesDialog({ open, quotation, onClose }) {
   const [chosen, setChosen] = useState(new Set());
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [currentLayout,setCurrentLayout]=useState(false);
   /* The parent may pass a new onClose each render; the list is fetched once per opening. */
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -24,7 +25,7 @@ export default function PdfPagesDialog({ open, quotation, onClose }) {
   useEffect(() => {
     if (!open || !quotation?._id) return undefined;
     let live = true;
-    setData(null); setError(null);
+    setData(null); setError(null); setCurrentLayout(false);
     quotationsApi.pdfPages(quotation._id)
       .then((res) => { if (!live) return; setData(res.data); setChosen(new Set((res.data?.pages || []).map((p) => p.key))); })
       .catch((e) => { if (live) setError(e); });
@@ -45,6 +46,7 @@ export default function PdfPagesDialog({ open, quotation, onClose }) {
     const url = new URL(`/api/sales/quotations/${quotation._id}/pdf`, window.location.origin);
     url.searchParams.set("download", "true");
     if (!all) url.searchParams.set("pages", keys.join(","));
+    if(currentLayout)url.searchParams.set("layout","current");
     setBusy(true);
     try { await deliver(url, { download: true }); } finally { setBusy(false); onClose(); }
   };
@@ -56,6 +58,7 @@ export default function PdfPagesDialog({ open, quotation, onClose }) {
         <p className="s-muted pdp__sub">
           {data ? (data.format === "PANEL" ? "HT / LT panel layout" : "Standard layout") : "Reading the pages…"} — tick the pages to include.
         </p>
+        {quotation?.isLocked&&<label style={{display:"flex",alignItems:"flex-start",gap:8,margin:"12px 0"}}><input type="checkbox" checked={currentLayout} onChange={e=>setCurrentLayout(e.target.checked)} disabled={busy}/><span>Use current NEMR letterhead and layout<br/><small className="s-muted">Creates a marked reformatted copy. The original issued PDF remains unchanged.</small></span></label>}
         <ErrorNote error={error} />
         {!data && !error ? <Skeleton rows={4} /> : (
           <>

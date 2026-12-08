@@ -242,13 +242,13 @@ export async function latestTransport(salesOrderId) {
  * Cancelled and void invoices do not count. `exceptInvoice` leaves one invoice
  * out, so a draft being resumed is not counted against itself.
  */
-export async function invoicedBySoLine(so, { exceptInvoice } = {}) {
+export async function invoicedBySoLine(so, { exceptInvoice, session } = {}) {
   const lines = so?.lines || [];
   const map = new Map(lines.map((l) => [String(l._id), 0]));
   if (!so?._id) return map;
   const filter = { salesOrder: new mongoose.Types.ObjectId(String(so._id)), status: { $nin: ['CANCELLED', 'VOID'] } };
   if (exceptInvoice) filter._id = { $ne: new mongoose.Types.ObjectId(String(exceptInvoice)) };
-  const invoices = await M('SalesInvoice').collection.find(filter).project({ soBilling: 1, lines: 1 }).toArray();
+  const invoices = await M('SalesInvoice').collection.find(filter, session ? { session } : {}).project({ soBilling: 1, lines: 1 }).toArray();
   for (const inv of invoices) {
     if (inv.soBilling?.lines?.length) {
       for (const l of inv.soBilling.lines) {

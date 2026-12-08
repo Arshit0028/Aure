@@ -19,7 +19,6 @@ export default function PlantIsolationPanel() {
   const [o, setO] = useState(null);
   const [busy, setBusy] = useState(false);
   const [fill, setFill] = useState(null); // preview of "give these records a plant"
-  const [fillPlant, setFillPlant] = useState("");
   const [fillReason, setFillReason] = useState("");
   const load = () => api.get("/access/plants").then((r) => setO(unwrap(r))).catch(() => setO(false));
   useEffect(() => { load(); }, []);
@@ -27,7 +26,9 @@ export default function PlantIsolationPanel() {
   if (!o) return null;
   const roles = (user?.roles || []).map((r) => (typeof r === "string" ? r : r.code)).concat(user?.roleCodes || []);
   const mayChange = can("admin.update") || roles.includes("MANAGEMENT");
-  const missing = o.documentsWithoutPlant.reduce((a, d) => a + d.withoutPlant, 0);
+  const businessMissing = o.documentsWithoutPlant.filter(d=>d.model!=="AuditEvent");
+  const missing = businessMissing.reduce((a,d)=>a+d.withoutPlant,0);
+  const auditMissing = o.documentsWithoutPlant.find(d=>d.model==="AuditEvent")?.withoutPlant || 0;
   const toggle = async () => {
     const reason = window.prompt(`${o.strict ? "Switch strict plant isolation OFF" : "Switch strict plant isolation ON"}?\n\nReason (kept in the audit log):`);
     if (!reason || reason.trim().length < 5) return;
@@ -36,15 +37,15 @@ export default function PlantIsolationPanel() {
     catch (e) { toast.error(err(e)); } finally { setBusy(false); }
   };
   /* Records with no plant are invisible to everyone assigned to a plant: preview, then fill. */
-  const previewFill = async (plant = fillPlant) => {
+  const previewFill = async () => {
     setBusy(true);
-    try { setFill(unwrap(await api.post("/access/plants/backfill", { apply: false, defaultPlant: plant || null }))); }
+    try { setFill(unwrap(await api.post("/access/plants/backfill", { apply: false, defaultPlant: null }))); }
     catch (e) { toast.error(err(e)); } finally { setBusy(false); }
   };
   const applyFill = async () => {
     setBusy(true);
     try {
-      const out = unwrap(await api.post("/access/plants/backfill", { apply: true, defaultPlant: fillPlant || null, reason: fillReason }));
+      const out = unwrap(await api.post("/access/plants/backfill", { apply: true, defaultPlant: null, reason: fillReason }));
       toast.success(`${out.set} record(s) now have a plant${out.left ? ` · ${out.left} still need one` : ""}`);
       setFill(null); setFillReason(""); load();
     } catch (e) { toast.error(err(e)); } finally { setBusy(false); }
@@ -58,7 +59,7 @@ export default function PlantIsolationPanel() {
           <div className="muted" style={{ fontSize: 13 }}>
             Every plant's orders, stock, production, purchases and invoices are visible only to the people assigned to that plant (Setup › Access).
             {o.strict ? " A person with no plant sees nothing." : " Until strict is on, a person with no plant assignment still sees every plant."}
-            {o.strictFromEnv ? " (Set on the server by PLANT_SCOPE_STRICT.)" : ""}
+            {o.strictFromEnv ? " (Mandatory server-side isolation.)" : ""}
           </div>
         </div>
         {mayChange && !o.strictFromEnv && (
@@ -76,14 +77,15 @@ export default function PlantIsolationPanel() {
           </div>
         ))}
       </div>
+      {auditMissing > 0 && <details className="muted"><summary>{auditMissing} audit event(s) without plant context</summary>Historical audit events are retained for administrator review. They are not automatically assigned to a plant.</details>}
       {(o.unassigned.length > 0 || missing > 0) && (
         <div className="muted" style={{ fontSize: 13 }}>
           {o.unassigned.length > 0 && <div>⚠ {o.unassigned.length} active people have no plant: {o.unassigned.slice(0, 6).map((u) => u.name).join(", ")}{o.unassigned.length > 6 ? " …" : ""} — <Link to="/admin/access">assign them on Setup › Access</Link>.</div>}
           {missing > 0 && (
             <div>
-              ⚠ {missing} record(s) have no plant ({o.documentsWithoutPlant.slice(0, 4).map((d) => `${label(d.model)} ${d.withoutPlant}`).join(", ")}{o.documentsWithoutPlant.length > 4 ? " …" : ""}).
+              ⚠ {missing} record(s) have no plant ({businessMissing.slice(0, 4).map((d) => `${label(d.model)} ${d.withoutPlant}`).join(", ")}{businessMissing.length > 4 ? " …" : ""}).
               {o.strict ? " People assigned to a plant cannot see them — this is why purchase orders, requisitions and other lists look empty for everyone except Admin and Management." : " Once strict is on, people assigned to a plant would not see them."}
-              {mayChange && !fill && <div style={{ marginTop: 6 }}><button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => previewFill()}>Give these records a plant…</button></div>}
+              {mayChange && !fill && <div style={{ marginTop: 6 }}><button type="button" className="btn btn--primary btn--sm" disabled={busy} onClick={() => previewFill()}>Preview verified plant assignments</button></div>}
             </div>
           )}
         </div>
@@ -93,9 +95,7 @@ export default function PlantIsolationPanel() {
           <div className="access-bulk__head">
             <strong>{fill.set} of {fill.total} record(s) can be given a plant{fill.fallback ? ` — ${fill.onePlant ? "the company's only plant, " : "else "}${fill.fallback.code} ${fill.fallback.name || ""}` : ""}</strong>
             <span className="muted">
-              {fill.onePlant
-                ? "With one plant, every record belongs to it."
-                : "Each record takes the plant of its work order, purchase order, requisition or store; records with nothing to go by take the plant chosen below. Stores are not changed here."}
+              Only records with an unambiguous linked source plant qualify. Unresolved records and audit history remain unchanged.
               {" "}Only records with no plant are touched; nothing that already has a plant moves.
             </span>
           </div>
@@ -103,15 +103,6 @@ export default function PlantIsolationPanel() {
             {fill.results.slice(0, 12).map((r) => `${label(r.model)} ${r.set}${r.unresolvedCount ? ` (+${r.unresolvedCount} with nothing to go by)` : ""}`).join(" · ")}{fill.results.length > 12 ? ` · and ${fill.results.length - 12} more` : ""}
           </div>
           <div className="access-bulk__row">
-            {!fill.onePlant && (
-              <label className="row" style={{ gap: 6 }}>
-                <span className="muted">Otherwise</span>
-                <select className="input" value={fillPlant} onChange={(e) => { setFillPlant(e.target.value); previewFill(e.target.value); }} style={{ height: 30 }}>
-                  <option value="">leave without a plant</option>
-                  {o.plants.map((p) => <option key={p._id} value={p._id}>{p.code} {p.name}</option>)}
-                </select>
-              </label>
-            )}
             <input className="input" style={{ flex: "1 1 220px", height: 30 }} placeholder="Reason (kept in the audit log)" value={fillReason} onChange={(e) => setFillReason(e.target.value)} />
             <button type="button" className="btn btn--sm" disabled={busy} onClick={() => setFill(null)}>Cancel</button>
             <button type="button" className="btn btn--primary btn--sm" disabled={busy || !fill.set || fillReason.trim().length < 5} onClick={applyFill}>

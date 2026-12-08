@@ -210,6 +210,9 @@ export function applySalesUpgrade() {
       lead: oid("Lead", { index: true }),
       /** Revision 0 of the chain. Every revision points at the same root, including the root itself. */
       rootQuotation: oid("Quotation", { index: true }),
+      inquirySource: oid("OrderInquiry", { index: true }),
+      inquiryRoot: oid("OrderInquiry"),
+      inquiryCostingFingerprint: String,
       revisionNo: { type: Number, default: 0, index: true },
       revisionOf: oid("Quotation"),
       revisionReason: String,
@@ -379,6 +382,7 @@ export function applySalesUpgrade() {
   );
 
   Quotation.schema.index({ rootQuotation: 1, revisionNo: -1 });
+  Quotation.schema.index({ inquiryRoot: 1 }, { unique: true, partialFilterExpression: { inquiryRoot: { $type: "objectId" } } });
   /* One order per inquiry, enforced by the database too (services/orderInquiry.js converts once). */
   SalesOrder.schema.index({ inquiry: 1 }, { unique: true, partialFilterExpression: { inquiry: { $type: 'objectId' } } });
   Quotation.schema.index({ lead: 1, createdAt: -1 });

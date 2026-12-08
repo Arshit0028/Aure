@@ -38,12 +38,12 @@ export async function renderSpec(spec) {
     const cols = spec.columns.map((c) => ({ ...c, w: c.w || (w - fixed) / flex }));
     y = table(doc, x, y, w, cols, spec.rows, { onNewPage: top });
   }
-  if (spec.totals?.length) y = totals(doc, x, y, w, spec.totals);
+  if (spec.totals?.length) y = totals(doc,x,y,w,spec.totals,{onNewPage:top});
   if (spec.note) {
     doc.font(FONT.REG).fontSize(7.2).fillColor(PALETTE.muted).text(spec.note, x, y + 4, { width: w });
     y = doc.y + 10;
   }
-  if (spec.signatures?.length) signatures(doc, x, y + 6, w, spec.signatures);
+  if (spec.signatures?.length) signatures(doc,x,y+6,w,spec.signatures,{onNewPage:top});
   finalise(doc, lh, { documentNumber: spec.number });
   return { buffer: await toBuffer(doc), filename: fileName(spec.number) };
 }

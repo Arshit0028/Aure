@@ -1,5 +1,5 @@
 import DispatchPanel from "./DispatchPanel.jsx";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ShieldCheck,
@@ -18,6 +18,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { Panel, Skeleton, StatusPill, fmtDate } from "./primitives.jsx";
 import ProductionBookingPanel from "./ProductionBookingPanel.jsx";
+import { lifecycleCardState, matchesLifecycleStage } from "../lib/woLifecyclePresentation.js";
 
 /**
  * What happens to a work order after the floor has finished with it.
@@ -115,35 +116,20 @@ const ACTIONS = [
   },
 ];
 
-const STEP_ORDER = [
-  "MATERIAL_CHECK",
-  "MATERIAL_SHORTAGE",
-  "MATERIAL_READY",
-  "IN_PRODUCTION",
-  "COMPLETED",
-  "INSPECTION",
-  "QC_PASSED",
-  "INVOICING",
-  "CLOSED",
-];
-
-const STEPS = [
-  { key: "IN_PRODUCTION", label: "On the floor", icon: CheckCircle2 },
-  { key: "COMPLETED", label: "Built", icon: CheckCircle2 },
-  { key: "INSPECTION", label: "With quality", icon: ClipboardCheck },
-  { key: "QC_PASSED", label: "Quality passed", icon: ShieldCheck },
-  { key: "INVOICING", label: "With accounts", icon: Receipt },
-  { key: "CLOSED", label: "Closed", icon: Truck },
-];
-
-export default function WorkOrderTail({ workOrderId, stage, onChanged }) {
+export default function WorkOrderTail({ workOrderId, stage, status, revision, producedQty, plannedQty, onChanged, context }) {
   const { can } = useAuth();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const posting = useRef(false);
+  const bookingRef = useRef(null);
+  const readinessRevision = useRef(revision);
 
-  const { data, reload: refresh } = useResource(
-    `/production/work-orders/${workOrderId}/dispatch-readiness`,
+  const { data, error, loading, refreshing, reload: refresh } = useResource(
+    `/production/work-orders/${workOrderId}/dispatch-readiness`, undefined, { quiet: true, live: ["WorkOrder", "MaterialIssue", "ProductionEntry", "Inspection", "SalesOrder", "Shipment"] },
   );
+  useEffect(() => {
+    if (readinessRevision.current !== revision) { readinessRevision.current = revision; refresh(); }
+  }, [revision, refresh]);
   /*
    * Quality reports are a nice-to-have on this panel, not a dependency.
    *
@@ -153,7 +139,7 @@ export default function WorkOrderTail({ workOrderId, stage, onChanged }) {
    * comes back empty — a missing list is better than an error about a list.
    */
   const { data: quality, error: qualityError } = useResource(
-    `/quality/inspections/by-work-order/${workOrderId}/reports`,
+    `/quality/inspections/by-work-order/${workOrderId}/reports`, undefined, {quiet:true, live:["Inspection","WorkOrder"]},
   );
 
   /* The open final inspection, so the quality step can link straight to it. */
@@ -161,7 +147,7 @@ export default function WorkOrderTail({ workOrderId, stage, onChanged }) {
     referenceId: workOrderId,
     stage: "FINAL",
     limit: 5,
-  });
+  }, {quiet:true,live:["Inspection","WorkOrder"]});
   const openInspection =
     (openList || []).find((i) => i.status !== "POSTED") || (openList || [])[0];
   const inspectionHref = openInspection
@@ -169,47 +155,66 @@ export default function WorkOrderTail({ workOrderId, stage, onChanged }) {
     : "/quality/queue";
 
   const act = async (path, label) => {
+    const action = ACTIONS.find(a => a.path === path);
+    if (!action || !can(...action.perms) || status === "CANCELLED" || posting.current || busy || loading || refreshing || error || !data || (stage && stage !== data.workOrder?.stage)) return;
+    if (!lifecycleCardState({stage: data.workOrder?.stage, from: action.from, path, allowed:true, anyIssued:data.material?.anyIssued, producedQty, canDispatch:data.canDispatch}).enabled) return;
+    if (path === "complete" && Number(producedQty) < Number(plannedQty) && !window.confirm(`Only ${producedQty || 0} of ${plannedQty} units are recorded. Mark this job complete with a shortfall?`)) return;
+    posting.current = true;
     setBusy(true);
     try {
       await post(`/production/work-orders/${workOrderId}/${path}`, {});
       toast.success(label);
-      refresh();
-      onChanged?.();
+      await onChanged?.();
+      await refresh();
     } catch (err) {
       toast.error(err.message || "That did not go through");
     } finally {
+      posting.current = false;
       setBusy(false);
     }
   };
 
-  if (!data)
-    return (
-      <Panel title="After production">
-        <Skeleton height={120} />
-      </Panel>
-    );
-
-  const reached = STEPS.findIndex((s) => s.key === stage);
-
+  const current = data?.workOrder?.stage || stage;
+  const locked = status === "CANCELLED" || Boolean(stage && current !== stage);
+  const checking = loading || refreshing || Boolean(error) || !data || locked;
+  const active = ACTIONS.find(a => matchesLifecycleStage(current, a.from));
+  const activeReason = locked ? (status === "CANCELLED" ? "This work order is cancelled." : "The work order has changed. Refresh its latest status.") : error ? "Readiness could not be checked. Retry before performing an action." : active?.path === "start" && data?.material?.anyIssued !== true ? "Store must issue material before production starts." : active?.path === "complete" && !(Number(producedQty) > 0) ? "Record production output before marking the job complete." : active && !can(...active.perms) ? "The current step requires an authorized employee." : active?.path === "close" && !data?.canDispatch ? (data?.blockers?.[0] || "Waiting for dispatch clearance.") : active ? active.label : current === "CLOSED" ? "This work order is closed." : "Complete the work-order approval, engineering and material checks first.";
+  const openBooking = () => {
+    if (bookingRef.current) { bookingRef.current.open = true; bookingRef.current.scrollIntoView({ block: "start", behavior: "smooth" }); }
+  };
   return (
-    <Panel title="After production">
-      <ol className="tail-steps">
-        {STEPS.map((s, i) => {
-          const Icon = s.icon;
-          const done = reached >= 0 && i < reached;
-          const here = s.key === stage;
-          return (
-            <li
-              key={s.key}
-              className={`tail-step${done ? " is-done" : ""}${here ? " is-here" : ""}`}
-            >
-              <Icon size={13} aria-hidden="true" />
-              <span>{s.label}</span>
-            </li>
-          );
+    <Panel title="Work order actions" actions={<button type="button" className="btn btn--ghost btn--sm" disabled={busy || refreshing} onClick={async () => { await onChanged?.(); await refresh(); }}>Refresh status</button>}>
+      {context}
+      <div className="wo-next-action" role="status">
+        <span><small>Current stage</small><strong>{String(current || "Not started").replace(/_/g, " ")}</strong></span>
+        <span><small>Next action / blocker</small><strong>{checking && !error && !locked ? "Checking readiness…" : activeReason}</strong></span>
+      </div>
+      {error && <p role="alert" className="muted">Workflow readiness is unavailable. No lifecycle action is enabled until the server responds.</p>}
+      <div className="wo-action-grid" aria-label="Work order lifecycle">
+        {ACTIONS.map((a, i) => {
+          const Icon = a.icon;
+          const allowed = can(...a.perms);
+          const {live,passed,blocked,enabled} = lifecycleCardState({stage:current,from:a.from,path:a.path,allowed,checking,busy,anyIssued:data?.material?.anyIssued,producedQty,canDispatch:data?.canDispatch});
+          const hint = passed ? "Completed" : !live ? `After ${a.after}` : !allowed ? "Authorized role required" : blocked ? (a.path === "start" ? "Waiting for material issue" : a.path === "close" ? "Waiting for dispatch clearance" : "Record output first") : "Current step";
+          return <div key={a.path} className={`wo-action-card${live && !passed ? " is-current" : ""}${passed ? " is-complete" : ""}`}>
+            <div className="wo-action-heading"><Icon size={17} aria-hidden="true"/><small>{String(i+1).padStart(2,"0")}</small></div>
+            <strong>{a.label}</strong><small>{hint}</small>
+            {a.path === "qc-approve" && enabled ? <Link className="btn btn--primary btn--sm" to={inspectionHref}>{openInspection ? "Open inspection" : "Go to quality"}</Link> :
+              a.path === "close" ? <button type="button" className="btn btn--sm" disabled={!enabled} onClick={() => document.getElementById("wo-dispatch-action")?.scrollIntoView({block:"center",behavior:"smooth"})}>{passed ? "Completed" : "Open dispatch"}</button> :
+              <button type="button" className={`btn btn--sm${live && !blocked && allowed ? " btn--primary" : ""}`} disabled={!enabled || a.path === "qc-approve"} onClick={() => act(a.path,a.done)}>{passed ? "Completed" : busy && live ? "Working…" : a.cta}</button>}
+          </div>;
         })}
-      </ol>
-
+      </div>
+      {current === "IN_PRODUCTION" && !checking && can("production.create", "production.update") && <div className="wo-inline-actions"><button type="button" className="btn btn--primary" onClick={openBooking}><ClipboardCheck size={14}/> Record production output</button></div>}
+      <details ref={bookingRef} className="wo-fold wo-fold-inner" open={current === "IN_PRODUCTION"}>
+        <summary>Production output, drafts &amp; short-close</summary>
+        <div className="wo-fold-body"><ProductionBookingPanel workOrderId={workOrderId} stage={current} hideStartAction onChange={async () => { await onChanged?.(); await refresh(); }} /></div>
+      </details>
+      {current === "INVOICING" && can("dispatch.create", "dispatch.update", "production.approve") && !locked && data && <section id="wo-dispatch-action" className="wo-dispatch-action"><h3>Dispatch controls</h3><DispatchPanel workOrderId={workOrderId} canDispatch={!checking && data.canDispatch} onDone={async () => { await onChanged?.(); await refresh(); }} /></section>}
+      <details className="wo-fold wo-fold-inner" open={current === "INVOICING" || current === "QC_PASSED"}>
+        <summary>Quality, finished goods, sales release &amp; dispatch status</summary>
+        <div className="wo-fold-body">
+        {!data ? <Skeleton height={48}/> : <>
       {/* The four gates, each as a sentence naming what to do about it. */}
       {data.phase === "NOT_BUILT" ? null : data.blockers?.length > 0 ? (
         <div className="banner banner--warn" role="note">
@@ -291,9 +296,7 @@ export default function WorkOrderTail({ workOrderId, stage, onChanged }) {
           pack from here rather than hunting through inspections. */}
       {qualityError && (
         <p className="muted" style={{ fontSize: 11.5, marginTop: 8 }}>
-          Quality reports are unavailable — the backend may not have the
-          <code className="mono-xs"> /quality/inspections/by-work-order </code>
-          endpoint yet.
+          Quality reports could not be loaded. Refresh the page or open the Quality module.
         </p>
       )}
 
@@ -330,95 +333,14 @@ export default function WorkOrderTail({ workOrderId, stage, onChanged }) {
         </>
       )}
 
-      {/*
-        The ladder, always visible.
-        These used to be hidden unless the stage matched exactly, so a work
-        order stuck at the wrong stage showed no buttons and no reason — which
-        reads as a missing feature rather than a work order that has not got
-        there yet. Every step is listed; the one that is live is enabled and
-        the rest say what they are waiting for.
-      */}
-      <div className="tail-ladder">
-        {ACTIONS.map((a) => {
-          const Icon = a.icon;
-          const froms = [].concat(a.from);
-          const live = froms.includes(stage);
-          const passed =
-            STEP_ORDER.indexOf(stage) >
-            Math.max(...froms.map((f) => STEP_ORDER.indexOf(f)));
-          const allowed = can(...a.perms);
 
-          return (
-            <div
-              key={a.path}
-              className={`tail-action${live ? " is-live" : ""}${passed ? " is-done" : ""}`}
-            >
-              <span className="tail-action__label">
-                <Icon size={13} aria-hidden="true" /> {a.label}
-              </span>
-
-              {/*
-                At the quality step, the live action is the inspection itself.
-                "Record QC approval" used to sit here and refuse, because the
-                approval reads a signed inspection and there was no route from
-                this panel to the place that signs one. It now opens it.
-              */}
-              {live && allowed && a.path === "qc-approve" && (
-                <Link className="btn btn--primary btn--sm" to={inspectionHref}>
-                  {openInspection
-                    ? `Open ${openInspection.number}`
-                    : "Go to quality"}
-                </Link>
-              )}
-
-              {live && allowed && a.path === "close" && (
-                <DispatchPanel workOrderId={workOrderId} canDispatch={data.canDispatch} onDone={() => { refresh(); onChanged?.(); }} />
-              )}
-              {live && allowed && a.path !== "qc-approve" && a.path !== "close" && (
-                /* Production starts only after the store has issued material (round 101): the
-                   button waits for the first issue instead of offering a click the server refuses. */
-                a.path === "start" && data.material && !data.material.anyIssued ? (
-                  <span className="muted" style={{ fontSize: 11.5 }} title="Start production is possible once the store has issued material against this work order">
-                    waits for the store to issue material
-                  </span>
-                ) : (
-                  <button
-                    className="btn btn--primary btn--sm"
-                    disabled={busy || (a.path === "close" && !data.canDispatch)}
-                    onClick={() => act(a.path, a.done)}
-                  >
-                    {busy ? "Working…" : a.cta}
-                  </button>
-                )
-              )}
-
-              {live && !allowed && (
-                <span className="muted" style={{ fontSize: 11.5 }}>
-                  needs {a.perms[0]}
-                </span>
-              )}
-
-              {!live && (
-                <span className="muted" style={{ fontSize: 11.5 }}>
-                  {passed ? "done" : `after ${a.after}`}
-                </span>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {stage === "CLOSED" && <DispatchPanel workOrderId={workOrderId} canDispatch={false} />}
-      <ProductionBookingPanel workOrderId={workOrderId} onChange={refresh} />
-
+      {current === "CLOSED" && <DispatchPanel workOrderId={workOrderId} canDispatch={false} />}
       <div className="design-actions">
-        <Link
-          className="btn btn--ghost btn--sm"
-          to={`/quality/inspections?referenceNumber=${data.workOrder?.number || ""}`}
-        >
-          Inspections
-        </Link>
+        <Link className="btn btn--ghost btn--sm" to={`/quality/inspections?referenceNumber=${encodeURIComponent(data.workOrder?.number || "")}`}>Inspections</Link>
       </div>
+        </>}
+        </div>
+      </details>
     </Panel>
   );
 }

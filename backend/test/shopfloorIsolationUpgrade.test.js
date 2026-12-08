@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { allowedFloors, ownsAll } from '../src/tenancy/shopfloorPolicy.js';
+
+test('each dedicated floor stays isolated, even for a floor manager', () => {
+  for (const floor of ['TRANSFORMER','HT_PANEL','LT_PANEL','MEDICAL','CSS','BUS_DUCT','POWDER_COATING']) {
+    assert.deepEqual(allowedFloors({roleCodes:['PRODUCTION_MANAGER'],shopfloors:[floor],permissionSet:new Set(['production.approve'])}),[floor]);
+  }
+});
+test('unassigned production/design accounts fail closed; shared teams stay shared', () => {
+  assert.deepEqual(allowedFloors({roleCodes:['PRODUCTION_OPERATOR']}),[]);
+  assert.deepEqual(allowedFloors({roleCodes:['DESIGN_APPROVER']}),[]);
+  assert.equal(allowedFloors({roleCodes:['STORE_MANAGER']}),null);
+});
+test('only explicit administrator/management permissions bypass shop-floor scope', () => {
+  assert.equal(allowedFloors({roleCodes:['MANAGEMENT'],shopfloors:['MEDICAL']}),null);
+  assert.equal(allowedFloors({permissionSet:new Set(['admin.update'])}),null);
+  assert.deepEqual(allowedFloors({roleCodes:['DESIGN_ENGINEERING'],shopfloors:['HT_PANEL'],permissionSet:new Set(['approvals.approve'])}),['HT_PANEL']);
+});
+test('Other never silently expands into CSS or Bus Duct', () => {
+  assert.deepEqual(allowedFloors({shopfloors:['OTHER']}),['OTHER']);
+  assert.deepEqual(allowedFloors({shopfloors:['INVALID']}),[]);
+});
+test('mixed and missing product references are rejected on floor-level commercial documents', () => {
+  assert.equal(ownsAll(['A','A'],new Set(['A'])),true);
+  assert.equal(ownsAll(['A','B'],new Set(['A'])),false);
+  assert.equal(ownsAll([],new Set(['A'])),false);
+  assert.equal(ownsAll([null],new Set(['A'])),false);
+});

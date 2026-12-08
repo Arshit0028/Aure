@@ -218,11 +218,13 @@ export function createApp() {
    */
   app.get("/health", async (req, res) => {
     const db = await databaseRoundTrip();
+    const {brandAsset}=await import("./services/pdf/officialBrand.js");
     const ms = Number(db?.pingMs ?? db?.roundTripMs ?? NaN);
     res.json({
       data: {
         status: "ok",
         uptime: Math.round(process.uptime()),
+        release: { commit: process.env.RENDER_GIT_COMMIT || null, pdfLayout: "nemr-classic-20", officialHeader: Boolean(brandAsset("header")), watermarkLogo: Boolean(brandAsset("logo")) },
         database: db,
         /* What a round trip to the database costs from here. Everything a screen does is some
            number of these, so if this is high nothing else will feel quick. */

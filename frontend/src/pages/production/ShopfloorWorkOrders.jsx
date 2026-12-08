@@ -1,11 +1,13 @@
-import { useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { CircleAlert, Factory } from "lucide-react";
+import { CircleAlert, Factory, ArrowRight, RefreshCw } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, TableSkeleton, EmptyState, StatusPill, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { words } from "../o2c/common.jsx";
+import { productionAction, scopeLabel } from "../../lib/productionPresentation.js";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
+import "../../styles/easy-workspace.css";
 
 /**
  * Production's work orders, by shop floor: HT Panel | LT Panel | Transformer | Medical Equipment |
@@ -24,35 +26,60 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
   const search = sp.get("search") || "";
   /* The queue is read a screenful at a time: the floor tabs above still count every work order,
      so switching floor or searching shows the same totals it always did. */
-  const PAGE = 100;
-  const [shown, setShown] = useState(PAGE);
-  const { data, meta, loading, error, reload } = useResource("/production/floor/work-orders", { floor: floor || undefined, status, search: search || undefined, limit: shown }, { live: ["WorkOrder", "ProductionEntry"] });
+  const PAGE = 25;
+  const [offset, setOffset] = useState(0);
+  const { data, meta, loading, refreshing, error, reload } = useResource("/production/floor/work-orders", { floor: floor || undefined, status, search: search || undefined, limit: PAGE, skip: offset }, { live: ["WorkOrder", "ProductionEntry"], quiet: true });
   const rows = data || [];
   const total = meta?.total ?? rows.length;
-  const set = (k, v) => { const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); setShown(PAGE); };
-  const typing = useRef(null);
+  const set = (k, v) => { setSp((prev) => { const n = new URLSearchParams(prev); if (v) n.set(k, v); else n.delete(k); return n; }, { replace: true }); setOffset(0); };
+  const [draftSearch, setDraftSearch] = useState(search);
+  useEffect(() => setDraftSearch(search), [search]);
   const floors = (meta?.shopfloors || []).filter((f) => !meta?.floors || meta.floors.includes(f.key));
+  const assigned = Array.isArray(meta?.floors);
+  const singleFloor = assigned && meta.floors.length === 1;
+  const scope = meta && !error && !loading && !refreshing ? scopeLabel(meta.floors, floors) : null;
 
   return (
     <>
       {!embedded && <PageHeader eyebrow="Production" title={<><Factory size={20} style={{ verticalAlign: -3 }} /> Shop-floor work orders</>}
         subtitle="Work orders Design has handed over, by shop floor. Open one to issue material, book production, track WIP and complete it for Quality."
         actions={<Link className="btn" to="/production/work-orders?view=incoming">Handovers from Design</Link>} />}
-      <div className="twr-tabs" role="tablist" aria-label="Shop floors">
-        {!meta?.floors && <button type="button" role="tab" aria-selected={!floor} className={`twr-tab${!floor ? " is-on" : ""}`} onClick={() => set("floor", "")}>All floors<b>{meta?.counts?.ALL ?? 0}</b></button>}
-        {meta?.floors && meta.floors.length > 1 && <button type="button" role="tab" aria-selected={!floor} className={`twr-tab${!floor ? " is-on" : ""}`} onClick={() => set("floor", "")}>My floors<b>{meta?.counts?.ALL ?? 0}</b></button>}
-        {floors.map((f) => (
-          <button key={f.key} type="button" role="tab" aria-selected={floor === f.key} className={`twr-tab${floor === f.key ? " is-on" : ""}`} onClick={() => set("floor", f.key)}>{f.label}<b>{meta?.counts?.[f.key] ?? 0}</b></button>
-        ))}
-      </div>
-      <div className="o2c-toolbar">
-        <input className="input" type="search" placeholder="Work order, sales order or customer PO…" defaultValue={search}
-          onChange={(e) => { clearTimeout(typing.current); const v = e.target.value.trim(); typing.current = setTimeout(() => set("search", v), 350); }} aria-label="Search work orders" />
-        <select className="select" value={status} onChange={(e) => set("status", e.target.value === "open" ? "" : e.target.value)} aria-label="Status">
-          {STATUS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-        </select>
-      </div>
-      {meta?.floors && <p className="o2c-muted o2c-small" style={{ marginTop: 0 }}>You see the {meta.floors.length === 1 ? "floor" : "floors"} assigned to you on Setup › Access.</p>}
+      <section className="easy-surface">
+        <div className="easy-heading">
+          <div><h2>{scope || "Work orders"}</h2><p>{scope ? `${total} matching work orders` : error ? "Could not verify your work queue" : "Checking your access and loading jobs"}{scope && meta?.waitingOnDesign ? ` · ${meta.waitingOnDesign} still with Design across your authorized floors` : ""}</p></div>
+          <button type="button" className="btn btn--ghost" onClick={reload} disabled={loading || refreshing}><RefreshCw size={14} /> Refresh</button>
+        </div>
+        <div className="easy-filters">
+          <label>Shop floor
+            {singleFloor ? <span className="easy-assigned-floor">{floors[0]?.label || "Assigned floor"}</span> :
+              <select className="select" value={floor} onChange={(e) => set("floor", e.target.value)} disabled={!scope || floors.length === 0}>
+                <option value="">{assigned ? "My assigned floors" : meta ? "All authorized floors" : "Checking access…"}</option>
+                {floors.map(f => <option key={f.key} value={f.key}>{f.label} ({meta?.counts?.[f.key] ?? 0})</option>)}
+              </select>}
+            {floor && !floors.some(f => f.key === floor) && <button type="button" className="btn btn--ghost" onClick={() => set("floor", "")}>Clear floor filter</button>}
+          </label>
+          <label>Order status
+            <select className="select" value={status} onChange={(e) => set("status", e.target.value === "open" ? "" : e.target.value)}>
+              {STATUS.map(([k,l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+          </label>
+          <form className="easy-search" onSubmit={(e) => { e.preventDefault(); set("search", draftSearch.trim()); }}>
+            <label>Find a job<input className="input" type="search" value={draftSearch} onChange={(e) => setDraftSearch(e.target.value)} placeholder="WO, sales order or PO number" /></label>
+            <button className="btn" type="submit">Search</button>
+            {search && <button className="btn btn--ghost" type="button" onClick={() => { setDraftSearch(""); set("search", ""); }}>Clear</button>}
+          </form>
+        </div>
+      </section>
+      {scope && meta.parallelDesignActive && <div className="banner info" role="status">Temporary parallel Design: confirmed jobs are visible for planning without waiting for Design handover. Approved material and drawing controls still apply before manufacture.</div>}
+      {scope && assigned && meta.floors.length === 0 &&
+        <div className="banner warn" role="alert"><CircleAlert size={14} /> Your account has no shop-floor assignment. Ask management to assign your floor in Setup › Assign employee access, then refresh.</div>}
+      {scope && rows.length > 0 && (
+        <section className="easy-page-summary" aria-label="Current page summary">
+          <div><strong>{total}</strong><small>Matching jobs in this view</small></div>
+          <div><strong>{rows.filter(w => ["SHORTAGE","PARTIAL"].includes(w.materialStatus)).length}</strong><small>Material shortages on this page</small></div>
+          <div><strong>{rows.filter(w => w.productionStage === "IN_PRODUCTION").length}</strong><small>In production on this page</small></div>
+        </section>
+      )}
       {/* Round 113: work orders whose product has no shop-floor group sit under Other — off every named
           floor's list. Said to whoever sees every floor, with the way to fix it. */}
       {!meta?.floors && (meta?.counts?.OTHER || 0) > 0 && floor !== "OTHER" && (
@@ -63,39 +90,41 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
         </div>
       )}
       <Panel padded={false}>
-        {error && !rows.length ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The work orders could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
-          : loading && !data ? <TableSkeleton rows={8} cols={6} />
+        {error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The work orders could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
+          : (loading || refreshing) ? <TableSkeleton rows={4} cols={6} />
             : !rows.length ? <EmptyState title="No work orders" body={status === "open" ? "Nothing open on this floor. Orders arrive here when Design hands them over to Production." : "Nothing here."} />
               : (
                 <div className="table-wrap">
                   <table className="grid-table o2c-table">
-                    <thead><tr><th>Work order</th><th>Product</th><th>Floor</th><th className="num">Built</th><th>Stage</th><th>Plan</th><th>Priority</th></tr></thead>
+                    <thead><tr><th>Work order</th><th>Product</th><th>Floor</th><th className="num">Built</th><th>Stage</th><th>Plan</th><th>Priority</th><th>Next action</th></tr></thead>
                     <tbody>{rows.map((w) => (
                       <tr key={w._id} className="o2c-row" tabIndex={0} onClick={() => navigate(`/production/work-orders/${w._id}`)} onKeyDown={(e) => { if (e.key === "Enter") navigate(`/production/work-orders/${w._id}`); }}>
                         <td data-label="Work order"><Link to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}><b>{w.number}</b></Link><div className="o2c-muted o2c-small">{w.salesOrderNumber || "For stock"}{w.customer ? ` · ${w.customer}` : ""}</div></td>
                         <td data-label="Product">{w.item?.name || "—"}<div className="o2c-muted o2c-small">{w.item?.sku}</div></td>
                         <td data-label="Floor">{w.shopfloorLabel}</td>
-                        <td data-label="Built" className="num">{fmtNum(w.producedQty, 0)} / {fmtNum(w.quantity, 0)}</td>
-                        <td data-label="Stage">{words(w.productionStage)}<div className="o2c-muted o2c-small">{words(w.status)} · material {words(w.materialStatus)}</div></td>
+                        <td data-label="Built" className="num">{fmtNum(w.producedQty, 6)} / {fmtNum(w.quantity, 6)}</td>
+                        <td data-label="Stage"><b>{productionAction(w).stage}</b><div className="o2c-muted o2c-small">{productionAction(w).detail}</div></td>
                         <td data-label="Plan" className="o2c-small">{w.plannedStart ? `${fmtDate(w.plannedStart)} → ${fmtDate(w.plannedEnd)}` : "Not planned"}{w.requiredBy ? <div className="o2c-muted">due {fmtDate(w.requiredBy)}</div> : null}</td>
                         <td data-label="Priority"><StatusPill value={words(w.priority)} tone={PRIORITY_TONE[w.priority] || "neutral"} /></td>
+                        <td data-label="Next action"><Link className="btn btn--sm" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>{productionAction(w).action} <ArrowRight size={13} /></Link></td>
                       </tr>
                     ))}</tbody>
                   </table>
                 </div>
               )}
       </Panel>
-      {total > rows.length && (
+      {(offset > 0 || total > PAGE) && (
         <div className="o2c-more">
-          <span className="o2c-muted o2c-small">Showing {rows.length} of {total} work order(s)</span>
-          <button type="button" className="btn btn--ghost" onClick={() => setShown((n) => n + PAGE)} disabled={Boolean(data) && loading}>{data && loading ? "Loading…" : `Show ${Math.min(PAGE, total - rows.length)} more`}</button>
+          <button type="button" className="btn" disabled={offset === 0 || loading || refreshing} onClick={() => setOffset(n => Math.max(0,n-PAGE))}>Previous</button>
+          <span className="o2c-muted o2c-small">Page {Math.floor(offset / PAGE) + 1} of {Math.max(1, Math.ceil(total / PAGE))}</span>
+          <button type="button" className="btn" disabled={offset + PAGE >= total || loading || refreshing} onClick={() => setOffset(n => n+PAGE)}>Next</button>
         </div>
       )}
-      {meta && (
+      {scope && (
         <p className="o2c-muted o2c-small">
-          {rows.length === total ? `${total} work order(s)` : `${rows.length} of ${total} work order(s)`} shown.
+          {rows.length ? `${offset + 1}–${offset + rows.length} of ${total} work order(s)` : `${total} matching work order(s)`} shown.
           {meta.waitingOnDesign ? <> {meta.waitingOnDesign} more {meta.waitingOnDesign === 1 ? "is" : "are"} still with Design — <Link to="/production/work-orders?view=incoming">see which</Link>.</> : null}
-          {meta.offMyFloors ? <> {meta.offMyFloors} on floors you were not given {meta.offMyFloors === 1 ? "is" : "are"} not shown (Setup › Access).</> : null}
+
         </p>
       )}
     </>

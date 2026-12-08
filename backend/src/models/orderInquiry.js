@@ -103,8 +103,22 @@ const inquirySchema = makeSchema({
   ownerName: String,
   lines: { type: [lineSchema], default: [] },
 
+  // Commercial acceptance is independent of technical document approval.
+  costingDecisions: [{ _id: false, at: Date, by: oid('User'), byName: String,
+    decision: { type: String, enum: ['ACCEPTED', 'REJECTED'] }, note: String, fingerprint: String }],
+  documentRequests: [{
+    docType: { type: String, enum: ['GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET', 'OTHER'], required: true },
+    description: { type: String, required: true, maxlength: 500 },
+    dueDate: { type: Date, required: true },
+    status: { type: String, enum: ['REQUESTED', 'SUBMITTED', 'ACCEPTED', 'REVISION_REQUIRED'], default: 'REQUESTED' },
+    requestedAt: Date, requestedBy: oid('User'), requestedByName: String,
+    reminder: { count: Number, nextAt: Date, lastAt: Date },
+    document: oid('BusinessDocument'), documentVersion: Number,
+    events: [{ _id: false, at: Date, by: oid('User'), byName: String, action: String, note: String, document: oid('BusinessDocument'), version: Number }],
+  }],
   sentToDesignAt: Date, sentToDesignBy: oid('User'), sentToDesignByName: String,
   design: designWorkFields,
+  coordinationReminder: { key: String, count: Number, nextAt: Date, lastAt: Date },
 
   /* Conversion — set once, atomically (services/orderInquiry.js convertToOrder). */
   salesOrder: { ...oid('SalesOrder'), index: true },
@@ -122,5 +136,7 @@ const inquirySchema = makeSchema({
 });
 inquirySchema.index({ status: 1, createdAt: -1 });
 inquirySchema.index({ 'design.engineer': 1, status: 1 });
+inquirySchema.index({ 'documentRequests.status': 1, 'documentRequests.dueDate': 1 });
+inquirySchema.index({ status: 1, 'design.dueDate': 1 });
 
 export const OrderInquiry = model('OrderInquiry', inquirySchema);

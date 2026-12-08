@@ -65,6 +65,8 @@ const ASSIGNED = [
 export default function RequisitionList() {
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
+  const [query,setQuery]=useState("");
+  useEffect(()=>{const timer=setTimeout(()=>setQuery(search.trim()),350);return()=>clearTimeout(timer);},[search]);
   const [creating, setCreating] = useState(false);
   /* /workflow/requisitions?new=1 opens the manual requisition straight away (linked from the store screens). */
   const [params, setParams] = useSearchParams();
@@ -97,7 +99,7 @@ export default function RequisitionList() {
     reload,
   } = useResource("/workflow/requisitions", {
     status: status || undefined,
-    search: search || undefined,
+    search: query || undefined,
     assigned: desk === "purchase" ? assignedNow || undefined : undefined,
     limit: 100,
   }, { live: ["MaterialRequest", "PurchaseOrder"] });

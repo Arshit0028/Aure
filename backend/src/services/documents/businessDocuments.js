@@ -135,7 +135,7 @@ export const ENTITIES = Object.freeze({
     select: 'number customer plant lead status salesOrder',
     numberOf: (d) => d.number || 'order inquiry',
     closed: (d) => ['CANCELLED', 'LOST', 'CONVERTED'].includes(d.status),
-    designTypes: ['GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET'],
+    designTypes: ['GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET', 'OTHER'],
     permissions: {
       read: ['sales.read', 'design.read'],
       write: ['sales.create', 'sales.update'],
@@ -265,6 +265,7 @@ function toDto(d, entityType, entityId) {
     voidReason: d.voidReason || null,
     duplicateAck: d.duplicateAck?.at ? { at: d.duplicateAck.at, byName: d.duplicateAck.byName, reason: d.duplicateAck.reason, orders: d.duplicateAck.orders || [] } : null,
     headerSync: d.headerSync?.action ? d.headerSync : null,
+    carriedFrom: d.carriedFrom?.doc ? d.carriedFrom : null,
     url: `${ROUTE_BASE}/${entityType}/${entityId}/${d._id}/file`,
   };
 }
@@ -476,7 +477,7 @@ async function prepare({ entityType, cfg, parent, input, actor }) {
   return { superseded, duplicateAck, header };
 }
 
-async function commit({ entityType, cfg, parent, input, file, prepared, actor }) {
+async function commit({ entityType, cfg, parent, input, file, prepared, actor, carried = null }) {
   const { superseded, duplicateAck, header } = prepared;
   /* A replacement keeps its register number; a new document takes the next one. */
   const docNumber = cfg.numbering ? (superseded?.docNumber || await nextDocNumber(cfg.numbering(parent))) : undefined;
@@ -512,7 +513,8 @@ async function commit({ entityType, cfg, parent, input, file, prepared, actor })
       uploadedBy: actor?._id,
       uploadedByName: actorName(actor),
       duplicateAck,
-      ...(APPROVAL_ENTITIES.includes(entityType) && APPROVABLE_TYPES.includes(input.docType) ? (() => {
+      ...(carried ? { carriedFrom: carried.from } : {}),
+      ...(carried?.approval ? { approval: carried.approval } : APPROVAL_ENTITIES.includes(entityType) && APPROVABLE_TYPES.includes(input.docType) ? (() => {
         const status = input.approvalStatus || 'REVIEWING';
         const entry = { status, at: new Date(), by: actor?._id, byName: actorName(actor), remark: 'Attached' };
         return { approval: { ...entry, history: [entry] } };
@@ -723,10 +725,10 @@ export async function voidDocument({ entityType, entityId, docId, reason, actor 
  * The stored file of one document, for streaming. Checked every time: the
  * user can see the parent (plant scope), and the document belongs to it.
  */
-export async function openDocumentFile({ entityType, entityId, docId, actor, range }) {
+export async function openDocumentFile({ entityType, entityId, docId, actor, range, approvedOnly = false }) {
   const { cfg, parent } = await loadParent(entityType, entityId);
   if (!isId(String(docId || ''))) throw notFound('That document was not found.');
-  const doc = await BusinessDocument.findOne({ _id: oid(docId), entityType, entityId: parent._id }).lean();
+  const doc = await BusinessDocument.findOne({ _id: oid(docId), entityType, entityId: parent._id, ...(approvedOnly ? { status: 'ACTIVE', docType: { $in: APPROVABLE_TYPES }, 'approval.status': 'APPROVED' } : {}) }).lean();
   if (!doc) throw notFound('That document was not found.');
 
   audit({ action: 'DOWNLOAD', entityType, entityId: parent._id, entityNumber: cfg.numberOf(parent), actor, message: `Opened "${doc.title}" (${doc.file.name})` });
@@ -739,6 +741,12 @@ export async function openDocumentFile({ entityType, entityId, docId, actor, ran
     inlineAllowed: Boolean(type?.inline),
     stream: () => documentStore.openFile(doc.file.id, range || {}),
   };
+}
+
+export async function approvedOrderDocuments(orderId) {
+  const { parent } = await loadParent('SalesOrder', orderId);
+  const rows = await BusinessDocument.find({ entityType: 'SalesOrder', entityId: parent._id, status: 'ACTIVE', docType: { $in: APPROVABLE_TYPES }, 'approval.status': 'APPROVED' }).sort({ docType: 1, createdAt: 1 }).lean();
+  return rows.map(d => toDto(d, 'SalesOrder', String(parent._id)));
 }
 
 /** Whether a sales order has a customer commitment (PO or LOI) on file. */
@@ -816,8 +824,12 @@ async function carryFromInquiry({ cfg, parent, sourceId, actor }) {
   if (!isId(String(sourceId || ''))) throw notFound('That inquiry document was not found.');
   const source = await BusinessDocument.findOne({ _id: oid(sourceId), entityType: 'OrderInquiry', entityId: parent.inquiry, status: 'ACTIVE' }).lean();
   if (!source) throw notFound('That inquiry document was not found, or is no longer active.');
-  const already = await BusinessDocument.findOne({ entityType: 'SalesOrder', entityId: parent._id, 'file.sha256': source.file.sha256, status: 'ACTIVE' }).lean();
+  const already = await BusinessDocument.findOne({ entityType: 'SalesOrder', entityId: parent._id, 'carriedFrom.doc': source._id }).lean();
+  // A previously carried revision may have been deliberately superseded or voided on the order.
+  // Retrying handover must not silently re-activate it.
   if (already) return { ...toDto(already, 'SalesOrder', String(parent._id)), alreadyThere: true };
+  const same = await BusinessDocument.findOne({ entityType: 'SalesOrder', entityId: parent._id, 'file.sha256': source.file.sha256, status: 'ACTIVE' }).lean();
+  if (same) throw conflict('The file is already on the order without matching inquiry provenance. Review the existing document before retrying.', 'CARRY_PROVENANCE');
   const input = validateFields(cfg, {
     docType: cfg.docTypes.includes(source.docType) ? source.docType : 'OTHER',
     title: source.title, reference: source.reference || '',
@@ -825,18 +837,19 @@ async function carryFromInquiry({ cfg, parent, sourceId, actor }) {
     notes: `From order inquiry ${source.entityNumber || ''}${source.version > 1 ? ` (v${source.version})` : ''}`.trim(),
   });
   const prepared = await prepare({ entityType: 'SalesOrder', cfg, parent, input, actor });
-  const out = await commit({ entityType: 'SalesOrder', cfg, parent, input, file: { ...source.file }, prepared, actor });
-  const newId = out?._id || out?.document?._id || out?.id;
-  if (newId) {
-    const set = { carriedFrom: { entityType: 'OrderInquiry', entityId: source.entityId, entityNumber: source.entityNumber, doc: source._id } };
-    if (source.approval?.status && APPROVABLE_TYPES.includes(source.docType)) {
-      set.approval = { ...source.approval, history: [...(source.approval.history || []), { status: source.approval.status, remark: `Carried from ${source.entityNumber}`, at: new Date(), by: actor?._id, byName: actorName(actor) }].slice(-50) };
-    }
-    await BusinessDocument.updateOne({ _id: oid(newId) }, { $set: set });
-    const after = await BusinessDocument.findById(oid(newId)).lean();
-    return toDto(after, 'SalesOrder', String(parent._id));
+  const carried = {
+    from: { entityType: 'OrderInquiry', entityId: source.entityId, entityNumber: source.entityNumber, doc: source._id, version: source.version || 1 },
+    approval: source.approval?.status && APPROVABLE_TYPES.includes(source.docType) ? { ...source.approval, history: [...(source.approval.history || []), { status: source.approval.status, remark: `Carried from ${source.entityNumber}`, at: new Date(), by: actor?._id, byName: actorName(actor) }].slice(-50) } : null,
+  };
+  try {
+    const result = await commit({ entityType: 'SalesOrder', cfg, parent, input, file: { ...source.file }, prepared, actor, carried });
+    return result.document;
+  } catch (err) {
+    if (err?.code !== 11000) throw err;
+    const winner = await BusinessDocument.findOne({ entityType: 'SalesOrder', entityId: parent._id, 'carriedFrom.doc': source._id }).lean();
+    if (!winner) throw err;
+    return { ...toDto(winner, 'SalesOrder', String(parent._id)), alreadyThere: true };
   }
-  return out;
 }
 
 export default {

@@ -1,11 +1,12 @@
 import mongoose from 'mongoose';
 import { StockLedgerEntry, StockBalance, Item, StockReservation } from '../models/index.js';
 import { env } from '../config/env.js';
+import { withTransaction } from '../config/db.js';
 import { conflict, badRequest } from '../utils/errors.js';
 import { recordAudit } from './audit.js';
 import { remember, dependsOn } from './cache.js';
 
-const round = (n, d = 4) => Number(Number(n || 0).toFixed(d));
+const round = (n, d = 6) => Number(Number(n || 0).toFixed(d));
 
 /*
  * The balance row for (item, store, batch), created at zero when it does not exist yet. One atomic
@@ -48,6 +49,7 @@ export async function issueFifo({
   item, warehouse, bin, quantity, batchNo, serialNo,
   movementType, referenceType, referenceId, referenceNumber, user, remarks, allowNegative
 }, session = null) {
+  if (!session) return withTransaction(s => issueFifo({ item, warehouse, bin, quantity, batchNo, serialNo, movementType, referenceType, referenceId, referenceNumber, user, remarks, allowNegative }, s));
   const { planIssue } = await import('./fifo.js');
   const plan = await planIssue({ item, warehouse, quantity, preferBatch: batchNo, session });
 
@@ -74,7 +76,7 @@ export async function issueFifo({
 
   /* Nothing allocated and negatives permitted: the shortfall still has to be
      posted, against the unnamed batch, or the issue silently does not happen. */
-  if (!entries.length && plan.short > 0 && permitNegative) {
+  if (plan.short > 0 && permitNegative) {
     entries.push(await postMovementLine({
       item, warehouse, bin, batchNo: batchNo || '', serialNo,
       direction: 'OUT', quantity: plan.short,
@@ -98,10 +100,22 @@ export async function postMovementLine({
   movementType, referenceType, referenceId, referenceNumber, user, remarks,
   allowNegative
 }, session = null) {
+  if (!session) return withTransaction(s => postMovementLine({ item, warehouse, bin, batchNo, serialNo, direction, quantity, unitCost, movementType, referenceType, referenceId, referenceNumber, user, remarks, allowNegative }, s));
+  if (!session.inTransaction()) throw conflict('Stock posting requires an active transaction');
   if (!item || !warehouse) throw badRequest('Stock movement needs an item and a warehouse');
+  if (!['IN', 'OUT'].includes(direction) || !Number.isFinite(Number(quantity))) throw badRequest('Invalid movement direction or quantity');
+  if (unitCost != null && (!Number.isFinite(Number(unitCost)) || Number(unitCost) < 0)) throw badRequest('Invalid unit cost');
   const q = round(quantity);
   if (!(q > 0)) throw badRequest('Movement quantity must be greater than zero');
 
+  // Serialize all OUT/reservation operations for this item/warehouse, even across batches.
+  if (direction === 'OUT') {
+    await lockInventory(item, warehouse, session);
+    const totals = await inventoryTotals(item, warehouse, session);
+    if (totals.reserved > 0 && q > round(totals.quantity - totals.reserved)) {
+      throw conflict('Insufficient unreserved stock; release or consume the matching reservation first', { free: round(totals.quantity - totals.reserved), requested: q });
+    }
+  }
   const bal = await loadBalance(item, warehouse, batchNo, session);
   const permitNegative = allowNegative ?? env.allowNegativeStock;
 
@@ -126,7 +140,7 @@ export async function postMovementLine({
       });
     }
     cost = bal.quantity > 0 ? round(bal.valuation / bal.quantity) : cost;
-    newValuation = round(bal.valuation - q * cost, 2);
+    newValuation = newQty === 0 ? 0 : round(bal.valuation - q * cost, 2);
   }
 
   const avgCost = newQty > 0 ? round(newValuation / newQty) : (direction === 'IN' ? cost : bal.avgCost);
@@ -137,12 +151,12 @@ export async function postMovementLine({
     quantity: q,
     signedQuantity: direction === 'IN' ? q : -q,
     unitCost: cost,
-    value: round(q * cost, 2),
+    value: direction === 'OUT' ? round(bal.valuation - newValuation, 2) : round(newValuation - bal.valuation, 2),
     balanceAfter: newQty,
     valuationAfter: newValuation,
     movementType,
     referenceType, referenceId, referenceNumber,
-    postedBy: user?._id,
+    postedBy: user?._id || (mongoose.isValidObjectId(user) ? user : undefined),
     postedAt: new Date(),
     remarks
   }], session ? { session } : {});
@@ -155,7 +169,9 @@ export async function postMovementLine({
 
   // Keep the item's moving average in sync for costing and reporting.
   if (direction === 'IN') {
-    await Item.updateOne({ _id: item }, { $set: { movingAverageCost: avgCost } }, { session });
+    const rows = await StockBalance.find({ item, quantity: { $gt: 0 } }).select('quantity valuation').setOptions({ skipPlantScope: true }).session(session).lean();
+    const total = rows.reduce((a, b) => ({ q: a.q + b.quantity, v: a.v + b.valuation }), { q: 0, v: 0 });
+    if (total.q > 0) await Item.updateOne({ _id: item }, { $set: { movingAverageCost: round(total.v / total.q) } }, { session });
   } else if (process.env.NODE_ENV !== 'test') {
     /* Once the issue is committed: tell purchase and the store if it took the item below its reorder level. */
     const [{ afterCommit }, { checkReorderAsync }] = await Promise.all([import('./realtime.js'), import('./stockAlerts.js')]);
@@ -183,10 +199,12 @@ export async function postOutbound(line, session = null) {
  * reservation stayed at its full size until the work order closed, so stock already issued was
  * still counted as reserved and "free" stock was under-stated by the same amount a second time.
  */
-export async function consumeReservation({ referenceType = 'WorkOrder', referenceId, item, quantity }, session = null) {
+export async function consumeReservation({ referenceType = 'WorkOrder', referenceId, item, warehouse, quantity }, session = null) {
+  if (!session) return withTransaction(s => consumeReservation({ referenceType, referenceId, item, warehouse, quantity }, s));
+  if (!warehouse) throw badRequest('Reservation consumption must identify its source warehouse');
   let left = round(quantity);
   if (!(left > 0) || !referenceId) return 0;
-  const rows = await StockReservation.find({ referenceType, referenceId, item, status: 'ACTIVE' }).sort({ createdAt: 1 }).session(session);
+  const rows = await StockReservation.find({ referenceType, referenceId, item, warehouse, status: 'ACTIVE' }).sort({ createdAt: 1 }).session(session);
   let used = 0;
   for (const r of rows) {
     if (!(left > 0)) break;
@@ -197,7 +215,8 @@ export async function consumeReservation({ referenceType = 'WorkOrder', referenc
     if (r.consumed >= r.quantity - 1e-9) r.status = 'CONSUMED';
     await r.save({ session });
     const bal = await loadBalance(r.item, r.warehouse, '', session);
-    bal.reserved = round(Math.max(0, (bal.reserved || 0) - take));
+    if (round(bal.reserved || 0) < take) throw conflict('Reservation balance differs from open reservation; reconcile before issuing');
+    bal.reserved = round((bal.reserved || 0) - take);
     await bal.save({ session });
     left = round(left - take);
     used = round(used + take);
@@ -206,6 +225,7 @@ export async function consumeReservation({ referenceType = 'WorkOrder', referenc
 }
 
 export async function postMovement(lines, context, session = null) {
+  if (!session) return withTransaction(s => postMovement(lines, context, s));
   const entries = [];
   for (const line of lines) {
     entries.push(await postMovementLine({ ...line, ...context }, session));
@@ -282,7 +302,21 @@ export async function availableQtyMany(items, warehouse) {
   return out;
 }
 
+async function lockInventory(item, warehouse, session) {
+  const anchor = await loadBalance(item, warehouse, '', session);
+  await StockBalance.updateOne({ _id: anchor._id }, { $inc: { postingVersion: 1 } }, { session });
+}
+async function inventoryTotals(item, warehouse, session) {
+  const rows = await StockBalance.find({ item, warehouse }).select('quantity reserved').session(session).lean();
+  return rows.reduce((a, b) => ({ quantity: a.quantity + Number(b.quantity || 0), reserved: a.reserved + Number(b.reserved || 0) }), { quantity: 0, reserved: 0 });
+}
 export async function reserveStock({ item, warehouse, quantity, referenceType, referenceId, referenceNumber }, session = null) {
+  if (!session) return withTransaction(s => reserveStock({ item, warehouse, quantity, referenceType, referenceId, referenceNumber }, s));
+  quantity = round(quantity);
+  if (!item || !warehouse || !referenceId || !Number.isFinite(quantity) || quantity <= 0) throw badRequest('Invalid stock reservation');
+  await lockInventory(item, warehouse, session);
+  const totals = await inventoryTotals(item, warehouse, session);
+  if (quantity > round(totals.quantity - totals.reserved)) throw conflict('Insufficient free stock to reserve', { free: round(totals.quantity - totals.reserved), requested: quantity });
   const bal = await loadBalance(item, warehouse, '', session);
   bal.reserved = round((bal.reserved || 0) + quantity);
   await bal.save({ session });
@@ -291,6 +325,7 @@ export async function reserveStock({ item, warehouse, quantity, referenceType, r
 }
 
 export async function releaseReservation(referenceType, referenceId, session = null) {
+  if (!session) return withTransaction(s => releaseReservation(referenceType, referenceId, s));
   const rows = await StockReservation.find({ referenceType, referenceId, status: 'ACTIVE' }).session(session);
   for (const r of rows) {
     const bal = await loadBalance(r.item, r.warehouse, '', session);

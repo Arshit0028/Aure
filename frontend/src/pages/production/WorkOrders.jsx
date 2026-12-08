@@ -1,5 +1,5 @@
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Factory, LayoutGrid, Inbox, CircleAlert } from "lucide-react";
+import { Factory, LayoutGrid, Inbox, CircleAlert, ArrowRight } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, TableSkeleton, EmptyState, StatusPill, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { words } from "../o2c/common.jsx";
@@ -8,6 +8,7 @@ import ShopfloorWorkOrders from "./ShopfloorWorkOrders.jsx";
 import Handovers from "./Handovers.jsx";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
+import "../../styles/easy-workspace.css";
 
 /**
  * Production's work orders, in one screen.
@@ -30,9 +31,9 @@ import "../../styles/tower.css";
  */
 
 const TABS = [
-  { key: "list", label: "Work orders", icon: Factory },
-  { key: "board", label: "Board", icon: LayoutGrid },
-  { key: "incoming", label: "Incoming", icon: Inbox },
+  { key: "list", label: "My work orders", detail: "Check materials, build and complete jobs", icon: Factory },
+  { key: "board", label: "Progress board", detail: "See jobs by production stage", icon: LayoutGrid },
+  { key: "incoming", label: "Incoming & planning", detail: "Receive and schedule new jobs", icon: Inbox },
 ];
 
 /**
@@ -42,9 +43,11 @@ const TABS = [
  */
 function StillWithDesign() {
   const navigate = useNavigate();
+  const [sp] = useSearchParams();
+  const floor = sp.get("floor") || undefined;
   const { data, meta, loading, error, reload } = useResource(
     "/production/floor/work-orders",
-    { view: "waiting", status: "open", limit: 100 },
+    { view: "waiting", floor, status: "open", limit: 100 },
     { live: ["WorkOrder", "SalesOrder"] },
   );
   const rows = data || [];
@@ -73,7 +76,7 @@ function StillWithDesign() {
                 </td>
                 <td data-label="Product">{w.item?.name || "—"}<div className="o2c-muted o2c-small">{w.item?.sku}</div></td>
                 <td data-label="Floor">{w.shopfloorLabel}</td>
-                <td data-label="Qty" className="num">{fmtNum(w.quantity, 0)}</td>
+                <td data-label="Qty" className="num">{fmtNum(w.quantity, 6)}</td>
                 <td data-label="Needed by" className="o2c-small">{w.requiredBy ? fmtDate(w.requiredBy) : "—"}<div className="o2c-muted">{words(w.productionStage)}</div></td>
               </tr>
             ))}</tbody>
@@ -90,41 +93,28 @@ export default function WorkOrders() {
   const view = TABS.some((t) => t.key === sp.get("view")) ? sp.get("view") : "list";
   const go = (key) => { const n = new URLSearchParams(sp); if (key === "list") n.delete("view"); else n.set("view", key); setSp(n, { replace: true }); };
 
-  /* One small call for the tab badges. It asks for a single row — the counts come from the
-     database either way, so the badges are exact without pulling the queue twice. */
-  const { meta } = useResource("/production/floor/work-orders", { status: "open", limit: 1 }, { live: ["WorkOrder"] });
-  const badge = { list: meta?.counts?.ALL, incoming: meta?.waitingOnDesign };
-
+  // Only the active workspace loads. The list itself provides its counts.
   return (
     <>
-      <PageHeader
-        eyebrow="Production"
-        title={<><Factory size={20} style={{ verticalAlign: -3 }} /> Work orders</>}
-        subtitle="What the floor is making, what is stuck, and what has not arrived yet — in one place."
-      />
-      <div className="twr-tabs" role="tablist" aria-label="Work order views">
+      <PageHeader eyebrow="Production" title="Production work desk"
+        subtitle="Start with your work orders. Check materials, follow progress or receive new jobs from Design." />
+      <nav className="easy-choice-grid" aria-label="Production tasks">
         {TABS.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            aria-selected={view === t.key}
-            className={`twr-tab${view === t.key ? " is-on" : ""}`}
-            onClick={() => go(t.key)}
-          >
-            <t.icon size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
-            {t.label}
-            {Number.isFinite(badge[t.key]) && badge[t.key] > 0 ? <b>{badge[t.key]}</b> : null}
+          <button key={t.key} type="button" aria-pressed={view === t.key}
+            className={`easy-choice${view === t.key ? " is-selected" : ""}`} onClick={() => go(t.key)}>
+            <t.icon size={22} aria-hidden="true" />
+            <span><strong>{t.label}</strong><small>{t.detail}</small></span>
+            <ArrowRight size={16} aria-hidden="true" />
           </button>
         ))}
-      </div>
-
+      </nav>
+      <p className="easy-hint">{view === "list" ? "Open a job to see its material status and the next permitted production action." : view === "incoming" ? "Plan available jobs here. Manufacturing still follows the required material and approval checks." : "Use the progress board to identify blocked jobs and follow their progress."}</p>
       {view === "list" && <ShopfloorWorkOrders embedded />}
       {view === "board" && <PlantFlow embedded />}
       {view === "incoming" && (
         <>
-          <StillWithDesign />
           <Handovers embedded />
+          <StillWithDesign />
         </>
       )}
     </>

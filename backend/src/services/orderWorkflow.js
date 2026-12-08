@@ -1065,7 +1065,7 @@ export async function moveToProduction({ workOrderId, actor, note }) {
     entityNumber: wo.number,
     actor,
     message:
-      "Moved to production — BOM sent to store for material verification",
+      "Moved to production — BOM sent to store for material verification" + ((await (await import("./o2c/gates.js")).parallelDesignForOrder(wo.salesOrder)) ? " (temporary parallel Design mode)" : ""),
   });
 
   const fresh = await getWorkOrder(wo._id);
@@ -2072,6 +2072,8 @@ async function issueMaterialUnlocked({
          * order's material cost is the sum of what those specific goods
          * actually cost.
          */
+        const { consumeReservation } = await import("./stockService.js");
+        await consumeReservation({ referenceType: "WorkOrder", referenceId: wo._id, item: line.item, warehouse: store, quantity: line.quantity }, session);
         const out = await issueFifo(
           { ...context, quantity: line.quantity },
           session,
@@ -2088,8 +2090,7 @@ async function issueMaterialUnlocked({
         issue.lines[lineIndex].batchNo = used.map((u) => u.batchNo || "unbatched").join(", ");
         issue.lines[lineIndex].unitCost = line.quantity ? round2(lineValue / line.quantity) : 0;
         /* What is issued no longer needs holding for this work order. */
-        const { consumeReservation } = await import("./stockService.js");
-        await consumeReservation({ referenceType: "WorkOrder", referenceId: wo._id, item: line.item, quantity: line.quantity }, session);
+
       }
 
       cost = round2(cost + lineValue * (isReturn ? -1 : 1));
@@ -2232,6 +2233,7 @@ export async function getWorkOrder(id) {
     )
     .lean();
   if (!wo) throw notFound("Work order not found");
+  wo.parallelDesignActive = await (await import("./o2c/gates.js")).parallelDesignForOrder(wo.salesOrder);
   /* The voltage ratio is written on the sales order line (round 105), not on the product. */
   if (wo.salesOrder && wo.salesOrderLine) {
     const so = await salesOrderModel().findOne({ _id: wo.salesOrder._id || wo.salesOrder, "lines._id": wo.salesOrderLine }, { "lines.$": 1 }).lean();

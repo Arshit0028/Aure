@@ -3,6 +3,8 @@ import dayjs from 'dayjs';
 import { ApprovalPolicy, ApprovalRequest, User, Department } from '../models/index.js';
 import { recordAudit } from './audit.js';
 import { announceAsync } from './notificationCentre.js';
+import { afterCommit } from './realtime.js';
+import { decisionEvent } from './notifications/audiencePolicy.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 
 const TERMINAL = ['APPROVED', 'REJECTED', 'CANCELLED'];
@@ -90,7 +92,8 @@ export async function submitForApproval({ module, entityType, entityId, entityNu
   }, session);
 
   /* The approver has to know it is waiting on them — the step's own approvers, nobody else. */
-  announceAsync('Approval.requested', request, { actor: requester, approvers: await stepApprovers(request) });
+  const approvers = await stepApprovers(request);
+  afterCommit(session, () => announceAsync('Approval.requested', request, { actor: requester, approvers }));
 
   return {
     required: true,
@@ -217,11 +220,8 @@ export async function actOnRequest({ requestId, action, user, comment, isAdminOv
    * Management is copied on the outcome, not on every step of a multi-step
    * chain — the first of three sign-offs is not news to a plant head.
    */
-  announceAsync(
-    TERMINAL.includes(request.status) ? 'Approval.decided' : 'Approval.stepPassed',
-    request,
-    { actor: user, comment, action, approvers: TERMINAL.includes(request.status) ? [] : await stepApprovers(request) },
-  );
+  const nextApprovers = request.status === 'PENDING' ? await stepApprovers(request) : [];
+  afterCommit(session, () => announceAsync(decisionEvent(request.status), request, { actor: user, comment, action, approvers: nextApprovers }));
 
   return { request, decided: TERMINAL.includes(request.status), state };
 }

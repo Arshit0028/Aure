@@ -2,7 +2,8 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import { ProformaInvoice, Handoff, FollowUp, Notification, EmailLog, CustomerResponse } from '../../../models/salesCrm.js';
 import { scopeQuery } from '../../../config/salesPermissions.js';
-import { can, asyncRoute, ok, badRequest } from './guards.js';
+import { can, asyncRoute, ok, badRequest, forbidden } from './guards.js';
+import { managementOnly } from '../../../services/inquiryCoordinationPolicy.js';
 
 /**
  * Dashboard, cross-document search, approvals inbox and notifications.
@@ -116,6 +117,39 @@ router.get('/dashboard', can('sales.report.view'), asyncRoute(async (req, res) =
   });
 }));
 
+// Individual employee metrics are confidential even if a salesperson has the generic report permission.
+const managementReport = (req, res, next) => managementOnly(req.user) ? next() : next(forbidden('Salesperson performance is restricted to Management and Admin.'));
+router.get('/reports/salesperson-performance', managementReport, can('sales.report.view'), asyncRoute(async (req, res) => {
+  const days = Number(req.query.days ?? 30);
+  if (![7, 30, 90, 365].includes(days)) throw badRequest('Choose 7, 30, 90 or 365 days.');
+  const until = new Date();
+  const since = new Date(until.getTime() - days * 864e5);
+  const base = { deletedAt: null, ...scopeMatch(req.user) };
+  const group = (extra = {}) => ({ $group: { _id: '$owner', count: { $sum: 1 }, ...extra } });
+  const period = { $gte: since, $lte: until };
+  const [inquiries, quotes, orders, followups] = await Promise.all([
+    mongoose.model('OrderInquiry').aggregate([{ $match: { ...base, createdAt: period } }, group({ converted: { $sum: { $cond: [{ $eq: ['$status', 'CONVERTED'] }, 1, 0] } }, lost: { $sum: { $cond: [{ $eq: ['$status', 'LOST'] }, 1, 0] } } })]),
+    mongoose.model('Quotation').aggregate([{ $match: { ...base, isLatestRevision: { $ne: false }, createdAt: period, status: { $ne: 'CANCELLED' } } }, group({ value: { $sum: '$grandTotal' }, ordered: { $sum: { $cond: [{ $in: ['$status', ['PARTIALLY_ORDERED', 'CONVERTED']] }, 1, 0] } } })]),
+    mongoose.model('SalesOrder').aggregate([{ $match: { ...base, confirmedAt: period, status: { $ne: 'CANCELLED' } } }, group({ value: { $sum: '$grandTotal' } })]),
+    FollowUp.aggregate([{ $match: { ...base, scheduledAt: period, status: { $ne: 'CANCELLED' } } }, group({ done: { $sum: { $cond: [{ $eq: ['$status', 'DONE'] }, 1, 0] } } })]),
+  ]);
+  const result = new Map();
+  const row = id => {
+    const key = String(id || 'unassigned');
+    if (!result.has(key)) result.set(key, { owner: id || null, inquiries: 0, convertedInquiries: 0, lostInquiries: 0, quotations: 0, quotedValue: 0, orderedQuotations: 0, confirmedOrders: 0, confirmedValue: 0, followups: 0, followupsDone: 0 });
+    return result.get(key);
+  };
+  inquiries.forEach(v => Object.assign(row(v._id), { inquiries: v.count, convertedInquiries: v.converted, lostInquiries: v.lost }));
+  quotes.forEach(v => Object.assign(row(v._id), { quotations: v.count, quotedValue: v.value, orderedQuotations: v.ordered }));
+  orders.forEach(v => Object.assign(row(v._id), { confirmedOrders: v.count, confirmedValue: v.value }));
+  followups.forEach(v => Object.assign(row(v._id), { followups: v.count, followupsDone: v.done }));
+  const ids = [...result.values()].map(v => v.owner).filter(Boolean);
+  const users = await mongoose.model('User').find({ _id: { $in: ids } }).select('name').lean();
+  const names = new Map(users.map(u => [String(u._id), u.name]));
+  const rows = [...result.values()].map(v => ({ ...v, name: v.owner ? names.get(String(v.owner)) || 'Unknown user' : 'Unassigned', inquiryConversion: v.inquiries ? v.convertedInquiries / v.inquiries * 100 : null, quotationOrderRate: v.quotations ? v.orderedQuotations / v.quotations * 100 : null })).sort((a,b) => b.confirmedValue - a.confirmedValue || a.name.localeCompare(b.name));
+  ok(res, { period: { days, since, until }, rows });
+}));
+
 /* ------------------------------ Global search ----------------------------- */
 
 /** One box, every document type. Used by the command palette. */
@@ -202,7 +236,7 @@ router.get('/reports/win-loss', can('sales.report.view'), asyncRoute(async (req,
 }));
 
 /** How many revisions it takes to close, by salesperson — the negotiation-efficiency view. */
-router.get('/reports/revisions', can('sales.report.view'), asyncRoute(async (req, res) => {
+router.get('/reports/revisions', managementReport, can('sales.report.view'), asyncRoute(async (req, res) => {
   const Quotation = mongoose.model('Quotation');
   const rows = await Quotation.aggregate([
     { $match: { deletedAt: null, isLatestRevision: true, customerDecision: { $ne: 'PENDING' }, ...scopeMatch(req.user) } },

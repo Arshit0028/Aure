@@ -530,17 +530,21 @@ router.get(
   load("Quotation"),
   asyncRoute(async (req, res) => {
     const include = await chosenPages(req);
-    const result = await qs.generatePdf({ quote: req.doc, actor: req.user, include });
-    const { protectPdf } = await import("../../../services/pdf/protect.js");
-    const buffer = await protectPdf(
-      result.buffer || (await fileService.readBuffer(result.fileId)),
-      { kind: "QUOTATION", number: req.doc.number, plant: req.doc.plant, actor: req.user },
-    );
+    const currentLayout=req.query.layout==="current";
+    const result=await qs.generatePdf({quote:req.doc,actor:req.user,include,currentLayout});
+    const {protectPdf,markReformattedCopy}=await import("../../../services/pdf/protect.js");
+    const raw=result.buffer||(await fileService.readBuffer(result.fileId));
+    const copy=Boolean(currentLayout&&req.doc.isLocked);
+    const buffer=await protectPdf(copy?await markReformattedCopy(raw):raw,
+      {kind:"QUOTATION",number:req.doc.number,plant:req.doc.plant,actor:req.user,reformatted:copy});
+    res.setHeader("Cache-Control","private, no-store");
+    res.setHeader("X-Quotation-PDF-Source",currentLayout?"current-renderer":result.regenerated?"generated":"archive");
+    res.setHeader("X-PDF-Layout-Revision",currentLayout||result.regenerated?"nemr-classic-20":"archived");
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(
       "Content-Disposition",
-      `${req.query.download === "true" ? "attachment" : "inline"}; filename="${String(req.doc.number).replace(/[/\\]/g, "-")}.pdf"`,
+      `${req.query.download === "true" ? "attachment" : "inline"}; filename="${String(req.doc.number).replace(/[/\\]/g, "-")}${copy?"-reformatted":""}.pdf"`,
     );
     res.send(buffer);
   }),
@@ -746,6 +750,7 @@ router.post(
       return punchFromQuotation({ quote, payload: body, actor: req.user, session });
     });
 
+    if (result.order?.inquiry && result.order?.quotation) await (await import('../../../services/orderInquiry.js')).ensureInquiryHandover({ order: result.order, actor: req.user });
     /* Confirming here is optional but usual: a customer who has accepted is waiting, and a
      * second click to release the same work to production adds nothing. It goes through the
      * same check as the order's own Confirm (services/orderPolicy.js) — it used to confirm

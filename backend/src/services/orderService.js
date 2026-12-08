@@ -11,6 +11,7 @@ import { audit, snapshot, pushStatus } from './salesAudit.js';
 import { notify } from './salesNotifications.js';
 import { linkQuotationReceipts, unlinkOrderReceipts } from './customerReceipts.js';
 import qo from './quotationOrders.js';
+import { isFullInquiryOrder } from './inquiryQuotationPolicy.js';
 
 /**
  * Sales orders: punching, confirmation, and the links back to the lead.
@@ -60,6 +61,17 @@ export async function punchFromQuotation({ quote, payload = {}, actor, session }
     throw conflict(`${quote.number} has not been accepted by the customer — an order can only be punched from an accepted quotation.`);
   }
 
+  let linkedInquiry = null;
+  if (quote.inquirySource) {
+    const existing = await SO().findOne({ inquiry: quote.inquirySource, deletedAt: null }).session(session || null);
+    if (existing) {
+      if (String(existing.quotation) !== String(quote._id) || existing.status === 'CANCELLED') throw conflict('This inquiry already has another or cancelled order. Review it before proceeding.');
+      return { order: existing, created: false, position: await qo.loadPosition(quote, session) };
+    }
+    if (!session) throw conflict('Inquiry-linked order conversion requires MongoDB transactions.');
+    const { validateLinkedQuotation } = await import('./orderInquiry.js');
+    linkedInquiry = (await validateLinkedQuotation({ quote, session, forOrder: true })).inquiry;
+  }
   /* The same click sent twice (a double-click, a retry on a slow line) returns the order it made. */
   const requestKey = String(payload.requestKey || '').trim().slice(0, 80) || null;
   if (requestKey) {
@@ -76,6 +88,11 @@ export async function punchFromQuotation({ quote, payload = {}, actor, session }
       : `${quote.number} is fully ordered on ${position.orders.map((o) => o.number).join(', ')} — nothing is left to order.`);
   }
   const plan = qo.planOrder({ quote, position, request: payload.lines, charges: payload.charges || {} });
+  if (linkedInquiry) {
+    if (!isFullInquiryOrder(plan, quote)) throw conflict('Inquiry-linked quotations require a full order; standalone quotations still allow partial orders.');
+    const source = new Map(linkedInquiry.lines.map(l => [String(l._id), l]));
+    plan.lines = plan.lines.map(l => { const src = source.get(String(l.inquiryLine)); return { ...l, bom: src.bom || undefined, bomVersion: src.bomVersion || undefined }; });
+  }
 
   /* Where the goods go: what Sales set in the order dialog, else the PI's (Sales may have
      changed it there), else the quotation's, the lead's, the customer master's. */
@@ -93,6 +110,7 @@ export async function punchFromQuotation({ quote, payload = {}, actor, session }
     origin: 'FROM_QUOTATION',
     extra: {
       quotation: quote._id,
+      ...(linkedInquiry ? { inquiry: linkedInquiry._id, inquiryNumber: linkedInquiry.number } : {}),
       rootQuotation: quote.rootQuotation,
       acceptedRevisionNo: quote.revisionNo,
       lead: quote.lead,
@@ -120,6 +138,10 @@ export async function punchFromQuotation({ quote, payload = {}, actor, session }
     reason: `Order ${order.number} punched${plan.takesAll ? (position.anyOrdered ? ' for the balance' : '') : ' for part of it'}`,
   });
 
+  if (linkedInquiry) {
+    const updated = await mongoose.model('OrderInquiry').updateOne({ _id: linkedInquiry._id, salesOrder: null, status: 'APPROVED' }, { $set: { salesOrder: order._id, salesOrderNumber: order.number, status: 'CONVERTED', convertedAt: new Date(), convertedBy: actor._id, convertedByName: actor.name }, $push: { history: { at: new Date(), by: actor._id, byName: actor.name, action: 'CONVERTED', note: 'From quotation ' + quote.number + ' to ' + order.number } } }, { session });
+    if (updated.modifiedCount !== 1) throw conflict('The inquiry changed during conversion. Retry.');
+  }
   /* Money already received against the quotation now belongs to the order too (the first order
      punched from it takes it; its invoices adjust it). */
   await linkQuotationReceipts({ order, actor, session });
@@ -330,6 +352,7 @@ async function buildOrder({ source, origin, extra, payload, actor, session }) {
 export async function confirmOrder({ order, actor, reason, session, autoHandoff = true }) {
   if (order.confirmedAt) return order;
   if (order.status === 'CANCELLED') throw conflict(`${order.number} is cancelled.`);
+  if (order.inquiry && order.quotation) await (await import('./orderInquiry.js')).ensureInquiryHandover({ order, actor });
   /* Order-to-cash: the customer PO is reviewed and clear before the order is created (O2C-106..109). */
   const o2c = await import('./o2c/gates.js');
   await o2c.assertConfirmable(order);
@@ -391,7 +414,7 @@ export async function updateOrder({ order, payload, actor, session }) {
   const before = snapshot(order);
   /* Status, approval, confirmation and the roll-ups are moved by their own actions, never by
      an edit — a PATCH carrying `status` must not walk a draft past the PO check. */
-  const SERVER_OWNED = ['number', 'origin', 'createdBy', 'confirmedAt', 'confirmedBy', 'invoices', 'shipments',
+  const SERVER_OWNED = ['inquiry', 'inquiryNumber', 'number', 'origin', 'createdBy', 'confirmedAt', 'confirmedBy', 'invoices', 'shipments',
     'status', 'statusHistory', 'approval', 'handoffStatus', 'invoiceStatus', 'invoicedAmount', 'dispatchStatus',
     'productionHandoff', 'storeHandoff', 'punchedAt', 'punchedBy', 'deletedAt', 'deletedBy', 'cancelledAt', 'cancelledBy'];
   for (const [key, value] of Object.entries(payload)) {

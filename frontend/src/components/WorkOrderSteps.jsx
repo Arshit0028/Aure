@@ -17,21 +17,13 @@ import "../styles/wo-steps.css";
 const ICON = { done: CheckCircle2, partial: CircleDot, approval: Clock, skipped: CircleSlash, waiting: Circle };
 const STATE_TEXT = { done: "Done", partial: "Part done", approval: "Waiting for approval", skipped: "Not needed", waiting: "To do" };
 
-export default function WorkOrderSteps({ workOrderId }) {
+export default function WorkOrderSteps({ workOrderId, inline = false }) {
   const [open, setOpen] = useState(false);
   const { data, error } = useResource(workOrderId ? `/production/work-orders/${workOrderId}/steps` : null, undefined, { live: ["WorkOrder", "MaterialRequest", "ProductionEntry"] });
   if (error || !data) return null;
   const { summary, steps, shopfloor } = data;
-  return (
-    <>
-      <span className={`wos-floor${shopfloor.named ? "" : " wos-floor--warn"}`} title={shopfloor.named ? "The shop floor this work order is built on" : "The product has no shop-floor group, so this work order sits under Other"}>
-        <MapPin size={13} aria-hidden="true" /> {shopfloor.label}
-      </span>
-      <button type="button" className="btn wos-btn" onClick={() => setOpen(true)} aria-haspopup="dialog">
-        <ListChecks size={14} /> Steps completed <b>{summary.done}/{summary.total}</b>
-      </button>
-      <Drawer open={open} onClose={() => setOpen(false)} title={`Steps — ${data.workOrder.number}`}
-        subtitle={[data.workOrder.salesOrderNumber, data.workOrder.packageRef, shopfloor.label].filter(Boolean).join(" · ")}>
+  const floor = <span className={`wos-floor${shopfloor.named ? "" : " wos-floor--warn"}`} title={shopfloor.named ? "The shop floor this work order is built on" : "Product has no named shop-floor group"}><MapPin size={13} aria-hidden="true"/> {shopfloor.label}</span>;
+  const history = (<>
         {!shopfloor.named && (
           <div className="banner warn wos-note" role="alert">
             <TriangleAlert size={14} /> This product has no shop-floor group, so the work order is listed under <b>Other</b>. Set the product's Group on the Product Master
@@ -73,7 +65,8 @@ export default function WorkOrderSteps({ workOrderId }) {
             );
           })}
         </ol>
-      </Drawer>
-    </>
-  );
+
+  </>);
+  if (inline) return <div className="wo-context">{floor}<details className="wo-history"><summary>Workflow history</summary>{history}</details></div>;
+  return <>{floor}<button type="button" className="btn wos-btn" onClick={() => setOpen(true)} aria-haspopup="dialog"><ListChecks size={14}/> Steps completed <b>{summary.done}/{summary.total}</b></button><Drawer open={open} onClose={() => setOpen(false)} title={`Steps — ${data.workOrder.number}`} subtitle={[data.workOrder.salesOrderNumber,data.workOrder.packageRef,shopfloor.label].filter(Boolean).join(" · ")}>{history}</Drawer></>;
 }

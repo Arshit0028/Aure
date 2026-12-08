@@ -249,6 +249,7 @@ export default function QuotationDetail() {
         </div>
       </header>
 
+      {q.inquirySource && <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}><div><strong>Quotation from order inquiry</strong><p>Current costing and approved design are verified before conversion. This quotation creates one full Sales Order.</p><Link to={`/sales/inquiries/${q.inquirySource?._id || q.inquirySource}`}>Open source inquiry</Link></div></div>}
       {flash && (
         <div className={`s-flash s-flash--${flash.tone}`}>{flash.message}</div>
       )}
@@ -444,8 +445,9 @@ export default function QuotationDetail() {
           target="_blank"
           rel="noreferrer"
         >
-          View PDF
+          {q.isLocked && q.pdfFile ? "View original PDF" : "View PDF"}
         </a>
+        {q.isLocked && <a className="btn btn--ghost" href={`${quotationsApi.pdfUrl(id)}?layout=current`} target="_blank" rel="noreferrer" title="Render with today’s letterhead without replacing the archived issued PDF">View current layout</a>}
         {/* Round 100: choose the pages — the commercial offer is always included. */}
         <button type="button" className="btn btn--ghost" onClick={() => setDialog({ type: "download" })}>
           Download

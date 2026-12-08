@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
+import { useLive } from "../../api/hooks.js";
+import { getWorkingPlant } from "../../api/client.js";
 import { Link, useParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
 import { ArrowLeft, CircleAlert, Eye, EyeOff, Pencil, Plus, Star, Trash2 } from "lucide-react";
@@ -41,8 +43,11 @@ export default function Supplier360() {
   const [removing, setRemoving] = useState(null);
   const [editing, setEditing] = useState(false);
   const mayEdit = can("purchase.update", "admin.update");
-  const load = () => P2P.supplier360(id).then((r) => { setD(r.data); setErr(null); }).catch((e) => setErr(errText(e)));
-  useEffect(() => { load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const seq=useRef(0);
+  const load=()=>{const n=++seq.current;return P2P.supplier360(id).then(r=>{if(n===seq.current){setD(r.data);setErr(null);}}).catch(e=>{if(n===seq.current)setErr(errText(e));});};
+  const scope=String(getWorkingPlant()||"all");
+  useEffect(()=>{setD(null);load();return()=>{seq.current++;};},[id,scope]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLive(["Grn","PurchaseOrder","Item"],()=>{if(!adding&&!removing&&!editing)load();});
 
   if (err && !d) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {err} <button className="btn btn--sm" onClick={load}>Retry</button></div>;
   if (!d) return <TableSkeleton rows={8} cols={5} />;
@@ -59,6 +64,7 @@ export default function Supplier360() {
           {mayEdit && <button className="btn" onClick={() => setEditing(true)}><Pencil size={14} /> Edit details</button>}
         </>} />
 
+      {err&&<div role="alert" className="dsk-error">Supplier data may be stale: {err} <button className="btn btn--sm" onClick={load}>Retry</button></div>}
       <SupplierProfile s={s} />
       <RecordDrawer
         open={editing}
@@ -88,18 +94,19 @@ export default function Supplier360() {
 
       <motion.div key={tab} initial={reduce ? false : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }}>
         {tab === "items" && (
-          <Panel title="Approved for" padded={false} actions={mayMap && <button className="btn btn--sm" onClick={() => setAdding(true)}><Plus size={13} /> Approve for an item</button>}>
+          <Panel title="Approved items · supplier pricing" padded={false} actions={<><button className="btn btn--sm" onClick={load}>Refresh prices</button>{mayMap&&<button className="btn btn--sm" onClick={()=>setAdding(true)}><Plus size={13}/> Approve for an item</button>}</>}>
             {!d.items.length ? <EmptyState title="Not approved for any item" body="Enquiries go only to suppliers approved for the item. Approve this supplier for the items it supplies." /> : (
               <div className="table-wrap"><table className="grid-table dsk-table">
-                <thead><tr><th>Item</th><th>Supplier's code</th><th className="num">Lead time</th><th className="num">Last rate</th><th>Last bought</th><th>GST</th><th /></tr></thead>
+                <thead><tr><th>Item</th><th>Supplier item reference</th><th className="num">Lead time</th><th className="num">Last ordered (net)</th><th className="num">Last received rate</th><th>Last bought / posted</th><th>GST</th><th /></tr></thead>
                 <tbody>{d.items.map((i) => (
                   <tr key={i._id}>
                     <td data-label="Item"><ItemCell name={i.name} sku={i.sku} />{i.isPreferred && <span className="pc-tag pc-tag--ok" style={{ marginLeft: 6 }}><Star size={10} /> preferred</span>}
                       <div className="muted cr-small">{{ MANUAL: "approved by hand", PO_HISTORY: "from purchase history", PREFERRED: "preferred supplier on the item" }[i.source] || ""}</div></td>
-                    <td data-label="Supplier's code" className="mono-xs">{i.supplierItemCode || "—"}</td>
-                    <td data-label="Lead time" className="num">{i.leadTimeDays != null ? `${i.leadTimeDays} d` : "—"}</td>
-                    <td data-label="Last rate" className="num">{i.lastRate != null ? fmtMoney(i.lastRate) : "—"}</td>
-                    <td data-label="Last bought">{fmtDate(i.lastPurchasedAt)}</td>
+                    <td data-label="Supplier item reference" className="mono-xs">{i.supplierItemCode||"ERP-generated"}<div className="muted cr-small" style={{overflowWrap:"anywhere",maxWidth:220}} title="Stable ERP mapping reference, not the supplier's own part number">{i.internalSupplierItemCode}</div></td>
+                    <td data-label="Lead time" className="num">{i.leadTimeDays!=null?`${i.leadTimeDays} d planned`:"Not set"}<div className="muted cr-small">{i.actualLeadTimeDays!=null?`${i.actualLeadTimeDays} d actual`:"No verified delivery"}</div></td>
+                    <td data-label="Last ordered" className="num">{i.lastOrderedRate!=null?fmtMoney(i.lastOrderedRate):"—"}<div className="muted cr-small">{i.lastOrderNumber||"No approved PO"}</div></td>
+                    <td data-label="Last received rate" className="num">{i.lastRate!=null?fmtMoney(i.lastRate):"—"}<div className="muted cr-small">{i.receiptHistoryUnverified?"Unit / source unverified":i.lastReceiptNumber||"No posted receipt"}</div></td>
+                    <td data-label="Last bought / posted">{i.lastPurchasedAt?fmtDate(i.lastPurchasedAt):"Not received"}</td>
                     <td data-label="GST">{i.taxRate != null ? `${i.taxRate}%` : <span className="pc-tag pc-tag--bad">not set</span>}</td>
                     <td data-label="">{mayMap && <button className="btn btn--ghost btn--sm" onClick={() => setRemoving(i)} aria-label={`Remove ${i.sku}`}><Trash2 size={13} /></button>}</td>
                   </tr>
@@ -170,7 +177,7 @@ function MapItem({ open, supplierId, onClose, onDone }) {
       footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-signal" disabled={!item || busy} onClick={save}>Approve</button></>}>
       <Field label="Item *"><ItemPicker value={item} onChange={setItem} autoFocus /></Field>
       <div className="dsk-form-grid">
-        <Field label="Supplier's item code"><TextInput value={f.supplierItemCode} onChange={(e) => setF({ ...f, supplierItemCode: e.target.value })} /></Field>
+        <Field label="Supplier’s own item code (optional)"><TextInput value={f.supplierItemCode} onChange={(e) => setF({ ...f, supplierItemCode: e.target.value })} /></Field>
         <Field label="Lead time (days)"><TextInput type="number" min="0" inputMode="numeric" value={f.leadTimeDays} onChange={(e) => setF({ ...f, leadTimeDays: e.target.value })} /></Field>
       </div>
       <label style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 40 }}><input type="checkbox" checked={f.isPreferred} onChange={(e) => setF({ ...f, isPreferred: e.target.checked })} /> Preferred supplier for this item</label>

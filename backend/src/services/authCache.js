@@ -36,9 +36,10 @@ export async function cachedUser(id, load) {
         if (users.size > 5000) users.clear();
         users.set(key, { at: Date.now(), gen, ugen, user });
       }
+      if(gen!==generation || ugen!==(userGen.get(key)||0)) return cachedUser(key,load);
       return user;
     })
-    .finally(() => pending.delete(key));
+    .finally(() => {if(pending.get(key)===p) pending.delete(key);});
   pending.set(key, p);
   return p;
 }

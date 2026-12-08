@@ -166,7 +166,7 @@ const businessDocumentSchema = new Schema({
   /** Customer approval of a technical document on a sales order (APPROVABLE_TYPES); history kept. */
   /** Carried from another record (an order inquiry's document on its sales order): same stored file. */
   carriedFrom: {
-    entityType: String, entityId: Schema.Types.ObjectId, entityNumber: String, doc: Schema.Types.ObjectId,
+    entityType: String, entityId: Schema.Types.ObjectId, entityNumber: String, doc: Schema.Types.ObjectId, version: Number,
   },
 
   approval: {
@@ -189,6 +189,7 @@ const businessDocumentSchema = new Schema({
 businessDocumentSchema.index({ entityType: 1, entityId: 1, status: 1, createdAt: -1 });
 businessDocumentSchema.index({ customer: 1, docType: 1, referenceKey: 1, status: 1 });
 businessDocumentSchema.index({ entityType: 1, entityId: 1, 'file.sha256': 1 });
+businessDocumentSchema.index({ entityType: 1, entityId: 1, 'carriedFrom.doc': 1 }, { unique: true, partialFilterExpression: { 'carriedFrom.doc': { $type: 'objectId' }, 'carriedFrom.version': { $type: 'number' } } });
 businessDocumentSchema.index({ entityType: 1, entityId: 1, docNumber: 1 });
 businessDocumentSchema.index(
   { legacyAttachmentId: 1 },

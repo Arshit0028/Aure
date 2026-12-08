@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { OrderLifecycle } from '../../models/orderLifecycle.js';
 import { STAGES, PHASES } from './stages.js';
 import { getPolicy } from './policy.js';
+import { needsCurrentWrite, impossibleIn } from '../performancePolicy.js';
 
 /**
  * Where an order stands on the order-to-cash flow — derived, every time, from the documents.
@@ -21,7 +22,7 @@ const M = (n) => mongoose.models[n];
 const S = (v) => String(v?._id ?? v ?? '');
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const by = (rows, key) => { const m = new Map(); for (const r of rows) { const k = S(typeof key === 'function' ? key(r) : r[key]); if (!m.has(k)) m.set(k, []); m.get(k).push(r); } return m; };
-const find = (name, q, select) => (M(name) ? M(name).find(q).select(select || '').lean() : Promise.resolve([]));
+const find = (name, q, select) => (M(name) && !impossibleIn(q) ? M(name).find(q).select(select || '').lean() : Promise.resolve([]));
 const ymd = (d) => (d ? new Date(d).toISOString().slice(0, 10) : null);
 const LIVE = { $nin: ['CANCELLED'] };
 const MOVED = ['MATERIAL_CHECK', 'MATERIAL_SHORTAGE', 'MATERIAL_READY', 'IN_PRODUCTION', 'COMPLETED', 'INSPECTION', 'QC_PASSED', 'INVOICING', 'CLOSED'];
@@ -100,7 +101,7 @@ export async function loadContext(soIds) {
     find('ReworkOrder', { workOrder: { $in: woIds } }, 'number workOrder stage status operationSeq createdAt'),
     invIds.length || ids.length ? find('CustomerReceipt', { status: 'POSTED', $or: [{ 'allocations.invoice': { $in: invIds } }, { salesOrder: { $in: ids } }] }, 'number amount date status allocations salesOrder') : [],
     find('PaymentFollowUp', { invoice: { $in: invIds } }, 'invoice salesOrder kind at nextFollowUpOn promisedDate promisedAmount outcome'),
-    M('SalesInvoice')?.collection.find({ _id: { $in: invIds } }).project({ 'soBilling.shipment': 1 }).toArray().catch(() => []) || [],
+    invIds.length ? (M('SalesInvoice')?.collection.find({ _id: { $in: invIds } }).project({ 'soBilling.shipment': 1 }).toArray().catch(() => []) || []) : [],
   ]);
 
   /* ---- waves 3 and 4: purchase orders need the requisitions, receipts need the orders ---- */
@@ -526,7 +527,7 @@ export async function deriveOrder(soId) {
   if (!so || so.deletedAt) return null;
   const policy = await getPolicy();
   const out = deriveOne(ctx, so, policy);
-  await refreshCurrent(so._id, out.current);
+  if (needsCurrentWrite(ctx.lifecycles.get(S(so._id)), out.current)) await refreshCurrent(so._id, out.current);
   return out;
 }
 
@@ -536,7 +537,10 @@ export async function deriveMany(soIds) {
   const ctx = await loadContext(soIds);
   const policy = await getPolicy();
   const rows = ctx.sos.filter((s) => !s.deletedAt).map((so) => deriveOne(ctx, so, policy));
-  await Promise.all(rows.map((r) => refreshCurrent(r.order._id, r.current)));
+  // Current stage was already loaded. Do not send conditional writes for unchanged orders.
+  // Bound changed-stage writes to avoid a burst exhausting the Mongo connection pool.
+  const changed = rows.filter(r => needsCurrentWrite(ctx.lifecycles.get(S(r.order._id)), r.current));
+  for (let i=0;i<changed.length;i+=10) await Promise.all(changed.slice(i,i+10).map(r=>refreshCurrent(r.order._id,r.current)));
   return rows;
 }
 

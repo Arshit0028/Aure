@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveFonts, drawWatermark, watermarkLogo } from './letterhead.js';
+import {brandAsset,officialHeader,correctTagline,isNemr,footerDetails,BRAND_TEAL} from './officialBrand.js';
+import {cleanPrintText} from './printLayout.js';
 
 /**
  * The NEMR quotation, as the sales team sends it.
@@ -58,8 +60,15 @@ function registerFonts(doc) {
 }
 
 const M = 50; // side margin
-const HEADER_H = 74;
-const FOOTER_H = 50;
+const HEADER_H = 112;
+const FOOTER_H = 70;
+export const CLASSIC_LAYOUT_REVISION = 'nemr-classic-20';
+function quotationFooterHeight(doc,v){
+ const w=595.28-2*M;
+ let h=doc.font(F.TB).fontSize(7.5).heightOfString(v.company.name||'',{width:w});
+ for(const line of footerDetails(v.company,v.presentation||{}))h+=doc.font(F.T).fontSize(7).heightOfString(line,{width:w,lineGap:.6})+1;
+ return Math.max(FOOTER_H,Math.ceil(h+38));
+}
 const inr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = (n) => inr.format(Math.round((Number(n) || 0) * 100) / 100);
 const has = (v) => v != null && String(v).trim() !== '' && String(v).trim() !== '0';
@@ -81,34 +90,34 @@ function label(doc, t, x, y, opts = {}) {
     .text(String(t).toUpperCase(), x, y, { characterSpacing: 1.2, lineBreak: false, ...opts });
 }
 
-function header(doc, v) {
-  const W = doc.page.width;
-  const top = 28;
-  let tx = M;
-  if (v.logo) {
-    try { doc.image(v.logo, M, top - 2, { fit: [34, 34] }); tx = M + 44; } catch { /* a bad logo never costs the page */ }
-  }
-  doc.font(F.H).fontSize(11.5).fillColor(PALETTE.navy).text(v.company.name, tx, top + 2, { width: 300, lineBreak: false });
-  if (v.company.tagline) label(doc, v.company.tagline, tx, top + 20, { size: 6, width: 300 });
-  label(doc, v.refLabel, W - M - 200, top + 1, { width: 200, align: 'right' });
-  doc.font(F.H).fontSize(11).fillColor(PALETTE.orange).text(v.number, W - M - 200, top + 10, { width: 200, align: 'right', lineBreak: false });
-  if (v.company.gstin) doc.font(F.T).fontSize(6.4).fillColor(PALETTE.muted).text(`GSTIN ${v.company.gstin}`, W - M - 200, top + 27, { width: 200, align: 'right', lineBreak: false });
-  hairline(doc, M, HEADER_H - 4, W - M);
+function header(doc,v){
+ const W=doc.page.width,w=W-2*M,top=20;
+ const end=v.presentation?.showLogo===false?null:officialHeader(doc,v.company.name,M,top,w,67);
+ if(end==null){
+  let tx=M;
+  if(v.presentation?.showLogo!==false&&v.logo){try{doc.image(v.logo,M,top,{fit:[48,48]});tx+=58;}catch{}}
+  doc.font(F.H).fontSize(15).fillColor(PALETTE.navy).text(v.company.name,tx,top,{width:W-M-tx});
+  doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(correctTagline(v.company.tagline),tx,doc.y+2,{width:W-M-tx});
+ }
+ const y=HEADER_H-20;
+ doc.font(F.TB).fontSize(8).fillColor(PALETTE.navy).text([v.refLabel,v.number].filter(Boolean).join('  ·  '),M,y,{width:w*.6});
+ if(v.company.gstin)doc.font(F.T).fontSize(7).fillColor(PALETTE.muted).text('GSTIN '+v.company.gstin,M+w*.61,y,{width:w*.39,align:'right'});
+ hairline(doc,M,HEADER_H-5,W-M,BRAND_TEAL,0.9);
+ doc.x=M;doc.y=doc.page.margins.top;
 }
-
-function footer(doc, v, pageNo, total) {
-  const W = doc.page.width;
-  const y = doc.page.height - FOOTER_H;
-  const saved = doc.page.margins.bottom;
-  doc.page.margins.bottom = 0;
-  hairline(doc, M, y, W - M);
-  doc.font(F.TB).fontSize(6.6).fillColor(PALETTE.muted).text(v.company.name, M, y + 10, { width: W - 2 * M - 130, lineBreak: false });
-  if (v.company.address) doc.font(F.T).fontSize(6.2).fillColor(PALETTE.faint).text(v.company.address, M, y + 20, { width: W - 2 * M - 130 });
-  doc.font(F.HM).fontSize(7.4).fillColor(PALETTE.navy).text(`${pageNo} / ${total}`, W - M - 120, y + 9, { width: 120, align: 'right', lineBreak: false });
-  doc.font(F.T).fontSize(6).fillColor(PALETTE.faint).text(`${v.refLabel} ${v.number}`, W - M - 160, y + 21, { width: 160, align: 'right', characterSpacing: 0.8, lineBreak: false });
-  doc.page.margins.bottom = saved;
+function footer(doc,v,pageNo,total){
+ const W=doc.page.width,w=W-2*M,y=doc.page.height-doc.page.margins.bottom+14;
+ const saved=doc.page.margins.bottom;doc.page.margins.bottom=0;
+ hairline(doc,M,y,W-M,BRAND_TEAL,.9);
+ doc.font(F.TB).fontSize(7.5).fillColor(PALETTE.navy).text(v.company.name,M,y+6,{width:w});
+ const lines=footerDetails(v.company,v.presentation||{});
+ doc.font(F.T).fontSize(7).fillColor(PALETTE.muted);
+ for(const line of lines)doc.text(line,M,doc.y+1,{width:w,lineGap:.6});
+ const refY=Math.max(doc.y+4,y+37);
+ doc.font(F.T).fontSize(6.8).fillColor(PALETTE.muted).text(v.refLabel+' '+v.number,M,refY,{width:w*.75,lineBreak:false});
+ if(v.presentation?.showPageNumbers!==false)doc.font(F.TB).fontSize(7).fillColor(PALETTE.navy).text('Page '+pageNo+' / '+total,M+w*.76,refY,{width:w*.24,align:'right',lineBreak:false});
+ doc.page.margins.bottom=saved;
 }
-
 /** Left-aligned page title: a grey eyebrow, then the title. */
 function pageTitle(doc, title, { eyebrow, size = 18 } = {}) {
   const W = doc.page.width;
@@ -125,11 +134,11 @@ function sectionHeading(doc, t, y) {
 
 function para(doc, t, y, opts = {}) {
   doc.font(F.T).fontSize(opts.size || 9).fillColor(PALETTE.text)
-    .text(t, M, y, { width: doc.page.width - 2 * M, lineGap: 3.4, ...opts });
+    .text(cleanPrintText(t), M, y, { width: doc.page.width - 2 * M, lineGap: 3.4, ...opts });
   return doc.y + 8;
 }
 
-const limit = (doc) => doc.page.height - FOOTER_H - 18;
+const limit=doc=>doc.page.height-doc.page.margins.bottom-4;
 /* The document's own title reads as a word, not a shout ("QUOTATION" → "Quotation"); names and headings are left as written. */
 const titleCase = (t) => { const s = String(t || ''); return s === s.toUpperCase() ? s.charAt(0) + s.slice(1).toLowerCase() : s; };
 
@@ -188,7 +197,7 @@ function cover(doc, v) {
   y += 4;
   for (const a of v.annexures) {
     const rh = 22;
-    if (y + rh > limit(doc)) break;
+    if(y+rh>limit(doc)){doc.addPage();y=HEADER_H+24;}
     label(doc, `Annexure ${a.letter}`, M, y + 7, { color: PALETTE.muted, size: 6.6 });
     doc.font(F.T).fontSize(9).fillColor(PALETTE.ink).text(a.title, M + 92, y + 5.5, { width: W - 2 * M - 92, lineBreak: false });
     hairline(doc, M, y + rh, W - M);
@@ -206,7 +215,8 @@ function about(doc, v) {
     y += 10;
     y = sectionHeading(doc, (c.capabilitiesTitle || 'Key capabilities').replace(/:$/, ''), y);
     const W = doc.page.width;
-    for (const cap of c.capabilities) {
+    for (const raw of c.capabilities) {
+      const cap=cleanPrintText(raw);if(!cap)continue;
       const h = doc.font(F.T).fontSize(9).heightOfString(cap, { width: W - 2 * M - 18 });
       if (y + h + 8 > limit(doc)) { doc.addPage(); y = HEADER_H + 24; }
       doc.save().circle(M + 3, y + 5.5, 1.8).fill(PALETTE.navy).restore();
@@ -435,8 +445,9 @@ export async function renderNemrQuotation(view, { insertPages = 0, include = nul
   registerFonts(doc);
 
   /* Each page opens with the logo watermark behind its content, then the header. */
-  const markLogo = await watermarkLogo(view.logo);
-  const furnish = () => { drawWatermark(doc, markLogo); header(doc, view); };
+  const markLogo=(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
+  let footerReserve;
+  const furnish=()=>{footerReserve??=quotationFooterHeight(doc,view)+14;doc.page.margins.bottom=footerReserve;drawWatermark(doc,markLogo,{defaultOpacity:.07,scale:.62});header(doc,view);};
   doc.on('pageAdded', furnish);
 
   if (wants('cover')) cover(doc, view);
@@ -469,6 +480,6 @@ export async function renderNemrQuotation(view, { insertPages = 0, include = nul
 }
 
 /** The page furniture and type, for the panel quotation layout (panelQuotation.js) to share. */
-export const kit = Object.freeze({ F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, money, cur, has, fmtDay, titleCase });
+export const kit = Object.freeze({ F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, money, cur, has, fmtDay, titleCase, quotationFooterHeight });
 
 export default { renderNemrQuotation, PALETTE, kit };

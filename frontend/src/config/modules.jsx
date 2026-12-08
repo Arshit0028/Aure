@@ -235,6 +235,7 @@ const ALL_MODULES = [
       {
         label: "Pipeline",
         items: [
+          {to:"/sales/products",label:"Product master",icon:Boxes,perm:"sales.read"},
           {
             to: "/sales/leads",
             label: "Leads",
@@ -434,7 +435,7 @@ const ALL_MODULES = [
     caption: "Requisition through to bill",
     icon: Truck,
     hue: "amber",
-    home: "/purchase/orders",
+    home: "/purchase/desk",
     match: (p) => p.startsWith("/purchase") || dash("purchase", "vendors")(p),
     /* Purchase works the requisitions and RFQs raised on work orders, and reads the store's GRNs. */
     uses: ["/workflow/requisitions", "/workflow/rfqs", "/inventory/grns"],
@@ -442,6 +443,7 @@ const ALL_MODULES = [
       {
         label: "Buying",
         items: [
+          {to:"/purchase/desk",label:"Purchase work desk",icon:LayoutGrid,perm:"purchase.read"},
           { to: "/dashboards/purchase", label: "Purchase dashboards", icon: ChartNoAxesColumn, perm: "purchase.read" },
           {
             to: "/purchase/requests",
@@ -678,7 +680,7 @@ const ALL_MODULES = [
       {
         label: "Shop floor",
         items: [
-          { to: "/dashboards/production", label: "Production dashboards", icon: ChartNoAxesColumn, perm: "production.read" },
+          { to: "/dashboards/production", label: "Production overview", icon: ChartNoAxesColumn, perm: "production.read" },
           {
             /* One entry, three views (?view=list|board|incoming): the floor queue by shop floor, the
                same work orders as a board by stage, and what has not reached the floor yet — orders
@@ -686,7 +688,7 @@ const ALL_MODULES = [
                work orders still with Design. Three separate screens made a work order look missing
                whenever it was in a stage the open screen did not cover. */
             to: "/production/work-orders",
-            label: "Work orders",
+            label: "Daily work desk",
             icon: Factory,
             perm: "production.read",
             badge: "workOrders",
@@ -701,13 +703,13 @@ const ALL_MODULES = [
           },
           {
             to: "/production/entries",
-            label: "Production entries",
+            label: "Production records",
             icon: Gauge,
             perm: "production.read",
           },
           {
             to: "/production/mrp",
-            label: "MRP planner",
+            label: "Material planning",
             icon: CalendarRange,
             perm: "production.read",
           },
@@ -946,7 +948,7 @@ const ALL_MODULES = [
     caption: "People, permissions and policy",
     icon: Building2,
     hue: "iris",
-    home: "/admin/users",
+    home: "/admin/access",
     match: (p) => p.startsWith("/admin"),
     sections: [
       {
@@ -954,7 +956,7 @@ const ALL_MODULES = [
         items: [
           {
             to: "/admin/users",
-            label: "Users",
+            label: "Employee accounts",
             icon: UserCog,
             perm: "admin.read",
           },
@@ -966,7 +968,7 @@ const ALL_MODULES = [
           },
           {
             to: "/admin/access",
-            label: "Access",
+            label: "Assign employee access",
             icon: ShieldCheck,
             perm: "admin.read",
           },
@@ -1019,13 +1021,13 @@ const ALL_MODULES = [
           },
           {
             to: "/admin/visibility",
-            label: "Record visibility",
+            label: "Advanced record visibility",
             icon: Settings,
             perm: "admin.read",
           },
           {
             to: "/admin/access-control",
-            label: "Divisions & isolation",
+            label: "Advanced division rules",
             icon: Settings,
             perm: "admin.read",
           },

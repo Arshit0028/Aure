@@ -25,6 +25,7 @@ router.get("/", asyncHandler(async (req, res) =>
     module: req.query.module,
     limit: req.query.limit,
     before: req.query.before,
+    beforeId: req.query.beforeId,
     priority: req.query.priority,
     q: req.query.q,
   })),
@@ -32,12 +33,13 @@ router.get("/", asyncHandler(async (req, res) =>
 
 // authz:exempt — counts only the caller's own unread rows
 router.get("/unread-count", asyncHandler(async (req, res) => {
-  const { unread, byModule } = await nc.inbox(req.user._id, { unreadOnly: true, limit: 1 });
+  const { unread, byModule } = await nc.unreadCounts(req.user._id);
   ok(res, { unread, byModule });
 }));
 
 // authz:exempt — marks the caller's own notifications read; no other rows are reachable
 router.post("/read", asyncHandler(async (req, res) => {
+  if (req.body?.ids !== undefined && (!Array.isArray(req.body.ids) || req.body.ids.length===0)) return ok(res,{updated:0});
   const asked = Array.isArray(req.body?.ids) ? req.body.ids : [];
   const ids = asked.filter((id) => /^[a-f\d]{24}$/i.test(String(id))).slice(0, 500);
   /* An empty list means "all"; a list of nothing valid must not turn into "all". */

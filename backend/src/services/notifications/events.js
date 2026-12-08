@@ -204,7 +204,7 @@ export const EVENTS = {
   "MaterialRequest.approved": {
     entityType: "MaterialRequest",
     subject: (d) => `${d.number} approved — ready to purchase`,
-    recipients: (d) => ({ to: ["purchase.create"], cc: [d.createdBy] }),
+    recipients: (d) => ({ to: [d.submittedBy || d.requestedBy].filter(Boolean), cc: [], privateOutcome: true }),
     attach: "MaterialRequest",
     intro: () =>
       "The requisition below has been approved. An enquiry or a purchase order can now be raised against it.",
@@ -222,7 +222,7 @@ export const EVENTS = {
   "MaterialRequest.rejected": {
     entityType: "MaterialRequest",
     subject: (d) => `${d.number} was not approved`,
-    recipients: (d) => ({ to: [d.createdBy], cc: ["inventory.update"] }),
+    recipients: (d) => ({ to: [d.submittedBy || d.requestedBy].filter(Boolean), cc: [], privateOutcome: true }),
     intro: (d, ctx) =>
       `The requisition was rejected${ctx.comment ? `: ${ctx.comment}` : "."} Revise it and resubmit rather than raising a new one, so the history stays in one place.`,
     facts: (d) => [
@@ -239,7 +239,7 @@ export const EVENTS = {
   "MaterialRequest.returned": {
     entityType: "MaterialRequest",
     subject: (d) => `${d.number} was returned to the store`,
-    recipients: (d) => ({ to: [d.createdBy], cc: ["inventory.update"] }),
+    recipients: (d) => ({ to: [d.submittedBy || d.requestedBy].filter(Boolean), cc: [], privateOutcome: true }),
     intro: (d, ctx) => `Purchase returned the requisition for changes${ctx.comment ? `: ${ctx.comment}` : "."} Correct it and submit it again.`,
     facts: (d) => [line("Requisition", d.number), line("Raised against", d.workOrderNumber)],
     action: (d) => ({ label: "Open the requisition", path: `/inventory/purchase-requisitions/${d._id}` }),
@@ -296,10 +296,7 @@ export const EVENTS = {
     entityType: "PurchaseOrder",
     subject: (d) =>
       `${d.number} approved — ready to send to ${d.supplier?.name || "the supplier"}`,
-    recipients: (d) => ({
-      to: ["purchase.create"],
-      cc: [d.createdBy, "inventory.read"],
-    }),
+    recipients: (d) => ({ to: [d.submittedBy || d.requestedBy].filter(Boolean), cc: [], privateOutcome: true }),
     attach: "PurchaseOrder",
     intro: () =>
       "The purchase order is approved. The attached PDF is the clean copy — it can go to the supplier as it stands.",
@@ -373,11 +370,7 @@ export const EVENTS = {
      */
     /* The current step's assigned approvers (Setup › Approval configuration). When nobody holds
        the step (a role with no active user), the administrator is told instead. */
-    recipients: (d, ctx) => ({
-      to: ctx.approvers?.length ? ctx.approvers : ["admin.approve"],
-      cc: [ctx.actor?._id],
-      exclude: [],
-    }),
+    recipients: (d, ctx) => ({ to: ctx.approvers || [], cc: [], exclude: [ctx.actor?._id] }),
     intro: (d) =>
       `This is waiting on a decision at step ${d.currentStep || 1} of ${d.steps?.length || 1}. ` +
       `Nothing moves on it until somebody approves or rejects it.`,
@@ -394,11 +387,7 @@ export const EVENTS = {
     subject: (d) => `${d.entityNumber} — step ${d.currentStep} approved, more to go`,
     /* The next approver, and whoever raised it. Not management: a middle step
        of a three-step chain is not an outcome. */
-    recipients: (d, ctx) => ({
-      to: ctx.approvers?.length ? ctx.approvers : ["admin.approve"],
-      cc: [d.requestedBy, ctx.actor?._id],
-      exclude: [],
-    }),
+    recipients: (d, ctx) => ({ to: ctx.approvers || [], cc: [], exclude: [ctx.actor?._id] }),
     intro: (d) => `One step is through. It now sits at step ${d.currentStep} of ${d.steps?.length || 1}.`,
     facts: (d, ctx) => [
       line("Document", d.entityNumber),
@@ -413,11 +402,7 @@ export const EVENTS = {
     /* The outcome. The requester is the addressee — they are the one held up —
        and management is copied, because this is the point at which something
        was actually decided. */
-    recipients: (d, ctx) => ({
-      to: [d.requestedBy].filter(Boolean),
-      cc: [...MANAGEMENT, ctx.actor?._id],
-      exclude: [],
-    }),
+    recipients: (d) => ({ to: [d.requestedBy].filter(Boolean), cc: [], privateOutcome: true }),
     intro: (d) =>
       d.status === "APPROVED"
         ? "Approved. Whatever was waiting on this can go ahead."
@@ -521,7 +506,7 @@ export const EVENTS = {
   "WorkOrder.designApproved": {
     entityType: "WorkOrder",
     subject: (d, ctx) => `${d.number} — design ${ctx?.revision || ""} approved`,
-    recipients: () => ({ to: ["production.update", "inventory.read"], cc: [], exclude: [] }),
+    recipients: (d,ctx) => ({ to: [ctx.requestedBy || d.submittedBy || d.requestedBy].filter(Boolean), cc: [], privateOutcome: true }),
     intro: () =>
       "The drawing is approved. The store can now check material against the BOM — until this point the bill could still have changed.",
     facts: (d, ctx) => [
@@ -601,7 +586,7 @@ Object.assign(EVENTS, {
   "Quotation.approved": {
     entityType: "Quotation",
     subject: (d) => `${d.number} approved — ready to send`,
-    recipients: (d) => ({ to: [d.createdBy, d.owner], cc: ["sales.read"] }),
+    recipients: (d) => ({ to: [d.submittedBy || d.requestedBy].filter(Boolean), cc: [], privateOutcome: true }),
     intro: () => "The quotation has been approved and can go to the customer.",
     facts: (d) => [line("Quotation", d.number), line("Value", fmtMoneyPlain(d.grandTotal))],
     action: (d) => ({ label: "Open the quotation", path: `/sales/quotations/${d._id}` }),

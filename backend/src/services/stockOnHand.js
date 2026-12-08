@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { StockBalance, StockLedgerEntry, StockReservation, Item } from '../models/index.js';
 import { UNUSABLE_STORE_TYPES } from './stockService.js';
+import { stockHistoryNeedsAll } from './performancePolicy.js';
 
 /**
  * Stock on Hand — one row per item, read from the balances the ledger keeps (never recomputed into
@@ -18,7 +19,9 @@ import { UNUSABLE_STORE_TYPES } from './stockService.js';
  * ZERO (available exactly 0), AVAILABLE (available above 0). LOW is separate: a reorder level is
  * set and available is below it.
  */
-const r4 = (n) => Math.round(Number(n || 0) * 10000) / 10000;
+const r4 = (n) => Math.round(Number(n || 0) * 1000000) / 1000000;
+// Preserve the established reporting precision for average unit cost, not quantities.
+const roundReportCost = (n) => Math.round(Number(n || 0) * 10000) / 10000;
 const r2 = (n) => Math.round(Number(n || 0) * 100) / 100;
 const S = (v) => String(v?._id || v || '');
 export const ISSUE_TYPES = ['ISSUE', 'PRODUCTION_CONSUME', 'MRO_ISSUE', 'GATE_PASS_OUT', 'SALES_DELIVERY', 'SCRAP'];
@@ -45,9 +48,9 @@ function itemMatch({ scope = 'materials', group, type, q, itemIds }) {
 
 async function onOrderByItem(itemIds) {
   const PurchaseOrder = mongoose.models.PurchaseOrder;
-  if (!PurchaseOrder) return new Map();
+  if (!PurchaseOrder || (Array.isArray(itemIds) && !itemIds.length)) return new Map();
   const rows = await PurchaseOrder.aggregate([
-    { $match: { status: { $in: ['APPROVED', 'PARTIAL'] }, poType: { $ne: 'SERVICE' } } },
+    { $match: { status: { $in: ['APPROVED', 'PARTIAL'] }, poType: { $ne: 'SERVICE' }, ...(itemIds ? { 'lines.item': { $in: itemIds } } : {}) } },
     { $unwind: '$lines' },
     ...(itemIds ? [{ $match: { 'lines.item': { $in: itemIds } } }] : []),
     { $group: { _id: '$lines.item', open: { $sum: { $max: [0, { $subtract: [{ $subtract: [{ $ifNull: ['$lines.quantity', 0] }, { $ifNull: ['$lines.cancelledQty', 0] }] }, { $ifNull: ['$lines.receivedQty', 0] }] }] } } } },
@@ -56,6 +59,7 @@ async function onOrderByItem(itemIds) {
 }
 
 async function movedByItem({ warehouse, itemIds }) {
+  if (Array.isArray(itemIds) && !itemIds.length) return new Map();
   const match = {};
   if (warehouse) match.warehouse = oid(warehouse);
   if (itemIds) match.item = { $in: itemIds };
@@ -97,7 +101,7 @@ export function itemFigures(item, balances, { unusable = new Set() } = {}) {
   const low = reorderLevel > 0 && available < reorderLevel - 1e-9;
   return {
     onHand, usable, reserved, available, value,
-    avgCost: onHand > 1e-9 ? r4(value / onHand) : Number(item.movingAverageCost || 0),
+    avgCost: onHand > 1e-9 ? roundReportCost(value / onHand) : Number(item.movingAverageCost || 0),
     reorderLevel, status, low,
     negativeReason: negativeRows > 0 ? `${negativeRows} balance${negativeRows === 1 ? '' : 's'} below zero` : available < -1e-9 ? 'More reserved than is in usable stores' : null,
     stores: [...stores.values()].filter((s) => Math.abs(s.quantity) > 1e-9 || s.reserved > 0)
@@ -130,11 +134,12 @@ export async function stockOnHand({ warehouse, group, scope, type, q, filter = '
   const ids = items.map((i) => i._id);
   const balFilter = { item: { $in: ids } };
   if (warehouse && mongoose.isValidObjectId(warehouse)) balFilter.warehouse = oid(warehouse);
-  const [balances, moved, onOrder, unusable] = await Promise.all([
-    StockBalance.find(balFilter).populate('warehouse', 'code name type').lean(),
-    movedByItem({ warehouse: mongoose.isValidObjectId(warehouse) ? warehouse : null, itemIds: ids }),
-    onOrderByItem(ids),
-    unusableStores(),
+  const historyAll = stockHistoryNeedsAll(sort);
+  const movementWarehouse = mongoose.isValidObjectId(warehouse) ? warehouse : null;
+  const [balances, moved, unusable] = await Promise.all([
+    ids.length ? StockBalance.find(balFilter).select('item warehouse quantity reserved valuation').populate('warehouse', 'code name type').lean() : [],
+    historyAll ? movedByItem({ warehouse: movementWarehouse, itemIds: ids }) : new Map(),
+    ids.length ? unusableStores() : new Set(),
   ]);
   const byItem = new Map();
   for (const b of balances) { const k = S(b.item); if (!byItem.has(k)) byItem.set(k, []); byItem.get(k).push(b); }
@@ -145,7 +150,7 @@ export async function stockOnHand({ warehouse, group, scope, type, q, filter = '
       _id: i._id, sku: i.sku, name: i.name, type: i.type, uom: i.uom?.code || '', materialGroup: i.materialGroup ? { _id: i.materialGroup._id, code: i.materialGroup.code, name: i.materialGroup.name } : null,
       ...f,
       issued: r4(m?.issued), returned: r4(m?.returned), received: r4(m?.received), lastMovementAt: m?.lastMovementAt || null, movements: m?.movements || 0,
-      onOrder: onOrder.get(S(i._id)) || 0,
+      onOrder: 0,
     };
   });
   const counts = Object.fromEntries(FILTERS.map((k) => [k, all.filter((r) => matchesFilter(r, k)).length]));
@@ -166,7 +171,19 @@ export async function stockOnHand({ warehouse, group, scope, type, q, filter = '
   const per = limit === 'all' ? rows.length || 1 : Math.min(Math.max(Number(limit) || 50, 1), 500);
   const pages = Math.max(1, Math.ceil(rows.length / per));
   const p = Math.min(Math.max(Number(page) || 1, 1), pages);
-  return { rows: rows.slice((p - 1) * per, p * per), meta: { page: p, pages, total: rows.length, limit: per, filter: f, counts, totals } };
+  const visible = rows.slice((p - 1) * per, p * per);
+  const pageIds = visible.map(r => r._id);
+  // History and on-order quantities are display-only for non-history sorts.
+  // Every balance-derived filter, count and total still uses the full matching dataset.
+  const [pageMoved, onOrder] = await Promise.all([
+    historyAll ? moved : movedByItem({ warehouse: movementWarehouse, itemIds: pageIds }),
+    onOrderByItem(pageIds),
+  ]);
+  for (const row of visible) {
+    const m = pageMoved.get(S(row._id));
+    Object.assign(row, { issued: r4(m?.issued), returned: r4(m?.returned), received: r4(m?.received), lastMovementAt: m?.lastMovementAt || null, movements: m?.movements || 0, onOrder: onOrder.get(S(row._id)) || 0 });
+  }
+  return { rows: visible, meta: { page: p, pages, total: rows.length, limit: per, filter: f, counts, totals } };
 }
 
 /**
@@ -252,15 +269,15 @@ export async function reconcile({ warehouse } = {}) {
     lm.delete(key(b.item, b.warehouse, b.batchNo));
     const lq = r4(l?.q); const bq = r4(b.quantity);
     if (lq !== bq) quantity.push({ ...label(b), ledger: lq, balance: bq, difference: r4(bq - lq) });
-    if (l && Math.abs(r2(l.v) - r2(b.valuation)) > 1) value.push({ ...label(b), ledger: r2(l.v), balance: r2(b.valuation) });
+    if (r2(l?.v) !== r2(b.valuation)) value.push({ ...label(b), ledger: r2(l.v), balance: r2(b.valuation) });
     if (bq < -1e-9) negative.push({ ...label(b), balance: bq });
-    if ((b.reserved || 0) > Math.max(0, bq) + 1e-9) overReserved.push({ ...label(b), reserved: r4(b.reserved), balance: bq });
     const iw = `${S(b.item)}|${S(b.warehouse)}`;
-    reservedByIW.set(iw, { sum: r4((reservedByIW.get(iw)?.sum || 0) + Number(b.reserved || 0)), b });
+    reservedByIW.set(iw, { sum: r4((reservedByIW.get(iw)?.sum || 0) + Number(b.reserved || 0)), physical: r4((reservedByIW.get(iw)?.physical || 0) + bq), b });
   }
-  const missingBalance = [...lm.values()].filter((x) => Math.abs(r4(x.q)) > 1e-9).map((x) => ({ itemId: x._id.i, warehouseId: x._id.w, batchNo: x._id.b || '', ledger: r4(x.q) }));
+  const missingBalance = [...lm.values()].filter((x) => r4(x.q) !== 0 || r2(x.v) !== 0).map((x) => ({ itemId: x._id.i, warehouseId: x._id.w, batchNo: x._id.b || '', ledger: r4(x.q) }));
   const resMap = new Map(res.map((x) => [`${S(x._id.i)}|${S(x._id.w)}`, r4(x.open)]));
-  for (const [iw, { sum, b }] of reservedByIW) {
+  for (const [iw, { sum, physical, b }] of reservedByIW) {
+    if (sum > Math.max(0, physical)) overReserved.push({ ...label(b), batchNo: undefined, reserved: sum, balance: physical });
     const open = resMap.get(iw) || 0;
     if (r4(open) !== r4(sum)) reservedMismatch.push({ ...label(b), batchNo: undefined, reservedOnBalance: sum, openReservations: open });
     resMap.delete(iw);

@@ -134,6 +134,8 @@ async function start() {
   /* Every open order's current step, sales to dispatch: its desk reminded, then management. ORDER_REMINDERS=off stops it. */
   import("./services/orderAutomation.js").then((m) => m.startOrderAutomationTimer()).catch((err) => logger.warn({ err }, "order step reminders not started"));
 
+  import("./services/inquirySla.js").then(m => m.startInquiryReminderTimer()).catch(err => logger.warn({ err }, "inquiry SLA reminders not started"));
+
   /* Live updates. Optional: if it cannot start, the ERP runs exactly as before. */
   await attachRealtime(server, { origins: String(env.clientOrigin || "").split(",").map((s) => s.trim()).filter(Boolean) })
     .catch((err) => logger.warn({ err }, "realtime channel not started — screens fall back to polling"));

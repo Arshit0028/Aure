@@ -320,7 +320,10 @@ async function issueManual({ doc, toIssue, warehouse, actor }) {
   if (!store) throw badRequest('Pick the store to issue from.');
   await withTransaction(async (session) => {
     const fresh = await StoreRequisition.findById(doc._id).session(session);
+    if (!fresh || !['APPROVED', 'PARTIAL'].includes(fresh.status)) throw conflict('Requisition is no longer available to issue; refresh.');
     for (const { line, quantity } of toIssue) {
+      const current = fresh.lines.id(line._id);
+      if (!current || r3(current.requestedQty - (current.issuedQty || 0)) < quantity) throw conflict('Outstanding requisition quantity changed; refresh and retry.');
       await issueFifo({
         item: line.item, warehouse: store, quantity, movementType: 'ISSUE',
         referenceType: 'StoreRequisition', referenceId: fresh._id, referenceNumber: fresh.number, user: actor,

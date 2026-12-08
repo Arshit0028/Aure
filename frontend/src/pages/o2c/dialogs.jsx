@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { eligibleForSharedPlan, commonPlanDates, validDateRange } from "../../lib/sharedProductionPlan.js";
 import { get } from "../../api/client.js";
 import { Modal, Field, TextInput, TextArea, StatusPill, Skeleton, fmtMoney, fmtNum, fmtDate } from "../../components/primitives.jsx";
 import { words } from "./common.jsx";
@@ -214,14 +215,14 @@ export function PlanDialog({ workOrders = [], planned = [], busy, onClose, onSub
   const wos = workOrders.map((w) => ({ workOrder: w._id, number: w.number, quantity: w.quantity }));
   const [rows, setRows] = useState(() => Object.fromEntries(wos.map((w, i) => {
     const p = planned.find((x) => String(x.workOrder) === String(w.workOrder)) || {};
-    return [w.workOrder, { plannedStart: ymd(p.plannedStart), plannedEnd: ymd(p.plannedEnd), sequence: p.sequence ?? i + 1, note: p.note || "" }];
+    return [w.workOrder, { plannedStart: ymd(p.plannedStart), plannedEnd: ymd(p.plannedEnd), sequence: p.sequence ?? i + 1, workCenter: p.workCenter || undefined, note: p.note || "" }];
   })));
   const [note, setNote] = useState("");
   const complete = wos.length > 0 && wos.every((w) => rows[w.workOrder]?.plannedStart && rows[w.workOrder]?.plannedEnd && rows[w.workOrder].plannedEnd >= rows[w.workOrder].plannedStart);
   const set = (id, k, v) => setRows({ ...rows, [id]: { ...rows[id], [k]: v } });
   return (
     <Modal open onClose={onClose} width={820} title="Production planning and scheduling (O2C-401)"
-      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !complete} onClick={() => onSubmit({ note: note.trim() || undefined, workOrders: wos.map((w) => ({ workOrder: w.workOrder, plannedStart: rows[w.workOrder].plannedStart, plannedEnd: rows[w.workOrder].plannedEnd, sequence: Number(rows[w.workOrder].sequence) || undefined, note: rows[w.workOrder].note || undefined })) })}>Save the plan</button></>}>
+      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !complete} onClick={() => onSubmit({ note: note.trim() || undefined, workOrders: wos.map((w) => ({ workOrder: w.workOrder, plannedStart: rows[w.workOrder].plannedStart, plannedEnd: rows[w.workOrder].plannedEnd, sequence: Number(rows[w.workOrder].sequence) || undefined, workCenter: rows[w.workOrder].workCenter, note: rows[w.workOrder].note || undefined })) })}>Save the plan</button></>}>
       {!wos.length ? <p className="o2c-note">No work order on this order yet.</p> : (
         <div className="table-wrap"><table className="grid-table o2c-table">
           <thead><tr><th>Work order</th><th>Start</th><th>Finish</th><th className="num">Sequence</th><th>Note</th></tr></thead>
@@ -239,6 +240,29 @@ export function PlanDialog({ workOrders = [], planned = [], busy, onClose, onSub
       <Field label="Plan note"><TextInput value={note} onChange={(e) => setNote(e.target.value)} /></Field>
     </Modal>
   );
+}
+
+/** Common schedule is a planning window, not a production release or stock posting. */
+export function SharedPlanDialog({order,workOrders,busy,onClose,onSubmit}) {
+  const eligible=workOrders.filter(eligibleForSharedPlan);
+  const initial=commonPlanDates(eligible);
+  const [start,setStart]=useState(initial.start);
+  const [end,setEnd]=useState(initial.end);
+  const [note,setNote]=useState("");
+  const [confirmed,setConfirmed]=useState(false);
+  const posting=useRef(false);
+  const existing=eligible.filter(w=>w.plannedStart||w.plannedEnd).length;
+  const ok=eligible.length>0&&validDateRange(start,end)&&(!existing||confirmed);
+  const save=async()=>{if(!ok||busy||posting.current)return;posting.current=true;try{await onSubmit({workOrderIds:eligible.map(w=>w._id),plannedStart:start,plannedEnd:end,note:note.trim()||undefined});}finally{posting.current=false;}};
+  return <Modal open onClose={busy?()=>{}:onClose} width={560} title={`Plan ${order.number}`} footer={<><button className="btn" disabled={busy} onClick={onClose}>Cancel</button><button className="btn btn--primary" disabled={busy||!ok} onClick={save}>{busy?"Saving…":`Save plan for ${eligible.length} WO(s)`}</button></>}>
+    <p className="o2c-muted">{order.customer?.name||"Sales order"} · {eligible.length} of {workOrders.length} visible work orders eligible.</p>
+    <p className="o2c-note">Set one planning window for the eligible jobs shown in this plant and floor view. Started, completed and cancelled jobs are not rescheduled. Individual sequencing, work centres and notes are retained.</p>
+    <div className="twr-plan-dates"><Field label="Planned start *"><TextInput type="date" value={start} onChange={e=>{setStart(e.target.value);setConfirmed(false)}}/></Field><Field label="Planned end *"><TextInput type="date" min={start||undefined} value={end} onChange={e=>{setEnd(e.target.value);setConfirmed(false)}}/></Field></div>
+    {order.deliveryDate&&<p className="o2c-small o2c-muted">Customer delivery: {fmtDate(order.deliveryDate)}{end&&end>String(order.deliveryDate).slice(0,10)?" — planned end is after delivery.":""}</p>}
+    {existing>0&&<label className="twr-plan-confirm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Replace existing dates on {existing} eligible work order(s).</label>}
+    <Field label="Plan note"><TextArea rows={2} value={note} onChange={e=>setNote(e.target.value)}/></Field>
+    <p className="o2c-small o2c-muted">This does not start production or change BOM, material or approval status. Floor-specific filters limit the jobs included.</p>
+  </Modal>;
 }
 
 /* -------------------------------- Closure -------------------------------- */

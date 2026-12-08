@@ -120,6 +120,7 @@ router.post('/:id/punch-order', can('sales.order.create'), idempotent, load('Pro
   const result = await inTransaction((session) => punchFromProforma({
     proforma: req.doc, payload: req.body || {}, actor: req.user, session
   }));
+  if (result.order?.inquiry && result.order?.quotation) await (await import('../../../services/orderInquiry.js')).ensureInquiryHandover({ order: result.order, actor: req.user });
   /* A customer PO / LOI already on the lead goes onto the new order (services/orderPolicy.js). */
   if (result.created) await (await import('../../../services/orderPolicy.js')).carryCommitmentFromLead(result.order, req.user).catch(() => 0);
   res.status(result.created ? 201 : 200).json({ success: true, data: result.order, meta: { created: result.created } });

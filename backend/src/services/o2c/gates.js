@@ -62,6 +62,17 @@ async function lifecycleFor(soId) {
   return so ? ensureLifecycle(so) : null;
 }
 
+/** The temporary route is for confirmed, open orders in the current authorized scope only.
+ * No approval, freeze, drawing or handover is fabricated. The BOM and drawing checks at the
+ * physical release/movement endpoints remain in force. */
+export async function parallelDesignForOrder(soId, policy) {
+  if (!soId) return false;
+  const p = policy || await getPolicy();
+  if (!p.parallelDesignActive) return false;
+  const so = await M('SalesOrder').findOne({ _id: S(soId), confirmedAt: { $ne: null }, deletedAt: null, status: { $nin: ['CANCELLED','CLOSED'] } }).select('_id confirmedAt').lean();
+  return Boolean(so?.confirmedAt);
+}
+
 /** What stands between this work order and the floor under the order-to-cash workflow. */
 export async function releaseBlockers(wo, { plan = true } = {}) {
   if (!wo?.salesOrder) return [];
@@ -75,7 +86,7 @@ export async function releaseBlockers(wo, { plan = true } = {}) {
      its decision stands for the costing approval and the freeze. Planning still applies. */
   if (lc.directForward?.at) {
     if (!lc.productionHandover?.at) out.push(`${so} is not with Production yet — it goes there when it is confirmed.`);
-  } else if (policy.managementApprovalBeforeRelease) {
+  } else if (policy.managementApprovalBeforeRelease && !(await parallelDesignForOrder(wo.salesOrder, policy))) {
     if (lc.costing?.status !== 'APPROVED') out.push(`Management has not approved ${so}'s costing and margin yet (O2C-304).`);
     else if (!lc.freeze?.at) out.push(`${so}'s drawings and BOM are not frozen yet (O2C-308).`);
     else if (!wo.engineeringFrozen?.at) out.push(`${wo.number} was not part of ${so}'s approved and frozen engineering — reopen engineering and cost it.`);

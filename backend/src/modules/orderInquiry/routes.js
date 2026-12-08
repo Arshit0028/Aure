@@ -7,7 +7,8 @@ import dw from '../../services/designWork.js';
 import { workbench } from '../../services/designWorkbench.js';
 import { SHOPFLOORS } from '../../services/shopfloors.js';
 import { documentExchangeRouter } from '../documentExchange/routes.js';
-import { notFound } from '../../utils/errors.js';
+import { notFound, forbidden } from '../../utils/errors.js';
+import { hasSalesPermission } from '../../config/salesPermissions.js';
 
 /**
  * Order inquiries and the design workbench.
@@ -45,7 +46,16 @@ export const salesInquiries = Router();
     send(res, out.rows, { counts: out.counts, tabs: out.tabs, count: out.rows.length, productLines: SHOPFLOORS.map(({ key, label }) => ({ key, label })) });
   }));
   r.post('/', write, json, run(async (req, res) => { const doc = await inq.createInquiry({ body: req.body || {}, actor: req.user }); res.status(201); send(res, await inq.getInquiry({ id: doc._id, actor: req.user })); }));
+  r.get('/coordination', read, run(async (req, res) => { const out = await inq.coordinationQueue({ actor: req.user }); send(res, out.rows, { truncated: out.truncated }); }));
   r.get('/:id', read, run(async (req, res) => send(res, await view(req))));
+  r.post('/:id/quotation', write, json, run(async (req, res) => {
+    if (!hasSalesPermission(req.user, 'sales.quotation.create')) throw forbidden('Quotation creation permission is required.');
+    const out = await inq.createInquiryQuotation({ id: id(req), actor: req.user });
+    res.status(out.created ? 201 : 200); send(res, out);
+  }));
+  r.post('/:id/costing-decision', write, json, thenView((req) => inq.recordCostingDecision({ id: id(req), decision: req.body?.decision, note: req.body?.note, actor: req.user })));
+  r.post('/:id/document-requests', write, json, thenView((req) => inq.requestDocument({ id: id(req), body: req.body || {}, actor: req.user })));
+  r.post('/:id/document-requests/:requestId', write, json, thenView((req) => { if (!['ACCEPT', 'REVISE'].includes(req.body?.action)) throw notFound('Document review action not found.'); return inq.actOnDocumentRequest({ id: id(req), requestId: req.params.requestId, body: req.body, actor: req.user }); }));
   r.put('/:id', write, json, thenView((req) => inq.updateInquiry({ id: id(req), body: req.body || {}, actor: req.user })));
   r.post('/:id/send-to-design', write, json, thenView((req) => inq.sendToDesign({ id: id(req), note: req.body?.note, actor: req.user })));
   r.post('/:id/customer-decision', write, json, thenView((req) => dw.customerDecision({ kind: 'inquiry', id: id(req), decision: req.body?.decision, comments: req.body?.comments, documentId: req.body?.documentId, actor: req.user })));
@@ -76,6 +86,7 @@ export const designInquiries = Router();
   }));
   r.get('/:id', read, run(async (req, res) => { await dw.assertCanSee({ kind: 'inquiry', id: id(req), actor: req.user }); send(res, await view(req)); }));
   r.post('/:id/assign', head, json, thenView((req) => dw.assign({ kind: 'inquiry', id: id(req), engineerId: req.body?.engineer, dueDate: req.body?.dueDate, note: req.body?.note, actor: req.user })));
+  r.post('/:id/document-requests/:requestId', design, json, thenView((req) => inq.actOnDocumentRequest({ id: id(req), requestId: req.params.requestId, body: { ...req.body, action: 'SUBMIT' }, actor: req.user })));
   r.post('/:id/start', design, json, thenView((req) => dw.start({ kind: 'inquiry', id: id(req), actor: req.user })));
   r.get('/:id/lines/:lineId/boms', read, run(async (req, res) => send(res, await inq.bomChoices({ id: id(req), lineId: req.params.lineId }))));
   r.put('/:id/lines/:lineId', design, json, thenView((req) => inq.setLineDesign({ id: id(req), lineId: req.params.lineId, body: req.body || {}, actor: req.user })));

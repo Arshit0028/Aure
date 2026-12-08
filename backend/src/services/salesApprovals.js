@@ -3,6 +3,8 @@ import { conflict } from '../utils/errors.js';
 import { pushStatus, audit } from "./salesAudit.js";
 import { timeline } from "./leadTimeline.js";
 import { notify, usersWithPermission } from "./salesNotifications.js";
+import { afterCommit } from "./realtime.js";
+import { approvalDedupeKey } from "./notifications/audiencePolicy.js";
 import { hasSalesPermission } from "../config/salesPermissions.js";
 import { POLICY_CONDITIONS } from "../config/salesApprovalPolicies.js";
 
@@ -278,7 +280,7 @@ export async function submitForApproval({
     reason: `Submitted under ${policy.name}`,
   });
 
-  await notifyStep(request, steps[0], doc, actor);
+  afterCommit(session,()=>{notifyStep(request,steps[0],doc,actor).catch(()=>{});});
   await timeline.approval({
     lead: doc[leadField],
     customer: doc.customer,
@@ -396,9 +398,11 @@ export async function decide({
     };
     pushStatus(doc, "REJECTED", { by: actor, reason: comment });
 
-    await notify({
-      recipients: [doc.owner, doc.createdBy].filter(Boolean),
+    afterCommit(session,()=>{notify({
+      recipients: [request.requestedBy].filter(Boolean),
       type: "APPROVAL_REJECTED",
+      privateOutcome:true,plant:doc.plant?._id||doc.plant,
+      dedupeKey: approvalDedupeKey(request._id,"REJECTED"),
       severity: "CRITICAL",
       title: `${doc.number} was rejected`,
       body: comment || `Rejected by ${actor.name} at step ${step.name}`,
@@ -408,7 +412,7 @@ export async function decide({
       link: `/sales/${request.documentType.toLowerCase()}s/${doc._id}`,
       lead: doc[leadField],
       createdBy: actor,
-    });
+    }).catch(()=>{});});
     await timeline.approval({
       lead: doc[leadField],
       customer: doc.customer,
@@ -444,9 +448,11 @@ export async function decide({
       reason: comment || "Changes requested by approver",
     });
 
-    await notify({
-      recipients: [doc.owner, doc.createdBy].filter(Boolean),
+    afterCommit(session,()=>{notify({
+      recipients: [request.requestedBy].filter(Boolean),
       type: "APPROVAL_CHANGES",
+      privateOutcome:true,plant:doc.plant?._id||doc.plant,
+      dedupeKey: approvalDedupeKey(request._id,"CHANGES_REQUESTED"),
       severity: "WARNING",
       title: `${doc.number} — changes requested`,
       body: comment,
@@ -456,7 +462,7 @@ export async function decide({
       link: `/sales/${request.documentType.toLowerCase()}s/${doc._id}`,
       lead: doc[leadField],
       createdBy: actor,
-    });
+    }).catch(()=>{});});
     await timeline.approval({
       lead: doc[leadField],
       customer: doc.customer,
@@ -495,7 +501,7 @@ export async function decide({
       status: "PENDING",
     };
 
-    await notifyStep(request, next, doc, actor);
+    afterCommit(session,()=>{notifyStep(request,next,doc,actor).catch(()=>{});});
     await timeline.approval({
       lead: doc[leadField],
       customer: doc.customer,
@@ -525,9 +531,11 @@ export async function decide({
     reason: comment || `Approved at final step ${step.name}`,
   });
 
-  await notify({
-    recipients: [doc.owner, doc.createdBy].filter(Boolean),
+  afterCommit(session,()=>{notify({
+    recipients: [request.requestedBy].filter(Boolean),
     type: "APPROVAL_APPROVED",
+      privateOutcome:true,plant:doc.plant?._id||doc.plant,
+      dedupeKey: approvalDedupeKey(request._id,"APPROVED"),
     severity: "SUCCESS",
     title: `${doc.number} approved`,
     body: `Cleared all ${request.totalSteps} approval level${request.totalSteps > 1 ? "s" : ""}.`,
@@ -537,7 +545,7 @@ export async function decide({
     link: `/sales/${request.documentType.toLowerCase()}s/${doc._id}`,
     lead: doc[leadField],
     createdBy: actor,
-  });
+  }).catch(()=>{});});
   await timeline.approval({
     lead: doc[leadField],
     customer: doc.customer,

@@ -29,7 +29,10 @@ const ledgerSchema = makeSchema({
   remarks: String
 });
 ledgerSchema.index({ item: 1, warehouse: 1, postedAt: -1 });
-ledgerSchema.pre('findOneAndUpdate', function (next) { next(new Error('Stock ledger entries are immutable — post a correcting movement instead')); });
+const immutable = () => { throw new Error('Stock ledger entries are immutable — post a correcting movement instead'); };
+ledgerSchema.pre(['findOneAndUpdate', 'findOneAndReplace', 'findOneAndDelete', 'updateOne', 'updateMany', 'replaceOne', 'deleteOne', 'deleteMany'], { query: true, document: false }, immutable);
+ledgerSchema.pre('deleteOne', { document: true, query: false }, immutable);
+ledgerSchema.pre('save', function () { if (!this.isNew) immutable(); });
 export const StockLedgerEntry = model('StockLedgerEntry', ledgerSchema);
 
 /** Denormalised running balance, always written in the same unit of work as the ledger row. */
@@ -41,6 +44,7 @@ const balanceSchema = makeSchema({
   reserved: { type: Number, default: 0 },
   valuation: money(0),
   avgCost: money(0),
+  postingVersion: { type: Number, default: 0 },
   lastMovementAt: Date
 });
 balanceSchema.index({ item: 1, warehouse: 1, batchNo: 1 }, { unique: true });

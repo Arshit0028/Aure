@@ -8,7 +8,7 @@ import {
   GATE_PASS_REASONS,
 } from "../models/index.js";
 import { nextNumber } from "./numberSeries.js";
-import { availableQty, postMovementLine, issueFifo } from "./stockService.js";
+import { availableQty, postMovementLine, issueFifo, postOutbound } from "./stockService.js";
 import { withTransaction } from "../config/db.js";
 import { submitDocument, decideDocument } from "./documentFlow.js";
 import { recordAudit } from "./audit.js";
@@ -57,7 +57,7 @@ async function priceLines(lines) {
     const unitCost = round2(
       l.unitCost ?? item?.movingAverageCost ?? item?.standardCost ?? 0,
     );
-    const quantity = round2(Number(l.quantity || 0));
+    const quantity = Number(Number(l.quantity || 0).toFixed(6));
     return {
       ...l,
       item: asId(l.item),
@@ -210,37 +210,25 @@ export async function decideMroIssue({ id, action, comment, actor }) {
 
 /** Commits the draw to the ledger. Irreversible: correct it with a return, not an edit. */
 export async function postMroIssue({ id, actor }) {
-  const doc = await MroIssue.findById(id);
-  if (!doc) throw notFound("MRO issue not found");
-  if (doc.status === "POSTED") return doc;
-  if (doc.status !== "APPROVED") {
-    throw conflict(
-      `${doc.number} is ${String(doc.status).toLowerCase().replace(/_/g, " ")}. Only an approved issue can be posted to the ledger.`,
-    );
-  }
-
-  await assertAvailable(doc.lines, doc.warehouse);
-
   return withTransaction(async (session) => {
+    const doc = await MroIssue.findById(id).session(session);
+    if (!doc) throw notFound("MRO issue not found");
+    if (doc.status === "POSTED") return doc;
+    if (doc.status !== "APPROVED") throw conflict("Only an approved issue can be posted.");
+    const claim = await MroIssue.updateOne({ _id: doc._id, status: "APPROVED" }, { $set: { postedAt: new Date(), postedBy: actor?._id } }, { session });
+    if (claim.matchedCount !== 1) throw conflict("MRO posting state changed; retry.");
     for (const line of doc.lines) {
-      await postMovementLine(
-        {
-          item: asId(line.item),
-          warehouse: doc.warehouse,
-          batchNo: line.batchNo,
-          direction: "OUT",
-          quantity: line.quantity,
-          unitCost: line.unitCost,
-          movementType: "MRO_ISSUE",
-          referenceType: "MroIssue",
-          referenceId: doc._id,
-          referenceNumber: doc.number,
-          user: actor,
-          remarks: line.remarks || `MRO ${doc.purpose.toLowerCase()}`,
-        },
-        session,
-      );
+      const entries = await postOutbound({
+        item: asId(line.item), warehouse: doc.warehouse, batchNo: line.batchNo,
+        quantity: line.quantity, movementType: "MRO_ISSUE", referenceType: "MroIssue",
+        referenceId: doc._id, referenceNumber: doc.number, user: actor,
+        remarks: line.remarks || `MRO ${doc.purpose.toLowerCase()}`, allowNegative: false,
+      }, session);
+      line.value = round2(entries.reduce((sum,e)=>sum+Number(e.value||0),0));
+      line.unitCost = line.quantity ? Number((line.value / line.quantity).toFixed(6)) : 0;
+      line.allocations = entries.map(e => ({ batchNo: e.batchNo || "", quantity: e.quantity, unitCost: e.unitCost }));
     }
+    doc.totalValue = round2(doc.lines.reduce((total, line) => total + line.value, 0));
 
     doc.status = "POSTED";
     doc.postedAt = new Date();

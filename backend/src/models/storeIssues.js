@@ -54,6 +54,7 @@ const mroLine = new Schema(
     uom: { type: Schema.Types.ObjectId, ref: "Uom" },
     quantity: { type: Number, required: true, min: 0 },
     batchNo: String,
+    allocations: [{ _id: false, batchNo: String, quantity: Number, unitCost: Number }],
     unitCost: money(0),
     value: money(0),
     remarks: String,

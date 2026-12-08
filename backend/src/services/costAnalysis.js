@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import { receiptProvenance } from './receiptProvenance.js';
+import { explodeBom,problemText } from './bomRequirement.js';
 
 /**
  * Cost analysis — standard against actual, everywhere money meets material.
@@ -33,24 +35,30 @@ export function variance(standard, actual, qty = 1) {
 }
 
 /** Latest and average purchase price per item, from posted GRNs. */
-export async function purchasePrices(itemIds, { days = 365 } = {}) {
-  const ids = itemIds.map((i) => new mongoose.Types.ObjectId(S(i)));
+export async function purchasePrices(itemIds, { days = 365, plant } = {}) {
+  const ids=[...new Set(itemIds.map(S).filter(x=>mongoose.isValidObjectId(x)))].map(x=>new mongoose.Types.ObjectId(x));
+  if(!ids.length)return new Map();
+  if(plant&&!mongoose.isValidObjectId(S(plant)))return new Map();
   const since = new Date(Date.now() - days * 864e5);
-  const rows = await M('Grn').collection.aggregate([
-    { $match: { status: 'POSTED' } },
+  const rows = await M('Grn').aggregate([
+    { $match: { status: 'POSTED',kind:{$ne:'SERVICE'},'lines.item':{$in:ids},...(plant?{plant:new mongoose.Types.ObjectId(S(plant))}:{}) } },
     { $unwind: '$lines' },
-    { $match: { 'lines.item': { $in: ids }, 'lines.rate': { $gt: 0 } } },
-    { $project: { number: 1, postedAt: 1, date: 1, purchaseOrder: 1, supplier: 1, item: '$lines.item', rate: '$lines.rate', qty: { $ifNull: ['$lines.acceptedQty', '$lines.receivedQty'] }, batchNo: '$lines.batchNo' } },
+    { $match: { 'lines.item': { $in: ids }, 'lines.rate': { $gt: 0 },$expr:{$gt:[{$ifNull:['$lines.acceptedQty','$lines.receivedQty']},0]} } },
+    { $project: { number: 1, postedAt: 1, date: 1, purchaseOrder: 1, supplier: 1, item: '$lines.item', rate: '$lines.rate', qty: { $ifNull: ['$lines.acceptedQty', '$lines.receivedQty'] }, batchNo: '$lines.batchNo',purchaseOrderLine:'$lines.purchaseOrderLine',plant:1 } },
     { $sort: { postedAt: -1, date: -1 } },
-  ]).toArray();
-  const pos = new Map((await M('PurchaseOrder').collection.find({ _id: { $in: [...new Set(rows.map((r) => S(r.purchaseOrder)).filter(Boolean))].map((x) => new mongoose.Types.ObjectId(x)) } }).project({ number: 1, supplier: 1 }).toArray()).map((p) => [S(p._id), p]));
-  const sups = new Map((await M('Supplier').collection.find({}).project({ name: 1 }).toArray()).map((s) => [S(s._id), s.name]));
+  ]);
+  const pos=new Map((await M('PurchaseOrder').find({_id:{$in:[...new Set(rows.map(r=>S(r.purchaseOrder)).filter(x=>mongoose.isValidObjectId(x)))]}}).select('number supplier plant lines._id lines.item lines.uom').lean()).map(p=>[S(p._id),p]));
+  const units=new Map((await M('Item').find({_id:{$in:ids}}).select('uom').lean()).map(i=>[S(i._id),S(i.uom)]));
+  const sups=new Map((await M('Supplier').find({_id:{$in:[...new Set(rows.map(r=>S(r.supplier||pos.get(S(r.purchaseOrder))?.supplier)).filter(x=>mongoose.isValidObjectId(x)))]}}).select('name').lean()).map(s=>[S(s._id),s.name]));
   const out = new Map();
   for (const r of rows) {
     const k = S(r.item);
     const e = out.get(k) || { latest: null, qty: 0, value: 0, receipts: 0 };
-    const po = pos.get(S(r.purchaseOrder));
-    if (!e.latest) e.latest = { rate: r2(r.rate), grn: r.number, po: po?.number || null, supplier: sups.get(S(r.supplier || po?.supplier)) || null, date: r.postedAt || r.date, batchNo: r.batchNo || null };
+    const po=pos.get(S(r.purchaseOrder));
+    const line=po?.lines?.find(l=>S(l._id)===S(r.purchaseOrderLine));
+    // Do not apply an old purchase rate in an unknown/different unit to a stock-unit BOM.
+    if(!units.get(k)||!po||!line||S(line.item)!==k||S(line.uom)!==units.get(k)||S(po.supplier)!==S(r.supplier)||!r.plant||S(po.plant)!==S(r.plant))continue;
+    if (!e.latest) e.latest = { rate: Number(r.rate), grn: r.number, po: po?.number || null, supplier: sups.get(S(r.supplier || po?.supplier)) || null, date: r.postedAt || r.date, batchNo: r.batchNo || null };
     if (new Date(r.postedAt || r.date) >= since) { e.qty += Number(r.qty || 0); e.value += Number(r.qty || 0) * Number(r.rate); e.receipts += 1; }
     out.set(k, e);
   }
@@ -66,19 +74,20 @@ function labourOf(operations = [], qty = 1) {
 export async function bomCost(bomId, { qty = 1 } = {}) {
   const bom = await M('Bom').findById(bomId).populate('item', 'sku name').populate('components.item', 'sku name standardCost movingAverageCost').populate('components.uom', 'code').lean();
   if (!bom) throw E(404, 'BOM not found.');
-  const makes = Number(bom.quantity) || 1;
-  const prices = await purchasePrices(bom.components.map((c) => c.item?._id).filter(Boolean));
-  const lines = bom.components.map((c) => {
-    const per = (Number(c.quantity || 0) * (1 + Number(c.scrapPct || 0) / 100)) / makes;
-    const need = r3(per * qty);
+  const scaled=await explodeBom(bom,qty);
+  if(scaled.problems?.length)throw E(400,problemText(scaled));
+  const prices=bom.plant?await purchasePrices(bom.components.map(c=>c.item?._id).filter(Boolean),{plant:bom.plant}):new Map();
+  const lines = bom.components.map((c,index) => {
+    const row=scaled.lines?.[index];if(!row?.ok)throw E(400,'BOM unit conversion must be verified before pricing.');
+    const need=row.requiredQty;
     const p = prices.get(S(c.item?._id));
-    const std = Number(c.item?.standardCost) > 1 ? Number(c.item.standardCost) : Number(c.item?.movingAverageCost) || 0;
+    const std=Number(c.rate)>0?Number(c.rate):Number(c.item?.standardCost)>0?Number(c.item.standardCost):0;
     const act = p?.latest?.rate ?? std;
     const v = variance(std, act, need);
     return {
-      item: { _id: c.item?._id, sku: c.item?.sku, name: c.item?.name, uom: c.uom?.code || '' }, qty: need, ...v,
+      item: { _id: c.item?._id, sku: c.item?.sku, name: c.item?.name, uom: row.stockUom?.code || '' }, qty: need, ...v,
       standardValue: r2(std * need), actualValue: r2(act * need), averagePrice: p?.average ?? null, latest: p?.latest || null,
-      reason: !p?.latest ? 'No posted purchase yet — standard used' : v.kind === 'NONE' ? 'Bought at standard'
+      reason: !p?.latest ? 'No verified comparable posted receipt — standard estimate only' : v.kind === 'NONE' ? 'Bought at standard'
         : `${v.kind === 'ADVERSE' ? 'Bought above' : 'Bought below'} standard: ${p.latest.grn}${p.latest.po ? ` / ${p.latest.po}` : ''}${p.latest.supplier ? ` from ${p.latest.supplier}` : ''} at ₹${p.latest.rate} vs ₹${r2(std)}`,
     };
   });
@@ -97,14 +106,15 @@ export async function bomCost(bomId, { qty = 1 } = {}) {
 export async function workOrderCost(woId) {
   const wo = await M('WorkOrder').findById(woId).populate('item', 'sku name').populate('components.item', 'sku name standardCost movingAverageCost').lean();
   if (!wo) throw E(404, 'Work order not found.');
-  const issues = await M('MaterialIssue').collection.find({ workOrder: wo._id }).project({ number: 1 }).toArray();
-  const ledger = issues.length ? await M('StockLedgerEntry').collection.find({ referenceType: 'MaterialIssue', referenceId: { $in: issues.map((i) => i._id) } }).project({ item: 1, direction: 1, quantity: 1, unitCost: 1, value: 1, batchNo: 1, referenceNumber: 1, postedAt: 1 }).toArray() : [];
+  const issues=await M('MaterialIssue').find({workOrder:wo._id}).select('number').lean();
+  const ledger=issues.length?await M('StockLedgerEntry').find({referenceType:'MaterialIssue',referenceId:{$in:issues.map(i=>i._id)}}).select('item warehouse direction quantity unitCost value batchNo referenceNumber postedAt').lean():[];
+  const origins=await receiptProvenance(ledger);
   const byItem = new Map();
   for (const l of ledger) {
     const e = byItem.get(S(l.item)) || { qty: 0, value: 0, batches: [] };
     const sign = l.direction === 'OUT' ? 1 : -1;
     e.qty += sign * Number(l.quantity || 0); e.value += sign * Number(l.value ?? Number(l.quantity || 0) * Number(l.unitCost || 0));
-    e.batches.push({ batchNo: l.batchNo || '—', qty: r3(sign * l.quantity), unitCost: r2(l.unitCost), issue: l.referenceNumber, at: l.postedAt });
+    e.batches.push({ batchNo: l.batchNo || '—', qty: r3(sign * l.quantity), unitCost: r2(l.unitCost), issue: l.referenceNumber, at: l.postedAt,origin:origins.get(S(l._id))||{status:'UNKNOWN'} });
     byItem.set(S(l.item), e);
   }
   const merged = new Map();
@@ -113,14 +123,17 @@ export async function workOrderCost(woId) {
     const m = merged.get(k) || { item: c.item, required: 0 };
     m.required += Number(c.requiredQty || 0); merged.set(k, m);
   }
+  const extra=[...byItem.keys()].filter(k=>!merged.has(k));
+  if(extra.length)for(const i of await M('Item').find({_id:{$in:extra}}).select('sku name standardCost').lean())merged.set(S(i._id),{item:i,required:0});
+  for(const k of extra)if(!merged.has(k))merged.set(k,{item:{_id:k},required:0});
   const lines = [...merged.entries()].map(([k, m]) => {
     const std = Number(m.item?.standardCost) > 1 ? Number(m.item.standardCost) : Number(m.item?.movingAverageCost) || 0;
     const a = byItem.get(k) || { qty: 0, value: 0, batches: [] };
     const issued = r3(a.qty);
-    const actualRate = issued > 0 ? a.value / issued : std;
+    const actualRate = issued > 0 ? a.value / issued : null;
     const price = variance(std, actualRate, issued);
     const usage = { qty: r3(issued - m.required), impact: r2((issued - m.required) * std), kind: issued - m.required > 0.0005 ? 'ADVERSE' : issued - m.required < -0.0005 ? 'FAVOURABLE' : 'NONE' };
-    return { item: { _id: m.item?._id, sku: m.item?.sku, name: m.item?.name }, required: r3(m.required), issued, standardRate: r2(std), actualRate: r2(actualRate),
+    return { item: { _id: m.item?._id, sku: m.item?.sku, name: m.item?.name }, required: r3(m.required), issued, standardRate: r2(std), actualRate: actualRate==null?null:r2(actualRate),
       standardValue: r2(m.required * std), actualValue: r2(a.value), price, usage, batches: a.batches };
   });
   const bom = wo.bom ? await M('Bom').findById(wo.bom).select('operations quantity').lean() : null;

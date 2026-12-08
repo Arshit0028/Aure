@@ -104,6 +104,7 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
           {v.workOrder.item?.name} — {v.workOrder.item?.sku} · {v.workOrder.quantity} off{v.workOrder.salesOrderNumber ? ` · ${v.workOrder.salesOrderNumber}` : ""}
         </div>
       )}
+      {v.ledgerCheck&&<div className={v.ledgerCheck.ok?'s-nudge':'s-nudge s-nudge--warn'} style={{marginBottom:10}}>Posted actual material: <b>{fmtMoney(v.ledgerCheck.actual)}</b> · {v.ledgerCheck.ok?'Matches WO recorded cost':`Reconciliation difference ${fmtMoney(v.ledgerCheck.difference)} — review before finalising`}</div>}
       {v.stale && <div className="s-nudge s-nudge--warn" style={{ marginBottom: 10 }}>{v.staleNote}</div>}
       {v.final && (
         <div className="muted cr-small" style={{ marginBottom: 8 }}>
@@ -121,7 +122,7 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
         <div className="s-nudge">No BOM on this work order yet. Production attaches it; then purchase can give the material rates.</div>
       ) : (
         <>
-          <h4 className="cr-small" style={{ margin: "4px 0 6px" }}>Material — quantities from production's BOM, priced automatically (purchase may override)</h4>
+          <h4 className="cr-small" style={{ margin: "4px 0 6px" }}>Material — posted issue cost plus estimate for remaining quantity</h4>
           <div className="table-wrap">
             <table className="grid-table">
               <thead><tr><th>Material</th><th className="right">Qty</th><th className="right">Rate</th><th className="right">Amount</th><th>Priced from</th>{open && mayRate && <th className="right">Override rate</th>}</tr></thead>
@@ -150,7 +151,9 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
                     {openLine === l.item && l.auto.parts.length > 0 && (
                       <tr>
                         <td colSpan={open && mayRate ? 6 : 5} className="muted cr-small">
-                          {l.auto.parts.map((p, i) => <div key={i}>{p.qty} {l.uom} × {fmtMoney(p.rate)} = {fmtMoney(p.value)} — {p.source}</div>)}
+                          {l.auto.parts.map((p,i)=><div key={i}>{p.qty} {l.uom} × {fmtMoney(p.rate)} = {fmtMoney(p.value)} — {p.source}</div>)}
+                          <div><b>Posted material cost: {fmtMoney(l.actualIssuedValue??0)}</b> · manual rates affect unissued quantity only</div>
+                          {(l.issuedMovements||[]).map((m,i)=><div key={i}>{m.issue} · {m.batchNo||"Unbatched"} · {m.qty} × {fmtMoney(m.unitCost)} · {fmtMoney(m.value)} · {m.origin?.status==="VERIFIED"?m.origin.supplier?.name||"Verified supplier":`Supplier attribution ${m.origin?.status||"UNKNOWN"}`}</div>)}
                           {l.auto.unpricedQty > 0 && <div className="warn-text">{l.auto.unpricedQty} {l.uom} has no price anywhere yet</div>}
                         </td>
                       </tr>

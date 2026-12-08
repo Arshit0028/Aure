@@ -222,6 +222,7 @@ export default function PurchaseOrderDetail() {
         <div className="stack">
           <Panel title="Order lines" padded={false}>
             {po.lines?.some((l) => l.lastPurchase) && <RateLegend />}
+            {po.lines?.some(l=>l.uomDisplay&&l.uomDisplay.source!=="ORDER")&&<div role="alert" className="s-nudge s-nudge--warn" style={{margin:10}}>Some historical order units are missing or unresolved. An asterisk (*) means the current Item Master unit, not a verified historical PO unit. Confirm the original unit before sharing the PDF.</div>}
             <div className="table-wrap">
               <table className="grid-table">
                 <thead>
@@ -242,15 +243,15 @@ export default function PurchaseOrderDetail() {
                         {/* The store's or buyer's note on the line — in the ERP only (round 69). */}
                         {l.remarks && <div className="po-line-note">{l.remarks}</div>}
                       </td>
-                      <td className="right cell-num">{fmtNum(l.quantity)} {l.uom?.code || ""}</td>
+                      <td className="right cell-num">{fmtNum(l.quantity)} {l.uom?.code || (l.uomDisplay?.code ? `${l.uomDisplay.code}${l.uomDisplay.source === "MASTER_FALLBACK" ? "*" : ""}` : "Unit not set")}</td>
                       <td className="right cell-num">
-                        {fmtNum(l.receivedQty || 0)} {l.uom?.code || ""}
+                        {fmtNum(l.receivedQty || 0)} {l.uom?.code || (l.uomDisplay?.code ? `${l.uomDisplay.code}${l.uomDisplay.source === "MASTER_FALLBACK" ? "*" : ""}` : "Unit not set")}
                       </td>
                       <td className="right">
                         <div className="pt-cell">
                           <span className="cell-num">{fmtMoney(l.rate)}</span>
                           {/* Against the item's last purchase before this order: dearer red, cheaper green (round 65). */}
-                          {l.trend !== undefined && <RateVsLast rate={l.rate} last={l.lastPurchase} trend={l.trend} deltaPct={l.deltaPct} compact />}
+                          {l.trend !== undefined && <RateVsLast rate={l.currentNetRate??l.rate} last={l.lastPurchase} trend={l.trend} deltaPct={l.deltaPct} compact />}
                         </div>
                       </td>
                       <td className="right cell-num">

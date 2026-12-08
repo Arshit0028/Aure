@@ -4,6 +4,7 @@ import { get, post } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { PageHeader, Panel, EmptyState, Skeleton, Field, TextArea } from '../../components/primitives.jsx';
 import PermissionMatrix from '../../components/PermissionMatrix.jsx';
+import '../../styles/easy-workspace.css';
 import { ShieldCheck, Search, Undo2, UserCog, TriangleAlert, Factory, Globe } from 'lucide-react';
 
 /**
@@ -81,6 +82,7 @@ export default function AccessControl() {
   const [people, setPeople] = useState(null);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState(null);
+  const [step, setStep] = useState('floors');
 
   const [draftRoles, setDraftRoles] = useState([]);
   const [draftExtra, setDraftExtra] = useState(new Set());
@@ -103,7 +105,7 @@ export default function AccessControl() {
   const [bulkPeople, setBulkPeople] = useState(null);
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  /* Production shop floors (services/shopfloors.js): empty = every floor. */
+  /* Floor-specific users must have an assignment; shared teams and management follow the server policy. */
   const [draftFloors, setDraftFloors] = useState(new Set());
   const [savingFloors, setSavingFloors] = useState(false);
 
@@ -138,7 +140,6 @@ export default function AccessControl() {
     setDraftExtra(new Set(selected.extraPermissions || []));
     setDraftDenied(new Set(selected.deniedPermissions || []));
     setReason('');
-    setFlash(null);
   }, [selected]);
 
   useEffect(() => { if (selected) setDraftFloors(new Set(selected.shopfloors || [])); }, [selected]);
@@ -153,7 +154,7 @@ export default function AccessControl() {
     try {
       const { data } = await post(`/admin/users/${selected._id}/shopfloors`, { shopfloors: [...draftFloors], reason: reason.trim() || undefined });
       setPeople((list) => (list || []).map((p) => (String(p._id) === String(selected._id) ? { ...p, shopfloors: data.shopfloors } : p)));
-      setFlash({ tone: 'ok', text: `Product lines for ${selected.name}: ${data.shopfloors.length ? data.shopfloors.map((k) => SHOPFLOORS.find((f) => f.key === k)?.label || k).join(', ') : 'every line'}.` });
+      setFlash({ tone: 'ok', text: `Product lines for ${selected.name}: ${data.shopfloors.length ? data.shopfloors.map((k) => SHOPFLOORS.find((f) => f.key === k)?.label || k).join(', ') : 'no floors assigned'}.` });
     } catch (err) {
       setFlash({ tone: 'alert', text: err.message || 'Shop floors were not saved.' });
     } finally {
@@ -318,6 +319,32 @@ export default function AccessControl() {
   );
 
   const editingSelf = selected && String(selected._id) === String(me?._id);
+  const floorRoleCodes = ['PRODUCTION_PLANNER','PRODUCTION_OPERATOR','PRODUCTION_MANAGER','DESIGN_ENGINEERING','DESIGN_APPROVER','COSTING'];
+  const selectedCodes = (selected?.roles || []).map(r => String(r.code || r.name || r).toUpperCase());
+  const managementAccess = selectedCodes.some(c => ['ADMIN','MANAGEMENT'].includes(c)) ||
+    (rolePermissions.has('admin.update') || draftExtra.has('admin.update')) && !draftDenied.has('admin.update');
+  const needsFloor = selectedCodes.some(c => floorRoleCodes.includes(c)) ||
+    ['production.read','production.update','design.read','design.update','costing.read'].some(k => rolePermissions.has(k) || draftExtra.has(k));
+  const hasFloorStep = needsFloor || managementAccess || (selected?.shopfloors || []).length > 0;
+  const dirty = Boolean(pending.length || plantsChanged || floorsChanged);
+  const busyAny = saving || savingPlants || savingFloors;
+  const selectPerson = (person) => {
+    if (busyAny || String(person._id) === String(selectedId)) return;
+    if (dirty && !window.confirm('Discard unsaved access changes for this employee?')) return;
+    setFlash(null);
+    setSelectedId(person._id);
+    setStep('floors');
+  };
+  const chooseStep = (next) => {
+    if (busyAny) return;
+    if ((step === 'floors' && floorsChanged) || (step === 'plants' && plantsChanged) ||
+        (['roles','advanced'].includes(step) && !['roles','advanced'].includes(next) && pending.length)) {
+      setFlash({ tone:'alert', text:'Save or revert your changes before moving to another access step.' });
+      return;
+    }
+    setFlash(null);
+    setStep(next);
+  };
 
   const save = async () => {
     setSaving(true);
@@ -362,10 +389,12 @@ export default function AccessControl() {
     <>
       <PageHeader
         eyebrow="Administration"
-        title="Access"
-        subtitle="What each person can do, and where that permission came from."
+        title="Employee access"
+        subtitle="Select an employee, assign their shop floor and plant, then review their role."
+        actions={<Link className="btn" to="/admin/users">Manage employee accounts</Link>}
       />
 
+      {flash && !selected && <div className="banner banner--alert" role="alert">{flash.text}</div>}
       {mayEdit && plantStatus?.strict && (plantStatus.noAccess || []).length > 0 && (
         <section className="access-bulk" aria-label="People without a plant">
           <div className="access-bulk__head">
@@ -413,22 +442,22 @@ export default function AccessControl() {
         </section>
       )}
 
-      {plantStatus?.strict && plantStatus.recordsWithoutPlant > 0 && (
-        <section className="access-bulk" aria-label="Records without a plant">
+      {plantStatus?.recordsWithoutPlantBy?.some(m=>m.model!=="AuditEvent" && m.withoutPlant>0) && (
+        <section className="access-bulk" aria-label="Business records without a plant">
           <div className="access-bulk__head">
-            <strong>{plantStatus.recordsWithoutPlant.toLocaleString('en-IN')} record{plantStatus.recordsWithoutPlant === 1 ? ' has' : 's have'} no plant</strong>
-            <span className="muted">
-              People assigned to a plant see only that plant's records, so these stay hidden from them however their plants are set
-              ({(plantStatus.recordsWithoutPlantBy || []).slice(0, 4).map((m) => `${m.model.replace(/([a-z])([A-Z])/g, '$1 $2')} ${m.withoutPlant}`).join(', ')}
-              {(plantStatus.recordsWithoutPlantBy || []).length > 4 ? ' …' : ''}).
+            <strong>Business records need plant verification</strong>
+            <span className="muted">New documents receive their plant automatically. Unresolved historical records remain protected.
+              {" "}{plantStatus.recordsWithoutPlantBy.filter(m=>m.model!=="AuditEvent").map(m=>`${m.model} ${m.withoutPlant}`).join(", ")}.
             </span>
           </div>
-          {mayEdit && (
-            <div className="access-bulk__row">
-              <Link className="btn btn--primary btn--sm" to="/admin/masters">Give them a plant on Plant setup</Link>
-            </div>
-          )}
+          {mayEdit && <div className="access-bulk__row"><Link className="btn btn--primary btn--sm" to="/admin/masters">Review source references</Link></div>}
         </section>
+      )}
+      {plantStatus?.recordsWithoutPlantBy?.some(m=>m.model==="AuditEvent" && m.withoutPlant>0) && (
+        <details style={{padding:"8px 12px",fontSize:13}}>
+          <summary className="muted">{plantStatus.recordsWithoutPlantBy.find(m=>m.model==="AuditEvent").withoutPlant} audit event(s) without plant context — administrator review</summary>
+          <p className="muted">These are audit records, not stock or order documents. They may be organization-wide or historical events. Their original history is preserved; do not assign a plant without evidence.</p>
+        </details>
       )}
 
       <div className="access-layout">
@@ -464,13 +493,14 @@ export default function AccessControl() {
                 <button
                   type="button"
                   className={`access-person${String(p._id) === String(selectedId) ? ' is-selected' : ''}`}
-                  onClick={() => setSelectedId(p._id)}
+                  onClick={() => selectPerson(p)} disabled={busyAny}
                 >
                   <span className="access-person__name">{p.name}</span>
                   <span className="access-person__meta">
                     {(p.roles || []).map((r) => r.name || r.code).join(', ') || 'No role'}
                     {plants.length > 0 && <> · <span className={noPlant(plantAccess[String(p._id)], p) ? 'access-noplant' : undefined}>{plantSummary(plantAccess[String(p._id)], p)}</span></>}
                   </span>
+                  <span className="easy-roster-floor">{p.shopfloors?.length ? p.shopfloors.map(k => SHOPFLOORS.find(f => f.key === k)?.label || k).join(', ') : 'No explicit floor assignment'}</span>
                   {(p.extraPermissions?.length > 0 || p.deniedPermissions?.length > 0) && (
                     <span className="pill pill--warn pill--tiny">
                       {(p.extraPermissions?.length || 0) + (p.deniedPermissions?.length || 0)} exception
@@ -487,8 +517,8 @@ export default function AccessControl() {
         {!selected ? (
           <Panel title="Capability">
             <EmptyState
-              title="Pick someone to see what they can do"
-              body="The grid shows every module against every action, and marks which of their permissions come with the job and which were granted to them personally."
+              title="Choose an employee to begin"
+              body="Search for an employee on the left. Assign their shop floor, plant and role, one step at a time."
             />
           </Panel>
         ) : (
@@ -498,7 +528,7 @@ export default function AccessControl() {
               <span className="muted mono-xs">{selected.email}</span>
             }
             footer={
-              mayEdit && (
+              mayEdit && ['roles','advanced'].includes(step) && (
                 <div className="access-commit">
                   <div className="access-commit__diff">
                     {pending.length === 0 ? (
@@ -550,8 +580,14 @@ export default function AccessControl() {
               </div>
             )}
 
-            <section className="access-roles">
-              <h3 className="access-roles__title">Roles</h3>
+            <nav className="easy-steps" aria-label="Employee access steps">
+              {[['floors','1. Shop floors'],['plants','2. Plant access'],['roles','3. Job roles'],['advanced','4. Advanced permissions']].map(([key,label]) => (
+                <button key={key} type="button" className={`btn${step === key ? ' btn--primary' : ''}`} aria-pressed={step === key} disabled={busyAny} onClick={() => chooseStep(key)}>{label}</button>
+              ))}
+            </nav>
+            <p className="easy-hint">Changes are saved separately in each step. Nothing is granted automatically.</p>
+            {step === 'roles' && <section className="access-roles">
+              <h3 className="access-roles__title">Job roles</h3>
               <p className="muted access-roles__lede">
                 A role is the job. Most people should get everything they need from one, and
                 a person carrying several individual grants usually means the role is wrong
@@ -575,9 +611,10 @@ export default function AccessControl() {
                   );
                 })}
               </div>
-            </section>
+            </section>}
 
-            {plants.length > 0 && (
+            {step === 'plants' && plants.length === 0 && <EmptyState title="Plant information unavailable" body="Check your plant setup or reload this page before changing plant permissions." />}
+            {step === 'plants' && plants.length > 0 && (
               <section className="access-roles">
                 <h3 className="access-roles__title">Plants</h3>
                 <p className="muted access-roles__lede">
@@ -650,25 +687,24 @@ export default function AccessControl() {
                       {savingPlants ? 'Saving…' : 'Save plant access'}
                     </button>
                     {!draftAll && draftPlants.size === 0 && <span className="muted">Pick at least one plant, or All plants.</span>}
+                    <button type="button" className="btn btn--ghost" disabled={!plantsChanged || savingPlants} onClick={() => { setDraftAll(Boolean(currentPlantAccess?.allPlants)); setDraftPlants(new Set((currentPlantAccess?.plants || []).map(p => String(p._id || p)))); setDraftDefault(String(currentPlantAccess?.defaultPlant?._id || currentPlantAccess?.defaultPlant || '')); }}>Revert</button>
                   </div>
                 )}
               </section>
             )}
 
-            {(rolePermissions.has('production.read') || rolePermissions.has('production.update') || rolePermissions.has('design.read') || rolePermissions.has('design.update') || (selected.shopfloors || []).length > 0) && (
+            {step === 'floors' && !hasFloorStep && <EmptyState title="Shared department" body="This employee does not currently need a production or design floor assignment. Review plant access and job roles instead." />}
+            {step === 'floors' && hasFloorStep && (
               <section className="access-roles">
                 <h3 className="access-roles__title">Product lines (shop floors)</h3>
                 <p className="muted access-roles__lede">
-                  Which product lines this person works. In Production, their work-order queue and the handovers from Design show
-                  only these lines; in Design, the Design Head can assign them only work on these lines and their desk shows only
-                  these lines. None picked means every line; production managers and management always see every line.
-                  “Other” given earlier also covers CSS and Bus Duct, which were part of it before they had lines of their own.
+                  {managementAccess ? "Management or administrator privileges override floor restrictions. To restrict this person, review their roles and permissions first." : "Choose only the floors this employee works on. Production and Design floor queues require an assignment. Other does not include CSS or Bus Duct."}
                 </p>
                 <div className="access-roles__list">
                   {SHOPFLOORS.map((f) => {
                     const on = draftFloors.has(f.key);
                     return (
-                      <button key={f.key} type="button" className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`} disabled={!mayEdit} aria-pressed={on}
+                      <button key={f.key} type="button" className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`} disabled={!mayEdit || editingSelf || savingFloors || managementAccess} aria-pressed={on}
                         onClick={() => { if (!mayEdit) return; const n = new Set(draftFloors); if (n.has(f.key)) n.delete(f.key); else n.add(f.key); setDraftFloors(n); }}>
                         <Factory size={12} aria-hidden="true" /> {f.label}
                       </button>
@@ -677,17 +713,18 @@ export default function AccessControl() {
                 </div>
                 {mayEdit && (
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10 }}>
-                    <button className="btn btn--primary" onClick={saveFloors} disabled={!floorsChanged || savingFloors || editingSelf}>
+                    <button className="btn btn--primary" onClick={saveFloors} disabled={!floorsChanged || savingFloors || editingSelf || managementAccess}>
                       <Factory size={14} aria-hidden="true" />
-                      {savingFloors ? 'Saving…' : 'Save product lines'}
+                      {savingFloors ? 'Saving…' : 'Save shop floors'}
                     </button>
-                    {draftFloors.size === 0 && <span className="muted">Every line.</span>}
+                    <button type="button" className="btn btn--ghost" disabled={!floorsChanged || savingFloors} onClick={() => setDraftFloors(new Set(selected.shopfloors || []))}>Revert</button>
+                    {!managementAccess && draftFloors.size === 0 && <span className="muted">No floors selected.</span>}
                   </div>
                 )}
               </section>
             )}
 
-            {weighty.length > 0 && (
+            {['roles','advanced'].includes(step) && weighty.length > 0 && (
               <div className="banner banner--warn" role="note">
                 <TriangleAlert size={15} aria-hidden="true" />
                 <span>
@@ -698,7 +735,7 @@ export default function AccessControl() {
               </div>
             )}
 
-            {catalogue ? (
+            {step === 'advanced' && (catalogue ? (
               <PermissionMatrix
                 catalogue={catalogue}
                 rolePermissions={rolePermissions}
@@ -709,9 +746,9 @@ export default function AccessControl() {
               />
             ) : (
               <Skeleton height={320} />
-            )}
+            ))}
 
-            {mayEdit && pending.length > 0 && (
+            {mayEdit && ['roles','advanced'].includes(step) && pending.length > 0 && (
               <Field
                 label="Why (optional)"
                 hint="Recorded with the change, so the next person to look at this knows what it was for."

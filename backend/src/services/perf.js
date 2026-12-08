@@ -1,4 +1,5 @@
 import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { bucketIndex, percentileUpperBound } from './performancePolicy.js';
 import { getRequestStore } from '../tenancy/plantScope.js';
 
 /**
@@ -18,6 +19,8 @@ import { getRequestStore } from '../tenancy/plantScope.js';
  * stored in the database; a restart starts the figures again.
  */
 
+// Fixed buckets: constant memory per route; approximate upper-bound percentiles.
+const LATENCY_BOUNDS = [25,50,100,150,200,300,400,500,650,800,1000,1500,2000,3000,5000,8000,15000,30000,60000,120000];
 const SLOW_MS = () => Number(process.env.PERF_SLOW_MS || 800);
 const routes = new Map();
 const slow = [];
@@ -80,8 +83,9 @@ export function perfTiming(req, res, next) {
   res.on('finish', () => {
     const took = ms();
     const key = routeKey(req);
-    const r = routes.get(key) || { route: key, count: 0, totalMs: 0, maxMs: 0, db: 0, dbMs: 0, cpuMs: 0, bytes: 0, slow: 0, errors: 0 };
+    const r = routes.get(key) || { route: key, count: 0, totalMs: 0, maxMs: 0, db: 0, dbMs: 0, cpuMs: 0, bytes: 0, slow: 0, errors: 0, latency: new Array(LATENCY_BOUNDS.length+1).fill(0) };
     r.count += 1; r.totalMs += took; r.maxMs = Math.max(r.maxMs, took);
+    r.latency[bucketIndex(took,LATENCY_BOUNDS)] += 1;
     r.db += perf.db; r.dbMs += perf.dbMs; r.cpuMs += cpuMs(); r.bytes += perf.bytes;
     if (res.statusCode >= 500) r.errors += 1;
     if (took >= SLOW_MS()) {
@@ -101,10 +105,12 @@ export function perfTiming(req, res, next) {
 export function snapshot({ sort = 'total', limit = 40 } = {}) {
   const rows = [...routes.values()].map((r) => ({
     route: r.route, count: r.count, avgMs: Math.round(r.totalMs / r.count), maxMs: Math.round(r.maxMs), totalMs: Math.round(r.totalMs),
+    p95Ms: percentileUpperBound(r.latency,LATENCY_BOUNDS,95,r.maxMs),
+    totalQueries: r.db, totalKb: Math.round(r.bytes / 1024),
     avgQueries: +(r.db / r.count).toFixed(1), avgDbMs: Math.round(r.dbMs / r.count), avgCpuMs: Math.round(r.cpuMs / r.count),
     avgKb: Math.round(r.bytes / r.count / 1024), slow: r.slow, errors: r.errors,
   }));
-  const by = { total: (x) => x.totalMs, avg: (x) => x.avgMs, count: (x) => x.count, queries: (x) => x.avgQueries, kb: (x) => x.avgKb }[sort] || ((x) => x.totalMs);
+  const by = { total: (x) => x.totalMs, avg: (x) => x.avgMs, count: (x) => x.count, queries: (x) => x.avgQueries, kb: (x) => x.avgKb, p95: (x) => x.p95Ms || 0, totalQueries: (x) => x.totalQueries, totalKb: (x) => x.totalKb }[sort] || ((x) => x.totalMs);
   rows.sort((a, b) => by(b) - by(a));
   const mem = process.memoryUsage();
   return {

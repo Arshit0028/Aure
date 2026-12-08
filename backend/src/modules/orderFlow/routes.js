@@ -13,7 +13,7 @@ import collections from '../../services/o2c/collections.js';
 import { tracker } from '../../services/o2c/tracker.js';
 import { controlTower } from '../../services/o2c/journey.js';
 import { designQueue, designStepOf, productionInbox } from '../../services/o2c/queues.js';
-import { SHOPFLOORS } from '../../services/shopfloors.js';
+import { SHOPFLOORS, floorsFor as assignedFloorsFor } from '../../services/shopfloors.js';
 import dw from '../../services/designWork.js';
 import { installOrderInquiry } from '../orderInquiry/routes.js';
 import { badRequest, forbidden, notFound } from '../../utils/errors.js';
@@ -158,11 +158,16 @@ export const productionFlow = Router();
   const planner = guard('production.create', { label: 'Production planning' });
   r.use(authenticate);
   r.get('/', read, run(async (req, res) => {
-    const out = await productionInbox({ tab: req.query.tab || 'NEW', floor: req.query.floor || undefined, search: req.query.search, user: req.user });
-    send(res, out.rows, { counts: out.counts, tabs: out.tabs, floors: out.floors, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), count: out.rows.length });
+    const mine = assignedFloorsFor(req.user);
+    const floor = req.query.floor || undefined;
+    if (floor && !SHOPFLOORS.some(f => f.key === floor)) throw badRequest('Unknown shop floor.');
+    if (floor && mine && !mine.includes(floor)) throw forbidden('That shop floor is not assigned to you.');
+    const out = await productionInbox({ tab: req.query.tab || 'NEW', floor, search: req.query.search, user: req.user });
+    send(res, out.rows, { counts: out.counts, tabs: out.tabs, floors: mine, shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), count: out.rows.length });
   }));
   r.post('/:id/acknowledge', planner, json, thenTracker((req) => life.acknowledgeProductionHandover({ soId: id(req), note: req.body?.note, actor: req.user })));
   r.put('/:id/plan', planner, json, thenTracker((req) => life.planProduction({ soId: id(req), workOrders: req.body?.workOrders, note: req.body?.note, actor: req.user })));
+  r.put('/:id/shared-plan', planner, json, run(async(req,res)=>send(res,await life.planSharedProduction({soId:id(req),workOrderIds:req.body?.workOrderIds,plannedStart:req.body?.plannedStart,plannedEnd:req.body?.plannedEnd,note:req.body?.note,actor:req.user}))));
 }
 
 /**
@@ -186,11 +191,21 @@ export const productionFloor = Router();
     const WorkOrder = mongoose.model('WorkOrder');
     const mine = floorsFor(req.user);
     const floor = req.query.floor && SHOPFLOOR_KEYS.includes(req.query.floor) ? req.query.floor : null;
+    if (req.query.floor && !floor) throw Object.assign(new Error('Unknown shop floor.'), { status:400,statusCode:400,expose:true });
     if (floor && mine && !mine.includes(floor)) throw Object.assign(new Error('That shop floor is not one of yours — ask an administrator to add it on Setup › Access.'), { status: 403, statusCode: 403, expose: true, code: 'FORBIDDEN' });
     /* view=waiting lists the work orders still with Design instead of the floor queue, so they can
        be seen and chased rather than only counted. */
     const waiting = req.query.view === 'waiting';
     const status = ['open', 'done', 'all'].includes(req.query.status) ? req.query.status : 'open';
+    const pageInt = (value, fallback, min, max) => {
+      const n = Number(value);
+      return Number.isSafeInteger(n) ? Math.max(min, Math.min(max, n)) : fallback;
+    };
+    const take = pageInt(req.query.limit, 25, 1, 300);
+    const from = pageInt(req.query.skip, 0, 0, Number.MAX_SAFE_INTEGER);
+    if (Array.isArray(mine) && mine.length === 0) {
+      return send(res, [], { counts: { ALL: 0 }, floors: [], floorScopeMode: 'UNASSIGNED', shopfloors: [], waitingOnDesign: 0, offMyFloors: 0, view: waiting ? 'waiting' : 'floor', count: 0, total: 0, page: { limit: take, skip: from } });
+    }
 
     const base = { status: status === 'open' ? { $nin: ['CANCELLED', 'COMPLETED', 'CLOSED'] } : status === 'done' ? { $in: ['COMPLETED', 'CLOSED'] } : { $ne: 'CANCELLED' } };
     if (req.query.search) {
@@ -212,7 +227,7 @@ export const productionFloor = Router();
     const namedIds = SHOPFLOOR_KEYS.filter((k) => k !== 'OTHER').flatMap((k) => idsByFloor[k]);
     const condFor = (k) => (k === 'OTHER' ? { item: { $nin: namedIds } } : { item: { $in: idsByFloor[k] } });
     const floorsIMaySee = mine || SHOPFLOOR_KEYS;
-    const onFloors = (keys) => (keys.length >= SHOPFLOOR_KEYS.length ? null : { $or: keys.map(condFor) });
+    const onFloors = (keys) => (keys.length === 0 ? { _id: null } : keys.length >= SHOPFLOOR_KEYS.length ? null : { $or: keys.map(condFor) });
 
     /*
      * Production sees a sales order's work orders once Design has handed the order over (O2C-309).
@@ -220,9 +235,14 @@ export const productionFloor = Router();
      * orders for stock and every order when the release gate is switched off.
      */
     const policy = await getPolicy();
-    const blocked = policy.managementApprovalBeforeRelease
+    let blocked = policy.managementApprovalBeforeRelease
       ? (await OrderLifecycle.find({ enforced: true, 'productionHandover.at': null }).select('salesOrder').lean()).map((l) => l.salesOrder)
       : [];
+    if (policy.parallelDesignActive && blocked.length) {
+      const confirmed = await mongoose.model('SalesOrder').find({ _id: { $in: blocked }, confirmedAt: { $ne: null }, deletedAt: null, status: { $nin: ['CANCELLED','CLOSED'] } }).select('_id confirmedAt').lean();
+      const eligible = new Set(confirmed.filter(o => o.confirmedAt).map(o => String(o._id)));
+      blocked = blocked.filter(id => !eligible.has(String(id)));
+    }
     const ON_FLOOR = ['RELEASED', 'IN_PROGRESS', 'PARTIAL', 'COMPLETED', 'CLOSED'];
     const BUILT_OR_BUILDING = ['IN_PRODUCTION', 'COMPLETED', 'INSPECTION', 'QC_PASSED', 'INVOICING', 'CLOSED'];
     const started = { $or: [{ status: { $in: ON_FLOOR } }, { productionStage: { $in: BUILT_OR_BUILDING } }] };
@@ -239,23 +259,20 @@ export const productionFloor = Router();
      * worked out in JavaScript over a find() capped at 600, so a plant past that cap silently lost
      * rows AND showed wrong totals on the floor tabs, with nothing to say so.
      */
-    const [countPairs, everyFloorTotal, waitingOnDesign] = await Promise.all([
+    const [countPairs, waitingOnDesign] = await Promise.all([
       Promise.all(floorsIMaySee.map((k) => WorkOrder.countDocuments(and(gate, condFor(k))).then((n) => [k, n]))),
-      mine ? WorkOrder.countDocuments(and(gate)) : Promise.resolve(null),
       WorkOrder.countDocuments(and(withDesign, onFloors(floorsIMaySee))),
     ]);
     const counts = Object.fromEntries(countPairs);
     counts.ALL = floorsIMaySee.reduce((t, k) => t + (counts[k] || 0), 0);
     /* Work orders held on a floor this person was not given — reported rather than silently gone. */
-    const offMyFloors = mine ? Math.max(0, (everyFloorTotal || 0) - counts.ALL) : 0;
+    const offMyFloors = 0; // Never disclose the size of another floor's queue.
     const total = floor ? (counts[floor] || 0) : counts.ALL;
 
-    const take = Math.min(Math.max(Number(req.query.limit) || 100, 1), 300);
-    const from = Math.max(Number(req.query.skip) || 0, 0);
     const wos = await WorkOrder.find(and(gate, onFloors(floor ? [floor] : floorsIMaySee)))
       .select('number item quantity producedQty scrapQty status productionStage materialStatus priority plannedStart plannedEnd requiredBy salesOrder salesOrderNumber customer actualStart sentToInspectionAt')
       .populate('item', 'sku name category subCategory specSheet').populate('customer', 'name')
-      .sort({ priority: -1, requiredBy: 1, createdAt: -1 }).skip(from).limit(take).lean();
+      .sort({ priority: -1, requiredBy: 1, createdAt: -1, _id: 1 }).skip(from).limit(take).lean();
 
     const soIds = [...new Set(wos.map((w) => String(w.salesOrder || '')).filter(Boolean))];
     const lcs = new Map((soIds.length ? await OrderLifecycle.find({ salesOrder: { $in: soIds } }).select('salesOrder productionHandover').lean() : []).map((l) => [String(l.salesOrder), l]));
@@ -270,7 +287,7 @@ export const productionFloor = Router();
         withDesign: waiting,
       };
     });
-    send(res, rows, { counts, floors: mine, shopfloors: SHOPFLOORS.map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
+    send(res, rows, { counts, floors: mine, floorScopeMode: mine===null?'ALL':mine.length?'ASSIGNED':'UNASSIGNED', shopfloors: SHOPFLOORS.filter(f => !mine || mine.includes(f.key)).map(({ key, label }) => ({ key, label })), waitingOnDesign, offMyFloors, parallelDesignActive: policy.parallelDesignActive, parallelDesignUntil: policy.parallelDesignUntil, view: waiting ? 'waiting' : 'floor', count: rows.length, total, page: { limit: take, skip: from } });
   }));
 }
 
@@ -281,7 +298,8 @@ async function floorGuard(req, res, next) {
     const mine = floorsFor(req.user);
     if (!mine || !mongoose.isValidObjectId(req.params.id)) return next();
     const wo = await mongoose.model('WorkOrder').findById(req.params.id).select('item').populate('item', 'category subCategory specSheet').lean();
-    if (!wo || mine.includes(shopfloorOf(wo.item).key)) return next();
+    if (!wo) return next(notFound('Work order not found.'));
+    if (mine.includes(shopfloorOf(wo.item).key)) return next();
     return res.status(403).json({ data: null, meta: null, error: { code: 'FORBIDDEN', message: 'This work order is on another shop floor. Ask an administrator to add that floor to your access on Setup › Access.' } });
   } catch (err) { return next(err); }
 }

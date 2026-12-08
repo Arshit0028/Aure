@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+import { withTransaction } from '../config/db.js';
 import { Bom, WorkOrder, Item } from "../models/index.js";
 import { recordAudit } from "./audit.js";
 import { badRequest, conflict, notFound } from "../utils/errors.js";
@@ -308,7 +310,8 @@ export async function revisionSummary(bomId) {
  * "they do not, deliberately" rather than concluding it was forgotten.
  */
 export async function activateRevision({ bom: bomId, actor, effectiveFrom }) {
-  const bom = await Bom.findById(bomId);
+  return withTransaction(async (session) => {
+  const bom = await Bom.findById(bomId).session(session);
   if (!bom) throw notFound("BOM not found");
 
   if (bom.status !== "APPROVED") {
@@ -318,21 +321,26 @@ export async function activateRevision({ bom: bomId, actor, effectiveFrom }) {
   }
   if (bom.isDefault) return { alreadyActive: true, bom };
 
-  const previous = await Bom.findOne({ item: bom.item, isDefault: true, _id: { $ne: bom._id } });
+  // Competing revisions share the same product write lock.
+  const locked = await mongoose.model("Item").collection.updateOne({ _id: bom.item }, { $inc: { bomActivationVersion: 1 } }, { session });
+  if (!locked.matchedCount) throw conflict("BOM product no longer exists");
+  const defaults = await Bom.find({ item: bom.item, isDefault: true, _id: { $ne: bom._id } }).session(session);
+  if (defaults.length > 1) throw conflict("Multiple active BOMs already exist; reconcile them before activation");
+  const previous = defaults[0];
 
   if (previous) {
     previous.isDefault = false;
     previous.status = "OBSOLETE";
     previous.supersededBy = bom._id;
     previous.supersededAt = new Date();
-    await previous.save();
+    await previous.save({ session });
   }
 
   bom.isDefault = true;
   bom.effectiveFrom = effectiveFrom ? new Date(effectiveFrom) : new Date();
   bom.activatedBy = actor?._id;
   bom.activatedAt = new Date();
-  await bom.save();
+  await bom.save({ session });
 
   await recordAudit({
     action: "RELEASE",
@@ -344,9 +352,10 @@ export async function activateRevision({ bom: bomId, actor, effectiveFrom }) {
     message: previous
       ? `v${bom.version} is now the active standard BOM; v${previous.version} superseded`
       : `v${bom.version} is now the active standard BOM`,
-  });
+  }, session);
 
   return { bom, superseded: previous ? { code: previous.code, version: previous.version } : null };
+  });
 }
 
 /** The full chain for a product, newest first. */

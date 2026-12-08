@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { pipeline } from 'node:stream/promises';
+import { contentDisposition } from '../../services/documents/fileInspection.js';
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import { crudRouter } from '../crudFactory.js';
@@ -31,6 +33,7 @@ import { syncJobFromWorkOrders, createQcForCompletedWorkOrder } from '../../serv
 import { explodeBom, componentRows, problemText, quantityProblem, q6 } from '../../services/bomRequirement.js';
 import { linePlan, planText, bomUsable, reconcileWorkOrder } from '../../services/woMaterialPlan.js';
 import { componentFigures, syncConsumed, loadHoldings, chargedRate, drawDown } from '../../services/woMaterialCost.js';
+import { allocateAvailability } from '../../services/woAvailability.js';
 import { runRateFor, outputValue, absorbedSoFar, scrapStoreFor } from '../../services/woOutputCost.js';
 
 const router = Router();
@@ -392,6 +395,37 @@ router.post('/work-orders/from-bom', authenticate, requirePermission('production
   created(res, wo);
 }));
 
+// Approved order-level references visible only through a scoped WO. Engineering approval
+// and the existing drawings-to-work-order revision action remain separate.
+async function orderOfWorkOrder(id) {
+  if (!mongoose.isValidObjectId(id)) throw notFound('Work order not found.');
+  const wo = await WorkOrder.findById(id).select('salesOrder plant').lean();
+  if (!wo) throw notFound('Work order not found.');
+  if (!wo.salesOrder) return null;
+  const so = await mongoose.model('SalesOrder').findById(wo.salesOrder).select('plant status').lean();
+  if (!so || String(so.plant || '') !== String(wo.plant || '') || so.status === 'CANCELLED') throw notFound('Linked sales order not available.');
+  return so._id;
+}
+router.get('/work-orders/:id/approved-order-documents', authenticate, requirePermission('production.read'), asyncHandler(async (req, res) => {
+  const order = await orderOfWorkOrder(req.params.id);
+  if (!order) return ok(res, []);
+  const { approvedOrderDocuments } = await import('../../services/documents/businessDocuments.js');
+  const docs = await approvedOrderDocuments(order);
+  ok(res, docs.map(d => ({ _id: d._id, title: d.title, docType: d.docType, version: d.version, sourceVersion: d.carriedFrom?.version || null, sourceNumber: d.carriedFrom?.entityNumber || null, approvedAt: d.approval?.at, file: { name: d.file.name }, url: '/production/work-orders/' + req.params.id + '/approved-order-documents/' + d._id + '/file' })));
+}));
+router.get('/work-orders/:id/approved-order-documents/:docId/file', authenticate, requirePermission('production.read'), asyncHandler(async (req, res) => {
+  const order = await orderOfWorkOrder(req.params.id);
+  if (!order) throw notFound('Linked sales order not available.');
+  const { openDocumentFile } = await import('../../services/documents/businessDocuments.js');
+  const f = await openDocumentFile({ entityType: 'SalesOrder', entityId: order, docId: req.params.docId, actor: req.user, approvedOnly: true });
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  res.setHeader('Content-Type', f.mimeType);
+  res.setHeader('Content-Length', f.size);
+  res.setHeader('Content-Disposition', contentDisposition(f.name, { inline: false }));
+  await pipeline(f.stream(), res);
+}));
 router.use('/work-orders', crudRouter({
   model: WorkOrder, module: 'production', entityType: 'WorkOrder',
   searchable: ['number'], filters: ['status', 'priority', 'item', 'salesOrder'],
@@ -477,13 +511,7 @@ router.use('/work-orders', crudRouter({
       /* One stock read for every component (it was two queries per component, one after another —
          98 for a 48-item panel; round 117). The same figures as availableQty. */
       const stock = await availableQtyMany(wo.components.map((c) => c.item?._id || c.item), wo.warehouseSource);
-      for (const c of wo.components) {
-        const avail = stock.get(String(c.item?._id || c.item)) || { quantity: 0, reserved: 0, free: 0 };
-        /* Net of returns: material that came back is owed again. */
-        const netIssued = q6((c.issuedQty || 0) - (c.returnedQty || 0));
-        const shortage = q6(Math.max(0, c.requiredQty - netIssued - avail.free));
-        rows.push({ component: c._id, item: c.item, requiredQty: c.requiredQty, issuedQty: c.issuedQty || 0, returnedQty: c.returnedQty || 0, netIssuedQty: netIssued, remainingQty: q6(Math.max(0, c.requiredQty - netIssued)), onHand: avail.quantity, free: avail.free, shortage });
-      }
+      rows.push(...allocateAvailability(wo.components, stock));
       ok(res, rows, { shortages: rows.filter((x) => x.shortage > 0).length });
     }));
 
@@ -512,7 +540,9 @@ router.use('/work-orders', crudRouter({
       if (wo.status === 'RELEASED') throw conflict('This work order is already released');
       if (wo.status !== 'APPROVED') throw conflict(`Work order is ${wo.status.toLowerCase()} — it must be approved before release`);
       /* Order-to-cash: costing approved, engineering frozen, handed over and planned (O2C-304..401). */
-      await (await import('../../services/o2c/gates.js')).assertReleasable(wo);
+      const gates = await import('../../services/o2c/gates.js');
+      await gates.assertReleasable(wo);
+      const parallelDesign = await gates.parallelDesignForOrder(wo.salesOrder);
 
       const blockers = [];
 
@@ -521,7 +551,7 @@ router.use('/work-orders', crudRouter({
       if (!usable.ok) blockers.push(usable.reason || 'The BOM is not approved');
       /* Same reconciliation as the workflow's move to production: the requirement must match the locked revision. */
       if (usable.ok) {
-        const recon = await reconcileWorkOrder(wo._id, { actor: req.user, persist: true });
+        const recon = await reconcileWorkOrder(wo._id, { actor: req.user, persist: false });
         blockers.push(...recon.blockers);
       }
 
@@ -551,22 +581,27 @@ router.use('/work-orders', crudRouter({
         throw conflict('This work order cannot be released yet', { blockers });
       }
 
-      for (const c of wo.components) {
+      const released = await withTransaction(async (session) => {
+      const fresh = await WorkOrder.findById(wo._id).session(session);
+      if (!fresh || fresh.status !== 'APPROVED') throw conflict('Work order status changed; refresh before release');
+      if (fresh.updatedAt?.getTime() !== wo.updatedAt?.getTime()) throw conflict('Work order changed during release; refresh and retry');
+      for (const c of fresh.components) {
         const owed = q6(c.requiredQty - (c.issuedQty || 0) + (c.returnedQty || 0));
         if (!(owed > 0)) continue;
         await reserveStock({
-          item: c.item, warehouse: wo.warehouseSource, quantity: owed,
-          referenceType: 'WorkOrder', referenceId: wo._id, referenceNumber: wo.number
-        });
+          item: c.item, warehouse: fresh.warehouseSource, quantity: owed,
+          referenceType: 'WorkOrder', referenceId: fresh._id, referenceNumber: fresh.number
+        }, session);
       }
 
-      wo.status = 'RELEASED';
-      wo.releasedAt = new Date();
-      wo.releasedBy = req.user._id;
-      await wo.save();
-
-      await recordAudit({ action: 'RELEASE', module: 'production', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor: req.user, message: 'Released to the shop floor' });
-      ok(res, wo);
+      fresh.status = 'RELEASED';
+      fresh.releasedAt = new Date();
+      fresh.releasedBy = req.user._id;
+      await fresh.save({ session });
+      await recordAudit({ action: 'RELEASE', module: 'production', entityType: 'WorkOrder', entityId: fresh._id, entityNumber: fresh.number, actor: req.user, message: 'Released to the shop floor' + (parallelDesign ? ' (temporary parallel Design mode; BOM and drawing requirements checked)' : '') }, session);
+      return fresh;
+      });
+      ok(res, released);
     }));
 
     /*
@@ -666,12 +701,13 @@ router.use('/material-issues', crudRouter({
             user: req.user, remarks: mi.overrideReason || line.remarks
           };
           /* An issue draws FIFO across batches (or the named batch), like the workflow issue screens. */
+          if (!isReturn) await consumeReservation({ referenceType: 'WorkOrder', referenceId: wo._id, item: line.item, warehouse: ctx.warehouse, quantity: line.quantity }, session);
           const outs = isReturn
             ? [await postMovementLine({ ...ctx, direction: 'IN', ...(rate != null ? { unitCost: rate } : {}) }, session)]
             : await postOutbound(ctx, session);
           const entry = { value: round2(outs.reduce((a, e) => a + (e.value || 0), 0)), unitCost: line.quantity ? round2(outs.reduce((a, e) => a + (e.value || 0), 0) / line.quantity) : 0 };
           if (isReturn) drawDown(held, line.batchNo || '', line.quantity, entry.value);
-          else await consumeReservation({ referenceType: 'WorkOrder', referenceId: wo._id, item: line.item, quantity: line.quantity }, session);
+
           line.unitCost = entry.unitCost;
           line.batchesUsed = outs.map((e) => ({ batchNo: e.batchNo || '', quantity: e.quantity, unitCost: e.unitCost }));
           if (comp && !line.component) line.component = comp._id;
@@ -679,8 +715,8 @@ router.use('/material-issues', crudRouter({
           materialCost = round2(materialCost + entry.value * (isReturn ? -1 : 1));
 
           if (comp) {
-            if (isReturn) comp.returnedQty = round2((comp.returnedQty || 0) + line.quantity);
-            else comp.issuedQty = round2((comp.issuedQty || 0) + line.quantity);
+            if (isReturn) comp.returnedQty = q6((comp.returnedQty || 0) + line.quantity);
+            else comp.issuedQty = q6((comp.issuedQty || 0) + line.quantity);
             syncConsumed(comp);
           }
         }
@@ -771,7 +807,7 @@ router.use('/entries', crudRouter({
         }
         const isOutput = isFinal || pe.operationSeq == null;
         const totalBooked = round2((isOutput ? wo.producedQty : (op?.completedQty || 0)) + pe.okQty);
-        if (totalBooked > wo.quantity && !req.body.allowOverProduction) {
+        if (totalBooked > wo.quantity) {
           throw conflict(isOutput
             ? `Booking ${pe.okQty} would take output to ${totalBooked} against an order quantity of ${wo.quantity}.`
             : `Booking ${pe.okQty} would take operation ${pe.operationSeq} to ${totalBooked} against an order quantity of ${wo.quantity}.`);

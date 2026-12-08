@@ -69,7 +69,19 @@ export const PERMISSIONS = (env = process.env) => ({
  * @returns {Promise<Buffer>} the locked, registered file — or the input unchanged when protection
  *   is off, the input is not a PDF, or it is already encrypted.
  */
-export async function protectPdf(input, { kind, number, plant, actor, channel = 'DOWNLOAD' } = {}) {
+export async function markReformattedCopy(input){
+ const {PDFDocument,StandardFonts,rgb}=await import('@cantoo/pdf-lib');
+ const pdf=await PDFDocument.load(input,{updateMetadata:false});
+ const font=await pdf.embedFont(StandardFonts.Helvetica);
+ for(const page of pdf.getPages()){
+  const {width,height}=page.getSize();
+  const text='REFORMATTED COPY - NOT THE ORIGINAL ISSUED PDF';
+  const size=6;
+  page.drawText(text,{x:Math.max(10,(width-font.widthOfTextAtSize(text,size))/2),y:height-12,size,font,color:rgb(.32,.36,.42)});
+ }
+ return Buffer.from(await pdf.save({useObjectStreams:false}));
+}
+export async function protectPdf(input, { kind, number, plant, actor, channel = 'DOWNLOAD', reformatted=false } = {}) {
   if (!protectionOn() || !input) return input;
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(input);
   if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return input;
@@ -79,7 +91,7 @@ export async function protectPdf(input, { kind, number, plant, actor, channel = 
 
   const issueId = newIssueId();
   const company = ascii(await companyName()) || 'the company';
-  const line = ascii(`Original issued by ${company} through Aure ERP - Verify ID ${issueId} at ${verifyUrl()}`);
+  const line=ascii(`${reformatted?"Reformatted copy":"Original issued"} by ${company} through Aure ERP - Verify ID ${issueId} at ${verifyUrl()}`);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   for (const page of pdf.getPages()) {
     const { width } = page.getSize();

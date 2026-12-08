@@ -1,6 +1,7 @@
 import { lazy, Suspense, Component, useEffect, useState } from "react";
 import { SCOPE_HOME } from "./config/appScope.js";
 import { MotionRoot } from "./components/motion.jsx";
+import { isChunkLoadError } from "./lib/productionPresentation.js";
 
 /*
  * Every screen is its own chunk, loaded when first opened. Each lazy screen carries `.preload`, so
@@ -149,6 +150,7 @@ const ControlTower = lazyPage(() => import("./pages/o2c/ControlTower.jsx"));
 const DesignDesk = lazyPage(() => import("./pages/design/DesignDesk.jsx"));
 const DesignJob = lazyPage(() => import("./pages/design/DesignJob.jsx"));
 const InquiryList = lazyPage(() => import("./pages/sales/InquiryList.jsx"));
+const CoordinationDesk = lazyPage(() => import("./pages/sales/CoordinationDesk.jsx"));
 const InquiryDetail = lazyPage(() => import("./pages/sales/InquiryDetail.jsx"));
 const DesignInquiries = lazyPage(() => import("./pages/design/DesignInquiries.jsx"));
 const DesignWorkbench = lazyPage(() => import("./pages/design/DesignWorkbench.jsx"));
@@ -172,6 +174,8 @@ const InspectionDetail = lazyPage(
 const BomRevisions = lazyPage(() => import("./pages/production/BomRevisions.jsx"));
 const CostSheet = lazyPage(() => import("./pages/production/CostSheet.jsx"));
 const ProductMaster = lazyPage(() => import("./pages/masters/ProductMaster.jsx"));
+const SalesProducts = lazyPage(() => import("./pages/sales/SalesProducts.jsx"));
+const PurchaseDesk = lazyPage(() => import("./pages/purchase/PurchaseDesk.jsx"));
 const CostingRequests = lazyPage(() => import("./pages/costing/CostingRequests.jsx"));
 const WoCosting = lazyPage(() => import("./pages/costing/WoCosting.jsx"));
 const WoCostingDetail = lazyPage(() => import("./pages/costing/WoCosting.jsx").then((m) => ({ default: m.WoCostingDetail })));
@@ -387,20 +391,19 @@ class RouteBoundary extends Component {
 
   render() {
     if (!this.state.error) return this.props.children;
+    const chunk = isChunkLoadError(this.state.error);
     return (
-      <div className="mx-auto w-full max-w-[720px] p-8">
-        <h1 className="text-lg font-semibold">This screen failed to load</h1>
+      <main className="mx-auto w-full max-w-[720px] p-8" role="alert">
+        <h1 className="text-lg font-semibold">{chunk ? "This page needs a fresh connection" : "This screen could not be opened"}</h1>
         <p className="mt-2 text-sm text-muted">
-          {this.state.error.message ||
-            "Something went wrong rendering this page."}
+          {chunk ? "The ERP may have just been updated, or a page file could not be downloaded. Check your internet connection and reload this page." : "An unexpected screen error occurred. Reload the page or return to your workspace. If it repeats, contact your ERP administrator."}
         </p>
-        <button
-          className="btn btn--ghost mt-4"
-          onClick={() => window.location.reload()}
-        >
-          Reload
-        </button>
-      </div>
+        <p className="mt-2 text-sm text-muted">Reloading may discard unsaved changes. It does not change saved ERP records.</p>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 16 }}>
+          <button type="button" className="btn btn--primary" onClick={() => window.location.reload()}>Reload page</button>
+          <a className="btn" href="/">Return to workspace</a>
+        </div>
+      </main>
     );
   }
 }
@@ -548,6 +551,7 @@ function routeTree() {
 
         <Route path="sales/quotations" element={<QuotationList />} />
         <Route path="sales/quotations/new" element={<QuotationForm />} />
+        <Route path="sales/products" element={<SalesProducts />} />
         <Route
           path="sales/quotations/:id"
           element={<QuotationDetail />}
@@ -662,6 +666,7 @@ function routeTree() {
         />
         <Route path="purchase/suppliers/import" element={<SupplierImport />} />
         <Route path="purchase/suppliers/:id" element={<Supplier360 />} />
+        <Route path="purchase/desk" element={<PurchaseDesk />} />
         <Route path="purchase/orders/new" element={<PoNew />} />
         <Route path="purchase/service-orders/new" element={<ServicePoNew />} />
         <Route path="purchase/service-orders" element={resource("servicePurchaseOrders")} />
@@ -782,6 +787,7 @@ function routeTree() {
         {/* ------------------------------- Design ---------------------------- */}
         <Route path="sales/terms-templates" element={<QuotationTerms />} />
         <Route path="sales/inquiries" element={<InquiryList />} />
+        <Route path="sales/inquiries/coordination" element={<CoordinationDesk />} />
         <Route path="sales/inquiries/new" element={<InquiryDetail side="sales" create />} />
         <Route path="sales/inquiries/:id" element={<InquiryDetail side="sales" />} />
         <Route path="sales/documents" element={<DocumentInbox side="SALES" />} />
