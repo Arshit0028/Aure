@@ -42,7 +42,10 @@ export async function sendInquiryReminders({ now = new Date(), limit = 200 } = {
     await tell(i, responsibleSide(r.status), r.docType + ' request', plan, String(r._id), coordinators, management);
     sent++;
   }
-  const designRows = await OrderInquiry.find({ ...base, status: { $in: designing }, 'design.dueDate': due, $or: [{ 'coordinationReminder.nextAt': null }, { 'coordinationReminder.nextAt': { $lte: now } }, { $expr: { $ne: ['$coordinationReminder.key', { $concat: [{ $ifNull: ['$status',''] }, '|', { $toString: '$design.dueDate' }, '|', { $ifNull: [{ $toString: '$design.engineer' }, ''] }] }] } }] }).select('number plant productLine owner status design.engineer design.dueDate coordinationReminder').sort({ 'design.dueDate': 1 }).limit(limit).lean();
+  const keyExpr = { $concat: [{ $ifNull: ['$status',''] }, '|', { $toString: '$design.dueDate' }, '|', { $ifNull: [{ $toString: '$design.engineer' }, ''] }] };
+  const changed = { $expr: { $ne: [{ $ifNull: ['$coordinationReminder.key', ''] }, keyExpr] } };
+  const repeat = { $and: [{ 'coordinationReminder.count': { $not: { $gte: settings.stopAfterReminders } } }, { $or: [{ 'coordinationReminder.nextAt': null }, { 'coordinationReminder.nextAt': { $lte: now } }] }] };
+  const designRows = await OrderInquiry.find({ ...base, status: { $in: designing }, 'design.dueDate': due, $or: [changed, repeat] }).select('number plant productLine owner status design.engineer design.dueDate coordinationReminder').sort({ 'design.dueDate': 1 }).limit(limit).lean();
   for (const i of designRows) {
     if (sent >= limit * 2) break;
     const key = i.status + '|' + new Date(i.design.dueDate).toISOString() + '|' + String(i.design.engineer || '');

@@ -21,4 +21,4 @@ Use a disposable replica-set test database, never production data. Run backend t
 6. Test reminder due date, repeated scans from multiple processes, escalation recipients, resolution and configuration switches.
 7. Verify ordinary Sales/Design users cannot access individual performance API and coordinator visibility stays within assigned scope.
 
-The full application build and database/browser E2E suite require a runnable checkout and staging data. Pure policy tests cover costing revisions, request transitions, role rules, quotation line identity, full conversion and reminder timing. The PR must remain draft until checks and staging scenarios are verified.
+The full application build and database/browser E2E suite require a runnable checkout and staging data. The three pure policy suites were run on Node v22.16.0 using six files whose Git blob hashes matched the PR: seven tests passed, zero failed. They cover costing revisions, request transitions, role rules, quotation line identity, full conversion and reminder timing. These are not database/browser E2E tests. The PR must remain draft until checks and staging scenarios are verified.
