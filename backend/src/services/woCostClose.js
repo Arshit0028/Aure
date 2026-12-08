@@ -86,6 +86,7 @@ export function varianceLines(a, tol = tolerance()) {
 function blockers(a, live) {
   const out = [];
   const w = a.workOrder || {};
+  if(Math.abs(Number(a.reconciliation?.material?.difference||0))>=0.01)out.push('Posted Store material value differs from the work order cost. Reconcile before submitting.');
   if (!['COMPLETED', 'CLOSED'].includes(w.status) && !w.shortClosed) out.push(`Production is not finished (${String(w.status || '').toLowerCase().replace(/_/g, ' ') || 'open'}) — cost is closed once the work order is complete or short-closed.`);
   if (!(Number(w.producedQty) > 0)) out.push('Nothing has been booked as produced.');
   if (live?.status === 'SUBMITTED') out.push(`Version ${live.version} is waiting for approval.`);
@@ -177,6 +178,7 @@ export async function decide({ woId, decision, note, actor }) {
     if (d === 'APPROVE') {
       /* The figures must still be the ones submitted: a late issue or return since then means the reasons may no longer fit. */
       const a = await costActuals.actuals(close.workOrder);
+      if(Math.abs(Number(a.reconciliation?.material?.difference||0))>=0.01)throw conflict('Store material value is not reconciled. Resolve the difference before approval.');
       const drift = r2(Number(a.buckets?.total?.actual || 0) - Number(close.snapshot?.buckets?.total?.actual || 0));
       if (Math.abs(drift) >= 0.01) throw conflict(`Actual cost has moved by ${drift} since this close was submitted. Reject it so it can be resubmitted with the current figures.`, { drift });
     }

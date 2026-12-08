@@ -3,7 +3,7 @@ import { OrderInquiry } from '../models/orderInquiry.js';
 import { OrderLifecycle } from '../models/orderLifecycle.js';
 import { designQueue } from './o2c/queues.js';
 import { designLinesFor, shopfloorLabel } from './shopfloors.js';
-import { isDesignHead, workView } from './designWork.js';
+import { canAssignDesign, workView } from './designWork.js';
 import { forbidden } from '../utils/errors.js';
 
 /**
@@ -40,8 +40,8 @@ export function stateOf(row, now = Date.now()) {
 }
 
 export async function workbench({ user, view = 'me', see = {} }) {
-  const head = isDesignHead(user);
-  if (view === 'head' && !head) throw forbidden('The Design Head\'s workbench is for the Design Head (design.approve) and management.');
+  const head = canAssignDesign(user);
+  if (view === 'head' && !head) throw forbidden('The Design Head\'s workbench is for authorized Design Heads, coordinators and management.');
   if (!user?.permissionSet?.has?.('design.read')) throw forbidden('The design workbench is for Design (design.read).');
   const mineOnly = view !== 'head';
   const lines = designLinesFor(user);

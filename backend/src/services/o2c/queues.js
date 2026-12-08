@@ -4,7 +4,7 @@ import { journeyOf, journeyOfCode } from './journey.js';
 import { OrderLifecycle } from '../../models/orderLifecycle.js';
 import { shopfloorOf, floorsFor, shopfloorLabel, designLinesFor } from '../shopfloors.js';
 import { getPolicy } from './policy.js';
-import { isDesignHead, workView } from '../designWork.js';
+import { canAssignDesign, workView } from '../designWork.js';
 
 /**
  * Department queues over the one sales-order id — each department sees the orders waiting on it,
@@ -80,7 +80,7 @@ export async function designQueue({ tab, search, limit = 200, see = {}, user = n
   const sos = await M('SalesOrder').find(q).sort({ date: -1, createdAt: -1 }).limit(Math.min(Number(limit) || 200, 300))
     .select('_id customer deliveryDate lines.item').lean();
   const policy = user ? await getPolicy() : null;
-  const head = user ? isDesignHead(user) : true;
+  const head = user ? canAssignDesign(user) : true;
   const assignedOnly = Boolean(user && !head && policy?.engineersSeeAssignedOnly);
   const myLines = user ? designLinesFor(user) : null;
   const itemIds = [...new Set(sos.flatMap((s) => (s.lines || []).map((l) => S(l.item))).filter(Boolean))];

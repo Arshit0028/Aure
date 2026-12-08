@@ -26,7 +26,7 @@ const receive = (req, res) => new Promise((resolve, reject) => {
 export const productMediaRouter = Router({ mergeParams: true });
 
 productMediaRouter.get('/', authenticate, requirePermission('inventory.read', 'sales.read'),
-  asyncHandler(async (req, res) => ok(res, await media.listMedia(req.params.id))));
+  asyncHandler(async (req, res) => {const all=await media.listMedia(req.params.id);ok(res,Object.fromEntries(Object.entries(all).filter(([slot])=>!MEDIA_SLOTS[slot]?.private)));}));
 
 productMediaRouter.post('/:slot', authenticate, requirePermission('inventory.update'),
   asyncHandler(async (req, res) => {
