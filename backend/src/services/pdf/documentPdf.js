@@ -234,6 +234,13 @@ async function quotationView(doc, lh, { include = null } = {}) {
   const c = doc.customer && typeof doc.customer === 'object' ? doc.customer : {};
   const owner = (doc.owner && typeof doc.owner === 'object' && doc.owner) || (doc.salesRep && typeof doc.salesRep === 'object' && doc.salesRep)
     || (doc.createdBy && typeof doc.createdBy === 'object' && doc.createdBy) || {};
+  // Only the official job designation is read; no private employee fields.
+  // Missing or out-of-scope HR records do not prevent quotation generation.
+  let representativeDesignation=owner.designation;
+  if(!representativeDesignation&&owner._id&&mongoose.models.Employee){
+    const employee=await mongoose.models.Employee.findOne({user:owner._id}).select('designation').lean();
+    representativeDesignation=employee?.designation;
+  }
   const lines = linesOf(doc);
 
   const technical = wants('technical') ? technicalBlocks(doc, { skipPanels: format === 'PANEL' }) : [];
@@ -289,7 +296,7 @@ async function quotationView(doc, lh, { include = null } = {}) {
       phone: doc.contactPhone || c.phone || c.mobile,
       gstin: c.gstin,
     },
-    rep: { name: owner.name, email: owner.email, phone: owner.phone || owner.mobile },
+    rep:{name:owner.name,email:owner.email,phone:owner.phone||owner.mobile,designation:representativeDesignation||'Sales representative'},
     lines: lines.map((l, i) => {
       const src = (doc.lines || doc.items || [])[i] || {};
       return {

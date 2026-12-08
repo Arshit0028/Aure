@@ -441,7 +441,7 @@ router.get('/products', authenticate, requirePermission('sales.read', 'inventory
 router.get('/sales-products',authenticate,requirePermission('sales.read'),asyncHandler(async(req,res)=>{
  const page=Math.max(1,Math.min(100000,Math.floor(Number(req.query.page)||1))),limit=25;
  const q={isProduct:true};if(req.query.search){const rx = new RegExp(String(req.query.search).slice(0,100).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');q.$or=[{sku:rx},{name:rx},{category:rx}];}
- const [rows,total]=await Promise.all([Item.find(q).select('sku name category subCategory uom tax hsnSac sellingPrice isSaleable isManufactured productStatus isActive').populate('uom','code').populate('tax','code rate').sort({name:1,_id:1}).skip((page-1)*limit).limit(limit).lean(),Item.countDocuments(q)]);
+ const [rows,total]=await Promise.all([Item.find(q).select('sku name category subCategory uom tax hsnSac sellingPrice isSaleable isManufactured productStatus isActive datasheets drawings').populate('uom','code').populate('tax','code rate').sort({name:1,_id:1}).skip((page-1)*limit).limit(limit).lean(),Item.countDocuments(q)]);
  ok(res,rows,{page,limit,total,pages:Math.max(1,Math.ceil(total/limit))});
 }));
 router.post('/sales-products',authenticate,requirePermission('sales.create'),idempotent,asyncHandler(async(req,res)=>{
