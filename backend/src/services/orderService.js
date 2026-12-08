@@ -1,4 +1,6 @@
 import mongoose from 'mongoose';
+import { withTransaction } from '../config/db.js';
+import { initialiseSerials, prepareSerialTracking } from './productSerials.js';
 import { conflict } from '../utils/errors.js';
 import { ProformaInvoice, CompanyProfile } from '../models/salesCrm.js';
 import { computeSalesTotals, copyCommercials } from './salesTotals.js';
@@ -288,6 +290,7 @@ export async function punchFromInquiry({ inquiry, payload, actor, session }) {
 }
 
 async function buildOrder({ source, origin, extra, payload, actor, session }) {
+  if(!session)return withTransaction(s=>buildOrder({source,origin,extra,payload,actor,session:s}));
   const SalesOrder = SO();
   const credit = await creditPosition(source.customer || payload.customer);
 
@@ -314,6 +317,9 @@ async function buildOrder({ source, origin, extra, payload, actor, session }) {
   computeSalesTotals(order, { companyStateCode: await companyState() });
   pushStatus(order, 'DRAFT', { by: actor, reason: `Punched (${origin.replace(/_/g, ' ').toLowerCase()})` });
   await order.save({ session });
+  await prepareSerialTracking(order,session);
+  await order.save({session});
+  await initialiseSerials(order,session);
 
   if (order.lead) {
     await mongoose.model('Lead').updateOne({ _id: order.lead }, {
@@ -351,12 +357,19 @@ async function buildOrder({ source, origin, extra, payload, actor, session }) {
  */
 export async function confirmOrder({ order, actor, reason, session, autoHandoff = true }) {
   if (order.confirmedAt) return order;
+  if (!session) {
+    let changed=false;
+    const confirmed = await withTransaction(async s => { const fresh=await SO().findById(order._id).session(s); if(!fresh) throw conflict('Sales Order no longer exists.'); changed=!fresh.confirmedAt; return confirmOrder({order:fresh,actor,reason,session:s,autoHandoff}); });
+    if(changed) await (await import('./o2c/lifecycle.js')).onOrderConfirmed({order:confirmed,actor});
+    return confirmed;
+  }
   if (order.status === 'CANCELLED') throw conflict(`${order.number} is cancelled.`);
   if (order.inquiry && order.quotation) await (await import('./orderInquiry.js')).ensureInquiryHandover({ order, actor });
   /* Order-to-cash: the customer PO is reviewed and clear before the order is created (O2C-106..109). */
   const o2c = await import('./o2c/gates.js');
   await o2c.assertConfirmable(order);
 
+  await prepareSerialTracking(order, session);
   order.confirmedAt = new Date();
   order.confirmedBy = actor._id;
   // SalesOrder.status keeps the application's existing document-status vocabulary
@@ -369,6 +382,7 @@ export async function confirmOrder({ order, actor, reason, session, autoHandoff 
     by: actor._id, byName: actor.name, reason: reason || 'Confirmed by sales'
   });
   await order.save({ session });
+  await initialiseSerials(order, session);
 
   await timeline.order({
     lead: order.lead, customer: order.customer, action: 'CONFIRMED',
@@ -401,6 +415,10 @@ export async function confirmOrder({ order, actor, reason, session, autoHandoff 
 }
 
 export async function updateOrder({ order, payload, actor, session }) {
+  if(!session)return withTransaction(s=>updateOrder({order,payload,actor,session:s}));
+  const fresh=await SO().findById(order._id).session(session);
+  if(!fresh||String(fresh.updatedAt)!==String(order.updatedAt))throw conflict('Sales Order changed; reload before editing.');
+  order=fresh;
   if (payload?.lines?.length) payload.lines = await pm.hydrateLines(payload.lines);
 
   if (!['DRAFT'].includes(order.status)) {
@@ -414,7 +432,7 @@ export async function updateOrder({ order, payload, actor, session }) {
   const before = snapshot(order);
   /* Status, approval, confirmation and the roll-ups are moved by their own actions, never by
      an edit — a PATCH carrying `status` must not walk a draft past the PO check. */
-  const SERVER_OWNED = ['inquiry', 'inquiryNumber', 'number', 'origin', 'createdBy', 'confirmedAt', 'confirmedBy', 'invoices', 'shipments',
+  const SERVER_OWNED = ['serialTrackingVersion', 'serialTrackedLines', 'inquiry', 'inquiryNumber', 'number', 'origin', 'createdBy', 'confirmedAt', 'confirmedBy', 'invoices', 'shipments',
     'status', 'statusHistory', 'approval', 'handoffStatus', 'invoiceStatus', 'invoicedAmount', 'dispatchStatus',
     'productionHandoff', 'storeHandoff', 'punchedAt', 'punchedBy', 'deletedAt', 'deletedBy', 'cancelledAt', 'cancelledBy'];
   for (const [key, value] of Object.entries(payload)) {
@@ -426,7 +444,9 @@ export async function updateOrder({ order, payload, actor, session }) {
   computeSalesTotals(order, { companyStateCode: await companyState() });
   /* A line taken from the quotation cannot grow past what the quotation has left for it. */
   await qo.assertWithinQuotation(order, session);
+  await prepareSerialTracking(order,session);
   await order.save({ session });
+  await initialiseSerials(order,session);
   if (order.quotation && order.quotationLinesTracked) {
     await qo.syncQuotationOrders({ quoteId: order.quotation, actor, session, reason: `Order ${order.number} edited` });
   }

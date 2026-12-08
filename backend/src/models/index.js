@@ -21,6 +21,7 @@ export * from "./gateEntry.js";
 export * from "./storeRequisition.js";
 export * from "./orderLifecycle.js";
 export * from "./orderInquiry.js";
+export * from "./productSerial.js";
 export * from "./documentTransmittal.js";
 export * from "./purchaseComparison.js";
 export * from "./receivables.js";

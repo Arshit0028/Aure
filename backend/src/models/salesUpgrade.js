@@ -260,6 +260,7 @@ export function applySalesUpgrade() {
       paymentTerms: String,
       deliveryTerms: String,
       warrantyTerms: String,
+      warrantyMonths: { type: Number, min: 0, max: 1200, validate: Number.isInteger },
       /* `key` and `source` tie a clause to its template clause (services/quotationTerms.js). */
       terms: [{ heading: String, body: String, sortOrder: Number, key: String, mandatory: Boolean, source: { type: String, enum: ['TEMPLATE', 'EDITED', 'ADDED'] } }],
       /** The values filled into the template's variables (advance %, delivery weeks …). */
@@ -581,6 +582,9 @@ export function applySalesUpgrade() {
       paymentTerms: String,
       deliveryTerms: String,
       warrantyTerms: String,
+      warrantyMonths: { type: Number, min: 0, max: 1200, validate: Number.isInteger },
+      serialTrackingVersion: Number,
+      serialTrackedLines: [mongoose.Schema.Types.ObjectId],
       bankAccount: mongoose.Schema.Types.Mixed,
       notes: String,
       deliveryDate: Date,

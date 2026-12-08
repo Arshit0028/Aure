@@ -45,6 +45,7 @@ const DEFAULTS = {
   BreakdownTicket: "BD",
   Shipment: "SHP",
   DesignPackage: "DSG",
+  DesignRequest: "DR",
   StoreRequisition: "SMR",
   OrderClarification: "CLR",
   SalesOrderAmendment: "SOA",

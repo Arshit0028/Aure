@@ -127,22 +127,26 @@ router.get('/reports/salesperson-performance', managementReport, can('sales.repo
   const base = { deletedAt: null, ...scopeMatch(req.user) };
   const group = (extra = {}) => ({ $group: { _id: '$owner', count: { $sum: 1 }, ...extra } });
   const period = { $gte: since, $lte: until };
-  const [inquiries, quotes, orders, followups] = await Promise.all([
+  const [inquiries, quotes, orders, followups, leads, sent] = await Promise.all([
     mongoose.model('OrderInquiry').aggregate([{ $match: { ...base, createdAt: period } }, group({ converted: { $sum: { $cond: [{ $eq: ['$status', 'CONVERTED'] }, 1, 0] } }, lost: { $sum: { $cond: [{ $eq: ['$status', 'LOST'] }, 1, 0] } } })]),
     mongoose.model('Quotation').aggregate([{ $match: { ...base, isLatestRevision: { $ne: false }, createdAt: period, status: { $ne: 'CANCELLED' } } }, group({ value: { $sum: '$grandTotal' }, ordered: { $sum: { $cond: [{ $in: ['$status', ['PARTIALLY_ORDERED', 'CONVERTED']] }, 1, 0] } } })]),
     mongoose.model('SalesOrder').aggregate([{ $match: { ...base, confirmedAt: period, status: { $ne: 'CANCELLED' } } }, group({ value: { $sum: '$grandTotal' } })]),
-    FollowUp.aggregate([{ $match: { ...base, scheduledAt: period, status: { $ne: 'CANCELLED' } } }, group({ done: { $sum: { $cond: [{ $eq: ['$status', 'DONE'] }, 1, 0] } } })]),
+    FollowUp.aggregate([{ $match: { ...base, scheduledAt: period, status: { $ne: 'CANCELLED' } } }, group({ done: { $sum: { $cond: [{ $eq: ['$status', 'DONE'] }, 1, 0] } }, due:{$sum:{$cond:[{$and:[{$ne:['$status','DONE']},{$lte:['$scheduledAt',until]}]},1,0]}} })]),
+    mongoose.model('Lead').aggregate([{ $match:{...base,createdAt:period}},group()]),
+    mongoose.model('Quotation').aggregate([{ $match:{...base,sentAt:period,status:{$ne:'CANCELLED'}}},{$lookup:{from:mongoose.model('Lead').collection.name,localField:'lead',foreignField:'_id',as:'originLead'}},{$addFields:{originDate:{$arrayElemAt:['$originLead.createdAt',0]}}},group({turnaroundHours:{$avg:{$cond:[{$and:[{$ne:[{$ifNull:['$originDate',null]},null]},{$gte:['$sentAt','$originDate']}]},{$divide:[{$subtract:['$sentAt','$originDate']},3600000]},null]}}})]),
   ]);
   const result = new Map();
   const row = id => {
     const key = String(id || 'unassigned');
-    if (!result.has(key)) result.set(key, { owner: id || null, inquiries: 0, convertedInquiries: 0, lostInquiries: 0, quotations: 0, quotedValue: 0, orderedQuotations: 0, confirmedOrders: 0, confirmedValue: 0, followups: 0, followupsDone: 0 });
+    if (!result.has(key)) result.set(key, { owner: id || null, inquiries: 0, convertedInquiries: 0, lostInquiries: 0, quotations: 0, quotedValue: 0, orderedQuotations: 0, confirmedOrders: 0, confirmedValue: 0, followups: 0, followupsDone: 0, followupsDue:0, leads:0, sentQuotations:0, turnaroundHours:null });
     return result.get(key);
   };
   inquiries.forEach(v => Object.assign(row(v._id), { inquiries: v.count, convertedInquiries: v.converted, lostInquiries: v.lost }));
   quotes.forEach(v => Object.assign(row(v._id), { quotations: v.count, quotedValue: v.value, orderedQuotations: v.ordered }));
   orders.forEach(v => Object.assign(row(v._id), { confirmedOrders: v.count, confirmedValue: v.value }));
-  followups.forEach(v => Object.assign(row(v._id), { followups: v.count, followupsDone: v.done }));
+  followups.forEach(v => Object.assign(row(v._id), { followups: v.count, followupsDone: v.done,followupsDue:v.due }));
+  leads.forEach(v=>Object.assign(row(v._id),{leads:v.count}));
+  sent.forEach(v=>Object.assign(row(v._id),{sentQuotations:v.count,turnaroundHours:v.turnaroundHours}));
   const ids = [...result.values()].map(v => v.owner).filter(Boolean);
   const users = await mongoose.model('User').find({ _id: { $in: ids } }).select('name').lean();
   const names = new Map(users.map(u => [String(u._id), u.name]));

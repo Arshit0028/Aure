@@ -38,6 +38,7 @@ const ALWAYS_ALL = () => String(process.env.VISIBILITY_ALL_ROLES || 'ADMIN,MANAG
 export const isManagement = (u) => has(u, 'approvals.approve') || has(u, 'admin.update');
 /** The Design Head: allocates work, waives an approval, sees every engineer's desk. */
 export const isDesignHead = (u) => has(u, 'design.approve') || isManagement(u);
+export const canAssignDesign=(u)=>isDesignHead(u)||((u?.roleCodes||[]).includes('DESIGN_COORDINATOR')&&has(u,'design.read'));
 export const DESIGN_DOC_TYPES = ['DRAWING', 'GTP'];
 const DOC_WORD = { DRAWING: 'Drawing', GTP: 'GTP', DATASHEET: 'Datasheet', SPECIFICATION: 'Specification' };
 const INQ_OPEN = ['WITH_DESIGN', 'IN_DESIGN', 'CUSTOMER_REVIEW', 'REVISION', 'APPROVED'];
@@ -73,7 +74,7 @@ async function loadTarget(kind, id) {
       link: `/design/inquiries/${doc._id}`, salesLink: `/sales/inquiries/${doc._id}`, label: `inquiry ${doc.number}`,
     };
   }
-  const so = await M('SalesOrder').findById(id).select('number owner division lines.item status confirmedAt deletedAt customer').lean();
+  const so = await M('SalesOrder').findById(id).select('number owner plant division lines.item status confirmedAt deletedAt customer').lean();
   if (!so || so.deletedAt) throw notFound('Sales order not found.');
   const { ensureLifecycle } = await import('./o2c/lifecycle.js');
   const lc = await ensureLifecycle(so);
@@ -111,8 +112,12 @@ async function audit(t, actor, action, message) {
 
 async function tellPeople(recipients, { title, body, link, severity = 'INFO', t, module = 'design' }) {
   try {
-    const { notify } = await import('./salesNotifications.js');
-    await notify({ recipients: recipients.filter(Boolean), type: 'DESIGN_WORK', title, body, severity, module, entityType: t.entityType, entityId: t.entityId, entityNumber: t.number, link });
+    const {announce}=await import('./notificationCentre.js');
+    const source=t.kind==='inquiry'?t.doc:t.so;
+    if(!source.plant)return;
+    const roles=await M('Role').find({code:'DESIGN_COORDINATOR'}).select('_id').lean();
+    const coordinators=await M('User').find({roles:{$in:roles.map(r=>r._id)},isActive:{$ne:false}}).select('_id').lean();
+    await announce(t.kind==='inquiry'?'OrderInquiry.statusChanged':'SalesOrder.designStatusChanged',{_id:t.entityId,number:t.number,plant:source.plant,productLine:source.productLine,lines:source.lines,notificationTitle:title,notificationBody:body,notificationLink:link,notificationRecipients:[...new Set([...recipients.filter(Boolean).map(S),...coordinators.map(u=>S(u._id))])]},{module,severity});
   } catch { /* the desks still show it */ }
 }
 async function tellHeads(t, { title, body }) {
@@ -234,8 +239,9 @@ function dateOrNull(v, label) {
 }
 
 export async function assign({ kind, id, engineerId, dueDate, note: why, actor }) {
-  if (!isDesignHead(actor)) throw forbidden('The Design Head assigns design work (design.approve).');
+  if (!canAssignDesign(actor)) throw forbidden('Design Head or Design Coordinator assigns work.');
   const due = dateOrNull(dueDate, 'The due date');
+  if(!due)throw badRequest('An assignment needs a response due date.');
   if (due && due < new Date(Date.now() - 864e5)) throw badRequest('The due date is in the past.');
   const engineer = await loadPerson(engineerId);
   if (!engineer) throw badRequest('Choose an active engineer.');
@@ -454,7 +460,7 @@ export async function orderDesignWork(soId, actor) {
     /* Where the order stands between Sales, Design and Production — read-only for Sales, who
        reach Production only through Design. */
     stages: stagesOf(t.doc),
-    can: { assign: isDesignHead(actor), work: canWork(t.work, actor).ok, decide: has(actor, 'sales.update') || isManagement(actor), waive: isDesignHead(actor), directForward: isManagement(actor) },
+    can: { assign: canAssignDesign(actor), work: canWork(t.work, actor).ok, decide: has(actor, 'sales.update') || isManagement(actor), waive: isDesignHead(actor), directForward: isManagement(actor) },
   };
 }
 
@@ -570,7 +576,7 @@ export async function directForwardOrder({ soId, reason, actor }) {
 }
 
 export default {
-  isDesignHead, isManagement, canWork, assertCanWork, assertCanSee, engineerProblem, engineersFor, linesOf,
+  isDesignHead, canAssignDesign, isManagement, canWork, assertCanWork, assertCanSee, engineerProblem, engineersFor, linesOf,
   assign, start, sendForApproval, customerDecision, waiveApproval, approvalBlocker, approvalState,
   workView, orderDesignWork, stagesOf, freezeBlocker, directForwardOrder, drawingsToWorkOrder,
 };

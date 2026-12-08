@@ -836,6 +836,7 @@ export async function invoiceView(invoiceId) {
     ewayBillNumber: b.ewayBillNumber || sh?.ewayBillNumber || null,
     ewayBillDate: b.ewayBillDate || null,
     ewayExemptReason: b.ewayExemptReason || (b.ewayBillNumber ? null : sh?.ewayExemptReason) || null,
+    productSerials: Array.isArray(b.productSerials)?b.productSerials:[],
     shipmentNumber: b.shipmentNumber || sh?.number || null,
     challanNumber: b.challanNumber || sh?.challanNumber || null,
     gatePassNumber: b.gatePassNumber || sh?.gatePass?.number || null,

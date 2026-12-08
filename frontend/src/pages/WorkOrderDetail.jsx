@@ -45,6 +45,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import PrintButton from "../components/PrintButton.jsx";
 import WorkOrderSteps from "../components/WorkOrderSteps.jsx";
 import ApprovedOrderDocuments from "../components/ApprovedOrderDocuments.jsx";
+import ProductSerialPanel from "../components/ProductSerialPanel.jsx";
 
 export default function WorkOrderDetail() {
   const { id } = useParams();
@@ -477,6 +478,7 @@ export default function WorkOrderDetail() {
         </div>
 
         <div className="stack wo-section" id="wo-controls">
+          {wo.salesOrder && <ProductSerialPanel kind="work" id={id} canEdit={can("production.update")} onChanged={refreshAll}/> }
           <details className="wo-fold"><summary>Design, drawings &amp; engineering release</summary>
             <div className="wo-fold-body"><DesignControl key={id} workOrderId={id} onChanged={refreshAll} />{wo.salesOrder && can("production.read") && <ApprovedOrderDocuments workOrderId={id} />}</div>
           </details>

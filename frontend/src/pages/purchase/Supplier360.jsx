@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { useLive } from "../../api/hooks.js";
-import { getWorkingPlant } from "../../api/client.js";
+import { api, post, getWorkingPlant } from "../../api/client.js";
 import { Link, useParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
 import { ArrowLeft, CircleAlert, Eye, EyeOff, Pencil, Plus, Star, Trash2 } from "lucide-react";
@@ -32,7 +32,7 @@ const TABS = [["items", "Items"], ["pos", "Purchase orders"], ["receipts", "Rece
 
 export default function Supplier360() {
   const { id } = useParams();
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const toast = useToast();
   const reduce = useReducedMotion();
   const mayMap = can("purchase.update", "purchase.approve", "inventory.update");
@@ -42,6 +42,9 @@ export default function Supplier360() {
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState(null);
   const [editing, setEditing] = useState(false);
+  const [regNote,setRegNote]=useState("");const [regBusy,setRegBusy]=useState(false);
+  const regManager=(user?.roleCodes||[]).some(r=>["PURCHASE_MANAGER","ADMIN","MANAGEMENT"].includes(r))&&can("purchase.approve");
+  const registration=async action=>{setRegBusy(true);try{await post("/masters/suppliers/"+id+"/registration",{action,note:regNote});setRegNote("");await load();}catch(e){toast.error(errText(e));}finally{setRegBusy(false);}};
   const mayEdit = can("purchase.update", "admin.update");
   const seq=useRef(0);
   const load=()=>{const n=++seq.current;return P2P.supplier360(id).then(r=>{if(n===seq.current){setD(r.data);setErr(null);}}).catch(e=>{if(n===seq.current)setErr(errText(e));});};
@@ -66,6 +69,7 @@ export default function Supplier360() {
 
       {err&&<div role="alert" className="dsk-error">Supplier data may be stale: {err} <button className="btn btn--sm" onClick={load}>Retry</button></div>}
       <SupplierProfile s={s} />
+      <Panel title="Supplier registration" actions={<StatusPill value={s.registrationStatus||"LEGACY_REVIEW"}/>}><p className="muted">New suppliers require registration approval before RFQ or PO. Legacy suppliers remain under review until strict mode is enabled.</p><p>{s.registrationCategories||"Supply categories not recorded"} · {s.attachments?.length||0} attached document(s)</p>{mayEdit&&(!s.registrationStatus||s.registrationStatus==="DRAFT")&&<Field label="Registration evidence"><input type="file" accept=".pdf,.png,.jpg,.jpeg" disabled={regBusy} onChange={async e=>{const file=e.target.files?.[0];if(!file)return;setRegBusy(true);try{const data=new FormData();data.append("file",file);await api.post("/masters/suppliers/"+id+"/registration-document",data);await load();}catch(err){toast.error(errText(err));}finally{setRegBusy(false);}}}/></Field>}{(mayEdit||regManager)&&<><Field label="Review reference / reason"><TextInput value={regNote} onChange={e=>setRegNote(e.target.value)}/></Field><div className="stack">{((s.registrationStatus==="DRAFT"||!s.registrationStatus)&&mayEdit?["SUBMIT"]:s.registrationStatus==="SUBMITTED"&&regManager?["APPROVE","RETURN","BLOCK"]:s.registrationStatus==="APPROVED"&&regManager?["BLOCK"]:s.registrationStatus==="BLOCKED"&&regManager?["RETURN"]:[]).map(a=><button key={a} className="btn" disabled={regBusy||regNote.trim().length<5} onClick={()=>registration(a)}>{a}</button>)}</div></>}<details><summary>Registration history</summary>{(s.registrationHistory||[]).map((r,i)=><p key={i}>{fmtDate(r.at)} · {r.byName} · {r.from} → {r.to} — {r.note}</p>)}</details></Panel>
       <RecordDrawer
         open={editing}
         record={s}

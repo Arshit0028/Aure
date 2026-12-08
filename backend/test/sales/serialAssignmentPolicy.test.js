@@ -1,0 +1,7 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {exactOrderLine,serialAssignmentPlan,isSafeExistingWorkOrder} from '../../src/services/serialAssignmentPolicy.js';
+const r=(id,seq)=>({_id:id,ordinal:seq,orderSequence:seq,state:'ALLOCATED'});
+test('same SKU on two SO lines is never guessed',()=>{const lines=[{_id:'a',item:'p'},{_id:'b',item:'p'}];assert.equal(exactOrderLine(lines,'p'),null);assert.equal(exactOrderLine(lines,'p','b')._id,'b');assert.equal(exactOrderLine(lines,'x','b'),null);});
+test('split WOs claim next unused units and retries allocate only the shortage',()=>{const a=r('a',1),b=r('b',2),c=r('c',3);assert.deepEqual(serialAssignmentPlan({quantity:2,available:[c,b,a]}),[a,b]);assert.deepEqual(serialAssignmentPlan({quantity:2,assigned:[a],available:[c,b]}),[b]);assert.deepEqual(serialAssignmentPlan({quantity:2,assigned:[a,b],available:[c]}),[]);assert.throws(()=>serialAssignmentPlan({quantity:2,available:[{...a,state:'ASSIGNED'},c]}));assert.throws(()=>serialAssignmentPlan({quantity:1.5,available:[a,b]}));});
+test('existing WOs that started production or shipped are not silently reconciled',()=>{const wo={status:'DRAFT',productionStage:'ORDER_RECEIVED'};assert.ok(isSafeExistingWorkOrder(wo));for(const x of [{status:'RELEASED'},{producedQty:1},{actualStart:new Date()},{shipment:'x'},{qcApprovedAt:new Date()}])assert.equal(isSafeExistingWorkOrder({...wo,...x}),false);});

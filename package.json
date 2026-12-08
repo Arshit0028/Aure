@@ -9,6 +9,10 @@
     "dev:backend": "npm --prefix backend run dev",
     "dev:frontend": "npm --prefix frontend run dev",
     "seed": "npm --prefix backend run seed",
+    "backfill:product-serials": "npm --prefix backend run backfill:product-serials --",
+    "setup:design-coordinator": "npm --prefix backend run setup:design-coordinator --",
+    "migrate:serial-format": "npm --prefix backend run migrate:serial-format --",
+    "backfill:wo-serials": "npm --prefix backend run backfill:wo-serials --",
     "test": "npm --prefix backend run test",
     "build": "npm --prefix frontend run build"
   },

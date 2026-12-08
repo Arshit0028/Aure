@@ -331,6 +331,8 @@ const piLineSchema = new Schema({
 }, { _id: true });
 
 const proformaInvoiceSchema = new Schema({
+  warrantyTerms: String,
+  warrantyMonths: { type: Number, min: 0, max: 1200, validate: Number.isInteger },
   number: { type: String, unique: true, index: true },
   date: { type: Date, default: Date.now },
   validUntil: Date,

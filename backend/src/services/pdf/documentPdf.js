@@ -289,7 +289,7 @@ async function quotationView(doc, lh, { include = null } = {}) {
       phone: doc.contactPhone || c.phone || c.mobile,
       gstin: c.gstin,
     },
-    rep: { name: owner.name, email: owner.email, phone: owner.phone || owner.mobile },
+    rep: { name: owner.name, designation: owner.designation, email: owner.email, phone: owner.phone || owner.mobile },
     lines: lines.map((l, i) => {
       const src = (doc.lines || doc.items || [])[i] || {};
       return {

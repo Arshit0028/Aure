@@ -41,7 +41,7 @@ export async function eligibleSuppliers(itemIds) {
   const covers = new Map();
   for (const [itemId, m] of map) for (const sid of m.suppliers) covers.set(sid, [...(covers.get(sid) || []), itemId]);
   if (!covers.size) return [];
-  const sups = await M('Supplier').find({ _id: { $in: [...covers.keys()] }, isActive: { $ne: false } })
+  const sups = await M('Supplier').find({ _id: { $in: [...covers.keys()] }, ...(await import('./supplierRegistration.js')).eligibleSupplierFilter() })
     .select('code name gstin city state stateCode rating onTimeDeliveryPct qualityRejectPct paymentTermDays').lean();
   return sups.map((s) => ({
     ...s,

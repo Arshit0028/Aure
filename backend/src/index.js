@@ -136,6 +136,7 @@ async function start() {
 
   import("./services/inquirySla.js").then(m => m.startInquiryReminderTimer()).catch(err => logger.warn({ err }, "inquiry SLA reminders not started"));
 
+  import("./services/warrantyRegister.js").then(m=>m.startWarrantyReminderTimer()).catch(err=>logger.warn({err},"warranty reminders not started"));
   /* Live updates. Optional: if it cannot start, the ERP runs exactly as before. */
   await attachRealtime(server, { origins: String(env.clientOrigin || "").split(",").map((s) => s.trim()).filter(Boolean) })
     .catch((err) => logger.warn({ err }, "realtime channel not started — screens fall back to polling"));

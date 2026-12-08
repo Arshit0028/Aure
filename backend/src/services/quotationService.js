@@ -106,6 +106,7 @@ export function assertEditable(quote) {
 /** The template, values and recorded deviations a revision or duplicate carries over with the clauses. */
 const termsCarry = (source) => ({
   warrantyTerms: source.warrantyTerms,
+  warrantyMonths: source.warrantyMonths,
   termsTemplate: source.termsTemplate,
   termsTemplateCode: source.termsTemplateCode,
   termsTemplateVersion: source.termsTemplateVersion,

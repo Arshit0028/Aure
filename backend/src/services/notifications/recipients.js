@@ -148,6 +148,7 @@ export async function notificationScope(event,doc){
     if(wo){source=wo;plant=plant||wo.plant;type="WorkOrder";}
     else return {plant,floorKeys:[]};
   }
+  if(type==="OrderInquiry")return {plant,floorKeys:source.productLine?[source.productLine]:[]};
   if(!["WorkOrder","Bom","SalesOrder","Quotation","DesignPackage","DesignRevision"].includes(type))return {plant};
   const ids=["SalesOrder","Quotation"].includes(type)?(source.lines||[]).map(l=>l.item?._id||l.item):[source.item?._id||source.item];
   if(!ids.length||ids.some(v=>!userId(v)))return {plant,floorKeys:[]};

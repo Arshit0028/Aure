@@ -96,6 +96,8 @@ const inquirySchema = makeSchema({
   requirements: { type: String, trim: true, maxlength: 6000 },
   specifications: { type: String, trim: true, maxlength: 6000 },
   requiredBy: Date,
+  technicalHeader: { rating:String, voltageRatio:String, vectorGroup:String, cooling:String, tapChanger:String, standard:String, losses:String, impedance:String },
+  designRequestNumber:String,
   priority: { type: String, enum: ['NORMAL', 'HIGH', 'URGENT'], default: 'NORMAL' },
   /** Product line (shop floor key, services/shopfloors.js): from the lines' products, else chosen by Sales. */
   productLine: { type: String, trim: true, maxlength: 30, index: true },
@@ -107,6 +109,7 @@ const inquirySchema = makeSchema({
   costingDecisions: [{ _id: false, at: Date, by: oid('User'), byName: String,
     decision: { type: String, enum: ['ACCEPTED', 'REJECTED'] }, note: String, fingerprint: String }],
   documentRequests: [{
+    number:String,
     docType: { type: String, enum: ['GTP', 'DRAWING', 'SPECIFICATION', 'DATASHEET', 'OTHER'], required: true },
     description: { type: String, required: true, maxlength: 500 },
     dueDate: { type: Date, required: true },

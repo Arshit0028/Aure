@@ -58,6 +58,8 @@ const gatePassOverdueFacts = (d) => [
 ];
 
 export const EVENTS = {
+  'OrderInquiry.statusChanged':{entityType:'OrderInquiry',subject:d=>d.notificationTitle,intro:d=>d.notificationBody,recipients:d=>({to:d.notificationRecipients||[]}),action:d=>({label:'Open request',path:d.notificationLink})},
+  'SalesOrder.designStatusChanged':{entityType:'SalesOrder',subject:d=>d.notificationTitle,intro:d=>d.notificationBody,recipients:d=>({to:d.notificationRecipients||[]}),action:d=>({label:'Open design work',path:d.notificationLink})},
   /* ------------------------------ Complaints ------------------------------ */
 
   "Complaint.raised": {

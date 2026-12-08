@@ -84,6 +84,7 @@ export function crudRouter({
   detailPopulate = [],
   numberField = null,
   beforeCreate,
+  createDocument,
   afterCreate,
   beforeUpdate,
   beforeDelete,
@@ -137,7 +138,7 @@ export function crudRouter({
     if (scope?.onCreate) scope.onCreate(payload);
     if (numberField && !payload[numberField]) payload[numberField] = await nextNumber(type);
     if (beforeCreate) await beforeCreate(payload, req);
-    const doc = await model.create(payload);
+    const doc = createDocument ? await createDocument(payload, req) : await model.create(payload);
     if (afterCreate) await afterCreate(doc, req);
     await recordAudit({
       action: 'CREATE', module, entityType: type, entityId: doc._id,

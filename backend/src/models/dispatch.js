@@ -29,6 +29,9 @@ export const Shipment = model('Shipment', makeSchema({
      CANCELLED only before POSTED; REJECTED by an approver. */
   salesOrder: { type: Schema.Types.ObjectId, ref: 'SalesOrder', index: true },
   salesOrderNumber: String,
+  productSerials: [{ type: Schema.Types.ObjectId, ref: 'ProductSerial' }],
+  serialRequiresGateOut: Boolean,
+  serialSelectionLockedAt: Date,
   workOrder: { type: Schema.Types.ObjectId, ref: 'WorkOrder', index: true },
   workOrderNumber: String,
   plant: { type: Schema.Types.ObjectId, ref: 'Plant', index: true },

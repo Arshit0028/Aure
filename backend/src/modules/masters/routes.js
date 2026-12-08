@@ -16,6 +16,7 @@ import { MATERIALS, PRODUCTS, keepCatalogue } from '../../services/catalogues.js
 import { upload } from '../../middleware/upload.js';
 import { idempotent } from '../../middleware/idempotency.js';
 import supplierIngest from '../../services/supplierIngest.js';
+import { protectRegistration, transitionSupplier } from '../../services/supplierRegistration.js';
 
 const router = Router();
 
@@ -493,12 +494,16 @@ router.post('/suppliers/import/preview', authenticate, requirePermission('purcha
 router.post('/suppliers/import', authenticate, requirePermission('purchase.create'), supplierSheet, idempotent, asyncHandler(async (req, res) =>
   ok(res, await supplierIngest.commitSuppliers({ buffer: req.file.buffer, sheet: req.body?.sheet || undefined, actor: req.user, sourceFilename: req.file.originalname }))));
 
+router.post('/suppliers/:id/registration-document',authenticate,requirePermission('purchase.update','purchase.create'),upload.single('file'),asyncHandler(async(req,res)=>{const s=await Supplier.findById(req.params.id);if(!s)throw badRequest('Supplier not found.');if(['APPROVED','SUBMITTED','BLOCKED'].includes(s.registrationStatus))throw conflict('Return registration to draft before adding documents.');if(!req.file)throw badRequest('Attach a registration document.');const {store}=await import('../../services/salesFiles.js');const asset=await store({buffer:req.file.buffer,filename:req.file.originalname,mimeType:req.file.mimetype,size:req.file.size,category:'purchase',entityType:'Supplier',entityId:s._id,uploadedBy:req.user._id});const out=await Supplier.updateOne({_id:s._id,registrationStatus:s.registrationStatus||null},{$addToSet:{attachments:asset._id}});if(!out.matchedCount)throw conflict('Registration state changed; refresh.');await recordAudit({action:'UPLOAD',module:'purchase',entityType:'Supplier',entityId:s._id,entityNumber:s.code,actor:req.user,message:'Supplier registration document attached'});ok(res,{file:asset._id});}));
+router.post('/suppliers/:id/registration', authenticate, requirePermission('purchase.update','purchase.approve','purchase.create'), asyncHandler(async(req,res)=>ok(res,await transitionSupplier({id:req.params.id,action:req.body?.action,note:req.body?.note,actor:req.user}))));
 router.use('/suppliers', crudRouter({
   model: Supplier, module: 'purchase', entityType: 'Supplier',
-  searchable: ['code', 'name', 'gstin', 'email', 'city', 'pan'], filters: ['isActive', 'msmeCategory', 'tdsSection', 'buyerName'],
+  searchable: ['code', 'name', 'gstin', 'email', 'city', 'pan'], filters: ['isActive', 'msmeCategory', 'tdsSection', 'buyerName','registrationStatus'],
   /* The form's save: GSTIN checked when changed, state code and PAN read from it, IFSC checked. */
-  beforeCreate: async (payload) => { supplierIngest.normaliseSupplier(payload); await gstinFree(payload.gstin); },
+  beforeCreate: async (payload) => { protectRegistration(payload); supplierIngest.normaliseSupplier(payload); await gstinFree(payload.gstin); },
   beforeUpdate: async (existing, body) => {
+    protectRegistration(body);
+    if(existing.registrationStatus==='APPROVED'&&['name','gstin','pan','registrationCategories','attachments'].some(k=>Object.hasOwn(body,k)&&JSON.stringify(body[k])!==JSON.stringify(existing[k])))throw conflict('Block and return registration to draft before changing approved registration details.');
     supplierIngest.normaliseSupplier(body, existing);
     if (body.gstin && body.gstin !== String(existing.gstin || '').toUpperCase()) await gstinFree(body.gstin, existing._id);
   },
