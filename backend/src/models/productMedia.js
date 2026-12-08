@@ -19,6 +19,9 @@ export const MEDIA_SLOTS = {
   images: { label: 'Product image', mime: ['image/png', 'image/jpeg'], maxBytes: 2 * 1024 * 1024 },
   datasheets: { label: 'Datasheet', mime: ['application/pdf', 'image/png', 'image/jpeg'], maxBytes: 10 * 1024 * 1024 },
   drawings: { label: 'Drawing', mime: ['application/pdf', 'image/png', 'image/jpeg'], maxBytes: 10 * 1024 * 1024 },
+  gtps: {label:'GTP',mime:['application/pdf','image/png','image/jpeg'],maxBytes:10*1024*1024,private:true},
+  videos: {label:'Product video',mime:['video/mp4'],maxBytes:10*1024*1024,private:true},
+  technicalDocuments: {label:'Technical document',mime:['application/pdf','image/png','image/jpeg'],maxBytes:10*1024*1024,private:true},
 };
 
 const productMediaBlobSchema = new mongoose.Schema(

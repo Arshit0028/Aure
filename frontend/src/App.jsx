@@ -156,6 +156,7 @@ const DesignInquiries = lazyPage(() => import("./pages/design/DesignInquiries.js
 const DesignWorkbench = lazyPage(() => import("./pages/design/DesignWorkbench.jsx"));
 const DesignHome = lazyPage(() => import("./pages/design/DesignHome.jsx"));
 const UnifiedDesignWorkspace = lazyPage(() => import("./pages/design/UnifiedDesignWorkspace.jsx"));
+const DesignLibrary = lazyPage(() => import("./pages/design/DesignLibrary.jsx"));
 const CostingWorkspace = lazyPage(() => import("./pages/costing/CostingWorkspace.jsx"));
 const DocumentInbox = lazyPage(() => import("./pages/design/DocumentInbox.jsx"));
 const ComparisonList = lazyPage(() => import("./pages/purchase/ComparisonList.jsx"));
@@ -792,6 +793,8 @@ function routeTree() {
         <Route path="design" element={<DesignDesk />} />
         <Route path="design/home" element={<DesignHome />} />
         <Route path="design/workspace" element={<UnifiedDesignWorkspace />} />
+        <Route path="design/library" element={<DesignLibrary />} />
+        <Route path="design/library/:id" element={<DesignLibrary />} />
         <Route path="costing/workspace" element={<CostingWorkspace />} />
         <Route path="design/documents" element={<DocumentInbox side="DESIGN" />} />
         <Route path="design/orders/:id" element={<DesignJob />} />

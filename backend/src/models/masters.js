@@ -108,6 +108,9 @@ const itemSchema = makeSchema({
   primaryImage: { type: Schema.Types.ObjectId, ref: 'FileAsset' },
   datasheets: attachmentRef(),
   drawings: attachmentRef(),
+  gtps: attachmentRef(),
+  videos: attachmentRef(),
+  technicalDocuments: attachmentRef(),
 
   /* --------------------------- Costing --------------------------------- *
    * Written only when a cost sheet is approved. Cost is derived from the BOM on
