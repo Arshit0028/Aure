@@ -1,0 +1,5 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registrationNext,eligibleSupplierFilter,canDecideRegistration} from '../../src/services/supplierRegistrationPolicy.js';
+test('registration cannot skip submission',()=>{assert.equal(registrationNext('DRAFT','APPROVE'),null);assert.equal(registrationNext('DRAFT','SUBMIT'),'SUBMITTED');assert.equal(registrationNext('SUBMITTED','APPROVE'),'APPROVED');assert.equal(registrationNext('APPROVED','BLOCK'),'BLOCKED');assert.equal(registrationNext('BLOCKED','RETURN'),'DRAFT');});
+test('strict approval only; transition preserves legacy vendors but never admits new drafts',()=>{assert.equal(eligibleSupplierFilter(true).registrationStatus,'APPROVED');assert.deepEqual(eligibleSupplierFilter(false).registrationStatus.$in,['APPROVED',null]);assert.equal(canDecideRegistration({roleCodes:['PURCHASE'],permissionSet:new Set(['purchase.approve'])}),false);assert.equal(canDecideRegistration({roleCodes:['PURCHASE_MANAGER'],permissionSet:new Set(['purchase.approve'])}),true);});

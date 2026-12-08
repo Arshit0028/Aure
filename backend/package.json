@@ -9,6 +9,7 @@
   "main": "src/index.js",
   "scripts": {
     "backfill:product-serials": "node src/seed/backfillProductSerials.js",
+    "setup:design-coordinator": "node src/seed/setupDesignCoordinator.js",
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
     "seed": "node src/seed/seed.js",
