@@ -17,8 +17,9 @@ try{
  const filter={salesOrder:{$ne:null},status:{$nin:['CANCELLED','CLOSED']},...(flag('wo')?{number:flag('wo')}:{})};
  for await(const wo of M('WorkOrder').find(filter).sort({createdAt:1,_id:1}).lean().cursor()){
   try{
-   const so=await M('SalesOrder').findById(wo.salesOrder).select('serialTrackedLines').lean();
+   const so=await M('SalesOrder').findById(wo.salesOrder).select('serialTrackedLines serialTrackingVersion').lean();
    if(!so||!wo.salesOrderLine){summary.review++;console.log(wo.number,'REVIEW: exact SO line missing');continue;}
+   if(!so.serialTrackingVersion){summary.review++;console.log(wo.number,'REVIEW: run SO serial backfill first');continue;}
    if(!(so.serialTrackedLines||[]).some(id=>S(id)===S(wo.salesOrderLine))){summary.untracked++;continue;}
    const count=await ProductSerial.countDocuments({workOrder:wo._id,state:{$ne:'VOID'}});
    if(count===Number(wo.quantity)){summary.already++;continue;}

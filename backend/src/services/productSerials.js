@@ -6,7 +6,7 @@ import { recordAudit } from './audit.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { sid, unitCount, warrantyView, validateShipmentSerials } from './productSerialPolicy.js';
 import {serialPrefix,serialNumber,serialSeries} from './productSerialNumber.js';
-import {exactOrderLine,serialAssignmentPlan,isSafeExistingWorkOrder} from './serialAssignmentPolicy.js';
+import {exactOrderLine,serialAssignmentPlan,isSafeExistingWorkOrder,eligibleSerialLine} from './serialAssignmentPolicy.js';
 const M = name => mongoose.model(name);
 const oid = v => new mongoose.Types.ObjectId(sid(v));
 const selectedIds = v => {
@@ -15,18 +15,17 @@ const selectedIds = v => {
 };
 const lock = (id, fn) => withLock('serial:so:'+sid(id), fn);
 const live = { $ne: 'VOID' };
-const discrete = new Set(['NOS','NO','EA','EACH','UNIT','UNITS','PCS','PC','SET','SETS','PIECE','PIECES']);
-export async function prepareSerialTracking(order, session) {
-  if (!session) throw conflict('Serial allocation requires a database transaction.');
+export async function serialEligibleLines(order,session=null){
   const items = await M('Item').find({_id:{$in:order.lines.map(l=>l.item)}}).select('isSerialTracked isProduct type uom').populate('uom','code').session(session).lean();
   const byItem=new Map(items.map(i=>[sid(i._id),i]));
   const uomIds=order.lines.map(l=>l.uom).filter(v=>mongoose.isValidObjectId(sid(v)));
   const uoms=await M('Uom').find({_id:{$in:uomIds}}).select('code').session(session).lean();
   const byUom=new Map(uoms.map(u=>[sid(u._id),u.code]));
-  order.serialTrackedLines=order.lines.filter(l=>{
-    const item=byItem.get(sid(l.item));
-    return Boolean(item&&item.type!=='SERVICE'&&(item.isSerialTracked||((item.isProduct||item.type==='FG')&&discrete.has(String(byUom.get(sid(l.uom))||item.uom?.code||l.uom||'').toUpperCase()))));
-  }).map(l=>l._id);
+  return order.lines.filter(l=>{const item=byItem.get(sid(l.item));return eligibleSerialLine(l,item,byUom.get(sid(l.uom))||item?.uom?.code||l.uom);});
+}
+export async function prepareSerialTracking(order, session) {
+  if(!session)throw conflict('Serial allocation requires a database transaction.');
+  order.serialTrackedLines=(await serialEligibleLines(order,session)).map(l=>l._id);
   order.serialTrackingVersion=1;
 }
 export async function initialiseSerials(order, session) {
