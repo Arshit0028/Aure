@@ -5,6 +5,7 @@ import { withLock } from './locks.js';
 import { recordAudit } from './audit.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { sid, unitCount, warrantyView, validateShipmentSerials } from './productSerialPolicy.js';
+import {serialPrefix,serialNumber,serialSeries} from './productSerialNumber.js';
 const M = name => mongoose.model(name);
 const oid = v => new mongoose.Types.ObjectId(sid(v));
 const selectedIds = v => {
@@ -34,6 +35,9 @@ export async function initialiseSerials(order, session) {
   if (!tracked.size) return;
   if (!order.plant || !order.customer) throw conflict('Confirm a plant and customer before allocating product serials.');
   const rows=await ProductSerial.find({salesOrder:order._id}).session(session).lean();
+  const plant=await M('Plant').findById(order.plant).select('code').session(session).lean();
+  const series=serialSeries(rows,()=>serialPrefix(plant?.code,order.number,order.date||order.confirmedAt));
+  let next=series.last;
   let total=0;
   for (const line of order.lines.filter(l=>tracked.has(sid(l._id)))) {
     const qty=unitCount(line.quantity);
@@ -49,14 +53,15 @@ export async function initialiseSerials(order, session) {
       let ordinal=Math.max(0,...existing.map(r=>r.ordinal));
       const insert=Array.from({length:qty-active.length},()=>{
         ordinal++;
-        return {number:'PS/'+order.number+'/'+sid(line._id)+'/'+String(ordinal).padStart(4,'0'),plant:order.plant,salesOrder:order._id,salesOrderLine:line._id,item:line.item,customer:order.customer,ordinal,productName:line.productName||line.description,salesOrderNumber:order.number,state:'ALLOCATED'};
+        const orderSequence=++next;
+        return {number:serialNumber(series.prefix,orderSequence),numberingVersion:2,serialPrefix:series.prefix,orderSequence,plant:order.plant,salesOrder:order._id,salesOrderLine:line._id,item:line.item,customer:order.customer,ordinal,productName:line.productName||line.description,salesOrderNumber:order.number,state:'ALLOCATED'};
       });
       await ProductSerial.insertMany(insert,{session});
     }
   }
 }
 export async function orderSerials(order) {
-  const rows=await ProductSerial.find({salesOrder:order._id}).sort({salesOrderLine:1,ordinal:1}).lean();
+  const rows=await ProductSerial.find({salesOrder:order._id}).sort({orderSequence:1,salesOrderLine:1,ordinal:1}).lean();
   const ids=rows.filter(r=>r.shipment).map(r=>r.shipment);
   const shipments=ids.length?await M('Shipment').find({_id:{$in:ids},salesOrder:order._id}).select('number status gateOut.at dispatchedAt transitStatus serialRequiresGateOut salesInvoiceNumber').lean():[];
   const by=new Map(shipments.map(s=>[sid(s._id),s]));
