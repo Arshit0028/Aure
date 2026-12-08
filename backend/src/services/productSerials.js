@@ -49,7 +49,7 @@ export async function initialiseSerials(order, session) {
       let ordinal=Math.max(0,...existing.map(r=>r.ordinal));
       const insert=Array.from({length:qty-active.length},()=>{
         ordinal++;
-        return {number:'PS/'+order.number+'/'+sid(line._id).slice(-8)+'/'+String(ordinal).padStart(4,'0'),plant:order.plant,salesOrder:order._id,salesOrderLine:line._id,item:line.item,customer:order.customer,ordinal,productName:line.productName||line.description,salesOrderNumber:order.number,state:'ALLOCATED'};
+        return {number:'PS/'+order.number+'/'+sid(line._id)+'/'+String(ordinal).padStart(4,'0'),plant:order.plant,salesOrder:order._id,salesOrderLine:line._id,item:line.item,customer:order.customer,ordinal,productName:line.productName||line.description,salesOrderNumber:order.number,state:'ALLOCATED'};
       });
       await ProductSerial.insertMany(insert,{session});
     }
@@ -135,6 +135,7 @@ export async function selectShipmentSerials({id,serialIds,actor}) {
 export async function claimShipmentSerials({sh,lines,session,now}) {
   const {all,tracked}=await shipmentCandidates(sh,session);
   if(!tracked.size) return;
+  if(!session) throw conflict('Serial dispatch requires a database transaction.');
   const ids=(sh.productSerials||[]).map(sid);
   const rows=all.filter(r=>ids.includes(sid(r._id)));
   if(rows.length!==ids.length) throw conflict('Selected serials no longer match the shipment.');

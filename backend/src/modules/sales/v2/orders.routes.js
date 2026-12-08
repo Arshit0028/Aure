@@ -47,6 +47,8 @@ router.get('/', can('sales.order.view'), asyncRoute(async (req, res) => {
 
 router.get('/:id/product-serials', can('sales.order.view'), load('SalesOrder'), asyncRoute(async (req,res)=>ok(res,await (await import('../../../services/productSerials.js')).orderSerials(req.doc))));
 
+router.get('/warranty/register', can('sales.order.view'), asyncRoute(async (req,res)=>ok(res,await (await import('../../../services/warrantyRegister.js')).warrantyRegister({actor:req.user,after:req.query.after,search:req.query.search,limit:req.query.limit}))));
+
 /* What stands between the order and confirmation: documents, approval — plain reasons. */
 router.get('/:id/confirmation-check', can('sales.order.view'), load('SalesOrder'), asyncRoute(async (req, res) => {
   ok(res, await orderPolicy.confirmationCheck(req.doc));
