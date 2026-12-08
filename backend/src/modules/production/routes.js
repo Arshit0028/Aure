@@ -344,7 +344,7 @@ router.get('/where-used', authenticate, requirePermission('production.read', 'de
   ok(res, await (await import('../../services/whereUsed.js')).whereUsed(req.query))));
 
 router.post('/work-orders/from-bom', authenticate, requirePermission('production.create'), asyncHandler(async (req, res) => {
-  const { quantity, plannedStart, plannedEnd, salesOrder, priority, warehouseSource, warehouseTarget, designApprovalRequired } = req.body;
+  const { quantity, plannedStart, plannedEnd, salesOrder, salesOrderLine, priority, warehouseSource, warehouseTarget, designApprovalRequired } = req.body;
   /* The BOM page has always sent `bom`; `bomId` is the documented name. Either works. */
   const bomId = req.body.bomId || req.body.bom;
   if (!mongoose.isValidObjectId(String(bomId || ''))) throw badRequest('Choose the BOM the work order is made from.');
@@ -365,12 +365,13 @@ router.post('/work-orders/from-bom', authenticate, requirePermission('production
   const fromBomSoNumber = salesOrder
     ? (await mongoose.model('SalesOrder').findById(salesOrder).select('number').lean())?.number
     : null;
-  const wo = await WorkOrder.create({
+  const wo = await (await import('../../services/productSerials.js')).saveWorkOrderWithSerials({
     number: await numberFromSalesOrder('WorkOrder', fromBomSoNumber),
     item: bom.item,
     bom: bom._id,
     bomVersion: bom.version,
     salesOrder: salesOrder || undefined,
+    salesOrderLine: salesOrderLine || undefined,
     quantity: qty,
     priority: priority || 'NORMAL',
     plannedStart, plannedEnd,
@@ -384,7 +385,7 @@ router.post('/work-orders/from-bom', authenticate, requirePermission('production
       status: 'PENDING'
     })),
     createdBy: req.user._id
-  });
+  },req.user);
 
   await recordAudit({ action: 'CREATE', module: 'production', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor: req.user, message: `Created from BOM ${bom.code} v${bom.version}` });
   /* Raised for an order: into that order line's package (the line is the one of this product). */
@@ -430,6 +431,7 @@ router.get('/work-orders/:id/product-serials', authenticate, requirePermission('
 router.post('/work-orders/:id/product-serials', authenticate, requirePermission('production.update'), asyncHandler(async (req,res)=>ok(res,await (await import('../../services/productSerials.js')).assignWorkOrderSerials({id:req.params.id,serialIds:req.body?.serialIds,actor:req.user}))));
 router.use('/work-orders', crudRouter({
   model: WorkOrder, module: 'production', entityType: 'WorkOrder',
+  createDocument:async(payload,req)=>(await import('../../services/productSerials.js')).saveWorkOrderWithSerials(payload,req.user),
   searchable: ['number'], filters: ['status', 'priority', 'item', 'salesOrder'],
   populate: [{ path: 'item', select: 'sku name' }],
   detailPopulate: [
@@ -485,6 +487,8 @@ router.use('/work-orders', crudRouter({
      * wrong amount of everything. With a BOM exploded on it, the quantity stays;
      * a different quantity is a split (another work order on the line) or a new one.
      */
+    const serials=await mongoose.model('ProductSerial').exists({workOrder:doc._id,state:{$ne:'VOID'}});
+    if(serials&&['quantity','item','salesOrder','salesOrderLine','plant'].some(k=>Object.hasOwn(body,k)&&String(body[k]?._id??body[k]??'')!==String(doc[k]?._id??doc[k]??'')))throw conflict('This Work Order already has product serials. Use an approved split or reconciliation; do not edit its identity or quantity.');
     if (Object.hasOwn(body, 'quantity') && Number(body.quantity) !== Number(doc.quantity)) {
       if ((doc.components || []).length) {
         throw conflict(`${doc.number}'s material is worked out for ${doc.quantity}. To make a different quantity, open another work order on the order line (split) or cancel this one and raise a new one — editing the number would leave every component at the old figure.`);
