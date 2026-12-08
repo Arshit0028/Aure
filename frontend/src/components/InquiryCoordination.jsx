@@ -1,9 +1,13 @@
 import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { useAuth } from "../context/AuthContext.jsx";
 import { post } from "../api/client.js";
 import { Panel, StatusPill, fmtDateTime, fmtDate } from "./primitives.jsx";
 const TYPES = ["GTP", "DRAWING", "SPECIFICATION", "DATASHEET", "OTHER"];
 const label = s => String(s || "").replaceAll("_", " ").toLowerCase();
 export default function InquiryCoordination({ inquiry: d, designSide, busy, run }) {
+  const navigate = useNavigate();
+  const { can } = useAuth();
   const [type, setType] = useState("GTP");
   const [description, setDescription] = useState("");
   const [dueDate, setDueDate] = useState("");
@@ -18,6 +22,7 @@ export default function InquiryCoordination({ inquiry: d, designSide, busy, run 
   return <div className="inq-wide">
     <Panel title="Commercial acceptance" actions={<StatusPill value={label(d.costingDecision?.status || "AWAITING_COSTING")} tone={d.costingDecision?.status === "ACCEPTED" ? "ok" : "neutral"} />}>
       <p className="twr-muted twr-small">Customer acceptance of Design's current approved prices is separate from drawing/GTP approval. A new costing version invalidates earlier acceptance.</p>
+      {!designSide && (d.quotation ? <Link className="btn btn--sm" to={"/sales/quotations/" + d.quotation._id}>Open {d.quotation.number}</Link> : write && d.costingDecision?.status === "ACCEPTED" && can("sales.quotation.create") && <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => run(async () => { const { data } = await post(base + "/quotation", {}, { notify: "Quotation ready" }); navigate("/sales/quotations/" + data.quotation._id + "/edit"); })}>Create quotation from inquiry</button>)}
       {d.costingDecision?.last && <p className="twr-small">Last decision: {label(d.costingDecision.last.decision)} · {fmtDateTime(d.costingDecision.last.at)} · {d.costingDecision.last.byName} — {d.costingDecision.last.note}</p>}
       {write && d.costingDecision?.ready && <><label className="twr-small">Customer response / reference<textarea className="input" value={costNote} maxLength={1000} onChange={e => setCostNote(e.target.value)} /></label><div className="twr-links">{["ACCEPTED", "REJECTED"].map(decision => <button key={decision} className={"btn btn--sm " + (decision === "ACCEPTED" ? "btn--primary" : "")} disabled={busy || !costNote.trim()} onClick={() => run(() => post(base + "/costing-decision", { decision, note: costNote }, { notify: "Customer response recorded" }))}>{decision === "ACCEPTED" ? "Record acceptance" : "Record rejection"}</button>)}</div></>}
     </Panel>

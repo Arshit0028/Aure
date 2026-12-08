@@ -9,6 +9,7 @@ import { withTransaction } from '../config/db.js';
 import { getPolicy } from './o2c/policy.js';
 import { SHOPFLOOR_KEYS, shopfloorLabel, designLinesFor } from './shopfloors.js';
 import dw from './designWork.js';
+import { inquiryQuoteProblems } from './inquiryQuotationPolicy.js';
 import { COORDINATION_TYPES, fingerprintOf, costingDecisionView, requestNext, responsibleSide, canCoordinate } from './inquiryCoordinationPolicy.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 
@@ -480,11 +481,14 @@ async function importDesignWork(inq, order, actor, { direct, reason } = {}) {
   const w = inq.design || {};
   const approved = (w.rounds || []).filter((r) => r.decision === 'APPROVED').at(-1);
   const dwk = lc.designWork;
+  if (dwk.fromInquiry?.inquiry) return lc;
   for (const k of ['receivedAt', 'receivedBy', 'receivedByName', 'engineer', 'engineerName', 'assignedBy', 'assignedByName', 'assignedAt', 'dueDate', 'assignmentNote', 'startedAt', 'approvalStatus']) {
     if (w[k] != null) dwk[k] = w[k];
   }
   dwk.assignments = (w.assignments || []).map((a) => (a.toObject ? a.toObject() : a));
-  dwk.rounds = (w.rounds || []).map((r) => (r.toObject ? r.toObject() : r));
+  const carried = await BusinessDocument.find({ entityType: 'SalesOrder', entityId: order._id, 'carriedFrom.entityType': 'OrderInquiry' }).select('_id carriedFrom.doc').lean();
+  const mapped = new Map(carried.map(d => [S(d.carriedFrom.doc), d._id]));
+  dwk.rounds = (w.rounds || []).map(r => { const copy = r.toObject ? r.toObject() : r; return { ...copy, documents: (copy.documents || []).map(d => ({ ...d, doc: mapped.get(S(d.doc)) || d.doc })) }; });
   if (w.waived?.at) dwk.waived = w.waived.toObject ? w.waived.toObject() : w.waived;
   dwk.fromInquiry = { inquiry: inq._id, number: inq.number, approvedRound: approved?.round || undefined };
   if (direct) lc.directForward = { at: new Date(), by: actor?._id, byName: nameOf(actor), reason, documents: undefined };
@@ -493,7 +497,55 @@ async function importDesignWork(inq, order, actor, { direct, reason } = {}) {
   return lc;
 }
 
-export async function convertToOrder({ id, body = {}, actor, direct = false, reason }) {
+export async function createInquiryQuotation({ id, actor }) {
+  assertSalesWriter(actor);
+  return withInquiryLock(id, async () => {
+    const inq = await load(id);
+    const query = { inquirySource: inq._id, isLatestRevision: { $ne: false }, deletedAt: null };
+    const existing = await M('Quotation').findOne(query).select('number status').lean();
+    if (existing) return { quotation: existing, created: false };
+    assertOpenInquiry(inq);
+    if (inq.converting) throw conflict('Inquiry conversion is in progress.');
+    if (await syncCosting(inq)) await inq.save();
+    const fingerprint = fingerprintOf(inq.lines);
+    if (!inq.customer || !fingerprint || costingDecisionView(inq.lines, inq.costingDecisions || []).status !== 'ACCEPTED') throw conflict('Choose a Customer Master record and record acceptance of current costing first.');
+    const { lines, problems } = orderLines(inq);
+    if (problems.length) throw badRequest(problems.join(' '));
+    const mapped = lines.map((l, i) => ({ ...l, costingVersion: inq.lines[i].costingVersion }));
+    const { createQuotation } = await import('./quotationService.js');
+    let quote;
+    try {
+      quote = await withTransaction(session => createQuotation({ payload: { customer: inq.customer, lead: inq.lead, owner: inq.owner, plant: inq.plant, lines: mapped, notes: 'From inquiry ' + inq.number, deliveryDate: inq.requiredBy || undefined }, inquiryLink: { id: inq._id, fingerprint }, actor, session }));
+    } catch (err) {
+      if (err?.code !== 11000) throw err;
+      const again = await M('Quotation').findOne(query).select('number status').lean();
+      if (!again) throw err;
+      return { quotation: again, created: false };
+    }
+    await audit(inq, actor, 'UPDATE', 'Quotation ' + quote.number + ' drafted from accepted costing');
+    return { quotation: { _id: quote._id, number: quote.number, status: quote.status }, created: true };
+  });
+}
+export async function validateLinkedQuotation({ quote, session, forOrder = false }) {
+  const inq = await OrderInquiry.findOne({ _id: quote.inquirySource, deletedAt: null }).session(session || null);
+  if (!inq) throw notFound('Source inquiry not available.');
+  assertOpenInquiry(inq);
+  await syncCosting(inq);
+  const fingerprint = fingerprintOf(inq.lines);
+  if (!fingerprint || costingDecisionView(inq.lines, inq.costingDecisions || []).status !== 'ACCEPTED') throw conflict('The customer must accept current inquiry costing first.');
+  const problems = inquiryQuoteProblems(inq, quote);
+  if (problems.length) throw conflict(problems.join(' '));
+  if (forOrder) {
+    if (quote.inquiryCostingFingerprint !== fingerprint) throw conflict('Quotation costing is outdated; revise and obtain customer acceptance again.');
+    const blockers = await readinessOf(inq);
+    if (blockers.length) throw conflict(blockers.map(b => b.message).join(' '));
+  }
+  return { inquiry: inq, fingerprint };
+}
+export async function convertToOrder(args) {
+  return withInquiryLock(args.id, () => convertToOrderUnlocked(args));
+}
+async function convertToOrderUnlocked({ id, body = {}, actor, direct = false, reason }) {
   if (direct && !dw.isManagement(actor)) throw forbidden('Only management or an administrator forwards an inquiry straight to Production.');
   const why = txt(reason, 1000);
   if (direct && why.length < 10) throw badRequest('Say why the inquiry goes to Production without Design (at least 10 characters) — it is kept on the order.');
@@ -503,6 +555,7 @@ export async function convertToOrder({ id, body = {}, actor, direct = false, rea
     const existing = await M('SalesOrder').findById(inq.salesOrder).select('number status').lean();
     if (existing) return { order: existing, created: false };
   }
+  if (await M('Quotation').exists({ inquiryRoot: inq._id })) throw conflict('This inquiry already has a quotation. Place the order from its accepted quotation.');
   if (await syncCosting(inq)) await inq.save();
   const blockers = await readinessOf(inq, { direct });
   if (blockers.length) throw conflict(`${inq.number} cannot become an order yet: ${blockers.map((b) => b.message).join(' ')}`, { blockers });
@@ -560,6 +613,17 @@ export async function convertToOrder({ id, body = {}, actor, direct = false, rea
   await tell([claimed.design?.engineer, claimed.owner].filter((x) => S(x) !== S(actor?._id)), claimed, { title: `${claimed.number} is now sales order ${order.number}`, body: `${nameOf(actor)} converted it${po ? ` (customer PO ${po})` : ''}. ${docs.carried} document(s) and the design history went with it.`, link: `/sales/orders/${order._id}` });
   if (direct) await tellPermission('production.update', claimed, { title: `${order.number} (from ${claimed.number}) is coming straight to Production`, body: `Management: ${why}. It reaches Production when Sales confirms it.`, link: '/production/handovers', module: 'production', severity: 'WARNING' });
   return { order: { _id: order._id, number: order.number, status: order.status }, created: true, documents: docs };
+}
+
+export async function ensureInquiryHandover({ order, actor }) {
+  if (!order?.inquiry) return null;
+  return withLock('inq-handover:' + S(order._id), async () => {
+    const source = await load(order.inquiry);
+    const docs = await carryDocuments(source, order, actor);
+    if (docs.failed.length) throw conflict('Inquiry document handover incomplete: ' + docs.failed.join('; ') + '. Retry before confirmation.');
+    await importDesignWork(source, order, actor);
+    return docs;
+  });
 }
 
 export const directForwardInquiry = ({ id, body, reason, actor }) => convertToOrder({ id, body, actor, direct: true, reason });
@@ -699,6 +763,7 @@ export async function getInquiry({ id, actor }) {
     lines: (docInq.lines || []).map((l) => lineView(l, { designSide })),
     sentToDesign: inq.sentToDesignAt ? { at: inq.sentToDesignAt, byName: inq.sentToDesignByName } : null,
     design: dw.workView(inq.design),
+    quotation: !designSide || salesWriter ? await M('Quotation').findOne({ inquirySource: inq._id, isLatestRevision: { $ne: false }, deletedAt: null }).select('number status').lean() : null,
     costingDecision: costingDecisionView(inq.lines, inq.costingDecisions || []),
     documentRequests: (inq.documentRequests || []).map((r) => r.toObject()),
     requestDocuments: CLOSED.includes(inq.status) ? [] : (await BusinessDocument.find({ entityType: 'OrderInquiry', entityId: inq._id, status: 'ACTIVE', docType: { $in: COORDINATION_TYPES } }).select('docType title version').lean()),
@@ -816,7 +881,7 @@ export async function bomLines({ id, lineId }) {
 
 export default {
   createInquiry, updateInquiry, sendToDesign, closeInquiry, setLineDesign, requestCosting, syncCosting,
-  recordCostingDecision, requestDocument, actOnDocumentRequest, coordinationQueue,
+  recordCostingDecision, requestDocument, actOnDocumentRequest, coordinationQueue, createInquiryQuotation, validateLinkedQuotation, ensureInquiryHandover,
   readiness, orderLines, convertToOrder, directForwardInquiry, getInquiry, listInquiries, designInquiries, bomLines, bomChoices,
   SALES_TABS, DESIGN_TABS, OPEN, INQUIRY_STATUSES,
 };

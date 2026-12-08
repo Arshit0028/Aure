@@ -828,7 +828,7 @@ async function carryFromInquiry({ cfg, parent, sourceId, actor }) {
   const out = await commit({ entityType: 'SalesOrder', cfg, parent, input, file: { ...source.file }, prepared, actor });
   const newId = out?._id || out?.document?._id || out?.id;
   if (newId) {
-    const set = { carriedFrom: { entityType: 'OrderInquiry', entityId: source.entityId, entityNumber: source.entityNumber, doc: source._id } };
+    const set = { carriedFrom: { entityType: 'OrderInquiry', entityId: source.entityId, entityNumber: source.entityNumber, doc: source._id, version: source.version || 1 } };
     if (source.approval?.status && APPROVABLE_TYPES.includes(source.docType)) {
       set.approval = { ...source.approval, history: [...(source.approval.history || []), { status: source.approval.status, remark: `Carried from ${source.entityNumber}`, at: new Date(), by: actor?._id, byName: actorName(actor) }].slice(-50) };
     }
