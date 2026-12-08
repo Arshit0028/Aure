@@ -20,12 +20,12 @@ async function plan(order,session=null){
   const {prefix,last}=serialSeries(rows,()=>serialPrefix(plant?.code,order.number,order.date||order.confirmedAt));
   const ids=eligible.map(r=>r._id),numbers=eligible.map(r=>r.number);
   // Conservative: any document reference blocks the entire order's renumbering.
-  const [shipment,inspection,invoice]=await Promise.all([
-    M('Shipment').collection.findOne({productSerials:{$in:ids}},{session,projection:{_id:1}}),
-    M('Inspection').collection.findOne({$or:[{'reports.productSerials':{$in:ids}},{'reports.serialNumbers':{$in:numbers}}]},{session,projection:{_id:1}}),
-    M('SalesInvoice').collection.findOne({$or:[{'soBilling.productSerials.serial':{$in:ids}},{'soBilling.productSerials.number':{$in:numbers}},{'lines.serialNo':{$in:numbers}}]},{session,projection:{_id:1}})
-  ]);
-  if(shipment||inspection||invoice)return {changes:[],protected:old.length,reason:'A shipment, inspection or invoice references an old serial.'};
+  // The MongoDB driver does not support concurrent operations in one transaction.
+  const shipment=await M('Shipment').collection.findOne({productSerials:{$in:ids}},{session,projection:{_id:1}});
+  const inspection=await M('Inspection').collection.findOne({$or:[{'reports.productSerials':{$in:ids}},{'reports.serialNumbers':{$in:numbers}}]},{session,projection:{_id:1}});
+  const invoice=await M('SalesInvoice').collection.findOne({$or:[{'soBilling.productSerials.serial':{$in:ids}},{'soBilling.productSerials.number':{$in:numbers}},{'lines.serialNo':{$in:numbers}}]},{session,projection:{_id:1}});
+  const challan=await M('DeliveryChallan').collection.findOne({'lines.serialNo':{$in:numbers}},{session,projection:{_id:1}});
+  if(shipment||inspection||invoice||challan)return {changes:[],protected:old.length,reason:'A shipment, inspection, invoice or challan references an old serial.'};
   const lineIndex=new Map((order.lines||[]).map((l,i)=>[String(l._id),i]));
   assert(eligible.every(r=>lineIndex.has(String(r.salesOrderLine))),'A serial no longer has its original SO line.');
   eligible.sort((a,b)=>lineIndex.get(String(a.salesOrderLine))-lineIndex.get(String(b.salesOrderLine))||a.ordinal-b.ordinal);
