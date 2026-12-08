@@ -483,6 +483,7 @@ export const attachmentsApi = {
 
 export const salesApi = {
   dashboard: (params) => GET(`/sales/dashboard${qs(params)}`),
+  employeePerformance:(params)=>GET(`/sales/reports/employee-performance${qs(params)}`),
   search: (q) => GET(`/sales/search${qs({ q })}`),
   notifications: (params) => GET(`/sales/notifications${qs(params)}`),
   markRead: (ids) => POST("/sales/notifications/read", { ids }),

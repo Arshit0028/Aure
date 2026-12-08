@@ -22,7 +22,7 @@ import { computeSheet, normalizeSheet } from '../costSheet/engine.js';
  * the pages chosen in the download dialog.
  */
 
-const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase, quotationFooterHeight } = kit;
+const { F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, cur, has, fmtDay, titleCase, quotationFooterHeight, commercialSignoff } = kit;
 const BAND = '#EAF1F8';
 const RULE = '#C9D3E0';
 const qtyText = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 });
@@ -230,15 +230,7 @@ function summary(doc, v, { withTerms }) {
     if (has(body)) block('Account details', body);
   }
 
-  /* Signatory */
-  y += 14;
-  if (y + 90 > limit(doc)) { doc.addPage(); y = HEADER_H + 30; }
-  doc.font(F.HM).fontSize(8.6).fillColor(PALETTE.navy).text(`For ${v.company.name}`, M, y);
-  y = doc.y + 8;
-  if (v.signature) { try { doc.image(v.signature, M, y, { fit: [120, 38] }); } catch { /* ignore */ } y += 44; } else y += 26;
-  hairline(doc, M, y, M + 180);
-  doc.font(F.H).fontSize(10).fillColor(PALETTE.ink).text(v.rep.name || v.company.signatory || '', M, y + 8);
-  if (v.rep.email || v.rep.phone) doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text([v.rep.email, v.rep.phone].filter(Boolean).join('  ·  '), M, doc.y + 1);
+  commercialSignoff(doc,v,y+14);
 }
 
 /* -------------------------------------------------------------------------- *

@@ -169,17 +169,15 @@ function cover(doc, v) {
     for (const [k, val, strong] of pairs) {
       if (!has(val)) continue;
       doc.font(F.T).fontSize(7.8).fillColor(PALETTE.faint).text(k, x, py, { width: 74, lineBreak: false });
-      doc.font(strong ? F.TB : F.T).fontSize(8).fillColor(strong ? PALETTE.navy : PALETTE.ink).text(String(val), x + 76, py, { width: cw - 76, lineBreak: false });
-      py += 13;
+      doc.font(strong ? F.TB : F.T).fontSize(8).fillColor(strong ? PALETTE.navy : PALETTE.ink).text(String(val),x+76,py,{width:cw-76});
+      py=Math.max(py+13,doc.y+3);
     }
     return py;
   };
   const leftEnd = block(M, 'Prepared for', v.customer.name, v.customer.address, [
     ['Attention', v.customer.attention], ['Email', v.customer.email], ['Phone', v.customer.phone], ['GSTIN', v.customer.gstin],
   ]);
-  const rightEnd = block(M + cw + 30, 'Prepared by', v.rep.name, v.company.name, [
-    ['Email', v.rep.email], ['Phone', v.rep.phone], ['Reference', v.number, true], ['Date', fmtDay(v.date)], ['Valid till', fmtDay(v.validUntil), true],
-  ]);
+  const rightEnd=block(M+cw+30,'Presented by',v.company.name,v.company.tagline,[['GSTIN',v.company.gstin],['Reference',v.number,true],['Date',fmtDay(v.date)],['Valid till',fmtDay(v.validUntil),true]]);
   y = Math.max(leftEnd, rightEnd) + 10;
   hairline(doc, M, y, W - M);
   y += 26;
@@ -294,20 +292,35 @@ function commercials(doc, v, letter) {
     y = doc.y;
   }
 
-  /* Signatory */
-  y += 34;
-  if (y + 100 > limit(doc)) { doc.addPage(); y = HEADER_H + 30; }
-  doc.font(F.HM).fontSize(8.6).fillColor(PALETTE.navy).text(`For ${v.company.name}`, M, y);
-  y = doc.y + 8;
-  if (v.signature) {
-    try { doc.image(v.signature, M, y, { fit: [120, 38] }); } catch { /* ignore */ }
-    y += 44;
-  } else {
-    y += 26;
-  }
-  hairline(doc, M, y, M + 180);
-  doc.font(F.H).fontSize(10).fillColor(PALETTE.ink).text(v.rep.name || v.company.signatory || '', M, y + 8);
-  if (v.rep.email) doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(v.rep.email, M, doc.y + 1);
+  commercialSignoff(doc,v,y+14);
+}
+
+/** Commercial contact and company authority are distinct: never label the company
+ * signature as an employee's personal signature. Shared by both classic templates. */
+function commercialSignoff(doc,v,y){
+ const w=doc.page.width-2*M,half=(w-24)/2;
+ const rep=v.rep||{},company=v.company||{};
+ const details=[rep.designation||'Sales representative',rep.phone,rep.email].filter(Boolean);
+ const nameH=doc.font(F.H).fontSize(10).heightOfString(rep.name||'Sales team',{width:half});
+ const detailH=details.reduce((n,t)=>n+doc.font(F.T).fontSize(8).heightOfString(String(t),{width:half})+2,0);
+ const authorityH=doc.font(F.HM).fontSize(8.6).heightOfString('For '+company.name,{width:half})+
+   doc.font(F.TB).fontSize(8.5).heightOfString(company.signatory||'Authorised signatory',{width:half})+
+   doc.font(F.T).fontSize(8).heightOfString(company.signatoryDesignation||'',{width:half})+20+(v.signature?42:16);
+ const h=Math.max(80,24+nameH+detailH,authorityH+12);
+ if(y+h>limit(doc)){doc.addPage();y=HEADER_H+24;doc.font(F.HM).fontSize(10).fillColor(PALETTE.navy).text('Commercial offer (continued)',M,y,{width:w});y=doc.y+8;}
+ hairline(doc,M,y,M+w);
+ const top=y+8,rx=M+half+24;
+ label(doc,'Sales representative',M,top,{width:half});
+ doc.font(F.H).fontSize(10).fillColor(PALETTE.ink).text(rep.name||'Sales team',M,top+12,{width:half});
+ for(const t of details)doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(String(t),M,doc.y+2,{width:half});
+ const leftEnd=doc.y;
+ doc.font(F.HM).fontSize(8.6).fillColor(PALETTE.navy).text('For '+company.name,rx,top,{width:half,align:'right'});
+ let sy=doc.y+5;
+ if(v.signature){try{doc.image(v.signature,rx+Math.max(0,half-110),sy,{fit:[110,34]});sy+=39;}catch{}}
+ else sy+=12;
+ doc.font(F.TB).fontSize(8.5).fillColor(PALETTE.ink).text(company.signatory||'Authorised signatory',rx,sy,{width:half,align:'right'});
+ if(company.signatoryDesignation)doc.font(F.T).fontSize(8).fillColor(PALETTE.muted).text(company.signatoryDesignation,rx,doc.y+2,{width:half,align:'right'});
+ doc.y=Math.max(leftEnd,doc.y)+8;return doc.y;
 }
 
 function terms(doc, v, letter) {
@@ -480,6 +493,6 @@ export async function renderNemrQuotation(view, { insertPages = 0, include = nul
 }
 
 /** The page furniture and type, for the panel quotation layout (panelQuotation.js) to share. */
-export const kit = Object.freeze({ F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, money, cur, has, fmtDay, titleCase, quotationFooterHeight });
+export const kit = Object.freeze({ F, M, HEADER_H, FOOTER_H, registerFonts, header, footer, hairline, label, pageTitle, sectionHeading, para, limit, money, cur, has, fmtDay, titleCase, quotationFooterHeight, commercialSignoff });
 
 export default { renderNemrQuotation, PALETTE, kit };

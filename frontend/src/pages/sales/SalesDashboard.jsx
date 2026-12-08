@@ -1,4 +1,6 @@
-import { useState, useEffect } from 'react';
+import {useState,useEffect} from 'react';
+import {useAuth} from '../../context/AuthContext.jsx';
+import EmployeePerformance from './EmployeePerformance.jsx';
 import { Link } from 'react-router-dom';
 import { salesApi } from '../../api/salesApi.js';
 import { StatusChip, compactMoney, money, Skeleton, ErrorNote } from '../../components/sales/primitives.jsx';
@@ -16,7 +18,10 @@ import UpcomingHolidays from '../../components/UpcomingHolidays.jsx';
 const STAGES = ['NEW', 'QUALIFIED', 'NEGOTIATION', 'WON', 'LOST'];
 
 export default function SalesDashboard() {
-  const [days, setDays] = useState(30);
+  const [days,setDays]=useState(30);
+  const {roleCodes}=useAuth();
+  const [showPerformance,setShowPerformance]=useState(false);
+  const canPerformance=(roleCodes||[]).some(r=>['ADMIN','SALES_MANAGER'].includes(r));
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -59,6 +64,7 @@ export default function SalesDashboard() {
         </div>
       </header>
 
+      {canPerformance&&<section className="card" style={{marginBottom:16}}><div className="card__head"><h2>Employee performance</h2><button className="btn btn--sm" onClick={()=>setShowPerformance(v=>!v)} aria-expanded={showPerformance}>{showPerformance?'Hide report':'Open report'}</button></div>{showPerformance&&<EmployeePerformance days={days}/>}</section>}
       <div className="ms-split">
       <div className="ms-main">
       {/* ------------------------------ Action queue ------------------------------ */}

@@ -2,7 +2,8 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import { ProformaInvoice, Handoff, FollowUp, Notification, EmailLog, CustomerResponse } from '../../../models/salesCrm.js';
 import { scopeQuery } from '../../../config/salesPermissions.js';
-import { can, asyncRoute, ok, badRequest } from './guards.js';
+import {can,asyncRoute,ok,badRequest,forbidden} from './guards.js';
+import {canReadPerformance,reportDays,assemblePerformance} from '../../../services/salesPerformancePolicy.js';
 
 /**
  * Dashboard, cross-document search, approvals inbox and notifications.
@@ -114,6 +115,34 @@ router.get('/dashboard', can('sales.report.view'), asyncRoute(async (req, res) =
       }
       : { sent: 0, opened: 0, clicked: 0, openRate: 0 }
   });
+}));
+
+/* On demand only. The existing tenant aggregate middleware is intentionally
+ * not bypassed, and ownership scope still applies to every query. No cross-
+ * collection lookup or per-employee DB request. */
+router.get('/reports/employee-performance',can('sales.report.view'),asyncRoute(async(req,res)=>{
+ if(!canReadPerformance(req.user))throw forbidden('Sales manager or administrator access required.');
+ const days=reportDays(req.query.days);if(!days)throw badRequest('Choose 7, 30, 90 or 365 days.');
+ const now=new Date(),since=new Date(now.getTime()-days*864e5),window={$gte:since,$lte:now};
+ const base={deletedAt:null,...scopeMatch(req.user)};
+ const M=n=>mongoose.model(n);
+ const groupCount={$group:{_id:'$owner',count:{$sum:1}}};
+ const [leads,quotes,orders,followups]=await Promise.all([
+  M('Lead').aggregate([{$match:{...base,createdAt:window}},groupCount]).option({maxTimeMS:8000}),
+  M('Quotation').aggregate([
+   {$match:{...base,sentAt:window,status:{$ne:'CANCELLED'}}},
+   {$sort:{sentAt:-1,_id:-1}},
+   {$group:{_id:{$ifNull:['$rootQuotation','$_id']},owner:{$first:'$owner'},status:{$first:'$status'},decision:{$first:'$customerDecision'},firstSent:{$min:'$sentAt'},firstCreated:{$min:'$createdAt'}}},
+   {$set:{duration:{$cond:[{$and:[{$eq:[{$type:'$firstCreated'},'date']},{$gte:['$firstSent','$firstCreated']}]},{$subtract:['$firstSent','$firstCreated']},null]}}},
+   {$group:{_id:'$owner',count:{$sum:1},accepted:{$sum:{$cond:[{$or:[{$eq:['$decision','ACCEPTED']},{$in:['$status',['ACCEPTED','CONVERTED','PARTIALLY_ORDERED']]}]},1,0]}},converted:{$sum:{$cond:[{$in:['$status',['CONVERTED','PARTIALLY_ORDERED']]},1,0]}},turnaroundMs:{$sum:{$ifNull:['$duration',0]}},turnaroundCount:{$sum:{$cond:[{$ne:['$duration',null]},1,0]}}}}
+  ]).option({maxTimeMS:8000}),
+  M('SalesOrder').aggregate([{$match:{...base,confirmedAt:window,status:{$nin:['CANCELLED','DRAFT','REJECTED']}}},{$group:{_id:{owner:'$owner',currency:{$ifNull:['$currency','INR']}},count:{$sum:1},value:{$sum:'$grandTotal'}}}]).option({maxTimeMS:8000}),
+  FollowUp.aggregate([{$match:{...base,status:{$in:['PLANNED','OVERDUE']},scheduledAt:{$lte:now}}},groupCount]).option({maxTimeMS:8000})
+ ]);
+ const ids=[...new Set([...leads,...quotes,...followups].map(x=>x._id).concat(orders.map(x=>x._id.owner)).filter(Boolean).map(String))];
+ const users=ids.length?await M('User').find({_id:{$in:ids}}).select('name').lean():[];
+ res.setHeader('Cache-Control','private, no-store');
+ ok(res,{period:{days,since,until:now},rows:assemblePerformance({leads,quotes,orders,followups,users})});
 }));
 
 /* ------------------------------ Global search ----------------------------- */
