@@ -80,14 +80,14 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
 
   return (
     <Panel
-      title={<><Calculator size={15} /> Work order cost {showHeader ? `— ${v.workOrder.number}` : ""} <CostPill status={v.status} /></>}
+      title={<><Calculator size={15} /> WO estimate / approved baseline {showHeader ? `— ${v.workOrder.number}` : ""} <CostPill status={v.status} /></>}
       actions={
         <>
           {open && mayHeads && (
             <button className="btn btn--primary btn--sm" disabled={busy || !v.canFinalise || dirtyRates.length > 0}
               title={!v.canFinalise ? "Every material needs a rate first" : dirtyRates.length ? "Save the rates first" : ""}
-              onClick={() => { const note = window.prompt("Finalise this work order's cost? Note (optional):", ""); if (note !== null) call(() => api.post(`/wo-costing/work-orders/${woId}/finalise`, { note }), "Cost finalised"); }}>
-              <Lock size={13} /> Finalise cost
+              onClick={() => { const note = window.prompt("Finalise this work order's estimate? Note (optional):", ""); if (note !== null) call(() => api.post(`/wo-costing/work-orders/${woId}/finalise`, { note }), "Cost finalised"); }}>
+              <Lock size={13} /> Finalise estimate
             </button>
           )}
           {!open && mayReopen && (
@@ -122,10 +122,10 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
         <div className="s-nudge">No BOM on this work order yet. Production attaches it; then purchase can give the material rates.</div>
       ) : (
         <>
-          <h4 className="cr-small" style={{ margin: "4px 0 6px" }}>Material — posted issue cost plus estimate for remaining quantity</h4>
+          <h4 className="cr-small" style={{ margin: "4px 0 6px" }}>Estimated completion cost — actual issued value plus remaining estimate</h4>
           <div className="table-wrap">
             <table className="grid-table">
-              <thead><tr><th>Material</th><th className="right">Qty</th><th className="right">Rate</th><th className="right">Amount</th><th>Priced from</th>{open && mayRate && <th className="right">Override rate</th>}</tr></thead>
+              <thead><tr><th>Material</th><th className="right">Qty</th><th className="right">Estimated rate</th><th className="right">Estimated amount</th><th>Priced from</th>{open && mayRate && <th className="right">Override rate</th>}</tr></thead>
               <tbody>
                 {v.lines.map((l) => (
                   <Fragment key={l.item}>
@@ -148,11 +148,11 @@ export default function WorkOrderCost({ woId, showHeader = false }) {
                         </td>
                       )}
                     </tr>
-                    {openLine === l.item && l.auto.parts.length > 0 && (
+                    {openLine === l.item && (l.auto.parts.length > 0 || l.issuedMovements?.length>0) && (
                       <tr>
                         <td colSpan={open && mayRate ? 6 : 5} className="muted cr-small">
                           {l.auto.parts.map((p,i)=><div key={i}>{p.qty} {l.uom} × {fmtMoney(p.rate)} = {fmtMoney(p.value)} — {p.source}</div>)}
-                          <div><b>Posted material cost: {fmtMoney(l.actualIssuedValue??0)}</b> · manual rates affect unissued quantity only</div>
+                          <div><b>Posted material cost: {fmtMoney(l.actualIssuedValue??0)}</b> · net posted rate {l.actualIssuedRate==null?"—":l.actualIssuedRate} · manual rates affect unissued quantity only</div>
                           {(l.issuedMovements||[]).map((m,i)=><div key={i}>{m.issue} · {m.batchNo||"Unbatched"} · {m.qty} × {fmtMoney(m.unitCost)} · {fmtMoney(m.value)} · {m.origin?.status==="VERIFIED"?m.origin.supplier?.name||"Verified supplier":`Supplier attribution ${m.origin?.status||"UNKNOWN"}`}</div>)}
                           {l.auto.unpricedQty > 0 && <div className="warn-text">{l.auto.unpricedQty} {l.uom} has no price anywhere yet</div>}
                         </td>

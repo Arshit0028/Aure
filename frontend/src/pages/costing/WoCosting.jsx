@@ -3,7 +3,8 @@ import { useNavigate, useParams, useLocation, Link } from "react-router-dom";
 import { Search } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtMoney, fmtDate } from "../../components/primitives.jsx";
-import WorkOrderCost, { CostPill } from "../../components/WorkOrderCost.jsx";
+import { CostPill } from "../../components/WorkOrderCost.jsx";
+import WoCostingView from "../production/WoCostingView.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import "../../styles/costing.css";
 
@@ -26,7 +27,7 @@ const useBase = () => (useLocation().pathname.startsWith("/purchase") ? "/purcha
 export default function WoCosting() {
   const navigate = useNavigate();
   const base = useBase();
-  const [view, setView] = useState("NOT_STARTED");
+  const [view, setView] = useState("ALL");
   const [q, setQ] = useState("");
   const { data, loading } = useResource("/wo-costing/work-orders", { status: view, search: q || undefined });
   const rows = Array.isArray(data) ? data : [];
@@ -35,7 +36,7 @@ export default function WoCosting() {
       <PageHeader
         eyebrow="Costing & pricing"
         title="Work order costing"
-        subtitle="Production decides the material. Rates price themselves from issued batches, stock batches, open POs and the latest purchases — purchase can override any of them; costing adds labour, overhead, transport and the rest, then finalises."
+        subtitle="Actual material is net Store issues at recorded batch rates. The approved estimate is a separate planning figure. Open each work order to review actual labour, overhead and variance."
       />
       <Panel padded={false}>
         <div className="queue-bar">
@@ -54,7 +55,7 @@ export default function WoCosting() {
         {rows.length > 0 && (
           <div className="table-wrap">
             <table className="grid-table">
-              <thead><tr><th>Work order</th><th>Product</th><th className="right">Qty</th><th>Needed by</th><th className="right">Materials priced</th><th className="right">Total cost (live)</th><th>Status</th></tr></thead>
+              <thead><tr><th>Work order</th><th>Product</th><th className="right">Qty</th><th>Needed by</th><th className="right">Materials priced</th><th className="right">Actual issued material</th><th className="right">Estimate / approved baseline</th><th>Status</th></tr></thead>
               <tbody>
                 {rows.map((r) => (
                   <tr key={r._id} className="is-clickable" onClick={() => navigate(`${base}/${r._id}`)}>
@@ -63,6 +64,7 @@ export default function WoCosting() {
                     <td className="right cell-num">{r.quantity}</td>
                     <td className="muted">{fmtDate(r.requiredBy)}</td>
                     <td className={`right cell-num${r.priced < r.materials ? " warn-text" : ""}`}>{r.priced} / {r.materials}</td>
+                    <td className="right cell-num">{fmtMoney(r.actualMaterial)}</td>
                     <td className="right cell-num">
                       {fmtMoney(r.totalCost)}
                       {r.finalTotal != null && r.drift ? <div className={`cr-small ${r.drift > 0 ? "cr-late" : "ok-text"}`}>live {fmtMoney(r.liveTotal)}</div> : null}
@@ -81,13 +83,6 @@ export default function WoCosting() {
 }
 
 export function WoCostingDetail() {
-  const { id } = useParams();
-  const base = useBase();
-  return (
-    <>
-      <PageHeader eyebrow="Costing & pricing" title="Work order cost"
-        actions={<><Link className="btn btn--ghost" to={base}>Back to the list</Link><Link className="btn btn--ghost" to={`/production/work-orders/${id}`}>Open work order</Link></>} />
-      <WorkOrderCost woId={id} showHeader />
-    </>
-  );
+  const base=useBase();
+  return <WoCostingView backTo={base}/>;
 }

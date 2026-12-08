@@ -75,7 +75,7 @@ function WastageDialog({ woId, line, onClose, onDone }) {
   );
 }
 
-export default function WoCostingView() {
+export default function WoCostingView({backTo}={}) {
   const { id } = useParams();
   const { can } = useAuth();
   const reduce = useReducedMotion();
@@ -97,7 +97,7 @@ export default function WoCostingView() {
         eyebrow={<Link to={`/production/work-orders/${id}`} className="dsk-back"><ArrowLeft size={13} /> {wo.number}</Link>}
         title="Work order costing"
         subtitle={`${wo.item?.name || ""} ${wo.item?.sku ? `(${wo.item.sku})` : ""} · ${fmtNum(wo.quantity, 0)} planned · ${fmtNum(wo.producedQty, 0)} built · estimate ${d.estimatedSource === "FINALISED" ? "finalised" : "live (not finalised)"}`}
-        actions={<Link className="btn btn--ghost" to={`/production/work-orders/${id}`}>Back to work order</Link>} />
+        actions={<><Link className="btn btn--ghost" to={backTo||`/production/work-orders/${id}`}>{backTo?"Back to costing":"Back to work order"}</Link>{backTo&&<Link className="btn btn--ghost" to={`/production/work-orders/${id}`}>Open work order</Link>}</>} />
 
       {d.notes.length > 0 && <div className="dsk-blockers" role="note">{d.notes.map((n) => <p key={n}><CircleAlert size={13} aria-hidden="true" /> {n}</p>)}</div>}
 
@@ -107,8 +107,8 @@ export default function WoCostingView() {
           return (
             <motion.div key={k} className={`wcv-card${k === "total" ? " is-total" : ""}`} initial={reduce ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}>
               <div className="wcv-card__label">{label}</div>
-              <div className="wcv-card__row"><span>Estimated</span><b>{fmtMoney(b.estimated)}</b></div>
               <div className="wcv-card__row"><span>Actual</span><b>{fmtMoney(b.actual)}</b></div>
+              <div className="wcv-card__row"><span>Estimated</span><b>{fmtMoney(b.estimated)}</b></div>
               <div className="wcv-card__row"><span>Variance</span><Variance value={b.variance} pctValue={b.variancePct} /></div>
             </motion.div>
           );
@@ -121,7 +121,7 @@ export default function WoCostingView() {
         </motion.div>
       </div>
 
-      <Panel title="Material — estimated vs issued, returned, wasted, consumed">
+      <Panel title="Actual Store issues — batch rates and net material value">
         {d.materialLines.length === 0 ? <p className="muted">No material on this work order yet.</p> : (
           <div className="table-wrap"><table className="grid-table dsk-table wcc-mat">
             <thead><tr><th>Material</th><th className="num">Estimate</th><th className="num">Issued</th><th className="num">Returned</th><th className="num">Wasted</th><th className="num">Consumed</th><th className="num" title="Still to issue against the BOM">To issue</th><th className="num">Actual value</th><th className="num">Variance</th>{mayWaste && <th><span className="sr-only">Actions</span></th>}</tr></thead>
@@ -134,7 +134,7 @@ export default function WoCostingView() {
                 <td data-label="Wasted" className="num">{l.wastedQty ? <>{fmtNum(l.wastedQty, 3)}<div className="muted cr-small">{fmtMoney(l.wastedValue)}</div></> : <span className="muted">—</span>}</td>
                 <td data-label="Consumed" className="num">{fmtNum(l.consumedQty, 3)}</td>
                 <td data-label="To issue" className="num">{l.remainingQty ? fmtNum(l.remainingQty, 3) : <span className="muted">—</span>}</td>
-                <td data-label="Actual value" className="num">{fmtMoney(l.actualValue)}{l.actualRate != null && <div className="muted cr-small">@ {fmtMoney(l.actualRate)}{l.lastPurchaseRate ? ` · last bought ${fmtMoney(l.lastPurchaseRate)}` : ""}</div>}</td>
+                <td data-label="Actual value" className="num">{fmtMoney(l.actualValue)}{l.actualRate != null && <div className="muted cr-small">Net issue rate @ {fmtNum(l.actualRate,4)}</div>}{l.issuedMovements?.length>0&&<details style={{textAlign:"left",marginTop:6}}><summary>Posted issue / return details ({l.issuedMovements.length})</summary>{l.issuedMovements.map((m,i)=><div key={i} className="cr-small"><b>{m.issue||m.referenceType}</b> · {m.batchNo||"Unbatched"}<br />{fmtNum(m.qty,4)} × {fmtNum(m.unitCost,4)} = {fmtMoney(m.value)}</div>)}</details>}</td>
                 <td data-label="Variance" className="num"><Variance value={l.valueVariance} /></td>
                 {mayWaste && <td data-label="">{(l.components || []).some((c) => c.returnable > 0) && <button className="btn btn--ghost btn--sm" onClick={() => setWasting(l)} title="Record wastage — material lost on the floor" aria-label={`Record wastage of ${l.sku}`}><Trash2 size={13} /><span className="wcc-only-phone"> Wastage</span></button>}</td>}
               </tr>

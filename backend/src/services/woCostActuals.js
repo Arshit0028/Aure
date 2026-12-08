@@ -33,23 +33,6 @@ const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const r4 = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
 const LABOUR_HEADS = new Set(['labour', 'manufacturing']);
 
-async function actualMaterial(wo) {
-  const issues = M('MaterialIssue') ? await M('MaterialIssue').find({ workOrder: wo._id }).select('_id').lean() : [];
-  const reqs = M('StoreRequisition') ? await M('StoreRequisition').find({ workOrder: wo._id }).select('_id').lean() : [];
-  const refs = [...issues.map((i) => i._id), ...reqs.map((r) => r._id)];
-  if (!refs.length) return new Map();
-  const entries = await M('StockLedgerEntry').find({ referenceId: { $in: refs }, referenceType: { $in: ['MaterialIssue', 'StoreRequisition'] } })
-    .select('item direction quantity value unitCost').lean();
-  const out = new Map();
-  for (const e of entries) {
-    const sign = e.direction === 'OUT' ? 1 : -1;
-    const cur = out.get(S(e.item)) || { qty: 0, value: 0 };
-    cur.qty = r4(cur.qty + sign * Number(e.quantity || 0));
-    cur.value = r2(cur.value + sign * Number(e.value ?? Number(e.quantity || 0) * Number(e.unitCost || 0)));
-    out.set(S(e.item), cur);
-  }
-  return out;
-}
 
 async function actualLabour(wo) {
   const entries = await M('ProductionEntry').find({ workOrder: wo._id, status: 'POSTED' })
@@ -80,7 +63,8 @@ async function actualLabour(wo) {
 export async function actuals(woId, { brief = false } = {}) {
   const est = await woCosting.view(woId);
   const wo = await M('WorkOrder').findById(est.workOrder._id).select('number quantity producedQty scrapQty operations attachments productionStage status components wastage materialCost operationCost fgValueAbsorbed shortClosedAt').lean();
-  const [issued, labourLines] = await Promise.all([actualMaterial(wo), actualLabour(wo)]);
+  const issued=new Map(est.lines.map(l=>[S(l.item),{qty:l.actualIssuedQty,value:l.actualIssuedValue,movements:l.issuedMovements||[]} ]));
+  const labourLines=await actualLabour(wo);
 
   /* Estimated buckets from the sheet. */
   const s = est.summary || {};
@@ -112,7 +96,7 @@ export async function actuals(woId, { brief = false } = {}) {
       components: comps.map((c) => ({ _id: c._id, ...componentFigures(c) })),
       item: id, sku: e?.sku || itemOf.get(id)?.sku || '', name: e?.name || itemOf.get(id)?.name || '', uom: e?.uom || '',
       estQty: e?.qty ?? 0, estRate: e?.rate ?? null, estAmount,
-      actualQty: a.qty, actualValue: a.value, actualRate: a.qty ? r2(a.value / a.qty) : null,
+      actualQty: a.qty, actualValue: a.value, actualRate: a.qty>0 ? r4(a.value / a.qty) : null, issuedMovements:brief?[]:a.movements||[],
       qtyVariance: r4(a.qty - (e?.qty ?? 0)), valueVariance: estAmount == null ? null : r2(a.value - estAmount),
       notOnBom: !e,
     };
@@ -187,6 +171,7 @@ export async function actuals(woId, { brief = false } = {}) {
     history,
     notes: [
       est.stale && est.staleNote,
+      !est.ledgerCheck.ok && 'Posted Store ledger value differs from the WO recorded material cost; reconcile before approving costing.',
       !labourLines.length && 'No posted production entries yet — actual labour is zero until the floor books time.',
       est.status === 'NOT_STARTED' && 'The cost sheet has not been started — the estimate uses automatic material rates and no other heads.',
     ].filter(Boolean),
