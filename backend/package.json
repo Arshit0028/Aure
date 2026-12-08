@@ -10,6 +10,7 @@
   "scripts": {
     "backfill:product-serials": "node src/seed/backfillProductSerials.js",
     "migrate:serial-format": "node src/seed/migrateSerialFormat.js",
+    "backfill:wo-serials": "node src/seed/backfillWorkOrderSerials.js",
     "setup:design-coordinator": "node src/seed/setupDesignCoordinator.js",
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",
