@@ -249,6 +249,7 @@ export default function QuotationDetail() {
         </div>
       </header>
 
+      {q.inquirySource && <div className="s-nudge s-nudge--info" style={{ marginBottom: 12 }}><div><strong>Quotation from order inquiry</strong><p>Current costing and approved design are verified before conversion. This quotation creates one full Sales Order.</p><Link to={`/sales/inquiries/${q.inquirySource?._id || q.inquirySource}`}>Open source inquiry</Link></div></div>}
       {flash && (
         <div className={`s-flash s-flash--${flash.tone}`}>{flash.message}</div>
       )}

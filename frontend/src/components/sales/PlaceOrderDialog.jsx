@@ -35,6 +35,7 @@ export default function PlaceOrderDialog({ quotation: q, ordering, delivery, onC
   const open = lines.filter((l) => l.balance > 0);
   const accepted = q.customerDecision === 'ACCEPTED';
   const part = ordering?.anyOrdered;
+  const linked = Boolean(q.inquirySource);
 
   const [qty, setQty] = useState(() => Object.fromEntries(lines.map((l) => [String(l._id), l.balance > 0 ? String(l.balance) : '0'])));
   const [chargeEdits, setChargeEdits] = useState({});
@@ -78,7 +79,7 @@ export default function PlaceOrderDialog({ quotation: q, ordering, delivery, onC
 
   const submit = async (e) => {
     e.preventDefault();
-    if (busy || anyBad || badCharge || addrProblem || !chosen.length) return;
+    if (busy || anyBad || badCharge || addrProblem || !chosen.length || (linked && !takesAll)) return;
     setBusy(true);
     setError(null);
     try {
@@ -107,13 +108,13 @@ export default function PlaceOrderDialog({ quotation: q, ordering, delivery, onC
           <div>
             <h3 className="s-modal__title" id="po-title">{part ? 'Order the balance of' : 'Create order from'} {q.number}</h3>
             <p className="s-muted">
-              Enter what the customer is ordering now. Anything you leave out stays open on the quotation for a later order.
+              {linked ? 'This inquiry-linked quotation must be ordered in full to preserve the existing one-inquiry / one-order rule.' : 'Enter what the customer is ordering now. Anything you leave out stays open on the quotation for a later order.'}
               {part && ` ${ordering.orders.length} order${ordering.orders.length === 1 ? '' : 's'} placed so far (${ordering.orders.map((o) => o.number).join(', ')}).`}
             </p>
           </div>
           <div className="s-order__quick">
             <button type="button" className="btn btn--sm btn--ghost" onClick={() => setAll('all')}>Order everything left</button>
-            <button type="button" className="btn btn--sm btn--ghost" onClick={() => setAll('none')}>Clear</button>
+            {!linked && <button type="button" className="btn btn--sm btn--ghost" onClick={() => setAll('none')}>Clear</button>}
           </div>
         </header>
 
@@ -161,6 +162,7 @@ export default function PlaceOrderDialog({ quotation: q, ordering, delivery, onC
                             className="s-order__qty"
                             inputMode="decimal"
                             value={r.raw}
+                            readOnly={linked}
                             onChange={(e) => setQty((x) => ({ ...x, [String(r._id)]: e.target.value }))}
                             onFocus={(e) => e.target.select()}
                             aria-label={`Order now: ${r.name}`}
@@ -235,7 +237,7 @@ export default function PlaceOrderDialog({ quotation: q, ordering, delivery, onC
           {error && <div className="s-pay__bad" role="alert" style={{ marginTop: 10 }}>{error}</div>}
           <div className="s-modal__actions">
             <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>Cancel</button>
-            <button type="submit" className="btn btn--success" disabled={busy || anyBad || badCharge || Boolean(addrProblem) || !chosen.length}>
+            <button type="submit" className="btn btn--success" disabled={busy || anyBad || badCharge || Boolean(addrProblem) || !chosen.length || (linked && !takesAll)}>
               {busy ? 'Placing…' : `${takesAll && !part ? 'Create order' : takesAll ? 'Order the balance' : 'Place part order'} (${chosen.length} line${chosen.length === 1 ? '' : 's'})`}
             </button>
           </div>
