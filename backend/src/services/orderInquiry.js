@@ -9,6 +9,7 @@ import { withTransaction } from '../config/db.js';
 import { getPolicy } from './o2c/policy.js';
 import { SHOPFLOOR_KEYS, shopfloorLabel, designLinesFor } from './shopfloors.js';
 import dw from './designWork.js';
+import { COORDINATION_TYPES, fingerprintOf, costingDecisionView, requestNext, responsibleSide, canCoordinate } from './inquiryCoordinationPolicy.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 
 /**
@@ -579,6 +580,105 @@ function lineView(l, { designSide }) {
   };
 }
 
+function assertSalesWriter(actor) {
+  if (!has(actor, 'sales.create') && !has(actor, 'sales.update')) throw forbidden('Sales records commercial and document decisions.');
+}
+function assertOpenInquiry(inq) {
+  if (CLOSED.includes(inq.status)) throw conflict('This inquiry is closed.');
+}
+export async function recordCostingDecision({ id, decision, note, actor }) {
+  assertSalesWriter(actor);
+  if (!['ACCEPTED', 'REJECTED'].includes(decision)) throw badRequest('Choose accepted or rejected.');
+  const why = txt(note, 1000);
+  if (!why) throw badRequest('Record the customer response or reference.');
+  return withInquiryLock(id, async () => {
+    const inq = await load(id);
+    assertOpenInquiry(inq);
+    await syncCosting(inq);
+    const fingerprint = fingerprintOf(inq.lines);
+    if (!fingerprint) throw conflict('Every line needs a current approved price before recording the customer decision.');
+    const last = inq.costingDecisions?.[inq.costingDecisions.length - 1];
+    if (last?.fingerprint === fingerprint && last.decision === decision && last.note === why) return;
+    inq.costingDecisions.push({ at: new Date(), by: actor._id, byName: nameOf(actor), decision, note: why, fingerprint });
+    log(inq, actor, 'CUSTOMER_COSTING_' + decision, why);
+    await inq.save();
+    await audit(inq, actor, 'UPDATE', 'Customer costing ' + decision.toLowerCase());
+    await tell([inq.design?.engineer], inq, { title: inq.number + ': customer costing ' + decision.toLowerCase(), body: why, link: '/design/inquiries/' + inq._id, module: 'design' });
+  });
+}
+export async function requestDocument({ id, body, actor }) {
+  assertSalesWriter(actor);
+  const description = txt(body.description, 500);
+  const dueDate = dateOrNull(body.dueDate, 'Response due date');
+  if (!COORDINATION_TYPES.includes(body.docType) || !description || !dueDate) throw badRequest('Choose a document type, describe the request and enter a due date.');
+  return withInquiryLock(id, async () => {
+    const inq = await load(id);
+    assertOpenInquiry(inq);
+    if (inq.status === 'DRAFT') throw conflict('Send the inquiry to Design first.');
+    if (inq.documentRequests.length >= 100) throw conflict('This inquiry has reached its document request limit.');
+    if (inq.documentRequests.some((r) => r.status !== 'ACCEPTED' && r.docType === body.docType && r.description === description)) throw conflict('An open request for this document already exists.');
+    const now = new Date();
+    inq.documentRequests.push({ docType: body.docType, description, dueDate, requestedAt: now, requestedBy: actor._id, requestedByName: nameOf(actor), events: [{ at: now, by: actor._id, byName: nameOf(actor), action: 'REQUESTED', note: description }] });
+    log(inq, actor, 'DOCUMENT_REQUESTED', body.docType + ': ' + description);
+    await inq.save();
+    await audit(inq, actor, 'UPDATE', 'Requested ' + body.docType);
+    const notice = { title: inq.number + ': ' + body.docType + ' requested', body: description, link: '/design/inquiries/' + inq._id, module: 'design' };
+    if (inq.design?.engineer) await tell([inq.design.engineer], inq, notice);
+    else await tellPermission('design.approve', inq, notice);
+  });
+}
+export async function actOnDocumentRequest({ id, requestId, body, actor }) {
+  return withInquiryLock(id, async () => {
+    const inq = await load(id);
+    assertOpenInquiry(inq);
+    const request = inq.documentRequests.id(requestId);
+    if (!request) throw notFound('Document request not found.');
+    const action = body.action;
+    const next = requestNext(request.status, action);
+    if (!next) throw conflict('That response is not valid at this request stage.');
+    const note = txt(body.note, 500);
+    if (action === 'SUBMIT') {
+      if (!has(actor, 'design.update') || !dw.canWork(inq.design, actor).ok) throw forbidden('The assigned Design engineer submits the requested document.');
+      if (!isId(body.documentId)) throw badRequest('Choose a document uploaded to this inquiry.');
+      const doc = await BusinessDocument.findOne({ _id: body.documentId, entityType: 'OrderInquiry', entityId: inq._id, docType: request.docType, status: 'ACTIVE' }).select('_id version').lean();
+      if (!doc) throw badRequest('Choose a current document of the requested type on this inquiry.');
+      if (request.document && S(request.document) === S(doc._id)) throw conflict('Upload and select the revised document before resubmitting.');
+      request.document = doc._id;
+      request.documentVersion = doc.version;
+    } else {
+      assertSalesWriter(actor);
+      if (!note) throw badRequest('Record the review or revision reason.');
+      if (action === 'ACCEPT' && !(await BusinessDocument.exists({ _id: request.document, entityType: 'OrderInquiry', entityId: inq._id, status: 'ACTIVE' }))) throw conflict('This document revision is no longer current.');
+    }
+    request.status = next;
+    request.events.push({ at: new Date(), by: actor._id, byName: nameOf(actor), action, note, document: request.document, version: request.documentVersion });
+    log(inq, actor, 'DOCUMENT_REQUEST_' + next, request.docType + (note ? ': ' + note : ''));
+    await inq.save();
+    await audit(inq, actor, 'UPDATE', 'Document request ' + next.toLowerCase());
+    const toSales = action === 'SUBMIT';
+    const notice = { title: inq.number + ': ' + request.docType + ' ' + next.toLowerCase().replace('_', ' '), body: note || request.description, link: (toSales ? '/sales/inquiries/' : '/design/inquiries/') + inq._id, module: toSales ? 'sales' : 'design' };
+    if (toSales) await tell([inq.owner], inq, notice);
+    else if (inq.design?.engineer) await tell([inq.design.engineer], inq, notice);
+    else await tellPermission('design.approve', inq, notice);
+  });
+}
+export async function coordinationQueue({ actor }) {
+  if (!canCoordinate(actor)) throw forbidden('Only authorized coordinators, Management and Admin may open this queue.');
+  // Retain plant/division/owner scoping from the model; never elevate an ordinary coordinator.
+  const rows = await OrderInquiry.aggregate([
+    { $match: { deletedAt: null, status: { $in: OPEN }, 'documentRequests.status': { $in: ['REQUESTED', 'SUBMITTED', 'REVISION_REQUIRED'] } } },
+    { $unwind: '$documentRequests' },
+    { $match: { 'documentRequests.status': { $in: ['REQUESTED', 'SUBMITTED', 'REVISION_REQUIRED'] } } },
+    { $sort: { 'documentRequests.dueDate': 1, _id: 1 } },
+    { $limit: 501 },
+    { $project: { number: 1, customerName: 1, ownerName: 1, engineer: '$design.engineerName', request: '$documentRequests' } },
+  ]);
+  return { truncated: rows.length > 500, rows: rows.slice(0, 500).map(({ request, ...i }) => ({
+    ...i, requestId: request._id, docType: request.docType, description: request.description, dueDate: request.dueDate,
+    status: request.status, waitingOn: responsibleSide(request.status),
+  })) };
+}
+
 export async function getInquiry({ id, actor }) {
   const inq = await load(id);
   if (await syncCosting(inq)) await inq.save();
@@ -599,6 +699,9 @@ export async function getInquiry({ id, actor }) {
     lines: (docInq.lines || []).map((l) => lineView(l, { designSide })),
     sentToDesign: inq.sentToDesignAt ? { at: inq.sentToDesignAt, byName: inq.sentToDesignByName } : null,
     design: dw.workView(inq.design),
+    costingDecision: costingDecisionView(inq.lines, inq.costingDecisions || []),
+    documentRequests: (inq.documentRequests || []).map((r) => r.toObject()),
+    requestDocuments: CLOSED.includes(inq.status) ? [] : (await BusinessDocument.find({ entityType: 'OrderInquiry', entityId: inq._id, status: 'ACTIVE', docType: { $in: COORDINATION_TYPES } }).select('docType title version').lean()),
     approval: { blocker, documents: docs.map((d) => ({ _id: d._id, docType: d.docType, title: d.title, version: d.version || 1, status: d.approval?.status || null })) },
     readiness: blockers,
     salesOrder: inq.salesOrder ? { _id: inq.salesOrder, number: inq.salesOrderNumber } : null,
@@ -713,6 +816,7 @@ export async function bomLines({ id, lineId }) {
 
 export default {
   createInquiry, updateInquiry, sendToDesign, closeInquiry, setLineDesign, requestCosting, syncCosting,
+  recordCostingDecision, requestDocument, actOnDocumentRequest, coordinationQueue,
   readiness, orderLines, convertToOrder, directForwardInquiry, getInquiry, listInquiries, designInquiries, bomLines, bomChoices,
   SALES_TABS, DESIGN_TABS, OPEN, INQUIRY_STATUSES,
 };

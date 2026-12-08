@@ -16,7 +16,8 @@ import "../../styles/inquiry.css";
  * where each one is: with Design, with the customer, ready to convert, converted.
  */
 export default function InquiryList() {
-  const { can } = useAuth();
+  const { can, user } = useAuth();
+  const coordinator = (user?.roleCodes || []).some(r => ["ADMIN","MANAGEMENT","COORDINATOR","SALES_COORDINATOR"].includes(r));
   const [sp, setSp] = useSearchParams();
   const tab = sp.get("tab") || "OPEN";
   const q = sp.get("q") || "";
@@ -29,7 +30,7 @@ export default function InquiryList() {
     <>
       <PageHeader eyebrow="Sales" title={<><MessageSquareText size={20} style={{ verticalAlign: -3 }} /> Order inquiries</>}
         subtitle="The customer's requirement taken to Design before there is an order: drawings, GTP, BOM and an approved price — then one click to the sales order."
-        actions={can("sales.create") && <Link className="btn btn--primary" to="/sales/inquiries/new"><Plus size={14} aria-hidden="true" /> New inquiry</Link>} />
+        actions={<>{coordinator && <Link className="btn" to="/sales/inquiries/coordination">Coordination desk</Link>}{can("sales.create") && <Link className="btn btn--primary" to="/sales/inquiries/new"><Plus size={14} aria-hidden="true" /> New inquiry</Link>}</>} />
       <div className="o2c-toolbar">
         <input className="input" type="search" placeholder="Number, title or customer…" defaultValue={q} aria-label="Search inquiries"
           onChange={(e) => { clearTimeout(typing.current); const v = e.target.value.trim(); typing.current = setTimeout(() => set("q", v), 350); }} />
