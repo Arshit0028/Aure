@@ -149,6 +149,7 @@ const ControlTower = lazyPage(() => import("./pages/o2c/ControlTower.jsx"));
 const DesignDesk = lazyPage(() => import("./pages/design/DesignDesk.jsx"));
 const DesignJob = lazyPage(() => import("./pages/design/DesignJob.jsx"));
 const InquiryList = lazyPage(() => import("./pages/sales/InquiryList.jsx"));
+const CoordinationDesk = lazyPage(() => import("./pages/sales/CoordinationDesk.jsx"));
 const InquiryDetail = lazyPage(() => import("./pages/sales/InquiryDetail.jsx"));
 const DesignInquiries = lazyPage(() => import("./pages/design/DesignInquiries.jsx"));
 const DesignWorkbench = lazyPage(() => import("./pages/design/DesignWorkbench.jsx"));
@@ -780,6 +781,7 @@ function routeTree() {
         {/* ------------------------------- Design ---------------------------- */}
         <Route path="sales/terms-templates" element={<QuotationTerms />} />
         <Route path="sales/inquiries" element={<InquiryList />} />
+        <Route path="sales/inquiries/coordination" element={<CoordinationDesk />} />
         <Route path="sales/inquiries/new" element={<InquiryDetail side="sales" create />} />
         <Route path="sales/inquiries/:id" element={<InquiryDetail side="sales" />} />
         <Route path="sales/documents" element={<DocumentInbox side="SALES" />} />

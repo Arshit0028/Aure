@@ -7,6 +7,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, StatusPill, Modal, Field, TextInput, TextArea, Drawer, fmtDate, fmtDateTime, fmtMoney, fmtNum } from "../../components/primitives.jsx";
 import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import DocumentExchange from "../../components/DocumentExchange.jsx";
+import InquiryCoordination from "../../components/InquiryCoordination.jsx";
 import ProductPicker from "../../components/ProductPicker.jsx";
 import { useRunner, TextDialog } from "../o2c/common.jsx";
 import { DesignWorkPanel } from "../design/designWork.jsx";
@@ -259,7 +260,7 @@ export default function InquiryDetail({ side = "sales", create = false }) {
         subtitle={`${d.title} · ${d.customerName || "customer not set"}${d.productLine ? ` · ${d.productLine.label}` : ""}${d.owner ? ` · ${d.owner.name}` : ""}${d.requiredBy ? ` · needed by ${fmtDate(d.requiredBy)}` : ""}`}
         actions={<>
           {d.salesOrder && <Link className="btn btn--primary" to={`/sales/orders/${d.salesOrder._id}`}><ShoppingCart size={14} aria-hidden="true" /> {d.salesOrder.number}</Link>}
-          {!designSide && d.can.sendToDesign && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg({ k: "send" })}><Send size={14} aria-hidden="true" /> Send to Design</button>}
+          {!designSide && d.can.sendToDesign && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg({ k: "send" })}><Send size={14} aria-hidden="true" /> Request costing / design</button>}
           {!designSide && d.can.convert && <button className="btn btn--primary" disabled={busy || d.readiness.length > 0} title={d.readiness.length ? "See what is still needed" : undefined} onClick={() => setDlg({ k: "convert" })}><ShoppingCart size={14} aria-hidden="true" /> Convert to sales order</button>}
           {d.can.directForward && <button className="btn btn--ghost" disabled={busy} onClick={() => setDlg({ k: "forward" })}><Truck size={14} aria-hidden="true" /> Forward to Production…</button>}
           {!designSide && d.can.close && <button className="btn btn--ghost" disabled={busy} onClick={() => setDlg({ k: "close" })}><XCircle size={14} aria-hidden="true" /> Lost / cancel…</button>}
@@ -317,6 +318,8 @@ export default function InquiryDetail({ side = "sales", create = false }) {
         <DesignWorkPanel kind="inquiry" id={id} work={d.design} approval={d.approval} busy={busy} run={run}
           can={{ assign: d.can.assign, work: d.can.work, decide: d.can.decide && !designSide, waive: d.can.waive }}
           urls={{ assign: `${design}/assign`, start: `${design}/start`, send: `${design}/send-for-approval`, decide: `${sales}/customer-decision`, waive: `${design}/waive` }} />
+
+        <InquiryCoordination inquiry={d} designSide={designSide} busy={busy} run={run} />
 
         <BusinessDocuments entityType="OrderInquiry" entityId={id} title="Enquiry, specification, drawings and GTP" onChanged={reload} />
 

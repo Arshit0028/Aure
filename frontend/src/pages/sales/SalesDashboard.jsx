@@ -4,6 +4,8 @@ import { salesApi } from '../../api/salesApi.js';
 import { StatusChip, compactMoney, money, Skeleton, ErrorNote } from '../../components/sales/primitives.jsx';
 import ProfileCard from '../../components/ProfileCard.jsx';
 import UpcomingHolidays from '../../components/UpcomingHolidays.jsx';
+import SalespersonPerformance from '../../components/SalespersonPerformance.jsx';
+import { useAuth } from '../../context/AuthContext.jsx';
 
 /**
  * Sales dashboard.
@@ -16,6 +18,8 @@ import UpcomingHolidays from '../../components/UpcomingHolidays.jsx';
 const STAGES = ['NEW', 'QUALIFIED', 'NEGOTIATION', 'WON', 'LOST'];
 
 export default function SalesDashboard() {
+  const { user } = useAuth();
+  const management = (user?.roleCodes || []).some(r => ['ADMIN', 'MANAGEMENT'].includes(r));
   const [days, setDays] = useState(30);
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -59,6 +63,7 @@ export default function SalesDashboard() {
         </div>
       </header>
 
+      {management && <SalespersonPerformance days={days} />}
       <div className="ms-split">
       <div className="ms-main">
       {/* ------------------------------ Action queue ------------------------------ */}
