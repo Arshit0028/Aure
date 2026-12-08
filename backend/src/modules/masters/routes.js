@@ -197,6 +197,7 @@ const itemResource = ({ scope = null, withExtras = false } = {}) => crudRouter({
    * Product Master items keep their own codes.
    */
   beforeCreate: async (payload) => {
+    for(const key of ['gtps','videos','technicalDocuments'])delete payload[key];
     if (payload.materialGroup === '') delete payload.materialGroup;
     /* A cleared select sends '' — that means "none", not an id. */
     for (const k of ['tax', 'uom', 'preferredSupplier']) if (payload[k] === '') delete payload[k];
@@ -207,6 +208,7 @@ const itemResource = ({ scope = null, withExtras = false } = {}) => crudRouter({
   },
   beforeUpdate: async (doc, body) => {
     keepCatalogue(doc, body);
+    for(const key of ['gtps','videos','technicalDocuments'])delete body[key];
     if (body.materialGroup === '') body.materialGroup = null;
     for (const k of ['tax', 'preferredSupplier']) if (body[k] === '') body[k] = null;
     if (body.uom === '') delete body.uom; // the unit is required; a blank select leaves it unchanged

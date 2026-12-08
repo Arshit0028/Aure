@@ -49,6 +49,7 @@ import { installBomEngineering } from "./modules/bomEngineering/install.js";
 import { installProcurementControl } from "./modules/procurement/install.js";
 import { installBusinessDocuments } from "./modules/businessDocuments/install.js";
 import { productMediaRouter, mediaFileRouter } from "./modules/productMedia/routes.js";
+import designLibraryRouter from "./modules/designLibrary/routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
 import { isCloudinaryConfigured, isOpenAIConfigured, isAnthropicConfigured } from "./config/env.js";
 import { cloudinaryStatus } from "./services/fileService.js";
@@ -437,6 +438,7 @@ export function createApp() {
 
   /* Product images, datasheets and drawings — before apiRouter, which owns the rest of /api/masters. */
   app.use("/api/masters/products/:id/media", productMediaRouter);
+  app.use("/api/design/library", designLibraryRouter);
 
   app.use("/api", apiRouter);
 

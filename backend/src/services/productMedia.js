@@ -33,6 +33,7 @@ function sniff(buf) {
   if (buf.length > 8 && buf.readUInt32BE(0) === 0x89504e47) return 'image/png';
   if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
   if (buf.length > 4 && buf.toString('latin1', 0, 5) === '%PDF-') return 'application/pdf';
+  if(buf.length>=16&&buf.toString('ascii',4,8)==='ftyp'&&buf.readUInt32BE(0)>=16&&buf.readUInt32BE(0)<=buf.length&&['isom','iso2','mp41','mp42','avc1','M4V '].includes(buf.toString('ascii',8,12)))return 'video/mp4';
   return null;
 }
 
@@ -42,7 +43,7 @@ const mediaUrl = (blobId) => `${(process.env.PUBLIC_API_URL || '').replace(/\/$/
 
 async function loadItem(itemId) {
   if (!mongoose.isValidObjectId(itemId)) throw notFound('Product not found');
-  const item = await Item().findById(itemId).select('sku name images primaryImage datasheets drawings').lean();
+  const item = await Item().findById(itemId).select('sku name images primaryImage datasheets drawings gtps videos technicalDocuments').lean();
   if (!item) throw notFound('Product not found');
   return item;
 }
@@ -50,7 +51,7 @@ async function loadItem(itemId) {
 /** Everything in the three slots, in order, with the primary flagged. */
 export async function listMedia(itemId) {
   const item = await loadItem(itemId);
-  const ids = ['images', 'datasheets', 'drawings'].flatMap((s) => item[s] || []);
+  const ids = Object.keys(MEDIA_SLOTS).flatMap((s) => item[s] || []);
   const blobs = await ProductMediaBlob.find({ item: item._id, detachedAt: null }).select('-data').lean();
   const assets = FileAsset() && ids.length
     ? await FileAsset().collection.find({ _id: { $in: ids.map(oid) } }).project({ filename: 1, url: 1, mimeType: 1, size: 1, createdAt: 1 }).toArray()
@@ -59,16 +60,16 @@ export async function listMedia(itemId) {
     const a = assets.find((x) => String(x._id) === String(id));
     const b = blobs.find((x) => String(x.fileAsset) === String(id));
     return a ? {
-      _id: a._id, filename: a.filename, url: a.url, mimeType: a.mimeType, size: a.size,
+      _id: a._id, filename: a.filename, url: MEDIA_SLOTS[slot].private?null:a.url, mimeType: a.mimeType, size: a.size, private:Boolean(MEDIA_SLOTS[slot].private), bundleEligible:Boolean(b),
       uploadedAt: b?.createdAt || a.createdAt, primary: slot === 'images' && String(item.primaryImage) === String(a._id),
     } : null;
   }).filter(Boolean);
-  return { images: view('images'), datasheets: view('datasheets'), drawings: view('drawings') };
+  return Object.fromEntries(Object.keys(MEDIA_SLOTS).map(slot=>[slot,view(slot)]));
 }
 
 export async function uploadMedia(itemId, slot, file, actor) {
   const rule = MEDIA_SLOTS[slot];
-  if (!rule) throw badRequest(`Unknown slot "${slot}". Use images, datasheets or drawings.`);
+  if (!rule) throw badRequest(`Unknown slot "${slot}". Use a supported product media category.`);
   if (!file?.buffer?.length) throw badRequest('No file received. Attach it in the "file" field.');
   const item = await loadItem(itemId);
 
@@ -94,7 +95,7 @@ export async function uploadMedia(itemId, slot, file, actor) {
   const assetId = new mongoose.Types.ObjectId();
   if (FileAsset()) {
     await FileAsset().collection.insertOne({
-      _id: assetId, filename: fileName, originalName: file.originalname, url: mediaUrl(blob._id), mimeType,
+      _id: assetId, filename: fileName, originalName: file.originalname, url: rule.private?`${(process.env.PUBLIC_API_URL||'').replace(/\/$/,'')}/api/design/library/${item._id}/files/${assetId}`:mediaUrl(blob._id), mimeType,
       size: file.buffer.length, provider: 'database', storageKey: String(blob._id),
       entityType: 'Item', entityId: item._id, purpose: slot, uploadedBy: actor?._id || null,
       createdAt: new Date(), updatedAt: new Date(),
@@ -123,7 +124,7 @@ export async function setPrimaryImage(itemId, assetId, actor) {
 
 export async function removeMedia(itemId, assetId, actor) {
   const item = await loadItem(itemId);
-  const slot = ['images', 'datasheets', 'drawings'].find((s) => (item[s] || []).some((id) => String(id) === String(assetId)));
+  const slot = Object.keys(MEDIA_SLOTS).find((s) => (item[s] || []).some((id) => String(id) === String(assetId)));
   if (!slot) throw notFound('That file is not on this product.');
 
   const update = { $pull: { [slot]: oid(assetId) } };
