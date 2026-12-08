@@ -640,7 +640,7 @@ async function openWorkOrderUnlocked({ orderId, lineId, payload = {}, actor }) {
       );
   }
 
-  const wo = new WorkOrder({
+  let wo = new WorkOrder({
     number: await numberFromSalesOrder("WorkOrder", order.number),
     item: asId(line.item),
     quantity,
@@ -683,7 +683,7 @@ async function openWorkOrderUnlocked({ orderId, lineId, payload = {}, actor }) {
   });
 
   if (bom) await applyBom(wo, bom, actor);
-  await wo.save();
+  wo=await (await import('./productSerials.js')).saveWorkOrderWithSerials(wo,actor);
 
   /* Into the line's order package (its WO package), with the BOM it was opened on. */
   {

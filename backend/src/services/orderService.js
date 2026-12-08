@@ -290,6 +290,7 @@ export async function punchFromInquiry({ inquiry, payload, actor, session }) {
 }
 
 async function buildOrder({ source, origin, extra, payload, actor, session }) {
+  if(!session)return withTransaction(s=>buildOrder({source,origin,extra,payload,actor,session:s}));
   const SalesOrder = SO();
   const credit = await creditPosition(source.customer || payload.customer);
 
@@ -316,6 +317,9 @@ async function buildOrder({ source, origin, extra, payload, actor, session }) {
   computeSalesTotals(order, { companyStateCode: await companyState() });
   pushStatus(order, 'DRAFT', { by: actor, reason: `Punched (${origin.replace(/_/g, ' ').toLowerCase()})` });
   await order.save({ session });
+  await prepareSerialTracking(order,session);
+  await order.save({session});
+  await initialiseSerials(order,session);
 
   if (order.lead) {
     await mongoose.model('Lead').updateOne({ _id: order.lead }, {
@@ -411,6 +415,7 @@ export async function confirmOrder({ order, actor, reason, session, autoHandoff 
 }
 
 export async function updateOrder({ order, payload, actor, session }) {
+  if(!session)return withTransaction(async s=>{const fresh=await SO().findById(order._id).session(s);if(!fresh)throw conflict('Sales Order no longer exists.');return updateOrder({order:fresh,payload,actor,session:s});});
   if (payload?.lines?.length) payload.lines = await pm.hydrateLines(payload.lines);
 
   if (!['DRAFT'].includes(order.status)) {
@@ -436,7 +441,9 @@ export async function updateOrder({ order, payload, actor, session }) {
   computeSalesTotals(order, { companyStateCode: await companyState() });
   /* A line taken from the quotation cannot grow past what the quotation has left for it. */
   await qo.assertWithinQuotation(order, session);
+  await prepareSerialTracking(order,session);
   await order.save({ session });
+  await initialiseSerials(order,session);
   if (order.quotation && order.quotationLinesTracked) {
     await qo.syncQuotationOrders({ quoteId: order.quotation, actor, session, reason: `Order ${order.number} edited` });
   }

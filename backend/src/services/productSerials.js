@@ -6,6 +6,7 @@ import { recordAudit } from './audit.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { sid, unitCount, warrantyView, validateShipmentSerials } from './productSerialPolicy.js';
 import {serialPrefix,serialNumber,serialSeries} from './productSerialNumber.js';
+import {exactOrderLine,serialAssignmentPlan,isSafeExistingWorkOrder} from './serialAssignmentPolicy.js';
 const M = name => mongoose.model(name);
 const oid = v => new mongoose.Types.ObjectId(sid(v));
 const selectedIds = v => {
@@ -29,12 +30,20 @@ export async function prepareSerialTracking(order, session) {
   order.serialTrackingVersion=1;
 }
 export async function initialiseSerials(order, session) {
-  if (!order.serialTrackingVersion || !order.confirmedAt) return;
+  if (!order.serialTrackingVersion) return;
   if (!session) throw conflict('Serial allocation requires a database transaction.');
   const tracked=new Set((order.serialTrackedLines||[]).map(sid));
-  if (!tracked.size) return;
-  if (!order.plant || !order.customer) throw conflict('Confirm a plant and customer before allocating product serials.');
   const rows=await ProductSerial.find({salesOrder:order._id}).session(session).lean();
+  const byLine=new Map(order.lines.map(l=>[sid(l._id),l]));
+  const obsolete=rows.filter(r=>r.state!=='VOID'&&(!tracked.has(sid(r.salesOrderLine))||sid(byLine.get(sid(r.salesOrderLine))?.item)!==sid(r.item)||sid(order.customer)!==sid(r.customer)||sid(order.plant)!==sid(r.plant)));
+  if(obsolete.length){
+    if(obsolete.some(r=>r.state!=='ALLOCATED'||r.workOrder||r.shipment||r.historicalEvidence))throw conflict('Cannot replace a product/customer/plant identity after serials have been issued. Review the order first.');
+    const out=await ProductSerial.updateMany({_id:{$in:obsolete.map(r=>r._id)},state:'ALLOCATED',workOrder:null,shipment:null},{$set:{state:'VOID',voidedAt:new Date(),voidReason:'Order line or identity revised'}},{session});
+    if(out.modifiedCount!==obsolete.length)throw conflict('Serials changed during order edit; retry.');
+    for(const r of obsolete)r.state='VOID';
+  }
+  if (!tracked.size) return;
+  if (!order.plant || !order.customer) throw conflict('A plant and customer are required before allocating product serials.');
   const plant=await M('Plant').findById(order.plant).select('code').session(session).lean();
   const series=serialSeries(rows,()=>serialPrefix(plant?.code,order.number,order.date||order.confirmedAt));
   let next=series.last;
@@ -65,7 +74,11 @@ export async function orderSerials(order) {
   const ids=rows.filter(r=>r.shipment).map(r=>r.shipment);
   const shipments=ids.length?await M('Shipment').find({_id:{$in:ids},salesOrder:order._id}).select('number status gateOut.at dispatchedAt transitStatus serialRequiresGateOut salesInvoiceNumber').lean():[];
   const by=new Map(shipments.map(s=>[sid(s._id),s]));
-  return {enabled:Boolean(order.serialTrackingVersion),warrantyMonths:order.warrantyMonths??null,rows:rows.map(r=>({...r,shipmentNumber:by.get(sid(r.shipment))?.number,invoiceNumber:by.get(sid(r.shipment))?.salesInvoiceNumber,warranty:warrantyView(order,by.get(sid(r.shipment)),r)}))};
+  const lineBy=new Map((order.lines||[]).map((l,i)=>[sid(l._id),{lineNo:i+1,lineDescription:l.description||l.productName}]));
+  const woIds=rows.filter(r=>r.workOrder).map(r=>r.workOrder);
+  const wos=woIds.length?await M('WorkOrder').find({_id:{$in:woIds},salesOrder:order._id}).select('number').lean():[];
+  const woBy=new Map(wos.map(w=>[sid(w._id),w.number]));
+  return {enabled:Boolean(order.serialTrackingVersion),warrantyMonths:order.warrantyMonths??null,rows:rows.map(r=>({...r,...lineBy.get(sid(r.salesOrderLine)),workOrderNumber:woBy.get(sid(r.workOrder)),shipmentNumber:by.get(sid(r.shipment))?.number,invoiceNumber:by.get(sid(r.shipment))?.salesInvoiceNumber,warranty:warrantyView(order,by.get(sid(r.shipment)),r)}))};
 }
 async function workOrder(id, session) {
   if(!mongoose.isValidObjectId(id)) throw notFound('Work Order not found.');
@@ -74,12 +87,61 @@ async function workOrder(id, session) {
   return wo;
 }
 const woFilter=wo=>({salesOrder:wo.salesOrder,salesOrderLine:wo.salesOrderLine,item:wo.item,plant:wo.plant});
+
+// The exact SO line is resolved before saving. New WO and serial reservation commit together.
+export async function saveWorkOrderWithSerials(input,actor){
+  const data=input?.toObject?input.toObject({depopulate:true}):input;
+  const WorkOrder=M('WorkOrder');
+  if(!data.salesOrder)return new WorkOrder(data).save();
+  return lock(data.salesOrder,()=>withTransaction(async session=>{
+    const order=await M('SalesOrder').findById(data.salesOrder).session(session).lean();
+    if(!order||['CANCELLED','CLOSED'].includes(order.status))throw conflict('Linked Sales Order is unavailable or closed.');
+    const line=exactOrderLine(order.lines,data.item,data.salesOrderLine);
+    if(!line)throw conflict('Select the exact Sales Order product line. Repeated product codes cannot be inferred.');
+    if(data.plant&&sid(data.plant)!==sid(order.plant))throw conflict('Work Order plant must match its Sales Order.');
+    const wo=new WorkOrder({...data,plant:order.plant,salesOrderLine:line._id,salesOrderNumber:order.number});
+    const other=await WorkOrder.find({salesOrder:order._id,salesOrderLine:line._id,status:{$ne:'CANCELLED'},productionStage:{$ne:'CANCELLED'}}).select('quantity').session(session).lean();
+    if(other.reduce((n,w)=>n+Number(w.quantity||0),0)+Number(wo.quantity)>Number(line.quantity)+1e-9)throw conflict('Work Orders exceed the ordered quantity on this product line.');
+    await wo.save({session});
+    await autoAssignWorkOrderSerials({wo,order,actor,session});
+    return wo;
+  }));
+}
+export async function autoAssignWorkOrderSerials({wo,order,actor,session}){
+  if(!session)throw conflict('Automatic assignment requires a database transaction.');
+  if(!wo.salesOrder||!wo.salesOrderLine)return {assigned:0};
+  if(!order)order=await M('SalesOrder').findById(wo.salesOrder).session(session).lean();
+  if(!order||sid(order.plant)!==sid(wo.plant)||!exactOrderLine(order.lines,wo.item,wo.salesOrderLine))throw conflict('Work Order does not match its Sales Order product line.');
+  if(!(order.serialTrackedLines||[]).some(id=>sid(id)===sid(wo.salesOrderLine)))return {assigned:0,untracked:true};
+  const q=woFilter(wo);
+  const assigned=await ProductSerial.find({...q,workOrder:wo._id,state:live}).session(session).lean();
+  const available=await ProductSerial.find({...q,state:'ALLOCATED',workOrder:null,shipment:null}).session(session).lean();
+  let selected;try{selected=serialAssignmentPlan({quantity:wo.quantity,assigned,available});}catch(err){throw conflict(err.message);}
+  if(!selected.length)return {assigned:0};
+  const out=await ProductSerial.updateMany({...q,_id:{$in:selected.map(r=>r._id)},state:'ALLOCATED',workOrder:null,shipment:null},{$set:{state:'ASSIGNED',workOrder:wo._id,assignedAt:new Date(),assignedBy:actor?._id}},{session});
+  if(out.modifiedCount!==selected.length)throw conflict('Serial assignment changed; retry.');
+  await recordAudit({action:'UPDATE',module:'production',entityType:'WorkOrder',entityId:wo._id,entityNumber:wo.number,actor,message:selected.length+' product serials automatically assigned',session});
+  return {assigned:selected.length};
+}
+export async function reconcileUnstartedWorkOrder(id,actor){
+  const first=await workOrder(id);
+  if(!first.salesOrder||!isSafeExistingWorkOrder(first))throw conflict('Existing Work Order needs manual serial reconciliation; production may already have started.');
+  return lock(first.salesOrder,()=>withTransaction(async session=>{
+    const wo=await workOrder(id,session);
+    if(!isSafeExistingWorkOrder(wo))throw conflict('Work Order has advanced; manual review required.');
+    const evidence=await M('Inspection').exists({referenceType:'WorkOrder',referenceId:wo._id}).session(session);
+    const output=await M('ProductionEntry').exists({workOrder:wo._id}).session(session);
+    const issue=await M('MaterialIssue').exists({workOrder:wo._id}).session(session);
+    if(evidence||output||issue)throw conflict('Existing production, quality or material evidence requires manual reconciliation.');
+    return autoAssignWorkOrderSerials({wo,actor,session});
+  }));
+}
 export async function workOrderSerials(id) {
   const wo=await workOrder(id);
   if(!wo.salesOrder||!wo.salesOrderLine) return {rows:[],eligible:[],quantity:wo.quantity};
   const q=woFilter(wo);
   const [rows,eligible]=await Promise.all([ProductSerial.find({...q,workOrder:wo._id,state:live}).sort({ordinal:1}).lean(),ProductSerial.find({...q,state:'ALLOCATED',workOrder:null}).sort({ordinal:1}).lean()]);
-  return {rows,eligible,quantity:wo.quantity,editable:!wo.qcApprovedAt&&!['CANCELLED','CLOSED','COMPLETED'].includes(wo.status)};
+  return {rows,eligible,quantity:wo.quantity,editable:rows.length<Number(wo.quantity)&&!wo.qcApprovedAt&&!['CANCELLED','CLOSED','COMPLETED'].includes(wo.status)};
 }
 export async function assignWorkOrderSerials({id,serialIds,actor}) {
   const first=await workOrder(id);

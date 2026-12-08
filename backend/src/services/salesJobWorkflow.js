@@ -264,14 +264,14 @@ export async function releaseProduction({ job, actor }) {
     if (!(quantity > 0)) continue;
     const exploded = await explodeBom(bom, quantity);
     if (!exploded.ok) throw conflict(problemText(exploded, `BOM ${bom.code} v${bom.version} cannot be scaled for ${line.description || 'a job line'}`), { problems: exploded.problems });
-    const wo = await WorkOrder.create({
+    const wo = await (await import('./productSerials.js')).saveWorkOrderWithSerials({
       number: await numberFromSalesOrder('WorkOrder', jobSoNumber), item: line.item, bom: bom._id, bomVersion: bom.version,
       salesOrder: fresh.salesOrder, salesOrderLine: line.salesOrderLine, job: fresh._id, quantity,
       priority: fresh.priority, warehouseSource: fresh.warehouse, components: componentRows(exploded),
       operations: bom.operations.map((op) => ({ seq: op.seq, name: op.name, workCenter: op.workCenter, machine: op.machine, plannedMinutes: round2((op.setupMinutes || 0) + (op.runMinutesPerUnit || 0) * quantity), inspectionRequired: op.inspectionRequired })),
       designPackage: line.designPackage, designRevision: line.designRevision, designApprovalRequired: true,
       createdBy: actor._id, status: 'DRAFT'
-    });
+    },actor);
     created.push(wo);
     await (await import('./orderPackages.js')).linkWorkOrderSafe(wo, { actor });
   }
