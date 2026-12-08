@@ -16,6 +16,7 @@ import { MATERIALS, PRODUCTS, keepCatalogue } from '../../services/catalogues.js
 import { upload } from '../../middleware/upload.js';
 import { idempotent } from '../../middleware/idempotency.js';
 import supplierIngest from '../../services/supplierIngest.js';
+import { protectRegistration, transitionSupplier } from '../../services/supplierRegistration.js';
 
 const router = Router();
 
@@ -493,12 +494,15 @@ router.post('/suppliers/import/preview', authenticate, requirePermission('purcha
 router.post('/suppliers/import', authenticate, requirePermission('purchase.create'), supplierSheet, idempotent, asyncHandler(async (req, res) =>
   ok(res, await supplierIngest.commitSuppliers({ buffer: req.file.buffer, sheet: req.body?.sheet || undefined, actor: req.user, sourceFilename: req.file.originalname }))));
 
+router.post('/suppliers/:id/registration', authenticate, requirePermission('purchase.update','purchase.approve','purchase.create'), asyncHandler(async(req,res)=>ok(res,await transitionSupplier({id:req.params.id,action:req.body?.action,note:req.body?.note,actor:req.user}))));
 router.use('/suppliers', crudRouter({
   model: Supplier, module: 'purchase', entityType: 'Supplier',
-  searchable: ['code', 'name', 'gstin', 'email', 'city', 'pan'], filters: ['isActive', 'msmeCategory', 'tdsSection', 'buyerName'],
+  searchable: ['code', 'name', 'gstin', 'email', 'city', 'pan'], filters: ['isActive', 'msmeCategory', 'tdsSection', 'buyerName','registrationStatus'],
   /* The form's save: GSTIN checked when changed, state code and PAN read from it, IFSC checked. */
-  beforeCreate: async (payload) => { supplierIngest.normaliseSupplier(payload); await gstinFree(payload.gstin); },
+  beforeCreate: async (payload) => { protectRegistration(payload); supplierIngest.normaliseSupplier(payload); await gstinFree(payload.gstin); },
   beforeUpdate: async (existing, body) => {
+    protectRegistration(body);
+    if(existing.registrationStatus==='APPROVED'&&['name','gstin','pan','registrationCategories','attachments'].some(k=>Object.hasOwn(body,k)&&JSON.stringify(body[k])!==JSON.stringify(existing[k])))throw conflict('Block and return registration to draft before changing approved registration details.');
     supplierIngest.normaliseSupplier(body, existing);
     if (body.gstin && body.gstin !== String(existing.gstin || '').toUpperCase()) await gstinFree(body.gstin, existing._id);
   },

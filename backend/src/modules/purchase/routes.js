@@ -70,7 +70,9 @@ router.use('/material-requests', crudRouter({
 router.use('/rfqs', crudRouter({
   model: Rfq, module: 'purchase', entityType: 'Rfq',
   searchable: ['number'], filters: ['status'], numberField: 'number',
-  populate: [{ path: 'suppliers', select: 'code name' }]
+  populate: [{ path: 'suppliers', select: 'code name' }],
+  beforeCreate: async body=>{await (await import('../../services/supplierRegistration.js')).assertRegistered(body.suppliers);},
+  beforeUpdate: async (doc,body)=>{if(body.suppliers){const added=body.suppliers.filter(s=>!doc.suppliers.map(String).includes(String(s)));if(added.length)await (await import('../../services/supplierRegistration.js')).assertRegistered(added);}}
 }));
 
 router.use('/supplier-quotations', crudRouter({
