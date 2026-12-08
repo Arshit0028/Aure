@@ -87,7 +87,7 @@ function InquiryForm({ initial = {}, linesEditable = true, busy, onSubmit, onCan
             <div key={l.key} className="inq-line">
               <Field label={`Line ${i + 1} — product *`} hint={l.product ? undefined : "From the Product Master — a line cannot be typed in"}>
                 <div className="inq-pick">
-                  {l.product ? <span className="inq-chip">{l.product.sku || ""} {l.product.name || ""}<button type="button" className="btn btn--ghost btn--sm" onClick={() => setLine(i, { product: null })} aria-label={`Change the product of line ${i + 1}`}>×</button></span> : <ProductPicker label="Choose the product…" onPick={(p) => setLine(i, { product: p, description: l.description || p.name, uom: p.uom?.code || l.uom })} />}
+                  {l.product ? <span className="inq-chip">{l.product.sku || ""} {l.product.name || ""}<button type="button" className="btn btn--ghost btn--sm" onClick={() => setLine(i, { product: null })} aria-label={`Change the product of line ${i + 1}`}>×</button></span> : <ProductPicker label="Choose the product…" onPick={(p) => setLine(i, { product: p, description: l.description || p.name, uom: p.uom?.code || l.uom, specification:l.specification||p.specifications||"" })} />}
                 </div>
               </Field>
               <Field label="Quantity *"><TextInput numeric inputMode="decimal" value={l.quantity} onChange={(e) => setLine(i, { quantity: e.target.value })} aria-label={`Line ${i + 1} quantity`} /></Field>

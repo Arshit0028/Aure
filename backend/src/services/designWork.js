@@ -74,7 +74,7 @@ async function loadTarget(kind, id) {
       link: `/design/inquiries/${doc._id}`, salesLink: `/sales/inquiries/${doc._id}`, label: `inquiry ${doc.number}`,
     };
   }
-  const so = await M('SalesOrder').findById(id).select('number owner division lines.item status confirmedAt deletedAt customer').lean();
+  const so = await M('SalesOrder').findById(id).select('number owner plant division lines.item status confirmedAt deletedAt customer').lean();
   if (!so || so.deletedAt) throw notFound('Sales order not found.');
   const { ensureLifecycle } = await import('./o2c/lifecycle.js');
   const lc = await ensureLifecycle(so);
@@ -112,8 +112,12 @@ async function audit(t, actor, action, message) {
 
 async function tellPeople(recipients, { title, body, link, severity = 'INFO', t, module = 'design' }) {
   try {
-    const { notify } = await import('./salesNotifications.js');
-    await notify({ recipients: recipients.filter(Boolean), type: 'DESIGN_WORK', title, body, severity, module, entityType: t.entityType, entityId: t.entityId, entityNumber: t.number, link });
+    const {announce}=await import('./notificationCentre.js');
+    const source=t.kind==='inquiry'?t.doc:t.so;
+    if(!source.plant)return;
+    const roles=await M('Role').find({code:'DESIGN_COORDINATOR'}).select('_id').lean();
+    const coordinators=await M('User').find({roles:{$in:roles.map(r=>r._id)},isActive:{$ne:false}}).select('_id').lean();
+    await announce(t.kind==='inquiry'?'OrderInquiry.statusChanged':'SalesOrder.designStatusChanged',{_id:t.entityId,number:t.number,plant:source.plant,productLine:source.productLine,lines:source.lines,notificationTitle:title,notificationBody:body,notificationLink:link,notificationRecipients:[...new Set([...recipients.filter(Boolean).map(S),...coordinators.map(u=>S(u._id))])]},{module,severity});
   } catch { /* the desks still show it */ }
 }
 async function tellHeads(t, { title, body }) {

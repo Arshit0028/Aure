@@ -70,8 +70,10 @@ const audit = (inq, actor, action, message) => recordAudit({ action, module: 'sa
 
 async function tell(recipients, inq, { title, body, link, severity = 'INFO', module = 'sales' }) {
   try {
-    const { notify } = await import('./salesNotifications.js');
-    await notify({ recipients: [].concat(recipients).filter(Boolean), type: 'ORDER_INQUIRY', title, body, severity, module, entityType: 'OrderInquiry', entityId: inq._id, entityNumber: inq.number, link: link || `/sales/inquiries/${inq._id}` });
+    const {announce}=await import('./notificationCentre.js');
+    const roles=await M('Role').find({code:'DESIGN_COORDINATOR'}).select('_id').lean();
+    const coordinators=await M('User').find({roles:{$in:roles.map(r=>r._id)},isActive:{$ne:false}}).select('_id').lean();
+    if(inq.plant)await announce('OrderInquiry.statusChanged',{_id:inq._id,number:inq.number,plant:inq.plant,productLine:inq.productLine,notificationTitle:title,notificationBody:body,notificationLink:link||`/sales/inquiries/${inq._id}`,notificationRecipients:[...new Set([...recipients.filter(Boolean).map(S),...coordinators.map(u=>S(u._id))])]},{module,severity});
   } catch { /* the lists still show it */ }
 }
 async function tellPermission(permission, inq, opts) {

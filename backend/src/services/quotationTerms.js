@@ -57,12 +57,12 @@ const NEMR_TEMPLATE = Object.freeze({
   appliesTo: ['Quotation'],
   paymentTerms: '{{terms.advancePct}}% advance along with order & the balance {{terms.balancePct}}% against Proforma Invoice before dispatch of the Material.',
   deliveryTerms: '{{terms.deliveryPeriod}} from the date of Order/advance payment.',
-  warrantyTerms: '{{terms.warrantyMonths}} Month from date of delivery against any Manufacturing assembly defect only.',
+  warrantyTerms: '{{terms.warrantyMonths}} Month from the actual dispatch date of each unit against any Manufacturing assembly defect only.',
   variables: [
     { key: 'advancePct', label: 'Advance along with order', type: 'percent', default: 50, min: 0, max: 100, help: 'The balance (100 − advance) is worked out for you.' },
     { key: 'freight', label: 'Freight', type: 'text', default: 'Ex-Works, Solan, Freight Extra as Actual' },
     { key: 'deliveryPeriod', label: 'Delivery period', type: 'text', default: '12-15 days', help: 'e.g. 12-15 days, 4-6 weeks' },
-    { key: 'warrantyMonths', label: 'Warranty from date of delivery', type: 'months', default: 12, min: 0, max: 60 },
+    { key: 'warrantyMonths', label: 'Warranty from unit dispatch date', type: 'months', default: 12, min: 0, max: 60 },
     { key: 'validityDays', label: 'Offer validity', type: 'days', default: 7, min: 1, max: 90 },
   ],
   clauses: [
