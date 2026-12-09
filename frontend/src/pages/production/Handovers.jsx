@@ -17,16 +17,17 @@ import "../../styles/tower.css";
  * orders (O2C-401), then build them from the shop-floor queue. Each person sees the work orders on
  * their own shop floors.
  */
-export default function Handovers({ embedded = false }) {
+export default function Handovers({ embedded = false, unified=false }) {
   const { can } = useAuth();
   const [sp, setSp] = useSearchParams();
-  const tab = sp.get("tab") || "NEW";
+  const [includePlanned,setIncludePlanned]=useState(false);
+  const tab = unified ? "ALL" : sp.get("tab") || "NEW";
   const floor = sp.get("floor") || "";
   const { data, meta, loading, error, refreshing, reload } = useResource("/production/handovers", { tab, floor: floor || undefined }, { reportLiveError: true, quiet: true, live: ["SalesOrder", "WorkOrder", "OrderLifecycle"] });
   const [dlg, setDlg] = useState(null);
   const [individual, setIndividual] = useState(null);
   const { busy, run } = useRunner(reload);
-  const rows = data || [];
+  const rows = (data||[]).filter(r=>!unified||includePlanned||r.tab!=="PLANNED");
   const set = (k, v) => { setDlg(null); setIndividual(null); const n = new URLSearchParams(sp); if (v) n.set(k, v); else n.delete(k); setSp(n, { replace: true }); };
   const floors = (meta?.shopfloors || []).filter((f) => !meta?.floors || meta.floors.includes(f.key));
   const mayPlan = can("production.create");
@@ -36,11 +37,11 @@ export default function Handovers({ embedded = false }) {
       {!embedded && <PageHeader eyebrow="Production" title={<><Inbox size={20} style={{ verticalAlign: -3 }} /> Handovers from Design</>}
         subtitle="Orders Design has frozen and handed over. Receive each one, plan its work orders, then build them from the shop-floor queue."
         actions={<Link className="btn" to="/production/work-orders">Shop-floor work orders</Link>} />}
-      <div className="twr-tabs" role="tablist" aria-label="Handover status">
+      {unified?<div className="focus-filter"><label><input type="checkbox" checked={includePlanned} onChange={e=>setIncludePlanned(e.target.checked)}/> Include already planned orders</label><span className="muted">{rows.length} orders in this view</span></div>:<div className="twr-tabs" role="tablist" aria-label="Handover status">
         {(meta?.tabs || []).map((t) => (
           <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={`twr-tab${tab === t.key ? " is-on" : ""}`} onClick={() => set("tab", t.key === "NEW" ? "" : t.key)}>{t.label}<b>{meta.counts?.[t.key] ?? 0}</b></button>
         ))}
-      </div>
+      </div>}
       {floors.length > 1 && (
         <div className="o2c-toolbar">
           <select className="select" value={floor} onChange={(e) => set("floor", e.target.value)} aria-label="Shop floor">
@@ -52,7 +53,7 @@ export default function Handovers({ embedded = false }) {
 
       {error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The handovers could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
         : loading && !data ? <Skeleton height={240} />
-          : !rows.length ? <EmptyState title="Nothing here" body={tab === "NEW" ? "No new handover from Design for your shop floors." : "No order in this list."} />
+          : !rows.length ? <EmptyState title="Nothing here" body={unified?"No incoming or unplanned order on your selected floors.":tab === "NEW" ? "No new handover from Design for your shop floors." : "No order in this list."} />
             : (
               <div className="twr-cards">
                 {rows.map((r) => { const eligible = r.workOrders.filter(eligibleForSharedPlan); const dates=commonPlanDates(eligible); return (
@@ -75,7 +76,7 @@ export default function Handovers({ embedded = false }) {
                       {mayPlan && <button type="button" className="btn btn--ghost" disabled={busy || refreshing || !eligible.length} onClick={()=>setIndividual(r)}>Individual scheduling</button>}
                       {can("sales.read", "design.read", "production.read") && <Link className="btn btn--ghost" to={`/o2c/orders/${r.order._id}`}><RadioTower size={13} /> Track the order</Link>}
                     </div>
-                    <details className="twr-plan-details"><summary>View {r.workOrders.length} work orders</summary><div className="table-wrap twr-plan-table"><table className="twr-table">
+                    <details className="twr-plan-details"><summary>View {r.workOrders.length} work orders and plan dates</summary><div className="table-wrap twr-plan-table"><table className="twr-table">
                       <thead><tr><th>Work order</th><th>Floor</th><th className="num">Built</th><th>Stage</th><th>Plan</th></tr></thead>
                       <tbody>{r.workOrders.map((w) => (
                         <tr key={w._id}>
