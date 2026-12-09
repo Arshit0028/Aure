@@ -15,9 +15,9 @@ export async function notificationAccess(userId){
  const db=mongoose.connection.db;
  if(!db||!valid(userId))return {restricted:{},userId};
  const levels=await individualLevels(userId);
- if(!Object.values(levels).some(l=>l==='OWN'||l==='TEAM'||l==='NONE'))return {restricted:{},userId};
  const user=await db.collection('users').findOne({_id:new mongoose.Types.ObjectId(id(userId))},{projection:{roles:1,extraPermissions:1,deniedPermissions:1,isActive:1,deletedAt:1}});
  if(!user||user.isActive===false||user.deletedAt)return {restricted:{},userId,deny:true};
+ if(!Object.values(levels).some(l=>l==='OWN'||l==='TEAM'||l==='NONE'))return {restricted:{},userId};
  const roles=await db.collection('roles').find({_id:{$in:user.roles||[]}}).project({code:1,permissions:1}).toArray();
  const permissions=withImplied(expand([...(user.extraPermissions||[]),...roles.flatMap(r=>r.permissions||[])]));
  for(const key of user.deniedPermissions||[])permissions.delete(key);
@@ -33,6 +33,13 @@ export async function notificationAccess(userId){
  * restricted ownership models are evaluated here; existing workflow audiences stay intact. */
 export async function permitsNotification(row,access){
  if(access.deny)return false;
+ if(row.entityType==='ApprovalRequest' && Object.keys(access.restricted).length){
+   if(!valid(row.entityId))return false;
+   const approval=await mongoose.models.ApprovalRequest?.collection.findOne({_id:new mongoose.Types.ObjectId(id(row.entityId))},{projection:{entityType:1,entityId:1}});
+   if(!approval)return false;
+   if(approval.entityType==='ApprovalRequest')return false;
+   return permitsNotification(approval,access);
+ }
  const module=OWNED[row.entityType],level=access.restricted[module];
  if(!level)return true;
  if(level==='NONE')return false;
@@ -56,15 +63,21 @@ export async function notificationVisibilityStages(userId){
  const access=await notificationAccess(userId);
  if(access.deny)return [{$match:{_id:null}}];
  const stages=[];
+ const approvalModel=mongoose.models.ApprovalRequest;
+ if(Object.keys(access.restricted).length){
+   if(!approvalModel) stages.push({$match:{entityType:{$ne:'ApprovalRequest'}}});
+   else stages.push({$lookup:{from:approvalModel.collection.name,let:{subject:'$entityId',kind:'$entityType'},pipeline:[{$match:{$expr:{$and:[{$eq:['$kind','ApprovalRequest']},{$eq:['$_id','$subject']}]}}},{$project:{entityType:1,entityId:1}}],as:'_approvalSubject'}},{$match:{$or:[{entityType:{$ne:'ApprovalRequest'}},{'_approvalSubject.0':{$exists:true},'_approvalSubject.0.entityType':{$ne:'ApprovalRequest'}}]}});
+ }
  for(const [type,module] of Object.entries(OWNED)){
    const level=access.restricted[module];
    if(!level)continue;
    const model=mongoose.models[type];
-   if(!model){stages.push({$match:{entityType:{$ne:type}}});continue;}
+   if(!model){stages.push({$match:{$and:[{entityType:{$ne:type}},{'_approvalSubject.0.entityType':{$ne:type}}]}});continue;}
    const cond=conditionFor({level,userId,team:level==='TEAM'?access.team:[]});
-   stages.push({$lookup:{from:model.collection.name,let:{subject:'$entityId',kind:'$entityType'},pipeline:[{$match:{$expr:{$and:[{$eq:['$$kind',type]},{$eq:['$_id','$$subject']}]}}},{$match:cond},{$project:{_id:1}}],as:'_visibleSubject'}},
-     {$match:{$or:[{entityType:{$ne:type}},{'_visibleSubject.0':{$exists:true}}]}},{$unset:'_visibleSubject'});
+   stages.push({$lookup:{from:model.collection.name,let:{subject:{$cond:[{$eq:['$entityType','ApprovalRequest']},{$arrayElemAt:['$_approvalSubject.entityId',0]},'$entityId']},kind:{$cond:[{$eq:['$entityType','ApprovalRequest']},{$arrayElemAt:['$_approvalSubject.entityType',0]},'$entityType']}},pipeline:[{$match:{$expr:{$and:[{$eq:['$kind',type]},{$eq:['$_id','$subject']}]}}},{$match:cond},{$project:{_id:1}}],as:'_visibleSubject'}},
+     {$match:{$or:[{$and:[{entityType:{$ne:type}},{'_approvalSubject.0.entityType':{$ne:type}}]},{'_visibleSubject.0':{$exists:true}}]}},{$unset:'_visibleSubject'});
  }
+ if(Object.keys(access.restricted).length)stages.push({$unset:'_approvalSubject'});
  return stages;
 }
 export async function visibleUnread(Notification,userId){

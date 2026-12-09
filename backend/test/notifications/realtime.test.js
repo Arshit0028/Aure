@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { roomsFor, roomForModule } from '../../src/services/realtime.js';
+import { roomsFor, roomForModule, entityChangeHint } from '../../src/services/realtime.js';
 import { priorityFor, dedupeKeyFor } from '../../src/services/notificationStore.js';
 import { ruleFor } from '../../src/services/workflowAlerts.js';
 
@@ -37,3 +37,5 @@ test('workflow alerts: audit rows map to events; GRN QC is told apart from a GRN
   assert.equal(ruleFor({ entityType: 'Ncr', action: 'CREATE' })?.event, 'Ncr.raised');
   assert.equal(ruleFor({ entityType: 'Item', action: 'UPDATE' }), null);
 });
+
+ test('module invalidations never broadcast record identifiers or numbers',()=>{const hint=entityChangeHint({module:'sales',entityType:'SalesOrder',entityId:'secret',entityNumber:'SO-private',action:'UPDATE'});assert.equal(hint.entityType,'SalesOrder');assert.equal(hint.module,'sales');assert.equal('entityId' in hint,false);assert.equal('entityNumber' in hint,false);});

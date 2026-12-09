@@ -76,6 +76,7 @@ export async function writeNotifications(rows = []) {
   let written = [];
   try {
     written = await Notification.find({ $or: unique.map((r) => ({ recipient: r.recipient, dedupeKey: r.dedupeKey, isRead: false })) }).lean();
+    written = await filterNewNotifications(written);
     const recipients = [...new Set(written.map((w) => String(w.recipient)))];
     for (const w of written) emitToUser(String(w.recipient), 'notification:new', w);
     /* Open tabs are already told; phones are not. URGENT and HIGH only, and
