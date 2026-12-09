@@ -105,7 +105,7 @@ const SHARED = new Set([
   /* addressed to a recipient already; filtering by plant would hide a person's own mail */
   'Notification', 'SalesNotification', 'EmailLog', 'EmailTemplate',
   /* sequencing and infrastructure */
-  'NumberSeries', 'Counter', 'IdempotencyKey', 'Migration', 'Lock', 'Job',
+  'NumberSeries', 'NumberReservation', 'Counter', 'IdempotencyKey', 'Migration', 'Lock', 'Job',
 ]);
 const SYSTEM_PATTERN = /(Token|Session|Idempotency|Counter|Series|Migration|Lock|Cache|Queue)$/;
 

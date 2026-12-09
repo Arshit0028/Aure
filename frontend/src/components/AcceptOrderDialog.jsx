@@ -53,7 +53,7 @@ export default function AcceptOrderDialog({ order, onClose, onDone }) {
     }
   };
 
-  const title = result ? `${order.number}: accepted — work orders opened` : `Accept ${order.number} and open its work orders`;
+  const title = result ? `${order.number}: ${result.summary.opened ? (result.results.some(r=>r.state==="FAILED")?"work orders partially opened":"work orders opened") : result.results.some(r=>r.state==="FAILED")?"work orders not opened":"no new work orders needed"}` : `Accept ${order.number} and open its work orders`;
   const footer = result
     ? <button type="button" className="btn btn-signal" onClick={onClose}>Done</button>
     : <>
@@ -144,7 +144,7 @@ function Result({ result }) {
         <div className="aod-note"><Layers size={15} /> BOMs from the panel BOM on the order: {result.boms.made} made, {result.boms.reused} identical approved BOM(s) used.</div>
       )}
       {result.boms?.error && <div className="aod-note aod-note--warn"><CircleAlert size={15} /> The panel BOMs were not made: {result.boms.error}</div>}
-      <h3 className="aod-h">Sent to their shop floors</h3>
+      {s.opened>0&&<h3 className="aod-h">Sent to their shop floors</h3>}
       <ul className="aod-sent">
         {result.floors.map((f) => (
           <li key={f.key}>
@@ -156,7 +156,7 @@ function Result({ result }) {
           </li>
         ))}
       </ul>
-      {result.heldForDesign && <div className="aod-note aod-note--warn"><CircleAlert size={15} /> Design has not handed {result.order.number} over yet: each work order is on its floor, and shows on that floor's list as soon as Design hands the order over. Until then they are under Work orders › Incoming › Still with Design.</div>}
+      {s.opened>0 && result.heldForDesign && <div className="aod-note aod-note--warn"><CircleAlert size={15} /> Design has not handed {result.order.number} over yet: each work order is on its floor, and shows on that floor's list as soon as Design hands the order over. Until then they are under Work orders › Incoming › Still with Design.</div>}
       {left.length > 0 && (
         <div className="aod-lines">
           <table>
