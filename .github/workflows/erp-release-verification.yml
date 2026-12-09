@@ -39,3 +39,41 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run build:sales
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MONGO_URI: mongodb://127.0.0.1:27017/aure_ci_integration?replicaSet=rs0&directConnection=true
+      REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Start disposable MongoDB replica set and Redis
+        run: |
+          docker run -d --name aure-ci-mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          docker run -d --name aure-ci-redis -p 127.0.0.1:6379:6379 redis:7
+          for i in $(seq 1 60); do docker exec aure-ci-mongo mongosh --quiet --eval 'db.adminCommand({ping:1})' && break; sleep 2; done
+          docker exec aure-ci-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          for i in $(seq 1 60); do docker exec aure-ci-mongo mongosh --quiet --eval 'if(!db.hello().isWritablePrimary) quit(1)' && break; sleep 2; done
+          docker exec aure-ci-mongo mongosh --quiet --eval 'if(!db.hello().isWritablePrimary) quit(1)'
+          docker exec aure-ci-redis redis-cli ping | grep PONG
+      - run: npm ci
+        working-directory: backend
+      - name: Execute six formerly skipped infrastructure tests
+        working-directory: backend
+        run: |
+          set -o pipefail
+          NODE_ENV=test node --test test/numbering/concurrency.test.js test/perf/cache.test.js test/perf/panelSheets.test.js | tee /tmp/aure-integration.tap
+          grep -Eq '^# skipped 0$' /tmp/aure-integration.tap
+      - name: Execute real authenticated browser smoke tests
+        run: |
+          npm ci --prefix frontend
+          npm install --prefix frontend --no-save --package-lock=false playwright@1.51.1
+          cd frontend
+          npx playwright install --with-deps chromium
+          cd ..
+          node frontend/test/browser-security.mjs
