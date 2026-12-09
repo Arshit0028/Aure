@@ -49,7 +49,6 @@ export async function usersWithPermission(permissionKey) {
   const { grantingKeys } = await import('../utils/permissions.js');
   const keys = grantingKeys(permissionKey);
   const roles = await Role.find({ permissions: { $in: [...keys, 'sales.admin'] } }).select('_id').lean();
-  if (!roles.length) return [];
   /*
    * `roles`, plural. This queried `role` — a field the User schema does not
    * have — so it matched nobody, every time, silently. Approval requests were

@@ -3,6 +3,7 @@ import { resolveRecipients, eventAudience, notificationScope } from "./notificat
 import { EVENTS } from "./notifications/events.js";
 import { logger } from "../config/logger.js";
 import { writeNotifications, pushUnreadCount } from "./notificationStore.js";
+import { notificationVisibilityStages, visibleUnread } from "./notifications/recordAccess.js";
 
 /**
  * The notification centre — one bell for every module.
@@ -184,24 +185,22 @@ export async function inbox(userId, { unreadOnly = false, module, limit = 30, be
   const Notification = mongoose.models.SalesNotification || mongoose.models.Notification;
   if (!Notification) return { rows: [], unread: 0, byModule: {} };
 
-  const filter = { recipient: userId };
+  const filter = { recipient: new mongoose.Types.ObjectId(String(userId)) };
   if (unreadOnly) filter.isRead = false;
   if (module) filter.module = { $in: String(module).split(",") };
   if (priority) filter.priority = { $in: String(priority).split(",") };
   /* History: older pages by cursor (createdAt of the last row seen). */
-  if(before&&!Number.isNaN(Date.parse(before))){const at=new Date(before);if(/^[a-f\\d]{24}$/i.test(String(beforeId||"")))filter.$and=[{$or:[{createdAt:{$lt:at}},{createdAt:at,_id:{$lt:beforeId}}]}];else filter.createdAt={$lt:at};}
+  if(before&&!Number.isNaN(Date.parse(before))){const at=new Date(before);if(/^[a-f\d]{24}$/i.test(String(beforeId||"")))filter.$and=[{$or:[{createdAt:{$lt:at}},{createdAt:at,_id:{$lt:new mongoose.Types.ObjectId(String(beforeId))}}]}];else filter.createdAt={$lt:at};}
   if (q) {
     const rx = new RegExp(String(q).slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     filter.$or = [{ title: rx }, { body: rx }, { entityNumber: rx }];
   }
 
   /* The unread total is the sum of the per-module counts — one query, not two. */
+  const visibility=await notificationVisibilityStages(userId);
   const [rows, byModule] = await Promise.all([
-    Notification.find(filter).sort({ createdAt: -1, _id: -1 }).limit(Math.max(1,Math.min(Math.floor(Number(limit)||30),100))).lean(),
-    Notification.aggregate([
-      { $match: { recipient: new mongoose.Types.ObjectId(String(userId)), isRead: false } },
-      { $group: { _id: "$module", count: { $sum: 1 } } },
-    ]),
+    Notification.aggregate([{$match:filter},...visibility,{$sort:{createdAt:-1,_id:-1}},{$limit:Math.max(1,Math.min(Math.floor(Number(limit)||30),100))}]),
+    visibleUnread(Notification,userId),
   ]);
 
   return {
@@ -230,7 +229,7 @@ export async function markRead(userId, ids = []) {
 export async function unreadCounts(userId){
  const Notification=mongoose.models.SalesNotification||mongoose.models.Notification;
  if(!Notification)return {unread:0,byModule:{}};
- const rows=await Notification.aggregate([{$match:{recipient:new mongoose.Types.ObjectId(String(userId)),isRead:false}},{$group:{_id:"$module",count:{$sum:1}}}]);
+ const rows=await visibleUnread(Notification,userId);
  return {unread:rows.reduce((n,r)=>n+r.count,0),byModule:Object.fromEntries(rows.map(r=>[r._id||"other",r.count]))};
 }
 export default { announce, announceAsync, inbox, markRead, unreadCounts };
