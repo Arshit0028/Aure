@@ -15,6 +15,8 @@ export function installVisibility(app, { authenticate, requirePermission }) {
   const send = (res, data) => res.json({ data, meta: null, error: null });
   r.use(authenticate);
   r.get('/me', run(async (req, res) => send(res, await v.me(req.user))));
+  r.get('/employees/:userId', requirePermission('admin.read', 'admin.update'), run(async(req,res)=>send(res,await v.employeeRules(req.params.userId))));
+  r.put('/employees/:userId', requirePermission('admin.update'), json, run(async(req,res)=>send(res,await v.saveEmployeeRules({userId:req.params.userId,levels:req.body?.levels,version:req.body?.version,reason:req.body?.reason,actor:req.user}))));
   r.get('/rules', requirePermission('admin.read', 'admin.update'), run(async (req, res) => send(res, await v.rules())));
   r.put('/rules', requirePermission('admin.update'), json, run(async (req, res) => send(res, await v.saveRules({ changes: req.body?.changes, reason: req.body?.reason, actor: req.user }))));
   r.post('/reports-to/:userId', requirePermission('admin.update', 'hr.approve'), json, run(async (req, res) => send(res, await v.setReportsTo({ userId: req.params.userId, reportsTo: req.body?.reportsTo, reason: req.body?.reason, actor: req.user }))));

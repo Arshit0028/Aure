@@ -61,3 +61,12 @@ test('reports-to cannot make a loop', () => {
   assert.equal(makesLoop(U2, MGR, managerOf), false);
   assert.equal(makesLoop(U1, U1, managerOf), true);
 });
+
+
+test('individual visibility overrides broad role settings without changing management privileges',()=>{
+  const base={roleCodes:['SALES_EXECUTIVE','SALES_MANAGER'],permissions:new Set(['sales.read']),rules,module:'sales'};
+  assert.equal(effectiveLevel({...base,individual:{sales:'OWN'}}),'OWN');
+  assert.equal(effectiveLevel({...base,individual:{sales:'TEAM'}}),'TEAM');
+  assert.equal(effectiveLevel({...base,individual:{purchase:'OWN'}}),'TEAM');
+  assert.equal(effectiveLevel({...base,roleCodes:['MANAGEMENT'],individual:{sales:'OWN'}}),'ALL');
+});

@@ -4,6 +4,7 @@ import { get, post } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { PageHeader, Panel, EmptyState, Skeleton, Field, TextArea } from '../../components/primitives.jsx';
 import PermissionMatrix from '../../components/PermissionMatrix.jsx';
+import EmployeeRecordAccess from './EmployeeRecordAccess.jsx';
 import '../../styles/easy-workspace.css';
 import { ShieldCheck, Search, Undo2, UserCog, TriangleAlert, Factory, Globe } from 'lucide-react';
 
@@ -581,11 +582,12 @@ export default function AccessControl() {
             )}
 
             <nav className="easy-steps" aria-label="Employee access steps">
-              {[['floors','1. Shop floors'],['plants','2. Plant access'],['roles','3. Job roles'],['advanced','4. Advanced permissions']].map(([key,label]) => (
+              {[['floors','1. Shop floors'],['plants','2. Plant access'],['roles','3. Job roles'],['advanced','4. Advanced permissions'],['records','5. Records & documents']].map(([key,label]) => (
                 <button key={key} type="button" className={`btn${step === key ? ' btn--primary' : ''}`} aria-pressed={step === key} disabled={busyAny} onClick={() => chooseStep(key)}>{label}</button>
               ))}
             </nav>
             <p className="easy-hint">Changes are saved separately in each step. Nothing is granted automatically.</p>
+            {step === 'records' && <EmployeeRecordAccess key={selected._id} employeeId={selected._id} editable={mayEdit && !editingSelf && !managementAccess}/>}
             {step === 'roles' && <section className="access-roles">
               <h3 className="access-roles__title">Job roles</h3>
               <p className="muted access-roles__lede">

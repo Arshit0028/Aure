@@ -63,8 +63,9 @@ export function bindStore(fn) { getStore = fn; }
 /* ---------------------------- pure rules (tested) ---------------------------- */
 
 /** The widest level any of the user's roles grants for the module. No rule for a role = ALL. */
-export function effectiveLevel({ roleCodes = [], permissions = new Set(), rules = [], module, defaultLevel = 'ALL' }) {
+export function effectiveLevel({ roleCodes = [], permissions = new Set(), rules = [], module, defaultLevel = 'ALL', individual = {} }) {
   if (permissions.has?.('admin.update') || roleCodes.some((r) => ALWAYS_ALL().includes(r))) return 'ALL';
+  if (LEVELS.includes(individual?.[module])) return individual[module];
   if (!roleCodes.length) return 'OWN';
   /*
    * Ownership is a rule inside a department (a salesperson sees their own leads and orders). Someone
@@ -127,27 +128,44 @@ export async function teamOf(userId) {
   return ids;
 }
 
-async function scopeFor(module) {
+/** Individual rules are read on each request; no cross-process cache or migration. */
+export async function individualLevels(userId) {
+  const db = mongoose.connection.db;
+  if (!db || !userId) return {};
+  const row = await db.collection('employeevisibility').findOne({_id:new mongoose.Types.ObjectId(String(userId))},{projection:{levels:1}});
+  return row?.levels || {};
+}
+async function individualForRequest(store,user) {
+  store.individualVisibility ||= individualLevels(user._id);
+  return store.individualVisibility;
+}
+async function scopeFor(module, name) {
   const store = getStore();
   if (!store || store.bypass > 0 || store.ownerBypass > 0) return null;
   const user = store.req?.user;
   if (!user?._id) return null;
   store.ownerScope ||= {};
-  if (store.ownerScope[module] !== undefined) return store.ownerScope[module];
+  const scopeKey = `${module}:${name}`;
+  if (store.ownerScope[scopeKey] !== undefined) return store.ownerScope[scopeKey];
   const { policy } = await (await import('./divisionScope.js')).loadAccess();
-  const level = effectiveLevel({ roleCodes: user.roleCodes || [], permissions: user.permissionSet || new Set(), rules: await loadRules(), module, defaultLevel: policy?.ownerDefault || 'ALL' });
+  const individual = await individualForRequest(store,user);
+  const explicit = LEVELS.includes(individual[module]);
+  // Preserve legacy approval exceptions only where no individual rule is configured.
+  if (!explicit && approverSeesAll(name)) return null;
+  const level = effectiveLevel({ roleCodes: user.roleCodes || [], permissions: user.permissionSet || new Set(), rules: await loadRules(), module, defaultLevel: policy?.ownerDefault || 'ALL', individual });
   const cond = level === 'ALL' ? null : conditionFor({
-    level, userId: user._id, team: level === 'TEAM' ? await teamOf(user._id) : [], canApprove: Boolean(user.permissionSet?.has?.(`${module}.approve`)),
+    level, userId: user._id, team: level === 'TEAM' ? await teamOf(user._id) : [], canApprove: !explicit && Boolean(user.permissionSet?.has?.(`${module}.approve`)),
   });
-  store.ownerScope[module] = cond;
+  store.ownerScope[scopeKey] = cond;
   return cond;
 }
 
 /** The current user's levels, for screens that say "you see only your own records". */
 export async function myVisibility(user) {
   const rules = await loadRules();
+  const individual = await individualLevels(user?._id);
   const { policy } = await (await import('./divisionScope.js')).loadAccess();
-  return Object.fromEntries(Object.keys(MODULES).map((m) => [m, effectiveLevel({ roleCodes: user?.roleCodes || [], permissions: user?.permissionSet || new Set(), rules, module: m, defaultLevel: policy?.ownerDefault || 'ALL' })]));
+  return Object.fromEntries(Object.keys(MODULES).map((m) => [m, effectiveLevel({ roleCodes: user?.roleCodes || [], permissions: user?.permissionSet || new Set(), rules, module: m, defaultLevel: policy?.ownerDefault || 'ALL', individual })]));
 }
 
 /** Runs fn with ownership not applied (system lookups that must see every owner). */
@@ -170,14 +188,12 @@ export function install(name, schema) {
 
   schema.pre(QUERY_OPS, { document: false, query: true }, async function ownerQuery() {
     if (this.getOptions?.().skipOwnerScope) return;
-    if (approverSeesAll(name)) return;
-    const cond = await scopeFor(module);
+    const cond = await scopeFor(module, name);
     if (cond) { this.$accessScoped = true; this.and([cond]); }
   });
   schema.pre('aggregate', async function ownerAggregate() {
     if (this.options?.skipOwnerScope) return;
-    if (approverSeesAll(name)) return;
-    const cond = await scopeFor(module);
+    const cond = await scopeFor(module, name);
     if (!cond) return;
     const first = this.pipeline()[0];
     if (first && (first.$geoNear || first.$search || first.$vectorSearch)) return;

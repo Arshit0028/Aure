@@ -43,6 +43,36 @@ export async function saveRules({ changes = [], reason, actor }) {
   return { applied, ...(await rules()) };
 }
 
+/** Store access separately; employee accounts and business documents are never rewritten. */
+export async function employeeRules(userId) {
+  if (!mongoose.isValidObjectId(String(userId))) throw E(404,'User not found.','NOT_FOUND');
+  const id=new mongoose.Types.ObjectId(String(userId));
+  const user=await db().collection('users').findOne({_id:id},{projection:{name:1,roles:1}});
+  if (!user) throw E(404,'User not found.','NOT_FOUND');
+  const row=await db().collection('employeevisibility').findOne({_id:id});
+  return {userId:String(id),modules:Object.entries(MODULES).map(([key,label])=>({key,label})),levels:row?.levels||{},version:row?.version||0};
+}
+export async function saveEmployeeRules({userId,levels,version,reason,actor}) {
+  const why=String(reason||'').trim();
+  if (why.length<5 || why.length>500) throw E(400,'Enter an audit reason (5–500 characters).','REASON');
+  if (S(actor?._id)===String(userId)) throw E(403,'Another administrator must change your own access.','SELF_ACCESS');
+  if (!levels || typeof levels!=='object' || Array.isArray(levels) || Object.entries(levels).some(([m,l])=>!Object.hasOwn(MODULES,m)||!LEVELS.includes(l))) throw E(400,'Invalid individual visibility settings.','BAD_RULE');
+  if (!Number.isSafeInteger(version)||version<0) throw E(400,'Invalid revision. Reload the employee.','BAD_VERSION');
+  const previous=await employeeRules(userId);
+  if(previous.version!==version) throw E(409,'Access changed elsewhere. Reload before saving.','VERSION_CONFLICT');
+  const id=new mongoose.Types.ObjectId(String(userId));
+  const col=db().collection('employeevisibility');
+  const clean=Object.fromEntries(Object.entries(levels));
+  const update={$set:{levels:clean,updatedAt:new Date(),updatedBy:actor?._id||null},$inc:{version:1}};
+  try {
+    const result=await col.updateOne({_id:id,version:version||{$exists:false}},update,{upsert:version===0});
+    if (!result.matchedCount&&!result.upsertedCount) throw E(409,'Access changed elsewhere. Reload before saving.','VERSION_CONFLICT');
+  } catch(e) {if(e.code===11000) throw E(409,'Access changed elsewhere. Reload before saving.','VERSION_CONFLICT');throw e;}
+  invalidateVisibility();
+  await recordAudit({action:'UPDATE',module:'admin',entityType:'User',entityId:id,actor,message:`Individual record visibility: ${JSON.stringify(previous.levels)} → ${JSON.stringify(clean)} — ${why}`});
+  return employeeRules(userId);
+}
+
 export async function me(user) {
   return { levels: await myVisibility(user), team: (await teamOf(user._id)).length };
 }
