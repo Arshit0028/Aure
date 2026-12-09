@@ -554,7 +554,9 @@ export async function confirmDelivery({ id, body = {}, actor }) {
   const left = sh.dispatchedAt || sh.postedAt || null;
   if (left) {
     const leftAt = new Date(left);
-    const until = dayOnly ? new Date(at.getTime() + 24 * 60 * 60 * 1000 - 1) : at;
+    /* The same for a time: the desk's box holds hours and minutes, so "11:26" stands for that whole
+       minute — confirmed in the minute the goods left (11:26:39), it is not "before the dispatch". */
+    const until = new Date(at.getTime() + (dayOnly ? 24 * 60 * 60 * 1000 : 60 * 1000) - 1);
     if (until < leftAt) throw badRequest('Delivery cannot be before the dispatch.');
     if (at < leftAt) at = leftAt;
   }
@@ -570,7 +572,12 @@ export async function confirmDelivery({ id, body = {}, actor }) {
   }
   if (body.files) await addDocuments({ id: sh._id, body: { files: body.files, kind: 'POD' }, actor });
   await recordAudit({ action: 'UPDATE', module: 'dispatch', entityType: 'Shipment', entityId: sh._id, entityNumber: sh.number, actor, message: `Delivery confirmed — received by ${name}` });
-  return shipmentView(sh._id);
+  /* Round 122: the customer is told the goods arrived — from this person's own Gmail, unless they
+     untick it or Setup › Mail turns it off. It never throws: the delivery above stands either way,
+     and the shipment keeps what happened to the mail (deliveryMail) so it can be sent by hand. */
+  const { autoDeliveryMail } = await import('./mail/documentMail.js');
+  const deliveryMailResult = await autoDeliveryMail({ shipmentId: sh._id, actor, wanted: body.mailCustomer !== false && body.mailCustomer !== 'false' });
+  return { ...(await shipmentView(sh._id)), deliveryMailResult };
 }
 
 export async function cancelShipment({ id, body = {}, actor }) {

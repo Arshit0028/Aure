@@ -78,7 +78,7 @@ export default function OrderForm() {
        on this form, so the order cannot be punched twice. */
     if (poFile) {
       const poError = await uploadCustomerPo({ orderId: savedId, file: poFile, poNumber, poDate: payload.customerPoDate });
-      if (poError) { navigate(`/sales/orders/${savedId}`); return; } // the order page says why
+      if (poError) { navigate(`/sales/orders/${savedId}`, { state: { justPunched: true } }); return; } // the order page says why
     }
     if (submit) {
       try {
@@ -87,7 +87,8 @@ export default function OrderForm() {
         leaveFlash(savedId, `The order was saved as a draft but not confirmed: ${err.message}`);
       }
     }
-    navigate(`/sales/orders/${savedId}`);
+    /* Round 122: the order page offers to mail it to the shop floor straight away. */
+    navigate(`/sales/orders/${savedId}`, { state: { justPunched: true } });
   };
 
   return (

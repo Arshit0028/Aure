@@ -28,6 +28,8 @@ const mailSettingSchema = new Schema({
   alwaysBcc: { type: [String], default: [] },
   requireVerifiedSender: { type: Boolean, default: true },
   companyName: { type: String, maxlength: 120 },
+  /** Round 122: confirming a delivery also mails the customer (from the confirming person's Gmail). */
+  autoDeliveryMail: { type: Boolean, default: true },
   updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true, collection: 'mail_settings' });
 

@@ -77,6 +77,18 @@ export function installOperations(app, { authenticate, requirePermission }) {
   d.post('/desk/shipments/:id/tracking', WRITE, json, desk(async (req) => (await sod()).addTracking({ id: req.params.id, body: req.body || {}, actor: req.user })));
   d.post('/desk/shipments/:id/documents', WRITE, json, desk(async (req) => (await sod()).addDocuments({ id: req.params.id, body: req.body || {}, actor: req.user })));
   d.post('/desk/shipments/:id/deliver', WRITE, json, desk(async (req) => (await sod()).confirmDelivery({ id: req.params.id, body: req.body || {}, actor: req.user })));
+  /* Round 122 — mail the customer that the goods left (`dispatched`, challan + invoice PDF) or arrived
+     (`delivered`), from the sender's own Gmail (services/mail/documentMail.js). GET drafts; POST sends. */
+  const SHIP_MAIL = { dispatched: 'SHIPMENT_DISPATCHED', delivered: 'SHIPMENT_DELIVERED' };
+  const shipMailKind = (req) => {
+    const k = SHIP_MAIL[req.params.kind];
+    if (!k) throw Object.assign(new Error('There is no such mail for a shipment.'), { status: 404, expose: true });
+    return k;
+  };
+  const dmail = async () => (await import('../../services/mail/documentMail.js')).default;
+  const MAILER = requirePermission('dispatch.create', 'dispatch.update', 'sales.update');
+  d.get('/desk/shipments/:id/mail/:kind', MAILER, desk(async (req) => (await dmail()).composeShipment(shipMailKind(req), req.params.id, req.user)));
+  d.post('/desk/shipments/:id/mail/:kind', MAILER, json, run(async (req, res) => send(res, await (await dmail()).sendShipment({ kind: shipMailKind(req), id: req.params.id, body: req.body || {}, actor: req.user }))));
   d.post('/desk/shipments/:id/cancel', WRITE, json, desk(async (req) => (await sod()).cancelShipment({ id: req.params.id, body: req.body || {}, actor: req.user })));
   d.use(err('dispatch'));
   app.use('/api/dispatch', d);

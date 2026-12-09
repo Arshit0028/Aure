@@ -816,6 +816,26 @@ router.post(
   }),
 );
 
+/* Round 122 — mail the enquiry to one supplier at a time (lines, quantities, due date; no other
+   supplier named), from the sender's own Gmail (services/mail/documentMail.js). */
+router.get(
+  "/rfqs/:id/mail",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    const { default: dm } = await import("../../services/mail/documentMail.js");
+    ok(res, await dm.composeRfq(req.params.id, req.user, { supplier: req.query.supplier }));
+  }),
+);
+
+router.post(
+  "/rfqs/:id/mail",
+  buyer(),
+  asyncHandler(async (req, res) => {
+    const { default: dm } = await import("../../services/mail/documentMail.js");
+    ok(res, await dm.sendRfq({ id: req.params.id, body: req.body || {}, actor: req.user }));
+  }),
+);
+
 router.get(
   "/rfqs/:id",
   requirePermission("purchase.read"),

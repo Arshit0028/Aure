@@ -7,7 +7,8 @@ import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import OrderCustomerApproval from "../../components/sales/OrderCustomerApproval.jsx";
 import PanelOrderCard from "../../components/PanelOrderCard.jsx";
 import LineBomView from "../../components/LineBomView.jsx";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, Factory, Mail } from "lucide-react";
+import DocumentMailButton from "../../components/DocumentMailButton.jsx";
 import DocumentExchange from "../../components/DocumentExchange.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import OrderWorkflowCard from "../o2c/OrderWorkflowCard.jsx";
@@ -45,6 +46,8 @@ export default function SalesOrderDetail() {
   const [busy, setBusy] = useState(false);
   /* A screen that punched this order may say how it went (confirmed, or held and why). */
   const [flash, setFlash] = useState(useLocation().state?.flash || null);
+  /* Just punched (round 122): offer to mail the order to the shop floor that builds it. */
+  const [justPunched, setJustPunched] = useState(Boolean(useLocation().state?.justPunched));
   /* What stands between this order and confirmation (services/orderPolicy.js). */
   const [check, setCheck] = useState(null);
   /* Lines whose BOM is open — the ▼ at the end of a line (round 115). "?line=<id>" opens one from a
@@ -167,6 +170,13 @@ export default function SalesOrderDetail() {
       {flash && (
         <div className={`s-flash s-flash--${flash.tone}`}>{flash.message}</div>
       )}
+      {justPunched && o.status !== "CANCELLED" && can("sales.order.send") && (
+        <div className="s-flash s-flash--good" style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+          <span><b>{o.number} is punched.</b> Let the shop floor know — the mail lists its products and quantities, without prices, and goes from your Gmail.</span>
+          <DocumentMailButton path={`/sales/orders/${id}/mail/shopfloor`} label="Send to shop floor" icon={<Factory size={14} />} className="btn btn--sm btn--primary" onSent={() => setJustPunched(false)} />
+          <button type="button" className="btn btn--sm btn--ghost" onClick={() => setJustPunched(false)}>Not now</button>
+        </div>
+      )}
 
       {o.customer?.creditHold && (
         <div className="s-nudge s-nudge--warn">
@@ -240,6 +250,17 @@ export default function SalesOrderDetail() {
               Confirm order
             </button>
           )}
+
+        {/* Round 122: mail the order — its products to the floors that build it (no prices), or the
+            acknowledgement with the PDF to the customer. From the sender's own Gmail. */}
+        {o.status !== "CANCELLED" && can("sales.order.send") && (
+          <>
+            <DocumentMailButton path={`/sales/orders/${id}/mail/shopfloor`} label="Send to shop floor" icon={<Factory size={14} />}
+              className="btn" title="Mail the order's products and quantities (no prices) to the production people on its shop floors" />
+            <DocumentMailButton path={`/sales/orders/${id}/mail/customer`} label="Email customer" icon={<Mail size={14} />}
+              className="btn btn--ghost" title="Order acknowledgement to the customer, with the sales order PDF" />
+          </>
+        )}
 
         <Can any="sales.order.cancel">
           {!["CANCELLED", "COMPLETED"].includes(o.status) &&

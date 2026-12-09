@@ -40,6 +40,7 @@ import {
 import { useToast } from "../../context/ToastContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
+import DocumentMailButton from "../../components/DocumentMailButton.jsx";
 import "../../styles/comparison-sheet.css";
 
 /**
@@ -306,6 +307,15 @@ export default function QuotationComparison() {
               >
                 Requisition
               </Link>
+            )}
+            {/* Round 122: the enquiry to each supplier, one mail per supplier, from the buyer's own Gmail. */}
+            {mayBuy && !awarded && !["COMPLETED", "CANCELLED", "CLOSED"].includes(data.rfq.status) && (
+              <DocumentMailButton
+                path={`/workflow/rfqs/${data.rfq._id}/mail`}
+                label="Mail to supplier"
+                className="btn btn-ghost"
+                title="Send this enquiry to a supplier — one mail per supplier"
+              />
             )}
             {mayBuy && !awarded && data.rfq.status !== "COMPLETED" && (
               <button

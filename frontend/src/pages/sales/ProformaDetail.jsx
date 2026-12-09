@@ -1,8 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { proformaApi, quotationsApi } from '../../api/salesApi.js';
-import { api, unwrap } from '../../api/client.js';
-import { connectGmail } from '../../lib/googleSignIn.js';
+import EmailComposer from '../../components/EmailComposer.jsx';
 import ProformaPayments from '../../components/sales/ProformaPayments.jsx';
 import PlaceOrderDialog from '../../components/sales/PlaceOrderDialog.jsx';
 import { AddressText } from '../../components/sales/AddressFields.jsx';
@@ -278,43 +277,30 @@ export default function ProformaDetail() {
 
       {dialog?.type === 'send' && (
         <SendPiDialog proforma={p} busy={busy} onClose={() => setDialog(null)}
-          onSubmit={(body) => act(() => proformaApi.send(id, body), 'Sent.')} />
+          onSubmit={async (body) => {
+            /* Errors stay in the mail window (it shows them); success closes it and reloads. */
+            setBusy(true);
+            try { await proformaApi.send(id, body); } finally { setBusy(false); }
+            setDialog(null);
+            await load();
+            setFlash({ tone: 'good', message: 'Sent.' });
+          }} />
       )}
     </div>
   );
 }
 
+/* Round 122: the shared full-size mail window (To / Cc / Bcc chips, preview, earlier mails). */
 function SendPiDialog({ proforma, busy, onClose, onSubmit }) {
-  const [to, setTo] = useState(proforma.customer?.email || '');
-  const [subject, setSubject] = useState(`Proforma invoice ${proforma.number}`);
-  const [body, setBody] = useState('');
-  /* Round 121: the mail leaves from the sender's own Gmail — say which, or why it cannot go yet. */
-  const [me, setMe] = useState(null);
-  useEffect(() => { api.get('/mail/me').then((r) => setMe(unwrap(r))).catch(() => setMe({ ready: false, message: 'Could not check your Gmail. Close this and try again.' })); }, []);
-
   return (
-    <div className="s-modal__backdrop" onClick={onClose}>
-      <div className="s-modal s-modal--wide" onClick={(e) => e.stopPropagation()}>
-        <h3 className="s-modal__title">Email {proforma.number}</h3>
-        <form onSubmit={(e) => {
-          e.preventDefault();
-          onSubmit({ to: to.split(',').map((s) => s.trim()).filter(Boolean), subject, body: body || undefined });
-        }}>
-          <label className="s-field"><span>To</span><input value={to} onChange={(e) => setTo(e.target.value)} required /></label>
-          <label className="s-field"><span>Subject</span><input value={subject} onChange={(e) => setSubject(e.target.value)} required /></label>
-          <label className="s-field">
-            <span>Message</span>
-            <textarea rows={4} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Leave blank for the standard note with the advance request and bank details." />
-          </label>
-          {!me ? <p style={{ color: '#64748b', fontSize: 13 }}>Checking your Gmail…</p> : me.ready
-            ? <p style={{ color: '#64748b', fontSize: 13 }}>Sent from your Gmail: {me.fromAddress}</p>
-            : <p role="alert" style={{ color: '#9a3412' }}>{me.message}{me.reason === 'NOT_CONNECTED' && <> <button type="button" className="btn btn--sm" onClick={() => connectGmail(window.location.pathname).catch(() => {})}>Connect Gmail</button></>}</p>}
-          <div className="s-modal__actions">
-            <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn--primary" disabled={busy || !me?.ready}>{busy ? 'Sending…' : 'Send'}</button>
-          </div>
-        </form>
-      </div>
-    </div>
+    <EmailComposer
+      title={`Email ${proforma.number} to the customer`}
+      subtitle={proforma.customer?.name || ''}
+      initial={{ to: [proforma.customer?.email].filter(Boolean).map((e) => String(e).toLowerCase()), subject: `Proforma invoice ${proforma.number}` }}
+      attachments={[`${String(proforma.number).replace(/[/\\]/g, '-')}.pdf`]}
+      busy={busy}
+      onClose={onClose}
+      onSend={({ to, cc, bcc, subject, body }) => onSubmit({ to, cc, bcc, subject, body: body || undefined })}
+    />
   );
 }

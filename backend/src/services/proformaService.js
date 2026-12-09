@@ -4,7 +4,7 @@ import { ProformaInvoice, CompanyProfile } from '../models/salesCrm.js';
 import { computeSalesTotals, copyCommercials } from './salesTotals.js';
 import { nextNumber } from './numberSeries.js';
 import { renderSalesPdf } from './pdf/documentPdf.js';
-import { sendDocumentEmail, renderTemplate } from './salesEmail.js';
+import { sendDocumentEmail, renderTemplate, textToHtml } from './salesEmail.js';
 import { timeline } from './leadTimeline.js';
 import { audit, snapshot, pushStatus } from './salesAudit.js';
 import { notify } from './salesNotifications.js';
@@ -237,7 +237,7 @@ export async function generatePdf({ proforma, actor, fileService, archive = fals
   return { fileId: stored?._id || null, buffer, filename: stored?.filename || filename, regenerated: true };
 }
 
-export async function sendProforma({ proforma, to, cc, subject, body, actor, fileService, session }) {
+export async function sendProforma({ proforma, to, cc, bcc, subject, body, actor, fileService, session }) {
   if (proforma.status === 'CANCELLED') throw conflict(`${proforma.number} is cancelled.`);
 
   const pdf = await generatePdf({ proforma, actor, fileService, archive: true });
@@ -260,8 +260,9 @@ export async function sendProforma({ proforma, to, cc, subject, body, actor, fil
     entity: proforma,
     to: to || [customer?.email].filter(Boolean),
     cc,
+    bcc,
     subject: subject || `Proforma invoice ${proforma.number}`,
-    bodyHtml: body ? renderTemplate(body, vars) : `
+    bodyHtml: body ? textToHtml(renderTemplate(body, vars)) : `
       <p>Dear ${vars.customerName || 'Sir/Madam'},</p>
       <p>Thank you for the confirmation. Please find attached proforma invoice <strong>${proforma.number}</strong> for ${vars.amount}.</p>
       ${vars.advance ? `<p>An advance of <strong>${vars.advance}</strong> is due to release the order into production. Our bank details are on the invoice.</p>` : ''}

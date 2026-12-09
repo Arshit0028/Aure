@@ -63,6 +63,14 @@ router.post('/:id/post', authenticate, requirePermission('accounts.post'), async
 router.get('/:id', authenticate, requirePermission(...READ), asyncHandler(async (req, res) =>
   ok(res, await si.invoiceView(req.params.id))));
 
+/* Round 122 — mail a posted tax invoice to the customer (original copy attached), from the sender's
+   own Gmail (services/mail/documentMail.js). GET drafts the mail; POST sends it. */
+const MAILER = ['accounts.post', 'accounts.update', 'sales.update'];
+router.get('/:id/mail', authenticate, requirePermission(...MAILER), asyncHandler(async (req, res) =>
+  ok(res, await (await import('../../services/mail/documentMail.js')).default.composeInvoice(req.params.id, req.user))));
+router.post('/:id/mail', authenticate, requirePermission(...MAILER), asyncHandler(async (req, res) =>
+  ok(res, await (await import('../../services/mail/documentMail.js')).default.sendInvoice({ id: req.params.id, body: req.body || {}, actor: req.user }))));
+
 /* PDF with the invoice number as the file name: every copy (original for recipient, duplicate for
    transporter, triplicate for supplier) unless ?copies=1 asks for the original only; ?download=1. */
 router.get('/:id/pdf', authenticate, requirePermission(...READ), asyncHandler(async (req, res) => {

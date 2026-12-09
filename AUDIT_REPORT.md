@@ -11440,3 +11440,257 @@ production and costing person's shop floors (Setup › Access); main's rule need
    readable.
 7. **One employee's history.** Open any saved month and click the person's name: every saved month
    for them, one row each.
+
+
+## §122 — A full-size mail window for every document; a new order mailed to the shop floor; the delivery mail sent by itself
+
+You asked for:
+1. A **full-size, easy-to-read Send email window**, the same for every document.
+2. When a **sales order is punched**, a way to mail it **to the shop floor** with the order's details.
+3. A check of **which documents the ERP can send**, and a **Send mail button** wherever one is needed.
+4. In **Dispatch**, an **automatic mail once the goods are delivered**.
+
+Every mail still leaves **only from the signed-in person's own Gmail** (round 121). Nothing here adds a
+company mailbox.
+
+### In short
+
+| Before | Now |
+|---|---|
+| A small mail box, different on each page | **One full-size mail window** for every document: To / Cc / Bcc as address chips, the suggested people one click away, a large message box, the attachments, a **preview** of the mail as the recipient sees it, and the earlier mails of the document. On a phone it fills the screen. |
+| A new sales order reached production only through the work order | On saving a new order, the order page offers **"Send to shop floor"**. The mail lists the products and quantities **without prices**. It goes to the production people of the floors that build it. |
+| Mail buttons only on the PO, the quotation, the proforma and the payment reminder | Also on the **sales order** (shop floor and customer), the **posted tax invoice**, the **shipment** (dispatched and delivered) and the **RFQ** (one supplier per mail) |
+| The customer heard nothing when the goods arrived | When Dispatch confirms the delivery, the customer is **mailed by itself**. It goes from the Gmail of the person confirming, with a copy to the sales owner. If it cannot go, the shipment says why and offers **"Send delivery mail"**. |
+
+### 1. The mail window
+
+One window for every document (`EmailComposer`), opened by a **Send mail** button
+(`DocumentMailButton`). The server drafts the mail from the record and the person checks it and
+presses **Send**.
+
+**Left side, what you write:**
+- **To / Cc / Bcc.** Type or paste addresses. Each becomes a chip; a wrong address turns **red** and
+  **Send** stays off until it is fixed or removed.
+- **Suggested.** People from the record, each with the reason it suggests them (for example
+  *Production — Transformer*, *Customer*, *Sales owner*). One click adds them.
+- **Subject** and a **large message box.** The standard message for the document is already
+  filled in; change it as you like. Line breaks are kept, and what you type arrives as plain text
+  (a `<` or `&` cannot break the mail).
+
+**Right side, what will be sent:**
+- **Attachments**: the PDFs the ERP makes when you press Send, or "None — the details are in the
+  mail itself".
+- **Notes**: anything to know, for example "Not suggested — no shop floor set in Setup › Users, so
+  they do not see any floor's work: …".
+- **Preview**: the mail as the recipient will read it, with the document's details below your
+  message.
+- **Sent before (n)**: earlier mails of this document — when, by whom, to whom, sent or failed.
+
+**At the top:** "Sends **from your Gmail**: Name <address> — it will be in your Gmail Sent folder",
+and the archive Bcc. If the person cannot send yet, the window says why: not verified, or Gmail
+not connected, with a **Connect Gmail** button (round 121).
+
+**Keys:** **Ctrl + Enter** sends; **Escape** closes (not while sending).
+
+**Size.** On a computer the window is 1180 × 860 (smaller screens: the screen less a margin). On a
+tablet the preview moves under the form. On a phone the window is the whole screen, scrolls up and
+down, and has large **Cancel** and **Send** buttons at the bottom.
+
+The quotation and the proforma use the same window. The proforma now also keeps a **Bcc** you type;
+before, the Bcc was dropped on the way to the server.
+
+### 2. Which documents the ERP mails, and where the button is
+
+Every document in the ERP that goes to someone outside the person's own desk was checked.
+
+| Document | Button, and where | From | To | Attached | Can be sent when |
+|---|---|---|---|---|---|
+| **Sales order → shop floor** *(new)* | Sales order page: **Send to shop floor**; and the banner after a new order is saved | Sales | Production people of the order's floors (section 3) | Nothing; the lines are in the mail, **no prices** | Any time except cancelled |
+| **Sales order → customer** *(new)* | Sales order page: **Email customer** | Sales | The customer's e-mail; lead contacts suggested | Sales order PDF (with prices) | Approved or confirmed |
+| **Tax invoice** *(new)* | Accounts › Sales invoices: **Mail** on the row, **Email customer** on the invoice | Accounts or Sales | The customer; Cc the order's sales owner | The **original** copy only (not the duplicate and triplicate) | **Posted** only. A draft cannot be mailed. |
+| **Dispatched** *(new)* | Shipment page: **Dispatch mail** | Dispatch or Sales | The customer; Cc the sales owner | Delivery challan + tax invoice | Once the goods have left the gate |
+| **Delivered** *(new)* | Sent by itself on **Confirm delivery** (section 4); also **Send delivery mail** / **Delivery mail again** | Dispatch or Sales | The customer; Cc the sales owner | Nothing; when and by whom the goods were received is in the mail | Once delivered |
+| **RFQ** *(new)* | Purchase › RFQ comparison: **Mail to supplier** | Purchase | **One supplier per mail**, chosen in the window; a supplier never sees another | Nothing; items, quantities and due date are in the mail, no prices | Not awarded, completed, cancelled or closed |
+| Purchase order | PO page: Email to supplier *(unchanged)* | Purchase | Supplier | PO PDF | Approved |
+| Sales quotation | Quotation page *(same window; typed text now arrives as typed)* | Sales | Customer | Quotation PDF | As before |
+| Proforma invoice | Proforma page: Email to customer *(same window; Bcc kept)* | Sales | Customer | Proforma PDF | As before |
+| Payment reminder | Receivables *(unchanged)* | Accounts / Sales | Customer | Invoice PDF | As before |
+
+Who may send each one is checked by the server as well as the screen. Examples:
+- Store cannot mail an invoice or a shipment;
+- Dispatch cannot mail a sales order;
+- Sales cannot mail an RFQ.
+
+**Looked at, no button added:**
+- **Statement of account** and **receipt acknowledgement**: no printed document exists for either
+  yet. A button would need a new PDF first.
+- **Finance delivery challan** (the older stand-alone challan): the dispatch mail already attaches
+  the shipment's challan.
+- **Credit note**: rare, and it needs Accounts' wording each time. It can be added later with
+  the same window.
+- **Payment reminder form** (Receivables): kept as it is. It already works with the round 121
+  rules and has its own reminder log.
+
+### 3. A new sales order to the shop floor
+
+**When.** After a new order is saved, its page shows: *"SO/… is punched. Let the shop floor know —
+the mail lists its products and quantities, without prices, and goes from your Gmail."* with
+**Send to shop floor** and **Not now**. The same button stays on the order page for later.
+
+**What the mail says.**
+- The order (number, date, customer, customer PO, deliver-to, status, promised date);
+- each line with its quantity, unit and **shop floor**;
+- **no rates, amounts or totals**.
+
+If the order is not confirmed yet, the mail says so: it is for planning, and production starts
+from the released work order.
+
+**Who is suggested.** The same rules that decide who sees a floor's work in the ERP:
+- each line's floor comes from its product (Product Master group, for example Transformer);
+- **production people** are suggested: production roles, or anyone who can create, update or
+  approve production work;
+- only people **on one of the order's floors** (Setup › Users › shop floors) and with access to
+  the order's **plant**. Managers with all floors are included;
+- a production person **with no floor set** sees no floor's work, so is **not** suggested. The
+  window names them, so the floor can be set;
+- not the sender, and not inactive logins or addresses that cannot receive mail.
+
+Recipients can still be added or removed by hand.
+
+### 4. Dispatch: the delivery mail goes by itself
+
+**Confirm delivery** has a new tick, on by default: *"Email the customer that the goods were
+delivered — from your Gmail, copy to the sales owner."*
+
+When Dispatch confirms:
+1. The delivery is saved first. **The mail never stops or undoes a delivery.**
+2. Then the mail goes, from the **confirming person's own Gmail**:
+   - to the customer's e-mail, with a copy to the order's sales owner;
+   - it says the goods were delivered, when, and who received them, with the order and invoice
+     details.
+3. The screen says what happened, and the shipment keeps it in a **Delivery mail** row:
+
+| What happened | On screen | The shipment's Delivery mail row |
+|---|---|---|
+| Sent | "Delivery mail sent to …" | "Sent 09 Dec, 11:25 am by … to … (on confirming the delivery)" |
+| The tick was off | nothing | "Not sent — not ticked when the delivery was confirmed" |
+| Switched off in Setup › Mail | a warning | "Not sent — automatic delivery mail is off in Setup › Mail" |
+| The confirming person cannot send (not verified, Gmail not connected) | a warning with the reason | "Not sent — …" with that reason |
+| The customer has no e-mail address | a warning | "Not sent — the customer has no e-mail address" |
+| Gmail refused it (for example, access withdrawn at Google) | an error | "Not sent — …" with Google's reason; also in Mail history as FAILED |
+
+When it was not sent, the shipment offers **Send delivery mail**. It opens the mail window, which
+says why the automatic mail did not go. After a mail has gone, the button reads **Delivery mail
+again**.
+
+**The switch.** Setup › Mail › Sending: **Delivery mail**. It is **on** by default and only the
+administrator can change it.
+
+**Dispatch mail.** Once the goods leave the gate, **Dispatch mail** tells the customer they are on
+the way. It names the vehicle, transporter, LR and e-way bill, and attaches the delivery challan
+and the tax invoice. It is sent by hand, because Dispatch often waits for the LR before telling
+the customer.
+
+### Found and fixed while testing
+
+1. **A sales order's mail window opened empty.** The sales module answers in a different form from
+   the rest of the API, so the window read no recipients and no subject. The API tests did not see
+   it; the browser test did. The window now reads both forms.
+2. **On a phone or tablet, Subject and Message were hidden** under the side cards, and the content
+   was wider than the screen. The one-column layout now fits the screen and scrolls. The browser
+   test now checks every part of the window is really visible at phone and tablet widths. That
+   check failed on the old layout and passes on the new one.
+3. **"Delivered at" started 5½ hours early.** The Confirm delivery box filled in UTC time, not India
+   time. A delivery confirmed on the day the goods left was then refused as "before the dispatch".
+   It now starts at the desk's own time.
+4. **A delivery confirmed in the same minute the goods left was refused.** The time box holds
+   minutes, so "11:26" counted as 11:26:00, before a gate-out at 11:26:39. A time now stands for its
+   whole minute, as a date already stood for its whole day. One a full minute earlier is still
+   refused.
+5. **Typed text in the quotation and proforma mails** went in as raw HTML: line breaks were lost
+   and a `<` could break the mail. It is now plain text, kept as typed.
+
+### Found, not changed (already on main)
+
+- **Audit entry for confirming an order** is not saved: the server log shows `audit write failed:
+  action CONFIRM is not a valid enum value`. The list of audit actions has no CONFIRM. The order
+  itself is confirmed correctly. Only that one audit line is missing.
+- **`POST /api/design/orders/:id/assign`** writes without the idempotency guard the server log
+  checks for ("unguarded write"). Not touched by this round.
+- **Material check and store issue disagree by rounding.** On a nearly empty stock, the material
+  check said a material was available (7.166), but the issue asked for 7.168 and was refused. Seen
+  only on the scratch database after many test orders. Worth a look, but separate from mail.
+
+### Tested
+
+Everything ran on a scratch database with made-up people, customers, suppliers and orders. Google
+and Gmail were a local stand-in that behaves like Google, including withdrawn access. A local mail
+server stood ready to catch anything sent the old way; it received **none**. Nothing real was
+contacted.
+
+| Test | What it checks | Result |
+|---|---|---|
+| Unit tests, backend | All unit tests, with **9 new** for this round: typed text is escaped and keeps its line breaks; the shop-floor copy never carries a price; the acknowledgement only for an approved or confirmed order; who the shop-floor mail suggests; only a posted invoice; when each shipment mail can go; the RFQ has no prices and one supplier | **650 passed, 0 failed** |
+| API test (this round) | Every new mail, with real Gmail rules on the stand-in Google: who is suggested for the shop floor (floor, plant, no-floor note, sender left out); no prices in the shop-floor mail and prices in the customer one; the PDFs attached and readable; each desk allowed only its own mails; the delivery mail SENT, SKIPPED for each reason, and FAILED when Google withdraws access, while the delivery always stands; Mail history; nothing through the old mail server | **67 / 67** |
+| Browser test (this round) | In a real browser: the banner after saving an order; the shop-floor and customer windows (size, text size, chips, a wrong address, suggestions, preview, Bcc, Escape); the phone, tablet and small-phone layouts (every part visible, nothing wider than the screen); Dispatch confirming a delivery in India time and the mail going by itself; **Delivery mail again** with the history; the invoice **Mail**; the RFQ supplier chooser; the proforma; the Setup › Mail switch; the delivery-time minute rule; no console errors | **42 / 42**. The old layout failed 3 of these checks. |
+| Full regression, branch and main | Every earlier round's API and browser tests, run once on this branch and once on main | Running when this was written; the result follows in the next commit. |
+
+Screenshots: r122-*.png (in the ZIP).
+
+### Files
+
+New:
+- `backend/src/services/mail/documentMail.js`: drafts and sends each document's mail; the
+  automatic delivery mail
+- `backend/test/mail/documentMail.test.js`
+- `frontend/src/components/DocumentMailButton.jsx`
+
+Changed:
+- `backend/src/models/dispatch.js`: the shipment's `deliveryMail`
+- `backend/src/models/mail.js`: the `autoDeliveryMail` setting
+- `backend/src/models/salesCrm.js`: comment only
+- `backend/src/modules/operations/routes.js`: shipment mails
+- `backend/src/modules/sales/v2/orders.routes.js`: order mails
+- `backend/src/modules/sales/v2/proforma.routes.js`: Bcc
+- `backend/src/modules/salesInvoices/routes.js`: invoice mail
+- `backend/src/modules/workflow/routes.js`: RFQ mail
+- `backend/src/services/mail/mailCentre.js`: the setting
+- `backend/src/services/proformaService.js`, `quotationService.js`, `salesEmail.js`: typed text,
+  Bcc
+- `backend/src/services/soDispatch.js`: the delivery mail; the delivery time
+- `frontend/src/components/EmailComposer.jsx`, `frontend/src/styles/mail.css`: the full-size window
+- `frontend/src/pages/sales/SalesOrderDetail.jsx`, `OrderForm.jsx`, `ProformaDetail.jsx`
+- `frontend/src/pages/dispatch/ShipmentDetail.jsx`
+- `frontend/src/pages/finance/SalesInvoices.jsx`
+- `frontend/src/pages/workflow/QuotationComparison.jsx`
+- `frontend/src/pages/admin/MailCentre.jsx`
+- `AUDIT_REPORT.md` (this section)
+
+Nothing to set on Render. No new settings.
+
+### Using it, step by step
+
+**Once, the administrator:**
+1. **Customers:** check each customer has an **e-mail** in the customer master. The delivery,
+   dispatch, invoice and order mails go there.
+2. **Suppliers:** check each supplier has an **e-mail** in the supplier master, for RFQs.
+3. **Production people** (Setup › Users), for the shop-floor mail. Each one needs:
+   - a work e-mail;
+   - their **shop floor(s)**;
+   - access to the right **plant**.
+
+   A production person with no floor is not suggested; the mail window names them.
+4. **Setup › Mail › Sending:** **Delivery mail** is on. Untick it only if the customer should not be
+   mailed on delivery.
+5. Everyone who sends is **verified** and has **connected Gmail** (round 121 steps).
+
+**Every day:**
+- **Sales:** save a new order → **Send to shop floor** → check who it goes to → **Send**. Later,
+  **Email customer** sends the acknowledgement with the PDF.
+- **Accounts:** post the invoice → **Mail** (or **Email customer**) → **Send**.
+- **Dispatch:** after the gate, **Dispatch mail** if the customer should know the goods are on the
+  way. On delivery, **Confirm delivery** with the tick on, and the customer is told by itself. If
+  the screen says it was not sent, fix the reason and press **Send delivery mail**.
+- **Purchase:** on the RFQ comparison, **Mail to supplier** → pick the supplier → **Send**. Repeat
+  for each supplier; the chooser shows who already has it.
+- Every mail is in the sender's Gmail Sent folder and in **Mail history**, with the archive Bcc.

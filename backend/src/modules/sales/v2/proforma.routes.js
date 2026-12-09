@@ -86,7 +86,7 @@ router.get('/:id/pdf', can('sales.proforma.view'), load('ProformaInvoice'), asyn
 
 router.post('/:id/send', can('sales.proforma.send'), load('ProformaInvoice'), asyncRoute(async (req, res) => {
   const result = await pi.sendProforma({
-    proforma: req.doc, to: req.body?.to, cc: req.body?.cc,
+    proforma: req.doc, to: req.body?.to, cc: req.body?.cc, bcc: req.body?.bcc,
     subject: req.body?.subject, body: req.body?.body,
     actor: req.user, fileService
   });
