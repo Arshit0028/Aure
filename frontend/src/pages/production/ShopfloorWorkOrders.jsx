@@ -18,7 +18,7 @@ import "../../styles/easy-workspace.css";
 const STATUS = [["open", "Open"], ["done", "Completed"], ["all", "All"]];
 const PRIORITY_TONE = { URGENT: "alert", HIGH: "warn", NORMAL: "neutral", LOW: "neutral" };
 
-export default function ShopfloorWorkOrders({ embedded = false }) {
+export default function ShopfloorWorkOrders({ embedded = false, beforeQueue }) {
   const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
   const floor = sp.get("floor") || "";
@@ -73,6 +73,8 @@ export default function ShopfloorWorkOrders({ embedded = false }) {
       {scope && meta.parallelDesignActive && <div className="banner info" role="status">Temporary parallel Design: confirmed jobs are visible for planning without waiting for Design handover. Approved material and drawing controls still apply before manufacture.</div>}
       {scope && assigned && meta.floors.length === 0 &&
         <div className="banner warn" role="alert"><CircleAlert size={14} /> Your account has no shop-floor assignment. Ask management to assign your floor in Setup › Assign employee access, then refresh.</div>}
+      {beforeQueue}
+      {beforeQueue&&<div className="focus-section-heading"><h2>Work Order queue</h2><p>Current authorized shop-floor jobs and their next action.</p></div>}
       {scope && rows.length > 0 && (
         <section className="easy-page-summary" aria-label="Current page summary">
           <div><strong>{total}</strong><small>Matching jobs in this view</small></div>
