@@ -8,6 +8,7 @@ import { APPROVAL_WORD, APPROVAL_TONE } from "./designWork.jsx";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/inquiry.css";
+import "../../styles/focused-workspace.css";
 
 /**
  * Design › Order inquiries — what Sales sent to Design before there is an order
@@ -26,7 +27,7 @@ export default function DesignInquiries() {
   const total = Object.values(meta?.counts || {}).reduce((t, n) => t + n, 0);
   return (
     <>
-      <PageHeader eyebrow="Design" title={<><MessageSquareText size={20} style={{ verticalAlign: -3 }} /> Order inquiries</>}
+      <PageHeader eyebrow="Design" title={<><MessageSquareText size={20} style={{ verticalAlign: -3 }} /> Pre-sales Design requests</>}
         subtitle="Pre-sales requirements from Sales: settle the product and BOM, have each line costed, and take the drawings / GTP to the customer through Sales until approved." />
       {scope && (
         <p className="inq-scope">{scope.head ? "Design Head view — every inquiry" : scope.assignedOnly ? "Your desk — the inquiries the Design Head assigned to you" : "Every inquiry"}{scope.lines ? ` on ${scope.lines.join(", ")}` : ""}.</p>
@@ -35,13 +36,8 @@ export default function DesignInquiries() {
         <input className="input" type="search" placeholder="Number, title or customer…" defaultValue={q} aria-label="Search inquiries"
           onChange={(e) => { clearTimeout(typing.current); const v = e.target.value.trim(); typing.current = setTimeout(() => set("q", v), 350); }} />
       </div>
-      <div className="twr-tabs" role="tablist" aria-label="Design steps">
-        <button type="button" role="tab" aria-selected={!tab} className={`twr-tab${!tab ? " is-on" : ""}`} onClick={() => set("tab", "")}>All<b>{total}</b></button>
-        {(meta?.tabs || []).map((t) => (
-          <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={`twr-tab${tab === t.key ? " is-on" : ""}`} onClick={() => set("tab", t.key)}>{t.label}<b>{meta.counts?.[t.key] ?? 0}</b></button>
-        ))}
-      </div>
-      {error && !rows.length ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The inquiries could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
+      <div className="focus-filter"><label>Status <select className="input" value={tab} onChange={e=>set("tab",e.target.value)}><option value="">All ({total})</option>{(meta?.tabs||[]).map(t=><option key={t.key} value={t.key}>{t.label} ({meta.counts?.[t.key]??0})</option>)}</select></label></div>
+      {error ? <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The inquiries could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>
         : loading && !data ? <Skeleton height={240} />
           : !rows.length ? <EmptyState title="Nothing here" body={scope?.assignedOnly ? "No inquiry is assigned to you. The Design Head assigns them." : "No inquiry is with Design at this step."} />
             : (
