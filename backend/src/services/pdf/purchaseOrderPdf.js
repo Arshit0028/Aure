@@ -10,8 +10,8 @@ import {unitCode,recordedTaxRows} from '../purchaseUnitPolicy.js';
  * Purchase order PDF.
  *
  * REBUILT on 29 Sep 2026 after the original was deleted by a folder replace.
- * Same exports as before, so modules/workflow/routes.js and
- * services/notifications/attachments.js work unchanged:
+ * Same exports as before, so modules/workflow/routes.js and the mail centre's
+ * purchase-order send work unchanged:
  *
  *   renderPurchaseOrderPdf(po, { draft }) → Promise<Buffer>
  *   default export { renderPurchaseOrderPdf }

@@ -5,6 +5,7 @@ import { timeline } from './leadTimeline.js';
 import { audit } from './salesAudit.js';
 import { nextNumber } from './numberSeries.js';
 import { derivedSecret } from '../config/env.js';
+import { whoSent, sentByLine, appendToText } from './mail/sentBy.js';
 
 /**
  * Outbound customer email for the sales module.
@@ -39,48 +40,9 @@ export function readToken(token) {
 }
 
 /* ------------------------------------------------------------------ *
- * Transport
+ * Transport — round 121: the sender's own Gmail, through the mail centre. There is no SMTP server
+ * and no company mailbox; envelope() refuses a sender who cannot send yet and says why.
  * ------------------------------------------------------------------ */
-
-let cachedTransport = null;
-
-/**
- * Resolves a nodemailer transport from env. When SMTP is not configured the module falls
- * back to a console transport that logs the message and marks it SENT — the workflow stays
- * demonstrable on a laptop without giving the impression a real mail went out.
- */
-async function getTransport() {
-  if (cachedTransport) return cachedTransport;
-
-  if (!process.env.SMTP_HOST) {
-    console.warn('[sales-v2] SMTP_HOST not set — email runs in console mode, no mail is delivered.');
-    cachedTransport = {
-      mode: 'console',
-      async sendMail(msg) {
-        console.log('─'.repeat(70));
-        console.log('[sales-v2] CONSOLE EMAIL');
-        console.log('to      :', msg.to);
-        console.log('subject :', msg.subject);
-        console.log('attach  :', (msg.attachments || []).map((a) => a.filename).join(', ') || 'none');
-        console.log('─'.repeat(70));
-        return { messageId: `console-${Date.now()}@localhost`, response: 'logged to console' };
-      }
-    };
-    return cachedTransport;
-  }
-
-  const { default: nodemailer } = await import('nodemailer');
-  cachedTransport = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: String(process.env.SMTP_SECURE || 'false') === 'true',
-    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } : undefined,
-    pool: true,
-    maxConnections: 3
-  });
-  cachedTransport.mode = 'smtp';
-  return cachedTransport;
-}
 
 /* ------------------------------------------------------------------ *
  * Body rendering
@@ -118,7 +80,7 @@ export function renderTemplate(text, vars) {
  * informational only: customers do not get action buttons because quotation decisions
  * are recorded by the Sales team or an administrator inside the ERP.
  */
-function buildHtml({ bodyHtml, profile, decision, trackingUrl, signature }) {
+function buildHtml({ bodyHtml, profile, decision, trackingUrl, signature, sentBy }) {
   const accent = profile?.pdfAccentColor || '#B45309';
   const buttons = '';
 
@@ -140,6 +102,7 @@ function buildHtml({ bodyHtml, profile, decision, trackingUrl, signature }) {
     ${profile?.phone ? `<br>${esc(profile.phone)}` : ''}${profile?.email ? ` &nbsp;·&nbsp; ${esc(profile.email)}` : ''}
     ${profile?.website ? `<br><a href="${esc(profile.website)}" style="color:${accent}">${esc(profile.website)}</a>` : ''}
   </td></tr>
+  ${sentBy ? `<tr><td class="erp-sent-by" style="padding:10px 32px 18px;border-top:1px solid #E2E8F0;color:#64748B;font-size:11.5px;line-height:1.5">${esc(sentBy.text)}</td></tr>` : ''}
 </table>
 </td></tr></table>
 <img src="${trackingUrl}" width="1" height="1" alt="" style="display:block">
@@ -171,9 +134,9 @@ export async function sendDocumentEmail({
 }) {
   const requested = (Array.isArray(to) ? to : [to]).filter(Boolean);
   if (!requested.length) throw new Error('No recipient address — add an email to the customer contact first.');
-  /* Mail centre: sender (the user's own verified address, or the company mailbox
-     on their behalf), verified senders only, archive BCC, validated recipients. */
-  const { envelope } = await import('./mail/mailCentre.js');
+  /* Mail centre: the sender's own Gmail (address verified by an administrator, Gmail connected),
+     archive BCC, validated recipients. Refused with the reason before anything is logged. */
+  const { envelope, transportFor } = await import('./mail/mailCentre.js');
   const env = await envelope({ actor, to: requested, cc, bcc });
   const recipients = env.to;
   cc = env.cc;
@@ -214,11 +177,16 @@ export async function sendDocumentEmail({
     reviseUrl: `${BASE()}/portal/decision/${token}?action=revise`
   } : null;
 
+  /* Round 120: who pressed Send and the mail's number, at the foot of the mail — added here, after
+     the sender wrote the message, so it cannot be edited out. */
+  const sentBy = sentByLine({ who: await whoSent(actor), number: log.number, company: companyName(profile) });
+
   const html = trackLinks(
     buildHtml({
       bodyHtml,
       profile,
       decision,
+      sentBy,
       trackingUrl: `${BASE()}/api/sales/track/${token}/open.gif`,
       signature: actor ? `${esc(actor.name)}${actor.designation ? `<br><span style="color:#64748B">${esc(actor.designation)}</span>` : ''}${actor.phone ? `<br><span style="color:#64748B">${esc(actor.phone)}</span>` : ''}` : profile?.emailSignature
     }),
@@ -226,7 +194,8 @@ export async function sendDocumentEmail({
   );
 
   try {
-    const transport = await getTransport();
+    /* The sender's own Gmail — the only way out (round 121). */
+    const transport = transportFor(env);
     const result = await transport.sendMail({
       from: env.from,
       to: recipients.join(', '),
@@ -234,7 +203,7 @@ export async function sendDocumentEmail({
       bcc: bcc.length ? bcc.join(', ') : undefined,
       replyTo: replyTo || env.replyTo,
       subject,
-      text: bodyText || String(bodyHtml).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+      text: appendToText(bodyText || String(bodyHtml).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), sentBy),
       html,
       attachments: attachments.map((a) => ({ filename: a.filename, content: a.content, contentType: a.contentType }))
     });
@@ -268,6 +237,8 @@ export async function sendDocumentEmail({
       title: `Email failed for ${entity.number}`, body: err.message,
       entityType, entityId: entity._id, entityNumber: entity.number, badge: 'FAILED', actor
     });
+    /* Gmail problems the person can fix (reconnect, too large) keep their status so the message reaches them. */
+    if (err.expose && Number(err.status) < 500) throw Object.assign(new Error(`Email could not be sent: ${err.message}`), { status: err.status, statusCode: err.status, expose: true, code: err.code });
     throw new Error(`Email could not be sent: ${err.message}`);
   }
 }

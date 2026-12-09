@@ -84,6 +84,8 @@ export const unrestrictedRoles = () => ALWAYS_ALL_ROLES();
 const SHARED = new Set([
   /* identity and access */
   'User', 'Role', 'Permission', 'UserPlantAccess', 'Session', 'RefreshToken', 'ApiKey', 'PasswordReset', 'Invite',
+  /* Google sign-in and Gmail sending (round 119): a person's, not a plant's */
+  'GoogleAccount', 'OAuthState', 'OAuthTicket',
   /* plant structure */
   'Plant',
   /* masters used by every plant */

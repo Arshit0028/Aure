@@ -134,13 +134,19 @@ function FollowUpForm({ v, busy, onCancel, onSubmit }) {
 function ReminderForm({ inv, busy, onCancel, onSubmit }) {
   const [email, setEmail] = useState(Boolean(inv.customer?.email));
   const [to, setTo] = useState(inv.customer?.email || "");
+  /* Round 121: the mail leaves from the sender's own Gmail — say which, or why it cannot go yet. */
+  const { data: me } = useResource("/mail/me");
+  const blocked = email && me && !me.ready;
   return (
     <div className="panel" style={{ padding: 12, marginBottom: 10 }}>
       <p className="o2c-muted" style={{ marginTop: 0 }}>The reminder is numbered and written for its level (reminder, second reminder, final notice). The final notice is escalated to management.</p>
       <label className="o2c-small"><input type="checkbox" checked={email} onChange={(e) => setEmail(e.target.checked)} /> Email it to the customer</label>
       {email && <Field label="To"><TextInput type="email" value={to} onChange={(e) => setTo(e.target.value)} /></Field>}
+      {email && me && (me.ready
+        ? <div className="o2c-small o2c-muted">Sent from your Gmail: {me.fromAddress}</div>
+        : <div className="o2c-small" role="alert" style={{ color: "#9a3412" }}>{me.message} Untick “Email it to the customer” to record the reminder without a mail.</div>)}
       <div className="dsk-actions"><button className="btn" onClick={onCancel}>Cancel</button>
-        <button className="btn btn--primary" disabled={busy || (email && !to.trim())} onClick={() => onSubmit({ email, to: email ? [to.trim()] : undefined })}>Send reminder</button></div>
+        <button className="btn btn--primary" disabled={busy || (email && !to.trim()) || blocked} onClick={() => onSubmit({ email, to: email ? [to.trim()] : undefined })}>Send reminder</button></div>
     </div>
   );
 }

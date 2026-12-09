@@ -8306,3 +8306,3137 @@ they were; the new Download dialog uses the same helper.
 2. Nothing to migrate or backfill.
 3. For product photographs on the panel cover, give the HT / LT products and transformers an image
    on the Product Master (PNG or JPEG); a product without one is simply left off the cover.
+
+## §101 — Each lead's own dispatches, ticking several materials into a BOM, and a work order's BOM + drawing as one package
+
+You asked for three things: the Dispatch list on a lead showed every customer's dispatches; a BOM
+should take several raw materials at once by ticking them on the Item Master; and a work order should
+get its BOM and drawing as one package, not one at a time, with production starting only after the
+store has issued the material. All three are done. Approvals, numbering and the store and production
+gates are unchanged.
+
+### 1. A lead showed every dispatch in the company — found and fixed
+
+**Cause.** The lead page asked for `Shipment.find({ lead })`. A shipment has no `lead` field, and the
+database layer runs with *strictQuery* on (`config/db.js`), which silently **drops a filter on a
+field the model does not have** — so the query became "every shipment" and each lead listed every
+lorry, whatever the customer. (The same check found nothing else using a lead filter on a model
+without one.)
+
+**Fix.** A lead's dispatches are now found through **its own sales orders**: a shipment that names
+one of them, or that carries a delivery challan of one of them. Those orders are all for the lead's
+customer, so nothing of another customer's can appear. Each dispatch now also shows its sales order
+number. Invoices on the lead are matched the same way as well as by lead, so an invoice raised from
+the order (which may not carry the lead) is no longer missing.
+
+| Test (4 dispatches in the company) | Before | Now |
+|---|---|---|
+| Lead A (one order, dispatched by order and by challan) | all 4 | its 2 |
+| Lead B (another customer) | all 4 | its 1 |
+| A lead with no order yet | all 4 | none |
+
+### 2. BOM: tick several raw materials and add them at once
+
+**Choose materials** next to the component search opens the Item Master as a list — searchable,
+filtered by material group, free stock shown — with a tick box on every row and one **Add N items**
+button. The ticked materials become BOM lines in one go (quantity 1 each, ready to edit); anything
+already on the BOM, and the BOM's own product, is left out of the list; adding the same material
+twice is impossible. The list shows Item Master materials only (no Product Master products); the
+quick search beside it still finds any item, so a sub-assembly can still be added. The same button
+is on a work order's own BOM change ("Materials for this order"). It is the item chooser the gate
+pass already uses, so it works the same on a phone.
+
+### 3. A work order's BOM + drawing as one package
+
+The work order screen now opens with **Engineering package — BOM + drawing together** while the work
+order has neither. It offers ready-made packages, best fit first:
+
+- **This order's package** — its primary BOM and its newest approved drawing;
+- **As built for SO/…** — what an earlier order of the *same customer* for this product was built
+  from (never another customer's drawing);
+- **Product standard** — the product's default BOM and its library drawing;
+- **Choose the BOM and drawing myself** — the two side by side.
+
+Each shows its BOM (number, version, components) and its drawing (number, revision). A package
+without an approved drawing is listed greyed out with the reason. **One button attaches both**, and
+the server takes **both or neither**: every check made on each half (approved, this product, this
+customer's or the library's, costing not frozen, nothing issued yet) runs on both before anything is
+written, and the work order is saved once. A tick box sends the work order straight on to the store
+("Then move it to production"); if the order is not yet releasable (costing not approved, not
+planned), the reasons are shown and the package stays attached. The order package records both
+halves, and the audit trail says "Engineering package attached: BOM … + drawing …".
+
+Production attaches the package (production decides the material); design keeps its own drawing
+upload and approval. A half that is waiting for approval still attaches itself when approved, and
+changing an attached BOM or drawing is still a revision, as before.
+
+**Production starts only after the store has issued material.** That rule was already enforced on the
+server — *Start production* is refused while nothing has been issued, output cannot be booked before
+the start, and a full issue starts the job by itself. What was wrong was the screen: it offered a
+*Start production* button that could only fail. It now reads "waits for the store to issue material"
+until the first issue.
+
+### New / changed endpoints
+
+| | |
+|---|---|
+| `POST /api/workflow/work-orders/:id/engineering/package` | `{ bomId, designPackageId, designRevisionId }` — attaches the BOM and the drawing together, both or neither (production) |
+| `GET /api/workflow/work-orders/:id/engineering-options` | now also returns `kits` — the ready-made BOM + drawing packages above |
+| `GET /api/production/work-orders/:id/dispatch-readiness` | now also returns `material { lines, issuedLines, completeLines, anyIssued, allIssued }` |
+| `GET /api/sales/leads/:id/360` | dispatches and invoices of the lead's own orders only; each dispatch with its order number |
+
+No data change, nothing to migrate or backfill.
+
+### Tested
+
+On a scratch database rebuilt from seed, every earlier round's suite run again (two passes).
+
+| | Result |
+|---|---|
+| This round, API (`r101`) | **41/41** — the lead table above; invoices by order; ready-made packages for a second order of the same customer, none of customer A's drawings offered to customer B; refusals leave the work order untouched (no drawing; another customer's drawing — the BOM did not go on either; a revision of another drawing; design user and floor operator); package attached in one call with 7 components exploded, READY / ready for production, audit line, order package records both; a second package refused; *Start production* and output booking refused before any issue |
+| This round, browser (`b101`) | **24/24** — lead page lists only its own dispatches with order numbers, and none on a lead with no order; BOM: Item Master list, three ticked → "Add 3 items" → three lines, already-added ones no longer offered, no Product Master product in the list; work order: packages with BOM and drawing, no separate pickers, a package without a drawing greyed out, attach → BOM v1 and drawing R1 on, rail shows both, *Start production* waits for the store; phone width fits; no console errors |
+| Backend unit tests | 449 pass, 0 fail |
+| Earlier rounds | r100 50/50 · b100 20/20 · comparisons 60/60 · r67 51/51 · exchange67 33/33 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · repro 13/13 · r99 60/60 · mrp99 5/5 · e2e99 82/82 · browser69 5/5 · browser71 18/18 |
+| Permissions, APIs, data links | desk × work matrix as designed; 265 GET routes × 6 roles with no server error; integrity §9 clean |
+| Unchanged findings | `books71` 39/40 once an opening balance is entered (§72, your decision) and `r72c`'s one order-dependent check — both exactly as in §99 and §100 |
+
+One browser check first failed in the long run because it expected the seed BOM code; an earlier
+suite had given that BOM its plant register number. The test now checks the shape, not the number.
+
+### Deploy
+
+Merge into `main` (or apply the ZIP); Vercel deploys the frontend, **Manual Deploy** the backend on
+Render. Nothing to migrate.
+
+## §102 — No more automatic sign-outs, no stray "404 request failed", and a New full package button
+
+You asked for two things: a button on Order packages to create a new full package (BOM + drawing),
+for production and design only; and to stop the automatic sign-out and the "404 request failed"
+error that appeared after a while. Both are done.
+
+### 1. Why people were signed out — three causes, all fixed
+
+| # | Cause | Reproduced | Fix |
+|---|---|---|---|
+| 1 | **One session per person.** The server kept a single refresh-token slot per user and overwrote it at every sign-in. Signing in on a phone, a second browser or by a colleague sharing the login made the earlier device's renewal fail; its 15-minute access token ran out and it was signed out. | On the old server: two sign-ins 1.5 s apart → the first device's renewal answered **401**. | **A session per device** (up to 10, least recently used dropped first). Each refresh token names its session; renewal rotates only that one; signing out ends only that device. A password change or reset still ends every session. |
+| 2 | **Any failure while loading signed the person out.** When the app opened, its "who am I" call failing for *any* reason — a server waking from sleep (Render's free tier sleeps after ~15 minutes idle), a timeout, a hosting 404 — deleted the sign-in. | On the old code: `/auth/me` answering a hosting 404 → sent to the login page. | Only a real refusal (401) signs out. Otherwise the session is kept and the check retries (2, 4, 8, 15 s…) under a line: *"Connecting to the server — it may be starting up. You are still signed in."* |
+| 3 | **Any failure while renewing signed the person out**, and tabs renewed independently. A renewal that met a timeout, 502 or hosting 404 cleared the sign-in; a tab that kept an older copy of the token than another tab had just renewed would present the replaced token. | Two tabs renewing at once did not trip it on this fast local setup, so this one is fixed by reasoning, not by a reproduction. | Sign out **only when the server refuses the session** (400/401/403). Tabs renew **one at a time** (Web Locks) and read the newest token from storage; a renewal, sign-in or sign-out in one tab reaches all tabs. The token just replaced is accepted for 2 minutes, so a renewal whose answer was lost does not end the session. |
+
+### 2. "404 request failed"
+
+That bare message is what the browser shows for a 404 **our server did not write** (our API always
+says what went wrong) — the hosting layer answering while the backend is asleep or being redeployed.
+The notification bell asks the server every minute in the background, so it was the usual one to
+show it.
+
+- A 404 (or 502/503/504) that does not come from our API is now treated as a passing blip: reads are
+  retried quietly; if it persists, the message says *"The server is not answering yet — it may be
+  starting up or being updated."*
+- The bell's background checks are silent: no error toast over whatever you are doing.
+- A 404 from our API for an address it does not have ("No route for …") now says *"This screen needs
+  a newer server than the one running — the backend has not been updated to this release yet."* —
+  which is what happens when Vercel has deployed a new frontend and Render has not yet been deployed.
+
+### 3. New full package (Order packages)
+
+**New full package** at the top of Order packages — shown to production and design only:
+
+1. **Order line** — confirmed orders whose package is missing (no work order yet) or lacks a BOM or a
+   drawing; searchable by order, customer or product.
+2. **BOM + drawing** — the same ready-made packages as on the work order (this order's, *As built for
+   SO/…* of the same customer, product standard; never another customer's drawing), or a BOM and a
+   drawing chosen side by side. A package without an approved drawing is listed greyed out.
+3. **Attach it to this line's work orders that have no BOM or drawing yet** (ticked by default).
+
+Both halves are checked before either is recorded, and the package opens when it is done. Each half
+keeps its owner: production adds the BOM and attaches work orders; design adds the drawing — a design
+user sees the BOM but the button reads *Add the drawing*, and the server refuses a BOM from design.
+Store, sales and the floor do not get the button (403 on the API).
+
+### New / changed endpoints
+
+| | |
+|---|---|
+| `POST /api/auth/login` · `/refresh` · `/logout` · `/change-password` | same requests and answers; sessions are per device now |
+| `GET /api/order-packages/new/lines?q=` | order lines a full package can be made for (production / design) |
+| `GET /api/order-packages/new/options?salesOrder=&line=` | BOMs, drawings and ready-made packages for that line |
+| `POST /api/order-packages/new` | `{ salesOrder, lineId, bomId, designPackageId, designRevisionId, applyToWorkOrders }` |
+
+Data: `users.sessions` (hidden like the password hash: only a SHA-256 of each refresh token, never
+returned by any API). Nothing to migrate: a token issued before this release renews once through the
+old record and becomes a session — **nobody is signed out by the deploy.**
+
+### Tested
+
+On a scratch database rebuilt from seed. The session tests ran against a server whose access token
+lasts **20 seconds** instead of 15 minutes, so expiry and renewal happen many times in one run.
+
+| | Result |
+|---|---|
+| Sessions, API | **20/20** — two devices both renew; the replaced token accepted within 2 minutes, refused after; signing out ends only that device; at most 10 sessions, least recently used dropped; a password change ends the others and the changing device carries on; an old pre-session token renews once and becomes a session; no session data in the users list; an expired access token renews and the request goes through |
+| Sessions, browser | **9/9** — two tabs of one browser through four expiries (in-app navigation and simultaneous reloads) stay signed in; `/auth/me` answering a hosting 404 seven times → "Connecting to the server…", then the app opens, never the login page; the bell meeting hosting 404s raises no toast |
+| Same browser test on the **old** code | signed out at the first unreachable `/auth/me` (sent to the login page) — the cause reproduced |
+| Two devices on the **old** server | the first device's renewal **401** after the second signed in — the cause reproduced |
+| New full package, API (`r102`) | **28/28** — lines offered (draft orders not); planner may add both halves, design the drawing only; store, sales, operator refused; customer B never offered customer A's drawing; a refused request opens no package; design adds the drawing, production completes it and attaches the line's new work order (READY); the package history records it; repeating adds nothing twice |
+| New full package, browser (`b102`) | **5/5** — store has no button; design sees "Add the drawing"; planner picks the line, a ready-made package, creates it and lands on the package |
+| Backend unit tests | 449 pass, 0 fail |
+| Earlier rounds | r101 41/41 · b101 24/24 · r100 50/50 · b100 20/20 · comparisons 60/60 · r67 51/51 · exchange67 33/33 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · repro 13/13 · r99 60/60 · mrp99 5/5 · e2e99 82/82 · browser69 5/5 · browser71 18/18 — every suite signs in through the new sessions |
+| Permissions, APIs, data links | desk × work matrix as designed; 265 GET routes × 6 roles with no server error; integrity §9 clean |
+| Unchanged findings | `books71` 39/40 once an opening balance is entered (§72) and `r72c`'s one order-dependent check, as in §99–§101 |
+
+### Deploy
+
+Merge into `main` (or apply the ZIP); Vercel deploys the frontend, **Manual Deploy** the backend on
+Render. Deploy the backend together with (or before) the frontend.
+
+## §103 — The Lighthouse 37: what was really costing, and what changed
+
+You sent a Lighthouse report: Performance **37**, TBT 600 ms, CLS 0.106, Speed Index 10.3 s,
+6.5 s of main-thread work, 357 KiB of unused JavaScript, 18 long tasks, 7 non-composited
+animations. This round measured it, found the causes that are in the app, fixed them, and measured
+again the same way.
+
+### How I measured
+
+Lighthouse 12, **mobile** (the default: a mid-range phone, 4× slower CPU, slow 4G), cold browser
+cache, **signed in** (a sign-in form is all Lighthouse sees otherwise), on a production build. The
+API ran against a database made **233 ms away per query** — the distance round 76 measured between
+your Render server and your Atlas cluster — so the screens wait for their figures the way yours do.
+Every number below is the median of 5 runs, before and after, same machine, same method.
+
+Your live sign-in page measures **94** from here, so the 37 is not the sign-in page: it is a
+signed-in screen, run in a browser with your data and your server.
+
+### What was costing — found and fixed
+
+| # | Cause | Evidence | Fix |
+|---|---|---|---|
+| 1 | **Every screen in the app downloaded and run after sign-in.** 2.5 s after sign-in the app fetched all 143 screens' code, one after another, for every role — a storekeeper got the finance and HR screens too. | Inside one Lighthouse run on the dashboard: **181 scripts, 811 kB** instead of 18; main-thread work **2.1 s → 4.6 s**. This is where "unused JavaScript", "minimize main-thread work", "JavaScript execution time" and most of the long tasks come from: the measurement keeps running while your server is slow to answer, so it catches the whole download. | A screen's code is now fetched when the pointer reaches its link, a finger touches it or the keyboard focuses it (100–300 ms before the click, about what a screen takes to arrive), and — once the person starts working, or after 20 s — only the screens of **their own menu**, one at a time while the browser is idle. |
+| 2 | **Number and date formatters rebuilt on every call.** `₹` amounts, quantities and dates built a new formatter each time — the slow part, not the formatting. | CPU profile of a dashboard load at phone speed: **80–110 ms** in the rupee formatter alone, 30 ms in dates. | One formatter per format, built once and reused (`lib/intl.js`); every shared helper uses it. Output checked identical, value by value. |
+| 3 | **Counting-up KPI numbers re-rendered through React every frame**, ~40 times per tile; the formatter passed to them was new on every render, so the count restarted whenever anything on the page changed. | Part of the same profile. | The number is shown as it is. Tiles still rise in — with CSS, which the graphics card runs. |
+| 4 | **The sliding highlight on the module rail** used framer-motion's shared layout, which measures the page after every render of the shell. | **76–94 ms** in the library's layout measurement per load. | A CSS fade on the active item. |
+| 5 | **Screen and tile entrances stepped from JavaScript** (framer-motion animating `y` on the main thread, while the screen was rendering). | — | Same fade-and-rise, as CSS animations (opacity and transform only). |
+| 6 | **The desk dashboard jumped on a phone** (sales, store, production, purchase… everyone not on the management dashboard). The profile, holidays and activity cards sat *above* the work; each finishing loading moved everything below it. | Layout shift **0.13** (your report: 0.106). | One column: the person's card first, then their work, then holidays and activity. The work column draws in one piece when its figures arrive instead of section by section; "Recent activity" shows a placeholder while loading instead of "Nothing yet". |
+| 7 | **The management dashboard drew nothing real until every figure was computed.** | First open with the server's cache empty: Largest Contentful Paint **9.6 s**. | Title, date, refresh and "My desk" draw at once; the tiles fill in when the figures arrive. |
+| 8 | **The live-update library (Socket.IO) was in the code every visitor loads first**, the sign-in page included, which never uses it. | 42 kB of the first-load code. | Fetched when the live connection opens, after sign-in. |
+| 9 | **The icon bundle carried the same licence comment a few hundred times** (one per icon). | Icon bundle 84 kB, flagged "Minify JavaScript". | Each licence notice kept once, at the end of the file: **84 → 51 kB**. |
+| 10 | **Loading placeholders animated `background-position`** on the sales, HR and profile screens — one of the properties the browser cannot hand to the graphics card ("non-composited animations"). | — | An opacity pulse instead. |
+
+### Results — before and after (median of 5, mobile)
+
+Score and timings: median of 5 runs (3 for the cold case, one run each, the server's dashboard
+cache emptied before every run). Main-thread work and scripts: the same runs' traces.
+
+| Screen (phone, signed in) | Score | Largest Contentful Paint | Speed Index | Layout shift | Main-thread work | Scripts loaded |
+|---|---|---|---|---|---|---|
+| Management dashboard, **first open of the day** (server cache empty) | **69 → 90** | **9.8–11.0 s → 2.9–3.0 s** | 4.8 s → 3.6 s | 0 → 0 | 3.5–3.7 s → 1.4–1.6 s | 181 (811 kB) → 7 (192 kB) |
+| Management dashboard, opened again | 91 → 91 | 3.1 s → 2.9 s | 2.3 s → 2.2 s | 0 → 0 ¹ | 2.1 s → 1.3 s | 59 → 7 |
+| Sales desk dashboard | 88 → 90 | 2.9 s → 3.0 s | 2.3 s → 2.3 s | **0.076–0.134 → 0.001** | 3.7 s → 1.5 s | 181 → 7 |
+| Store desk dashboard | 88 → 91 | 3.0 s → 2.9 s | 2.4 s → 2.2 s | **0.075–0.134 → 0.001** | 3.5 s → 1.7 s | 181 → 7 |
+| Sign-in page | 93 → 94 | 2.8 s → 2.7 s | 2.3 s → 2.2 s | 0 → 0 | 0.8 s → 0.8 s | 6 (192 kB) → 6 (180 kB) |
+
+Blocking time (TBT) stayed between 60 and 230 ms run to run on both builds, with no clear
+difference — in these runs it is mostly React building the screen once, which this round did not
+change. "Minify JavaScript" is gone (the licence banners). "Unused JavaScript" now reads ~70 KiB
+instead of ~25 KiB although 75% less JavaScript is downloaded: Lighthouse only lists files with
+more than 20 KiB unused, and with the screens no longer running framer-motion for every tile and
+page change, more of the animation library sits unused — the same bytes as before, counted
+differently.
+
+¹ One of the five first runs after the first fixes showed a layout shift of **0.46** on this
+dashboard: when the figures arrived, React reused the placeholder's box for the tile grid, so to
+the browser one box jumped ~500 px up the page. The old build has the same flaw (it showed up in a
+recorded run there too, just not inside a Lighthouse run). The placeholders now have their own
+identity; the re-run (5 runs, plus 3 cold) shows 0 every time.
+
+### What is not in the app, and how to measure so the numbers mean something
+
+- **Unused JavaScript 357 KiB is more than the whole app sends to a dashboard** — about 230 kB
+  of JavaScript before this round counting only the dashboard's own files, 192 kB in 7 files now.
+  Lighthouse counts everything the page runs, including **browser extensions** (password managers,
+  grammar checkers, ad blockers), and its own report says so when it notices. Run it in an
+  **Incognito window** (extensions are off there).
+- **Your server is part of the number.** Render's free plan sleeps after ~15 minutes; the first
+  request then waits for it to start, and every query still crosses to the far database (§76). A
+  Speed Index of 10 s on a screen that paints in 2.3 s here is the dashboard waiting for its
+  figures. Open the app once, then measure.
+- **To measure a signed-in screen**: sign in, open DevTools → Lighthouse → Mode *Navigation*,
+  Device *Mobile*, untick **Clear storage** (otherwise Lighthouse signs you out and measures the
+  sign-in page), run it **three times** and take the middle one — single runs vary by 10–20 points.
+- **SEO 63 is deliberate.** The app tells search engines not to index it (robots.txt and a
+  `noindex` tag, §76): it is a private ERP and nothing in it belongs in Google. Lighthouse scores that
+  as an SEO failure. Left as it is.
+- **"Agentic Browsing"** is a new, experimental Lighthouse category about AI agents using a site.
+  It has no bearing on how fast the ERP is for your staff; nothing changed for it.
+- **The one trade-off.** A screen nobody has pointed at or touched yet is fetched on the click
+  (typically 5–50 kB from Vercel's edge). On a slow connection its first opening can take a moment
+  longer than when every screen had been downloaded in advance; after that it is cached as before.
+
+### Tested
+
+On a scratch database rebuilt from seed; this round's browser checks against the production build,
+with the API both near and 233 ms per query away.
+
+| | Result |
+|---|---|
+| This round, browser (`b103`) | **33/33** — the sign-in page loads no live-channel code; a signed-in dashboard loads 7 scripts (limit 12; was 181); the live channel still connects; pointing at a link fetches that screen before the click, and the click opens it; touching a link on a phone does the same; the person's own menu is fetched only after they start working, and not every screen in the app; desk dashboard on a phone (sales, store): card first, then the work, then holidays — layout shift at most 0.02 (measured 0.001), tiles with their final figures; management dashboard: title, date and buttons on screen while the figures are still loading, date and ₹ figures formatted as before; six screens (quotations, work orders, reports, purchase orders, items, order-to-cash) open with no console error |
+| Formatting unchanged | the new reusable formatters return exactly what the old calls did: 5 date formats × 5 dates and 7 number formats × 9 values, 0 differences |
+| Route table | moved into a function, not changed — identical line for line |
+| Sessions (round 102) on the new app shell | `b102` part S **9/9** (two tabs through four expiries, server not answering at load, bell 404s), `r102` part A **20/20** |
+| Backend unit tests | 449 pass, 0 fail (no backend change in this round) |
+| Earlier rounds | comparisons 60/60 · r67 51/51 · exchange67 33/33 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · books71 40/40 · repro 13/13 · r99 60/60 · mrp99 5/5 · e2e99 82/82 · rbacmatrix 1/1 · browser69 5/5 · browser71 18/18 · r100 50/50 · b100 20/20 · r101 41/41 · b101 24/24 · r102 28/28 · b102 5/5 · API envelope: 0 double-wrapped, 0 server errors · integrity §9 clean |
+| A test that went stale, not the app | e2e68, e2e71 and e2e99 assigned design work with a due date of **25 Nov 2026** written into the test; from today the server rightly refuses it as "in the past". The tests now use today + 14 days, and pass as above on a fresh database |
+| Unchanged findings | `books71` 39/40 once an opening balance is entered (§72), `r72c`'s one order-dependent check, `exchange67` needing r67's product on the second pass — exactly as in §99–§102 |
+
+### Deploy
+
+Frontend only — **no backend change in this round**. Your `main` already has rounds 101 and 102
+(the "NEW DEPLOYMENT" commit), and the branch now includes it, so merging the branch into `main` (or
+applying the ZIP: 21 files, nothing to delete) brings in this round only; Vercel deploys it. If Render
+has not been redeployed since "NEW DEPLOYMENT", run its **Manual Deploy** once — the per-device
+sessions and the new endpoints of rounds 101–102 live on the server.
+
+## §104 — A costing workbook is read by what its headings say, not where they are
+
+You wrote that loading a costing sheet into a quotation showed a header-matching error, and asked
+for the Excel to be read as it is and imported correctly. Done — for the quotation's **Load from
+costing workbook** and for the costing desk's import, which use the same reader.
+
+### Why it refused
+
+The reader knew exactly one arrangement of the sheet: row 1 had to say **"Item Description" in C,
+"LP" in J and "Amount" in L**, every other field had to sit in its own fixed column, and the total
+had to be "Total" in K over `=SUM(L…)`. Anything else and the whole workbook was refused with
+*No panel costing sheet was found (a sheet with "Item Description", "LP" and "Amount" in row 1)*.
+
+I edited your LEH HOTEL workbook the way people edit these sheets (in LibreOffice, so every formula
+is re-pointed exactly as Excel would) and imported each copy:
+
+| Copy of the workbook | Before | Now |
+|---|---|---|
+| Your original | read | read — **identical in every field** to before |
+| Headings renamed: Description, List Price, Disc %, Amount (Rs), Unit, Sr. No.; "Grand Total" | **refused** | read — same prices |
+| Three title rows above the table | **refused** | read — same prices |
+| A "Remarks" column inserted after Make (everything to its right moves one column) | **refused** | read — same prices |
+| All three together | **refused** | read — same prices |
+| A plain sheet: title rows · S.No · Description · Make · Qty · Unit · Rate · Disc % · Amount · Grand Total | **refused** | read — ₹3,75,021, every line agrees |
+| The same with typed amounts and no total row | **refused** | read — every line counted, said so |
+| The same with discounts written "30%" | **refused** | read — 30 % |
+| The PI sheet on its own (HSN / GST columns) | **refused** | read at its taxable values, with a warning |
+
+"Same prices": MAIN LT PANEL ₹33,33,000 and ATS PANEL ₹4,59,600, grand total ₹37,92,600, the same
+seven corrections listed — exactly as for the original.
+
+### How it reads a sheet now
+
+1. **Finds the heading row** anywhere in the first 40 rows, and recognises each column by what its
+   heading means:
+   - Description — *Item Description, Description, Particulars, Material Description, Specification…*
+   - List price — *LP, L.P., List Price, Rate, Unit Rate, Rate Each, Unit Price, Price, MRP…*
+   - Discount — *Dis%, Disc %, Discount, Less %* — written as 0.3, 30 or "30%"
+   - Amount — *Amount, Amount (Rs), Net Amount, Value, Total Amount…*
+   - also Qty / Quantity / Nos, Unit / UOM, Make / Brand, Cat. No. / Catalogue No. / Part No. /
+     Model, Total Qty, S. No. / Sr. No., Item.
+2. **Finds the enclosure and busbar block** (the H · W · B · R · O · F letters, the section columns
+   after them, the P R B T L busbar letters) by those markers, wherever an inserted column has moved
+   it.
+3. **Lays the sheet out again** in the reference arrangement, re-pointing every formula the way Excel
+   does, so the costing formulas and checks of rounds 67 and 100 run unchanged. **Every message
+   still names the cell in your own sheet** — e.g. "row 154: its quantity was taken from row 155
+   (J154 = SUM(D155:D155))" in the copy with an inserted column and title rows.
+4. **The total**: "Total", "Grand Total", "Sub Total", "Total Amount" in any column; a `=SUM()` over
+   the Amount column says which rows it counts. No total row? Every priced line counts, and the
+   import says so. A "Sub Total" row is never read as an item.
+5. **A sheet with amounts but no rate column**: each line is priced at its amount ÷ its quantity.
+   Amounts typed as text ("₹ 1,20,000", "Rs. 300") are read as numbers.
+6. **Which sheet is what**: the Summary is recognised because it points at the panel sheets' totals
+   (its labour days, ₹/day and margin are still read from it, by its own headings); a sheet with
+   HSN / GST columns is a price list or invoice and is not read as a costing sheet — unless it is
+   all the workbook has, and then it is read at its taxable values with a warning to check the
+   margin.
+
+### What you see
+
+The dialog now says how the sheet was read — **"Read “MAIN LT PANEL” — headings on row 4"**, then
+each field with the column it came from and that column's heading (*Amount M “Amount (Rs)”*,
+*Discount L “Disc %”*…), the number of lines, groups, sections and busbars, and **why each other sheet
+was not read** ("Summary — it adds up the panel sheets"; "PI — a price list or invoice"). The same
+block is on the costing desk's import.
+
+When a workbook really has no costing table, the message says what each sheet has instead of a
+fixed rule — e.g. *“List”: row 1 has Qty (B1) but no description column; “Notes”: no row in the
+first 40 has a description column and a price or amount column.*
+
+### Tested
+
+| | Result |
+|---|---|
+| Your workbook, old reader vs new | **identical** — every panel's sheet, prices, workbook figures, corrections and notes, field by field |
+| Edited copies (LibreOffice: renamed headings, title rows, inserted column, all three) | same sheet and same prices as the original; the only differences are list prices in the 15th significant digit, which is how LibreOffice stores cached values when it re-saves |
+| Unit tests (`workbookLayout.test.js`, new) | **7/7** — a rearranged sheet gives the same cost sheet with messages in its own cells; a plain sheet with "Rate", "30" and "30%"; amounts only, typed as text, no total row; a price sheet beside a costing sheet and alone; the Summary told apart by what it points at; a refusal that names each sheet; formulas re-pointed (other sheets, text in quotes and LOG10-style names untouched) |
+| API (`r104`) | **31/31** — both endpoints, every copy above, who may import (store refused on quotations, sales on the costing desk), the refusal message |
+| Browser (`b104`) | **16/16** — on a new quotation's HT panel line: the edited workbook lists both panels, shows the heading row and columns and why Summary and PI were skipped, prices MAIN LT at ₹33,33,000; the plain sheet loads at once with its sections and lines, ₹3,75,100; a workbook with no costing table gives the new message and leaves the loaded sheet as it was; Apply quotes the line at the sheet's price; no console errors |
+| Backend unit tests | 456 pass, 0 fail |
+| Earlier rounds (fresh database, two passes) | comparisons 60/60 · r67 51/51 · exchange67 33/33 · award 39/39 · r65 23/23 · grn 13/13 · noproduction 8/8 · e2e68 77/77 · r69 22/22 · e2e71 ×5 77/77/75/75/75 · fin71 72/72 · r71 57/57 · r72b 100/100 · books71 40/40 · repro 13/13 · r99 60/60 · mrp99 5/5 · e2e99 82/82 · browser69 5/5 · browser71 18/18 · r100 50/50 · b100 20/20 · r101 41/41 · b101 24/24 · r102 28/28 · b102 5/5 · API envelope: 0 double-wrapped, 0 server errors · integrity §9 clean |
+| Unchanged findings | `books71` 39/40 once an opening balance is entered (§72), `r72c`'s one order-dependent check, `exchange67` needing r67's product on the second pass — exactly as in §99–§103 |
+
+### Deploy
+
+Backend and frontend: merge into `main` (or apply the ZIP), Vercel deploys the frontend, **Manual
+Deploy** the backend on Render. Nothing to migrate. If you still have the workbook that showed the
+error, upload it once more after the deploy; if anything in it is read differently from what you
+expect, the dialog now shows which column was taken for what — send me that line and I will add the
+heading.
+
+
+## §105 — Voltage ratio written on the quotation line, not kept on the product; why the costing sheet still failed
+
+You asked for two things: take the voltage ratio off the products (including their headings) so the
+salesperson writes it on the quotation, any value; and the costing sheet still refused with *No panel
+costing sheet was found (a sheet with "Item Description", "LP" and "Amount" in row 1)*.
+
+### 1. Why the costing sheet still failed on the live site
+
+That exact sentence is the **old** reader's (line 268 of the old file). Round 104 replaced it, and the
+new one never says "in row 1". Your `main` has the round 104 files, but the two that matter were put in
+the wrong folder — twice:
+
+| File | Commit "COSTING" put it at | Commit "COST-sheet" put it at | The server loads it from |
+|---|---|---|---|
+| `importWorkbook.js` (new reader) | `backend/src/services/importWorkbook.js` | `backend/src/modules/costSheet/importWorkbook.js` | **`backend/src/services/costSheet/importWorkbook.js`** — on `main` still the old 307-line file |
+| `sheetLayout.js` (new, header finder) | `backend/src/services/sheetLayout.js` | `backend/src/modules/costSheet/sheetLayout.js` | **`backend/src/services/costSheet/sheetLayout.js`** — not on `main` |
+
+The quotation upload (`modules/sales/v2/quotations.routes.js`) and the costing page
+(`modules/costing/routes.js`) both import `services/costSheet/importWorkbook.js`; nothing imports the
+copies, so the server kept running the old reader. Everything else from rounds 103–104 is on `main`
+exactly as on the branch.
+
+The branch now has both your commits merged in and the four stray copies removed, so merged into `main`
+the right files are in the right place. If you apply files by hand instead, the ZIP keeps the full
+path: `backend/src/services/costSheet/importWorkbook.js` replaces the old file of that name, and
+`backend/src/services/costSheet/sheetLayout.js` goes next to it (same folder as `engine.js`). Then
+delete the four copies listed in `DELETE-THESE-FILES.txt`, and **Manual Deploy** the backend on Render.
+A quick check after deploy: upload the costing sheet again — if it still says *"…in row 1"*, the old
+file is still the one in `services/costSheet/`.
+
+### 2. Voltage ratio: on the quotation line, any value
+
+**On the quotation.** Every line has a **Voltage ratio** field — free text, nothing required or
+checked, with suggestions (11/0.433 kV, 11/0.415 kV, 33/11 kV, 11/3.3 kV, 11/6.6 kV, 11kV/√3 / 110V/√3 …)
+that you can ignore and write anything ("Customer to confirm: 22/0.433 kV"). The same product can sit
+on two lines at two voltages. The ratio is shown on the line, on the quotation and sales order pages,
+printed on the PDF (in the line's description on the commercial offer and as "Voltage ratio" in the
+technical specification, after the rating), copied to the sales order with the line, and shown on the
+work order raised from that line.
+
+**On the product, nothing.**
+
+| Where | Before | Now |
+|---|---|---|
+| Quotation product picker | Group → Product → Rating → **Voltage ratio** → Winding → Construction | Group → Product → Rating → Winding → Construction |
+| Product Master filters and column heading | Rating · **Voltage** · Winding · Construction | Rating · Winding · Construction |
+| Product names / page heading | "1000 kVA Distribution Transformer, **11/0.433 kV**, Copper wound, Oil type" | "1000 kVA Distribution Transformer, Copper wound, Oil type" |
+| A quotation line picking a product | copied the product's voltage ratio | does not; the line's own is typed |
+| Product import | a "Voltage ratio" column became a specification line | the column is not imported, and the preview says so |
+| "Add filter fields" on the product form | rating, voltage, winding, construction | rating, winding, construction |
+| NEMR product list (bundled) | one product per voltage: 147 | one per rating / winding / construction: 79 |
+
+### 3. The products already on the Product Master — "Review and remove"
+
+Products added before still carry the ratio. Two ways to take it off, doing exactly the same thing: the
+**seed file** (§106 below) or, on the Product Master, a banner for those who keep it (inventory or
+admin edit rights): *Voltage ratio is now written on each quotation line. N products still carry one …
+Review and remove.* Either way it lists, before anything changes:
+
+- **Left exactly as they are — on a quotation**: every product on any quotation (any revision, any
+  status), or on a proforma, order inquiry or sales order. Not renamed, not retired, nothing changed;
+  they stay linked. Listed with the document numbers.
+- **Renamed** (products on no quotation): name and specification with the ratio taken out, and the
+  "Voltage ratio" line removed — "3.15 MVA Power Transformer, 33/11 kV" → "3.15 MVA Power Transformer";
+  "11 kV Current Transformer 50/1-1 A, 10 VA Cl 0.1 + 10 VA 5P10" → "11 kV Current Transformer, 10 VA
+  Cl 0.1 + 10 VA 5P10". System voltages are not ratios and stay: "11kV MV Panel", "33kV Kiosk",
+  "800V Solar DB Panels".
+- **The same product once the voltage is gone** (products on no quotation): e.g. the 1000 kVA copper oil
+  transformer at 11, 22 and 33 kV (and the 11/0.415 kV one from my first transformer file); the four
+  11 kV CTs (50/5, 50/1, 100/5, 100/1). One is kept — Active, then the one with an approved BOM, then the
+  oldest (the 11 kV row of the NEMR list) — and the others are **retired**: Discontinued, not offered on
+  a new quotation. Nothing is deleted.
+- **Codes never change** — a code is how every document, BOM and import finds its product.
+
+Apply does exactly what was reviewed; if anyone changed a product, or put one on a quotation, in
+between, it refuses and asks for a fresh review. The change is in the audit log.
+
+On a master made the old way (the NEMR list with its 11/22/33 kV copies, your instrument transformers,
+the first transformer file — 155 products, 129 with a voltage line) and no quotations, the review
+proposed **57 renamed, 72 retired (35 products that were several)**. With quotations on the 22 kV and
+33 kV 1000 kVA transformers and on a CT, and an order on the 3.15 MVA, those four products were left
+exactly as they were and the rest was tidied (56 renamed, 69 retired). Nothing was deleted.
+
+### 4. Vikas's transformers
+
+The earlier file had the voltage in its names and a 1000 kVA 11/415 V product. Replaced by
+**Transformer-products-2MVA-4MVA.xlsx**: **PT-2000-CU** "2 MVA Power Transformer" and **PT-4000-CU**
+"4 MVA Power Transformer" (copper-wound, oil-immersed, HSN 8504 22 00, 18 %, Active). 11/3.3 kV and
+11/6.6 kV are written on the quotation line. The 1000 kVA 11/415 V is the 1000 kVA copper oil
+distribution transformer already on the master, quoted with voltage ratio 11/0.415 kV — no new product.
+If the earlier file was already imported, do not import this one: "Review and remove" takes the voltage
+off those three and retires the 1000 kVA one as the same product.
+
+## §106 — Seed file for the product name changes; quotations are never touched
+
+You asked for a seed file for the product name changes that does not change your existing quotations:
+a product linked to a quotation is not touched and stays linked.
+
+**The file:** `backend/src/seed/removeVoltageFromProducts.js` (npm script `products:remove-voltage`).
+Run it in the Render **Shell** of the backend (it uses the server's own database connection):
+
+```
+npm run products:remove-voltage                 # preview — lists everything, writes nothing
+npm run products:remove-voltage -- --apply      # do it
+```
+
+**What it never touches**
+
+- **Any product on a quotation** — any quotation line, any revision, any status — and, because they are
+  the same quotation lines carried forward, any product on a **proforma, order inquiry or sales order**.
+  Such a product is not renamed, not retired, not changed in any field, and stays linked. The preview
+  lists each one with its document numbers.
+- **Any quotation, proforma, order inquiry or sales order** — the script writes to none of them. (A
+  quotation line has always kept its own copy of the product's code, name and specification, so even a
+  renamed product never changed an existing quotation; now a quoted product is not renamed at all.)
+- Product codes, prices, stock, BOMs; nothing is deleted.
+
+The check that finds "on a quotation" reads the documents directly — no plant, division or salesperson
+filter can hide a quotation from it, whoever runs it.
+
+**What it changes** — only products on no quotation: the voltage ratio out of the name and the
+specification, the "Voltage ratio" line removed, and products that were then the same retired into one
+(§3 above).
+
+**It proves it.** After `--apply` it compares every quotation, proforma, order inquiry and sales order,
+and every product on them, with how they were before the run:
+
+```
+✔ 56 renamed, 69 retired, 4 on a quotation left as they are.
+
+Checked after the run:
+  ✔ quotations       2 — unchanged
+  ✔ proformas        0 — unchanged
+  ✔ order inquiries  0 — unchanged
+  ✔ sales orders     1 — unchanged
+  ✔ products on them 4 — unchanged, still linked
+
+Your quotations were not touched.
+```
+
+Run it again and it says *Nothing to do*. Products put on a quotation later are protected the same way.
+
+A product left as it is stays Active, so the quotation picker still offers it next to the tidied one
+(e.g. "1000 kVA Distribution Transformer, 33/0.433 kV, Copper wound, Oil type" beside "1000 kVA
+Distribution Transformer, Copper wound, Oil type"). Its quotations can still be revised and turned into
+orders. If you no longer want it offered on new quotations, set it to Discontinued yourself on the
+Product Master; its quotations stay linked to it either way.
+
+The same rule now holds everywhere a product could be changed in bulk:
+
+| Path | Before | Now |
+|---|---|---|
+| Seed file (new) | — | products on a quotation listed and left as they are |
+| Product Master → **Review and remove** | renamed / retired products on quotations (the quotation kept its own copy and its link) | leaves them as they are, and lists them under *Left exactly as they are — on a quotation* |
+| NEMR product list import (screen, and `importProductCatalog.js --update`) | could refresh an existing product's group/spec, or set its status | an existing product on a quotation is skipped and counted |
+
+### Tested
+
+All on a scratch copy (seeded fresh; old-style product master rebuilt from the round 104 code: 155
+products, 129 with a voltage line). Never on your data.
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend, incl. 4 new for the voltage ratio) | 460 pass, 0 fail |
+| Frontend production build | ok |
+| **Seed file + "linked to a quotation" rule** (new, API + script): quotations and an order on 4 voltage products → preview lists them under *Left exactly as they are* with their numbers and writes nothing; a product put on a quotation after the review makes the reviewed plan refused; `--apply` renames 56 / retires 69 and reports every quotation, order, proforma, inquiry and the 4 products unchanged; checked independently byte-for-byte; the quotation still links the same products and still goes to a sales order; second run *Nothing to do*; NEMR list import `--update` leaves a quoted product unchanged | 29 / 29 |
+| NEMR product list import from the screen with quotations present: runs, quoted products and quotations unchanged | 3 / 3 |
+| Voltage ratio, API: product picker without a voltage step; review and apply; stale review refused; product on an order left as it is; quotation lines with typed ratios (same product at two ratios, free text); 80-character limit; PDF; quotation → sales order → work orders carry each line's ratio; import preview says the column is not imported | 38 / 38 |
+| Voltage ratio, browser: banner → review (quoted CT under *Left exactly as they are*) → apply → banner gone; heading "Rating · winding · construction"; product page without ratio; salesperson types the ratio on the line (suggestions; two lines, two ratios); saved quotation shows each; no console errors | 21 / 21 |
+| Full regression of every earlier round on a fresh database (two passes; run on the round 105 code — round 106 changes only the voltage tidy, the seed file and the NEMR list import, each tested above) | every suite passes, with the same order-dependent exceptions as in earlier rounds: r71 and browser71 stop in pass A, pass in pass B (57/57, 18 ok); exchange67 33/33 in A, stops in B; books71 40/40 in A, 39/40 in B; r72c stops in A and is 61/62 in B (the one check that depends on data from the suites before it) |
+
+Costing workbook reader (round 104 tests, on this branch): 31 / 31 API, 16 / 16 browser.
+
+### Deploy
+
+1. Merge the branch into `main` (it also puts the costing reader in the right folder), or copy the ZIP's
+   files at their full paths and delete the files in `DELETE-THESE-FILES.txt`.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Once, in the Render **Shell** of the backend: `npm run products:remove-voltage` — read the preview
+   (the products on your quotations are listed under *Left exactly as they are*), then
+   `npm run products:remove-voltage -- --apply`. Or use **Review and remove** on the Product Master —
+   the same thing.
+4. Check the costing upload: it should no longer say *"…in row 1"*.
+
+
+## §107 — Dispatch posts the plan; Sales completes and posts the sales invoice; three copies
+
+You asked for:
+- the sales invoice in three print copies (only one was generated);
+- every detail Dispatch enters on the invoice, entered by Sales;
+- Dispatch to post only the dispatch plan, with the sales invoice generated from it and attached to the shipment number;
+- a sales order posted more than once only for the quantity still to dispatch, and no duplicates.
+
+### What was wrong
+
+| | Before |
+|---|---|
+| Print copies | The printer printed one copy unless told otherwise, and **View PDF** asked for one. Only the download button asked for three. |
+| Details on the invoice | Only LR no., LR date, transporter / vehicle and e-way bill no. The shipment no., delivery challan no., dispatch date, mode of transport, driver, e-way bill date (or why none is needed), packages, freight, destination, gate pass and transporter ID were missing — Dispatch typed most of them, but they never reached the invoice. |
+| Who entered them | Dispatch, in **Dispatch now** on the shipment (vehicle, LR, e-way bill, driver, freight). Finance then raised the invoice from the posted shipment, copying four of those fields. Sales had no part in it. |
+| The plan and the invoice | Separate steps by separate desks. There was no invoice until after the goods had been issued and the challan raised. |
+
+### How it works now
+
+| Step | Who | What happens |
+|---|---|---|
+| 1. Release for dispatch | Sales | As before (dispatch decision on the order). |
+| 2. **Post dispatch plan** | Dispatch | Which order lines and how many, the planned date, remarks — **nothing else** (the vehicle / transporter / driver fields are gone from the form). The plan is sent for approval in the same step (approved at once where no dispatch approval policy applies). |
+| 3. The invoice is generated | the system | With the plan, at once: a **draft sales invoice attached to the shipment number** (the shipment shows it; the invoice shows its shipment). Sales gets a notice linking to it. |
+| 4. Physical checks | Dispatch | Only where the company's order-to-cash dispatch controls are on (Setup › Order-to-cash policy, on by default): packing and dispatch clearance, as before. These are checks on the goods, not invoice data. |
+| 5. **Complete & post the invoice** | Sales (or Accounts) | Sales › Invoices › **To complete**: mode of transport, transporter and its ID (GSTIN / TRANSIN), vehicle no., driver and phone, LR no. and date & time, e-way bill no. and date (or the reason none is needed), freight and terms, destination; customer PO no. and date, place of supply, remarks. The form shows the lines priced from the order, the GST, and exactly what is still missing or what Dispatch still has to do. **Post invoice & dispatch** issues the goods on the delivery challan (FG stock out, order delivered quantity, gate pass no.) and then the tax invoice (number from the plant's series, journal, receivable, advances applied). |
+| 6. Gate-out, POD, receipt | Gate, Dispatch, Accounts | As before; the gate checks the posted invoice and the e-way bill. |
+
+Dispatch's own **Dispatch now** is removed for these plans; the server refuses it too ("goes out when Sales posts its sales invoice"). The draft has no amounts and no GST number — nothing counts it as revenue, as a receivable or as billed quantity, and no number of the invoice series is taken until it is posted. Its lines and totals are worked out from the plan and the order each time it is shown.
+
+### Duplicates and the remaining quantity
+
+| Case | What happens |
+|---|---|
+| The order planned again | Allowed as often as needed, each plan only for what is still to go: ordered − dispatched − already planned, within what is released to FG. More is refused with the figures. |
+| The same plan form sent twice (double click, retry) | One plan, one invoice — the second request returns the first. |
+| Two plans for the last units at the same moment | One posts, the other is refused (lock on the order, quantities re-checked inside it). |
+| Two clicks on **Post invoice & dispatch** | Posted once: one challan, one stock issue, one journal, one invoice number; the other is refused. |
+| A second invoice for the same shipment | Impossible: one live invoice per shipment (a unique index) and Finance's old route refuses a shipment already invoiced. |
+| Billing more than ordered | Refused at posting (ordered − already invoiced on each order line). |
+| A plan cancelled | Its draft invoice is withdrawn with it and the quantity is free again. |
+| A posted invoice edited | Refused — a credit note. |
+
+### Three copies
+
+The tax invoice now prints the plant's copies (Setup › Plant documents › Tax invoice copies; by default all three — **ORIGINAL FOR RECIPIENT**, **DUPLICATE FOR TRANSPORTER**, **TRIPLICATE FOR SUPPLIER**, CGST Rule 48) one after the other, each a full invoice with the copy name in its header. **Print** and **Download** give all three; **Original only** in the invoice drawer gives one. Every copy has a **Dispatch details** block: shipment no., delivery challan no., dispatch date & time, mode of transport, transporter (with its ID), vehicle no., LR no., LR date & time, e-way bill no. & date (or "Not required — reason"), and where entered: driver and phone, packages, weight and packing list, freight and terms, destination, gate pass no. Invoices raised before this change print their shipment's details too.
+
+### Plans made before this change
+
+A shipment planned before this change has no invoice draft. It appears in Sales › Invoices › To complete with **Prepare invoice**, which generates the draft for it. Until that is done, Dispatch can still send it the old way. A shipment already dispatched without an invoice is invoiced by Finance as before (**Invoice an earlier shipment**). Nothing needs migrating.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend; 4 new: details cleaning, what is missing, three copies by default / one on request / a plant's own count, every dispatch row) | 464 pass, 0 fail |
+| Frontend production build | ok |
+| **Round 107, API** — an order with 4 units in FG: Sales cannot plan; plan of 2 posted and approved at once with its invoice draft attached both ways; Sales notified with a link; the draft has no amounts; the same form again → the same plan, one invoice; two plans for the last 2 at once → one posted, one refused; nothing left → refused; cancelling a plan withdraws its draft and frees the 2; Dispatch's own post refused; both drafts in "To complete"; the draft priced from the order and waiting for packing / clearance; Dispatch and the store cannot post or edit it; malformed e-way bill refused; Sales enters the details (cleaned); two clicks on Post at once → posted once (one challan, one stock issue, one journal); invoice number, challan, receivable; order 2 delivered, partly invoiced; Finance cannot invoice the shipment again; a posted invoice not edited; the gate lets it out; PDF: three copies with every dispatch detail, `?copies=1` the original only, a draft not printed; a plan made before → Prepare invoice, once | 53 / 53 |
+| **Round 107, browser** — Dispatch's plan form has no transport fields and says the invoice comes with it; the shipment shows its draft invoice and no "Dispatch now"; Sales finds it in "To complete", sees what is missing, enters the details, posts; the notice names the invoice, shipment and challan; Print returns 3 pages with what Sales entered; no console errors | 13 / 13 |
+| Permission matrix (26 actions × 10 desks, 3 new: post a dispatch plan — Dispatch only; enter details / post the invoice — Sales and Accounts only) | 1 / 1, no mismatch |
+| End-to-end chain on the new flow (order → design → costing → purchase → production → QC → FG → **plan → Sales posts invoice & dispatch** → gate-out → POD → receipt → close), five variants | 80 / 80, 80 / 80, 78 / 78, 78 / 78, 78 / 78; e2e68 80 / 80; e2e99 85 / 85 |
+| Full regression of every earlier round on a fresh database (two passes) | every suite passes with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c and browser71 stop in pass A (r71 57/57 and browser71 18 ok in pass B); exchange67 33/33 in A, stops in B; books71 40/40 in A, 39/40 in B; r72c 61/62 in B |
+| Rounds 105–106 on the old-style product master (voltage ratio, Review and remove, seed file) | 38 / 38, 21 / 21, 29 / 29 |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths and delete the files in `DELETE-THESE-FILES.txt`).
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render. The new index (one live invoice per shipment) is created when the backend starts.
+3. Nothing to migrate. Plans already open: Sales uses **Prepare invoice** on them, or Dispatch sends them as before.
+4. The Sales role needs nothing new: completing an invoice uses its existing sales edit right, posting it its sales create right. Accounts can do the same.
+
+
+## §108 — No approval on dispatch; Accounts raises the invoice; packing and clearance, then the gate
+
+You asked: no approval on dispatch; the shipment created by Dispatch; the sales invoice created and
+posted by Accounts and attached to the shipment; then packing, then dispatch clearance — and the
+shipment is ready to gate out.
+
+### What was checked
+
+| | Before (round 107) | Now |
+|---|---|---|
+| Approval | A plan went through the approval engine: with no "dispatch" approval policy it was approved at once (none is seeded), but **if anyone had created one, every shipment would have waited for an approver**, and the shipment page still had "Send for approval". | **No approval on dispatch.** A shipment is ready the moment Dispatch creates it, whatever approval policies exist; no approval request is raised. A shipment left waiting for an approver from before is released from its page ("Release to dispatch") and its request closed. |
+| The invoice | Completed and posted by Sales; posting it also issued the goods. | **Accounts** completes and posts it (Sales can read it, not change it). Posting does **not** move the goods. |
+| Order of steps | invoice → (packing, clearance needed first) → goods | shipment → **invoice** → **packing** → **clearance** → gate |
+
+### The flow now
+
+| Step | Who | What happens |
+|---|---|---|
+| 1. **Create shipment** | Dispatch | Order lines and quantities (only what is still to go), planned date. Ready at once — no approval. The sales invoice is generated with it as a draft attached to the shipment number; Accounts is notified. |
+| 2. **Raise and post the invoice** | Accounts | Finance › Sales invoices › *Shipment invoices — to raise*. The PO and place of supply come from the order; Accounts checks them, adds what is known of the transport (mode, transporter and its ID, vehicle, driver, LR, e-way bill, freight, destination) and posts: invoice number from the plant's series, journal, receivable, advances applied. The invoice is **attached to the shipment** (the shipment shows "Sales invoice INV/… posted, attached to this shipment"). |
+| 2a. Transport that comes later | Accounts | The LR when the truck is loaded, the e-way bill generated against the invoice: added on the posted invoice (*Add transport*) until the vehicle leaves; the printed invoice and the shipment follow. The PO and place of supply cannot change after posting. |
+| 3. **Packing** | Dispatch | Packages, weights, packing list (as before). |
+| 4. **Dispatch clearance** | Dispatch | The system checks: invoice posted by Accounts, vehicle and LR on the invoice, packed, QC passed with PDI, no open rework, sales released; then the desk's own checks. **Clearing issues the delivery challan and gate pass** (finished goods out, order delivered quantity) on the invoice's vehicle and LR — if the challan cannot be issued, the clearance is taken back. |
+| 5. **Gate-out** | Gate / Dispatch | The shipment is in the gate queue with its invoice; above ₹50,000 the e-way bill is needed (from the invoice, or typed at the gate). |
+| 6. POD, receipt | Dispatch, Accounts | As before. |
+
+The shipment page shows these steps: **Created → Invoiced → Packed → Cleared — challan → Left the gate → Delivered**. Dispatch has no "Dispatch now" for these shipments (the server refuses it too); "Confirm delivery" appears after gate-out.
+
+### Still holds from round 107
+
+Three copies of the tax invoice with every dispatch detail; an order shipped in as many shipments as needed, each only for what is still to go; the same form twice → one shipment; two shipments for the last units at once → one; two clicks on Post → one invoice; one live invoice per shipment; cancelling a shipment withdraws its draft invoice. New: a shipment whose invoice is **posted** cannot be cancelled (a credit note first), and clearance clicked twice at once issues one challan.
+
+### Dispatch only after quality has passed and the work order's output is in FG — verified
+
+A shipment can only take what the store has put into finished goods from the order's own work
+orders, and the store can only put there what the final inspection accepted:
+
+| Stage of the work order (3 built) | Can a shipment be created? |
+|---|---|
+| Built, at final inspection | **No** — "0 can go … released to FG 0". The store cannot push it into FG either: final inspection has accepted nothing. |
+| Final inspection passed (3 accepted), not yet pushed into FG | **No** — released to FG 0. |
+| Store pushed 2 of the 3 into FG | **Yes, for 2** — a shipment of 3 is refused ("2 can go"); the third unit waits until it is in FG. The store cannot push more than quality accepted. |
+| Shipment created, invoice posted, packed — but no PDI report on the final inspection | **Not cleared** — the clearance check "Final inspection passed, PDI report on file" fails; no challan, nothing leaves FG. Once Quality files the PDI, the clearance issues the challan. |
+| 5 more of the same item lying in the FG store, not made by this order's work order | **Not dispatchable** against the order (0 can go). |
+
+The same caps hold for every way into FG — the store's release, the automatic release on quality
+approval and the Management / Admin manual FG receipt are all limited to what final inspection
+accepted — and Sales must have released the order for dispatch first.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 465 pass, 0 fail |
+| Frontend production build | ok |
+| **Round 108, API** — a dispatch approval policy added on purpose: the shipment is still ready at once, no approval request; one left waiting from before is released and its request closed; same form twice → one shipment; two shipments for the last 2 at once → one; Accounts notified; Sales, Dispatch and the store cannot edit or post the invoice; posted once on a double click; no stock moved and no challan by the invoice; the order partly invoiced, nothing delivered; Finance's old route refused; Dispatch told to pack and clear; no challan from the desk; no clearance before packing, nor without vehicle / LR (and nothing half-done); PO cannot change after posting; Accounts adds vehicle / LR after posting; a shipment whose invoice is a draft cannot be cleared; clearance twice at once → one challan; challan on the invoice's vehicle and LR, FG issued, order delivered 2; in the gate queue; gate wants the e-way bill above ₹50,000 → Accounts adds it → out; transport final after the gate; cancelling: draft withdrawn / posted refused; PDF three copies with every dispatch detail | 47 / 47 |
+| **Round 108, browser** — Dispatch creates the shipment (no approval wording, steps Created → Invoiced → Packed → Cleared — challan → Left the gate → Delivered, no approval / "Dispatch now" button); Accounts sees it to raise, posts it, adds the vehicle / LR / e-way bill after posting (PO and place of supply locked); Dispatch records packing, clears — challan issued, waiting at the gate, "Check out at the gate" offered; Print = 3 pages with vehicle, LR, challan; no console errors | 16 / 16 |
+| **Quality and FG before dispatch** (see below) | 21 / 21 |
+| Permission matrix (26 actions × 10 desks; create shipment — Dispatch only; edit / post the shipment invoice — Accounts only) | 1 / 1 |
+| End-to-end chain on the new order (order → design → costing → purchase → production → QC → FG → shipment → Accounts invoice → packing → clearance → gate → POD → receipt → close), five variants | 80, 80, 78, 78, 78 — all pass; e2e68 80 / 80; e2e99 85 / 85 |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57/57, browser71 18 ok in B); exchange67 33/33 in A, stops in B; books71 40/40 in A, 39/40 in B; r72c 61/62 in B |
+| Rounds 105–106 on the old-style product master | 38 / 38, 21 / 21 (one run 20/21: the test counted the picker's rows before the list had filtered — fixed in the test, then 3 runs 21/21), 29 / 29 |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths and delete the files in `DELETE-THESE-FILES.txt`).
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. If a dispatch approval policy was ever created, it is simply not used. Shipments already waiting for approval: **Release to dispatch** on their page.
+4. Accounts needs nothing new (its existing accounts edit / post rights); Sales keeps read access to invoices.
+
+## §109 — The dispatch flow checked end to end; reminders, less typing, and a record of every step
+
+You asked: check that the whole flow works; add the best features without changing the flow —
+automation, less activity — and record every process.
+
+**The flow is unchanged** (round 108): Dispatch creates the shipment → Accounts raises and posts its
+sales invoice → Dispatch records the packing → Dispatch gives the clearance, which issues the challan
+→ the gate checks the vehicle out → Dispatch records the delivery (POD). No approval on dispatch.
+Nothing below adds a step, an approval or a required field.
+
+### 1. The flow checked
+
+| Check | Result |
+|---|---|
+| The round-108 flow, every rule (no approval, one shipment per click, remaining quantity only, invoice by Accounts only, packing → clearance → challan → gate, e-way bill at the gate, transport final after the gate, cancel rules, three-copy print) | 47 / 47 |
+| Dispatch only after quality passed and the work order's output is in FG (built-not-inspected, inspected-not-in-FG, partial FG, no PDI, FG stock from elsewhere) | 21 / 21 |
+| The same flow with the new features, end to end, through the delivery | 62 / 62 (API), 22 / 22 (browser) |
+| Every earlier round, fresh database, two passes | see *Tested* |
+
+Weak spots found and fixed while checking:
+
+- **Printed challans and gate passes were registered under the wrong number.** The document register
+  (what *Verify document* checks a copy against) recorded the delivery challan as `DC-2026-00002`
+  — the file name — instead of `DC/2026/00002`; the same for gate passes and Finance's delivery
+  challans. They are now registered under their real number. Copies printed earlier are still found
+  (the process record looks up both spellings).
+- **No seeded role holds the gate desk permission.** Gate-out works (Dispatch can do it), but nobody
+  would be reminded about the gate step — so a gate reminder goes to Dispatch when nobody holds the
+  gate desk. If a gate person is set up later with *gate update*, they get it instead.
+
+### 2. Less chasing, less typing (automation)
+
+**The next step on every shipment.** The Dispatch desk's *Shipments* list has a **Next step** column:
+the step the shipment is waiting on, whose desk it is (Accounts, Dispatch, Gate) and how long it has
+waited — red when it is late, with how many reminders went. Two new filters:
+
+- **Waiting on my desk** — only the shipments whose next step is yours (Dispatch, Accounts or Gate,
+  from your permissions);
+- **Late** — only the ones past their reminder time.
+
+The Accounts queue (*Shipment invoices — to raise*) shows how long each invoice has waited.
+
+**Automatic reminders.** Every 15 minutes the server checks the open shipments. When one has waited
+longer than the time set for its step, the desk that owns the step is told (a notification with a
+link straight to the invoice or the shipment):
+
+| Step | Desk reminded | After (default) |
+|---|---|---|
+| Release (older shipments) | Dispatch | 4 h |
+| Raise and post the invoice | Accounts | 4 h |
+| Record the packing | Dispatch | 8 h |
+| Vehicle and LR on the invoice | Accounts | 4 h |
+| Dispatch clearance | Dispatch | 4 h |
+| Challan (older shipments) | Dispatch | 8 h |
+| Gate-out | Gate (Dispatch if none) | 12 h |
+| Delivery (POD) | Dispatch | 72 h |
+
+Then again every 12 h; **from the 3rd reminder management is told as well**; after 6 reminders it
+stays red on the desk without more messages; and a step waiting more than 30 days is treated as
+backlog (shown late, not reminded) — so switching this on does not flood anyone with old shipments.
+The moment the step is done the reminders stop and the next step starts its own clock. Two servers
+never send the same reminder (each is claimed with one conditional update — tested with two at once).
+
+**Remind now.** On the shipment page, *Remind Accounts* (or whichever desk is next) sends one at once
+— recorded with your name; not twice within 15 minutes.
+
+**Reminder settings** (*Dispatch desk › Shipments › Reminders*): every desk can read them; **Admin**
+(or anyone given *dispatch approve*) changes them — the hours per step, repeat, escalation, stop,
+backlog limit, or switch them off — always **with a reason**, kept in a history (who, when, why,
+what changed) and in the audit trail. `DISPATCH_REMINDERS=off` on the server stops the timer.
+
+**Less typing on the invoice.** A new shipment's invoice starts with the **mode, transporter, its ID
+(GSTIN / TRANSIN), freight terms and destination of that customer's last shipment** — the form says
+so ("taken from INV/2026/00007, this customer's last shipment — change them if this one goes
+differently"). The vehicle, LR, e-way bill and freight amount are never carried over (they belong to
+one trip). The *Transporter* field suggests the transporters used before; picking one fills its ID.
+
+**Less clicking at clearance.** The clearance has **Mark the desk checks OK** — one click for the
+checks not yet answered; each is still saved one by one, and any can be changed to *Not OK* first.
+The system's own checks (invoice posted, packed, QC and PDI, vehicle and LR…) are untouched.
+
+### 3. A record of every step
+
+The shipment page's *Tracking and history* is now the **Process record**:
+
+- **Now:** the step it is waiting on, whose it is, since when, and what is missing — with *Remind …*;
+- **Milestones:** created → invoiced → packed → cleared (challan) → left the gate → delivered, each
+  with **when, who, and how long it took** after the one before; the total time;
+- **Everything that happened**, in order, from both the shipment and its invoice: created, released,
+  invoice generated, details entered, invoice posted, packed, cleared, challan, gate-out, tracking,
+  documents, delivery, cancellations, **every reminder** (automatic or by hand, to how many people,
+  escalated or not), and **every copy printed** — tax invoice, delivery challan — with who printed
+  it and its **verify ID**. Filters: everything / steps / prints / reminders.
+
+Who can read it: Dispatch, Sales, Accounts, Production — each only for their own plant's shipments,
+as the shipment page.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 473 pass, 0 fail (8 new for the next step, milestones, timeline and reminder settings) |
+| Frontend production build | ok |
+| **Round 109, API** — next step per shipment (whose, since when, late, reminders); the record readable by Accounts and Sales; reminders: none before the time, reminder 1 to Accounts with a link to the invoice, Dispatch not told, in the audit trail by the system, not again before the repeat time, two servers at once → sent once, reminder 3 escalated to management, the desk list shows *late · reminded 3×*; *Remind now* by Dispatch recorded with her name, Sales refused; after posting the next step starts its own count and Dispatch is told; settings: read by Dispatch, changed only by Admin, with a reason, bad values refused, history and audit, stop-after and switch-off work; the next shipment's invoice starts from the last one (never the vehicle / LR / e-way bill / freight amount); transporter suggestions with ID; the Accounts queue's waiting time; the whole flow through delivery; the record: six milestones with who and how long, every step present, both prints with their verify IDs, in order, all six reminders, the invoice's own entries | 62 / 62 |
+| **Round 109, browser** — the desk's Next step column and *Waiting on my desk*; the process record and *Remind Accounts*; settings read-only for Dispatch, Admin saves with a reason and sees it in the history; the Accounts queue's waiting time; the invoice started from the last shipment, transporter suggestions filling the ID; one click for the desk checks at clearance; the finished record (six milestones, who received it, how long each step took, prints with verify IDs); on a phone (390 px) no sideways scrolling; no console errors | 22 / 22 |
+| **Round 109, after review** — backlog limit (31 days: not reminded; 60-day setting: reminded); *Remind now* twice within 15 minutes refused; the record follows the plant scope like the shipment page | 9 / 9 |
+| Round 108 flow / quality-and-FG before dispatch | 47 / 47 API, 16 / 16 browser; 21 / 21 |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57 / 57, browser71 18 ok in pass B); exchange67 33 / 33 in A, stops in B; books71 40 / 40 in A, 39 / 40 in B; r72c 61 / 62 in B. Five end-to-end chains 80, 80, 78, 78, 78; e2e68 80 / 80; e2e99 85 / 85; rounds 100–108 all pass; rounds 105–106 38 / 38, 21 / 21, 29 / 29 |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths). The four stray
+   costing-reader copies are already deleted on `main`, so there is nothing to delete this time.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. Reminders start on their own 1 minute after the backend starts, with the
+   defaults above; to keep them off, set `DISPATCH_REMINDERS=off` on Render, or switch them off in
+   *Reminders*. To let a dispatch manager change the settings, give their role *dispatch approve*.
+
+## §110 — Automation from sales to dispatch
+
+You asked: automate every step from sales to dispatch where automation is possible.
+
+The rule kept throughout: **who decides what does not change.** Reviews, approvals, the freeze, the
+release for dispatch, the shipment — each stays with its department. What the system now takes over
+is the work between the decisions: handing the order to the next desk, telling the right person the
+moment something is ready, chasing a step that is waiting, and keeping a record of all of it.
+
+### What was already automatic (checked, unchanged)
+
+| Step | Automatic |
+|---|---|
+| Order confirmed | handed to Design with its documents (Order workflow policy) |
+| Work order moved to production | material checked against stock at once; a goods receipt re-checks the work orders waiting on it |
+| Work order sent to quality | its final inspection is opened |
+| Final inspection accepted (quality approval) | goods go into finished goods (server setting `FG_AUTO_RELEASE`) |
+| Shipment created | its sales invoice is generated for Accounts |
+| Dispatch clearance | the delivery challan and gate pass are issued |
+| Shipment steps | reminders for invoice, packing, clearance, gate, POD (round 109) |
+
+### Gaps found and closed
+
+| Gap | Now |
+|---|---|
+| **Sales released an order for dispatch — the store was told, Dispatch was not.** Since round 107 Dispatch creates the shipment. | Dispatch is told *"3 ready to ship — create the shipment"* with the quantity that can go now. If nothing is in finished goods yet, Dispatch is told the moment it arrives. |
+| **Goods reached finished goods — nobody asked Sales to release them.** The only notice went to everyone with sales read access and said the goods "can be dispatched", which they cannot until Sales releases; the usual path (automatic release on quality approval) sent nothing at all; and the release from the store screen did not know which order the goods were for. | The **order's salesperson** is told *"2 in finished goods — release it for dispatch"* — again if more arrive. Every way into finished goods does it (store release, quality approval, management FG receipt). Output with no order behind it keeps the general notice. |
+| **Design froze the drawings and BOM, then had to click "Hand over to Production" separately** — a hand-off, not a decision. | The freeze hands the order to Production at once (a switch, like Sales → Design on confirmation). Design's own click afterwards changes nothing. |
+| **After final inspection, the tracker still said "Record the final inspection" (Quality)** until a shipment was packed — while the order was really waiting on Sales. | The next action says *Release the order for dispatch* (Sales) and, once released, *Create the shipment* (Dispatch). |
+| **Nobody was chased on an order's steps** — an order could sit at "costing awaiting approval" or "material not issued" until someone looked at the board. | **Order step reminders** (below). |
+
+### Order step reminders
+
+Every 15 minutes the server looks at each open order's current step (the order-to-cash tracker already
+knows it and since when). When it has waited longer than the time set for its phase, the desk that
+owns it is reminded — with a link straight to where the step is done:
+
+| Phase | Desk reminded (examples) | After (default) |
+|---|---|---|
+| Sales & order intake | the order's **salesperson** (commercial review, PO clarification, confirmation) | 24 h |
+| Engineering | Design (technical review, drawings, BOM); Production when a work order is still to open | 48 h |
+| Costing, approval & release | Design (cost sheet, margin, submit, freeze); **Management** (approval) | 24 h |
+| Planning & materials | Production (plan), Store (material check, requisition, issue), Purchase (PO, supplier follow-up), Quality (incoming QC) | 48 h |
+| Production & quality | Production (build — not before the planned end), Quality (stage / final inspection), rework | 72 h |
+| Release for dispatch | the order's **salesperson**, then Dispatch to create the shipment | 8 h |
+
+Then again every 24 h; **from the 3rd reminder management is told as well**; after 5 it stays on the
+board without more messages; a step waiting more than 45 days is backlog (shown, not reminded); an
+order confirmed before the workflow went live (tracked, not gated — its early steps were never
+recorded) is not chased at all. Once
+a shipment exists, its own reminders (round 109) take over; payment has its own follow-up. A step
+that changes hands — final inspection done, the same step now waits on Sales — starts the new desk's
+clock and count. Two servers never send the same reminder (each is claimed with one conditional
+update — tested with two at once). `ORDER_REMINDERS=off` on the server stops the timer.
+
+### On the screen
+
+- **SO control tower:** *Next: Release the order for dispatch · Sales · waiting 9 h since …* — red
+  when late, with how many reminders went — **Do it** (opens the screen where it is done) and
+  **Remind Sales** (any desk can send one; not twice within 15 minutes; recorded with the name).
+- **Done automatically for this order:** every reminder (automatic or by hand, to how many people,
+  escalated or not), the hand-over to Production, each ready-for-dispatch notice — newest first.
+- **Setup › Order workflow policy › Automation:** the switches, the reminder time per phase, repeat,
+  escalation, stop and backlog limits — read by every desk, changed by an administrator **with a
+  reason**, kept in a history and in the audit trail — and a list of what is already automatic.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 480 pass, 0 fail (7 new: whose step it is, ready-for-dispatch, settings, the new desk's clock, production on plan, hand-over on freeze, tracked-only orders) |
+| Frontend production build | ok |
+| **Round 110, API** — two orders taken through the real chain. Settings: defaults, read by Sales, changed only by Admin, reason required, bad values refused. Order A: the freeze hands it to Production (record, audit trail, Production told; Design's click afterwards adds nothing). At final inspection: next is Quality; no reminder before 72 h; reminder 1 to Quality with the link; Sales not told; not again before 24 h; two servers at once → sent once; reminder 3 escalated to management; none after 5; *Remind now* by the store still works, recorded by name, refused again within 15 minutes. Quality passes, the store releases 2 then 1 to FG: the salesperson told "2 …" then "3 in finished goods", Dispatch not told, no general broadcast; the tracker's next action is *Release the order for dispatch*; reminder after 9 h to the salesperson only. Sales releases → Dispatch told "3 ready to ship"; next: Dispatch creates the shipment; once created, the shipment's reminders take over. Order B with the hand-over switch off: Design's own hand-over; released before the goods were in → Dispatch told the moment they arrive, Sales not asked again; a step over 45 days old not reminded; switch restored, changes in the audit trail. The order's record: hand-over, notices and reminders, newest first | 49 / 49 |
+| **Round 110, browser** — control tower at final inspection: *Next: Record the final inspection · Quality · waiting*; *Remind Quality*; the record shows the automatic hand-over and the reminder sent by Rahul Sharma; after inspection and FG: *Next: Release the order for dispatch · Sales*, *Do it* opens the sales order, the record shows Sales was told; the salesperson's notifications have it; the Automation panel lists the switches and what is already automatic, Save waits for a reason, the change is in the history; on a phone no sideways scrolling; no console errors | 13 / 13 |
+| Rounds 108–109 (dispatch flow, quality-and-FG before dispatch, shipment reminders and record) | 47 / 47 and 16 / 16 (dispatch flow), 21 / 21 (quality and FG before dispatch), 62 / 62 and 22 / 22 (shipment reminders and record), 9 / 9 (round-109 review fixes) |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57 / 57, browser71 18 ok in pass B); exchange67 33 / 33 in A, stops in B; books71 40 / 40 in A, 39 / 40 in B; r72c 61 / 62 in B. Five end-to-end chains 80, 80, 78, 78, 78; e2e68 80 / 80; e2e99 85 / 85; rounds 100–109 all pass; rounds 105–106 38 / 38, 21 / 21, 29 / 29. **One to note:** in pass A, the round-110 API suite stopped because the end-to-end driver it uses to build its first order stopped short of final inspection (at material issue), so the checks after it failed in a cascade. That run's driver output was not kept. The driver reached final inspection in four runs since (two on their own, 46 / 46 each, and once per r110 run), and r110 passed 49 / 49 in pass B and twice more on the final code. The suite now keeps the driver's output and stops with a clear message if the order is not built, so a repeat would show where it stopped |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths). Nothing to delete.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. The order reminders start on their own 90 seconds after the backend starts,
+   with the defaults above. Orders confirmed before the workflow went live, and steps that have
+   waited more than 45 days, are left alone, so the first run does not flood anyone. To keep them off: `ORDER_REMINDERS=off` on Render, or switch them
+   off under *Setup › Order workflow policy › Automation*.
+
+## §111 — Purchase: tick items on the requisition, approve them for a supplier, review every order before it is created
+
+You asked: review the purchase workflow first, change nothing in the flow, the approval hierarchy or
+the business rules, and add only the listed enhancements.
+
+### The flow, as reviewed (unchanged)
+
+1. **Store** raises the purchase requisition (PR) and sends it → **Purchase** accepts, returns or rejects it.
+   Nothing can be ordered until it is accepted.
+2. **Supplier approval for an item** is the existing step on *Purchase › Suppliers › Items* (or the Item
+   Master): whoever holds `purchase.update`, `purchase.approve` or `inventory.update` approves a supplier
+   for an item; it is recorded with who, when and the source (manual, earlier order, comparison sheet).
+   There is no separate approval queue for it — the mapping is the approval.
+3. **Enquiry (RFQ)** goes only to suppliers approved for at least one of its items; a supplier can quote
+   only the items it is approved for.
+4. **Comparison → award** of the whole quotation, or **by line** (one purchase order per supplier), or a
+   **direct purchase order** from the PR, or a **new purchase order** (*Purchase orders › New*, several PRs).
+5. Every purchase order is created by the same code: the supplier must be approved for each item, the
+   open quantity on the PR is claimed (never ordered twice, even on a double click), GST comes from the
+   Item Master, and the order is a **draft for approval** — the approval steps are as they were.
+
+All of this is unchanged. The enhancements sit on top of it.
+
+### What was added
+
+| You asked | Now |
+|---|---|
+| **Checkboxes and Select All on the PR, whatever its status** | Every line of the requisition has a checkbox and the header has *Select all* (shows part-ticked when only some are). Works on a draft, a PR waiting for Purchase, an accepted one and a part-ordered one. A bar shows *2 of 3 items ticked*. |
+| **Add Selected Items to Supplier** | Button on that bar → choose the supplier → before anything is saved, each ticked item says **will be approved** or **already approved — kept** → *Approve 1 item for Steel Traders India*. It goes through the existing supplier-approval step: the same permission, the same record (who, when, source *manual*), one audit line per item (*Approved Steel Traders India as a supplier — from requisition MR/2026/00016*) and a summary on the requisition. It does **not** accept or approve the requisition itself — that stays with Purchase as before. |
+| **Already assigned: keep it, no duplicate, no re-approval** | An item already approved for that supplier (or with it as preferred supplier) is left exactly as it is — same date, same approver, same source, same comparison reference and quoted rate. Each item is added with one conditional update, so two clicks at once still add the supplier once (tested). |
+| **Enquiry and direct PO only for ticked items approved for that supplier** | *Raise enquiry (2)* and *Purchase order (2)* wait until something is ticked and act only on the ticked lines. **Enquiry:** each supplier shows *approved for 2 of 2 ticked items*; a ticked item none of the chosen suppliers is approved for is left out and named (*Not on this enquiry — none of the chosen suppliers is approved for: …*); the server refuses such an item as well. **Direct PO:** the supplier list is the suppliers approved for the ticked items; items not approved for the chosen one are left out and named; the server refuses them as before. |
+| **Remaining quantities; no duplicate or excess purchasing** | The enquiry asks for **what is still open** on each line (requested less ordered), not the full requested quantity. A fully ordered (or cancelled) line can still be ticked — to approve it for a supplier — but is left out of an enquiry or order and named; the server refuses it too. Ordering more than is open is refused — on the direct PO, on the review, and on the award by line (*more than the 4 still open*). Confirming the same order twice creates one order. |
+| **Correct unit, item code, description, quantity throughout** | The unit comes from the item, never converted and never defaulted: PR (*Open 8 KG*), enquiry (*B111-1 × 8 KG*), review (*Item code · Description · UOM · Quantity*), purchase order page (ordered and received quantities with their unit), and the printed order. A new purchase order that would add up PR lines in **different units** is refused instead of summing them; a manual line takes the item's unit. A quotation with no payment days no longer gets a silent 30. |
+| **Supplier's payment terms fetched on award / PO, editable** | The review is filled with the supplier's own terms — in words (*45 days from invoice*, *100% Advance*) and in days — or the quotation's days when the supplier quoted them. Both can be changed on the review. They are saved on the order, shown on its page (*45 days from invoice · 45 days*) and printed on the PDF. |
+| **Review & Confirm PO popup before the order is created** | On every path where the buyer raises an order from a requisition or quotation — direct PO from the PR, award of a whole quotation, award by line (one review per supplier, *Order 1 of 2*), and *Purchase orders › New* — the order is first shown, **editable**: supplier (code, GSTIN, state), each line's item code, description, UOM, quantity (with what is open), rate, discount %, GST rate and HSN, taxable, GST amount and line total; payment terms and days, delivery terms, freight, expected delivery, remarks; sub-total, CGST + SGST or IGST, freight, round-off and **total**. Each change is worked out again by the server (the same GST calculation as the order itself). *Confirm and create order* stays off while a rate is missing or a quantity is above what is open. Nothing is created and no order number is used until it is confirmed; the order is then a draft for approval exactly as before. Rates corrected on the review are in the audit trail (*110 → 105*). |
+
+### Problems found while reviewing (fixed, as they broke the points above)
+
+| Problem | Now |
+|---|---|
+| An order with **0 payment days** (advance) was saved as **30 days**. | 0 is kept. |
+| A **quotation without payment days** was stored as **30 days** (a default in the database), which then replaced the supplier's own terms on the award. | Nothing stored when nothing was quoted; the supplier's terms are used. |
+| The **enquiry asked for the full requested quantity** even when part of it was already ordered. | It asks for what is still open. |
+| **Award of a whole quotation** also ordered requisition lines the quotation had **not priced**. | Only the lines the quotation priced. |
+| *Purchase orders › New* could **add PR lines in different units** into one quantity; a manual line had **no unit**. | Refused with the units named; the manual line takes the item's unit. |
+| The supplier's **written payment terms never reached the order** or its print. | On the order, its page and the PDF. |
+
+### Not changed
+
+- The comparison-sheet (Excel) import raises its orders as before, without the review popup; those
+  orders now also carry the supplier's payment terms in words.
+- Service purchase orders are unchanged.
+- **Who sees Add Selected Items to Supplier:** whoever could already approve suppliers for items
+  (`purchase.update`, `purchase.approve` or `inventory.update`) and can read suppliers — with the
+  standard roles, Purchase, Store and Store manager. Nobody gains a permission.
+
+### Found, not changed (outside the purchase flow — for your decision)
+
+**A work order's shortage requisition can come out a few grams short.** The material check rounds the
+free stock to two decimals before working out the shortage (`backend/src/services/orderWorkflow.js`,
+line 1302). With 0.006 kg of a powder left in stock it counts 0.01, so a work order needing 10.75 kg
+raises a requisition for 10.74; purchase orders and receives exactly 10.74, and the store then cannot
+issue in full (*10.746 available, 10.75 requested*). Found in this round's regression: the round-110
+suite's order stopped at material issue because earlier suites had left 0.006 kg of that item — the
+same stop as in round 110's first pass, now explained (the purchase side carried 10.74 correctly
+throughout: requisition, enquiry, order, receipt). Proposed fix: use the free stock as it is (three
+decimals) and round the shortage **up**, never to the nearest. Not changed here, as you asked for
+nothing outside the purchase enhancements; say the word and it is a small separate change.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 480 pass, 0 fail |
+| Frontend production build | ok |
+| **Round 111, API** — three suppliers with their own terms, four items (three in KG, one in NOS). **Add to supplier** on a draft PR: two approved; again with one more: only the new one, the two kept with the same date and approver; an item mapped from a comparison keeps its quoted rate and reference; two clicks at once → added once; Sales refused; audit: one line per item and a summary on the PR. The store sends it, Purchase accepts it as before. **Enquiry:** the suppliers list says approved for x of y ticked; a ticked item no chosen supplier is approved for: refused, named; a supplier approved for none: refused; the enquiry carries only the ticked items at their open quantity and unit. **Direct order:** the preview fetches the supplier's terms (*45 days from invoice*, 45) with code, description, unit and open quantity; new items have no last price and are flagged; the preview creates nothing and uses no number; an item not approved for the supplier: refused; no rate: refused; confirmed twice at once: one order; the order carries the terms, delivery terms, freight as confirmed, a draft for approval; GST 18 % from the Item Master; totals; the PR shows 6 of 10 ordered; 5 more when 4 are open: refused; a fully ordered line cannot be previewed again; the printed order shows the terms in words, the delivery terms and each line's unit. **Award by line:** quotations with and without payment days (none stored when none given); the preview per supplier (15 days as quoted, *100% Advance* in words); the preview raises nothing; above the open quantity: refused; corrected terms, 0 days kept, freight, corrected rate in the audit trail (110 → 105); PR ordered quantities right. **Whole award:** the order takes only the items the quotation priced. **Units:** different units on one order refused; a manual line gets the item's unit. **Older calls** (no terms given) keep working with the supplier's days | 51 / 51 |
+| **Round 111, browser** — checkboxes and *Select all* on a PR waiting for Purchase (all, part-ticked); *Add Selected Items to Supplier*: *will be approved* / *already approved — kept*, saved once; after acceptance: enquiry and order wait for ticks; the enquiry lists the ticked items with open quantity and unit and *approved for x of y*; with one supplier, the item it is not approved for is left out and named; the direct order leaves out the item not approved; the **Review & Confirm** popup: supplier, item code, description, unit, GST; terms fetched from the supplier and editable; Confirm stays off without a rate and with a quantity above what is open; totals recalculated by the server (₹1,418.00 = 5 × 150 + 4 × 60, GST 18 %, freight 250); the order created as confirmed (5 KG, 30 days, door delivery, freight 250); the order page shows units, terms in words and delivery terms; **award by line** through one review per supplier, the corrected rate on the order; **Purchase orders › New** shows each line's unit and goes through the review; on a phone no sideways scrolling; no console errors | 24 / 24 |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57 / 57, browser71 18 ok in pass B); exchange67 33 / 33 in A, stops in B; books71 40 / 40 in A, 39 / 40 in B; r72c 61 / 62 in B. The purchase suites from earlier rounds all pass: award 39 / 39, comparisons 60 / 60, goods receipt 13 / 13, round 65 23 / 23 (both passes). Seven end-to-end chains through purchase, receipt, production, dispatch and payment: 80, 80, 78 (A) and 80, 80, 78, 78, 78 (B); e2e68 80 / 80; e2e99 85 / 85; rounds 100–110 all pass (round 110 49 / 49 in B — in A it stopped at material issue: the work-order shortage rounding described above, caused by stock left by earlier suites, not by this round); rounds 105–106 38 / 38, 21 / 21, 29 / 29; round 111 51 / 51 and 24 / 24 inside the regression too. Permission probe unchanged from round 110 (the new endpoints are not reachable without the purchase permissions); no double-wrapped responses, no server errors; integrity check clean |
+
+### Deploy
+
+1. Merge the branch into `main` (or copy the ZIP's files at their full paths). Nothing to delete.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. Two fields are added (written payment terms on the purchase order; a quotation's
+   payment days are no longer defaulted). Existing orders keep their days and print as before;
+   existing quotations keep what they have.
+
+## §112 — An item's unit changed on the Item Master follows it everywhere it is used
+
+You asked: if the unit (UOM) is changed on the Item Master, does it update wherever the item is used —
+PO, PR and everywhere else?
+
+### What it did before
+
+It did not. Every document copies the unit onto its line when the line is made, and nothing carried a
+later change across. The Item Master let the unit be changed freely, so the item then said KG while
+its requisitions, enquiries, quotations, orders, gate entries, stock movements, BOMs, work orders,
+issues, gate passes and sales documents went on saying NOS, and screens that read the unit from the
+item showed one unit next to documents showing another. (The Excel item import already refused to
+change an existing item's unit; that is unchanged.)
+
+### What it does now
+
+Changing the unit on an item — on the **Item Master** (Store › Item master) or the **Product Master**
+— and pressing Save opens **Change the unit of …**:
+
+- It shows the change (*NOS → KG*) and **where the item is used**: each kind of document, how many
+  documents and lines, and their numbers (*Purchase requisitions 1 · MR/2026/00004*, *Purchase orders
+  1 · PO/2026/00004* …), and the stock on hand.
+- **Change to KG everywhere** changes the item and every line of that item that is in the old unit,
+  on every kind of document, **in one transaction** (all or nothing). Then the rest of the form is saved.
+- **Quantities stay exactly as they are** — it corrects the unit, it does not convert (12 NOS becomes
+  12 KG). That is what an item created in the wrong unit needs. Converting stock from one unit to
+  another (1 BOX = 10 NOS) is a different operation and is not done here.
+- **Left alone:** lines of the item kept in another unit on purpose (one of the item's alternate
+  units), and every other item on the same documents. Both are counted and named in the dialog.
+- **Warned:** quantities with more decimals than the new unit allows (2.5 → NOS) are named; they are
+  kept as they are.
+- **Refused:** making one of the item's own alternate units its unit (it would be converted to itself)
+  — remove that conversion first.
+- **Recorded:** one line in the item's audit trail — who, when, *Unit changed NOS → KG everywhere the
+  item is used (quantities unchanged): Purchase orders 1, Purchase requisitions 1 …* and the reason
+  typed in the dialog. Documents keep their own last-edited time (a relabel is not an edit of them).
+- **Cancel** changes nothing.
+- An item on no document yet still changes its unit with a plain Save, as before. The Item Master's
+  Save cannot change the unit of an item in use behind its documents' back any more (refused with
+  *UNIT_IN_USE* — the dialog is the way); the server enforces this, not only the screen.
+- Permission: the same as editing the item (`inventory.update`).
+
+**Covered document types** (27 places, read from the data models themselves, so a document type
+added later is covered without a list to maintain): purchase requisitions, enquiries, supplier
+quotations, comparison sheets, purchase orders, gate entries, stock movements (receipts, issues,
+transfers), vendor bills, BOMs (as a component and the BOM's own product), work orders, material
+issues, MRO issues, gate passes, store requisitions, costing requests, order inquiries, sales
+quotations, proforma invoices, sales orders, sales jobs, material requirements, hand-offs, shipments,
+delivery challans, sales invoices, credit notes. Units kept as text (shipment, challan, comparison
+sheet …) are matched by code, in any letter case. Measurement units on quality checks (mm, kV) are not
+item units and are not touched.
+
+**Note:** documents already handed outside the ERP — a printed PDF, an e-way bill filed on the portal
+— are not changed by this; the ERP's copy is.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend) | 483 pass, 0 fail (3 new: every document type with a unit is found; the item itself and quality measurement units are not; text vs reference units) |
+| Frontend production build | ok |
+| **Round 112, API** — an item created in NOS by mistake, taken through requisition → enquiry → supplier quotation → purchase order → stock receipt, plus a BOM, a shipment (unit as text, *"nos "*), a sales invoice, and a requisition line kept in SET on purpose. Preview: NOS → KG, each document type with its numbers, stock on hand 7, the SET line counted apart and named, nothing changed by the preview. The item form alone: refused for the item in use (*UNIT_IN_USE*), still saves other fields, an unused item changes as before; Sales refused (403). An alternate unit as the new unit: blocked and refused. The change: item KG; requisition 12 KG (quantity unchanged); the SET line still SET; the other item on the same documents still NOS; enquiry, supplier quotation, purchase order (12 KG at 50, total unchanged, last-edited time unchanged), stock movement 7 KG, BOM component KG (other component and the BOM's product untouched), shipment text *KG*, sales invoice KG. Screens: requisition and purchase order pages show KG; the PO PDF renders. Audit: one line with the counts and the reason. Again with the same unit: nothing happens, no second audit line. KG → NOS preview names the 2.5 that does not fit. Product Master: form alone refused once quoted; changed to SET, the sales quotation line follows (2 SET) | 35 / 35 |
+| **Round 112, browser** — Item Master drawer: unit changed to KG, Save → the dialog (NOS → KG, not converted) lists the requisition and order by number, sits above the drawer; reason typed; *Change to KG everywhere* → toast, item / requisition line / order line KG, the other item still NOS. Cancel on another item: nothing changed. Requisition page *6 KG*, order page *6 KG*. Product Master form: to SET → the dialog lists the quotation → confirmed, product and quotation line SET. On a 390 px phone the dialog fits. No console errors | 13 / 13 |
+| Full regression of every earlier round, fresh database, two passes | every suite passes, with the same order-dependent exceptions as in earlier rounds (identical checks): r71, r72c, browser71 stop in pass A (r71 57 / 57, browser71 18 ok in pass B); exchange67 33 / 33 in A, stops in B; books71 40 / 40 in A, 39 / 40 in B; r72c 61 / 62 in B; round 110 stops at material issue in pass A (the work-order shortage rounding reported in §111 — *10.746 available, 10.75 requested* — caused by stock left by earlier suites) and passes 49 / 49 in B. Items are used in every suite, so the new guard on the item save ran throughout: nothing else changed. Purchase suites (award 39 / 39, comparisons 60 / 60, goods receipt 13 / 13, round 111 51 / 51 and 24 / 24), seven end-to-end chains (80, 80, 78 and 80, 80, 78, 78, 78), e2e68 80 / 80, e2e99 85 / 85, rounds 100–109 all pass; round 112 35 / 35 and 13 / 13 inside the regression too. Permission probe unchanged; no double-wrapped responses, no server errors; integrity check clean |
+
+### Deploy
+
+1. Copy the ZIP's files at their full paths (only the files changed in this round, plus
+   `AUDIT_REPORT.md`), commit and push. Nothing to delete.
+2. Vercel deploys the frontend; **Manual Deploy** the backend on Render.
+3. Nothing to migrate. Existing documents are not touched until a unit is changed on an item.
+
+
+## §113 — Work orders on the right shop floor, "Steps completed", the order package as a folder per product, BOM upload from Excel
+
+You asked:
+
+1. Check the whole path that puts a work order on its product's shop floor. There must be no way for
+   a work order to miss its floor, because then nobody builds the product or posts production.
+2. A product dropdown on the order: pick one product of a big order and see its BOM and the quantity
+   issued against it.
+3. Production must be able to attach the BOM and the drawing to the order package.
+4. A **Steps completed** button at the top of the work order, so the production manager, or anyone,
+   sees where the order is and what to do next.
+5. The order package should work like a folder: one folder per product, holding that product's BOMs
+   and drawings, so an order with 89–100 products is not one long line of BOMs.
+6. BOM upload from Excel must work without errors.
+7. Do not change the workflow.
+
+The workflow is unchanged: no approval, status, permission or step was added, removed or reordered.
+Everything below either reads what is already recorded or uses existing actions.
+
+---
+
+### 1. How a work order reaches its shop floor, and the gaps found
+
+**The path.** A work order is for one item. The item's **Group** (a field on the Product Master) or,
+if that is empty, its **Category** or **Sub-category**, decides the group, and the group decides the
+floor:
+
+| Group | Shop floor |
+|---|---|
+| A – Transformer | Transformer |
+| B – Compact Sub-Station | CSS |
+| C – MV (HT) Panel | HT Panel |
+| D – LV (LT) Panel | LT Panel |
+| E – Bus Duct | Bus Duct |
+| F – Medical Equipment | Medical Equipment |
+| G – Powder Coating | Powder Coating |
+| anything else | Other |
+
+The floor tabs on **Production › Work orders**, the floor name on each row, and the check that stops a
+floor user opening another floor's work order all use this path.
+
+**Gap 1: groups typed in words went to "Other".** The Group field is free text, but it was matched
+only against the letter ("C …") or the exact list name ("MV (HT) Panel"). A product whose group was
+typed as **HT Panel** (the floor's own name), **LT Panel**, **Distribution Transformer**, **Busduct**,
+**PCC** or **MCC** matched nothing. It fell to **Other**, and so did every work order for it. An HT
+Panel floor user never saw those work orders.
+**Now** the group is also read from its words, most specific first:
+
+- "HT Panel", "MV panel", "HT switchgear", "VCB panel" → HT Panel
+- "LT Panel", "LV panel", "PCC", "MCC", "APFC" → LT Panel
+- "Distribution Transformer", "Transformers", "DT" → Transformer
+- "CSS", "Compact Sub-Station", "Package substation" → CSS
+- "Bus duct", "Busduct", "Bus trunking" → Bus Duct
+- anything with "medical" → Medical Equipment
+- anything with "powder coat" → Powder Coating
+
+The letter still wins when it is there, so existing groups read exactly as before. "Compact
+Sub-Station with transformer" is checked as CSS before it could be read as a transformer.
+
+**Gap 2: the floor tab and the row disagreed.** The floor tabs counted only Product Master items.
+A work order for an item not flagged as a product (an FG or sub-assembly item from the Item Master)
+had its row labelled "Transformer" but was counted under **Other**. A Transformer-only user never saw
+it in their list. **Now** every item a work order is raised for is placed the same way for the tab, the
+row label and the access check, so the three always agree.
+
+**Gap 3: nothing told you when a work order was off its floor.** Now:
+
+- **On the work order:** a floor badge at the top (*HT Panel*). It turns amber with a warning if the
+  floor is **Other**.
+- **On Production › Work orders:** when you can see every floor and some work orders are under
+  **Other**, a banner says how many, with **Show them**.
+- **On the Product Master form:** while you type the Group, the form shows *Shop floor: HT Panel
+  (group C – MV (HT) Panel)*. For an unknown group it shows *Not a known group — work orders for
+  this product would go to "Other"*, before you save.
+
+**What still keeps a work order off a floor list (on purpose, unchanged):**
+
+- **The order is still with Design.** The handover gate keeps it off the production list until
+  Design hands it over. The **Waiting** view shows these, and *Steps completed* names the step.
+- **The user has no access to that floor.** Floor access is set on Setup › Access.
+
+**Effect on your existing data:** nothing is written to the database. Products whose group was typed
+in words move from **Other** to their real floor the moment the new code runs. Their work orders
+appear on that floor's tab for that floor's users. A user limited to the **Other** floor only will no
+longer see them there.
+
+### 2. "Steps completed" on the work order
+
+At the top of every work order, next to the floor badge, is a **Steps completed 5/15** button. It
+opens a panel with:
+
+- **Do now:** the one step to do next, who does it, and a button to the screen where it is done.
+- **A progress bar**, then every step in order. For each step: done, now, waiting, skipped or waiting
+  for approval; who does it; when it was done and by whom (from the work order's own history); and
+  a short detail such as *7 components*, *2 of 5 built* or *Invoice SI/…*.
+
+Steps: Order handed to Production (only where the handover gate applies) → BOM attached → Approved
+drawing attached → Released to production → Moved to production (BOM sent to the store) → Material
+checked by the store → Shortage bought in (only when there was one) → Released to the shop floor
+(names the floor) → Material issued to the floor → Production started → Production complete → Sent to
+quality → Quality passed → Received into finished goods → Sent to accounts → Dispatched and closed.
+
+The panel only reads. Each step's button goes to the screen that already does that step. A user who
+may not do that step still gets the same refusal as before. Opening the panel follows the same floor
+rule as opening the work order.
+
+### 3. The order package as a folder per product
+
+**Engineering › Order packages** now opens on **Orders (folders)**. Each sales order is one folder
+row: customer, number of products, how many have an approved BOM, how many have a drawing, and work
+orders. The old line-by-line list is still there under **All lines**. Opening an order shows:
+
+**Product BOM & issued material.** A **Product** dropdown lists every product on the order (*1 ·
+FG-CONV-1200 — Belt conveyor 1200mm (PKG/…-1)*). Pick one and you see its BOM line by line:
+material, unit, **required**, **issued**, **returned**, **balance to issue**, and a state (issued /
+part / not issued) with counts (*1 issued in full · 0 part · 6 not issued*). It also has an **Excel**
+download. When the product has a work order, the figures are that work order's (several work orders
+are added up). Before a work order exists, it shows the BOM × ordered quantity, marked *no work order
+yet, nothing issued*.
+
+**Product folders.** There is one folder per product, numbered as on the order, with a filter box for
+large orders. The closed folder shows chips: quantity ordered, **floor**, BOM and its status, drawing,
+work orders, and *n/m issued*. Open the folder for:
+
+- **Bills of material:** every BOM in the package, its status, components, which is primary, and
+  which work orders use it.
+- **Drawings:** every drawing in the package, and which is current.
+- **Work orders:** quantity, stage, material state, quantity built.
+- **Actions:**
+  - **BOM & issued for this product:** picks it in the dropdown above.
+  - **Add approved BOM** / **Add approved drawing:** choose from the approved BOMs and drawings for
+    this product (order-specific or from the library) and file them in this product's folder.
+  - **Upload BOM (Excel):** see section 4. The BOM is saved as a **draft** in this product's
+    folder, tagged to the customer and order, and approved through the normal BOM approval. Nothing
+    is approved by uploading it.
+  - **Upload drawing:** through the product's open work order, the same upload the work order page
+    has. It goes for approval as before. Before a work order exists, the folder says so.
+
+On the work order, the package chip (*PKG/2026/00022-1*) now opens this folder with the product
+already picked.
+
+**Who can do what (unchanged permissions):** anyone who could read order packages can open the
+folders. Production planning (who could already create packages and BOMs) can add and upload. Design
+keeps what it had.
+
+### 4. BOM upload from Excel
+
+Every BOM upload uses one reader: the work order's *Upload this order's BOM*, the BOM editor's import,
+and the new folder upload. Real files were tried against it, before and after (scratch database,
+items from the seed):
+
+| File | Before | Now |
+|---|---|---|
+| Company title rows, headings on row 6, section rows (*CORE ASSEMBLY*), a *Total* row, a *Sr. No.* column | **Failed:** *Could not find an item column … Found: NEMR ELECTRICALS PVT LTD, __EMPTY …* | Read: headings found on row 6, 3 materials read, *CORE ASSEMBLY*, *WINDING* and *Total* set aside and listed, *1,250* read as 1250 |
+| A cover sheet first, the BOM on sheet 2 | **Failed:** *Could not find an item column … Found: Customer drawing set* | Read from the sheet that has the table |
+| Quantities typed as text (*"2.5 kg"*, *"3 nos"*) | read | read |
+| The ERP's own *Download format*, filled in | read | read |
+| The ERP's own BOM export with a note row inserted above the table | read | read |
+| CSV | read | read |
+| A code with no quantity | flagged | flagged (*no quantity*): a real problem, still reported |
+
+The changes:
+
+- The table is found wherever it starts: in the first 30 rows, on any sheet. The sheet with the best
+  table is taken.
+- Rows without a code that are headings, totals or blank-quantity rows are set aside, not errors.
+  The preview lists them by row number.
+- A **Sr. No.** column is never taken as the quantity.
+- Quantities typed as text with commas are read.
+
+The preview names the sheet and the heading row (*3 of 3 row(s) matched — headings on row 4 …*).
+
+What is **still refused**, on purpose: a material code that is not on the Store Master (no item is
+ever invented), a unit that contradicts the item's unit, a missing or zero quantity, and the same
+material twice. Each refusal says which row and why. The folder upload also refuses two kinds of file:
+
+- a work order's own BOM export, because its quantities are for that order, not per unit;
+- a format file made for another product.
+
+It will not save while any row is unresolved.
+
+### 5. Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend), 6 new for this round: group words, letter priority, floor, a title block and *Sr. No.*, a cover sheet, a file with no table | 489 / 489 pass |
+| Round 113 API, 32 checks: groups in words land on their floor; the floor tab, row label and access check agree for an item off the Product Master; *Other* is counted; the steps of a work order from start to dispatch, with the step to do now; the order folder (products, BOMs, drawings, work orders, BOM against issued with and without a work order); attaching an approved BOM and drawing; uploading a BOM from Excel into a product's folder (draft, tagged, the same file again reuses the BOM instead of copying it, an item listed twice is refused); permissions (a shop-floor operator cannot upload a BOM, a floor user cannot open another floor's steps) | 32 / 32 (on its own, and again in both regression passes) |
+| Round 113 browser, 20 checks: floor badge and *Steps completed* on the work order; the steps panel; the package chip opening the folder with the product picked; BOM and issued; two products in two folders; a messy Excel BOM uploaded into a folder and saved as a draft; orders as folders; the product form naming the floor; a phone at 390 px with no sideways scrolling; no console errors | 20 / 20 (on its own, and again in the regression) |
+| Full regression of every earlier round, fresh database, two passes | Every suite passes, with the same order-dependent exceptions as in earlier rounds, failing the same checks: in pass A, r71, r72c and browser71 stop (in pass B, r71 57 / 57 and browser71 18 ok), and round 110 stops at material issue because of the §111 rounding (49 / 49 in pass B, identical line for line to round 112). exchange67 is 33 / 33 in A and stops in B; books71 is 40 / 40 in A and 39 / 40 in B; r72c is 61 / 62 in B. Purchase suites (comparisons 60, award 39, goods receipt 13, round 111 51 and 24), seven end-to-end chains (80, 80, 78 and 80, 80, 78, 78, 78), e2e68 80, e2e99 85, and rounds 100–112 all pass, including round 112 35 / 35 and 13 / 13 and the round 105/106 data suites (38, 21, 29). The permission probe is unchanged; no double-wrapped responses, no server errors; the integrity check (work orders, BOMs, drawings, order lines, packages) is clean |
+
+Screenshots: `r113-1-steps.png` (the steps panel), `r113-2-order-folder.png` (dropdown with BOM and
+issued), `r113-3-folder-upload.png` (product folders and the upload), `r113-4-orders.png` (orders as
+folders), `r113-5-phone.png`.
+
+### 6. Deploying
+
+- Copy the files from the ZIP into the repository at the same paths, then commit and push.
+  Vercel deploys the frontend; use **Manual Deploy** for the backend on Render.
+- **Code only.** No migration, no script to run, no new setting or environment variable, no data
+  change.
+- After deploying: open **Production › Work orders**. If the *Other* banner shows, open those
+  products and correct their Group; the form now says which floor each Group gives.
+- **Files:** the ZIP holds every file that differs from `main` (`14f0f78`). `main` does not have
+  round 112 yet, so its files (the item unit change) are in the ZIP too, listed separately. If you
+  already copied round 112, only the round 113 files are new. Nothing is deleted this round.
+
+### 7. Still open (reported earlier, not changed)
+
+The work-order shortage rounding from §111: the store check rounds free stock to two decimals, so a
+shortage requisition can come out a few thousandths short (*10.746 available, 10.75 requested*). It
+needs your decision because it changes how much is requested. It is not part of this round.
+
+
+## §114 — HT / LT panel orders: the BOM written once, carried to every work order
+
+You asked:
+
+1. The BOM of an HT / LT panel is made in the quotation, and it is an approved BOM. It should come
+   through the sales order to the work order, with no re-creating it.
+2. A way to track BOMs: open a product (any HT / LT product) and see each customer, their BOM and
+   their work orders.
+3. You have two orders now (the two JST Nagpur BOQ workbooks). Post all their BOMs, create the
+   sales order and the work orders.
+4. The clearest possible screens for Production and the SO control tower.
+
+### What was wrong
+
+- **The quotation's panel BOM stopped at the quotation.** A panel line on a quotation carries its
+  cost sheet: feeders, components, make, catalogue no., quantity. When the quotation becomes a
+  sales order, that sheet is deliberately left on the quotation, because it holds the prices and
+  margins. The order line only points back to it. A work order takes a BOM only when the order line
+  has one, and only an order inquiry set it. So for every panel, Production had to rebuild the BOM
+  by hand.
+- **A BOQ like yours could not be read at all.** The cost-sheet importer refused both files: they
+  have no price column. The BOM upload refused every line too: a BOQ names components in words
+  ("6A, 10kA 1P MCB - Control", make SIEMENS/SCHNEIDER), while a BOM needs Store Master items.
+- **Large orders could not be handled.** There was no way to open 64 work orders except one at a
+  time, and nowhere to see 87 panels on one screen. The control tower and the sales order listed
+  twelve identical "LT PCC panel" lines, with no way to tell PCC PANEL-1 from PCC PANEL-12.
+
+### What it does now
+
+**1. A sales order from the customer's BOQ** — *Sales › Sales orders › From a panel BOQ*
+
+Choose the workbook. The ERP reads:
+
+- **The panel schedule** (your "Tech" sheet): each panel and how many are ordered.
+- **Each panel sheet:** the title ("BOQ : PCC PANEL-1."), the header row, the feeder sections (A,
+  B, D1-D3, D8-D20 "13 sets" …) and the components under them. Quantities are for one panel.
+
+Sheets are matched to schedule entries by name, ratings counting most:
+
+- "MAIN PCC PANEL-1." ↔ sheet "PCC-1"
+- "APFC PANEL 750kVAR" ↔ "750kvar CAPACITOR PANEL"
+- "UPS SDB-12.1 TO 12.7" × 7 ↔ sheet "UPS SDB-12-1-7"
+
+PANEL-1 is never taken for PANEL-12. The spares list is shown and kept apart, never taken as a
+panel. Anything doubtful is listed under **Check:**.
+
+You then choose the customer, the PO number and date, and the delivery date. You choose one
+Product Master product per kind of panel: PCC, APFC, UPS DB, UPS SDB, UPS PDB, LDB, PDB. Matching
+products are suggested. Rates are optional here: the order is punched as a **draft**, like any
+order, and Sales confirms it the usual way. Each panel's BOM can be opened in the preview. The
+result is one order line per panel, with its quantity, and its panel BOM on the line exactly as the
+BOQ writes it.
+
+**2. A quotation's panel BOM is used as it is.** For an order punched from a quotation, the BOM is
+read from the quotation line the order line points to. The prices stay on the quotation. A
+feeder's set count multiplies its components: 2 MCBs per set × 3 sets = 6.
+
+**3. Materials, matched once** — *Panels board › Match materials*
+
+Each distinct component of the order is shown once: description, make, unit, how many panel lines
+use it, and the quantity in the whole order. Your Cell Line order has 3,535 component lines but
+only 128 distinct materials. Each one is matched to a Store Master item in one of three ways:
+
+- a suggestion (Store Master items worded alike);
+- a search of the Store Master;
+- **Create it as a new item**, in the material group you choose. The code comes from the group
+  (RM-PNL-0001 …), and the name keeps the make: "6A, 10kA 1P MCB - Control (SIEMENS/SCHNEIDER)".
+
+A component whose catalogue no. is an item code, or whose description is exactly an item's name,
+is matched without asking.
+
+**Every match is remembered.** The next order that writes the component the same way is matched
+already. Your second order (Module Line) has 131 materials, and 91 of them were already known from
+the first: only 40 were left.
+
+Who matches:
+
+- **Production planning, Design or the Store** can match to existing items.
+- **Only the Store** (Item Master create permission) can create items. Everyone else is told to
+  ask the store, who can open the same page.
+
+**4. BOMs from the panel sheets, approved with the order** — *Panels board › Make the BOMs*
+
+For each panel line, the sheet becomes the line's BOM:
+
+- **Components:** summed per item for one panel. The same MCB in nine feeders is one line of 98,
+  with "Feeders A, B, D1-D3 …" noted.
+- **Approval:** approved with the confirmed order, as you said, with no second approval. The BOM
+  records where it came from: *"The order's panel BOM (BOQ BOM-CELL-LINE.xlsx, sheet "PCC-1"),
+  approved with SO/…"* or *"(quotation QT/…)"*. Later changes are a BOM revision, as for any
+  approved BOM.
+- **Identical panels share one BOM.** In the Cell Line order four PCC panels are identical, so one
+  approved BOM serves them rather than four copies.
+- **Where it lives:** the line keeps its BOM, and it is filed in the line's order package. **Every
+  work order opened on the line takes it automatically**, and work orders already open without a
+  BOM get it now.
+- **Refusals:** BOMs are refused before the order is confirmed. A line with unmatched materials is
+  named and left. A line that already has a BOM keeps it.
+
+**5. Work orders for every line in one go** — *Panels board › Open every work order*
+
+This goes through the same gate as one at a time: confirmed, handed over, never over-planned.
+Select lines (one, a kind of panel, or all) with a priority and a required-by date, or open them
+all with the order's own. Running it twice opens nothing twice. The 64 work orders of the Cell
+Line order opened in 4 seconds, each with its BOM exploded (the APFC one × 12).
+
+**6. The panels board** — *Production › Panel orders › an order*
+
+One screen per order, for Production and the control tower:
+
+- **Next:** the one thing to do now and who does it, with its button: *Match 40 materials*,
+  *Make all 16 BOMs*, *Open every work order*, or *0 of 17 built · 0 QC passed · 0 dispatched*.
+- **Five steps:** order confirmed → materials matched → BOMs → work orders → built · QC ·
+  dispatched. Each shows done or now and its figures.
+- **Tiles:** panels ordered, BOMs ready, on work orders, built, QC passed, dispatched, with
+  progress bars.
+- **Panel lines grouped by kind** (PCC, APFC, UPS SDB …), with a filter by kind or by stage and a
+  search. Each line shows its panel name, quantity, BOM, work order, stage, built, QC and
+  dispatched. Tick a line, or a whole kind with one box, for the bulk actions.
+- **Phone:** the lines show as cards, with no sideways scrolling.
+- **Links:** Control tower, Order folder (round 113) and Sales order.
+
+**Production › Panel orders** lists every order with panel lines: BOMs made, lines on work orders,
+panels built and dispatched, and whether it came from a BOQ or a quotation.
+
+**7. A product's BOMs by customer** — *BOM status by product › Customers & WOs*
+
+Open any product, for example "LT PCC panel". It shows each customer, each of their orders, each
+line (PCC PANEL-1 … 12), the BOM that line is built to (number, version, approved, its item count,
+"this order's") and the work orders building it, with their stage. It also lists the product's
+library BOMs. The BOM numbering is unchanged: a product has one BOM register number, and each
+order line's BOM is a version of it.
+
+**8. On the control tower, the sales order and the order folder**
+
+- A **panels card** shows lines, panels, BOMs, work orders, built and dispatched, the next step,
+  and a link to the board.
+- Order lines show their own name (PCC PANEL-1 …) beside the product.
+- The control tower lists the first 12 lines and points to the board for the rest.
+
+**Unchanged:**
+
+- Sales punches and confirms the order.
+- Design does the handover and the drawings (one per work order, as today).
+- The store issues and the floor builds.
+- No permission was widened; each action keeps its own.
+
+**Not in a BOQ, so not in these BOMs:**
+
+- **Enclosure sheet steel and busbar copper/aluminium.** A quotation cost sheet has them only as
+  costing weights. If they are issued from the store, add them to the BOM as a revision.
+- **Prices.** Enter rates on the order.
+- **The spares list.** Order it as its own line if it is supplied.
+
+### Your two orders
+
+I cannot post into your live ERP from here: I have no access to it. Both orders were posted end to
+end on a scratch copy:
+
+| | Cell Line (BOM-JST_NAGPUR-CELL_LINE …REV-1) | Module Line + chiller plant (…27NOV26) |
+|---|---|---|
+| Sheets read | 64 panel sheets + Tech schedule + spares list | 16 panel sheets + Tech schedule + spares list |
+| Order lines / panels | 64 lines / **87 panels** (matches the workbook's total of 87) | 16 lines / **17 panels** |
+| Component lines | 3,535 in 64 panels | 1,101 |
+| Distinct materials | 128 (all new on a fresh Store Master) | 131, of which 91 already matched from the first order |
+| BOMs | 64 lines: 60 BOMs made, 4 identical PCC panels share one | 16 made |
+| Work orders | 64, for 87 panels, every one with its BOM | 16, for 17 panels |
+| Notes raised | the spares list "SPARE" is not a panel | the same |
+
+To do the same on your live system:
+
+1. Make sure the **Product Master** has a product for each kind of panel: LT PCC panel, APFC panel,
+   UPS DB / SDB / PDB, LDB, PDB, all with Group "LT Panel" so they land on the LT Panel floor
+   (round 113). Also have a **material group** for panel components.
+2. **Sales:** Sales orders › **From a panel BOQ** › choose the workbook, customer, PO and a product
+   for each kind › **Create the sales order**. Then attach the PO and confirm, as usual.
+3. **Store / Production:** Panels board › **Match materials**: match or create the 128, once.
+4. **Production:** **Make all 64 BOMs**.
+5. **Design** hands over, as usual. Then **Production:** **Open every work order**.
+6. Do the same for the second workbook: only its 40 new materials need matching.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests (backend), 8 new: panel titles and kinds, schedule ↔ sheet names (PANEL-1 is not PANEL-12, ratings count), a panel sheet's feeders, sets and notes, the workbook (schedule quantities, spares kept apart, a sheet off the schedule named), no panel sheet, sheet → components of one panel (sets × per-set quantity), units, confirmation signals | 497 / 497 pass |
+| Round 114 API, 53 checks, with your two workbooks: the BOQ read (64 sheets, 87 panels, 3,535 lines, 128 materials; APFC × 12 with its feeders; UPS SDB-12.1 to 12.7 × 7; LDB × 3); the order punched (87 panels, each line with its BOM); BOMs refused before confirmation; materials (planner matches, cannot create; Sales cannot match; the store creates 127; 128 remembered); 64 BOMs approved with the order (4 shared), the 6A MCB on PCC-1 = the sheet's 98 over nine feeders, nothing duplicated when run again, filed in the order package; Design cannot open work orders; 64 work orders with their BOMs, none twice; the board; the product → customer → 12 PCC panels; the second order (91 of 131 materials already known, 40 left); a quotation's panel BOM to the work order (4 + 2 × 3 sets = 10) | 53 / 53 (on its own; in pass B of the regression; and on a fresh database where the purchase comparison import had already made two items with the same names: the two were used, not duplicated, and the other 125 were created) |
+| Round 114 browser, 20 checks: Sales punches the Module Line order from the screen (16 sheets, 17 panels, 1,101 lines; a product per kind; a rate; a panel's BOM opened); the board's next step; the store creates the materials; the planner makes 16 BOMs from the board, opens the UPS SDB group's 6 work orders as HIGH, then every other one at the order's own priority; panel orders list; the product's customers; the panels card on the control tower; panel names on the sales order; a phone at 390 px; no console errors | 20 / 20 (on its own, and in the regression) |
+| Full regression of every earlier round, fresh database, two passes | Every suite passes, with the same order-dependent exceptions as in earlier rounds, failing the same checks. In pass A, r71, r72c and browser71 stop; in pass B, r71 is 57 / 57 and browser71 18 ok. Round 110 stops in pass A on the §111 rounding and is 49 / 49 in pass B. exchange67 is 33 / 33 in A and stops in B; books71 is 40 / 40 in A and 39 / 40 in B; r72c is 61 / 62 in B. In pass A round 114 stopped because the test assumed an empty Store Master while another suite had already made two of these items; the test now counts what is already there, and passes 53 / 53 in pass B and in the separate check above. Every other suite passes: rounds 100–113 (round 113 32 / 32 and 20 / 20), the round 105/106 data suites (38, 21, 29), the purchase suites, the seven end-to-end chains and e2e99 85 / 85. The permission probe is unchanged; there are no double-wrapped responses and no server errors; the integrity check (work orders, BOMs, drawings, order lines, packages) is clean |
+
+One fault was found while testing and fixed before delivery. On the board, a priority chosen for
+the selected lines stayed set (and hidden), so the next "Open every work order" opened the rest at
+that priority too. Now "Open every work order" always uses the order's own priority, and the
+selection bar resets after each use.
+
+Screenshots: `r114-1-boq-import.png`, `r114-2-board.png` (and `-full`), `r114-3-materials.png`,
+`r114-4-panel-orders.png`, `r114-5-product-customers.png`, `r114-6-control-tower.png`,
+`r114-7-phone.png`.
+
+### Deploying
+
+- **Code only.** Nothing to migrate and nothing to run. No change to existing data until someone
+  uses the new screens. No new setting.
+- One new collection appears by itself: `materialaliases` (the remembered matches).
+- Copy the files from the ZIP over the repository at the same paths, then commit and push. Vercel
+  deploys the frontend; use **Manual Deploy** for the backend on Render.
+- **Files:** the ZIP holds every file that differs from `main` (`14f0f78`): rounds 112, 113 and
+  114. `FILES-BY-ROUND.txt` lists which is which. Nothing to delete.
+
+### Still open (reported earlier, not changed)
+
+The work-order shortage rounding from §111 (*10.746 available, 10.75 requested*) is still waiting
+for your decision.
+
+
+## §114a — Panel BOMs reconcile with the quantities: BOQ = BOM = work orders
+
+You asked: make sure these BOMs reconcile with the quantities.
+
+### The answer, for your two orders
+
+Both workbooks were taken all the way to work orders on a scratch copy. Every number was then
+compared with an **independent** reading of your Excel files: a separate program that reads the
+cells directly and shares no code with the ERP.
+
+| | Cell Line (64 sheets) | Module Line + chiller plant (16 sheets) |
+|---|---|---|
+| Panels: schedule = read = ordered = on work orders | 87 = 87 = 87 = 87 | 17 = 17 = 17 = 17 |
+| Component rows: Excel = read = carried on the order lines | 3,535 = 3,535 = 3,535, none set aside | 1,101 = 1,101 = 1,101, none set aside |
+| Each sheet's row count and quantity total = the order line's | 64 of 64 | 16 of 16 |
+| BOM per panel = BOQ per panel, item by item | 1,738 BOM lines across 60 BOMs, 0 differences | 454 BOM lines across 13 BOMs, 0 differences |
+| Work order = BOM × panels, item by item | 1,839 work-order lines, 0 differences | 539 work-order lines, 0 differences |
+| Order totals per item: BOQ × panels = work orders | 128 items, 27,543 units, 0 differences | 131 items, 7,952 units, 0 differences |
+
+How the quantities are carried:
+
+- **A sheet is one panel.** Each multi-panel sheet has a single incomer, and the APFC banks add up
+  to one panel's rating: 4 × 50 + 2 × 25 = 250 kVAR, and on the Module Line 400 + 200 + 100 + 30
+  + 20 = 750 kVAR. The ERP multiplies by the panels on the schedule: APFC × 12, UPS SDB-12.1 to
+  12.7 × 7, LDB-1 to 3 × 3, UPS PDB-1 to 5 × 5, APFC 750 kVAR × 2.
+- **Component quantities are taken exactly as written.** Every one is a whole number; none is text.
+  The same item in several feeders is added up (the 6A MCB on PCC-1: 98 over nine feeders).
+
+**Checked that it catches errors.** I deliberately set one APFC work-order line to 13 instead of
+12. The reconciliation flagged that line and that item: "BOM 1 × 12 panels = 12". I then changed a
+BOM line from 1 to 3, and it was flagged against the BOQ's 1. After restoring both, every line
+agreed again.
+
+### Three feeder headings in the Cell Line BOQ to check with Design
+
+Of 360 feeders in the two files, 357 are consistent. In three, the heading text disagrees with the
+feeder's own set count. In each case **the components follow the set count**, and the ERP takes
+the components as written, so the BOM matches the rows. Only the heading text differs.
+
+| Sheet, row | Feeder | Heading says | Set count / components |
+|---|---|---|---|
+| UPS DB-3, row 55 | B5-B6 | "125A TP MCCB = 1 NOS for PCVD vacuum & spare" | 2 (1 + spare: consistent) |
+| UPS SDB-3, row 19 | B1-B14 | "MCCB-32A TP = 10 NOS …" | 14 |
+| UPS SDB-12.12, row 31 | B6-B10 | "63A TP MCCB = 4 NOS" | 5 |
+
+If 10 and 4 are the true numbers, correct the component rows in the BOQ before importing; the
+BOMs follow the rows.
+
+### What was added so you can check it yourself, on every order
+
+- **Totals check on the BOQ import**, before anything is created:
+  - panel schedule against panels read, with anything on the schedule that is not a panel named
+    (the spares list);
+  - component rows read, and any row set aside;
+  - feeder headings that contradict their own set count (the three above).
+
+  Each panel row also shows its **quantity for one panel** (all its components added up).
+- **The order line keeps the BOQ's own figures:** panels on the schedule, component rows, and their
+  total for one panel. The reconciliation can then show if the line ever stops carrying every row.
+- **Quantities panel on the panels board.** "Every line agrees — 64 of 64", with:
+  - panels ordered / in the BOQ / on work orders, component rows, the order's material quantity,
+    and the number of differences;
+  - any difference listed by line and item: BOQ per panel, BOM per panel, panels on work orders,
+    work-order required;
+  - lines without a BOM yet, counted and checked once their BOM is made.
+- **Reconciliation (Excel)**, with three sheets:
+  - **Panels:** each line with its BOQ sheet, panels ordered and in the BOQ, BOM, component rows,
+    quantities and result.
+  - **Items by panel:** each line × item: as the BOQ writes it, feeders, BOQ per panel and total,
+    BOM per panel, work-order required, rounding added, agrees yes/no.
+  - **Order totals:** each item for the whole order, BOQ against work orders, with the difference.
+
+  Use it to tick off against the customer's BOQ.
+
+The reconciliation only reads. If something differs, it names who fixes it: a BOM revision, a work
+order, or the order line. Rounding a unit adds (a unit with no decimals) is shown separately, never
+hidden in a difference.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data).
+
+| Suite | Result |
+|---|---|
+| Unit tests, including a new one: a heading that contradicts its set count is named, and its components are taken as written | 498 / 498 pass |
+| Reconciliation against the independent reading of your two workbooks: every figure in the table above, both corruptions caught and cleared, the workbook (64 panels, 1,839 item rows all "Yes", 128 order totals all 0) | 24 / 24: on its own, and in both regression passes, where the database already held some 36 earlier orders and items |
+| Browser: totals check before creating (schedule 17 = 17 read, 1,101 rows, none set aside, headings agree); the board's quantities panel (16 of 16, 17 = 17 = 17, 0 differences); the workbook downloaded; and every earlier round 114 check | 23 / 23 (on its own, and in the regression) |
+| Full regression of every earlier round, fresh database, two passes | Every suite passes, with the same order-dependent exceptions as before, failing the same checks. In pass A, r71, r72c and browser71 stop, and round 110 stops on the §111 rounding; in pass B they are 57 / 57, 18 ok and 49 / 49. exchange67 is 33 / 33 in A and stops in B; books71 is 40 / 40 in A and 39 / 40 in B; r72c is 61 / 62 in B. Round 114's API test (53 checks) failed one check in pass A: it still expected a single note on the Cell Line file, but the file now correctly shows the three feeder headings as well. The test now expects those four notes and passes 53 / 53 in pass B. Rounds 100–113, the round 105/106 data suites, the purchase suites, the end-to-end chains, the permission probe, the envelope and server-error checks and the integrity check are all unchanged and pass |
+
+Screenshots: `R114-8-totals-check.png` (Module Line), `R114-10-cell-totals-check.png` (Cell Line,
+with the three headings), `R114-9-reconcile.png` (the board's quantities panel). Also attached:
+`Reconciliation-CELL-LINE-scratch.xlsx`, the reconciliation workbook of the Cell Line order posted
+on the scratch copy (its item codes are scratch codes).
+
+### Deploying
+
+- Code only: nothing to migrate, nothing to delete.
+- Orders posted before this update reconcile too. They leave out "panels in the BOQ", because that
+  figure is recorded only from now on.
+- The ZIP holds every file that differs from `main` (`9140229`).
+
+
+## §114b — Item Master import of every panel component, both projects
+
+You asked for the stock import master of all these items, for both projects.
+
+### The files
+
+**1. `Stock-Import-Items-Panel-Projects.xlsx`: the Item Master import.**
+
+It has one row for each distinct component of both BOQs (Cell line; Module line + chiller
+plant): **168 materials**. Of these, 128 are in the Cell line, 131 in the Module line, and 91 in
+both. It is in the format of *Store › Stock import / export › Import items*.
+
+| Column | What it holds |
+|---|---|
+| Material Group | "Panel components" |
+| Item Code | empty: each new item takes the next code of the group (RM-PNL-0001 …) |
+| Description | the component as the BOQ writes it, with the make in brackets: "6A, 10kA 1P MCB - Control (SIEMENS/SCHNEIDER)". "Reputed" and "Govt approved" are left out, as they name no maker. |
+| Type | RAW |
+| UOM | from the BOQ (NO / Nos → NOS, Set → SET). No material is written in two units. |
+| HSN, GST % | empty, yellow: for the store to fill in before importing if known. They are not guessed, because they decide tax. |
+| Specifications | "Make: …" (and a catalogue no. where the BOQ has one) |
+| Remarks | which project uses it, and in how many panel sheets |
+
+The file has **no quantity column**, on purpose: it creates items, never stock. The Opening stock
+import refuses it.
+
+**2. `Material-Requirement-Panel-Projects.xlsx`: what each project needs (not an import file).**
+
+For each of the 168 materials it gives the quantity needed by the Cell line and by the Module line,
+and the total. Each quantity is the quantity for one panel × the panels on the schedule, added over
+every panel. The totals are exactly the reconciled figures:
+
+- Cell line: 27,543 units.
+- Module line: 7,952 units.
+- Both projects: 35,495 units.
+
+The total row and the check on the Projects sheet are Excel formulas, recalculated with no errors.
+Its columns are worded "… needed", so neither stock import can read them as stock: the Opening
+stock import refuses the file.
+
+### One change in the ERP
+
+The ERP now has **one name** for a panel component: description plus make. It uses that name both
+when the store creates the component from an order's materials and in this import. When an order's
+materials are matched, an item with that name is matched by itself. So once these 168 items are
+imported, **every material of both BOQs is matched with nothing to do by hand**.
+
+Before this change, only an item named exactly as the bare description matched. Deploy this update
+**before** importing the BOQs as orders.
+
+### On your live system, in this order
+
+1. **Deploy** the code ZIP: copy the files over, commit, push, then use Manual Deploy on Render.
+2. **Masters › Material groups:** add **Panel components** (code e.g. PNL, prefix RM).
+   Or choose your own group for it on the import screen, under "Codes for new items".
+3. **Store › Stock import / export › Import items:** choose `Stock-Import-Items-Panel-Projects.xlsx`
+   and check the preview: **168 to create**. Then import. Admin or Management only.
+4. **Sales › Sales orders › From a panel BOQ:** import the two BOQs. Their materials show as
+   already on the Store Master (128 of 128, 131 of 131).
+5. Confirm the orders, make the BOMs, open the work orders, as in §114.
+6. The quantities panel reconciles each order; it read 64/64 and 16/16 in the test.
+
+### Tested
+
+All on a scratch copy (seeded fresh, never your data), through the real screens' APIs.
+
+| Check | Result |
+|---|---|
+| The import file read by the ERP's own stock reader | sheet "Items", 168 rows, all 9 columns recognised, no quantity column |
+| Import preview | 168 to create, 0 skipped, 0 warnings |
+| Import | 168 items, RM-PNL-0001 … RM-PNL-0168, names and units exactly as in the file; a planner cannot run it (403) |
+| The same file imported again | 0 created, 168 kept: no duplicates |
+| Both BOQs after the import | 128 / 128 and 131 / 131 materials matched to the RM-PNL items, none by hand |
+| BOMs, work orders, reconciliation | 64 and 16 BOMs and work orders, all from the imported items; 64 / 64 and 16 / 16 lines agree, 87 = 87 = 87 and 17 = 17 = 17 panels, 0 differences |
+| The requirement file | totals 27,543 + 7,952 = 35,495, the reconciled figures; refused by the Opening stock import |
+| Unit tests | 499 (one new: the item name), 0 failed |
+| Full regression, two passes | every suite passes, with the same order-dependent exceptions as before (r71, r72c, browser71 and round 110 stop in pass A and pass in B; exchange67, books71 and r72c as before in B). The reconciliation suite stopped at 16 / 24 at the end of pass A. The ERP's own reconciliation agreed everywhere (64 / 64 and 16 / 16 lines, 0 differences), but the test's independent check did not yet know the item name rule. It also compared names letter for letter, while the ERP treats "LV Capacitor- 33.1 kVar 525V 50Hz" and "LV Capacitor 33.1 kVar 525V 50Hz" (same make) as the one material they are. With the test corrected, the pass-A order (round 114, its browser test, then the reconciliation suite) reran at 53 / 53, 23 / 23 and 24 / 24, and pass B gave 24 / 24 |
+
+## §115 — Item names without the make; each line's BOM, reconciled, on the sales order and the work order
+
+You asked for three things:
+
+1. Take SIEMENS / SCHNEIDER and every other make out of the item names on the Item Master.
+2. You could not check the reconciled BOM on the sales order or on the work order.
+3. A drop-down at the end of each product line, with an up arrow to close it.
+
+### 1. Item names: the description only, the make kept as a detail of the item
+
+**The rule now.** A panel component is named by its description, as the BOQ writes it:
+"6A, 10kA 1P MCB - Control". The make is no longer part of the name. It is kept in two places:
+
+- **on the item**: "Make: SIEMENS/SCHNEIDER", or "Makes: SIEMENS/SCHNEIDER; ELEMX/CONNECTWELL" when
+  the BOQs allow more than one;
+- **on each BOM line**: "Make: SIEMENS/SCHNEIDER · Feeders A, B, E", so purchase and the store see
+  which makes the customer allowed for that panel.
+
+A component the BOQs write in two makes is therefore **one item**. In the two orders this happens
+13 times (for example "CT Shorting TB" in ELEMX/CONNECTWELL and in SIEMENS/SCHNEIDER), so the
+168 materials of round 114 are **153 items**.
+
+**Matching.** An order's materials are matched by the description first. The round-114 name
+("description (make)") is still matched as well, so nothing stops working when you deploy, even
+before the tidy below. When the store creates a component from an order, it gets the plain name.
+If the same component comes again in another make, it is matched to that item and the make is
+added to the item's makes. No second item is created.
+
+**Items already named with the make: Store › Item master › "Makes in names (N)".** The button
+appears for anyone who may edit the Item Master, and only when there is something to tidy. It opens
+a review, and nothing changes until you apply it.
+
+For each material, the review shows:
+
+- **the item kept**, its new name and the makes that will be listed on it;
+- **the duplicates merged into it**: the same material in another make, used on no document;
+- **the duplicates left as they are**: in use (stock, a requisition, a BOM, an order …), each with
+  what uses it.
+
+You can untick a material to leave it out. The rules:
+
+- Codes, units, stock and history never change, and nothing is deleted.
+- Which item is kept: one already named by its description; otherwise the one in use; otherwise the
+  oldest.
+- A merged duplicate is made inactive. It keeps its code, and its notes say which item it was merged
+  into ("merged into RM-PNL-0036 … make Salzer is listed on RM-PNL-0036"). Remembered BOQ matches that
+  pointed at it move to the kept item.
+- A duplicate that is in use is never merged automatically: its stock and documents would have to
+  move, and that is a person's decision. It stays as it is and is listed, so you can see it.
+- A review is applied only if the Item Master is still as it was when you reviewed it. Otherwise it
+  is refused and you review again.
+- Every item renamed or merged gets its own audit entry, and the run gets one more entry.
+
+**What counts as a make.** Only a make the ERP knows is taken out of a name. It knows a make when
+the make is:
+
+- written in the panel BOM of an order or a quotation;
+- part of a remembered BOQ match;
+- or listed on the item.
+
+A bracket that is not a known make stays in the name. For example, "… with MP Release (LSI)
+Protection" stays as it is.
+
+**Found and fixed on the way: the Item Master import dropped the Specifications column for
+materials.** Only the Product Master import kept it. So the "Make: …" of the round-114 import file
+never reached your items. The import now keeps a material's Specifications as its description. The
+Item Master shows it in two places: under the item's name in the list, and as "Makes and
+specification" on the item form.
+
+### 2 and 3. Each line's BOM, reconciled, under the line: ▼ opens it, ▲ closes it
+
+**On the sales order.** Every line now has a **▼** at its end. It opens that line's BOM right
+under the line, and the button turns to **▲** to close it again.
+
+- Several lines can be open at once. **"Close the BOMs"** in the Line items heading closes all of
+  them.
+- A link to an order with `?line=…` opens that line's BOM directly. The work order uses this to
+  link back to its order line.
+
+What the open line shows:
+
+- **its status**: "BOQ = BOM = work orders", or "N item(s) differ", "N material(s) not matched
+  yet", "No BOM on this line yet";
+- **where the BOM came from**: the BOQ file and sheet, or the quotation. Then the BOM (number,
+  version, status) and the line's work orders, each a link;
+- **the counts**: panels ordered, in the BOQ and on work orders; the BOQ rows and the items they
+  become; the units for one panel in the BOQ and in the BOM;
+- **one row per item**, with the code, name, unit, makes, feeders and how many BOQ rows it comes
+  from. The figures: BOQ for one panel, BOM for one panel, for the order, and on the work orders.
+  A work-order figure that differs shows the expected figure next to it in red, and the row turns
+  red. "Only the N that differ" filters to those rows;
+- **the BOQ rows not matched yet**, as the BOQ writes them, with a link to match them.
+
+It works for **every** line, not only panels:
+
+- **A panel line** (from a BOQ or a quotation): checked as above.
+- **A line with an ordinary BOM** (a transformer, say): the BOM for one unit and for the order. Each
+  work order is checked against the BOM it was opened with, by the same calculation that writes
+  work orders.
+- **A line with no BOM**: says so.
+
+**On the panels board.** Each row has the same **▼**. The **▲** in the table heading closes every
+open row. On a phone, each card has a **"BOM ▼"** button.
+
+**On the work order.** A **"Reconciled BOM"** panel now sits above Components:
+
+- Closed, it is one line: the status in the title, and whether this work order agrees with its
+  BOM.
+- **▼** opens every item, with a **"This WO"** column: what this work order requires, against its
+  BOM × its quantity.
+- It opens by itself when something differs.
+- **"SO/… · line N"** in its heading goes to the sales order with that line's BOM open.
+- The store can read it too, since it issues against these figures.
+
+**Who sees it.** Anyone who reads sales, production or design sees it, and on a work order the
+store as well. Someone with none of these gets nothing (403). This was tested for every role.
+
+### On your live system, in this order
+
+1. **Deploy** the code ZIP: copy the files over, commit and push, then Manual Deploy on Render.
+   Vercel deploys the frontend by itself.
+2. **Item names.** Your screenshot shows SO/2026/00007 with 124 materials still to match.
+   - **If you imported the earlier file** (Stock-Import-Items, names with the make in brackets):
+     once deployed, those items are matched to the order's materials by themselves. Then go to
+     **Store › Item master › "Makes in names"**, review and apply. The makes are known from the
+     BOQs you imported as orders. If the Module-line BOQ is not an order yet, the module-only makes
+     show up once it is. Do **not** import the new file as well. It is not needed, and it would
+     create nothing anyway (tested: 0 to create).
+   - **If you have not imported any item file**: create the material group "Panel components"
+     (Masters › Material groups, e.g. code PNL), then go to Store › Stock import / export ›
+     Import items and choose the new `Stock-Import-Items-Panel-Projects.xlsx`. The preview must
+     say 153 to create.
+3. **SO/2026/00007 › Panels board › Match the materials.** The 124 should now read 0 to match.
+   Then make the BOMs and open the work orders as before.
+4. **Check**: open SO/2026/00007 and press **▼** on any line.
+
+### The files
+
+- **`Stock-Import-Items-Panel-Projects.xlsx`**: the Item Master import, **153 items**, each named
+  by its description only. The makes are under Specifications ("Makes: Salzer / SIEMENS; Salzer;
+  Trinity/AE/Procom" where more than one is allowed). No name carries a make. The Read me says
+  what to do if the earlier file is already imported.
+- **`Material-Requirement-Panel-Projects.xlsx`**: what each project needs, per item: 153 rows, the
+  makes allowed, and the quantities for the Cell line, the Module line and in total. The totals
+  are unchanged: **27,543 + 7,952 = 35,495**, recalculated with no formula errors. This is not an
+  import file, and the Opening stock import refuses it.
+
+### Tested
+
+All on a scratch copy, seeded fresh, never your data, through the real screens' APIs and in the
+browser.
+
+| Check | Result |
+|---|---|
+| Unit tests | 503 tests: 502 passed, 0 failed (1 skipped). 4 new: the name rule, makes, the makes listed on an item, a bracket taken out only when it is a known make |
+| Before the tidy (the round-114 file imported: 168 items, 157 named with a make) | the module BOQ still matches 131 of 131 materials by the old names; the button counts 157 |
+| The review | 157 items → 142 materials, as worked out independently; 13 written in two or more makes; "(LSI)" kept; 142 kept + 14 merged + 1 left = 157 |
+| An item in use | the two "CT Shorting TB" items, both put on a requisition: one kept and renamed, the other left as it is, listed with "Material Request" |
+| Applying it | 142 renamed, 14 merged (inactive, noting the item kept, none deleted, every code unchanged), remembered matches moved, an audit entry per item; a stale review refused (409), the same review refused a second time (409); a planner may not see it (403) |
+| After the tidy | module order 131/131 matched to active items; cell BOQ 128/128 known; 16 BOMs and 16 work orders; reconcile 16/16, 17 = 17 = 17 panels, 0 differences; 7,952 units = the requirement file; the make on the BOM lines |
+| The new import file on an empty master | 153 created (RM-PNL-0001 … 0153), no name with a make, every make on its item; imported again: 153 kept, 0 created |
+| Both BOQs on those items | Cell: 128 materials → 115 items, 64 BOMs and work orders, 64/64 lines, 87 = 87 = 87 panels, 27,543 units. Module: 131 → 118 items, 16/16, 17 = 17 = 17, 7,952 units. The BOM under each of the 80 lines agrees, item by item |
+| The line view | all 16 module lines: BOQ for one panel = BOM, work orders = BOM × panels, units add up. A component changed by hand on a work order is named, on the work order and on the line. A BOQ row not matched is named as written. A transformer line: "No BOM" until production attaches one, then "BOM = work orders". A line with no BOM says so. Another order's line: 404 |
+| A new component from an order | created as "Mystery isolator … 63A" with "Make: ACME"; the same component in make ZENITH is matched to it by name; "create" again makes nothing, and its makes read "Makes: ACME; ZENITH" |
+| Who sees it | every role as its permissions say (11 roles); someone with no sales, production, design or store desk: 403 on both views and on the tidy |
+| In the browser (sales order, panels board, phone, work order, Item Master) | 26 of 26: ▼ at the end of all 64 lines; ▲ closes one; "Close the BOMs" closes the rest; `?line=` opens one; the board's ▼, header ▲ and phone "BOM ▼" (no sideways scroll); the work order's panel for the store, the This WO column, a difference opening it by itself in red, the link back to the order line; "Makes in names (N)", the review, one material unticked, "Apply (2)" applied as ticked; no page or console errors |
+| Full regression | two passes on freshly seeded databases, then the round-105 suites on their own data, then this round's on fresh databases (r115 57/57, imp115 19/19, b115 26/26). Every suite passes, with the same order-dependent exceptions as earlier rounds: in pass A, r71, r72c and browser71 stop and round 110 reads 4/5 (the §111 rounding); in pass B, exchange67 stops, books71 reads 39/40 and r72c 61/62. Each of these passes in the other pass. Round 114 read 52/53 in both passes: one check still expected the old name "description (SIEMENS/SCHNEIDER)". The check was changed to the new rule. On a fresh database, r114 now reads 53/53, b114 23/23 and rec114 24/24, the last with its independent count matching names the way the ERP now does |
+
+### Not done, and why
+
+- **A duplicate that is in use is not merged.** For example, an item that has stock under both
+  makes. Merging it would mean moving its stock and re-pointing its documents. That is a stock
+  transfer for a person to decide, not a rename. The review lists such items with where they are
+  used.
+- **A make the ERP has never seen is not taken out of a name.** That is a make written in no BOQ,
+  quotation, remembered match or item. A bracket is removed only when it is known to be a make, so
+  "(LSI)" or "(50 mm)" are never cut off.
+- **Still open from §111:** the shortage rounding (10.746 available against 10.75 requested) is
+  waiting for your decision.
+
+Nothing to delete this time.
+
+## §116 — Accept the whole order: a work order for every product, each on its shop floor
+
+You asked to stop opening one product at a time. You wanted to accept the entire order, have a
+work order opened for every product automatically, and send each work order to its designated
+floor.
+
+### What you do now
+
+**Plant flow › Work order queue › Lines to open**: each order now has **"Accept & open all (N)"**.
+
+1. **It shows what will happen first.** Nothing is opened until you confirm.
+   - How many work orders, and how much to build, **per shop floor**.
+   - Each line's BOM, in one of five states:
+     - **BOM ready**: the line has its approved BOM.
+     - **BOM of its first WO**: the line was split earlier, and the rest takes the same BOM.
+     - **BOM made now**: a panel whose BOM is written on the order (its BOQ sheet) and whose
+       materials are all on the Item Master. The BOM is made now and approved with the order.
+     - **Materials to match**: the work order opens without a BOM.
+     - **No BOM yet**: engineering attaches it on the work order.
+   - **Priority** and **needed-by** for all the work orders. They default to the order's priority
+     and each line's own delivery date.
+   - It warns about three things: Design has not handed the order over yet; a product has no
+     shop-floor group; some work orders will open without a BOM.
+2. **One click: "Accept and open N work orders".** In one go:
+   - **The order is accepted.** This records the same thing "Accept" did (the production handoff
+     acknowledged), plus the handover from Design if Design has made it.
+   - **Panel BOMs are made from the order's BOQ** where every material is matched. Each is approved
+     with the order, and an identical approved BOM is reused instead of copied.
+   - **One work order is opened per line**, for what is left on it, with its BOM.
+3. **The result, by shop floor.** For example: "LT Panel — 64 work orders, 87 to build". Each floor
+   has a link to its list. Any line that could not be opened is listed with the reason.
+
+**Each line also shows its shop floor** in Lines to open (LT Panel, HT Panel, Transformer …).
+A panel line from a BOQ now says **"BOM from the BOQ"** (to the panels board) instead of
+"Upload BOM", and a line with its BOM says **"BOM ready"**. **"Accept only"** is still there, for
+accepting an order without opening its work orders yet. **"Work order"** on a line is still there,
+for splitting a line by hand.
+
+### How each work order reaches its floor
+
+A work order's floor is its product's group on the Product Master (round 113): an LT panel
+product goes to the LT Panel floor, an HT panel to HT Panel, and so on. Every work order is on its
+floor from the moment it is opened. Nobody has to send it there.
+
+**When the floor team sees it.** Your setting in Setup › Order workflow says that "Management
+approves the order's costing and margin, drawings and BOM are frozen and handed to production
+before any work order is released". It is on, and it is unchanged. So the floor team sees the work
+orders on its list once Design hands the order over. Until then, they are under **Work orders ›
+Incoming › Still with Design**, and the result screen links there. If you want floors to see work
+orders without that step, you can switch that setting off. That is your decision; I have not
+touched it.
+
+### What stays the same, and what it refuses
+
+- Only **production planning** (production.create) can do it, as with one work order at a time.
+  Sales, the store and floor operators cannot (403).
+- **Every line goes through the same check** as opening one work order by hand:
+  - the order must be confirmed;
+  - engineering must not be frozen;
+  - never more than was ordered on a line;
+  - only an approved BOM.
+- If the order cannot be accepted, the reason is shown and nothing is opened. For example: "not
+  confirmed".
+- **Two clicks at once** open nothing twice: the second waits or is refused.
+- **Run again**, it opens only what is still left.
+- The order's history records it, for example: "Accepted and 64 work order(s) opened in one go —
+  LT Panel 64 (87); BOMs: 60 made, 4 reused from the panel BOM".
+
+### Faster for everyone
+
+Since round 114, every panel line carries its whole BOQ sheet. Both "Lines to open" and the
+dashboard read the order list, and they refresh it live, so that list carried every sheet of every
+panel order. For a 64-line panel order that was **868 KB**. The list now leaves the sheets out and
+sends **57 KB**. The sheets are read only where they are used: the panels board and a line's BOM.
+
+### On your live system
+
+1. Deploy the ZIP: copy the files over, commit and push, then Manual Deploy on Render. Vercel
+   deploys the frontend by itself.
+2. If the materials of SO/2026/00007 are not matched yet, see §115: deploy, then "Makes in names",
+   or the item import.
+3. **Plant flow › Work order queue › Lines to open › SO/2026/00007 › "Accept & open all"**:
+   1. check the preview;
+   2. choose a priority if you want one;
+   3. accept.
+4. Each work order is on its floor's list as soon as Design hands the order over. Until then, it
+   is under Work orders › Incoming.
+
+### Tested
+
+On a scratch copy, seeded fresh, never your data, through the real APIs and in the browser.
+
+| Check | Result |
+|---|---|
+| The Cell-line BOQ (64 lines, 87 panels) as a confirmed order, items on the master, no BOM, no work order | Lines to open: 64 lines, each on the LT Panel floor, each "BOM from the BOQ"; the order's lines in the list 57 KB instead of 868 KB |
+| The preview | 64 work orders for 87 panels, all on LT Panel, 64 BOMs to be made from the BOQ |
+| Who may do it | Sales, the store and a floor operator: 403 on both the preview and the action. Production planning: allowed |
+| One click | 64 work orders, 87 panels, every one with its BOM (60 BOMs made, 4 identical ones reused), in 12 s. In the database: one work order per line, each for the line's quantity, with its components, its product on the LT Panel floor |
+| Accepted | The order's history has "Accepted by production" (as with "Accept") and "Accepted and 64 work order(s) opened in one go — LT Panel 64 (87) …" |
+| On the floor | Design had not handed the order over, so all 64 are under "Still with Design". With the release hold switched off (for the test only, then put back), all 64 are on the LT Panel floor's list |
+| The quantities | Reconciled 64/64 lines, 87 = 87 = 87 panels, 0 differences |
+| Run again | Nothing left, nothing opened twice; the order is off Lines to open |
+| A mixed order (LT panel, HT panel, a conveyor already split 2 of 5 by hand) | 3 work orders, one each on LT Panel, HT Panel and Other; the conveyor's remaining 3 take the BOM of its first work order; the priority and needed-by chosen land on every new work order; the conveyor line is exactly 5 |
+| A panel line with a material not matched | Named in the preview; its work order opens without a BOM. Once the material is matched and the BOMs are made, the BOM attaches itself to that work order |
+| Two clicks at once | 2 work orders for 2 lines, none twice |
+| An order not confirmed | The preview says why; accepting is refused (409); nothing opened |
+| In the browser (b116) | 15 of 15: the floor and "BOM from the BOQ" on all 16 lines of the Module-line order; "Accept & open all (16)"; the preview by floor (LT Panel 16 / 17 / 16 BOMs made now); ▼ the 16 lines; priority "high"; the result "16 work orders opened for 17 to build — 16 with their BOM", "LT Panel — 16 work orders, 17 to build"; "See them (still with Design)" lists all 16; the order is off Lines to open; on a phone the dialog fits and opens the work orders; no page or console errors |
+| Unit tests | 503 tests: 502 passed, 0 failed (1 skipped) |
+| Full regression | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases (r115 57/57, imp115 19/19, b115 26/26, r116 29/29, b116 15/15). Every suite passes, with the same order-dependent exceptions as earlier rounds. In pass A, r71, r72c and browser71 stop, and round 110 reads 4/5 (the §111 rounding). In pass B, exchange67 stops, books71 reads 39/40 and r72c 61/62. Each passes in the other pass. r114 53/53, b114 23/23 and rec114 24/24 in both passes |
+
+Nothing to delete this time.
+
+## §117 — Speed: measured, then fixed in seven levels
+
+You said the whole app had become slow and asked for the best approach, Redis or a cache
+included, from level 1 to level 7. I measured first, so each fix goes after a cost that was
+really there.
+
+### What was slow, and why
+
+I replayed 17 everyday screens in a real browser, on the production build, against a copy of your
+data with both panel orders on it. For each screen I counted every API call, its size, and the
+server's own time, database queries and CPU.
+
+- **The database was not the problem.** Your live API and Atlas are in the same region: a round
+  trip is about 2 ms. Every query that scanned a whole collection was on a collection of a few
+  rows.
+- **Most screens were already quick**: 20–90 ms of server time.
+- **The panel orders were the problem.** Since round 114, every panel line carried its whole BOQ
+  sheet inside the sales order. A 64-panel order weighed **about 890 KB**, of which 839 KB were
+  sheets. Every screen that read the order read all of it, and several screens refresh live:
+  - the order page;
+  - the panels board;
+  - the work order page;
+  - dispatch;
+  - the order flow.
+
+  One walk through the panel screens read **11.6 MB** from the sales orders.
+- **The work order page made 182 database queries.** Its material check asked for stock one
+  component at a time, two queries each. The dispatch check asked one line at a time.
+
+| Before (production build, warm) | Sent | Queries | Server time | Server CPU |
+|---|---|---|---|---|
+| Sales order with 64 panels | 1,064 KB | 136 | 1.37 s | 2.06 s |
+| Work order (a panel) | 148 KB | 182 | 1.35 s | 2.04 s |
+| Panels board | 1,054 KB | 29 | 0.25 s | 0.31 s |
+
+### The seven levels
+
+**Level 1. See where the time goes.**
+- **Every API answer now says what it cost.** It carries a Server-Timing header: total time,
+  database time and number of queries, and CPU. In the browser: DevTools › Network › a request ›
+  Timing.
+- **The server keeps per-route figures**: calls, average and slowest time, queries, CPU, size,
+  errors.
+- **It also keeps the last 100 slow requests.** Slow means over 800 ms; `PERF_SLOW_MS` changes
+  that. Each one is also written to the log.
+- **New screen: Setup › Performance** (admins). It shows all of the above, plus memory,
+  event-loop delay, and how the cache is doing. It is in memory only, so a restart starts it
+  again.
+
+**Level 2. The database.**
+- **Indexes: nothing was missing.** I checked the query plans behind the screens I measured.
+  The only full scans were on collections of a handful of rows.
+- **The one repeated query was cheap but constant.** The store-type lookup behind every
+  "available stock" figure ran once per item. It is now cached (level 5).
+- **The new sheet collection has its own indexes**, including a unique one on order + sheet.
+- **Pool settings:** the pool was already sized (100 / 5). It is unchanged.
+
+**Level 3. Queries and payloads.** This is where the time was.
+- **Panel sheets moved to their own collection**, one document per panel line. The order line
+  keeps a key to it.
+  - A 64-panel order is now **48 KB instead of about 890 KB**.
+  - The sheets are read only by the screens that use them (the panels board, a line's BOM, a work
+    order's BOM), and only the ones they need.
+  - Orders punched before are moved once at start-up, ten seconds after the server is up:
+    1. each sheet is copied;
+    2. it is read back and compared;
+    3. only then is it taken off the line.
+
+    If anything stops half way, nothing is lost; the next start carries on. On the copy of your
+    data: 80 sheets moved, none skipped. Every panel screen gave **exactly the same answers**
+    before and after: 167 answers, 0 differences.
+- **Work order material check**: stock for all components in **one** query, instead of two per
+  component.
+- **Dispatch readiness**: finished-goods stock for all lines in one query, instead of one per line.
+  One figure changes, for the better: an item held in the finished-goods store in more than one
+  batch now counts all of its batches. Before, only the first batch found was counted, so
+  "available" could read short.
+- **Reconciled BOM**: the panels board asks only for the totals it shows. The rows come when you
+  open them (▼).
+- **Sales order page**: from the quotation it reads only the quantities it needs, not a panel
+  quotation's cost sheets.
+- **One small thing you may notice**: when you edit a *draft* order punched from a BOQ, its lines
+  no longer show the "Cost sheet" price tag. The line keeps its link to its sheet, and the panel
+  screens read it as before. Quotations are not affected: their cost sheets stay on the quotation.
+
+**Level 4. The network.**
+- Answers were already compressed (gzip). What changed is what is sent: level 3 cut the panel
+  screens by 75–90 %.
+- The duplicate call found on the work order page is gone (level 7).
+
+**Level 5. A cache in the server.**
+- **It holds only what is the same for everyone.** Nothing that depends on who is asking (plant,
+  division, owner) is ever cached.
+- **What it holds:**
+  - the panel sheets. Each is cached under its last-saved time, so a changed sheet can never be
+    served old;
+  - the list of scrap / quarantine / WIP stores;
+  - the order-to-cash policy;
+  - the list of which product is on which shop floor.
+- **It is cleared at once when the data changes:**
+  - any save, update or delete of those records through the ERP;
+  - again when a transaction commits, so a screen reading at that moment cannot keep the old value;
+  - for writes made outside the ERP, the database's change notifications (Atlas has them).
+
+  Each value also expires after 30 s to 1 hour.
+- **Two other guarantees:**
+  - a value is computed once, however many people ask at the same moment;
+  - memory is capped: 5,000 values or 64 MB, whichever comes first.
+- `CACHE=off` turns it off without a deploy.
+
+**Level 6. Redis (optional, shared).**
+- **Set `REDIS_URL` and the cache is shared by every server process**, and survives restarts and
+  deploys. A value one process computes is found by the others. Clearing it in one clears it in
+  all.
+- **Without `REDIS_URL`, nothing changes.** If Redis stops answering, the ERP carries on with its
+  own cache and gives the same answers. It never waits on Redis more than 5 seconds at start.
+- **Tested against a real Redis with two separate server processes**: values shared, invalidation
+  shared. A Redis that does not answer delays the start by at most 5 s.
+
+**Level 7. The screens.**
+- **A browser tab nobody is looking at no longer refreshes live.** It refreshes once when you go
+  back to it. Before, every open tab of every user refreshed on every change it listens to.
+- **Live refreshes are spread out a little** (up to 0.8 s), so one change does not bring every open
+  screen in the company to the server in the same instant.
+- **The work order page no longer loads its BOM twice** at start.
+
+### After
+
+Same screens, same data, same production build, warm server.
+
+| Screen | Sent | Queries | Server time | Server CPU |
+|---|---|---|---|---|
+| Sales order with 64 panels | 1,064 → **245 KB** | 136 → **72** | 1.37 → **0.62 s** | 2.06 → **0.63 s** |
+| Work order (a panel) | 148 → **140 KB** | 182 → **78** | 1.35 → **0.46 s** | 2.04 → **0.43 s** |
+| Panels board | 1,054 → **130 KB** | 29 → 34 | 0.25 → **0.20 s** | 0.31 → **0.25 s** |
+| Plant flow queue | 252 KB | 18 → 16 | 0.12 → **0.07 s** | 0.18 → **0.08 s** |
+| Other 13 screens | unchanged | about the same | 20–100 ms, as before | |
+
+"Server time" adds up every call a screen makes. The screen's calls run at the same time and share
+one CPU, so each one waits for the others. One at a time, the 64-panel order page's 17 calls now
+take **179 ms in total**; its slowest takes 58 ms.
+
+### What Setup › Performance already points at
+
+On the copy, the screen's own figures name the next costs. They are not everyday screens.
+
+| Action | Time | Queries |
+|---|---|---|
+| Opening all 64 work orders of a panel order in one go | 2.4 s on average | about 1,470 |
+| Making its 64 BOMs | 1.2 s | about 640 |
+
+Both are one click per order, so I left them as they are. Send me what your live screen shows
+after a few days of use, and I will take the top of that list next.
+
+**Memory.** A fresh server uses about 175 MB. Importing a big BOQ workbook or producing PDFs
+pushed it to **435–570 MB** in my tests (the same on main). If your Render plan has 512 MB,
+heavy moments can push it over and the service restarts. Setup › Performance shows both the
+memory and "Up for".
+
+### On your live system
+
+1. Deploy the ZIP: copy the files over, commit and push, then Manual Deploy on Render. Vercel
+   deploys the frontend by itself.
+   - `backend/package.json` has one new package, `redis` (the client; used only if you set
+     REDIS_URL). Render installs it on deploy.
+2. **About 10 seconds after the new version starts, it moves your panel sheets** out of the orders.
+   The log says, for example, "SO/2026/00007: 64 panel sheet(s) moved out of the order". It runs
+   once; later starts find nothing to move.
+   - `PANEL_SHEET_RELOCATE=off` stops it. The sheets are then read from the order lines as before.
+3. **Setup › Performance** shows what the live server spends its time on, from the moment it
+   starts.
+4. **Redis — when it is worth it:**
+   - you run more than one backend instance;
+   - or you deploy and restart often, and want the cache warm straight after.
+
+   With one instance, the in-server cache already does the job. If you want it: on Render, create
+   a Key Value instance (Redis-compatible) in the same region, then set its internal URL as
+   `REDIS_URL` on the backend. Setup › Performance then shows "Redis on".
+5. **Check your Render plan.** This is the one thing I cannot see from here.
+   - On the free plan, the service goes to sleep after about 15 minutes without requests. The
+     first request after that waits for it to wake up, which takes up to a minute, and that feels
+     like "the app is slow".
+   - The small plans also have a fraction of one CPU. CPU is exactly what the panel screens used.
+   - If mornings or the first click after a break are slow, the plan is the cause, not the code.
+   - Setup › Performance shows "Up for": if it keeps restarting from zero minutes, the service is
+     going to sleep.
+
+Settings, all optional:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `REDIS_URL` | not set | the shared cache (level 6) |
+| `CACHE` | on | `off` turns the cache off |
+| `CACHE_L1_MB` / `CACHE_L1_MAX` | 64 / 5000 | the in-server cache's memory cap |
+| `CACHE_CHANGE_STREAM` | on | `off` stops watching the database for outside writes |
+| `PERF_SLOW_MS` | 800 | what counts as a slow request |
+| `PANEL_SHEET_RELOCATE` | on | `off` leaves the panel sheets on the order lines |
+
+### Tested
+
+On a scratch copy, never your data, through the real APIs and in the browser.
+
+| Check | Result |
+|---|---|
+| Panel sheets moved | 80 sheets (64 + 16) from both panel orders. Each copied, read back, compared, then taken off; 0 skipped. Order sizes about 890 → 48 KB and 274 → 13 KB |
+| Same answers after the move | Every panel answer before and after, field by field: the panel order list, both boards, both reconciled BOMs with rows, all 80 line BOMs, all 80 work-order BOMs, both materials lists. 167 answers, **0 differences** |
+| The move, on its own (test) | Sheets off the lines; everything else on the panel kept; read back identical; served from the cache the second time, each caller its own copy; a second run moves nothing |
+| The cache (13 tests, a real database and a real Redis) | Computed once for 50 callers at once. Cleared after each kind of write: save, update, find-and-update, insert-many, bulk write, delete. A reader during a transaction cannot keep the old value after the commit. A write made straight on the database is seen through the change notifications. The memory cap holds. A model compiled before the cache is never cached. `CACHE=off` |
+| Redis | Two server processes share a value and an invalidation. A Redis that does not answer: the process carries on with its own cache, start delayed at most 5 s |
+| Batched stock reads (tests) | A component or line with no item (or a deleted one) reads as zero and never breaks the read; the same item asked twice is read once; every batch counts |
+| Server-Timing and Setup › Performance (tests) | Header on every answer; calls counted under the route's pattern, ids masked; slow requests listed |
+| In the browser (b117, production build) | 14 of 14. Setup › Performance: process, cache, routes, ordering by "Most called", in the Setup menu, on a phone no sideways scroll. Live refresh: a visible screen refreshes once after a change; a hidden tab refreshes for neither of two changes; shown again, it refreshes exactly once. The work order page asks for its BOM once. No page or console errors |
+| Memory, this version vs main | A fresh server: about 175 MB at rest on both, about 200–220 MB after a burst of reads on both. The cache and the timings add nothing that matters |
+| Unit tests | 521 tests: 515 passed, 0 failed, 6 skipped (the database and Redis ones). With a database and Redis: the 18 round-117 tests, 18 passed |
+| Full regression | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases (r115 57/57, imp115 19/19, b115 26/26, r116 29/29, b116 15/15). Every suite passes, with the same order-dependent exceptions as earlier rounds. In pass A, r71, r72c and browser71 stop, and round 110 reads 4/5 (the §111 rounding). In pass B, exchange67 stops and books71 reads 39/40. Each of these passes in the other pass. r72c gives exactly the same output as in round 116 in both passes: it stops in pass A, and in pass B its one failing check expects a tax invoice that an earlier suite leaves behind. r114 and rec114 stopped in both passes: both test scripts read the sheet off the order line, where it no longer is. Changed to read it from its new place (r114 also now checks that no line keeps its sheet inline), then on a fresh database: r114 53/53, b114 23/23, rec114 24/24, the same counts as round 116 |
+
+Nothing to delete this time.
+
+## §118 — No timeouts: long work and live updates go straight to the server
+
+You reported timeout errors and a "request timeout 403", and said you don't want any timeouts.
+
+### What I found
+
+I looked at your live system from outside: aure-xi.vercel.app and erp-qhwk.onrender.com.
+
+1. **The server itself was healthy.** It has been up since you deployed "Speed", with no restart
+   and no crash. The database answers in 2 ms.
+2. **The web app does not talk to the server directly.** On Vercel, every `/api/…` request is
+   forwarded to Render by Vercel (`frontend/vercel.json`). Vercel ends any forwarded request at
+   **120 seconds**, and nothing in Vercel raises that limit. The ERP itself allows much longer for
+   heavy work:
+   - reading a BOQ workbook and creating the order from it: 15 minutes;
+   - matching materials, making the BOMs, opening the work orders: 10 minutes;
+   - any other save: 3 minutes.
+
+   When one of these took more than 2 minutes, for example on a big order or while the server was
+   busy, Vercel cut it off. The person then saw *"The server is not answering yet — it may be
+   starting up or being updated"* or a timeout, while the server **finished the work anyway**.
+3. **Reads were cut off by the app itself at 45 seconds**, even when the server was still working
+   on them.
+4. **Live updates never connected on aure-xi.vercel.app.**
+   - The address they use, `/socket.io/`, was answered by Vercel with the web page itself; the
+     rewrite rule did not match it.
+   - Vercel cannot carry WebSockets at all.
+
+   So every open tab retried, again and again. The browser console filled with *"WebSocket
+   connection … failed"* and timeouts, and screens only refreshed when you reloaded them.
+5. **About the 403:** nothing in the server answers 403 because of time. Its 403s are permission
+   refusals, such as "Missing permission: …". I could not see which screen showed yours. If it
+   comes back after this update, send me a screenshot and I will trace it.
+
+### What changed
+
+- **The server says where it can be reached directly.** On Render this is automatic: Render gives
+  every web service its own address (`RENDER_EXTERNAL_URL`), and you set nothing.
+- **Saves, uploads, imports and the big one-click actions go straight to the server**, not through
+  Vercel. Render allows a request up to 100 minutes, and the app now waits up to 30 minutes for
+  one. Nothing ordinary takes that long.
+- **Reads stay on the web app's own address.** That stays fastest, because the browser needs no
+  extra check per new address. They now wait up to 115 seconds instead of 45. If Vercel cuts a
+  read off, the app asks the server directly, once, by itself, and the person never sees it.
+- **Live updates connect straight to the server**, with real WebSockets. If a network blocks
+  WebSockets, they fall back to polling.
+- **If someone's network cannot reach the server directly**, the app notices on the first check and
+  carries on through Vercel exactly as before.
+- **Nothing is ever saved twice.** If a direct save loses its connection before any answer, it is
+  not resent, because it may have gone through. The person is told: *"The connection dropped before
+  the server answered. It may have been saved — check before trying again."*
+- **vercel.json** now forwards `/socket.io` and `/socket.io/` properly. This is only the fallback
+  path for live updates.
+- **The server now accepts an upload that takes up to 30 minutes to arrive** (Node's default is
+  5 minutes), for a large file on a slow line.
+
+### The dependency changes on main
+
+`main` had `npm audit fix --force` applied. `--force` installs whatever removes a warning, even a
+different major version:
+- exceljs went **back** to 3.4.0, a 2019 release;
+- zod went to version 4;
+- openai went to version 7.
+
+It also brought real security fixes, including a critical one in `proxy-addr`.
+
+I merged `main` and tested on exactly those versions:
+- backend unit tests;
+- Excel annexures (the one place exceljs is used);
+- sign-in validation (the one place zod is used);
+- the full regression.
+
+Everything passes, so I kept them. OpenAI is not used on your server (it runs in offline mode).
+
+Next time, run `npm audit fix` **without** `--force` and send me what it leaves. One warning has
+no fix at all: `xlsx` (SheetJS). Its npm package is no longer updated. Moving to SheetJS's own
+download is a separate job.
+
+### Found, not changed
+
+On a quotation, the small **"Add files" box at the top of the Annexures card has never worked**.
+It fails in three places:
+- it sends no sign-in;
+- it sends the file under the wrong field;
+- the server then cannot store the link in the quotation.
+
+The **Annexures section further down** the same page works; use that one. Shall I remove the old
+box, or make it work? Making it work means changing how quotations keep their attachments, so I
+did not do it in this round.
+
+### On your live system
+
+1. Deploy as usual: copy the files over, commit and push, then Manual Deploy on Render. Vercel
+   deploys the web app by itself; it is needed this time, for the new `vercel.json` and the
+   updated app.
+2. **Nothing to set.** Render already allows aure-xi.vercel.app to call it directly. I checked this
+   on your live server, for both the API and live updates.
+3. Settings, only if you need them:
+   - If the API ever moves to its own domain, set `PUBLIC_API_URL` to that address.
+   - `DIRECT_API=off` keeps everything going through Vercel, as before.
+4. To check after deploying:
+   - Open any screen with the browser's developer tools on the Network tab. The bell's and the
+     lists' live refresh should show one WebSocket to erp-qhwk.onrender.com, with status 101, and
+     no more failed WebSocket lines in the Console.
+   - A big action, such as creating the order from a BOQ or "Open every work order", now finishes
+     however long it takes.
+
+### Tested
+
+On a scratch copy, never your data. In front of it ran a stand-in for Vercel that behaves like
+aure-xi.vercel.app does today:
+- it forwards `/api`, and ends a forwarded request with a 502 after a set time;
+- it answers `/socket.io/` and every WebSocket with the web page.
+
+The time limit was set to 20 ms for the panel screens, instead of Vercel's 120 s, so that every one
+of their requests was cut and the test runs quickly. The old build (what is live) and the new build
+ran side by side.
+
+| Check | Result |
+|---|---|
+| Old build (b118) | Live updates never connect (4 WebSocket attempts on the forwarding address within a few seconds, the console full of failures). Reading the BOQ is cut off; the person reads *"The server is not answering yet — it may be starting up or being updated."* |
+| New build: live updates | Connected straight to the server with a WebSocket |
+| New build: the whole panel flow, behind the same forwarding host | On a fresh database:<br>• the BOQ read (16 sheets, 17 panels), its upload going straight to the server;<br>• the order created;<br>• the board and its reconciliation: reads the forwarding host cut, asked directly and answered;<br>• 129 materials matched by the store in one long save;<br>• 16 BOMs made and 16 work orders opened, each with its BOM, straight to the server.<br>The forwarding host cut 13 requests along the way; **none reached the person as an error**; no page errors. 18 of 18 |
+| New build when the server cannot be reached directly | The check fails, so everything carries on through the forwarding host; a save answered 200 through it |
+| The direct address (unit tests) | `PUBLIC_API_URL` wins, only its origin; Render's `RENDER_EXTERNAL_URL` otherwise; none when unset, `DIRECT_API=off`, or not a web address |
+| Your live server (read-only checks from here) | Up since the deploy; database 2 ms; Render answers aure-xi.vercel.app's calls for both the API and live updates; `/socket.io/` on Vercel answers with the web page |
+| Dependencies as on main | Backend unit tests pass; an Excel annexure reads correctly on exceljs 3.4.0 |
+| Unit tests | 524 tests: 518 passed, 0 failed, 6 skipped (the database and Redis ones). With the scratch database, in the regression: 523 passed, 0 failed |
+| Full regression, on the dependency versions now on main | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases.<br>• **Rounds 114–116**: r114 53/53 and rec114 24/24 in both passes, b114 23/23, r115 57/57, imp115 19/19, b115 26/26, r116 29/29, b116 15/15.<br>• **The same order-dependent exceptions as earlier rounds**: in pass A, r71, r72c and browser71 stop, and round 110 reads 4/5; in pass B, exchange67 stops and books71 reads 39/40. r72c gives the same output as in rounds 116 and 117.<br>• **comparisons stopped in pass A.** The test script loaded exceljs by a file path only version 4 has. Fixed to load it by name, then on a fresh database: 60/60, including the step that re-saves a workbook with exceljs 3.4.0.<br>• **r71 read 56/57 in pass B.** Its "due in 3 days" check takes today's date in UTC; the server counts days by Indian time. The pass ran at 01:44 Indian time, when the two dates differ, so it read 2. In round 117 the same check passed earlier in the day, and the receivables code is unchanged |
+
+Nothing to delete this time.
+
+## §119 — Biometric attendance on the HR dashboard; sign in with Google; send through your own Gmail
+
+You sent the OnTime biometric bridge (NEMR_ERP_Biometric_Complete.zip) and asked for three things:
+1. Show every biometric record on the HR dashboard (attendance, half-days, leave), clearly
+   organised, and **not** in ERP Employees.
+2. Let everyone sign in with their work Google account, such as tarun@nemrgroup.com.
+3. Let people send ERP mail, with POs and other documents attached, from their own Gmail, using
+   the e-mail buttons that already exist.
+
+### About the keys in your message
+
+- **The API key** reached me only as "[redacted API KEY]". Nothing needs it: Google sign-in uses an
+  OAuth client (below), not an API key.
+- **The 64-character value at the end of your message** looks like the bridge's sync token. I did
+  not store it anywhere: not in the code, not in git, not in this report. The bridge's own
+  instructions say a token that has been in a chat must be retired. Make a new one with
+  `New-Token.ps1` on the HR PC and put the **new** one on Render (below).
+- Put the Google client secret on Render, not in a chat.
+
+### What I found in the bridge
+
+The ZIP's files were read as documents only. None of its scripts were run here.
+
+1. **How it works.** The bridge runs on the HR PC: Secureye devices → OnTime (SQL Server 2008) →
+   `sync.ps1` → HTTPS → the ERP. It sends four things:
+   - the OnTime employee list;
+   - every raw punch, in batches of 500;
+   - OnTime's own processed day, `FinalDay_Attendance`, as a daily snapshot sent in parts and then
+     confirmed;
+   - a heartbeat.
+
+   It signs every call with one token (`BIOMETRIC_SYNC_TOKEN`) and names itself with
+   `BIOMETRIC_SOURCE_ID`.
+2. **The ERP had no address for it.** Nothing answered `/api/biometric`. The handover expects it
+   on the Render server, over HTTPS, not on Vercel. `Configure-Agent.ps1` refuses any other
+   address.
+3. **OnTime's status codes are not documented.** The day status and the first- and second-half
+   statuses arrive as bare codes. What "Half day" or "Leave" is depends on how your OnTime is set
+   up, so HR has to say once what each code means.
+4. **One of the three devices is the canteen.** Its punches must not count as attendance.
+
+### What changed: biometric
+
+**The server receives the bridge.**
+- **The address.** `/api/biometric` takes employees, punches, the daily snapshot (in parts, then
+  "complete") and the heartbeat, exactly as `sync.ps1` sends them.
+- **The token.** Only the token is accepted. It must be 64 characters, and it is compared in a way
+  that does not leak how much of it matched.
+  - Without a token on Render, the address answers "not configured" and stores nothing.
+  - A wrong token is refused. After 30 wrong tries from one address, that address waits 15
+    minutes.
+  - No ERP login reaches this address, and the token reaches nothing else.
+- **Sending again is safe.** A punch or employee that arrives twice is stored once. This matters
+  because the bridge re-sends its last 500 punches on every run.
+- **A daily snapshot appears only once complete.** It is published when every part has arrived;
+  until then HR keeps seeing the previous one.
+- **Kept apart from ERP Employees.** The bridge's data is stored in its own collections
+  (`ontime_…`). It never creates or changes an ERP employee, and it never touches HR attendance.
+
+**HR › Biometric, a new page in HR**, for anyone with HR read access:
+
+| Tab | What it shows |
+|---|---|
+| **Day** | Everyone for one day: first in, last out, hours on site, number of punches, canteen punches, OnTime's status for the day and for each half, late, overtime, and what the day counts as. Counts at the top: punched in, present, half day, leave, absent, missing out-punch, canteen. |
+| **Month** | One line per person: present, half days, leave, absent, off, codes not yet mapped, late days, overtime, days and hours on site, and days with only one punch. |
+| **Leave & half days** | Every leave and half-day of the month, one line each: what the day counts as, OnTime's status for each half, and the in and out times. |
+| **Punches** | The raw punch log for a day, filtered by device: device, attendance or canteen, direction, how the person was verified. |
+| **OnTime people** | The employee list as OnTime has it: code, name, company, department, joined, left, last punch. It can show people still working, people who have left, or everyone. |
+| **Setup** | What each OnTime code means; which device is the canteen; names for OnTime's companies and departments; which plant each company belongs to. |
+
+How the page behaves:
+- **Filters.** Day, Month, Leave & half days and OnTime people filter by company, department and
+  code or name. Punches filter by day and device.
+- **Excel.** The month downloads as one workbook: a summary per person, every leave and half-day,
+  and the chosen day's register.
+- **The HR dashboard** has a new card, "Biometric today": how many have punched in, missing
+  out-punches, half days, leave, and when the HR PC last synced. It opens the page.
+- **Codes HR has not confirmed.** Obvious ones (P, A, HD, L, CL, WO, HO…) are suggested and shown with a
+  question mark until HR confirms them. Only someone with HR approval rights can confirm a code.
+- **Unknown codes** show as "Code not mapped" and are never counted as anything.
+- **The canteen device**, once HR marks it in Setup, is listed under Punches but never counts as
+  attendance. Until then every device counts, so mark it first.
+- **Plants.** HR with access to every plant sees everyone. HR limited to some plants sees only the
+  OnTime companies tied to those plants in Setup. A company tied to no plant is visible only to HR
+  with every plant.
+- **Before the first sync**, the page says what is missing: the token on Render, or the agent on
+  the HR PC.
+
+### What changed: sign in with Google
+
+- **The sign-in page** now has **Sign in with Google**, with "Use your work account
+  (@nemrgroup.com)". The e-mail and password form stays below it, unchanged.
+- **The flow.** The person picks their work account at Google, comes back, and is signed in.
+- **Who may sign in.** Only an **existing, active ERP login whose e-mail is exactly that work
+  address**. Nobody gets a new login by signing in with Google.
+- **What is refused,** each with its own message on the sign-in page:
+  - a personal Gmail;
+  - another company's Google account;
+  - an address Google has not verified;
+  - a work address with no ERP login;
+  - an inactive login;
+  - cancelling at Google.
+- **How it is protected:**
+  - The server checks Google's signed answer itself: signature, issuer, this app, expiry,
+    verified address, and the company domain.
+  - Each sign-in link works once, for 10 minutes, and only in the browser that started it.
+  - The one-time pass that finishes the sign-in lasts 2 minutes and never appears in a server log.
+- **A temporary password.** Signing in with Google clears the "change your temporary password"
+  prompt. The person proved who they are through Google.
+- **The record.** Every Google sign-in is written to the sign-in history and the audit log as
+  "Signed in with Google".
+- **In the phone app** the Google button is hidden. Google blocks its sign-in inside apps like ours,
+  so the app keeps e-mail and password. In the phone's browser the button works.
+
+### What changed: sending through Gmail
+
+- **Permission once.** At the first Google sign-in, Google also asks to allow **"Send email on your
+  behalf"**. The ERP can only send; it cannot read anyone's mail.
+- **Which mail goes through Gmail.** Once allowed, every document that person e-mails from the
+  ERP's existing buttons leaves from their own Gmail, with its attachments and Cc/Bcc:
+  - purchase orders, with the PO PDF;
+  - quotations, with their attachments;
+  - proforma invoices;
+  - invoices Accounts e-mails to customers.
+
+  The ERP's own notices (approvals, reminders, e-mail verification codes) still go from the
+  company mailbox.
+
+  Each mail is kept in their Gmail **Sent** folder.
+- **The mail window** says "Sends from your Gmail (tarun@nemrgroup.com) … kept in your Gmail Sent
+  folder".
+- **Without Gmail.** For someone who has not allowed it, mail goes from the company mailbox exactly
+  as before, and the window offers "connect Gmail".
+- **My profile › Gmail** shows whether it is connected and when it last sent. It has **Connect
+  Gmail** and **Disconnect**; Disconnect also withdraws the permission at Google.
+- **If Google withdraws the permission** (the person removed it in their Google account, or the
+  Workspace admin did):
+  - that mail is **not** quietly sent from the company mailbox instead;
+  - the person is told to connect Gmail again, and their profile shows why;
+  - until they reconnect, their mail goes from the company mailbox, as for anyone who has not
+    connected Gmail, and the mail window offers "connect Gmail".
+- **Gmail's limit** is 35 MB per mail with attachments. A larger mail is refused with that reason.
+- **Admins.** Setup › Mail centre now shows who sends through Gmail.
+- **How the permission is kept.** It is stored sealed (AES-256-GCM). If the server's secret changes,
+  people simply connect Gmail again.
+- **If an admin changes someone's work e-mail,** Gmail sending stops for that person until they
+  connect again with the new address.
+
+**A fault I fixed on the way.** E-mailing a PO or a quotation wrote an audit entry the audit log
+did not accept, so the e-mail was never recorded. It now is.
+
+### Found, not changed
+
+- **New-employee form.** HR › Joining suggests `name@nemr.in` as the work e-mail. Your Google
+  accounts are `@nemrgroup.com`. If both domains are yours, set
+  `GOOGLE_WORKSPACE_DOMAINS=nemrgroup.com,nemr.in`. If not, tell me and I will change the hint.
+- **Linking OnTime people to ERP employees.** OnTime's people are not linked to ERP employees, as
+  you asked. If you later want payroll to read biometric attendance, the link (OnTime code ↔
+  employee) is a separate step.
+
+### On your live system
+
+1. **Deploy as usual:** copy the files over, commit and push, then Manual Deploy on Render. Vercel
+   deploys the web app by itself.
+2. **The biometric bridge.**
+   - On the HR PC, make a **new** token with `New-Token.ps1`, as its START_HERE.md says.
+   - On Render, set `BIOMETRIC_SYNC_TOKEN` to that new token and `BIOMETRIC_SOURCE_ID` to
+     `nemr-ontime-01` (the agent must hold the same two values).
+   - In `Configure-Agent.ps1`, the server address is
+     **`https://erp-qhwk.onrender.com/api/biometric`**.
+   - Then follow START_HERE in order: Probe, CheckApi, the first run (it sends the whole punch
+     history), then Loop and the DailySnapshot task.
+3. **Google Cloud,** in a project under your nemrgroup.com Google organisation:
+   - Enable the **Gmail API**.
+   - OAuth consent screen: user type **Internal**, so only nemrgroup.com accounts can use it and
+     Google needs no review. Scopes: `openid`, `email`, `profile`, `gmail.send`.
+   - Credentials → Create OAuth client ID → **Web application**. Authorised redirect URI:
+     **`https://erp-qhwk.onrender.com/api/auth/google/callback`**.
+   - On Render, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and
+     `GOOGLE_WORKSPACE_DOMAINS=nemrgroup.com`.
+   - If Google says the app is blocked, your Workspace admin marks it Trusted under Security › Access and
+     data control › API controls.
+   - Optional settings:
+     - `GOOGLE_GMAIL_SEND=off` gives Google sign-in without Gmail sending;
+     - `GOOGLE_TOKEN_KEY` gives the sealed permissions their own key.
+4. **Each person's login e-mail.** In Setup › Users, set each person's **Work email** to their
+   Google address (for example tarun@nemrgroup.com). Their password keeps working with that
+   address.
+5. **In HR › Biometric › Setup:**
+   - confirm what each OnTime code means;
+   - mark the canteen device;
+   - name the companies and departments;
+   - tie each company to its plant.
+6. **To check after deploying:**
+   - The sign-in page shows "Sign in with Google".
+   - HR › Biometric fills after the HR PC's first run.
+   - The HR dashboard's card shows today's punches.
+
+`render.yaml` and `backend/.env.example` now list the new settings, with no values.
+
+### Tested
+
+All on a scratch database with made-up people and punches, never your data. In place of Google
+ran a stand-in that behaves like Google where the ERP depends on it:
+- the sign-in page;
+- the token exchange with PKCE;
+- signed ID tokens;
+- refresh;
+- revoke;
+- Gmail's upload send.
+
+Nothing real was contacted.
+
+| Check | Result |
+|---|---|
+| The bridge, played as `sync.ps1` | The first sync for 120 people over 45 days: 10,199 punches in 21 batches, then a daily snapshot of 5,355 rows in 11 parts, completed and published, and the heartbeat. All in under 2 seconds, with the same rows, SQL date formats and batch sizes as `sync.ps1`. |
+| The bridge and HR screens through the API | 35 of 35:<br>• a batch sent again adds nothing, and an edit in OnTime updates the row;<br>• a wrong token gives 401 and no token is refused;<br>• bad rows are refused, naming the row and field;<br>• an incomplete snapshot is not published, and a published one can be sent again safely;<br>• the day, month, leave and half-day, punch and people reads;<br>• codes, devices, names and plants saved in Setup;<br>• only HR with approval rights can decide codes;<br>• HR limited to one plant sees only that plant's companies;<br>• the Excel workbook;<br>• no ERP employee record created from OnTime. |
+| Sign in with Google and Gmail sending through the API | 53 of 53:<br>• sign-in;<br>• the eight reasons for refusal (cancelled, personal Gmail, another company, unverified, no ERP login, inactive, expired, failed);<br>• a used or forged sign-in link;<br>• a sign-in link started in someone else's browser;<br>• a PO PDF sent through Gmail with Cc and the archive Bcc;<br>• a sales document with two attachments;<br>• connect without permission to send, connecting someone else's account, connecting again;<br>• access withdrawn at Google: the person is asked to reconnect, and nothing goes from the company mailbox;<br>• Disconnect withdraws at Google;<br>• the admin view;<br>• no write without a permission check;<br>• no token in the server log. |
+| In the browser | **Google, 11 of 11:**<br>• the button on the sign-in page;<br>• a full sign-in through the stand-in Google;<br>• My profile › Gmail;<br>• a PO e-mailed from the PO page, leaving from tarun@'s Gmail with its PDF;<br>• the cancelled, no-login and personal-Gmail messages;<br>• the page on a phone;<br>• no page errors.<br>**HR › Biometric, 12 of 12:**<br>• the dashboard card ("104 punched in of 119, 7 missing out-punch, 6 half day, 7 on leave, synced just now") opens the page;<br>• Day, Month, Leave & half days (42), Punches, OnTime people and Setup all filled;<br>• the Excel download;<br>• HR for one plant sees 89 of 119;<br>• no sideways scroll on a phone;<br>• no page errors. |
+| Unit tests | 15 new tests (bridge rows, IST days, the token, codes and how a day counts; Google token checks, sealed tokens, the raw mail). All backend unit tests: 538 passed, 0 failed. |
+| Full regression | Two passes on fresh databases, the round-105 suites on their own data, then rounds 115 and 116 on fresh databases.<br>• **Everything passes, with the same order-dependent exceptions as round 118**: in pass A, r71, r72c and browser71 stop, and round 110 reads 4/5; in pass B, exchange67 stops, books71 reads 39/40 and r72c 61/62. In their other pass they read 57/57, 18 ok, 49/49, 33/33, 40/40.<br>• **Rounds 100–116** pass in both passes.<br>• **The envelope and server-error probe** stopped in pass A. The probe calls every address and follows redirects, so it followed the new Google return address (a redirect back to the sign-in page, by design) to a web app that was not running. The probe now skips that browser-only address. Run again: no double-wrapped answers and no server errors, including the new HR biometric reads.<br>• **main's "TIMEOUT" commit** is the round-118 delivery. Merged: one conflict in `backend/src/app.js`, where this round's two new lines sat next to it. The merged code is identical to what was tested. |
+
+Nothing to delete this time.
+
+## §120 — "Sent by" at the foot of every mail; notification mails that never went out; Google setup, step by step
+
+> **Superseded in part by §121 (the next round).** The "Sent by" line stays exactly as described here.
+> But round 121 removed the company mailbox (part A of the Google steps below), the mailed
+> verification codes and the notification mails. Mail now leaves only from each person's own Gmail,
+> after an administrator verifies their address, and notifications are bell and phone only. For
+> setting up today, follow the steps at the end of §121, not parts A and C below.
+
+You asked: *"Add the sent by line in every mail, and give me the full steps of Google setup."*
+
+### The line
+
+Every mail the ERP sends now ends with one short grey line, added by the server:
+
+> Sent by Tarun Kumar (tarun@nemrgroup.com) from the NEMR Industries ERP · Ref EMA/2026/00123
+
+A mail that nobody sent by hand says so, and names the person whose action set it off:
+
+> Sent automatically by the NEMR Industries ERP · after an action by Tarun Kumar (tarun@nemrgroup.com) · Ref EMA/2026/00124
+
+- **The name and address are the ERP login's.** They are read from the user record when the mail
+  goes out, not from the mail window. The line names the person who pressed Send even when the
+  mail leaves from the company mailbox (erp@…) as "Tarun Kumar via NEMR Industries".
+- **The Ref is the mail's number in Setup › Mail › Mail history.** That record holds everything:
+  To, Cc, Bcc (including the archive copy), the attachments, the time, the status and the full body.
+- **It cannot be removed or faked from the mail window.** The server adds it after the person has
+  written the message. If someone types their own "Sent by …" into the message, it stays ordinary
+  message text above the real line. Only one line carries the ERP's mark, and it is always last.
+- **It is in both parts of the mail**, the formatted (HTML) part and the plain-text part, so it
+  shows in every mail program.
+- **Where it sits:**
+
+| Mail | Where the line goes |
+|---|---|
+| Quotation, proforma, sales invoice (letterhead mails) | Inside the letterhead card, under the company address |
+| Purchase order (from the company mailbox or from the person's own Gmail) | After the message |
+| Verification code, Setup › Mail test mail | After the message |
+| Automatic notifications (submitted for approval, approved, material request, RFQ, work order, gate pass…) | In the footer, as "Sent automatically … after an action by …" |
+
+- **The mail window** now says so, under the archive-copy note: "A line at the bottom, added by
+  the ERP, says you sent it (your address) and gives its Mail history reference."
+- **Mail history** shows each mail's Ref under its time. The search box finds a mail by its Ref:
+  type `EMA/2026/00123` and only that mail is listed.
+- **Who can see what.** Unchanged. Admins see every mail; everyone else sees only the mail they
+  sent.
+
+Only three places in the ERP hand a mail to a mail server: letterhead documents, the mail centre
+(PO, codes, test) and notifications. Gmail sending is a route inside the first two. All three add
+the line, and no path re-sends a stored body, so no mail can carry the line twice.
+
+### Found and fixed: notification mails were not going out
+
+While testing that automatic mails carry the line, it turned out almost none of them were being
+sent. Three separate faults, each enough to stop them:
+
+1. **Every notification mail after the very first one was refused.** Notification mail logs were
+   written without a number. The mail log allows only one mail without a number, so from the
+   second notification on, saving the log failed and the mail was never sent. The failure was
+   caught and printed to the server log, so nothing on screen showed it. **Fixed:** every
+   notification log gets its number (`EMA/…`), which is also the Ref in its line.
+2. **Bell notifications and their mails were lost for anything tied to a plant.** This came with
+   the latest main (commit e4a41ee, 6 Dec, "Check notification plant and product-floor
+   audiences"). The plant check expected one kind of list and was given another, so it failed
+   every time. Every plant-scoped notification (PO submitted / approved, material requests,
+   approvals, work orders…) lost **both** its bell entry and its mail. Its unit test passed only
+   because the test used a different kind of list from the real code. **Fixed:** the check accepts
+   both kinds. A new test uses exactly what the real code passes.
+   *If your live server already runs main from 6 December or later, people are not getting these
+   bell notifications today. This round restores them.*
+3. **Mails about nine kinds of document were refused by the mail log.** Its list of allowed
+   documents held only the sales documents, purchase orders and users. Mails about approvals,
+   material requests, RFQs, work orders, gate passes, BOMs, complaints, delivery challans and
+   inspections failed and were never sent. **Fixed:** the list now has every document a
+   notification can be about. A new test fails if a notification ever names a document the list
+   does not hold.
+
+Notification logs now also store the document number (PO/2026/00009 and so on), so Mail history
+shows which document each one was about, and the search finds it.
+
+**What you will notice after deploying:** once the mail server is set on Render (round 119's
+steps), people start getting the notification mails they should always have had. For example,
+management gets "submitted for approval" and the requester gets "approved". To stop every
+notification mail and keep only the bell, set `NOTIFY_ENABLED=false` on Render. Document mails
+(PO, quotation…) are not affected by that setting.
+
+### Not changed
+
+- **Who gets what.** The recipient rules are as they were.
+- **The company mailbox, Gmail sending, Cc/Bcc and the archive copy.** As in round 119.
+- **The company name in the line** comes from the same place as the rest of that mail:
+  - letterhead mails use the company profile's name;
+  - PO, code and test mails use the "Company name in the sender" from Setup › Mail;
+  - notifications use the sales company profile.
+
+  Set both to the same name if you want them identical.
+
+### Google setup, step by step
+
+Do these in order. Have your Google Workspace administrator login ready, and the Render
+dashboard for the server **erp-qhwk**. Never paste a password, client secret or token into a chat,
+WhatsApp or a screenshot. Type it straight into Google or Render.
+
+**Before anything else: deploy rounds 119 and 120.** The live server still answers 404 on the
+Google address, so the code is not there yet. Deploy the backend (Render) and the frontend
+(Vercel) from this branch first.
+
+**A. The company mailbox (for PO mail, codes and notifications)**
+
+1. admin.google.com → Users → **Add new user**: `erp@nemrgroup.com` (or the address you want the
+   ERP to send from).
+2. Security → Authentication → **2-Step Verification**: allow users to turn it on.
+3. Sign in to Gmail as erp@nemrgroup.com once and turn on 2-Step Verification for it
+   (myaccount.google.com → Security).
+4. myaccount.google.com → Security → **App passwords** → create one named "ERP". Google shows
+   16 letters once. Copy them straight into Render (step 5); do not save them anywhere else.
+5. Render → erp-qhwk → **Environment** → add:
+
+| Key | Value |
+|---|---|
+| `SMTP_HOST` | `smtp.gmail.com` |
+| `SMTP_PORT` | `587` |
+| `SMTP_SECURE` | `false` |
+| `SMTP_USER` | `erp@nemrgroup.com` |
+| `SMTP_PASSWORD` | the 16-letter app password, without spaces |
+| `SMTP_FROM` | `erp@nemrgroup.com` |
+
+   Save. Render restarts the server.
+6. In the ERP: Setup › Mail › Settings:
+   - set **Archive BCC** (for example archive@nemrgroup.com);
+   - set **Company name in the sender** (for example NEMR Industries);
+   - keep **Send as** on the company mailbox.
+
+   Press **Send test mail**. It arrives with "Sent by … · Ref EMA/…" at the bottom.
+
+**B. Google Cloud (for "Sign in with Google" and sending from each person's own Gmail)**
+
+1. console.cloud.google.com, signed in as the Workspace administrator → project list →
+   **New project**, named "NEMR ERP", under the nemrgroup.com organisation.
+2. APIs & Services → Library → **Gmail API** → Enable.
+3. APIs & Services → **OAuth consent screen** (Google Auth Platform → Branding / Audience):
+   - User type **Internal**, so only nemrgroup.com accounts can use it and Google needs no review.
+   - App name "NEMR ERP", support e-mail, developer e-mail.
+   - Data access / scopes: `openid`, `email`, `profile`, `.../auth/gmail.send`.
+4. APIs & Services → **Credentials** → Create credentials → **OAuth client ID**:
+   - Application type **Web application**, name "NEMR ERP".
+   - Authorised redirect URI, exactly:
+     **`https://erp-qhwk.onrender.com/api/auth/google/callback`**
+   - Create. Google shows the **Client ID** (ends in `.apps.googleusercontent.com`) and the
+     **Client secret** (starts with `GOCSPX-`).
+5. Render → erp-qhwk → Environment → add:
+
+| Key | Value |
+|---|---|
+| `GOOGLE_CLIENT_ID` | the Client ID |
+| `GOOGLE_CLIENT_SECRET` | the Client secret |
+| `GOOGLE_WORKSPACE_DOMAINS` | `nemrgroup.com` |
+
+   Save; Render restarts. (`GOOGLE_GMAIL_SEND=off` would give sign-in without Gmail sending.)
+6. If someone gets "This app is blocked": admin.google.com → Security → Access and data control →
+   **API controls** → Manage third-party app access → find the client ID → **Trusted**.
+
+**C. In the ERP**
+
+1. Setup › Employee accounts: set each person's **work e-mail** to their exact Google address
+   (tarun@nemrgroup.com). Their password keeps working.
+2. Each person: sign-in page → **Sign in with Google** → pick the work account. The first time,
+   Google asks to "Send email on your behalf": **Allow**.
+3. Anyone who skipped that: My profile → **Gmail** → **Connect Gmail** → Allow.
+4. From then on, the e-mail buttons (PO, quotation…) send from that person's own Gmail, with the
+   archive Bcc and the "Sent by" line. The mail also sits in their Gmail Sent folder.
+
+**D. Checking it worked**
+
+- The sign-in page shows "Sign in with Google".
+- My profile › Gmail says "leaves from you@nemrgroup.com".
+- A PO e-mailed from the PO page arrives with "Sent by Your Name (you@nemrgroup.com) … · Ref
+  EMA/…" at the bottom. Its Ref finds it in Setup › Mail › Mail history.
+- Optional: admin.google.com → Reporting → **Email log search** shows each message Google
+  delivered: sender, recipients, time.
+
+### Merged
+
+origin/main up to 2aa1dad was merged into this branch, with no conflicts. Fault 2 above is in
+that main code; its fix is in this round.
+
+### Tested
+
+Everything below ran on a scratch database with made-up users, suppliers and documents. The mail
+server was a local stand-in that accepts mail over TLS exactly as smtp.gmail.com does and keeps
+each mail as it arrived (headers, both parts, envelope). Gmail was the round-119 stand-in. Nothing
+real was contacted.
+
+| Check | Result |
+|---|---|
+| Unit tests | 9 new tests:<br>• the line's wording, escaping, no extra lines, placing in HTML and text;<br>• the plant check with the list the real code passes;<br>• every mailing notification has a document the mail log accepts. This one fails without fault 3's fix.<br>All backend unit tests: **606 passed, 0 failed** (6 skipped as before). |
+| Every mail path, read from the mail server | **33 of 33:**<br>• verification code (TLS, the line, the Ref = its Mail history number, the code still not stored);<br>• PO from the company mailbox with Cc and Bcc (envelope reaches supplier, Cc, Bcc and archive; Bcc hidden; From "Tarun Purchase via NEMR Industries"; Reply-To; the real line last; a typed fake "Sent by" stays message text; text part; PDF still attached; stored body has the line);<br>• notifications: 4 mails for one PO (approval requested, submitted, approval decided, approved), each "Sent automatically … after an action by …" with its own number, SENT, with the PO number;<br>• quotation letterhead mail (line inside the card; link tracking unchanged);<br>• admin verifying a user; the test mail;<br>• the same PO from tarun's own Gmail;<br>• Mail history search by Ref returns exactly that mail; a non-admin still sees only their own;<br>• no "[notify] failed" and no recipient error in the server log. |
+| In the browser | **6 of 6:**<br>• the note in the PO mail window, with the person's address;<br>• Mail history shows a Ref on every row and the PO number on notification rows;<br>• searching a Ref lists one mail whose stored body ends with the line;<br>• the note on a phone, no sideways scroll;<br>• no page errors. |
+| Round 119 again, on this code | Bridge simulation (120 people, 9,930 punches, snapshot of 5,355 rows);<br>• HR API 35/35;<br>• Google API 53/53;<br>• browser: HR 12/12, Google 11/11, Google switched off 6/6. |
+| API contract | 288 GET routes: no double-wrapped answer, no server error. |
+| Full regression (pass A, fresh database), compared with main | **The same as main, suite for suite.** Unit tests: 611 passed here (main: 587). Every suite that passes on main passes here. b100, b104, b111 and b112 had one failure each on main and none here.<br>r65 (8), r72c (3) and books71 (1) failed identically on both.<br>30 older suites stopped early on **both**. Round 121 traced this to rules main had added (shop floors for design and production people, and later supplier registration and product serials): the seeded test users and suppliers did not meet them. It is not a fault in this round; see §121. |
+
+Screenshots: r120-composer.png, r120-history.png, r120-composer-phone.png (in the ZIP).
+
+### Files
+
+New:
+- `backend/src/services/mail/sentBy.js`
+- `backend/test/notifications/sentBy.test.js`
+- `backend/test/notifications/emailLogTypes.test.js`
+
+Changed:
+- `backend/src/services/salesEmail.js`
+- `backend/src/services/mail/mailCentre.js`
+- `backend/src/services/notifications/notify.js`
+- `backend/src/services/notifications/audiencePolicy.js`
+- `backend/src/models/salesCrm.js`
+- `backend/test/notifications/audiencePolicy.test.js`
+- `frontend/src/components/EmailComposer.jsx`
+- `frontend/src/pages/admin/MailCentre.jsx`
+
+No new settings, and nothing to delete.
+
+## §121 — Mail only from your own Gmail; Google sign-in only after an admin verifies the address; attendance kept month by month
+
+You asked for three things:
+1. Mail goes out **only from the logged-in person's own Gmail**, never from one ERP mail ID.
+2. **Sign in with Google**, but a Google address works **only after the administrator has verified it**.
+3. Steps for the HR punch system, and the punch-machine attendance **kept month by month** for every
+   employee.
+
+You also asked for a pull request that merges cleanly.
+
+### In short
+
+| Before (rounds 119–120) | Now |
+|---|---|
+| Mail could leave from a company mailbox (`SMTP_*`, e.g. erp@…) or from the person's Gmail | Mail leaves **only** from the person's own Gmail. There is no company mailbox. |
+| A person proved their address with a 6-digit code mailed to them | The **administrator verifies** each address in Setup › Mail › Google addresses. No codes. |
+| Any active login whose address matched could use Google sign-in | Google sign-in works **only for an address the administrator has verified** |
+| Notifications went to the bell, the phone and by mail | Notifications go to the **bell and the phone only** |
+| HR saw OnTime's attendance live; it changed whenever OnTime sent new data | HR **closes each month**. The closed month is saved and never changes. Reopening keeps the old version. |
+
+### 1. Mail: only from your own Gmail
+
+**How a mail goes out now.** Someone presses the e-mail button on a PO, quotation, proforma, sales
+invoice or payment reminder. The mail leaves from **their own Gmail**, using the Google connection
+they made when they signed in with Google. It sits in their Gmail Sent folder. Everything else
+stays as before:
+- the archive Bcc;
+- the "Sent by … · Ref EMA/…" line at the bottom (§120);
+- the Mail history entry.
+
+**When it cannot go out.** The mail is refused, with the reason shown in the mail window. It is
+**never** sent from another address instead:
+
+| Situation | What the person sees |
+|---|---|
+| Google is not set up on the server | **"Mail cannot be sent yet."** with the reason |
+| Their address is not verified yet | **"Your address is not verified yet."** Mail leaves only from your own Gmail, and only after the administrator verifies your address. |
+| Verified, but Gmail is not connected | **"Connect your Gmail to send."** A **Connect Gmail** button takes them to Google and brings them back to the same page. |
+| Google withdrew the access (password change, app removed) | "Connect Gmail" again, as above |
+
+The server applies these rules itself, whatever the screen shows. A request from a script or an
+old page is refused the same way.
+
+**The administrator verifies each address.** Setup › Mail › **Google addresses** lists every
+login with its state:
+- **waiting**: they tried Google sign-in; these come first;
+- **not verified**;
+- **verified**, with when and by whom;
+- **not a work address**: not on your Google Workspace domain, so it cannot be verified;
+- **not a real address**: for example `admin@factory.local`.
+
+To verify, press **Verify**, then **Yes, verify**. Before you verify, check that the address
+really is that person's own work mailbox.
+
+**Removing a verification.** Press **Remove** and give a reason, which goes into the audit log.
+This also:
+- disconnects their Gmail at once;
+- refuses their Google sign-in from then on;
+- ends their open sessions within 15 minutes.
+
+Their password login keeps working.
+
+**Changing a person's e-mail** (Setup › Employee accounts) clears the verification and disconnects
+their Gmail, because the verification belonged to the old address. Verify the new address again.
+
+**Notifications no longer send mail.** "Submitted for approval", "approved", material requests,
+work orders and the rest still reach the right people, in the bell and as a phone push. They are
+no longer e-mailed, because there is no company mailbox to send them from. This also covers the
+two coordinator updates that came with the latest main ("design request status changed"): bell
+and phone, no mail.
+
+**Removed:**
+- the company-mailbox code, the mailed verification codes and the notification mailer
+  (`services/notifications/notify.js`, `attachments.js`);
+- the settings `SMTP_*` and `OTP_SECRET` (they are ignored now);
+- `NOTIFY_ENABLED`, which no longer does anything.
+
+The settings page no longer shows "Send as" or the code buttons.
+
+### 2. Sign in with Google: only for a verified address
+
+- **Not verified yet.** The person sees: *"Your Google address has not been verified by the
+  administrator yet. They have been told — try again once they verify it. You can still sign in
+  with your password."* At the same time:
+  - everyone with Setup rights gets **one** bell notification, at most one every 12 hours per
+    person, and the person moves to the top of Google addresses as **waiting**;
+  - the attempt is in **Login history** ("google: NOT_APPROVED");
+  - the access Google had just granted is **handed back to Google** at once, so the ERP holds
+    nothing for an unverified address. If that person already had a Gmail connection, it is left
+    alone.
+- **Verified.** They are signed in. The same Google sign-in also connects their Gmail for
+  sending, so most people never need the separate "Connect Gmail" step.
+- The other refusals are unchanged: an address outside your Workspace domain, no ERP login with
+  that address, or an inactive login.
+
+### 3. HR punch data, month by month
+
+**The flow.**
+1. The punch machines (Secureye) feed OnTime on the HR PC.
+2. The bridge (`sync.ps1`) sends OnTime's people, punches and its processed days to the ERP every
+   few minutes.
+3. HR sees today and the running month live in HR › Biometric (Day, Month, Leave & half days,
+   Punches).
+4. When a month is over, HR **checks and closes** it.
+
+The closed month is saved inside the ERP as its own register and **never changes again**, even if
+OnTime later sends different data.
+
+**HR › Biometric › Saved months** lists every month with:
+- its status: **Closed · v1**, **Reopened · v1 not final**, **Not closed** or **Month running**;
+- who closed it and when;
+- the number of people;
+- how many OnTime rows there are now.
+
+**Check & close** first checks the month. Each check below must pass, or the month is not closed
+and the screen says exactly what to fix:
+
+| Check | Why |
+|---|---|
+| The month is over | A running month would be saved half-empty |
+| OnTime's latest data has fully arrived and been read | Closing mid-sync would save a mix of old and new |
+| OnTime sent day rows for that month | Nothing to save otherwise |
+| **OnTime's data covers the whole month, 1st to last day** (new) | Days missing from the bridge would be saved blank for everyone, which looks like absence on the muster roll. Have the bridge send the whole month, then close. |
+| Every day code and half-day code OnTime used has a meaning HR confirmed (Setup › Status codes) | An unknown code cannot be counted as present, leave or absent |
+| Every OnTime day row has a status (or half-day statuses that cover the whole day) | Otherwise reprocess the month in OnTime and let the bridge sync |
+| No person has two OnTime rows for one day that say different things | Otherwise correct them in OnTime and let the bridge sync |
+| Nobody else is closing it at that moment | One close at a time. A close interrupted for over 10 minutes can be taken over. |
+
+When the check passes: *"Ready: N people, read from M OnTime day rows, will be saved as version
+1."* Press **Close**.
+
+**Reading a saved month.** Choose the month to see:
+- **Summary** per person: present, half days, leave, absent, off, no row, late days, overtime,
+  days on site;
+- **Muster roll**: one letter per day;
+- **Excel** of exactly that version;
+- **Find a person**.
+
+Click a name to see **that person's every saved month**, one row per month.
+
+**Reopening.** If something was wrong (a code was mapped wrongly, OnTime was corrected), press
+**Reopen** and give a reason (at least 5 characters):
+- the month shows as **"not final"**;
+- the closed version stays readable and downloadable as an "earlier version";
+- **Check & close again** saves version 2.
+
+Every close and reopen is in the audit log with who, when and why.
+
+**Who can do what:**
+- HR people with read rights see saved months and download Excel;
+- closing and reopening needs HR approval rights (`hr.approve`).
+
+Plant scope applies as everywhere else: someone limited to one plant sees and exports only that
+plant's people.
+
+### 4. Phones: HR and the Gate desk
+
+On a phone, the HR menu was a full-height panel pinned over the page, so the page under it could
+not be used. The same applied to the Gate desk. The phone rule existed but was written before the
+desktop rule, so it never applied. This came from main, not this round.
+
+Now, on a phone:
+- the menu is a band at the top that scrolls away with the page;
+- its items sit in one row that scrolls sideways;
+- the Biometric tab row scrolls sideways instead of making the page wider than the phone.
+
+Desktop is unchanged.
+
+### Found and fixed while testing
+
+1. **Partial months.** A month could be closed when OnTime's snapshot started after the 1st or
+   ended before the last day. The missing days would have been saved blank for everybody. Now
+   refused ("PARTIAL_MONTH"), naming the first or last day that did arrive.
+2. **Unused Google access.** A refused Google sign-in left Google's grant to the ERP in place. It
+   is now handed back to Google straight away. It is not handed back when that person already had
+   a Gmail connection, because that would also end the connection they use.
+3. **Phone layout** (part 4 above).
+4. **After merging main.** Round 120's test "every mailing notification names a document type the
+   mail log accepts" failed on main's new design-request event. Since this round no notification
+   mails, that test no longer applied. It is replaced by one that fails if anything on the
+   notification path ever imports a mail sender.
+
+   Main's rollout checklist (`docs/serial-warranty-production-rollout.md`) said to test with
+   "configured SMTP". It now says to sign in with Google and send from your own Gmail.
+
+### Merged
+
+The latest main (14 commits up to c3dfcac: product serials and warranty, supplier registration,
+numbered design requests, coordinator routing) was merged into this branch with no conflicts.
+Every place where main's new code touches mail or notifications was checked:
+- it uses the bell (`salesNotifications`) or `announce`, which this branch keeps unchanged apart
+  from the removed mail step;
+- nothing in main uses the removed files.
+
+**Two rules that came with main** (not with this round) will change day-to-day work after you
+deploy. They showed up in testing:
+- **Shop floors.** Design, production and costing people now see orders and design work only for
+  the shop floors set on their login. A design engineer with no floors cannot be given design
+  work: *"… has no shop floor assigned … set their divisions and lines on Setup › Access."* Set
+  each such person's floors before you deploy.
+- **Supplier registration.** A **new** supplier cannot get an RFQ or a PO until its registration
+  is approved in Supplier 360: *"Every selected supplier must be active and eligible in Supplier
+  360."* Existing suppliers keep working.
+
+### Tested
+
+Everything ran on a scratch database with made-up people, suppliers and documents. Google and Gmail
+were a local stand-in that behaves like Google: sign-in, the "send mail" permission, sending,
+withdrawn access, refresh refused. A local mail server stood ready to catch any mail sent the old
+way; it received **none**. Nothing real was contacted.
+
+| Check | Result |
+|---|---|
+| Unit tests | 10 new tests:<br>• month blockers, including a partial month at either end;<br>• versions; the verification rule;<br>• notifications import no mail sender.<br>All backend unit tests on the merged code: **632 passed, 0 failed** (6 skipped as before). |
+| Mail and Google sign-in, through the API | **46 of 46.** Covered:<br>• the old code routes are gone;<br>• an unverified person cannot send;<br>• notifications reach the bell, never mail;<br>• refused Google sign-in: one admin bell (not two), Google's grant handed back, login history, the waiting list;<br>• verifying: a stale address is refused, a non-admin is refused, a non-work address is refused;<br>• Gmail not connected → Google sign-in → ready → a PO sent from that person's Gmail, with the "Sent by" line and its Mail history entry;<br>• the test mail; a background document mail with no sender refused;<br>• e-mail change clears the verification and Gmail;<br>• verification removed between Google's answer and the ERP's: refused;<br>• removing a verification disconnects Gmail, blocks the refresh and Google sign-in, and is audited;<br>• the local mail server received nothing;<br>• no unguarded write or mail error in the server log. |
+| Saved months, through the API | **50 of 50.** Covered:<br>• list and permissions;<br>• every blocker: partial month at either end, unknown day and half-day codes, a snapshot still syncing;<br>• two people pressing Close at once: one wins, the other is told; a stale close is taken over;<br>• the saved register re-counted independently from OnTime's rows;<br>• later OnTime data leaves the saved month unchanged;<br>• reopen with reason, then version 2, with version 1 still readable;<br>• Excel per version;<br>• a person's months;<br>• plant scope; the audit log. |
+| In the browser | **23 of 23.** Covered:<br>• the sign-in page message;<br>• Google addresses: waiting, "not a work address", Verify → verified;<br>• the mail window: "not verified", "Connect your Gmail", then Connect Gmail → Google → back → Send via Gmail;<br>• Saved months: list, the partial-month problem shown, version 2 with version 1 as "earlier version", muster roll search, a person's months, reopen (reason required), close again to version 3;<br>• iPhone 13 width: no sideways scroll;<br>• HR executive view;<br>• no page errors. |
+| The same three on the merged code | Again **50/50, 46/46, 23/23** after merging main |
+| Round 119's attendance suites, on the final code | The bridge contract and HR › Biometric reads, permissions and plant scope: **35 of 35**. HR › Biometric in the browser, including a phone: **12 of 12** |
+| GitHub's checks, run locally | On a clean copy of the merged code:<br>• install;<br>• syntax of every backend file;<br>• `npm test`;<br>• both frontend builds (`build`, `build:sales`).<br>All pass, after the test replaced in "Found and fixed" 4. |
+| Full regression (fresh database, every earlier round's suite), compared with main | **No difference from main.** Both ran the same 52 suites on a fresh database, compared check by check:<br>• unit tests: 637 passed, 0 failed (main: 604; this branch adds 33);<br>• 27 suites pass in full on both;<br>• 23 fail or stop at the same checks, with the same errors, on both. The ones traced come from rules main added after those suites were written: shop floors, supplier registration, required design-request fields and exact serial numbers;<br>• the integrity audit has the same 8 findings (all in the test data);<br>• the no-permission probe reaches the same 11 routes on both. The new one since round 120 is main's "Work order not found" for a work order outside your floors.<br>The only text that differs between the two runs is a random PO number in the test data. |
+
+Screenshots: r121-*.png (in the ZIP).
+
+### Files
+
+New:
+- `backend/src/services/mail/verified.js`
+- `backend/src/services/biometric/months.js`
+- `backend/test/biometric/months.test.js`
+- `backend/test/google/verified.test.js`
+- `backend/test/notifications/notificationsNoMail.test.js`
+
+Changed:
+- `backend/.env.example`, `render.yaml`
+- `backend/src/app.js`
+- `backend/src/models/mail.js`
+- `backend/src/modules/admin/routes.js`, `auth/google.js`, `hr/routes.js`, `mail/routes.js`
+- `backend/src/services/biometric/export.js`
+- `backend/src/services/google/gmail.js`
+- `backend/src/services/hrAccess.js`
+- `backend/src/services/mail/mailCentre.js`
+- `backend/src/services/notificationCentre.js`, `notifications/events.js`
+- `backend/src/services/pdf/internalDocuments.js`, `pdf/purchaseOrderPdf.js`
+- `backend/src/services/push/fcm.js`
+- `backend/src/services/salesEmail.js`
+- `frontend/src/components/EmailComposer.jsx`, `GmailCard.jsx`
+- `frontend/src/lib/googleSignIn.js`
+- `frontend/src/pages/admin/MailCentre.jsx`
+- `frontend/src/pages/hr/HrBiometric.jsx`
+- `frontend/src/pages/o2c/Receivables.jsx`, `sales/ProformaDetail.jsx`
+- `frontend/src/styles/biometric.css`, `hr.css`
+- `docs/serial-warranty-production-rollout.md`
+
+Deleted:
+- `backend/src/services/notifications/notify.js`
+- `backend/src/services/notifications/attachments.js`
+- `backend/test/notifications/emailLogTypes.test.js`
+
+**On Render you can delete:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
+`SMTP_PASSWORD`, `SMTP_FROM`, `OTP_SECRET` and `NOTIFY_ENABLED`. Nothing new to add beyond the
+Google settings from round 119.
+
+### Setting it up, step by step
+
+Never paste a password, client secret or token into a chat, WhatsApp or a screenshot. Type it
+straight into Google or Render.
+
+**A. Deploy.** Merge the pull request. Then deploy the backend on Render (erp-qhwk) and the frontend
+on Vercel. Automatic deploys are off, so start both by hand. Before that, set each design,
+production and costing person's shop floors (Setup › Access); main's rule needs them.
+
+**B. Google Cloud: once, by the Google Workspace administrator**
+1. console.cloud.google.com → **New project** "NEMR ERP", under the nemrgroup.com organisation.
+2. APIs & Services → Library → **Gmail API** → Enable.
+3. APIs & Services → **OAuth consent screen**:
+   - user type **Internal**: only nemrgroup.com accounts, and no Google review;
+   - app name "NEMR ERP";
+   - scopes `openid`, `email`, `profile` and `.../auth/gmail.send`.
+4. APIs & Services → Credentials → Create credentials → **OAuth client ID**:
+   - type **Web application**;
+   - authorised redirect URI exactly `https://erp-qhwk.onrender.com/api/auth/google/callback`.
+
+   Google shows a Client ID and a Client secret.
+5. Render → erp-qhwk → Environment:
+   - **add** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_WORKSPACE_DOMAINS` =
+     `nemrgroup.com`;
+   - **delete** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`,
+     `SMTP_FROM`, `OTP_SECRET` and `NOTIFY_ENABLED` if they are there.
+
+   Save; Render restarts.
+6. If someone gets "This app is blocked": admin.google.com → Security → Access and data control →
+   API controls → Manage third-party app access → the client ID → **Trusted**.
+
+**C. In the ERP: the administrator**
+1. Setup › Employee accounts: make each person's e-mail **exactly** their Google work address
+   (tarun@nemrgroup.com).
+2. Setup › Mail › **Google addresses**:
+   - check each address is that person's own mailbox;
+   - press **Verify** → **Yes, verify**;
+   - people who already tried Google sign-in are at the top as **waiting**.
+3. Setup › Mail › Settings: set the **Archive BCC** and the **Company name** for the "Sent by"
+   line.
+
+**D. Each person: once**
+1. Sign-in page → **Sign in with Google** → choose the work account.
+2. When Google asks to "Send email on your behalf", press **Allow**. That also connects their Gmail
+   for sending.
+3. From then on, every e-mail button sends from their own Gmail:
+   - the mail is in their Sent folder;
+   - it carries the archive Bcc;
+   - it ends with "Sent by Name (address) … · Ref EMA/…".
+
+   If the mail window says "Connect your Gmail to send", press **Connect Gmail**.
+
+**E. The HR punch system**
+1. **On the HR PC.** OnTime keeps running as now. Install the bridge from the round-119 handover:
+   - make a **new** token with `New-Token.ps1`; the one that was in our chat must not be used;
+   - run `Configure-Agent.ps1` with the server `https://erp-qhwk.onrender.com`, the new token and
+     a source ID such as `nemr-ontime-01`.
+2. **On Render.** Set `BIOMETRIC_SYNC_TOKEN` (the same new token) and `BIOMETRIC_SOURCE_ID` (the same
+   source ID). Save.
+3. **HR › Biometric › Setup, once.** Receiving shows the last heartbeat and data. Then:
+   - **OnTime day status codes**: say what each code means (Present, Half day, Absent, Leave,
+     Weekly off, Holiday or Ignore);
+   - **OnTime first / second half codes**: the same (Present, Absent, Leave, Off or Ignore). A month
+     cannot be closed while a code it uses has no meaning;
+   - **Devices**: mark the canteen machine **Canteen**, so its punches do not count as attendance;
+   - **Companies and plants**: put each OnTime company under its plant;
+   - **Department names**: name the department numbers.
+4. **Every day.** Day tab, which shows each person's in, out, time on site and how the day counts.
+   - If the yellow note says "No sync for over 30 minutes", check the HR PC and the bridge.
+   - Leave & half days and Punches are there for checking.
+5. **Each month, in the first days of the next month.**
+   - HR › Biometric › **Saved months** → the month → **Check & close**. Fix anything it lists,
+     usually a new code to confirm in Setup or a correction in OnTime. Let the bridge sync, then
+     press **Check again** → **Close**.
+   - Download the **Excel** for payroll.
+   - Close soon after the month ends. If the check says OnTime's data starts after the 1st, the
+     bridge is no longer sending the start of that month: have it send the whole month, let it
+     sync, then close.
+6. **A mistake found later.** **Reopen** the month with a reason. Correct it in OnTime or in Setup,
+   let the bridge sync, then **Check & close again**. Version 2 is saved and version 1 stays
+   readable.
+7. **One employee's history.** Open any saved month and click the person's name: every saved month
+   for them, one row each.

@@ -4,8 +4,8 @@ import { logger } from '../../config/logger.js';
 /**
  * Phone notifications, over Firebase Cloud Messaging's HTTP v1 API.
  *
- * The third transport, after the bell (notificationStore.js) and e-mail
- * (notifications/notify.js), and it follows the rules the e-mail one set,
+ * The second transport, after the bell (notificationStore.js); notification e-mail
+ * (notifications/notify.js) was removed in round 121. It follows the rules that one set,
  * because they were learned the hard way:
  *
  *   Never break the workflow. A sales order that was confirmed has been

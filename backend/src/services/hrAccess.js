@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { recordAudit } from './audit.js';
 import { assignedPlantScope } from '../tenancy/plantScope.js';
 import { forgetUser } from './authCache.js';
+import { VERIFY_PROJECTION, isAdminVerified } from './mail/verified.js';
 
 /**
  * Users & access from the HR workspace — the ERP logins, not employee records.
@@ -75,11 +76,11 @@ export async function listUsers({ q, role, status = 'ALL' } = {}) {
   const rows = byRole.filter((u) => reach.get(S(u._id)) !== 'NONE');
   const ids = rows.map((u) => u._id);
   const [raw, access, emps] = await Promise.all([
-    M('User').collection.find({ _id: { $in: ids } }, { projection: { emailVerifiedAt: 1, emailVerifiedFor: 1, email: 1, reportsTo: 1 } }).toArray(),
+    M('User').collection.find({ _id: { $in: ids } }, { projection: { ...VERIFY_PROJECTION, reportsTo: 1 } }).toArray(),
     M('UserPlantAccess') ? M('UserPlantAccess').find({ user: { $in: ids } }).select('user allPlants plants').populate('plants', 'code').lean() : [],
     M('Employee') ? M('Employee').find({ user: { $in: ids } }).select('user code name').setOptions({ skipPlantScope: true }).lean() : [],
   ]);
-  const ver = new Map(raw.map((u) => [S(u._id), Boolean(u.emailVerifiedAt && String(u.emailVerifiedFor || '').toLowerCase() === String(u.email || '').toLowerCase())]));
+  const ver = new Map(raw.map((u) => [S(u._id), isAdminVerified(u)])); // round 121: verified by an administrator, for this exact address
   const mgrOf = new Map(raw.map((u) => [S(u._id), u.reportsTo ? S(u.reportsTo) : null]));
   const nameOf = new Map((await M('User').find({}).select('name').lean()).map((u) => [S(u._id), u.name]));
   const acc = new Map(access.map((a) => [S(a.user), a]));

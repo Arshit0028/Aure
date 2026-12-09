@@ -114,6 +114,15 @@ export function AuthProvider({ children }) {
     return data.user;
   }, []);
 
+  /* Round 119: the one-time ticket Google's answer produced, with this tab's own value for that sign-in. */
+  const signInWithGoogle = useCallback(async (ticket, client) => {
+    const { data } = await post('/auth/google/finish', { ticket, client }, { silent: true });
+    setTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
+    setUser(data.user);
+    push.start().catch(() => {});
+    return data.user;
+  }, []);
+
   const signOut = useCallback(async () => {
     /* Before the token goes: a phone left registered would keep buzzing for
        someone who has signed out of it. */
@@ -145,6 +154,7 @@ export function AuthProvider({ children }) {
       loading,
       reconnecting,
       signIn,
+      signInWithGoogle,
       signOut,
       /** Patch the signed-in person's own fields after a change on My profile (e.g. the photo). */
       updateUser: (patch) => setUser((u) => (u ? { ...u, ...patch } : u)),
@@ -157,7 +167,7 @@ export function AuthProvider({ children }) {
       roleCodes: user?.roleCodes || [],
       permissions: native
     };
-  }, [user, loading, reconnecting, salesKeys, signIn, signOut]);
+  }, [user, loading, reconnecting, salesKeys, signIn, signInWithGoogle, signOut]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

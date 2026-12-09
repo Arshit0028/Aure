@@ -4,6 +4,9 @@ import * as hr from '../../services/hr.js';
 import * as access from '../../services/hrAccess.js';
 import { currentPlantScope } from '../../tenancy/plantScope.js';
 import * as joining from '../../services/hrOnboarding.js';
+import * as bio from '../../services/biometric/hrView.js';
+import * as bioExport from '../../services/biometric/export.js';
+import * as bioMonths from '../../services/biometric/months.js';
 
 /**
  * HRMS — /api/hr
@@ -108,12 +111,48 @@ export function createHrRouter({ authenticate, requirePermission, service = hr }
   r.patch('/holidays/:id', can('hr.update'), json, run(async (req, res) => send(res, await service.updateHoliday(req.params.id, req.body || {}, req.user))));
   r.delete('/holidays/:id', can('hr.update'), run(async (req, res) => send(res, await service.removeHoliday(req.params.id, req.user, { everyPlant: req.query.everyPlant === '1' }))));
 
+  /* Biometric (round 119): what the OnTime bridge delivered — kept apart from the employee records above. */
+  r.get('/biometric/today', can('hr.read'), run(async (req, res) => send(res, await bio.today())));
+  r.get('/biometric/status', can('hr.read'), run(async (req, res) => send(res, await bio.status())));
+  r.get('/biometric/day', can('hr.read'), run(async (req, res) => send(res, await bio.dayRegister(req.query))));
+  r.get('/biometric/month', can('hr.read'), run(async (req, res) => {
+    const summary = await bio.monthSummary(req.query);
+    send(res, { ...summary, saved: summary.month ? await bioMonths.headerOf(summary.month) : null });
+  }));
+  r.get('/biometric/records', can('hr.read'), run(async (req, res) => send(res, await bio.records(req.query))));
+  r.get('/biometric/punches', can('hr.read'), run(async (req, res) => send(res, await bio.punchLog(req.query))));
+  r.get('/biometric/employees', can('hr.read'), run(async (req, res) => send(res, await bio.employees(req.query))));
+  r.get('/biometric/export.xlsx', can('hr.read'), run(async (req, res) => {
+    const { buffer, filename } = await bioExport.workbook(req.query);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  }));
+  /* Saved months (round 121): close a month into a register that later OnTime data does not change. */
+  r.get('/biometric/months', can('hr.read'), run(async (req, res) => {
+    const out = await bioMonths.listMonths();
+    send(res, { ...out, canClose: Boolean(out.canClose && has(req, 'hr.approve')) });
+  }));
+  r.get('/biometric/months/:month', can('hr.read'), run(async (req, res) => send(res, await bioMonths.savedMonth(req.params.month, req.query))));
+  r.get('/biometric/months/:month/check', can('hr.approve'), run(async (req, res) => send(res, await bioMonths.checkMonth(req.params.month))));
+  r.post('/biometric/months/:month/close', can('hr.approve'), run(async (req, res) => send(res, await bioMonths.closeMonth(req.params.month, req.user), 201)));
+  r.post('/biometric/months/:month/reopen', can('hr.approve'), json, run(async (req, res) => send(res, await bioMonths.reopenMonth(req.params.month, req.body?.reason, req.user))));
+  r.get('/biometric/months/:month/export.xlsx', can('hr.read'), run(async (req, res) => {
+    const { buffer, filename } = await bioExport.savedWorkbook(req.params.month, req.query);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  }));
+  r.get('/biometric/employee-months/:employee', can('hr.read'), run(async (req, res) => send(res, await bioMonths.employeeMonths(req.params.employee))));
+  /* Names, devices and plants: hr.update. What a status code means decides leave and absence: hr.approve. */
+  r.put('/biometric/settings', can('hr.update'), json, run(async (req, res) => send(res, await bio.saveSettings(req.body || {}, req.user, { canDecideCodes: has(req, 'hr.approve') }))));
+
   // eslint-disable-next-line no-unused-vars
   r.use((err, req, res, next) => {
     const status = Number(err.status || err.statusCode) || (err.name === 'ValidationError' ? 400 : 500);
     if (status >= 500 && !err.expose) console.error('[hr]', req.method, req.originalUrl, err);
     const message = err.name === 'ValidationError' ? `Check: ${Object.keys(err.errors || {}).join(', ')}` : (status < 500 || err.expose ? err.message : 'Something went wrong.');
-    res.status(status).json({ data: null, meta: null, error: { message, code: err.code || 'ERROR' } });
+    res.status(status).json({ data: null, meta: null, error: { message, code: err.code || 'ERROR', ...(Array.isArray(err.problems) ? { problems: err.problems } : {}) } });
   });
   return r;
 }

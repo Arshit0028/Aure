@@ -61,6 +61,7 @@ import "./styles/sales.css";
 import "./lib/secureDownloads.js";
 
 import Login from "./pages/Login.jsx";
+const GoogleDone = lazyPage(() => import("./pages/GoogleDone.jsx"));
 import Dashboard from "./pages/Dashboard.jsx";
 const Approvals = lazyPage(() => import("./pages/Approvals.jsx"));
 const ResourcePage = lazyPage(() => import("./pages/ResourcePage.jsx"));
@@ -207,6 +208,7 @@ const HrAttendance = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => 
 const HrLeave = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrLeave })));
 const HrHolidays = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrHolidays })));
 const HrSettings = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrSettings })));
+const HrBiometric = lazyPage(() => import("./pages/hr/HrBiometric.jsx"));
 const HrMe = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrMe })));
 const HrAccess = lazyPage(() => import("./pages/hr/HrAccess.jsx"));
 const HrJoining = lazyPage(() => import("./pages/hr/HrJoining.jsx"));
@@ -477,6 +479,9 @@ function routeTree() {
         }
       />
 
+      {/* Google sends the browser here after signing in (round 119); it trades the ticket for a session. */}
+      <Route path="/auth/google/done" element={<GoogleDone />} />
+
       {/*
         The customer decision page sits outside Protected on purpose. It is
         reached from a signed token in a quotation email; a customer has no
@@ -511,6 +516,7 @@ function routeTree() {
         <Route path="employees" element={<HrEmployees />} />
         <Route path="employees/:id" element={<HrEmployee />} />
         <Route path="attendance" element={<HrAttendance />} />
+        <Route path="biometric" element={<HrBiometric />} />
         <Route path="leave" element={<HrLeave />} />
         <Route path="holidays" element={<HrHolidays />} />
         <Route path="settings" element={<HrSettings />} />

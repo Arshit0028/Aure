@@ -1,23 +1,24 @@
-import crypto from 'node:crypto';
 import mongoose from 'mongoose';
-import { MailSetting, EmailOtp } from '../../models/mail.js';
+import { MailSetting } from '../../models/mail.js';
 import { recordAudit } from '../audit.js';
-import { derivedSecret } from '../../config/env.js';
+import { gmailSenderOf, gmailTransport, disconnectGmail } from '../google/gmail.js';
+import googleOauth from '../google/oauth.js';
+import { whoSent, sentByLine, appendToHtml, appendToText } from './sentBy.js';
+import { VERIFY_PROJECTION, lower, isAdminVerified, verificationState } from './verified.js';
 
 /**
  * Mail centre — one set of rules for every mail the ERP sends.
  *
- *   Sender      sendAs USER: from the signed-in user's own address, if it is
- *               verified and in an allowed domain (needs a relay that may send
- *               as any address of the domain — Google Workspace SMTP relay).
- *               Otherwise — or with sendAs COMPANY — from the company mailbox
- *               as "Riya Sharma via NEMR", replies going to the user.
- *   Verified    an address is verified by a one-time code mailed to it. With
- *               requireVerifiedSender, nobody sends documents until verified —
- *               a made-up or mistyped address cannot be used.
- *   Archive     alwaysBcc is added to every document mail (never to codes).
- *   History     every mail — document, purchase order, code — is in EmailLog
- *               with sender, recipients, cc, bcc, subject, attachments, status.
+ *   Sender      Round 121: always the signed-in person's own Gmail. There is no company mailbox
+ *               and no SMTP server: a mail nobody pressed Send on is not sent at all, and a person
+ *               whose Gmail is not connected is told so — nothing ever falls back to a shared
+ *               address. The mail sits in the person's Gmail Sent folder.
+ *   Verified    the person's address must have been verified by an administrator (Setup › Mail ›
+ *               Google addresses). That same verification lets them sign in with Google and
+ *               connect Gmail. Changing the login's address cancels it.
+ *   Archive     alwaysBcc is added to every mail.
+ *   History     every mail is in EmailLog with sender, recipients, cc, bcc, subject, attachments,
+ *               status, and a "Sent by … · Ref EMA/…" line at its foot (sentBy.js).
  */
 
 const E = (status, message, code) => Object.assign(new Error(message), { status, statusCode: status, expose: true, code });
@@ -27,10 +28,6 @@ const S = (v) => String(v?._id || v || '');
 const isId = (v) => /^[a-f0-9]{24}$/i.test(String(v || ''));
 const audit = (e) => recordAudit({ module: 'admin', ...e }).catch(() => {});
 const MAX_RECIPIENTS = 50;
-const OTP_MINUTES = 10;
-const OTP_ATTEMPTS = 5;
-const OTP_COOLDOWN_S = 60;
-const OTP_PER_HOUR = 5;
 
 /* ------------------------------------------------------------------------ *
  * Addresses (pure — tested)
@@ -57,109 +54,89 @@ export function mergeRecipients({ to = [], cc = [], bcc = [], alwaysBcc = [] }) 
   return { to: T, cc: C, bcc: B };
 }
 
-/** Who the mail is from, given the rules. Pure. */
-export function resolveSender({ user, verified, settings, companyAddress, companyName }) {
-  const domain = String(user?.email || '').split('@')[1]?.toLowerCase();
-  const allowed = (settings?.senderDomains || []).map((d) => d.toLowerCase());
-  const label = companyName || 'ERP';
-  if (settings?.sendAs === 'USER' && verified && domain && allowed.includes(domain)) {
-    return { mode: 'AS_USER', fromName: user.name, fromAddress: user.email, replyTo: user.email };
-  }
-  return {
-    mode: 'ON_BEHALF',
-    fromName: user?.name ? `${user.name} via ${label}` : label,
-    fromAddress: companyAddress,
-    replyTo: verified ? user.email : undefined,
-    why: settings?.sendAs === 'USER' ? (!verified ? 'NOT_VERIFIED' : 'DOMAIN_NOT_ALLOWED') : 'COMPANY_MAILBOX',
-  };
-}
 export const formatFrom = ({ fromName, fromAddress }) => `"${String(fromName || '').replace(/["\\\r\n]/g, '')}" <${fromAddress}>`;
 
+/**
+ * Whether this person can send now, and if not, why. Pure — tested.
+ *   googleOn   Google sign-in with Gmail sending is set up on the server
+ *   verified   an administrator verified the person's address
+ *   gmail      { email } of their connected Gmail, or null
+ */
+export function sendState({ googleOn, verified, gmail, email }) {
+  if (!googleOn) return { ready: false, reason: 'GOOGLE_OFF', code: 'MAIL_OFF', status: 409, message: 'Mail leaves from each person\'s own Gmail, and Gmail sending is not set up on this server. Ask your administrator.' };
+  if (!verified) return { ready: false, reason: 'NOT_VERIFIED', code: 'EMAIL_NOT_VERIFIED', status: 403, message: `Your address${email ? ` (${email})` : ''} has not been verified by the administrator yet. You can send mail once they verify it.` };
+  if (!gmail) return { ready: false, reason: 'NOT_CONNECTED', code: 'GMAIL_NOT_CONNECTED', status: 409, message: 'Connect your Gmail first (My profile › Gmail). Mail you send from the ERP always leaves from your own Gmail.' };
+  return { ready: true, reason: null };
+}
+
 /* ------------------------------------------------------------------------ *
- * Settings and sender
+ * Settings
  * ------------------------------------------------------------------------ */
 
-const companyAddress = () => process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@localhost';
+const googleState = () => {
+  const g = googleOauth.config();
+  return { enabled: g.enabled, gmailSend: g.enabled && g.gmailSend, domains: g.enabled ? g.domains : [] };
+};
 
 export async function getSettings() {
   const s = await MailSetting.findOne({ key: 'default' }).lean();
-  const domain = companyAddress().split('@')[1];
   return {
-    sendAs: s?.sendAs || 'COMPANY',
-    senderDomains: s?.senderDomains?.length ? s.senderDomains : (domain && domain !== 'localhost' ? [domain] : []),
     alwaysBcc: s?.alwaysBcc || [],
-    requireVerifiedSender: s?.requireVerifiedSender ?? true,
     companyName: s?.companyName || process.env.MAIL_COMPANY_NAME || '',
-    smtp: { configured: Boolean(process.env.SMTP_HOST), host: process.env.SMTP_HOST || null, from: companyAddress() },
+    google: googleState(),
   };
 }
 
+/** Only the archive copy and the company name are settings now; the sender is always the person. */
 export async function saveSettings(body = {}, actor) {
   const $set = { updatedBy: actor?._id };
-  if (body.sendAs !== undefined) { if (!['USER', 'COMPANY'].includes(body.sendAs)) throw bad('sendAs is USER or COMPANY.'); $set.sendAs = body.sendAs; }
-  if (body.senderDomains !== undefined) {
-    const d = (Array.isArray(body.senderDomains) ? body.senderDomains : String(body.senderDomains).split(/[,;\s]+/)).map((x) => x.trim().toLowerCase().replace(/^@/, '')).filter(Boolean);
-    if (d.some((x) => !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(x))) throw bad('Sender domains look like nemr.in.');
-    $set.senderDomains = [...new Set(d)];
-  }
   if (body.alwaysBcc !== undefined) $set.alwaysBcc = parseAddresses(body.alwaysBcc, 'Archive BCC');
-  if (body.requireVerifiedSender !== undefined) $set.requireVerifiedSender = Boolean(body.requireVerifiedSender);
   if (body.companyName !== undefined) $set.companyName = String(body.companyName || '').slice(0, 120);
   await MailSetting.updateOne({ key: 'default' }, { $set, $setOnInsert: { key: 'default' } }, { upsert: true });
-  await audit({ action: 'UPDATE', entityType: 'MailSetting', actor, message: `Mail settings: ${Object.keys($set).filter((k) => k !== 'updatedBy').map((k) => `${k}=${JSON.stringify($set[k])}`).join('; ')}` });
+  await audit({ action: 'UPDATE', entityType: 'MailSetting', actor, message: `Mail settings: ${Object.keys($set).filter((k) => k !== 'updatedBy').map((k) => `${k}=${JSON.stringify($set[k])}`).join('; ') || 'no change'}` });
   return getSettings();
 }
 
-/** A user's verification, read straight from the collection (no schema change needed). */
+/* ------------------------------------------------------------------------ *
+ * Verification (by an administrator) and the sender
+ * ------------------------------------------------------------------------ */
+
+const rawUser = (id) => (isId(S(id)) ? M('User').collection.findOne({ _id: new mongoose.Types.ObjectId(S(id)) }, { projection: VERIFY_PROJECTION }) : null);
+
+/** A login's address and whether an administrator verified it. */
 export async function verificationOf(userId) {
-  const u = await M('User').collection.findOne({ _id: new mongoose.Types.ObjectId(S(userId)) }, { projection: { name: 1, email: 1, emailVerifiedAt: 1, emailVerifiedFor: 1 } });
+  const u = await rawUser(userId);
   if (!u) return null;
-  const verified = Boolean(u.emailVerifiedAt && u.emailVerifiedFor && String(u.emailVerifiedFor).toLowerCase() === String(u.email || '').toLowerCase());
-  return { _id: u._id, name: u.name, email: u.email, verified, verifiedAt: verified ? u.emailVerifiedAt : null };
+  return { _id: u._id, name: u.name, email: u.email, active: u.isActive !== false, ...verificationState(u) };
 }
 
 export async function senderFor(actor) {
   const [v, settings] = await Promise.all([verificationOf(actor?._id), getSettings()]);
-  const sender = resolveSender({ user: v || actor, verified: Boolean(v?.verified), settings, companyAddress: companyAddress(), companyName: settings.companyName });
-  return { ...sender, verified: Boolean(v?.verified), email: v?.email || actor?.email, requireVerifiedSender: settings.requireVerifiedSender, alwaysBcc: settings.alwaysBcc, smtpConfigured: settings.smtp.configured };
+  const g = settings.google;
+  const email = v?.email || actor?.email || null;
+  const gmail = g.gmailSend && v?.verified ? await gmailSenderOf(actor?._id, email).catch(() => null) : null;
+  const st = sendState({ googleOn: g.gmailSend, verified: Boolean(v?.verified), gmail, email });
+  const base = {
+    email, fromName: v?.name || actor?.name || '', verified: Boolean(v?.verified), verifiedAt: v?.verifiedAt || null, verifiedByName: v?.verifiedByName || null,
+    alwaysBcc: settings.alwaysBcc, google: { available: g.gmailSend, connected: Boolean(gmail) },
+  };
+  if (!st.ready) return { ...base, mode: 'NONE', ready: false, reason: st.reason, code: st.code, httpStatus: st.status, message: st.message };
+  return { ...base, mode: 'GMAIL', ready: true, reason: null, fromAddress: gmail.email, replyTo: gmail.email };
 }
 
-/** Everything a document mail needs: from, reply-to and the final recipient lists. Refuses unverified senders. */
+/** From, reply-to and the final recipient lists — or the reason this person cannot send yet. */
 export async function envelope({ actor, to, cc, bcc }) {
-  if (!actor?._id) {
-    /* System mail (no signed-in sender): the company mailbox, no verification needed. */
-    const settings = await getSettings();
-    const r = mergeRecipients({ to, cc, bcc, alwaysBcc: settings.alwaysBcc });
-    const fromName = settings.companyName || 'ERP';
-    return { ...r, from: formatFrom({ fromName, fromAddress: companyAddress() }), fromName, fromAddress: companyAddress(), replyTo: undefined, mode: 'SYSTEM' };
-  }
+  if (!actor?._id) throw E(403, 'Mail is sent only by a signed-in person, from their own Gmail — the ERP has no mailbox of its own.', 'NO_SENDER');
   const s = await senderFor(actor);
-  if (s.requireVerifiedSender && !s.verified) {
-    throw E(403, `Verify your e-mail address (${s.email}) before sending mail from the ERP — a code will be sent to it.`, 'EMAIL_NOT_VERIFIED');
-  }
+  if (!s.ready) throw E(s.httpStatus, s.message, s.code);
   const r = mergeRecipients({ to, cc, bcc, alwaysBcc: s.alwaysBcc });
-  return { ...r, from: formatFrom(s), fromName: s.fromName, fromAddress: s.fromAddress, replyTo: s.replyTo, mode: s.mode };
+  return { ...r, from: formatFrom(s), fromName: s.fromName, fromAddress: s.fromAddress, replyTo: s.replyTo, mode: 'GMAIL', userId: actor._id };
 }
 
-/* ------------------------------------------------------------------------ *
- * Transport (same SMTP_* settings as the sales mailer)
- * ------------------------------------------------------------------------ */
-
-let transport = null;
-export async function getTransport() {
-  if (transport) return transport;
-  if (!process.env.SMTP_HOST) {
-    transport = { mode: 'console', async sendMail(m) { console.log(`[mail] CONSOLE (SMTP_HOST not set) to=${m.to} cc=${m.cc || ''} bcc=${m.bcc || ''} subject=${m.subject}`); return { messageId: `console-${Date.now()}@localhost`, response: 'logged to console' }; } };
-    return transport;
-  }
-  const { default: nodemailer } = await import('nodemailer');
-  transport = nodemailer.createTransport({
-    host: process.env.SMTP_HOST, port: Number(process.env.SMTP_PORT || 587), secure: String(process.env.SMTP_SECURE || 'false') === 'true',
-    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } : undefined,
-    pool: true, maxConnections: 3, requireTLS: String(process.env.SMTP_SECURE || 'false') !== 'true',
-  });
-  transport.mode = 'smtp';
-  return transport;
+/** The sender's own Gmail. There is no other way out. */
+export function transportFor(env) {
+  if (env?.mode !== 'GMAIL' || !env.userId) throw E(409, 'Mail leaves only from the sender\'s own Gmail.', 'GMAIL_NOT_CONNECTED');
+  return gmailTransport(env.userId);
 }
 
 /* ------------------------------------------------------------------------ *
@@ -169,10 +146,7 @@ export async function getTransport() {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nextLogNumber = async () => (await import('../numberSeries.js')).nextNumber('EmailLog');
 
-/**
- * Sends one mail and records it. `storeBody: false` keeps the body out of the
- * history (verification codes). Errors are recorded and re-thrown.
- */
+/** Sends one mail from the sender's Gmail and records it. Errors are recorded and re-thrown. */
 export async function sendAndLog({ actor, env, subject, html, text, attachments = [], entityType, entityId, entityNumber, templateCode, storeBody = true, plant }) {
   const EmailLog = M('EmailLog');
   const log = await EmailLog.create({
@@ -181,19 +155,36 @@ export async function sendAndLog({ actor, env, subject, html, text, attachments 
     subject, templateCode, status: 'SENDING', attempts: 1, sentBy: actor?._id, createdBy: actor?._id,
     attachments: attachments.map((a) => ({ filename: a.filename, size: a.content?.length, source: a.source || 'GENERATED_PDF' })),
   });
+  /* Round 120: who pressed Send and this mail's number, at the foot of the mail. Added after the
+     sender wrote the message, so it cannot be edited out; stored with the body below. */
   try {
-    const t = await getTransport();
+    const [who, settings] = await Promise.all([whoSent(actor), getSettings()]);
+    const line = sentByLine({ who, number: log.number, company: settings.companyName });
+    html = appendToHtml(html, line);
+    text = text ? appendToText(text, line) : String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const t = transportFor(env);
     const r = await t.sendMail({
       from: env.from, to: env.to.join(', '), cc: env.cc.length ? env.cc.join(', ') : undefined, bcc: env.bcc.length ? env.bcc.join(', ') : undefined,
-      replyTo: env.replyTo, subject, html, text: text || String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+      replyTo: env.replyTo, subject, html, text,
       attachments: attachments.map((a) => ({ filename: a.filename, content: a.content, contentType: a.contentType })),
     });
     await EmailLog.updateOne({ _id: log._id }, { $set: { status: 'SENT', sentAt: new Date(), providerMessageId: r.messageId, providerResponse: String(r.response || '').slice(0, 500), ...(storeBody ? { bodyHtml: html } : {}) } });
     return { ...log.toObject(), status: 'SENT', providerMessageId: r.messageId, transport: t.mode };
   } catch (err) {
     await EmailLog.updateOne({ _id: log._id }, { $set: { status: 'FAILED', error: String(err.message).slice(0, 500) } });
+    if (/^GMAIL_(RECONNECT|NOT_CONNECTED)$|^TOO_LARGE$/.test(err.code || '')) throw err; // says what to do
     throw E(502, `The mail could not be sent: ${err.message}`, 'SEND_FAILED');
   }
+}
+
+/** A test mail from my own Gmail to myself. */
+export async function sendTestMail(actor) {
+  const env = await envelope({ actor, to: [actor.email] });
+  const log = await sendAndLog({
+    actor, env, subject: 'Test mail from the ERP', entityType: 'User', entityId: actor._id, entityNumber: actor.email, templateCode: 'TEST',
+    html: `<p>This test went out from your own Gmail, through the ERP.</p><p>From: ${esc(env.from)}<br>Archive BCC: ${esc(env.bcc.join(', ') || 'none')}</p>`,
+  });
+  return { sent: true, from: env.from, bcc: env.bcc, number: log.number, transport: log.transport };
 }
 
 export async function history({ q, status, entityType, from, to, mine, page = 1, limit = 50 } = {}, actor, { all = false } = {}) {
@@ -219,66 +210,98 @@ export async function historyItem(id, actor, { all = false } = {}) {
 }
 
 /* ------------------------------------------------------------------------ *
- * One-time codes
+ * Google addresses: verified by an administrator (round 121)
  * ------------------------------------------------------------------------ */
 
-const pepper = () => derivedSecret('email-otp', process.env.OTP_SECRET);
-export const hashCode = (code, userId) => crypto.createHmac('sha256', pepper()).update(`${S(userId)}:${code}`).digest('hex');
+const domainOf = (email) => lower(email).split('@')[1] || '';
 
-export async function sendVerificationCode({ userId, actor }) {
-  const v = await verificationOf(userId);
-  if (!v) throw E(404, 'User not found.', 'NOT_FOUND');
-  if (!isEmail(v.email)) throw bad(`"${v.email}" is not a deliverable e-mail address. Correct the user's e-mail first.`);
-  if (v.verified) return { alreadyVerified: true, email: v.email };
-  const since = new Date(Date.now() - 3600e3);
-  const recent = await EmailOtp.find({ user: v._id, createdAt: { $gte: since } }).sort({ createdAt: -1 }).select('createdAt').lean();
-  if (recent[0] && Date.now() - recent[0].createdAt < OTP_COOLDOWN_S * 1000) throw E(429, `A code was sent less than a minute ago. Wait ${Math.ceil((OTP_COOLDOWN_S * 1000 - (Date.now() - recent[0].createdAt)) / 1000)} s.`, 'COOLDOWN');
-  if (recent.length >= OTP_PER_HOUR) throw E(429, 'Too many codes in the last hour. Try again later.', 'RATE_LIMIT');
-
-  const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
-  await EmailOtp.updateMany({ user: v._id, consumedAt: null }, { $set: { consumedAt: new Date() } }); // older codes stop working
-  await EmailOtp.create({ user: v._id, email: v.email, codeHash: hashCode(code, v._id), expiresAt: new Date(Date.now() + OTP_MINUTES * 60e3), requestedBy: actor?._id });
-  const settings = await getSettings();
-  const company = settings.companyName || 'the ERP';
-  const html = `<div style="font-family:Inter,Arial,sans-serif;font-size:14px;color:#0f172a">
-    <p>Hello ${esc(v.name || '')},</p>
-    <p>Your verification code for <strong>${esc(company)}</strong> is:</p>
-    <p style="font-size:28px;letter-spacing:6px;font-weight:700;font-family:'IBM Plex Mono',monospace">${code}</p>
-    <p>It expires in ${OTP_MINUTES} minutes. If you did not expect this, ignore this mail — nothing changes until the code is entered.</p></div>`;
-  /* From the company mailbox, never BCC'd: a code must reach only its owner. */
-  const env = { to: [v.email], cc: [], bcc: [], from: formatFrom({ fromName: company, fromAddress: companyAddress() }), fromName: company, fromAddress: companyAddress() };
-  await sendAndLog({ actor, env, subject: `Your verification code for ${company}`, html, entityType: 'User', entityId: v._id, entityNumber: v.email, templateCode: 'EMAIL_OTP', storeBody: false });
-  await audit({ action: 'UPDATE', entityType: 'User', entityId: v._id, entityNumber: v.email, actor, message: 'E-mail verification code sent' });
-  return { sent: true, email: v.email, expiresInMinutes: OTP_MINUTES };
-}
-
-export async function confirmVerificationCode({ userId, code, actor }) {
-  const v = await verificationOf(userId);
-  if (!v) throw E(404, 'User not found.', 'NOT_FOUND');
-  if (v.verified) return { verified: true, email: v.email };
-  const c = String(code || '').replace(/\D/g, '');
-  if (c.length !== 6) throw bad('Enter the 6-digit code.');
-  const otp = await EmailOtp.findOne({ user: v._id, consumedAt: null }).sort({ createdAt: -1 });
-  if (!otp || otp.expiresAt < new Date()) throw bad('The code has expired. Send a new one.', 'EXPIRED');
-  if (otp.email !== String(v.email).toLowerCase()) throw bad('The e-mail address changed after the code was sent. Send a new one.', 'EMAIL_CHANGED');
-  if (otp.attempts >= OTP_ATTEMPTS) throw bad('Too many wrong codes. Send a new one.', 'LOCKED');
-  const ok = crypto.timingSafeEqual(Buffer.from(hashCode(c, v._id)), Buffer.from(otp.codeHash));
-  if (!ok) {
-    otp.attempts += 1;
-    await otp.save();
-    throw bad(`That code is not right. ${OTP_ATTEMPTS - otp.attempts} attempt(s) left.`, 'WRONG_CODE');
-  }
-  otp.consumedAt = new Date();
-  await otp.save();
-  await M('User').collection.updateOne({ _id: v._id }, { $set: { emailVerifiedAt: new Date(), emailVerifiedFor: String(v.email).toLowerCase() } });
-  await audit({ action: 'UPDATE', entityType: 'User', entityId: v._id, entityNumber: v.email, actor, message: `E-mail verified${S(actor?._id) !== S(v._id) ? ` by ${actor?.name || 'admin'}` : ''}` });
-  return { verified: true, email: v.email };
-}
-
+/** Every login: its address, whether it is a work address, verified (by whom), waiting, Gmail. */
 export async function usersWithVerification() {
-  const users = await M('User').collection.find({}, { projection: { name: 1, email: 1, emailVerifiedAt: 1, emailVerifiedFor: 1, isActive: 1 } }).sort({ name: 1 }).limit(2000).toArray();
-  return users.map((u) => ({ _id: u._id, name: u.name, email: u.email, active: u.isActive !== false, deliverable: isEmail(u.email),
-    verified: Boolean(u.emailVerifiedAt && String(u.emailVerifiedFor || '').toLowerCase() === String(u.email || '').toLowerCase()), verifiedAt: u.emailVerifiedAt || null }));
+  const g = googleState();
+  const [users, gmail] = await Promise.all([
+    M('User').collection.find({}, { projection: VERIFY_PROJECTION }).sort({ name: 1 }).limit(2000).toArray(),
+    M('GoogleAccount').find({}).select('user email sendReady').lean(),
+  ]);
+  const acct = new Map(gmail.map((a) => [S(a.user), a]));
+  return users.map((u) => {
+    const st = verificationState(u);
+    const a = acct.get(S(u._id));
+    return {
+      _id: u._id, name: u.name, email: u.email, active: u.isActive !== false, deliverable: isEmail(u.email),
+      workAddress: g.domains.length ? g.domains.includes(domainOf(u.email)) : isEmail(u.email),
+      ...st,
+      gmail: Boolean(st.verified && a?.sendReady && a.email === lower(u.email)),
+    };
+  });
+}
+
+/**
+ * An administrator verifies a login's address. `email` must be the address they saw on screen, so
+ * an address changed in the meantime is never verified by mistake. Only work addresses (the Google
+ * domains set on the server) can be verified while Google sign-in is on.
+ */
+export async function verifyAddress({ userId, email, actor }) {
+  const u = await rawUser(userId);
+  if (!u) throw E(404, 'User not found.', 'NOT_FOUND');
+  if (!email || lower(email) !== lower(u.email)) throw E(409, `${u.name}'s address is now ${u.email}. Reload the list and check it before verifying.`, 'EMAIL_CHANGED');
+  if (!isEmail(u.email)) throw bad(`"${u.email}" is not a real e-mail address. Set ${u.name}'s work e-mail on their login first.`, 'NOT_DELIVERABLE');
+  const g = googleState();
+  if (g.domains.length && !g.domains.includes(domainOf(u.email))) {
+    throw bad(`${u.email} is not a work address (${g.domains.map((d) => `@${d}`).join(', ')}). Google sign-in only accepts work accounts — set ${u.name}'s work e-mail on their login first.`, 'NOT_WORK_ADDRESS');
+  }
+  if (isAdminVerified(u)) return { alreadyVerified: true, ...(await verificationOf(u._id)) };
+  const now = new Date();
+  await M('User').collection.updateOne({ _id: u._id }, {
+    $set: { emailVerifiedAt: now, emailVerifiedFor: lower(u.email), emailVerifiedBy: actor?._id || null, emailVerifiedByName: String(actor?.name || '').slice(0, 120) },
+    $unset: { googleRequestedAt: 1, googleRequestedEmail: 1 },
+  });
+  await audit({ action: 'UPDATE', entityType: 'User', entityId: u._id, entityNumber: u.email, actor, message: `Address verified by ${actor?.name || 'an administrator'}: ${lower(u.email)} may sign in with Google and send mail from its Gmail` });
+  return { verified: true, ...(await verificationOf(u._id)) };
+}
+
+/**
+ * An administrator removes the verification: Google sign-in stops, the Gmail connection is ended
+ * (withdrawn at Google) and every sign-in session is ended (an access token already issued lapses within 15 minutes).
+ */
+export async function unverifyAddress({ userId, reason, actor }) {
+  const why = String(reason || '').trim();
+  if (why.length < 5) throw bad('Give the reason (at least 5 characters). It is kept in the audit log.', 'REASON');
+  const u = await rawUser(userId);
+  if (!u) throw E(404, 'User not found.', 'NOT_FOUND');
+  const was = isAdminVerified(u);
+  await M('User').collection.updateOne({ _id: u._id }, { $unset: { emailVerifiedAt: 1, emailVerifiedFor: 1, emailVerifiedBy: 1, emailVerifiedByName: 1, googleRequestedAt: 1, googleRequestedEmail: 1 } });
+  const hadGmail = await disconnectGmail(u._id).catch(() => false);
+  const { closeAllSessions } = await import('../authSessions.js');
+  await closeAllSessions(u._id);
+  try { (await import('../authCache.js')).forgetUser(u._id); } catch { /* cache refreshes on its own */ }
+  await audit({ action: 'UPDATE', entityType: 'User', entityId: u._id, entityNumber: u.email, actor, message: `Address verification removed${was ? '' : ' (was not verified)'}${hadGmail ? '; Gmail disconnected' : ''}; sign-in sessions ended — ${why}` });
+  return { verified: false, gmailDisconnected: hadGmail, ...(await verificationOf(u._id)) };
+}
+
+/** A login's address changed (Setup › Users): its verification and Gmail connection end. */
+export async function addressChanged({ userId, from, to, actor }) {
+  if (lower(from) === lower(to)) return false;
+  await M('User').collection.updateOne({ _id: new mongoose.Types.ObjectId(S(userId)) }, { $unset: { emailVerifiedAt: 1, emailVerifiedFor: 1, emailVerifiedBy: 1, emailVerifiedByName: 1, googleRequestedAt: 1, googleRequestedEmail: 1 } });
+  const hadGmail = await disconnectGmail(userId).catch(() => false);
+  await audit({ action: 'UPDATE', entityType: 'User', entityId: userId, entityNumber: lower(to), actor, message: `Address changed ${lower(from)} → ${lower(to)}: verification cleared${hadGmail ? ', Gmail disconnected' : ''} — an administrator verifies the new address` });
+  return true;
+}
+
+/**
+ * Someone tried "Sign in with Google" (or to connect Gmail) before their address was verified:
+ * kept on the login so Setup › Mail lists them as waiting, and administrators get a bell — once,
+ * then again only if they try after 12 hours.
+ */
+export async function noteGoogleRequest(u, email) {
+  if (!u?._id) return false;
+  const last = u.googleRequestedAt && lower(u.googleRequestedEmail) === lower(email) ? new Date(u.googleRequestedAt).getTime() : 0;
+  await M('User').collection.updateOne({ _id: u._id }, { $set: { googleRequestedAt: new Date(), googleRequestedEmail: lower(email) } });
+  if (Date.now() - last < 12 * 3600e3) return false;
+  try {
+    const { announce } = await import('../notificationCentre.js');
+    await announce('User.googleSignInRequested', { _id: u._id, number: lower(email), name: u.name });
+  } catch { /* the waiting list still shows them */ }
+  return true;
 }
 
 /* ------------------------------------------------------------------------ *
@@ -328,6 +351,7 @@ export async function sendPurchaseOrder({ id, to, cc, bcc, subject, body, actor 
 }
 
 export default {
-  isEmail, parseAddresses, mergeRecipients, resolveSender, formatFrom, getSettings, saveSettings, verificationOf, senderFor, envelope,
-  getTransport, sendAndLog, history, historyItem, hashCode, sendVerificationCode, confirmVerificationCode, usersWithVerification, composePurchaseOrder, sendPurchaseOrder,
+  isEmail, parseAddresses, mergeRecipients, formatFrom, sendState, getSettings, saveSettings, verificationOf, senderFor, envelope,
+  transportFor, sendAndLog, sendTestMail, history, historyItem, usersWithVerification, verifyAddress, unverifyAddress, addressChanged, noteGoogleRequest,
+  composePurchaseOrder, sendPurchaseOrder,
 };

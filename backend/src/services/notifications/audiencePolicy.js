@@ -8,4 +8,6 @@ export function isPrivateOutcome(key){return ["Approval.decided","MaterialReques
 
 export function approvalDedupeKey(id,status){const key=userId(id);return key?`approval-outcome|${key}|${String(status||"").toUpperCase()}`:undefined}
 
-export function plantAllows(access,roleCodes,plant,unrestricted){if(!plant)return true;return roleCodes.some(c=>unrestricted.has(String(c).toUpperCase()))||access?.allPlants===true||Boolean(access?.plants?.some(p=>String(p?._id||p)===String(plant)))}
+/* `unrestricted` is the role list from plantScope.unrestrictedRoles() — an array; a Set is accepted too. (Calling .has on the
+   array threw, so every plant-scoped notification lost both its bell entry and its mail.) */
+export function plantAllows(access,roleCodes,plant,unrestricted){if(!plant)return true;const open=new Set([...(unrestricted||[])].map(r=>String(r).toUpperCase()));return roleCodes.some(c=>open.has(String(c).toUpperCase()))||access?.allPlants===true||Boolean(access?.plants?.some(p=>String(p?._id||p)===String(plant)))}

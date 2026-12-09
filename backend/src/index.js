@@ -93,6 +93,16 @@ async function start() {
    * on. A few seconds in, like the indexes. PANEL_SHEET_RELOCATE=off leaves them where they are
    * (they are read from either place).
    */
+  /* Round 119: a biometric daily snapshot published but not yet copied for the HR screens (a restart
+     half way) is finished now. Nothing happens without BIOMETRIC_SOURCE_ID. */
+  if (process.env.BIOMETRIC_SOURCE_ID) {
+    setTimeout(() => {
+      import("./services/biometric/store.js")
+        .then((m) => m.materialize(process.env.BIOMETRIC_SOURCE_ID, { log: (msg) => logger.info(msg) }))
+        .catch((err) => logger.warn({ err: err?.message }, "biometric: daily snapshot copy skipped"));
+    }, 12_000).unref();
+  }
+
   if (String(process.env.PANEL_SHEET_RELOCATE || "on").toLowerCase() !== "off") {
     setTimeout(() => {
       import("./services/orderPanelSheets.js")

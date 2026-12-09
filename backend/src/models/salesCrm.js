@@ -265,7 +265,11 @@ customerResponseSchema.index({ rootQuotation: 1, createdAt: -1 });
 const emailLogSchema = new Schema({
   number: { type: String, unique: true, index: true },
   module: { type: String, default: 'sales' },
-  entityType: { type: String, enum: ['Quotation', 'ProformaInvoice', 'SalesOrder', 'SalesInvoice', 'Lead', 'PurchaseOrder', 'User'], required: true, index: true },
+  /* Round 120: plus every document a notification mail is about. Those were refused here (ApprovalRequest, MaterialRequest,
+     Rfq, WorkOrder, GatePass…), so the mail never went out; test/notifications/emailLogTypes.test.js keeps the two in step. */
+  entityType: { type: String, enum: ['Quotation', 'ProformaInvoice', 'SalesOrder', 'SalesInvoice', 'Lead', 'PurchaseOrder', 'User',
+    'ApprovalRequest', 'Bom', 'Complaint', 'CostingRequest', 'DeliveryChallan', 'GatePass', 'Grn', 'Inspection', 'Item',
+    'MaterialRequest', 'Ncr', 'Rfq', 'Shipment', 'StockCheck', 'StoreRequisition', 'WorkOrder'], required: true, index: true },
   entityId: { type: Schema.Types.ObjectId, required: true, index: true },
   entityNumber: String,
   lead: oid('Lead', { index: true }),

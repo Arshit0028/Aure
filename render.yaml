@@ -57,7 +57,7 @@ services:
         sync: false            # https://erp.yourcompany.com — where links in customer e-mails point
       - key: APP_BASE_URL
         sync: false            # https://erp.yourcompany.com — where links in approval e-mails point
-      # Copy these five from the current server's backend/.env exactly (empty stays empty): quotation
+      # Copy these four from the current server's backend/.env exactly (empty stays empty): quotation
       # links already e-mailed to customers are signed with them, and stored bank numbers are
       # encrypted with HR_DATA_KEY. See DEPLOYMENT.md › Secrets.
       - key: JWT_ACCESS_SECRET
@@ -65,8 +65,6 @@ services:
       - key: JWT_REFRESH_SECRET
         sync: false
       - key: SALES_EMAIL_SECRET
-        sync: false
-      - key: OTP_SECRET
         sync: false
       - key: HR_DATA_KEY
         sync: false            # keep a copy offline too — without it stored bank numbers cannot be read
@@ -90,13 +88,17 @@ services:
         value: "20"
       - key: WRITE_RATE_LIMIT
         value: "240"
-      - key: SMTP_HOST
+      # Round 121: no SMTP. Mail leaves only from each person's own Gmail (the GOOGLE_* keys below).
+      # Biometric bridge (round 119): the OnTime agent on the HR PC posts to /api/biometric.
+      - key: BIOMETRIC_SYNC_TOKEN
+        sync: false            # 64 hex characters from New-Token.ps1 — the same value the agent holds
+      - key: BIOMETRIC_SOURCE_ID
+        sync: false            # e.g. nemr-ontime-01 — the same value the agent holds
+      # Sign in with Google and send through Gmail (rounds 119, 121). Off until all three are set;
+      # while off nobody can send mail. Each address must be verified by an administrator first.
+      - key: GOOGLE_CLIENT_ID
         sync: false
-      - key: SMTP_PORT
-        value: "587"
-      - key: SMTP_USER
+      - key: GOOGLE_CLIENT_SECRET
         sync: false
-      - key: SMTP_PASSWORD
-        sync: false
-      - key: SMTP_FROM
-        sync: false
+      - key: GOOGLE_WORKSPACE_DOMAINS
+        sync: false            # nemrgroup.com — only these Workspace domains may sign in
