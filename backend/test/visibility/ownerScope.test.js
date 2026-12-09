@@ -70,3 +70,10 @@ test('individual visibility overrides broad role settings without changing manag
   assert.equal(effectiveLevel({...base,individual:{purchase:'OWN'}}),'TEAM');
   assert.equal(effectiveLevel({...base,roleCodes:['MANAGEMENT'],individual:{sales:'OWN'}}),'ALL');
 });
+
+
+test('explicit NONE denies all matching ownership records even with broader roles',()=>{
+ const base={roleCodes:['SALES_MANAGER'],permissions:new Set(['sales.read','sales.approve']),rules,module:'sales'};
+ assert.equal(effectiveLevel({...base,individual:{sales:'NONE'}}),'NONE');
+ assert.deepEqual(conditionFor({level:'NONE',userId:U1,canApprove:true}),{_id:{$in:[]}});
+});

@@ -772,6 +772,8 @@ export async function leadSuggestions({ entityType, entityId }) {
   if (entityType !== 'SalesOrder') return [];
   const { parent } = await loadParent('SalesOrder', entityId);
   if (!parent.lead) return [];
+  const sourceLead=await Model(entityConfig('Lead')).findById(parent.lead).select('_id').lean();
+  if (!sourceLead) return [];
   const [fromLead, onOrder] = await Promise.all([
     BusinessDocument.find({ entityType: 'Lead', entityId: parent.lead, status: 'ACTIVE' }).sort({ createdAt: -1 }).lean(),
     BusinessDocument.find({ entityType: 'SalesOrder', entityId: parent._id, status: { $ne: 'VOIDED' } }).select('file.sha256').lean(),
@@ -789,6 +791,7 @@ export async function carryForward({ entityType, entityId, sourceId, fields = {}
   const { cfg, parent } = await loadParent('SalesOrder', entityId);
   if (from === 'OrderInquiry') return carryFromInquiry({ cfg, parent, sourceId, actor });
   if (!parent.lead) throw conflict(`${parent.number} was not raised from a lead.`, 'NO_LEAD');
+  await loadParent('Lead',parent.lead);
   if (!isId(String(sourceId || ''))) throw notFound('That lead document was not found.');
   const source = await BusinessDocument.findOne({ _id: oid(sourceId), entityType: 'Lead', entityId: parent.lead, status: 'ACTIVE' }).lean();
   if (!source) throw notFound('That lead document was not found, or is no longer active.');
@@ -821,6 +824,7 @@ export async function carryForward({ entityType, entityId, sourceId, fields = {}
  */
 async function carryFromInquiry({ cfg, parent, sourceId, actor }) {
   if (!parent.inquiry) throw conflict(`${parent.number} was not converted from an order inquiry.`, 'NO_INQUIRY');
+  await loadParent('OrderInquiry',parent.inquiry);
   if (!isId(String(sourceId || ''))) throw notFound('That inquiry document was not found.');
   const source = await BusinessDocument.findOne({ _id: oid(sourceId), entityType: 'OrderInquiry', entityId: parent.inquiry, status: 'ACTIVE' }).lean();
   if (!source) throw notFound('That inquiry document was not found, or is no longer active.');
