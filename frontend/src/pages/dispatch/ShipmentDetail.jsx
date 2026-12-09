@@ -2,7 +2,7 @@ import ProductSerialPanel from "../../components/ProductSerialPanel.jsx";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
-import { Send, Truck, MapPin, PackageCheck, X, CircleAlert, Check, ArrowLeft, Receipt } from "lucide-react";
+import { Send, Truck, MapPin, PackageCheck, X, CircleAlert, Check, ArrowLeft, Receipt, Mail } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { get, post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -11,6 +11,8 @@ import { FileUpload } from "../../components/FileUpload.jsx";
 import PrintButton from "../../components/PrintButton.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import ShipmentControls from "../o2c/ShipmentControls.jsx";
+import DocumentMailButton from "../../components/DocumentMailButton.jsx";
+import { notify } from "../../lib/notify.js";
 import { ProcessPanel } from "./ShipmentProcess.jsx";
 import "../../styles/dispatch.css";
 
@@ -47,6 +49,8 @@ export default function ShipmentDetail() {
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState(null);
   const mayWrite = can("dispatch.create", "dispatch.update");
+  /* Round 122: who may mail the customer about this shipment (the server checks the same). */
+  const mayMail = can("dispatch.create", "dispatch.update", "sales.update");
   const mayInvoice = can("sales.update") || can("accounts.update") || can("accounts.post") || can("sales.read") || can("accounts.read");
 
   if (loading && !s) return <Skeleton height={300} />;
@@ -70,6 +74,8 @@ export default function ShipmentDetail() {
           {mayWrite && s.status === "POSTED" && <button className="btn" disabled={busy} onClick={() => setModal("track")}><MapPin size={14} /> Update tracking</button>}
           {mayWrite && s.status === "POSTED" && (!s.invoiceDriven || s.gateOut?.at) && <button className="btn btn--primary" disabled={busy} onClick={() => setModal("deliver")}><PackageCheck size={14} /> Confirm delivery</button>}
           {["POSTED", "COMPLETED"].includes(s.status) && <PrintButton path={`shipments/${s._id}`} label={s.challanNumber ? "Delivery challan" : "Dispatch note"} />}
+          {mayMail && ["POSTED", "COMPLETED"].includes(s.status) && <DocumentMailButton path={`/dispatch/desk/shipments/${s._id}/mail/dispatched`} label="Dispatch mail" icon={<Mail size={14} />} className="btn" title="Tell the customer the goods have left — challan and invoice attached" onSent={reload} />}
+          {mayMail && s.status === "COMPLETED" && <DocumentMailButton path={`/dispatch/desk/shipments/${s._id}/mail/delivered`} label={s.deliveryMail?.status === "SENT" ? "Delivery mail again" : "Send delivery mail"} icon={<Mail size={14} />} className={s.deliveryMail?.status === "SENT" ? "btn" : "btn btn--primary"} title="Tell the customer the goods were delivered" onSent={reload} />}
           {mayWrite && ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED"].includes(s.status) && <button className="btn btn--ghost" disabled={busy} onClick={() => setModal("cancel")}><X size={14} /> Cancel plan</button>}
         </div>} />
 
@@ -123,6 +129,7 @@ export default function ShipmentDetail() {
             <dt>Planned</dt><dd>{fmtDate(s.plannedDate)}</dd>
             <dt>Dispatched</dt><dd>{s.dispatchedAt ? `${fmtDateTime(s.dispatchedAt)}${s.dispatchedByName ? ` by ${s.dispatchedByName}` : ""}` : "—"}</dd>
             <dt>Delivered</dt><dd>{s.deliveredAt ? `${fmtDateTime(s.deliveredAt)} — received by ${s.acknowledgement?.name || "—"}` : "—"}</dd>
+            {s.status === "COMPLETED" && <><dt>Delivery mail</dt><dd>{deliveryMailText(s.deliveryMail)}</dd></>}
           </dl>
           ); })()}
           {s.remarks && <p className="muted" style={{ whiteSpace: "pre-wrap" }}>{s.remarks}</p>}
@@ -150,7 +157,14 @@ export default function ShipmentDetail() {
 
       {modal === "post" && <PostModal s={s} busy={busy} onClose={() => setModal(null)} onSubmit={(body) => run(() => post(`/dispatch/desk/shipments/${s._id}/post`, body, { notify: "Dispatched — stock issued from finished goods" }))} />}
       {modal === "track" && <TrackModal busy={busy} onClose={() => setModal(null)} onSubmit={(body) => run(() => post(`/dispatch/desk/shipments/${s._id}/tracking`, body, { notify: "Tracking updated" }))} />}
-      {modal === "deliver" && <DeliverModal s={s} busy={busy} onClose={() => setModal(null)} onSubmit={(body) => run(() => post(`/dispatch/desk/shipments/${s._id}/deliver`, body, { notify: "Delivery confirmed" }))} />}
+      {modal === "deliver" && <DeliverModal s={s} busy={busy} onClose={() => setModal(null)} onSubmit={(body) => run(async () => {
+        const { data } = await post(`/dispatch/desk/shipments/${s._id}/deliver`, body, { notify: "Delivery confirmed" });
+        /* Round 122: say what happened to the customer's delivery mail. */
+        const m = data?.deliveryMailResult;
+        if (m?.status === "SENT") notify.success(`Delivery mail sent to ${(m.to || []).join(", ")}`);
+        else if (m?.status === "FAILED") notify.error("Delivery mail not sent", `${m.reason || "It could not go."} Use "Send delivery mail" to send it.`);
+        else if (m?.status === "SKIPPED" && body.mailCustomer !== false) notify.warn(`Delivery mail not sent — ${m.reason}. Use "Send delivery mail" to send it.`);
+      })} />}
       {modal === "cancel" && <CancelModal busy={busy} onClose={() => setModal(null)} onSubmit={(body) => run(() => post(`/dispatch/desk/shipments/${s._id}/cancel`, body, { notify: "Plan cancelled" }))} />}
     </>
   );
@@ -226,13 +240,28 @@ function TrackModal({ busy, onClose, onSubmit }) {
   );
 }
 
+/** What became of the customer's delivery mail (round 122). */
+function deliveryMailText(m) {
+  if (!m?.status) return "Not sent";
+  if (m.status === "SENT") return `Sent ${fmtDateTime(m.at)}${m.byName ? ` by ${m.byName}` : ""}${m.to?.length ? ` to ${m.to.join(", ")}` : ""}${m.auto ? " (on confirming the delivery)" : ""}`;
+  return `Not sent — ${m.reason || m.status.toLowerCase()}`;
+}
+
+/* "Now" for a datetime-local box, in the desk's own clock. (toISOString() is UTC: in India it put the
+   default 5½ hours back, so a delivery confirmed the day it left was refused as "before the dispatch".) */
+const localNow = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+
 function DeliverModal({ s, busy, onClose, onSubmit }) {
-  const [f, setF] = useState({ receivedBy: "", deliveredAt: new Date().toISOString().slice(0, 16), remarks: "" });
+  const [f, setF] = useState({ receivedBy: "", deliveredAt: localNow(), remarks: "", mailCustomer: true });
   return (
     <Modal open onClose={onClose} title={`Confirm delivery — ${s.number}`} footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || f.receivedBy.trim().length < 2} onClick={() => onSubmit({ ...f, deliveredAt: new Date(f.deliveredAt).toISOString() })}>Confirm delivered</button></>}>
       <Field label="Received by *" hint="name and designation at the customer"><TextInput value={f.receivedBy} onChange={(e) => setF({ ...f, receivedBy: e.target.value })} aria-required="true" /></Field>
       <Field label="Delivered at"><TextInput type="datetime-local" value={f.deliveredAt} onChange={(e) => setF({ ...f, deliveredAt: e.target.value })} /></Field>
       <Field label="Remarks"><TextArea rows={2} value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
+      <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14, margin: "6px 0" }}>
+        <input type="checkbox" checked={f.mailCustomer} onChange={(e) => setF({ ...f, mailCustomer: e.target.checked })} style={{ marginTop: 3, width: 16, height: 16 }} />
+        <span>Email the customer that the goods were delivered{s.customer?.name ? ` (${s.customer.name})` : ""} — from your Gmail, copy to the sales owner.</span>
+      </label>
       <p className="muted cr-small">Attach the signed POD under Documents → Proof of delivery.</p>
     </Modal>
   );

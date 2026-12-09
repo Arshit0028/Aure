@@ -265,8 +265,9 @@ customerResponseSchema.index({ rootQuotation: 1, createdAt: -1 });
 const emailLogSchema = new Schema({
   number: { type: String, unique: true, index: true },
   module: { type: String, default: 'sales' },
-  /* Round 120: plus every document a notification mail is about. Those were refused here (ApprovalRequest, MaterialRequest,
-     Rfq, WorkOrder, GatePass…), so the mail never went out; test/notifications/emailLogTypes.test.js keeps the two in step. */
+  /* Round 120 added every document a notification mail was about (ApprovalRequest, MaterialRequest, WorkOrder,
+     GatePass…); those mails stopped in round 121 and the values stay for the rows already logged. Round 122's document
+     mails log against SalesOrder, SalesInvoice, Shipment and Rfq (services/mail/documentMail.js). */
   entityType: { type: String, enum: ['Quotation', 'ProformaInvoice', 'SalesOrder', 'SalesInvoice', 'Lead', 'PurchaseOrder', 'User',
     'ApprovalRequest', 'Bom', 'Complaint', 'CostingRequest', 'DeliveryChallan', 'GatePass', 'Grn', 'Inspection', 'Item',
     'MaterialRequest', 'Ncr', 'Rfq', 'Shipment', 'StockCheck', 'StoreRequisition', 'WorkOrder'], required: true, index: true },

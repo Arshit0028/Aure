@@ -83,15 +83,17 @@ export async function getSettings() {
   return {
     alwaysBcc: s?.alwaysBcc || [],
     companyName: s?.companyName || process.env.MAIL_COMPANY_NAME || '',
+    autoDeliveryMail: s?.autoDeliveryMail !== false,
     google: googleState(),
   };
 }
 
-/** Only the archive copy and the company name are settings now; the sender is always the person. */
+/** The archive copy, the company name and the automatic delivery mail; the sender is always the person. */
 export async function saveSettings(body = {}, actor) {
   const $set = { updatedBy: actor?._id };
   if (body.alwaysBcc !== undefined) $set.alwaysBcc = parseAddresses(body.alwaysBcc, 'Archive BCC');
   if (body.companyName !== undefined) $set.companyName = String(body.companyName || '').slice(0, 120);
+  if (body.autoDeliveryMail !== undefined) $set.autoDeliveryMail = body.autoDeliveryMail === true || body.autoDeliveryMail === 'true';
   await MailSetting.updateOne({ key: 'default' }, { $set, $setOnInsert: { key: 'default' } }, { upsert: true });
   await audit({ action: 'UPDATE', entityType: 'MailSetting', actor, message: `Mail settings: ${Object.keys($set).filter((k) => k !== 'updatedBy').map((k) => `${k}=${JSON.stringify($set[k])}`).join('; ') || 'no change'}` });
   return getSettings();

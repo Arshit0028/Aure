@@ -16,7 +16,7 @@ import { preparePanelPayload } from "./quotationPanels.js";
 import { conflict, badRequest } from "../utils/errors.js";
 import { computeRevisionDiff } from "./revisionDiff.js";
 import { buildQuotationPdf, orderedAnnexures } from "./annexureService.js";
-import { sendDocumentEmail, renderTemplate } from "./salesEmail.js";
+import { sendDocumentEmail, renderTemplate, textToHtml } from "./salesEmail.js";
 import { timeline } from "./leadTimeline.js";
 import { audit, snapshot, pushStatus } from "./salesAudit.js";
 import { notify } from "./salesNotifications.js";
@@ -747,8 +747,9 @@ export async function sendQuotation({
    * enters it — so a link that let an unauthenticated recipient commit the company would be
    * a different control model from the one this module implements.
    */
+  /* What the person typed is text: escaped, line breaks kept (round 122). */
   const html = body
-    ? renderTemplate(body, vars)
+    ? textToHtml(renderTemplate(body, vars))
     : `
     <p>Dear ${vars.customerName || "Sir/Madam"},</p>
     <p>Please find attached our quotation <strong>${quote.number}</strong>${quote.revisionNo ? ` (revision ${quote.revisionNo})` : ""} for ${vars.amount}, valid until ${vars.validUntil}.</p>

@@ -60,11 +60,11 @@ function Settings() {
   const { data, reload } = useResource("/mail/settings");
   const [f, setF] = useState(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { if (data) setF({ alwaysBcc: (data.alwaysBcc || []).join(", "), companyName: data.companyName || "" }); }, [data]);
+  useEffect(() => { if (data) setF({ alwaysBcc: (data.alwaysBcc || []).join(", "), companyName: data.companyName || "", autoDeliveryMail: data.autoDeliveryMail !== false }); }, [data]);
   if (!f) return <Skeleton height={200} />;
   const save = async () => {
     setBusy(true);
-    try { await api.put("/mail/settings", { alwaysBcc: f.alwaysBcc, companyName: f.companyName }); toast.success("Saved"); reload(); }
+    try { await api.put("/mail/settings", { alwaysBcc: f.alwaysBcc, companyName: f.companyName, autoDeliveryMail: f.autoDeliveryMail }); toast.success("Saved"); reload(); }
     catch (e) { toast.error(err(e)); } finally { setBusy(false); }
   };
   const test = async () => {
@@ -79,6 +79,10 @@ function Settings() {
         <label className="mc-field"><span>Archive BCC on every mail</span><input className="input" value={f.alwaysBcc} onChange={(e) => setF({ ...f, alwaysBcc: e.target.value })} placeholder="mail-archive@yourcompany.com" /></label>
         <label className="mc-field"><span>Company name in the "Sent by" line</span><input className="input" value={f.companyName} onChange={(e) => setF({ ...f, companyName: e.target.value })} placeholder="Your company name" /></label>
       </div>
+      <label className="mc-check">
+        <input type="checkbox" checked={f.autoDeliveryMail} disabled={!can("admin.update")} onChange={(e) => setF({ ...f, autoDeliveryMail: e.target.checked })} />
+        <span><strong>Delivery mail</strong> — when Dispatch confirms a delivery, the customer is mailed that the goods arrived, from the Gmail of the person confirming it. They can untick it for one delivery; a mail that cannot go is noted on the shipment, with a button to send it.</span>
+      </label>
       {can("admin.update") && <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
         <button className="btn btn--primary" disabled={busy} onClick={save}>Save</button>
         <button className="btn" disabled={busy} onClick={test}><Send size={13} /> Send me a test mail from my Gmail</button>

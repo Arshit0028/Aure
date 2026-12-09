@@ -76,6 +76,17 @@ export function renderTemplate(text, vars) {
 }
 
 /**
+ * What a person typed, as mail HTML: escaped, a paragraph per blank line, line breaks kept.
+ * Round 122: the quotation and proforma sends put the typed message into the mail as raw HTML,
+ * so its line breaks vanished and a "<" in it could break the mail. Tested.
+ */
+export function textToHtml(text) {
+  const t = String(text ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!t) return '';
+  return t.split(/\n{2,}/).map((p) => `<p style="margin:0 0 12px">${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
+}
+
+/**
  * Wraps the message body in the company's letterhead colours. Quotation emails are
  * informational only: customers do not get action buttons because quotation decisions
  * are recorded by the Sales team or an administrator inside the ERP.
@@ -315,5 +326,5 @@ export async function emailHistory(entityType, entityId) {
 
 export default {
   sendDocumentEmail, recordOpen, recordClick, emailHistory,
-  makeToken, readToken, renderTemplate
+  makeToken, readToken, renderTemplate, textToHtml
 };

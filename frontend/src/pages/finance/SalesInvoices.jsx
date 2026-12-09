@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { motion, useReducedMotion } from "framer-motion";
-import { Plus, FileText, Download, Search, Truck, CircleAlert, Receipt, X } from "lucide-react";
+import { Plus, FileText, Download, Search, Truck, CircleAlert, Receipt, X, Mail } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api, get, post, unwrap } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -9,6 +9,7 @@ import { PageHeader, Panel, StatusPill, EmptyState, TableSkeleton, Drawer, Field
 import ItemCell from "../../components/ItemCell.jsx";
 import { fmtWait } from "../dispatch/ShipmentProcess.jsx";
 import ShipmentInvoiceForm from "../../components/sales/ShipmentInvoiceForm.jsx";
+import DocumentMailButton from "../../components/DocumentMailButton.jsx";
 import "../../styles/dispatch.css";
 import "../../styles/shipment-invoice.css";
 
@@ -76,6 +77,8 @@ export default function SalesInvoices() {
   const [notice, setNotice] = useState(null);
   /* Accounts raises and posts the shipment invoices; Sales reads them. */
   const mayComplete = can("accounts.update") || can("accounts.post");
+  /* Round 122: a posted invoice can be mailed to the customer (the server checks the same keys). */
+  const mayMail = can("accounts.post") || can("accounts.update") || can("sales.update");
   const { data, loading, error, reload } = useResource("/sales/invoices", { page, limit: 25, q: query || undefined, status: status || undefined }, { live: ["SalesInvoice", "CustomerReceipt"] });
   const rows = data?.rows || [];
   const pages = data ? Math.max(1, Math.ceil(data.total / data.limit)) : 1;
@@ -142,6 +145,7 @@ export default function SalesInvoices() {
                   {r.status !== "CANCELLED" && !r.draft && <>
                     <button className="btn btn--ghost btn--sm" onClick={() => openPdf(r._id).catch(() => {})} aria-label={`Print ${r.number} — three copies`} title="Original, duplicate and triplicate"><FileText size={13} /> Print</button>
                     <button className="btn btn--ghost btn--sm" onClick={() => openPdf(r._id, { download: true }).catch(() => {})} aria-label={`Download ${r.number}`}><Download size={13} /></button>
+                    {r.status === "POSTED" && mayMail && <DocumentMailButton path={`/sales/invoices/${r._id}/mail`} label="Mail" icon={<Mail size={13} />} className="btn btn--ghost btn--sm" title={`Email ${r.number} to the customer`} />}
                   </>}
                   {r.draft && mayComplete && <button className="btn btn--sm" onClick={() => setDraftId(r._id)}>Complete</button>}
                   {!r.draft && r.status === "POSTED" && r.origin === "DISPATCH_PLAN" && mayComplete && <button className="btn btn--ghost btn--sm" onClick={() => setDraftId(r._id)} title="Vehicle, LR, e-way bill — until the vehicle leaves">Transport</button>}
@@ -165,11 +169,14 @@ export default function SalesInvoices() {
 
 function InvoiceDrawer({ id, onClose }) {
   const { data: v, loading, error } = useResource(`/sales/invoices/${id}`, null, { live: ["SalesInvoice", "CustomerReceipt"] });
+  const { can } = useAuth();
+  const mayMail = can("accounts.post") || can("accounts.update") || can("sales.update");
   const p = v?.payment;
   return (
     <Drawer open onClose={onClose} title={v?.number || "Invoice"} subtitle={v ? `${v.billTo?.name || ""} · ${fmtDate(v.date)}` : ""} width={620}
       footer={v && <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}><button className="btn" onClick={() => openPdf(id).catch(() => {})}><FileText size={14} /> Print — 3 copies</button>
         <button className="btn btn--ghost" onClick={() => openPdf(id, { copies: 1 }).catch(() => {})}>Original only</button>
+        {v.status === "POSTED" && mayMail && <DocumentMailButton path={`/sales/invoices/${id}/mail`} label="Email customer" icon={<Mail size={14} />} className="btn btn--primary" />}
         {v.salesOrder?._id && p?.balance > 0.004 && <Link className="btn btn--ghost" to={`/sales/receipts/new?salesOrder=${v.salesOrder._id}`}><Receipt size={14} /> Record receipt</Link>}</div>}>
       {loading && !v && <TableSkeleton rows={4} cols={2} />}
       {error && !v && <div className="dsk-error" role="alert"><CircleAlert size={15} aria-hidden="true" /> {error.message}</div>}

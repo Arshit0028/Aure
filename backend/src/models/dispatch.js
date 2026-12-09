@@ -94,6 +94,14 @@ export const Shipment = model('Shipment', makeSchema({
   /* Written by the invoicing service when Finance raises the tax invoice for this shipment. */
   salesInvoice: { type: Schema.Types.ObjectId, ref: 'SalesInvoice' },
   salesInvoiceNumber: String,
+  /* Round 122: the mail telling the customer the goods were delivered — sent when the delivery is
+     confirmed, or later with "Send delivery mail". SKIPPED / FAILED say why, so it can be sent. */
+  deliveryMail: {
+    status: { type: String, enum: ['SENT', 'SKIPPED', 'FAILED'] },
+    reason: String, auto: Boolean, at: Date, to: [String],
+    emailLog: { type: Schema.Types.ObjectId, ref: 'EmailLog' },
+    by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: String,
+  },
 
   /* ---- Step reminders (services/shipmentProcess.js, round 109) ----
      The step the shipment is waiting on, how many reminders went for it and when the next may

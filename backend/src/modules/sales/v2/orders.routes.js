@@ -115,6 +115,28 @@ router.get('/:id', can('sales.order.view'), load('SalesOrder', {
   ok(res, { order: o, approval, delivery, fromQuotation });
 }));
 
+/*
+ * Round 122 — mail the order: `customer` (order acknowledgement, with the PDF) or `shopfloor`
+ * (its products and quantities, no prices, to the people on the floors that build it). From the
+ * sender's own Gmail (services/mail/documentMail.js). GET drafts the mail; POST sends it.
+ */
+const ORDER_MAIL = { customer: ['composeOrderAck', 'sendOrderAck'], shopfloor: ['composeOrderShopfloor', 'sendOrderShopfloor'] };
+const orderMail = (req) => {
+  const fns = ORDER_MAIL[req.params.audience];
+  if (!fns) throw notFound('There is no such mail for an order.');
+  return fns;
+};
+router.get('/:id/mail/:audience', can('sales.order.send'), load('SalesOrder'), asyncRoute(async (req, res) => {
+  const [compose] = orderMail(req);
+  const { default: dm } = await import('../../../services/mail/documentMail.js');
+  ok(res, await dm[compose](req.doc._id, req.user));
+}));
+router.post('/:id/mail/:audience', can('sales.order.send'), load('SalesOrder'), asyncRoute(async (req, res) => {
+  const [, send] = orderMail(req);
+  const { default: dm } = await import('../../../services/mail/documentMail.js');
+  ok(res, await dm[send]({ id: req.doc._id, body: req.body || {}, actor: req.user }));
+}));
+
 /** Manual order punching — a customer PO with no preceding quotation. */
 router.post('/', can('sales.order.punch'), asyncRoute(async (req, res) => {
   const result = await inTransaction((session) => os.punchManual({ payload: req.body, actor: req.user, session }));
