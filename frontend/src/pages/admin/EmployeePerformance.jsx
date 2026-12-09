@@ -41,7 +41,14 @@ function Report(){
  const columns=department==="sales"?SALES:PRODUCTION,ready=state.key===key&&!state.loading&&!state.error;
  const all=ready?state.rows||[]:[],rows=all.filter(r=>!employee||r.key===employee);
  const total=k=>rows.reduce((n,r)=>n+(Number(r[k])||0),0);
- const download=()=>{if(!ready||!rows.length)return;const blob=new Blob([reportCsv([{key:"month",label:"Month"},{key:"department",label:"Department"},...columns],rows.map(r=>({...r,month,department}))],{type:"text/csv;charset=utf-8;"}));const u=URL.createObjectURL(blob),a=document.createElement("a");a.href=u;a.download="employee-performance-"+department+"-"+month+".csv";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+ const download=()=>{
+  if(!ready||!rows.length)return;
+  const csv=reportCsv([{key:"month",label:"Month"},{key:"department",label:"Department"},...columns],rows.map(r=>({...r,month,department})));
+  const blob=new Blob([csv],{type:"text/csv;charset=utf-8;"});
+  const u=URL.createObjectURL(blob),a=document.createElement("a");
+  a.href=u;a.download="employee-performance-"+department+"-"+month+".csv";
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000);
+ };
  return <><PageHeader eyebrow="Management" title="Employee performance" subtitle="Monthly activity reports · Admin and Management only · selected plant scope" actions={<button className="btn btn--primary" disabled={!ready||!rows.length} onClick={download}><Download size={15}/> Download CSV</button>}/>
  <div className="employee-report-controls"><label>Department<select className="input" value={department} onChange={e=>{setDepartment(e.target.value);setEmployee("");}}><option value="sales">Sales</option><option value="production">Production</option></select></label><label>Calendar month (IST)<input className="input" type="month" value={month} max={currentMonth()} onChange={e=>{setMonth(e.target.value);setEmployee("");}}/></label><label>Employee<select className="input" value={employee} disabled={!ready} onChange={e=>setEmployee(e.target.value)}><option value="">All active contributors</option>{all.map(r=><option key={r.key} value={r.key}>{r.name}</option>)}</select></label><button className="btn" disabled={!month||state.loading&&state.key===key} onClick={()=>setRefresh(v=>v+1)}><RefreshCw size={14}/> Refresh</button></div>
  {!month?<p>Choose a month.</p>:state.key!==key||state.loading?<Skeleton height={240}/>:state.error?<Panel title="Report unavailable"><p role="alert">{state.error}</p><button className="btn" onClick={()=>setRefresh(v=>v+1)}>Retry</button></Panel>:<>
