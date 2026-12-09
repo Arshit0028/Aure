@@ -807,10 +807,11 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
    * looks like a fault.
    */
   const visible = useMemo(() => {
-    if (!user?.permissions?.length) return modules;
+    const roleAllowed = item => !item.roles || item.roles.some(r=>(user?.roleCodes||[]).includes(r));
+    if (!user?.permissions?.length) return modules.map(m=>({...m,sections:m.sections.map(s=>({...s,items:s.items.filter(roleAllowed)}))}));
     const allowed = new Set(user.permissions);
     const may = (item) =>
-      !item.perm || [].concat(item.perm).some((p) => allowed.has(p));
+      roleAllowed(item) && (!item.perm || [].concat(item.perm).some((p) => allowed.has(p)));
     /* `menu`: who sees the entry in the menu, when that is narrower than who may open the page
        (round 65 — the Overview is by role). Not on the menu, the page still opens from its links. */
     const listed = (item) =>

@@ -165,6 +165,7 @@ const ALL_MODULES = [
             menu: MANAGEMENT,
           },
           { to: "/copilot", label: "Copilot", icon: Sparkles, perm: "ai.read", menu: MANAGEMENT },
+          { to: "/reports/employee-performance", label: "Employee performance", icon: TrendingUp, roles:["ADMIN","MANAGEMENT"] },
           { to: "/profile", label: "My profile", icon: CircleUserRound },
         ],
       },
@@ -390,7 +391,7 @@ const ALL_MODULES = [
       {
         label: "Work",
         items: [
-          {to:"/design/workspace",label:"Design inquiries",icon:MessageSquareText,perm:"design.read"},
+          {to:"/design/workspace",label:"Design work desk",icon:MessageSquareText,perm:"design.read"},
           {to:"/design/library",label:"Design Product Library",icon:Boxes,perm:"design.read"},
           {to:"/costing/workspace",label:"Costing",icon:Calculator,perm:"costing.read"},
         ],
@@ -991,7 +992,7 @@ const ALL_MODULES = [
           },
           {
             to: "/admin/performance",
-            label: "Performance",
+            label: "System diagnostics",
             icon: Settings,
             perm: "admin.read",
           },

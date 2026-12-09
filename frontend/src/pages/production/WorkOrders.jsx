@@ -1,9 +1,9 @@
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Factory, LayoutGrid, Inbox, CircleAlert, ArrowRight } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, TableSkeleton, EmptyState, StatusPill, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { words } from "../o2c/common.jsx";
-import PlantFlow from "./PlantFlow.jsx";
+import "../../styles/focused-workspace.css";
 import ShopfloorWorkOrders from "./ShopfloorWorkOrders.jsx";
 import Handovers from "./Handovers.jsx";
 import "../../styles/o2c.css";
@@ -30,11 +30,7 @@ import "../../styles/easy-workspace.css";
  * lands on the same place.
  */
 
-const TABS = [
-  { key: "list", label: "My work orders", detail: "Check materials, build and complete jobs", icon: Factory },
-  { key: "board", label: "Progress board", detail: "See jobs by production stage", icon: LayoutGrid },
-  { key: "incoming", label: "Incoming & planning", detail: "Receive and schedule new jobs", icon: Inbox },
-];
+
 
 /**
  * The work orders a sales order has raised that Design has not handed over yet (O2C-309). They
@@ -89,34 +85,11 @@ function StillWithDesign() {
 }
 
 export default function WorkOrders() {
-  const [sp, setSp] = useSearchParams();
-  const view = TABS.some((t) => t.key === sp.get("view")) ? sp.get("view") : "list";
-  const go = (key) => { const n = new URLSearchParams(sp); if (key === "list") n.delete("view"); else n.set("view", key); setSp(n, { replace: true }); };
-
-  // Only the active workspace loads. The list itself provides its counts.
-  return (
-    <>
-      <PageHeader eyebrow="Production" title="Production work desk"
-        subtitle="Start with your work orders. Check materials, follow progress or receive new jobs from Design." />
-      <nav className="easy-choice-grid" aria-label="Production tasks">
-        {TABS.map((t) => (
-          <button key={t.key} type="button" aria-pressed={view === t.key}
-            className={`easy-choice${view === t.key ? " is-selected" : ""}`} onClick={() => go(t.key)}>
-            <t.icon size={22} aria-hidden="true" />
-            <span><strong>{t.label}</strong><small>{t.detail}</small></span>
-            <ArrowRight size={16} aria-hidden="true" />
-          </button>
-        ))}
-      </nav>
-      <p className="easy-hint">{view === "list" ? "Open a job to see its material status and the next permitted production action." : view === "incoming" ? "Plan available jobs here. Manufacturing still follows the required material and approval checks." : "Use the progress board to identify blocked jobs and follow their progress."}</p>
-      {view === "list" && <ShopfloorWorkOrders embedded />}
-      {view === "board" && <PlantFlow embedded />}
-      {view === "incoming" && (
-        <>
-          <Handovers embedded />
-          <StillWithDesign />
-        </>
-      )}
-    </>
-  );
+  const [sp]=useSearchParams();
+  return <>
+    <PageHeader eyebrow="Production" title="Production work desk" subtitle="Receive and plan incoming jobs, then complete the next permitted action on each Work Order."/>
+    <section className="focus-work-area" id="incoming"><div className="focus-section-heading"><h2>Incoming & planning</h2><p>Receive orders and schedule their existing Work Orders here.</p></div><Handovers embedded unified /></section>
+    <section className="focus-work-area"><div className="focus-section-heading"><h2>Work Order queue</h2><p>Current authorized shop-floor jobs and their next action.</p></div><ShopfloorWorkOrders embedded /></section>
+    <details className="focus-progress" open={sp.get("view")==="incoming"||undefined}><summary>Work Orders still with Design</summary><StillWithDesign /></details>
+  </>;
 }
