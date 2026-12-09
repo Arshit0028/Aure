@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { CircleAlert } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, TableSkeleton, EmptyState, StatusPill, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { words } from "../o2c/common.jsx";
 import "../../styles/focused-workspace.css";
+import PlantFlow from "./PlantFlow.jsx";
 import ShopfloorWorkOrders from "./ShopfloorWorkOrders.jsx";
 import Handovers from "./Handovers.jsx";
 import "../../styles/o2c.css";
@@ -86,10 +88,12 @@ function StillWithDesign() {
 
 export default function WorkOrders() {
   const [sp]=useSearchParams();
+  const [showWaiting,setShowWaiting]=useState(sp.get("view")==="incoming");
+  // Retain old bookmarks to the board; it is no longer a work-desk choice.
+  if(sp.get("view")==="board")return <><PageHeader eyebrow="Production" title="Production progress" actions={<Link className="btn" to="/production/work-orders">Back to work desk</Link>}/><PlantFlow embedded/></>;
   return <>
     <PageHeader eyebrow="Production" title="Production work desk" subtitle="Receive and plan incoming jobs, then complete the next permitted action on each Work Order."/>
-    <section className="focus-work-area" id="incoming"><div className="focus-section-heading"><h2>Incoming & planning</h2><p>Receive orders and schedule their existing Work Orders here.</p></div><Handovers embedded unified /></section>
-    <section className="focus-work-area"><div className="focus-section-heading"><h2>Work Order queue</h2><p>Current authorized shop-floor jobs and their next action.</p></div><ShopfloorWorkOrders embedded /></section>
-    <details className="focus-progress" open={sp.get("view")==="incoming"||undefined}><summary>Work Orders still with Design</summary><StillWithDesign /></details>
+    <ShopfloorWorkOrders embedded beforeQueue={<section className="focus-work-area" id="incoming"><div className="focus-section-heading"><h2>Incoming & planning</h2><p>Receive and schedule new jobs using the selected shop floor.</p></div><Handovers embedded unified /></section>}/>
+    <details className="focus-progress" open={showWaiting} onToggle={e=>setShowWaiting(e.currentTarget.open)}><summary>Work Orders still with Design</summary>{showWaiting&&<StillWithDesign />}</details>
   </>;
 }

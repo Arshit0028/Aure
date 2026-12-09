@@ -98,7 +98,7 @@ export default function DesignJob({orderId,embedded=false}={}) {
       {work.directForward && <div className="o2c-note" role="note"><b>Forwarded straight to Production by {work.directForward.byName}</b> ({fmtDate(work.directForward.at)}): {work.directForward.reason}</div>}
       {d.attention.length > 0 && <div className="o2c-note" role="note"><b>Needs attention:</b> {d.attention.map((a) => `${a.name}${a.summary ? ` (${a.summary})` : ""}`).join(" · ")}</div>}
 
-      <div className="twr-grid design-job-grid" ref={root}>
+      <div className="twr-grid design-job-grid" ref={root} data-current={next.section}>
         {/* 1. Received from Sales */}
         <section tabIndex={-1} data-design-section="received"><Panel title="1 · Received from Sales">
           <Facts rows={[

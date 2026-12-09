@@ -42,7 +42,7 @@ export default function Handovers({ embedded = false, unified=false }) {
           <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} className={`twr-tab${tab === t.key ? " is-on" : ""}`} onClick={() => set("tab", t.key === "NEW" ? "" : t.key)}>{t.label}<b>{meta.counts?.[t.key] ?? 0}</b></button>
         ))}
       </div>}
-      {floors.length > 1 && (
+      {!unified&&floors.length > 1 && (
         <div className="o2c-toolbar">
           <select className="select" value={floor} onChange={(e) => set("floor", e.target.value)} aria-label="Shop floor">
             <option value="">{meta?.floors ? "My floors" : "Every floor"}</option>
@@ -73,7 +73,7 @@ export default function Handovers({ embedded = false, unified=false }) {
                     <div className="twr-card__actions twr-plan-actions">
                       {mayPlan && !r.parallelDesign && !r.handover.acknowledgedAt && <button type="button" className="btn" disabled={busy || refreshing} onClick={() => run(() => post(`/production/handovers/${r.order._id}/acknowledge`, {}, { notify: `${r.order.number} received in Production` }))}>Receive the handover</button>}
                       {mayPlan && <button type="button" className="btn btn--primary" disabled={busy || refreshing || !eligible.length} onClick={() => setDlg(r)}>{eligible.some(w=>w.plannedStart) ? "Re-plan order" : "Plan order"}</button>}
-                      {mayPlan && <button type="button" className="btn btn--ghost" disabled={busy || refreshing || !eligible.length} onClick={()=>setIndividual(r)}>Individual scheduling</button>}
+                      {mayPlan && <button type="button" className="btn btn--ghost" disabled={busy || refreshing || !eligible.length} onClick={()=>setIndividual(r)}>Plan individual WOs</button>}
                       {can("sales.read", "design.read", "production.read") && <Link className="btn btn--ghost" to={`/o2c/orders/${r.order._id}`}><RadioTower size={13} /> Track the order</Link>}
                     </div>
                     <details className="twr-plan-details"><summary>View {r.workOrders.length} work orders and plan dates</summary><div className="table-wrap twr-plan-table"><table className="twr-table">
