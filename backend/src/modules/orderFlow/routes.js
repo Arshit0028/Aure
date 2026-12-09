@@ -276,6 +276,7 @@ export const productionFloor = Router();
 
     const soIds = [...new Set(wos.map((w) => String(w.salesOrder || '')).filter(Boolean))];
     const lcs = new Map((soIds.length ? await OrderLifecycle.find({ salesOrder: { $in: soIds } }).select('salesOrder productionHandover').lean() : []).map((l) => [String(l.salesOrder), l]));
+    const confirmedOrders = new Set((soIds.length ? await mongoose.model('SalesOrder').find({ _id: { $in: soIds }, confirmedAt: { $ne: null }, deletedAt: null, status: { $nin: ['CANCELLED','CLOSED'] } }).select('_id').lean() : []).map(o=>String(o._id)));
     const rows = wos.map((w) => {
       const f = shopfloorOf(w.item);
       return {
@@ -284,6 +285,7 @@ export const productionFloor = Router();
         quantity: w.quantity, producedQty: w.producedQty || 0, scrapQty: w.scrapQty || 0, status: w.status, productionStage: w.productionStage, materialStatus: w.materialStatus,
         priority: w.priority, plannedStart: w.plannedStart || null, plannedEnd: w.plannedEnd || null, requiredBy: w.requiredBy || null, actualStart: w.actualStart || null, sentToQualityAt: w.sentToInspectionAt || null,
         handedOverAt: w.salesOrder ? lcs.get(String(w.salesOrder))?.productionHandover?.at || null : null,
+        planningAvailable: !waiting && confirmedOrders.has(String(w.salesOrder)) && Boolean(lcs.get(String(w.salesOrder))?.productionHandover?.at || policy.parallelDesignActive || !policy.managementApprovalBeforeRelease),
         withDesign: waiting,
       };
     });

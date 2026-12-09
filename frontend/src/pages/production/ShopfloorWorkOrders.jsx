@@ -2,6 +2,11 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { CircleAlert, Factory, ArrowRight, RefreshCw } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
+import { useAuth } from "../../context/AuthContext.jsx";
+import { put } from "../../api/client.js";
+import { SharedPlanDialog } from "../o2c/dialogs.jsx";
+import { eligibleForSharedPlan } from "../../lib/sharedProductionPlan.js";
+import { useRunner } from "../o2c/common.jsx";
 import { PageHeader, Panel, TableSkeleton, EmptyState, StatusPill, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { words } from "../o2c/common.jsx";
 import { productionAction, scopeLabel } from "../../lib/productionPresentation.js";
@@ -18,7 +23,9 @@ import "../../styles/easy-workspace.css";
 const STATUS = [["open", "Open"], ["done", "Completed"], ["all", "All"]];
 const PRIORITY_TONE = { URGENT: "alert", HIGH: "warn", NORMAL: "neutral", LOW: "neutral" };
 
-export default function ShopfloorWorkOrders({ embedded = false, beforeQueue }) {
+export default function ShopfloorWorkOrders({ embedded = false }) {
+  const { can } = useAuth();
+  const [planning, setPlanning] = useState(null);
   const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
   const floor = sp.get("floor") || "";
@@ -30,6 +37,9 @@ export default function ShopfloorWorkOrders({ embedded = false, beforeQueue }) {
   const [offset, setOffset] = useState(0);
   const { data, meta, loading, refreshing, error, reload } = useResource("/production/floor/work-orders", { floor: floor || undefined, status, search: search || undefined, limit: PAGE, skip: offset }, { live: ["WorkOrder", "ProductionEntry"], quiet: true });
   const rows = data || [];
+  const { busy, run } = useRunner(reload);
+  const canPlan = w => can("production.create") && Boolean(w.salesOrder && w.planningAvailable) && eligibleForSharedPlan(w);
+  const activePlan = planning && rows.find(w => String(w._id) === String(planning) && canPlan(w));
   const total = meta?.total ?? rows.length;
   const set = (k, v) => { setSp((prev) => { const n = new URLSearchParams(prev); if (v) n.set(k, v); else n.delete(k); return n; }, { replace: true }); setOffset(0); };
   const [draftSearch, setDraftSearch] = useState(search);
@@ -73,8 +83,7 @@ export default function ShopfloorWorkOrders({ embedded = false, beforeQueue }) {
       {scope && meta.parallelDesignActive && <div className="banner info" role="status">Temporary parallel Design: confirmed jobs are visible for planning without waiting for Design handover. Approved material and drawing controls still apply before manufacture.</div>}
       {scope && assigned && meta.floors.length === 0 &&
         <div className="banner warn" role="alert"><CircleAlert size={14} /> Your account has no shop-floor assignment. Ask management to assign your floor in Setup › Assign employee access, then refresh.</div>}
-      {beforeQueue}
-      {beforeQueue&&<div className="focus-section-heading"><h2>Work Order queue</h2><p>Current authorized shop-floor jobs and their next action.</p></div>}
+      <div className="focus-section-heading"><h2>Work Order queue</h2><p>Plan incoming work and continue existing jobs from one queue.</p></div>
       {scope && rows.length > 0 && (
         <section className="easy-page-summary" aria-label="Current page summary">
           <div><strong>{total}</strong><small>Matching jobs in this view</small></div>
@@ -100,21 +109,22 @@ export default function ShopfloorWorkOrders({ embedded = false, beforeQueue }) {
                   <table className="grid-table o2c-table">
                     <thead><tr><th>Work order</th><th>Product</th><th>Floor</th><th className="num">Built</th><th>Stage</th><th>Plan</th><th>Priority</th><th>Next action</th></tr></thead>
                     <tbody>{rows.map((w) => (
-                      <tr key={w._id} className="o2c-row" tabIndex={0} onClick={() => navigate(`/production/work-orders/${w._id}`)} onKeyDown={(e) => { if (e.key === "Enter") navigate(`/production/work-orders/${w._id}`); }}>
+                      <tr key={w._id} className="o2c-row" tabIndex={0} onClick={() => navigate(`/production/work-orders/${w._id}`)} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) navigate(`/production/work-orders/${w._id}`); }}>
                         <td data-label="Work order"><Link to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}><b>{w.number}</b></Link><div className="o2c-muted o2c-small">{w.salesOrderNumber || "For stock"}{w.customer ? ` · ${w.customer}` : ""}</div></td>
                         <td data-label="Product">{w.item?.name || "—"}<div className="o2c-muted o2c-small">{w.item?.sku}</div></td>
                         <td data-label="Floor">{w.shopfloorLabel}</td>
                         <td data-label="Built" className="num">{fmtNum(w.producedQty, 6)} / {fmtNum(w.quantity, 6)}</td>
-                        <td data-label="Stage"><b>{productionAction(w).stage}</b><div className="o2c-muted o2c-small">{productionAction(w).detail}</div></td>
+                        <td data-label="Stage"><b>{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Awaiting planning" : productionAction(w).stage}</b><div className="o2c-muted o2c-small">{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? "Set the production schedule" : productionAction(w).detail}</div></td>
                         <td data-label="Plan" className="o2c-small">{w.plannedStart ? `${fmtDate(w.plannedStart)} → ${fmtDate(w.plannedEnd)}` : "Not planned"}{w.requiredBy ? <div className="o2c-muted">due {fmtDate(w.requiredBy)}</div> : null}</td>
                         <td data-label="Priority"><StatusPill value={words(w.priority)} tone={PRIORITY_TONE[w.priority] || "neutral"} /></td>
-                        <td data-label="Next action"><Link className="btn btn--sm" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>{productionAction(w).action} <ArrowRight size={13} /></Link></td>
+                        <td data-label="Next action">{canPlan(w) && (!w.plannedStart || !w.plannedEnd) ? <button type="button" className="btn btn--primary btn--sm" disabled={busy || refreshing} onClick={e=>{e.stopPropagation();setPlanning(w._id);}}>Plan WO <ArrowRight size={13}/></button> : <><Link className="btn btn--sm" to={`/production/work-orders/${w._id}`} onClick={(e) => e.stopPropagation()}>{productionAction(w).action} <ArrowRight size={13} /></Link>{canPlan(w) && <button type="button" className="btn btn--ghost btn--sm" disabled={busy || refreshing} onClick={e=>{e.stopPropagation();setPlanning(w._id);}}>Re-plan</button>}</>}</td>
                       </tr>
                     ))}</tbody>
                   </table>
                 </div>
               )}
       </Panel>
+      {activePlan && !error && <SharedPlanDialog key={activePlan._id} order={{number:activePlan.number,customer:{name:activePlan.customer}}} workOrders={[activePlan]} busy={busy || loading || refreshing} onClose={()=>setPlanning(null)} onSubmit={body=>run(()=>put(`/production/handovers/${activePlan.salesOrder}/shared-plan`,body,{notify:"Production plan saved"}),{close:()=>setPlanning(null)})}/>}
       {(offset > 0 || total > PAGE) && (
         <div className="o2c-more">
           <button type="button" className="btn" disabled={offset === 0 || loading || refreshing} onClick={() => setOffset(n => Math.max(0,n-PAGE))}>Previous</button>
