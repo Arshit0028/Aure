@@ -63,7 +63,7 @@ export async function saveEmployeeRules({userId,levels,version,reason,actor}) {
   const id=new mongoose.Types.ObjectId(String(userId));
   const col=db().collection('employeevisibility');
   const clean=Object.fromEntries(Object.entries(levels));
-  const update={$set:{levels:clean,updatedAt:new Date(),updatedBy:actor?._id||null},$inc:{version:1}};
+  const update={$set:{levels:clean,updatedAt:new Date(),updatedBy:actor?._id||null,reason:why},$inc:{version:1}};
   try {
     const result=await col.updateOne({_id:id,version:version||{$exists:false}},update,{upsert:version===0});
     if (!result.matchedCount&&!result.upsertedCount) throw E(409,'Access changed elsewhere. Reload before saving.','VERSION_CONFLICT');

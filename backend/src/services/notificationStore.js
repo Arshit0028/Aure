@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { logger } from '../config/logger.js';
 import { emitToUser } from './realtime.js';
 import { pushNotifications } from './push/dispatch.js';
+import { filterNewNotifications, visibleUnread } from './notifications/recordAccess.js';
 
 /**
  * The one place in-app notification rows are written.
@@ -37,7 +38,10 @@ export async function writeNotifications(rows = []) {
   const Notification = model();
   if (!Notification || !rows.length) return [];
   const now = new Date();
-  const prepared = rows.filter((r) => r?.recipient && r.type && r.title).map((r) => ({
+  let allowed;
+  try { allowed = await filterNewNotifications(rows.filter(r=>r?.recipient && r.type && r.title)); }
+  catch(err){logger.error({err},'[notifications] access verification failed');return [];}
+  const prepared = allowed.map((r) => ({
     ...r, recipient: String(r.recipient?._id || r.recipient), priority: priorityFor(r), dedupeKey: dedupeKeyFor(r),
   }));
   /* Within one call, one row per person per key. */
@@ -79,7 +83,7 @@ export async function writeNotifications(rows = []) {
        takes to confirm an order. Everything inside is caught. */
     pushNotifications(written).catch((err) => logger.warn({ err }, '[notifications] push fan-out failed'));
     await Promise.all(recipients.map(async (id) => {
-      const unread = await Notification.countDocuments({ recipient: id, isRead: false });
+      const unread = (await visibleUnread(Notification,id)).reduce((n,r)=>n+r.count,0);
       emitToUser(id, 'notification:count', { unread });
     }));
   } catch (err) {
@@ -92,7 +96,7 @@ export async function writeNotifications(rows = []) {
 export async function pushUnreadCount(userId) {
   const Notification = model();
   if (!Notification) return;
-  const unread = await Notification.countDocuments({ recipient: userId, isRead: false });
+  const unread = (await visibleUnread(Notification,userId)).reduce((n,r)=>n+r.count,0);
   emitToUser(String(userId), 'notification:count', { unread, read: true });
 }
 

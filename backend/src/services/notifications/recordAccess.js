@@ -1,0 +1,72 @@
+import mongoose from 'mongoose';
+import { OWNED, individualLevels, conditionFor, teamOf, effectiveLevel } from '../../tenancy/ownerScope.js';
+import { expand, withImplied } from '../../utils/permissions.js';
+
+const id=v=>String(v?._id||v||'');
+const valid=v=>mongoose.isValidObjectId(id(v));
+/** Matches the explicit ownership policy, including legacy author fallback and shared records. */
+export function recordMatchesScope(record,recipient,team=[]){
+ if(!record)return false;
+ const me=id(recipient),allowed=new Set([me,...team.map(id)]);
+ return (record.owner!=null?allowed.has(id(record.owner)):allowed.has(id(record.createdBy)))||
+   (record.sharedWith||[]).some(u=>id(u)===me);
+}
+export async function notificationAccess(userId){
+ const db=mongoose.connection.db;
+ if(!db||!valid(userId))return {restricted:{},userId};
+ const levels=await individualLevels(userId);
+ if(!Object.values(levels).some(l=>l==='OWN'||l==='TEAM'))return {restricted:{},userId};
+ const user=await db.collection('users').findOne({_id:new mongoose.Types.ObjectId(id(userId))},{projection:{roles:1,extraPermissions:1,deniedPermissions:1,isActive:1,deletedAt:1}});
+ if(!user||user.isActive===false||user.deletedAt)return {restricted:{},userId,deny:true};
+ const roles=await db.collection('roles').find({_id:{$in:user.roles||[]}}).project({code:1,permissions:1}).toArray();
+ const permissions=withImplied(expand([...(user.extraPermissions||[]),...roles.flatMap(r=>r.permissions||[])]));
+ for(const key of user.deniedPermissions||[])permissions.delete(key);
+ const restricted={};
+ for(const [module,level] of Object.entries(levels)){
+   if(!['OWN','TEAM'].includes(level))continue;
+   if(effectiveLevel({roleCodes:roles.map(r=>r.code),permissions,module,individual:levels})!=='ALL')restricted[module]=level;
+ }
+ const team=Object.values(restricted).includes('TEAM')?await teamOf(userId):[];
+ return {restricted,userId,team};
+}
+/** Read the authoritative subject, not the actor's request-scoped view. Only explicitly
+ * restricted ownership models are evaluated here; existing workflow audiences stay intact. */
+export async function permitsNotification(row,access){
+ if(access.deny)return false;
+ const module=OWNED[row.entityType],level=access.restricted[module];
+ if(!level)return true;
+ const model=mongoose.models[row.entityType];
+ if(!model||!valid(row.entityId))return false;
+ const record=await model.collection.findOne({_id:new mongoose.Types.ObjectId(id(row.entityId))},{projection:{owner:1,createdBy:1,sharedWith:1}});
+ return recordMatchesScope(record,access.userId,level==='TEAM'?access.team:[]);
+}
+export async function filterNewNotifications(rows){
+ const cache=new Map();
+ const out=await Promise.all(rows.map(async row=>{
+   const key=id(row.recipient);
+   if(!cache.has(key))cache.set(key,notificationAccess(key));
+   return await permitsNotification(row,await cache.get(key))?row:null;
+ }));
+ return out.filter(Boolean);
+}
+/** For historical rows, match before pagination and before counts, without deleting history.
+ * Lookup is only enabled for the explicitly restricted models. */
+export async function notificationVisibilityStages(userId){
+ const access=await notificationAccess(userId);
+ if(access.deny)return [{$match:{_id:null}}];
+ const stages=[];
+ for(const [type,module] of Object.entries(OWNED)){
+   const level=access.restricted[module];
+   if(!level)continue;
+   const model=mongoose.models[type];
+   if(!model){stages.push({$match:{entityType:{$ne:type}}});continue;}
+   const cond=conditionFor({level,userId,team:level==='TEAM'?access.team:[]});
+   stages.push({$lookup:{from:model.collection.name,let:{subject:'$entityId',kind:'$entityType'},pipeline:[{$match:{$expr:{$and:[{$eq:['$$kind',type]},{$eq:['$_id','$$subject']}]}}},{$match:cond},{$project:{_id:1}}],as:'_visibleSubject'}},
+     {$match:{$or:[{entityType:{$ne:type}},{'_visibleSubject.0':{$exists:true}}]}},{$unset:'_visibleSubject'});
+ }
+ return stages;
+}
+export async function visibleUnread(Notification,userId){
+ const stages=await notificationVisibilityStages(userId);
+ return Notification.aggregate([{$match:{recipient:new mongoose.Types.ObjectId(id(userId)),isRead:false}},...stages,{$group:{_id:'$module',count:{$sum:1}}}]);
+}
