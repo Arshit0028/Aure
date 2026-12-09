@@ -289,6 +289,7 @@ export async function latestFor(entityType, entityId) {
 export async function inbox({ side, state = 'pending', actor, q, limit = 200 }) {
   const me = String(side || '').toUpperCase();
   if (!['SALES', 'DESIGN'].includes(me)) throw badRequest('Say whose inbox: SALES or DESIGN.');
+  if (!has(actor,me==='SALES'?'sales.read':'design.read')&&!isManagement(actor)) throw forbidden('This document inbox is outside your assigned permissions.');
   const f = {};
   if (state === 'pending') Object.assign(f, { to: me, status: 'OPEN', purpose: { $ne: 'CUSTOMER_APPROVAL' } });
   else if (state === 'sent') Object.assign(f, { from: me });

@@ -15,7 +15,7 @@ export async function notificationAccess(userId){
  const db=mongoose.connection.db;
  if(!db||!valid(userId))return {restricted:{},userId};
  const levels=await individualLevels(userId);
- if(!Object.values(levels).some(l=>l==='OWN'||l==='TEAM'))return {restricted:{},userId};
+ if(!Object.values(levels).some(l=>l==='OWN'||l==='TEAM'||l==='NONE'))return {restricted:{},userId};
  const user=await db.collection('users').findOne({_id:new mongoose.Types.ObjectId(id(userId))},{projection:{roles:1,extraPermissions:1,deniedPermissions:1,isActive:1,deletedAt:1}});
  if(!user||user.isActive===false||user.deletedAt)return {restricted:{},userId,deny:true};
  const roles=await db.collection('roles').find({_id:{$in:user.roles||[]}}).project({code:1,permissions:1}).toArray();
@@ -23,7 +23,7 @@ export async function notificationAccess(userId){
  for(const key of user.deniedPermissions||[])permissions.delete(key);
  const restricted={};
  for(const [module,level] of Object.entries(levels)){
-   if(!['OWN','TEAM'].includes(level))continue;
+   if(!['NONE','OWN','TEAM'].includes(level))continue;
    if(effectiveLevel({roleCodes:roles.map(r=>r.code),permissions,module,individual:levels})!=='ALL')restricted[module]=level;
  }
  const team=Object.values(restricted).includes('TEAM')?await teamOf(userId):[];
@@ -35,6 +35,7 @@ export async function permitsNotification(row,access){
  if(access.deny)return false;
  const module=OWNED[row.entityType],level=access.restricted[module];
  if(!level)return true;
+ if(level==='NONE')return false;
  const model=mongoose.models[row.entityType];
  if(!model||!valid(row.entityId))return false;
  const record=await model.collection.findOne({_id:new mongoose.Types.ObjectId(id(row.entityId))},{projection:{owner:1,createdBy:1,sharedWith:1}});

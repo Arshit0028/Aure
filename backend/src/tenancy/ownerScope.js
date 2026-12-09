@@ -52,6 +52,7 @@ const approverSeesAll = (name) => {
   const key = APPROVER_SEES_ALL[name];
   return Boolean(key && getStore()?.req?.user?.permissionSet?.has?.(key));
 };
+export const INDIVIDUAL_LEVELS = ['NONE', ...LEVELS];
 const RANK = { OWN: 0, TEAM: 1, ALL: 2 };
 const ALWAYS_ALL = () => String(process.env.VISIBILITY_ALL_ROLES || 'ADMIN,MANAGEMENT').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
 const QUERY_OPS = ['find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace', 'countDocuments', 'count', 'distinct', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'replaceOne'];
@@ -65,7 +66,7 @@ export function bindStore(fn) { getStore = fn; }
 /** The widest level any of the user's roles grants for the module. No rule for a role = ALL. */
 export function effectiveLevel({ roleCodes = [], permissions = new Set(), rules = [], module, defaultLevel = 'ALL', individual = {} }) {
   if (permissions.has?.('admin.update') || roleCodes.some((r) => ALWAYS_ALL().includes(r))) return 'ALL';
-  if (LEVELS.includes(individual?.[module])) return individual[module];
+  if (INDIVIDUAL_LEVELS.includes(individual?.[module])) return individual[module];
   if (!roleCodes.length) return 'OWN';
   /*
    * Ownership is a rule inside a department (a salesperson sees their own leads and orders). Someone
@@ -88,6 +89,7 @@ export function effectiveLevel({ roleCodes = [], permissions = new Set(), rules 
 
 /** The filter a user's reads and writes are ANDed with; null = no restriction. */
 export function conditionFor({ level, userId, team = [], canApprove = false }) {
+  if (level === 'NONE') return { _id: { $in: [] } };
   if (level === 'ALL' || !userId) return null;
   const me = new mongoose.Types.ObjectId(String(userId));
   const ids = level === 'TEAM' ? [me, ...team.map((t) => new mongoose.Types.ObjectId(String(t)))] : [me];
@@ -107,7 +109,7 @@ async function loadRules() {
   if (Date.now() - ruleCache.at < RULE_TTL) return ruleCache.rules;
   const db = mongoose.connection.db;
   if (!db) return ruleCache.rules; // not connected yet (tests, start-up): no rules = everyone sees all
-  const rules = await db.collection('visibilityrules').find({}).project({ role: 1, module: 1, level: 1 }).toArray().catch(() => []);
+  const rules = await db.collection('visibilityrules').find({}).project({ role: 1, module: 1, level: 1 }).toArray();
   ruleCache = { at: Date.now(), rules };
   return rules;
 }
@@ -115,16 +117,14 @@ const teamCache = new Map();
 /** Everyone who reports to this user, at any depth (users.reportsTo). */
 export async function teamOf(userId) {
   const k = String(userId);
-  const hit = teamCache.get(k);
-  if (hit && Date.now() - hit.at < 60_000) return hit.ids;
+  // Team revocations must take effect across all server instances, without a TTL window.
   const users = mongoose.connection.db.collection('users');
   const seen = new Set([k]); let frontier = [new mongoose.Types.ObjectId(k)]; const ids = [];
   for (let depth = 0; depth < 8 && frontier.length; depth += 1) {
-    const rows = await users.find({ reportsTo: { $in: frontier }, isActive: { $ne: false } }).project({ _id: 1 }).toArray();
+    const rows = await users.find({ reportsTo: { $in: frontier }, isActive: { $ne: false }, deletedAt: null }).project({ _id: 1 }).toArray();
     frontier = rows.map((r) => r._id).filter((id) => !seen.has(String(id)));
     frontier.forEach((id) => { seen.add(String(id)); ids.push(id); });
   }
-  teamCache.set(k, { at: Date.now(), ids });
   return ids;
 }
 
@@ -149,7 +149,7 @@ async function scopeFor(module, name) {
   if (store.ownerScope[scopeKey] !== undefined) return store.ownerScope[scopeKey];
   const { policy } = await (await import('./divisionScope.js')).loadAccess();
   const individual = await individualForRequest(store,user);
-  const explicit = LEVELS.includes(individual[module]);
+  const explicit = INDIVIDUAL_LEVELS.includes(individual[module]);
   // Preserve legacy approval exceptions only where no individual rule is configured.
   if (!explicit && approverSeesAll(name)) return null;
   const level = effectiveLevel({ roleCodes: user.roleCodes || [], permissions: user.permissionSet || new Set(), rules: await loadRules(), module, defaultLevel: policy?.ownerDefault || 'ALL', individual });
@@ -196,7 +196,7 @@ export function install(name, schema) {
     const cond = await scopeFor(module, name);
     if (!cond) return;
     const first = this.pipeline()[0];
-    if (first && (first.$geoNear || first.$search || first.$vectorSearch)) return;
+    if (first && (first.$geoNear || first.$search || first.$vectorSearch)) throw Object.assign(new Error('This search cannot enforce record visibility.'), {status:403,statusCode:403,code:'RECORD_SCOPE_REQUIRED',expose:true});
     this.pipeline().unshift({ $match: cond });
   });
   /* A new record belongs to whoever creates it, unless it names an owner. */

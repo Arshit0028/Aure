@@ -1,6 +1,6 @@
 import {useEffect,useState,useRef} from 'react';
 import {get,put} from '../../api/client.js';
-const labels={OWN:'Own records',TEAM:'Own + team',ALL:'All authorized records'};
+const labels={NONE:'No records',OWN:'Own records',TEAM:'Own + team',ALL:'All authorized records'};
 const err=e=>e?.response?.data?.error?.message||e?.message||'Unable to verify access.';
 export default function EmployeeRecordAccess({employeeId,editable}){
  const [data,setData]=useState(null),[draft,setDraft]=useState({}),[reason,setReason]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[reload,setReload]=useState(0);
@@ -17,7 +17,7 @@ export default function EmployeeRecordAccess({employeeId,editable}){
  {error&&<div role="alert" className="banner banner--alert">{error} <button className="btn btn--sm" disabled={busy} onClick={()=>setReload(n=>n+1)}>Reload</button></div>}
  {notice&&<p role="status">{notice}</p>}
  {!data&&!error&&<p>Loading employee record access…</p>}
- {data&&<><div className="table-wrap"><table className="grid-table"><thead><tr><th>Module</th><th>Record scope</th></tr></thead><tbody>{data.modules.map(m=><tr key={m.key}><td>{m.label}</td><td><select className="input" aria-label={m.label} value={draft[m.key]||''} disabled={!editable||busy} onChange={e=>change(m.key,e.target.value)}><option value="">Inherit existing policy</option>{Object.entries(labels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></td></tr>)}</tbody></table></div>
+ {data&&<>{data.teamCount===0&&Object.values(draft).includes('TEAM')&&<div role="status" className="banner banner--info">No reporting team is assigned. Own + team currently includes only this employee’s own and explicitly shared records. Configure reporting relationships in HR before relying on team access.</div>}<div className="table-wrap"><table className="grid-table"><thead><tr><th>Module</th><th>Record scope</th></tr></thead><tbody>{data.modules.map(m=><tr key={m.key}><td>{m.label}</td><td><select className="input" aria-label={m.label} value={draft[m.key]||''} disabled={!editable||busy} onChange={e=>change(m.key,e.target.value)}><option value="">Inherit existing policy</option>{Object.entries(labels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></td></tr>)}</tbody></table></div>
  <label>Reason for access change<input className="input" value={reason} maxLength={500} disabled={!editable||busy} onChange={e=>setReason(e.target.value)}/></label>
  <div className="row"><button className="btn btn--primary" type="button" disabled={!editable||!dirty||busy||reason.trim().length<5} onClick={save}>{busy?'Saving…':'Save record access'}</button><button className="btn" type="button" disabled={busy||!dirty} onClick={()=>{setDraft(data.levels||{});setReason('');}}>Revert</button></div>
  <p className="muted">Other modules retain their existing access policies. This configuration does not independently grant document downloads or module access.</p></>}</section>;
