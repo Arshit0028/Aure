@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { OWNED, MODULES, LEVELS, INDIVIDUAL_LEVELS, myVisibility, invalidateVisibility, teamOf } from '../tenancy/ownerScope.js';
 import { recordAudit } from './audit.js';
+import { expand, withImplied } from '../utils/permissions.js';
 
 /**
  * Setup › Record visibility, record transfer, and "reports to".
@@ -47,11 +48,15 @@ export async function saveRules({ changes = [], reason, actor }) {
 export async function employeeRules(userId) {
   if (!mongoose.isValidObjectId(String(userId))) throw E(404,'User not found.','NOT_FOUND');
   const id=new mongoose.Types.ObjectId(String(userId));
-  const user=await db().collection('users').findOne({_id:id},{projection:{name:1,roles:1}});
+  const user=await db().collection('users').findOne({_id:id},{projection:{name:1,roles:1,extraPermissions:1,deniedPermissions:1,isActive:1,deletedAt:1}});
   if (!user) throw E(404,'User not found.','NOT_FOUND');
+  const roles=await db().collection('roles').find({_id:{$in:user.roles||[]}}).project({code:1,permissions:1}).toArray();
+  const permissions=withImplied(expand([...(user.extraPermissions||[]),...roles.flatMap(r=>r.permissions||[])]));
+  for(const denied of user.deniedPermissions||[])permissions.delete(denied);
+  const locked=permissions.has('admin.update')||roles.some(r=>ALWAYS_ALL().includes(r.code))||user.isActive===false||Boolean(user.deletedAt);
   const row=await db().collection('employeevisibility').findOne({_id:id});
   const teamCount=(await teamOf(id)).length;
-  return {userId:String(id),teamCount,modules:Object.entries(MODULES).map(([key,label])=>({key,label})),levels:row?.levels||{},version:row?.version||0};
+  return {userId:String(id),teamCount,locked,modules:Object.entries(MODULES).map(([key,label])=>({key,label})),levels:row?.levels||{},version:row?.version||0};
 }
 export async function saveEmployeeRules({userId,levels,version,reason,actor}) {
   const why=String(reason||'').trim();
@@ -60,6 +65,7 @@ export async function saveEmployeeRules({userId,levels,version,reason,actor}) {
   if (!levels || typeof levels!=='object' || Array.isArray(levels) || Object.entries(levels).some(([m,l])=>!Object.hasOwn(MODULES,m)||!INDIVIDUAL_LEVELS.includes(l))) throw E(400,'Invalid individual visibility settings.','BAD_RULE');
   if (!Number.isSafeInteger(version)||version<0) throw E(400,'Invalid revision. Reload the employee.','BAD_VERSION');
   const previous=await employeeRules(userId);
+  if(previous.locked) throw E(403,'Individual record policies cannot be changed for privileged or inactive accounts.','ACCESS_LOCKED');
   if(previous.version!==version) throw E(409,'Access changed elsewhere. Reload before saving.','VERSION_CONFLICT');
   const id=new mongoose.Types.ObjectId(String(userId));
   const col=db().collection('employeevisibility');

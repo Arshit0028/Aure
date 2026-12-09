@@ -100,11 +100,13 @@ export function emitToUser(userId, event, payload) {
  * session to end and only fires if the transaction committed — screens never
  * refetch a write that was rolled back.
  */
-export function emitEntityChange({ module, entityType, entityId, entityNumber, action }, session = null) {
+/** Module broadcasts are invalidation hints, not a record feed. */
+export function entityChangeHint({module,entityType,action}) {
+  return {module:module||'admin',entityType,action,at:Date.now()};
+}
+export function emitEntityChange({ module, entityType, action }, session = null) {
   if (!io || !entityType) return;
-  afterCommit(session, () => io.to(roomForModule(module)).emit('entity:changed', {
-    module: module || 'admin', entityType, entityId: entityId ? String(entityId) : null, entityNumber: entityNumber || null, action, at: Date.now(),
-  }));
+  afterCommit(session, () => io.to(roomForModule(module)).emit('entity:changed', entityChangeHint({module,entityType,action})));
 }
 
 /**
