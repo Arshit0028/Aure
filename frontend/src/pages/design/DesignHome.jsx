@@ -31,7 +31,7 @@ export default function DesignHome() {
   const k = d.kpis || {};
 
   const MODULES = [
-    {to:"/design/workspace",icon:MessageSquareText,title:"Design inquiries",body:"One desk for requests from Sales, active order design, assignments and customer responses.",n:inquiries.length+orders.length,nLabel:"open",show:can("design.read")},
+    {to:"/design/workspace",icon:MessageSquareText,title:"Design work desk",body:"Sales Orders first, with a clear next action, assignments and customer responses.",n:inquiries.length+orders.length,nLabel:"open",show:can("design.read")},
     {to:"/design/library",icon:Layers,title:"Design Product Library",body:"Product specifications, media, GTP, drawings and BOM revisions in one catalogue.",show:can("design.read")},
     {to:"/costing/workspace",icon:Calculator,title:"Costing",body:"Review inquiry estimates, product pricing and actual Work Order costs.",show:can("costing.read")},
   ].filter((m) => m.show);

@@ -1,4 +1,7 @@
-import { useState } from "react";
+import { useState, useRef, lazy, Suspense } from "react";
+import {designNextStep} from "../../lib/designNextStep.js";
+import "../../styles/focused-workspace.css";
+const InlineEngineering=lazy(()=>import("../workflow/WorkOrderEngineering.jsx"));
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, CircleAlert, RadioTower, ExternalLink } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
@@ -47,15 +50,17 @@ function flowStatus(d) {
   };
 }
 
-export default function DesignJob() {
-  const { id } = useParams();
+export default function DesignJob({orderId,embedded=false}={}) {
+  const params=useParams();const id=orderId||params.id;
+  const root=useRef(null);
+  const [openEngineering,setOpenEngineering]=useState(null);
   const { can } = useAuth();
   const { data: d, loading, error, reload } = useResource(`/design/orders/${id}`, null, { live: ["SalesOrder", "WorkOrder"] });
   const [dlg, setDlg] = useState(null);
   const { busy, run } = useRunner(reload);
 
   if (loading && !d) return <Skeleton height={360} />;
-  if (error && !d) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "This design job could not be loaded."}</div>;
+  if (error) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "This design job could not be loaded."}</div>;
   if (!d) return null;
 
   const lc = d.lifecycle || {};
@@ -75,24 +80,27 @@ export default function DesignJob() {
   const tr = lc.technicalReview || {};
   const work = d.work || {};
   const wcan = work.can || {};
+  const next=designNextStep(d.step);
+  const jump=()=>{const el=root.current?.querySelector(`[data-design-section="${next.section}"]`);if(el){el.scrollIntoView({block:"start",behavior:"smooth"});el.focus({preventScroll:true});}};
   const approvedDocs = (work.approval?.documents || []).filter((x) => x.status === "APPROVED" && ["DRAWING", "GTP"].includes(x.docType));
 
   return (
     <>
-      <PageHeader eyebrow={<Link to="/design/workspace?view=orders" className="dsk-back"><ArrowLeft size={13} /> Design desk</Link>}
+      {!embedded&&<PageHeader eyebrow={<Link to="/design/workspace?view=orders" className="dsk-back"><ArrowLeft size={13} /> Design desk</Link>}
         title={<>{order.number}<span className="o2c-head-pills"><StatusPill value={(FLOW.find(([k]) => k === step)?.[1]) || words(d.step)} tone={d.attention.length ? "alert" : d.step === "DONE" ? "ok" : "info"} />{!d.enforced && <StatusPill value="Confirmed before go-live" tone="neutral" />}</span></>}
         subtitle={`${order.customer?.name || ""}${order.customerPoNumber ? ` · PO ${order.customerPoNumber}` : ""}${order.deliveryDate ? ` · delivery ${fmtDate(order.deliveryDate)}` : ""}`}
-        actions={<Link className="btn" to={`/o2c/orders/${id}`}><RadioTower size={14} aria-hidden="true" /> SO control tower</Link>} />
+        actions={<Link className="btn" to={`/o2c/orders/${id}`}><RadioTower size={14} aria-hidden="true" /> SO control tower</Link>} />}
+      <section className="focus-next"><div><small>Current workflow step</small><h3>{next.label}</h3><p>{embedded?order.number+" · ":""}{d.step==="DONE"?"Review the completed order.":"Complete the permitted action below; existing approvals and release gates still apply."}</p></div><button type="button" className="btn btn--primary" onClick={jump}>Next Step ↓</button></section>
 
-      <ol className="twr-flow" aria-label="Design steps">
+      <details className="focus-progress"><summary>Workflow history and completed steps</summary><ol className="twr-flow" aria-label="Design steps">
         {FLOW.map(([k, label]) => <li key={k} className={`is-${flow[k]}${k === step ? " is-current" : ""}`} aria-current={k === step ? "step" : undefined}>{flow[k] === "DONE" ? "✓ " : ""}{label}</li>)}
-      </ol>
+      </ol></details>
       {work.directForward && <div className="o2c-note" role="note"><b>Forwarded straight to Production by {work.directForward.byName}</b> ({fmtDate(work.directForward.at)}): {work.directForward.reason}</div>}
       {d.attention.length > 0 && <div className="o2c-note" role="note"><b>Needs attention:</b> {d.attention.map((a) => `${a.name}${a.summary ? ` (${a.summary})` : ""}`).join(" · ")}</div>}
 
-      <div className="twr-grid design-job-grid">
+      <div className="twr-grid design-job-grid" ref={root}>
         {/* 1. Received from Sales */}
-        <Panel title="1 · Received from Sales">
+        <section tabIndex={-1} data-design-section="received"><Panel title="1 · Received from Sales">
           <Facts rows={[
             ["Handed over", lc.designHandover?.at ? `${fmtDate(lc.designHandover.at)} · ${lc.designHandover.byName || "—"}` : d.enforced ? "Not yet — Sales hands it over from the sales order" : "Confirmed before go-live"],
             ["Note from Sales", lc.designHandover?.note],
@@ -102,7 +110,7 @@ export default function DesignJob() {
           {mayDesign && lc.designHandover?.at && !lc.designHandover.acknowledgedAt && (
             <div className="twr-card__actions" style={{ marginTop: 10 }}><button className="btn btn--primary" disabled={busy} onClick={() => act(`${base}/acknowledge`, {}, "Order received in Design")}>Receive the order</button></div>
           )}
-        </Panel>
+        </Panel></section>
 
         <DesignWorkPanel kind="order" id={id} work={work} approval={work.approval} can={wcan} busy={busy} run={run}
           urls={{ assign: `${base}/assign`, start: `${base}/start`, send: `${base}/send-for-approval`, decide: `/sales/order-flow/${id}/customer-decision`, waive: `${base}/waive` }}
@@ -113,7 +121,7 @@ export default function DesignJob() {
         <DocumentExchange entityType="SalesOrder" entityId={id} side="DESIGN" />
 
         {/* 2. Technical review */}
-        <Panel title="2 · Technical review of the PO and specification">
+        <section tabIndex={-1} data-design-section="review"><Panel title="2 · Technical review of the PO and specification">
           {tr.round ? (
             <>
               <p style={{ marginTop: 0 }}><StatusPill value={tr.status === "CLEARED" ? "Technical inputs complete" : "Clarification needed"} tone={tr.status === "CLEARED" ? "ok" : "warn"} /> <span className="twr-muted twr-small">Round {tr.round} · {tr.byName || "—"} · {fmtDate(tr.at)}</span></p>
@@ -140,10 +148,10 @@ export default function DesignJob() {
               <button className="btn" disabled={busy} onClick={() => setDlg({ k: "raise" })}>Raise a technical clarification</button>
             </div>
           )}
-        </Panel>
+        </Panel></section>
 
         {/* 3 + 4. BOM and drawings, per work order */}
-        <Panel title="3 · BOM and 4 · drawings">
+        <section tabIndex={-1} data-design-section="engineering"><Panel title="3 · BOM and 4 · drawings">
           {!design.workOrders.length ? <p className="twr-empty">No work order on the order yet — they are opened when the order is confirmed.</p> : (
             <table className="twr-table">
               <thead><tr><th>Work order</th><th>BOM no. / version</th><th>Design no. / revision</th><th>Drawings</th><th /></tr></thead>
@@ -155,7 +163,7 @@ export default function DesignJob() {
                   <td data-label="Drawings">{w.drawings.length ? <div className="twr-links">{w.drawings.map((f, i) => (f.url ? <a key={i} href={f.url} target="_blank" rel="noreferrer">{f.name}</a> : <span key={i}>{f.name}</span>))}</div> : <span className="twr-muted">None</span>}</td>
                   <td data-label="">
                     <div className="dw-release">
-                      {(can("design.read") || can("production.read")) && <Link className="btn btn--sm" to={`/workflow/work-orders/${w.workOrder._id}`}>BOM &amp; drawing <ExternalLink size={12} aria-hidden="true" /></Link>}
+                      {(can("design.read") || can("production.read")) && <button type="button" className="btn btn--sm" aria-expanded={openEngineering===w.workOrder._id} onClick={()=>setOpenEngineering(v=>v===w.workOrder._id?null:w.workOrder._id)}>{openEngineering===w.workOrder._id?"Close engineering":"BOM & drawing"}</button>}
                       {mayDesign && wcan.work && !frozen && approvedDocs.length > 0 && <button className="btn btn--sm" disabled={busy} title={`Raises ${w.workOrder.number}'s drawing revision from ${approvedDocs.length} customer-approved document(s) — no second upload; it is approved as usual`} onClick={() => run(() => post(`${base}/work-orders/${w.workOrder._id}/drawings-from-documents`, {}, { notify: "Customer-approved drawings sent for the work order's drawing approval" }))}>Use customer-approved drawings</button>}
                     </div>
                   </td>
@@ -163,11 +171,12 @@ export default function DesignJob() {
               ))}</tbody>
             </table>
           )}
-          <p className="twr-muted twr-small">The BOM and the drawing are attached and approved on each work order's engineering page; the revision a work order is built to is locked once it goes to production.</p>
-        </Panel>
+          {openEngineering&&design.workOrders.some(w=>w.workOrder._id===openEngineering)&&<div className="focus-inline"><Suspense fallback={<Skeleton height={240}/>}><InlineEngineering key={openEngineering} workOrderId={openEngineering} onChanged={reload}/></Suspense></div>}
+          <p className="twr-muted twr-small">The existing BOM and drawing approvals are unchanged. Dedicated revision editors remain available when needed.</p>
+        </Panel></section>
 
         {/* 5 + 6. Finalise the SO cost, management approval */}
-        <Panel title="5 · Finalise the SO cost and 6 · approval">
+        <section tabIndex={-1} data-design-section="costing"><Panel title="5 · Finalise the SO cost and 6 · approval">
           {d.sees.designCost && design.finalizedCost && (
             <Facts rows={[
               ["Design finalised cost", fmtMoney(design.finalizedCost.totalCost)],
@@ -194,10 +203,10 @@ export default function DesignJob() {
             {can("costing.update", "design.update") && !closed && ["NOT_SUBMITTED", "REJECTED"].includes(costing) && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg({ k: "costing" })}>Finalise the cost and submit for approval</button>}
             {can("approvals.approve") && !closed && costing === "SUBMITTED" && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg({ k: "decide" })}>Approve or send back</button>}
           </div>
-        </Panel>
+        </Panel></section>
 
         {/* 7 + 8. Freeze, hand over to Production */}
-        <Panel title="7 · Freeze and 8 · hand over to Production">
+        <section tabIndex={-1} data-design-section="handover"><Panel title="7 · Freeze and 8 · hand over to Production">
           <Facts rows={[
             ["Engineering frozen", frozen ? `${fmtDate(lc.freeze.at)} · ${lc.freeze.byName || "—"}` : costing === "APPROVED" ? "Not yet" : "After the cost is approved"],
             ["Frozen revisions", frozen ? (lc.freeze.workOrders || []).map((w) => `${w.number} BOM v${w.bomVersion ?? "—"} / ${w.designRevisionNo || "—"}`).join(", ") : null],
@@ -209,16 +218,16 @@ export default function DesignJob() {
             {mayDesign && frozen && !handedOver && <button className="btn btn--primary" disabled={busy} onClick={() => setDlg({ k: "note", url: `${base}/production-handover`, title: "Hand over to Production", label: "Handover note", notify: "Handed over to Production" })}>Hand over to Production</button>}
             {frozen && can("design.approve", "approvals.approve") && !closed && <button className="btn btn--ghost" disabled={busy} onClick={() => setDlg({ k: "note", url: `${base}/reopen`, title: "Reopen frozen engineering", label: "Reason", min: 10, field: "reason", danger: true, notify: "Engineering reopened", intro: "Unfreezes the drawings and BOM, withdraws the approved cost and resets the production handover and plan. Refused once any work order has moved to production." })}>Reopen engineering…</button>}
           </div>
-        </Panel>
+        </Panel></section>
 
-        <Panel title="Design history">
+        <section tabIndex={-1} data-design-section="history"><Panel title="Design history">
           {(() => {
             const rows = [...(lc.history || [])].filter((h) => /^O2C-(1(10)|2\d\d|3\d\d)$/.test(h.code || "") || ["DESIGN_HANDOVER", "TECHNICAL_REVIEW", "FREEZE", "PRODUCTION_HANDOVER"].includes(h.code)).reverse();
             return !rows.length ? <p className="twr-empty">Nothing recorded yet.</p> : (
               <ol className="twr-history">{rows.map((h, i) => <li key={i}>{h.event}{h.note ? ` — ${h.note}` : ""}<div className="twr-muted twr-small">{fmtDateTime(h.at)}{h.byName ? ` · ${h.byName}` : ""}</div></li>)}</ol>
             );
           })()}
-        </Panel>
+        </Panel></section>
       </div>
 
       {dlg?.k === "technical" && <ChecklistDialog title="Technical review of the PO and specification" intro="Are the technical inputs complete? A point not OK — raise a technical clarification; Sales takes it to the customer."

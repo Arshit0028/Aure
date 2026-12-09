@@ -46,15 +46,16 @@ import { useAuth } from "../../context/AuthContext.jsx";
 
 const stageLabel = (s) => (s || "").toLowerCase().replace(/_/g, " ");
 
-export default function WorkOrderEngineering() {
-  const { id } = useParams();
+export default function WorkOrderEngineering({workOrderId,onChanged}={}) {
+  const params=useParams();const id=workOrderId||params.id;
   /* BOM and design register numbers (BOM/NEMR001/0003 v1 · DES/NEMR001/0002). */
   const { data: bomView } = useResource(`/bom-engineering/work-orders/${id}/bom`);
   const {
     data: wo,
-    loading,
-    reload,
+    loading,error,
+    reload:refresh,
   } = useResource(`/workflow/work-orders/${id}`);
+  const reload=()=>{refresh();onChanged?.();};
   const { data: options, loading: loadingOptions } = useResource(
     `/workflow/work-orders/${id}/engineering-options`,
   );
@@ -83,6 +84,7 @@ export default function WorkOrderEngineering() {
   /* Production decides the material: only production attaches the BOM. Drawings stay with design. */
   const mayAttachBom = can("production.create");
 
+  if(error)return <div role="alert">Work order could not be loaded. <button className="btn" onClick={reload}>Retry</button></div>;
   if (loading || !wo) return <Skeleton height={340} />;
 
   const boms = options?.boms || [];
