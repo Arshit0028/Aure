@@ -40,7 +40,8 @@ jobs:
       - run: npm run build
       - run: npm run build:sales
   integration:
-    runs-on: ubuntu-latest
+    # Pin the OS supported by the pinned Chromium test tooling.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       MONGO_URI: mongodb://127.0.0.1:27017/aure_ci_integration?replicaSet=rs0&directConnection=true
@@ -72,8 +73,7 @@ jobs:
       - name: Execute real authenticated browser smoke tests
         run: |
           npm ci --prefix frontend
-          npm install --prefix frontend --no-save --package-lock=false playwright@1.51.1
-          cd frontend
-          npx playwright install --with-deps chromium
-          cd ..
+          npm install --prefix "$RUNNER_TEMP/aure-browser-tools" --no-save playwright@1.51.1
+          "$RUNNER_TEMP/aure-browser-tools/node_modules/.bin/playwright" install --with-deps chromium
+          export AURE_BROWSER_TOOLS="$RUNNER_TEMP/aure-browser-tools"
           node frontend/test/browser-security.mjs

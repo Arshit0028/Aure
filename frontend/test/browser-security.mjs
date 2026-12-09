@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chromium } from 'playwright';
 import { createRequire } from 'node:module';
+const browserRequire=process.env.AURE_BROWSER_TOOLS ? createRequire(process.env.AURE_BROWSER_TOOLS+'/package.json') : createRequire(import.meta.url);
+const {chromium}=browserRequire('playwright');
 const requireBackend=createRequire(new URL('../../backend/package.json',import.meta.url));
 const mongoose=requireBackend('mongoose');
 const argon2=requireBackend('argon2');
