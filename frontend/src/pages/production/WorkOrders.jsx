@@ -7,7 +7,6 @@ import { words } from "../o2c/common.jsx";
 import "../../styles/focused-workspace.css";
 import PlantFlow from "./PlantFlow.jsx";
 import ShopfloorWorkOrders from "./ShopfloorWorkOrders.jsx";
-import Handovers from "./Handovers.jsx";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/easy-workspace.css";
@@ -93,7 +92,7 @@ export default function WorkOrders() {
   if(sp.get("view")==="board")return <><PageHeader eyebrow="Production" title="Production progress" actions={<Link className="btn" to="/production/work-orders">Back to work desk</Link>}/><PlantFlow embedded/></>;
   return <>
     <PageHeader eyebrow="Production" title="Production work desk" subtitle="Receive and plan incoming jobs, then complete the next permitted action on each Work Order."/>
-    <ShopfloorWorkOrders embedded beforeQueue={<section className="focus-work-area" id="incoming"><div className="focus-section-heading"><h2>Incoming & planning</h2><p>Receive and schedule new jobs using the selected shop floor.</p></div><Handovers embedded unified /></section>}/>
+    <ShopfloorWorkOrders embedded />
     <details className="focus-progress" open={showWaiting} onToggle={e=>setShowWaiting(e.currentTarget.open)}><summary>Work Orders still with Design</summary>{showWaiting&&<StillWithDesign />}</details>
   </>;
 }
