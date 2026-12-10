@@ -63,6 +63,7 @@ import {
   FileCheck2,
   PhoneCall,
   Mail, SlidersHorizontal, Activity, BriefcaseBusiness, ShoppingBag, Warehouse, Settings2,
+  Library,
 } from "lucide-react";
 
 /** A module also owns its department dashboards (/dashboards/:id), so the rail stays on it there. */
@@ -380,28 +381,41 @@ const ALL_MODULES = [
     visibleWith: ["design.read","design.create", "design.update", "design.approve", "costing.update", "costing.approve"],
     /* A design job opens its work order and its order. */
     uses: ["/workflow/work-orders", "/production/work-orders", "/o2c/orders"],
+    /* Round 124: grouped by the job, each with a one-line `hint` the sidebar shows under the name, so
+       a new engineer can tell the screens apart without opening each one. Labels and addresses are
+       unchanged. Order packages (also Production › Engineering) is listed here for the people in
+       Design, so they reach each order line's BOM + drawing + WO folder from their own menu. */
     sections: [
       {
-        label: "Workspace",
+        label: "Start here",
         items: [
           /* Each Design module with what waits on it, for the engineer and the Design Head. */
-          { to: "/design/home", label: "Design home", icon: LayoutGrid, perm: "design.read" },
-          /* Documents from Sales to answer (Accepted / Not accepted / On hold), and what Design sent. */
-          { to: "/design/documents", label: "Document exchange", icon: FileCheck2, perm: "design.read" },
+          { to: "/design/home", label: "Design home", hint: "Today's work and what needs you", icon: LayoutGrid, perm: "design.read" },
         ],
       },
       {
-        label: "Work",
+        label: "Order work",
         items: [
-          {to:"/design/workspace",label:"Design work desk",icon:MessageSquareText,perm:"design.read"},
-          {to:"/design/library",label:"Design Product Library",icon:Boxes,perm:"design.read"},
-          {to:"/costing/workspace",label:"Costing",icon:Calculator,perm:"costing.read"},
+          { to: "/design/workspace", label: "Design work desk", hint: "Sales orders step by step: review, BOM, drawings, cost, hand over", icon: MessageSquareText, perm: "design.read" },
+          /* Listed here for the people in Design (design.read). Who may open the page is unchanged: the
+             address keeps Production's rule (production.read or design.read), and Sales, who see this
+             module for costing, keep the Design menu they had (Costing first, not this page). */
+          { to: "/engineering/packages", label: "Order packages", hint: "Each order line's BOM, drawings and work order in one folder", icon: Boxes, perm: "design.read" },
+          /* Documents from Sales to answer (Accepted / Not accepted / On hold), and what Design sent. */
+          { to: "/design/documents", label: "Document exchange", hint: "Documents from Sales to accept, reject or hold", icon: FileCheck2, perm: "design.read" },
+        ],
+      },
+      {
+        label: "Products and cost",
+        items: [
+          { to: "/design/library", label: "Design Product Library", hint: "Specifications, photos, GTP, drawings, BOM revisions", icon: Library, perm: "design.read" },
+          { to: "/costing/workspace", label: "Costing", hint: "Costing requests, inquiry estimates, work order actuals", icon: Calculator, perm: "costing.read" },
         ],
       },
       {
         label: "Reports",
         items: [
-          { to: "/dashboards/engineering", label: "Design dashboard", icon: ChartNoAxesColumn, perm: ["design.read", "costing.read", "production.read"] },
+          { to: "/dashboards/engineering", label: "Design dashboard", hint: "Charts of workload, approvals and handovers", icon: ChartNoAxesColumn, perm: ["design.read", "costing.read", "production.read"] },
         ],
       },
     ],
@@ -652,7 +666,10 @@ const ALL_MODULES = [
       "production.post",
       "production.approve",
     ],
-    match: (p) => p.startsWith("/production") || dash("production", "ppc", "projects")(p),
+    /* Order packages (/engineering/packages…) are listed in Design's menu too since round 124; they
+       still open in Production when the page is reached from outside both (a typed address, a link
+       from mail), as before, for anyone who can see Production. A link inside Design stays in Design. */
+    match: (p) => p.startsWith("/production") || p.startsWith("/engineering/packages") || dash("production", "ppc", "projects")(p),
     /* The full work order page and its drawings. */
     uses: ["/workflow/work-orders", "/design/packages"],
     sections: [

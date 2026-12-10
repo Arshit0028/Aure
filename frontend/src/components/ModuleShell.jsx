@@ -128,8 +128,18 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
     return undefined;
   };
 
+  /* Round 124: every module is a word, not only an icon. The rail used to be 68 px of bare icons with
+     the name in a hover tooltip, which a new employee has to learn by pointing at each one. Now the
+     name sits under the icon at all times (the labelled navigation-rail pattern), and the tooltip
+     says what the module is for. The accessible name is still exactly the module's name. */
+  /* Sized so the longest name ("Maintenance") fits on one line and all fourteen modules fit a
+     900 px-high window without scrolling; on a shorter window the list scrolls. */
+  const railItem = "group relative flex w-[78px] shrink-0 flex-col items-center gap-1 rounded-xl px-0.5 pb-1 pt-1.5 outline-none ring-white/60 transition-colors focus-visible:ring-2";
+  const railWord = "relative max-w-full truncate text-center text-[11px] font-semibold leading-[13px]";
+  const railTip = "pointer-events-none absolute left-full top-1/2 z-50 ml-2 hidden w-max max-w-[220px] -translate-y-1/2 rounded-md bg-ink-900 px-2.5 py-1.5 text-left text-[11.5px] font-medium leading-snug text-white shadow-md group-hover:block group-focus-visible:block";
+
   return (
-    <div className="flex h-full w-[68px] shrink-0 flex-col items-center gap-1.5 bg-rail py-3">
+    <div className="flex h-full w-[88px] shrink-0 flex-col items-center gap-1 bg-rail py-3">
       <button
         onClick={() => navigate("/", { state: { module: "overview" } })}
         aria-label="Factory ERP home"
@@ -138,7 +148,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
         FE
       </button>
 
-      <nav aria-label="Authorized modules" className="flex min-h-0 w-full flex-1 flex-col items-center gap-1.5 overflow-y-auto [scrollbar-width:none]">
+      <nav aria-label="Authorized modules" className="flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto [scrollbar-color:rgba(255,255,255,0.22)_transparent] [scrollbar-width:thin]">
         {modules.map((m) => {
           const Icon = m.icon;
           const active = m.id === activeId;
@@ -154,13 +164,12 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
                 onClose?.();
               }}
               aria-label={m.label}
-              title={`${m.label} — ${m.caption}`}
               aria-current={active ? "page" : undefined}
               className={cn(
-                "group relative grid size-11 shrink-0 place-items-center rounded-xl transition-colors",
+                railItem,
                 active
                   ? "text-white"
-                  : "text-white/58 hover:bg-white/8 hover:text-white",
+                  : "text-white/72 hover:bg-white/8 hover:text-white",
               )}
             >
               {active && (
@@ -172,12 +181,13 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
                   )}
                 />
               )}
-              <Icon className="relative size-[20px]" strokeWidth={1.75} aria-hidden="true" />
+              <Icon className="relative size-[19px]" strokeWidth={1.75} aria-hidden="true" />
+              <span className={railWord} aria-hidden="true">{m.label}</span>
 
               {badge > 0 && (
                 <span
                   className={cn(
-                    "absolute right-1 top-1 grid size-4 place-items-center rounded-full font-mono text-[9px] font-bold",
+                    "absolute right-3 top-1 grid size-4 place-items-center rounded-full font-mono text-[9px] font-bold",
                     m.id === "store"
                       ? "bg-rose-500 text-white"
                       : "bg-amber-500 text-ink-900",
@@ -187,17 +197,17 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
                 </span>
               )}
 
-              {/* Label on hover — the rail is icon-only, and an unlabelled icon
-                  grid is a memory test. */}
-              <span className="pointer-events-none absolute left-full z-50 ml-2 hidden whitespace-nowrap rounded-md bg-ink-900 px-2 py-1 text-[11px] font-medium text-white shadow-md group-hover:block group-focus-visible:block">
-                {m.label}
+              {/* The name is on the rail; the tooltip says what is inside. */}
+              <span className={railTip} aria-hidden="true">
+                <span className="block font-semibold">{m.label}</span>
+                {m.caption && <span className="block text-white/75">{m.caption}</span>}
               </span>
             </button>
           );
         })}
       </nav>
 
-      <div className="mt-1 flex shrink-0 flex-col items-center gap-1 border-t border-white/8 pt-3">
+      <div className="mt-1 flex shrink-0 flex-col items-center gap-0.5 border-t border-white/8 pt-2">
         {/* Collapsed: the way back sits where the sidebar was, as well as in the header. */}
         {sidebarHidden && (
           <button
@@ -206,33 +216,32 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
             aria-label="Show sidebar"
             aria-controls="module-sidebar"
             aria-expanded="false"
-            title={`Show sidebar (${SIDEBAR_SHORTCUT})`}
-            className="group relative mb-1 grid size-10 place-items-center rounded-xl text-white/70 outline-none ring-white/60 transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-2"
+            className={cn(railItem, "text-white/72 hover:bg-white/10 hover:text-white")}
           >
-            <PanelLeftOpen className="size-[18px]" />
-            <span className="pointer-events-none absolute left-full z-50 ml-2 hidden whitespace-nowrap rounded-md bg-ink-900 px-2 py-1 text-[11px] font-medium text-white shadow-md group-hover:block group-focus-visible:block">
-              Show sidebar · {SIDEBAR_SHORTCUT}
-            </span>
+            <PanelLeftOpen className="size-[18px]" aria-hidden="true" />
+            <span className={railWord} aria-hidden="true">Menu</span>
+            <span className={railTip} aria-hidden="true">Show sidebar · {SIDEBAR_SHORTCUT}</span>
           </button>
         )}
         <button
           type="button"
           onClick={() => { navigate("/profile"); onClose?.(); }}
           aria-label="My profile"
-          title={`${user?.name || "My profile"} — My profile`}
-          className="rounded-full outline-none ring-white/60 focus-visible:ring-2"
+          className={cn(railItem, "text-white/72 hover:bg-white/10 hover:text-white")}
         >
-          <UserAvatar url={user?.avatarUrl} name={user?.name} title="" className="size-8 bg-hero text-[11px] font-bold text-white" />
+          <UserAvatar url={user?.avatarUrl} name={user?.name} title="" className="size-7 bg-hero text-[10.5px] font-bold text-white" />
+          <span className={railWord} aria-hidden="true">Profile</span>
+          <span className={railTip} aria-hidden="true">{user?.name || "My profile"}</span>
         </button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
+        <button
+          type="button"
           onClick={onSignOut}
           aria-label="Sign out"
-          className="text-white/55 hover:bg-white/10 hover:text-white"
+          className={cn(railItem, "text-white/60 hover:bg-white/10 hover:text-white")}
         >
-          <LogOut />
-        </Button>
+          <LogOut className="size-[17px]" aria-hidden="true" />
+          <span className={railWord} aria-hidden="true">Sign out</span>
+        </button>
       </div>
     </div>
   );
@@ -254,15 +263,20 @@ function SideLink({ item, moduleId, counts, hue, onNavigate }) {
       onClick={onNavigate}
       className={({ isActive }) =>
         cn(
-          "group relative flex min-h-10 items-center gap-3 rounded-xl px-3 py-1.5 text-[13px] leading-snug transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-iris-300",
+          "group relative flex min-h-10 gap-3 rounded-xl px-3 text-[13px] leading-snug transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-iris-300",
+          item.hint ? "items-start py-2" : "items-center py-1.5",
           isActive
             ? cn("font-semibold", hue.soft, hue.text)
             : "font-medium text-secondary hover:bg-ink-50 hover:text-primary",
         )
       }
     >
-      <Icon className="size-[17px] shrink-0 opacity-85" strokeWidth={1.75} aria-hidden="true" />
-      <span className="min-w-0 flex-1 break-words">{item.label}</span>
+      <Icon className={cn("size-[17px] shrink-0 opacity-85", item.hint && "mt-px")} strokeWidth={1.75} aria-hidden="true" />
+      {/* A one-line "what this screen is for" under the name, where the module gives one (Design). */}
+      <span className="min-w-0 flex-1 break-words">
+        {item.label}
+        {item.hint && <span className="mt-0.5 block text-[11.5px] font-normal leading-snug text-tertiary">{item.hint}</span>}
+      </span>
       {count > 0 && (
         <span
           className={cn(
@@ -292,10 +306,11 @@ function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
       inert={hidden}
       className={cn(
         "h-full shrink-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none",
-        hidden ? "w-0" : "w-[248px]",
+        /* 248 px, or less on a phone so the drawer (rail + sidebar) never runs off a 320 px screen. */
+        hidden ? "w-0" : "w-[min(248px,calc(100vw-116px))]",
       )}
     >
-    <div className="flex h-full w-[248px] flex-col border-r border-line surface">
+    <div className="flex h-full w-[min(248px,calc(100vw-116px))] flex-col border-r border-line surface">
       <div className="px-3.5 pb-3 pt-4">
         <div className="flex items-center gap-2">
           <span className={cn("size-2 rounded-full", hue.dot)} />
@@ -640,7 +655,7 @@ function CommandPalette({ open, onClose, items }) {
                 const Icon = r.icon;
                 return (
                   <button
-                    key={r.to}
+                    key={`${r.moduleId}:${r.to}`}
                     onMouseEnter={() => setActive(i)}
                     onClick={() => {
                       navigate(r.to);

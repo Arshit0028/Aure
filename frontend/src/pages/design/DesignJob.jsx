@@ -1,6 +1,7 @@
 import { useState, useRef, lazy, Suspense } from "react";
 import {designNextStep} from "../../lib/designNextStep.js";
 import "../../styles/focused-workspace.css";
+import "../../styles/design-workspace.css";
 const InlineEngineering=lazy(()=>import("../workflow/WorkOrderEngineering.jsx"));
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, CircleAlert, RadioTower, ExternalLink } from "lucide-react";
@@ -33,6 +34,10 @@ const FLOW = [
   ["RECEIVED", "Received"], ["REVIEW", "Technical review"], ["BOM", "BOM"], ["DRAWINGS", "Drawings"],
   ["COSTING", "Finalise cost"], ["APPROVAL", "Approval"], ["FREEZE", "Freeze"], ["HANDOVER", "Hand over"],
 ];
+
+/* Which section of the page each step's work is in (the panels below), and a word for each state. */
+const SECTION_OF = { RECEIVED: "received", REVIEW: "review", BOM: "engineering", DRAWINGS: "engineering", COSTING: "costing", APPROVAL: "costing", FREEZE: "handover", HANDOVER: "handover" };
+const STATE_WORD = { DONE: "Done", IN_PROGRESS: "In progress", ATTENTION: "Needs attention", WAITING: "To do" };
 
 function flowStatus(d) {
   const lc = d.lifecycle || {};
@@ -81,7 +86,9 @@ export default function DesignJob({orderId,embedded=false}={}) {
   const work = d.work || {};
   const wcan = work.can || {};
   const next=designNextStep(d.step);
-  const jump=()=>{const el=root.current?.querySelector(`[data-design-section="${next.section}"]`);if(el){el.scrollIntoView({block:"start",behavior:"smooth"});el.focus({preventScroll:true});}};
+  const jumpTo=(section)=>{const el=root.current?.querySelector(`[data-design-section="${section}"]`);if(el){el.scrollIntoView({block:"start",behavior:"smooth"});el.focus({preventScroll:true});}};
+  const jump=()=>jumpTo(next.section);
+  const at=FLOW.findIndex(([k])=>k===step);
   const approvedDocs = (work.approval?.documents || []).filter((x) => x.status === "APPROVED" && ["DRAWING", "GTP"].includes(x.docType));
 
   return (
@@ -90,11 +97,29 @@ export default function DesignJob({orderId,embedded=false}={}) {
         title={<>{order.number}<span className="o2c-head-pills"><StatusPill value={(FLOW.find(([k]) => k === step)?.[1]) || words(d.step)} tone={d.attention.length ? "alert" : d.step === "DONE" ? "ok" : "info"} />{!d.enforced && <StatusPill value="Confirmed before go-live" tone="neutral" />}</span></>}
         subtitle={`${order.customer?.name || ""}${order.customerPoNumber ? ` · PO ${order.customerPoNumber}` : ""}${order.deliveryDate ? ` · delivery ${fmtDate(order.deliveryDate)}` : ""}`}
         actions={<Link className="btn" to={`/o2c/orders/${id}`}><RadioTower size={14} aria-hidden="true" /> SO control tower</Link>} />}
-      <section className="focus-next"><div><small>Current workflow step</small><h3>{next.label}</h3><p>{embedded?order.number+" · ":""}{d.step==="DONE"?"Review the completed order.":"Complete the permitted action below; existing approvals and release gates still apply."}</p></div><button type="button" className="btn btn--primary" onClick={jump}>Next Step ↓</button></section>
-
-      <details className="focus-progress"><summary>Workflow history and completed steps</summary><ol className="twr-flow" aria-label="Design steps">
-        {FLOW.map(([k, label]) => <li key={k} className={`is-${flow[k]}${k === step ? " is-current" : ""}`} aria-current={k === step ? "step" : undefined}>{flow[k] === "DONE" ? "✓ " : ""}{label}</li>)}
-      </ol></details>
+      {/* Round 124: where the order is, always in view — the eight steps with what is done, the current
+          one, and what is still to come (it was a collapsed list). A step scrolls to its section below. */}
+      <section className="dz-now" aria-label="Where this order is in Design">
+        <div className="dz-now__row">
+          <div>
+            <div className="dz-now__eyebrow">{at >= 0 ? `Current step · ${at + 1} of ${FLOW.length}` : "Current step"}</div>
+            <h3>{next.label}</h3>
+            <p>{embedded ? order.number + " · " : ""}{d.step === "DONE" ? "Review the completed order." : "Complete the permitted action below; existing approvals and release gates still apply."}</p>
+          </div>
+          <button type="button" className="btn btn--primary" onClick={jump}>Go to this step ↓</button>
+        </div>
+        <ol className="dz-steps" aria-label="Design steps">
+          {FLOW.map(([k, label], i) => (
+            <li key={k} className={`dz-step is-${flow[k]}${k === step ? " is-current" : ""}`} aria-current={k === step ? "step" : undefined}>
+              <button type="button" className="dz-step__btn" onClick={() => jumpTo(SECTION_OF[k])} title={`Go to: ${label}`}>
+                <span className="dz-step__dot" aria-hidden="true">{flow[k] === "DONE" ? "✓" : i + 1}</span>
+                <span className="dz-step__label">{label}</span>
+                <span className="dz-step__state">{k === step && flow[k] !== "ATTENTION" ? "Now" : STATE_WORD[flow[k]] || ""}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      </section>
       {work.directForward && <div className="o2c-note" role="note"><b>Forwarded straight to Production by {work.directForward.byName}</b> ({fmtDate(work.directForward.at)}): {work.directForward.reason}</div>}
       {d.attention.length > 0 && <div className="o2c-note" role="note"><b>Needs attention:</b> {d.attention.map((a) => `${a.name}${a.summary ? ` (${a.summary})` : ""}`).join(" · ")}</div>}
 

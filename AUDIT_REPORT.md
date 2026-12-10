@@ -11936,3 +11936,144 @@ Nothing to set on Render or Vercel. No new settings. After deploying, run `npm c
 ## Client delivery reconciliation — 2026-12-10
 
 The score and 2,075 screen opens above are historical branch-specific audit evidence, not a certification of the combined release. PR #34 and #35 are merged in main at `7ff7475`; Vercel reports success. The separate hardening branch was nine commits ahead and five behind main. This release candidate retains the current main tree and the 22 audit changes, with the browser tests combined so quotation, optional supplier registration, PR access and HR/Gate refusal checks all remain present. Notification test fixtures are limited to a local test database. Fresh CI and Vercel checks, backend deployed revision, client UAT, backup/restore verification and dependency risk assessment remain release gates. Do not rewrite historical data or merge obsolete PRs. No live database writes performed.
+
+
+## §124 — The Design module made easier to read: module names in words, Order packages in the Design menu, a step-by-step work desk
+
+You asked for:
+1. The **Design module redesigned** so that it is easier to understand, the way enterprise SaaS
+   products lay out their work.
+2. **Order packages** in the Design menu.
+3. **Module names in words** instead of icons alone, for employees who may not read icons easily.
+4. The module's **features presented clearly**.
+5. Above all, **no change to the business logic or the workflow**.
+
+This round changes the screens only: 9 files under `frontend/src` (7 changed, 2 new). No server
+file, API address, permission rule, data field or workflow rule changed. Every button does what it
+did, for the same people, and the server checks it the same way. The browser test presses the real
+buttons and confirms each result on the server.
+
+### In short
+
+| Where | Before | Now |
+|---|---|---|
+| Module rail (left edge of every screen) | Icons only; the name appeared on hover | Each icon with its **name underneath** (Overview, Sales, Design, Production …). Hover or keyboard focus adds a one-line description. At the foot, in words: Profile and Sign out (and Menu when the side menu is hidden) |
+| Design menu | 6 entries under Workspace / Work / Reports | 7 entries under **Start here · Order work · Products and cost · Reports**, each with a one-line hint under its name. **Order packages** added under Order work |
+| Design home | Figures (not clickable), a card per Design screen, "Needs someone now", documents to answer | **Figures you can click** (each opens the orders behind it), **the eight Design steps with the number of orders at each** (a step opens those orders), "Needs someone now", documents to answer, and **"Everything in Design"**: what each screen is for |
+| Work desk | A "Design work area" drop-down for the view, a "Workflow status" drop-down for the step | **Tabs** for the views; **a row of step filters with their counts** (All open work, Steps 1–8, Done); each order card shows **where it is in the eight steps** and its facts with labels |
+| An opened order | "Current workflow step" and "Next Step ↓"; the list of steps folded away | **"Current step · 3 of 8"**, what to do now and "Go to this step ↓"; **the eight steps always in view** (done, now, to do); a step scrolls to its part of the page |
+| My / Team assignments | Figures and a table | Each figure is also a **filter**: "Showing only: Overdue (2)", × to show all |
+| A wrong number | "Open work (17)" on the desk while Design home said 9 | **"All open work (9)"**: the same figure in both places |
+
+### 1. Module names in words
+
+Every module on the rail shows its name under its icon. The rail is 88 px wide: enough for the
+longest name ("Maintenance") on one line, and all 14 modules fit a 900 px-high window (measured:
+710 px of 710). On a shorter window the list scrolls. Each button keeps the module's name as its
+accessible name, so screen readers and the CI test still find "Sales", "Design" and the rest. The
+phone menu shows the same words.
+
+### 2. The Design menu
+
+| Group | Entry | Hint shown under the name |
+|---|---|---|
+| Start here | Design home | Today's work and what needs you |
+| Order work | Design work desk | Sales orders step by step: review, BOM, drawings, cost, hand over |
+| | **Order packages** (new in this menu) | Each order line's BOM, drawings and work order in one folder |
+| | Document exchange | Documents from Sales to accept, reject or hold |
+| Products and cost | Design Product Library | Specifications, photos, GTP, drawings, BOM revisions |
+| | Costing | Costing requests, inquiry estimates, work order actuals |
+| Reports | Design dashboard | Charts of workload, approvals and handovers |
+
+**Order packages: who may open it has not changed.** The page keeps its rule: anyone who can read
+Production or Design. The Design menu lists it for the people in Design (`design.read`), and
+Production's menu still lists it.
+- Sales see a Design module for costing (they hold `costing.read`), as before. Their Design menu is
+  exactly what it was: Costing, then the Design dashboard, and clicking Design still opens Costing.
+  Measured on the old and the new build.
+- An Order packages address opened in a new tab (typed, or a link from a mail) still opens in
+  Production. Opened from the Design menu, or while working in Design, it stays in Design. This is
+  the existing rule: a tab keeps its module when that module offers the page.
+
+### 3. Design home
+
+- **At a glance:** Open work, To assign (Design Head only), Overdue, Due this week, With the
+  customer, Revisions asked, To Production (30 days), Documents to answer. Each figure is a link;
+  those that count a kind of order (To assign, Overdue, Due this week, With the customer,
+  Revisions asked) open the work list showing exactly those orders, matching the server's count
+  (tested).
+- **Sales orders by Design step:** 1 New from Sales, 2 Technical review, 3 BOM, 4 Drawings,
+  5 Finalise cost, 6 Awaiting approval, 7 Freeze, 8 Hand over, each with its number of orders. A
+  step opens the work desk on that step; an engineer's open their own orders.
+- **Needs someone now** and **Documents from Sales to answer**: as before.
+- **Everything in Design:** one line per screen on what it is for, with the number waiting where
+  there is one.
+
+### 4. The work desk
+
+- **Tabs** replace the view drop-down: Sales orders, Pre-sales requests, My assignments, Team
+  assignments (Design Head only, as before), Document exchange. Arrow keys, Home and End move between
+  tabs, and the address keeps the tab (a link or a refresh opens the same one).
+- **Step filters** replace the status drop-down: All open work, Steps 1–8 and Done,
+  each with its count. On a phone the row slides sideways.
+- "Whose work" (Design Head) and the search box: as before.
+- **Each order card:** number, customer, step, a bar of the eight steps, and labelled facts
+  (Engineer, Product line, BOM, Drawings, Customer approval, Cost). "Next step · …" opens the work
+  area in place, as before.
+
+### 5. An opened order
+
+At the top: **"Current step · N of 8"**, the step's name, what to do, and "Go to this step ↓",
+which scrolls to the part of the page where that step is done. Below it the eight steps are always
+in view, each marked Done, Now, To do or Needs attention; a step scrolls to its part of the page.
+Every panel, button and dialog below is unchanged.
+
+### 6. What did not change
+
+| Check | How it was verified |
+|---|---|
+| No server change | `git diff` lists only `frontend/src` files and this report |
+| The same requests | Design home reads `/design/workbench` and the documents inbox; the desk reads `/design/orders`; every action posts to the same address with the same fields |
+| Receive the order | Offered only to people who do Design work (`design.update`): engineers, Design approvers, the admin. Management assigns and approves but does no Design work: it is not offered the button, and the server refuses it (403). Both tested |
+| Assigning an engineer to an order not yet received | Still records it received by the Design Head (existing rule), and the order moves to Technical review. Tested |
+| Engineers see their own orders | An engineer's desk lists only the orders assigned to them, with no Team assignments tab and no "Whose work" chooser. Tested |
+| Start the work, Record the technical review | Same dialogs, same results on the server (work started; review cleared, order at BOM). Tested |
+
+### 7. Defects fixed on the way (screens only)
+
+| # | Defect | Fix |
+|---|---|---|
+| 1 | The desk said **"Open work (17)"** while 9 orders were open: it added the "Not assigned" count, which counts orders already inside the open steps | "All open work" adds the eight steps only. The desk and Design home agree |
+| 2 | The command palette (Ctrl K) keyed each row by its address; with Order packages in two menus, two rows shared a key and React could drop one | Each row is keyed by module and address |
+| 3 | The My / Team assignments views were created anew on every redraw of the desk, so they reloaded their data and lost the chosen filter | Defined once |
+
+### 8. Tests
+
+| Test | Result |
+|---|---|
+| New browser test on a fresh scratch database: the rail and menu, Design home figures against the server, every workbench figure against its rows, the desk's tabs, filters and search, the workflow through the new screens confirmed on the server, the roles (Design Head, engineer, Sales, planner, admin), phone width, errors | **104 / 104** |
+| CI browser test (`frontend/test/browser-security.mjs`), run locally on a scratch database | **Pass** |
+| Backend unit tests (`npm test`; backend unchanged) | **661 pass, 0 fail** (7 skipped: they need a database server, as in CI) |
+| Web build and sales-app build | **Both build** |
+| Round 99 whole-flow suite (e2e99) | The Design leg passes. It stops at dispatch exactly as on main (serial numbers on PDI and invoice, §123) |
+| Screens at 390 px: Design home; the desk's Sales orders, Team assignments, Pre-sales requests and Document exchange views; Order packages; an opened order | **0 px** wider than the phone |
+| Browser console and server | **No** errors on any screen |
+
+### Files
+
+Changed:
+- `frontend/src/components/ModuleShell.jsx`: the rail with words, the menu hints, the palette keys
+- `frontend/src/config/modules.jsx`: the Design menu (groups, hints, Order packages); Production keeps package addresses opened from outside both modules
+- `frontend/src/pages/design/DesignHome.jsx`
+- `frontend/src/pages/design/DesignDesk.jsx`
+- `frontend/src/pages/design/DesignWorkbench.jsx`
+- `frontend/src/pages/design/DesignJob.jsx`
+- `frontend/src/pages/design/UnifiedDesignWorkspace.jsx`
+- `AUDIT_REPORT.md` (this section)
+
+New:
+- `frontend/src/pages/design/designSteps.jsx`: the eight steps, their names and hints, the step row and the step bar
+- `frontend/src/styles/design-workspace.css`
+
+Nothing to set on Render or Vercel: no new settings, no new packages, no database change. Deploy the
+frontend as usual.
