@@ -17,6 +17,7 @@ import { computeTotals, round2 } from "../utils/totals.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 /* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
 import { announceAsync as notifyAsync } from "./notificationCentre.js";
+import { validateProcurementDivision } from "./prDivisions.js";
 
 /**
  * Purchase requisition → RFQ → supplier quotations → comparison → purchase order.
@@ -86,7 +87,7 @@ export async function listRequisitions({
       "number date requiredBy source workOrder workOrderNumber salesOrder bom bomVersion customer"
       + " priority lines._id estimatedValue rfqs purchaseOrders procurementStatus status approval"
       + " remarks createdBy isActive createdAt updatedAt owner submittedAt submittedBy review"
-      + " updatedBy assignment sharedWith attachments",
+      + " updatedBy assignment sharedWith attachments division procurementDivision",
     )
     .populate("workOrder", "number item quantity productionStage")
     .populate("salesOrder", "number")
@@ -265,10 +266,12 @@ async function createRequisitionUnlocked({ payload = {}, actor }) {
     division = code;
   }
 
+  const procurementDivision=validateProcurementDivision(payload.procurementDivision,division);
   const doc = await MaterialRequest.create({
     number: await nextNumber("MaterialRequest"),
     date: new Date(),
     ...(division ? { division } : {}),
+    ...(procurementDivision ? { procurementDivision } : {}),
     requiredBy: payload.requiredBy,
     source: payload.source || "MANUAL",
     warehouse: payload.warehouse || undefined,

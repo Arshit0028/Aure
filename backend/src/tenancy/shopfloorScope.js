@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { allowedFloors, ownsAll } from './shopfloorPolicy.js';
+import { allowedFloors, ownsAll, assignedPurchaseRequisition } from './shopfloorPolicy.js';
 
 let getStore = () => null;
 export function bindStore(fn) { getStore = fn; }
@@ -9,10 +9,10 @@ const models = {
   WoBomChange: 'workOrder', ReworkOrder: 'workOrder', WoCostSheet: 'workOrder',
   DesignPackage: 'design', DesignRevision: 'package', OrderInquiry: 'inquiry',
   SalesOrder: 'lines', Quotation: 'lines', Inspection: 'inspection', Ncr: 'workOrder',
-  MaterialRequest: 'workOrder', StoreRequisition: 'workOrder',
+  MaterialRequest: 'requisition', StoreRequisition: 'workOrder',
 };
 const fields = {
-  item: ['item'], workOrder: ['workOrder'], design: ['item','workOrder'],
+  item: ['item'], workOrder: ['workOrder'], requisition: ['workOrder','procurementDivision'], design: ['item','workOrder'],
   package: ['package'], lines: ['lines'], inquiry: ['productLine','lines'],
   inspection: ['referenceType','referenceId','item'],
 };
@@ -47,6 +47,13 @@ async function ids(name, filter, session) {
   return m.collection.distinct('_id', filter, session ? {session} : {});
 }
 async function constraints(kind, keys, session) {
+  if (kind === 'requisition') {
+    const base=await constraints('workOrder',keys,session);
+    const assigned=assignedPurchaseRequisition(getStore()?.req?.user);
+    const manual={workOrder:null,procurementDivision:{$in:keys}};
+    return {filter:{$or:[base.filter,manual,...(assigned?[assigned]:[])]},
+      permits:d=>base.permits(d)||(!d.workOrder&&keys.includes(d.procurementDivision)),assigned};
+  }
   if (!keys.length) return { filter: DENY, permits: () => false };
   const itemIds = await catalog(keys, session);
   const allowed = new Set(itemIds.map(S));
@@ -109,7 +116,14 @@ export function install(name,schema) {
     const keys=active();
     if (keys===null) return;
     const c=await constraints(kind,keys,this.$session());
-    if (!c.permits(this)) throw forbidden();
+    if (c.permits(this)) return;
+    // The exception is based on the persisted assignment, not a modified/new document.
+    // A buyer cannot move the requisition to a different work order or product line.
+    if (kind==='requisition' && c.assigned && !this.isNew && !this.isModified('workOrder') && !this.isModified('procurementDivision')) {
+      const existing=await this.constructor.collection.findOne({_id:this._id,...c.assigned},{projection:{_id:1},...(this.$session()?{session:this.$session()}: {})});
+      if(existing)return;
+    }
+    throw forbidden();
   });
   schema.pre('insertMany',function(next,docs,options){
     (async()=>{

@@ -56,6 +56,15 @@ const emptyLine = () => ({
 
 
 /* Purchase desk: whose requisitions. A buyer starts on their own; the manager sees every one. */
+const PR_LINES = [
+  {code:"TRANSFORMER",name:"Transformer",parent:"TRANSFORMER"},
+  {code:"CSS",name:"CSS (Compact Sub-Station)",parent:"TRANSFORMER"},
+  {code:"HT_PANEL",name:"HT Panel",parent:"TRANSFORMER"},
+  {code:"LT_PANEL",name:"LT Panel",parent:"TRANSFORMER"},
+  {code:"BUS_DUCT",name:"Bus Duct",parent:"TRANSFORMER"},
+  {code:"MEDICAL",name:"Medical Equipment",parent:"MEDICAL"},
+  {code:"POWDER_COATING",name:"Powder Coating",parent:null},
+];
 const ASSIGNED = [
   { key: "me", label: "My assigned" },
   { key: "", label: "All I can see" },
@@ -157,8 +166,10 @@ export default function RequisitionList() {
   const { data: access } = useResource(creating ? "/access/me" : null, null, { skip: !creating, quiet: true });
   const divisionChoices = access?.enforced ? access.choices || [] : [];
   const noDivision = Boolean(access?.enforced && !access.all && !(access.divisions || []).length);
-  const pickDivision = divisionChoices.length > 1;
-  const chosenDivision = form.division || access?.primary || divisionChoices[0]?.code || "";
+  const pickDivision = divisionChoices.length > 0;
+  const chosenDivision = divisionChoices.some(d=>d.code===form.division) ? form.division : divisionChoices.some(d=>d.code===access?.primary) ? access.primary : divisionChoices[0]?.code || "";
+  const lineOptions = PR_LINES.filter(x=>!x.parent||x.parent===chosenDivision);
+  const chosenLine = lineOptions.some(x=>x.code===form.procurementDivision) ? form.procurementDivision : "";
   const canRaise = form.lines.some(lineReady) && !incomplete && !noDivision;
 
   const create = async () => {
@@ -188,6 +199,7 @@ export default function RequisitionList() {
           warehouse: form.warehouse || undefined,
           remarks: form.remarks || undefined,
           division: pickDivision ? chosenDivision || undefined : undefined,
+          procurementDivision: chosenLine || undefined,
           lines,
         },
         /* silent: the catch below shows a refusal once (it used to appear twice); success is toasted here. */
@@ -347,7 +359,7 @@ export default function RequisitionList() {
                       >
                         <div className="cell-key mono">{mr.number}</div>
                         <div className="muted" style={{ fontSize: 12 }}>
-                          {fmtDate(mr.date)}
+                          {fmtDate(mr.date)}{mr.procurementDivision && <> · {PR_LINES.find(x=>x.code===mr.procurementDivision)?.name||mr.procurementDivision}</>}
                         </div>
                       </td>
                       <td>
@@ -494,14 +506,17 @@ export default function RequisitionList() {
             />
           </Field>
           {pickDivision && (
-            <Field label="Division" hint="Who this material is for. Only people in that division (and management) see the requisition and its PO.">
+            <Field label="Business division" hint="Existing access boundary for the requisition and its PO.">
               <Select
                 value={chosenDivision}
-                onChange={(e) => setForm({ ...form, division: e.target.value })}
+                onChange={(e) => setForm({ ...form, division: e.target.value, procurementDivision: "" })}
                 options={divisionChoices.map((d) => ({ value: d.code, label: d.name }))}
               />
             </Field>
           )}
+          {chosenDivision && <Field label="Procurement division" hint="Product line or shared service. Existing security and order links stay unchanged.">
+            <Select value={chosenLine} onChange={e=>setForm({...form,procurementDivision:e.target.value})} options={[{value:"",label:"General / not specified"},...lineOptions.map(x=>({value:x.code,label:x.name}))]} />
+          </Field>}
         </div>
         {noDivision && (
           <div className="banner banner--alert" role="alert" style={{ marginTop: 10 }}>
