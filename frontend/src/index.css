@@ -1005,6 +1005,13 @@
     border-radius: 999px;
     background-image: var(--grad-action);
   }
+  /* A long tab row slides sideways on a phone instead of widening the page. */
+  @media (max-width: 760px) {
+    .tabs { overflow-x: auto; scrollbar-width: none; }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tabs .tab { flex: none; white-space: nowrap; }
+    .tabs .tab.active::after { bottom: 0; }
+  }
 
   /* --- Timeline: both generations of class names --------------------------- */
   .timeline { display: flex; flex-direction: column; }
