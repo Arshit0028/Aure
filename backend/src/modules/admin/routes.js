@@ -77,7 +77,7 @@ router.use('/users', crudRouter({
       const active=(await ac.divisions()).filter(d=>d.active!==false).map(d=>d.code);
       const selected=req.newUserDivisions;
       const floors=validateNewUserOperationalDivisions(payload.accessOperationalDivisions,{boundaries:selected?.divisions||(active.length===1?active:[]),allBoundaries:selected?.allDivisions===true,activeBoundaries:active});
-      if(floors.length)payload.shopfloors=floors;
+      if(floors?.length)payload.shopfloors=floors;
     }
     delete payload.accessOperationalDivisions;
     delete payload.accessDivisions; delete payload.accessAllDivisions; delete payload.accessPrimaryDivision;

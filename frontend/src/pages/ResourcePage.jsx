@@ -325,6 +325,7 @@ function FormField({ field, value, values = {}, onChange }) {
               <input
                 type="checkbox"
                 checked={selected.includes(o._id)}
+                disabled={!selected.includes(o._id) && Boolean(field.optionDisabled?.(o, values))}
                 onChange={(e) => onChange(e.target.checked ? [...selected, o._id] : selected.filter((x) => x !== o._id))}
               />
               {field.labelFormat ? field.labelFormat(o) : (o[field.labelKey] || o.name)}
