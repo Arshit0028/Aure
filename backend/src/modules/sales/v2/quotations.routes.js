@@ -260,6 +260,7 @@ router.get(
 router.post(
   "/",
   can("sales.quotation.create"),
+  idempotent,
   asyncRoute(async (req, res) => {
     const doc = await inTransaction(async (session) => {
       const quote = await qs.createQuotation({

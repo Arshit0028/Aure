@@ -38,13 +38,14 @@ const qs = (params = {}) => {
  * show the reason, 403 means the action should not have been offered at all.
  */
 export class ApiError extends Error {
-  constructor(message, { status, code, details, cause } = {}) {
+  constructor(message, { status, code, details, cause, requestId } = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.details = details;
     this.cause = cause;
+    this.requestId = requestId;
   }
 }
 
@@ -107,6 +108,7 @@ export function toApiError(error) {
     status,
     code: envelope?.code,
     details: envelope?.details,
+    requestId: envelope?.requestId || error?.requestId || error?.response?.headers?.["x-request-id"],
     cause: error,
   });
 }
@@ -373,7 +375,7 @@ export const followUpsApi = {
 export const quotationsApi = {
   list: (params) => GET(`/sales/quotations${qs(params)}`),
   get: (id) => GET(`/sales/quotations/${id}`),
-  create: (body) => POST("/sales/quotations", body),
+  create: (body, key) => POST_ONCE("/sales/quotations", body, key),
   update: (id, body) => PATCH(`/sales/quotations/${id}`, body),
   remove: (id, reason) => DEL(`/sales/quotations/${id}`, { reason }),
 
