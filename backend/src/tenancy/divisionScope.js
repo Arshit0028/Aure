@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { validateProcurementDivision } from '../services/prDivisions.js';
 
 /**
  * Division isolation — "Transformer people see Transformer work; Medical people
@@ -254,6 +255,9 @@ export function install(name, schema) {
     const user = getStore()?.req?.user;
     const derived = await deriveDivision(name, this, { userId: user?._id });
     if (derived) this.division = derived;
+    // Validate the product line against the FINAL inherited division, not just the form input.
+    // Preserve historical unclassified requisitions and never overwrite their security boundary.
+    if (name === 'MaterialRequest' && this.procurementDivision) validateProcurementDivision(this.procurementDivision, this.division);
     const cond = await conditionNow(name);
     if (cond && (this.isNew || this.isModified('division')) && !cond.division.$in.includes(this.division ?? null)) {
       throw Object.assign(new Error(this.division
@@ -267,6 +271,7 @@ export function install(name, schema) {
       const cond = await conditionNow(name);
       for (const d of [].concat(docs || [])) {
         if (!d.division) d.division = await deriveDivision(name, d, { userId: user?._id });
+        if (name === 'MaterialRequest' && d.procurementDivision) validateProcurementDivision(d.procurementDivision, d.division);
         if (cond && !cond.division.$in.includes(d.division ?? null)) throw Object.assign(new Error('One or more rows belong to a division you are not assigned to.'), { status: 403, statusCode: 403, expose: true, code: 'DIVISION_FORBIDDEN' });
       }
     })().then(() => next(), next);
