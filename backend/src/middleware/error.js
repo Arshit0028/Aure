@@ -29,7 +29,7 @@ export function errorHandler(err, req, res, next) { // eslint-disable-line no-un
     details = err.issues?.map((i) => ({ field: i.path.join('.'), message: i.message }));
   }
 
-  if (status >= 500) logger.error({ err, url: req.originalUrl }, 'request failed');
+  if (status >= 500) logger.error({ err, url: req.originalUrl, requestId: req.id, actorId: req.user?._id }, 'request failed');
   else logger.warn({ code, message, url: req.originalUrl }, 'request rejected');
 
   /*

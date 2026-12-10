@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { quotationsApi } from '../../api/salesApi.js';
 import DocumentForm from '../../components/sales/DocumentForm.jsx';
@@ -14,6 +14,7 @@ export default function QuotationForm() {
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const isEdit = Boolean(id);
+  const createKey=useRef(null);
 
   const [initial, setInitial] = useState(null);
   const [loading, setLoading] = useState(isEdit);
@@ -52,7 +53,7 @@ export default function QuotationForm() {
   const save = async (payload, { submit }) => {
     const res = isEdit
       ? await quotationsApi.update(id, payload)
-      : await quotationsApi.create(payload);
+      : await quotationsApi.create(payload, createKey.current ||= globalThis.crypto.randomUUID());
     const savedId = res.data._id;
 
     /*

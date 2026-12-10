@@ -672,7 +672,7 @@ export async function createRfq({
     .lean();
   if (found.length !== suppliers.length)
     throw badRequest(
-      "One or more of the selected suppliers no longer exists or is inactive.",
+      "One or more selected suppliers is missing, inactive, blocked or ineligible under the current supplier ordering policy.",
     );
 
   /*
