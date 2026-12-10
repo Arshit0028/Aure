@@ -66,7 +66,7 @@ function resetKey(policy, date) {
  * Runs outside the caller's transaction on purpose: a rolled-back document
  * should not silently re-issue a number that another request already consumed.
  */
-export async function nextNumber(documentType, { date = new Date() } = {}) {
+async function reserveNumber(documentType, { date = new Date() } = {}) {
   const prefix =
     DEFAULTS[documentType] || documentType.slice(0, 3).toUpperCase();
   let series = await NumberSeries.findOne({ documentType });
@@ -113,6 +113,20 @@ export async function nextNumber(documentType, { date = new Date() } = {}) {
   const seq = String(updated.nextNumber).padStart(updated.padding, "0");
   const scope = updated.resetPolicy === "NEVER" ? "" : `/${key}`;
   return `${updated.prefix}${scope}/${seq}${updated.suffix || ""}`;
+}
+
+/** Quotations can predate a repaired/imported number series. Reserve atomically,
+ * then test the candidate globally, including archived and other-plant quotations.
+ * Never disclose the conflicting record or renumber an existing document. */
+export async function nextNumber(documentType, options = {}) {
+  if (documentType !== "Quotation") return reserveNumber(documentType,options);
+  const Model=mongoose.model("Quotation");
+  for(let attempt=0;attempt<1000;attempt++){
+    const number=await reserveNumber(documentType,options);
+    const taken=await Model.collection.findOne({number},{projection:{_id:1}});
+    if(!taken)return number;
+  }
+  throw Object.assign(new Error("Quotation numbering needs reconciliation. Your entries have not been saved; contact support with the reference shown."),{status:503,code:"QUOTATION_NUMBER_EXHAUSTED"});
 }
 
 /**

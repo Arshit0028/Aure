@@ -297,6 +297,7 @@ export default function DocumentForm({
       </header>
 
       <ErrorNote error={error} />
+      {error && kind === "QUOTATION" && <div className="s-nudge s-nudge--warn" role="status"><div>Your entered quotation details are still on this page. Do not start another quotation or refresh before retrying.{error.requestId && <p>Support reference: <code>{error.requestId}</code></p>}</div></div>}
 
       <motion.div className="s-form__grid" variants={staggerV(0.05, 0.02)} initial="initial" animate="animate">
         <motion.section className="card s-form__wide dc-header" variants={riseV}>
