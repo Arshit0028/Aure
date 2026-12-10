@@ -1,0 +1,4 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {validateProcurementDivision} from '../src/services/prDivisions.js';
+test('individual electrical procurement lines preserve the legacy security division',()=>{for(const x of ['TRANSFORMER','CSS','HT_PANEL','LT_PANEL','BUS_DUCT'])assert.equal(validateProcurementDivision(x,'TRANSFORMER'),x);assert.equal(validateProcurementDivision('MEDICAL','MEDICAL'),'MEDICAL');assert.equal(validateProcurementDivision('POWDER_COATING','MEDICAL'),'POWDER_COATING');assert.equal(validateProcurementDivision('POWDER_COATING','TRANSFORMER'),'POWDER_COATING');assert.equal(validateProcurementDivision(undefined,'TRANSFORMER'),undefined);assert.throws(()=>validateProcurementDivision('HT_PANEL','MEDICAL'),/does not match/);assert.throws(()=>validateProcurementDivision('UNKNOWN','TRANSFORMER'),/valid/);});

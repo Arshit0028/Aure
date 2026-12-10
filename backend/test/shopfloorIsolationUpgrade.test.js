@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { allowedFloors, ownsAll } from '../src/tenancy/shopfloorPolicy.js';
+import { allowedFloors, ownsAll, assignedPurchaseRequisition } from '../src/tenancy/shopfloorPolicy.js';
 
 test('each dedicated floor stays isolated, even for a floor manager', () => {
   for (const floor of ['TRANSFORMER','HT_PANEL','LT_PANEL','MEDICAL','CSS','BUS_DUCT','POWDER_COATING']) {
@@ -27,3 +27,5 @@ test('mixed and missing product references are rejected on floor-level commercia
   assert.equal(ownsAll([],new Set(['A'])),false);
   assert.equal(ownsAll([null],new Set(['A'])),false);
 });
+
+ test('purchase assignment grants only submitted requisitions to an authorized buyer',()=>{const u={_id:'buyer',permissionSet:new Set(['purchase.read','purchase.update'])};assert.deepEqual(assignedPurchaseRequisition(u),{'assignment.to':'buyer',status:{$nin:['DRAFT','REJECTED','CANCELLED','CLOSED','COMPLETED']}});assert.equal(assignedPurchaseRequisition({_id:'buyer',permissionSet:new Set(['production.read'])}),null);assert.equal(assignedPurchaseRequisition({_id:'buyer',permissionSet:new Set(['purchase.read'])}),null);});

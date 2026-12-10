@@ -132,6 +132,8 @@ const materialRequestSchema = makeSchema({
     },
     workOrder: { type: Schema.Types.ObjectId, ref: "WorkOrder", index: true },
     workOrderNumber: String,
+    // Procurement reporting detail; the existing division remains the security boundary.
+    procurementDivision: {type:String,enum:['TRANSFORMER','CSS','HT_PANEL','LT_PANEL','BUS_DUCT','MEDICAL','POWDER_COATING'],index:true},
     salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder", index: true },
     job: { type: Schema.Types.ObjectId, ref: "Job", index: true },
     /** The BOM the shortage was computed from — the buyer's specification reference. */

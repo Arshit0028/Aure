@@ -13,3 +13,11 @@ export function allowedFloors(user, { requireAssignment = false } = {}) {
 export function ownsAll(ids, allowed) {
   return ids.length > 0 && ids.every(id => id != null && allowed.has(String(id?._id || id)));
 }
+
+/** A buyer may work an explicitly assigned, submitted requisition. This is not a
+ * grant to its production WorkOrder, BOM, other requisitions, or other plants/divisions. */
+export function assignedPurchaseRequisition(user) {
+  const p=user?.permissionSet;
+  if(!user?._id || !p?.has?.('purchase.read') || !['purchase.create','purchase.update','purchase.approve'].some(k=>p.has(k))) return null;
+  return { 'assignment.to':user._id, status:{$nin:['DRAFT','REJECTED','CANCELLED','CLOSED','COMPLETED']} };
+}
