@@ -168,7 +168,7 @@ export default function RequisitionList() {
   const noDivision = Boolean(access?.enforced && !access.all && !(access.divisions || []).length);
   const pickDivision = divisionChoices.length > 0;
   const chosenDivision = divisionChoices.some(d=>d.code===form.division) ? form.division : divisionChoices.some(d=>d.code===access?.primary) ? access.primary : divisionChoices[0]?.code || "";
-  const lineOptions = PR_LINES.filter(x=>!x.parent||x.parent===chosenDivision);
+  const lineOptions = (access?.operationalDivisions || PR_LINES).filter(x=>!x.parent||x.parent===chosenDivision);
   const chosenLine = lineOptions.some(x=>x.code===form.procurementDivision) ? form.procurementDivision : "";
   const canRaise = form.lines.some(lineReady) && !incomplete && !noDivision;
 

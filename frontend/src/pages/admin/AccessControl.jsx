@@ -582,7 +582,7 @@ export default function AccessControl() {
             )}
 
             <nav className="easy-steps" aria-label="Employee access steps">
-              {[['floors','1. Shop floors'],['plants','2. Plant access'],['roles','3. Job roles'],['advanced','4. Advanced permissions'],['records','5. Records & documents']].map(([key,label]) => (
+              {[['floors','1. Operational divisions'],['plants','2. Plant access'],['roles','3. Job roles'],['advanced','4. Advanced permissions'],['records','5. Records & documents']].map(([key,label]) => (
                 <button key={key} type="button" className={`btn${step === key ? ' btn--primary' : ''}`} aria-pressed={step === key} disabled={busyAny} onClick={() => chooseStep(key)}>{label}</button>
               ))}
             </nav>
@@ -698,9 +698,9 @@ export default function AccessControl() {
             {step === 'floors' && !hasFloorStep && <EmptyState title="Shared department" body="This employee does not currently need a production or design floor assignment. Review plant access and job roles instead." />}
             {step === 'floors' && hasFloorStep && (
               <section className="access-roles">
-                <h3 className="access-roles__title">Product lines (shop floors)</h3>
+                <h3 className="access-roles__title">Operational divisions & shop floors</h3>
                 <p className="muted access-roles__lede">
-                  {managementAccess ? "Management or administrator privileges override floor restrictions. To restrict this person, review their roles and permissions first." : "Choose only the floors this employee works on. Production and Design floor queues require an assignment. Other does not include CSS or Bus Duct."}
+                  {managementAccess ? "Management or administrator privileges override floor restrictions. To restrict this person, review their roles and permissions first." : "Choose only the operational divisions this employee works on. Production and Design floor queues require an assignment. Business security boundaries are managed separately in Divisions & isolation. Other does not include CSS or Bus Duct."}
                 </p>
                 <div className="access-roles__list">
                   {SHOPFLOORS.map((f) => {
@@ -717,7 +717,7 @@ export default function AccessControl() {
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10 }}>
                     <button className="btn btn--primary" onClick={saveFloors} disabled={!floorsChanged || savingFloors || editingSelf || managementAccess}>
                       <Factory size={14} aria-hidden="true" />
-                      {savingFloors ? 'Saving…' : 'Save shop floors'}
+                      {savingFloors ? 'Saving…' : 'Save operational divisions'}
                     </button>
                     <button type="button" className="btn btn--ghost" disabled={!floorsChanged || savingFloors} onClick={() => setDraftFloors(new Set(selected.shopfloors || []))}>Revert</button>
                     {!managementAccess && draftFloors.size === 0 && <span className="muted">No floors selected.</span>}
