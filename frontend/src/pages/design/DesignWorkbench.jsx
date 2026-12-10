@@ -1,11 +1,13 @@
-import { Link } from "react-router-dom";
-import { CircleAlert, Crown, UserCheck } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { CircleAlert, Crown, UserCheck, X } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { PageHeader, Panel, EmptyState, Skeleton, StatusPill, fmtDate } from "../../components/primitives.jsx";
 import { APPROVAL_WORD, APPROVAL_TONE } from "./designWork.jsx";
+import { cn } from "../../lib/cn.js";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/inquiry.css";
+import "../../styles/design-workspace.css";
 
 /**
  * The design workbench (GET /api/design/workbench?view=head|me).
@@ -21,27 +23,69 @@ const TILES = [
   ["revisions", "Revisions asked"], ["overdue", "Overdue"], ["dueThisWeek", "Due this week"], ["toConvert", "Approved — Sales to convert"], ["handedOver30d", "To Production (30 days)"],
 ];
 
+/*
+ * Round 124: a figure opens the rows behind it. `focus` (in the address, so Design home can link
+ * straight to "overdue") keeps only the open rows with that flag — a filter over the rows already
+ * loaded, the same flags the server counted; nothing is asked of the server and nothing is changed.
+ */
+const FOCUS = {
+  unassigned: { label: "To assign", test: (i) => i.flags.unassigned },
+  notStarted: { label: "Not started", test: (i) => i.flags.notStarted },
+  inProgress: { label: "In progress", test: (i) => Boolean(i.engineer && i.startedAt && !i.flags.withCustomer) },
+  withCustomer: { label: "With the customer", test: (i) => i.flags.withCustomer },
+  revision: { label: "Revisions asked", test: (i) => i.flags.revision },
+  overdue: { label: "Overdue", test: (i) => i.flags.overdue },
+  dueSoon: { label: "Due this week", test: (i) => i.flags.dueSoon },
+};
+const FOCUS_OF_TILE = { unassigned: "unassigned", notStarted: "notStarted", inProgress: "inProgress", withCustomer: "withCustomer", revisions: "revision", overdue: "overdue", dueThisWeek: "dueSoon" };
+
 export default function DesignWorkbench({ view = "me" }) {
   const head = view === "head";
+  const [sp, setSp] = useSearchParams();
   const { data: d, loading, error, reload } = useResource("/design/workbench", { view }, { live: ["OrderInquiry", "SalesOrder", "WorkOrder"] });
   if (loading && !d) return <Skeleton height={360} />;
   if (error && !d) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "The workbench could not be loaded."} <button className="btn btn--sm" onClick={reload}>Retry</button></div>;
   if (!d) return null;
-  const items = d.items.filter((i) => !i.flags.finished);
+  const focusKey = FOCUS[sp.get("focus")] && !(sp.get("focus") === "unassigned" && !head) ? sp.get("focus") : "";
+  const setFocus = (f) => { const n = new URLSearchParams(sp); if (f && f !== focusKey) n.set("focus", f); else n.delete("focus"); setSp(n, { replace: true }); };
+  const open = d.items.filter((i) => !i.flags.finished);
+  const items = focusKey ? open.filter(FOCUS[focusKey].test) : open;
   const finished = d.items.filter((i) => i.flags.finished);
   return (
     <>
       <PageHeader eyebrow="Design" title={<>{head ? <Crown size={20} style={{ verticalAlign: -3 }} /> : <UserCheck size={20} style={{ verticalAlign: -3 }} />} {head ? "Design Head dashboard" : "My design work"}</>}
         subtitle={head ? `Allocation, workload, customer approvals, deadlines and handovers${d.scope.lines ? ` — ${d.scope.lines.join(", ")}` : " — every product line"}.` : "The inquiries and orders the Design Head assigned to you, most urgent first."} />
-      <div className="inq-tiles" role="list">
-        {TILES.filter(([, , only]) => !only || head).map(([k, label]) => (
-          <div key={k} role="listitem" className={`inq-tile${k === "overdue" && d.kpis[k] ? " is-alert" : ""}${k === "unassigned" && d.kpis[k] ? " is-warn" : ""}`}><span className="inq-tile__n">{d.kpis[k] ?? 0}</span><span className="inq-tile__l">{label}</span></div>
-        ))}
+      <div className="dz-kpibox">
+      <ul className="dz-kpis dz-kpis--5" aria-label={head ? "The department at a glance — click a figure to list its rows" : "Your work at a glance — click a figure to list its rows"}>
+        {TILES.filter(([, , only]) => !only || head).map(([k, label]) => {
+          const f = FOCUS_OF_TILE[k];
+          const n = d.kpis[k] ?? 0;
+          const tone = (k === "overdue" && n) ? "is-alert" : (k === "unassigned" && n) ? "is-warn" : null;
+          return (
+            <li key={k}>
+              {f ? (
+                <button type="button" className={cn("dz-kpi", tone, focusKey === f && "is-on")} aria-pressed={focusKey === f} onClick={() => setFocus(f)}>
+                  <span className="dz-kpi__n">{n}</span><span className="dz-kpi__l">{label}</span>
+                </button>
+              ) : (
+                <div className={cn("dz-kpi", tone)}><span className="dz-kpi__n">{n}</span><span className="dz-kpi__l">{label}</span></div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
       </div>
+      {focusKey && (
+        <div className="dz-filters" role="status">
+          <span className="dz-chip">Showing only: {FOCUS[focusKey].label} ({items.length})
+            <button type="button" aria-label="Show all open work" title="Show all open work" onClick={() => setFocus("")}><X size={13} aria-hidden="true" /></button>
+          </span>
+        </div>
+      )}
 
       <div className="twr-grid">
-        <div className="inq-wide"><Panel title={head ? "Open design work" : "My open work"}>
-          {!items.length ? <EmptyState title="Nothing open" body={head ? "No inquiry or order is waiting on Design." : "Nothing is assigned to you right now."} /> : (
+        <div className="inq-wide"><Panel title={focusKey ? `${head ? "Open design work" : "My open work"} — ${FOCUS[focusKey].label.toLowerCase()}` : head ? "Open design work" : "My open work"}>
+          {!items.length ? <EmptyState title="Nothing open" body={focusKey ? `No open work is “${FOCUS[focusKey].label.toLowerCase()}”.` : head ? "No inquiry or order is waiting on Design." : "Nothing is assigned to you right now."} /> : (
             <table className="twr-table">
               <thead><tr><th>Record</th><th>Customer</th><th>Line</th><th>Stage</th>{head && <th>Engineer</th>}<th>Due</th><th>Customer approval</th></tr></thead>
               <tbody>{items.map((i) => (

@@ -1,0 +1,176 @@
+/* =============================================================================
+   Design module (round 124) — the step pipeline, figures that open their list,
+   the work desk's views and order cards, the step tracker on an order, and the
+   "Everything in Design" guide. Presentation only; the app's own tokens
+   (--surface, --line, --text-1/2/3, the iris/emer/amber/rose scales) keep it
+   right in light and dark.
+   ============================================================================= */
+
+/* --- Section headings ------------------------------------------------------ */
+.dz-section { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 16px; margin: 22px 0 10px; }
+.dz-section:first-of-type { margin-top: 6px; }
+.dz-section h2 { margin: 0; font-size: 15px; font-weight: 700; color: var(--text-1); letter-spacing: -0.005em; }
+.dz-section p { margin: 2px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--text-2); }
+.dz-section__link { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; color: var(--color-iris-600); text-decoration: none; white-space: nowrap; }
+.dz-section__link:hover { text-decoration: underline; }
+
+/* --- Figures that open their list ------------------------------------------ */
+/* The box around the list is a size container, so the figures go 2, 4 or 5 to a row by the room
+   they actually have (the sidebar may be open or closed) instead of leaving one or two alone on a
+   last row. Only the figures sit inside it — a size container is also the containing block for
+   fixed-position children, so it must never wrap a dialog. */
+.dz-kpibox { container-type: inline-size; margin: 0 0 6px; }
+.dz-kpis { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@container (min-width: 560px) { .dz-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@container (min-width: 900px) { .dz-kpis--5 { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+.dz-kpi { position: relative; display: grid; gap: 1px; height: 100%; box-sizing: border-box; padding: 12px 14px 12px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: inherit; text-decoration: none; transition: border-color .15s, box-shadow .15s; }
+.dz-kpi::before { content: ""; position: absolute; left: -1px; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: transparent; }
+.dz-kpi:hover { border-color: var(--color-iris-200); box-shadow: var(--shadow-sm); }
+.dz-kpi:focus-visible { outline: 2px solid var(--color-iris-500); outline-offset: 2px; }
+.dz-kpi__n { font-size: 24px; font-weight: 700; line-height: 1.15; color: var(--text-1); font-variant-numeric: tabular-nums; }
+.dz-kpi__l { font-size: 13px; font-weight: 600; color: var(--text-1); }
+.dz-kpi__h { font-size: 11.5px; line-height: 1.35; color: var(--text-3); }
+.dz-kpi.is-warn::before { background: var(--color-amber-500); }
+.dz-kpi.is-alert::before { background: var(--color-rose-500); }
+.dz-kpi.is-alert .dz-kpi__n { color: var(--color-rose-600); }
+.dz-kpi.is-on { border-color: var(--color-iris-500); box-shadow: inset 0 0 0 1px var(--color-iris-500); background: var(--color-iris-50); }
+button.dz-kpi { font: inherit; text-align: left; cursor: pointer; width: 100%; }
+div.dz-kpi { cursor: default; }
+div.dz-kpi:hover { border-color: var(--line); box-shadow: none; }
+
+/* --- The eight steps (home: links; work desk: filters) --------------------- */
+/* Every step stays in view: one row where there is room, otherwise equal rows (4 + 4 on Design
+   home, 5 + 5 on the desk). Only the desk's compact filter on a phone scrolls sideways, so it does
+   not push the orders a screen down. */
+.dz-flowbox { container-type: inline-size; margin: 0 0 14px; }
+.dz-flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.dz-flow > li { display: flex; min-width: 0; }
+@container (min-width: 440px) {
+  .dz-flow--n8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .dz-flow--n9 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dz-flow--n10 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+@container (min-width: 880px) { .dz-flow--n8 { grid-template-columns: repeat(8, minmax(0, 1fr)); } }
+@container (min-width: 900px) { .dz-flow--n9 { grid-template-columns: repeat(9, minmax(0, 1fr)); } }
+@container (min-width: 1000px) { .dz-flow--n10 { grid-template-columns: repeat(10, minmax(0, 1fr)); } }
+.dz-flow--compact { display: flex; overflow-x: auto; padding-bottom: 6px; scroll-snap-type: x proximity; scrollbar-width: thin; }
+.dz-flow--compact > li { flex: 0 0 116px; scroll-snap-align: start; }
+@container (min-width: 440px) { .dz-flow--compact { display: grid; overflow: visible; padding-bottom: 0; } }
+.dz-stage { position: relative; flex: 1; display: grid; align-content: start; gap: 3px; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer; transition: border-color .15s, box-shadow .15s, background-color .15s; }
+.dz-stage:hover { border-color: var(--color-iris-200); box-shadow: var(--shadow-sm); }
+.dz-stage:focus-visible { outline: 2px solid var(--color-iris-500); outline-offset: 2px; }
+.dz-stage__top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.dz-stage__no { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); }
+.dz-stage__n { font-size: 20px; font-weight: 700; line-height: 1.1; color: var(--text-1); font-variant-numeric: tabular-nums; }
+.dz-stage__name { font-size: 13px; font-weight: 600; line-height: 1.25; color: var(--text-1); }
+.dz-stage__hint { font-size: 11.5px; line-height: 1.35; color: var(--text-3); }
+.dz-stage.is-empty .dz-stage__n { color: var(--text-3); font-weight: 600; }
+.dz-stage.is-on { border-color: var(--color-iris-500); box-shadow: inset 0 0 0 1px var(--color-iris-500); background: var(--color-iris-50); }
+.dz-stage.is-on .dz-stage__no { color: var(--color-iris-600); }
+.dz-stage--all { background: var(--surface-2); }
+.dz-stage--done .dz-stage__no { color: var(--color-emer-600); }
+.dz-flow--compact .dz-stage { gap: 2px; padding: 8px 10px; }
+.dz-flow--compact .dz-stage__n { font-size: 18px; }
+.dz-flow--compact .dz-stage__name { font-size: 12.5px; }
+/* the arrow between two steps — only while they sit in one row; none out of "All open work" */
+.dz-flow > li + li .dz-stage::before { content: ""; display: none; position: absolute; left: -8px; top: 50%; width: 8px; height: 2px; background: var(--line-strong); }
+@container (min-width: 880px) { .dz-flow--n8 > li + li .dz-stage::before { display: block; } }
+@container (min-width: 900px) { .dz-flow--n9 > li + li .dz-stage::before { display: block; } }
+@container (min-width: 1000px) { .dz-flow--n10 > li + li .dz-stage::before { display: block; } }
+.dz-flow--all > li:nth-child(2) .dz-stage::before { display: none; }
+
+/* --- Work desk: the views as tabs ------------------------------------------ */
+.dz-desk-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin: 0 0 6px; }
+.dz-desk-head h1 { margin: 0; font-size: 20px; font-weight: 700; color: var(--text-1); }
+.dz-desk-head p { margin: 0; font-size: 12.5px; color: var(--text-2); }
+.dz-views { display: flex; gap: 2px; margin: 0 0 18px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; }
+.dz-view { appearance: none; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; margin-bottom: -1px; padding: 10px 14px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); font: inherit; font-size: 13.5px; font-weight: 600; white-space: nowrap; cursor: pointer; text-decoration: none; }
+.dz-view:hover { color: var(--text-1); }
+.dz-view:focus-visible { outline: 2px solid var(--color-iris-500); outline-offset: -2px; border-radius: 6px 6px 0 0; }
+.dz-view[aria-selected="true"] { color: var(--color-iris-700); border-bottom-color: var(--color-iris-500); }
+.dz-view svg { opacity: .8; }
+
+/* --- Work desk: filters ---------------------------------------------------- */
+.dz-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; }
+.dz-filters .input { width: auto; min-width: 180px; flex: 0 1 280px; }
+.dz-filters label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+.dz-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1px solid var(--color-iris-200); border-radius: 999px; background: var(--color-iris-50); color: var(--color-iris-700); font-size: 12.5px; font-weight: 600; }
+.dz-chip button { appearance: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 999px; background: transparent; color: inherit; cursor: pointer; }
+.dz-chip button:hover { background: var(--color-iris-100, var(--color-iris-50)); }
+.dz-scope { margin: 0 0 10px; font-size: 12.5px; color: var(--text-2); }
+
+/* --- Work desk: one card per order ----------------------------------------- */
+.dz-orders { display: grid; gap: 12px; }
+.dz-order { display: grid; gap: 12px; min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.dz-order.is-open { border-color: var(--color-iris-200); box-shadow: var(--shadow-sm); }
+.dz-order__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.dz-order__no { appearance: none; padding: 0; border: 0; background: none; color: var(--text-1); font: inherit; font-size: 15.5px; font-weight: 700; cursor: pointer; text-align: left; }
+.dz-order__no:hover { color: var(--color-iris-700); text-decoration: underline; }
+.dz-order__who { flex-basis: 100%; font-size: 12.5px; color: var(--text-2); }
+.dz-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: 8px 18px; margin: 0; }
+.dz-facts > div { min-width: 0; }
+.dz-facts dt { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); }
+.dz-facts dd { margin: 2px 0 0; font-size: 13px; line-height: 1.4; color: var(--text-1); overflow-wrap: anywhere; }
+.dz-facts .muted { color: var(--text-2); }
+.dz-order__note { padding: 8px 12px; border-radius: 10px; background: var(--color-amber-50); border: 1px solid var(--color-amber-200); font-size: 12.5px; line-height: 1.45; color: var(--text-1); }
+.dz-order__note b { font-weight: 700; }
+.dz-order__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.dz-order__from { font-size: 12px; color: var(--text-2); }
+.dz-order .focus-inline { margin-top: 0; }
+
+/* the eight-part progress bar on a card */
+.dz-track { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.dz-track__bar { display: flex; flex: 1 1 220px; max-width: 420px; gap: 3px; }
+.dz-track__seg { flex: 1; height: 6px; border-radius: 3px; background: var(--surface-3); }
+.dz-track__seg.is-done { background: var(--color-emer-500); }
+.dz-track__seg.is-current { background: var(--color-iris-500); }
+.dz-track__seg.is-attention { background: var(--color-rose-500); }
+.dz-track__label { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+
+/* --- One order: the step tracker ------------------------------------------- */
+.dz-now { display: grid; gap: 14px; margin: 0 0 14px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.dz-now__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; }
+.dz-now__eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--text-3); }
+.dz-now h3 { margin: 3px 0 2px; font-size: 19px; color: var(--text-1); }
+.dz-now p { margin: 0; font-size: 13px; color: var(--text-2); }
+.dz-steps { list-style: none; display: flex; margin: 0; padding: 2px 0 4px; overflow-x: auto; scrollbar-width: thin; }
+.dz-step { position: relative; flex: 1 0 84px; min-width: 84px; }
+.dz-step::before { content: ""; position: absolute; top: 12px; left: calc(-50% + 14px); right: calc(50% + 14px); height: 2px; background: var(--line-strong); }
+.dz-step:first-child::before { display: none; }
+.dz-step.is-DONE::before, .dz-step.is-current::before { background: var(--color-emer-500); }
+.dz-step__btn { appearance: none; display: grid; justify-items: center; gap: 6px; width: 100%; padding: 0 4px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: center; }
+.dz-step__btn:focus-visible { outline: 2px solid var(--color-iris-500); outline-offset: 2px; border-radius: 8px; }
+.dz-step__dot { position: relative; z-index: 1; display: grid; place-items: center; width: 26px; height: 26px; border: 2px solid var(--line-strong); border-radius: 50%; background: var(--surface); color: var(--text-3); font-size: 11px; font-weight: 700; box-sizing: border-box; }
+.dz-step__label { font-size: 12px; font-weight: 600; line-height: 1.25; color: var(--text-2); }
+.dz-step__state { font-size: 11px; color: var(--text-3); }
+.dz-step.is-DONE .dz-step__dot { border-color: var(--color-emer-500); background: var(--color-emer-500); color: #fff; }
+.dz-step.is-IN_PROGRESS .dz-step__dot { border-color: var(--color-iris-500); color: var(--color-iris-600); }
+.dz-step.is-ATTENTION .dz-step__dot { border-color: var(--color-rose-500); color: var(--color-rose-600); }
+.dz-step.is-ATTENTION .dz-step__state { color: var(--color-rose-600); }
+.dz-step.is-current .dz-step__dot { border-color: var(--color-iris-500); background: var(--color-iris-500); color: #fff; box-shadow: 0 0 0 4px var(--color-iris-50); }
+.dz-step.is-current .dz-step__label { color: var(--text-1); font-weight: 700; }
+
+/* --- Everything in Design --------------------------------------------------- */
+.dz-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 10px; margin: 0 0 8px; }
+.dz-tool { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: inherit; text-decoration: none; transition: border-color .15s, box-shadow .15s; }
+.dz-tool:hover { border-color: var(--color-iris-200); box-shadow: var(--shadow-sm); }
+.dz-tool:focus-visible { outline: 2px solid var(--color-iris-500); outline-offset: 2px; }
+.dz-tool__icon { grid-row: span 3; align-self: start; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--color-iris-50); color: var(--color-iris-600); }
+.dz-tool__title { font-size: 14px; font-weight: 700; color: var(--text-1); }
+.dz-tool__n { padding: 2px 8px; border-radius: 999px; background: var(--surface-3); color: var(--text-2); font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.dz-tool__n.is-on { background: var(--color-iris-50); color: var(--color-iris-700); }
+.dz-tool__body { grid-column: 2 / -1; font-size: 12.5px; line-height: 1.45; color: var(--text-2); }
+.dz-tool__go { grid-column: 2 / -1; display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--color-iris-600); }
+
+.dz-panels { margin-top: 18px; }
+
+@media (max-width: 650px) {
+  .dz-kpis { gap: 8px; }
+  .dz-kpi { padding: 10px 12px; }
+  .dz-kpi__n { font-size: 21px; }
+  .dz-filters .input { flex: 1 1 100%; min-width: 0; }
+  .dz-order { padding: 12px; }
+  .dz-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+  .dz-order__foot .btn { width: 100%; justify-content: center; }
+  .dz-now { padding: 12px; }
+}
