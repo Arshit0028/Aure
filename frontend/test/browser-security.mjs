@@ -37,13 +37,17 @@ try{
  await db.collection('employeevisibility').insertOne({_id:buyer,levels:{purchase:'OWN'},version:1});
  await db.collection('accesspolicy').insertOne({_id:'policy',divisionEnforced:true,ownerDefault:'OWN'});
  await db.collection('divisions').insertMany([{code:'TRANSFORMER',name:'Transformer',active:true,groups:['A','B','C','D','E']},{code:'MEDICAL',name:'Medical',active:true,groups:['F']}]);
+ const legacyLine=new mongoose.Types.ObjectId(),legacyPO=new mongoose.Types.ObjectId(),missingParentRfq=new mongoose.Types.ObjectId();
  await db.collection('materialrequests').insertMany([
- {_id:assignedPR,number:'CI-ASSIGNED',plant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()},
+ {_id:assignedPR,number:'CI-ASSIGNED',plant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[{_id:legacyLine,description:'Synthetic material',quantity:2,estimatedRate:100}],purchaseOrders:[legacyPO],createdAt:new Date()},
  {_id:unassignedPR,number:'CI-UNASSIGNED',plant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:b},sharedWith:[b],lines:[],createdAt:new Date()},
  {_id:otherDivisionPR,number:'CI-DIVISION-DENIED',plant,status:'APPROVED',source:'MANUAL',division:'MEDICAL',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()},
  {_id:otherPlantPR,number:'CI-PLANT-DENIED',plant:otherPlant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()},
  {_id:noPlantPR,number:'CI-NO-PLANT-DENIED',status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()}
  ]);
+ // Legacy single-PR PO without allocation array and an RFQ whose source was removed.
+ await db.collection('purchaseorders').insertOne({_id:legacyPO,number:'CI-LEGACY-PO',plant,division:'TRANSFORMER',owner:buyer,status:'APPROVED',materialRequest:assignedPR,lines:[{_id:new mongoose.Types.ObjectId(),materialRequestLine:legacyLine,quantity:2,rate:125}]});
+ await db.collection('rfqs').insertOne({_id:missingParentRfq,number:'CI-HISTORICAL-RFQ',plant,division:'TRANSFORMER',owner:buyer,status:'COMPLETED',materialRequest:new mongoose.Types.ObjectId(),lines:[]});
  await mongoose.disconnect();
  start(process.execPath,['src/index.js'],'backend/');
  start('npm',['run','dev','--','--host','localhost','--strictPort'],'frontend/');
@@ -91,6 +95,19 @@ try{
  const all=await buyerContext.request.get(api+'/api/workflow/requisitions',{headers:buyerHeaders});
  assert.equal(all.status(),200);
  assert.deepEqual((await all.json()).data.map(x=>String(x._id)),[String(assignedPR)],'unassigned PR and out-of-scope PRs are not exposed');
+ const detail=await buyerContext.request.get(api+'/api/workflow/requisitions/'+assignedPR,{headers:buyerHeaders});
+ assert.equal(detail.status(),200,'assigned requisition detail opens');
+ const detailData=(await detail.json()).data;
+ assert.equal(detailData.pricing.actualValue,250,'legacy PO line remains included in actual bought value');
+ assert.equal(detailData.pricing.lines[0].actualRate,125);
+ for(const deniedId of [unassignedPR,otherDivisionPR,otherPlantPR,noPlantPR]){
+   const denied=await buyerContext.request.get(api+'/api/workflow/requisitions/'+deniedId,{headers:buyerHeaders});
+   assert.equal(denied.status(),404,'direct requisition URL remains scoped');
+ }
+ const historical=await buyerContext.request.get(api+'/api/workflow/rfqs/'+missingParentRfq,{headers:buyerHeaders});
+ assert.equal(historical.status(),200,'historical RFQ detail remains readable to its owner');
+ assert.equal((await historical.json()).data.materialRequest,null,'missing historical parent is not fabricated');
+ console.log('Document regression: PR detail, legacy PO actual value, direct URL authorization and historical missing RFQ parent checked.');
  await buyerContext.close();
  console.log('PR assignment regression: assigned manual requisition visible; other employee, other division, other plant and missing plant denied.');
  console.log('Authenticated Chromium smoke: login, identity, explicit scope, forbidden policy reads/writes, anonymous denial passed.');
