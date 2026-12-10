@@ -54,7 +54,7 @@ export default function AssignToSupplier({ open, requisition, lines = [], onClos
       const { data } = await post(`/procurement/suppliers/${supplier}/items/bulk`, { items: items.map((l) => String(l.item?._id || l.item)), requisition: requisition?._id }, { silent: true });
       const a = data?.added?.length || 0;
       const k = data?.alreadyApproved?.length || 0;
-      toast.success(`${chosen?.name || "Supplier"}: ${a} item${a === 1 ? "" : "s"} approved${k ? `, ${k} already approved (kept as they were)` : ""}.`);
+      toast.success(`${chosen?.name || "Supplier"}: ${a} item mapping${a === 1 ? "" : "s"} approved${k ? `, ${k} already mapped` : ""}.${data?.supplier?.eligible===false ? " PO blocked: "+data.supplier.reason : " Ready for ordering."}`);
       onDone?.(data);
     } catch (e) {
       setErr(e?.response?.data?.error?.message || e.message || "That did not work.");
@@ -79,7 +79,7 @@ export default function AssignToSupplier({ open, requisition, lines = [], onClos
       <Field label="Supplier *">
         <select className="select" aria-label="Supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)}>
           <option value="">{suppliers ? "Choose…" : "Loading…"}</option>
-          {list.map((s) => <option key={s._id} value={s._id}>{s.code} — {s.name}</option>)}
+          {list.map((s) => <option key={s._id} value={s._id}>{s.code} — {s.name}{s.registrationStatus && s.registrationStatus!=="APPROVED" ? ` · Registration ${s.registrationStatus}` : ""}</option>)}
         </select>
       </Field>
       {supplier && (

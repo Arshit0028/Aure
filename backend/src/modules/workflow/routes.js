@@ -749,7 +749,7 @@ router.get(
     /* ?lines=a,b — only the ticked lines (round 111): each supplier says which of them it is approved for. */
     const only = String(req.query.lines || "").split(",").filter(Boolean);
     const lines = (mr.lines || []).filter((l) => l.status !== "CANCELLED" && (!only.length || only.includes(String(l._id))));
-    const rows = await eligibleSuppliers(lines.map((l) => l.item?._id || l.item));
+    const rows = await eligibleSuppliers(lines.map((l) => l.item?._id || l.item),{includeBlocked:req.query.diagnostics==='true'});
     const preferred = new Set(lines.map((l) => String(l.item?.preferredSupplier || "")).filter(Boolean));
     ok(res, rows.map((s) => ({ ...s, isPreferred: preferred.has(String(s._id)) })), { items: lines.length });
   }),

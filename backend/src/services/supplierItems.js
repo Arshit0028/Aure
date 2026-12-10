@@ -3,6 +3,7 @@ import { lastPurchases } from './purchasePriceHistory.js';
 import { internalSupplierItemCode, leadDays } from './supplierCostPolicy.js';
 import { recordAudit } from './audit.js';
 import { AppError, badRequest, notFound } from '../utils/errors.js';
+import { supplierOrderEligibility } from './supplierRegistrationPolicy.js';
 
 /**
  * Which suppliers may supply which items (Item.approvedSuppliers).
@@ -36,15 +37,16 @@ export async function mappingFor(itemIds) {
  * Suppliers eligible for these items: mapped to at least one. Each comes with
  * the items it covers, so the RFQ screen can say "covers 3 of 5 lines".
  */
-export async function eligibleSuppliers(itemIds) {
+export async function eligibleSuppliers(itemIds, {includeBlocked=false}={}) {
   const map = await mappingFor(itemIds);
   const covers = new Map();
   for (const [itemId, m] of map) for (const sid of m.suppliers) covers.set(sid, [...(covers.get(sid) || []), itemId]);
   if (!covers.size) return [];
-  const sups = await M('Supplier').find({ _id: { $in: [...covers.keys()] }, ...(await import('./supplierRegistration.js')).eligibleSupplierFilter() })
-    .select('code name gstin city state stateCode rating onTimeDeliveryPct qualityRejectPct paymentTermDays').lean();
+  const sups = await M('Supplier').find({ _id: { $in: [...covers.keys()] }, ...(includeBlocked?{}:(await import('./supplierRegistration.js')).eligibleSupplierFilter()) })
+    .select('code name gstin city state stateCode rating onTimeDeliveryPct qualityRejectPct paymentTermDays registrationStatus isActive').lean();
   return sups.map((s) => ({
     ...s,
+    ...supplierOrderEligibility(s),
     covers: covers.get(S(s._id)) || [],
     coversCount: (covers.get(S(s._id)) || []).length,
     totalItems: map.size,
@@ -163,7 +165,7 @@ export async function assignItemsToSupplier({ supplier, items = [], requisition 
   if (!ids.length) throw badRequest('Tick at least one item.');
   if (ids.some((x) => !mongoose.isValidObjectId(x))) throw badRequest('One of the ticked items is not an Item Master item.');
   if (ids.length > 300) throw badRequest('Add at most 300 items at a time.');
-  const sup = await M('Supplier').findById(supplier).select('code name isActive').lean();
+  const sup = await M('Supplier').findById(supplier).select('code name isActive registrationStatus').lean();
   if (!sup) throw notFound('Supplier not found.');
   if (sup.isActive === false) throw badRequest(`${sup.name} is inactive — it cannot be approved for items.`);
   const sid = new mongoose.Types.ObjectId(S(supplier));
@@ -197,7 +199,7 @@ export async function assignItemsToSupplier({ supplier, items = [], requisition 
     await recordAudit({ action: 'UPDATE', module: 'purchase', entityType: 'MaterialRequest', entityId: mr._id, entityNumber: mr.number, actor,
       message: `Items added to supplier ${sup.name}: ${added.length ? `approved ${added.map((a) => a.sku).join(', ')}` : 'none new'}${already.length ? `; already approved, kept as they were: ${already.map((a) => a.sku).join(', ')}` : ''}` });
   }
-  return { supplier: { _id: sup._id, code: sup.code, name: sup.name }, added, alreadyApproved: already };
+  return { supplier: { _id: sup._id, code: sup.code, name: sup.name, registrationStatus:sup.registrationStatus||null, ...supplierOrderEligibility(sup) }, added, alreadyApproved: already };
 }
 
 export async function unmapSupplier({ item, supplier, reason, actor }) {
