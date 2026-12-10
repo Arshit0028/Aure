@@ -62,6 +62,12 @@
 .hr-table th, .hr-table td { padding: 8px 10px; border-bottom: 1px solid #eef1f5; text-align: left; vertical-align: middle; }
 .hr-table th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #64748b; position: sticky; top: 0; background: var(--surface, #fff); }
 .hr-table .r { text-align: right; font-variant-numeric: tabular-nums; }
+/* On a phone a wide register scrolls inside its card, not the whole page sideways.
+   Tables already inside .hr-table-wrap keep that wrapper's scrolling (and the sticky header). */
+@media (max-width: 860px) {
+  .hr-table { display: block; overflow-x: auto; }
+  .hr-table-wrap .hr-table { display: table; overflow: visible; }
+}
 .hr-click { cursor: pointer; } .hr-click:hover { background: #f0fdfa; }
 .hr-edited { background: #fefce8; }
 .hr-time { width: 110px; }

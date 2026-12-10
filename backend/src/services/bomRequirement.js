@@ -101,6 +101,18 @@ export const LEDGER_DECIMALS = 4;
 export const unitDecimals = (uom) => Math.min(Number.isInteger(uom?.decimals) ? uom.decimals : 3, LEDGER_DECIMALS);
 
 /**
+ * Purchase keeps quantities to two decimals (requisition → RFQ → PO →
+ * receipt all round with round2 in procurementWorkflow.js). A shortfall of
+ * 10.752 kg bought as 10.75 leaves the store issue 2 g short for ever, while
+ * the 0.002 still open on the requisition makes the work order look covered.
+ * So the quantity to buy is rounded UP to what purchase can order, and never
+ * finer than the unit takes (a NOS shortfall is a whole number).
+ */
+export const PURCHASE_DECIMALS = 2;
+export const buyQuantity = (qty, uom) =>
+  num(ceilTo(exact(q6(Math.max(0, Number(qty) || 0))), Math.min(PURCHASE_DECIMALS, unitDecimals(uom))));
+
+/**
  * A quantity typed for an item: positive, finite, and no more decimals than
  * its unit takes. Returns the reason it is not, or null.
  */
@@ -281,6 +293,6 @@ export const problemText = (exploded, prefix = 'The BOM cannot be scaled') =>
   `${prefix}: ${exploded.problems.map((p) => p.message).join(' ')}`;
 
 export default {
-  exact, add, sub, mul, div, cmp, ceilTo, text, num, q6, fitsDecimals, unitDecimals, quantityProblem,
+  exact, add, sub, mul, div, cmp, ceilTo, text, num, q6, fitsDecimals, unitDecimals, quantityProblem, buyQuantity, PURCHASE_DECIMALS,
   uomFactor, scaleLine, legacyRequired, explode, explodeBom, componentRows, problemText, LEDGER_DECIMALS,
 };

@@ -24,3 +24,17 @@ test('nothing outstanding uses nothing', () => {
   const c = coverLine({ outstanding: 0, free: 7, requested: 2 });
   assert.equal(c.shortage, 0); assert.equal(c.freeAfter, 7); assert.equal(c.requestedAfter, 2);
 });
+
+/* Kilograms to three places (round 123 audit): the shortage is what the issue will refuse, to the gram. */
+test('10.752 kg needed against 10.746 kg free is 0.006 kg short, not "available"', () => {
+  assert.deepEqual(run([10.752], 10.746), [0.006]);
+});
+
+test('an open request of 10.746 kg does not cover 10.752 kg', () => {
+  assert.deepEqual(run([10.752], 0, 10.746), [0.006]);
+});
+
+test('pooled three-place figures carry no rounding residue', () => {
+  const c = coverLine({ outstanding: 2.337, free: 1.111, requested: 0.2 });
+  assert.equal(c.shortage, 1.026); assert.equal(c.freeAfter, 0); assert.equal(c.requestedAfter, 0);
+});

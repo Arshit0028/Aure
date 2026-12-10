@@ -64,11 +64,11 @@ jobs:
           docker exec aure-ci-redis redis-cli ping | grep PONG
       - run: npm ci
         working-directory: backend
-      - name: Execute six formerly skipped infrastructure tests
+      - name: Execute database-backed infrastructure tests
         working-directory: backend
         run: |
           set -o pipefail
-          NODE_ENV=test node --test test/numbering/concurrency.test.js test/perf/cache.test.js test/perf/panelSheets.test.js | tee /tmp/aure-integration.tap
+          NODE_ENV=test node --test test/numbering/concurrency.test.js test/perf/cache.test.js test/perf/panelSheets.test.js test/notifications/recordAccessHistory.test.js | tee /tmp/aure-integration.tap
           grep -Eq '^# skipped 0$' /tmp/aure-integration.tap
       - name: Execute real authenticated browser smoke tests
         run: |

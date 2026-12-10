@@ -149,23 +149,33 @@ export async function soProfit(soId, { withParts = false } = {}) {
   };
 }
 
+/** Runs fn over list with at most n in flight; the result array keeps the list's order. */
+async function mapLimit(list, n, fn) {
+  const out = new Array(list.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => {
+    while (next < list.length) { const k = next++; out[k] = await fn(list[k], k); }
+  }));
+  return out;
+}
+
 export async function soProfitReport({ status, limit = 200 } = {}) {
   /* No pre-filter on the order's stored billingStatus: invoicing does not keep it current (the integrity
      check reports the drift), so filtering on it hid every fully invoiced order from "Fully invoiced". */
   const f = { status: LIVE_SO };
   const sos = await M('SalesOrder').find(f).sort({ date: -1, createdAt: -1 }).limit(Math.min(Number(limit) || 200, 500)).select('_id').lean();
-  const rows = [];
-  for (const s of sos) rows.push(await soProfit(s._id));
+  /* Each order is ~50–150 reads; one after another that was 6 s for 38 orders on a local database
+     and several times that over a network. Six at a time, results kept in list order. */
+  const rows = await mapLimit(sos, 6, (s) => soProfit(s._id));
   /* "Done" is decided on the invoices themselves. */
   const shown = status === 'DONE' ? rows.filter((r) => r.fullyInvoiced) : status === 'OPEN' ? rows.filter((r) => !r.fullyInvoiced) : rows;
 
   /* Work orders with no sales order: cost only. */
   const stockWos = await M('WorkOrder').find({ $or: [{ salesOrder: null }, { salesOrder: { $exists: false } }], status: { $ne: 'CANCELLED' } }).select('_id').sort({ createdAt: -1 }).limit(200).lean();
-  const forStock = [];
-  for (const w of stockWos) {
+  const forStock = await mapLimit(stockWos, 6, async (w) => {
     const p = await woProfit(w._id);
-    forStock.push({ _id: p.workOrder._id, number: p.workOrder.number, status: p.workOrder.status, quantity: p.workOrder.quantity, item: p.workOrder.item, plannedCost: p.planned.total, actualCost: p.actual.total });
-  }
+    return { _id: p.workOrder._id, number: p.workOrder.number, status: p.workOrder.status, quantity: p.workOrder.quantity, item: p.workOrder.item, plannedCost: p.planned.total, actualCost: p.actual.total };
+  });
 
   const sum = (k) => r2(shown.reduce((t, r) => t + (Number(k(r)) || 0), 0));
   const costed = shown.filter((r) => r.costStarted);

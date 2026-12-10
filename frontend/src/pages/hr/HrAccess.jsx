@@ -23,7 +23,9 @@ export function HrAccess() {
   const [status, setStatus] = useState("ACTIVE");
   const { data, reload } = useResource("/hr/access/users", { q: q || undefined, status });
   const { data: roles } = useResource("/hr/access/roles");
-  const { data: ref } = useResource("/hr/reference");
+  /* The plant list comes from HR reference data (hr.read). Someone who only reads access
+     (admin.read) gets the screen without it instead of a refused request. */
+  const { data: ref } = useResource(can("hr.read") ? "/hr/reference" : null);
   const [edit, setEdit] = useState(null);
   const [busy, setBusy] = useState(false);
   const mayEdit = can("hr.approve") || can("admin.update");

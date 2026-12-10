@@ -1,4 +1,5 @@
-import { NavLink, Outlet, Link, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, Link, useNavigate, useLocation } from "react-router-dom";
+import { Refused } from "../../auth/RequirePermission.jsx";
 import { LayoutDashboard, Users, CalendarCheck, Fingerprint, Plane, CalendarDays, Settings, UserCircle, LogOut, ArrowLeftRight, KeyRound, Cake, Award, Hourglass, FileWarning, UserPlus, UserMinus, BadgeCheck, IdCard } from "lucide-react";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useResource } from "../../api/hooks.js";
@@ -22,21 +23,30 @@ const ERP_KEYS = ["sales.read", "production.read", "inventory.read", "purchase.r
 export const isHrOnly = (can) => can("hr.read") && !ERP_KEYS.some((k) => can(k));
 
 export default function HrShell() {
-  const { user, can, signOut } = useAuth();
+  const { user, can, signOut, ready } = useAuth();
   const navigate = useNavigate();
-  const nav = [
-    { to: "/hr", label: "Dashboard", icon: LayoutDashboard, end: true, show: can("hr.read") },
-    { to: "/hr/employees", label: "Employees", icon: Users, show: can("hr.read") },
-    { to: "/hr/joining", label: "Joining", icon: BadgeCheck, show: can("hr.read") },
-    { to: "/hr/attendance", label: "Attendance", icon: CalendarCheck, show: can("hr.read") },
-    { to: "/hr/biometric", label: "Biometric", icon: Fingerprint, show: can("hr.read") },
-    { to: "/hr/leave", label: "Leave", icon: Plane, show: can("hr.read") },
-    { to: "/hr/holidays", label: "Holidays", icon: CalendarDays, show: true },
-    { to: "/hr/settings", label: "Leave types", icon: Settings, show: can("hr.approve") },
-    { to: "/hr/access", label: "Users & access", icon: KeyRound, show: can("hr.read") || can("admin.read") },
-    { to: "/hr/me", label: "My space", icon: UserCircle, show: true },
-    { to: "/my-details", label: "My details", icon: IdCard, show: true },
-  ].filter((n) => n.show);
+  const { pathname } = useLocation();
+  /* `needs` is the one list for both the rail and the URL: a screen hidden from the
+     rail is also refused when its address is typed, as in the ERP shell. */
+  const screens = [
+    { to: "/hr", label: "Dashboard", icon: LayoutDashboard, end: true, needs: null },
+    { to: "/hr/employees", label: "Employees", icon: Users, needs: ["hr.read"] },
+    { to: "/hr/joining", label: "Joining", icon: BadgeCheck, needs: ["hr.read"] },
+    { to: "/hr/attendance", label: "Attendance", icon: CalendarCheck, needs: ["hr.read"] },
+    { to: "/hr/biometric", label: "Biometric", icon: Fingerprint, needs: ["hr.read"] },
+    { to: "/hr/leave", label: "Leave", icon: Plane, needs: ["hr.read"] },
+    { to: "/hr/holidays", label: "Holidays", icon: CalendarDays, needs: null },
+    /* HR staff without hr.approve could always read the leave types by address; keep that. */
+    { to: "/hr/settings", label: "Leave types", icon: Settings, needs: ["hr.approve"], opens: ["hr.read", "hr.approve"] },
+    { to: "/hr/access", label: "Users & access", icon: KeyRound, needs: ["hr.read", "admin.read"] },
+    { to: "/hr/me", label: "My space", icon: UserCircle, needs: null },
+    { to: "/my-details", label: "My details", icon: IdCard, needs: null },
+  ];
+  /* The dashboard is open to everyone (it shows a personal welcome without hr.read). */
+  const nav = screens.filter((n) => (n.to === "/hr" ? can("hr.read") : !n.needs || can(...n.needs)));
+  const here = screens.find((n) => n.to !== "/hr" && (pathname === n.to || pathname.startsWith(`${n.to}/`)));
+  const opens = here?.opens || here?.needs;
+  const refused = Boolean(user && ready && opens && !can(...opens));
   const erp = ERP_KEYS.some((k) => can(k)) || can("admin.read");
   return (
     <div className="hr-app">
@@ -56,7 +66,7 @@ export default function HrShell() {
           <button type="button" className="hr-nav__item hr-signout" onClick={async () => { await signOut?.(); navigate("/login"); }}><LogOut size={16} /> Sign out</button>
         </div>
       </aside>
-      <main className="hr-main"><Suspense fallback={<div className="hr-skel" />}><PageSwap><Outlet /></PageSwap></Suspense></main>
+      <main className="hr-main">{refused ? <Refused needed={opens} /> : <Suspense fallback={<div className="hr-skel" />}><PageSwap><Outlet /></PageSwap></Suspense>}</main>
     </div>
   );
 }

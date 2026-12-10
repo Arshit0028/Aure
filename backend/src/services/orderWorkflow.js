@@ -21,7 +21,7 @@ import { logger } from "../config/logger.js";
 import bi from "./bomIngest.js";
 /* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
 import { announceAsync as notifyAsync } from "./notificationCentre.js";
-import { explodeBom, componentRows, problemText, quantityProblem, q6 } from "./bomRequirement.js";
+import { explodeBom, componentRows, problemText, quantityProblem, q6, buyQuantity } from "./bomRequirement.js";
 import { linePlan, planText, bomUsable, reconcileWorkOrder } from "./woMaterialPlan.js";
 import { componentFigures, syncConsumed, loadHoldings, chargedRate, drawDown } from "./woMaterialCost.js";
 
@@ -1125,9 +1125,9 @@ export function coverLine({ outstanding = 0, free = 0, requested = 0 }) {
   const fromFree = Math.min(out, f);
   const fromRequest = Math.min(out - fromFree, q);
   return {
-    free: round2(f), requested: round2(q),
-    shortage: round2(out - fromFree - fromRequest),
-    freeAfter: round2(f - fromFree), requestedAfter: round2(q - fromRequest),
+    free: q6(f), requested: q6(q),
+    shortage: q6(out - fromFree - fromRequest),
+    freeAfter: q6(f - fromFree), requestedAfter: q6(q - fromRequest),
   };
 }
 
@@ -1247,13 +1247,13 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
           let left = Number(pl.receivedQty || 0);
           for (const a of pl.allocations) {
             const take = Math.min(left, Math.max(0, Number(a.quantity || 0) - Number(a.releasedQty || 0)));
-            if (take > 0) receivedByLine.set(`line:${a.materialRequestLine}`, round2((receivedByLine.get(`line:${a.materialRequestLine}`) || 0) + take));
+            if (take > 0) receivedByLine.set(`line:${a.materialRequestLine}`, q6((receivedByLine.get(`line:${a.materialRequestLine}`) || 0) + take));
             left -= take;
           }
           continue;
         }
         const k = pl.materialRequestLine ? `line:${pl.materialRequestLine}` : `item:${po.materialRequest}:${asId(pl.item)}`;
-        receivedByLine.set(k, round2((receivedByLine.get(k) || 0) + Number(pl.receivedQty || 0)));
+        receivedByLine.set(k, q6((receivedByLine.get(k) || 0) + Number(pl.receivedQty || 0)));
       }
     }
   }
@@ -1263,7 +1263,7 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
       const key = String(asId(line.item));
       const received = (receivedByLine.get(`line:${line._id}`) || 0) + (receivedByLine.get(`item:${mr._id}:${key}`) || 0);
       const pending = Math.max(0, Number(line.quantity || 0) - received);
-      onRequest.set(key, round2((onRequest.get(key) || 0) + pending));
+      onRequest.set(key, q6((onRequest.get(key) || 0) + pending));
     }
   }
 
@@ -1290,9 +1290,12 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
       fifoOf.set(key, (fifoAll.get(key) || []).slice(0, 3).map((b) => ({ batchNo: b.batchNo || "", quantity: b.quantity, receivedAt: b.receivedAt })));
     }
 
-    const required = round2(Number(comp.requiredQty || 0));
-    const issued = round2(Number(comp.issuedQty || 0));
-    const returned = round2(Number(comp.returnedQty || 0));
+    /* Quantities at the ledger's precision (q6), the same figures the issue checks against: rounded
+       to two places, 10.752 kg needed and 10.746 kg free both read 10.75 — "available", no shortage
+       raised — and then the issue was refused for the 0.006 kg nobody had been told to buy. */
+    const required = q6(Number(comp.requiredQty || 0));
+    const issued = q6(Number(comp.issuedQty || 0));
+    const returned = q6(Number(comp.returnedQty || 0));
 
     /*
      * Net of returns.
@@ -1305,8 +1308,8 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
      * Net is what the work order actually holds, and it is the number both
      * "still needs" and "over-issued" have to be measured against.
      */
-    const netIssued = round2(issued - returned);
-    const outstanding = round2(Math.max(0, required - netIssued));
+    const netIssued = q6(issued - returned);
+    const outstanding = q6(Math.max(0, required - netIssued));
 
     /*
      * Issued beyond what the BOM asked for.
@@ -1316,8 +1319,8 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
      * instead. But it is money out of the plant against a job that did not ask
      * for it, so it is measured and shown until a return brings it back.
      */
-    const excess = round2(Math.max(0, netIssued - required));
-    if (!freeLeft.has(key)) { freeLeft.set(key, round2(Math.max(0, stock.free))); requestedLeft.set(key, round2(onRequest.get(key) || 0)); }
+    const excess = q6(Math.max(0, netIssued - required));
+    if (!freeLeft.has(key)) { freeLeft.set(key, q6(Math.max(0, stock.free))); requestedLeft.set(key, q6(onRequest.get(key) || 0)); }
     const cover = coverLine({ outstanding, free: freeLeft.get(key), requested: requestedLeft.get(key) });
     const free = cover.free;
     const requested = cover.requested;
@@ -1353,9 +1356,9 @@ export async function materialCheck({ workOrderId, actor, persist = false, withB
           }
         : { basis: "LEGACY", woQty: wo.quantity, scrapPct: comp.scrapPct || 0 },
       excessQty: excess,
-      onHandQty: round2(stock.quantity),
+      onHandQty: q6(stock.quantity),
       fifoBatches: fifoOf.get(key) || [],
-      reservedQty: round2(stock.reserved),
+      reservedQty: q6(stock.reserved),
       freeQty: free,
       onRequestQty: requested,
       shortageQty: shortage,
@@ -1593,8 +1596,12 @@ async function raiseRequisitionUnlocked({
   }
 
   let requested;
-  if (Array.isArray(lines) && lines.length) {
-    const units = new Map((await Item.find({ _id: { $in: lines.map((l) => l.item).filter((v) => mongoose.isValidObjectId(String(v))) } }).select("uom").populate("uom", "code decimals").lean()).map((i) => [String(i._id), i.uom]));
+  const typedLines = Array.isArray(lines) && lines.length;
+  const unitIds = typedLines
+    ? lines.map((l) => l.item).filter((v) => mongoose.isValidObjectId(String(v)))
+    : check.rows.filter((r) => r.shortageQty > 0).map((r) => r.item._id);
+  const units = new Map((await Item.find({ _id: { $in: unitIds } }).select("uom").populate("uom", "code decimals").lean()).map((i) => [String(i._id), i.uom]));
+  if (typedLines) {
     const typedByItem = new Map();
     requested = lines
       .map((input) => {
@@ -1608,7 +1615,8 @@ async function raiseRequisitionUnlocked({
         if (typed == null || typed === "" || Number(typed) === 0) return null;
         const problem = quantityProblem(typed, units.get(String(input.item)));
         if (problem) throw badRequest(`${row.item.sku || "A line"}: quantity ${problem}.`);
-        const qty = Number(typed);
+        /* Purchase orders keep two decimals: 10.752 kg is bought as 10.76, never 10.75 (see buyQuantity). */
+        const qty = buyQuantity(typed, units.get(String(input.item)));
         /*
          * Nothing short, nothing to buy. Free stock or an open requisition
          * already covers the item, so a requisition for it would buy the same
@@ -1625,6 +1633,7 @@ async function raiseRequisitionUnlocked({
         return {
           row,
           quantity: qty,
+          purchaseRounded: qty !== q6(Number(typed)),
           requiredBy: input.requiredBy,
           remarks: input.remarks,
         };
@@ -1632,15 +1641,24 @@ async function raiseRequisitionUnlocked({
       .filter(Boolean);
     for (const r of requested) {
       const typed = typedByItem.get(String(r.row.item._id));
-      if (typed > r.row.shortageQty && !r.remarks) r.remarks = `Short ${r.row.shortageQty}; requisitioned ${typed} (rounded up by the store)`;
+      if (typed > r.row.shortageQty && !r.remarks) {
+        r.remarks = r.purchaseRounded
+          ? `Short ${r.row.shortageQty}; requisitioned ${typed} — purchase orders are kept to 2 decimals`
+          : `Short ${r.row.shortageQty}; requisitioned ${typed} (rounded up by the store)`;
+      }
     }
   } else {
     requested = check.rows
       .filter((r) => r.shortageQty > 0)
-      .map((row) => ({
-        row,
-        quantity: row.shortageQty,
-      }));
+      .map((row) => {
+        /* Purchase orders keep two decimals: a 10.752 kg shortfall is bought as 10.76, never 10.75 (see buyQuantity). */
+        const quantity = buyQuantity(row.shortageQty, units.get(String(row.item._id)));
+        return {
+          row,
+          quantity,
+          ...(quantity > row.shortageQty ? { remarks: `Short ${row.shortageQty}; requisitioned ${quantity} — purchase orders are kept to 2 decimals` } : {}),
+        };
+      });
   }
 
   if (!requested.length)

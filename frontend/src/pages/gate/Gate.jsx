@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Refused } from "../../auth/RequirePermission.jsx";
 import { Truck, LogIn, LogOut, ShieldCheck, Paperclip, ArrowLeftRight } from "lucide-react";
 import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -20,7 +21,10 @@ const err = (e) => e?.response?.data?.error?.message || e?.message || "That did 
 const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—");
 
 export function GateShell() {
-  const { user, signOut, can } = useAuth();
+  const { user, signOut, can, ready } = useAuth();
+  /* Every gate screen reads gate data; without gate.read the address shows the same
+     refusal as the ERP shell instead of empty tables. */
+  const refused = Boolean(user && ready && !can("gate.read"));
   const navigate = useNavigate();
   const nav = [{ to: "/gate", end: true, label: "Today", icon: ShieldCheck }, { to: "/gate/inward", label: "Inward", icon: LogIn }, { to: "/gate/outward", label: "Outward", icon: LogOut }];
   return (
@@ -39,7 +43,7 @@ export function GateShell() {
           <button type="button" className="hr-nav__item hr-signout" onClick={async () => { await signOut?.(); navigate("/login"); }}><LogOut size={16} /> Sign out</button>
         </div>
       </aside>
-      <main className="hr-main"><Suspense fallback={<div className="hr-skel" />}><PageSwap><Outlet /></PageSwap></Suspense></main>
+      <main className="hr-main">{refused ? <Refused needed={["gate.read"]} /> : <Suspense fallback={<div className="hr-skel" />}><PageSwap><Outlet /></PageSwap></Suspense>}</main>
     </div>
   );
 }

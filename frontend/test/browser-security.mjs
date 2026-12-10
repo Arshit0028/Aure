@@ -110,6 +110,17 @@ try{
  await buyerRail.getByRole('button',{name:'Purchase',exact:true}).waitFor({timeout:30000});
  assert.equal(await buyerRail.getByRole('button',{name:'Sales',exact:true}).count(),0,'purchase cannot see Sales without sales.read');
  assert.equal(await buyerRail.getByRole('button',{name:'Setup',exact:true}).count(),0,'purchase cannot see Setup');
+ // HR and Gate have their own shells; a typed address outside the role shows the refusal and asks for no data.
+ for(const path of ['/hr/joining','/gate']){
+   let dataCalls=0;const count=(r)=>{if(/\/api\/(hr\/onboarding|hr\/reference|gate\/)/.test(r.url()))dataCalls++;};
+   buyerPage.on('request',count);
+   await buyerPage.goto(web+path);
+   await buyerPage.locator('.refusal').waitFor({timeout:30000});
+   await buyerPage.waitForLoadState('networkidle');
+   buyerPage.off('request',count);
+   assert.equal(dataCalls,0,path+' outside the role is refused without requesting its data');
+ }
+ await buyerPage.goto(web+'/');
  const buyerHeaders={Authorization:'Bearer '+await buyerPage.evaluate(()=>localStorage.getItem('ferp.access'))};
  const list=await buyerContext.request.get(api+'/api/workflow/requisitions?assigned=me',{headers:buyerHeaders});
  assert.equal(list.status(),200);

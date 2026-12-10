@@ -75,7 +75,7 @@ export function permissionsFor(pathname) {
   return rule ? rule.any : null;
 }
 
-function Refused({ needed }) {
+export function Refused({ needed }) {
   return (
     <div className="refusal">
       <div className="card refusal__card">
