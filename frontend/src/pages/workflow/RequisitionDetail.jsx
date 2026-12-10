@@ -10,7 +10,7 @@ import {
   createPurchaseOrder,
   previewPurchaseOrder,
 } from "../../api/workflowApi.js";
-import { get } from "../../api/client.js";
+import { get, post } from "../../api/client.js";
 import PoReviewDialog from "../../components/purchase/PoReviewDialog.jsx";
 import AssignToSupplier from "./AssignToSupplier.jsx";
 import {
@@ -231,7 +231,7 @@ export default function RequisitionDetail() {
       },
     );
 
-  const confirmPo = async ([edited]) => {
+  const confirmPo = async ([edited], submit = false) => {
     setBusy(true); setReviewErr(null);
     try {
       const draft = review.drafts[0].po;
@@ -246,11 +246,18 @@ export default function RequisitionDetail() {
         requestKey: poKey.current,
       });
       setReview(null); setPoOpen(false); setSel(new Set());
-      toast.success(`${data.number} raised as a draft — submit it for approval from the order.`);
+      if (submit) {
+        try {
+          const result=await post(`/workflow/purchase-orders/${data._id}/submit`, {}, {silent:true});
+          toast.success(result.data?.status==="APPROVED" ? `${data.number} approved — use Email to supplier on the order.` : `${data.number} submitted for approval. Email is available after approval.`);
+        } catch (e) {
+          toast.error(`${data.number} created as a draft; submission could not be confirmed. Open the order to check its status before retrying. ${e.message||""}`);
+        }
+      } else toast.success(`${data.number} raised as a draft — submit it for approval from the order.`);
       navigate(`/purchase/orders/${data._id}`);
     } catch (err) {
       setReviewErr(err.message || "The order could not be created.");
-      poKey.current = newKey();
+      // Keep the request key on retry: the previous create may have reached the server.
     } finally { setBusy(false); }
   };
 
@@ -815,7 +822,7 @@ export default function RequisitionDetail() {
         {tickedShut.length > 0 && <p className="hint" style={{ marginTop: 8 }}>Left out — fully ordered or cancelled: {tickedShut.map(label).join(", ")}.</p>}
       </Modal>
       <PoReviewDialog open={Boolean(review)} drafts={review?.drafts || []} busy={busy} error={reviewErr}
-        onClose={() => { if (!busy) { setReview(null); setReviewErr(null); } }} onConfirm={confirmPo} />
+        onClose={() => { if (!busy) { setReview(null); setReviewErr(null); } }} onConfirm={confirmPo} allowSubmit />
       <AssignToSupplier open={assignOpen} requisition={mr} lines={ticked} onClose={() => setAssignOpen(false)} onDone={(result) => { setAssignOpen(false); if(result?.supplier?.eligible!==false)setPoForm(f=>({...f,supplier:result?.supplier?._id||""})); setSupplierRefresh(x=>x+1); reload(); }} />
       <AssignBuyer mr={mr} mode={picking || "assign"} open={Boolean(picking)} onClose={() => setPicking(null)} onDone={reload} />
     </>

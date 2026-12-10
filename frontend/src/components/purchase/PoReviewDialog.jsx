@@ -53,26 +53,31 @@ function problemsOf(draft, st) {
   return out;
 }
 
-export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, busy = false, error = null, confirmLabel }) {
+export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, busy = false, error = null, confirmLabel, allowSubmit = false }) {
   const [state, setState] = useState([]);
   const [totals, setTotals] = useState({});
   const [calcErr, setCalcErr] = useState({});
   const timers = useRef({});
+  const versions=useRef({});
+  const [calculating,setCalculating]=useState({});
 
-  useEffect(() => { if (open) { setState(drafts.map(initial)); setTotals({}); setCalcErr({}); } }, [open, drafts]);
+  useEffect(() => { Object.values(timers.current).forEach(clearTimeout);versions.current={};if (open) { setState(drafts.map(initial)); setTotals({}); setCalcErr({});setCalculating({}); } }, [open, drafts]);
 
   /* The server recalculates tax and totals for a draft as it is edited. */
   const recalc = (i, st) => {
     const d = drafts[i];
     if (!d || !st) return;
     clearTimeout(timers.current[i]);
+    const token=Symbol();versions.current[i]=token;
+    setCalculating(c=>({...c,[i]:true}));setCalcErr(c=>({...c,[i]:null}));
     timers.current[i] = setTimeout(() => {
       /* An authorised GST override on the order travels with the line (the reason was given on the order). */
       const lines = d.po.lines.map((l, k) => ({ item: l.item, quantity: Number(st.lines[k].quantity) || 0, rate: Number(st.lines[k].rate) || 0, discountPct: Number(st.lines[k].discountPct) || 0, ...(l.taxSource === "OVERRIDE" ? { taxOverride: { rate: l.taxRate, reason: l.taxOverrideReason } } : {}) }));
-      if (lines.some((l) => !(l.quantity > 0))) return;
+      if (lines.some((l) => !(l.quantity > 0))) {if(versions.current[i]===token)setCalculating(c=>({...c,[i]:false}));return;}
       P2P.taxPreview({ supplier: d.po.supplier._id, warehouse: d.po.warehouse?._id || undefined, freight: Number(st.header.freight) || 0, lines })
-        .then((r) => { setTotals((t) => ({ ...t, [i]: r.data })); setCalcErr((e) => ({ ...e, [i]: null })); })
-        .catch((e) => setCalcErr((x) => ({ ...x, [i]: errText(e) })));
+        .then((r) => { if(versions.current[i]!==token)return;setTotals((t) => ({ ...t, [i]: r.data })); setCalcErr((e) => ({ ...e, [i]: null })); })
+        .catch((e) => {if(versions.current[i]===token)setCalcErr((x) => ({ ...x, [i]: errText(e) }));})
+        .finally(()=>{if(versions.current[i]===token)setCalculating(c=>({...c,[i]:false}));});
     }, 300);
   };
   useEffect(() => () => Object.values(timers.current).forEach(clearTimeout), []);
@@ -81,9 +86,9 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
   const setLine = (i, k, f, v) => setState((s) => { const n = s.map((x, j) => (j === i ? { ...x, lines: x.lines.map((l, m) => (m === k ? { ...l, [f]: v } : l)) } : x)); recalc(i, n[i]); return n; });
 
   const problems = useMemo(() => drafts.map((d, i) => (state[i] ? problemsOf(d, state[i]) : [])), [drafts, state]);
-  const allOk = state.length === drafts.length && problems.every((p) => !p.length);
+  const allOk = state.length === drafts.length && problems.every((p) => !p.length) && !Object.values(calculating).some(Boolean) && !Object.values(calcErr).some(Boolean);
 
-  const confirm = () => onConfirm(drafts.map((d, i) => ({
+  const confirm = (submit = false) => onConfirm(drafts.map((d, i) => ({
     key: d.key,
     header: {
       paymentTerms: state[i].header.paymentTerms.trim(),
@@ -94,7 +99,7 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
       remarks: state[i].header.remarks.trim() || undefined,
     },
     lines: d.po.lines.map((l, k) => ({ index: k, quantity: r3(state[i].lines[k].quantity), rate: r2(state[i].lines[k].rate), discountPct: Number(state[i].lines[k].discountPct) || 0 })),
-  })));
+  })),submit);
 
   const many = drafts.length > 1;
   return (
@@ -102,10 +107,12 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
       title={many ? `Review & confirm — ${drafts.length} purchase orders` : "Review & confirm purchase order"}
       footer={<>
         <button className="btn" onClick={onClose} disabled={busy}>Back</button>
-        <button className="btn btn-signal" disabled={busy || !allOk} onClick={confirm}>
+        <button className="btn btn-signal" disabled={busy || !allOk} onClick={()=>confirm(false)}>
           <ShieldCheck size={14} /> {busy ? "Creating…" : confirmLabel || (many ? `Confirm and create ${drafts.length} orders` : "Confirm and create order")}
         </button>
+        {allowSubmit && <button className="btn btn-signal" disabled={busy||!allOk} onClick={()=>confirm(true)}>Create & submit for approval</button>}
       </>}>
+      {Object.values(calculating).some(Boolean)&&<p className="muted" role="status">Recalculating GST and totals…</p>}
       <p className="muted por-intro">Check every figure before the order is created — it is raised as a draft for approval as usual. Correct a quantity, rate, discount, freight or the terms here; GST comes from the Item Master.</p>
       {drafts.map((d, i) => {
         const st = state[i];

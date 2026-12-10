@@ -38,8 +38,11 @@ try{
  await db.collection('accesspolicy').insertOne({_id:'policy',divisionEnforced:true,ownerDefault:'OWN'});
  await db.collection('divisions').insertMany([{code:'TRANSFORMER',name:'Transformer',active:true,groups:['A','B','C','D','E']},{code:'MEDICAL',name:'Medical',active:true,groups:['F']}]);
  const legacyLine=new mongoose.Types.ObjectId(),legacyPO=new mongoose.Types.ObjectId(),missingParentRfq=new mongoose.Types.ObjectId();
+ const mappedItem=new mongoose.Types.ObjectId(),registeredSupplier=new mongoose.Types.ObjectId(),draftSupplier=new mongoose.Types.ObjectId();
+ await db.collection('suppliers').insertMany([{_id:registeredSupplier,code:'CI-APPROVED',name:'CI Approved supplier',registrationStatus:'APPROVED',isActive:true},{_id:draftSupplier,code:'CI-DRAFT',name:'CI Draft supplier',registrationStatus:'DRAFT',isActive:true}]);
+ await db.collection('items').insertOne({_id:mappedItem,sku:'CI-MATERIAL',name:'CI material',isProduct:false,isActive:true,approvedSuppliers:[{supplier:registeredSupplier},{supplier:draftSupplier}]});
  await db.collection('materialrequests').insertMany([
- {_id:assignedPR,number:'CI-ASSIGNED',plant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[{_id:legacyLine,description:'Synthetic material',quantity:2,estimatedRate:100}],purchaseOrders:[legacyPO],createdAt:new Date()},
+ {_id:assignedPR,number:'CI-ASSIGNED',plant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[{_id:legacyLine,item:mappedItem,description:'Synthetic material',quantity:2,estimatedRate:100}],purchaseOrders:[legacyPO],createdAt:new Date()},
  {_id:unassignedPR,number:'CI-UNASSIGNED',plant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:b},sharedWith:[b],lines:[],createdAt:new Date()},
  {_id:otherDivisionPR,number:'CI-DIVISION-DENIED',plant,status:'APPROVED',source:'MANUAL',division:'MEDICAL',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()},
  {_id:otherPlantPR,number:'CI-PLANT-DENIED',plant:otherPlant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()},
@@ -95,6 +98,14 @@ try{
  const all=await buyerContext.request.get(api+'/api/workflow/requisitions',{headers:buyerHeaders});
  assert.equal(all.status(),200);
  assert.deepEqual((await all.json()).data.map(x=>String(x._id)),[String(assignedPR)],'unassigned PR and out-of-scope PRs are not exposed');
+ const suppliers=await buyerContext.request.get(api+'/api/workflow/requisitions/'+assignedPR+'/suppliers?lines='+legacyLine+'&diagnostics=true',{headers:buyerHeaders});
+ assert.equal(suppliers.status(),200);const supplierRows=(await suppliers.json()).data;
+ assert.equal(supplierRows.find(x=>String(x._id)===String(registeredSupplier))?.eligible,true);
+ assert.equal(supplierRows.find(x=>String(x._id)===String(draftSupplier))?.eligible,false);
+ assert.match(supplierRows.find(x=>String(x._id)===String(draftSupplier)).reason,/DRAFT/);
+ const allowedSuppliers=await buyerContext.request.get(api+'/api/workflow/requisitions/'+assignedPR+'/suppliers?lines='+legacyLine,{headers:buyerHeaders});
+ assert.deepEqual((await allowedSuppliers.json()).data.map(x=>String(x._id)),[String(registeredSupplier)]);
+ console.log('Supplier regression: approved mapping and draft registration distinguished, default filter remains secure.');
  const detail=await buyerContext.request.get(api+'/api/workflow/requisitions/'+assignedPR,{headers:buyerHeaders});
  assert.equal(detail.status(),200,'assigned requisition detail opens');
  const detailData=(await detail.json()).data;
