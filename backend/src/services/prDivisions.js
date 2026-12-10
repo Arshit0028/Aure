@@ -1,7 +1,18 @@
 /** PR product-line classification, independent of historical business-division isolation.
  * The five electrical lines retain the legacy TRANSFORMER security group. Powder
  * coating is a shared service and uses the existing selected business division. */
-export const PR_DIVISION_PARENT = Object.freeze({TRANSFORMER:'TRANSFORMER',CSS:'TRANSFORMER',HT_PANEL:'TRANSFORMER',LT_PANEL:'TRANSFORMER',BUS_DUCT:'TRANSFORMER',MEDICAL:'MEDICAL',POWDER_COATING:null});
+export const OPERATIONAL_DIVISIONS = Object.freeze([
+ {code:'TRANSFORMER',name:'Transformer',parent:'TRANSFORMER',group:'A'},
+ {code:'CSS',name:'CSS (Compact Sub-Station)',parent:'TRANSFORMER',group:'B'},
+ {code:'HT_PANEL',name:'HT Panel',parent:'TRANSFORMER',group:'C'},
+ {code:'LT_PANEL',name:'LT Panel',parent:'TRANSFORMER',group:'D'},
+ {code:'BUS_DUCT',name:'Bus Duct',parent:'TRANSFORMER',group:'E'},
+ {code:'MEDICAL',name:'Medical Equipment',parent:'MEDICAL',group:'F'},
+ {code:'POWDER_COATING',name:'Powder Coating',parent:null,group:'G'},
+].map(Object.freeze));
+export const PR_DIVISION_PARENT=Object.freeze(Object.fromEntries(OPERATIONAL_DIVISIONS.map(d=>[d.code,d.parent])));
+export function operationalChoices(allowed){return OPERATIONAL_DIVISIONS.filter(d=>d.parent===null?allowed.length>0:allowed.includes(d.parent));}
+
 export function validateProcurementDivision(line,division){
   if(line==null||line==='')return undefined;
   const key=String(line).trim().toUpperCase();

@@ -1,4 +1,5 @@
 import { inScope } from "./appScope.js";
+import { filterNavigation, moduleReadAllowed } from "./navigationPolicy.js";
 import {
   LayoutDashboard,
   CircleUserRound,
@@ -61,6 +62,7 @@ import {
   LayoutGrid,
   FileCheck2,
   PhoneCall,
+  Mail, SlidersHorizontal, Activity, BriefcaseBusiness, ShoppingBag, Warehouse, Settings2,
 } from "lucide-react";
 
 /** A module also owns its department dashboards (/dashboards/:id), so the rail stays on it there. */
@@ -97,7 +99,7 @@ const dash = (...ids) => (p) => ids.some((id) => p === `/dashboards/${id}` || p.
  * Set MODULE_VISIBILITY to 'read' to go back to showing anything readable.
  */
 
-export const MODULE_VISIBILITY = "act";
+export const MODULE_VISIBILITY = "read";
 
 /** Permissions meaning "this person works across desks", so they see every module. */
 export const CROSS_DESK = ["approvals.approve", "admin.read"];
@@ -204,7 +206,7 @@ const ALL_MODULES = [
             perm: ["production.read", "inventory.read"],
             /* On the menu of those who work the work orders (Production, the store) and management.
                Others who may read it (Sales, Purchase) still open a work order from their own screens. */
-            menu: ["production.create", "production.update", "inventory.create", "inventory.update", ...MANAGEMENT],
+            menu: ["production.read", "inventory.read"],
           },
           /* No menu entry: kept so the links already sent (bell, e-mail, a work order's requisitions)
              still open. Each person is taken to their own desk (store or purchase). */
@@ -222,7 +224,7 @@ const ALL_MODULES = [
     domains: ["sales"],
     label: "Sales",
     caption: "Enquiry through to receipt",
-    icon: ShoppingCart,
+    icon: BriefcaseBusiness,
     hue: "cyan",
     home: "/sales/orders",
     match: (p) => p.startsWith("/sales") || dash("sales", "crm", "quotations", "orders", "customers", "service")(p),
@@ -410,7 +412,7 @@ const ALL_MODULES = [
     domains: ["purchase"],
     label: "Purchase",
     caption: "Requisition through to bill",
-    icon: Truck,
+    icon: ShoppingBag,
     hue: "amber",
     home: "/purchase/desk",
     match: (p) => p.startsWith("/purchase") || dash("purchase", "vendors")(p),
@@ -499,7 +501,7 @@ const ALL_MODULES = [
     domains: ["inventory"],
     label: "Store",
     caption: "Stock, movements and the ledger",
-    icon: Boxes,
+    icon: Warehouse,
     hue: "amber",
     home: "/inventory/balances",
     match: (p) => p.startsWith("/inventory") || dash("inventory")(p),
@@ -776,9 +778,9 @@ const ALL_MODULES = [
 
   {
     id: "upkeep",
-    domains: ["maintenance", "dispatch"],
-    label: "Upkeep",
-    caption: "Machines, breakdowns and dispatch",
+    domains: ["maintenance"],
+    label: "Maintenance",
+    caption: "Machines and breakdowns",
     icon: Wrench,
     hue: "rose",
     home: "/maintenance/tickets",
@@ -788,7 +790,7 @@ const ALL_MODULES = [
       "dispatch.create",
       "dispatch.update",
     ],
-    match: (p) => p.startsWith("/maintenance") || p.startsWith("/dispatch") || dash("maintenance", "assets", "dispatch")(p),
+    match: (p) => p.startsWith("/maintenance") || dash("maintenance", "assets")(p),
     sections: [
       {
         label: "Maintenance",
@@ -808,6 +810,12 @@ const ALL_MODULES = [
           },
         ],
       },
+    ],
+  },
+  {
+    id: "dispatch", domains: ["dispatch"], label: "Dispatch", caption: "Ready goods and shipments", icon: Truck, hue: "teal", home: "/dispatch/desk",
+    match: (p) => p.startsWith("/dispatch") || dash("dispatch")(p),
+    sections: [
       {
         label: "Dispatch",
         items: [
@@ -923,7 +931,7 @@ const ALL_MODULES = [
     domains: ["admin"],
     label: "Setup",
     caption: "People, permissions and policy",
-    icon: Building2,
+    icon: Settings2,
     hue: "iris",
     home: "/admin/access",
     match: (p) => p.startsWith("/admin"),
@@ -981,31 +989,31 @@ const ALL_MODULES = [
           {
             to: "/admin/company-documents",
             label: "Company documents",
-            icon: Settings,
+            icon: FileStack,
             perm: "admin.read",
           },
           {
             to: "/admin/mail",
             label: "Mail",
-            icon: Settings,
+            icon: Mail,
             perm: "admin.read",
           },
           {
             to: "/admin/performance",
             label: "System diagnostics",
-            icon: Settings,
+            icon: Activity,
             perm: "admin.read",
           },
           {
             to: "/admin/visibility",
             label: "Advanced record visibility",
-            icon: Settings,
+            icon: ShieldCheck,
             perm: "admin.read",
           },
           {
             to: "/admin/access-control",
-            label: "Advanced division rules",
-            icon: Settings,
+            label: "Divisions & isolation",
+            icon: Layers,
             perm: "admin.read",
           },
           {
@@ -1051,46 +1059,12 @@ export const maySee = (item, allowed) => {
  * declared `domains` beyond `read` — or one of `visibleWith`, for the entries
  * that span desks and belong to no single domain.
  */
-export function moduleVisible(module, allowed, mode = MODULE_VISIBILITY) {
-  if (!allowed) return true;
-  if (module.always) return true;
-  if (CROSS_DESK.some((p) => allowed.has(p))) return true;
-
-  const readable = module.sections.some((s) =>
-    s.items.some((i) => !i.hidden && maySee(i, allowed)),
-  );
-  if (!readable) return false;
-  if (mode === "read") return true;
-
-  if (module.visibleWith?.some((p) => allowed.has(p))) return true;
-
-  /* Domains are declared, not inferred from the module's item permissions.
-     Inferring them looked tidier and was wrong: shared screens list several
-     keys — the requisition list accepts `purchase.read` or `inventory.read`,
-     goods receipts likewise — so `inventory` leaked into Purchase's domain set
-     and every storekeeper got a Purchase rail entry. Same fault put Upkeep on
-     every production rail (the machine list accepts `production.read`) and
-     Sales on the accountant's (receipts accept `accounts.read`). A module owns
-     its domains; a screen it shares does not transfer ownership. */
-  const domains = module.domains || [];
-  if (!domains.length) return false;
-
-  return [...allowed].some((p) => {
-    const [domain, action] = p.split(".");
-    return domains.includes(domain) && action !== "read";
-  });
+export function moduleVisible(module, allowed) {
+ return moduleReadAllowed(module, allowed || new Set());
 }
-
-/** The rail, filtered. Sections and modules that would be empty are dropped. */
-export function visibleModules(permissions, mode = MODULE_VISIBILITY) {
-  const allowed = permissions ? new Set(permissions) : null;
-
-  return MODULES.map((m) => ({
-    ...m,
-    sections: m.sections
-      .map((s) => ({ ...s, items: s.items.filter((i) => maySee(i, allowed)) }))
-      .filter((s) => s.items.length > 0),
-  })).filter((m) => m.sections.length > 0 && moduleVisible(m, allowed, mode));
+/** Same filtering for the rail, sidebar, and palette. */
+export function visibleModules(permissions, _mode = MODULE_VISIBILITY, roles = []) {
+ return filterNavigation(MODULES, permissions, roles);
 }
 
 /** Flat list of every navigable screen, for the command palette. */

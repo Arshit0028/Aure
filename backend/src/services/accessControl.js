@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { PARENTS, deriveDivision, invalidateAccess, loadAccess } from '../tenancy/divisionScope.js';
 import { invalidateVisibility, MODULES } from '../tenancy/ownerScope.js';
 import { recordAudit } from './audit.js';
+import { OPERATIONAL_DIVISIONS, operationalChoices } from './prDivisions.js';
 
 /**
  * Access control administration: divisions, who belongs to which, management-
@@ -51,7 +52,7 @@ export async function saveDivision({ body = {}, actor }) {
 /* ----------------------------------- people ----------------------------------- */
 export async function people() {
   const [users, roles, grants] = await Promise.all([
-    db().collection('users').find({}).project({ name: 1, email: 1, isActive: 1, roles: 1, divisions: 1, primaryDivision: 1, allDivisions: 1, reportsTo: 1 }).sort({ name: 1 }).toArray(),
+    db().collection('users').find({}).project({ name: 1, email: 1, isActive: 1, roles: 1, divisions: 1, primaryDivision: 1, allDivisions: 1, reportsTo: 1, shopfloors: 1 }).sort({ name: 1 }).toArray(),
     db().collection('roles').find({}).project({ code: 1 }).toArray(),
     db().collection('accessgrants').find({ revokedAt: null, expiresAt: { $gt: new Date() } }).toArray(),
   ]);
@@ -62,6 +63,7 @@ export async function people() {
       _id: u._id, name: u.name, email: u.email, active: u.isActive !== false, roles: roleCodes,
       divisions: u.divisions || [], primaryDivision: u.primaryDivision || null, allDivisions: Boolean(u.allDivisions) || roleCodes.some((r) => ALWAYS_ALL().includes(r)),
       locked: roleCodes.some((r) => ALWAYS_ALL().includes(r)),
+      shopfloors: u.shopfloors || [],
       exceptions: grants.filter((g) => S(g.user) === S(u._id)).map((g) => ({ _id: g._id, division: g.division, expiresAt: g.expiresAt })),
     };
   });
@@ -112,7 +114,7 @@ export async function myAccess(user) {
   const own = (u?.divisions || []).map((d) => String(d).toUpperCase());
   const named = (c) => ({ code: c, name: active.find((d) => d.code === c)?.name || c });
   const choices = (all ? active.map((d) => d.code) : own.filter((c) => active.some((d) => d.code === c))).map(named);
-  return { enforced, all, divisions: own.map(named), primary: u?.primaryDivision || own[0] || null, choices, available: active.map((d) => named(d.code)) };
+  return { enforced, all, divisions: own.map(named), primary: u?.primaryDivision || own[0] || null, choices, available: active.map((d) => named(d.code)), operationalDivisions: operationalChoices(choices.map(d=>d.code)) };
 }
 
 /* ---------------------------------- exceptions ---------------------------------- */
@@ -161,7 +163,7 @@ export async function preflight() {
   const roles = await db().collection('roles').find({}).project({ code: 1 }).toArray();
   const roleNoRules = roles.filter((r) => !ALWAYS_ALL().includes(r.code) && !rules.some((x) => x.role === r.code)).map((r) => r.code);
   const { policy } = await loadAccess();
-  return { policy: { divisionEnforced: Boolean(policy?.divisionEnforced), ownerDefault: policy?.ownerDefault || 'ALL', activatedAt: policy?.activatedAt || null }, unassigned: unassigned.map((p) => ({ _id: p._id, name: p.name, email: p.email })), documents: docs, rolesWithoutRules: roleNoRules, ready: !unassigned.length && !docs.length };
+  return { operationalDivisions: OPERATIONAL_DIVISIONS, policy: { divisionEnforced: Boolean(policy?.divisionEnforced), ownerDefault: policy?.ownerDefault || 'ALL', activatedAt: policy?.activatedAt || null }, unassigned: unassigned.map((p) => ({ _id: p._id, name: p.name, email: p.email })), documents: docs, rolesWithoutRules: roleNoRules, ready: !unassigned.length && !docs.length };
 }
 export async function setPolicy({ activate, reason, actor, force = false }) {
   mustAdmin(actor);

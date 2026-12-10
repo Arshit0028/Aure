@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { ShieldCheck, ShieldOff, Layers, Users, KeyRound, AlertTriangle } from "lucide-react";
 import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -44,7 +45,7 @@ export default function DivisionAccess() {
 
   return (
     <>
-      <PageHeader eyebrow="Setup" title="Access control" subtitle="Divisions, who belongs to which, exceptions, and the isolation switch. Enforced by the server on every record, report and export." />
+      <PageHeader eyebrow="Setup" title="Divisions & isolation" subtitle="Operational divisions, business security boundaries and employee access." />
 
       <Panel title={<>{policy?.divisionEnforced ? <ShieldCheck size={15} /> : <ShieldOff size={15} />} Isolation is {policy?.divisionEnforced ? "ON" : "OFF"}</>}>
         {!state ? <p className="muted">Loading…</p> : (
@@ -105,7 +106,17 @@ export default function DivisionAccess() {
         );
       })()}
 
-      <Panel title={<><Layers size={15} /> Divisions</>}>
+      <Panel title={<><Layers size={15} /> Operational divisions</>}>
+        <p className="muted" style={{marginTop:0}}>Seven product lines, mapped to existing security boundaries. Floor access remains individually assigned. Powder Coating uses the selected business division; it does not grant cross-division access.</p>
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {(state?.operationalDivisions||[]).map(x=><div key={x.code} className="rounded-xl border border-line p-3 surface">
+            <div className="flex items-center gap-2"><Layers size={16} className="text-secondary"/><strong>{x.name}</strong></div>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs"><span className="pill pill--neutral">Group {x.group}</span><span className="muted">{x.parent ? "Boundary: "+x.parent : "Shared service · selected boundary"}</span></div>
+          </div>)}
+        </div>
+        <div className="mt-3"><Link className="btn btn--sm" to="/admin/access">Manage individual operational division access</Link></div>
+      </Panel>
+      <Panel title={<><ShieldCheck size={15} /> Business security boundaries</>}>
         <p className="muted" style={{ marginTop: 0 }}>A division is a set of Product Master groups and/or product categories. A product belongs to one division; every order, work order, BOM, requisition, PO, GRN, issue, QC, dispatch and invoice takes its division from the order it serves.</p>
         <table className="grid-table"><thead><tr><th>Code</th><th>Name</th><th>Groups</th><th>Categories matching</th><th /></tr></thead>
           <tbody>{divs.map((d) => (
@@ -121,7 +132,7 @@ export default function DivisionAccess() {
 
       <Panel title={<><Users size={15} /> People</>}>
         <div className="table-wrap"><table className="grid-table">
-          <thead><tr><th>Person</th><th>Roles</th>{divs.map((d) => <th key={d.code}>{d.name}</th>)}<th>Primary</th><th>All</th><th>Exceptions</th><th /></tr></thead>
+          <thead><tr><th>Person</th><th>Roles</th><th>Operational divisions / floors</th>{divs.map((d) => <th key={d.code}>{d.name}</th>)}<th>Primary boundary</th><th>All boundaries</th><th>Exceptions</th><th /></tr></thead>
           <tbody>{people.filter((p) => p.active).map((p) => {
             const r = row(p); const self = String(p._id) === myId;
             const set = (patch) => setDraft({ ...draft, [p._id]: { ...r, ...patch } });
@@ -129,6 +140,7 @@ export default function DivisionAccess() {
               <tr key={p._id}>
                 <td><strong>{p.name}</strong><div className="muted" style={{ fontSize: 12 }}>{p.email}</div></td>
                 <td className="mono-xs">{p.roles.join(", ")}</td>
+                <td><div className="flex flex-wrap gap-1">{p.locked ? <span className="pill pill--neutral">Management access</span> : p.shopfloors?.length ? p.shopfloors.map(k=><span key={k} className="pill pill--neutral">{state?.operationalDivisions?.find(x=>x.code===k)?.name||k}</span>) : <span className="muted">No explicit floor</span>}</div></td>
                 {divs.map((d) => <td key={d.code}><input type="checkbox" disabled={p.locked || self || r.allDivisions} checked={p.locked || r.allDivisions || r.divisions.includes(d.code)} onChange={(e) => set({ divisions: e.target.checked ? [...r.divisions, d.code] : r.divisions.filter((x) => x !== d.code) })} /></td>)}
                 <td><select className="input" disabled={p.locked || self} value={r.primaryDivision || ""} onChange={(e) => set({ primaryDivision: e.target.value })}><option value="">—</option>{(r.allDivisions ? divs.map((d) => d.code) : r.divisions).map((c) => <option key={c} value={c}>{c}</option>)}</select></td>
                 <td><input type="checkbox" disabled={p.locked || self} checked={p.locked || r.allDivisions} onChange={(e) => set({ allDivisions: e.target.checked })} title="Sees every division (management-level)" /></td>

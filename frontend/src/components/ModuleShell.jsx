@@ -1,4 +1,5 @@
 import UserAvatar from "./UserAvatar.jsx";
+import { filterNavigation } from "../config/navigationPolicy.js";
 import { PageSwap } from "./motion.jsx";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
@@ -127,7 +128,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
   };
 
   return (
-    <div className="flex h-full w-16 shrink-0 flex-col items-center gap-1 bg-rail py-3">
+    <div className="flex h-full w-[68px] shrink-0 flex-col items-center gap-1.5 bg-rail py-3">
       <button
         onClick={() => navigate("/", { state: { module: "overview" } })}
         aria-label="Factory ERP home"
@@ -136,7 +137,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
         FE
       </button>
 
-      <nav className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto [scrollbar-width:none]">
+      <nav aria-label="Authorized modules" className="flex min-h-0 w-full flex-1 flex-col items-center gap-1.5 overflow-y-auto [scrollbar-width:none]">
         {modules.map((m) => {
           const Icon = m.icon;
           const active = m.id === activeId;
@@ -151,6 +152,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
                 navigate(m.home, { state: { module: m.id } });
                 onClose?.();
               }}
+              aria-label={m.label}
               title={`${m.label} — ${m.caption}`}
               aria-current={active ? "page" : undefined}
               className={cn(
@@ -169,7 +171,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
                   )}
                 />
               )}
-              <Icon className="relative size-[18px]" />
+              <Icon className="relative size-[20px]" strokeWidth={1.75} aria-hidden="true" />
 
               {badge > 0 && (
                 <span
@@ -251,15 +253,15 @@ function SideLink({ item, moduleId, counts, hue, onNavigate }) {
       onClick={onNavigate}
       className={({ isActive }) =>
         cn(
-          "group relative flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors",
+          "group relative flex min-h-10 items-center gap-3 rounded-xl px-3 py-1.5 text-[13px] leading-snug transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-iris-300",
           isActive
             ? cn("font-semibold", hue.soft, hue.text)
             : "font-medium text-secondary hover:bg-ink-50 hover:text-primary",
         )
       }
     >
-      <Icon className="size-4 shrink-0 opacity-80" />
-      <span className="truncate">{item.label}</span>
+      <Icon className="size-[17px] shrink-0 opacity-85" strokeWidth={1.75} aria-hidden="true" />
+      <span className="min-w-0 flex-1 break-words">{item.label}</span>
       {count > 0 && (
         <span
           className={cn(
@@ -289,10 +291,10 @@ function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
       inert={hidden}
       className={cn(
         "h-full shrink-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none",
-        hidden ? "w-0" : "w-56",
+        hidden ? "w-0" : "w-[248px]",
       )}
     >
-    <div className="flex h-full w-56 flex-col border-r border-line surface">
+    <div className="flex h-full w-[248px] flex-col border-r border-line surface">
       <div className="px-3.5 pb-3 pt-4">
         <div className="flex items-center gap-2">
           <span className={cn("size-2 rounded-full", hue.dot)} />
@@ -319,7 +321,7 @@ function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
         </p>
       </div>
 
-      <nav className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-2.5 pb-4 [scrollbar-width:thin]">
+      <nav aria-label={`${module.label} navigation`} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4 [scrollbar-width:thin]">
         {module.sections.map((section, i) => (
           <div key={section.label || i}>
             {section.label && (
@@ -806,28 +808,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
    * than an empty rail, because a rail that flickers from blank to populated
    * looks like a fault.
    */
-  const visible = useMemo(() => {
-    const roleAllowed = item => !item.roles || item.roles.some(r=>(user?.roleCodes||[]).includes(r));
-    if (!user?.permissions?.length) return modules.map(m=>({...m,sections:m.sections.map(s=>({...s,items:s.items.filter(roleAllowed)}))}));
-    const allowed = new Set(user.permissions);
-    const may = (item) =>
-      roleAllowed(item) && (!item.perm || [].concat(item.perm).some((p) => allowed.has(p)));
-    /* `menu`: who sees the entry in the menu, when that is narrower than who may open the page
-       (round 65 — the Overview is by role). Not on the menu, the page still opens from its links. */
-    const listed = (item) =>
-      !item.menu || (typeof item.menu === "function" ? item.menu(allowed) : [].concat(item.menu).some((p) => allowed.has(p)));
-
-    return modules
-      .filter(may) // do you work at this desk at all?
-      .map((m) => ({
-        ...m,
-        sections: m.sections
-          .map((s) => ({ ...s, items: s.items.filter(may).map((i) => (listed(i) ? i : { ...i, hidden: true })) }))
-          .filter((s) => s.items.length > 0),
-      }))
-      /* A module shows when it has a screen to open — not only hidden entries kept for old links. */
-      .filter((m) => m.sections.some((s) => s.items.some((i) => !i.hidden)));
-  }, [modules, user]);
+  const visible = useMemo(() => filterNavigation(modules, user?.permissions, user?.roleCodes), [modules,user]);
 
   /* Landing on a module you cannot see — a stale bookmark, a link from an email
      sent to a wider group — should not leave the rail highlighting nothing. */
@@ -852,7 +833,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
     Boolean(user?.permissions) && !visible.some((m) => m.id === owner.id);
 
   const active = useMemo(
-    () => visible.find((m) => m.id === owner.id) || visible[0] || owner,
+    () => visible.find((m) => m.id === owner.id) || visible[0] || { id: "none", label: "Workspace", caption: "No module view permission", hue: "iris", sections: [] },
     [owner, visible],
   );
   useEffect(() => {
@@ -873,14 +854,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
 
   /* The palette can only offer what the rail offers. A search result that 403s
      is worse than no result — it implies the screen exists for you. */
-  const paletteItems = useMemo(() => {
-    const reachable = new Set(
-      visible.flatMap((m) =>
-        m.sections.flatMap((s) => s.items.filter((i) => !i.hidden).map((i) => i.to)),
-      ),
-    );
-    return flatNav().filter((i) => reachable.has(i.to));
-  }, [visible]);
+  const paletteItems = useMemo(() => flatNav(visible), [visible]);
 
   useEffect(() => {
     setNavOpen(false);
