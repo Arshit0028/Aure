@@ -1,5 +1,6 @@
 import express, { Router } from 'express';
 import * as ac from '../../services/accessControl.js';
+import { OPERATIONAL_DIVISIONS } from '../../services/prDivisions.js';
 import * as plants from '../../services/plantIsolation.js';
 
 /**
@@ -17,6 +18,7 @@ export function installAccessControl(app, { authenticate, requirePermission }) {
   /* Anyone signed in: their own divisions (banner, division choice on general requisitions). */
   r.get('/me', run(async (req, res) => send(res, await ac.myAccess(req.user))));
   r.get('/divisions', read, run(async (req, res) => send(res, await ac.divisions())));
+  r.get('/operational-divisions', read, run(async (req,res)=>send(res,OPERATIONAL_DIVISIONS.map(d=>({...d,_id:d.code})))));
   r.put('/divisions', write, json, run(async (req, res) => send(res, await ac.saveDivision({ body: req.body, actor: req.user }))));
   r.get('/people', read, run(async (req, res) => send(res, await ac.people())));
   r.post('/people/bulk', write, json, run(async (req, res) => send(res, await ac.assignPeople({ body: req.body, actor: req.user }))));

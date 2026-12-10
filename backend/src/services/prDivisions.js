@@ -21,3 +21,13 @@ export function validateProcurementDivision(line,division){
   if(!division)throw Object.assign(new Error('Choose the business division for this requisition.'),{status:400,statusCode:400,expose:true,code:'BAD_PR_DIVISION'});
   return key;
 }
+
+/** Explicit new-user floor assignments must stay inside the chosen business boundaries. */
+export function validateNewUserOperationalDivisions(raw, {boundaries=[],allBoundaries=false,activeBoundaries=[]}={}) {
+ if(raw==null)return undefined;
+ if(!Array.isArray(raw))throw Object.assign(new Error('Choose operational divisions from the list.'),{status:400,statusCode:400,expose:true,code:'BAD_OPERATIONAL_DIVISION'});
+ const keys=[...new Set(raw.map(x=>String(x).trim().toUpperCase()))];
+ const allowed=operationalChoices(allBoundaries?activeBoundaries:boundaries).map(d=>d.code);
+ if(keys.some(k=>!allowed.includes(k)))throw Object.assign(new Error('Every operational division must match an active selected business security boundary. Select the corresponding boundary or remove the operational division.'),{status:400,statusCode:400,expose:true,code:'OPERATIONAL_BOUNDARY_CONFLICT'});
+ return keys;
+}

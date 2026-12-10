@@ -13,6 +13,7 @@ import { recordAudit } from '../../services/audit.js';
 import { badRequest, forbidden } from '../../utils/errors.js';
 import { applyPlantAccess, checkPlantGrant } from '../plantAccess/routes.js';
 import { withoutPlantScope, forgetSolePlant } from '../../tenancy/plantScope.js';
+import { validateNewUserOperationalDivisions } from '../../services/prDivisions.js';
 
 const router = Router();
 
@@ -28,12 +29,13 @@ async function divisionsFromForm(payload, actor) {
   if (!all && !picked.length) return null;
   const ac = await import('../../services/accessControl.js');
   if (!ac.isAccessAdmin(actor)) throw forbidden('Only management or an administrator can give divisions. Create the user, then ask them to set it in Setup › Divisions & isolation.');
-  const divs = await ac.divisions();
+  const divs = (await ac.divisions()).filter(d=>d.active!==false);
   const toCode = (v) => divs.find((d) => String(d._id) === v || d.code === v.toUpperCase())?.code;
   const codes = picked.map(toCode);
   if (codes.some((c) => !c)) throw badRequest('One of the divisions chosen does not exist.');
   const prim = primary ? toCode(primary) : null;
-  if (primary && !prim) throw badRequest('The primary division does not exist.');
+  if (primary && !prim) throw badRequest('The primary division does not exist or is inactive.');
+  if(prim&&!all&&!codes.includes(prim))throw badRequest('The primary division must be one of the selected business boundaries.');
   return { allDivisions: all, divisions: [...new Set(codes)], primaryDivision: prim || codes[0] || null };
 }
 async function assignNewUserDivisions(doc, req) {
@@ -67,6 +69,17 @@ router.use('/users', crudRouter({
     if (req.newUserPlants.allPlants || req.newUserPlants.plants.length) await checkPlantGrant(req.newUserPlants);
     /* Divisions likewise (Setup › Divisions & isolation): chosen here, saved through assignPerson after. */
     req.newUserDivisions = await divisionsFromForm(payload, req.user);
+    // Never accept raw floor grants through the generic user create payload.
+    if(Object.hasOwn(payload,'shopfloors'))throw badRequest('Choose operational divisions using accessOperationalDivisions.');
+    if(payload.accessOperationalDivisions!==undefined){
+      const ac=await import('../../services/accessControl.js');
+      if(!ac.isAccessAdmin(req.user))throw forbidden('Only management or an administrator may assign operational divisions.');
+      const active=(await ac.divisions()).filter(d=>d.active!==false).map(d=>d.code);
+      const selected=req.newUserDivisions;
+      const floors=validateNewUserOperationalDivisions(payload.accessOperationalDivisions,{boundaries:selected?.divisions||(active.length===1?active:[]),allBoundaries:selected?.allDivisions===true,activeBoundaries:active});
+      if(floors.length)payload.shopfloors=floors;
+    }
+    delete payload.accessOperationalDivisions;
     delete payload.accessDivisions; delete payload.accessAllDivisions; delete payload.accessPrimaryDivision;
   },
   /*
