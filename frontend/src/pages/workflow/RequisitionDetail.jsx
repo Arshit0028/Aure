@@ -10,7 +10,7 @@ import {
   createPurchaseOrder,
   previewPurchaseOrder,
 } from "../../api/workflowApi.js";
-import { get } from "../../api/client.js";
+import { get, post } from "../../api/client.js";
 import PoReviewDialog from "../../components/purchase/PoReviewDialog.jsx";
 import AssignToSupplier from "./AssignToSupplier.jsx";
 import {
@@ -91,6 +91,9 @@ export default function RequisitionDetail() {
   const [reviewErr, setReviewErr] = useState(null);
   const poKey = useRef(newKey());
   const [rfqSuppliers, setRfqSuppliers] = useState(null);
+  const [blockedSuppliers,setBlockedSuppliers]=useState([]);
+  const [supplierError,setSupplierError]=useState(null);
+  const [supplierRefresh,setSupplierRefresh]=useState(0);
   const [decideOpen, setDecideOpen] = useState(null); // 'approve' | 'reject'
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
@@ -107,13 +110,14 @@ export default function RequisitionDetail() {
   const tickedOpenIds = useMemo(() => (mr?.lines || []).filter((l) => sel.has(String(l._id)) && l.status !== "CANCELLED" && openQty(l) > 0).map((l) => String(l._id)), [mr, selKey]); // eslint-disable-line react-hooks/exhaustive-deps
   /* Suppliers approved for the ticked items, each with the items it covers. */
   useEffect(() => {
-    if (!(rfqOpen || poOpen) || !tickedOpenIds.length) { setRfqSuppliers(null); return; }
+    if (!(rfqOpen || poOpen) || !tickedOpenIds.length) { setRfqSuppliers(null); setBlockedSuppliers([]); setSupplierError(null); return; }
     let live = true;
-    get(`/workflow/requisitions/${id}/suppliers`, { lines: tickedOpenIds.join(",") }, { silent: true })
-      .then((r) => { if (live) setRfqSuppliers(r.data || []); })
-      .catch(() => { if (live) setRfqSuppliers([]); });
+    setRfqSuppliers(null);setBlockedSuppliers([]);setSupplierError(null);
+    get(`/workflow/requisitions/${id}/suppliers`, { lines: tickedOpenIds.join(","),diagnostics:"true" }, { silent: true })
+      .then((r) => { if (live) {const rows=r.data||[];const eligible=rows.filter(s=>s.eligible!==false);setRfqSuppliers(eligible);setBlockedSuppliers(rows.filter(s=>s.eligible===false));setPoForm(f=>({...f,supplier:eligible.some(s=>String(s._id)===String(f.supplier))?f.supplier:eligible.length===1?eligible[0]._id:""}));setRfqForm(f=>({...f,supplierIds:f.supplierIds.filter(id=>eligible.some(s=>String(s._id)===String(id)))}));} })
+      .catch(e => { if (live) {setSupplierError(e?.response?.data?.error?.message||e.message||"Could not load supplier eligibility.");setRfqSuppliers(null);} });
     return () => { live = false; };
-  }, [id, rfqOpen, poOpen, tickedOpenIds.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, rfqOpen, poOpen, tickedOpenIds.join(","),supplierRefresh]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!mr) return <Skeleton height={340} />;
 
@@ -190,12 +194,12 @@ export default function RequisitionDetail() {
   const mayMap = can("purchase.read") && can("purchase.update", "purchase.approve", "inventory.update");
   const label = (l) => l.item?.sku || l.description || "item";
   /* Enquiry: the ticked open items some chosen supplier is approved for. */
-  const coveredBy = (lineObj, supplierIds) => supplierIds.some((sid) => approvedFor(lineObj, sid));
+  const coveredBy = (lineObj, supplierIds) => supplierIds.some(sid=>(rfqSuppliers||[]).some(s=>String(s._id)===String(sid)&&(s.covers||[]).some(item=>String(item)===String(lineObj.item?._id||lineObj.item))));
   const rfqLines = tickedOpen.filter((l) => coveredBy(l, rfqForm.supplierIds));
   const rfqLeftOut = rfqForm.supplierIds.length ? tickedOpen.filter((l) => !coveredBy(l, rfqForm.supplierIds)) : [];
   /* Order: the ticked open items approved for the chosen supplier. */
-  const poLines = poForm.supplier ? tickedOpen.filter((l) => approvedFor(l, poForm.supplier)) : [];
-  const poLeftOut = poForm.supplier ? tickedOpen.filter((l) => !approvedFor(l, poForm.supplier)) : [];
+  const poLines = poForm.supplier ? tickedOpen.filter((l) => coveredBy(l, [poForm.supplier])) : [];
+  const poLeftOut = poForm.supplier ? tickedOpen.filter((l) => !coveredBy(l, [poForm.supplier])) : [];
 
   const raiseRfq = () =>
     run(
@@ -213,6 +217,7 @@ export default function RequisitionDetail() {
     );
 
   /* The order is built by the server (preview) and reviewed before anything is created. */
+  const supplierFeedback = <>{supplierError ? <div role="alert" className="hint">{supplierError} <button className="btn btn-sm" onClick={()=>setSupplierRefresh(x=>x+1)}>Retry</button></div> : rfqSuppliers===null ? <p className="hint">Checking supplier eligibility…</p> : null}{blockedSuppliers.map(s=><div className="hint" key={s._id}><b>{s.name}</b> — item mapping saved; {s.reason} <Link to={`/purchase/suppliers/${s._id}`}>Open supplier</Link></div>)}</>;
   const reviewPo = () =>
     run(
       () => previewPurchaseOrder(id, {
@@ -226,7 +231,7 @@ export default function RequisitionDetail() {
       },
     );
 
-  const confirmPo = async ([edited]) => {
+  const confirmPo = async ([edited], submit = false) => {
     setBusy(true); setReviewErr(null);
     try {
       const draft = review.drafts[0].po;
@@ -241,11 +246,18 @@ export default function RequisitionDetail() {
         requestKey: poKey.current,
       });
       setReview(null); setPoOpen(false); setSel(new Set());
-      toast.success(`${data.number} raised as a draft — submit it for approval from the order.`);
+      if (submit) {
+        try {
+          const result=await post(`/workflow/purchase-orders/${data._id}/submit`, {}, {silent:true});
+          toast.success(result.data?.status==="APPROVED" ? `${data.number} approved — use Email to supplier on the order.` : `${data.number} submitted for approval. Email is available after approval.`);
+        } catch (e) {
+          toast.error(`${data.number} created as a draft; submission could not be confirmed. Open the order to check its status before retrying. ${e.message||""}`);
+        }
+      } else toast.success(`${data.number} raised as a draft — submit it for approval from the order.`);
       navigate(`/purchase/orders/${data._id}`);
     } catch (err) {
       setReviewErr(err.message || "The order could not be created.");
-      poKey.current = newKey();
+      // Keep the request key on retry: the previous create may have reached the server.
     } finally { setBusy(false); }
   };
 
@@ -731,7 +743,8 @@ export default function RequisitionDetail() {
               </div>
             </button>
           ))}
-          {rfqSuppliers && rfqSuppliers.length === 0 && (
+          {supplierFeedback}
+          {rfqSuppliers && rfqSuppliers.length === 0 && !blockedSuppliers.length && (
             <p className="hint">
               No supplier is approved for the ticked items. Use <b>Add Selected Items to Supplier</b> first —
               enquiries go only to approved suppliers.
@@ -770,7 +783,7 @@ export default function RequisitionDetail() {
               disabled={busy || !poForm.supplier || !poLines.length}
               onClick={reviewPo}
             >
-              Review order — {poLines.length} item{poLines.length === 1 ? "" : "s"}
+              Enter rates & review GST — {poLines.length} item{poLines.length === 1 ? "" : "s"}
             </button>
           </>
         }
@@ -792,7 +805,8 @@ export default function RequisitionDetail() {
             }))}
           />
         </Field>
-        {rfqSuppliers && rfqSuppliers.length === 0 && (
+        {supplierFeedback}
+        {rfqSuppliers && rfqSuppliers.length === 0 && !blockedSuppliers.length && (
           <p className="hint">No supplier is approved for the ticked items. Use <b>Add Selected Items to Supplier</b> first.</p>
         )}
         {poForm.supplier && (
@@ -808,8 +822,8 @@ export default function RequisitionDetail() {
         {tickedShut.length > 0 && <p className="hint" style={{ marginTop: 8 }}>Left out — fully ordered or cancelled: {tickedShut.map(label).join(", ")}.</p>}
       </Modal>
       <PoReviewDialog open={Boolean(review)} drafts={review?.drafts || []} busy={busy} error={reviewErr}
-        onClose={() => { if (!busy) { setReview(null); setReviewErr(null); } }} onConfirm={confirmPo} />
-      <AssignToSupplier open={assignOpen} requisition={mr} lines={ticked} onClose={() => setAssignOpen(false)} onDone={() => { setAssignOpen(false); reload(); }} />
+        onClose={() => { if (!busy) { setReview(null); setReviewErr(null); } }} onConfirm={confirmPo} allowSubmit />
+      <AssignToSupplier open={assignOpen} requisition={mr} lines={ticked} onClose={() => setAssignOpen(false)} onDone={(result) => { setAssignOpen(false); if(result?.supplier?.eligible!==false)setPoForm(f=>({...f,supplier:result?.supplier?._id||""})); setSupplierRefresh(x=>x+1); reload(); }} />
       <AssignBuyer mr={mr} mode={picking || "assign"} open={Boolean(picking)} onClose={() => setPicking(null)} onDone={reload} />
     </>
   );

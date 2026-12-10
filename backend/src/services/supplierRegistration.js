@@ -10,7 +10,7 @@ export async function assertRegistered(ids){
  const unique=[...new Set((ids||[]).filter(Boolean).map(S))];
  if(!unique.length||unique.some(id=>!mongoose.isValidObjectId(id)))throw badRequest('Choose valid suppliers.');
  const count=await M().countDocuments({_id:{$in:unique},...eligibleSupplierFilter()});
- if(count!==unique.length)throw conflict('Every selected supplier must be active and eligible in Supplier 360.');
+ if(count!==unique.length)throw conflict('Every selected supplier must be active and not blocked, and must satisfy the current supplier ordering policy. Review Supplier 360.');
 }
 export function protectRegistration(body){if(['registrationStatus','registrationHistory'].some(k=>Object.hasOwn(body||{},k)))throw forbidden('Use the supplier registration decision action.');}
 export async function transitionSupplier({id,action,note,actor}){

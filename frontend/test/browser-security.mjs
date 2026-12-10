@@ -11,7 +11,7 @@ const uri='mongodb://127.0.0.1:27017/aure_ci_browser?replicaSet=rs0&directConnec
 const web='http://localhost:5173';
 const api='http://localhost:4000';
 const password='SyntheticTestOnly42!';
-const env={...process.env,MONGO_URI:uri,NODE_ENV:'test',PORT:'4000',CLIENT_ORIGIN:web,JWT_ACCESS_SECRET:'isolated-ci-access-secret-never-production',JWT_REFRESH_SECRET:'isolated-ci-refresh-secret-never-production',PANEL_SHEET_RELOCATE:'off',ORDER_REMINDERS:'off',DISPATCH_REMINDERS:'off',VITE_API_BASE_URL:api+'/api',VITE_API_TARGET:api};
+const env={...process.env,SUPPLIER_REGISTRATION_REQUIRED:'off',MONGO_URI:uri,NODE_ENV:'test',PORT:'4000',CLIENT_ORIGIN:web,JWT_ACCESS_SECRET:'isolated-ci-access-secret-never-production',JWT_REFRESH_SECRET:'isolated-ci-refresh-secret-never-production',PANEL_SHEET_RELOCATE:'off',ORDER_REMINDERS:'off',DISPATCH_REMINDERS:'off',VITE_API_BASE_URL:api+'/api',VITE_API_TARGET:api};
 const children=[];
 function start(cmd,args,cwd){const p=spawn(cmd,args,{cwd:new URL(cwd,root),env,stdio:'inherit'});children.push(p);return p;}
 async function ready(url){for(let i=0;i<120;i++){try{const r=await fetch(url);if(r.ok)return;}catch{}await new Promise(r=>setTimeout(r,1000));}throw Error('Service did not become ready: '+url);}
@@ -47,8 +47,11 @@ try{
  await db.collection('accesspolicy').insertOne({_id:'policy',divisionEnforced:true,ownerDefault:'OWN'});
  await db.collection('divisions').insertMany([{code:'TRANSFORMER',name:'Transformer',active:true,groups:['A','B','C','D','E']},{code:'MEDICAL',name:'Medical',active:true,groups:['F']}]);
  const legacyLine=new mongoose.Types.ObjectId(),legacyPO=new mongoose.Types.ObjectId(),missingParentRfq=new mongoose.Types.ObjectId();
+ const mappedItem=new mongoose.Types.ObjectId(),registeredSupplier=new mongoose.Types.ObjectId(),draftSupplier=new mongoose.Types.ObjectId(),blockedSupplier=new mongoose.Types.ObjectId(),inactiveSupplier=new mongoose.Types.ObjectId();
+ await db.collection('suppliers').insertMany([{_id:registeredSupplier,code:'CI-APPROVED',name:'CI Approved supplier',registrationStatus:'APPROVED',isActive:true},{_id:draftSupplier,code:'CI-DRAFT',name:'CI Draft supplier',registrationStatus:'DRAFT',isActive:true},{_id:blockedSupplier,code:'CI-BLOCKED',name:'CI Blocked supplier',registrationStatus:'BLOCKED',isActive:true},{_id:inactiveSupplier,code:'CI-INACTIVE',name:'CI Inactive supplier',registrationStatus:'APPROVED',isActive:false}]);
+ await db.collection('items').insertOne({_id:mappedItem,sku:'CI-MATERIAL',name:'CI material',isProduct:false,isActive:true,approvedSuppliers:[{supplier:registeredSupplier},{supplier:draftSupplier},{supplier:blockedSupplier},{supplier:inactiveSupplier}]});
  await db.collection('materialrequests').insertMany([
- {_id:assignedPR,number:'CI-ASSIGNED',plant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[{_id:legacyLine,description:'Synthetic material',quantity:2,estimatedRate:100}],purchaseOrders:[legacyPO],createdAt:new Date()},
+ {_id:assignedPR,number:'CI-ASSIGNED',plant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[{_id:legacyLine,item:mappedItem,description:'Synthetic material',quantity:2,estimatedRate:100}],purchaseOrders:[legacyPO],createdAt:new Date()},
  {_id:unassignedPR,number:'CI-UNASSIGNED',plant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:b},sharedWith:[b],lines:[],createdAt:new Date()},
  {_id:otherDivisionPR,number:'CI-DIVISION-DENIED',plant,status:'APPROVED',source:'MANUAL',division:'MEDICAL',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()},
  {_id:otherPlantPR,number:'CI-PLANT-DENIED',plant:otherPlant,status:'APPROVED',source:'MANUAL',division:'TRANSFORMER',owner:a,assignment:{to:buyer},sharedWith:[buyer],lines:[],createdAt:new Date()},
@@ -115,6 +118,14 @@ try{
  const all=await buyerContext.request.get(api+'/api/workflow/requisitions',{headers:buyerHeaders});
  assert.equal(all.status(),200);
  assert.deepEqual((await all.json()).data.map(x=>String(x._id)),[String(assignedPR)],'unassigned PR and out-of-scope PRs are not exposed');
+ const suppliers=await buyerContext.request.get(api+'/api/workflow/requisitions/'+assignedPR+'/suppliers?lines='+legacyLine+'&diagnostics=true',{headers:buyerHeaders});
+ assert.equal(suppliers.status(),200);const supplierRows=(await suppliers.json()).data;
+ for(const id of [registeredSupplier,draftSupplier])assert.equal(supplierRows.find(x=>String(x._id)===String(id))?.eligible,true);
+ for(const id of [blockedSupplier,inactiveSupplier])assert.equal(supplierRows.find(x=>String(x._id)===String(id))?.eligible,false);
+ const allowedSuppliers=await buyerContext.request.get(api+'/api/workflow/requisitions/'+assignedPR+'/suppliers?lines='+legacyLine,{headers:buyerHeaders});
+ assert.equal(allowedSuppliers.status(),200);
+ assert.deepEqual((await allowedSuppliers.json()).data.map(x=>String(x._id)).sort(),[String(registeredSupplier),String(draftSupplier)].sort());
+ console.log('Supplier regression: registration optional; active mapped draft is orderable; blocked and inactive suppliers denied.');
  const detail=await buyerContext.request.get(api+'/api/workflow/requisitions/'+assignedPR,{headers:buyerHeaders});
  assert.equal(detail.status(),200,'assigned requisition detail opens');
  const detailData=(await detail.json()).data;

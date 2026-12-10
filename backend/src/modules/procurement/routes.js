@@ -152,7 +152,11 @@ export function createProcurementRouter({ authenticate, requirePermission, recei
   r.post('/vendor-bills/:id/cancel', can('billCreate'), json, run(async (req, res) => res.json(envelope(await (await desk()).cancelBill({ billId: req.params.id, reason: req.body?.reason, actor: req.user })))));
 
   /* ---- Suppliers: 360, and the items each is approved for ---- */
-  r.get('/suppliers/:id/360', can('supplierRead'), run(async (req, res) => res.json(envelope(await (await desk()).supplier360(req.params.id)))));
+  r.get('/suppliers/:id/360', can('supplierRead'), run(async (req, res) => {
+    const data=await (await desk()).supplier360(req.params.id);
+    const {registrationRequired,supplierOrderEligibility}=await import('../../services/supplierRegistrationPolicy.js');
+    res.json(envelope({...data,registrationRequired:registrationRequired(),orderingEligibility:supplierOrderEligibility(data.supplier)}));
+  }));
   /* What a PO to this supplier may order: only the items mapped to it (?q, ?materialGroup, ?page, ?limit). */
   r.get('/suppliers/:id/orderable-items', can('poRead'), run(async (req, res) => {
     const out = await (await items()).orderableItems(req.params.id, { q: req.query.q, materialGroup: req.query.materialGroup, type: req.query.type, page: req.query.page, limit: req.query.limit });
