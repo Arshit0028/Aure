@@ -21,7 +21,7 @@ import { logger } from "../config/logger.js";
 import bi from "./bomIngest.js";
 /* Email and an in-app row from one call (notificationCentre); email alone used to leave the bell empty. */
 import { announceAsync as notifyAsync } from "./notificationCentre.js";
-import { explodeBom, componentRows, problemText, quantityProblem, q6 } from "./bomRequirement.js";
+import { explodeBom, componentRows, problemText, quantityProblem, q6, buyQuantity } from "./bomRequirement.js";
 import { linePlan, planText, bomUsable, reconcileWorkOrder } from "./woMaterialPlan.js";
 import { componentFigures, syncConsumed, loadHoldings, chargedRate, drawDown } from "./woMaterialCost.js";
 
@@ -1596,8 +1596,12 @@ async function raiseRequisitionUnlocked({
   }
 
   let requested;
-  if (Array.isArray(lines) && lines.length) {
-    const units = new Map((await Item.find({ _id: { $in: lines.map((l) => l.item).filter((v) => mongoose.isValidObjectId(String(v))) } }).select("uom").populate("uom", "code decimals").lean()).map((i) => [String(i._id), i.uom]));
+  const typedLines = Array.isArray(lines) && lines.length;
+  const unitIds = typedLines
+    ? lines.map((l) => l.item).filter((v) => mongoose.isValidObjectId(String(v)))
+    : check.rows.filter((r) => r.shortageQty > 0).map((r) => r.item._id);
+  const units = new Map((await Item.find({ _id: { $in: unitIds } }).select("uom").populate("uom", "code decimals").lean()).map((i) => [String(i._id), i.uom]));
+  if (typedLines) {
     const typedByItem = new Map();
     requested = lines
       .map((input) => {
@@ -1611,7 +1615,8 @@ async function raiseRequisitionUnlocked({
         if (typed == null || typed === "" || Number(typed) === 0) return null;
         const problem = quantityProblem(typed, units.get(String(input.item)));
         if (problem) throw badRequest(`${row.item.sku || "A line"}: quantity ${problem}.`);
-        const qty = Number(typed);
+        /* Purchase orders keep two decimals: 10.752 kg is bought as 10.76, never 10.75 (see buyQuantity). */
+        const qty = buyQuantity(typed, units.get(String(input.item)));
         /*
          * Nothing short, nothing to buy. Free stock or an open requisition
          * already covers the item, so a requisition for it would buy the same
@@ -1628,6 +1633,7 @@ async function raiseRequisitionUnlocked({
         return {
           row,
           quantity: qty,
+          purchaseRounded: qty !== q6(Number(typed)),
           requiredBy: input.requiredBy,
           remarks: input.remarks,
         };
@@ -1635,15 +1641,24 @@ async function raiseRequisitionUnlocked({
       .filter(Boolean);
     for (const r of requested) {
       const typed = typedByItem.get(String(r.row.item._id));
-      if (typed > r.row.shortageQty && !r.remarks) r.remarks = `Short ${r.row.shortageQty}; requisitioned ${typed} (rounded up by the store)`;
+      if (typed > r.row.shortageQty && !r.remarks) {
+        r.remarks = r.purchaseRounded
+          ? `Short ${r.row.shortageQty}; requisitioned ${typed} — purchase orders are kept to 2 decimals`
+          : `Short ${r.row.shortageQty}; requisitioned ${typed} (rounded up by the store)`;
+      }
     }
   } else {
     requested = check.rows
       .filter((r) => r.shortageQty > 0)
-      .map((row) => ({
-        row,
-        quantity: row.shortageQty,
-      }));
+      .map((row) => {
+        /* Purchase orders keep two decimals: a 10.752 kg shortfall is bought as 10.76, never 10.75 (see buyQuantity). */
+        const quantity = buyQuantity(row.shortageQty, units.get(String(row.item._id)));
+        return {
+          row,
+          quantity,
+          ...(quantity > row.shortageQty ? { remarks: `Short ${row.shortageQty}; requisitioned ${quantity} — purchase orders are kept to 2 decimals` } : {}),
+        };
+      });
   }
 
   if (!requested.length)

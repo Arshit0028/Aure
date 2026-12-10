@@ -6,6 +6,7 @@ import { recordAudit } from './audit.js';
 import { withLock } from './locks.js';
 import { announceAsync } from './notificationCentre.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
+import { buyQuantity } from './bomRequirement.js';
 
 /**
  * Store Material Requisitions (SMR) and the work-order shortage list.
@@ -388,12 +389,14 @@ export async function raisePrForShortfall({ id, send = false, assignTo, note, ac
       }
     }
     if (!short.length) throw conflict(`Nothing to order on ${doc.number}: free stock covers what is open, or it is already on ${doc.purchaseRequisitionNumbers?.join(', ') || 'a PR'}${doc.workOrder ? ' or on another requisition for the same work order' : ''}.`);
-    const items = new Map((await M('Item').find({ _id: { $in: short.map((x) => x.line.item) } }).select('uom movingAverageCost standardCost').lean()).map((i) => [S(i._id), i]));
+    const items = new Map((await M('Item').find({ _id: { $in: short.map((x) => x.line.item) } }).select('uom movingAverageCost standardCost').populate('uom', 'decimals').lean()).map((i) => [S(i._id), i]));
     const wo = doc.workOrder ? await M('WorkOrder').findById(doc.workOrder).select('number salesOrder job bom bomVersion customer productionStage').lean() : null;
     const MR = M('MaterialRequest');
-    const lines = short.map(({ line, need }) => {
+    /* Purchase orders keep two decimals: a 14.336 kg shortfall is bought as 14.34, never 14.33 (see buyQuantity). */
+    for (const x of short) x.buy = buyQuantity(x.need, items.get(S(x.line.item))?.uom);
+    const lines = short.map(({ line, need, buy }) => {
       const it = items.get(S(line.item));
-      return { item: line.item, description: line.description, uom: it?.uom, quantity: need, availableQty: 0, shortageQty: need, status: 'OPEN', remarks: `For ${doc.number}` };
+      return { item: line.item, description: line.description, uom: it?.uom?._id ?? it?.uom, quantity: buy, availableQty: 0, shortageQty: need, status: 'OPEN', remarks: buy > need ? `For ${doc.number} — short ${need}, bought ${buy} (purchase orders are kept to 2 decimals)` : `For ${doc.number}` };
     });
     const mr = await MR.create({
       number: await nextNumber('MaterialRequest'), date: new Date(), requiredBy: doc.requiredBy, source: 'STORE',
@@ -403,7 +406,7 @@ export async function raisePrForShortfall({ id, send = false, assignTo, note, ac
       remarks: `Shortfall on store requisition ${doc.number}${wo ? ` for ${wo.number}${ISSUE_BLOCKED_STAGES.includes(wo.productionStage) ? ' (work order still in engineering)' : ''}` : ` — ${doc.departmentName || doc.chargeTo}`}`,
       createdBy: actor?._id,
     });
-    for (const { line, need } of short) line.onPrQty = r3(Number(line.onPrQty || 0) + need);
+    for (const { line, buy } of short) line.onPrQty = r3(Number(line.onPrQty || 0) + buy);
     doc.purchaseRequisitions.push(mr._id);
     doc.purchaseRequisitionNumbers.push(mr.number);
     await doc.save();
