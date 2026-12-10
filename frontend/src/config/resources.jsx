@@ -1107,14 +1107,15 @@ export const RESOURCES = {
          changed later in Setup › Divisions & isolation. */
       {
         name: "accessDivisions",
-        label: "Divisions",
+        label: "Business security boundaries",
         type: "multilookup",
         source: "/access/divisions",
         labelKey: "name",
         createOnly: true,
-        hint: "The business lines whose records this person works on. The first ticked is their primary division.",
+        hint: "Select the existing security boundary first. The first selected is the primary boundary.",
       },
-      { name: "accessAllDivisions", label: "All divisions", type: "boolean", createOnly: true, hint: "For people who work across divisions, such as store and purchase." },
+      { name: "accessAllDivisions", label: "All business boundaries", type: "boolean", createOnly: true, hint: "Explicitly grant access across business boundaries, subject to plant and module permissions." },
+      { name: "accessOperationalDivisions", label: "Operational divisions / shop floors", type: "multilookup", source: "/access/operational-divisions", labelFormat: d => `${d.name} · ${d.parent || "Shared service"}`, createOnly: true, hint: "Choose individual product lines within the selected business boundaries. Required for floor-restricted Production and Design work. Leave empty for shared departments where no floor restriction is intended." },
     ],
   },
 
