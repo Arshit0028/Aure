@@ -56,6 +56,10 @@ try{
  await page.locator('input[autocomplete="current-password"]').fill(password);
  await page.getByRole('button',{name:'Sign in to workspace'}).click();
  await page.waitForFunction(()=>!!localStorage.getItem('ferp.access'),{},{timeout:30000});
+ const salesRail=page.getByRole('navigation',{name:'Authorized modules'});
+ await salesRail.getByRole('button',{name:'Sales',exact:true}).waitFor({timeout:30000});
+ assert.equal(await salesRail.getByRole('button',{name:'Setup',exact:true}).count(),0,'sales cannot see Setup');
+ assert.equal(await salesRail.getByRole('button',{name:'Purchase',exact:true}).count(),0,'sales cannot see Purchase without purchase.read');
  const token=await page.evaluate(()=>localStorage.getItem('ferp.access'));
  const headers={Authorization:'Bearer '+token};
  let response=await context.request.get(api+'/api/auth/me',{headers});
@@ -75,6 +79,10 @@ try{
  await buyerPage.locator('input[autocomplete="current-password"]').fill(password);
  await buyerPage.getByRole('button',{name:'Sign in to workspace'}).click();
  await buyerPage.waitForFunction(()=>!!localStorage.getItem('ferp.access'),{},{timeout:30000});
+ const buyerRail=buyerPage.getByRole('navigation',{name:'Authorized modules'});
+ await buyerRail.getByRole('button',{name:'Purchase',exact:true}).waitFor({timeout:30000});
+ assert.equal(await buyerRail.getByRole('button',{name:'Sales',exact:true}).count(),0,'purchase cannot see Sales without sales.read');
+ assert.equal(await buyerRail.getByRole('button',{name:'Setup',exact:true}).count(),0,'purchase cannot see Setup');
  const buyerHeaders={Authorization:'Bearer '+await buyerPage.evaluate(()=>localStorage.getItem('ferp.access'))};
  const list=await buyerContext.request.get(api+'/api/workflow/requisitions?assigned=me',{headers:buyerHeaders});
  assert.equal(list.status(),200);

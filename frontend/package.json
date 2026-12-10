@@ -16,7 +16,7 @@
     "android:debug": "npm run android:sync && cd android && ./gradlew assembleDebug",
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleRelease",
     "android:bundle": "npm run android:sync && cd android && ./gradlew bundleRelease",
-    "test:workspaces": "node --test test/employeeReport.test.js test/designNextStep.test.js",
+    "test:workspaces": "node --test test/employeeReport.test.js test/designNextStep.test.js test/navigationPolicy.test.js",
     "prebuild": "npm run test:workspaces"
   },
   "dependencies": {

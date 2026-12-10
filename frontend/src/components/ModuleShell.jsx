@@ -1,5 +1,6 @@
 import UserAvatar from "./UserAvatar.jsx";
 import { filterNavigation } from "../config/navigationPolicy.js";
+import { permissionsFor } from "../auth/RequirePermission.jsx";
 import { PageSwap } from "./motion.jsx";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
@@ -829,8 +830,10 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
      data either way, so nothing leaks — but what the user sees is a screen that
      loads its chrome and then fails to fill in, which reads as a broken app
      rather than a closed door. Say so plainly instead. */
-  const outOfReach =
-    Boolean(user?.permissions) && !visible.some((m) => m.id === owner.id);
+  // Keep explicitly authorized cross-desk detail links working without exposing the other desk in navigation.
+  const routePermissions=permissionsFor(location.pathname);
+  const allowedSharedRoute=routePermissions?.some(p=>(user?.permissions||[]).includes(p));
+  const outOfReach = !visible.some((m) => m.id === owner.id) && !allowedSharedRoute;
 
   const active = useMemo(
     () => visible.find((m) => m.id === owner.id) || visible[0] || { id: "none", label: "Workspace", caption: "No module view permission", hue: "iris", sections: [] },

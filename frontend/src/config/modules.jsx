@@ -838,6 +838,11 @@ const ALL_MODULES = [
   },
 
   {
+    id: "gate", domains: ["gate"], label: "Gate", caption: "Security and material movement", icon: DoorOpen, hue: "teal", home: "/gate",
+    match: p=>p==="/gate"||p.startsWith("/gate/"),
+    sections:[{label:"Security desk",items:[{to:"/gate",label:"Gate workspace",icon:DoorOpen,perm:"gate.read"}]}],
+  },
+  {
     id: "finance",
     domains: ["accounts"],
     label: "Finance",
