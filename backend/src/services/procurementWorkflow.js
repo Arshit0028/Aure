@@ -130,7 +130,7 @@ export async function requisitionPricing(mr) {
   const pos = await PurchaseOrder.find({
     status: { $nin: ["CANCELLED", "REJECTED"] },
     $or: [{ materialRequest: mr._id }, { materialRequests: mr._id }, { "lines.allocations.materialRequest": mr._id }],
-  }).select("number supplier status lines").populate("supplier", "name").lean();
+  }).select("number supplier status lines materialRequest").populate("supplier", "name").lean();
   const perLine = new Map();
   for (const po of pos) {
     for (const pl of po.lines || []) {
