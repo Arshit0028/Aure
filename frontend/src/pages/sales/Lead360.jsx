@@ -6,6 +6,7 @@ import '../../styles/followups.css';
 import LeadTimeline from '../../components/sales/LeadTimeline.jsx';
 import BusinessDocuments from '../../components/BusinessDocuments.jsx';
 import { useResource } from '../../api/hooks.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 import {
   StatusChip, Can, useCan, money, compactMoney, day, dayTime, ago,
   Skeleton, ErrorNote, Empty, ReasonDialog
@@ -30,6 +31,8 @@ export default function Lead360() {
   const { id } = useParams();
   const navigate = useNavigate();
   const can = useCan();
+  /* Native (non-sales) permissions, e.g. whether the customer's ledger in Accounts may be opened. */
+  const { can: canNative } = useAuth();
   const {data:designRequest,loading:designLoading,error:designError,reload:reloadDesign}=useResource(`/sales/inquiries/by-lead/${id}`,null,{live:['OrderInquiry']});
 
   const [data, setData] = useState(null);
@@ -156,7 +159,10 @@ export default function Lead360() {
             {customer ? (
               <>
                 <div className="s-doc__head">
-                  <Link to={`/sales/customers/${customer._id}`}>{customer.name}</Link>
+                  {/* There is no customer detail page; the customer's ledger (open to Accounts) is the record to open. */}
+                  {canNative('accounts.read')
+                    ? <Link to={`/accounts/party-ledger?party=${customer._id}`} title="Open this customer's ledger">{customer.name}</Link>
+                    : <strong>{customer.name}</strong>}
                   <span className="mono s-muted">{customer.code}</span>
                 </div>
                 <dl className="s-dl s-dl--inline">

@@ -11696,3 +11696,243 @@ Nothing to set on Render. No new settings.
 - **Purchase:** on the RFQ comparison, **Mail to supplier** → pick the supplier → **Send**. Repeat
   for each supplier; the chooser shows who already has it.
 - Every mail is in the sender's Gmail Sent folder and in **Mail history**, with the archive Bcc.
+
+## §123 — Whole-ERP audit: every module, every screen, every role, every pull request — and a score
+
+You asked for:
+1. A **step-by-step audit of the whole ERP**: every module and feature working, and **no conflict**
+   between them.
+2. A **review of all the pull requests** and all the files.
+3. A **score** for the web app.
+
+This round adds no new features. It checks what is there. Six defects found during the audit are
+fixed, with tests, and the dependencies are updated. The rest is listed with what to do about it.
+
+### In short
+
+| Area | What was checked | Result |
+|---|---|---|
+| Files | 492 backend source files (110,547 lines), 311 frontend files (70,822 lines); 1,251 API routes, 217 screens, 117 data models | Builds clean; every one of the 538 API addresses the screens call has a server route |
+| Unit tests | 119 backend test files | **660 pass, 0 fail** on main; **665 / 0** with this round's tests |
+| Whole-flow regression | 55 suites from rounds 64–122, on a fresh scratch database | Every suite the same as main or better on this branch (r110 4/5 → 49/49). Every older failure traced to a cause (below). **One real defect found, now fixed** (the 10.752 kg paint order) |
+| Browser crawl | Every screen opened as **13 role views** (admin, admin on a phone, management, sales, purchase, store, accounts, planner, operator, quality, design, maintenance, dispatch): **2,075 screen opens** | **0 crashes, 0 "screen does not exist", 0 server errors (5xx).** The problems it found are fixed or listed below |
+| Pull requests | All **34**: 30 merged, 4 open | Verdict for each open one below |
+| Dependencies | `npm audit` | Backend 15 → **11** advisories (the rest need major upgrades); frontend 9 → **0** |
+| Score | 16 areas | **8.2 / 10** overall (table at the end) |
+
+### 1. What was fixed this round
+
+| # | Defect | Who saw it | Fix | Proof |
+|---|---|---|---|---|
+| 1 | **Work orders stuck at "Material ready" over a few grams.** Two rules disagreed with the store issue, which counts to 3 decimals. On main the material check worked shortages out to 2 decimals: an order needing **10.752 kg** of epoxy paint with 10.746 kg free showed *no shortage*, and the issue was refused. And Purchase keeps every requisition, RFQ, PO and receipt quantity to **2 decimals**: a shortfall of 10.752 kg was bought as **10.75 kg**, the 0.002 kg still open on the requisition counted as "on request", so the order looked covered while the store refused: *"Not enough free stock. 10.75 available, 10.752 requested."* Nothing would ever buy the 2 g. | Production, Store, Purchase | Shortages are worked out to 6 decimals, as the stock ledger and the issue are. The quantity to **buy** is rounded **up** to the 2 decimals Purchase keeps (never finer than the unit; a NOS shortfall is a whole number), on the work-order requisition and on the store-requisition shortfall. The line notes it: *"Short 10.752; requisitioned 10.76 — purchase orders are kept to 2 decimals."* | 4 new unit tests; round-110 driver 4/5 on main → **49/49**. The first version of this fix (6 decimals only) made v108, r109 and b110 stop at the store issue; with the round-up they are back to main's results |
+| 2 | **Notification history lost a restricted employee's own records.** The record-access filter compared each notification against the literal text `$kind` instead of the notification's kind, so an employee limited to their own records saw none of their record notifications. | Anyone on "own records only" | The filter reads the field (`$$kind`, `$$subject`). | New database test; added to the CI integration job |
+| 3 | **Lead 360: the customer name opened a page that does not exist.** | Sales | It opens the party ledger when the person may read accounts; otherwise it is plain text. | Browser crawl: 0 "does not exist" |
+| 4 | **HR and Gate screens opened for anyone who typed the address.** A salesperson at `/hr/joining` or `/gate` got the screen, empty tables and refused requests. The server refused the data (nothing leaked), but the page looked broken. The ERP screens already refused such addresses; the HR and Gate workspaces have their own frame and did not. | Every role without HR or Gate access | The HR frame uses one list for both its menu and the address check; the Gate frame needs `gate.read`. Users & access no longer asks for HR data when the viewer only reads access. | CI browser test: a buyer typing `/hr/joining` or `/gate` sees "This screen belongs to another desk" and no HR or gate data is asked for. **Fails on main, passes now.** Checked by hand for admin, sales, management, store and an HR executive |
+| 5 | **Pages wider than a phone.** At 390 px, HR › Joining scrolled **346 px** sideways; Leave types 11 px; the tab rows of purchase requisitions, receivable / payable ageing and accounts reports 19–31 px. | Phone users | HR tables scroll inside their card; a long tab row slides sideways. | Same 6 screens re-measured: **0 px** overflow |
+| 6 | **Profit report slow.** It worked out each order's profit one order after another: 5,869 database reads for 38 orders, about 6 s locally, slower over a network. Accounts › Profitability waited on it. | Accounts, Management | Six orders at a time, rows in the same order. | Output **byte-identical** to before; 5.0–6.1 s → **3.8–4.2 s** locally (the gain is larger over a network, where waiting dominates) |
+| 7 | **Dependencies with known advisories.** | — | Non-breaking updates; MongoDB driver 6.22 (inside Mongoose 8.24) | Backend 15 → 11; frontend 9 → 0; all tests pass |
+
+### 2. The regression: why older suites fail, one by one
+
+Every regression suite from rounds 64–122 was run on a fresh scratch database. The failures on main
+were **the same, line for line, as in round 122**. None is a new defect except the paint order (fix 1).
+They are tests written before a later, deliberate rule change:
+
+| Suites | Why they stop | The rule that changed |
+|---|---|---|
+| e2e68, e2e71 a/b/c, e2e99, v108, r108, r109, fin71 / r71 / r72c (no invoices), browser71, b108, b109 | The test posts PDI and invoices without serial numbers | Serial numbers are compulsory on PDI and invoice (PRs #23–#26) |
+| comparisons | Awards to a supplier not approved for the item | Supplier eligibility (commit 97214da; PR #34 makes the reason visible) |
+| r67, exchange67 | Design request without the fields now compulsory | Mandatory design-request fields |
+| r65 #18–23 | Expects "last price" from a PO that was only submitted | Last purchase price counts only approved-or-later POs, same supplier, same unit (c5d99fe) |
+| r65 #6/7/9/10 | Test users made by the suite have no plant | Strict plant isolation: no plant, no data. The screens already say *"Your account has no plant assigned"* |
+| r113 #12 | Expects 403 for an operator opening another floor's work order; gets 404 | The floor scope now hides the record entirely. Access is closed either way |
+| b101 #17, b113 | Look for buttons that were redesigned | *Start production* shows "Waiting for material issue"; Workflow history is now inline (997daba) |
+| mrp99 #5 | Expects a shortage for FG-CONV-1200 | The 6 needed are covered by finished stock; the MRP is right |
+| api122 #67 | Read the previous round's log file | Test harness only; fixed in the harness |
+
+On this branch every suite gives the same result as on main, or better: the round-110 driver
+(4/5 → 49/49) and api122 (66/67 → 67/67, a harness fix). The first version of fix 1 worked
+shortages to 6 decimals only; the regression caught that v108, r109 and b110 then stopped at the
+store issue (the 2 g Purchase never bought). Rounding the bought quantity up brought them back.
+
+**Advice:** bring these suites up to date with the current rules before the next big change, so a
+real failure is not hidden among expected ones.
+
+### 3. The browser crawl
+
+Every screen in the app opened as each role, in the production build, at desktop width, and every
+screen as admin at phone width (390 px).
+
+| Role view | Screens | Crashes | "Does not exist" | Server errors | Slower than 5 s |
+|---|---|---|---|---|---|
+| admin | 203 | 0 | 0 | 0 | 2 |
+| admin on a phone | 156 | 0 | 0 | 0 | 2 |
+| 11 other roles | 156 each | 0 | 0 | 0 | 0–2 |
+
+- **"Belongs to another desk"** was shown 470 times, always to a role that does not hold the
+  screen's permission. That is the access rules working.
+- **Refused requests on screens a role may open:** the HR and Gate ones are fixed (fix 4). Still
+  open, low risk (the server refuses the data; the page shows empty):
+  - `/design/packages`, `/design/head`, `/design`, `/design/inquiries`, `/design/my-work`,
+    `/costing/inquiries`, `/costing/requests` have **no menu entry**, so the address check lets
+    everyone in. Give each a hidden menu entry with its permission.
+  - `/purchase/service-orders/new` opens for anyone who reads purchase, but its supplier list needs
+    the create permission. `/sales/receipts/new` opens for accounts readers, but its customer list
+    needs sales.
+- **The verify page** (`/verify`) asks for the company logo and shows the built-in logo when none
+  is uploaded. The one "404" in the console is that request. Uploading a logo in Setup removes it.
+- **Slow screens:** Accounts › Profitability 10.9 s and O2C 7.7 s under crawl load, 7.0 s and
+  5.9 s on their own; the per-order profit calculation is the whole cost (fix 6 helps the first).
+- **Phone:** one screen still scrolls 21 px sideways (Reports › Employee performance).
+- 9 detail screens had no record in the scratch data to open (costing request, dashboard, design
+  library item, employee, requisition, complaint, costing request from sales, handoff). They open
+  in the regression suites that create those records.
+
+### 4. Modules working together (no conflicts)
+
+What was traced from end to end, and how they meet:
+
+- **Sales → Design → Costing → Sales order:** the design request, the exchange of documents, the
+  cost sheet and the quotation hand over by reference, not by copying. The quotation's panel BOM
+  becomes the work order's BOM (round 114) and is not re-created.
+- **Sales order → Work order → Shop floor:** one work order per product line, each on its floor;
+  the floor scope hides other floors' work (an operator gets "not found", not someone else's order).
+- **Work order → Material check → Requisition → Purchase → Gate → GRN → Quality → Store:** the
+  shortage now uses the same precision as the issue, and what is bought is rounded up to what
+  Purchase can order (fix 1), so what arrives is enough to issue. The last-price rule and the
+  supplier-eligibility rule apply at the PO.
+- **Production → Quality → Finished goods → Dispatch → Invoice → Receipts → Books:** the round-72
+  books suite (100/100) and the books71 suite (40/40) pass; debtors and creditors balance.
+- **Access:** plant scope (strict), division scope, owner scope and floor scope are separate model
+  plugins and stack; each was read and probed. A user with no plant row sees nothing, by design.
+- **Mail:** every mail leaves from the signed-in person's own Gmail (rounds 121–122); the
+  notification history now honours own-record access (fix 2).
+
+Rules that overlap, to keep an eye on:
+- **Purchase keeps quantities to 2 decimals; units allow 3.** `procurementWorkflow.js` rounds every
+  requisition, RFQ, PO and receipt quantity with `round2` (13 places), while a KG item takes 3
+  decimals and the stock ledger 4. Fix 1 makes the automatic requisitions buy a rounded-up
+  quantity, but a requisition **typed by hand** (or from the MRP screen) for 10.752 kg is still
+  ordered as 10.75. Use the unit's decimals throughout Purchase.
+- **Seven roles can both raise and approve in their own area**: Accounts manager, Costing, HR
+  manager, Production manager, Quality, Sales manager, Store manager. Maker-checker guards stop
+  self-approval of invoice-match holds, BOMs, leave and sales approvals, but not everywhere. Decide,
+  per area, whether one person may do both.
+- **Three addresses are registered twice and the second handler never runs** (dead code):
+  `GET /api/store/gate-entries/open-orders`, `POST /api/store/gate-entries/:id/grn`,
+  `GET /api/dashboard/activity`. Remove the unused one so nobody edits the wrong copy.
+- **Three read routes accept a write permission as well** (visibility of employees and rules, cost
+  targets). The server log warns about this at start-up. Split them with `guard()`.
+- The comment above `STRICT` in the plant-scope plugin still mentions a `PLANT_SCOPE_STRICT`
+  switch; strict scope is always on.
+
+### 5. Pull requests
+
+**Open:**
+
+| PR | What | Verdict |
+|---|---|---|
+| **#34** Supplier approval feedback and PO rate review | The requisition shows each mapped supplier that is blocked and why; the PO review dialog guards against a stale recalculation, blocks Confirm while calculating or on error, and adds *Create & submit for approval*; a retry keeps the same request key, so a double click cannot make two POs | **Merge.** CI fully green (backend, frontend, integration, Vercel); merges cleanly with this round's fixes. One small point: if the first *Create* did go through and the user edits a rate and retries, the server returns the first PO with the old rates — the dialog could say so |
+| **#22** Company-first quotation cover | 97 commits behind main; 5 files conflict | **Do not merge as it is.** If still wanted, redo it on today's main |
+| **#16** | Its only own commit deletes documents; conflicts with main | **Close** as superseded |
+| **#3** Vercel analytics | Old; page addresses with record IDs would go to the analytics service | **Close**, or redo on today's main with IDs stripped from page addresses |
+
+**Merged (30):** #1 security hardening; #2 speed insights; #4–#15 dependency and platform upgrades;
+#17–#21 PDF and letterhead fixes; #23–#26 sales–design flow and serial numbers; #27 and #29 rounds
+121–122 (mail); #28 unified design and store costing; #30 work-order numbering in "All plants";
+#31 frontend workspaces; #32 employee record access; #33 PR visibility, divisions and
+permission-driven menus.
+
+What to watch from the recent merges:
+- **#32** had the notification-history bug fixed here (fix 2).
+- **#33** builds menus from permissions: a role that only reads another module no longer sees that
+  module's menu, and while permissions load the side bar shows only Overview for a moment. Creating
+  a user with shop floors through the user API is rejected (`shopfloors` is not accepted there);
+  set floors on the Users screen.
+
+### 6. Score
+
+Out of 10, for the branch with this round's fixes.
+
+| Area | Score | Why |
+|---|---|---|
+| Sales (leads, quotations, orders, receipts, follow-ups) | 8.5 | Complete flow, approvals with maker-checker, mails; old suites need updating to the serial rule |
+| Design and engineering | 8.0 | Exchange, packages and BOM flow work; 5 design screens have no address check |
+| Costing | 8.5 | Cost sheets and inquiry costing work; 2 costing screens have no address check |
+| Production and shop floor | 8.5 | One WO per line, floor scope, steps and history; the shortage precision defect is fixed |
+| Store and inventory | 8.5 | Ledger to 6 decimals, issue checks, gate → GRN; two duplicate gate-entry routes |
+| Purchase | 8.0 | Requisition → RFQ → PO with eligibility and last-price rules; PR #34 improves the review. Keeps quantities to 2 decimals while units take 3: automatic requisitions now round up, typed ones are still rounded down |
+| Quality | 8.5 | Inspections and release to finished goods are reliable |
+| Dispatch and gate | 8.5 | Packing → clearance → gate-out, timeline, delivery mail; gate screens now guarded |
+| Accounts and books | 8.5 | Books balance (140/140 in the books suites); the profit report is still heavy |
+| HR and attendance | 8.5 | Joining, leave, biometric month data; screens now guarded and phone-friendly |
+| Mail and notifications | 8.5 | Own-Gmail only, full-size window, delivery mail; history fixed |
+| Access and security | 8.0 | Four layered scopes, no data leak found; seven roles may raise and approve; three mixed read/write routes |
+| Screens and phone use | 8.0 | 0 crashes in 2,075 opens; one phone screen still 21 px wide; some empty pages on unlisted addresses |
+| Speed | 7.5 | Most screens well under a second; profit calculation ~150 reads per order |
+| Code health and tests | 7.5 | 665 unit tests and a CI with a real browser; 13 older end-to-end suites are out of date |
+| Dependencies | 7.5 | Frontend clean; 11 backend advisories need major upgrades (MongoDB 7 / Mongoose 9, nodemailer, exceljs); `xlsx` has no fix |
+| **Overall** | **8.2** | Average of the 16 areas. A mature, well-scoped ERP; the main risks are slow profit maths at scale, purchase precision on typed requisitions, and out-of-date end-to-end tests |
+
+### 7. What to do next, in order
+
+1. **Merge PR #34**, then this branch.
+2. **Update the 13 out-of-date regression suites** to today's rules (serial numbers, supplier
+   eligibility, mandatory design fields, last-price rule, plant rows for test users).
+3. **Profit maths:** read each order's invoices, receipts, work orders and purchase orders in a
+   few batched queries instead of ~150 per order.
+4. **Purchase precision:** use each unit's decimals in requisitions, RFQs, POs and receipts instead
+   of 2 (see "Rules that overlap").
+5. **Address checks for the 7 unlisted design and costing screens** (hidden menu entries).
+6. **Decide maker-checker per area** for the seven roles that can raise and approve.
+7. **Remove the three dead duplicate routes; split the three mixed read/write routes.**
+8. **Plan the major upgrades** (MongoDB driver 7 with Mongoose 9; nodemailer; replace `xlsx`).
+9. Close PRs #16 and #3; redo #22 on today's main if still wanted.
+
+### Tests
+
+| Check | main (1e2f738) | This branch (06647a9) |
+|---|---|---|
+| Backend unit tests (with the scratch database) | 660 pass / 0 fail | **665 / 0** |
+| CI browser security check (`frontend/test/browser-security.mjs`) | **fails**: a buyer at `/hr/joining` gets the HR screen | **passes** |
+| Frontend production build, web and sales app | builds | builds |
+| Whole-flow suites (55) | as in round 122 | the same, except round-110 driver 4/5 → **49/49** and api122 66/67 → **67/67** |
+| Books (r72b, books71) | 100/100, 40/40 | 100/100, 40/40 |
+| Purchase and store (award, grn, r111, b111, r112, b112) | all pass | all pass |
+| Design, BOM and packages (r99, r100–b104, r114, b114, rec114) | all pass | all pass |
+| Mail (unit-mail, b122) | 9/9, 42/42 | 9/9, 42/42 |
+| API envelopes | 0 double-wrapped, 0 server errors | the same |
+| Profit report (38 orders, locally) | 5.1–6.1 s | 3.8–4.2 s, output byte-identical |
+| Browser crawl, 13 role views | 2,075 opens, 0 crashes, 0 "does not exist", 0 server errors | HR / Gate refusals and the 6 phone screens re-checked on this build |
+
+### Files
+
+Changed:
+- `backend/src/services/orderWorkflow.js`: shortages to 6 decimals; the work-order requisition buys a rounded-up quantity
+- `backend/src/services/bomRequirement.js`: `buyQuantity` (round up to what Purchase keeps, never finer than the unit)
+- `backend/src/services/storeRequisition.js`: the shortfall PR buys a rounded-up quantity
+- `backend/src/services/notifications/recordAccess.js`: `$$kind` / `$$subject`
+- `backend/src/services/soProfit.js`: six orders at a time
+- `backend/package.json`, `backend/package-lock.json`: non-breaking updates; MongoDB driver 6.22
+- `frontend/package.json`, `frontend/package-lock.json`: non-breaking updates
+- `frontend/src/auth/RequirePermission.jsx`: the refusal card is shared
+- `frontend/src/pages/hr/HrShell.jsx`, `frontend/src/pages/gate/Gate.jsx`: address checks
+- `frontend/src/pages/hr/HrAccess.jsx`: no HR data request without `hr.read`
+- `frontend/src/pages/sales/Lead360.jsx`: customer link
+- `frontend/src/styles/hr.css`, `frontend/src/index.css`: phone width
+- `.github/workflows/erp-release-verification.yml`: runs the new notification test
+- `frontend/test/browser-security.mjs`: HR and Gate refusal check
+- `AUDIT_REPORT.md` (this section)
+
+New:
+- `backend/test/notifications/recordAccessHistory.test.js`
+- `backend/test/store/shortagePooling.test.js`: three new cases (file existed)
+- `backend/test/production/bomRequirement.test.js`: `buyQuantity` cases (file existed)
+
+Nothing to set on Render or Vercel. No new settings. After deploying, run `npm ci` in `backend` and
+`frontend` (the lock files changed).
+
+
+## Client delivery reconciliation — 2026-12-10
+
+The score and 2,075 screen opens above are historical branch-specific audit evidence, not a certification of the combined release. PR #34 and #35 are merged in main at `7ff7475`; Vercel reports success. The separate hardening branch was nine commits ahead and five behind main. This release candidate retains the current main tree and the 22 audit changes, with the browser tests combined so quotation, optional supplier registration, PR access and HR/Gate refusal checks all remain present. Notification test fixtures are limited to a local test database. Fresh CI and Vercel checks, backend deployed revision, client UAT, backup/restore verification and dependency risk assessment remain release gates. Do not rewrite historical data or merge obsolete PRs. No live database writes performed.

@@ -58,6 +58,8 @@ export async function filterNewNotifications(rows){
  return out.filter(Boolean);
 }
 /** For historical rows, match before pagination and before counts, without deleting history.
+ * Inside a $lookup pipeline the `let` variables are $$kind / $$subject; a single $ would read a field
+ * of the joined document instead, so no subject would ever match and the person's own history would vanish.
  * Lookup is only enabled for the explicitly restricted models. */
 export async function notificationVisibilityStages(userId){
  const access=await notificationAccess(userId);
@@ -66,7 +68,7 @@ export async function notificationVisibilityStages(userId){
  const approvalModel=mongoose.models.ApprovalRequest;
  if(Object.keys(access.restricted).length){
    if(!approvalModel) stages.push({$match:{entityType:{$ne:'ApprovalRequest'}}});
-   else stages.push({$lookup:{from:approvalModel.collection.name,let:{subject:'$entityId',kind:'$entityType'},pipeline:[{$match:{$expr:{$and:[{$eq:['$kind','ApprovalRequest']},{$eq:['$_id','$subject']}]}}},{$project:{entityType:1,entityId:1}}],as:'_approvalSubject'}},{$match:{$or:[{entityType:{$ne:'ApprovalRequest'}},{'_approvalSubject.0':{$exists:true},'_approvalSubject.0.entityType':{$ne:'ApprovalRequest'}}]}});
+   else stages.push({$lookup:{from:approvalModel.collection.name,let:{subject:'$entityId',kind:'$entityType'},pipeline:[{$match:{$expr:{$and:[{$eq:['$$kind','ApprovalRequest']},{$eq:['$_id','$$subject']}]}}},{$project:{entityType:1,entityId:1}}],as:'_approvalSubject'}},{$match:{$or:[{entityType:{$ne:'ApprovalRequest'}},{'_approvalSubject.0':{$exists:true},'_approvalSubject.0.entityType':{$ne:'ApprovalRequest'}}]}});
  }
  for(const [type,module] of Object.entries(OWNED)){
    const level=access.restricted[module];
@@ -74,7 +76,7 @@ export async function notificationVisibilityStages(userId){
    const model=mongoose.models[type];
    if(!model){stages.push({$match:{$and:[{entityType:{$ne:type}},{'_approvalSubject.0.entityType':{$ne:type}}]}});continue;}
    const cond=conditionFor({level,userId,team:level==='TEAM'?access.team:[]});
-   stages.push({$lookup:{from:model.collection.name,let:{subject:{$cond:[{$eq:['$entityType','ApprovalRequest']},{$arrayElemAt:['$_approvalSubject.entityId',0]},'$entityId']},kind:{$cond:[{$eq:['$entityType','ApprovalRequest']},{$arrayElemAt:['$_approvalSubject.entityType',0]},'$entityType']}},pipeline:[{$match:{$expr:{$and:[{$eq:['$kind',type]},{$eq:['$_id','$subject']}]}}},{$match:cond},{$project:{_id:1}}],as:'_visibleSubject'}},
+   stages.push({$lookup:{from:model.collection.name,let:{subject:{$cond:[{$eq:['$entityType','ApprovalRequest']},{$arrayElemAt:['$_approvalSubject.entityId',0]},'$entityId']},kind:{$cond:[{$eq:['$entityType','ApprovalRequest']},{$arrayElemAt:['$_approvalSubject.entityType',0]},'$entityType']}},pipeline:[{$match:{$expr:{$and:[{$eq:['$$kind',type]},{$eq:['$_id','$$subject']}]}}},{$match:cond},{$project:{_id:1}}],as:'_visibleSubject'}},
      {$match:{$or:[{$and:[{entityType:{$ne:type}},{'_approvalSubject.0.entityType':{$ne:type}}]},{'_visibleSubject.0':{$exists:true}}]}},{$unset:'_visibleSubject'});
  }
  if(Object.keys(access.restricted).length)stages.push({$unset:'_approvalSubject'});

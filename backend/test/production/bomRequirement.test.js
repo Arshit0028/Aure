@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import br, { exact, text, scaleLine, uomFactor, explode, legacyRequired, quantityProblem, ceilTo } from '../../src/services/bomRequirement.js';
+import br, { exact, text, scaleLine, uomFactor, explode, legacyRequired, quantityProblem, ceilTo, buyQuantity } from '../../src/services/bomRequirement.js';
 
 const KG = { _id: 'aaaaaaaaaaaaaaaaaaaaaaa1', code: 'KG', decimals: 3 };
 const GM = { _id: 'aaaaaaaaaaaaaaaaaaaaaaa2', code: 'GM', decimals: 0, baseUom: KG._id, conversionToBase: 0.001 };
@@ -146,4 +146,21 @@ test('without that conversion the line is refused and the problem names the item
 
 test("an item's conversion for one unit does not apply to another", () => {
   assert.equal(uomFactor(MTR, KG, [{ uom: NOS._id, factor: 0.35 }]).ok, false);
+});
+
+test('the quantity bought is rounded UP to the two decimals purchase keeps, never finer than the unit', () => {
+  /* 10.752 kg bought as 10.75 left the store issue 2 g short for ever (audit 123). */
+  assert.equal(buyQuantity(10.752, KG), 10.76);
+  assert.equal(buyQuantity(14.336, KG), 14.34);
+  assert.equal(buyQuantity(10.75, KG), 10.75);
+  assert.equal(buyQuantity(10.746, KG), 10.75);
+  assert.equal(buyQuantity(0.1 + 0.2, KG), 0.3);
+  assert.equal(buyQuantity('2.001', MTR), 2.01);
+  assert.equal(buyQuantity(2.5, NOS), 3);
+  assert.equal(buyQuantity(4, NOS), 4);
+  assert.equal(buyQuantity(0.004, KG), 0.01);
+  assert.equal(buyQuantity(0, KG), 0);
+  assert.equal(buyQuantity(-1, KG), 0);
+  /* Never less than what is short. */
+  for (const q of [0.001, 1.234, 7.0001, 99.999, 123.4567]) assert.ok(buyQuantity(q, KG) >= q, String(q));
 });
