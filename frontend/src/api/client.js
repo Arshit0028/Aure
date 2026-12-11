@@ -1,5 +1,6 @@
 import axios from "axios";
 import { notify, VERB_MESSAGES } from "../lib/notify.js";
+import { trustedApiOrigin } from "../lib/trustedDestinations.js";
 
 export const baseURL = import.meta.env.VITE_API_BASE_URL || "/api";
 
@@ -42,8 +43,8 @@ export function discoverDirect() {
     .then(async (r) => {
       const url = r.data?.data?.url;
       if (!url) { direct.off = true; return null; }
-      const origin = new URL(url).origin;
-      if (origin === pageOrigin) { direct.off = true; return null; }
+      const origin = trustedApiOrigin(url, {pageOrigin, configured:import.meta.env.VITE_TRUSTED_API_ORIGINS});
+      if (!origin || origin === pageOrigin) { direct.off = true; return null; }
       const base = `${origin}${new URL(baseURL, pageOrigin).pathname.replace(/\/$/, "")}`;
       try {
         await axios.get(`${base}/meta/direct`, { timeout: 15_000 });

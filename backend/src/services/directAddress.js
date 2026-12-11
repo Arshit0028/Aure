@@ -13,7 +13,8 @@ export function directAddress(env = process.env) {
   if (!raw) return null;
   try {
     const u = new URL(raw);
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.origin : null;
+    if (u.username || u.password) return null;
+    return u.protocol === 'https:' || (env.NODE_ENV !== 'production' && u.protocol === 'http:') ? u.origin : null;
   } catch {
     return null;
   }

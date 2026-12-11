@@ -29,16 +29,19 @@ export function config(env = process.env) {
   const clientSecret = String(env.GOOGLE_CLIENT_SECRET || '').trim();
   const domains = list(env.GOOGLE_WORKSPACE_DOMAINS);
   const base = directAddress(env);
+  // Endpoint overrides are for local test fixtures only, not production credential destinations.
+  const allowTestEndpoints=(env.NODE_ENV || process.env.NODE_ENV)==='test';
+  const endpoint=(key,official)=>allowTestEndpoints && env[key] ? env[key] : official;
   return {
     enabled: Boolean(clientId && clientSecret && domains.length),
     clientId, clientSecret, domains,
     gmailSend: String(env.GOOGLE_GMAIL_SEND || 'on').toLowerCase() !== 'off',
     redirectUri: String(env.GOOGLE_REDIRECT_URI || '').trim() || (base ? `${base}/api/auth/google/callback` : null),
-    authUrl: env.GOOGLE_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth',
-    tokenUrl: env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token',
-    jwksUrl: env.GOOGLE_JWKS_URL || 'https://www.googleapis.com/oauth2/v3/certs',
-    revokeUrl: env.GOOGLE_REVOKE_URL || 'https://oauth2.googleapis.com/revoke',
-    gmailUrl: String(env.GOOGLE_GMAIL_URL || 'https://gmail.googleapis.com').replace(/\/$/, ''),
+    authUrl: endpoint('GOOGLE_AUTH_URL', 'https://accounts.google.com/o/oauth2/v2/auth'),
+    tokenUrl: endpoint('GOOGLE_TOKEN_URL', 'https://oauth2.googleapis.com/token'),
+    jwksUrl: endpoint('GOOGLE_JWKS_URL', 'https://www.googleapis.com/oauth2/v3/certs'),
+    revokeUrl: endpoint('GOOGLE_REVOKE_URL', 'https://oauth2.googleapis.com/revoke'),
+    gmailUrl: String(endpoint('GOOGLE_GMAIL_URL', 'https://gmail.googleapis.com')).replace(/\/$/, ''),
   };
 }
 
@@ -66,7 +69,7 @@ export function authorizationUrl(cfg, { state, challenge, mode, loginHint }) {
 }
 
 async function postForm(url, form) {
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form), signal: AbortSignal.timeout(20_000) });
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form), redirect: 'error', signal: AbortSignal.timeout(20_000) });
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(body.error_description || body.error || `Google answered ${r.status}`), { status: r.status, googleError: body.error });
   return body;

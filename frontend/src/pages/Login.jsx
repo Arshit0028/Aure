@@ -56,24 +56,11 @@ const FLOWS = [
   },
 ];
 
-const SHOW_DEMO =
-  import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_LOGINS === "on";
-
-const DEMO_PASSWORD = "Admin@12345";
-
-const DEMO = [
-  ["admin@factory.local", "Everything"],
-  ["management@factory.local", "Approver"],
-  ["planner@factory.local", "Production"],
-  ["store@factory.local", "Stores"],
-  ["accounts@factory.local", "Finance"],
-];
-
 export default function Login() {
   const { signIn } = useAuth();
 
-  const [email, setEmail] = useState(SHOW_DEMO ? "admin@factory.local" : "");
-  const [password, setPassword] = useState(SHOW_DEMO ? DEMO_PASSWORD : "");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [google, setGoogle] = useState({ enabled: false });
@@ -293,8 +280,7 @@ export default function Login() {
               </h2>
 
               <p className="mt-2 text-[13px] leading-6 text-slate-500">
-                Sign in to access your workspace and manage your business
-                operations.
+                Sign in to the private NEMR Industries employee workspace. Use your ERP password, not your Google account password. Google sign-in opens the official Google website.
               </p>
             </div>
 
@@ -339,7 +325,7 @@ export default function Login() {
                 </div>
               </Field>
 
-              <Field label="Password">
+              <Field label="ERP password">
                 <div className="[&_input]:!h-12 [&_input]:!rounded-xl [&_input]:!border-slate-200 [&_input]:!bg-slate-50/70 [&_input]:focus:!border-indigo-400">
                   <TextInput
                     type="password"
@@ -381,47 +367,6 @@ export default function Login() {
                 </Button>
               </div>
             </form>
-
-            {/* Demo accounts */}
-            {SHOW_DEMO && (
-              <div className="mt-7 border-t border-slate-100 pt-6">
-                <div className="mb-3 flex items-center justify-between">
-                  <Eyebrow>DEMO ACCOUNTS</Eyebrow>
-                  <span className="rounded-md bg-amber-50 px-2 py-1 text-[9px] font-bold tracking-wide text-amber-700">
-                    DEVELOPMENT
-                  </span>
-                </div>
-
-                <div className="space-y-1">
-                  {DEMO.map(([mail, role]) => (
-                    <button
-                      key={mail}
-                      type="button"
-                      onClick={() => {
-                        setEmail(mail);
-                        setPassword(DEMO_PASSWORD);
-                      }}
-                      className="group flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-indigo-50"
-                    >
-                      <span className="truncate font-mono text-[11px] text-slate-600 group-hover:text-indigo-700">
-                        {mail}
-                      </span>
-
-                      <span className="shrink-0 text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                        {role}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                <p className="mt-3 text-[11px] text-slate-400">
-                  Seed password:{" "}
-                  <span className="font-mono text-slate-600">
-                    {DEMO_PASSWORD}
-                  </span>
-                </p>
-              </div>
-            )}
 
             {/* Security footer */}
             <div className="mt-7 flex items-center justify-center gap-2 border-t border-slate-100 pt-5 text-[11px] text-slate-400">

@@ -77,3 +77,30 @@ jobs:
           "$RUNNER_TEMP/aure-browser-tools/node_modules/.bin/playwright" install --with-deps chromium
           export AURE_BROWSER_TOOLS="$RUNNER_TEMP/aure-browser-tools"
           node frontend/test/browser-security.mjs
+  security-advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Collect full and runtime-only npm advisory evidence
+        shell: bash
+        run: |
+          mkdir -p security-evidence
+          for part in backend frontend; do
+            for scope in full runtime; do
+              args=()
+              if [ "$scope" = runtime ]; then args+=(--omit=dev); fi
+              status=0
+              (cd "$part" && npm audit "${args[@]}" --json) > "security-evidence/$part-$scope.json" || status=$?
+              node --input-type=module -e 'import fs from "node:fs"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(r.error||!r.metadata?.vulnerabilities)process.exit(1); console.log(process.argv[1],JSON.stringify(r.metadata.vulnerabilities)); for(const [name,v] of Object.entries(r.vulnerabilities||{}))console.log(name,v.severity,JSON.stringify(v.fixAvailable));' "security-evidence/$part-$scope.json"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: npm-security-advisories
+          path: security-evidence/
+          retention-days: 14
