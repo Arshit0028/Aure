@@ -66,7 +66,7 @@ async function accessToken(userId) {
 export function gmailTransport(userId) {
   const cfg = oauth.config();
   const url = `${cfg.gmailUrl}/upload/gmail/v1/users/me/messages/send?uploadType=media`;
-  const post = (token, raw) => fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'message/rfc822' }, body: raw, signal: AbortSignal.timeout(110_000) });
+  const post = (token, raw) => fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'message/rfc822' }, body: raw, redirect: 'error', signal: AbortSignal.timeout(110_000) });
   return {
     mode: 'gmail',
     async sendMail(msg) {
