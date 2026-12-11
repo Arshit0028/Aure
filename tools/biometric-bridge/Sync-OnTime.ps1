@@ -6,13 +6,15 @@
                                        new punches, daily snapshot (hourly)
   .\Sync-OnTime.ps1 -Mode Employees   send the employee list now
   .\Sync-OnTime.ps1 -Mode Punches     send every punch not sent yet (the first run sends all history)
-  .\Sync-OnTime.ps1 -Mode Daily       send OnTime's processed days now
+  .\Sync-OnTime.ps1 -Mode Daily       send OnTime's processed days now (last month and this one)
+  .\Sync-OnTime.ps1 -Mode History     send every processed day since -From (default 2020-01-01), once
   .\Sync-OnTime.ps1 -Mode Heartbeat   tell the ERP the bridge is alive
   .\Sync-OnTime.ps1 -Mode ResetPunches  forget the last punch sent, so the next run sends all history again
 #>
 param(
-  [ValidateSet('Test', 'Run', 'Employees', 'Punches', 'Daily', 'Heartbeat', 'ResetPunches')]
-  [string]$Mode = 'Run'
+  [ValidateSet('Test', 'Run', 'Employees', 'Punches', 'Daily', 'History', 'Heartbeat', 'ResetPunches')]
+  [string]$Mode = 'Run',
+  [string]$From = '2020-01-01'
 )
 
 . (Join-Path $PSScriptRoot 'Common.ps1')
@@ -48,22 +50,35 @@ function Sync-Punches($Cfg, $State) {
   Write-Log "Punches: $total new sent (last record $($State.lastPunchId))."
 }
 
-function Sync-Daily($Cfg, $State) {
+function Sync-Daily($Cfg, $State, $From = $null) {
+  # One snapshot, read from OnTime a month at a time so a long history never sits in memory at once.
+  # The ERP keeps days before the snapshot's first day from earlier snapshots, so the whole history
+  # is sent once (-Mode History) and the hourly run sends only the recent months.
   $today = (Get-Date).Date
-  $from = (New-Object DateTime $today.Year, $today.Month, 1).AddMonths(-[int]$Cfg.DailyMonthsBack)
-  $rows = Invoke-OnTimeQuery $Cfg (Get-QueryText 'daily') @{ fromDate = $from; toDate = $today.AddDays(1) }
-  if ($rows.Count -eq 0) { Write-Log "Daily: OnTime has no processed days since $($from.ToString('yyyy-MM-dd'))." 'WARN'; return }
+  if ($From) { $startDay = ([DateTime]$From).Date } else { $startDay = (New-Object DateTime $today.Year, $today.Month, 1).AddMonths(-[int]$Cfg.DailyMonthsBack) }
+  $sql = Get-QueryText 'daily'
   $snapshotId = [guid]::NewGuid().ToString('N')
-  $batch = 0
-  for ($i = 0; $i -lt $rows.Count; $i += 500) {
-    $end = [Math]::Min($i + 500, $rows.Count) - 1
-    [void](Send-Api $Cfg '/daily/batch' @{ snapshotId = $snapshotId; batch = $batch; rows = @($rows[$i..$end]) })
-    $batch++
+  $batch = 0; $total = 0
+  $monthStart = New-Object DateTime $startDay.Year, $startDay.Month, 1
+  while ($monthStart -le $today) {
+    $a = $monthStart; if ($a -lt $startDay) { $a = $startDay }
+    $b = $monthStart.AddMonths(1); if ($b -gt $today.AddDays(1)) { $b = $today.AddDays(1) }
+    $rows = Invoke-OnTimeQuery $Cfg $sql @{ fromDate = $a; toDate = $b }
+    for ($i = 0; $i -lt $rows.Count; $i += 500) {
+      $end = [Math]::Min($i + 500, $rows.Count) - 1
+      [void](Send-Api $Cfg '/daily/batch' @{ snapshotId = $snapshotId; batch = $batch; rows = @($rows[$i..$end]) })
+      $batch++
+    }
+    $total += $rows.Count
+    if ($null -ne $From) { Write-Log ("Daily: {0} sent ({1} rows so far)." -f $monthStart.ToString('yyyy-MM', $Inv), $total) }
+    $rows = $null
+    $monthStart = $monthStart.AddMonths(1)
   }
-  $res = Send-Api $Cfg '/daily/complete' @{ snapshotId = $snapshotId; batchCount = $batch; rowCount = $rows.Count }
+  if ($total -eq 0) { Write-Log "Daily: OnTime has no processed days since $($startDay.ToString('yyyy-MM-dd'))." 'WARN'; return }
+  $res = Send-Api $Cfg '/daily/complete' @{ snapshotId = $snapshotId; batchCount = $batch; rowCount = $total }
   $State.lastDailyAt = (Get-Date).ToUniversalTime().ToString('o')
   Save-State $State
-  Write-Log "Daily: $($res.rowCount) day rows from $($from.ToString('yyyy-MM-dd')) published in $batch parts."
+  Write-Log "Daily: $($res.rowCount) day rows from $($startDay.ToString('yyyy-MM-dd')) published in $batch parts."
 }
 
 function Test-Bridge($Cfg) {
@@ -115,6 +130,7 @@ try {
     'Employees' { Sync-Employees $cfg $state }
     'Punches'   { Sync-Punches $cfg $state }
     'Daily'     { Sync-Daily $cfg $state }
+    'History'   { Sync-Daily $cfg $state ([DateTime]::ParseExact($From, 'yyyy-MM-dd', $Inv)) }
     'ResetPunches' { $state.lastPunchId = 0; Save-State $state; Write-Log 'Punch position reset; the next run sends all history.' }
     'Run' {
       $steps = @(
