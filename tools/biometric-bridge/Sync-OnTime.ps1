@@ -68,6 +68,7 @@ function Sync-Daily($Cfg, $State) {
 
 function Test-Bridge($Cfg) {
   Write-Host ''
+  Write-Host "NEMR OnTime bridge version $BridgeVersion"
   Write-Host "1. SQL Server $($Cfg.SqlServer), database $($Cfg.Database)"
   $v = Invoke-OnTimeQuery $Cfg 'SELECT CAST(SERVERPROPERTY(''ProductVersion'') AS varchar(40)) AS version, DB_NAME() AS db, SUSER_SNAME() AS login'
   Write-Host ("   OK: version {0}, database {1}, login {2}" -f $v[0].version, $v[0].db, $v[0].login) -ForegroundColor Green

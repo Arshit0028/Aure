@@ -19,6 +19,7 @@ param(
 
 . (Join-Path $PSScriptRoot 'Common.ps1')
 
+Write-Host "NEMR OnTime bridge version $BridgeVersion"
 $Quiet = [bool]$Token
 function Ask([string]$Prompt, [string]$Default) {
   if ($Quiet) { return $Default }
