@@ -112,7 +112,8 @@ router.get('/:id', can('sales.order.view'), load('SalesOrder', {
       };
     }
   }
-  ok(res, { order: o, approval, delivery, fromQuotation });
+  const billing = o.billingAddress ? { address:o.billingAddress,source:"ORDER" } : o.lead?.billingAddress ? {address:o.lead.billingAddress,source:"LEAD"} : {address:qo.resolveBilling({customer:o.customer}),source:"CUSTOMER"};
+  ok(res, { order: o, approval, delivery, billing, fromQuotation });
 }));
 
 /*
@@ -120,7 +121,7 @@ router.get('/:id', can('sales.order.view'), load('SalesOrder', {
  * (its products and quantities, no prices, to the people on the floors that build it). From the
  * sender's own Gmail (services/mail/documentMail.js). GET drafts the mail; POST sends it.
  */
-const ORDER_MAIL = { customer: ['composeOrderAck', 'sendOrderAck'], shopfloor: ['composeOrderShopfloor', 'sendOrderShopfloor'] };
+const ORDER_MAIL = { customer: ['composeOrderAck', 'sendOrderAck'], shopfloor: ['composeOrderShopfloor', 'sendOrderShopfloor'], dispatch: ['composeOrderDispatch', 'sendOrderDispatch'] };
 const orderMail = (req) => {
   const fns = ORDER_MAIL[req.params.audience];
   if (!fns) throw notFound('There is no such mail for an order.');
@@ -141,6 +142,13 @@ router.post('/:id/mail/:audience', can('sales.order.send'), load('SalesOrder'), 
 router.post('/', can('sales.order.punch'), asyncRoute(async (req, res) => {
   const result = await inTransaction((session) => os.punchManual({ payload: req.body, actor: req.user, session }));
   created(res, result.order);
+}));
+
+router.post('/:id/address-amendment', can('sales.order.edit'), load('SalesOrder'), asyncRoute(async (req,res)=>{
+  const {changes,reason}=req.body||{};
+  if(!changes || typeof changes!=='object' || Array.isArray(changes) || !Object.keys(changes).length || Object.keys(changes).some(k=>!['billingAddress','shippingAddress'].includes(k))) throw badRequest('Only Bill To and Ship To may be amended here.');
+  const {amendOrder}=await import('../../../services/o2c/amend.js');
+  ok(res,await amendOrder({soId:req.doc._id,changes,reason,actor:req.user}));
 }));
 
 router.patch('/:id', can('sales.order.edit'), load('SalesOrder'), asyncRoute(async (req, res) => {

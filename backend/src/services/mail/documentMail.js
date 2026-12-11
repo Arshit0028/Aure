@@ -328,6 +328,68 @@ export async function sendOrderShopfloor({ id, body, actor }) {
   return { sent: true, log: { _id: log._id, number: log.number, status: log.status }, to: env.to, cc: env.cc };
 }
 
+
+// Internal dispatch mail is coordination only, never a shipment or release decision.
+// Everyone receives the whole order, so each recipient must cover ALL its floors.
+export function dispatchPeople(users,{floors,plant,division,access=new Map(),divisionAccess=new Map(),unrestricted=[],excludeId}={}){
+ const out=[];
+ if(!plant||!division||!floors?.length)return out;
+ for(const u of users||[]){
+  if(u.isActive===false||u.deletedAt||S(u._id)===S(excludeId)||!mailable(u.email)||/@factory\.local$/i.test(u.email))continue;
+  const roles=(u.roles||[]).filter(r=>r&&typeof r==='object'),roleCodes=roles.map(r=>String(r.code||'').toUpperCase());
+  if(roleCodes.some(c=>['ADMIN','MANAGEMENT'].includes(c)))continue;
+  const permissionSet=withImplied(expand([...(u.extraPermissions||[]),...roles.flatMap(r=>r.permissions||[])]));
+  for(const p of u.deniedPermissions||[])permissionSet.delete(p);
+  const teams=['production','quality','dispatch'].filter(team=>permissionSet.has(team+'.read')&&[team+'.create',team+'.update',team+'.approve',team+'.post'].some(p=>permissionSet.has(p)));
+  if(!teams.length||!plantAllows(access.get(S(u._id)),roleCodes,plant,unrestricted))continue;
+  const div=divisionAccess.get(S(u._id));
+  if(!div?.all&&![...(div?.own||[]),...(div?.granted||[])].includes(division))continue;
+  const allowed=allowedFloors({...u,roleCodes,permissionSet});
+  if(allowed!==null&&!floors.every(k=>allowed.includes(k)))continue;
+  if(teams.includes('production')&&!(u.shopfloors||[]).length)continue;
+  out.push({email:String(u.email).trim().toLowerCase(),name:u.name,teams});
+ }
+ return out;
+}
+export function dispatchMailState(o,confirmed){
+ if(!confirmed||['CANCELLED','REJECTED','CLOSED','DELIVERED','COMPLETED'].includes(o.status)||o.dispatchStatus==='DISPATCHED'||!(o.lines||[]).length)return {sendable:false,reason:'Only a confirmed, open order with outstanding dispatch and order lines can be coordinated.'};
+ return {sendable:true};
+}
+export function validateDispatchRecipients(people,body){
+ const selected=uniq([...[].concat(body.to||[]),...[].concat(body.cc||[]),...[].concat(body.bcc||[])]);
+ const allowed=new Map(people.map(p=>[p.email,p]));
+ if(!selected.length||selected.some(e=>!allowed.has(e)))throw E(400,'Select only authorized internal dispatch recipients.','INVALID_RECIPIENT');
+ for(const team of ['production','quality','dispatch'])if(!selected.some(e=>allowed.get(e).teams.includes(team)))throw E(400,'At least one authorized recipient is required from '+team+'.','MISSING_TEAM');
+}
+async function dispatchDraft(id,actor){
+ const o=await loadOrder(id),ctx=await orderContext(o),{floors,of}=await floorsOfOrder(o);
+ const users=await M('User').find({isActive:{$ne:false},deletedAt:null}).select('name email roles extraPermissions deniedPermissions shopfloors isActive').populate('roles','code permissions').limit(5000).lean();
+ const plant=o.plant?._id||o.plant;
+ const [{unrestrictedRoles},{userDivisions},records]=await Promise.all([import('../../tenancy/plantScope.js'),import('../../tenancy/divisionScope.js'),plant?M('UserPlantAccess').find({user:{$in:users.map(u=>u._id)}}).lean():[]]);
+ const divisions=new Map(await Promise.all(users.map(async u=>[S(u._id),await userDivisions(u)])));
+ const people=dispatchPeople(users,{floors:floors.map(f=>f.key),plant,division:o.division,access:new Map(records.map(a=>[S(a.user),a])),divisionAccess:divisions,unrestricted:unrestrictedRoles(),excludeId:actor?._id});
+ const missing=['production','quality','dispatch'].filter(t=>!people.some(p=>p.teams.includes(t)));
+ const state=dispatchMailState(o,ctx.confirmed);
+ const blocked=state.reason||(missing.length?'No authorized recipient configured for '+missing.join(', ')+'. Ask the administrator to check plant, division, floor and email access.':null);
+ const {formatAddress}=await import('../partyAddress.js');
+ const {default:qo}=await import('../quotationOrders.js');
+ const billing=formatAddress(o.billingAddress||qo.resolveBilling({lead:o.lead,customer:o.customer}));
+ const details=factsHtml('Dispatch coordination',[['Bill To',billing],['Ship To',ctx.delivery],['Current dispatch state',o.dispatchStatus],['Requested delivery date',day(o.deliveryDate||o.promisedDate)]])+orderDetailsHtml({...o,remarks:null},{...ctx,prices:false,floors:of});
+ return {o,people,draft:{kind:'SO_DISPATCH_COORDINATION',title:'Dispatch coordination — '+o.number,number:o.number,sendable:!blocked,blockedReason:blocked,to:people.map(p=>p.email),cc:[],suggestions:people.map(p=>({email:p.email,name:p.name,why:p.teams.join(' / ')})),subject:'Dispatch coordination — '+o.number+' — '+(o.customer?.name||''),body:'Hello Production, Quality and Dispatch teams,\n\nPlease coordinate readiness, quality clearance and dispatch planning for '+o.number+'. Confirm the remaining quantities and delivery address before preparing the shipment. Follow the existing ERP release, quality and dispatch approvals. This email is not authorization to ship.\n\nRegards,\n'+(actor?.name||''),details,attachments:[],notes:['Internal coordination only. No commercial rates or totals are included. The mail does not change dispatch status or release goods.'],history:await earlier('SalesOrder',o._id,'SO_DISPATCH_COORDINATION')}};
+}
+export async function composeOrderDispatch(id,actor){return (await dispatchDraft(id,actor)).draft;}
+export async function sendOrderDispatch({id,body,actor}){
+ const {o,people,draft}=await dispatchDraft(id,actor);
+ if(!draft.sendable)throw E(409,draft.blockedReason,'NOT_SENDABLE');
+ const m=readMessage(body);
+ validateDispatchRecipients(people,m);
+ const env=await envelope({actor,to:m.to,cc:m.cc,bcc:m.bcc});
+ const html=plainFrame(textToHtml(m.text.trim()||draft.body)+draft.details);
+ const log=await sendAndLog({actor,env,subject:m.subject,html,entityType:'SalesOrder',entityId:o._id,entityNumber:o.number,templateCode:'SO_DISPATCH_COORDINATION',plant:o.plant});
+ await recordAudit({action:'SEND',module:'sales',entityType:'SalesOrder',entityId:o._id,entityNumber:o.number,actor,message:'Dispatch coordination mail sent: '+env.to.join(', ')}).catch(()=>{});
+ return {sent:true,log:{_id:log._id,number:log.number,status:log.status},to:env.to,cc:env.cc};
+}
+
 /* ------------------------------------------------------------------ *
  * Sales invoice
  * ------------------------------------------------------------------ */
@@ -637,6 +699,6 @@ export async function sendRfq({ id, body, actor }) {
 
 export default {
   textToHtml, factsHtml, tableHtml, orderDetailsHtml, orderAckState, floorPeople, invoiceState, shipmentState, shipmentDetailsHtml, rfqState, rfqDetailsHtml,
-  composeOrderAck, sendOrderAck, composeOrderShopfloor, sendOrderShopfloor, composeInvoice, sendInvoice,
+  composeOrderAck, sendOrderAck, composeOrderShopfloor, sendOrderShopfloor, composeOrderDispatch, sendOrderDispatch, composeInvoice, sendInvoice,
   composeShipment, sendShipment, autoDeliveryMail, composeRfq, sendRfq,
 };

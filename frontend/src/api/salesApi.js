@@ -430,6 +430,7 @@ export const ordersApi = {
   get: (id) => GET(`/sales/orders/${id}`),
   create: (body) => POST("/sales/orders", body),
   update: (id, body) => PATCH(`/sales/orders/${id}`, body),
+  amendAddress: (id, body) => POST(`/sales/orders/${id}/address-amendment`, body),
   confirm: (id, body) => POST(`/sales/orders/${id}/confirm`, body),
   confirmationCheck: (id) => GET(`/sales/orders/${id}/confirmation-check`),
   submitForApproval: (id) => POST(`/sales/orders/${id}/submit`, {}),
