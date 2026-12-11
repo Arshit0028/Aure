@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { envelope, sendAndLog, senderFor, isEmail, getSettings } from './mailCentre.js';
+import { envelope, sendAndLog, senderFor, isEmail, getSettings, parseAddresses } from './mailCentre.js';
 import { recordAudit } from '../audit.js';
 import { textToHtml } from '../salesEmail.js';
 import { allowedFloors } from '../../tenancy/shopfloorPolicy.js';
@@ -356,7 +356,7 @@ export function dispatchMailState(o,confirmed){
  return {sendable:true};
 }
 export function validateDispatchRecipients(people,body){
- const selected=uniq([...[].concat(body.to||[]),...[].concat(body.cc||[]),...[].concat(body.bcc||[])]);
+ const selected=[...new Set([...parseAddresses(body.to,'To'),...parseAddresses(body.cc,'Cc'),...parseAddresses(body.bcc,'Bcc')])];
  const allowed=new Map(people.map(p=>[p.email,p]));
  if(!selected.length||selected.some(e=>!allowed.has(e)))throw E(400,'Select only authorized internal dispatch recipients.','INVALID_RECIPIENT');
  for(const team of ['production','quality','dispatch'])if(!selected.some(e=>allowed.get(e).teams.includes(team)))throw E(400,'At least one authorized recipient is required from '+team+'.','MISSING_TEAM');
