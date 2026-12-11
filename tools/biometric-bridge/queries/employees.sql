@@ -11,8 +11,9 @@ SELECT
   e.branch_id                                                           AS branchId,
   e.category_id                                                         AS categoryId,
   e.shift_id                                                            AS shiftId,
-  e.join_date                                                           AS joiningDate,
-  e.left_date                                                           AS leavingDate,
+  -- OnTime fills an empty date with 1900-01-01; that means "none", not "left in 1900".
+  CASE WHEN e.join_date < '19010101' THEN NULL ELSE e.join_date END     AS joiningDate,
+  CASE WHEN e.left_date < '19010101' THEN NULL ELSE e.left_date END     AS leavingDate,
   CAST(ISNULL(e.is_active, 1) AS bit)                                   AS isActive,
   CAST(ISNULL(e.deleted, 0) AS bit)                                     AS isDeleted
 FROM dbo.employees e
