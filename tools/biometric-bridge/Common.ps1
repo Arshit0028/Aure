@@ -2,7 +2,7 @@
 # Windows PowerShell 5.1 compatible. Reads OnTime's SQL Server and posts to the ERP's /api/biometric.
 
 $ErrorActionPreference = 'Stop'
-$BridgeVersion = '2026-12-11.8'
+$BridgeVersion = '2026-12-11.9'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $BridgeDir  = $PSScriptRoot
