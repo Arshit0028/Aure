@@ -1,5 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { get, post } from "../api/client.js";
+import { googleAuthorizationDestination } from "./trustedDestinations.js";
 
 /**
  * Sign in with Google (work account) and connect Gmail for sending — rounds 119, 121.
@@ -33,7 +34,7 @@ export async function startGoogleSignIn(hint) {
   const client = randomValue();
   sessionStorage.setItem(KEY, client);
   const { data } = await post("/auth/google/start", { client, origin: window.location.origin, hint: hint && hint.includes("@") ? hint : undefined }, { silent: true });
-  window.location.assign(data.url);
+  window.location.assign(googleAuthorizationDestination(data.url));
 }
 
 /** The value this tab made for the sign-in in progress — read once. */
@@ -46,7 +47,7 @@ export function takeClient() {
 /** Send the signed-in person to Google to allow sending from their Gmail, then back to `returnTo`. */
 export async function connectGmail(returnTo = window.location.pathname) {
   const { data } = await post("/auth/google/connect", { origin: window.location.origin, return: returnTo }, { silent: true });
-  window.location.assign(data.url);
+  window.location.assign(googleAuthorizationDestination(data.url));
 }
 
 /** A value from the address's #fragment, removed from the address bar once read. */
