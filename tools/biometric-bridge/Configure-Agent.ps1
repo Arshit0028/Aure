@@ -74,10 +74,11 @@ $cfg = [ordered]@{
 }
 ConvertTo-Json -InputObject $cfg | Set-Content -Path $ConfigPath -Encoding UTF8
 
-# Only Administrators and SYSTEM (the scheduled task) can read the file holding the token.
-& icacls.exe $ConfigPath /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
+# Only Administrators, SYSTEM (the scheduled task) and the person who ran this can read the file holding the token.
+$me = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value + ':F'
+& icacls.exe $ConfigPath /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' $me | Out-Null
 
 Write-Host ''
-Write-Host "Saved $ConfigPath (readable by Administrators and SYSTEM only)." -ForegroundColor Green
+Write-Host "Saved $ConfigPath (readable by you, Administrators and SYSTEM only)." -ForegroundColor Green
 Write-Host ("  Address:  {0}`n  Source:   {1}`n  SQL:      {2} / {3}`n  Login:    {4}" -f $cfg.ServerUrl, $cfg.SourceId, $cfg.SqlServer, $cfg.Database, $(if ($SqlUser) { $SqlUser } else { 'Windows login' }))
 Write-Host 'Next: .\Sync-OnTime.ps1 -Mode Test'
