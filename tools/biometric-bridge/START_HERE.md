@@ -45,5 +45,5 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 
 - **New token:** run `.\New-Token.ps1`, put the new token on Render, then run `.\Configure-Agent.ps1` again.
 - **Send all punch history again:** `.\Sync-OnTime.ps1 -Mode ResetPunches`, then `-Mode Punches`. Sending a punch twice is safe.
-- **More months in the daily snapshot:** in `config.json`, set `DailyMonthsBack` (default 1, meaning the previous month and the current one).
+- **Past months (once):** `.\Sync-OnTime.ps1 -Mode History -From 2025-01-01` sends every processed day since that date. The ERP keeps them; the hourly run then only refreshes last month and this one (`DailyMonthsBack` in `config.json`).
 - **Remove the task:** `.\Install-Tasks.ps1 -Remove`

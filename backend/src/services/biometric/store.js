@@ -180,6 +180,11 @@ export async function completeDaily(source, body, { log = () => {} } = {}) {
  * a day or a month. Built from the batches; the previous copy stays in use until the new one is
  * complete, then it is removed. Started after publishing and at server start (a restart half way
  * picks it up again).
+ *
+ * The bridge sends a recent window (e.g. last month and this one) every hour, and the whole history
+ * once. Days before the new snapshot's first day are carried over from the previous copy, so history
+ * sent once stays readable. Carried rows are tagged carriedFrom until the new copy is live, so an
+ * interrupted or overtaken build hands them back. Staging batches of older snapshots are removed.
  */
 let building = null;
 export async function materialize(source, { log = () => {} } = {}) {
@@ -192,7 +197,12 @@ export async function materialize(source, { log = () => {} } = {}) {
       if (!m?.snapshotId || m.materializedSnapshotId === m.snapshotId) return result;
       await ensureIndexes();
       const snap = m.snapshotId;
-      await col('daily').deleteMany({ source, snapshotId: snap }); // a half-built copy from before a restart
+      const prev = m.materializedSnapshotId || null;
+      const giveBack = async () => {
+        if (prev) await col('daily').updateMany({ source, snapshotId: snap, carriedFrom: prev }, { $set: { snapshotId: prev }, $unset: { carriedFrom: '' } });
+        await col('daily').deleteMany({ source, snapshotId: snap });
+      };
+      await giveBack(); // a half-built copy from before a restart
       let rows = 0;
       const cursor = col('batches').find({ source, snapshotId: snap }).sort({ batch: 1 });
       for await (const b of cursor) {
@@ -201,12 +211,23 @@ export async function materialize(source, { log = () => {} } = {}) {
         rows += docs.length;
       }
       if (rows !== m.rowCount) throw new Error(`copied ${rows} of ${m.rowCount} rows`);
+      /* History before this snapshot's first day comes over from the copy HR reads now. */
+      let carried = 0;
+      if (prev && prev !== snap) {
+        const first = await col('daily').find({ source, snapshotId: snap }).project({ _id: 0, day: 1 }).sort({ day: 1 }).limit(1).next();
+        if (first?.day) {
+          const moved = await col('daily').updateMany({ source, snapshotId: prev, day: { $lt: first.day } }, { $set: { snapshotId: snap, carriedFrom: prev } });
+          carried = moved.modifiedCount || 0;
+        }
+      }
       const done = await col('manifests').updateOne({ _id: source, snapshotId: snap }, { $set: { materializedSnapshotId: snap, materializedAt: new Date() } });
-      if (!done.matchedCount) { await col('daily').deleteMany({ source, snapshotId: snap }); continue; } // overtaken
-      /* HR now reads this copy; the one before goes. */
+      if (!done.matchedCount) { await giveBack(); continue; } // overtaken
+      /* HR now reads this copy; the one before goes, and so do the staging batches of older uploads. */
+      await col('daily').updateMany({ source, snapshotId: snap, carriedFrom: { $exists: true } }, { $unset: { carriedFrom: '' } });
       await col('daily').deleteMany({ source, snapshotId: { $ne: snap } });
-      log(`biometric: daily snapshot ready for HR — ${rows} rows`);
-      result = { built: true, rows };
+      if (m.publishedAt) await col('batches').deleteMany({ source, snapshotId: { $ne: snap }, createdAt: { $lt: m.publishedAt } });
+      log(`biometric: daily snapshot ready for HR — ${rows} rows, ${carried} earlier rows kept`);
+      result = { built: true, rows, carried };
     }
     return result;
   })().finally(() => { building = null; });
