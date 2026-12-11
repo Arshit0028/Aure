@@ -79,7 +79,7 @@ export default function SalesOrderList() {
     {data.map(o=>{const delivery=deliveryState(o);const path='/sales/orders/'+o._id;return <tr key={o._id} onClick={()=>navigate(path)}>
      <td data-label="Order number"><Link className="so-order-link" to={path} onClick={e=>e.stopPropagation()}>{o.number}</Link>{o.customerPoNumber&&<small className="so-po">PO {o.customerPoNumber}</small>}</td>
      <td data-label="Customer"><span className="so-customer">{o.customer?.name||'—'}</span></td>
-     <td data-label="Order status"><div className="so-chip-stack"><Chip value={o.status}/>{o.dispatchStatus==="DISPATCHED"&&<Chip value={o.dispatchStatus}/>}{o.pendingDocuments&&<Chip label="Pending documents" tone="warn"/>}{handoffException(o.handoffStatus)&&<Chip label={'Handoff '+statusLabel(o.handoffStatus).toLowerCase()} tone={o.handoffStatus==='FAILED'?'bad':'warn'}/>}</div></td>
+     <td data-label="Order status"><div className="so-chip-stack"><Chip value={o.status}/>{["DISPATCHED","PARTIALLY_DISPATCHED"].includes(o.dispatchStatus)&&<Chip value={o.dispatchStatus}/>}{o.pendingDocuments&&<Chip label="Pending documents" tone="warn"/>}{handoffException(o.handoffStatus)&&<Chip label={'Handoff '+statusLabel(o.handoffStatus).toLowerCase()} tone={o.handoffStatus==='FAILED'?'bad':'warn'}/>}</div></td>
      
      <td data-label="Invoicing"><Chip value={o.invoiceStatus}/></td>
      <td data-label="Value" className="so-money">{money(o.grandTotal,o.currency)}</td>

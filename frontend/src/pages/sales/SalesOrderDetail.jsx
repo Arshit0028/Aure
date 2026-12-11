@@ -455,7 +455,7 @@ export default function SalesOrderDetail() {
                 {a.source&&a.source!=="ORDER"&&<p className="s-muted">From {a.source==="LEAD"?"lead":"customer master"} — not yet saved on this order.</p>}
               </div>)}
               {!canChangeAddress&&<p className="s-muted">Address changes are restricted after invoicing, shipment or closure. Existing documents are not rewritten.</p>}
-              {canChangeAddress&&!draftAddress&&<p className="s-muted">Confirmed orders require an audited amendment and existing engineering/costing checks.</p>}
+              {canChangeAddress&&!draftAddress&&<p className="s-muted">Confirmed orders require an audited amendment. Approved costing or frozen engineering must be reopened through the existing workflow before editing.</p>}
             </div>
           </section>
           <OrderWorkflowCard soId={id} />
