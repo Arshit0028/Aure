@@ -30,7 +30,8 @@ if ($SqlServer) { $instances = @($SqlServer) } else {
   foreach ($key in @('HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL', 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Microsoft SQL Server\Instance Names\SQL')) {
     if (Test-Path $key) {
       (Get-Item $key).GetValueNames() | ForEach-Object {
-        if ($_ -eq 'MSSQLSERVER') { $instances += '.' } else { $instances += ".\$_" }
+        $n = [string]$_
+        if ($n -eq 'MSSQLSERVER') { $instances += '.' } else { $instances += ('.\' + $n) }
       }
     }
   }
@@ -46,7 +47,7 @@ $found = @()
 foreach ($inst in $instances) {
   Say ''
   Say "=== Instance $inst ===" 'Cyan'
-  $cfg = [pscustomobject]@{ SqlServer = $inst; Database = 'master'; SqlUser = $SqlUser; SqlPassword = $SqlPassword; UtcOffset = '+05:30' }
+  $cfg = [pscustomobject]@{ SqlServer = [string]$inst; Database = 'master'; SqlUser = $SqlUser; SqlPassword = $SqlPassword; UtcOffset = '+05:30' }
   try {
     $v = Invoke-OnTimeQuery $cfg "SELECT CAST(SERVERPROPERTY('ProductVersion') AS varchar(40)) AS v, SUSER_SNAME() AS login"
     Say ("Connected: SQL Server {0} as {1}" -f $v[0].v, $v[0].login) 'Green'
@@ -67,7 +68,7 @@ FROM sys.tables t
 JOIN sys.schemas s ON s.schema_id = t.schema_id
 JOIN sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1)
 GROUP BY s.name, t.name ORDER BY t.name
-'@ @{} $db.name
+'@ @{} ([string]$db.name)
     } catch { Say "  $($db.name): cannot read ($($_.Exception.Message))" 'Yellow'; continue }
     $hits = @($tables | Where-Object { $_.tbl -match $pattern })
     if (-not $hits.Count) { continue }
@@ -82,7 +83,7 @@ SELECT c.name AS col, ty.name AS type, c.max_length AS len, c.is_nullable AS nul
                          WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id) THEN 1 ELSE 0 END AS pk
 FROM sys.columns c JOIN sys.types ty ON ty.user_type_id = c.user_type_id
 WHERE c.object_id = OBJECT_ID(@name) ORDER BY c.column_id
-'@ @{ name = "[$($t.sch)].[$($t.tbl)]" } $db.name
+'@ @{ name = [string]("[" + $t.sch + "].[" + $t.tbl + "]") } ([string]$db.name)
       Say ''
       Say "[$($t.sch)].[$($t.tbl)]  rows: $($t.row_count)"
       foreach ($c in $cols) {

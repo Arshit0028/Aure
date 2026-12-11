@@ -71,11 +71,12 @@ function Get-MinutesSince([string]$IsoTime) {
 
 function Get-ConnectionString($Cfg, [string]$Database) {
   $b = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
-  $b['Data Source'] = $Cfg.SqlServer
-  if ($Database) { $b['Initial Catalog'] = $Database } else { $b['Initial Catalog'] = $Cfg.Database }
+  # [string] casts: Windows PowerShell 5.1 can hand over PSObject-wrapped strings, which the builder refuses.
+  $b['Data Source'] = [string]$Cfg.SqlServer
+  if ($Database) { $b['Initial Catalog'] = [string]$Database } else { $b['Initial Catalog'] = [string]$Cfg.Database }
   if ($Cfg.SqlUser) {
-    $b['User ID'] = $Cfg.SqlUser
-    $b['Password'] = $Cfg.SqlPassword
+    $b['User ID'] = [string]$Cfg.SqlUser
+    $b['Password'] = [string]$Cfg.SqlPassword
   } else {
     $b['Integrated Security'] = $true
   }
@@ -107,7 +108,11 @@ function Invoke-OnTimeQuery($Cfg, [string]$Sql, [hashtable]$Params = @{}, [strin
     $cmd = $conn.CreateCommand()
     $cmd.CommandText = $Sql
     $cmd.CommandTimeout = 600
-    foreach ($k in $Params.Keys) { [void]$cmd.Parameters.AddWithValue('@' + $k, $Params[$k]) }
+    foreach ($k in $Params.Keys) {
+      $v = $Params[$k]
+      if ($v -is [Management.Automation.PSObject]) { $v = $v.PSObject.BaseObject }
+      [void]$cmd.Parameters.AddWithValue('@' + $k, $v)
+    }
     $reader = $cmd.ExecuteReader()
     $rows = New-Object System.Collections.Generic.List[object]
     while ($reader.Read()) {
