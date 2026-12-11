@@ -440,6 +440,7 @@ export async function updateOrder({ order, payload, actor, session }) {
     order[key] = value;
   }
   if (Object.hasOwn(payload, 'shippingAddress')) order.shippingAddress = qo.cleanDeliveryAddress(payload.shippingAddress) || undefined;
+  if (Object.hasOwn(payload, 'billingAddress')) order.billingAddress = qo.cleanDeliveryAddress(payload.billingAddress, 'Bill To') || undefined;
   order.updatedBy = actor._id;
   computeSalesTotals(order, { companyStateCode: await companyState() });
   /* A line taken from the quotation cannot grow past what the quotation has left for it. */

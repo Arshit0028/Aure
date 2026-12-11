@@ -7,7 +7,7 @@ import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import OrderCustomerApproval from "../../components/sales/OrderCustomerApproval.jsx";
 import PanelOrderCard from "../../components/PanelOrderCard.jsx";
 import LineBomView from "../../components/LineBomView.jsx";
-import { ChevronDown, ChevronUp, Factory, Mail } from "lucide-react";
+import { ChevronDown, ChevronUp, Factory, Mail, Truck, MapPin, Pencil } from "lucide-react";
 import DocumentMailButton from "../../components/DocumentMailButton.jsx";
 import DocumentExchange from "../../components/DocumentExchange.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
@@ -15,6 +15,7 @@ import OrderWorkflowCard from "../o2c/OrderWorkflowCard.jsx";
 import ProductSerialPanel from "../../components/ProductSerialPanel.jsx";
 import { AddressText } from "../../components/sales/AddressFields.jsx";
 import DeliveryAddressDialog from "../../components/sales/DeliveryAddressDialog.jsx";
+import "../../styles/sales-orders-workspace.css";
 import {
   StatusChip,
   Can,
@@ -44,6 +45,7 @@ export default function SalesOrderDetail() {
   const [handoffs, setHandoffs] = useState([]);
   const [dialog, setDialog] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [dispatchOpen,setDispatchOpen]=useState(false);
   /* A screen that punched this order may say how it went (confirmed, or held and why). */
   const [flash, setFlash] = useState(useLocation().state?.flash || null);
   /* Just punched (round 122): offer to mail the order to the shop floor that builds it. */
@@ -102,7 +104,10 @@ export default function SalesOrderDetail() {
 
   const { order: o, delivery, fromQuotation: fq } = state;
   /* The delivery address is the order's own; a draft can still change it (a confirmed order is amended). */
-  const canChangeAddress = can("sales.order.edit") && o.status === "DRAFT" && !o.confirmedAt;
+  const draftAddress = o.status === "DRAFT" && !o.confirmedAt;
+  const canChangeAddress = can("sales.order.edit") && !["CANCELLED","CLOSED","REJECTED","DELIVERED","COMPLETED"].includes(o.status) && (draftAddress || (o.confirmedAt && o.invoiceStatus === "NOT_INVOICED" && (!o.dispatchStatus || o.dispatchStatus === "NOT_DISPATCHED") && !o.shipments?.length));
+  const billTo = state.billing?.address || o.billingAddress;
+  const shipTo = delivery?.address;
 
   const act = async (fn, message) => {
     setBusy(true);
@@ -224,6 +229,8 @@ export default function SalesOrderDetail() {
       )}
 
       <div className="s-actionbar">
+        {!["CANCELLED","REJECTED","CLOSED","DELIVERED","COMPLETED"].includes(o.status) && o.dispatchStatus !== "DISPATCHED" && can("sales.order.send") && <DocumentMailButton path={`/sales/orders/${id}/mail/dispatch`} label="Dispatch mail" icon={<Truck size={16}/>} className="btn btn--primary so-dispatch-mail" title="Email the authorized Production, Quality and Dispatch teams. Does not release or post a shipment." onSent={()=>load()}/>}
+        {canChangeAddress && <button className="btn" onClick={()=>setDialog({type:"address",field:"shippingAddress"})}><MapPin size={15}/> Edit ship to</button>}
         {o.status === "DRAFT" && !o.confirmedAt && can("sales.order.edit") && (
           <button
             className="btn btn--ghost"
@@ -439,23 +446,16 @@ export default function SalesOrderDetail() {
         </div>
 
         <div className="s-quote__rail">
-          <section className="card">
-            <div className="card__head">
-              <h2>Deliver to</h2>
-              {canChangeAddress && (
-                <button className="btn btn--sm btn--ghost" onClick={() => setDialog({ type: "address" })}>
-                  {delivery?.source === "ORDER" ? "Change" : "Set"}
-                </button>
-              )}
-            </div>
+          <section className="card so-address-card">
+            <div className="card__head"><h2><MapPin size={16}/> Billing & delivery</h2></div>
             <div className="card__body">
-              <div style={{ fontWeight: 600, marginBottom: 2 }}>{o.customer?.name}</div>
-              <AddressText value={delivery?.address} />
-              {delivery && delivery.source !== "ORDER" && (
-                <p className="s-muted" style={{ margin: "8px 0 0", fontSize: 12.5 }}>
-                  Not recorded on the order — this is the {delivery.source === "LEAD" ? "lead's" : "customer master's"} address.
-                </p>
-              )}
+              {[{label:"Bill To",field:"billingAddress",value:billTo,source:state.billing?.source},{label:"Ship To",field:"shippingAddress",value:shipTo,source:delivery?.source}].map(a=><div className="so-address-block" key={a.field}>
+                <div className="so-address-heading"><strong>{a.label}</strong>{canChangeAddress&&<button className="btn btn--sm btn--ghost" onClick={()=>setDialog({type:"address",field:a.field})}><Pencil size={13}/> {a.value?"Edit":"Set"}</button>}</div>
+                <AddressText value={a.value}/>
+                {a.source&&a.source!=="ORDER"&&<p className="s-muted">From {a.source==="LEAD"?"lead":"customer master"} — not yet saved on this order.</p>}
+              </div>)}
+              {!canChangeAddress&&<p className="s-muted">Address changes are restricted after invoicing, shipment or closure. Existing documents are not rewritten.</p>}
+              {canChangeAddress&&!draftAddress&&<p className="s-muted">Confirmed orders require an audited amendment and existing engineering/costing checks.</p>}
             </div>
           </section>
           <OrderWorkflowCard soId={id} />
@@ -523,7 +523,17 @@ export default function SalesOrderDetail() {
             </div>
           </section>
 
-          <section className="card">
+          <OrderPayments orderId={o._id} />
+
+          {/*
+            Whether goods actually leave. Production builds it and the store
+            releases it into finished goods; neither of them knows whether the
+            customer is ready, the advance has cleared, or three orders are
+            waiting to ship together. Sales does.
+          */}
+          <section className="card so-dispatch-details">
+            <button type="button" className="so-detail-toggle" aria-expanded={dispatchOpen} aria-controls="so-dispatch-detail" onClick={()=>setDispatchOpen(v=>!v)}><Truck size={16}/><span>Shipment history & release controls</span><ChevronDown size={16} className={dispatchOpen?"so-rotate":""}/></button>
+            {dispatchOpen&&<div id="so-dispatch-detail"><section className="card">
             <div className="card__head">
               <h2>
                 Dispatch
@@ -558,27 +568,20 @@ export default function SalesOrderDetail() {
                 </ul>
               )}
             </div>
+          </section><DispatchDecision orderId={o._id} onChanged={load}/></div>}
           </section>
-
-          <OrderPayments orderId={o._id} />
-
-          {/*
-            Whether goods actually leave. Production builds it and the store
-            releases it into finished goods; neither of them knows whether the
-            customer is ready, the advance has cleared, or three orders are
-            waiting to ship together. Sales does.
-          */}
-          <DispatchDecision orderId={o._id} onChanged={load} />
         </div>
       </div>
 
       {dialog?.type === "address" && (
         <DeliveryAddressDialog
-          title={`Deliver to — ${o.number}`}
-          initial={delivery?.address}
+          key={dialog.field}
+          title={`${dialog.field==="billingAddress"?"Bill To":"Ship To"} — ${o.number}`}
+          initial={dialog.field==="billingAddress"?billTo:shipTo}
+          requireReason={!draftAddress}
           busy={busy}
-          onClose={() => setDialog(null)}
-          onSave={(address) => act(() => ordersApi.update(id, { shippingAddress: address }), "Delivery address saved.")}
+          onClose={() => !busy && setDialog(null)}
+          onSave={(address,reason) => act(() => draftAddress ? ordersApi.update(id,{[dialog.field]:address}) : ordersApi.amendAddress(id,{changes:{[dialog.field]:address},reason}), "Order address saved.")}
         />
       )}
       <ReasonDialog

@@ -6,6 +6,7 @@ import { computeSalesTotals } from '../salesTotals.js';
 import { nextNumber } from '../numberSeries.js';
 import { recordAudit } from '../audit.js';
 import { badRequest, conflict, notFound } from '../../utils/errors.js';
+import { normaliseAddress,formatAddress } from '../partyAddress.js';
 
 /**
  * Sales negotiation / amendment — O2C-307.
@@ -93,6 +94,15 @@ export async function amendOrder({ soId, changes = {}, reason, customerReference
       const before = so[k] ? new Date(so[k]).toISOString().slice(0, 10) : null;
       const after = d ? d.toISOString().slice(0, 10) : null;
       if (before !== after) { diff.push({ field: k, before, after }); so[k] = d || undefined; }
+    }
+    for(const k of ['billingAddress','shippingAddress']){
+      if(changes[k]===undefined)continue;
+      if(['DELIVERED','COMPLETED','REJECTED'].includes(so.status)|| (so.dispatchStatus && so.dispatchStatus!=='NOT_DISPATCHED') || so.shipments?.length)throw conflict('Address amendments are locked once shipment has started.');
+      const address=normaliseAddress(changes[k],k==='billingAddress'?'Bill To':'Ship To');
+      if(!address)throw badRequest('A complete address is required.');
+      if(k==='billingAddress'&&address.stateCode&&so.placeOfSupply&&String(address.stateCode)!==String(so.placeOfSupply).padStart(2,'0'))throw conflict('Billing GST state differs from place of supply. Use the authorized commercial correction process.');
+      const before=formatAddress(so[k]),after=formatAddress(address);
+      if(before!==after){diff.push({field:k,before,after});so[k]=address;}
     }
     if (!diff.length) throw badRequest('Nothing in the amendment differs from the order as it stands.');
 
