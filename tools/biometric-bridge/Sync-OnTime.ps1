@@ -120,8 +120,9 @@ try {
       $steps = @(
         @{ name = 'heartbeat'; due = $true; run = { Sync-Heartbeat $cfg } },
         @{ name = 'employees'; due = ((Get-MinutesSince $state.lastEmployeesAt) -ge $cfg.EmployeesEveryMinutes); run = { Sync-Employees $cfg $state } },
+        @{ name = 'daily'; due = ((Get-MinutesSince $state.lastDailyAt) -ge $cfg.DailyEveryMinutes); run = { Sync-Daily $cfg $state } },
         @{ name = 'punches'; due = $true; run = { Sync-Punches $cfg $state } },
-        @{ name = 'daily'; due = ((Get-MinutesSince $state.lastDailyAt) -ge $cfg.DailyEveryMinutes); run = { Sync-Daily $cfg $state } }
+        @{ name = 'heartbeat'; due = $true; run = { Sync-Heartbeat $cfg } }
       )
       foreach ($s in $steps) {
         if (-not $s.due) { continue }
