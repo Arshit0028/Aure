@@ -17,7 +17,9 @@
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleRelease",
     "android:bundle": "npm run android:sync && cd android && ./gradlew bundleRelease",
     "test:workspaces": "node --test test/employeeReport.test.js test/designNextStep.test.js test/navigationPolicy.test.js test/trustedDestinations.test.js",
-    "prebuild": "npm run test:workspaces"
+    "prebuild": "npm run test:workspaces",
+    "postbuild": "node scripts/checkProductionLogin.mjs",
+    "postbuild:sales": "node scripts/checkProductionLogin.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.6.10",

@@ -82,7 +82,7 @@ export const refreshAccess = (cfg, refreshToken) => postForm(cfg.tokenUrl, {
   refresh_token: refreshToken, client_id: cfg.clientId, client_secret: cfg.clientSecret, grant_type: 'refresh_token',
 });
 export async function revoke(cfg, token) {
-  try { await fetch(cfg.revokeUrl, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token }), signal: AbortSignal.timeout(10_000) }); } catch { /* best effort */ }
+  try { await fetch(cfg.revokeUrl, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token }), redirect: 'error', signal: AbortSignal.timeout(10_000) }); } catch { /* best effort */ }
 }
 
 /* Google's signing keys, kept an hour (fetched again for a key not seen yet). */
@@ -90,7 +90,7 @@ let jwks = { at: 0, keys: [] };
 async function keyFor(cfg, kid) {
   const fresh = Date.now() - jwks.at < 3600e3;
   if (!fresh || !jwks.keys.some((k) => k.kid === kid)) {
-    const r = await fetch(cfg.jwksUrl, { signal: AbortSignal.timeout(10_000) });
+    const r = await fetch(cfg.jwksUrl, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw new Error('Google keys could not be fetched');
     jwks = { at: Date.now(), keys: (await r.json()).keys || [] };
   }

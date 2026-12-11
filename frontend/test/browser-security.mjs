@@ -68,6 +68,10 @@ try{
  const context=await browser.newContext();
  const page=await context.newPage();
  await page.goto(web+'/login');
+ await page.locator('input[autocomplete="username"]').waitFor();
+ assert.equal(await page.locator('input[autocomplete="username"]').inputValue(),'','no prefilled demo login');
+ assert.equal(await page.locator('input[autocomplete="current-password"]').inputValue(),'','no prefilled password');
+ assert.equal(await page.getByText('DEMO ACCOUNTS',{exact:true}).count(),0);
  await page.locator('input[autocomplete="username"]').fill('a@example.test');
  await page.locator('input[autocomplete="current-password"]').fill(password);
  await page.getByRole('button',{name:'Sign in to workspace'}).click();
