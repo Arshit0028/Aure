@@ -11,6 +11,7 @@ It only **reads** OnTime. It never changes OnTime's database.
 | File | What it does |
 |---|---|
 | `New-Token.ps1` | Makes a new 64-character sync token |
+| `Check-Live.ps1` | Shows which SQL instance (SQL2008 or SQLEXPRESS) has the latest punches |
 | `Find-OnTime.ps1` | Finds OnTime's SQL database and writes its table names to `ontime-schema.txt` (no employee data) |
 | `Configure-Agent.ps1` | Saves the server address, token and SQL details in `config.json` (only Administrators and SYSTEM can read it) |
 | `Sync-OnTime.ps1` | Does the sync. Use `-Mode Test` to check it, or `-Mode Run` for a full sync |
@@ -25,8 +26,7 @@ cd C:\NEMR\Biometric
 Get-ChildItem -Recurse | Unblock-File
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 
-.\Find-OnTime.ps1            # then send ontime-schema.txt so the queries can be filled in
-# after the filled queries\*.sql files are copied in:
+.\Check-Live.ps1             # which instance is live (queries are already filled for ONtime_Att)
 .\Configure-Agent.ps1
 .\Sync-OnTime.ps1 -Mode Test
 .\Sync-OnTime.ps1 -Mode Run  # the first run sends all punch history; give it a few minutes

@@ -40,8 +40,8 @@ if ($token -notmatch '^[a-fA-F0-9]{64}$') { throw 'The token must be exactly 64 
 if (-not $SourceId) { $SourceId = Ask 'Source ID (the same as BIOMETRIC_SOURCE_ID on Render)' (OldOr 'SourceId' 'nemr-ontime-01') }
 if ($SourceId -notmatch '^[A-Za-z0-9_-]{1,80}$') { throw 'Source ID may use only letters, digits, - and _.' }
 
-if (-not $SqlServer) { $SqlServer = Ask 'OnTime SQL Server instance (from Find-OnTime.ps1)' (OldOr 'SqlServer' '.\SQLEXPRESS') }
-if (-not $Database) { $Database = Ask 'OnTime database name (from Find-OnTime.ps1)' (OldOr 'Database' 'OnTime') }
+if (-not $SqlServer) { $SqlServer = Ask 'OnTime SQL Server instance (from Find-OnTime.ps1)' (OldOr 'SqlServer' '.\SQL2008') }
+if (-not $Database) { $Database = Ask 'OnTime database name (from Find-OnTime.ps1)' (OldOr 'Database' 'ONtime_Att') }
 if (-not $PSBoundParameters.ContainsKey('SqlUser')) {
   $SqlUser = Ask 'SQL login (leave blank to use Windows login)' (OldOr 'SqlUser' '')
 }

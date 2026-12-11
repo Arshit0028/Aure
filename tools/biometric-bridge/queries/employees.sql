@@ -1,18 +1,19 @@
--- OnTime employee list -> ERP. Column aliases must stay exactly as written.
--- FILL_ME: table and column names are filled in from ontime-schema.txt.
+-- OnTime employee list (ONtime_Att.dbo.employees) -> ERP. Column aliases must stay exactly as written.
+-- Everyone is sent, including people who have left (leavingDate / isActive tell the ERP).
 SELECT
-  e.FILL_ME            AS sourceEmployeeId,     -- int, OnTime's internal employee id (required)
-  e.FILL_ME            AS employeeCode,         -- the code HR knows (required)
-  e.FILL_ME            AS firstName,            -- (required)
-  NULL                 AS lastName,
-  e.FILL_ME            AS sourceCompanyId,      -- int
-  e.FILL_ME            AS departmentId,         -- int
-  NULL                 AS designationId,
-  NULL                 AS branchId,
-  NULL                 AS categoryId,
-  NULL                 AS shiftId,
-  e.FILL_ME            AS joiningDate,          -- date
-  e.FILL_ME            AS leavingDate,          -- date or NULL
-  CAST(1 AS bit)       AS isActive,
-  CAST(0 AS bit)       AS isDeleted
-FROM FILL_ME e
+  e.employee_id                                                         AS sourceEmployeeId,
+  COALESCE(NULLIF(LTRIM(RTRIM(e.employee_code)), ''), CAST(e.employee_id AS nvarchar(20)))  AS employeeCode,
+  COALESCE(NULLIF(LTRIM(RTRIM(e.employee_fname)), ''), e.employee_code, CAST(e.employee_id AS nvarchar(20))) AS firstName,
+  NULLIF(LTRIM(RTRIM(e.employee_lname)), '')                            AS lastName,
+  e.comp_id                                                             AS sourceCompanyId,
+  e.department_id                                                       AS departmentId,
+  e.designation_id                                                      AS designationId,
+  e.branch_id                                                           AS branchId,
+  e.category_id                                                         AS categoryId,
+  e.shift_id                                                            AS shiftId,
+  e.join_date                                                           AS joiningDate,
+  e.left_date                                                           AS leavingDate,
+  CAST(ISNULL(e.is_active, 1) AS bit)                                   AS isActive,
+  CAST(ISNULL(e.deleted, 0) AS bit)                                     AS isDeleted
+FROM dbo.employees e
+ORDER BY e.employee_id

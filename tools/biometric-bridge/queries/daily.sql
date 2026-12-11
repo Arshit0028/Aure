@@ -1,21 +1,22 @@
--- OnTime's processed days (FinalDay_Attendance) -> ERP, from @fromDate up to (not including) @toDate.
--- FILL_ME: column names are filled in from ontime-schema.txt.
+-- OnTime's processed days (ONtime_Att.dbo.FinalDay_Attendance) -> ERP,
+-- from @fromDate up to (not including) @toDate. Att_month holds the day.
 SELECT
-  d.FILL_ME            AS attendancePeriod,     -- the day (required)
-  d.FILL_ME            AS sourceEmployeeId,     -- int (required)
-  d.FILL_ME            AS sourceCompanyId,      -- int (required)
-  d.FILL_ME            AS inTime,
-  d.FILL_ME            AS outTime,
-  d.FILL_ME            AS workingMinutes,
-  d.FILL_ME            AS deviceId,             -- (required)
-  NULL                 AS shiftId,
-  NULL                 AS breakMinutes,
-  NULL                 AS overtimeMinutes,
-  NULL                 AS lateMinutes,
-  NULL                 AS earlyDepartureMinutes,
-  d.FILL_ME            AS dayStatus,
-  NULL                 AS workStatus,
-  d.FILL_ME            AS firstHalfStatus,
-  d.FILL_ME            AS secondHalfStatus
-FROM FinalDay_Attendance d
-WHERE d.FILL_ME >= @fromDate AND d.FILL_ME < @toDate
+  d.Att_month                                       AS attendancePeriod,
+  d.Emp_id                                          AS sourceEmployeeId,
+  d.comp_id                                         AS sourceCompanyId,
+  d.In_Time                                         AS inTime,
+  d.Out_Time                                        AS outTime,
+  d.Tot_Min                                         AS workingMinutes,
+  COALESCE(NULLIF(LTRIM(RTRIM(d.Dev_Id)), ''), '0') AS deviceId,
+  d.shift_id                                        AS shiftId,
+  d.break_minute                                    AS breakMinutes,
+  d.ot_minute                                       AS overtimeMinutes,
+  d.shift_late_minute                               AS lateMinutes,
+  d.early_dep_minute                                AS earlyDepartureMinutes,
+  NULLIF(LTRIM(RTRIM(d.day_status)), '')            AS dayStatus,
+  d.work_status                                     AS workStatus,
+  d.I_Half                                          AS firstHalfStatus,
+  d.II_Half                                         AS secondHalfStatus
+FROM dbo.FinalDay_Attendance d
+WHERE d.Att_month >= @fromDate AND d.Att_month < @toDate
+ORDER BY d.Att_month, d.Emp_id
