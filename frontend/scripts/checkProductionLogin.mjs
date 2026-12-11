@@ -10,3 +10,11 @@ for(const name of names){
  }
 }
 console.log('Production login bundle check passed: no legacy demo credentials or override.');
+
+const html=await readFile(new URL('../dist/index.html',import.meta.url),'utf8');
+const robots=await readFile(new URL('../dist/robots.txt',import.meta.url),'utf8');
+const rules=robots.split(/\r?\n/).map(l=>l.trim()).filter(l=>l&&!l.startsWith('#'));
+const allowed=['/$','/login$','/login/$','/login?','/assets/','/fonts/','/theme-init.js$','/nemr.jpg$','/favicon-32.png$','/apple-touch-icon.png$','/google0ecf06519f6b5fd1.html$','/api/auth/google/config$'];
+assert.deepEqual(rules,['User-agent: *','Disallow: /',...allowed.map(x=>'Allow: '+x)],'only public login and its resources are crawlable');
+assert.match(html,/<meta name="robots" content="noindex, nofollow"\s*\/>/);
+console.log('Public login inspection and private indexing policy verified.');

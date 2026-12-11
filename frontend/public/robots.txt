@@ -1,9 +1,17 @@
-# NEMR ERP is a private application for one company's staff. Every page behind the
-# sign-in screen is confidential, and there is nothing here for a search engine to
-# index. Crawlers that honour this file should not request anything.
-#
-# Without this file the host answered /robots.txt with the application's own HTML,
-# which a crawler reads as a robots file full of syntax errors.
-
+# Private NEMR ERP. The public sign-in page may be inspected, with noindex retained.
+# All crawlers see the same application. Authentication/authorization, not robots.txt,
+# protects private records. Do not allow protected API routes or stored documents.
 User-agent: *
 Disallow: /
+Allow: /$
+Allow: /login$
+Allow: /login/$
+Allow: /login?
+Allow: /assets/
+Allow: /fonts/
+Allow: /theme-init.js$
+Allow: /nemr.jpg$
+Allow: /favicon-32.png$
+Allow: /apple-touch-icon.png$
+Allow: /google0ecf06519f6b5fd1.html$
+Allow: /api/auth/google/config$
