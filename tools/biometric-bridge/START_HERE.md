@@ -27,7 +27,7 @@ Get-ChildItem -Recurse | Unblock-File
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 
 .\Check-Live.ps1             # which instance is live (queries are already filled for ONtime_Att)
-.\Configure-Agent.ps1
+.\Configure-Agent.ps1 -Token PASTE_TOKEN_HERE   # add -SqlServer .\SQLEXPRESS if that one is live
 .\Sync-OnTime.ps1 -Mode Test
 .\Sync-OnTime.ps1 -Mode Run  # the first run sends all punch history; give it a few minutes
 .\Install-Tasks.ps1

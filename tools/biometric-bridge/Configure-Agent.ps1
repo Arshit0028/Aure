@@ -1,11 +1,15 @@
 <#
   Writes config.json for the bridge. Run in PowerShell as Administrator, from the bridge folder.
-  Anything not given as a parameter is asked for. The token is asked for without showing it.
+  With -Token, nothing is asked: every setting not given takes its default.
+  Without -Token, anything not given is asked for (the token without showing it).
 
-  .\Configure-Agent.ps1
-  .\Configure-Agent.ps1 -SqlServer '.\SQLEXPRESS' -Database 'OnTime' -SqlUser 'sa'
+  .\Configure-Agent.ps1 -Token <64 hex>
+  .\Configure-Agent.ps1 -Token <64 hex> -SqlServer '.\SQLEXPRESS'
+  .\Configure-Agent.ps1 -Token <64 hex> -SqlUser sa -SqlPassword <password>
 #>
 param(
+  [string]$Token,
+  [string]$SqlPassword,
   [string]$ServerUrl,
   [string]$SourceId,
   [string]$SqlServer,
@@ -15,7 +19,9 @@ param(
 
 . (Join-Path $PSScriptRoot 'Common.ps1')
 
+$Quiet = [bool]$Token
 function Ask([string]$Prompt, [string]$Default) {
+  if ($Quiet) { return $Default }
   $v = Read-Host ("{0} [{1}]" -f $Prompt, $Default)
   if ([string]::IsNullOrWhiteSpace($v)) { return $Default }
   return $v.Trim()
@@ -33,7 +39,8 @@ function OldOr([string]$Key, [string]$Default) { if ($old -and $old.$Key) { retu
 if (-not $ServerUrl) { $ServerUrl = Ask 'ERP biometric address' (OldOr 'ServerUrl' 'https://erp-qhwk.onrender.com/api/biometric') }
 if ($ServerUrl -notmatch '^https://[^/]+/api/biometric/?$') { throw 'The address must be https://<server>/api/biometric' }
 
-$token = Read-Secret 'Sync token (64 characters, the same as BIOMETRIC_SYNC_TOKEN on Render; Enter keeps the saved one)'
+$token = $Token.Trim()
+if (-not $token) { $token = Read-Secret 'Sync token (64 characters, the same as BIOMETRIC_SYNC_TOKEN on Render; Enter keeps the saved one)' }
 if (-not $token -and $old) { $token = [string]$old.Token }
 if ($token -notmatch '^[a-fA-F0-9]{64}$') { throw 'The token must be exactly 64 hex characters (0-9, a-f).' }
 
@@ -45,11 +52,11 @@ if (-not $Database) { $Database = Ask 'OnTime database name (from Find-OnTime.ps
 if (-not $PSBoundParameters.ContainsKey('SqlUser')) {
   $SqlUser = Ask 'SQL login (leave blank to use Windows login)' (OldOr 'SqlUser' '')
 }
-$SqlPassword = ''
-if ($SqlUser) {
+if (-not $SqlUser) { $SqlPassword = '' }
+if ($SqlUser -and -not $SqlPassword -and -not $Quiet) {
   $SqlPassword = Read-Secret "Password for SQL login $SqlUser (Enter keeps the saved one)"
-  if (-not $SqlPassword -and $old) { $SqlPassword = [string]$old.SqlPassword }
 }
+if ($SqlUser -and -not $SqlPassword -and $old) { $SqlPassword = [string]$old.SqlPassword }
 
 $cfg = [ordered]@{
   ServerUrl             = $ServerUrl.TrimEnd('/')
@@ -71,4 +78,5 @@ ConvertTo-Json -InputObject $cfg | Set-Content -Path $ConfigPath -Encoding UTF8
 
 Write-Host ''
 Write-Host "Saved $ConfigPath (readable by Administrators and SYSTEM only)." -ForegroundColor Green
+Write-Host ("  Address:  {0}`n  Source:   {1}`n  SQL:      {2} / {3}`n  Login:    {4}" -f $cfg.ServerUrl, $cfg.SourceId, $cfg.SqlServer, $cfg.Database, $(if ($SqlUser) { $SqlUser } else { 'Windows login' }))
 Write-Host 'Next: .\Sync-OnTime.ps1 -Mode Test'
