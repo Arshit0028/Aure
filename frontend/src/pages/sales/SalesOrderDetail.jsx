@@ -229,7 +229,7 @@ export default function SalesOrderDetail() {
       )}
 
       <div className="s-actionbar">
-        {!["CANCELLED","REJECTED","CLOSED","DELIVERED","COMPLETED"].includes(o.status) && o.dispatchStatus !== "DISPATCHED" && can("sales.order.send") && <DocumentMailButton path={`/sales/orders/${id}/mail/dispatch`} label="Dispatch mail" icon={<Truck size={16}/>} className="btn btn--primary so-dispatch-mail" title="Email the authorized Production, Quality and Dispatch teams. Does not release or post a shipment." onSent={()=>load()}/>}
+        {!["CANCELLED","REJECTED","CLOSED","DELIVERED","COMPLETED"].includes(o.status) && o.dispatchStatus !== "DISPATCHED" && can("sales.order.send") && <DocumentMailButton path={`/sales/orders/${id}/mail/dispatch`} label="Dispatch mail" icon={<Truck size={16}/>} className="btn btn--primary so-dispatch-mail" title="Email any valid recipient; Production, Quality and Dispatch contacts are suggested. Does not release or post a shipment." onSent={()=>load()}/>}
         {canChangeAddress && <button className="btn" onClick={()=>setDialog({type:"address",field:"shippingAddress"})}><MapPin size={15}/> Edit ship to</button>}
         {o.status === "DRAFT" && !o.confirmedAt && can("sales.order.edit") && (
           <button
