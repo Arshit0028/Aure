@@ -87,7 +87,7 @@ export const IMMUTABLE_PATHS = [
 ];
 
 const fileSchema = new Schema({
-  storage: { type: String, enum: ['gridfs'], default: 'gridfs', required: true },
+  storage: { type: String, enum: ['gridfs', 'cloudinary'], default: 'gridfs', required: true },
   id: { type: Schema.Types.ObjectId, required: true },
   name: { type: String, required: true, maxlength: 160 },
   originalName: { type: String, maxlength: 255 },
