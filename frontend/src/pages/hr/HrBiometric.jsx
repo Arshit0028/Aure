@@ -148,12 +148,14 @@ const dept = (r) => r.departmentName || (r.department !== null && r.department !
 function DayTab({ day, filters }) {
   const { data: d, loading } = useResource("/hr/biometric/day", { day, ...filters }, { live: true });
   const [show, setShow] = useState("");
+  const [showDetails, setShowDetails] = useState(false);
   const [open, setOpen] = useState(null);
   if (loading && !d) return <Loading />;
   const t = d?.totals || {};
   const rows = (d?.rows || []).filter((r) => !show || (show === "MISSING_OUT" ? r.missingOut : show === "CANTEEN" ? r.canteenPunches > 0 : r.kind === show));
   return (
-    <div className="hr-card">
+    <div className="hr-card bio-register">
+      <div className="bio-register-head"><div><h2>Daily attendance</h2><p className="hr-muted hr-small">OnTime attendance · {day}</p></div><span className="bio-count">{rows.length} records shown</span></div>
       <div className="bio-stats">
         <Stat label="Punched in" value={t.punchedIn ?? 0} hint={`of ${t.people ?? 0}`} tone="ok" />
         <Stat label="Present" value={t.present ?? 0} hint={d?.ontimeDay ? "OnTime" : "OnTime day not sent yet"} />
@@ -169,9 +171,10 @@ function DayTab({ day, filters }) {
           {["PRESENT", "HALF_DAY", "LEAVE", "ABSENT", "WEEKLY_OFF", "UNMAPPED", "PUNCHED", "NO_PUNCH"].map((k) => <option key={k} value={k}>{KIND[k][0]}</option>)}
           <option value="MISSING_OUT">Missing out-punch</option><option value="CANTEEN">Used the canteen</option>
         </select>
+        <button type="button" className="btn btn--sm" aria-pressed={showDetails} onClick={() => setShowDetails(v => !v)}>{showDetails ? "Hide OnTime details" : "Show OnTime details"}</button>
         <span className="hr-small hr-muted">Times are India time. "Counted as" is OnTime's own reading of the day through the code legend; without it, what the punches show.</span>
       </div>
-      <div className="hr-table-wrap"><table className="hr-table bio-table">
+      <div className="hr-table-wrap"><table className={`hr-table bio-table bio-day-table${showDetails ? " bio-day-table--details" : ""}`}>
         <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>First in</th><th>Last out</th><th className="r">On site</th><th className="r">Punches</th><th className="r">Canteen</th><th>OnTime day</th><th>1st / 2nd half</th><th className="r">Late</th><th className="r">OT</th><th>Counted as</th></tr></thead>
         <tbody>
           {rows.map((r) => (
@@ -189,10 +192,10 @@ function FragmentRow({ r, open, onToggle }) {
   return <>
     <tr className={open ? "is-open" : ""}>
       <td className="hr-mono"><button className="link-btn" aria-expanded={open} onClick={onToggle} title="Every punch of the day">{r.code}</button></td>
-      <td>{r.name}{!r.active && <span className="hr-pill bio-left">left</span>}</td>
+      <td>{r.name}{!r.active && <span className="hr-pill bio-left">Left in OnTime</span>}</td>
       <td>{dept(r)}</td>
       <td className="hr-mono">{time(r.firstIn)}</td>
-      <td className="hr-mono">{r.missingOut ? <span className="hr-warn-text">missing</span> : time(r.lastOut)}</td>
+      <td className="hr-mono">{r.missingOut ? <span className="bio-out-pending">No out-punch</span> : time(r.lastOut)}</td>
       <td className="r">{r.onSiteMinutes ? hm(r.onSiteMinutes) : "—"}</td>
       <td className="r">{r.punches}</td>
       <td className="r">{r.canteenPunches || ""}</td>
@@ -331,7 +334,7 @@ function PeopleTab({ filters }) {
     <div className="hr-card">
       <div className="hr-toolbar">
         <select className="input" aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}><option value="ACTIVE">Working</option><option value="LEFT">Left</option><option value="ALL">Everyone</option></select>
-        <span className="hr-small hr-muted">{d?.rows?.length ?? 0} in OnTime's own list — these are not HR employee records and are not added to Employees.</span>
+        <span className="bio-count">{d?.rows?.length ?? 0} in OnTime's own list — these are not HR employee records and are not added to Employees.</span>
       </div>
       {loading && !d ? <Loading /> : (
         <div className="hr-table-wrap"><table className="hr-table bio-table">
