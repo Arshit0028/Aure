@@ -118,6 +118,10 @@ function shippingOf(src = {}) {
   return addressOf({ address: a });
 }
 
+export function invoiceDefaultShipTo(customer) {
+  return (shippingOf(customer || {}) || addressOf(customer || {})).lines;
+}
+
 export function customerStateCode(customer) {
   return stateFromGstin(customer?.gstin) || validStateCode(customer?.stateCode) || addressOf(customer).stateCode;
 }
@@ -853,7 +857,7 @@ export async function invoiceView(invoiceId) {
     supplyType,
     reverseCharge: false,
     billTo: party(addr),
-    shipTo: ship ? party(ship) : null,
+    shipTo: inv.invoiceShipTo?.siteAddress ? inv.invoiceShipTo : (ship ? party(ship) : null),
     lines: calc.lines,
     totals: calc.totals,
     hsnSummary: calc.hsnSummary,
