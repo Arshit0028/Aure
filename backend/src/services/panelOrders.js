@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { recordAudit } from './audit.js';
 import { readPanelBoq, panelToSheet, materialKey, panelType, norm } from './panelBoq.js';
+import { readPriceList, matchPrices, lineValue, discountOf } from './panelPrices.js';
 import { normalizeSheet } from './costSheet/engine.js';
 
 /**
@@ -28,6 +29,18 @@ import { normalizeSheet } from './costSheet/engine.js';
  */
 
 const M = (n) => mongoose.model(n);
+/**
+ * The other services the round-118 actions hand over to, looked up when used. Tests put stand-ins
+ * here (test/production/r118.test.js) — the database-free way this suite checks a whole action.
+ */
+export const seams = {
+  punchManual: async (args) => (await import('./orderService.js')).default.punchManual(args),
+  saveSheets: async (...a) => (await import('./orderPanelSheets.js')).saveSheets(...a),
+  updateOrder: async (args) => (await import('./orderService.js')).updateOrder(args),
+  amendOrder: async (args) => (await import('./o2c/amend.js')).amendOrder(args),
+  raisePrsFromShortages: async (args) => (await import('./storeRequisition.js')).raisePrsFromShortages(args),
+  audit: (payload) => recordAudit(payload),
+};
 const S = (v) => String(v?._id ?? v ?? '');
 const isId = (v) => mongoose.isValidObjectId(String(v || '')) && /^[a-f0-9]{24}$/i.test(String(v));
 const oid = (v) => new mongoose.Types.ObjectId(String(v));
@@ -63,7 +76,7 @@ export function unitCode(t) {
 async function loadOrder(soId) {
   if (!isId(soId)) throw notFound('Sales order not found');
   const so = await M('SalesOrder').findById(soId)
-    .select('number customer status confirmedAt workflowStatus job productionHandoff storeHandoff customerPoNumber customerPoDate deliveryDate promisedDate date lines quotation plant')
+    .select('number customer status confirmedAt workflowStatus job productionHandoff storeHandoff customerPoNumber customerPoDate deliveryDate promisedDate date lines quotation plant subTotal discountTotal taxTotal grandTotal invoiceStatus updatedAt deletedAt')
     .populate('customer', 'name code').lean();
   if (!so) throw notFound('Sales order not found');
   return so;
@@ -258,90 +271,172 @@ async function productChoices(types) {
   return { options: panels.slice(0, 400).map(brief), suggest };
 }
 
-/** Reads a BOQ for the "new order from a BOQ" screen. Nothing is saved. */
-export async function previewBoq({ buffer, filename }) {
+/**
+ * The prices for a BOQ's panels (round 118): the price list given with it, else a price sheet inside
+ * the BOQ workbook itself. A panel whose quantity was only assumed (no schedule, title or range)
+ * takes the price list's quantity — the customer's PO is the commercial fact; any other difference
+ * is named. Null when there is no price list. Mutates the panels' quantities, as readPanelBoq does.
+ */
+export function boqPricing(boq, { buffer, filename, priceBuffer, priceFilename } = {}) {
+  const list = priceBuffer?.length
+    ? readPriceList(priceBuffer, priceFilename || 'prices.xlsx', { required: true })
+    : (buffer?.length ? readPriceList(buffer, filename || 'workbook.xlsx') : null);
+  if (!list) return null;
+  const match = matchPrices(boq.panels.map((p) => ({ key: p.sheet, sheet: p.sheet, name: p.name, alt: p.scheduleName || '' })), list.entries);
+  const warnings = [...list.check.warnings];
+  for (const p of boq.panels) {
+    const x = match.byKey.get(p.sheet);
+    if (!x || x.qty == null) continue;
+    if (p.quantitySource === 'DEFAULT') { p.quantity = x.qty; p.quantitySource = 'PRICE_LIST'; }
+    else if (Math.abs(x.qty - p.quantity) > 1e-9) {
+      warnings.push({ kind: 'QTY', message: `${p.name}: the price list orders ${x.qty}, the BOQ ${p.quantity} (from the ${String(p.quantitySource).toLowerCase().replace('_', ' ')}) — ${p.quantity} taken; check it.` });
+    }
+  }
+  for (const p of boq.panels) {
+    const x = match.byKey.get(p.sheet);
+    if (x?.how === 'CLOSE') warnings.push({ kind: 'CLOSE', message: `${p.name} is priced from "${x.name}" (row ${x.row}) — a close name, not the same one; confirm it.` });
+    if (x?.excluded) warnings.push({ kind: 'EXCLUDED', message: `${p.name}: the price list marks "${x.name}" as ${x.status || 'removed'} — left off the order unless you tick it.` });
+  }
+  return { list, match, warnings };
+}
+
+/** The pricing part of a preview: what the price list says, what it matched, what is left over. */
+function pricingBrief(pricing, panels) {
+  if (!pricing) return null;
+  const { list, match } = pricing;
+  const hows = { SHEET: 0, EXACT: 0, CLOSE: 0 };
+  for (const x of match.byKey.values()) hows[x.how] += 1;
+  return {
+    file: list.file, sheet: list.sheet, headerRow: list.headerRow, entries: list.entries.length,
+    matched: match.byKey.size, how: hows,
+    unpriced: panels.filter((p) => !match.byKey.has(p.sheet)).map((p) => p.name),
+    unmatched: match.unmatchedEntries,
+    skipped: list.skipped.slice(0, 50),
+    totals: { grandTotal: list.check.grandTotal, lineTotal: list.check.lineTotal, qtyTotal: list.check.qtyTotal, printedQty: list.totals.grand?.qty ?? null, net: list.check.net },
+    discount: list.check.discount,
+    warnings: pricing.warnings,
+  };
+}
+
+/** Reads a BOQ (and its prices) for the "new order from a BOQ" screen. Nothing is saved. */
+export async function previewBoq({ buffer, filename, priceBuffer, priceFilename }) {
   if (!buffer?.length) throw badRequest('Choose the BOQ workbook (.xlsx).');
   const boq = readPanelBoq(buffer, filename || 'workbook.xlsx');
+  const pricing = boqPricing(boq, { buffer, filename, priceBuffer, priceFilename });
   const comps = boq.panels.flatMap((p) => p.lines.map((l) => ({ key: materialKey(l.description, l.make), description: l.description, make: l.make, catalogueNo: l.catalogueNo, unit: l.uom, item: null })));
   const known = await resolveMaterials(comps);
   const products = await productChoices(boq.summary.types);
+  const units = boq.panels.reduce((t, p) => t + p.quantity, 0);
+  const sources = {};
+  for (const p of boq.panels) sources[p.quantitySource] = (sources[p.quantitySource] || 0) + 1;
   return {
     file: boq.file, schedule: boq.schedule, spares: boq.spares, warnings: boq.warnings,
     summary: {
-      ...boq.summary, materialsKnown: known.size,
+      ...boq.summary, units, materialsKnown: known.size, quantitySources: sources,
       /* The totals check shown before anything is created. */
       check: {
         scheduledPanels: boq.schedule ? boq.schedule.entries.filter((e) => e.sheet).reduce((u, e) => u + (Number(e.qty) || 0), 0) : null,
         scheduleNotPanels: boq.schedule ? boq.schedule.entries.filter((e) => !e.sheet).map((e) => `${e.name} (${e.qty})`) : [],
-        panelsRead: boq.summary.units,
+        panelsRead: units,
         componentRows: boq.summary.lines,
         skippedRows: boq.panels.reduce((u, p) => u + p.skipped.length, 0),
         feederHeadings: boq.warnings.filter((w) => w.kind === 'FEEDER').length,
+        assumedQuantities: sources.DEFAULT || 0,
       },
     },
-    panels: boq.panels.map((p, i) => ({
-      no: i + 1, sheet: p.sheet, name: p.name, type: p.type, quantity: p.quantity, quantitySource: p.quantitySource, scheduleName: p.scheduleName || null,
-      feeders: p.sections.map((s) => ({ code: s.code, title: s.title, sets: s.sets, note: s.note })),
-      components: p.lines.length, units: r6(p.lines.reduce((u, l) => u + l.qty, 0)), skipped: p.skipped,
-      lines: p.lines.map((l) => [l.section, l.description, l.make, l.catalogueNo, l.qty, l.uom]),
-    })),
+    pricing: pricingBrief(pricing, boq.panels),
+    panels: boq.panels.map((p, i) => {
+      const x = pricing?.match.byKey.get(p.sheet) || null;
+      return {
+        no: i + 1, sheet: p.sheet, name: p.name, type: p.type, quantity: p.quantity, quantitySource: p.quantitySource, scheduleName: p.scheduleName || null,
+        feeders: p.sections.map((s) => ({ code: s.code, title: s.title, sets: s.sets, note: s.note })),
+        components: p.lines.length, units: r6(p.lines.reduce((u, l) => u + l.qty, 0)), skipped: p.skipped,
+        price: x ? { rate: x.rate, qty: x.qty, amount: x.amount, row: x.row, sheet: x.sheet, name: x.name, how: x.how, score: x.score, excluded: x.excluded, status: x.status } : null,
+        lines: p.lines.map((l) => [l.section, l.description, l.make, l.catalogueNo, l.qty, l.uom]),
+      };
+    }),
     products,
   };
 }
 
+/* A request's number: finite, else null. */
+const numIn = (v) => (v == null || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : NaN));
+
 /**
  * Punches the sales order from a BOQ: one line per panel (quantity from the schedule), the panel's
  * BOM on the line as its cost sheet, the product chosen per panel type. Read again from the file —
- * what the screen sent is not trusted for the BOM. A DRAFT order, like any punched order: Sales
- * enters the rates and confirms it the usual way.
+ * what the screen sent is not trusted for the BOM. A DRAFT order, like any punched order; Sales
+ * confirms it the usual way.
+ *
+ * Prices (round 118): each line's rate is what the screen sends — Sales decides — but where it came
+ * from is worked out here, from the price list read again: the listed rate (PRICE_LIST, with its
+ * row) or a rate typed over it (MANUAL, the listed one kept beside it). The discount is the order's
+ * (the price list's, by default) unless a line has its own.
  */
-export async function createOrderFromBoq({ buffer, filename, body = {}, actor, session }) {
+export async function createOrderFromBoq({ buffer, filename, priceBuffer, priceFilename, body = {}, actor, session }) {
   const boq = readPanelBoq(buffer, filename || 'workbook.xlsx');
+  const pricing = boqPricing(boq, { buffer, filename, priceBuffer, priceFilename });
   if (!isId(body.customer)) throw badRequest('Choose the customer.');
+  const orderDiscount = discountOf(body.discountPercent, 'The order discount');
   const products = body.products && typeof body.products === 'object' ? body.products : {};
   const perSheet = new Map((Array.isArray(body.lines) ? body.lines : []).map((l) => [String(l.sheet), l]));
   const missing = [];
   const lines = [];
   /* The sheets are stored beside the order (OrderPanelSheet), each under the key its line keeps. */
   const sheetEntries = [];
-  const { keyFor, saveSheets } = await import('./orderPanelSheets.js');
+  const { keyFor } = await import('./orderPanelSheets.js');
+  const priced = { list: 0, typed: 0, none: 0 };
   for (const p of boq.panels) {
     const choice = perSheet.get(p.sheet) || {};
     if (choice.include === false) continue;
     const product = choice.product || products[p.type];
     if (!isId(product)) { missing.push(`${p.name} (${p.type})`); continue; }
     const quantity = Number(choice.quantity ?? p.quantity);
-    if (!(quantity > 0)) throw badRequest(`${p.name}: the quantity must be more than 0.`);
-    const rate = Number(choice.rate ?? 0);
-    if (!(rate >= 0)) throw badRequest(`${p.name}: the rate cannot be negative.`);
+    if (!(quantity > 0) || !Number.isFinite(quantity)) throw badRequest(`${p.name}: the quantity must be more than 0.`);
+    const listed = pricing?.match.byKey.get(p.sheet) || null;
+    const given = numIn(choice.rate);
+    const rate = given ?? (listed ? listed.rate : 0);
+    if (!(rate >= 0) || !Number.isFinite(rate)) throw badRequest(`${p.name}: the rate cannot be negative.`);
+    const ownDiscount = discountOf(choice.discountPercent, `${p.name}: the discount`);
+    const discountPercent = ownDiscount ?? orderDiscount;
+    let price;
+    if (listed && Math.abs(rate - listed.rate) < 0.005) {
+      price = { source: 'PRICE_LIST', file: pricing.list.file.slice(0, 200), sheet: listed.sheet, row: listed.row, name: listed.name.slice(0, 200), how: listed.how, listRate: listed.rate, at: new Date() };
+      priced.list += 1;
+    } else if (rate > 0) {
+      price = { source: 'MANUAL', at: new Date(), ...(listed ? { file: pricing.list.file.slice(0, 200), sheet: listed.sheet, row: listed.row, name: listed.name.slice(0, 200), how: listed.how, listRate: listed.rate } : {}) };
+      priced.typed += 1;
+    } else priced.none += 1;
     let sheet;
     try { sheet = normalizeSheet(panelToSheet(p)); } catch (e) { throw badRequest(`${p.name}: ${e.message}`); }
     const sheetKey = keyFor();
     sheetEntries.push({ sheetKey, title: p.name.slice(0, 120), sheet, source: `BOQ ${boq.file}, sheet "${p.sheet}"` });
     lines.push({
       item: product, quantity, rate,
+      ...(discountPercent ? { discountPercent, discountPct: discountPercent } : {}),
       description: `${p.name}${p.scheduleName && norm(p.scheduleName) !== norm(p.name) ? ` (${p.scheduleName.replace(/\.$/, '')})` : ''}`.slice(0, 300),
       /* The BOQ's own figures, kept for the reconciliation: panels on its schedule, component rows, and the
          total of their quantities for one panel. */
       panel: { title: p.name.slice(0, 120), printBom: true, sheetKey,
-        boq: { file: boq.file, sheet: p.sheet, name: p.name, quantity: p.quantity, components: p.lines.length, units: r6(p.lines.reduce((u, l) => u + l.qty, 0)) } },
+        boq: { file: boq.file, sheet: p.sheet, name: p.name, quantity: p.quantity, components: p.lines.length, units: r6(p.lines.reduce((u, l) => u + l.qty, 0)) },
+        ...(price ? { price } : {}) },
     });
   }
   if (missing.length) throw badRequest(`Choose the product for: ${missing.slice(0, 6).join('; ')}${missing.length > 6 ? ` and ${missing.length - 6} more` : ''}.`);
   if (!lines.length) throw badRequest('No panel is left on the order.');
-  const os = (await import('./orderService.js')).default;
+  const priceNote = pricing ? `Prices from ${pricing.list.file} ("${pricing.list.sheet}"): ${priced.list} line(s) at the listed rate, ${priced.typed} typed${priced.none ? `, ${priced.none} without a rate` : ''}${orderDiscount ? `; discount ${orderDiscount}%` : ''}` : null;
   const payload = {
     customer: body.customer, lines,
     customerPoNumber: body.customerPoNumber || undefined, customerPoDate: body.customerPoDate || undefined,
     deliveryDate: body.deliveryDate || undefined, promisedDate: body.deliveryDate || undefined,
-    remarks: [body.remarks, `Panels from BOQ ${boq.file} (${boq.panels.length} sheets, ${lines.reduce((t, l) => t + l.quantity, 0)} panels)`].filter(Boolean).join('\n').slice(0, 2000),
+    remarks: [body.remarks, `Panels from BOQ ${boq.file} (${boq.panels.length} sheets, ${lines.reduce((t, l) => t + l.quantity, 0)} panels)`, priceNote].filter(Boolean).join('\n').slice(0, 2000),
   };
-  const result = await os.punchManual({ payload, actor, session });
+  const result = await seams.punchManual({ payload, actor, session });
   /* Only the sheets of the lines that are on the order. */
   const onOrder = new Set((result.order.lines || []).map((l) => l.panel?.sheetKey).filter(Boolean));
-  await saveSheets(result.order, sheetEntries.filter((e) => onOrder.has(e.sheetKey)), { session });
-  await recordAudit({ action: 'CREATE', module: 'sales', entityType: 'SalesOrder', entityId: result.order._id, entityNumber: result.order.number, actor,
-    message: `Punched from panel BOQ ${boq.file}: ${lines.length} panel line(s), ${lines.reduce((t, l) => t + l.quantity, 0)} panel(s), each with its BOM` }).catch(() => {});
+  await seams.saveSheets(result.order, sheetEntries.filter((e) => onOrder.has(e.sheetKey)), { session });
+  await seams.audit({ action: 'CREATE', module: 'sales', entityType: 'SalesOrder', entityId: result.order._id, entityNumber: result.order.number, actor,
+    message: `Punched from panel BOQ ${boq.file}: ${lines.length} panel line(s), ${lines.reduce((t, l) => t + l.quantity, 0)} panel(s), each with its BOM${priceNote ? `. ${priceNote}` : ''}` }).catch(() => {});
   return result;
 }
 
@@ -623,6 +718,11 @@ export async function orderPanels(soId) {
       .sort({ createdAt: 1 }).lean(),
     M('OrderPackage').find({ salesOrder: order._id }).select('ref salesOrderLine').lean(),
   ]);
+  /* The purchase requisitions raised for its work orders (round 118). */
+  const prs = wos.length ? await M('MaterialRequest').find({ workOrder: { $in: wos.map((w) => w._id) }, status: { $ne: 'CANCELLED' } })
+    .select('number status procurementStatus workOrder').sort({ createdAt: 1 }).lean() : [];
+  const prsByWo = new Map();
+  for (const r of prs) { const k = S(r.workOrder); if (!prsByWo.has(k)) prsByWo.set(k, []); prsByWo.get(k).push({ _id: r._id, number: r.number, status: r.status, procurementStatus: r.procurementStatus || null }); }
   const bomIds = [...new Set((order.lines || []).map((l) => l.bom).filter(Boolean).map(S))];
   const [boms, items] = await Promise.all([
     bomIds.length ? M('Bom').find({ _id: { $in: bomIds.map(oid) } }).select('number code version status components.item').lean() : [],
@@ -688,7 +788,12 @@ export async function orderPanels(soId) {
         _id: w._id, number: w.number, quantity: w.quantity, stage: w.productionStage, stageLabel: STAGE_WORDS[w.productionStage] || w.productionStage,
         status: w.status, material: w.materialStatus, produced: Number(w.producedQty) || 0, bom: Boolean(w.bom), pendingBom: Boolean(w.pendingBom),
         drawing: Boolean(w.designRevision) || w.designApprovalRequired === false, fg: Number(w.releasedToFgQty) || 0, dispatched: Number(w.dispatchedQty) || 0,
+        requisitions: prsByWo.get(S(w._id)) || [],
       })),
+      /* The line's price (round 118): rate, discount, value before tax, where the rate came from. */
+      rate: Number(l.rate) || 0, discountPercent: Number(l.discountPercent ?? l.discountPct ?? 0) || 0,
+      value: lineValue(l.rate, qty, l.discountPercent ?? l.discountPct ?? 0),
+      price: l.panel?.price?.source ? { source: l.panel.price.source, file: l.panel.price.file || null, row: l.panel.price.row || null, how: l.panel.price.how || null, listRate: l.panel.price.listRate ?? null } : null,
       planned, built, qcPassed, dispatched, state,
     };
   });
@@ -700,6 +805,12 @@ export async function orderPanels(soId) {
     withBom: rows.filter((r) => r.bom).length, linesWithWo: rows.filter((r) => r.workOrders.length).length,
     unitsPlanned: sum((r) => Math.min(r.planned, r.quantity)), built: sum((r) => Math.min(r.built, r.quantity)),
     qcPassed: sum((r) => Math.min(r.qcPassed, r.quantity)), dispatched: sum((r) => Math.min(r.dispatched, r.quantity)),
+    /* Money and purchasing (round 118). */
+    unpriced: rows.filter((r) => !(r.rate > 0)).length,
+    value: Math.round(sum((r) => r.value) * 100) / 100,
+    requisitions: prs.length,
+    workOrdersOpen: wos.filter((w) => !['CANCELLED', 'CLOSED', 'COMPLETED'].includes(w.status)).length,
+    workOrdersWithPr: wos.filter((w) => prsByWo.has(S(w._id))).length,
   };
   const { floorReadiness } = await import('./orderWorkflow.js');
   const handover = floorReadiness(order);
@@ -715,6 +826,8 @@ export async function orderPanels(soId) {
     order: {
       _id: order._id, number: order.number, customer: order.customer, status: order.status, confirmed: isConfirmed(order),
       customerPoNumber: order.customerPoNumber, deliveryDate: order.deliveryDate || order.promisedDate || null, handedOver: handover.ready, handoverReason: handover.ready ? null : handover.reason,
+      subTotal: order.subTotal ?? null, discountTotal: order.discountTotal ?? null, taxTotal: order.taxTotal ?? null, grandTotal: order.grandTotal ?? null,
+      invoiceStatus: order.invoiceStatus || 'NOT_INVOICED', updatedAt: order.updatedAt, reprice: repriceMode(order),
     },
     summary, next, rows,
     types: [...new Set(rows.map((r) => r.type))],
@@ -1191,4 +1304,190 @@ export async function reconcileWorkbook(soId) {
   return { buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), filename: `Reconciliation-${String(r.order.number).replace(/[^A-Z0-9-]+/gi, '-')}.xlsx`, summary: r.summary };
 }
 
-export default { itemNameFor, legacyItemName, withMakes, isNamedMake, makeKey, lineBom, workOrderBom, reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };
+/* ------------------------------------------------------------------------------------------- *
+ * 7. Prices of an order (round 118) — the customer's price list against the order's panel lines
+ * ------------------------------------------------------------------------------------------- */
+
+const isInvoiced = (o) => Boolean(o.invoiceStatus) && o.invoiceStatus !== 'NOT_INVOICED';
+
+/** How a change to an order's prices is made, and what stops it. Pure. */
+export function repriceMode(order) {
+  if (!order || order.deletedAt) return { mode: null, blocker: 'The sales order no longer exists.' };
+  if (order.status === 'CANCELLED') return { mode: null, blocker: `${order.number} is cancelled.` };
+  if (order.status === 'CLOSED') return { mode: null, blocker: `${order.number} is closed.` };
+  if (isInvoiced(order)) return { mode: null, blocker: `${order.number} has been invoiced — a price change now goes through a credit note or a new order.` };
+  if (order.confirmedAt) return { mode: 'AMEND', blocker: null };
+  return { mode: 'EDIT', blocker: null };
+}
+
+/** An order line as something a price line can be matched to: its BOQ sheet and name, its description. */
+const lineTarget = (l) => ({
+  key: S(l._id), sheet: l.panel?.boq?.sheet || '', name: l.panel?.boq?.name || l.panel?.title || l.description || l.productName || '',
+  alt: l.description || l.productName || '',
+});
+const discountOfLine = (l) => Number(l.discountPercent ?? l.discountPct ?? 0) || 0;
+
+/**
+ * A price list read against an order that exists: per line, the rate it has, the rate the list
+ * gives and the discount — what would change. Nothing is saved. A draft is edited; a confirmed
+ * order is amended (numbered, with a reason, back to Design for review — services/o2c/amend.js).
+ */
+export async function previewOrderPrices({ soId, buffer, filename }) {
+  if (!buffer?.length) throw badRequest('Choose the price list (.xlsx).');
+  const order = await loadOrder(soId);
+  const list = readPriceList(buffer, filename || 'prices.xlsx', { required: true });
+  const lines = order.lines || [];
+  const match = matchPrices(lines.map(lineTarget), list.entries);
+  const discount = list.check.discount?.percent ?? null;
+  const how = repriceMode(order);
+  const rows = lines.map((l, i) => {
+    const x = match.byKey.get(S(l._id)) || null;
+    const qty = Number(l.quantity) || 0;
+    const current = { rate: Number(l.rate) || 0, discountPercent: discountOfLine(l) };
+    const proposed = { rate: x ? x.rate : current.rate, discountPercent: discount ?? current.discountPercent };
+    return {
+      lineId: l._id, lineNo: i + 1, description: l.description, quantity: qty, sheet: l.panel?.boq?.sheet || null,
+      current: { ...current, value: lineValue(current.rate, qty, current.discountPercent) },
+      listed: x ? { rate: x.rate, qty: x.qty, amount: x.amount, row: x.row, name: x.name, how: x.how, excluded: x.excluded, status: x.status } : null,
+      proposed: { ...proposed, value: lineValue(proposed.rate, qty, proposed.discountPercent) },
+      changed: Math.abs(proposed.rate - current.rate) > 0.004 || Math.abs(proposed.discountPercent - current.discountPercent) > 1e-9,
+      qtyNote: x?.qty != null && Math.abs(x.qty - qty) > 1e-9 ? `The price list orders ${x.qty}; the line is for ${qty}. Prices only change here — amend the quantity on the order if it is wrong.` : null,
+    };
+  });
+  const sum = (f) => Math.round(rows.reduce((t, r) => t + f(r), 0) * 100) / 100;
+  return {
+    order: { _id: order._id, number: order.number, customer: order.customer, status: order.status, confirmed: Boolean(order.confirmedAt), invoiceStatus: order.invoiceStatus || 'NOT_INVOICED', updatedAt: order.updatedAt },
+    mode: how.mode, blocker: how.blocker,
+    priceList: { file: list.file, sheet: list.sheet, entries: list.entries.length, matched: match.byKey.size, discount: list.check.discount, totals: { grandTotal: list.check.grandTotal, lineTotal: list.check.lineTotal, net: list.check.net }, warnings: list.check.warnings },
+    unmatched: match.unmatchedEntries,
+    rows,
+    summary: { lines: rows.length, priced: rows.filter((r) => r.listed).length, changed: rows.filter((r) => r.changed).length, valueBefore: sum((r) => r.current.value), valueAfter: sum((r) => r.proposed.value) },
+  };
+}
+
+/**
+ * Applies new rates / discounts to an order's lines, through the normal path: a draft through the
+ * order edit (services/orderService.js updateOrder — the same checks as the order screen), a
+ * confirmed order through a numbered amendment with its reason (services/o2c/amend.js). `updatedAt`
+ * is the order as previewed: a change made since is not overwritten. Only lines that change are sent.
+ */
+export async function applyOrderPrices({ soId, lines = [], discountPercent, updatedAt, reason, customerReference, priceBuffer, priceFilename, actor }) {
+  if (!isId(soId)) throw notFound('Sales order not found');
+  if (!Array.isArray(lines) || !lines.length) throw badRequest('Send the lines to re-price.');
+  if (lines.length > 1000) throw badRequest('Too many lines in one request.');
+  const so = await M('SalesOrder').findById(soId);
+  const how = repriceMode(so);
+  if (!how.mode) throw (so ? conflict(how.blocker) : notFound('Sales order not found'));
+  if (updatedAt && new Date(updatedAt).getTime() !== new Date(so.updatedAt).getTime()) {
+    throw conflict(`${so.number} changed after the prices were read — read the price list again so nothing is overwritten.`);
+  }
+  const orderDiscount = discountOf(discountPercent, 'The order discount');
+  const changes = [];
+  const seen = new Set();
+  for (const c of lines) {
+    const line = so.lines.id(String(c?.lineId || ''));
+    if (!line) throw badRequest(`Line ${c?.lineId} is not on ${so.number}.`);
+    if (seen.has(S(line._id))) throw badRequest(`Line ${c.lineId} is sent twice.`);
+    seen.add(S(line._id));
+    const label = line.description || line.productName || S(line._id).slice(-6);
+    const rate = c.rate == null || c.rate === '' ? Number(line.rate) : Number(c.rate);
+    if (!Number.isFinite(rate) || rate < 0) throw badRequest(`${label}: the rate cannot be negative.`);
+    const disc = discountOf(c.discountPercent, `${label}: the discount`) ?? orderDiscount ?? discountOfLine(line);
+    if (Math.abs(rate - Number(line.rate)) < 0.005 && Math.abs(disc - discountOfLine(line)) < 1e-9) continue;
+    changes.push({ lineId: S(line._id), rate: Math.round(rate * 100) / 100, discountPercent: disc, label, before: { rate: Number(line.rate), discountPercent: discountOfLine(line) } });
+  }
+  if (!changes.length) throw badRequest('Every line already has these prices — nothing to change.');
+  /* Where each new rate came from: the price list, read again here when it is sent — not what the
+     screen says about it. */
+  const list = priceBuffer?.length ? readPriceList(priceBuffer, priceFilename || 'prices.xlsx', { required: true }) : null;
+  const listed = list ? matchPrices(so.lines.map(lineTarget), list.entries).byKey : new Map();
+  const file = list ? list.file.slice(0, 200) : '';
+  const provenance = (c) => {
+    const x = listed.get(c.lineId);
+    const at = new Date();
+    if (x && Math.abs(x.rate - c.rate) < 0.005) return { source: 'PRICE_LIST', file, sheet: x.sheet, row: x.row, name: x.name.slice(0, 200), how: x.how, listRate: x.rate, at };
+    return { source: 'MANUAL', at, ...(x ? { file, sheet: x.sheet, row: x.row, name: x.name.slice(0, 200), how: x.how, listRate: x.rate } : {}) };
+  };
+  const byLine = new Map(changes.map((c) => [c.lineId, c]));
+  let order;
+  let amendment = null;
+  if (how.mode === 'EDIT') {
+    const payloadLines = so.lines.map((l) => {
+      const o = l.toObject();
+      const c = byLine.get(S(l._id));
+      if (!c) return o;
+      o.rate = c.rate;
+      o.discountPercent = c.discountPercent; o.discountPct = c.discountPercent;
+      if (o.panel) o.panel.price = provenance(c);
+      return o;
+    });
+    order = await seams.updateOrder({ order: so, payload: { lines: payloadLines }, actor });
+  } else {
+    const why = String(reason || '').trim();
+    if (why.length < 10) throw badRequest(`${so.number} is confirmed: the new prices go in as an amendment — say why (at least 10 characters).`);
+    const out = await seams.amendOrder({ soId, changes: { lines: changes.map(({ lineId, rate, discountPercent: d }) => ({ lineId, rate, discountPercent: d })) }, reason: why, customerReference, actor });
+    order = out.order; amendment = out.amendment ? { number: out.amendment.number, orderValueBefore: out.amendment.orderValueBefore, orderValueAfter: out.amendment.orderValueAfter } : null;
+    /* The amendment changes rates; the panel lines also keep where the new rate came from. */
+    const panelLines = changes.filter((c) => so.lines.id(c.lineId)?.panel);
+    if (panelLines.length) {
+      await M('SalesOrder').bulkWrite(panelLines.map((c) => ({ updateOne: { filter: { _id: so._id, 'lines._id': oid(c.lineId) }, update: { $set: { 'lines.$.panel.price': provenance(c) } } } })));
+    }
+  }
+  await seams.audit({ action: 'UPDATE', module: 'sales', entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number, actor,
+    before: Object.fromEntries(changes.map((c) => [c.label, c.before])), after: Object.fromEntries(changes.map((c) => [c.label, { rate: c.rate, discountPercent: c.discountPercent }])),
+    message: `${changes.length} line(s) re-priced${file ? ` from ${file}` : ''}${amendment ? ` (amendment ${amendment.number})` : ''}` }).catch(() => {});
+  return {
+    mode: how.mode, changed: changes.length, amendment,
+    order: { _id: order._id, number: order.number, subTotal: order.subTotal, discountTotal: order.discountTotal, taxTotal: order.taxTotal, grandTotal: order.grandTotal, updatedAt: order.updatedAt },
+  };
+}
+
+/* ------------------------------------------------------------------------------------------- *
+ * 8. Purchase requisitions for an order (round 118)
+ * ------------------------------------------------------------------------------------------- */
+
+const OPEN_WO = { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED'] };
+
+/**
+ * Raises the order's purchase requisitions in one act: one per open work order, for what its BOM is
+ * short of — the same raiseRequisition the store uses (services/orderWorkflow.js): locked per work
+ * order, the order-to-cash gates checked, free stock and open requisitions netted off, nothing
+ * bought twice. Safe to repeat. A requisition is raised against a work order's BOM so that what is
+ * bought is what will be built — an order with no work order yet gets none, and is told so.
+ * `send` sends each to the purchase desk at once (else they are drafts for the store to send).
+ */
+export async function raiseOrderRequisitions({ soId, lineIds, send = false, assignTo, note, actor }) {
+  const order = await loadOrder(soId);
+  if (!isConfirmed(order)) throw conflict(`${order.number} is not confirmed yet — material is bought for a confirmed order.`);
+  const lineNo = new Map((order.lines || []).map((l, i) => [S(l._id), { no: i + 1, description: l.description }]));
+  const only = Array.isArray(lineIds) && lineIds.length ? new Set(lineIds.map(S)) : null;
+  if (only) for (const id of only) if (!lineNo.has(id)) throw badRequest(`Line ${id} is not on ${order.number}.`);
+  const wos = await M('WorkOrder').find({ salesOrder: order._id, status: OPEN_WO, ...(only ? { salesOrderLine: { $in: [...only].map(oid) } } : {}) })
+    .select('number salesOrderLine status productionStage bom').sort({ createdAt: 1 }).lean();
+  if (!wos.length) {
+    throw conflict(`${order.number} has no open work order${only ? ' on the chosen lines' : ''} yet. Open the work orders first: a purchase requisition is raised against a work order's BOM, so what is bought is what will be built.`);
+  }
+  const results = [];
+  /* raisePrsFromShortages takes 50 work orders a call; a 64-panel order has more — every one is raised. */
+  for (let i = 0; i < wos.length; i += 50) {
+    const chunk = wos.slice(i, i + 50);
+    const out = await seams.raisePrsFromShortages({ workOrderIds: chunk.map((w) => S(w._id)), send: send === true, assignTo, note, actor });
+    results.push(...out.results);
+  }
+  const woById = new Map(wos.map((w) => [S(w._id), w]));
+  const rows = results.map((r) => {
+    const w = woById.get(S(r.workOrder));
+    const ln = w ? lineNo.get(S(w.salesOrderLine)) : null;
+    const nothing = !r.ok && /no shortfall|covered|nothing left|not short/i.test(r.reason || '');
+    return {
+      workOrder: w ? { _id: w._id, number: w.number } : { _id: r.workOrder }, lineNo: ln?.no || null, description: ln?.description || null,
+      ok: Boolean(r.ok), sent: Boolean(r.sent), requisition: r.requisition || null, outcome: r.ok ? (r.sent ? 'SENT' : 'DRAFT') : nothing ? 'NOTHING_SHORT' : 'NOT_RAISED', reason: r.reason || null,
+    };
+  });
+  const count = (k) => rows.filter((r) => r.outcome === k).length;
+  await seams.audit({ action: 'CREATE', module: 'purchase', entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number, actor,
+    message: `Purchase requisitions for ${order.number}: ${count('SENT') + count('DRAFT')} raised (${count('SENT')} sent), ${count('NOTHING_SHORT')} work order(s) not short, ${count('NOT_RAISED')} not raised` }).catch(() => {});
+  return { results: rows, summary: { workOrders: wos.length, raised: count('SENT') + count('DRAFT'), sent: count('SENT'), drafts: count('DRAFT'), nothingShort: count('NOTHING_SHORT'), notRaised: count('NOT_RAISED') } };
+}
+
+export default { previewOrderPrices, applyOrderPrices, raiseOrderRequisitions, repriceMode, boqPricing, itemNameFor, legacyItemName, withMakes, isNamedMake, makeKey, lineBom, workOrderBom, reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };

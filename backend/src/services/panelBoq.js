@@ -82,6 +82,34 @@ export function panelTitle(raw) {
   return { name: t, qty: q ? Number(q[1]) : null };
 }
 
+/**
+ * How many panels a name that ends in a range stands for. Pure. Tested.
+ *
+ *   "LDB- 1 TO 3" → 3 · "UPS PDB PANEL-1 TO 5" → 5 · "UPS SDB PANEL-12.1 TO 12.7" → 7
+ *
+ * Sub-panels are numbered within their parent ("12.1 … 12.7"). The range used to be read with the
+ * decimals stripped first, so "12.1 TO 12.7" became "12 TO 12" and the line was ordered as ONE
+ * panel instead of seven — on the JST Nagpur order that was 81 panels punched for 87 ordered.
+ * A range across parents ("12.1 TO 13") counts nothing it can be sure of and reads as null.
+ */
+export function rangeQty(name) {
+  const m = /(\d+)(?:\.(\d+))?\s*(?:to|-|–)\s*(\d+)(?:\.(\d+))?\s*$/i.exec(text(name).replace(/[.\s]+$/, ''));
+  if (!m) return null;
+  const [, a, a2, b, b2] = m;
+  let n;
+  if (a2 != null && b2 != null) {
+    if (Number(a) !== Number(b)) return null;
+    n = Number(b2) - Number(a2) + 1;
+  } else if (a2 != null || b2 != null) {
+    return null;
+  } else {
+    n = Number(b) - Number(a) + 1;
+  }
+  /* Panel numbers stay below 1000; "2024-2026" is a year range, not three panels. */
+  if ([a, b].some((x) => Number(x) >= 1000)) return null;
+  return n > 1 && n <= 500 ? n : null;
+}
+
 /** What kind of panel, for grouping and the product choice: PCC, APFC, UPS DB, UPS SDB, LDB … */
 export function panelType(name) {
   const n = ` ${norm(name)} `;
@@ -252,12 +280,14 @@ export function readPanelBoq(buffer, fileName = 'workbook.xlsx') {
     panels[x.pi].scheduleRow = entries[x.ei].row;
   }
   for (const p of panels) {
-    const range = /(\d+)\s*(?:to|-)\s*(\d+)\s*$/i.exec(p.name.replace(/\.\d+/g, ''));
-    const rangeQty = range && Number(range[2]) > Number(range[1]) ? Number(range[2]) - Number(range[1]) + 1 : null;
+    const counted = rangeQty(p.name);
     if (p.scheduleQty != null) { p.quantity = p.scheduleQty; p.quantitySource = 'SCHEDULE'; }
     else if (p.titleQty != null) { p.quantity = p.titleQty; p.quantitySource = 'TITLE'; }
-    else if (rangeQty) { p.quantity = rangeQty; p.quantitySource = 'RANGE'; }
+    else if (counted) { p.quantity = counted; p.quantitySource = 'RANGE'; }
     else { p.quantity = 1; p.quantitySource = 'DEFAULT'; }
+    if (p.scheduleQty != null && counted && counted !== p.scheduleQty) {
+      warnings.push({ sheet: p.sheet, message: `${p.name}: the name is a range of ${counted} panels but the schedule says ${p.scheduleQty} — ${p.scheduleQty} taken; check it.` });
+    }
     for (const s of p.sections.filter((x) => x.mismatch)) {
       const first = p.lines.find((l) => l.section === s.code);
       warnings.push({ sheet: p.sheet, kind: 'FEEDER', message: `${p.name}, feeder ${s.code} (row ${s.row}): the heading says ${s.mismatch.heading} NOS but the feeder is ${s.mismatch.sets} set(s)${first ? ` and its components are for ${s.mismatch.sets} (e.g. ${first.qty} × ${first.description.length > 44 ? `${first.description.slice(0, 44).trim()}…` : first.description})` : ''}. The components are taken as written — check the heading with Design.` });
@@ -335,4 +365,4 @@ export function panelToSheet(p) {
   };
 }
 
-export default { readPanelBoq, readPanelSheet, panelToSheet, materialKey, nameScore, panelTitle, panelType, numOf, findHeader };
+export default { readPanelBoq, readPanelSheet, panelToSheet, materialKey, nameScore, panelTitle, panelType, numOf, findHeader, rangeQty };

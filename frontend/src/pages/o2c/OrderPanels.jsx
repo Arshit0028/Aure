@@ -1,14 +1,17 @@
 import { Fragment, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowRight, CheckCircle2, ChevronDown, ChevronUp, Circle, CircleAlert, Factory, FolderOpen, Layers, ListChecks, Search, Truck } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronDown, ChevronUp, Circle, CircleAlert, Factory, FolderOpen, IndianRupee, Layers, ListChecks, Search, ShoppingCart, Truck } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtDate, fmtNum } from "../../components/primitives.jsx";
+import { RepriceDrawer, RequisitionsModal } from "../../components/PanelOrderMoney.jsx";
+import { inr, inrShort } from "../../lib/boqOrderPricing.js";
 import PanelReconcile from "../../components/PanelReconcile.jsx";
 import LineBomView from "../../components/LineBomView.jsx";
 import "../../styles/panel-orders.css";
+import "../../styles/apple-panel-orders.css";
 
 /**
  * The panels board (round 114) — one HT / LT panel order, every panel line on one screen:
@@ -34,6 +37,9 @@ export default function OrderPanels() {
   const [priority, setPriority] = useState("");
   const [requiredBy, setRequiredBy] = useState("");
   const [result, setResult] = useState(null);
+  /* Round 118: the price list drawer and the order's purchase requisitions. */
+  const [repricing, setRepricing] = useState(false);
+  const [raising, setRaising] = useState(null);
   /* Rows whose BOM is open — the ▼ at the end of the row (round 115). */
   const [openRows, setOpenRows] = useState(() => new Set());
   const toggleOpen = (r) => setOpenRows((cur) => {
@@ -45,6 +51,8 @@ export default function OrderPanels() {
 
   const mayBom = can("production.create", "design.create", "design.update");
   const mayWo = can("production.create");
+  const mayPrice = can("sales.order.edit");
+  const mayPr = can("inventory.create", "inventory.update");
   const rows = data?.rows || [];
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
@@ -57,7 +65,7 @@ export default function OrderPanels() {
     return [...m.entries()];
   }, [shown]);
 
-  if (loading && !data) return <Skeleton height={420} />;
+  if (loading && !data) return <div className="apl"><Skeleton height={420} /></div>;
   if (error && !data) return <div className="dsk-error" role="alert"><CircleAlert size={15} /> {error.message || "This order could not be loaded."}</div>;
   if (!data) return null;
   const { order, summary, next } = data;
@@ -95,7 +103,9 @@ export default function OrderPanels() {
       action: summary.materialsDistinct ? <Link className="btn btn-sm" to={`/production/panel-orders/${id}/materials`}>{summary.materialsUnmatched ? "Match materials" : "View materials"}</Link> : null },
     { n: 3, key: "BOM", title: "BOMs", text: `${summary.withBom} of ${summary.panelLines} panel line(s) — approved with the order`, done: summary.panelLines > 0 && summary.withBom >= summary.panelLines },
     { n: 4, key: "WO", title: "Work orders", text: `${summary.linesWithWo} of ${summary.lines} line(s) · ${fmtNum(summary.unitsPlanned, 0)} of ${fmtNum(summary.units, 0)} panels`, done: summary.unitsPlanned >= summary.units && summary.units > 0 },
-    { n: 5, key: "PRODUCTION", title: "Built · QC · dispatched", text: `${fmtNum(summary.built, 0)} · ${fmtNum(summary.qcPassed, 0)} · ${fmtNum(summary.dispatched, 0)} of ${fmtNum(summary.units, 0)}`, done: summary.dispatched >= summary.units && summary.units > 0 },
+    { n: 5, key: "PR", title: "Purchase requisitions", text: summary.workOrdersOpen ? `${summary.workOrdersWithPr} of ${summary.workOrdersOpen} work order(s) have one` : "Raised against the work orders", done: summary.workOrdersOpen > 0 && summary.workOrdersWithPr >= summary.workOrdersOpen,
+      action: mayPr && order.confirmed && summary.workOrdersOpen > 0 ? <button type="button" className="btn btn-sm" onClick={() => setRaising({ lineIds: [] })}><ShoppingCart size={13} /> Raise PRs</button> : null },
+    { n: 6, key: "PRODUCTION", title: "Built · QC · dispatched", text: `${fmtNum(summary.built, 0)} · ${fmtNum(summary.qcPassed, 0)} · ${fmtNum(summary.dispatched, 0)} of ${fmtNum(summary.units, 0)}`, done: summary.dispatched >= summary.units && summary.units > 0 },
   ];
   const nowKey = next.key === "HANDOVER" ? "WO" : next.key === "DONE" ? null : next.key;
   const pct = (v) => (summary.units ? Math.round((Math.min(v, summary.units) / summary.units) * 100) : 0);
@@ -108,7 +118,7 @@ export default function OrderPanels() {
   })();
 
   return (
-    <>
+    <div className="apl">
       <PageHeader
         eyebrow={<Link to="/production/panel-orders" className="pnl-back">Panel orders</Link>}
         title={<span className="pnl-h">{order.number} — panels</span>}
@@ -117,6 +127,8 @@ export default function OrderPanels() {
           <Link className="btn btn-ghost" to={`/o2c/orders/${id}`}>Control tower</Link>
           <Link className="btn btn-ghost" to={`/engineering/packages/order/${id}`}><FolderOpen size={14} /> Order folder</Link>
           {can("sales.read") && <Link className="btn btn-ghost" to={`/sales/orders/${id}`}>Sales order</Link>}
+          {mayPrice && order.reprice?.mode && <button type="button" className="btn" onClick={() => setRepricing(true)}><IndianRupee size={14} /> Update prices</button>}
+          {mayPr && order.confirmed && summary.workOrdersOpen > 0 && <button type="button" className="btn btn-signal" onClick={() => setRaising({ lineIds: [] })}><ShoppingCart size={14} /> Raise PRs</button>}
         </>}
       />
 
@@ -138,9 +150,11 @@ export default function OrderPanels() {
       </ol>
 
       <div className="pnl-tiles">
+        <div className={`pnl-tile${summary.unpriced ? " pnl-tile--warn" : ""}`}><span>Order value</span><b title={inr(order.grandTotal ?? summary.value)}>{inrShort(order.grandTotal ?? summary.value)}</b><small>{inr(order.grandTotal ?? summary.value, 0)} with GST{summary.unpriced ? ` · ${summary.unpriced} line(s) without a rate` : ""}</small></div>
         <div className="pnl-tile"><span>Panels ordered</span><b>{fmtNum(summary.units, 0)}</b><small>{summary.lines} line(s)</small></div>
         <div className={`pnl-tile${summary.withBom >= summary.panelLines && summary.panelLines ? " pnl-tile--ok" : " pnl-tile--warn"}`}><span>BOMs ready</span><b>{summary.withBom}/{summary.panelLines}</b><small>{summary.materialsUnmatched ? `${summary.materialsUnmatched} material(s) to match` : "all materials matched"}</small></div>
         <div className="pnl-tile"><span>On work orders</span><b>{fmtNum(summary.unitsPlanned, 0)}</b><div className="pnl-bar"><i style={{ width: `${pct(summary.unitsPlanned)}%` }} /></div></div>
+        <div className={`pnl-tile${summary.workOrdersOpen && summary.workOrdersWithPr >= summary.workOrdersOpen ? " pnl-tile--ok" : ""}`}><span>Purchase requisitions</span><b>{summary.requisitions}</b><small>{summary.workOrdersOpen ? `${summary.workOrdersWithPr} of ${summary.workOrdersOpen} work order(s)` : "no work order yet"}</small></div>
         <div className="pnl-tile"><span>Built</span><b>{fmtNum(summary.built, 0)}</b><div className="pnl-bar"><i style={{ width: `${pct(summary.built)}%` }} /></div></div>
         <div className="pnl-tile"><span>QC passed</span><b>{fmtNum(summary.qcPassed, 0)}</b><div className="pnl-bar"><i style={{ width: `${pct(summary.qcPassed)}%` }} /></div></div>
         <div className="pnl-tile"><span>Dispatched</span><b>{fmtNum(summary.dispatched, 0)}</b><div className="pnl-bar"><i style={{ width: `${pct(summary.dispatched)}%` }} /></div></div>
@@ -150,6 +164,7 @@ export default function OrderPanels() {
         <div className="banner warn pnl-note"><CircleAlert size={14} /> {order.handoverReason}</div>
       )}
       {result && <ResultNote result={result} onClose={() => setResult(null)} />}
+      {!order.reprice?.mode && order.reprice?.blocker && summary.unpriced > 0 && <div className="banner warn pnl-note"><CircleAlert size={14} /> {summary.unpriced} line(s) have no rate, and prices cannot change now: {order.reprice.blocker}</div>}
 
       <PanelReconcile orderId={id} />
 
@@ -172,7 +187,7 @@ export default function OrderPanels() {
               <table className="table pnl-table">
                 <thead><tr>
                   <th style={{ width: 28 }}><input type="checkbox" aria-label="Select every line shown" checked={allShownPicked} onChange={(e) => toggleAll(shown, e.target.checked)} /></th>
-                  <th>#</th><th>Panel</th><th className="right">Qty</th><th>BOM</th><th>Work order</th><th>Stage</th><th className="right">Built</th><th className="right">QC</th><th className="right">Dispatched</th>
+                  <th>#</th><th>Panel</th><th className="right">Qty</th><th className="right">Value (₹)</th><th>BOM</th><th>Work order · PR</th><th>Stage</th><th className="right">Built</th><th className="right">QC</th><th className="right">Dispatched</th>
                   <th className="right" style={{ width: 44 }}>{openRows.size > 0
                     ? <button type="button" className="lbv-toggle" aria-expanded="true" aria-label="Close every BOM" title="Close every BOM" onClick={() => setOpenRows(new Set())}><ChevronUp size={16} aria-hidden="true" /></button>
                     : <span className="sr-only">BOM</span>}</th>
@@ -194,6 +209,7 @@ export default function OrderPanels() {
                   </div>
                   <div className="pnl-card__facts">
                     <span>Qty {fmtNum(r.quantity, 0)}</span>
+                    <span>{r.rate > 0 ? `₹${fmtNum(r.value, 0)}` : "No rate"}</span>
                     <span>BOM {r.bom ? r.bom.label : "—"}</span>
                     <span>{r.workOrders.length ? r.workOrders.map((w) => w.number).join(", ") : "No work order"}</span>
                     <span>Built {fmtNum(r.built, 0)} · QC {fmtNum(r.qcPassed, 0)} · Disp. {fmtNum(r.dispatched, 0)}</span>
@@ -208,7 +224,7 @@ export default function OrderPanels() {
           </>
         )}
 
-        {(mayBom || mayWo) && selected.length > 0 && (
+        {(mayBom || mayWo || mayPr) && selected.length > 0 && (
           <div className="pnl-bulk" role="region" aria-label="With the selected lines">
             <span className="pnl-bulk__count">{selected.length} selected</span>
             {mayBom && <button type="button" className="btn btn-sm" disabled={!!busy} onClick={() => act("boms", selected.map((r) => r.lineId))}><Layers size={13} /> {busy === "boms" ? "Making…" : "Make their BOMs"}</button>}
@@ -217,11 +233,15 @@ export default function OrderPanels() {
               <input className="input" type="date" value={requiredBy} onChange={(e) => setRequiredBy(e.target.value)} aria-label="Required by" title="Required by" />
               <button type="button" className="btn btn-sm btn-signal" disabled={!!busy} onClick={() => act("wos", selected.map((r) => r.lineId), { priority, requiredBy })}><Factory size={13} /> {busy === "wos" ? "Opening…" : "Open their work orders"}</button>
             </>}
+            {mayPr && order.confirmed && selected.some((r) => r.workOrders.length) && <button type="button" className="btn btn-sm" disabled={!!busy} onClick={() => setRaising({ lineIds: selected.map((r) => r.lineId) })}><ShoppingCart size={13} /> Raise their PRs</button>}
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPicked(new Set())}>Clear</button>
           </div>
         )}
       </Panel>
-    </>
+
+      <RepriceDrawer open={repricing} onClose={() => setRepricing(false)} orderId={id} order={order} onDone={() => { setRepricing(false); reload(); }} />
+      <RequisitionsModal open={Boolean(raising)} onClose={() => setRaising(null)} orderId={id} order={order} lineIds={raising?.lineIds || []} rows={rows} onDone={() => reload()} />
+    </div>
   );
 }
 
@@ -231,7 +251,7 @@ function PanelGroup({ type, list, picked, toggle, toggleAll, orderId, openRows, 
   return (
     <>
       <tr className="pnl-group"><td><input type="checkbox" checked={all} onChange={(e) => toggleAll(list, e.target.checked)} aria-label={`Select every ${type}`} /></td>
-        <td colSpan={10}>{type} — {list.length} line(s), {fmtNum(qty, 0)} panel(s) · BOMs {list.filter((r) => r.bom).length}/{list.length} · on work orders {list.filter((r) => r.workOrders.length).length}/{list.length}</td></tr>
+        <td colSpan={11}>{type} — {list.length} line(s), {fmtNum(qty, 0)} panel(s) · BOMs {list.filter((r) => r.bom).length}/{list.length} · on work orders {list.filter((r) => r.workOrders.length).length}/{list.length}</td></tr>
       {list.map((r) => {
         const open = openRows.has(String(r.lineId));
         return (
@@ -241,8 +261,16 @@ function PanelGroup({ type, list, picked, toggle, toggleAll, orderId, openRows, 
           <td className="pnl-muted">{r.lineNo}</td>
           <td><span className="pnl-name"><b>{r.description}</b><small>{r.item?.sku}{r.panel ? ` · ${r.panel.components} components · ${r.panel.source === "QUOTATION" ? r.panel.quotationNumber : r.panel.boq?.sheet ? `sheet ${r.panel.boq.sheet}` : "order"}` : ""}{r.floor ? ` · ${r.floor.label}` : ""}</small></span></td>
           <td className="right pnl-mini">{fmtNum(r.quantity, 0)}</td>
+          <td className="right pnl-mini" title={r.price ? (r.price.source === "PRICE_LIST" ? `Price list${r.price.row ? `, row ${r.price.row}` : ""}` : `Typed${r.price.listRate != null ? ` (list ${fmtNum(r.price.listRate, 2)})` : ""}`) : undefined}>
+            {r.rate > 0 ? <>{fmtNum(r.value, 0)}{r.discountPercent ? <small className="pnl-muted" style={{ display: "block" }}>{fmtNum(r.rate, 2)} each · −{fmtNum(r.discountPercent, 2)}%</small> : <small className="pnl-muted" style={{ display: "block" }}>{fmtNum(r.rate, 2)} each</small>}</> : <span className="pnl-state pnl-state--BOM">No rate</span>}
+          </td>
           <td>{r.bom ? <Link to={`/production/boms/${r.bom._id}`} className="pnl-mini">{r.bom.label}</Link> : r.materials.unmatched ? <span className="pnl-muted">{r.materials.unmatched} to match</span> : r.panel ? <span className="pnl-muted">to make</span> : "—"}</td>
-          <td><span className="pnl-wos">{r.workOrders.length ? r.workOrders.map((w) => <Link key={w._id} className="pnl-wo" to={`/production/work-orders/${w._id}`} title={`${w.quantity} · ${w.stageLabel}${w.bom ? "" : " · no BOM"}`}>{w.number}</Link>) : <span className="pnl-muted">—</span>}</span></td>
+          <td><span className="pnl-wos">{r.workOrders.length ? r.workOrders.map((w) => (
+            <Fragment key={w._id}>
+              <Link className="pnl-wo" to={`/production/work-orders/${w._id}`} title={`${w.quantity} · ${w.stageLabel}${w.bom ? "" : " · no BOM"}`}>{w.number}</Link>
+              {(w.requisitions || []).map((pr) => <Link key={pr._id} className="pnl-pr" to={`/workflow/requisitions/${pr._id}`} title={`${pr.number} · ${String(pr.status || "").toLowerCase().replace(/_/g, " ")}`}>{pr.number}</Link>)}
+            </Fragment>
+          )) : <span className="pnl-muted">—</span>}</span></td>
           <td><span className={`pnl-state pnl-state--${r.state.key}`}>{r.state.label}</span></td>
           <td className="right pnl-mini">{fmtNum(r.built, 0)}/{fmtNum(r.quantity, 0)}</td>
           <td className="right pnl-mini">{fmtNum(r.qcPassed, 0)}</td>
@@ -256,7 +284,7 @@ function PanelGroup({ type, list, picked, toggle, toggleAll, orderId, openRows, 
         </tr>
         {open && (
           <tr className="lbv-row" id={`row-bom-${r.lineId}`}>
-            <td colSpan={11}><LineBomView soId={orderId} lineId={r.lineId} compact /></td>
+            <td colSpan={12}><LineBomView soId={orderId} lineId={r.lineId} compact /></td>
           </tr>
         )}
         </Fragment>
