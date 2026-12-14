@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cleanRow, cleanRows, istDay, istStart, syncConfig, tokenMatches } from '../../src/services/biometric/store.js';
-import { suggestDayMeaning, legend, classifyDay } from '../../src/services/biometric/hrView.js';
+import { suggestDayMeaning, legend, classifyDay, actualLeavingDate, isOnTimeActive } from '../../src/services/biometric/hrView.js';
 
 /*
  * Round 119 — the OnTime biometric bridge. Rows exactly as sync.ps1 builds them (its SQL aliases and
@@ -86,4 +86,14 @@ test('a day counts through the legend: HR\'s meanings first, suggestions after, 
   /* Halves unknown: the day status decides. */
   assert.deepEqual(classifyDay({ dayStatus: 'HD', firstHalfStatus: '9', secondHalfStatus: '9' }, lg), { kind: 'HALF_DAY', present: 0.5, leave: 0, absent: 0.5 });
   assert.equal(classifyDay({ dayStatus: 'ZZ', firstHalfStatus: null, secondHalfStatus: null }, lg).kind, 'UNMAPPED');
+});
+
+test('OnTime sentinel leaving dates are not departures, but actual departures and source flags are respected', () => {
+  for (const leavingDate of [null, undefined, '', '1900-01-01']) {
+    assert.equal(actualLeavingDate(leavingDate), null);
+    assert.equal(isOnTimeActive({ isActive: true, isDeleted: false, leavingDate }), true);
+  }
+  assert.equal(isOnTimeActive({ isActive: true, leavingDate: '2026-12-01' }), false);
+  assert.equal(isOnTimeActive({ isActive: false, leavingDate: '1900-01-01' }), false);
+  assert.equal(isOnTimeActive({ isDeleted: true, leavingDate: null }), false);
 });
