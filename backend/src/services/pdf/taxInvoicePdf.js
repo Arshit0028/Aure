@@ -52,7 +52,7 @@ function partyBlock(doc, lh, x, y, w, heading, p) {
   doc.font(FONT.REG).fontSize(7.5).fillColor('#3A4250');
   for (const line of p?.addressLines || []) doc.text(line, { width: w - 12 });
   const reg = [
-    p?.gstin ? `GSTIN: ${p.gstin}` : 'GSTIN: Unregistered',
+    p?.siteAddress ? null : (p?.gstin ? `GSTIN: ${p.gstin}` : 'GSTIN: Unregistered'),
     p?.stateCode && `State: ${p.stateName ? `${p.stateName} ` : ''}(${p.stateCode})`,
   ].filter(Boolean).join('   ');
   doc.font(FONT.BOLD).fontSize(7.5).fillColor('#0E2557').text(reg, { width: w - 12 });
