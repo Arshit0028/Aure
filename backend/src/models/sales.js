@@ -268,7 +268,9 @@ export const SalesInvoice = model('SalesInvoice', makeSchema({
   shipmentNumber: String,
   /* One live invoice per shipment: the shipment's id while the invoice is not cancelled. */
   shipmentKey: String,
-  /* What Sales enters on the draft — printed on every copy of the invoice. */
+  /* Invoice-specific delivery party, frozen at posting. */
+  invoiceShipTo: { type: new Schema({ siteAddress: Boolean, name: String, addressLines: [String], stateCode: String, stateName: String }, { _id: false }), default: undefined },
+  /* What Accounts enters on the draft — printed on every copy of the invoice. */
   dispatchDetails: {
     mode: { type: String, enum: ['TRANSPORTER', 'OWN_VEHICLE', 'CUSTOMER_PICKUP'] },
     transporter: String,
@@ -288,6 +290,9 @@ export const SalesInvoice = model('SalesInvoice', makeSchema({
     customerPoDate: Date,
     placeOfSupplyCode: String,
     remarks: String,
+    shipToAddress: String,
+    shipToStateCode: String,
+    shipToPincode: String,
     /* The invoice the transporter / freight / destination were first taken from (round 109). */
     prefilledFrom: String,
     updatedAt: Date,
