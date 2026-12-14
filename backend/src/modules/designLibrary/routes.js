@@ -4,7 +4,7 @@ import multer from 'multer';
 import {authenticate,requirePermission} from '../../middleware/auth.js';
 import {asyncHandler,ok} from '../../utils/http.js';
 import {badRequest,notFound} from '../../utils/errors.js';
-import media from '../../services/productMedia.js';
+import media, { blobBytes } from '../../services/productMedia.js';
 import {ProductMediaBlob,MEDIA_SLOTS} from '../../models/productMedia.js';
 import {zipProductFiles} from '../../services/productClientZip.js';
 import {recordAudit} from '../../services/audit.js';
@@ -23,7 +23,7 @@ async function product(id){
  return p;
 }
 function attached(p,id){return Object.keys(MEDIA_SLOTS).some(k=>(p[k]||[]).some(v=>S(v)===S(id)));}
-const bytes=b=>Buffer.isBuffer(b.data)?b.data:Buffer.from(b.data.buffer||b.data);
+const bytes=blobBytes;
 router.use(authenticate);
 router.get('/',read,asyncHandler(async(req,res)=>{
  const page=Math.max(1,Math.min(10000,Math.floor(Number(req.query.page)||1))),limit=48;
@@ -54,7 +54,7 @@ router.get('/:id/files/:assetId',read,asyncHandler(async(req,res)=>{
  if(!mongoose.isValidObjectId(id)||!attached(p,id))throw notFound('File not on product.');
  const b=await ProductMediaBlob.findOne({item:p._id,fileAsset:id,detachedAt:null}).lean();
  if(!b)throw notFound('File not available in the ERP media store.');
- const data=bytes(b);
+ const data=await bytes(b);
  res.set({'Content-Type':b.mimeType,'Content-Disposition':'attachment; filename="'+safeName(b.fileName)+'"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}).send(data);
 }));
 router.post('/:id/client-package',read,write,asyncHandler(async(req,res)=>{
@@ -66,9 +66,11 @@ router.post('/:id/client-package',read,write,asyncHandler(async(req,res)=>{
  const meta=await ProductMediaBlob.find(q).select('size fileAsset').lean();
  if(meta.length!==ids.length||meta.reduce((n,b)=>n+Number(b.size||0),0)>38*1024*1024)throw badRequest('Select ERP-stored files totalling at most 38 MB.');
  const docs=await ProductMediaBlob.find(q).lean();
- if(docs.length!==ids.length||docs.reduce((n,b)=>n+bytes(b).length,0)>38*1024*1024)throw badRequest('Selected files changed or exceed the package limit.');
+ if(docs.length!==ids.length||docs.reduce((n,b)=>n+Number(b.size||0),0)>38*1024*1024)throw badRequest('Selected files changed or exceed the package limit.');
  const description=[p.sku,p.name,p.specifications||'',...(p.specSheet||[]).map(r=>r.label+': '+r.value)].join('\n');
- const zip=zipProductFiles([{name:'Product-specification.txt',data:Buffer.from(description)},...docs.map(b=>({name:b.fileName,data:bytes(b)}))]);
+ const files=[]; let total=0;
+ for(const b of docs){const data=await bytes(b);total+=data.length;if(total>38*1024*1024)throw badRequest('Selected files exceed the package limit.');files.push({name:b.fileName,data});}
+ const zip=zipProductFiles([{name:'Product-specification.txt',data:Buffer.from(description)},...files]);
  await recordAudit({action:'EXPORT',module:'design',entityType:'Item',entityId:p._id,entityNumber:p.sku,actor:req.user,message:'Client package prepared: '+docs.length+' explicitly selected file(s)'});
  res.set({'Content-Type':'application/zip','Content-Disposition':'attachment; filename="'+safeName(p.sku)+'-client-package.zip"','Cache-Control':'private, no-store'}).send(zip);
 }));
