@@ -48,7 +48,7 @@ try {
     if (existing) {
       verify(await readPrivateBlob(existing.cloud), size, sha);
     } else {
-      const ref = await storePrivateBlob(bytes, 'business-documents');
+      const ref = await storePrivateBlob(bytes, 'business-documents', { fileName: original.filename, mimeType: original.metadata?.mimeType });
       if (!ref) throw new Error('Cloudinary unavailable');
       try {
         await cloud.insertOne({ _id: group._id, filename: original.filename, length: size, metadata: original.metadata, cloud: ref });
@@ -69,7 +69,7 @@ try {
       verify(bytes, record.size, record.sha256);
       stats.ready++;
       if (!apply) return;
-      const ref = await storePrivateBlob(bytes, category);
+      const ref = await storePrivateBlob(bytes, category, { fileName: record.fileName, mimeType: record.mimeType });
       if (!ref) throw new Error('Cloudinary unavailable');
       const result = await coll.updateOne({ _id: record._id, sha256: record.sha256, 'cloudinaryBlob.publicId': { $exists: false } }, { $set: { cloudinaryBlob: ref } });
       if (result.modifiedCount !== 1) {
