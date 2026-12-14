@@ -5,6 +5,7 @@ import { guard } from '../../middleware/authz.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
 import { can, inTransaction } from '../sales/v2/guards.js';
 import po from '../../services/panelOrders.js';
+import { badRequest } from '../../utils/errors.js';
 
 /**
  * HT / LT panel orders (round 114, services/panelOrders.js).
@@ -18,11 +19,21 @@ import po from '../../services/panelOrders.js';
  *   open the work orders                  production planning (the same as one at a time)
  *   a product's BOMs by customer          anyone who reads production, design or sales
  *   a line's / work order's BOM, reconciled   who reads the order or the work order (round 115)
+ *   read a price list, re-price the order     who edits / amends the sales order (round 118)
+ *   raise the order's purchase requisitions   the store, as from the shortage list (round 118)
  */
 const router = Router();
 router.use(authenticate);
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 20, fieldSize: 2 * 1024 * 1024 } }).single('file');
+const limits = { fileSize: 20 * 1024 * 1024, files: 2, fields: 20, fieldSize: 2 * 1024 * 1024 };
+const upload = multer({ storage: multer.memoryStorage(), limits: { ...limits, files: 1 } }).single('file');
+/* The BOQ workbook, and the customer's price list beside it when it is a file of its own (round 118). */
+const boqUpload = multer({ storage: multer.memoryStorage(), limits }).fields([{ name: 'file', maxCount: 1 }, { name: 'prices', maxCount: 1 }]);
+const fileOf = (req, name) => req.files?.[name]?.[0] || null;
+const XLS = /\.(xlsx|xlsm|xls)$/i;
+const sheetsOnly = (f, label) => {
+  if (f && !XLS.test(f.originalname || '')) throw badRequest(`${label} must be an Excel workbook (.xlsx, .xlsm or .xls).`);
+};
 const reader = guard('sales.read', 'production.read', 'design.read');
 const bomDesk = guard('production.create', 'design.create', 'design.update');
 const planner = guard('production.create');
@@ -35,15 +46,43 @@ const parseJson = (v, fallback) => {
   try { return JSON.parse(v); } catch { return fallback; }
 };
 
-router.post('/boq/preview', can('sales.order.punch'), upload, asyncHandler(async (req, res) => {
-  ok(res, await po.previewBoq({ buffer: req.file?.buffer, filename: req.file?.originalname }));
+const noFile = (res, message) => res.status(400).json({ data: null, meta: null, error: { code: 'BAD_REQUEST', message } });
+
+router.post('/boq/preview', can('sales.order.punch'), boqUpload, asyncHandler(async (req, res) => {
+  const file = fileOf(req, 'file'); const prices = fileOf(req, 'prices');
+  sheetsOnly(file, 'The BOQ'); sheetsOnly(prices, 'The price list');
+  ok(res, await po.previewBoq({ buffer: file?.buffer, filename: file?.originalname, priceBuffer: prices?.buffer, priceFilename: prices?.originalname }));
 }));
 
-router.post('/boq/order', can('sales.order.punch'), upload, asyncHandler(async (req, res) => {
-  if (!req.file?.buffer?.length) return res.status(400).json({ data: null, meta: null, error: { code: 'BAD_REQUEST', message: 'Choose the BOQ workbook (.xlsx).' } });
+router.post('/boq/order', can('sales.order.punch'), boqUpload, asyncHandler(async (req, res) => {
+  const file = fileOf(req, 'file'); const prices = fileOf(req, 'prices');
+  if (!file?.buffer?.length) return noFile(res, 'Choose the BOQ workbook (.xlsx).');
+  sheetsOnly(file, 'The BOQ'); sheetsOnly(prices, 'The price list');
   const body = parseJson(req.body.data, {});
-  const result = await inTransaction((session) => po.createOrderFromBoq({ buffer: req.file.buffer, filename: req.file.originalname, body, actor: req.user, session }));
-  created(res, { _id: result.order._id, number: result.order.number, lines: result.order.lines?.length || 0 });
+  const result = await inTransaction((session) => po.createOrderFromBoq({ buffer: file.buffer, filename: file.originalname, priceBuffer: prices?.buffer, priceFilename: prices?.originalname, body, actor: req.user, session }));
+  const o = result.order;
+  created(res, { _id: o._id, number: o.number, lines: o.lines?.length || 0, subTotal: o.subTotal, discountTotal: o.discountTotal, taxTotal: o.taxTotal, grandTotal: o.grandTotal });
+}));
+
+/* An order's prices from the customer's price list (round 118): read and compared, then applied —
+   a draft is edited, a confirmed order amended (with its reason). The same permission as editing
+   or amending the order on the sales order screen. */
+router.post('/orders/:soId/prices/preview', can('sales.order.edit'), upload, asyncHandler(async (req, res) => {
+  if (!req.file?.buffer?.length) return noFile(res, 'Choose the price list (.xlsx).');
+  sheetsOnly(req.file, 'The price list');
+  ok(res, await po.previewOrderPrices({ soId: req.params.soId, buffer: req.file.buffer, filename: req.file.originalname }));
+}));
+router.post('/orders/:soId/prices', can('sales.order.edit'), upload, asyncHandler(async (req, res) => {
+  sheetsOnly(req.file, 'The price list');
+  const body = req.file ? parseJson(req.body.data, {}) : (req.body || {});
+  ok(res, await po.applyOrderPrices({ soId: req.params.soId, lines: body.lines, discountPercent: body.discountPercent, updatedAt: body.updatedAt, reason: body.reason, customerReference: body.customerReference,
+    priceBuffer: req.file?.buffer, priceFilename: req.file?.originalname, actor: req.user }));
+}));
+
+/* Every open work order's purchase requisition in one act (round 118) — who raises them from the
+   shortage list today: the store. */
+router.post('/orders/:soId/requisitions', guard('inventory.create', 'inventory.update'), asyncHandler(async (req, res) => {
+  ok(res, await po.raiseOrderRequisitions({ soId: req.params.soId, lineIds: req.body?.lineIds, send: req.body?.send === true, assignTo: req.body?.assignTo, note: req.body?.note, actor: req.user }));
 }));
 
 router.get('/orders', reader, asyncHandler(async (req, res) => {

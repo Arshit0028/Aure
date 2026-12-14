@@ -39,7 +39,17 @@ const panelSchema = new Schema({
   boq: { file: String, sheet: String, name: String, quantity: Number, components: Number, units: Number },
   /* A sales order line's BOQ sheet is kept in OrderPanelSheet under this key (round 117), so the order
      stays a normal-sized document; it travels with the line through an edit. */
-  sheetKey: String
+  sheetKey: String,
+  /* Where the line's rate came from (round 118, services/panelPrices.js): the customer's price list —
+     its file, sheet and row, how the line was matched and the rate it printed — or typed by hand. A
+     rate typed over the listed one is MANUAL with the listed rate kept beside it. */
+  price: {
+    source: { type: String, enum: ['PRICE_LIST', 'MANUAL'] },
+    file: String, sheet: String, row: Number, name: String,
+    how: { type: String, enum: ['SHEET', 'EXACT', 'CLOSE'] },
+    listRate: Number,
+    at: Date
+  }
 }, { _id: false, minimize: false });
 
 const salesLine = new Schema({
