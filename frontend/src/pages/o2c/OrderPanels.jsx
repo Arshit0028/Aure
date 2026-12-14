@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import { ArrowRight, CheckCircle2, ChevronDown, ChevronUp, Circle, CircleAlert, Factory, FolderOpen, IndianRupee, Layers, ListChecks, Search, ShoppingCart, Truck } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { api } from "../../api/client.js";
@@ -7,6 +7,7 @@ import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { RepriceDrawer, RequisitionsModal } from "../../components/PanelOrderMoney.jsx";
+import OrderRemovalModal from "../../components/OrderRemovalModal.jsx";
 import { inr, inrShort } from "../../lib/boqOrderPricing.js";
 import PanelReconcile from "../../components/PanelReconcile.jsx";
 import LineBomView from "../../components/LineBomView.jsx";
@@ -40,6 +41,8 @@ export default function OrderPanels() {
   /* Round 118: the price list drawer and the order's purchase requisitions. */
   const [repricing, setRepricing] = useState(false);
   const [raising, setRaising] = useState(null);
+  const [removing, setRemoving] = useState(false);
+  const navigate = useNavigate();
   /* Rows whose BOM is open — the ▼ at the end of the row (round 115). */
   const [openRows, setOpenRows] = useState(() => new Set());
   const toggleOpen = (r) => setOpenRows((cur) => {
@@ -130,6 +133,7 @@ export default function OrderPanels() {
           {mayBom && !order.confirmed && summary.withBom < summary.panelLines && <button type="button" className="btn" disabled={!!busy} onClick={() => act("boms", [])} title="Lines whose panel matches an approved BOM exactly take it now; new BOMs are made when the order is confirmed"><Layers size={14} /> {busy === "boms" ? "Checking…" : "Use matching BOMs"}</button>}
           {mayPrice && order.reprice?.mode && <button type="button" className="btn" onClick={() => setRepricing(true)}><IndianRupee size={14} /> Update prices</button>}
           {mayPr && order.confirmed && summary.workOrdersOpen > 0 && <button type="button" className="btn btn-signal" onClick={() => setRaising({ lineIds: [] })}><ShoppingCart size={14} /> Raise PRs</button>}
+          {can("production.cancel", "production.delete") && order.invoiceStatus === "NOT_INVOICED" && <button type="button" className="btn btn-ghost" style={{ color: "var(--color-red-600, #dc2626)" }} onClick={() => setRemoving(true)}>Delete order</button>}
         </>}
       />
 
@@ -241,6 +245,7 @@ export default function OrderPanels() {
       </Panel>
 
       <RepriceDrawer open={repricing} onClose={() => setRepricing(false)} orderId={id} order={order} onDone={() => { setRepricing(false); reload(); }} />
+      <OrderRemovalModal open={removing} onClose={() => setRemoving(false)} orderId={id} onDone={() => { setRemoving(false); navigate("/production/panel-orders"); }} />
       <RequisitionsModal open={Boolean(raising)} onClose={() => setRaising(null)} orderId={id} order={order} lineIds={raising?.lineIds || []} rows={rows} onDone={() => reload()} />
     </div>
   );

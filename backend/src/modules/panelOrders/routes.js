@@ -5,6 +5,7 @@ import { guard } from '../../middleware/authz.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
 import { can, inTransaction } from '../sales/v2/guards.js';
 import po from '../../services/panelOrders.js';
+import removal from '../../services/orderRemoval.js';
 import { badRequest } from '../../utils/errors.js';
 
 /**
@@ -80,6 +81,16 @@ router.post('/orders/:soId/prices', can('sales.order.edit'), upload, asyncHandle
   const body = req.file ? parseJson(req.body.data, {}) : (req.body || {});
   ok(res, await po.applyOrderPrices({ soId: req.params.soId, lines: body.lines, discountPercent: body.discountPercent, updatedAt: body.updatedAt, reason: body.reason, customerReference: body.customerReference,
     priceBuffer: req.file?.buffer, priceFilename: req.file?.originalname, actor: req.user }));
+}));
+
+/* Deleting an order with its work orders (round 121): the preview — what it touches, what stops it —
+   then the deletion, with the order number typed to confirm. Cancelling the order is Sales'
+   (sales.order.cancel); cancelling its work orders is Production's (production.cancel): both. */
+router.get('/orders/:soId/removal', can('sales.order.cancel'), guard('production.cancel', 'production.delete'), asyncHandler(async (req, res) => {
+  ok(res, await removal.removalPlan(req.params.soId));
+}));
+router.post('/orders/:soId/remove', can('sales.order.cancel'), guard('production.cancel', 'production.delete'), asyncHandler(async (req, res) => {
+  ok(res, await removal.removeOrder({ soId: req.params.soId, confirm: req.body?.confirm, reason: req.body?.reason, actor: req.user }));
 }));
 
 /* Every open work order's purchase requisition in one act (round 118) — who raises them from the

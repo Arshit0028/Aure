@@ -7,6 +7,8 @@ import BusinessDocuments from "../../components/BusinessDocuments.jsx";
 import OrderCustomerApproval from "../../components/sales/OrderCustomerApproval.jsx";
 import PanelOrderCard from "../../components/PanelOrderCard.jsx";
 import LineBomView from "../../components/LineBomView.jsx";
+import OrderRemovalModal from "../../components/OrderRemovalModal.jsx";
+import { useAuth } from "../../context/AuthContext.jsx";
 import { ChevronDown, ChevronUp, Factory, Mail, Truck, MapPin, Pencil } from "lucide-react";
 import DocumentMailButton from "../../components/DocumentMailButton.jsx";
 import DocumentExchange from "../../components/DocumentExchange.jsx";
@@ -41,6 +43,8 @@ export default function SalesOrderDetail() {
   const { id } = useParams();
   const navigate = useNavigate(); // the Edit button used navigate() without declaring it
   const can = useCan();
+  const { can: appCan } = useAuth() || {};
+  const [removing, setRemoving] = useState(false);
   const [state, setState] = useState({ loading: true });
   const [handoffs, setHandoffs] = useState([]);
   const [dialog, setDialog] = useState(null);
@@ -279,7 +283,14 @@ export default function SalesOrderDetail() {
                 Cancel order
               </button>
             )}
+          {/* Round 121: an order punched by mistake goes with its work orders, after a preview. */}
+          {o.invoiceStatus === "NOT_INVOICED" && appCan?.("production.cancel", "production.delete") && (
+            <button className="btn btn--ghost" style={{ color: "var(--color-red-600, #dc2626)" }} onClick={() => setRemoving(true)} title="Cancel and archive this order with its work orders and requisitions — after a preview">
+              Delete order
+            </button>
+          )}
         </Can>
+        <OrderRemovalModal open={removing} onClose={() => setRemoving(false)} orderId={id} onDone={() => { setRemoving(false); navigate("/sales/orders"); }} />
       </div>
 
       <div className="s-quote__grid">
