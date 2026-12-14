@@ -33,7 +33,8 @@ const productMediaBlobSchema = new mongoose.Schema(
     mimeType: { type: String, required: true },
     size: { type: Number, required: true },
     sha256: { type: String, required: true },
-    data: { type: Buffer, required: true },
+    data: { type: Buffer, required: function () { return !this.cloudinaryBlob?.publicId; } },
+    cloudinaryBlob: { publicId: String, size: Number, sha256: String },
     uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     /* Removed from the product — kept, because issued documents still show it. */
     detachedAt: { type: Date, default: null },
