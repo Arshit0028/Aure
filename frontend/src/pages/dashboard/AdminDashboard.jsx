@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { toNumber, toDate } from "../../lib/intl.js";
+import BiometricTodayCard from "../../components/BiometricTodayCard.jsx";
 import { Skeleton } from "../../components/primitives.jsx";
 import { Donut, Legend, GroupedBars, DataTable, SERIES } from "./charts.jsx";
 import "../../styles/admin-dashboard.css";
@@ -184,10 +185,11 @@ export default function AdminDashboard() {
           delta={<Delta value={ar?.deltaPct} good="down" suffix="vs 30 days ago" />} sub={ar ? `${num(ar.overdueInvoices)} invoices overdue (${inr(ar.overdue)})` : "—"} />
         <Kpi i={6} icon={ShieldAlert} tint="yellow" label="Quality Rejection" value={pctTxt(qr?.pct)} hint={qr?.hint} to={qr?.link}
           delta={<Delta value={qr?.deltaPts} unit=" pts" good="down" />} sub={qr ? (qr.inspected ? `This month · ${num(qr.notAccepted)} of ${num(qr.inspected)} not accepted` : "No inspection recorded this month") : "—"} />
-        <Kpi i={7} icon={Users} tint="blue" label="Today's Attendance" value={at ? `${at.present} / ${at.staff}` : "—"} hint={at?.hint} to={at?.link} bar={at?.pct ?? 0}
-          sub={at ? (at.marked ? `Present · ${pctTxt(at.pct)}` : "Not marked yet today") : "HR register not available"} />
+        <Kpi i={7} icon={Users} tint="blue" label="HR register attendance" value={at?.marked ? `${at.present} / ${at.staff}` : "—"} hint={at?.hint} to={at?.link} bar={at?.marked ? at.pct : null}
+          sub={at ? (at.marked ? `Present · ${pctTxt(at.pct)}` : `${at.staff} registered · not marked today`) : "HR register not available"} />
       </div>
 
+      <BiometricTodayCard />
       <div className="mgd-row3">
         <Card icon={PieChart} title="Sales Order Status" to="/o2c" tableToggle={<TableBtn k="so" />} hint="Open confirmed orders by the least advanced of their work orders">
           {tables.so ? <DataTable caption="Sales order status" columns={[{ key: "label", label: "Stage" }, { key: "value", label: "Orders", num: true }, { key: "extra", label: "To invoice" }]} rows={soSegs} />
