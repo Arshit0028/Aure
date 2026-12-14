@@ -87,7 +87,7 @@ export async function uploadMedia(itemId, slot, file, actor) {
   }
 
   const fileName = String(file.originalname || `${slot}`).replace(/[^\w.\- ]+/g, '_').slice(0, 200);
-  const cloudinaryBlob = await storePrivateBlob(file.buffer, 'product-media');
+  const cloudinaryBlob = await storePrivateBlob(file.buffer, 'product-media', { fileName, mimeType });
   let blob;
   try {
     blob = await ProductMediaBlob.create({ item: item._id, slot, fileName, mimeType, size: file.buffer.length, sha256, ...(cloudinaryBlob ? { cloudinaryBlob } : { data: file.buffer }), uploadedBy: actor?._id });
