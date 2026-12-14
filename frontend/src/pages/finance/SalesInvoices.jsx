@@ -9,6 +9,7 @@ import { PageHeader, Panel, StatusPill, EmptyState, TableSkeleton, Drawer, Field
 import ItemCell from "../../components/ItemCell.jsx";
 import { fmtWait } from "../dispatch/ShipmentProcess.jsx";
 import ShipmentInvoiceForm from "../../components/sales/ShipmentInvoiceForm.jsx";
+import InvoiceShipToFields from "../../components/sales/InvoiceShipToFields.jsx";
 import DocumentMailButton from "../../components/DocumentMailButton.jsx";
 import "../../styles/dispatch.css";
 import "../../styles/shipment-invoice.css";
@@ -192,6 +193,8 @@ function InvoiceDrawer({ id, onClose }) {
           <dl className="kv">
             <dt>Sales order</dt><dd className="mono-xs">{v.salesOrderNumber || "—"}</dd>
             <dt>Shipment</dt><dd>{v.shipment ? <Link className="mono-xs" to={`/dispatch/desk/shipments/${v.shipment._id}`}>{v.shipment.number}</Link> : "—"}</dd>
+            <dt>Bill To</dt><dd style={{ whiteSpace: "pre-line" }}>{(v.billTo?.addressLines || []).join("\n") || "—"}</dd>
+            <dt>Ship To</dt><dd style={{ whiteSpace: "pre-line" }}>{((v.shipTo || v.billTo)?.addressLines || []).join("\n") || "—"}</dd>
             <dt>Buyer GSTIN</dt><dd className="mono-xs">{v.billTo?.gstin || "unregistered (B2C)"}</dd>
             <dt>Place of supply</dt><dd>{v.placeOfSupply?.code ? `${v.placeOfSupply.code} — ${v.placeOfSupply.name}` : "—"} · {v.supplyType === "INTRA" ? "CGST + SGST" : "IGST"}</dd>
             <dt>LR no.</dt><dd>{v.lrNumber || "—"}</dd>
@@ -245,6 +248,7 @@ function NewInvoice({ onClose, onRaised }) {
           customerPoDate: f?.customerPoDate ?? isoDate(d.salesOrder.customerPoDate),
           placeOfSupplyCode: f?.placeOfSupplyCode || d.placeOfSupplyCode || "",
           termsTemplate: f?.termsTemplate || "", remarks: f?.remarks || "",
+          shipToAddress: f?.shipToAddress || "", shipToStateCode: f?.shipToStateCode || "", shipToPincode: f?.shipToPincode || "",
         }));
       })
       .catch((err) => setError(err.message));
@@ -262,6 +266,7 @@ function NewInvoice({ onClose, onRaised }) {
     try {
       const { data } = await post(`/sales/invoices/orders/${soId}`, {
         shipment: shipmentId, customerPoNumber: form.customerPoNumber.trim(), customerPoDate: form.customerPoDate,
+        shipToAddress: form.shipToAddress, shipToStateCode: form.shipToStateCode, shipToPincode: form.shipToPincode,
         placeOfSupplyCode: form.placeOfSupplyCode, termsTemplate: form.termsTemplate || undefined, remarks: form.remarks || undefined,
       }, { silent: true });
       onRaised(data);
@@ -280,7 +285,7 @@ function NewInvoice({ onClose, onRaised }) {
           </Field>
           {draft && (
             <Field label="Shipment (dispatched)">
-              <select className="input" value={shipmentId} onChange={(e) => setShipmentId(e.target.value)}>
+              <select className="input" value={shipmentId} onChange={(e) => { setShipmentId(e.target.value); set({ shipToAddress: "", shipToStateCode: "", shipToPincode: "" }); }}>
                 <option value="">Choose…</option>
                 {draft.shipments.map((s) => <option key={s._id} value={s._id}>{s.number} · {fmtDate(s.dispatchedAt)} · {s.quantity} unit{s.quantity === 1 ? "" : "s"}{s.lrNumber ? ` · LR ${s.lrNumber}` : ""}</option>)}
               </select>
@@ -337,6 +342,7 @@ function NewInvoice({ onClose, onRaised }) {
                 </select>
               </Field>
             </div>
+            <InvoiceShipToFields values={form} states={draft.states} defaultAddress={draft.defaultShipTo} onChange={set} />
             <Field label="Remarks"><TextArea rows={2} value={form.remarks} onChange={(e) => set({ remarks: e.target.value })} /></Field>
 
             {calc && (
