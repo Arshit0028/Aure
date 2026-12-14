@@ -1,7 +1,8 @@
 import mongoose from 'mongoose';
+import { invoiceShipToSnapshot } from './invoiceShipTo.js';
 import billing, {
   computeInvoice, customerStateCode, validStateCode, companyStateCode, latestTransport,
-  journalLines, resolveAccounts, invoicedBySoLine, round2, GST_STATES, hsnProblem, resolveHsn,
+  journalLines, resolveAccounts, invoicedBySoLine, round2, GST_STATES, hsnProblem, resolveHsn, invoiceDefaultShipTo,
 } from './workOrderBilling.js';
 import { postJournal } from './ledgerService.js';
 import { nextNumber } from './numberSeries.js';
@@ -237,6 +238,7 @@ export async function invoiceDraft(soId, { shipment: shipmentId } = {}) {
       customerPoNumber: so.customerPoNumber || so.poNumber || '', customerPoDate: so.customerPoDate || so.poDate || null,
     },
     customer: customer ? { _id: customer._id, name: customer.name, gstin: customer.gstin || null, gstinError: gstinProblem(customer.gstin) } : null,
+    defaultShipTo: invoiceDefaultShipTo(customer),
     shipments: ships.map((x) => ({
       _id: x._id, number: x.number, status: x.status, dispatchedAt: x.dispatchedAt,
       quantity: round2((x.lines || []).reduce((a, l) => a + Number(l.quantity || 0), 0)),
@@ -289,6 +291,7 @@ async function raiseLocked(soId, payload = {}, actor) {
   if (!so.customer) throw badRequest(`${so.number} has no customer.`);
   const customer = await M('Customer').findById(so.customer).lean();
   if (!customer) throw badRequest('The customer on this order no longer exists.');
+  const invoiceShipTo = invoiceShipToSnapshot(payload, customer, GST_STATES);
   /* ---- The shipment being billed: quantities and transport come from it ---- */
   const pendingFirst = await pendingDraft(so);
   if (!payload.shipment) throw badRequest('Choose the dispatched shipment this invoice is for. Invoices are raised from a shipment Dispatch has posted (its delivery challan issued).');
@@ -417,7 +420,7 @@ async function raiseLocked(soId, payload = {}, actor) {
   };
   await SalesInvoice.collection.updateOne({ _id: doc._id }, {
     $set: {
-      soBilling, plant: so.plant || null,
+      soBilling, invoiceShipTo, plant: so.plant || null,
       subTotal: calc.totals.taxable, taxTotal: calc.totals.taxTotal, roundOff: calc.totals.roundOff,
       grandTotal: calc.totals.grandTotal, taxableValue: calc.totals.taxable,
       cgstTotal: calc.totals.cgst, sgstTotal: calc.totals.sgst, igstTotal: calc.totals.igst,
