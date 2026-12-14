@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
-import media from '../../services/productMedia.js';
+import media, { blobBytes } from '../../services/productMedia.js';
 import {MEDIA_SLOTS} from '../../models/productMedia.js';
 
 /**
@@ -49,7 +49,7 @@ mediaFileRouter.get('/product/:blobId', asyncHandler(async (req, res) => {
   if (!blob || MEDIA_SLOTS[blob.slot]?.private) return res.status(404).end();
   const etag = `"${blob.sha256}"`;
   if (req.headers['if-none-match'] === etag) return res.status(304).end();
-  const data = Buffer.isBuffer(blob.data) ? blob.data : Buffer.from(blob.data.buffer || blob.data);
+  const data = await blobBytes(blob);
   const safeName = String(blob.fileName).replace(/"/g, '');
   res.setHeader('Content-Type', blob.mimeType);
   res.setHeader('Content-Length', data.length);
