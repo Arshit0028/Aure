@@ -119,10 +119,9 @@ export function assertProductionSecrets() {
     problems.push("JWT_REFRESH_SECRET is shorter than 32 characters");
   if (env.seed.adminPassword === "Admin@12345")
     problems.push("SEED_ADMIN_PASSWORD is the published default");
-  /* Hosted servers (Render, Railway …) wipe their disk on every deploy: files kept on the local
-     driver would vanish. Cloudinary, or an explicit ALLOW_LOCAL_FILES=true on a server with a real disk. */
+  /* Hosted servers cannot safely persist uploads on their local disk. */
   const cloudinary = isCloudinaryConfigured();
-  if (!cloudinary && !bool(process.env.ALLOW_LOCAL_FILES, false))
+  if (!cloudinary)
     problems.push(
       "Cloudinary is not configured. Set the complete CLOUDINARY_* credentials or CLOUDINARY_URL; production uploads require Cloudinary",
     );
