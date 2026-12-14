@@ -223,7 +223,7 @@ export async function uploadAsset(plantId, kind, file, actor) {
   const mimeType = sniffImage(file.buffer);
   if (!mimeType) throw badRequest('Only PNG and JPEG can be printed on PDFs.');
 
-  const cloudinaryBlob = await storePrivateBlob(file.buffer, 'plant-brand');
+  const cloudinaryBlob = await storePrivateBlob(file.buffer, 'plant-brand', { fileName: file.originalname, mimeType });
   try { await PlantBrandAsset.updateOne(
     { plant: id, kind: k },
     { $set: { mimeType, fileName: file.originalname, size: file.buffer.length, sha256: crypto.createHash('sha256').update(file.buffer).digest('hex'), ...(cloudinaryBlob ? { cloudinaryBlob } : { data: file.buffer }), uploadedBy: actor?._id },
