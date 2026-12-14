@@ -1,13 +1,12 @@
 import { NavLink, Outlet, Link, useNavigate, useLocation } from "react-router-dom";
 import { Refused } from "../../auth/RequirePermission.jsx";
-import { LayoutDashboard, Users, CalendarCheck, Fingerprint, Plane, CalendarDays, Settings, UserCircle, LogOut, ArrowLeftRight, KeyRound, Cake, Award, Hourglass, FileWarning, UserPlus, UserMinus, BadgeCheck, IdCard } from "lucide-react";
+import { LayoutDashboard, Users, CalendarCheck, Plane, CalendarDays, Settings, UserCircle, LogOut, ArrowLeftRight, KeyRound, Cake, Award, Hourglass, FileWarning, UserPlus, UserMinus, BadgeCheck, IdCard } from "lucide-react";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useResource } from "../../api/hooks.js";
 import PlantSwitcher, { usePlantAccess, plantLabel } from "../../components/PlantSwitcher.jsx";
 import ProfileCard from "../../components/ProfileCard.jsx";
 import UpcomingHolidays from "../../components/UpcomingHolidays.jsx";
 import "../../styles/hr.css";
-import BiometricTodayCard from "../../components/BiometricTodayCard.jsx";
 import { Suspense } from "react";
 import { PageSwap } from "../../components/motion.jsx";
 
@@ -33,7 +32,6 @@ export default function HrShell() {
     { to: "/hr/employees", label: "Employees", icon: Users, needs: ["hr.read"] },
     { to: "/hr/joining", label: "Joining", icon: BadgeCheck, needs: ["hr.read"] },
     { to: "/hr/attendance", label: "Attendance", icon: CalendarCheck, needs: ["hr.read"] },
-    { to: "/hr/biometric", label: "Biometric", icon: Fingerprint, needs: ["hr.read"] },
     { to: "/hr/leave", label: "Leave", icon: Plane, needs: ["hr.read"] },
     { to: "/hr/holidays", label: "Holidays", icon: CalendarDays, needs: null },
     /* HR staff without hr.approve could always read the leave types by address; keep that. */
@@ -111,7 +109,6 @@ export function HrDashboard() {
         <Stat label="Joined this month" value={d.joinersThisMonth} icon={UserPlus} />
         <Stat label="Left this month" value={d.exitsThisMonth} hint={`attrition ${d.attritionPct}% (12 months)`} icon={UserMinus} />
       </section>
-      <BiometricTodayCard />
       {d.joining && (d.joining.toVerify > 0 || d.joining.waitingForDetails > 0) && (
         <Link to="/hr/joining" className="hr-card hr-join-cta">
           <BadgeCheck size={18} />
