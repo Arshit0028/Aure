@@ -178,7 +178,7 @@ export async function uploadBrandAsset({ kind, file, actor }) {
   if (!mimeType) throw badRequest('Only PNG and JPEG images can be printed on PDFs. SVG and WebP are not supported by the renderer.');
 
   const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
-  const cloudinaryBlob = await storePrivateBlob(file.buffer, 'company-brand');
+  const cloudinaryBlob = await storePrivateBlob(file.buffer, 'company-brand', { fileName: file.originalname, mimeType });
   let asset;
   try {
     asset = await BrandAsset.findOneAndUpdate(
