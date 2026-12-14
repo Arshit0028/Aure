@@ -5,6 +5,7 @@ import { get, patch, post } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { Drawer, Field, TextInput, TextArea, StatusPill, TableSkeleton, fmtDate, fmtDateTime, fmtMoney } from "../primitives.jsx";
 import ItemCell from "../ItemCell.jsx";
+import InvoiceShipToFields from "./InvoiceShipToFields.jsx";
 import "../../styles/shipment-invoice.css";
 
 /**
@@ -26,7 +27,7 @@ import "../../styles/shipment-invoice.css";
 const MODES = [["TRANSPORTER", "Transporter"], ["OWN_VEHICLE", "Own vehicle"], ["CUSTOMER_PICKUP", "Customer pickup"]];
 const FREIGHT = [["", "—"], ["PAID", "Paid"], ["TO_PAY", "To pay"], ["INCLUDED", "Included in price"]];
 const TRANSPORT = ["mode", "transporter", "transporterGstin", "vehicleNumber", "driverName", "driverPhone", "lrNumber", "lrDate", "ewayBillNumber", "ewayBillDate", "ewayExemptReason", "freightCost", "freightTerms", "destination"];
-const KEYS = [...TRANSPORT, "customerPoNumber", "customerPoDate", "placeOfSupplyCode", "remarks"];
+const KEYS = [...TRANSPORT, "customerPoNumber", "customerPoDate", "placeOfSupplyCode", "remarks", "shipToAddress", "shipToStateCode", "shipToPincode"];
 const local = (d) => (d ? new Date(new Date(d).getTime() - new Date(d).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "");
 const day = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
 
@@ -38,6 +39,7 @@ function formOf(details = {}) {
     ewayExemptReason: details.ewayExemptReason || "", freightCost: details.freightCost ?? "", freightTerms: details.freightTerms || "",
     destination: details.destination || "", customerPoNumber: details.customerPoNumber || "", customerPoDate: day(details.customerPoDate),
     placeOfSupplyCode: details.placeOfSupplyCode || "", remarks: details.remarks || "",
+    shipToAddress: details.shipToAddress || "", shipToStateCode: details.shipToStateCode || "", shipToPincode: details.shipToPincode || "",
   };
 }
 
@@ -164,6 +166,7 @@ export default function ShipmentInvoiceForm({ id, onClose, onPosted }) {
             </div>
           </fieldset>
 
+          <InvoiceShipToFields values={f} states={v.states} defaultAddress={v.defaultShipTo} readOnly={readOnly} onChange={patch => { setF(prev => ({ ...prev, ...patch })); setSaved(false); }} />
           <fieldset className="shi-set" disabled={readOnly}>
             <legend>Invoice</legend>
             <div className="dsk-form-grid">
