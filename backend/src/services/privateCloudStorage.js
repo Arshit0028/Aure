@@ -64,7 +64,7 @@ export async function storePrivateBlob(buffer, group) {
 
 /** Legacy Mongo records remain readable. New uploads contain metadata only. */
 export async function blobBytes(record) {
-  if (record.cloudinaryBlob) return readPrivateBlob(record.cloudinaryBlob);
+  if (record.cloudinaryBlob?.publicId) return readPrivateBlob(record.cloudinaryBlob);
   if (!record.data) throw storageError();
   return Buffer.isBuffer(record.data) ? record.data : Buffer.from(record.data.buffer || record.data);
 }
