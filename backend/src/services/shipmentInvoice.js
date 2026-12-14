@@ -1,8 +1,9 @@
+import { SHIP_TO_KEYS, cleanInvoiceShipTo, invoiceShipToSnapshot } from './invoiceShipTo.js';
 import { withTransaction } from '../config/db.js';
 import mongoose from 'mongoose';
 import {
   computeInvoice, customerStateCode, validStateCode, companyStateCode, journalLines, resolveAccounts,
-  invoicedBySoLine, round2, GST_STATES, hsnProblem,
+  invoicedBySoLine, round2, GST_STATES, hsnProblem, invoiceDefaultShipTo,
 } from './workOrderBilling.js';
 import { postJournal } from './ledgerService.js';
 import { nextNumber } from './numberSeries.js';
@@ -60,7 +61,7 @@ const nameOf = (u) => u?.name || u?.email || null;
 export const DETAIL_KEYS = [
   'mode', 'transporter', 'transporterGstin', 'vehicleNumber', 'driverName', 'driverPhone', 'lrNumber', 'lrDate',
   'ewayBillNumber', 'ewayBillDate', 'ewayExemptReason', 'freightCost', 'freightTerms', 'destination',
-  'customerPoNumber', 'customerPoDate', 'placeOfSupplyCode', 'remarks',
+  'customerPoNumber', 'customerPoDate', 'placeOfSupplyCode', 'remarks', ...SHIP_TO_KEYS,
 ];
 /* What may still be added or corrected after posting, until the vehicle leaves the gate: the
    transport — never the PO, place of supply or remarks, which the posted tax figures rest on. */
@@ -115,6 +116,7 @@ export function cleanDetails(body = {}, before = {}) {
     if (c && !GST_STATES[c]) throw badRequest(`${c} is not a GST state code.`);
     out.placeOfSupplyCode = c || null;
   }
+  if (SHIP_TO_KEYS.some(has)) Object.assign(out, cleanInvoiceShipTo(body, before, GST_STATES));
   if (out.lrDate && out.lrDate > new Date(Date.now() + 5 * 60000)) throw badRequest('The LR date is in the future.');
   if (out.ewayBillDate && out.ewayBillDate > new Date(Date.now() + 5 * 60000)) throw badRequest('The e-way bill date is in the future.');
   if (out.customerPoDate && out.customerPoDate > new Date()) throw badRequest('The PO date is in the future.');
@@ -399,6 +401,7 @@ export async function draftView(id) {
     salesOrder: { _id: ctx.so._id, number: ctx.so.number },
     customer: ctx.customer ? { _id: ctx.customer._id, name: ctx.customer.name, gstin: ctx.customer.gstin || null, gstinError: ctx.gstinError } : null,
     details: ctx.details,
+    defaultShipTo: invoiceDefaultShipTo(ctx.customer),
     lines: ctx.chosen.map((c, i) => ({ ...ctx.calc.lines[i], soLine: c.soLine, sku: c.sku, ordered: c.ordered })),
     totals: ctx.calc.totals,
     supplyType: ctx.supplyType,
@@ -455,7 +458,9 @@ export async function saveDraft({ id, body = {}, actor }) {
         'soBilling.destination': next.destination || null, 'soBilling.transportUpdatedAt': new Date(),
       });
     }
-    const upd = await M('SalesInvoice').collection.updateOne({ _id: inv._id, status: inv.status }, { $set });
+    // A draft address edit must invalidate a concurrent posting snapshot.
+    if (!posted) $set.updatedAt = new Date();
+    const upd = await M('SalesInvoice').collection.updateOne({ _id: inv._id, status: inv.status, ...(!posted ? { updatedAt: inv.updatedAt ?? null } : {}) }, { $set });
     if (upd.matchedCount !== 1) throw conflict(`${inv.number} changed a moment ago — reload it.`);
     /* The challan is out: the shipment carries the same transport (the gate reads it). */
     if (posted && sh?.challanNumber) {
@@ -550,6 +555,7 @@ async function postLocked(id, actor) {
     buyerGstin: String(customer.gstin || '').trim().toUpperCase() || null, invoiceType: customer.gstin ? 'B2B' : 'B2C',
     raisedAt: now, raisedBy: actor?._id || null, raisedByName: nameOf(actor), origin: 'DISPATCH_PLAN',
   };
+  const invoiceShipTo = invoiceShipToSnapshot(d, customer, GST_STATES);
   const t = ctx.calc.totals;
   const journal = await withTransaction(async (session) => {
     // Serialize all invoice postings on the same order, not just a single process's lock.
@@ -571,7 +577,7 @@ async function postLocked(id, actor) {
     number, date: now, dueDate: new Date(now.getTime() + creditDays * 86400000), lines: check.toObject().lines,
     subTotal: t.taxable, taxTotal: t.taxTotal, roundOff: t.roundOff, grandTotal: t.grandTotal, taxableValue: t.taxable,
     cgstTotal: t.cgst, sgstTotal: t.sgst, igstTotal: t.igst, amountPaid: 0, outstanding: t.grandTotal,
-    placeOfSupply: ctx.placeOfSupplyCode, remarks: d.remarks || inv.remarks || null, soBilling, updatedBy: actor?._id || null,
+    placeOfSupply: ctx.placeOfSupplyCode, remarks: d.remarks || inv.remarks || null, soBilling, invoiceShipTo, updatedBy: actor?._id || null,
   } }, { session });
   if (upd.modifiedCount !== 1) throw Object.assign(conflict(`${inv.number} was posted by someone else a moment ago.`), { code: 'ALREADY_POSTED' });
   await M('Shipment').collection.updateOne({ _id: sh._id, salesInvoice: inv._id }, { $set: { salesInvoiceNumber: number } }, { session });
