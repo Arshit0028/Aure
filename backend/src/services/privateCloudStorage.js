@@ -19,15 +19,33 @@ export function classifyUploadRejection(message) {
   return 'unclassified-provider-rejection';
 }
 
+// Keep the original safe extension and declared MIME; never include customer filenames
+// or directory components in Cloudinary identifiers. Old .bin references still work.
+const MIME_EXT = {
+  'application/pdf': 'pdf', 'text/plain': 'txt', 'text/csv': 'csv',
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/msword': 'doc', 'application/zip': 'zip', 'video/mp4': 'mp4',
+  'image/vnd.dwg': 'dwg', 'application/dxf': 'dxf', 'image/vnd.dxf': 'dxf',
+};
+export function privateUploadFormat({ fileName, mimeType } = {}) {
+  const mime = String(mimeType || '').trim().toLowerCase().split(';')[0].trim();
+  const safeMime = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(mime) ? mime : 'application/octet-stream';
+  const ext = String(fileName || '').split(/[\\/]/).pop().match(/\.([a-z0-9]{1,10})$/i)?.[1]?.toLowerCase();
+  return { extension: ext || MIME_EXT[safeMime] || 'bin', mimeType: safeMime };
+}
+
 /** Signed REST multipart, with an explicit raw filename and no disk copy. */
-async function uploadAuthenticatedRaw(buffer, publicId) {
+async function uploadAuthenticatedRaw(buffer, publicId, mimeType) {
   const params = { public_id: publicId, type: 'authenticated', overwrite: 'false', timestamp: String(Math.floor(Date.now() / 1000)) };
   const signature = cloudinary.utils.api_sign_request(params, env.cloudinary.apiSecret);
   const form = new FormData();
   for (const [key, value] of Object.entries(params)) form.set(key, value);
   form.set('api_key', env.cloudinary.apiKey);
   form.set('signature', signature);
-  form.set('file', new Blob([buffer], { type: 'application/octet-stream' }), publicId.split('/').pop());
+  form.set('file', new Blob([buffer], { type: mimeType }), publicId.split('/').pop());
   const endpoint = 'https://api.cloudinary.com/v1_1/' + encodeURIComponent(env.cloudinary.cloudName) + '/raw/upload';
   let res;
   try {
@@ -40,7 +58,7 @@ async function uploadAuthenticatedRaw(buffer, publicId) {
   }
   return result;
 }
-const validId = id => /^factory-erp\/private\/[a-z-]+\/[0-9a-f-]{36}\.bin$/.test(id || '');
+const validId = id => /^factory-erp\/private\/[a-z-]+\/[0-9a-f-]{36}\.[a-z0-9]{1,10}$/.test(id || '');
 
 function configure() {
   if (!isCloudinaryConfigured()) throw storageError();
@@ -84,7 +102,7 @@ export async function readPrivateBlob(ref) {
     if (!diagnostic || diagnostic.reason !== 'http' || ![401,403,404].includes(diagnostic.httpStatus)) throw err;
     let apiUrl;
     try {
-      apiUrl = cloudinary.utils.private_download_url(ref.publicId, 'bin', { resource_type: 'raw', type: 'authenticated', expires_at: Math.floor(Date.now()/1000)+120 });
+      apiUrl = cloudinary.utils.private_download_url(ref.publicId, ref.publicId.split('.').pop(), { resource_type: 'raw', type: 'authenticated', expires_at: Math.floor(Date.now()/1000)+120 });
     } catch { throw storageError('authenticated-api-url', { cdnStatus: diagnostic.httpStatus }); }
     try { return await fetchVerified(apiUrl, ref, 'authenticated-api-download'); }
     catch (apiError) { throw storageError('authenticated-api-download', { ...apiError?.storageDiagnostic, cdnStatus: diagnostic.httpStatus }); }
@@ -99,17 +117,18 @@ export async function removePrivateBlob(ref) {
   if (!['ok','not found'].includes(result?.result)) throw storageError('cleanup');
 }
 
-export async function storePrivateBlob(buffer, group) {
+export async function storePrivateBlob(buffer, group, file = {}) {
   if (!isCloudinaryConfigured()) {
     if (allowNonCloudUploads()) return null;
     throw storageError();
   }
   configure();
   if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > 25 * 1024 * 1024 || !/^[a-z-]+$/.test(group)) throw storageError('input-validation');
-  const publicId = 'factory-erp/private/' + group + '/' + crypto.randomUUID() + '.bin';
+  const { extension, mimeType } = privateUploadFormat(file);
+  const publicId = 'factory-erp/private/' + group + '/' + crypto.randomUUID() + '.' + extension;
   const ref = { publicId, size: buffer.length, sha256: digest(buffer) };
   try {
-    const result = await uploadAuthenticatedRaw(buffer, publicId);
+    const result = await uploadAuthenticatedRaw(buffer, publicId, mimeType);
     if (result?.public_id !== publicId || result?.bytes !== ref.size || result?.type !== 'authenticated' || result?.resource_type !== 'raw') throw storageError('upload-response', { idMatches: result?.public_id === publicId, sizeMatches: result?.bytes === ref.size, authenticated: result?.type === 'authenticated', raw: result?.resource_type === 'raw' });
     await readPrivateBlob(ref);
     return ref;
