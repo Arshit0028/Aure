@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { toNumber, toDate } from "../../lib/intl.js";
+import BiometricTodayCard from "../../components/BiometricTodayCard.jsx";
 import { Skeleton } from "../../components/primitives.jsx";
 import { Donut, Legend, GroupedBars, DataTable, SERIES } from "./charts.jsx";
 import "../../styles/admin-dashboard.css";
@@ -188,6 +189,7 @@ export default function AdminDashboard() {
           sub={at ? (at.marked ? `Present · ${pctTxt(at.pct)}` : `${at.staff} registered · not marked today`) : "HR register not available"} />
       </div>
 
+      <BiometricTodayCard />
       <div className="mgd-row3">
         <Card icon={PieChart} title="Sales Order Status" to="/o2c" tableToggle={<TableBtn k="so" />} hint="Open confirmed orders by the least advanced of their work orders">
           {tables.so ? <DataTable caption="Sales order status" columns={[{ key: "label", label: "Stage" }, { key: "value", label: "Orders", num: true }, { key: "extra", label: "To invoice" }]} rows={soSegs} />
