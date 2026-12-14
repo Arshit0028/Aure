@@ -1,4 +1,5 @@
 import UserAvatar from "./UserAvatar.jsx";
+import "../styles/module-shell.css";
 import { filterNavigation } from "../config/navigationPolicy.js";
 import { permissionsFor } from "../auth/RequirePermission.jsx";
 import { PageSwap } from "./motion.jsx";
@@ -27,7 +28,6 @@ import { cn } from "../lib/cn.js";
 import { Button, Kbd, springSnappy } from "./ui.jsx";
 import {
   MODULES,
-  HUE,
   flatNav,
   moduleFor,
   pickModule,
@@ -134,25 +134,26 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
      says what the module is for. The accessible name is still exactly the module's name. */
   /* Sized so the longest name ("Maintenance") fits on one line and all fourteen modules fit a
      900 px-high window without scrolling; on a shorter window the list scrolls. */
-  const railItem = "group relative flex w-[78px] shrink-0 flex-col items-center gap-1 rounded-xl px-0.5 pb-1 pt-1.5 outline-none ring-white/60 transition-colors focus-visible:ring-2";
-  const railWord = "relative max-w-full truncate text-center text-[11px] font-semibold leading-[13px]";
-  const railTip = "pointer-events-none absolute left-full top-1/2 z-50 ml-2 hidden w-max max-w-[220px] -translate-y-1/2 rounded-md bg-ink-900 px-2.5 py-1.5 text-left text-[11.5px] font-medium leading-snug text-white shadow-md group-hover:block group-focus-visible:block";
+  const railItem = "ms-rail-item group relative flex shrink-0 flex-col items-center outline-none";
+  const railWord = "ms-rail-label relative max-w-full text-center";
+  
 
   return (
-    <div className="flex h-full w-[88px] shrink-0 flex-col items-center gap-1 bg-rail py-3">
+    <div className="ms-rail flex h-full w-[88px] shrink-0 flex-col items-center">
       <button
         onClick={() => navigate("/", { state: { module: "overview" } })}
-        aria-label="Factory ERP home"
-        className="mb-2 grid size-9 shrink-0 place-items-center rounded-[11px] bg-hero font-display text-[13px] font-extrabold text-white shadow-iris"
+        type="button"
+        aria-label="NEMR ERP home"
+        title="NEMR ERP home"
+        className="ms-brand-button"
       >
-        FE
+        <img src="/apple-touch-icon.png" alt="" width={44} height={44} draggable={false} />
       </button>
 
-      <nav aria-label="Authorized modules" className="flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto [scrollbar-color:rgba(255,255,255,0.22)_transparent] [scrollbar-width:thin]">
+      <nav aria-label="Authorized modules" className="ms-rail-nav flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto">
         {modules.map((m) => {
           const Icon = m.icon;
           const active = m.id === activeId;
-          const hue = HUE[m.hue] || HUE.iris;
           const badge = badgeFor(m);
 
           return (
@@ -165,23 +166,11 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
               }}
               aria-label={m.label}
               aria-current={active ? "page" : undefined}
-              className={cn(
-                railItem,
-                active
-                  ? "text-white"
-                  : "text-white/72 hover:bg-white/8 hover:text-white",
-              )}
+              title={m.caption ? `${m.label} — ${m.caption}` : m.label}
+              data-hue={m.hue || "iris"}
+              className={cn(railItem, active && "ms-rail-item--active")}
             >
-              {active && (
-                <span
-                  className={cn(
-                    "fade-in absolute inset-0 rounded-xl bg-gradient-to-br to-transparent",
-                    hue.from,
-                    hue.ring,
-                  )}
-                />
-              )}
-              <Icon className="relative size-[19px]" strokeWidth={1.75} aria-hidden="true" />
+              <span className="ms-rail-icon"><Icon className="size-[19px]" strokeWidth={1.8} aria-hidden="true" /></span>
               <span className={railWord} aria-hidden="true">{m.label}</span>
 
               {badge > 0 && (
@@ -197,17 +186,12 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
                 </span>
               )}
 
-              {/* The name is on the rail; the tooltip says what is inside. */}
-              <span className={railTip} aria-hidden="true">
-                <span className="block font-semibold">{m.label}</span>
-                {m.caption && <span className="block text-white/75">{m.caption}</span>}
-              </span>
             </button>
           );
         })}
       </nav>
 
-      <div className="mt-1 flex shrink-0 flex-col items-center gap-0.5 border-t border-white/8 pt-2">
+      <div className="ms-rail-footer flex shrink-0 flex-col items-center">
         {/* Collapsed: the way back sits where the sidebar was, as well as in the header. */}
         {sidebarHidden && (
           <button
@@ -216,28 +200,29 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
             aria-label="Show sidebar"
             aria-controls="module-sidebar"
             aria-expanded="false"
-            className={cn(railItem, "text-white/72 hover:bg-white/10 hover:text-white")}
+            className={railItem}
+            title={`Show sidebar · ${SIDEBAR_SHORTCUT}`}
           >
             <PanelLeftOpen className="size-[18px]" aria-hidden="true" />
             <span className={railWord} aria-hidden="true">Menu</span>
-            <span className={railTip} aria-hidden="true">Show sidebar · {SIDEBAR_SHORTCUT}</span>
           </button>
         )}
         <button
           type="button"
           onClick={() => { navigate("/profile"); onClose?.(); }}
           aria-label="My profile"
-          className={cn(railItem, "text-white/72 hover:bg-white/10 hover:text-white")}
+          className={railItem}
+          title={user?.name || "My profile"}
         >
           <UserAvatar url={user?.avatarUrl} name={user?.name} title="" className="size-7 bg-hero text-[10.5px] font-bold text-white" />
           <span className={railWord} aria-hidden="true">Profile</span>
-          <span className={railTip} aria-hidden="true">{user?.name || "My profile"}</span>
         </button>
         <button
           type="button"
           onClick={onSignOut}
           aria-label="Sign out"
-          className={cn(railItem, "text-white/60 hover:bg-white/10 hover:text-white")}
+          className={cn(railItem, "ms-signout")}
+          title="Sign out"
         >
           <LogOut className="size-[17px]" aria-hidden="true" />
           <span className={railWord} aria-hidden="true">Sign out</span>
@@ -251,7 +236,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
  * Module sidebar
  * -------------------------------------------------------------------------- */
 
-function SideLink({ item, moduleId, counts, hue, onNavigate }) {
+function SideLink({ item, moduleId, counts, onNavigate }) {
   const Icon = item.icon;
   const count = item.badge ? counts?.[item.badge] : undefined;
 
@@ -263,15 +248,13 @@ function SideLink({ item, moduleId, counts, hue, onNavigate }) {
       onClick={onNavigate}
       className={({ isActive }) =>
         cn(
-          "group relative flex min-h-10 gap-3 rounded-xl px-3 text-[13px] leading-snug transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-iris-300",
-          item.hint ? "items-start py-2" : "items-center py-1.5",
-          isActive
-            ? cn("font-semibold", hue.soft, hue.text)
-            : "font-medium text-secondary hover:bg-ink-50 hover:text-primary",
+          "ms-side-link group relative flex gap-2.5 leading-snug outline-none",
+          item.hint ? "items-start" : "items-center",
+          isActive && "ms-side-link--active",
         )
       }
     >
-      <Icon className={cn("size-[17px] shrink-0 opacity-85", item.hint && "mt-px")} strokeWidth={1.75} aria-hidden="true" />
+      <span className={cn("ms-side-icon", item.hint && "mt-px")}><Icon className="size-[16px]" strokeWidth={1.8} aria-hidden="true" /></span>
       {/* A one-line "what this screen is for" under the name, where the module gives one (Design). */}
       <span className="min-w-0 flex-1 break-words">
         {item.label}
@@ -296,7 +279,7 @@ function SideLink({ item, moduleId, counts, hue, onNavigate }) {
 }
 
 function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
-  const hue = HUE[module.hue] || HUE.iris;
+  const ModuleIcon = module.icon;
 
   /* The width animates and the content keeps its own width, so labels never re-wrap while it
      moves. Collapsed, it is inert: out of the tab order and hidden from screen readers. */
@@ -310,11 +293,11 @@ function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
         hidden ? "w-0" : "w-[min(248px,calc(100vw-116px))]",
       )}
     >
-    <div className="flex h-full w-[min(248px,calc(100vw-116px))] flex-col border-r border-line surface">
-      <div className="px-3.5 pb-3 pt-4">
+    <div data-hue={module.hue || "iris"} className="ms-sidebar flex h-full w-[min(248px,calc(100vw-116px))] flex-col">
+      <div className="ms-side-header">
         <div className="flex items-center gap-2">
-          <span className={cn("size-2 rounded-full", hue.dot)} />
-          <span className="min-w-0 flex-1 truncate font-display text-[15px] font-bold text-primary">
+          <span className="ms-module-emblem" aria-hidden="true">{ModuleIcon ? <ModuleIcon size={18} strokeWidth={1.8} /> : <span className="size-2 rounded-full bg-current" />}</span>
+          <span className="ms-module-title min-w-0 flex-1 truncate">
             {module.label}
           </span>
           {onCollapse && (
@@ -332,16 +315,16 @@ function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
             </Button>
           )}
         </div>
-        <p className="mt-0.5 pl-4 text-[11.5px] leading-snug text-tertiary">
+        <p className="ms-module-caption">
           {module.caption}
         </p>
       </div>
 
-      <nav aria-label={`${module.label} navigation`} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4 [scrollbar-width:thin]">
+      <nav aria-label={`${module.label} navigation`} className="ms-side-nav min-h-0 flex-1 space-y-4 overflow-y-auto">
         {module.sections.map((section, i) => (
           <div key={section.label || i}>
             {section.label && (
-              <div className="px-2.5 pb-1 font-display text-[10px] font-bold uppercase tracking-[0.13em] text-tertiary">
+              <div className="ms-section-label">
                 {section.label}
               </div>
             )}
@@ -352,7 +335,6 @@ function ModuleSidebar({ module, counts, onNavigate, hidden, onCollapse }) {
                   item={item}
                   moduleId={module.id}
                   counts={counts}
-                  hue={hue}
                   onNavigate={onNavigate}
                 />
               ))}
@@ -462,7 +444,7 @@ function Topbar({
   const navigate = useNavigate();
 
   return (
-    <header className="sticky top-0 z-20 flex h-14 min-w-0 items-center gap-1.5 border-b border-line bg-[color-mix(in_srgb,var(--canvas)_76%,transparent)] px-2 backdrop-blur-xl sm:gap-3 sm:px-4 lg:px-6">
+    <header className="ms-topbar sticky top-0 z-20 flex h-14 min-w-0 items-center gap-1.5 px-2 sm:gap-3 sm:px-4 lg:px-6">
       <Button
         variant="ghost"
         size="icon-sm"
@@ -530,9 +512,10 @@ function Topbar({
 
       <button
         onClick={onCommand}
+        type="button"
+        aria-label="Search workspace"
         className={cn(
-          "group flex h-9 items-center gap-2 rounded-lg border border-line-strong surface px-3 text-[13px] text-secondary",
-          "transition-colors hover:border-iris-200 hover:bg-iris-50 hover:text-iris-700",
+          "ms-search group flex h-9 items-center gap-2 rounded-lg px-3 text-[13px] text-secondary",
         )}
       >
         <Search className="size-3.5" />
@@ -896,7 +879,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
   }, [toggleSidebar]);
 
   return (
-    <div className="flex min-h-dvh">
+    <div className="ms-shell flex min-h-dvh">
       <a
         href="#main-content"
         className="sr-only rounded-lg bg-ink-900 px-3 py-2 text-[13px] font-semibold text-white focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-80"
