@@ -160,3 +160,18 @@
 .pr-assign-list li { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 8px; background: var(--surface-2, #f8fafc); font-size: 13px; }
 .grid-table tr.is-selected > td { background: var(--brand-50, rgba(14, 37, 87, .05)); }
 .grid-table th.pr-item, .grid-table td.pr-item { min-width: 190px; }
+
+/* PO workspace: receipt/closure and matching get the entire content width. */
+.po-detail-grid { gap:16px; }
+.po-detail-grid > .stack { min-width:0; }
+.po-detail-grid .po-detail-wide { grid-column:1 / -1; }
+.po-detail-grid .table-wrap, .po-detail-grid .p2p-scroll { max-width:100%; overflow-x:auto; overscroll-behavior-inline:contain; }
+.po-detail-grid .grid-table { min-width:650px; }
+.po-detail-grid .p2p-table { min-width:880px; }
+.po-detail-grid .p2p-table th:first-child, .po-detail-grid .p2p-table td:first-child { min-width:245px; width:30%; white-space:normal; overflow-wrap:normal; word-break:normal; }
+.po-detail-grid .p2p-table th:not(:first-child), .po-detail-grid .p2p-table td:not(:first-child) { white-space:nowrap; }
+.po-detail-grid .grid-table th:first-child, .po-detail-grid .grid-table td:first-child { min-width:215px; overflow-wrap:normal; word-break:normal; }
+.po-detail-grid .p2p-table td, .po-detail-grid .grid-table td { padding:12px 10px; }
+.po-detail-grid .p2p-card { margin-top:0; border-radius:16px; }
+.po-detail-grid .p2p-money { gap:12px; }
+@media(max-width:1250px){.po-detail-grid{grid-template-columns:minmax(0,1fr)}}
