@@ -71,6 +71,7 @@ test("re-pricing totals: before, after, lines that change", () => {
 test("labels", () => {
   assert.equal(qtySource("RANGE").label, "Range");
   assert.equal(qtySource("DEFAULT").label, "Assumed 1");
+  assert.equal(qtySource("SHEET").label, "Panel sheet");
   assert.equal(inrShort(216519829), "₹21.65 Cr");
   assert.equal(inrShort(856036.9), "₹8.56 L");
   assert.equal(inrShort(45373.1), `₹${(45373).toLocaleString("en-IN")}`);

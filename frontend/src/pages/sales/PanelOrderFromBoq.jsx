@@ -143,7 +143,7 @@ export default function PanelOrderFromBoq() {
           <DropTile label="BOQ workbook" required file={file} onFile={chooseBoq}
             detail={pv ? `${pv.summary.panels} panel sheets · ${fmtNum(pv.summary.units, 0)} panels · ${fmtNum(pv.summary.lines, 0)} component rows` : "A sheet per panel: Sr. No · Description · Make · Cat no · Qty · Unit"} />
           <DropTile label="Customer price list" file={priceFile} onFile={choosePrices} onRemove={priceFile ? dropPrices : null} disabled={!file}
-            detail={pr ? `Sheet "${pr.sheet}" · ${pr.entries} lines · ${pr.matched} of ${panels.length} panels priced` : file ? "Optional — Description · Rate each · Qty · Amount" : "Choose the BOQ first"} />
+            detail={pr ? (pr.fromSheets && !priceFile ? `Not needed — the panel sheets carry their prices (${pr.matched} of ${panels.length})` : `Sheet "${pr.sheet}" · ${pr.entries} lines · ${pr.matched} of ${panels.length} panels priced`) : file ? "Optional — Description · Rate each · Qty · Amount" : "Choose the BOQ first"} />
         </div>
         {busy === "read" && <div className="apl-card__body"><Skeleton height={64} /></div>}
         {err && <div className="apl-card__body"><div className="apl-banner apl-banner--bad" role="alert"><CircleAlert size={16} /><div>{err}</div></div></div>}
@@ -167,7 +167,7 @@ export default function PanelOrderFromBoq() {
               <label className="apl-field"><span>Delivery date</span><input className="input" type="date" value={head.deliveryDate} onChange={(e) => setHead({ ...head, deliveryDate: e.target.value })} /></label>
               <label className="apl-field"><span>Discount on every line (%)</span>
                 <input className="input apl-input--num" inputMode="decimal" value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="None" aria-invalid={Number.isNaN(disc) || undefined} />
-                {pr?.discount && <small>Price list: {pr.discount.printedPercent != null ? `printed ${pr.discount.printedPercent}%, ` : ""}{pr.discount.amount != null ? `amount ${inr(pr.discount.amount)} = ${Number(pr.discount.percent).toFixed(4)}%` : ""}
+                {pr?.discount && <small>{pr.fromSheets ? "Panel sheets" : "Price list"}: {pr.discount.printedPercent != null ? `printed ${pr.discount.printedPercent}%, ` : ""}{pr.discount.amount != null ? `amount ${inr(pr.discount.amount)} = ${Number(pr.discount.percent).toFixed(4)}%` : `${Number(pr.discount.percent).toFixed(4)}%`}
                   {pr.discount.printedPercent != null && Math.abs(pr.discount.printedPercent - pr.discount.percent) > 0.005 && <> · <button type="button" className="apl-btn apl-btn--plain apl-btn--sm" style={{ height: 22, padding: "0 4px" }} onClick={() => setDiscount(String(pr.discount.printedPercent))}>use {pr.discount.printedPercent}%</button></>}</small>}
               </label>
               <label className="apl-field" style={{ gridColumn: "1 / -1" }}><span>Remarks</span><input className="input" value={head.remarks} onChange={(e) => setHead({ ...head, remarks: e.target.value })} placeholder="Optional" /></label>
@@ -293,7 +293,7 @@ function Checks({ pv }) {
           <Row tone={c.feederHeadings === 0 ? "ok" : "warn"}>{c.feederHeadings ? `${c.feederHeadings} feeder heading(s) disagree with their own set count — components taken as written.` : "Every feeder heading agrees with its set count."}</Row>
           {c.assumedQuantities > 0 && <Row tone="warn">{c.assumedQuantities} panel(s) have no quantity anywhere in the BOQ — 1 is assumed; check them (filter “To check”).</Row>}
           {pr
-            ? <Row tone={pr.matched === pv.summary.panels && !pr.how.CLOSE ? "ok" : "warn"}>Price list “{pr.sheet}”: {pr.matched} of {pv.summary.panels} panels priced ({pr.how.EXACT + pr.how.SHEET} by name or sheet{pr.how.CLOSE ? `, ${pr.how.CLOSE} close match(es) to confirm` : ""}){pr.unpriced.length ? `; no price for ${pr.unpriced.slice(0, 3).join(", ")}${pr.unpriced.length > 3 ? ` and ${pr.unpriced.length - 3} more` : ""}` : ""}.</Row>
+            ? <Row tone={pr.matched === pv.summary.panels && !pr.how.CLOSE ? "ok" : "warn"}>{pr.fromSheets ? "Prices on the panel sheets" : `Price list “${pr.sheet}”`}: {pr.matched} of {pv.summary.panels} panels priced ({pr.how.EXACT + pr.how.SHEET} by name or sheet{pr.how.CLOSE ? `, ${pr.how.CLOSE} close match(es) to confirm` : ""}){pr.unpriced.length ? `; no price for ${pr.unpriced.slice(0, 3).join(", ")}${pr.unpriced.length > 3 ? ` and ${pr.unpriced.length - 3} more` : ""}` : ""}.</Row>
             : <Row tone="info">No price list — add the customer&apos;s price schedule to price every line from it, or type the rates below.</Row>}
           {pr?.totals?.grandTotal != null && <Row tone={Math.abs(pr.totals.grandTotal - pr.totals.lineTotal) < 0.01 ? "ok" : "warn"}>Price list lines add up to {inr(pr.totals.lineTotal)}{Math.abs(pr.totals.grandTotal - pr.totals.lineTotal) < 0.01 ? " = its grand total" : `, its grand total says ${inr(pr.totals.grandTotal)}`}{pr.totals.net != null ? `; net ${inr(pr.totals.net)}` : ""}.</Row>}
           {pr?.unmatched?.length > 0 && <Row tone="info">On the price list but not a BOQ panel: {pr.unmatched.map((e) => `${e.name} (${inr(e.amount ?? e.rate)})`).join(", ")} — order it as its own line if it is supplied.</Row>}
