@@ -16,6 +16,12 @@ try {
   await res.body?.cancel();
   if (![401,403,404].includes(res.status)) throw new Error('Unsigned asset access was not conclusively denied');
   console.log('PASS: authenticated raw upload, signed download, byte integrity and unsigned-access denial.');
+} catch (error) {
+  console.error(JSON.stringify({ result: 'FAIL', diagnostic: error?.storageDiagnostic || { stage: 'probe', reason: 'verification-failed' } }));
+  process.exitCode = 1;
 } finally {
-  if (ref) { await removePrivateBlob(ref); console.log('Synthetic asset cleanup requested.'); }
+  if (ref) {
+    try { await removePrivateBlob(ref); console.log('Synthetic asset cleanup confirmed.'); }
+    catch { console.error('Synthetic asset cleanup unconfirmed. Inspect health-probe assets in Cloudinary.'); process.exitCode = 1; }
+  }
 }
