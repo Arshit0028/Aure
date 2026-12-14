@@ -51,7 +51,7 @@ function getBucket() {
 export async function putFile({ buffer, fileName, mimeType, metadata = {} }) {
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   const b = getBucket();
-  const cloud = await storePrivateBlob(buffer, 'business-documents');
+  const cloud = await storePrivateBlob(buffer, 'business-documents', { fileName, mimeType });
   if (cloud) {
     const id = new mongoose.Types.ObjectId();
     try {
