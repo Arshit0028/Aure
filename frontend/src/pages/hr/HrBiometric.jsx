@@ -178,16 +178,16 @@ function DayTab({ day, filters }) {
         <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>First in</th><th>Last out</th><th className="r">On site</th><th className="r">Punches</th><th className="r">Canteen</th><th>OnTime day</th><th>1st / 2nd half</th><th className="r">Late</th><th className="r">OT</th><th>Counted as</th></tr></thead>
         <tbody>
           {rows.map((r) => (
-            <FragmentRow key={r.id} r={r} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} />
+            <FragmentRow key={r.id} r={r} showDetails={showDetails} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} />
           ))}
-          {!rows.length && <tr><td colSpan={13} className="hr-empty">Nobody here for {day}.</td></tr>}
+          {!rows.length && <tr><td colSpan={showDetails ? 13 : 8} className="hr-empty">Nobody here for {day}.</td></tr>}
         </tbody>
       </table></div>
     </div>
   );
 }
 
-function FragmentRow({ r, open, onToggle }) {
+function FragmentRow({ r, open, onToggle, showDetails }) {
   const o = r.ontime;
   return <>
     <tr className={open ? "is-open" : ""}>
@@ -206,7 +206,7 @@ function FragmentRow({ r, open, onToggle }) {
       <td><Kind k={r.kind} /></td>
     </tr>
     {open && (
-      <tr className="bio-detail"><td colSpan={13}>
+      <tr className="bio-detail"><td colSpan={showDetails ? 13 : 8}>
         {r.times.length ? r.times.map((p, i) => <span key={i} className="bio-punch"><b className="hr-mono">{time(p.t)}</b> {p.device}{p.direction !== null && p.direction !== undefined ? ` · dir ${p.direction}` : ""}</span>) : <span className="bio-punch hr-muted">No attendance punches.</span>}
         {o && <span className="bio-punch">OnTime: in {time(o.inTime)} · out {time(o.outTime)} · worked {hm(o.workingMinutes)}{o.earlyDepartureMinutes ? ` · left ${o.earlyDepartureMinutes}m early` : ""}{o.rowsThatDay > 1 ? ` · ${o.rowsThatDay} OnTime rows that day` : ""}</span>}
       </td></tr>
