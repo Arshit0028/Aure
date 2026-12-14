@@ -19,12 +19,9 @@ export default function BiometricTodayCard() {
   const t = d.totals;
   return (
     <Link to="/hr/biometric" className="hr-card bio-today">
-      <span className="bio-today__title"><Fingerprint size={15} /> Biometric today</span>
-      <span><b>{t.punchedIn}</b> punched in of {t.people}</span>
-      {t.missingOut > 0 && <span className="hr-warn-text">{t.missingOut} missing out-punch</span>}
-      {t.halfDay > 0 && <span>{t.halfDay} half day</span>}
-      {t.leave > 0 && <span>{t.leave} on leave</span>}
-      <span className="hr-muted">synced {ago(d.lastHeartbeat)}</span>
+      <span className="bio-today__title"><Fingerprint size={18} /> Biometric today · active OnTime employees</span>
+      <span className="bio-today__metrics"><span className="bio-today__metric"><b>{t.punchedIn} / {t.people}</b><small>Punched in</small></span><span className="bio-today__metric"><b>{t.present}</b><small>OnTime present</small></span><span className="bio-today__metric"><b>{t.absent}</b><small>OnTime absent</small></span><span className="bio-today__metric"><b>{t.missingOut}</b><small>No out-punch yet</small></span><span className="bio-today__metric"><b>{t.halfDay} / {t.leave}</b><small>Half day / leave</small></span></span>
+      <span className="hr-muted">Synced {ago(d.lastHeartbeat)} · View register ›</span>
     </Link>
   );
 }
