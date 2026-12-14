@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Writable } from 'node:stream';
 import { v2 as cloudinary } from 'cloudinary';
 import { cloudinaryCredentials, allowNonCloudUploads, env } from '../../src/config/env.js';
-import { storePrivateBlob, readPrivateBlob, blobBytes } from '../../src/services/privateCloudStorage.js';
+import { storePrivateBlob, readPrivateBlob, blobBytes, classifyUploadRejection } from '../../src/services/privateCloudStorage.js';
 
 test('Cloudinary configuration supports a complete URL or explicit credentials, never a mixed set', () => {
   const url = 'cloudinary://test-key:test-secret@demo';
@@ -22,15 +21,6 @@ test('private Cloudinary upload is authenticated, checksum-verified and never si
   t.after(() => { env.cloudinary = original; cloudinary.config(originalSDK); });
   const bytes = Buffer.from('private file bytes');
   let uploaded, deleted = 0, corrupt = false, denyCdn = false, denyApi = false, rejectUpload = false;
-  t.mock.method(cloudinary.uploader, 'upload_stream', (opts, cb) => {
-    assert.equal(opts.type, 'authenticated');
-    assert.equal(opts.resource_type, 'raw');
-    assert.equal(opts.overwrite, false);
-    return new Writable({ write(chunk, enc, done) { uploaded = Buffer.from(chunk); done(); }, final(done) {
-      if (rejectUpload) cb({ http_code: 403, message: 'sensitive provider details' });
-      else cb(null, { public_id: opts.public_id, bytes: uploaded.length, type: 'authenticated', resource_type: 'raw' }); done();
-    } });
-  });
   t.mock.method(cloudinary, 'url', (id, opts) => {
     assert.match(id, /^factory-erp\/private\/business-documents\//);
     assert.equal(opts.sign_url, true);
@@ -44,7 +34,26 @@ test('private Cloudinary upload is authenticated, checksum-verified and never si
     assert.equal(opts.resource_type, 'raw');
     return 'https://api.cloudinary.com/test/download';
   });
-  t.mock.method(globalThis, 'fetch', async url => {
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === 'https://api.cloudinary.com/v1_1/demo/raw/upload') {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.redirect, 'error');
+      const form = options.body;
+      const publicId = form.get('public_id');
+      assert.equal(form.get('type'), 'authenticated');
+      assert.equal(form.get('overwrite'), 'false');
+      assert.equal(form.get('api_key'), 'test-key');
+      assert.equal(form.get('signature'), cloudinary.utils.api_sign_request({ public_id: publicId, type: 'authenticated', overwrite: 'false', timestamp: form.get('timestamp') }, 'test-secret'));
+      assert.equal(form.has('api_secret'), false);
+      const file = form.get('file');
+      assert.equal(file.name, publicId.split('/').pop());
+      assert.match(file.name, /\.bin$/);
+      assert.equal(file.type, 'application/octet-stream');
+      uploaded = Buffer.from(await file.arrayBuffer());
+      assert.deepEqual(uploaded, bytes);
+      if (rejectUpload) return Response.json({ error: { message: 'Invalid file extension: sensitive provider details' } }, { status: 400 });
+      return Response.json({ public_id: publicId, bytes: uploaded.length, type: 'authenticated', resource_type: 'raw' });
+    }
     if (url.includes('res.cloudinary.com') && denyCdn) return new Response(null, { status: 401 });
     if (url.includes('api.cloudinary.com') && denyApi) return new Response(null, { status: 403 });
     return new Response(corrupt ? Buffer.from('bad') : uploaded);
@@ -64,7 +73,15 @@ test('private Cloudinary upload is authenticated, checksum-verified and never si
     err.storageDiagnostic.stage === 'signed-cdn-download' && err.storageDiagnostic.cleanup === 'confirmed');
   corrupt = false; rejectUpload = true;
   await assert.rejects(storePrivateBlob(bytes, 'business-documents'), err =>
-    err.storageDiagnostic.stage === 'upload' && err.storageDiagnostic.httpStatus === 403 && !err.message.includes('sensitive'));
+    err.storageDiagnostic.stage === 'upload' && err.storageDiagnostic.httpStatus === 400 && err.storageDiagnostic.transport === 'signed-multipart' && err.storageDiagnostic.reason === 'file-name-or-format' && !JSON.stringify(err.storageDiagnostic).includes('sensitive'));
   assert.equal(deleted, 3);
   await assert.rejects(readPrivateBlob({ ...ref, publicId: 'https://example.com/private' }), /could not verify/);
+});
+
+test('provider rejection classifications never return provider text', () => {
+  assert.equal(classifyUploadRejection('Invalid signature abc123'), 'signature-or-clock');
+  assert.equal(classifyUploadRejection('Invalid public ID'), 'asset-naming');
+  assert.equal(classifyUploadRejection('Unsupported file format'), 'file-name-or-format');
+  assert.equal(classifyUploadRejection('Authenticated delivery type not allowed'), 'account-or-delivery-policy');
+  assert.equal(classifyUploadRejection('arbitrary confidential message'), 'unclassified-provider-rejection');
 });
