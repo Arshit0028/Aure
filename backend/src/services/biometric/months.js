@@ -1,3 +1,4 @@
+import { actualLeavingDate, isOnTimeActive } from './hrView.js';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { col, istDay, ensureIndexes } from './store.js';
@@ -315,7 +316,7 @@ async function build(source, month) {
   const compName = new Map((settings.companies || []).map((c) => [Number(c.id), c.name || null]));
   const ids = new Set([...dailyBy.keys(), ...site.keys()]);
   for (const e of employees) {
-    const active = e.isActive !== false && !e.isDeleted && !e.leavingDate;
+    const active = isOnTimeActive(e);
     const joined = /^\d{4}-\d{2}-\d{2}/.test(S(e.joiningDate)) ? S(e.joiningDate).slice(0, 10) : null;
     if (active && !(joined && joined > to)) ids.add(e.sourceEmployeeId);
   }
@@ -327,7 +328,7 @@ async function build(source, month) {
     rows.push({
       employee: id, code: e?.employeeCode || `#${id}`, name: e ? (fullName(e) || e.employeeCode) : null, inOnTimeList: Boolean(e),
       company, companyName: compName.get(Number(company)) || null, department: e?.departmentId ?? null, departmentName: dept.get(Number(e?.departmentId)) || null,
-      joiningDate: e?.joiningDate || null, leavingDate: e?.leavingDate || null,
+      joiningDate: e?.joiningDate || null, leavingDate: actualLeavingDate(e?.leavingDate),
       totals: f.totals, grid: f.grid, days: f.days,
       punches: s ? { daysOnSite: s.days, daysOneP: s.single, onSiteMinutes: Math.round(s.ms / 60000) } : { daysOnSite: 0, daysOneP: 0, onSiteMinutes: 0 },
     });
