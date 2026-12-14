@@ -101,3 +101,20 @@ test('every dispatch detail is on the invoice', () => {
   const exempt = Object.fromEntries(dispatchRows({ ...view, ewayBillNumber: null, ewayExemptReason: 'value below limit' }));
   assert.equal(exempt['E-way bill no. & date'], 'Not required — value below limit');
 });
+
+test('invoice-specific site is validated and cannot become a post-approval transport field', () => {
+  const site = { shipToAddress: 'Project A\r\nPlot 20, Solan', shipToStateCode: '02', shipToPincode: '173212' };
+  const d = cleanDetails(site, { placeOfSupplyCode: '06', destination: 'Original' });
+  assert.equal(d.shipToAddress, 'Project A\nPlot 20, Solan');
+  assert.equal(d.placeOfSupplyCode, '06');
+  assert.equal(d.destination, 'Original');
+  for (const key of Object.keys(site)) {
+    assert.ok(DETAIL_KEYS.includes(key));
+    assert.ok(!TRANSPORT_KEYS.includes(key));
+  }
+  assert.throws(() => cleanDetails({ ...site, shipToPincode: '123' }), /PIN code/);
+  assert.throws(() => cleanDetails({ ...site, shipToStateCode: 'XX' }), /valid GST state/);
+  assert.throws(() => cleanDetails({ ...site, shipToAddress: { line1: 'x' } }), /must be text/);
+  assert.throws(() => cleanDetails({ shipToAddress: 'Partial site' }), /valid GST state/);
+  assert.equal(cleanDetails({ shipToAddress: '', shipToStateCode: '', shipToPincode: '' }, d).shipToAddress, null);
+});
