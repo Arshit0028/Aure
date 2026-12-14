@@ -446,7 +446,7 @@ export async function today() {
   if (!source) return { configured: false };
   const reg = await dayRegister({ day: istDay(new Date()), status: 'ACTIVE' });
   const health = await col('health').findOne({ _id: source });
-  return { configured: true, day: reg.day, totals: reg.totals, lastHeartbeat: health?.lastSeenAt || null };
+  return { configured: true, day: reg.day, ontimeDay: reg.ontimeDay, totals: reg.totals, lastHeartbeat: health?.lastSeenAt || null };
 }
 
 export default { DAY_MEANINGS, HALF_MEANINGS, DEVICE_ROLES, suggestDayMeaning, legend, classifyDay, getSettings, saveSettings, dayRegister, monthSummary, records, punchLog, employees, status, today, currentSource };
