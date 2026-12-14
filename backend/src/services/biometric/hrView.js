@@ -150,6 +150,15 @@ function lookups(settings) {
   return { roleOf, deviceName, companyName: (id) => company.get(Number(id)) || null, deptName: (id) => dept.get(Number(id)) || null };
 }
 
+// OnTime/SQL uses 1900-01-01 as a placeholder for no leaving date.
+export function actualLeavingDate(value) {
+  return value == null || value === '' || value === '1900-01-01' ? null : value;
+}
+export function isOnTimeActive(e) {
+  return e.isActive !== false && !e.isDeleted && !actualLeavingDate(e.leavingDate);
+}
+const NO_LEAVING_DATE = [null, '', '1900-01-01'];
+
 const fullName = (e) => [e.firstName, e.lastName].filter((x) => x && String(x).trim()).join(' ').trim();
 const minutes = (a, b) => (a && b ? Math.max(0, Math.round((new Date(b) - new Date(a)) / 60000)) : null);
 
@@ -160,8 +169,8 @@ async function employeesInView({ source, settings, company, department, q, statu
   if (allowed) f.sourceCompanyId = { $in: allowed };
   if (company !== undefined && company !== '' && Number.isSafeInteger(num(company))) f.sourceCompanyId = allowed ? { $in: allowed.filter((c) => c === num(company)) } : num(company);
   if (department !== undefined && department !== '' && Number.isSafeInteger(num(department))) f.departmentId = num(department);
-  if (status === 'ACTIVE') { f.isDeleted = { $ne: true }; f.isActive = { $ne: false }; f.leavingDate = null; }
-  if (status === 'LEFT') f.$or = [{ isActive: false }, { isDeleted: true }, { leavingDate: { $ne: null } }];
+  if (status === 'ACTIVE') { f.isDeleted = { $ne: true }; f.isActive = { $ne: false }; f.leavingDate = { $in: NO_LEAVING_DATE }; }
+  if (status === 'LEFT') f.$or = [{ isActive: false }, { isDeleted: true }, { leavingDate: { $exists: true, $nin: NO_LEAVING_DATE } }];
   if (q) {
     const rx = new RegExp(esc(String(q).trim().slice(0, 60)), 'i');
     f.$and = [{ $or: [{ employeeCode: rx }, { firstName: rx }, { lastName: rx }] }];
@@ -174,8 +183,8 @@ const view = (e, lk) => ({
   id: e.sourceEmployeeId, code: e.employeeCode, name: fullName(e) || e.employeeCode,
   company: e.sourceCompanyId, companyName: lk.companyName(e.sourceCompanyId),
   department: e.departmentId, departmentName: lk.deptName(e.departmentId),
-  joiningDate: e.joiningDate || null, leavingDate: e.leavingDate || null,
-  active: e.isActive !== false && !e.isDeleted && !e.leavingDate,
+  joiningDate: e.joiningDate || null, leavingDate: actualLeavingDate(e.leavingDate),
+  active: isOnTimeActive(e),
 });
 
 async function manifest(source) {
