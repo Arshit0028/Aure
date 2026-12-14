@@ -59,3 +59,30 @@
 .bio-muster th.c, .bio-muster td.c { text-align: center; padding: 4px 3px; min-width: 24px; }
 .bio-muster td.bio-m { font-weight: 600; }
 .bio-muster__name { white-space: nowrap; }
+
+/* Attendance workspace: keep the everyday register compact; technical codes are opt-in. */
+.bio-register-head { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+.bio-register-head h2 { font-size:18px; letter-spacing:-.02em; margin:0 0 3px; }
+.bio-register-head p { margin:0; }
+.bio-count { font-size:12px; color:var(--text-2); font-weight:600; }
+.bio-stats { grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); }
+.bio-stats .hr-stat { padding:12px; border-radius:14px; min-width:0; }
+.bio-stats .hr-stat__label { color:var(--text-2); }
+.bio-stats .hr-stat__value { font-size:26px; letter-spacing:-.035em; }
+.bio-table { min-width:880px; border-collapse:separate; border-spacing:0; }
+.bio-table th { z-index:2; background:var(--surface-2,var(--surface)); }
+.bio-table td { padding:12px 10px; }
+.bio-table tbody tr:not(.bio-detail):hover td { background:var(--surface-2,var(--surface)); }
+.bio-table td:nth-child(2) { font-weight:600; }
+.bio-day-table td:nth-child(2), .bio-day-table th:nth-child(2) { min-width:165px; white-space:normal; }
+.bio-day-table:not(.bio-day-table--details) tr:not(.bio-detail) > :is(th,td):nth-child(n+8):nth-child(-n+12) { display:none; }
+.bio-day-table--details { min-width:1360px; }
+.bio-left { display:inline-flex; margin:3px 0 0 6px; font-size:10px; vertical-align:middle; white-space:nowrap; }
+.bio-out-pending { color:var(--text-2); font-size:12px; font-weight:500; }
+.bio-register .hr-table-wrap { border:1px solid var(--line); border-radius:12px; }
+.bio-today { gap:12px; padding:14px 16px; }
+.bio-today__metrics { display:flex; flex:1; flex-wrap:wrap; gap:12px 24px; align-items:center; }
+.bio-today__metric { display:grid; gap:3px; min-width:80px; }
+.bio-today__metric b { font-size:20px; letter-spacing:-.03em; font-variant-numeric:tabular-nums; }
+.bio-today__metric small { color:var(--text-2); }
+@media(max-width:640px){.bio-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.bio-today__metrics{flex-basis:100%}}
