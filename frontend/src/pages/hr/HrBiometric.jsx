@@ -158,10 +158,10 @@ function DayTab({ day, filters }) {
       <div className="bio-register-head"><div><h2>Daily attendance</h2><p className="hr-muted hr-small">OnTime attendance · {day}</p></div><span className="bio-count">{rows.length} records shown</span></div>
       <div className="bio-stats">
         <Stat label="Punched in" value={t.punchedIn ?? 0} hint={`of ${t.people ?? 0}`} tone="ok" />
-        <Stat label="Present" value={t.present ?? 0} hint={d?.ontimeDay ? "OnTime" : "OnTime day not sent yet"} />
-        <Stat label="Half day" value={t.halfDay ?? 0} />
-        <Stat label="Leave" value={t.leave ?? 0} />
-        <Stat label="Absent" value={t.absent ?? 0} tone={t.absent ? "warn" : null} />
+        <Stat label="Present" value={d?.ontimeDay ? (t.present ?? 0) : "—"} hint={d?.ontimeDay ? "OnTime" : "OnTime day not sent yet"} />
+        <Stat label="Half day" value={d?.ontimeDay ? (t.halfDay ?? 0) : "—"} />
+        <Stat label="Leave" value={d?.ontimeDay ? (t.leave ?? 0) : "—"} />
+        <Stat label="Absent" value={d?.ontimeDay ? (t.absent ?? 0) : "—"} tone={d?.ontimeDay && t.absent ? "warn" : null} />
         <Stat label="Missing out-punch" value={t.missingOut ?? 0} tone={t.missingOut ? "warn" : null} />
         <Stat label="Canteen" value={t.canteen ?? 0} />
       </div>
