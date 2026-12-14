@@ -287,26 +287,7 @@ export default function PurchaseOrderDetail() {
             </div>
           </Panel>
 
-          {/* Service PO: the work recorded as completed (what the bill is built from) and the terms it carries. */}
-          {service && <ServiceCompletionPanel po={po} onChanged={reload} />}
-          {/* Where every unit is (gate, QC, received, short-closed) and the money check. */}
-          <PoReceiptPosition poId={id} onChanged={reload} />
-          {/* Supplier invoice matched against this PO and its posted GRNs. */}
-          <PoInvoiceMatching poId={id} onChanged={reload} />
-          {/* Amendments after approval: the original, every revision and its money difference, linked GRNs, bills and payments. */}
-          {["APPROVED", "PARTIAL", "COMPLETED", "CLOSED"].includes(po.status) && <div id="amendments"><PoAmendmentPanel key={po.revision || 0} poId={id} onChanged={reload} /></div>}
 
-          {service && <ServiceTermsPanel po={po} />}
-
-          <Panel title="Attachments">
-            <FileUpload
-              category="vendor-bills"
-              entityType="PurchaseOrder"
-              entityId={id}
-              existing={files || []}
-              onUploaded={reloadFiles}
-            />
-          </Panel>
         </div>
 
         <div className="stack">
@@ -430,6 +411,28 @@ export default function PurchaseOrderDetail() {
               </dl>
             </Panel>
           )}
+        </div>
+        <div className="stack po-detail-wide">
+          {/* Service PO: the work recorded as completed (what the bill is built from) and the terms it carries. */}
+          {service && <ServiceCompletionPanel po={po} onChanged={reload} />}
+          {/* Where every unit is (gate, QC, received, short-closed) and the money check. */}
+          <PoReceiptPosition poId={id} onChanged={reload} />
+          {/* Supplier invoice matched against this PO and its posted GRNs. */}
+          <PoInvoiceMatching poId={id} onChanged={reload} />
+          {/* Amendments after approval: the original, every revision and its money difference, linked GRNs, bills and payments. */}
+          {["APPROVED", "PARTIAL", "COMPLETED", "CLOSED"].includes(po.status) && <div id="amendments"><PoAmendmentPanel key={po.revision || 0} poId={id} onChanged={reload} /></div>}
+
+          {service && <ServiceTermsPanel po={po} />}
+
+          <Panel title="Attachments">
+            <FileUpload
+              category="vendor-bills"
+              entityType="PurchaseOrder"
+              entityId={id}
+              existing={files || []}
+              onUploaded={reloadFiles}
+            />
+          </Panel>
         </div>
       </div>
 
