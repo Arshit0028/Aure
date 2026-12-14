@@ -208,6 +208,7 @@ const HrAttendance = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => 
 const HrLeave = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrLeave })));
 const HrHolidays = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrHolidays })));
 const HrSettings = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrSettings })));
+const HrBiometric = lazyPage(() => import("./pages/hr/HrBiometric.jsx"));
 const HrMe = lazyPage(() => import("./pages/hr/HrTime.jsx").then((m) => ({ default: m.HrMe })));
 const HrAccess = lazyPage(() => import("./pages/hr/HrAccess.jsx"));
 const HrJoining = lazyPage(() => import("./pages/hr/HrJoining.jsx"));
@@ -516,7 +517,7 @@ function routeTree() {
         <Route path="employees" element={<HrEmployees />} />
         <Route path="employees/:id" element={<HrEmployee />} />
         <Route path="attendance" element={<HrAttendance />} />
-        <Route path="biometric/*" element={<Navigate to="/hr" replace />} />
+        <Route path="biometric" element={<HrBiometric />} />
         <Route path="leave" element={<HrLeave />} />
         <Route path="holidays" element={<HrHolidays />} />
         <Route path="settings" element={<HrSettings />} />
