@@ -173,3 +173,15 @@ tr.lbv-diff > td { background: var(--color-rose-50, #fff1f2); }
   .lbv-only { margin-left: 0; }
   .lbv-item { min-width: 160px; }
 }
+
+/* Round 120: the approved BOM a line can take, or why there is none. */
+.lbv-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 8px 0 0; padding: 9px 11px; border-radius: 10px; font-size: 13px; line-height: 1.45;
+  border: 1px solid var(--color-amber-200, #f3d08a); background: var(--color-amber-50, #fffbeb); color: var(--text-1); }
+.lbv-suggest > svg { flex: none; color: var(--color-amber-600, #d97706); }
+.lbv-suggest > span { flex: 1 1 320px; }
+.lbv-suggest--ok { border-color: var(--color-emerald-200, #a7f3d0); background: var(--color-emerald-50, #ecfdf5); }
+.lbv-suggest--ok > svg { color: var(--color-emerald-600, #059669); }
+.lbv-suggest a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.lbv-muted { color: var(--text-3); font-size: 12px; }
+[data-theme="dark"] .lbv-suggest { background: rgba(217, 119, 6, 0.12); border-color: rgba(217, 119, 6, 0.35); }
+[data-theme="dark"] .lbv-suggest--ok { background: rgba(5, 150, 105, 0.14); border-color: rgba(5, 150, 105, 0.4); }

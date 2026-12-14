@@ -1,7 +1,10 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { CheckCircle2, CircleAlert, CircleDashed, Layers } from "lucide-react";
+import { api } from "../api/client.js";
 import { useResource } from "../api/hooks.js";
+import { useAuth } from "../context/AuthContext.jsx";
+import { useToast } from "../context/ToastContext.jsx";
 import { Skeleton, fmtNum } from "./primitives.jsx";
 import "../styles/panel-orders.css";
 
@@ -23,8 +26,24 @@ export const lineBomUrl = ({ soId, lineId, woId }) => (woId ? `/panel-orders/wor
 
 export default function LineBomView({ soId, lineId, woId, compact = false, data: given = null, material = null }) {
   /* `data` given: a parent already read it (the work order's panel shows the status in its title). */
-  const { data: fetched, loading, error } = useResource(given ? null : lineBomUrl({ soId, lineId, woId }), null, { live: ["WorkOrder", "Bom", "SalesOrder"], quiet: true });
+  const { data: fetched, loading, error, reload } = useResource(given ? null : lineBomUrl({ soId, lineId, woId }), null, { live: ["WorkOrder", "Bom", "SalesOrder"], quiet: true });
   const data = given || fetched;
+  const { can } = useAuth() || {};
+  const toast = useToast();
+  const [linking, setLinking] = useState(false);
+  /* An approved BOM with exactly this panel's items (round 120): the line takes it — the same
+     "Make BOMs" action, which uses an identical approved BOM before making a new one. */
+  const useTwin = async () => {
+    setLinking(true);
+    try {
+      const res = await api.post(`/panel-orders/orders/${data.order._id}/boms`, { lineIds: [data.line.lineId] }, { timeout: 120000 });
+      const r = (res.data?.data ?? res.data)?.results?.[0];
+      if (r?.state === "REUSED" || r?.state === "MADE") toast.success(`Line ${data.line.lineNo} now has ${r.bom?.label}`);
+      else toast.error(r?.message || "The BOM could not be linked.");
+      reload?.();
+    } catch (e) { toast.error(e?.response?.data?.error?.message || e.message); }
+    finally { setLinking(false); }
+  };
   const [onlyDiff, setOnlyDiff] = useState(false);
   const rows = useMemo(() => (data?.rows || []).filter((r) => material || !onlyDiff || !r.ok || (r.thisWo && r.thisWo.ok === false)), [data, onlyDiff, material]);
 
@@ -71,6 +90,8 @@ export default function LineBomView({ soId, lineId, woId, compact = false, data:
           {!material && diffs > 0 && <label className="lbv-only"><input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> Only the {diffs} that differ</label>}
         </div>
       )}
+
+      {data.suggest && <BomSuggestion s={data.suggest} mayLink={Boolean(can?.("production.create", "design.create", "design.update")) && data.order && !woId} busy={linking} onUse={useTwin} />}
 
       {data.kind === "NONE" && (
         <p className="lbv-empty-note">
@@ -145,4 +166,31 @@ export default function LineBomView({ soId, lineId, woId, compact = false, data:
       )}
     </div>
   );
+}
+
+/* What the line can take instead of a new BOM — or why there is none to take (round 120). */
+function BomSuggestion({ s, mayLink, busy, onUse }) {
+  if (s.kind === "TWIN") {
+    return (
+      <div className="lbv-suggest lbv-suggest--ok" role="note">
+        <CheckCircle2 size={15} aria-hidden="true" />
+        <span>Approved <Link to={`/production/boms/${s.bom._id}`}><b>{s.bom.label}</b></Link> has exactly these {s.items} items{s.bom.salesOrderNumber ? ` (made for ${s.bom.salesOrderNumber}${s.bom.sameCustomer ? "" : s.bom.customerName ? `, ${s.bom.customerName}` : ""})` : ""} — this line can use it; no new BOM is needed.</span>
+        {mayLink ? <button type="button" className="btn btn-signal btn-sm" disabled={busy} onClick={onUse}>{busy ? "Linking…" : "Use this BOM"}</button> : <span className="lbv-muted">Production or Design links it.</span>}
+      </div>
+    );
+  }
+  if (s.kind === "NEAR") {
+    return (
+      <div className="lbv-suggest" role="note">
+        <CircleAlert size={15} aria-hidden="true" />
+        <span>
+          No approved BOM of this product has exactly these {s.items} items.
+          {s.nearest && <> Nearest: <Link to={`/production/boms/${s.nearest._id}`}><b>{s.nearest.label}</b></Link>{s.nearest.salesOrderNumber ? ` (${s.nearest.salesOrderNumber})` : ""} — {s.nearest.differences} item(s) differ{s.nearest.examples?.length ? `: ${s.nearest.examples.map((d) => `${d.name} ${n(d.b)} → ${n(d.a)}`).join("; ")}` : ""}.</>}
+          {s.otherProduct && <> An identical approved BOM, <Link to={`/production/boms/${s.otherProduct._id}`}><b>{s.otherProduct.label}</b></Link>, is on another product ({s.otherProduct.product}) — put that product on the line to use it.</>}
+        </span>
+      </div>
+    );
+  }
+  if (s.kind === "UNMATCHED") return <div className="lbv-suggest" role="note"><CircleAlert size={15} aria-hidden="true" /><span>{s.missing} material(s) are not matched to the Store Master yet — match them, and an identical approved BOM is found.</span></div>;
+  return null;
 }

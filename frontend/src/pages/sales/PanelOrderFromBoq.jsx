@@ -112,7 +112,7 @@ export default function PanelOrderFromBoq() {
       fd.append("data", JSON.stringify(createBody({ head, products, panels, lines, discountPercent: discount })));
       const res = await api.post("/panel-orders/boq/order", fd, { headers: { "Content-Type": "multipart/form-data" }, timeout: UPLOAD_TIMEOUT_MS });
       const out = res.data?.data ?? res.data;
-      toast.success(`Sales order ${out.number} punched: ${out.lines} panel line(s)${out.grandTotal ? `, ${inr(out.grandTotal)} with GST` : ""} — confirm it from the sales order`);
+      toast.success(`Sales order ${out.number} punched: ${out.lines} panel line(s)${out.grandTotal ? `, ${inr(out.grandTotal)} with GST` : ""}${out.boms?.reused ? ` · ${out.boms.reused} line(s) took their approved BOM` : ""} — confirm it from the sales order`);
       navigate(`/production/panel-orders/${out._id}`);
     } catch (e) { setErr(msg(e)); toast.error(msg(e)); setReview(false); }
     finally { setBusy(""); }
