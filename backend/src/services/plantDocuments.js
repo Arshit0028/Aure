@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { storePrivateBlob, removePrivateBlob, blobBytes } from './privateCloudStorage.js';
 import mongoose from 'mongoose';
 import {
   PlantDocumentProfile,
@@ -192,7 +193,7 @@ export async function initialiseFromCompany(plantId, actor) {
   for (const a of companyAssets) {
     await PlantBrandAsset.updateOne(
       { plant: id, kind: a.kind },
-      { $setOnInsert: { plant: id, kind: a.kind, mimeType: a.mimeType, fileName: a.fileName, size: a.size, sha256: a.sha256, data: toBuffer(a.data), uploadedBy: actor?._id } },
+      { $setOnInsert: { plant: id, kind: a.kind, mimeType: a.mimeType, fileName: a.fileName, size: a.size, sha256: a.sha256, ...(a.cloudinaryBlob?.publicId ? { cloudinaryBlob: a.cloudinaryBlob } : { data: toBuffer(a.data) }), uploadedBy: actor?._id } },
       { upsert: true },
     );
   }
@@ -222,13 +223,15 @@ export async function uploadAsset(plantId, kind, file, actor) {
   const mimeType = sniffImage(file.buffer);
   if (!mimeType) throw badRequest('Only PNG and JPEG can be printed on PDFs.');
 
-  await PlantBrandAsset.updateOne(
+  const cloudinaryBlob = await storePrivateBlob(file.buffer, 'plant-brand');
+  try { await PlantBrandAsset.updateOne(
     { plant: id, kind: k },
-    { $set: { mimeType, fileName: file.originalname, size: file.buffer.length, sha256: crypto.createHash('sha256').update(file.buffer).digest('hex'), data: file.buffer, uploadedBy: actor?._id },
+    { $set: { mimeType, fileName: file.originalname, size: file.buffer.length, sha256: crypto.createHash('sha256').update(file.buffer).digest('hex'), ...(cloudinaryBlob ? { cloudinaryBlob } : { data: file.buffer }), uploadedBy: actor?._id },
+      $unset: cloudinaryBlob ? { data: 1 } : { cloudinaryBlob: 1 },
       /* Named explicitly: a new asset is created for THIS plant, whatever the uploader's home plant is. */
       $setOnInsert: { plant: id, kind: k } },
     { upsert: true },
-  );
+  ); } catch (error) { if (cloudinaryBlob) await removePrivateBlob(cloudinaryBlob).catch(() => {}); throw error; }
   await recordAudit({ action: 'UPDATE', module: 'admin', entityType: 'PlantBrandAsset', entityNumber: `${await plantLabel(id)} / ${k}`, actor, message: `${k.toLowerCase()} uploaded` });
   return getProfile(id);
 }
@@ -247,7 +250,8 @@ export async function readAsset(plantId, kind) {
   const id = oid(plantId);
   const k = String(kind || '').toUpperCase();
   if (!id || !PLANT_ASSET_KINDS.includes(k)) return null;
-  return PlantBrandAsset.findOne({ plant: id, kind: k }).lean();
+  const asset = await PlantBrandAsset.findOne({ plant: id, kind: k }).lean();
+  return asset ? { ...asset, data: await blobBytes(asset) } : null;
 }
 
 /* -------------------------------------------------------------------------- *
@@ -266,11 +270,11 @@ export const pickPlant = (...candidates) => {
   return null;
 };
 
-function shape(profile, assets, plant) {
+async function shape(profile, assets, plant) {
   const p = profile;
   const pres = p.presentation || {};
   const inv = p.invoice || {};
-  const byKind = Object.fromEntries(assets.map((a) => [a.kind, toBuffer(a.data)]));
+  const byKind = Object.fromEntries(await Promise.all(assets.map(async (a) => [a.kind, await blobBytes(a)])));
   return {
     plant,
     profileVersion: p.version,
