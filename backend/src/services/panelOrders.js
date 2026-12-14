@@ -594,12 +594,117 @@ export async function saveMaterials({ soId, entries = [], materialGroup, actor, 
  * ------------------------------------------------------------------------------------------- */
 
 /**
- * Makes the BOM of each panel line (all, or `lineIds`) from its sheet. A line that already has a
- * BOM keeps it (a change is a BOM revision); a line with an unmatched material is left, named.
+ * One component per item for a panel sheet's components: the same item in several feeders is summed;
+ * the feeders and the makes the BOQ allows are noted on the line (the make is not part of the item —
+ * round 115). `missing` are the descriptions not matched to the Store Master. Pure but for the
+ * resolved map it is given.
  */
-export async function makePanelBoms({ soId, lineIds, actor }) {
+export function panelComponents(cs, resolved) {
+  const missing = [...new Set(cs.filter((c) => !resolved.get(c.key)).map((c) => c.description))];
+  if (missing.length) return { components: null, missing };
+  const byItem = new Map();
+  for (const c of cs) {
+    const it = resolved.get(c.key).item;
+    const x = byItem.get(S(it._id)) || { item: it._id, quantity: 0, feeders: new Set(), makes: new Map() };
+    x.quantity = r6(x.quantity + c.qty);
+    if (c.feeder) x.feeders.add(c.feeder);
+    if (isNamedMake(c.make)) x.makes.set(makeKey(c.make), clean(c.make));
+    byItem.set(S(it._id), x);
+  }
+  const components = [...byItem.values()].map((x) => ({
+    item: x.item, quantity: x.quantity, scrapPct: 0,
+    remarks: [x.makes.size ? `${x.makes.size > 1 ? 'Makes' : 'Make'}: ${[...x.makes.values()].join('; ')}` : '', x.feeders.size ? `Feeders ${[...x.feeders].join(', ')}` : '']
+      .filter(Boolean).join(' · ').slice(0, 300) || undefined,
+  }));
+  return { components, missing: [] };
+}
+
+/** What differs between two component lists, item by item: [{ item, a, b }]. Pure. Tested. */
+export function componentDiff(a = [], b = []) {
+  const qa = new Map(); const qb = new Map();
+  for (const c of a) qa.set(S(c.item), r6((qa.get(S(c.item)) || 0) + (Number(c.quantity) || 0)));
+  for (const c of b) qb.set(S(c.item), r6((qb.get(S(c.item)) || 0) + (Number(c.quantity) || 0)));
+  return [...new Set([...qa.keys(), ...qb.keys()])].filter((k) => Math.abs((qa.get(k) || 0) - (qb.get(k) || 0)) > 1e-6).map((k) => ({ item: k, a: qa.get(k) || 0, b: qb.get(k) || 0 }));
+}
+
+/**
+ * The approved BOM already made for this panel (round 120): the same product, exactly these items and
+ * quantities (bomNumbering.fingerprint). A panel ordered again — the same BOQ on a new order, a
+ * repeat order — takes the BOM it was built to, instead of a new version of the same thing. Of
+ * several, the customer's own first, then the newest. Only APPROVED counts: a draft or a revision
+ * under review is not a BOM anyone builds to yet (findIdenticalBom returned the newest of any status,
+ * so an identical draft hid the approved one).
+ */
+export async function findApprovedTwin({ item, components, customer }) {
+  const { fingerprint } = await import('./bomNumbering.js');
+  const fp = fingerprint(components.map((c) => ({ item: c.item, quantity: c.quantity, scrapPct: 0 })));
+  const cands = await M('Bom').find({ item, status: 'APPROVED' })
+    .select('number code version status fingerprint components.item components.quantity components.scrapPct customer customerName salesOrderNumber').sort({ version: -1 }).lean();
+  const same = cands.filter((b) => (b.fingerprint || fingerprint(b.components)) === fp);
+  return same.find((b) => customer && S(b.customer) === S(customer)) || same[0] || null;
+}
+
+/**
+ * Why no approved BOM matched, for the screen: the nearest approved BOM of the product (the customer's
+ * first) and what differs; or an identical approved BOM that belongs to another product. Null when
+ * there is neither.
+ */
+async function nearestApproved({ item, components, customer }) {
+  const { fingerprint } = await import('./bomNumbering.js');
+  const cands = await M('Bom').find({ item, status: 'APPROVED' })
+    .select('number code version components.item components.quantity customer customerName salesOrderNumber').sort({ version: -1 }).limit(200).lean();
+  let best = null;
+  for (const b of cands) {
+    const d = componentDiff(components, b.components).length;
+    const mine = customer && S(b.customer) === S(customer);
+    if (!best || d < best.d || (d === best.d && mine && !best.mine)) best = { b, d, mine };
+  }
+  const fp = fingerprint(components.map((c) => ({ item: c.item, quantity: c.quantity, scrapPct: 0 })));
+  const other = await M('Bom').findOne({ fingerprint: fp, status: 'APPROVED', item: { $ne: item } }).select('number code version item salesOrderNumber').populate('item', 'sku name').lean();
+  if (!best && !other) return null;
+  return {
+    nearest: best && best.d <= 25 ? { _id: best.b._id, label: `${best.b.number || best.b.code} v${best.b.version}`, salesOrderNumber: best.b.salesOrderNumber || null, customerName: best.b.customerName || null, differences: best.d,
+      examples: componentDiff(components, best.b.components).slice(0, 5) } : null,
+    otherProduct: other ? { _id: other._id, label: `${other.number || other.code} v${other.version}`, product: other.item ? `${other.item.sku} — ${other.item.name}` : null, salesOrderNumber: other.salesOrderNumber || null } : null,
+  };
+}
+
+/** For a panel line without a BOM: the approved BOM it can take, or why there is none (round 120). */
+export async function bomSuggestion({ order, line, sheet }) {
+  const cs = sheetComponents(sheet);
+  const { components, missing } = panelComponents(cs, await resolveMaterials(cs));
+  if (missing.length) return { kind: 'UNMATCHED', missing: missing.length };
+  const customer = order.customer?._id || order.customer;
+  const twin = await findApprovedTwin({ item: line.item, components, customer });
+  if (twin) {
+    return { kind: 'TWIN', bom: { _id: twin._id, label: `${twin.number || twin.code} v${twin.version}`, salesOrderNumber: twin.salesOrderNumber || null, customerName: twin.customerName || null, sameCustomer: Boolean(customer) && S(twin.customer) === S(customer) }, items: components.length };
+  }
+  const near = await nearestApproved({ item: line.item, components, customer });
+  if (!near) return { kind: 'NONE', items: components.length };
+  const ids = (near.nearest?.examples || []).map((d) => d.item);
+  const names = ids.length ? new Map((await M('Item').find({ _id: { $in: ids.map(oid) } }).select('sku name').lean()).map((i) => [S(i._id), `${i.sku} ${i.name}`])) : new Map();
+  if (near.nearest) near.nearest.examples = near.nearest.examples.map((d) => ({ ...d, name: names.get(S(d.item)) || S(d.item) }));
+  return { kind: 'NEAR', items: components.length, ...near };
+}
+
+/**
+ * The BOM of each panel line (all, or `lineIds`) from its sheet.
+ *
+ *   an identical approved BOM exists   the line takes it (REUSED) — on a draft order too: nothing new
+ *                                      is approved, the line points at what was approved before
+ *   none, the order confirmed          the BOM is made, approved with the order (MADE)
+ *   none, the order a draft            left (WAITS): a new BOM is approved with the order, so it is
+ *                                      made when the order is confirmed; the nearest one is named
+ *   a material not on the Store Master left (UNMATCHED), named
+ *   the line already has its BOM       kept (a change is a revision of it)
+ *
+ * On a confirmed order every line's BOM is also in its order package, and work orders already open
+ * on the line without a BOM take it. `onlyExisting` links twins and makes nothing (the punch does
+ * this straight after creating the order).
+ */
+export async function makePanelBoms({ soId, lineIds, actor, onlyExisting = false }) {
   const order = await loadOrder(soId);
-  if (!isConfirmed(order)) throw conflict(`${order.number} is not confirmed yet. The panel BOMs are approved with the order — confirm it first.`);
+  const confirmed = isConfirmed(order);
   const sheets = await sheetsOf(order);
   const want = Array.isArray(lineIds) && lineIds.length ? new Set(lineIds.map(String)) : null;
   const targets = (order.lines || []).map((l, i) => ({ l, no: i + 1 })).filter(({ l }) => (!want || want.has(S(l._id))) && sheets.has(S(l._id)));
@@ -607,14 +712,33 @@ export async function makePanelBoms({ soId, lineIds, actor }) {
   const comps = new Map(targets.map(({ l }) => [S(l._id), sheetComponents(sheets.get(S(l._id)).sheet)]));
   const resolved = await resolveMaterials([...comps.values()].flat());
   const existingIds = targets.map(({ l }) => l.bom).filter(Boolean);
-  const existing = existingIds.length ? await M('Bom').find({ _id: { $in: existingIds } }).select('number code version status').lean() : [];
+  const existing = existingIds.length ? await M('Bom').find({ _id: { $in: existingIds } }).select('number code version status components.item').lean() : [];
   const exById = new Map(existing.map((b) => [S(b._id), b]));
   const productIds = [...new Set(targets.map(({ l }) => S(l.item)))];
   const products = await M('Item').find({ _id: { $in: productIds.map(oid) } }).select('sku name uom').lean();
   const productById = new Map(products.map((p) => [S(p._id), p]));
-  const { fingerprint, bomNumberFor, findIdenticalBom } = await import('./bomNumbering.js');
+  const { fingerprint, bomNumberFor } = await import('./bomNumbering.js');
   const op = await import('./orderPackages.js');
   const { attachEngineering } = await import('./orderWorkflow.js');
+  const customer = order.customer?._id || order.customer;
+
+  /* On a confirmed order: the BOM in the line's order package, and open work orders without a BOM take it. */
+  const settle = async (l, bom, source) => {
+    if (!confirmed) return { attached: [], notAttached: [] };
+    const pkg = await op.ensurePackage({ salesOrder: order._id, lineId: l._id, actor });
+    if (pkg) {
+      await op.noteBom(pkg._id, bom._id, { source, actor, note: "The order's panel BOM" });
+      if (source === 'ORDER') await M('Bom').collection.updateOne({ _id: bom._id }, { $set: { orderPackage: pkg._id, packageRef: pkg.ref } });
+    }
+    const open = await M('WorkOrder').find({ salesOrder: order._id, salesOrderLine: l._id, bom: null, pendingBom: null, status: { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED'] } }).select('number').lean();
+    const attached = []; const notAttached = [];
+    for (const w of open) {
+      try { await attachEngineering({ workOrderId: w._id, bomId: bom._id, actor }); attached.push(w.number); }
+      catch (err) { notAttached.push(`${w.number}: ${err.message}`); }
+    }
+    return { attached, notAttached };
+  };
+
   const results = [];
   for (const { l, no } of targets) {
     const sh = sheets.get(S(l._id));
@@ -622,36 +746,27 @@ export async function makePanelBoms({ soId, lineIds, actor }) {
     const base = { lineId: l._id, lineNo: no, name: label };
     if (l.bom) {
       const b = exById.get(S(l.bom));
-      results.push({ ...base, state: 'HAS_BOM', bom: b ? { _id: b._id, label: `${b.number || b.code} v${b.version}`, status: b.status } : null, message: 'Already has its BOM — a change is a revision of it.' });
+      const done = b && b.status === 'APPROVED' && !onlyExisting ? await settle(l, b, 'LIBRARY') : { attached: [], notAttached: [] };
+      results.push({ ...base, state: 'HAS_BOM', bom: b ? { _id: b._id, label: `${b.number || b.code} v${b.version}`, status: b.status, components: (b.components || []).length } : null, ...done, message: 'Already has its BOM — a change is a revision of it.' });
       continue;
     }
     const product = productById.get(S(l.item));
     if (!product) { results.push({ ...base, state: 'SKIPPED', message: 'The line has no product.' }); continue; }
-    const cs = comps.get(S(l._id));
-    const missing = [...new Set(cs.filter((c) => !resolved.get(c.key)).map((c) => c.description))];
+    const { components: found, missing } = panelComponents(comps.get(S(l._id)), resolved);
     if (missing.length) { results.push({ ...base, state: 'UNMATCHED', missing: missing.length, message: `${missing.length} material(s) not matched to the Store Master: ${missing.slice(0, 3).join('; ')}${missing.length > 3 ? ' …' : ''}` }); continue; }
-    /* One component per item: the same item in several feeders is summed; the feeders and the makes
-       the BOQ allows are noted on the line (the make is not part of the item — round 115). */
-    const byItem = new Map();
-    for (const c of cs) {
-      const it = resolved.get(c.key).item;
-      const x = byItem.get(S(it._id)) || { item: it._id, quantity: 0, feeders: new Set(), makes: new Map() };
-      x.quantity = r6(x.quantity + c.qty);
-      if (c.feeder) x.feeders.add(c.feeder);
-      if (isNamedMake(c.make)) x.makes.set(makeKey(c.make), clean(c.make));
-      byItem.set(S(it._id), x);
-    }
-    const itemDocs = await M('Item').find({ _id: { $in: [...byItem.keys()].map(oid) } }).select('uom').lean();
+    const itemDocs = await M('Item').find({ _id: { $in: found.map((c) => c.item) } }).select('uom').lean();
     const uomOf = new Map(itemDocs.map((i) => [S(i._id), i.uom]));
-    const components = [...byItem.values()].map((x) => ({
-      item: x.item, quantity: x.quantity, uom: uomOf.get(S(x.item)) || undefined, scrapPct: 0,
-      remarks: [x.makes.size ? `${x.makes.size > 1 ? 'Makes' : 'Make'}: ${[...x.makes.values()].join('; ')}` : '', x.feeders.size ? `Feeders ${[...x.feeders].join(', ')}` : '']
-        .filter(Boolean).join(' · ').slice(0, 300) || undefined,
-    }));
-    let bom = null; let state = 'MADE';
-    const same = await findIdenticalBom({ item: product._id, components: components.map((c) => ({ item: c.item, quantity: c.quantity, scrapPct: 0 })) });
-    if (same && same.status === 'APPROVED') { bom = same; state = 'REUSED'; }
-    else {
+    const components = found.map((c) => ({ ...c, uom: uomOf.get(S(c.item)) || undefined }));
+
+    let bom = await findApprovedTwin({ item: product._id, components, customer });
+    let state = bom ? 'REUSED' : 'MADE';
+    if (!bom && (!confirmed || onlyExisting)) {
+      const why = await nearestApproved({ item: product._id, components, customer });
+      results.push({ ...base, state: 'WAITS', near: why,
+        message: `No approved BOM of ${product.sku} has exactly these ${components.length} items${why?.nearest ? ` — nearest ${why.nearest.label}${why.nearest.salesOrderNumber ? ` (${why.nearest.salesOrderNumber})` : ''} differs in ${why.nearest.differences}` : ''}${why?.otherProduct ? `; an identical one is on product ${why.otherProduct.product} (${why.otherProduct.label})` : ''}. ${confirmed ? 'Make it from the board.' : 'It is made when the order is confirmed.'}` });
+      continue;
+    }
+    if (!bom) {
       const sourceText = sh.source === 'QUOTATION' ? `quotation ${sh.quotationNumber}` : sh.boq?.file ? `BOQ ${sh.boq.file}, sheet "${sh.boq.sheet}"` : 'the order line';
       const now = new Date();
       for (let attempt = 0; attempt < 4 && !bom; attempt += 1) {
@@ -680,21 +795,11 @@ export async function makePanelBoms({ soId, lineIds, actor }) {
       await M('Bom').collection.updateOne({ _id: bom._id }, { $set: { number: bom.number } });
       await recordAudit({ action: 'CREATE', module: 'production', entityType: 'Bom', entityId: bom._id, entityNumber: bom.number, actor,
         message: `${bom.number} v${bom.version} made from the panel BOM of ${order.number} line ${no} (${label}, from ${sourceText}): ${components.length} component(s), approved with the order` }).catch(() => {});
+      state = 'MADE';
     }
     await M('SalesOrder').collection.updateOne({ _id: order._id, 'lines._id': l._id }, { $set: { 'lines.$.bom': bom._id, 'lines.$.bomVersion': bom.version } });
-    const pkg = await op.ensurePackage({ salesOrder: order._id, lineId: l._id, actor });
-    if (pkg) {
-      await op.noteBom(pkg._id, bom._id, { source: state === 'MADE' ? 'ORDER' : 'LIBRARY', actor, note: "The order's panel BOM" });
-      if (state === 'MADE') await M('Bom').collection.updateOne({ _id: bom._id }, { $set: { orderPackage: pkg._id, packageRef: pkg.ref } });
-    }
-    /* Work orders already open on the line without a BOM take it now. */
-    const open = await M('WorkOrder').find({ salesOrder: order._id, salesOrderLine: l._id, bom: null, pendingBom: null, status: { $nin: ['CANCELLED', 'CLOSED', 'COMPLETED'] } }).select('number').lean();
-    const attached = []; const notAttached = [];
-    for (const w of open) {
-      try { await attachEngineering({ workOrderId: w._id, bomId: bom._id, actor }); attached.push(w.number); }
-      catch (err) { notAttached.push(`${w.number}: ${err.message}`); }
-    }
-    results.push({ ...base, state, bom: { _id: bom._id, label: `${bom.number || bom.code} v${bom.version}`, status: bom.status, components: (bom.components || components).length }, attached, notAttached });
+    const done = await settle(l, bom, state === 'MADE' ? 'ORDER' : 'LIBRARY');
+    results.push({ ...base, state, bom: { _id: bom._id, label: `${bom.number || bom.code} v${bom.version}`, status: 'APPROVED', components: (bom.components || components).length, salesOrderNumber: bom.salesOrderNumber || null }, ...done });
   }
   const made = results.filter((r) => r.state === 'MADE').length;
   const reused = results.filter((r) => r.state === 'REUSED').length;
@@ -702,7 +807,7 @@ export async function makePanelBoms({ soId, lineIds, actor }) {
     await recordAudit({ action: 'UPDATE', module: 'production', entityType: 'SalesOrder', entityId: order._id, entityNumber: order.number, actor,
       message: `Panel BOMs: ${made} made, ${reused} identical approved BOM(s) used, ${results.length - made - reused} left` }).catch(() => {});
   }
-  return { results, summary: { made, reused, hasBom: results.filter((r) => r.state === 'HAS_BOM').length, unmatched: results.filter((r) => r.state === 'UNMATCHED').length, skipped: results.filter((r) => r.state === 'SKIPPED').length } };
+  return { results, summary: { made, reused, hasBom: results.filter((r) => r.state === 'HAS_BOM').length, waits: results.filter((r) => r.state === 'WAITS').length, unmatched: results.filter((r) => r.state === 'UNMATCHED').length, skipped: results.filter((r) => r.state === 'SKIPPED').length } };
 }
 
 /* ------------------------------------------------------------------------------------------- *
@@ -1260,6 +1365,9 @@ export async function lineBom({ soId, lineId, workOrderId = null }) {
       perUnit: { boq: x.checks.sheetUnits, bom: x.bom ? x.bomUnits : null }, unmatched: x.unmatched, differences: x.diffs.length,
     };
     out.unmatched = x.unmatchedRows || [];
+    /* No BOM on the line yet (round 120): an approved BOM with exactly these items is offered — or,
+       when there is none, the nearest one and what differs, so nobody makes the same BOM twice. */
+    if (!l.bom && isId(l.item)) out.suggest = await bomSuggestion({ order, line: l, sheet: sh.sheet }).catch(() => null);
     out.rows = rec.rows.map((r) => ({
       item: r.item, written: r.written, descriptions: r.descriptions, makes: r.makes, feeders: r.feeders, boqUnit: r.boqUnit, boqRows: r.boqRows,
       perUnit: { boq: r.boqPerPanel, bom: r.bomPerPanel }, orderTotal: r.boqTotal,
@@ -1529,4 +1637,4 @@ export async function raiseOrderRequisitions({ soId, lineIds, send = false, assi
   return { results: rows, summary: { workOrders: wos.length, raised: count('SENT') + count('DRAFT'), sent: count('SENT'), drafts: count('DRAFT'), nothingShort: count('NOTHING_SHORT'), notRaised: count('NOT_RAISED') } };
 }
 
-export default { previewOrderPrices, applyOrderPrices, raiseOrderRequisitions, repriceMode, boqPricing, sheetPriceList, itemNameFor, legacyItemName, withMakes, isNamedMake, makeKey, lineBom, workOrderBom, reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };
+export default { findApprovedTwin, componentDiff, panelComponents, bomSuggestion, previewOrderPrices, applyOrderPrices, raiseOrderRequisitions, repriceMode, boqPricing, sheetPriceList, itemNameFor, legacyItemName, withMakes, isNamedMake, makeKey, lineBom, workOrderBom, reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };

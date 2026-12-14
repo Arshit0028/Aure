@@ -61,7 +61,10 @@ router.post('/boq/order', can('sales.order.punch'), boqUpload, asyncHandler(asyn
   const body = parseJson(req.body.data, {});
   const result = await inTransaction((session) => po.createOrderFromBoq({ buffer: file.buffer, filename: file.originalname, priceBuffer: prices?.buffer, priceFilename: prices?.originalname, body, actor: req.user, session }));
   const o = result.order;
-  created(res, { _id: o._id, number: o.number, lines: o.lines?.length || 0, subTotal: o.subTotal, discountTotal: o.discountTotal, taxTotal: o.taxTotal, grandTotal: o.grandTotal });
+  /* Panels already built to an approved BOM take it at once (round 120) — after the order is saved,
+     and never at the cost of the order: a failure here leaves the lines for "Make BOMs". */
+  const boms = await po.makePanelBoms({ soId: o._id, actor: req.user, onlyExisting: true }).then((r) => r.summary).catch(() => null);
+  created(res, { _id: o._id, number: o.number, lines: o.lines?.length || 0, subTotal: o.subTotal, discountTotal: o.discountTotal, taxTotal: o.taxTotal, grandTotal: o.grandTotal, boms });
 }));
 
 /* An order's prices from the customer's price list (round 118): read and compared, then applied —

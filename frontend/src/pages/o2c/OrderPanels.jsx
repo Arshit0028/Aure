@@ -127,6 +127,7 @@ export default function OrderPanels() {
           <Link className="btn btn-ghost" to={`/o2c/orders/${id}`}>Control tower</Link>
           <Link className="btn btn-ghost" to={`/engineering/packages/order/${id}`}><FolderOpen size={14} /> Order folder</Link>
           {can("sales.read") && <Link className="btn btn-ghost" to={`/sales/orders/${id}`}>Sales order</Link>}
+          {mayBom && !order.confirmed && summary.withBom < summary.panelLines && <button type="button" className="btn" disabled={!!busy} onClick={() => act("boms", [])} title="Lines whose panel matches an approved BOM exactly take it now; new BOMs are made when the order is confirmed"><Layers size={14} /> {busy === "boms" ? "Checking…" : "Use matching BOMs"}</button>}
           {mayPrice && order.reprice?.mode && <button type="button" className="btn" onClick={() => setRepricing(true)}><IndianRupee size={14} /> Update prices</button>}
           {mayPr && order.confirmed && summary.workOrdersOpen > 0 && <button type="button" className="btn btn-signal" onClick={() => setRaising({ lineIds: [] })}><ShoppingCart size={14} /> Raise PRs</button>}
         </>}
@@ -296,14 +297,16 @@ function PanelGroup({ type, list, picked, toggle, toggleAll, orderId, openRows, 
 
 function ResultNote({ result, onClose }) {
   const left = (result.results || []).filter((r) => !["MADE", "REUSED", "OPENED", "HAS_BOM", "PLANNED"].includes(r.state));
+  const used = (result.results || []).filter((r) => r.state === "REUSED");
   const attachedTo = (result.results || []).flatMap((r) => r.attached || []);
   return (
     <div className={`banner ${left.length ? "warn" : "info"} pnl-note`} role="status">
       <CircleAlert size={14} />
       <div>
         {result.kind === "boms"
-          ? <b>BOMs: {result.summary.made} made, {result.summary.reused} identical approved BOM(s) used, {result.summary.hasBom} already had one.{attachedTo.length ? ` Attached to ${attachedTo.length} open work order(s).` : ""}</b>
+          ? <b>BOMs: {result.summary.made} made, {result.summary.reused} identical approved BOM(s) used, {result.summary.hasBom} already had one{result.summary.waits ? `, ${result.summary.waits} made when the order is confirmed` : ""}.{attachedTo.length ? ` Attached to ${attachedTo.length} open work order(s).` : ""}</b>
           : <b>Work orders: {result.summary.opened} opened ({result.summary.withBom} with their BOM), {result.summary.planned} line(s) already planned.</b>}
+        {used.length > 0 && <ul>{used.slice(0, 12).map((r) => <li key={r.lineId}>{r.lineNo}. {r.name}: uses approved {r.bom?.label}{r.bom?.salesOrderNumber ? ` (made for ${r.bom.salesOrderNumber})` : ""}</li>)}{used.length > 12 && <li>… and {used.length - 12} more</li>}</ul>}
         {left.length > 0 && <ul>{left.slice(0, 12).map((r) => <li key={r.lineId}>{r.lineNo}. {r.name}: {r.message}</li>)}{left.length > 12 && <li>… and {left.length - 12} more</li>}</ul>}
       </div>
       <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: "auto" }} onClick={onClose}>Close</button>
