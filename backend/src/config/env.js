@@ -29,6 +29,23 @@ export const mongoUriSource = process.env.MONGO_URI ? "MONGO_URI" : null;
 if (process.env.MONGO_URI)
   process.env.MONGO_URI = withDatabase(process.env.MONGO_URI.trim());
 
+/** A complete explicit credential set wins; never mix credentials from different clouds. */
+export function cloudinaryCredentials(source = process.env) {
+  const explicit = { cloudName: (source.CLOUDINARY_CLOUD_NAME || '').trim(), apiKey: (source.CLOUDINARY_API_KEY || '').trim(), apiSecret: (source.CLOUDINARY_API_SECRET || '').trim() };
+  if (Object.values(explicit).some(Boolean)) return explicit;
+  try {
+    const url = new URL((source.CLOUDINARY_URL || '').trim());
+    if (url.protocol === 'cloudinary:' && url.hostname && url.username && url.password) {
+      return { cloudName: url.hostname, apiKey: decodeURIComponent(url.username), apiSecret: decodeURIComponent(url.password) };
+    }
+  } catch { /* invalid or missing URL: never print it */ }
+  return explicit;
+}
+
+export function allowNonCloudUploads(source = process.env) {
+  return source.NODE_ENV === 'test' || ((source.NODE_ENV || 'development') !== 'production' && bool(source.ALLOW_LOCAL_FILES, false));
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || "development",
   port: Number(process.env.PORT || 4000),
@@ -50,11 +67,7 @@ export const env = {
    * wrong, and Cloudinary answers "Invalid Signature" with no hint that the secret was nearly
    * correct. That is a long way to walk for a space, and it blocks dispatch at the end of it.
    */
-  cloudinary: {
-    cloudName: (process.env.CLOUDINARY_CLOUD_NAME || "").trim(),
-    apiKey: (process.env.CLOUDINARY_API_KEY || "").trim(),
-    apiSecret: (process.env.CLOUDINARY_API_SECRET || "").trim(),
-  },
+  cloudinary: cloudinaryCredentials(),
   openai: {
     apiKey: process.env.OPENAI_API_KEY || "",
     model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
@@ -108,14 +121,10 @@ export function assertProductionSecrets() {
     problems.push("SEED_ADMIN_PASSWORD is the published default");
   /* Hosted servers (Render, Railway …) wipe their disk on every deploy: files kept on the local
      driver would vanish. Cloudinary, or an explicit ALLOW_LOCAL_FILES=true on a server with a real disk. */
-  const cloudinary = Boolean(
-    process.env.CLOUDINARY_CLOUD_NAME &&
-    process.env.CLOUDINARY_API_KEY &&
-    process.env.CLOUDINARY_API_SECRET,
-  );
+  const cloudinary = isCloudinaryConfigured();
   if (!cloudinary && !bool(process.env.ALLOW_LOCAL_FILES, false))
     problems.push(
-      "Cloudinary is not configured, so uploads would be kept on this server's disk (lost on a hosted redeploy). Set CLOUDINARY_* — or ALLOW_LOCAL_FILES=true on a server with a persistent disk",
+      "Cloudinary is not configured. Set the complete CLOUDINARY_* credentials or CLOUDINARY_URL; production uploads require Cloudinary",
     );
   const origins = String(env.clientOrigin || "")
     .split(",")
