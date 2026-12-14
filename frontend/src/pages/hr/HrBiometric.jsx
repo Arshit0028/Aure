@@ -192,7 +192,7 @@ function FragmentRow({ r, open, onToggle, showDetails }) {
   return <>
     <tr className={open ? "is-open" : ""}>
       <td className="hr-mono"><button className="link-btn" aria-expanded={open} onClick={onToggle} title="Every punch of the day">{r.code}</button></td>
-      <td>{r.name}{!r.active && <span className="hr-pill bio-left">Left in OnTime</span>}</td>
+      <td>{r.name}</td>
       <td>{dept(r)}</td>
       <td className="hr-mono">{time(r.firstIn)}</td>
       <td className="hr-mono">{r.missingOut ? <span className="bio-out-pending">No out-punch</span> : time(r.lastOut)}</td>
@@ -246,7 +246,7 @@ function MonthTab({ month, filters, onSaved }) {
             const o = r.ontime;
             return (
               <tr key={r.id}>
-                <td className="hr-mono">{r.code}</td><td>{r.name}{!r.active && <span className="hr-pill bio-left">left</span>}</td><td>{dept(r)}</td>
+                <td className="hr-mono">{r.code}</td><td>{r.name}</td><td>{dept(r)}</td>
                 <td className="r">{o ? n(o.present) : "—"}</td><td className="r">{o ? o.halfDays || "" : "—"}</td><td className="r">{o ? n(o.leave) || "" : "—"}</td><td className="r">{o ? n(o.absent) || "" : "—"}</td>
                 <td className="r">{o ? (o.weeklyOff + o.holidays) || "" : "—"}</td><td className="r">{o?.unmapped ? <span className="hr-warn-text">{o.unmapped}</span> : ""}</td>
                 <td className="r">{o?.lateDays ? `${o.lateDays} (${o.lateMinutes}m)` : ""}</td><td className="r">{o?.overtimeMinutes ? hm(o.overtimeMinutes) : ""}</td>
@@ -328,27 +328,24 @@ function PunchesTab({ st }) {
 }
 
 function PeopleTab({ filters }) {
-  const [status, setStatus] = useState("ACTIVE");
-  const { data: d, loading } = useResource("/hr/biometric/employees", { status, ...filters });
+  const { data: d, loading } = useResource("/hr/biometric/employees", { status: "ALL", ...filters });
   return (
     <div className="hr-card">
       <div className="hr-toolbar">
-        <select className="input" aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}><option value="ACTIVE">Working</option><option value="LEFT">Left</option><option value="ALL">Everyone</option></select>
         <span className="bio-count">{d?.rows?.length ?? 0} in OnTime's own list — these are not HR employee records and are not added to Employees.</span>
       </div>
       {loading && !d ? <Loading /> : (
         <div className="hr-table-wrap"><table className="hr-table bio-table">
-          <thead><tr><th>Code</th><th>Name</th><th>Company</th><th>Department</th><th>Joined</th><th>Left</th><th>Status</th><th>Last punch</th><th className="r">Punches</th></tr></thead>
+          <thead><tr><th>Code</th><th>Name</th><th>Company</th><th>Department</th><th>Joined</th><th>Last punch</th><th className="r">Punches</th></tr></thead>
           <tbody>
             {(d?.rows || []).map((r) => (
               <tr key={r.id}>
                 <td className="hr-mono">{r.code}</td><td>{r.name}</td><td>{r.companyName || `Company ${r.company}`}</td><td>{dept(r)}</td>
-                <td className="hr-mono">{r.joiningDate || "—"}</td><td className="hr-mono">{r.leavingDate || "—"}</td>
-                <td>{r.active ? <span className="hr-pill hr-pill--active">working</span> : <span className="hr-pill hr-pill--exited">left</span>}</td>
+                <td className="hr-mono">{r.joiningDate || "—"}</td>
                 <td>{when(r.lastPunch)}</td><td className="r">{r.punches.toLocaleString("en-IN")}</td>
               </tr>
             ))}
-            {!d?.rows?.length && <tr><td colSpan={9} className="hr-empty">Nobody here.</td></tr>}
+            {!d?.rows?.length && <tr><td colSpan={7} className="hr-empty">Nobody here.</td></tr>}
           </tbody>
         </table></div>
       )}
