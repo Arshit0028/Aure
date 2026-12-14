@@ -20,7 +20,7 @@ export default function BiometricTodayCard() {
   return (
     <Link to="/hr/biometric" className="hr-card bio-today">
       <span className="bio-today__title"><Fingerprint size={18} /> Biometric today · active OnTime employees</span>
-      <span className="bio-today__metrics"><span className="bio-today__metric"><b>{t.punchedIn} / {t.people}</b><small>Punched in</small></span><span className="bio-today__metric"><b>{t.present}</b><small>OnTime present</small></span><span className="bio-today__metric"><b>{t.absent}</b><small>OnTime absent</small></span><span className="bio-today__metric"><b>{t.missingOut}</b><small>No out-punch yet</small></span><span className="bio-today__metric"><b>{t.halfDay} / {t.leave}</b><small>Half day / leave</small></span></span>
+      <span className="bio-today__metrics"><span className="bio-today__metric"><b>{t.punchedIn} / {t.people}</b><small>Punched in</small></span><span className="bio-today__metric"><b>{d.ontimeDay ? t.present : "—"}</b><small>OnTime present</small></span><span className="bio-today__metric"><b>{d.ontimeDay ? t.absent : "—"}</b><small>OnTime absent</small></span><span className="bio-today__metric"><b>{t.missingOut}</b><small>No out-punch yet</small></span><span className="bio-today__metric"><b>{d.ontimeDay ? `${t.halfDay} / ${t.leave}` : "—"}</b><small>Half day / leave</small></span></span>
       <span className="hr-muted">Synced {ago(d.lastHeartbeat)} · View register ›</span>
     </Link>
   );
