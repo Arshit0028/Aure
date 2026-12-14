@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { v2 as cloudinary } from "cloudinary";
-import { env, isCloudinaryConfigured } from "../config/env.js";
+import { env, isCloudinaryConfigured, allowNonCloudUploads } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import { FileAsset } from "../models/index.js";
 import { recordAudit } from "./audit.js";
@@ -38,7 +38,7 @@ if (isCloudinaryConfigured()) {
   });
 } else {
   logger.warn(
-    "Cloudinary credentials missing — falling back to the local file driver (.local-uploads). Not for production.",
+    allowNonCloudUploads() ? "Cloudinary credentials missing — explicit non-production local file driver." : "Cloudinary credentials missing — new uploads will be refused.",
   );
 }
 
@@ -93,7 +93,7 @@ function storageError(err) {
 let credentialCheck = null;
 export function cloudinaryStatus() {
   if (!isCloudinaryConfigured()) {
-    return { configured: false, verdict: 'not configured — uploads are kept on this server\'s disk' };
+    return { configured: false, verdict: allowNonCloudUploads() ? 'not configured — non-production fallback enabled' : 'not configured — new uploads blocked' };
   }
   const base = { configured: true, cloudName: env.cloudinary.cloudName, apiKeyEnds: env.cloudinary.apiKey.slice(-4) };
   if (!credentialCheck) return { ...base, verdict: 'checking…' };
@@ -190,14 +190,14 @@ export async function uploadFile({
   const category = normaliseCategory(requested);
   validateFile(file);
   const folder = `factory-erp/${category}`;
-  const result = isCloudinaryConfigured()
-    ? await uploadToCloudinary(file, folder)
-    : await uploadLocal(file, folder);
+  const configured = isCloudinaryConfigured();
+  if (!configured && !allowNonCloudUploads()) throw Object.assign(new Error("Cloudinary storage is not configured. No file was saved. Contact the administrator."), { status: 503, statusCode: 503, expose: true, code: "STORAGE_NOT_CONFIGURED" });
+  const result = configured ? await uploadToCloudinary(file, folder) : await uploadLocal(file, folder);
 
   const asset = await FileAsset.create({
     publicId: result.public_id,
     secureUrl: result.secure_url,
-    provider: isCloudinaryConfigured() ? "cloudinary" : "local",
+    provider: configured ? "cloudinary" : "local",
     resourceType: result.resource_type,
     format: result.format,
     bytes: result.bytes,
