@@ -621,7 +621,7 @@ export async function uploadDocument({ entityType, entityId, file, fields, actor
   }
 
   const fileRecord = {
-    storage: 'gridfs', id: stored.id, name, originalName: clean(file.originalname, 255) || undefined,
+    storage: stored.storage || 'gridfs', id: stored.id, name, originalName: clean(file.originalname, 255) || undefined,
     mimeType: type.mime, ext: type.ext, size: stored.size, sha256,
     flags: [...type.flags, ...(scan.scanned ? [] : scan.error ? ['not-scanned'] : [])],
     scan: scan.scanned ? { engine: scan.engine, at: new Date(), clean: true } : undefined,
