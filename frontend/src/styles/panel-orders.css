@@ -185,3 +185,15 @@ tr.lbv-diff > td { background: var(--color-rose-50, #fff1f2); }
 .lbv-muted { color: var(--text-3); font-size: 12px; }
 [data-theme="dark"] .lbv-suggest { background: rgba(217, 119, 6, 0.12); border-color: rgba(217, 119, 6, 0.35); }
 [data-theme="dark"] .lbv-suggest--ok { background: rgba(5, 150, 105, 0.14); border-color: rgba(5, 150, 105, 0.4); }
+
+/* Round 121: deleting an order with its work orders. */
+.orm { display: grid; gap: 12px; font-size: 14px; }
+.orm-lead { margin: 0; color: var(--text-2); line-height: 1.5; }
+.orm-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.orm-list li { display: flex; gap: 8px; align-items: flex-start; line-height: 1.45; }
+.orm-list li > svg { flex: none; margin-top: 2px; color: var(--text-3); }
+.orm-keep > svg { color: var(--color-emerald-600, #059669) !important; }
+.orm-block ul { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow-y: auto; }
+.orm-form { display: grid; gap: 10px; }
+.orm-form .field { display: grid; gap: 5px; }
+.orm-form .field > span { font-size: 13px; color: var(--text-2); }
