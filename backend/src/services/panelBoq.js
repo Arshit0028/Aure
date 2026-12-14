@@ -30,7 +30,8 @@ export function numOf(v) {
 /* Header words, by meaning. */
 const FIELD = {
   sno: /^(s|sr|sl|ser|serial|item)? ?no\.?$|^(sno|srno|slno|sn)$|^(s|sr|sl) n$/,
-  description: /^(item )?desc(r|ription)?( of (the )?(goods|items?|materials?|works?))?$|^particulars?$|^(item|material|component) (description|details|name)$|^(item|items|material|materials)$/,
+  /* "ItemName" is the ERP's own BOM import layout (ItemName · ItemType · Quantity · Unit · RateType · BaseRate). */
+  description: /^(item )?desc(r|ription)?( of (the )?(goods|items?|materials?|works?))?$|^particulars?$|^(item|material|component) ?(description|details|name)$|^(item|items|material|materials)$/,
   make: /^(make|makes|brand|manufacturer|mfr|mfg|oem|preferred make|make model)$/,
   catalogue: /^(cat|catalogue|catalog|cat no|cat\. no|catalogue no|catalog no|catalogue number|cat ref|part no|part number|model no|type no)$/,
   qty: /^(qty|qnty|qty\.|quantity|quantities|nos|qty nos|qty per panel|req qty|reqd qty|required qty)$/,
@@ -60,6 +61,59 @@ export function findHeader(rows) {
     if (!best || score > best.score) best = { row: r, map, score };
   }
   return best;
+}
+
+/*
+ * A panel sheet's own price (round 119): label / value pairs beside or above the component table —
+ *
+ *   Panel                           UPS SDB-12.1 TO 12.7
+ *   Panel qty                       7
+ *   Panel price each (Rs)           492210.2
+ *   PO discount %                   14.5461%
+ *
+ * — the layout of a BOM import file prepared with the PO's prices, one sheet per panel. Labels are
+ * read outside the table's own columns only; the value is the first filled cell to the label's
+ * right. A percentage is read as Excel shows it (a cell formatted as % holding 0.145 is 14.5%).
+ * Null when the sheet carries no panel price.
+ */
+const BLOCK = {
+  rate: /^(panel |selling |unit |sale )?(price|rate)( each| per panel)?( inr| rs)?$/,
+  qty: /^(panel )?(qty|quantity)( of panels)?$|^no of panels$/,
+  name: /^panel( name)?$/,
+  sno: /^po (sr|sr no|s no|line|line no)$/,
+  discount: /^(po )?discount( percent)?$/,
+};
+const MONEY_TEXT = /₹|\brs\.?|\binr\b|\/-\s*$/gi;
+export function readPanelPrice(ws, rows, tableCols = []) {
+  const skip = new Set(tableCols.filter((c) => c != null));
+  const out = {};
+  for (let r = 0; r < Math.min(rows.length, 60); r += 1) {
+    const row = rows[r] || [];
+    for (let c = 0; c < row.length; c += 1) {
+      if (skip.has(c) || typeof row[c] !== 'string') continue;
+      const raw = row[c];
+      const label = norm(raw.replace(/[()₹%:]/g, ' '));
+      if (!label || label.length > 40) continue;
+      const key = Object.keys(BLOCK).find((k) => BLOCK[k].test(label));
+      if (!key || out[key] != null) continue;
+      let v = null; let vc = -1;
+      for (let k = c + 1; k < Math.min(row.length, c + 4); k += 1) if (row[k] != null && text(row[k]) !== '') { v = row[k]; vc = k; break; }
+      if (v == null) continue;
+      if (key === 'name') { if (typeof v === 'string' && numOf(v) == null) out.name = text(v).slice(0, 200); continue; }
+      let n = numOf(typeof v === 'string' ? v.replace(MONEY_TEXT, '').replace(/%\s*$/, '').trim() : v);
+      if (n == null) continue;
+      if (key === 'discount') {
+        /* Read as Excel shows it: 0.1454… in a cell formatted as a percentage is 14.54…%. */
+        const fmt = ws?.[XLSX.utils.encode_cell({ r, c: vc })]?.z;
+        if (typeof v === 'number' && (fmt ? fmt.includes('%') : raw.includes('%') && n > 0 && n < 1)) n *= 100;
+        if (!(n >= 0 && n <= 100)) continue;
+      }
+      out[key] = n;
+      if (key === 'rate') out.row = r + 1;
+    }
+  }
+  if (out.rate == null || !(out.rate >= 0)) return null;
+  return { rate: Math.round(out.rate * 100) / 100, qty: out.qty > 0 ? out.qty : null, name: out.name || null, sno: out.sno ?? null, discountPercent: out.discount ?? null, row: out.row };
 }
 
 /* A feeder / section marker in the Sr. No. column: "A", "B", "D1-D3", "D8-D20", "D21", "B1-B4", "II". */
@@ -173,9 +227,12 @@ export function readPanelSheet(ws, sheetName) {
     lines.push({ row: i + 1, section: current?.code || '', description: desc, make, catalogueNo: cat, qty, uom: uom || 'Nos' });
   }
   if (!lines.length) return null;
+  const sheetPrice = readPanelPrice(ws, rows, Object.values(map));
+  /* With no title above the table, the panel's own name on its price block names it better than the sheet. */
+  const name = (!titleRow && sheetPrice?.name ? panelTitle(sheetPrice.name).name : title.name) || sheetName;
   return {
-    key: sheetName, sheet: sheetName, titleRow, name: title.name || sheetName, titleQty: title.qty,
-    type: panelType(title.name || sheetName), headerRow: h.row + 1, sections, lines, skipped,
+    key: sheetName, sheet: sheetName, titleRow, name, titleQty: title.qty, sheetQty: sheetPrice?.qty ?? null, sheetPrice,
+    type: panelType(name), headerRow: h.row + 1, sections, lines, skipped,
   };
 }
 
@@ -239,7 +296,7 @@ function readSpares(ws, sheetName) {
  */
 export function readPanelBoq(buffer, fileName = 'workbook.xlsx') {
   let wb;
-  try { wb = XLSX.read(buffer, { type: 'buffer', cellDates: false }); } catch { throw badRequest(`"${fileName}" could not be read as a spreadsheet.`); }
+  try { wb = XLSX.read(buffer, { type: 'buffer', cellDates: false, cellNF: true }); } catch { throw badRequest(`"${fileName}" could not be read as a spreadsheet.`); }
   const panels = [];
   const schedules = [];
   const spares = [];
@@ -255,7 +312,12 @@ export function readPanelBoq(buffer, fileName = 'workbook.xlsx') {
     notPanels.push(name);
   }
   if (!panels.length) {
-    throw badRequest(`No panel BOQ sheet in "${fileName}": a panel sheet needs a header row with a description, a quantity and a make or unit column, and component rows under it.${notPanels.length ? ` Sheets read: ${notPanels.join(', ')}.` : ''}`);
+    /* Say what the first sheets do start with, so the file can be put right without guessing. */
+    const seen = notPanels.slice(0, 2).map((name) => {
+      const first = grid(wb.Sheets[name]).slice(0, 15).map((r) => (r || []).map(text).filter(Boolean)).find((r) => r.length >= 2);
+      return first ? `"${name}" starts with ${first.slice(0, 6).join(' · ').slice(0, 90)}` : `"${name}" is empty`;
+    });
+    throw badRequest(`No panel BOQ sheet in "${fileName}": a panel sheet needs a header row with a description (Item Description or ItemName), a quantity, and a make or unit column, with the panel's components under it.${seen.length ? ` Sheet ${seen.join('; sheet ')}.` : ''}${notPanels.length > 2 ? ` ${notPanels.length} sheets in all.` : ''}`, { kind: 'NO_PANEL_SHEET', sheets: notPanels.slice(0, 20) });
   }
 
   /* Schedule ↔ panel sheets: best matches first, one to one. */
@@ -283,6 +345,7 @@ export function readPanelBoq(buffer, fileName = 'workbook.xlsx') {
     const counted = rangeQty(p.name);
     if (p.scheduleQty != null) { p.quantity = p.scheduleQty; p.quantitySource = 'SCHEDULE'; }
     else if (p.titleQty != null) { p.quantity = p.titleQty; p.quantitySource = 'TITLE'; }
+    else if (p.sheetQty != null) { p.quantity = p.sheetQty; p.quantitySource = 'SHEET'; }
     else if (counted) { p.quantity = counted; p.quantitySource = 'RANGE'; }
     else { p.quantity = 1; p.quantitySource = 'DEFAULT'; }
     if (p.scheduleQty != null && counted && counted !== p.scheduleQty) {
@@ -365,4 +428,4 @@ export function panelToSheet(p) {
   };
 }
 
-export default { readPanelBoq, readPanelSheet, panelToSheet, materialKey, nameScore, panelTitle, panelType, numOf, findHeader, rangeQty };
+export default { readPanelBoq, readPanelSheet, panelToSheet, materialKey, nameScore, panelTitle, panelType, numOf, findHeader, rangeQty, readPanelPrice };

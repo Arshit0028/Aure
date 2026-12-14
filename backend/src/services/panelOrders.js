@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { recordAudit } from './audit.js';
 import { readPanelBoq, panelToSheet, materialKey, panelType, norm } from './panelBoq.js';
-import { readPriceList, matchPrices, lineValue, discountOf } from './panelPrices.js';
+import { readPriceList, matchPrices, lineValue, discountOf, checkPriceList } from './panelPrices.js';
 import { normalizeSheet } from './costSheet/engine.js';
 
 /**
@@ -278,9 +278,9 @@ async function productChoices(types) {
  * is named. Null when there is no price list. Mutates the panels' quantities, as readPanelBoq does.
  */
 export function boqPricing(boq, { buffer, filename, priceBuffer, priceFilename } = {}) {
-  const list = priceBuffer?.length
+  const list = (priceBuffer?.length
     ? readPriceList(priceBuffer, priceFilename || 'prices.xlsx', { required: true })
-    : (buffer?.length ? readPriceList(buffer, filename || 'workbook.xlsx') : null);
+    : (buffer?.length ? readPriceList(buffer, filename || 'workbook.xlsx') : null)) || sheetPriceList(boq);
   if (!list) return null;
   const match = matchPrices(boq.panels.map((p) => ({ key: p.sheet, sheet: p.sheet, name: p.name, alt: p.scheduleName || '' })), list.entries);
   const warnings = [...list.check.warnings];
@@ -300,6 +300,45 @@ export function boqPricing(boq, { buffer, filename, priceBuffer, priceFilename }
   return { list, match, warnings };
 }
 
+/**
+ * The prices written on the panel sheets themselves (round 119) — a BOM import file prepared with the
+ * PO's prices carries "Panel price each", "Panel qty" and the discount beside each panel's table
+ * (panelBoq.readPanelPrice) — as a price list, each line naming its own sheet. Used when no price
+ * list is given and the workbook has no price sheet. Null when no sheet carries a price.
+ */
+export function sheetPriceList(boq) {
+  const priced = boq.panels.filter((p) => p.sheetPrice);
+  if (!priced.length) return null;
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const entries = priced.map((p) => ({
+    row: p.sheetPrice.row, sheet: p.sheet, sno: p.sheetPrice.sno != null ? String(p.sheetPrice.sno) : null, name: (p.sheetPrice.name || p.name).slice(0, 200),
+    boqSheet: p.sheet, rate: p.sheetPrice.rate, qty: p.sheetPrice.qty, amount: p.sheetPrice.qty != null ? r2(p.sheetPrice.rate * p.sheetPrice.qty) : null, status: null, excluded: false,
+  }));
+  const list = { file: boq.file, sheet: 'the panel sheets', headerRow: null, entries, skipped: [], totals: {}, fromSheets: true, otherSheets: [] };
+  const check = checkPriceList(list);
+  const discounts = [...new Set(priced.map((p) => p.sheetPrice.discountPercent).filter((d) => d != null).map((d) => Math.round(d * 1e10) / 1e10))];
+  check.discount = discounts.length === 1 ? { percent: discounts[0], printedPercent: null, amount: null, text: 'on the panel sheets', row: null } : null;
+  if (discounts.length > 1) check.warnings.push({ kind: 'DISCOUNT', message: `The panel sheets give ${discounts.length} different discounts — set the order's discount yourself.` });
+  if (priced.length < boq.panels.length) {
+    check.warnings.push({ kind: 'UNPRICED', message: `${boq.panels.length - priced.length} panel sheet(s) carry no price: ${boq.panels.filter((p) => !p.sheetPrice).slice(0, 4).map((p) => p.sheet).join(', ')}${boq.panels.length - priced.length > 4 ? ' …' : ''}.` });
+  }
+  return { ...list, check };
+}
+
+/**
+ * Reads the BOQ, and when the file is not one says what it is instead: a price list put in the
+ * BOQ box is the commonest mix-up (round 119).
+ */
+function readBoq(buffer, filename) {
+  try { return readPanelBoq(buffer, filename || 'workbook.xlsx'); } catch (e) {
+    if (e?.details?.kind === 'NO_PANEL_SHEET') {
+      const list = readPriceList(buffer, filename || 'workbook.xlsx');
+      if (list) throw badRequest(`"${filename}" is a price list (sheet "${list.sheet}", ${list.entries.length} priced lines), not a panel BOQ. Put it in the price list box, and choose the BOQ workbook — a sheet per panel with its components — as the BOQ.`);
+    }
+    throw e;
+  }
+}
+
 /** The pricing part of a preview: what the price list says, what it matched, what is left over. */
 function pricingBrief(pricing, panels) {
   if (!pricing) return null;
@@ -307,7 +346,7 @@ function pricingBrief(pricing, panels) {
   const hows = { SHEET: 0, EXACT: 0, CLOSE: 0 };
   for (const x of match.byKey.values()) hows[x.how] += 1;
   return {
-    file: list.file, sheet: list.sheet, headerRow: list.headerRow, entries: list.entries.length,
+    file: list.file, sheet: list.sheet, headerRow: list.headerRow, entries: list.entries.length, fromSheets: Boolean(list.fromSheets),
     matched: match.byKey.size, how: hows,
     unpriced: panels.filter((p) => !match.byKey.has(p.sheet)).map((p) => p.name),
     unmatched: match.unmatchedEntries,
@@ -321,7 +360,7 @@ function pricingBrief(pricing, panels) {
 /** Reads a BOQ (and its prices) for the "new order from a BOQ" screen. Nothing is saved. */
 export async function previewBoq({ buffer, filename, priceBuffer, priceFilename }) {
   if (!buffer?.length) throw badRequest('Choose the BOQ workbook (.xlsx).');
-  const boq = readPanelBoq(buffer, filename || 'workbook.xlsx');
+  const boq = readBoq(buffer, filename);
   const pricing = boqPricing(boq, { buffer, filename, priceBuffer, priceFilename });
   const comps = boq.panels.flatMap((p) => p.lines.map((l) => ({ key: materialKey(l.description, l.make), description: l.description, make: l.make, catalogueNo: l.catalogueNo, unit: l.uom, item: null })));
   const known = await resolveMaterials(comps);
@@ -374,7 +413,7 @@ const numIn = (v) => (v == null || v === '' ? null : (Number.isFinite(Number(v))
  * (the price list's, by default) unless a line has its own.
  */
 export async function createOrderFromBoq({ buffer, filename, priceBuffer, priceFilename, body = {}, actor, session }) {
-  const boq = readPanelBoq(buffer, filename || 'workbook.xlsx');
+  const boq = readBoq(buffer, filename);
   const pricing = boqPricing(boq, { buffer, filename, priceBuffer, priceFilename });
   if (!isId(body.customer)) throw badRequest('Choose the customer.');
   const orderDiscount = discountOf(body.discountPercent, 'The order discount');
@@ -1490,4 +1529,4 @@ export async function raiseOrderRequisitions({ soId, lineIds, send = false, assi
   return { results: rows, summary: { workOrders: wos.length, raised: count('SENT') + count('DRAFT'), sent: count('SENT'), drafts: count('DRAFT'), nothingShort: count('NOTHING_SHORT'), notRaised: count('NOT_RAISED') } };
 }
 
-export default { previewOrderPrices, applyOrderPrices, raiseOrderRequisitions, repriceMode, boqPricing, itemNameFor, legacyItemName, withMakes, isNamedMake, makeKey, lineBom, workOrderBom, reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };
+export default { previewOrderPrices, applyOrderPrices, raiseOrderRequisitions, repriceMode, boqPricing, sheetPriceList, itemNameFor, legacyItemName, withMakes, isNamedMake, makeKey, lineBom, workOrderBom, reconcileOrder, reconcileWorkbook, panelOrderList, previewBoq, createOrderFromBoq, orderMaterials, saveMaterials, makePanelBoms, openPanelWorkOrders, orderPanels, productBomTracker, resolveMaterials, sheetComponents, unitCode, isConfirmed };

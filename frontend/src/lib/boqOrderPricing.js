@@ -22,6 +22,7 @@ export function lineValue(rate, qty, discountPercent = 0) {
 export const QTY_SOURCE = {
   SCHEDULE: { label: "Schedule", hint: "From the panel schedule in the BOQ" },
   TITLE: { label: "Sheet title", hint: "From the sheet's title, e.g. (QTY-12NOS)" },
+  SHEET: { label: "Panel sheet", hint: "From \"Panel qty\" written beside the panel's table" },
   RANGE: { label: "Range", hint: "Counted from the name, e.g. 1 TO 5 or 12.1 TO 12.7" },
   PRICE_LIST: { label: "Price list", hint: "The BOQ gave no quantity; the price list's is used" },
   DEFAULT: { label: "Assumed 1", hint: "Nothing in the BOQ gives a quantity — check it" },
