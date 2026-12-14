@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { v2 as cloudinary } from 'cloudinary';
 import { cloudinaryCredentials, allowNonCloudUploads, env } from '../../src/config/env.js';
-import { storePrivateBlob, readPrivateBlob, blobBytes, classifyUploadRejection } from '../../src/services/privateCloudStorage.js';
+import { storePrivateBlob, readPrivateBlob, blobBytes, classifyUploadRejection, privateUploadFormat } from '../../src/services/privateCloudStorage.js';
 
 test('Cloudinary configuration supports a complete URL or explicit credentials, never a mixed set', () => {
   const url = 'cloudinary://test-key:test-secret@demo';
@@ -20,7 +20,7 @@ test('private Cloudinary upload is authenticated, checksum-verified and never si
   env.cloudinary = { cloudName: 'demo', apiKey: 'test-key', apiSecret: 'test-secret' };
   t.after(() => { env.cloudinary = original; cloudinary.config(originalSDK); });
   const bytes = Buffer.from('private file bytes');
-  let uploaded, deleted = 0, corrupt = false, denyCdn = false, denyApi = false, rejectUpload = false;
+  let uploaded, deleted = 0, corrupt = false, denyCdn = false, denyApi = false, rejectUpload = false, expectedExt = 'bin', expectedMime = 'application/octet-stream';
   t.mock.method(cloudinary, 'url', (id, opts) => {
     assert.match(id, /^factory-erp\/private\/business-documents\//);
     assert.equal(opts.sign_url, true);
@@ -28,8 +28,8 @@ test('private Cloudinary upload is authenticated, checksum-verified and never si
     return 'https://res.cloudinary.com/demo/raw/authenticated/signed-test';
   });
   t.mock.method(cloudinary.utils, 'private_download_url', (id, format, opts) => {
-    assert.match(id, /\.bin$/);
-    assert.equal(format, 'bin');
+    assert.equal(id.split('.').pop(), expectedExt);
+    assert.equal(format, expectedExt);
     assert.equal(opts.type, 'authenticated');
     assert.equal(opts.resource_type, 'raw');
     return 'https://api.cloudinary.com/test/download';
@@ -47,8 +47,8 @@ test('private Cloudinary upload is authenticated, checksum-verified and never si
       assert.equal(form.has('api_secret'), false);
       const file = form.get('file');
       assert.equal(file.name, publicId.split('/').pop());
-      assert.match(file.name, /\.bin$/);
-      assert.equal(file.type, 'application/octet-stream');
+      assert.equal(file.name.split('.').pop(), expectedExt);
+      assert.equal(file.type, expectedMime);
       uploaded = Buffer.from(await file.arrayBuffer());
       assert.deepEqual(uploaded, bytes);
       if (rejectUpload) return Response.json({ error: { message: 'Invalid file extension: sensitive provider details' } }, { status: 400 });
@@ -75,6 +75,18 @@ test('private Cloudinary upload is authenticated, checksum-verified and never si
   await assert.rejects(storePrivateBlob(bytes, 'business-documents'), err =>
     err.storageDiagnostic.stage === 'upload' && err.storageDiagnostic.httpStatus === 400 && err.storageDiagnostic.transport === 'signed-multipart' && err.storageDiagnostic.reason === 'file-name-or-format' && !JSON.stringify(err.storageDiagnostic).includes('sensitive'));
   assert.equal(deleted, 3);
+  rejectUpload = false;
+  expectedExt = 'txt'; expectedMime = 'text/plain';
+  const txt = await storePrivateBlob(bytes, 'business-documents', { fileName: 'customer document.TXT', mimeType: 'text/plain' });
+  assert.match(txt.publicId, /\.txt$/);
+  assert.ok(!txt.publicId.includes('customer'));
+  denyCdn = true;
+  assert.deepEqual(await readPrivateBlob(txt), bytes);
+  denyCdn = false;
+  expectedExt = 'pdf'; expectedMime = 'application/pdf';
+  const pdf = await storePrivateBlob(bytes, 'business-documents', { fileName: 'document.pdf', mimeType: 'application/pdf' });
+  assert.match(pdf.publicId, /\.pdf$/);
+  assert.deepEqual(await readPrivateBlob(pdf), bytes);
   await assert.rejects(readPrivateBlob({ ...ref, publicId: 'https://example.com/private' }), /could not verify/);
 });
 
@@ -84,4 +96,12 @@ test('provider rejection classifications never return provider text', () => {
   assert.equal(classifyUploadRejection('Unsupported file format'), 'file-name-or-format');
   assert.equal(classifyUploadRejection('Authenticated delivery type not allowed'), 'account-or-delivery-policy');
   assert.equal(classifyUploadRejection('arbitrary confidential message'), 'unclassified-provider-rejection');
+});
+
+test('file metadata preserves safe extension and MIME without original names', () => {
+  assert.deepEqual(privateUploadFormat({ fileName: 'C:\\ERP\\BOM.XLSX', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), { extension: 'xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  assert.deepEqual(privateUploadFormat({ fileName: 'unnamed', mimeType: 'application/pdf' }), { extension: 'pdf', mimeType: 'application/pdf' });
+  assert.deepEqual(privateUploadFormat({ fileName: 'note.TXT', mimeType: 'text/plain; charset=utf-8' }), { extension: 'txt', mimeType: 'text/plain' });
+  assert.deepEqual(privateUploadFormat({}), { extension: 'bin', mimeType: 'application/octet-stream' });
+  assert.deepEqual(privateUploadFormat({ fileName: 'invalid.<script>', mimeType: 'invalid\nheader' }), { extension: 'bin', mimeType: 'application/octet-stream' });
 });
