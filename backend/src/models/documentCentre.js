@@ -88,10 +88,8 @@ export const DocumentSettings = register('DocumentSettings', documentSettingsSch
 /* -------------------------------------------------------------------------- *
  * BrandAsset — logo, signature, stamp
  *
- * Stored as bytes, not as a URL. A PDF renderer that has to fetch its own logo
- * over the network fails when the storage provider is slow, misconfigured or
- * offline — and the failure is a blank letterhead, not an error. Logos are a
- * few hundred KB at most; the database is the right place for them.
+ * New uploads use an authenticated Cloudinary original with verified bytes.
+ * Legacy database bytes are retained; renderers refuse missing or corrupt cloud assets.
  * -------------------------------------------------------------------------- */
 
 export const BRAND_ASSET_KINDS = ['LOGO', 'SIGNATURE', 'STAMP'];
@@ -104,7 +102,8 @@ const brandAssetSchema = new Schema(
     fileName: String,
     size: Number,
     sha256: { type: String, index: true },
-    data: { type: Buffer, required: true },
+    data: { type: Buffer, required: function () { return !this.cloudinaryBlob?.publicId; } },
+    cloudinaryBlob: { publicId: String, size: Number, sha256: String },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },
   { timestamps: true, collection: 'brand_assets' },
