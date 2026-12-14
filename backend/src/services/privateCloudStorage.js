@@ -5,10 +5,41 @@ import { env, isCloudinaryConfigured, allowNonCloudUploads } from '../config/env
 // Keep provider response bodies, signed URLs and credentials out of public errors and logs.
 const storageError = (stage = 'configuration', details = {}) => Object.assign(new Error('Cloudinary storage could not verify the file. No replacement was saved; retry or contact the administrator.'), { status: 503, statusCode: 503, expose: true, code: 'STORAGE_REFUSED', storageDiagnostic: { stage, ...details } });
 const digest = buffer => crypto.createHash('sha256').update(buffer).digest('hex');
-const httpCode = error => {
-  const n = Number(error?.http_code ?? error?.statusCode ?? error?.status);
-  return Number.isInteger(n) && n >= 400 && n <= 599 ? n : null;
-};
+// Classify provider messages without emitting arbitrary response text or secrets.
+export function classifyUploadRejection(message) {
+  const m = String(message || '').slice(0, 2048);
+  if (/invalid signature|signature.*invalid|timestamp.*(?:invalid|expired)/i.test(m)) return 'signature-or-clock';
+  if (/public.?id|folder|asset.?folder/i.test(m)) return 'asset-naming';
+  if (/file.?name|extension|file format|unsupported format|invalid (?:file|image)|allowed formats/i.test(m)) return 'file-name-or-format';
+  if (/quota|limit|too large|maximum|credits|storage.*full/i.test(m)) return 'account-or-size-limit';
+  if (/preset/i.test(m)) return 'upload-preset';
+  if (/authenticated|delivery type|not allowed|not enabled|not supported|permission|forbidden/i.test(m)) return 'account-or-delivery-policy';
+  if (/api.?key|credentials|cloud.?name/i.test(m)) return 'credentials-or-account';
+  if (/missing.*file|file.*missing|multipart|empty file/i.test(m)) return 'multipart-file';
+  return 'unclassified-provider-rejection';
+}
+
+/** Signed REST multipart, with an explicit raw filename and no disk copy. */
+async function uploadAuthenticatedRaw(buffer, publicId) {
+  const params = { public_id: publicId, type: 'authenticated', overwrite: 'false', timestamp: String(Math.floor(Date.now() / 1000)) };
+  const signature = cloudinary.utils.api_sign_request(params, env.cloudinary.apiSecret);
+  const form = new FormData();
+  for (const [key, value] of Object.entries(params)) form.set(key, value);
+  form.set('api_key', env.cloudinary.apiKey);
+  form.set('signature', signature);
+  form.set('file', new Blob([buffer], { type: 'application/octet-stream' }), publicId.split('/').pop());
+  const endpoint = 'https://api.cloudinary.com/v1_1/' + encodeURIComponent(env.cloudinary.cloudName) + '/raw/upload';
+  let res;
+  try {
+    res = await fetch(endpoint, { method: 'POST', body: form, signal: AbortSignal.timeout(60000), redirect: 'error' });
+  } catch { throw storageError('upload', { transport: 'signed-multipart', reason: 'network-or-redirect' }); }
+  let result;
+  try { result = await res.json(); } catch { throw storageError('upload', { transport: 'signed-multipart', httpStatus: res.status, reason: 'invalid-provider-response' }); }
+  if (!res.ok || result?.error) {
+    throw storageError('upload', { transport: 'signed-multipart', httpStatus: res.status, reason: classifyUploadRejection(result?.error?.message) });
+  }
+  return result;
+}
 const validId = id => /^factory-erp\/private\/[a-z-]+\/[0-9a-f-]{36}\.bin$/.test(id || '');
 
 function configure() {
@@ -78,14 +109,7 @@ export async function storePrivateBlob(buffer, group) {
   const publicId = 'factory-erp/private/' + group + '/' + crypto.randomUUID() + '.bin';
   const ref = { publicId, size: buffer.length, sha256: digest(buffer) };
   try {
-    let result;
-    try {
-      result = await new Promise((resolve, reject) => {
-        const stream = cloudinary.uploader.upload_stream({ public_id: publicId, resource_type: 'raw', type: 'authenticated', overwrite: false, timeout: 60000 }, (err, out) => err ? reject(err) : resolve(out));
-        stream.once('error', reject);
-        stream.end(buffer);
-      });
-    } catch (err) { throw storageError('upload', { httpStatus: httpCode(err) }); }
+    const result = await uploadAuthenticatedRaw(buffer, publicId);
     if (result?.public_id !== publicId || result?.bytes !== ref.size || result?.type !== 'authenticated' || result?.resource_type !== 'raw') throw storageError('upload-response', { idMatches: result?.public_id === publicId, sizeMatches: result?.bytes === ref.size, authenticated: result?.type === 'authenticated', raw: result?.resource_type === 'raw' });
     await readPrivateBlob(ref);
     return ref;
