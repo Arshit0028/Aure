@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { storePrivateBlob, removePrivateBlob, blobBytes } from './privateCloudStorage.js';
 import mongoose from 'mongoose';
 import {
   DocumentSettings,
@@ -177,11 +178,15 @@ export async function uploadBrandAsset({ kind, file, actor }) {
   if (!mimeType) throw badRequest('Only PNG and JPEG images can be printed on PDFs. SVG and WebP are not supported by the renderer.');
 
   const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
-  const asset = await BrandAsset.findOneAndUpdate(
-    { kind: k },
-    { $set: { kind: k, mimeType, fileName: file.originalname, size: file.buffer.length, sha256, data: file.buffer, uploadedBy: actor?._id } },
-    { upsert: true, new: true },
-  ).select('kind mimeType fileName size updatedAt').lean();
+  const cloudinaryBlob = await storePrivateBlob(file.buffer, 'company-brand');
+  let asset;
+  try {
+    asset = await BrandAsset.findOneAndUpdate(
+      { kind: k },
+      { $set: { kind: k, mimeType, fileName: file.originalname, size: file.buffer.length, sha256, ...(cloudinaryBlob ? { cloudinaryBlob } : { data: file.buffer }), uploadedBy: actor?._id }, $unset: cloudinaryBlob ? { data: 1 } : { cloudinaryBlob: 1 } },
+      { upsert: true, new: true },
+    ).select('kind mimeType fileName size updatedAt').lean();
+  } catch (error) { if (cloudinaryBlob) await removePrivateBlob(cloudinaryBlob).catch(() => {}); throw error; }
 
   /* Point the sales letterhead at the served asset, so the quotation and
      proforma PDFs pick the new logo/signature up with no change on their side. */
@@ -211,7 +216,8 @@ export async function removeBrandAsset({ kind, actor }) {
 export async function readBrandAsset(kind) {
   const k = String(kind || '').toUpperCase();
   if (!BRAND_ASSET_KINDS.includes(k)) return null;
-  return BrandAsset.findOne({ kind: k }).lean();
+  const asset = await BrandAsset.findOne({ kind: k }).lean();
+  return asset ? { ...asset, data: await blobBytes(asset) } : null;
 }
 
 /**
@@ -240,7 +246,7 @@ export async function loadCompanyLetterhead() {
     loadSettings(),
     BrandAsset.find().lean(),
   ]);
-  const byKind = Object.fromEntries(assets.map((a) => [a.kind, a.data?.buffer ? Buffer.from(a.data.buffer) : Buffer.from(a.data)]));
+  const byKind = Object.fromEntries(await Promise.all(assets.map(async (a) => [a.kind, await blobBytes(a)])));
   const p = profile || {};
   return {
     company: {
