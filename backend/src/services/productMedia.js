@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { storePrivateBlob, removePrivateBlob, blobBytes } from './privateCloudStorage.js';
+export { blobBytes };
 import mongoose from 'mongoose';
 import { ProductMediaBlob, MEDIA_SLOTS } from '../models/productMedia.js';
 import { recordAudit } from './audit.js';
@@ -85,9 +87,11 @@ export async function uploadMedia(itemId, slot, file, actor) {
   }
 
   const fileName = String(file.originalname || `${slot}`).replace(/[^\w.\- ]+/g, '_').slice(0, 200);
-  const blob = await ProductMediaBlob.create({
-    item: item._id, slot, fileName, mimeType, size: file.buffer.length, sha256, data: file.buffer, uploadedBy: actor?._id,
-  });
+  const cloudinaryBlob = await storePrivateBlob(file.buffer, 'product-media');
+  let blob;
+  try {
+    blob = await ProductMediaBlob.create({ item: item._id, slot, fileName, mimeType, size: file.buffer.length, sha256, ...(cloudinaryBlob ? { cloudinaryBlob } : { data: file.buffer }), uploadedBy: actor?._id });
+  } catch (error) { if (cloudinaryBlob) await removePrivateBlob(cloudinaryBlob).catch(() => {}); throw error; }
 
   /* The FileAsset the product screens populate. Written through the driver:
      its own schema belongs to the upload module, whose required fields differ
@@ -96,7 +100,7 @@ export async function uploadMedia(itemId, slot, file, actor) {
   if (FileAsset()) {
     await FileAsset().collection.insertOne({
       _id: assetId, filename: fileName, originalName: file.originalname, url: rule.private?`${(process.env.PUBLIC_API_URL||'').replace(/\/$/,'')}/api/design/library/${item._id}/files/${assetId}`:mediaUrl(blob._id), mimeType,
-      size: file.buffer.length, provider: 'database', storageKey: String(blob._id),
+      size: file.buffer.length, provider: cloudinaryBlob ? 'cloudinary-private' : 'database', storageKey: String(blob._id),
       entityType: 'Item', entityId: item._id, purpose: slot, uploadedBy: actor?._id || null,
       createdAt: new Date(), updatedAt: new Date(),
     });
