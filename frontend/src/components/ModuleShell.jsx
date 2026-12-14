@@ -132,16 +132,14 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
      the name in a hover tooltip, which a new employee has to learn by pointing at each one. Now the
      name sits under the icon at all times (the labelled navigation-rail pattern), and the tooltip
      says what the module is for. The accessible name is still exactly the module's name. */
-  /* Sized so the longest name ("Maintenance") fits on one line and all fourteen modules fit a
-     900 px-high window without scrolling; on a shorter window the list scrolls. */
+  /* Compact labelled rail; allow scrolling on shorter screens or longer module lists. */
   const railItem = "ms-rail-item group relative flex shrink-0 flex-col items-center outline-none";
   const railWord = "ms-rail-label relative max-w-full text-center";
-  
 
   return (
     <div className="ms-rail flex h-full w-[88px] shrink-0 flex-col items-center">
       <button
-        onClick={() => navigate("/", { state: { module: "overview" } })}
+        onClick={() => { navigate("/", { state: { module: "overview" } }); onClose?.(); }}
         type="button"
         aria-label="NEMR ERP home"
         title="NEMR ERP home"
@@ -159,6 +157,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
           return (
             <button
               key={m.id}
+              type="button"
               data-prefetch={m.home}
               onClick={() => {
                 navigate(m.home, { state: { module: m.id } });
