@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
+import { Readable } from 'node:stream';
+import { storePrivateBlob, readPrivateBlob, removePrivateBlob } from '../privateCloudStorage.js';
 
 /**
  * Private storage for business documents (customer POs, enquiry files), in
@@ -46,15 +48,23 @@ function getBucket() {
  * `metadata` is stored with the file for forensics (who, which record) — it is
  * never used for access decisions.
  */
-export function putFile({ buffer, fileName, mimeType, metadata = {} }) {
+export async function putFile({ buffer, fileName, mimeType, metadata = {} }) {
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   const b = getBucket();
+  const cloud = await storePrivateBlob(buffer, 'business-documents');
+  if (cloud) {
+    const id = new mongoose.Types.ObjectId();
+    try {
+      await mongoose.connection.db.collection('business_document_cloud_files').insertOne({ _id: id, filename: fileName, length: buffer.length, metadata: { ...metadata, mimeType, sha256, size: buffer.length }, cloud });
+      return { id, size: buffer.length, sha256, storage: 'cloudinary' };
+    } catch (error) { await removePrivateBlob(cloud).catch(() => {}); throw error; }
+  }
   return new Promise((resolve, reject) => {
     const upload = b.openUploadStream(fileName, {
       metadata: { ...metadata, mimeType, sha256, size: buffer.length },
     });
     upload.once('error', reject);
-    upload.once('finish', () => resolve({ id: upload.id, size: buffer.length, sha256 }));
+    upload.once('finish', () => resolve({ id: upload.id, size: buffer.length, sha256, storage: 'gridfs' }));
     upload.end(buffer);
   });
 }
@@ -64,12 +74,23 @@ export function openFile(id, { start, end } = {}) {
   const opts = {};
   if (Number.isInteger(start)) opts.start = start;
   if (Number.isInteger(end)) opts.end = end;
-  return getBucket().openDownloadStream(new mongoose.Types.ObjectId(String(id)), opts);
+  return Readable.from((async function* () {
+    const oid = new mongoose.Types.ObjectId(String(id));
+    const cloud = await mongoose.connection.db.collection('business_document_cloud_files').findOne({ _id: oid });
+    if (cloud) {
+      const buffer = await readPrivateBlob(cloud.cloud);
+      yield buffer.subarray(opts.start ?? 0, opts.end ?? buffer.length);
+      return;
+    }
+    for await (const chunk of getBucket().openDownloadStream(oid, opts)) yield chunk;
+  })(), { objectMode: false });
 }
 
 /** The GridFS file record, or null. */
 export async function fileInfo(id) {
   if (!mongoose.isValidObjectId(String(id))) return null;
+  const cloud = await mongoose.connection.db.collection('business_document_cloud_files').findOne({ _id: new mongoose.Types.ObjectId(String(id)) });
+  if (cloud) return cloud;
   const [f] = await getBucket().find({ _id: new mongoose.Types.ObjectId(String(id)) }).limit(1).toArray();
   return f || null;
 }
@@ -83,7 +104,13 @@ export async function readFile(id) {
 
 /** Compensating delete: ONLY for a file whose register record never got written. */
 export async function removeOrphan(id) {
-  try { await getBucket().delete(new mongoose.Types.ObjectId(String(id))); } catch { /* already gone */ }
+  try {
+    const oid = new mongoose.Types.ObjectId(String(id));
+    const coll = mongoose.connection.db.collection('business_document_cloud_files');
+    const file = await coll.findOne({ _id: oid });
+    if (file) { await removePrivateBlob(file.cloud); await coll.deleteOne({ _id: oid }); }
+    else await getBucket().delete(oid);
+  } catch { /* leave metadata available if cleanup failed */ }
 }
 
 export const BUCKET_NAME = BUCKET;
