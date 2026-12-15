@@ -460,6 +460,8 @@ function StockImportExportScreen() {
                       <>
                         <th>Unit</th>
                         <th>Type</th>
+                        <th className="right">Current cost (₹)</th>
+                        <th className="right">File cost (₹)</th>
                       </>
                     )}
                     <th>What happens</th>
@@ -492,6 +494,8 @@ function StockImportExportScreen() {
                         <>
                           <td className="mono-xs">{r.uom?.code || r.sheetUom || "—"}</td>
                           <td>{r.type}</td>
+                          <td className="right cell-num">{r.currentStandardCost == null ? "—" : Number(r.currentStandardCost).toLocaleString("en-IN", { maximumFractionDigits: 4 })}</td>
+                          <td className="right cell-num" style={{ fontWeight: r.changes?.includes("standardCost") ? 700 : 400, color: r.changes?.includes("standardCost") ? "var(--primary)" : undefined }}>{(r.proposedStandardCost ?? r.fields?.standardCost) == null ? "—" : Number(r.proposedStandardCost ?? r.fields?.standardCost).toLocaleString("en-IN", { maximumFractionDigits: 4 })}</td>
                         </>
                       )}
                       <td>
