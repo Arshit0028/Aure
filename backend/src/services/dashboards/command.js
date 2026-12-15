@@ -120,7 +120,7 @@ const command = {
       ctx.safe('book', () => bookByCategory(ctx)),
       ctx.safe('ageing', () => ageing(ctx)),
       ctx.safe('approvals', async () => {
-        const rows = await agg('ApprovalRequest', [{ $match: { status: 'PENDING' } }, { $group: { _id: '$entityType', n: { $sum: 1 } } }, { $sort: { n: -1 } }]);
+        const rows = await agg('ApprovalRequest', [{ $match: { status: 'PENDING', entityType: { $ne: 'WorkOrder' } } }, { $group: { _id: '$entityType', n: { $sum: 1 } } }, { $sort: { n: -1 } }]);
         return { key: 'approvals', title: 'Approvals waiting by document', format: 'count', kind: 'bars', items: rows.map((r) => ({ key: r._id, label: words(String(r._id).replace(/([a-z])([A-Z])/g, '$1_$2')), value: r.n, drill: drill('approvals', { view: 'all', types: r._id }) })) };
       }),
     ]).then((xs) => xs.filter(Boolean));
