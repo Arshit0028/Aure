@@ -251,7 +251,7 @@ export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
     file: { sheet: p.file?.sheet, headerRow: p.file?.headerRow, columns: p.file?.columns },
     skipped: p.skipped || [],
     lines: p.lines.map((l) => ({
-      row: l.row, rawSku: l.rawSku, rawName: l.rawName, match: l.match, resolved: l.resolved,
+      row: l.row, rawSku: l.rawSku, rawName: l.rawName, rawUom: l.rawUom, match: l.match, resolved: l.resolved, remarks: l.remarks,
       item: l.item ? { _id: l.item._id, sku: l.item.sku, name: l.item.name, uom: l.item.uom } : null,
       quantity: l.quantity, scrapPct: l.scrapPct || 0, requiredQty: l.requiredQty,
       /* The sheet's own price for the line (Rate / Production Std Cost column), if it has one. */
