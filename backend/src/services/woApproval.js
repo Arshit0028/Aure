@@ -15,7 +15,8 @@ export async function retireWorkOrderApproval(wo, actor, session) {
   );
   if (wo.approval?.status === 'PENDING' || wo.status === 'PENDING_APPROVAL') {
     // Keep the old request ID for history, but do not claim that a person approved it.
-    wo.approval.status = 'NOT_REQUIRED';
+    if (wo.approval) wo.approval.status = 'NOT_REQUIRED';
+    else wo.approval = { status: 'NOT_REQUIRED' };
   }
   if (result.modifiedCount) await recordAudit({
     action: 'UPDATE', module: 'production', entityType: 'WorkOrder', entityId: wo._id,
