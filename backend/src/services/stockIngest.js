@@ -948,6 +948,8 @@ export async function previewItems({ buffer, sheet, defaultType = "RAW", mapping
       groupId: willCreate ? (codeFrom?._id || sheetGroup?._id || null) : null,
       groupValue: willCreate && !r.sku ? groupKey(r) : null,
       itemId: r.item?._id || null,
+      currentStandardCost: !asProducts && r.item ? (r.item.standardCost ?? null) : null,
+      proposedStandardCost: !asProducts ? (fields.standardCost ?? null) : null,
       fields,
       changes,
       problems: p.list,
