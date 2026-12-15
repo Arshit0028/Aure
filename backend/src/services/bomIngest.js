@@ -479,7 +479,7 @@ export async function previewBom({
 
   for (const line of toScale) {
     const scaled = scaledOf.get(line);
-    if (!scaled.ok) {
+    if (line.uomUnknown || !scaled.ok) {
       line.resolved = false;
       line.match = "UOM_NO_CONVERSION";
       line.message = `The sheet says ${line.rawUom || "a unit"}, the item is stocked in ${line.item.uom || "another unit"}, and there is no conversion between them. Set one in Plant setup › Units of measure, or correct the sheet.`;
