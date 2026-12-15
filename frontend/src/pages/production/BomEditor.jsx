@@ -77,6 +77,10 @@ export default function BomEditor() {
     setBusy(true);
     try {
       const p = unwrap(await api.post("/bom-engineering/upload-preview", fd));
+      if (p.file?.costedSource && (!p.file.productSku || p.file.productSku !== String(product?.sku || "").toUpperCase())) {
+        toast.error("Costed transformer sheet: enter the exact ERP Product code in the header and verify the winding/variant, or use the mapped AURE BOM workbook. Existing BOM unchanged.");
+        return;
+      }
       if (p.template?.productSku && product?.sku && p.template.productSku !== String(product.sku).toUpperCase()) {
         toast.error(`This file is for ${p.template.productSku}, not ${product.sku}. Nothing was loaded.`);
         return;
