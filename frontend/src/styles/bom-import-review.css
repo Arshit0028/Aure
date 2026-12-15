@@ -1,0 +1,28 @@
+.bir { border:1px solid var(--line,#dce1e7); border-radius:16px; padding:16px; margin-bottom:16px; background:var(--canvas,#fff); }
+.bir-header,.bir-footer,.bir-controls { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.bir-header h3 { font-size:16px; margin:0; font-weight:700; }
+.bir p,.bir-header p { font-size:12px; margin:8px 0; }
+.bir-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px; margin:12px 0; }
+.bir-stats span { border:1px solid var(--line,#dce1e7); border-radius:10px; padding:9px 12px; font-size:12px; }
+.bir-stats b { display:block; font-size:19px; font-variant-numeric:tabular-nums; }
+.bir-field { display:flex; align-items:center; gap:12px; font-size:12px; }
+.bir-field select { width:auto; max-width:100%; }
+.bir-check { display:flex; align-items:flex-start; gap:7px; font-size:12px; margin:8px 0; }
+.bir-check input { flex:none; margin-top:2px; }
+.bir-skipped { border:1px solid var(--line,#dce1e7); border-radius:8px; padding:9px; font-size:12px; }
+.bir-skipped ul { max-height:160px; overflow:auto; }
+.bir-controls { margin:12px 0; font-size:12px; }
+.bir-rows { max-height:540px; overflow:auto; padding:0 6px 4px 0; }
+.bir-row { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); gap:10px; padding:12px 0; border-top:1px solid var(--line,#dce1e7); }
+.bir-source,.bir-issue { display:flex; flex-direction:column; gap:5px; font-size:12px; min-width:0; overflow-wrap:anywhere; }
+.bir-match { color:var(--text,#405169); font-weight:600; }
+.bir-candidates { display:flex; flex-wrap:wrap; gap:4px; }
+.bir-candidates button { white-space:normal; height:auto; text-align:left; }
+.bir-values { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; align-content:start; }
+.bir-values label { font-size:11px; display:grid; gap:4px; min-width:0; }
+.bir-values input { width:100%; min-width:0; }
+.bir-issue { grid-column:1/-1; }
+.bir-issue > span,.bir-error { color:#b45309; font-weight:600; }
+[data-theme="dark"] .bir-issue > span,[data-theme="dark"] .bir-error { color:#fbbf24; }
+.bir-footer { border-top:1px solid var(--line,#dce1e7); padding-top:12px; font-size:12px; }
+@media(max-width:760px) { .bir-row {grid-template-columns:1fr;} .bir-rows {max-height:none;} }
