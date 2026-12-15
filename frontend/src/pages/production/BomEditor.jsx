@@ -81,10 +81,18 @@ export default function BomEditor() {
         toast.error(`This file is for ${p.template.productSku}, not ${product.sku}. Nothing was loaded.`);
         return;
       }
-      if (p.template?.kind === "ORDER") toast.error("This file is one work order's BOM. Import it on that work order, not as the product's standard BOM.");
+      if (p.template?.kind === "ORDER") { toast.error("This file is one work order's BOM. Import it on that work order, not as the product's standard BOM."); return; }
+      const unresolved = (p.lines || []).filter(l => !l.resolved || !l.item || (l.rawUom && l.item.uom && String(l.rawUom).toUpperCase() !== String(l.item.uom).toUpperCase()));
+      const seen = new Set();
+      const duplicates = (p.lines || []).filter(l => { if (!l.item) return false; const id = String(l.item._id); if (seen.has(id)) return true; seen.add(id); return false; });
+      if (!p.lines?.length || unresolved.length || duplicates.length) {
+        toast.error(`Import blocked; existing BOM unchanged. ${unresolved.length} unresolved/unit-mismatch and ${duplicates.length} duplicate row(s). ${unresolved.slice(0,4).map(l => `row ${l.row}: ${l.rawSku || l.rawName || "missing code"} (${l.problems?.join("; ") || "check item and unit"})`).join("; ")}`);
+        return;
+      }
       setF((x) => ({
         ...x,
-        components: p.lines.filter((l) => l.resolved).map((l) => ({ item: l.item._id, sku: l.item.sku, name: l.item.name, quantity: String(l.quantity), scrapPct: String(l.scrapPct || 0), isCritical: Boolean(l.isCritical), rate: l.rate != null ? String(l.rate) : "" })),
+        components: p.lines.filter((l) => l.resolved).map((l) => ({ item: l.item._id, sku: l.item.sku, name: l.item.name, quantity: String(l.quantity), scrapPct: String(l.scrapPct || 0), isCritical: Boolean(l.isCritical), rate: l.rate != null ? String(l.rate) : "", remarks: l.remarks || "" })),
+        quantity: p.template?.makes ? String(p.template.makes) : x.quantity,
         operations: p.routing?.length ? p.routing : x.operations,
       }));
       const bad = p.lines.filter((l) => !l.resolved);
@@ -101,7 +109,7 @@ export default function BomEditor() {
       const body = {
         item: product?._id, code: f.code || undefined, quantity: Number(f.quantity) || 1, notes: f.notes,
         copyFrom: !id && copyFrom && !f.components.length ? copyFrom : undefined,
-        components: f.components.map((c) => ({ item: c.item, quantity: Number(c.quantity), scrapPct: Number(c.scrapPct || 0), isCritical: c.isCritical, rate: c.rate === "" || c.rate == null ? undefined : Number(c.rate) })),
+        components: f.components.map((c) => ({ item: c.item, quantity: Number(c.quantity), scrapPct: Number(c.scrapPct || 0), isCritical: c.isCritical, rate: c.rate === "" || c.rate == null ? undefined : Number(c.rate), remarks: c.remarks || undefined })),
         operations: f.operations.map((o) => ({ ...o, seq: Number(o.seq), setupMinutes: Number(o.setupMinutes || 0), runMinutesPerUnit: Number(o.runMinutesPerUnit || 0), costPerHour: Number(o.costPerHour || 0) })),
       };
       /* silent: the refusal is shown once, below, not twice (here and by the API client). */
