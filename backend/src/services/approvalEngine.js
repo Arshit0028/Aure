@@ -14,6 +14,8 @@ const TERMINAL = ['APPROVED', 'REJECTED', 'CANCELLED'];
  * Specificity order: user match > department match > role match > amount band > priority.
  */
 export async function resolvePolicy({ module, documentType, amount = 0, departmentId, roleIds = [], userId }) {
+  // A WorkOrder is a production plan, not a separate approval document.
+  if (documentType === 'WorkOrder') return null;
   const candidates = await ApprovalPolicy.find({
     module, documentType, enabled: true, isActive: true,
     minAmount: { $lte: amount },
@@ -52,6 +54,7 @@ export async function isApprovalRequired(args) {
  * the engine free of any per-module knowledge.
  */
 export async function submitForApproval({ module, entityType, entityId, entityNumber, amount = 0, requester, attachments = [] }, session = null) {
+  if (entityType === 'WorkOrder') return { required: false, state: { status: 'NOT_REQUIRED' }, request: null };
   const existing = await ApprovalRequest.findOne({ entityType, entityId, status: 'PENDING' }).session(session);
   if (existing) throw conflict(`${entityNumber || entityType} is already awaiting approval`);
 
@@ -135,6 +138,7 @@ async function isDepartmentHead(departmentId, user) {
 export async function actOnRequest({ requestId, action, user, comment, isAdminOverride = false }, session = null) {
   const request = await ApprovalRequest.findById(requestId).session(session);
   if (!request) throw notFound('Approval request not found');
+  if (request.entityType === 'WorkOrder') throw conflict('Separate work order approvals are retired. Use the production planning and release actions.');
   if (TERMINAL.includes(request.status)) throw conflict(`This request is already ${request.status.toLowerCase()}`);
 
   const step = request.steps.find((s) => s.order === request.currentStep);
@@ -228,6 +232,7 @@ export async function actOnRequest({ requestId, action, user, comment, isAdminOv
 
 /** Server-side gate. Business services call this before any state transition that needs sign-off. */
 export async function assertApproved({ entityType, entityId }, session = null) {
+  if (entityType === 'WorkOrder') return { ok: true, reason: 'standalone work order approval not required' };
   const request = await ApprovalRequest.findOne({ entityType, entityId }).sort({ createdAt: -1 }).session(session).lean();
   if (!request) return { ok: true, reason: 'no approval requested' };
   if (request.status !== 'APPROVED') {
@@ -238,7 +243,7 @@ export async function assertApproved({ entityType, entityId }, session = null) {
 
 export async function pendingForUser(user, { module } = {}) {
   const roleIds = (user.roles || []).map((r) => new mongoose.Types.ObjectId(String(r._id || r)));
-  const filter = { status: 'PENDING' };
+  const filter = { status: 'PENDING', entityType: { $ne: 'WorkOrder' } };
   if (module) filter.module = module;
   const requests = await ApprovalRequest.find(filter).populate('requestedBy', 'name email').sort({ createdAt: -1 }).lean();
   const isAdmin = user.permissionSet?.has('admin.approve');
@@ -263,7 +268,7 @@ export async function pendingForUser(user, { module } = {}) {
 
 export async function overdueRequests(user) {
   const scope = user ? await approverScope(user) : null;
-  return ApprovalRequest.find({ status: 'PENDING', ...(scope || {}) }).lean().then((rows) =>
+  return ApprovalRequest.find({ status: 'PENDING', entityType: { $ne: 'WorkOrder' }, ...(scope || {}) }).lean().then((rows) =>
     rows.filter((r) => {
       const step = r.steps.find((s) => s.order === r.currentStep);
       return step?.dueAt && step.dueAt < new Date();
