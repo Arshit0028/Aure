@@ -283,6 +283,25 @@ const key = (s) =>
  *   AMBIGUOUS    several items are equally plausible — a human picks
  *   UNMATCHED    nothing close; the row is reported, never invented
  */
+// Preserve dimensions: 1/2, 1.2 and 12 must never become the same name.
+export function materialNameKey(value) {
+  return String(value || '').toUpperCase().normalize('NFKC')
+    .replace(/[“”″]/g, '"').replace(/[×]/g, 'X')
+    .replace(/\bINCH(?:ES)?\b/g, '"').replace(/\bBI[\s-]*METALLIC\b/g, 'BIMETALLIC')
+    .replace(/\bM[\s-]+(?=\d)/g, 'M').replace(/["\s()]/g, '')
+    .replace(/-(?!\d)/g, '');
+}
+export function stockUnitKey(value) {
+  const u = String(value || '').trim().toUpperCase().replace(/\.$/, '');
+  return ({ KGS:'KG', KILOGRAM:'KG', KILOGRAMS:'KG', LITRE:'LTR', LITRES:'LTR', LITER:'LTR', LITERS:'LTR', LTRS:'LTR', GRAM:'G', GRAMS:'G', PCK:'PKT', PACKET:'PKT', NUMBER:'NOS', NUMBERS:'NOS', NO:'NOS', METRE:'MTR', METRES:'MTR' })[u] || u;
+}
+export function exactMaterialCandidates(items, name, unit) {
+  const k = materialNameKey(name);
+  const matches = items.filter(i => materialNameKey(i.name) === k);
+  const same = matches.filter(i => stockUnitKey(i.uom?.code) === stockUnitKey(unit));
+  return unit && same.length ? same : matches;
+}
+
 export async function matchRows(rows, columns) {
   /*
    * Rows that are not components are set aside and reported, not refused (round 113): a section
@@ -305,7 +324,7 @@ export async function matchRows(rows, columns) {
       row: sheetRow,
       rawSku,
       rawName,
-      rawUom: at("uom"),
+      rawUom: stockUnitKey(at("uom")),
       /* The cell's value, not its display text: "#,##0" shows 2.5 as "3". */
       quantity: cellNumber(row.__raw?.[columns.quantity], qtyText),
       scrapPct: columns.scrapPct ? (cellNumber(row.__raw?.[columns.scrapPct], at("scrapPct")) || 0) : 0,
@@ -326,7 +345,7 @@ export async function matchRows(rows, columns) {
      thousands. Pulling it once beats a query per row by a wide margin. */
   const items = await Item.find({ isActive: { $ne: false }, deletedAt: null })
     .select("sku name type uom category movingAverageCost standardCost")
-    .populate("uom", "code")
+    .populate("uom", "code decimals")
     .lean();
 
   const bySku = new Map(items.map((i) => [i.sku.toUpperCase(), i]));
@@ -338,7 +357,7 @@ export async function matchRows(rows, columns) {
   }
   const byName = new Map();
   for (const i of items) {
-    const n = norm(i.name);
+    const n = materialNameKey(i.name);
     if (!byName.has(n)) byName.set(n, []);
     byName.get(n).push(i);
   }
@@ -352,6 +371,8 @@ export async function matchRows(rows, columns) {
     name: i.name,
     type: i.type,
     uom: i.uom?.code || null,
+    decimals: i.uom?.decimals ?? 3,
+    standardCost: i.standardCost ?? null,
   });
 
   const out = parsed.map((r) => {
@@ -361,7 +382,7 @@ export async function matchRows(rows, columns) {
       uomUnknown: Boolean(r.rawUom && !uomByCode.get(r.rawUom.toUpperCase())),
     };
 
-    if (r.costedSource && (!r.rawSku || r.invalidRate || r.invalidAmount)) return { ...base, match: 'UNMATCHED', item: null, candidates: [], message: !r.rawSku ? 'Add the verified ERP Item code; dimensional source names must not be guessed' : r.invalidRate ? 'Source standard cost is missing or zero' : 'Quantity × rate differs from source amount' };
+    if (r.costedSource && (r.invalidRate || r.invalidAmount)) return { ...base, match: 'UNMATCHED', item: null, candidates: [], message: r.invalidRate ? 'Source standard cost is missing or zero' : 'Quantity × rate differs from source amount' };
     if (!(r.quantity > 0)) {
       return {
         ...base,
@@ -382,7 +403,7 @@ export async function matchRows(rows, columns) {
           candidates: [],
         };
 
-      if (r.costedSource) return { ...base, match: 'UNMATCHED', item: null, candidates: [], message: 'Source Item code is not on the active master' };
+
       const near = byKey.get(key(r.rawSku)) || [];
       if (near.length === 1)
         return {
@@ -403,7 +424,7 @@ export async function matchRows(rows, columns) {
     }
 
     if (r.rawName) {
-      const exact = byName.get(norm(r.rawName)) || [];
+      const exact = exactMaterialCandidates(byName.get(materialNameKey(r.rawName)) || [], r.rawName, r.rawUom);
       if (exact.length === 1)
         return {
           ...base,
@@ -421,7 +442,7 @@ export async function matchRows(rows, columns) {
         };
       }
 
-      const needle = norm(r.rawName);
+      const needle = materialNameKey(r.rawName);
       if (needle.length >= 4) {
         const partial = items.filter((i) => {
           const n = norm(i.name);
@@ -430,9 +451,9 @@ export async function matchRows(rows, columns) {
         if (partial.length === 1)
           return {
             ...base,
-            match: "PARTIAL_NAME",
-            item: describe(partial[0]),
-            candidates: [],
+            match: "AMBIGUOUS",
+            item: null,
+            candidates: partial.map(describe),
             message: "Matched on description, not on code — worth checking.",
           };
         if (partial.length > 1) {
