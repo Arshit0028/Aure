@@ -158,6 +158,8 @@ export function inspectCostedBomSheet(ws) {
   const pos = key => h.indexOf(key);
   const columns = { sku: 'Item code', name: 'Description', quantity: 'Qty', uom: 'UOM', rate: 'Production Std Cost', remarks: 'Remarks' };
   const rows = [], skipped = [];
+  const productRow = cells.slice(0, at).find(row => norm(row[0]) === 'productcode');
+  const productSku = String(productRow?.[1] || '').trim().toUpperCase();
   const aliases = { KGS: 'KG', KG: 'KG', NOS: 'NOS', PCS: 'PCS', LTR: 'LTR', ROLL: 'ROLL', PCK: 'PKT', PKT: 'PKT', SET: 'SET', MTR: 'MTR', GRAMS: 'G' };
   const value = (r, k) => r[pos(k)] ?? '';
   for (let i = at + 1; i < cells.length; i++) {
@@ -184,7 +186,7 @@ export function inspectCostedBomSheet(ws) {
     // in the source or use the mapped ERP workbook. Missing qty remains a row.
     rows.push({ __row: row, __costedSource: true, __invalidRate: invalidRate, __invalidAmount: invalidAmount, 'Item code': sku, Description: name, Qty: q, UOM: uom, 'Production Std Cost': rate, Remarks: 'Source row '+row, __raw: { Qty:q, 'Production Std Cost':rate } });
   }
-  return { suitable: rows.length > 0, headerRow: first + at + 1, headers: Object.values(columns), columns, fields: 20, rows, skipped, costedSource: true };
+  return { suitable: rows.length > 0, headerRow: first + at + 1, headers: Object.values(columns), columns, fields: 20, rows, skipped, costedSource: true, productSku };
 }
 
 export function inspectBomSheet(ws) {
@@ -246,7 +248,7 @@ export function parseWorkbook(buffer, { sheet } = {}) {
       `${where} BOM table: a header row with an item column ("Item Code", "Part No" or "Description") and a quantity column ("Qty" or "Quantity"). Sheets: ${wb.SheetNames.join(", ")}`,
     );
   }
-  return { sheetNames: wb.SheetNames, sheet: chosen.name, headerRow: chosen.headerRow, headers: chosen.headers, columns: chosen.columns, rows: chosen.rows, skipped: chosen.skipped || [], costedSource: chosen.costedSource || false };
+  return { sheetNames: wb.SheetNames, sheet: chosen.name, headerRow: chosen.headerRow, headers: chosen.headers, columns: chosen.columns, rows: chosen.rows, skipped: chosen.skipped || [], costedSource: chosen.costedSource || false, productSku: chosen.productSku || '' };
 }
 
 /** A number from a cell: the value itself, else the first number in its text ("2.5 kg", "1,250"). */
@@ -298,7 +300,7 @@ export async function matchRows(rows, columns) {
     const sheetRow = row.__row ?? i + 2; // the sheet's own row number
     const qtyText = at("quantity");
     if (!rawSku && TOTAL_ROW.test(rawName)) { skipped.push({ row: sheetRow, text: rawName, reason: "a total row" }); return; }
-    if (!rawSku && qtyText === "") { skipped.push({ row: sheetRow, text: rawName, reason: "a heading (no code, no quantity)" }); return; }
+    if (!row.__costedSource && !rawSku && qtyText === "") { skipped.push({ row: sheetRow, text: rawName, reason: "a heading (no code, no quantity)" }); return; }
     parsed.push({
       row: sheetRow,
       rawSku,
@@ -481,7 +483,7 @@ export async function previewBom({
     headerRow,
     headers,
     columns,
-    rows, skipped: sourceSkipped,
+    rows, skipped: sourceSkipped, costedSource, productSku,
   } = parseWorkbook(buffer, { sheet });
   const matched = await matchRows(rows, columns);
   const skipped = [...(sourceSkipped || []), ...(matched.skipped || [])];
@@ -511,7 +513,7 @@ export async function previewBom({
         }
       : r.item;
     const match = forced ? "MAPPED_BY_HAND" : r.match;
-    return { ...r, item, match, resolved: Boolean(item) && r.quantity > 0 };
+    return { ...r, item, match, resolved: Boolean(item) && r.quantity > 0 && !(r.costedSource && (r.invalidRate || r.invalidAmount)) };
   });
 
   /* The same exact scaling the work order will get (services/bomRequirement.js), so
@@ -529,7 +531,7 @@ export async function previewBom({
 
   for (const line of toScale) {
     const scaled = scaledOf.get(line);
-    if (line.uomUnknown || !scaled.ok) {
+    if (line.uomUnknown || !scaled.ok || (line.costedSource && line.rawUom && line.rawUom.toUpperCase() !== String(line.item.uom || '').toUpperCase())) {
       line.resolved = false;
       line.match = "UOM_NO_CONVERSION";
       line.message = `The sheet says ${line.rawUom || "a unit"}, the item is stocked in ${line.item.uom || "another unit"}, and there is no conversion between them. Set one in Plant setup › Units of measure, or correct the sheet.`;
@@ -552,7 +554,7 @@ export async function previewBom({
   const shortages = resolved.filter((l) => l.shortageQty > 0);
 
   return {
-    file: { name: filename, sheet: used, sheetNames, headerRow, headers, columns },
+    file: { name: filename, sheet: used, sheetNames, headerRow, headers, columns, costedSource, productSku },
     /* Headings and totals set aside (round 113) — listed so nothing disappears silently. */
     skipped,
     quantity: Number(quantity || 1),
