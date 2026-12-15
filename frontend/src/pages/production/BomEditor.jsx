@@ -6,6 +6,7 @@ import { useToast } from "../../context/ToastContext.jsx";
 import { PageHeader, Panel, Skeleton } from "../../components/primitives.jsx";
 import ItemSearch from "../../components/ItemSearch.jsx";
 import ItemChooser from "../../components/ItemChooser.jsx";
+import BomImportReview from "./BomImportReview.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import ProductPicker from "../../components/ProductPicker.jsx";
 import { BomStatusPill, bomStateDetail } from "../../components/BomStatus.jsx";
@@ -38,6 +39,7 @@ export default function BomEditor() {
   const [number, setNumber] = useState(null);
   /* The Item Master browser: tick several materials and add them in one go (round 101). */
   const [choosing, setChoosing] = useState(false);
+  const [importReview, setImportReview] = useState(null);
 
   useEffect(() => {
     api.get("/production/boms", { params: { limit: 200, status: "APPROVED" } }).then((r) => setBoms(unwrap(r) || [])).catch(() => {});
@@ -70,40 +72,24 @@ export default function BomEditor() {
   const priced = f.components.filter((c) => lineAmount(c) != null).length;
   const bomTotal = f.components.reduce((t, c) => t + (lineAmount(c) || 0), 0);
   const setOp = (i, k, v) => setF((x) => ({ ...x, operations: x.operations.map((o, j) => (j === i ? { ...o, [k]: v } : o)) }));
-  const fromExcel = async (file) => {
+  const fromExcel = async (file, sheet) => {
     const fd = new FormData();
     fd.append("file", file);
     fd.append("quantity", "1");
+    if (sheet) fd.append("sheet", sheet);
     setBusy(true);
     try {
       const p = unwrap(await api.post("/bom-engineering/upload-preview", fd));
-      if (p.file?.costedSource && (!p.file.productSku || p.file.productSku !== String(product?.sku || "").toUpperCase())) {
-        toast.error("Costed transformer sheet: enter the exact ERP Product code in the header and verify the winding/variant, or use the mapped AURE BOM workbook. Existing BOM unchanged.");
-        return;
-      }
-      if (p.template?.productSku && product?.sku && p.template.productSku !== String(product.sku).toUpperCase()) {
-        toast.error(`This file is for ${p.template.productSku}, not ${product.sku}. Nothing was loaded.`);
-        return;
-      }
       if (p.template?.kind === "ORDER") { toast.error("This file is one work order's BOM. Import it on that work order, not as the product's standard BOM."); return; }
-      const unresolved = (p.lines || []).filter(l => !l.resolved || !l.item || (l.rawUom && l.item.uom && String(l.rawUom).toUpperCase() !== String(l.item.uom).toUpperCase()));
-      const seen = new Set();
-      const duplicates = (p.lines || []).filter(l => { if (!l.item) return false; const id = String(l.item._id); if (seen.has(id)) return true; seen.add(id); return false; });
-      if (!p.lines?.length || unresolved.length || duplicates.length) {
-        toast.error(`Import blocked; existing BOM unchanged. ${unresolved.length} unresolved/unit-mismatch and ${duplicates.length} duplicate row(s). ${unresolved.slice(0,4).map(l => `row ${l.row}: ${l.rawSku || l.rawName || "missing code"} (${l.problems?.join("; ") || "check item and unit"})`).join("; ")}`);
-        return;
-      }
-      setF((x) => ({
-        ...x,
-        components: p.lines.filter((l) => l.resolved).map((l) => ({ item: l.item._id, sku: l.item.sku, name: l.item.name, quantity: String(l.quantity), scrapPct: String(l.scrapPct || 0), isCritical: Boolean(l.isCritical), rate: l.rate != null ? String(l.rate) : "", remarks: l.remarks || "" })),
-        quantity: p.template?.makes ? String(p.template.makes) : x.quantity,
-        operations: p.routing?.length ? p.routing : x.operations,
-      }));
-      const bad = p.lines.filter((l) => !l.resolved);
-      const aside = (p.skipped || []).length ? ` ${p.skipped.length} heading/total row(s) set aside (${p.skipped.slice(0, 3).map((x) => `row ${x.row} “${x.text}”`).join(", ")}${p.skipped.length > 3 ? " …" : ""}).` : "";
-      toast[bad.length ? "error" : "success"]((bad.length ? `${p.lines.length - bad.length} rows matched; ${bad.length} not taken (${bad.slice(0, 5).map((l) => `row ${l.row} ${l.rawSku || l.rawName}${l.problems?.length ? ` (${l.problems.join(", ")})` : ""}`).join("; ")}) — fix the file or add them by hand.` : `${p.lines.length} components${p.routing?.length ? ` and ${p.routing.length} operations` : ""} read from the workbook${p.file?.sheet ? ` (sheet “${p.file.sheet}”)` : ""}.`) + aside);
+      setImportReview({ file, preview:p, key:Date.now() });
     } catch (e) { toast.error(e.message); }
     finally { setBusy(false); }
+  };
+  const applyImport = components => {
+    const p=importReview.preview;
+    setF(x=>({...x,components,quantity:p.template?.makes?String(p.template.makes):x.quantity,operations:p.routing?.length?p.routing:x.operations}));
+    setImportReview(null);
+    toast.success(components.length+" unique materials loaded. Review and save draft.");
   };
   /* A draft or a revision with the approver already exists: that one is edited, not a second started. */
   const openBom = !id && product?.bom?.open && ["DRAFT", "PENDING_APPROVAL", "REJECTED"].includes(product.bom.open.status) ? product.bom.open : null;
@@ -135,7 +121,7 @@ export default function BomEditor() {
     <>
       <PageHeader eyebrow="Production · Engineering" title={id ? `Edit ${number || "BOM"}` : "New bill of material"}
         subtitle="The product's standard BOM. A change for one customer's order is made on that work order instead."
-        actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || !product || Boolean(openBom) || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
+        actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || !!importReview || !product || Boolean(openBom) || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
       <Panel title="Product">
         {/* Group → product → rating → winding → construction, as on a quotation. */}
         {id ? (
@@ -184,11 +170,12 @@ export default function BomEditor() {
         </div>
         {copyFrom && !f.components.length && <div className="muted cr-small">Its components and routing are copied when you save; edit them afterwards.</div>}
       </Panel>
+      {importReview && <BomImportReview key={importReview.key} preview={importReview.preview} product={product} busy={busy} onCancel={()=>setImportReview(null)} onApply={applyImport} onSheet={sheet=>fromExcel(importReview.file,sheet)} />}
       <Panel title={`Components (${f.components.length})`} padded={false}>
         <div className="cr-row" style={{ padding: "8px 16px" }}>
           <div style={{ flex: 1 }}><ItemSearch onPick={(it) => addItems([it])} /></div>
           <button type="button" className="btn btn--sm" onClick={() => setChoosing(true)}><ListChecks size={13} /> Choose materials</button>
-          <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/template${product?._id ? `?product=${product._id}` : ""}`, "BOM-format.xlsx").catch((e) => toast.error(e.message))}>Download format</button>
+          <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/template${product?._id ? `?product=${product._id}` : ""}`, "BOM-format.xlsx").catch((e) => toast.error(e.message))}>Optional template</button>
           <label className="btn btn--ghost btn--sm" style={{ cursor: "pointer" }}><Upload size={13} /> Read from Excel
             <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) fromExcel(x); }} /></label>
         </div>
