@@ -288,7 +288,7 @@ export function materialNameKey(value) {
   return String(value || '').toUpperCase().normalize('NFKC')
     .replace(/[“”″]/g, '"').replace(/[×]/g, 'X')
     .replace(/\bINCH(?:ES)?\b/g, '"').replace(/\bBI[\s-]*METALLIC\b/g, 'BIMETALLIC')
-    .replace(/\bM[\s-]+(?=\d)/g, 'M').replace(/["\s()]/g, '')
+    .replace(/\bM[\s-]+(?=\d)/g, 'M').replace(/(\d)\s+(?=\d)/g, '$1~').replace(/["\s()]/g, '')
     .replace(/-(?!\d)/g, '');
 }
 export function stockUnitKey(value) {
@@ -445,7 +445,7 @@ export async function matchRows(rows, columns) {
       const needle = materialNameKey(r.rawName);
       if (needle.length >= 4) {
         const partial = items.filter((i) => {
-          const n = norm(i.name);
+          const n = materialNameKey(i.name);
           return n.includes(needle) || needle.includes(n);
         });
         if (partial.length === 1)
@@ -468,11 +468,20 @@ export async function matchRows(rows, columns) {
       }
     }
 
+    // Suggestions only: terminology and tokens can differ even for the same part.
+    // They must never select a material automatically.
+    const tokens = text => new Set(String(text || '').toUpperCase().replace(/\bBI[\s-]*METALLIC\b/g,'BIMETALLIC').replace(/\bM[\s-]+(?=\d)/g,'M').match(/[A-Z]+|\d+(?:[./]\d+)?/g) || []);
+    const wanted = tokens(r.rawName);
+    const candidates = wanted.size > 1 ? items.map(i => {
+      const have = tokens(i.name);
+      const shared = [...wanted].filter(x => have.has(x)).length;
+      return { i, score: shared / Math.max(wanted.size,have.size) + (r.rawUom && stockUnitKey(i.uom?.code) === r.rawUom ? .08 : 0), shared };
+    }).filter(x=>x.shared>=2 && x.score>=.35).sort((a,b)=>b.score-a.score).slice(0,5).map(x=>describe(x.i)) : [];
     return {
       ...base,
       match: "UNMATCHED",
       item: null,
-      candidates: [],
+      candidates,
       message:
         "Not on the Store Master. Add the item first, or map this row to an existing one — nothing is created automatically.",
     };
