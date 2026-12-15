@@ -31,7 +31,16 @@ export function createBomEngineeringRouter({ authenticate, requirePermission, se
   r.post('/upload-preview', can('production.create', 'design.create', 'design.update'), run(async (req, res) => {
     await new Promise((ok, no) => upload(req, res, (e) => (e ? no(Object.assign(e, { status: 400, expose: true })) : ok())));
     if (!req.file) throw Object.assign(new Error('Attach the BOM workbook in the "file" field.'), { status: 400, expose: true });
-    send(res, await service.previewUpload({ buffer: req.file.buffer, filename: req.file.originalname, quantity: Number(req.body?.quantity) || 1, sheet: req.body?.sheet }));
+    if (req.body?.inspectOnly === 'true') {
+      const { inspectBomLayout } = await import('../../services/bomIngest.js');
+      return send(res, await inspectBomLayout(req.file.buffer, req.body?.sheet));
+    }
+    let mapping;
+    if (req.body?.mapping) {
+      try { mapping = JSON.parse(req.body.mapping); }
+      catch { throw Object.assign(new Error('Invalid column mapping.'), { status:400, expose:true }); }
+    }
+    send(res, await service.previewUpload({ buffer: req.file.buffer, filename: req.file.originalname, quantity: Number(req.body?.quantity) || 1, sheet: req.body?.sheet, mapping }));
   }));
 
   r.get('/work-orders/:id/bom', can('production.read', 'design.read'), run(async (req, res) => send(res, await service.woBomView(req.params.id))));
