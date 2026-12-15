@@ -219,7 +219,7 @@ export default function WorkOrderDetail() {
         actions={
           <>
             <StatusPill value={wo.priority} />
-            <StatusPill value={["PENDING_APPROVAL", "APPROVED"].includes(wo.status) ? "DRAFT" : wo.status} />
+            <StatusPill value={["DRAFT", "PENDING_APPROVAL", "APPROVED"].includes(wo.status) ? "PLANNING" : wo.status} />
             {wo.packageRef && (
               <Link
                 className="s-chip"
