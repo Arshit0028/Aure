@@ -219,6 +219,7 @@ export async function updateBom({ id, body = {}, actor }) {
  */
 export function whyUnmatched(l) {
   if (l.resolved) return null;
+  if (l.costedSource && l.message) return l.message;
   if (l.match === 'AMBIGUOUS') {
     const list = (l.candidates || []).map((c) => `${c.sku} (${c.uom || 'no unit'})`).join(', ');
     return `${(l.candidates || []).length > 1 ? `${l.candidates.length} items` : 'several items'} have this name${list ? `: ${list}` : ''} — put the item code in the file`;
@@ -248,7 +249,7 @@ export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
   return {
     summary: p.summary, sheetNames: p.sheetNames,
     /* Which sheet and heading row were read, and the headings / totals set aside (round 113). */
-    file: { sheet: p.file?.sheet, headerRow: p.file?.headerRow, columns: p.file?.columns },
+    file: { sheet: p.file?.sheet, headerRow: p.file?.headerRow, columns: p.file?.columns, costedSource: p.file?.costedSource, productSku: p.file?.productSku },
     skipped: p.skipped || [],
     lines: p.lines.map((l) => ({
       row: l.row, rawSku: l.rawSku, rawName: l.rawName, rawUom: l.rawUom, match: l.match, resolved: l.resolved, remarks: l.remarks,
