@@ -19,6 +19,7 @@ const n = v => String(v??'').trim()===''?NaN:Number(v);
 const close=(a,b)=>Math.abs(a-b)<1e-8;
 export function checkReview(rows, productId) {
   const errors={}, groups=new Map();
+  let merged=0;
   for (const r of rows) {
     const why=[];
     const id=r.item?._id;
@@ -46,8 +47,9 @@ export function checkReview(rows, productId) {
       prev.quantity=Math.round((prev.quantity+q)*1000)/1000;
       prev.isCritical ||= row.isCritical;
       prev.rows.push(r.row);
+      merged++;
       prev.remarks=[prev.remarks,row.remarks].filter(Boolean).join('; ').slice(0,200);
     }
   }
-  return { errors, components:[...groups.values()].map(({rows,...r})=>({...r,quantity:String(r.quantity),scrapPct:String(r.scrapPct),rate:r.rate==null?'':String(r.rate)})), merged:rows.length-groups.size };
+  return { errors, components:[...groups.values()].map(({rows,...r})=>({...r,quantity:String(r.quantity),scrapPct:String(r.scrapPct),rate:r.rate==null?'':String(r.rate)})), merged };
 }
