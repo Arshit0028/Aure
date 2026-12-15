@@ -108,9 +108,9 @@ export function parseTemplate(buffer) {
   for (let i = hIdx + 1; i < rows.length; i += 1) {
     const r = rows[i];
     const sku = String(r[col('Item code')] ?? '').trim();
-    if (!sku) continue;
+    if (!sku && !String(r[col('Item name (for reading)')] ?? '').trim() && String(r[qtyCol] ?? '').trim() === '') continue;
     lines.push({
-      row: i + 1, sku: sku.toUpperCase(), name: String(r[col('Item name (for reading)')] ?? '').trim(),
+      row: i + 1, sku: sku.toUpperCase(), rawUom: String(r[col('UOM')] ?? '').trim().toUpperCase(), name: String(r[col('Item name (for reading)')] ?? '').trim(),
       quantity: num(r[qtyCol]), scrapPct: kind === 'STANDARD' ? (num(r[col('Scrap %')]) || 0) : 0,
       critical: kind === 'STANDARD' ? /^y/i.test(String(r[col('Critical (Y/N)')] || '')) : false, remarks: String(r[col('Remarks')] ?? '').trim(),
       /* A file exported before the Rate column existed simply has none. */
@@ -128,19 +128,20 @@ export function parseTemplate(buffer) {
 /** Template lines → matched against the Item master (by code, case-insensitive). */
 export async function resolveTemplate(t) {
   const skus = [...new Set(t.lines.map((l) => l.sku))];
-  const items = await M('Item').find({ sku: { $in: skus } }).select('sku name uom').populate('uom', 'code').collation({ locale: 'en', strength: 2 }).lean();
+  const items = await M('Item').find({ sku: { $in: skus }, isActive: { $ne: false }, deletedAt: null }).select('sku name uom').populate('uom', 'code decimals').collation({ locale: 'en', strength: 2 }).lean();
   const bySku = new Map(items.map((i) => [String(i.sku).toUpperCase(), i]));
   const seen = new Set();
   return t.lines.map((l) => {
     const item = bySku.get(l.sku);
     const problems = [];
     if (!item) problems.push('item code not on the Item master');
-    if (!(l.quantity > 0)) problems.push('quantity must be more than zero');
+    if (!(l.quantity > 0) || !Number.isFinite(l.quantity)) problems.push('quantity must be more than zero');
+    if (item && l.rawUom && l.rawUom !== String(item.uom?.code || '').toUpperCase()) problems.push('UOM must match the stock unit; convert quantity and rate explicitly first');
     if (item && seen.has(String(item._id))) problems.push('item listed twice');
     if (item) seen.add(String(item._id));
     const ok = !problems.length;
     return {
-      row: l.row, rawSku: l.sku, rawName: l.name, match: item ? 'EXACT_CODE' : 'NONE', resolved: ok, problems,
+      row: l.row, rawSku: l.sku, rawName: l.name, rawUom: l.rawUom, match: item ? 'EXACT_CODE' : 'NONE', resolved: ok, problems,
       item: item ? { _id: item._id, sku: item.sku, name: item.name, uom: item.uom?.code || null } : null,
       quantity: l.quantity, scrapPct: l.scrapPct, isCritical: l.critical, remarks: l.remarks, rate: l.rate ?? null,
       requiredQty: t.kind === 'ORDER' ? l.quantity : null,
