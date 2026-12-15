@@ -33,7 +33,6 @@ export const DOCUMENT_TYPES = [
   { module: 'accounts', documentType: 'Expense', label: 'Expense', group: 'Finance', amount: 'Amount' },
   { module: 'sales', documentType: 'Quotation', label: 'Quotation', group: 'Sales', amount: 'Quotation value', sales: true },
   { module: 'sales', documentType: 'SalesOrder', label: 'Sales order', group: 'Sales', amount: 'Order value', sales: true },
-  { module: 'production', documentType: 'WorkOrder', label: 'Work order release', group: 'Production', amount: 'Quantity' },
   { module: 'production', documentType: 'Bom', label: 'Bill of materials', group: 'Production', amount: 'Estimated material cost' },
   { module: 'production', documentType: 'BomDownload', label: 'BOM download', group: 'Production', amount: null },
   { module: 'design', documentType: 'DesignRevision', label: 'Design revision', group: 'Design', amount: null },
