@@ -254,8 +254,8 @@ export function parseWorkbook(buffer, { sheet } = {}) {
 /** A number from a cell: the value itself, else the first number in its text ("2.5 kg", "1,250"). */
 function cellNumber(raw, text) {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
-  const m = String(text ?? raw ?? "").replace(/,/g, "").match(/-?\d+(\.\d+)?/);
-  return m ? Number(m[0]) : NaN;
+  const m = String(text ?? raw ?? "").trim().replace(/,/g, "").match(/^(-?(?:\d+(?:\.\d+)?|\.\d+))(?:\s*[A-Za-z]+\.?)?$/);
+  return m ? Number(m[1]) : NaN;
 }
 /* A row that is a section heading or a total, not a component (round 113): reported as skipped. */
 const TOTAL_ROW = /^(sub\s*-?\s*total|grand\s*total|total)\b/i;
@@ -330,7 +330,7 @@ export async function matchRows(rows, columns) {
       scrapPct: columns.scrapPct ? (cellNumber(row.__raw?.[columns.scrapPct], at("scrapPct")) || 0) : 0,
       remarks: at("remarks"),
       rate: columns.rate ? readRate(row.__raw?.[columns.rate] ?? row[columns.rate]) : null,
-      costedSource: row.__costedSource === true, invalidRate: row.__invalidRate === true, invalidAmount: row.__invalidAmount === true,
+      costedSource: row.__costedSource === true, invalidRate: row.__invalidRate === true || Boolean(columns.rate && at("rate") && !/^\s*(?:₹\s*|INR\s*)?(?:\d+(?:,\d+)*)(?:\.\d+)?\s*$/i.test(at("rate"))), invalidAmount: row.__invalidAmount === true,
     });
   });
 
@@ -568,7 +568,7 @@ export async function previewBom({
       continue;
     }
     const required = scaled.requiredQty;
-    const stock = stockOf.get(String(line.item._id));
+    const stock = stockOf.get(String(line.item._id)) || {quantity:0,free:0};
     line.perUnitQty = q6(line.quantity * (1 + (line.scrapPct || 0) / 100));
     line.perUnitStockQty = scaled.uomFactor === 1 ? undefined : scaled.perUnitQty * scaled.uomFactor;
     line.roundingQty = scaled.roundingQty || 0;
