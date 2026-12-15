@@ -23,6 +23,8 @@ router.get('/', requirePermission('approvals.read'), asyncHandler(async (req, re
   const q = parseQuery(req, { searchable: ['entityNumber'], allowed: ['module', 'entityType', 'entityId', 'status'] });
   const scope = await approverScope(req.user);
   if (scope) q.filter = q.filter.$or ? { $and: [q.filter, scope] } : { ...q.filter, ...scope };
+  // Preserve decided history; retired pending WO requests do not belong in the inbox.
+  q.filter = { $and: [q.filter, { $nor: [{ entityType: 'WorkOrder', status: 'PENDING' }] }] };
   const result = await paginate(ApprovalRequest, q, POPULATE);
   ok(res, result.data, result.meta);
 }));
