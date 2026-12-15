@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import { ensureBomNumber } from './bomNumbering.js';
 import { readRate } from './bomIngest.js';
+import { quantityProblem } from './bomRequirement.js';
 
 /**
  * BOM ⇄ Excel, round trip.
@@ -109,12 +110,16 @@ export function parseTemplate(buffer) {
     const r = rows[i];
     const sku = String(r[col('Item code')] ?? '').trim();
     if (!sku && !String(r[col('Item name (for reading)')] ?? '').trim() && String(r[qtyCol] ?? '').trim() === '') continue;
+    const rawRate = kind === 'STANDARD' && col('Rate (₹)') >= 0 ? r[col('Rate (₹)')] : '';
+    const rate = readRate(rawRate);
+    const invalidRate = String(rawRate ?? '').trim() !== '' && (rate === null || !/^\s*(?:₹\s*)?(?:\d+(?:,\d{3})*)(?:\.\d+)?\s*$/.test(String(rawRate)));
     lines.push({
+      invalidRate,
       row: i + 1, sku: sku.toUpperCase(), rawUom: String(r[col('UOM')] ?? '').trim().toUpperCase(), name: String(r[col('Item name (for reading)')] ?? '').trim(),
       quantity: num(r[qtyCol]), scrapPct: kind === 'STANDARD' ? (num(r[col('Scrap %')]) || 0) : 0,
       critical: kind === 'STANDARD' ? /^y/i.test(String(r[col('Critical (Y/N)')] || '')) : false, remarks: String(r[col('Remarks')] ?? '').trim(),
       /* A file exported before the Rate column existed simply has none. */
-      rate: kind === 'STANDARD' && col('Rate (₹)') >= 0 ? readRate(r[col('Rate (₹)')]) : null,
+      rate,
     });
   }
   const rws = wb.Sheets.Routing ? XLSX.utils.sheet_to_json(wb.Sheets.Routing, { header: 1, defval: '' }).slice(1).filter((r) => String(r[1] || '').trim()) : [];
@@ -137,6 +142,8 @@ export async function resolveTemplate(t) {
     if (!item) problems.push('item code not on the Item master');
     if (!(l.quantity > 0) || !Number.isFinite(l.quantity)) problems.push('quantity must be more than zero');
     if (item && l.rawUom && l.rawUom !== String(item.uom?.code || '').toUpperCase()) problems.push('UOM must match the stock unit; convert quantity and rate explicitly first');
+    if (l.invalidRate) problems.push('rate must be a non-negative number or blank');
+    if (item && l.quantity > 0 && quantityProblem(l.quantity, item.uom)) problems.push('quantity precision does not match the stock unit; verify conversion');
     if (item && seen.has(String(item._id))) problems.push('item listed twice');
     if (item) seen.add(String(item._id));
     const ok = !problems.length;
