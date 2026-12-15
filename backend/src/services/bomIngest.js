@@ -233,11 +233,58 @@ export function inspectBomSheet(ws) {
  * sheet whose table binds the most fields is used (more rows breaks a tie) — not simply the first,
  * which on a real file is often a cover or instructions sheet.
  */
-export function parseWorkbook(buffer, { sheet } = {}) {
+// Read a bounded sample for unfamiliar layouts. Nothing is written to the Item Master.
+export function inspectBomLayout(buffer, sheet) {
+  let wb;
+  try { wb=XLSX.read(buffer,{type:'buffer',cellDates:true}); }
+  catch { throw badRequest('That file is not a readable Excel or CSV workbook.'); }
+  const chosen=sheet || wb.SheetNames[0];
+  const ws=wb.Sheets[chosen];
+  if(!ws?.['!ref']) throw badRequest('Select a nonempty worksheet.');
+  const range=XLSX.utils.decode_range(ws['!ref']);
+  const columns=Array.from({length:Math.min(range.e.c+1,100)},(_,i)=>XLSX.utils.encode_col(i));
+  const sample=[];
+  for(let row=range.s.r; row<=Math.min(range.e.r,range.s.r+29); row++){
+    sample.push({row:row+1,cells:columns.map(c=>String(ws[c+(row+1)]?.w ?? ws[c+(row+1)]?.v ?? '').slice(0,160))});
+  }
+  return {sheet:chosen,sheetNames:wb.SheetNames,columns,sample,firstRow:range.s.r+1,lastRow:range.e.r+1};
+}
+
+export function mapBomColumns(ws,mapping) {
+  if(!ws?.['!ref'] || !mapping || typeof mapping!=='object') throw badRequest('Select a worksheet and its material columns.');
+  const range=XLSX.utils.decode_range(ws['!ref']);
+  const start=Number(mapping.startRow), end=Number(mapping.endRow);
+  if(!Number.isInteger(start)||!Number.isInteger(end)||start<range.s.r+1||end<start||end>range.e.r+1||end-start+1>5000) throw badRequest('Select a valid material row range of at most 5,000 rows.');
+  const columns={};
+  for(const key of ['sku','name','quantity','uom','scrapPct','rate','remarks']){
+    const col=String(mapping.columns?.[key]||'').toUpperCase();
+    if(!col) continue;
+    if(!/^[A-Z]{1,2}$/.test(col)||XLSX.utils.decode_col(col)>Math.min(range.e.c,99)) throw badRequest('Invalid mapped column: '+key);
+    columns[key]=col;
+  }
+  if(!(columns.sku||columns.name)||!columns.quantity||new Set(Object.values(columns)).size!==Object.keys(columns).length) throw badRequest('Map distinct material and quantity columns.');
+  const rows=[];
+  for(let row=start;row<=end;row++){
+    const values=Object.values(columns);
+    const raw=Object.fromEntries(values.map(c=>[c,ws[c+row]?.v??'']));
+    const text=Object.fromEntries(values.map(c=>[c,ws[c+row]?.w??raw[c]]));
+    if(!values.some(c=>String(raw[c]).trim()!=='')) continue;
+    rows.push({__row:row,__raw:raw,__manualMapped:true,...text});
+  }
+  if(!rows.length) throw badRequest('No material values in the selected range.');
+  const costed=inspectCostedBomSheet(ws);
+  return {suitable:true,headerRow:start-1,headers:Object.values(columns),columns,rows,skipped:[],costedSource:false,productSku:costed?.productSku||''};
+}
+
+export function parseWorkbook(buffer, { sheet, mapping } = {}) {
   let wb;
   try { wb = XLSX.read(buffer, { type: "buffer", cellDates: true }); }
   catch { throw badRequest("That file could not be read as a spreadsheet. Save it as .xlsx (or .xls / .csv) and try again."); }
   if (!wb.SheetNames.length) throw badRequest("That file has no sheets in it.");
+  if (mapping) {
+    if (!sheet || !wb.Sheets[sheet]) throw badRequest('Select the worksheet for custom column mapping.');
+    return { sheetNames:wb.SheetNames, sheet, ...mapBomColumns(wb.Sheets[sheet],mapping) };
+  }
   const looked = wb.SheetNames.map((name) => ({ name, ...inspectBomSheet(wb.Sheets[name]) }));
   const chosen = sheet && wb.Sheets[sheet]
     ? looked.find((l) => l.name === sheet)
@@ -314,7 +361,7 @@ export async function matchRows(rows, columns) {
   rows.forEach((row, i) => {
     const at = (field) => (columns[field] ? String(row[columns[field]] ?? "").trim() : "");
     const rawSku = at("sku");
-    const rawName = at("name");
+    const rawName = at("name") || (row.__manualMapped && at("quantity") && !rawSku ? "Missing material description" : "");
     if (!rawSku && !rawName) return;
     const sheetRow = row.__row ?? i + 2; // the sheet's own row number
     const qtyText = at("quantity");
@@ -506,6 +553,7 @@ export async function previewBom({
   quantity = 1,
   warehouse,
   overrides = {},
+  mapping,
 }) {
   const {
     sheetNames,
@@ -514,7 +562,7 @@ export async function previewBom({
     headers,
     columns,
     rows, skipped: sourceSkipped, costedSource, productSku,
-  } = parseWorkbook(buffer, { sheet });
+  } = parseWorkbook(buffer, { sheet, mapping });
   const matched = await matchRows(rows, columns);
   const skipped = [...(sourceSkipped || []), ...(matched.skipped || [])];
 
