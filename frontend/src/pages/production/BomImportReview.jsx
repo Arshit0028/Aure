@@ -3,7 +3,7 @@ import ItemSearch from "../../components/ItemSearch.jsx";
 import { checkReview, material, reviewRows } from "../../lib/bomImportReview.js";
 import "../../styles/bom-import-review.css";
 
-export default function BomImportReview({ preview, product, busy, onCancel, onApply, onSheet }) {
+export default function BomImportReview({ preview, product, busy, onCancel, onApply, onSheet, onMap }) {
   const [rows,setRows]=useState(()=>reviewRows(preview.lines || []));
   const [confirmed,setConfirmed]=useState(false);
   const [skipsConfirmed,setSkipsConfirmed]=useState(false);
@@ -18,7 +18,7 @@ export default function BomImportReview({ preview, product, busy, onCancel, onAp
   return <section className="bir" aria-label="Review BOM import">
     <header className="bir-header">
       <div><h3>Review Excel materials</h3><p>{preview.file?.sheet || "BOM"} · {rows.length} source rows · {product?.sku || "Select product"}</p></div>
-      <button type="button" className="btn btn--ghost" onClick={onCancel}>Cancel import</button>
+      <div className="bir-controls">{!preview.template && <button type="button" className="btn btn--sm" disabled={busy} onClick={onMap}>Map columns</button>}<button type="button" className="btn btn--ghost" onClick={onCancel}>Cancel import</button></div>
     </header>
     <div className="bir-stats">
       <span><b>{rows.length}</b> source rows</span><span><b>{count}</b> need attention</span><span><b>{components.length}</b> unique materials</span><span><b>{merged}</b> combined</span>
