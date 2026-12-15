@@ -7,6 +7,7 @@ import { PageHeader, Panel, Skeleton } from "../../components/primitives.jsx";
 import ItemSearch from "../../components/ItemSearch.jsx";
 import ItemChooser from "../../components/ItemChooser.jsx";
 import BomImportReview from "./BomImportReview.jsx";
+import BomColumnMapping from "./BomColumnMapping.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import ProductPicker from "../../components/ProductPicker.jsx";
 import { BomStatusPill, bomStateDetail } from "../../components/BomStatus.jsx";
@@ -40,6 +41,7 @@ export default function BomEditor() {
   /* The Item Master browser: tick several materials and add them in one go (round 101). */
   const [choosing, setChoosing] = useState(false);
   const [importReview, setImportReview] = useState(null);
+  const [columnLayout, setColumnLayout] = useState(null);
 
   useEffect(() => {
     api.get("/production/boms", { params: { limit: 200, status: "APPROVED" } }).then((r) => setBoms(unwrap(r) || [])).catch(() => {});
@@ -72,17 +74,33 @@ export default function BomEditor() {
   const priced = f.components.filter((c) => lineAmount(c) != null).length;
   const bomTotal = f.components.reduce((t, c) => t + (lineAmount(c) || 0), 0);
   const setOp = (i, k, v) => setF((x) => ({ ...x, operations: x.operations.map((o, j) => (j === i ? { ...o, [k]: v } : o)) }));
-  const fromExcel = async (file, sheet) => {
+  const inspectExcel = async (file,sheet) => {
+    const fd=new FormData();
+    fd.append("file",file); fd.append("inspectOnly","true");
+    if(sheet) fd.append("sheet",sheet);
+    setBusy(true);
+    try {
+      const layout=unwrap(await api.post("/bom-engineering/upload-preview",fd,{silent:true}));
+      setColumnLayout({file,layout,key:Date.now()});
+    } catch(e){toast.error(e.message);}
+    finally{setBusy(false);}
+  };
+  const fromExcel = async (file, sheet, mapping) => {
     const fd = new FormData();
     fd.append("file", file);
     fd.append("quantity", "1");
     if (sheet) fd.append("sheet", sheet);
+    if (mapping) fd.append("mapping", JSON.stringify(mapping));
     setBusy(true);
     try {
-      const p = unwrap(await api.post("/bom-engineering/upload-preview", fd));
+      const p = unwrap(await api.post("/bom-engineering/upload-preview", fd,{silent:true}));
       if (p.template?.kind === "ORDER") { toast.error("This file is one work order's BOM. Import it on that work order, not as the product's standard BOM."); return; }
+      setColumnLayout(null);
       setImportReview({ file, preview:p, key:Date.now() });
-    } catch (e) { toast.error(e.message); }
+    } catch (e) {
+      if(mapping) toast.error(e.message);
+      else await inspectExcel(file,sheet);
+    }
     finally { setBusy(false); }
   };
   const applyImport = components => {
@@ -121,7 +139,7 @@ export default function BomEditor() {
     <>
       <PageHeader eyebrow="Production · Engineering" title={id ? `Edit ${number || "BOM"}` : "New bill of material"}
         subtitle="The product's standard BOM. A change for one customer's order is made on that work order instead."
-        actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || !!importReview || !product || Boolean(openBom) || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
+        actions={<><Link className="btn btn--ghost" to="/production/boms">Cancel</Link>{id && <button className="btn" onClick={() => downloadXlsx(`/bom-engineering/boms/${id}/export`).catch((e) => toast.error(e.message))}>Export to Excel</button>}<button className="btn btn--primary" disabled={busy || !!importReview || !!columnLayout || !product || Boolean(openBom) || (!f.components.length && !copyFrom)} onClick={save}><Save size={14} /> Save draft</button></>} />
       <Panel title="Product">
         {/* Group → product → rating → winding → construction, as on a quotation. */}
         {id ? (
@@ -170,7 +188,8 @@ export default function BomEditor() {
         </div>
         {copyFrom && !f.components.length && <div className="muted cr-small">Its components and routing are copied when you save; edit them afterwards.</div>}
       </Panel>
-      {importReview && <BomImportReview key={importReview.key} preview={importReview.preview} product={product} busy={busy} onCancel={()=>setImportReview(null)} onApply={applyImport} onSheet={sheet=>fromExcel(importReview.file,sheet)} />}
+      {columnLayout && <BomColumnMapping key={columnLayout.key} layout={columnLayout.layout} busy={busy} onCancel={()=>setColumnLayout(null)} onSheet={sheet=>inspectExcel(columnLayout.file,sheet)} onApply={mapping=>fromExcel(columnLayout.file,columnLayout.layout.sheet,mapping)} />}
+      {importReview && !columnLayout && <BomImportReview key={importReview.key} preview={importReview.preview} product={product} busy={busy} onCancel={()=>setImportReview(null)} onApply={applyImport} onSheet={sheet=>fromExcel(importReview.file,sheet)} onMap={()=>inspectExcel(importReview.file,importReview.preview.file?.sheet)} />}
       <Panel title={`Components (${f.components.length})`} padded={false}>
         <div className="cr-row" style={{ padding: "8px 16px" }}>
           <div style={{ flex: 1 }}><ItemSearch onPick={(it) => addItems([it])} /></div>
