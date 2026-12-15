@@ -253,10 +253,11 @@ export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
     skipped: p.skipped || [],
     lines: p.lines.map((l) => ({
       row: l.row, rawSku: l.rawSku, rawName: l.rawName, rawUom: l.rawUom, match: l.match, resolved: l.resolved, remarks: l.remarks,
-      item: l.item ? { _id: l.item._id, sku: l.item.sku, name: l.item.name, uom: l.item.uom } : null,
+      item: l.item ? { _id: l.item._id, sku: l.item.sku, name: l.item.name, uom: l.item.uom, decimals: l.item.decimals, standardCost: l.item.standardCost } : null,
       quantity: l.quantity, scrapPct: l.scrapPct || 0, requiredQty: l.requiredQty,
       /* The sheet's own price for the line (Rate / Production Std Cost column), if it has one. */
       rate: l.rate ?? null,
+      candidates: l.candidates || [], message: l.message, invalidRate: l.invalidRate || false, invalidAmount: l.invalidAmount || false,
       problems: l.resolved ? [] : [whyUnmatched(l)],
     })),
   };
