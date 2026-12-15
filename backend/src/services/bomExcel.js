@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import { ensureBomNumber } from './bomNumbering.js';
-import { readRate } from './bomIngest.js';
+import { readRate, stockUnitKey } from './bomIngest.js';
 import { quantityProblem } from './bomRequirement.js';
 
 /**
@@ -133,7 +133,7 @@ export function parseTemplate(buffer) {
 /** Template lines → matched against the Item master (by code, case-insensitive). */
 export async function resolveTemplate(t) {
   const skus = [...new Set(t.lines.map((l) => l.sku))];
-  const items = await M('Item').find({ sku: { $in: skus }, isActive: { $ne: false }, deletedAt: null }).select('sku name uom').populate('uom', 'code decimals').collation({ locale: 'en', strength: 2 }).lean();
+  const items = await M('Item').find({ sku: { $in: skus }, isActive: { $ne: false }, deletedAt: null }).select('sku name uom standardCost').populate('uom', 'code decimals').collation({ locale: 'en', strength: 2 }).lean();
   const bySku = new Map(items.map((i) => [String(i.sku).toUpperCase(), i]));
   const seen = new Set();
   return t.lines.map((l) => {
@@ -141,15 +141,15 @@ export async function resolveTemplate(t) {
     const problems = [];
     if (!item) problems.push('item code not on the Item master');
     if (!(l.quantity > 0) || !Number.isFinite(l.quantity)) problems.push('quantity must be more than zero');
-    if (item && l.rawUom && l.rawUom !== String(item.uom?.code || '').toUpperCase()) problems.push('UOM must match the stock unit; convert quantity and rate explicitly first');
+    if (item && l.rawUom && stockUnitKey(l.rawUom) !== stockUnitKey(item.uom?.code)) problems.push('UOM must match the stock unit; convert quantity and rate explicitly first');
     if (l.invalidRate) problems.push('rate must be a non-negative number or blank');
     if (item && l.quantity > 0 && quantityProblem(l.quantity, item.uom)) problems.push('quantity precision does not match the stock unit; verify conversion');
     if (item && seen.has(String(item._id))) problems.push('item listed twice');
     if (item) seen.add(String(item._id));
     const ok = !problems.length;
     return {
-      row: l.row, rawSku: l.sku, rawName: l.name, rawUom: l.rawUom, match: item ? 'EXACT_CODE' : 'NONE', resolved: ok, problems,
-      item: item ? { _id: item._id, sku: item.sku, name: item.name, uom: item.uom?.code || null } : null,
+      row: l.row, rawSku: l.sku, rawName: l.name, rawUom: stockUnitKey(l.rawUom), invalidRate: l.invalidRate, match: item ? 'EXACT_CODE' : 'NONE', resolved: ok, problems,
+      item: item ? { _id: item._id, sku: item.sku, name: item.name, uom: item.uom?.code || null, decimals: item.uom?.decimals ?? 3, standardCost: item.standardCost ?? null } : null,
       quantity: l.quantity, scrapPct: l.scrapPct, isCritical: l.critical, remarks: l.remarks, rate: l.rate ?? null,
       requiredQty: t.kind === 'ORDER' ? l.quantity : null,
     };
