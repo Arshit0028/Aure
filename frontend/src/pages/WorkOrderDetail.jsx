@@ -4,7 +4,6 @@ import DesignControl from "../components/DesignControl.jsx";
 import WorkOrderTail from "../components/WorkOrderTail.jsx";
 import { motion } from "framer-motion";
 import {
-  Send,
   PlayCircle,
   PackageMinus,
   PackagePlus,
@@ -32,7 +31,6 @@ import {
   fmtNum,
   fmtMoney,
 } from "../components/primitives.jsx";
-import { ApprovalPanel } from "../components/ApprovalPanel.jsx";
 import WorkOrderBomPanel from "../components/WorkOrderBomPanel.jsx";
 import WorkOrderLineBom from "../components/WorkOrderLineBom.jsx";
 import ItemCell from "../components/ItemCell.jsx";
@@ -108,19 +106,6 @@ export default function WorkOrderDetail() {
   if (loading || !wo) return <Skeleton height={320} />;
 
   const refreshAll = () => Promise.all([reload(), reloadAvailability(), reloadIssues(), reloadEntries(), reloadFlow(), reloadBom()]);
-
-  const submit = async () => {
-    setBusy(true);
-    try {
-      await post(`/production/work-orders/${id}/submit`);
-      toast.success("Sent for approval");
-      reload();
-    } catch (err) {
-      toast.error(err);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const release = async () => {
     setBusy(true);
@@ -234,7 +219,7 @@ export default function WorkOrderDetail() {
         actions={
           <>
             <StatusPill value={wo.priority} />
-            <StatusPill value={wo.status} />
+            <StatusPill value={["PENDING_APPROVAL", "APPROVED"].includes(wo.status) ? "DRAFT" : wo.status} />
             {wo.packageRef && (
               <Link
                 className="s-chip"
@@ -247,16 +232,7 @@ export default function WorkOrderDetail() {
               </Link>
             )}
             <PrintButton path={`work-orders/${wo._id}`} />
-            {wo.status === "DRAFT" && can("production.create") && (
-              <button
-                className="btn btn-signal"
-                disabled={busy}
-                onClick={submit}
-              >
-                <Send size={14} /> Submit for approval
-              </button>
-            )}
-            {wo.status === "APPROVED" &&
+            {["DRAFT", "PENDING_APPROVAL", "APPROVED"].includes(wo.status) &&
               can("production.create", "production.approve") && (
                 <button
                   className="btn btn-signal"
@@ -331,10 +307,6 @@ export default function WorkOrderDetail() {
       </nav>
       <section id="wo-readiness" className="wo-section">
         {flow && <WorkflowStrip flow={flow} id={id} can={can} bomView={bomView} onChanged={refreshAll} />}
-        <details className="wo-fold" open={wo.status === "PENDING_APPROVAL" || wo.status === "PENDING"}>
-          <summary>Work order approval <StatusPill value={wo.approval?.status || wo.status} /></summary>
-          <div className="wo-fold-body"><ApprovalPanel requestId={wo.approval?.requestId} decisionUrl={`/production/work-orders/${id}/decision`} onDecided={refreshAll} /></div>
-        </details>
       </section>
       <section id="wo-bom" className="wo-section">
           <WorkOrderLineBom key={id} woId={id} wo={wo} availability={availability}>
