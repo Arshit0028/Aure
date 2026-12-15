@@ -230,7 +230,7 @@ export function whyUnmatched(l) {
 }
 
 /** Reads an Excel BOM through the existing matcher (bomIngest) — nothing is saved. */
-export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
+export async function previewUpload({ buffer, filename, quantity = 1, sheet, mapping }) {
   const { parseTemplate, resolveTemplate } = await import('./bomExcel.js');
   const t = parseTemplate(buffer);
   if (t) {
@@ -245,7 +245,7 @@ export async function previewUpload({ buffer, filename, quantity = 1, sheet }) {
     };
   }
   const bi = (await import('./bomIngest.js')).default;
-  const p = await bi.previewBom({ buffer, filename, sheet, quantity });
+  const p = await bi.previewBom({ buffer, filename, sheet, quantity, mapping });
   return {
     summary: p.summary, sheetNames: p.sheetNames,
     /* Which sheet and heading row were read, and the headings / totals set aside (round 113). */
