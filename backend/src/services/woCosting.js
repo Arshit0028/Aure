@@ -119,8 +119,32 @@ async function pricingContext(itemIds,plant) {
   return { items: new Map(items.map((i) => [S(i._id), i])), grn, po, batches };
 }
 
+/** Only the exact attached BOM revision may supply a standard estimate.
+ * Never revalue already-issued stock, nor use another product's current BOM.
+ * Ambiguous duplicate rates are deliberately ignored. */
+export function attachedBomRates(wo, bom) {
+  const rates = new Map();
+  if (!bom || S(wo.bom) !== S(bom._id) || Number(wo.bomVersion) !== Number(bom.version) || !['APPROVED', 'OBSOLETE'].includes(bom.status)) return rates;
+  const duplicates = new Set();
+  for (const c of bom.components || []) {
+    const key = S(c.item);
+    if (!key) continue;
+    if (rates.has(key)) duplicates.add(key);
+    const rate = Number(c.rate);
+    rates.set(key, Number.isFinite(rate) && rate > 0 ? rate : null);
+  }
+  for (const key of duplicates) rates.delete(key);
+  return rates;
+}
+
+async function lockedBoms(wos) {
+  const ids = [...new Set(wos.map(w => S(w.bom)).filter(id => mongoose.isValidObjectId(id)))];
+  const docs = ids.length ? await M('Bom').find({ _id: { $in: ids } }).select('version status components.item components.rate').lean() : [];
+  return new Map(docs.map(b => [S(b._id), b]));
+}
+
 /** The price for quantity not yet in stock. */
-function toBuyRate(itemId, ctx) {
+function toBuyRate(itemId, ctx, bomRates = new Map()) {
   const k = S(itemId);
   const po = ctx.po.get(k);
   if (po) return { rate: po.rate, source: `Open PO ${po.number}${po.supplier?` · ${po.supplier}`:''} (estimate)` };
@@ -128,6 +152,7 @@ function toBuyRate(itemId, ctx) {
   if (g?.rate > 0) return { rate: g.rate, source: `Last purchase ${g.grn}${g.supplier ? ` · ${g.supplier}` : ''}` };
   const it = ctx.items.get(k);
 
+  if (Number(bomRates.get(k)) > 0) return { rate: bomRates.get(k), source: 'Attached BOM standard rate (estimate)' };
   if (Number(it?.standardCost) > 0) return { rate: Number(it.standardCost), source: 'Item standard cost' };
   return null;
 }
@@ -147,7 +172,7 @@ async function issuedTo(woIds,{trace=true}={}) {
 }
 
 /** Live-priced material lines for one work order. Batches are filtered to its source warehouse when it has one. */
-function priceLines(wo, ctx, issued, manualRates) {
+function priceLines(wo, ctx, issued, manualRates, bomRates = new Map()) {
   const manual = new Map((manualRates || []).map((r) => [S(r.item), r]));
   const requirements=liveMaterial(wo);
   const known=new Set(requirements.map(r=>r.item));
@@ -156,7 +181,7 @@ function priceLines(wo, ctx, issued, manualRates) {
     const it = ctx.items.get(r.item);
     const src = S(wo.warehouseSource);
     const batches = (ctx.batches.get(r.item) || []).filter((b) => !src || b.warehouse === src);
-    const auto = priceMaterial({ required: r.qty, issued: issued?.get(r.item) || { qty: 0, value: 0 }, batches, toBuy: toBuyRate(r.item, ctx) });
+    const auto = priceMaterial({ required: r.qty, issued: issued?.get(r.item) || { qty: 0, value: 0 }, batches, toBuy: toBuyRate(r.item, ctx, bomRates) });
     const m = manual.get(r.item);
     const rate = m ? Number(m.rate) : auto.rate;
     const booked=issued?.get(r.item)||{qty:0,value:0,movements:[]};
@@ -209,7 +234,7 @@ const fingerprint = (rows) => rows.map((r) => `${r.item}:${r.qty}`).sort().join(
 async function loadWo(woId) {
   if (!mongoose.isValidObjectId(String(woId || ''))) throw E(404, 'Work order not found.', 'NOT_FOUND');
   const wo = await M('WorkOrder').findById(woId)
-    .select('number status quantity item components plant salesOrderNumber productionStage warehouseSource materialCost')
+    .select('number status quantity item components bom bomVersion plant salesOrderNumber productionStage warehouseSource materialCost')
     .populate('item', 'sku name')
     .lean();
   if (!wo) throw E(404, 'Work order not found.', 'NOT_FOUND');
@@ -223,7 +248,8 @@ export async function view(woId) {
   const rows = liveMaterial(wo);
   const issued=await issuedTo([wo._id]);
   const ctx=await pricingContext([...rows.map(r=>r.item),...issued.get(S(wo._id)).keys()],wo.plant);
-  const lines = priceLines(wo, ctx, issued.get(S(wo._id)), sheet?.materialRates);
+  const boms = await lockedBoms([wo]);
+  const lines = priceLines(wo, ctx, issued.get(S(wo._id)), sheet?.materialRates, attachedBomRates(wo, boms.get(S(wo.bom))));
   const headOf = new Map((sheet?.heads || []).map((h) => [h.key, h]));
   const heads = WO_HEADS.map((h) => {
     const set = headOf.get(h.key);
@@ -362,13 +388,14 @@ export async function queue({ status, search, limit = 200 } = {}) {
     f.$or = [{ number: rx }, { salesOrderNumber: rx }];
   }
   const wos = await M('WorkOrder').find(f).sort({ createdAt: -1 }).limit(Math.min(Number(limit) || 200, 500))
-    .select('number status quantity item components plant salesOrderNumber requiredBy warehouseSource').populate('item', 'sku name').lean();
+    .select('number status quantity item components bom bomVersion plant salesOrderNumber requiredBy warehouseSource').populate('item', 'sku name').lean();
   const sheets = new Map((await WoCostSheet.find({ workOrder: { $in: wos.map((w) => w._id) } })
     .select('workOrder status materialRates heads finalisedAt snapshot.summary.totalCost snapshot.fingerprint').lean()).map((x) => [S(x.workOrder), x]));
   const issued=await issuedTo(wos.map(w=>w._id),{trace:false});
   const perPlant=new Map();for(const w of wos){const k=S(w.plant);if(!perPlant.has(k))perPlant.set(k,[]);perPlant.get(k).push(...liveMaterial(w).map(m=>m.item),...(issued.get(S(w._id))?.keys()||[]));}
   const contexts=await Promise.all([...perPlant].map(async([plant,items])=>[plant,await pricingContext(items,plant||null)]));
   const ctxByPlant=new Map(contexts);
+  const boms = await lockedBoms(wos);
   const headsOf = (sh) => WO_HEADS.map((h) => {
     const set = (sh?.heads || []).find((x) => x.key === h.key);
     return { key: h.key, basis: set?.basis || 'AMOUNT', value: Number(set?.value || 0) };
@@ -376,7 +403,7 @@ export async function queue({ status, search, limit = 200 } = {}) {
   const rows = wos.map((wo) => {
     const sh = sheets.get(S(wo._id));
     const mat = liveMaterial(wo);
-    const lines = priceLines(wo,ctxByPlant.get(S(wo.plant)),issued.get(S(wo._id)),sh?.materialRates);
+    const lines = priceLines(wo,ctxByPlant.get(S(wo.plant)),issued.get(S(wo._id)),sh?.materialRates, attachedBomRates(wo, boms.get(S(wo.bom))));
     const live = computeTotals({ lines, heads: headsOf(sh), quantity: wo.quantity });
     const state = sh?.status || 'NOT_STARTED';
     const finalTotal = state === 'FINAL' ? sh.snapshot?.summary?.totalCost ?? null : null;
