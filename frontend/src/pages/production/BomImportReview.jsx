@@ -21,7 +21,7 @@ export default function BomImportReview({ preview, product, busy, onCancel, onAp
       <button type="button" className="btn btn--ghost" onClick={onCancel}>Cancel import</button>
     </header>
     <div className="bir-stats">
-      <span><b>{rows.length}</b> source rows</span><span><b>{count}</b> need attention</span><span><b>{components.length}</b> unique materials</span><span><b>{Math.max(0,merged-count)}</b> combined</span>
+      <span><b>{rows.length}</b> source rows</span><span><b>{count}</b> need attention</span><span><b>{components.length}</b> unique materials</span><span><b>{merged}</b> combined</span>
     </div>
     {preview.sheetNames?.length>1 && <label className="bir-field">Excel sheet<select className="input" disabled={busy} value={preview.file?.sheet||""} onChange={e=>onSheet(e.target.value)}>{preview.sheetNames.map(s=><option key={s}>{s}</option>)}</select></label>}
     <p>Match against the existing Item Master. Choose the exact specification and enter quantity and rate in its stock unit. Compatible repeated rows are combined; conflicting rates or scrap percentages must be corrected first.</p>
