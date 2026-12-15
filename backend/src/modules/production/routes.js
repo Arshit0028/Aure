@@ -17,6 +17,7 @@ import { badRequest, conflict, notFound } from '../../utils/errors.js';
 import { round2 } from '../../utils/totals.js';
 import { nextNumber, numberFromSalesOrder } from '../../services/numberSeries.js';
 import { withTransaction } from '../../config/db.js';
+import { canReleaseWorkOrderStatus, retireWorkOrderApproval } from '../../services/woApproval.js';
 import { postMovementLine, postOutbound, consumeReservation, availableQty, availableQtyMany, reserveStock, releaseReservation } from '../../services/stockService.js';
 import fg from '../../services/finishedGoods.js';
 import fgAuto from '../../services/fgAutoRelease.js';
@@ -521,30 +522,28 @@ router.use('/work-orders', crudRouter({
       ok(res, rows, { shortages: rows.filter((x) => x.shortage > 0).length });
     }));
 
+    // Compatibility for old clients: no separate approval is created.
     r.post('/:id/submit', requirePermission('production.create'), asyncHandler(async (req, res) => {
       const doc = await WorkOrder.findById(req.params.id);
       if (!doc) throw notFound('Work order not found');
-      const out = await submitDocument({ doc, module: 'production', entityType: 'WorkOrder', amountField: 'quantity', user: req.user });
-      ok(res, out.doc, { approvalRequired: out.required });
+      if (!canReleaseWorkOrderStatus(doc.status)) throw conflict('This work order cannot be released in its current state');
+      ok(res, doc, { approvalRequired: false });
     }));
 
     r.post('/:id/decision', requirePermission('production.approve', 'approvals.approve'), asyncHandler(async (req, res) => {
-      const doc = await WorkOrder.findById(req.params.id);
-      if (!doc) throw notFound('Work order not found');
-      const out = await decideDocument({ doc, module: 'production', entityType: 'WorkOrder', action: req.body.action, comment: req.body.comment, user: req.user });
-      ok(res, out.doc, { approvalStatus: out.request.status });
+      throw conflict('Separate work order approvals are retired. Use Release to production.');
     }));
 
     /**
      * Release gate. All prerequisites are checked server-side:
-     * work-order approval, BOM approval, and design approval when required.
+     * BOM approval and design approval when required; no separate WO approval.
      */
     /* Releasing is planning (production.create / approve), not floor work (round 99). */
     r.post('/:id/release', requirePermission('production.approve', 'production.create'), asyncHandler(async (req, res) => {
       const wo = await WorkOrder.findById(req.params.id);
       if (!wo) throw notFound('Work order not found');
       if (wo.status === 'RELEASED') throw conflict('This work order is already released');
-      if (wo.status !== 'APPROVED') throw conflict(`Work order is ${wo.status.toLowerCase()} — it must be approved before release`);
+      if (!canReleaseWorkOrderStatus(wo.status)) throw conflict(`Work order is ${wo.status.toLowerCase()} — it cannot be released in this state`);
       /* Order-to-cash: costing approved, engineering frozen, handed over and planned (O2C-304..401). */
       const gates = await import('../../services/o2c/gates.js');
       await gates.assertReleasable(wo);
@@ -589,7 +588,7 @@ router.use('/work-orders', crudRouter({
 
       const released = await withTransaction(async (session) => {
       const fresh = await WorkOrder.findById(wo._id).session(session);
-      if (!fresh || fresh.status !== 'APPROVED') throw conflict('Work order status changed; refresh before release');
+      if (!fresh || !canReleaseWorkOrderStatus(fresh.status)) throw conflict('Work order status changed; refresh before release');
       if (fresh.updatedAt?.getTime() !== wo.updatedAt?.getTime()) throw conflict('Work order changed during release; refresh and retry');
       for (const c of fresh.components) {
         const owed = q6(c.requiredQty - (c.issuedQty || 0) + (c.returnedQty || 0));
@@ -600,6 +599,7 @@ router.use('/work-orders', crudRouter({
         }, session);
       }
 
+      await retireWorkOrderApproval(fresh, req.user, session);
       fresh.status = 'RELEASED';
       fresh.releasedAt = new Date();
       fresh.releasedBy = req.user._id;
