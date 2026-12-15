@@ -142,8 +142,55 @@ const HEADER_SCAN_ROWS = 30;
  * opens with the company name, "BILL OF MATERIALS", the product and the date still reads.
  * It used to take row 1 as the header, and such a sheet failed with "Could not find an item column".
  */
+// Engineering's costed transformer layout: separate category/description, repeated
+// serials, optional zero-quantity entries, a material subtotal followed by cost
+// heads and a legacy item-code reference list. Never import the trailing list.
+export function inspectCostedBomSheet(ws) {
+  if (!ws?.['!ref']) return null;
+  const first = XLSX.utils.decode_range(ws['!ref']).s.r;
+  const cells = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true, blankrows: true });
+  const at = cells.slice(0, HEADER_SCAN_ROWS).findIndex(row => {
+    const h = row.map(norm);
+    return ['itemname','description','qty','unit','productionstdcost','totalproductionstdcost'].every(x => h.includes(x));
+  });
+  if (at < 0) return null;
+  const h = cells[at].map(norm);
+  const pos = key => h.indexOf(key);
+  const columns = { sku: 'Item code', name: 'Description', quantity: 'Qty', uom: 'UOM', rate: 'Production Std Cost', remarks: 'Remarks' };
+  const rows = [], skipped = [];
+  const aliases = { KGS: 'KG', KG: 'KG', NOS: 'NOS', PCS: 'PCS', LTR: 'LTR', ROLL: 'ROLL', PCK: 'PKT', PKT: 'PKT', SET: 'SET', MTR: 'MTR', GRAMS: 'G' };
+  const value = (r, k) => r[pos(k)] ?? '';
+  for (let i = at + 1; i < cells.length; i++) {
+    const r = cells[i];
+    const item = String(value(r,'itemname')).trim(), description = String(value(r,'description')).trim();
+    const q = value(r,'qty'), unit = String(value(r,'unit')).trim();
+    const rate = value(r,'productionstdcost'), amount = value(r,'totalproductionstdcost');
+    const row = first + i + 1;
+    // The first non-component monetary subtotal ends the material list (even
+    // when the source's subtotal label is blank, as in 800 kVA).
+    if (!item && !description && typeof amount === 'number') break;
+    if (!item && !description) continue;
+    if (q === 0 || String(q).trim() === '0') {
+      skipped.push({ row, text: [item,description].filter(Boolean).join(' — '), reason: 'zero-quantity source component' });
+      continue;
+    }
+    const sku = String(value(r,'itemcode')).trim();
+    const name = [item,description].filter(Boolean).join(' — ');
+    const sourceUnit = unit.toUpperCase().replace(/\.$/,'');
+    const uom = aliases[sourceUnit] || sourceUnit;
+    const invalidRate = typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0;
+    const invalidAmount = typeof q === 'number' && typeof rate === 'number' && typeof amount === 'number' && Math.abs(q*rate-amount) > .011;
+    // No guessed SKU for a dimensional specification; operator must fill code
+    // in the source or use the mapped ERP workbook. Missing qty remains a row.
+    rows.push({ __row: row, __costedSource: true, __invalidRate: invalidRate, __invalidAmount: invalidAmount, 'Item code': sku, Description: name, Qty: q, UOM: uom, 'Production Std Cost': rate, Remarks: 'Source row '+row, __raw: { Qty:q, 'Production Std Cost':rate } });
+  }
+  return { suitable: rows.length > 0, headerRow: first + at + 1, headers: Object.values(columns), columns, fields: 20, rows, skipped, costedSource: true };
+}
+
 export function inspectBomSheet(ws) {
   if (!ws?.["!ref"]) return { suitable: false, rows: [] };
+  const costed = inspectCostedBomSheet(ws);
+  if (costed) return costed;
   const first = XLSX.utils.decode_range(ws["!ref"]).s.r;
   const text = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false, blankrows: true });
   const raw = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: true, blankrows: true });
@@ -199,7 +246,7 @@ export function parseWorkbook(buffer, { sheet } = {}) {
       `${where} BOM table: a header row with an item column ("Item Code", "Part No" or "Description") and a quantity column ("Qty" or "Quantity"). Sheets: ${wb.SheetNames.join(", ")}`,
     );
   }
-  return { sheetNames: wb.SheetNames, sheet: chosen.name, headerRow: chosen.headerRow, headers: chosen.headers, columns: chosen.columns, rows: chosen.rows };
+  return { sheetNames: wb.SheetNames, sheet: chosen.name, headerRow: chosen.headerRow, headers: chosen.headers, columns: chosen.columns, rows: chosen.rows, skipped: chosen.skipped || [], costedSource: chosen.costedSource || false };
 }
 
 /** A number from a cell: the value itself, else the first number in its text ("2.5 kg", "1,250"). */
@@ -262,6 +309,7 @@ export async function matchRows(rows, columns) {
       scrapPct: columns.scrapPct ? (cellNumber(row.__raw?.[columns.scrapPct], at("scrapPct")) || 0) : 0,
       remarks: at("remarks"),
       rate: columns.rate ? readRate(row.__raw?.[columns.rate] ?? row[columns.rate]) : null,
+      costedSource: row.__costedSource === true, invalidRate: row.__invalidRate === true, invalidAmount: row.__invalidAmount === true,
     });
   });
 
@@ -311,6 +359,7 @@ export async function matchRows(rows, columns) {
       uomUnknown: Boolean(r.rawUom && !uomByCode.get(r.rawUom.toUpperCase())),
     };
 
+    if (r.costedSource && (!r.rawSku || r.invalidRate || r.invalidAmount)) return { ...base, match: 'UNMATCHED', item: null, candidates: [], message: !r.rawSku ? 'Add the verified ERP Item code; dimensional source names must not be guessed' : r.invalidRate ? 'Source standard cost is missing or zero' : 'Quantity × rate differs from source amount' };
     if (!(r.quantity > 0)) {
       return {
         ...base,
@@ -331,6 +380,7 @@ export async function matchRows(rows, columns) {
           candidates: [],
         };
 
+      if (r.costedSource) return { ...base, match: 'UNMATCHED', item: null, candidates: [], message: 'Source Item code is not on the active master' };
       const near = byKey.get(key(r.rawSku)) || [];
       if (near.length === 1)
         return {
@@ -431,10 +481,10 @@ export async function previewBom({
     headerRow,
     headers,
     columns,
-    rows,
+    rows, skipped: sourceSkipped,
   } = parseWorkbook(buffer, { sheet });
   const matched = await matchRows(rows, columns);
-  const skipped = matched.skipped || [];
+  const skipped = [...(sourceSkipped || []), ...(matched.skipped || [])];
 
   /* A reviewer can bind an unmatched or ambiguous row to an item by hand; the
      override is keyed by spreadsheet row so it survives a re-parse. */
