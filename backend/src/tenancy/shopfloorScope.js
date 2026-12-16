@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { insertManySession } from './insertManyContext.js';
 import { allowedFloors, ownsAll, assignedPurchaseRequisition } from './shopfloorPolicy.js';
 
 let getStore = () => null;
@@ -125,12 +126,10 @@ export function install(name,schema) {
     }
     throw forbidden();
   });
-  schema.pre('insertMany',function(next,docs,options){
-    (async()=>{
-      const keys=active();
-      if(keys===null) return;
-      const c=await constraints(kind,keys,options?.session);
-      if((docs||[]).some(d=>!c.permits(d))) throw forbidden();
-    })().then(()=>next(),next);
+  schema.pre('insertMany',async function(docs){
+    const keys=active();
+    if(keys===null) return;
+    const c=await constraints(kind,keys,insertManySession());
+    if([].concat(docs||[]).some(d=>!c.permits(d))) throw forbidden();
   });
 }

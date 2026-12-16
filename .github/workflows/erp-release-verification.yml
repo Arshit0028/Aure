@@ -85,19 +85,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Collect full and runtime-only npm advisory evidence
+      - name: Collect npm evidence and reject high or critical advisories
         shell: bash
         run: |
           mkdir -p security-evidence
+          gate=0
           for part in backend frontend; do
             for scope in full runtime; do
               args=()
               if [ "$scope" = runtime ]; then args+=(--omit=dev); fi
               status=0
-              (cd "$part" && npm audit "${args[@]}" --json) > "security-evidence/$part-$scope.json" || status=$?
-              node --input-type=module -e 'import fs from "node:fs"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(r.error||!r.metadata?.vulnerabilities)process.exit(1); console.log(process.argv[1],JSON.stringify(r.metadata.vulnerabilities)); for(const [name,v] of Object.entries(r.vulnerabilities||{}))console.log(name,v.severity,JSON.stringify(v.fixAvailable));' "security-evidence/$part-$scope.json"
+              (cd "$part" && npm audit --audit=true "${args[@]}" --json) > "security-evidence/$part-$scope.json" || status=$?
+              node --input-type=module -e 'import fs from "node:fs"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const counts=r.metadata?.vulnerabilities; if(r.error||!counts||!["info","low","moderate","high","critical","total"].every(k=>Number.isSafeInteger(counts[k])&&counts[k]>=0))process.exit(1); if(Number(process.argv[2])!==0&&counts.total===0)process.exit(1); console.log(process.argv[1],JSON.stringify(r.metadata.vulnerabilities)); for(const [name,v] of Object.entries(r.vulnerabilities||{}))console.log(name,v.severity,JSON.stringify(v.fixAvailable)); if(Number(r.metadata.vulnerabilities.high||0)+Number(r.metadata.vulnerabilities.critical||0)>0)process.exit(2);' "security-evidence/$part-$scope.json" "$status" || gate=1
             done
           done
+          if [ "$gate" -ne 0 ]; then echo '::error::Dependency security gate failed or audit evidence is unavailable.'; exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

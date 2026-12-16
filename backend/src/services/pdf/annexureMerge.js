@@ -6,7 +6,7 @@
  *   PDF   → pages copied in by pdf-lib just before the closing page, each
  *           stamped with its annexure label and "page x / y"
  *
- * Libraries are loaded on first use: `npm i pdf-lib exceljs` in backend/.
+ * Libraries are loaded on first use; both PDF and spreadsheet readers are locked in package.json.
  * A missing library is reported by name instead of crashing the server.
  */
 
@@ -34,24 +34,36 @@ const cellText = (v) => {
 
 /** Workbook bytes → [{ name, rows: string[][], truncated }]; blank rows and columns dropped. */
 export async function readWorkbook(buffer) {
-  const { default: ExcelJS } = await lib('exceljs');
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer);
+  const { default: XLSX } = await lib('xlsx');
+  let wb;
+  try {
+    wb = XLSX.read(buffer, { type: 'buffer', cellDates: true });
+  } catch {
+    throw Object.assign(new Error('That file could not be read as an Excel workbook.'), { status: 400, expose: true });
+  }
   const sheets = [];
-  wb.eachSheet((ws) => {
-    if (ws.state && ws.state !== 'visible') return;
-    const rows = [];
-    let truncated = false;
-    ws.eachRow({ includeEmpty: false }, (row) => {
-      if (rows.length > MAX_SHEET_ROWS) { truncated = true; return; }
-      const vals = [];
-      for (let c = 1; c <= Math.min(ws.columnCount || MAX_SHEET_COLS, MAX_SHEET_COLS); c += 1) vals.push(cellText(row.getCell(c).value).trim());
-      if (vals.some(Boolean)) rows.push(vals);
-    });
-    if (!rows.length) return;
-    const used = rows[0].map((_, c) => rows.some((r) => r[c])).lastIndexOf(true) + 1;
-    sheets.push({ name: ws.name, rows: rows.map((r) => r.slice(0, used)), truncated });
-  });
+  for (const [index, name] of wb.SheetNames.entries()) {
+    if (wb.Workbook?.Sheets?.[index]?.Hidden) continue;
+    const ws = wb.Sheets[name];
+    if (!ws?.['!ref']) continue;
+    // Iterate stored cells rather than a potentially enormous worksheet range.
+    // Keep the source column positions and the original visible-sheet semantics.
+    const byRow = new Map();
+    for (const [address, cell] of Object.entries(ws)) {
+      if (!/^[A-Z]+[1-9]\d*$/.test(address)) continue;
+      const { r, c } = XLSX.utils.decode_cell(address);
+      if (c >= MAX_SHEET_COLS || cell?.t === 'e') continue;
+      const value = cellText(cell?.v ?? cell?.l?.Target).trim();
+      if (!value) continue;
+      if (!byRow.has(r)) byRow.set(r, Array(MAX_SHEET_COLS).fill(''));
+      byRow.get(r)[c] = value;
+    }
+    const ordered = [...byRow.entries()].sort(([a], [b]) => a - b);
+    const rows = ordered.slice(0, MAX_SHEET_ROWS).map(([, row]) => row);
+    if (!rows.length) continue;
+    const used = rows[0].map((_, col) => rows.some((row) => row[col])).lastIndexOf(true) + 1;
+    sheets.push({ name, rows: rows.map((row) => row.slice(0, used)), truncated: ordered.length > MAX_SHEET_ROWS });
+  }
   return sheets;
 }
 

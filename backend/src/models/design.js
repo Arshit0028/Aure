@@ -79,14 +79,13 @@ revisionSchema.index({ package: 1, sequence: 1 }, { unique: true });
  * revision being frozen right now is not yet a frozen revision. Once it is
  * saved, every later save is subject to the guard as intended.
  */
-revisionSchema.pre('save', function (next) {
+revisionSchema.pre('save', function () {
   const freezingNow = this.isModified('frozenAt');
   if (!this.isNew && this.frozenAt && !freezingNow) {
     const editable = ['supersededBy', 'status', 'comments', 'approval', 'updatedAt', 'updatedBy'];
     const touched = this.modifiedPaths().filter((p) => !editable.some((e) => p.startsWith(e)));
-    if (touched.length) return next(new Error(`Approved revision is frozen. Create a new revision instead of editing: ${touched.join(', ')}`));
+    if (touched.length) throw new Error(`Approved revision is frozen. Create a new revision instead of editing: ${touched.join(', ')}`);
   }
-  next();
 });
 
 export const DesignRevision = model('DesignRevision', revisionSchema);

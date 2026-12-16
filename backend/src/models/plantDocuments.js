@@ -198,7 +198,7 @@ const plantDocumentProfileSchema = new Schema(
 );
 
 /* GSTIN carries the state; the two must agree or tax splits go wrong. */
-plantDocumentProfileSchema.pre('validate', function gstinMatchesState(next) {
+plantDocumentProfileSchema.pre('validate', function gstinMatchesState() {
   if (this.gstin && this.address?.stateCode && this.gstin.slice(0, 2) !== this.address.stateCode) {
     this.invalidate('gstin', `GSTIN begins ${this.gstin.slice(0, 2)} but the plant's state code is ${this.address.stateCode}.`);
   }
@@ -216,7 +216,6 @@ plantDocumentProfileSchema.pre('validate', function gstinMatchesState(next) {
       if (!DOCUMENT_KINDS.includes(k)) this.invalidate('titles', `Unknown document type "${k}".`);
     }
   }
-  next();
 });
 
 export const PlantDocumentProfile = register('PlantDocumentProfile', plantDocumentProfileSchema);
