@@ -409,14 +409,15 @@ export const patch = (url, body) => request("patch", url, body);
 export const put = (url, body, config) => request("put", url, body, config);
 export const del = (url) => request("delete", url);
 
-export async function upload(url, formData, onProgress) {
+export async function upload(url, formData, onProgress, {silent=false}={}) {
   const res = await api.post(url, formData, {
     headers: { "Content-Type": "multipart/form-data" },
     timeout: UPLOAD_TIMEOUT_MS,
+    silent,
     onUploadProgress: (e) =>
       onProgress?.(e.total ? Math.round((e.loaded / e.total) * 100) : 0),
   });
-  notify.success("File uploaded");
+  if(!silent) notify.success("File uploaded");
   return { data: res.data?.data, meta: res.data?.meta };
 }
 

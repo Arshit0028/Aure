@@ -76,7 +76,7 @@ export default function InspectionDetail() {
   const [type, setType] = useState("PDI");
   const [number, setNumber] = useState("");
   const [reportSerials,setReportSerials]=useState([]);
-  const {data:serialChoices,loading:serialLoading,error:serialError,reload:reloadSerials}=useResource(`/quality/inspections/${id}/product-serials`,null,{live:["ProductSerial"]});
+  const {data:serialChoices,meta:serialMeta,loading:serialLoading,error:serialError,reload:reloadSerials}=useResource(`/quality/inspections/${id}/product-serials`,null,{live:["ProductSerial"]});
   const [busy, setBusy] = useState(false);
   const [uploadError,setUploadError]=useState("");
   const [progress,setProgress]=useState(null);
@@ -363,6 +363,7 @@ export default function InspectionDetail() {
                 </div>
               )}
 
+              {serialRequired&&serialMeta?.tracked&&!serialChoices?.length&&<div className="banner banner--warn" role="alert">This Work Order has no assigned serials yet. Ask Production to reconcile its existing serials; do not create new ones here. <button type="button" className="btn btn--sm" onClick={reloadSerials}>Refresh serials</button></div>}
               {serialRequired&&serialError&&<p role="alert">Serials could not load. <button type="button" className="btn btn--sm" onClick={reloadSerials}>Retry</button></p>}
               {uploadError&&<div className="banner banner--warn" role="alert">{uploadError}</div>}
               {progress!=null&&<div role="status"><progress max={100} value={progress}/> {progress===100?"Saving report…":progress+"% uploaded"}</div>}
@@ -376,7 +377,7 @@ export default function InspectionDetail() {
               <button
                 className="btn btn--primary"
                 onClick={() => fileRef.current?.click()}
-                disabled={busy || (type === "PDI" && !isFinal) || (serialRequired && (serialLoading || serialError || (serialChoices?.length>0&&!reportSerials.length)))}
+                disabled={busy || (type === "PDI" && !isFinal) || (serialRequired && (serialLoading || serialError || ((serialMeta?.tracked||serialChoices?.length>0)&&!reportSerials.length)))}
               >
                 <Upload size={14} /> {busy ? "Uploading…" : "Choose report file"}
               </button>
