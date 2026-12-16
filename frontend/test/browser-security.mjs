@@ -60,6 +60,25 @@ try{
  // Legacy single-PR PO without allocation array and an RFQ whose source was removed.
  await db.collection('purchaseorders').insertOne({_id:legacyPO,number:'CI-LEGACY-PO',plant,division:'TRANSFORMER',owner:buyer,status:'APPROVED',materialRequest:assignedPR,lines:[{_id:new mongoose.Types.ObjectId(),materialRequestLine:legacyLine,quantity:2,rate:125}]});
  await db.collection('rfqs').insertOne({_id:missingParentRfq,number:'CI-HISTORICAL-RFQ',plant,division:'TRANSFORMER',owner:buyer,status:'COMPLETED',materialRequest:new mongoose.Types.ObjectId(),lines:[]});
+
+ // Release-specific synthetic documents. Never use production data or a production database.
+ const id=()=>new mongoose.Types.ObjectId();
+ const raw=id(),kg=id(),nos=id(),order=id(),orderLine=id(),wo=id(),serial=id(),inspection=id(),shipment=id(),secondShipment=id();
+ const qualityRole=id(),qualityUser=id();
+ await db.collection('roles').insertOne({_id:qualityRole,code:'QUALITY',name:'CI Quality',permissions:['quality.read','quality.update'],isActive:true});
+ await db.collection('users').insertOne({_id:qualityUser,name:'CI Quality',email:'quality@example.test',passwordHash:hash,roles:[qualityRole],isActive:true,divisions:['TRANSFORMER'],shopfloors:['TRANSFORMER']});
+ await db.collection('user_plant_access').insertMany([{user:admin,allPlants:true,plants:[plant,otherPlant],defaultPlant:plant,version:1},{user:qualityUser,allPlants:false,plants:[plant],defaultPlant:plant,version:1}]);
+ await db.collection('uoms').insertMany([{_id:kg,code:'KG',name:'Kilogram',decimals:3,isActive:true},{_id:nos,code:'NOS',name:'Numbers',decimals:0,isActive:true}]);
+ await db.collection('items').updateOne({_id:quoteProduct},{$set:{hsnCode:'85042100',uom:nos}});
+ for(const [code,name,type] of [['1200','Accounts receivable','ASSET'],['4000','Sales revenue','INCOME'],['2200','Output GST','LIABILITY']]){
+   await db.collection('accounts').updateOne({code},{$setOnInsert:{name,type,code,isActive:true,currentBalance:0,openingBalance:0,currency:'INR'}},{upsert:true});
+ }
+ await db.collection('items').insertOne({_id:raw,sku:'CI-RAW-COPPER',name:'CI copper strip 10 x 2 mm',type:'RAW',isActive:true,uom:kg,standardCost:800});
+ await db.collection('salesorders').insertOne({_id:order,number:'CI-SERIAL-SO',customer:quoteCustomer,plant,division:'TRANSFORMER',owner:admin,status:'CONFIRMED',customerPoNumber:'CI-PO-1',customerPoDate:new Date('2026-01-01'),placeOfSupply:'02',lines:[{_id:orderLine,item:quoteProduct,quantity:1,uom:nos,rate:850000,taxRate:18,hsnCode:'85042100'}],serialTrackedLines:[orderLine],serialTrackingVersion:1,createdAt:new Date()});
+ await db.collection('workorders').insertOne({_id:wo,number:'CI-SERIAL-WO',salesOrder:order,salesOrderLine:orderLine,item:quoteProduct,plant,division:'TRANSFORMER',quantity:1,status:'COMPLETED'});
+ await db.collection('productserials').insertOne({_id:serial,number:'CI-SERIAL-0001',productName:'CI transformer',plant,salesOrder:order,salesOrderLine:orderLine,item:quoteProduct,customer:quoteCustomer,ordinal:1,state:'ASSIGNED',workOrder:wo});
+ await db.collection('inspections').insertOne({_id:inspection,number:'CI-FINAL-QC',stage:'FINAL',referenceType:'WorkOrder',referenceId:wo,item:quoteProduct,status:'POSTED',verdict:'PASS',reports:[],plant,division:'TRANSFORMER',owner:qualityUser,inspector:qualityUser});
+ await db.collection('shipments').insertMany([shipment,secondShipment].map((ship,i)=>({_id:ship,number:'CI-SHIP-'+(i+1),plant,division:'TRANSFORMER',customer:quoteCustomer,salesOrder:order,status:i===0?'APPROVED':'DRAFT',lines:[{salesOrderLine:orderLine,item:quoteProduct,quantity:1,allocations:[{workOrder:wo,quantity:1}]}],productSerials:[]})));
  await mongoose.disconnect();
  start(process.execPath,['src/index.js'],'backend/');
  start('npm',['run','dev','--','--host','localhost','--strictPort'],'frontend/');
@@ -154,7 +173,130 @@ try{
  assert.equal(historical.status(),200,'historical RFQ detail remains readable to its owner');
  assert.equal((await historical.json()).data.materialRequest,null,'missing historical parent is not fabricated');
  console.log('Document regression: PR detail, legacy PO actual value, direct URL authorization and historical missing RFQ parent checked.');
+
+ // Exact release regressions: use actual HTTP multipart handlers and a real Chromium session.
+ const holiday={day:'2027-01-19',name:'CI synthetic holiday',kind:'FESTIVAL',plants:[String(plant)],departments:[]};
+ const forbiddenHoliday=await buyerContext.request.post(api+'/api/hr/holidays',{headers:buyerHeaders,data:holiday});
+ assert.equal(forbiddenHoliday.status(),403,'purchase user cannot change HR holidays');
  await buyerContext.close();
+ async function signInAs(email){
+   const c=await browser.newContext(),p=await c.newPage();
+   await p.goto(web+'/login');
+   await p.locator('input[autocomplete="username"]').fill(email);
+   await p.locator('input[autocomplete="current-password"]').fill(password);
+   await p.getByRole('button',{name:'Sign in to workspace'}).click();
+   await p.waitForFunction(()=>!!localStorage.getItem('ferp.access'),{},{timeout:30000});
+   return {c,p,h:{Authorization:'Bearer '+await p.evaluate(()=>localStorage.getItem('ferp.access'))}};
+ }
+ const manager=await signInAs('admin@example.test');
+ await manager.p.goto(web+'/design/home');
+ await manager.p.getByRole('heading',{name:'Design workspace',exact:true}).waitFor({timeout:30000});
+ await manager.p.getByRole('link',{name:'Open sales orders'}).click();
+ await manager.p.waitForURL('**/design/workspace?view=orders*',{timeout:30000});
+ console.log('Design regression: authenticated home loads and the primary Sales Order action opens the work desk.');
+
+ // Arbitrary headings, multiple sheets, repeated existing material, and a non-material total.
+ const XLSX=requireBackend('xlsx');
+ const wb=XLSX.utils.book_new();
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Cover / notes']]),'Cover');
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Engineering material calculation'],['Item code','Item name','Qty','UOM','Unit rate'],['CI-RAW-COPPER','CI copper strip 10 x 2 mm',2.5,'KG',800],['CI-RAW-COPPER','CI copper strip 10 x 2 mm',1.25,'KG',800],['','Grand total',3.75,'KG',3000]]),'Materials');
+ const excel={name:'arbitrary-layout.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:XLSX.write(wb,{type:'buffer',bookType:'xlsx'})};
+ const previewUrl=api+'/api/bom-engineering/upload-preview';
+ const inspect=await manager.c.request.post(previewUrl,{headers:manager.h,multipart:{file:excel,sheet:'Materials',inspectOnly:'true'}});
+ assert.equal(inspect.status(),200,'workbook layout inspection: '+await inspect.text());
+ const layout=(await inspect.json()).data;
+ assert.deepEqual(layout.sheetNames,['Cover','Materials']);
+ assert.equal(layout.suggested.headerRow,2);
+ const imported=await manager.c.request.post(previewUrl,{headers:manager.h,multipart:{file:excel,sheet:'Materials',mapping:JSON.stringify(layout.suggested)}});
+ assert.equal(imported.status(),200,'mapped BOM preview: '+await imported.text());
+ const matches=(await imported.json()).data;
+ assert.equal(matches.summary.rows,2);
+ assert.equal(matches.summary.resolved,2);
+ assert.deepEqual(matches.lines.map(l=>l.item._id),[String(raw),String(raw)]);
+ assert.equal(matches.lines.reduce((n,l)=>n+l.quantity,0),3.75,'decimal source quantities preserved');
+ assert.ok(matches.skipped.some(r=>r.row===5),'grand total not imported');
+ const suggested=await manager.c.request.post(previewUrl,{headers:manager.h,multipart:{file:excel}});
+ assert.equal(suggested.status(),200,'automatic worksheet selection: '+await suggested.text());
+ assert.equal((await suggested.json()).data.summary.resolved,2);
+ console.log('BOM regression: real XLSX upload, worksheet discovery, auto/manual mapping, exact Item Master identity, decimal quantities and total exclusion passed.');
+
+ const serialUrl=api+'/api/dispatch/shipments/'+shipment+'/product-serials';
+ const before=await manager.c.request.get(serialUrl,{headers:manager.h});
+ assert.equal(before.status(),200,'shipment serials before PDI: '+await before.text());
+ assert.equal((await before.json()).data.inherited,false,'unconfirmed serial is not inherited');
+ const quality=await signInAs('quality@example.test');
+ const qcUrl=api+'/api/quality/inspections/'+inspection;
+ const qcSerials=await quality.c.request.get(qcUrl+'/product-serials',{headers:quality.h});
+ assert.equal(qcSerials.status(),200,'Quality can read assigned serials: '+await qcSerials.text());
+ assert.deepEqual((await qcSerials.json()).data.map(x=>x._id),[String(serial)]);
+ const {PDFDocument}=requireBackend('pdf-lib');
+ const pdfDoc=await PDFDocument.create();pdfDoc.addPage();
+ const pdf={name:'ci-pdi.pdf',mimeType:'application/pdf',buffer:Buffer.from(await pdfDoc.save())};
+ const report=(file,ids)=>quality.c.request.post(qcUrl+'/reports',{headers:quality.h,multipart:{file,type:'PDI',productSerials:JSON.stringify(ids)}});
+ const empty=await report({...pdf,buffer:Buffer.alloc(0)},[String(serial)]);
+ assert.equal(empty.status(),400,'empty PDF rejected: '+await empty.text());
+ const missing=await report(pdf,[]);
+ assert.equal(missing.status(),400,'PDI without serials rejected: '+await missing.text());
+ const wrong=await report(pdf,[String(id())]);
+ assert.equal(wrong.status(),400,'PDI with unrelated serial rejected: '+await wrong.text());
+ const uploaded=await report(pdf,[String(serial)]);
+ assert.equal(uploaded.status(),201,'valid PDI PDF from Quality role: '+await uploaded.text());
+ const inherited=await manager.c.request.get(serialUrl,{headers:manager.h});
+ assert.equal(inherited.status(),200);
+ const selection=(await inherited.json()).data;
+ assert.equal(selection.inherited,true);assert.equal(selection.editable,false);
+ assert.deepEqual(selection.rows.map(x=>x._id),[String(serial)]);
+
+ // The actual Accounts invoice flow must post without calling the dispatch serial-selection API.
+ const invoiceBase=api+'/api/sales/invoices';
+ const draft=await manager.c.request.post(invoiceBase+'/shipments/'+shipment+'/draft',{headers:manager.h,data:{}});
+ assert.equal(draft.status(),201,'shipment invoice draft: '+await draft.text());
+ const invoiceId=(await draft.json()).data.invoice._id;
+ const posting=await manager.c.request.post(invoiceBase+'/'+invoiceId+'/post',{headers:manager.h,data:{customerPoNumber:'CI-PO-1',customerPoDate:'2026-01-01',placeOfSupplyCode:'02',mode:'OWN_VEHICLE'}});
+ assert.equal(posting.status(),201,'invoice posts with inherited Quality identity, no manual serial selection: '+await posting.text());
+ assert.equal((await posting.json()).data.invoice.status,'POSTED');
+ const duplicatePost=await manager.c.request.post(invoiceBase+'/'+invoiceId+'/post',{headers:manager.h,data:{}});
+ assert.equal(duplicatePost.status(),409,'invoice cannot post twice');
+ const locked=await manager.c.request.get(serialUrl,{headers:manager.h});
+ assert.equal(locked.status(),200);
+ const lockedSelection=(await locked.json()).data;
+ assert.equal(lockedSelection.editable,false);
+ assert.deepEqual(lockedSelection.selected,[String(serial)]);
+ // A second shipment may not reuse the invoiced unit.
+ const duplicate=await manager.c.request.post(api+'/api/dispatch/shipments/'+secondShipment+'/product-serials',{headers:manager.h,data:{serialIds:[String(serial)]}});
+ assert.equal(duplicate.status(),409,'same approved serial cannot be reserved on two shipments: '+await duplicate.text());
+ await quality.c.close();
+ console.log('Quality/Dispatch regression: actual PDF upload by Quality role, invalid PDF/serial rejection, automatic identity, invoice posting with no manual selection, double-post and duplicate shipment rejection passed.');
+
+ const added=await manager.c.request.post(api+'/api/hr/holidays',{headers:manager.h,data:holiday});
+ assert.equal(added.status(),201,'holiday save: '+await added.text());
+ assert.equal((await added.json()).data.added,1);
+ const duplicateHoliday=await manager.c.request.post(api+'/api/hr/holidays',{headers:manager.h,data:holiday});
+ assert.equal(duplicateHoliday.status(),400,'duplicate holiday rejected: '+await duplicateHoliday.text());
+ const holidayList=await manager.c.request.get(api+'/api/hr/holidays?year=2027&plant='+plant,{headers:manager.h});
+ assert.equal(holidayList.status(),200);
+ assert.equal((await holidayList.json()).data.filter(h=>h.day===holiday.day).length,1);
+ await manager.c.close();
+ // Re-read the isolated database to ensure the multipart preview did not create Item Master records.
+ await mongoose.connect(uri);
+ assert.equal(await mongoose.connection.db.collection('items').countDocuments({sku:'CI-RAW-COPPER'}),1);
+ assert.equal(await mongoose.connection.db.collection('items').countDocuments({}),3,'read-only BOM preview creates no items');
+ assert.equal(await mongoose.connection.db.collection('hr_holidays').countDocuments({day:holiday.day,plant}),1);
+ const storedInspection=await mongoose.connection.db.collection('inspections').findOne({_id:inspection});
+ assert.deepEqual(storedInspection.reports[0].productSerials.map(String),[String(serial)]);
+ assert.deepEqual(storedInspection.reports[0].serialNumbers,['CI-SERIAL-0001']);
+ const invoiceRecord=await mongoose.connection.db.collection('salesinvoices').findOne({_id:new mongoose.Types.ObjectId(invoiceId)});
+ assert.equal(invoiceRecord.status,'POSTED');assert.equal(invoiceRecord.grandTotal,1003000);
+ assert.deepEqual(invoiceRecord.soBilling.productSerials.map(x=>String(x.serial)),[String(serial)]);
+ assert.deepEqual(invoiceRecord.soBilling.productSerials.map(x=>x.number),['CI-SERIAL-0001']);
+ const shipmentRecord=await mongoose.connection.db.collection('shipments').findOne({_id:shipment});
+ assert.deepEqual(shipmentRecord.productSerials.map(String),[String(serial)]);
+ assert.ok(shipmentRecord.serialSelectionLockedAt);
+ const postedJournals=await mongoose.connection.db.collection('journalentries').find({referenceId:new mongoose.Types.ObjectId(invoiceId),status:'POSTED'}).toArray();
+ assert.equal(postedJournals.length,1);assert.equal(postedJournals[0].totalDebit,postedJournals[0].totalCredit);
+ await mongoose.disconnect();
+ console.log('Holiday and persistence regression: authorized save, duplicate denial, one stored holiday, no Item Master duplicates, exact PDI serial identity persisted.');
+
  console.log('PR assignment regression: assigned manual requisition visible; other employee, other division, other plant and missing plant denied.');
  console.log('Authenticated Chromium smoke: login, identity, explicit scope, forbidden policy reads/writes, anonymous denial passed.');
 }finally{
