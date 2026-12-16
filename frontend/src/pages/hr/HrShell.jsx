@@ -10,6 +10,7 @@ import "../../styles/hr.css";
 import BiometricTodayCard from "../../components/BiometricTodayCard.jsx";
 import { Suspense } from "react";
 import { PageSwap } from "../../components/motion.jsx";
+import RouteBoundary from "../../components/RouteBoundary.jsx";
 
 /**
  * The HR workspace — its own shell, separate from the ERP modules.
@@ -66,7 +67,7 @@ export default function HrShell() {
           <button type="button" className="hr-nav__item hr-signout" onClick={async () => { await signOut?.(); navigate("/login"); }}><LogOut size={16} /> Sign out</button>
         </div>
       </aside>
-      <main className="hr-main">{refused ? <Refused needed={opens} /> : <Suspense fallback={<div className="hr-skel" />}><PageSwap><Outlet /></PageSwap></Suspense>}</main>
+      <main className="hr-main">{refused ? <Refused needed={opens} /> : <RouteBoundary pathname={pathname} contained home="/hr"><Suspense fallback={<div className="hr-skel" />}><PageSwap><Outlet /></PageSwap></Suspense></RouteBoundary>}</main>
     </div>
   );
 }

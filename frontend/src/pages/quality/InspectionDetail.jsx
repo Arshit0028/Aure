@@ -420,9 +420,6 @@ function ParameterEntry({ inspection, onRecorded }) {
     rework: inspection.reworkQty || "",
   });
   const [busy, setBusy] = useState(false);
-  const [uploadError,setUploadError]=useState("");
-  const [progress,setProgress]=useState(null);
-  const serialRequired=["PDI","ROUTINE_TEST","ROUTINE_TEST_CERT","GUARANTEE"].includes(type);
 
   const set = (i, patch) => setRows((prev) => prev.map((r, n) => (n === i ? { ...r, ...patch } : r)));
 
