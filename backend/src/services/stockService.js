@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { assertCatalogueStockPair } from '../tenancy/plantScope.js';
 import { StockLedgerEntry, StockBalance, Item, StockReservation } from '../models/index.js';
 import { env } from '../config/env.js';
 import { withTransaction } from '../config/db.js';
@@ -14,6 +15,7 @@ const round = (n, d = 6) => Number(Number(n || 0).toFixed(d));
  * second insert failed on the unique key instead of adding to the row the first one made.
  */
 async function loadBalance(item, warehouse, batchNo = '', session) {
+  await assertCatalogueStockPair(item, warehouse, session);
   const key = { item, warehouse, batchNo: batchNo || '' };
   let bal = await StockBalance.findOne(key).session(session);
   if (!bal) {

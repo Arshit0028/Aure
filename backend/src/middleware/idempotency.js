@@ -22,7 +22,7 @@ setInterval(() => {
 export function idempotent(req, res, next) {
   const key = req.headers['idempotency-key'];
   if (!key) return next();
-  const scope = crypto.createHash('sha256').update(`${req.user?._id || 'anon'}|${req.method}|${req.originalUrl}|${key}`).digest('hex');
+  const scope = crypto.createHash('sha256').update(`${req.user?._id || 'anon'}|${req.method}|${req.originalUrl}|${String(req.headers['x-plant'] || '')}|${key}`).digest('hex');
   const replay = (hit) => {
     res.setHeader('Idempotent-Replay', 'true');
     return res.status(hit.status).json(hit.body);

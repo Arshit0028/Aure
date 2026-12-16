@@ -220,7 +220,7 @@ export async function punchFromProforma({ proforma, payload = {}, actor, session
 }
 
 /** A customer PO with no preceding quotation, or a repeat order. */
-export async function punchManual({ payload, actor, session }) {
+export async function punchManual({ payload, actor, session, civilControl = null }) {
   /*
    * Order punching quotes from the Product Master, same as everything else.
    *
@@ -237,7 +237,7 @@ export async function punchManual({ payload, actor, session }) {
   const order = await buildOrder({
     source: payload,
     origin: payload.origin === 'REPEAT_ORDER' ? 'REPEAT_ORDER' : 'MANUAL_PUNCH',
-    extra: { lead: payload.lead, customerPoNumber: payload.customerPoNumber, customerPoDate: payload.customerPoDate },
+    extra: { lead: payload.lead, customerPoNumber: payload.customerPoNumber, customerPoDate: payload.customerPoDate, ...(civilControl || {}) },
     payload, actor, session
   });
 
@@ -298,7 +298,7 @@ async function buildOrder({ source, origin, extra, payload, actor, session }) {
     ...copyCommercials(source, {}),
     ...extra,
     ...(payload.lines ? { lines: payload.lines } : {}),
-    number: await nextNumber('SalesOrder'),
+    number: await nextNumber(extra?.civilImportKey ? 'NationalCivilOrder' : 'SalesOrder'),
     date: payload.date || new Date(),
     origin,
     punchedAt: new Date(),
@@ -363,6 +363,7 @@ export async function confirmOrder({ order, actor, reason, session, autoHandoff 
     if(changed) await (await import('./o2c/lifecycle.js')).onOrderConfirmed({order:confirmed,actor});
     return confirmed;
   }
+  if (order.civilImportKey && (order.subTotal !== order.civilContractSubtotal || order.taxTotal !== order.civilContractTax || order.grandTotal !== order.civilContractTotal)) throw conflict('Civil contract totals changed. Review the original award before confirming.');
   if (order.status === 'CANCELLED') throw conflict(`${order.number} is cancelled.`);
   if (order.inquiry && order.quotation) await (await import('./orderInquiry.js')).ensureInquiryHandover({ order, actor });
   /* Order-to-cash: the customer PO is reviewed and clear before the order is created (O2C-106..109). */
@@ -429,10 +430,11 @@ export async function updateOrder({ order, payload, actor, session }) {
   if (order.confirmedAt) {
     throw conflict(`${order.number} is confirmed and released to the plant — amend it with a change note rather than editing it.`);
   }
+  if (order.civilImportKey && ['lines','currency','placeOfSupply','customer','customerGstin','freightCharges','packingCharges','otherCharges','customerPoNumber'].some(k => Object.hasOwn(payload,k))) throw conflict('Imported civil commercial figures are locked. Review a controlled contract correction instead.');
   const before = snapshot(order);
   /* Status, approval, confirmation and the roll-ups are moved by their own actions, never by
      an edit — a PATCH carrying `status` must not walk a draft past the PO check. */
-  const SERVER_OWNED = ['serialTrackingVersion', 'serialTrackedLines', 'inquiry', 'inquiryNumber', 'number', 'origin', 'createdBy', 'confirmedAt', 'confirmedBy', 'invoices', 'shipments',
+  const SERVER_OWNED = ['civilImportKey','civilCompanyState','civilImportSource','civilScheduleReference','civilContractSubtotal','civilContractTax','civilContractTotal','serialTrackingVersion', 'serialTrackedLines', 'inquiry', 'inquiryNumber', 'number', 'origin', 'createdBy', 'confirmedAt', 'confirmedBy', 'invoices', 'shipments',
     'status', 'statusHistory', 'approval', 'handoffStatus', 'invoiceStatus', 'invoicedAmount', 'dispatchStatus',
     'productionHandoff', 'storeHandoff', 'punchedAt', 'punchedBy', 'deletedAt', 'deletedBy', 'cancelledAt', 'cancelledBy'];
   for (const [key, value] of Object.entries(payload)) {

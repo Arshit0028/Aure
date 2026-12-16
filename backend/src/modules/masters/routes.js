@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { nationalCatalogueSelected } from '../../tenancy/plantScope.js';
 import { salesProductInput } from '../../services/procurement/upgrade13Policy.js';
 import { withTransaction } from '../../config/db.js';
 import { recordAudit } from '../../services/audit.js';
@@ -440,6 +441,8 @@ router.get('/products', authenticate, requirePermission('sales.read', 'inventory
   ok(res, rows, { count: rows.length });
 }));
 
+router.get('/national-catalogue',authenticate,requirePermission('sales.read','inventory.read','production.read'),asyncHandler(async(req,res)=>ok(res,{enabled:await nationalCatalogueSelected()})));
+
 // Sales commercial catalogue: narrow projection and create-only permission. Same Item identity.
 router.get('/sales-products',authenticate,requirePermission('sales.read'),asyncHandler(async(req,res)=>{
  const page=Math.max(1,Math.min(100000,Math.floor(Number(req.query.page)||1))),limit=25;
@@ -449,6 +452,7 @@ router.get('/sales-products',authenticate,requirePermission('sales.read'),asyncH
 }));
 router.post('/sales-products',authenticate,requirePermission('sales.create'),idempotent,asyncHandler(async(req,res)=>{
  let payload;try{payload=salesProductInput(req.body||{});}catch(e){throw badRequest(e.message);}
+ if(req.body?.type==='SERVICE'){if(!await nationalCatalogueSelected() || req.body.isManufactured!==false)throw badRequest('Civil service products require the selected National plant and non-manufactured status.');payload.type='SERVICE';}
  // Do not let this route edit or reclassify existing stock or assign protected fields.
  const [uom,tax]=await Promise.all([Uom.exists({_id:payload.uom,isActive:true}),Tax.exists({_id:payload.tax,isActive:true})]);
  if(!uom||!tax)throw badRequest('Choose an active unit and tax rate.');
