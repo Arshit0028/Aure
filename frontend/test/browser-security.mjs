@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { reviewRows, checkReview } from '../src/lib/bomImportReview.js';
 const browserRequire=process.env.AURE_BROWSER_TOOLS ? createRequire(process.env.AURE_BROWSER_TOOLS+'/package.json') : createRequire(import.meta.url);
 const {chromium}=browserRequire('playwright');
 const requireBackend=createRequire(new URL('../../backend/package.json',import.meta.url));
@@ -218,7 +219,20 @@ try{
  const suggested=await manager.c.request.post(previewUrl,{headers:manager.h,multipart:{file:excel}});
  assert.equal(suggested.status(),200,'automatic worksheet selection: '+await suggested.text());
  assert.equal((await suggested.json()).data.summary.resolved,2);
- console.log('BOM regression: real XLSX upload, worksheet discovery, auto/manual mapping, exact Item Master identity, decimal quantities and total exclusion passed.');
+ // Execute the same pure review code the actual React BOM importer uses, and submit the result.
+ const reviewed=checkReview(reviewRows(matches.lines),String(quoteProduct));
+ assert.deepEqual(reviewed.errors,{});
+ assert.equal(reviewed.merged,1);
+ assert.equal(reviewed.components.length,1);
+ assert.equal(reviewed.components[0].quantity,'3.75');
+ const bomBody={item:String(quoteProduct),quantity:1,components:reviewed.components,importSource:'EXCEL'};
+ const bomUrl=api+'/api/bom-engineering/boms';
+ const createdBom=await manager.c.request.post(bomUrl,{headers:manager.h,data:bomBody});
+ assert.equal(createdBom.status(),201,'BOM reviewed and saved: '+await createdBom.text());
+ const bomId=(await createdBom.json()).data._id;
+ const duplicateBom=await manager.c.request.post(bomUrl,{headers:manager.h,data:bomBody});
+ assert.equal(duplicateBom.status(),409,'re-import does not create a duplicate BOM: '+await duplicateBom.text());
+ console.log('BOM regression: real XLSX upload, worksheet discovery, auto/manual mapping, exact Item Master identity, decimal quantities, total exclusion, React review consolidation, actual save and duplicate re-import denial passed.');
 
  const serialUrl=api+'/api/dispatch/shipments/'+shipment+'/product-serials';
  const before=await manager.c.request.get(serialUrl,{headers:manager.h});
@@ -276,15 +290,23 @@ try{
  const holidayList=await manager.c.request.get(api+'/api/hr/holidays?year=2027&plant='+plant,{headers:manager.h});
  assert.equal(holidayList.status(),200);
  assert.equal((await holidayList.json()).data.filter(h=>h.day===holiday.day).length,1);
- await manager.c.close();
- // Re-read the isolated database to ensure the multipart preview did not create Item Master records.
+  // Re-read the isolated database to ensure the multipart preview did not create Item Master records.
  await mongoose.connect(uri);
  assert.equal(await mongoose.connection.db.collection('items').countDocuments({sku:'CI-RAW-COPPER'}),1);
- assert.equal(await mongoose.connection.db.collection('items').countDocuments({}),3,'read-only BOM preview creates no items');
+ assert.equal(await mongoose.connection.db.collection('items').countDocuments({}),3,'BOM import creates no items');
+ const storedBom=await mongoose.connection.db.collection('boms').findOne({_id:new mongoose.Types.ObjectId(bomId)});
+ assert.equal(await mongoose.connection.db.collection('boms').countDocuments({item:quoteProduct}),1);
+ assert.equal(storedBom.components.length,1);assert.equal(String(storedBom.components[0].item),String(raw));assert.equal(storedBom.components[0].quantity,3.75);assert.equal(storedBom.components[0].rate,800);
  assert.equal(await mongoose.connection.db.collection('hr_holidays').countDocuments({day:holiday.day,plant}),1);
  const storedInspection=await mongoose.connection.db.collection('inspections').findOne({_id:inspection});
  assert.deepEqual(storedInspection.reports[0].productSerials.map(String),[String(serial)]);
  assert.deepEqual(storedInspection.reports[0].serialNumbers,['CI-SERIAL-0001']);
+ const storedAsset=await mongoose.connection.db.collection('fileassets').findOne({_id:storedInspection.reports[0].file});
+ assert.ok(storedAsset,'report points to a stored asset');
+ assert.equal(storedAsset.provider,'local','isolated CI must never send a test report to a live cloud');
+ const downloaded=await manager.c.request.get(api+storedAsset.secureUrl,{headers:manager.h});
+ assert.equal(downloaded.status(),200,'uploaded PDF can be fetched again');
+ assert.deepEqual(await downloaded.body(),pdf.buffer,'stored report bytes are unchanged');
  const invoiceRecord=await mongoose.connection.db.collection('salesinvoices').findOne({_id:new mongoose.Types.ObjectId(invoiceId)});
  assert.equal(invoiceRecord.status,'POSTED');assert.equal(invoiceRecord.grandTotal,1003000);
  assert.deepEqual(invoiceRecord.soBilling.productSerials.map(x=>String(x.serial)),[String(serial)]);
@@ -295,6 +317,7 @@ try{
  const postedJournals=await mongoose.connection.db.collection('journalentries').find({referenceId:new mongoose.Types.ObjectId(invoiceId),status:'POSTED'}).toArray();
  assert.equal(postedJournals.length,1);assert.equal(postedJournals[0].totalDebit,postedJournals[0].totalCredit);
  await mongoose.disconnect();
+ await manager.c.close();
  console.log('Holiday and persistence regression: authorized save, duplicate denial, one stored holiday, no Item Master duplicates, exact PDI serial identity persisted.');
 
  console.log('PR assignment regression: assigned manual requisition visible; other employee, other division, other plant and missing plant denied.');
