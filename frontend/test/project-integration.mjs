@@ -16,7 +16,7 @@ const file=(name,buffer,mimeType='application/vnd.openxmlformats-officedocument.
 let browser;
 try{
  await mongoose.connect(uri);const db=mongoose.connection.db;assert.equal(db.databaseName,'aure_ci_projects');
- const national=id(),first=id(),manager=id(),approver=id(),firstUser=id(),role=id(),unit=id(),gst=id(),existing=id(),firstItem=id(),warehouse=id(),otherWarehouse=id(),cashAccount=id(),counterAccount=id();
+ const national=id(),first=id(),manager=id(),approver=id(),firstUser=id(),role=id(),unit=id(),gst=id(),existing=id(),firstItem=id(),warehouse=id(),otherWarehouse=id(),cashAccount=id(),counterAccount=id(),order=id(),customer=id();
  await db.collection('plants').insertMany([{_id:national,code:'NILS002',name:'National CI',isActive:true},{_id:first,code:'NEMR001',name:'Manufacturing CI',isActive:true}]);
  await db.collection('roles').insertOne({_id:role,code:'ADMIN',name:'Synthetic admin',permissions:['*'],isActive:true});
  const hash=await argon2.hash(password);
@@ -26,6 +26,8 @@ try{
  await db.collection('taxes').insertOne({_id:gst,code:'CI-GST18',name:'GST 18%',type:'GST',rate:18,isActive:true});
  await db.collection('items').insertMany([{_id:existing,plant:national,sku:'CI-NATIONAL-WORK',name:'Install test fixture',type:'SERVICE',uom:unit,isActive:true,isProduct:true,isSaleable:true,productStatus:'ACTIVE',isManufactured:false,isSerialTracked:false},{_id:firstItem,plant:first,sku:'CI-FIRST-WORK',name:'Install test fixture',type:'SERVICE',uom:unit,isActive:true,isProduct:true,isSaleable:true,productStatus:'ACTIVE'}]);
  await db.collection('warehouses').insertMany([{_id:warehouse,plant:national,code:'CI-NIL-STORE',name:'National synthetic store',type:'RAW',isActive:true},{_id:otherWarehouse,plant:first,code:'CI-NEMR-STORE',name:'Manufacturing synthetic store',type:'RAW',isActive:true}]);
+ await db.collection('customers').insertOne({_id:customer,code:'CI-RA-CLIENT',name:'CI tender customer',isActive:true});
+ await db.collection('salesorders').insertOne({_id:order,plant:national,number:'CI-RA-SO',customer,status:'CONFIRMED',lines:[]});
  await db.collection('accounts').insertMany([{_id:cashAccount,code:'CI-NIL-CASH',name:'Cash CI',type:'ASSET',isBank:true,isActive:true},{_id:counterAccount,code:'CI-NIL-COST',name:'Site cost CI',type:'EXPENSE',isActive:true}]);
  await db.collection('items').createIndex({sku:1},{unique:true});
  await mongoose.disconnect();
@@ -46,7 +48,7 @@ try{
  const pdfResult=await request(m,'post','/inspect',{multipart:{file:file('test.pdf',pdf,'application/pdf'),consent:'false'}});assert.ok(pdfResult.sheets?.some(s=>s.rows.some(r=>r.join(' ').includes('Install test fixture'))),'real local PDF text extraction');
  const rows=[{point:'A1',description:'Install test fixture',uom:'NOS',quantity:2,rate:125,amount:250,gst:18,kind:'WORK',source:'Schedule Q row 3'},{point:'A2',description:'Supply new test fixture',uom:'NOS',quantity:1,rate:100,amount:100,gst:18,kind:'PRODUCT',source:'Schedule Q row 4'},{point:'M1',parent:'A1',description:'Test fixing',uom:'NOS',quantity:4,kind:'MATERIAL',source:'Schedule Q row 5'}];
  const review=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(review.ready,true,JSON.stringify(review.rows));assert.equal(review.rows[0].item.id,String(existing));assert.equal(review.newCount,2);assert.equal(review.total,35000);assert.equal(review.taxTotal,6300);
- const data={name:'CI National project',clientName:'CI tender customer',awardNo:'CI-NT-001',schedule:'A',rows,token:review.token,declaredTotal:'350.00',declaredTax:'63.00',confirmed:true};
+ const data={name:'CI National project',clientName:'CI tender customer',awardNo:'CI-NT-001',schedule:'A',salesOrder:String(order),rows,token:review.token,declaredTotal:'350.00',declaredTax:'63.00',confirmed:true};
  const submit=(payload,expected)=>request(m,'post','',{multipart:{file:annexure,payload:JSON.stringify(payload)}},expected);
  await submit({...data,declaredTotal:'349.99'},409);
  const project=await submit(data,201);assert.equal(String(project.plant),String(national));assert.equal(project.points.length,2);
@@ -80,7 +82,15 @@ try{
  
  await action('EXECUTION',{point,quantity:3},409);await action('EXECUTION',{point,quantity:2});
  const bill=await action('RA_BILL',{lines:[{point,quantity:2}],discountKind:'FLAT',discountValue:'0'});
- await approve(bill,m,403);await approve(bill);await action('RA_BILL',{lines:[{point,quantity:1}]},409);
+ await approve(bill,m,403);await approve(bill);
+ const invoice=id(),invoiceJournal=id(),wrongInvoice=id();
+ await mongoose.connect(uri);const accountsDb=mongoose.connection.db;
+ await accountsDb.collection('salesinvoices').insertMany([{_id:invoice,plant:national,number:'CI-RA-INVOICE',customer,salesOrder:order,status:'POSTED',subTotal:250,taxTotal:45,grandTotal:295,journalEntry:invoiceJournal},{_id:wrongInvoice,plant:national,number:'CI-RA-WRONG',customer,salesOrder:order,status:'POSTED',subTotal:249,taxTotal:45,grandTotal:294,journalEntry:invoiceJournal}]);
+ await accountsDb.collection('journalentries').insertOne({_id:invoiceJournal,plant:national,number:'CI-RA-INVOICE-JOURNAL',status:'POSTED',type:'SALES',referenceType:'SalesInvoice',referenceId:invoice,totalDebit:295,totalCredit:295});
+ await mongoose.disconnect();
+ await request(m,'post',base+'/events/'+bill._id+'/accounting',{data:{confirmed:true,invoice:String(wrongInvoice)}},409);
+ const raLink=await request(m,'post',base+'/events/'+bill._id+'/accounting',{data:{confirmed:true,invoice:String(invoice)}});assert.equal(raLink.id,String(invoice));assert.equal(raLink.kind,'SalesInvoice');
+ await action('RA_BILL',{lines:[{point,quantity:1}]},409);
  const evidence=await attach('EXPENSE_EVIDENCE');const expense=await action('EXPENSE',{point,evidence:evidence._id,amount:'20',category:'Site',description:'Test direct site expense',vendor:'CI vendor',reference:'CI-EXP-1'});await approve(expense);
  const proof=await attach('PAYMENT_EVIDENCE');
  await action('PAYMENT',{direction:'OUT',amount:'21',reference:'CI-PAY-BAD',expense:expense._id,evidence:proof._id},409);
