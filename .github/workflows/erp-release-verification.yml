@@ -113,3 +113,14 @@ jobs:
           path: security-evidence/
           retention-days: 14
 
+  project-ocr-lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          npm install --package-lock-only --ignore-scripts --prefix backend/ocr
+          node -e 'const s=require("fs").readFileSync("backend/ocr/package-lock.json").toString("base64"); for(let i=0;i<s.length;i+=1200)console.log("PROJECT_OCR_LOCK_"+String(i).padStart(6,"0")+":"+s.slice(i,i+1200));'
