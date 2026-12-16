@@ -23,6 +23,8 @@ jobs:
       - name: Check JavaScript syntax
         run: find src -name '*.js' -print0 | xargs -0 -n1 node --check
       - run: npm test
+      - name: Verify production-only Node install and offline OCR
+        run: npm ci --omit=dev
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -77,10 +79,9 @@ jobs:
           "$RUNNER_TEMP/aure-browser-tools/node_modules/.bin/playwright" install --with-deps chromium
           export AURE_BROWSER_TOOLS="$RUNNER_TEMP/aure-browser-tools"
           node frontend/test/browser-security.mjs
-      - name: National project authenticated integration and PDF extraction
+      - name: National project authenticated integration and offline OCR
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y poppler-utils tesseract-ocr
+          export PROJECT_PDF_ENGINE=portable
           export AURE_BROWSER_TOOLS="$RUNNER_TEMP/aure-browser-tools"
           node frontend/test/project-integration.mjs
   security-advisories:
@@ -96,13 +97,14 @@ jobs:
         run: |
           mkdir -p security-evidence
           gate=0
-          for part in backend frontend; do
+          for part in backend frontend backend/ocr; do
             for scope in full runtime; do
+              label="${part//\//-}"
               args=()
               if [ "$scope" = runtime ]; then args+=(--omit=dev); fi
               status=0
-              (cd "$part" && npm audit --audit=true "${args[@]}" --json) > "security-evidence/$part-$scope.json" || status=$?
-              node --input-type=module -e 'import fs from "node:fs"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const counts=r.metadata?.vulnerabilities; if(r.error||!counts||!["info","low","moderate","high","critical","total"].every(k=>Number.isSafeInteger(counts[k])&&counts[k]>=0))process.exit(1); if(Number(process.argv[2])!==0&&counts.total===0)process.exit(1); console.log(process.argv[1],JSON.stringify(r.metadata.vulnerabilities)); for(const [name,v] of Object.entries(r.vulnerabilities||{}))console.log(name,v.severity,JSON.stringify(v.fixAvailable)); if(Number(r.metadata.vulnerabilities.high||0)+Number(r.metadata.vulnerabilities.critical||0)>0)process.exit(2);' "security-evidence/$part-$scope.json" "$status" || gate=1
+              (cd "$part" && npm audit --audit=true "${args[@]}" --json) > "security-evidence/$label-$scope.json" || status=$?
+              node --input-type=module -e 'import fs from "node:fs"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); const counts=r.metadata?.vulnerabilities; if(r.error||!counts||!["info","low","moderate","high","critical","total"].every(k=>Number.isSafeInteger(counts[k])&&counts[k]>=0))process.exit(1); if(Number(process.argv[2])!==0&&counts.total===0)process.exit(1); console.log(process.argv[1],JSON.stringify(r.metadata.vulnerabilities)); for(const [name,v] of Object.entries(r.vulnerabilities||{}))console.log(name,v.severity,JSON.stringify(v.fixAvailable)); if(Number(r.metadata.vulnerabilities.high||0)+Number(r.metadata.vulnerabilities.critical||0)>0)process.exit(2);' "security-evidence/$label-$scope.json" "$status" || gate=1
             done
           done
           if [ "$gate" -ne 0 ]; then echo '::error::Dependency security gate failed or audit evidence is unavailable.'; exit 1; fi
@@ -113,14 +115,3 @@ jobs:
           path: security-evidence/
           retention-days: 14
 
-  project-ocr-lock:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: |
-          npm install --package-lock-only --ignore-scripts --prefix backend/ocr
-          node -e 'const s=require("fs").readFileSync("backend/ocr/package-lock.json").toString("base64"); for(let i=0;i<s.length;i+=1200)console.log("PROJECT_OCR_LOCK_"+String(i).padStart(6,"0")+":"+s.slice(i,i+1200));'

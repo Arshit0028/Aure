@@ -40,7 +40,9 @@
     "reconcile:bom-defaults": "node src/seed/reconcileBomDefaults.js",
     "apply:integrity-guards": "node src/seed/applyIntegrityGuards.js",
     "backfill:order-packages": "node src/seed/backfillOrderPackages.js",
-    "products:remove-voltage": "node src/seed/removeVoltageFromProducts.js"
+    "products:remove-voltage": "node src/seed/removeVoltageFromProducts.js",
+    "postinstall": "npm ci --prefix ocr --omit=dev --no-audit --no-fund && node ocr/selftest.mjs",
+    "check:project-ocr": "node ocr/selftest.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.133.0",

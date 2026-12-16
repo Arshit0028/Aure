@@ -88,8 +88,15 @@ export async function detail(plant,id,actor,{page=1}={}){
   const events=await Event.find({plant,project:pId}).sort({createdAt:-1,_id:-1}).skip((page-1)*50).limit(50).lean();
   const refs=events.filter(e=>e.accountingRef);
   if(refs.length&&permit(actor,'accounts.read')){
-    const [journals,invoices]=await Promise.all([M('JournalEntry').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='JournalEntry').map(e=>e.accountingRef)}}).select('number status reversedBy').lean(),M('SalesInvoice').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='SalesInvoice').map(e=>e.accountingRef)}}).select('number status').lean()]);
-    for(const e of refs)e.accounting=[...journals,...invoices].find(x=>same(x._id,e.accountingRef))||null;
+    const [journals,invoices]=await Promise.all([M('JournalEntry').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='JournalEntry').map(e=>e.accountingRef)}}).select('number status reversedBy').lean(),M('SalesInvoice').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='SalesInvoice').map(e=>e.accountingRef)}}).select('number status journalEntry').lean()]);
+    const invoiceJournals=await M('JournalEntry').find({plant,_id:{$in:invoices.map(i=>i.journalEntry).filter(Boolean)}}).select('status reversedBy referenceId').lean();
+    for(const e of refs){
+      const item=(e.accountingKind==='JournalEntry'?journals:invoices).find(x=>same(x._id,e.accountingRef));
+      if(!item){e.accounting={status:'REVIEW_REQUIRED',issue:'Accounting reference missing in this plant.'};continue;}
+      const invoiceJournal=e.accountingKind==='SalesInvoice'?invoiceJournals.find(j=>same(j._id,item.journalEntry)&&same(j.referenceId,item._id)):null;
+      const issue=item.reversedBy||invoiceJournal?.reversedBy?'Accounting posting reversed. Review in Accounts.':e.accountingKind==='SalesInvoice'&&invoiceJournal?.status!=='POSTED'?'Invoice journal missing or not posted. Review in Accounts.':['CANCELLED','REJECTED'].includes(item.status)?'Accounting document cancelled or rejected. Review in Accounts.':null;
+      e.accounting={number:item.number,status:item.status,...(issue?{issue}:{})};
+    }
   }
   const allDocs=await Doc.find({plant,project:pId}).sort({kind:1,revision:-1}).select('-content').lean();
   const manager=isManager(p,actor)||permit(actor,'projects.approve');

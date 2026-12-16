@@ -175,6 +175,9 @@ router.post('/journals/:id/post', authenticate, requirePermission('accounts.post
     if (!draft) throw notFound('Journal entry not found');
     if (draft.status === 'POSTED') throw conflict('This entry is already posted');
     if (draft.status === 'PENDING_APPROVAL') throw conflict('This entry is still awaiting approval');
+    // Project cash handoffs are accounting drafts, not an authorization to post.
+    // Keep legacy journal behavior intact for all other existing documents.
+    if (draft.referenceType === 'NationalProjectEvent' && draft.status !== 'APPROVED') throw conflict('Submit this National project journal through Accounts approval before posting.');
     assertBalanced(draft.lines);
 
     /*
