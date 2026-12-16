@@ -51,6 +51,7 @@ import { installProcurementControl } from "./modules/procurement/install.js";
 import { installBusinessDocuments } from "./modules/businessDocuments/install.js";
 import { productMediaRouter, mediaFileRouter } from "./modules/productMedia/routes.js";
 import designLibraryRouter from "./modules/designLibrary/routes.js";
+import nationalProjectsRouter from "./modules/projects/routes.js";
 import { errorHandler, notFoundHandler } from "./middleware/error.js";
 import { isCloudinaryConfigured, isOpenAIConfigured, isAnthropicConfigured } from "./config/env.js";
 import { cloudinaryStatus } from "./services/fileService.js";
@@ -444,6 +445,7 @@ export function createApp() {
   app.use("/api/masters/products/:id/media", productMediaRouter);
   app.use("/api/design/library", designLibraryRouter);
 
+  app.use("/api/projects", nationalProjectsRouter);
   app.use("/api", apiRouter);
 
   /* The built web app, when WEB_DIST_DIR is set (one host for app + API). */
@@ -493,3 +495,4 @@ export function createApp() {
 
   return app;
 }
+

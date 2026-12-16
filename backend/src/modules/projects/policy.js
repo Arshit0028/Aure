@@ -1,0 +1,91 @@
+import crypto from 'node:crypto';
+
+export const MAX_POINTS = 500;
+export const STATUSES = ['TENDERING','AWARDED','IN_PROGRESS','TESTING','COMPLETED','CLOSED'];
+export const DOCUMENT_TYPES = ['ANNEXURE','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'];
+export const normalize = v => String(v ?? '').trim().replace(/\s+/g, ' ');
+export const identity = v => normalize(v).toUpperCase();
+export const digest = value => crypto.createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex');
+export function invalid(message) { throw Object.assign(new Error(message), {status:400,code:'PROJECT_VALIDATION',expose:true}); }
+export function text(v, label, max = 200, required = true) {
+  if (typeof v !== 'string' && typeof v !== 'number') { if (!required && v == null) return ''; invalid(label + ' is required.'); }
+  const s=normalize(v); if ((required && !s) || s.length>max) invalid(label + ' is missing or too long.'); return s;
+}
+export function number(v,label, {zero=false, decimals=6,max=1e9}={}) {
+  const raw=typeof v==='number'?(String(v).includes('e')?v.toFixed(decimals):String(v)):String(v??'').trim().replace(/^₹\s*|^INR\s*/i,'');
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/.test(raw)) invalid(label+' is not a valid number.');
+  const val=Number(raw.replace(/,/g,''));
+  if (!Number.isFinite(val) || val<0 || (!zero && val===0) || val>max || Number(val.toFixed(decimals))!==val) invalid(label+' has invalid value or precision.');
+  return val;
+}
+export function paise(v,label='Amount',zero=false){ return Math.round(number(v,label,{zero,decimals:2,max:1e11})*100); }
+export function extendedPaise(q,rate) {
+  const qScaled=BigInt(Number(q).toFixed(6).replace(".",""));
+  const rateScaled=BigInt(Number(rate).toFixed(12).replace(".",""));
+  const n=qScaled*rateScaled;
+  const result=Number((n+5000000000000000n)/10000000000000000n);
+  if (!Number.isSafeInteger(result) || result>1e13) invalid('Extended amount is too large.');
+  return result;
+}
+export function qtyAdd(a,b){return Number((Number(a)+Number(b)).toFixed(6));}
+export function unit(v){const k=identity(v).replace(/\./g,'');return ({'M2':'SQM','M²':'SQM','SQ M':'SQM','SQ METER':'SQM','SQUARE METRE':'SQM','M3':'CUM','M³':'CUM','CU M':'CUM','CUBIC METRE':'CUM','M':'MTR','METER':'MTR','METRE':'MTR','METERS':'MTR','NO':'NOS','NUMBER':'NOS','NUMBERS':'NOS','LS':'JOB','LUMP SUM':'JOB','KGS':'KG','KILOGRAM':'KG','LITRE':'LTR','LITRES':'LTR','HOUR':'HR','HOURS':'HR'}[k]||k);}
+export function masterSku(row) { return 'NILS002-PRJ-'+digest([row.kind==='MATERIAL'?'MATERIAL':'PRODUCT',identity(row.description),row.uom]).slice(0,24).toUpperCase(); }
+export function normalizeRows(input) {
+  if (!Array.isArray(input) || !input.length || input.length>MAX_POINTS) invalid('Provide 1–'+MAX_POINTS+' reviewed lines.');
+  const seen=new Set();
+  const rows=input.map((r,i)=>{
+    const label='Row '+(i+1);
+    const kind=identity(r.kind||'WORK'); if(!['WORK','PRODUCT','MATERIAL'].includes(kind)) invalid(label+': choose work, product or material.');
+    const point=text(r.point||String(i+1),label+' point',100);
+    const parent=text(r.parent||'',label+' parent',100,false);
+    if(parent && kind!=='MATERIAL') invalid(label+': only explicit material takeoff can have a parent point.');
+    const key=identity(parent)+'|'+identity(point); if(seen.has(key)) invalid(label+': duplicate point code.');seen.add(key);
+    const description=text(r.description,label+' description',3000),uom=text(unit(r.uom),label+' unit',30);
+    const quantity=number(r.quantity,label+' quantity');
+    let rate=0,amount=0;
+    if(!parent){
+      rate=number(r.rate,label+' rate',{zero:true,decimals:12});
+      amount=extendedPaise(quantity,rate);
+      if(r.amount!==undefined&&r.amount!==null&&String(r.amount).trim()!==''&&paise(r.amount,label+' printed amount',true)!==amount) invalid(label+': quantity × rate differs from printed amount. Reconcile using award evidence.');
+    }
+    const source=text(r.source||label,label+' source',180);
+    const gst=!parent&&r.gst!==undefined&&r.gst!==null&&String(r.gst).trim()!==''?number(String(r.gst).replace(/%$/,'').trim(),label+' GST rate',{zero:true,decimals:4,max:100}):null;
+    const tax=gst===null?null:Math.round(amount*gst/100);
+    return {point,kind,parent,description,uom,quantity,rate,amount,gst,tax,sku:text(r.sku||'',label+' SKU',100,false).toUpperCase(),source};
+  });
+  const points=new Set(rows.filter(r=>!r.parent).map(r=>identity(r.point)));
+  if(!points.size) invalid('No priced BOQ points.');
+  for(const r of rows) if(r.parent&&!points.has(identity(r.parent))) invalid('Material '+r.point+' references an unknown BOQ point '+r.parent+'.');
+  return rows;
+}
+export function summary(rows){const total=rows.filter(r=>!r.parent).reduce((s,r)=>s+r.amount,0);if(!Number.isSafeInteger(total)||total>1e13)invalid('Contract subtotal is too large.');return total;}
+export function checkExcess({planned,used,requested,approvedLimit=planned}) {
+  const next=qtyAdd(used,requested);return {next,excess:next>planned?Number((planned?((next-planned)/planned)*100:0).toFixed(3)):0,requiresApproval:next>Math.max(planned,approvedLimit)};
+}
+export function raValue(lines,discountKind,discountValue){
+  const gross=lines.reduce((s,l)=>s+l.amount,0);
+  const discount=discountKind==='PERCENT'?Math.round(gross*number(discountValue,'Discount percentage',{zero:true,decimals:4,max:100})/100):paise(discountValue??0,'Discount',true);
+  if(discount>gross)invalid('Discount exceeds the bill value.');return {gross,discount,net:gross-discount};
+}
+export function canTransition(from,to,approvedDocs){
+  const i=STATUSES.indexOf(from);if(i<0||STATUSES[i+1]!==to)return false;
+  if(to==='IN_PROGRESS')return approvedDocs.has('AGREEMENT')&&approvedDocs.has('PO');
+  if(to==='COMPLETED')return ['TESTING','COMMISSIONING','COMPLETION_CERTIFICATE'].every(k=>approvedDocs.has(k));
+  return true;
+}
+/** Contract may round GST on each line or on each tax-rate group. In group mode,
+ * distribute the group paise using largest remainder so every row reconciles. */
+export function allocateTax(rows,method='GROUP'){
+  if(!['GROUP','LINE'].includes(method))invalid('Choose the contract GST rounding basis.');
+  const priced=rows.filter(r=>!r.parent),complete=priced.every(r=>r.gst!==null&&r.gst!==undefined);
+  if(!complete)return {complete:false,total:null};
+  const groups=new Map();
+  for(const r of priced){const n=BigInt(r.amount)*BigInt(Math.round(r.gst*1e4));const floor=Number(n/1000000n),remainder=Number(n%1000000n);const group=groups.get(r.gst)||[];group.push({r,n,floor,remainder});groups.set(r.gst,group);}
+  for(const group of groups.values()){
+    if(method==='LINE'){for(const x of group)x.r.tax=x.floor+(x.remainder>=500000?1:0);continue;}
+    const target=Number((group.reduce((s,x)=>s+x.n,0n)+500000n)/1000000n);
+    let extra=target-group.reduce((s,x)=>s+x.floor,0);
+    for(const x of [...group].sort((a,b)=>b.remainder-a.remainder)){x.r.tax=x.floor+(extra>0?1:0);extra--;}
+  }
+  return {complete:true,total:priced.reduce((s,r)=>s+r.tax,0)};
+}

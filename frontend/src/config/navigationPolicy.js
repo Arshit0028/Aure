@@ -1,6 +1,6 @@
 /** Effective VIEW permissions only. A shared child screen must not unlock another desk. */
 export const MODULE_READ = Object.freeze({
- overview:[], workflow:['production.read','inventory.read'], sales:['sales.read'],
+ overview:[], projects:["projects.read"], workflow:['production.read','inventory.read'], sales:['sales.read'],
  hr:['hr.read'], costing:['design.read','costing.read'], purchase:['purchase.read'],
  store:['inventory.read'], production:['production.read'], quality:['quality.read'],
  upkeep:['maintenance.read'], dispatch:['dispatch.read'], finance:['accounts.read'],
@@ -22,3 +22,4 @@ export function filterNavigation(modules,permissions,roles=[]){
    return {...m,home,sections};
  }).filter(m=>m.home&&m.sections.length);
 }
+

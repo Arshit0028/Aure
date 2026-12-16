@@ -54,6 +54,9 @@ import { ToastProvider, Skeleton } from "./components/ui.jsx";
    an index and failed as a workspace. It is left in place unreferenced so a
    revert is one import away. */
 import ModuleShell from "./components/ModuleShell.jsx";
+import PlantWorkspaceGate from "./components/PlantWorkspaceGate.jsx";
+import { usePlantAccess } from "./components/PlantSwitcher.jsx";
+import { getWorkingPlant } from "./api/client.js";
 import RequirePermission from "./auth/RequirePermission.jsx";
 import "./styles/sales.css";
 /* Authenticated downloads app-wide: links and window.open to /api/… are fetched
@@ -192,6 +195,7 @@ const OrderPackageList = lazyPage(() => import("./pages/engineering/OrderPackage
 const OrderPackageDetail = lazyPage(() => import("./pages/engineering/OrderPackages.jsx").then((m) => ({ default: m.OrderPackageDetail })));
 const OrderFolder = lazyPage(() => import("./pages/engineering/OrderFolder.jsx").then((m) => ({ default: m.OrderFolder })));
 /* HT / LT panel orders (round 114). */
+const NationalProjects = lazyPage(() => import("./pages/projects/ProjectWorkspace.jsx"));
 const CivilOrderFromBoq = lazyPage(() => import("./pages/sales/CivilOrderFromBoq.jsx"));
 const PanelOrderFromBoq = lazyPage(() => import("./pages/sales/PanelOrderFromBoq.jsx"));
 const OrderPanels = lazyPage(() => import("./pages/o2c/OrderPanels.jsx"));
@@ -353,6 +357,9 @@ function JoiningGate({ userId, children }) {
 const ERP_READ = ["sales.read", "production.read", "inventory.read", "purchase.read", "accounts.read", "quality.read", "dispatch.read", "maintenance.read", "costing.read"];
 function HomeGate() {
   const { can } = useAuth();
+  const me = usePlantAccess();
+  const national = me?.plants?.some(p => p.code === "NILS002" && String(p._id) === getWorkingPlant());
+  if (!SCOPE_HOME && national && can("projects.read")) return <Navigate to="/projects" replace />;
   /* A single-module build opens on that module, not on the all-module dashboard. */
   if (SCOPE_HOME) return <Navigate to={SCOPE_HOME} replace />;
   /* Gate security has no ERP module: straight to the gate desk. */
@@ -489,12 +496,13 @@ function routeTree() {
       </Route>
       {/* Their own details, any time (contact details after HR has verified). */}
       <Route path="my-details" element={<Protected><MyDetailsPage /></Protected>} />
+      <Route path="choose-plant" element={<Protected><PlantWorkspaceGate choose /></Protected>} />
 
       <Route
         element={
           <Protected>
             <RequirePermission fallback={<BootSkeleton />}>
-              <ModuleShell />
+              <PlantWorkspaceGate><ModuleShell /></PlantWorkspaceGate>
             </RequirePermission>
           </Protected>
         }
@@ -506,6 +514,9 @@ function routeTree() {
         <Route path="notifications" element={<Notifications />} />
 
         {/* ---------------------------- Sales v2 ---------------------------- */}
+        <Route path="projects" element={<NationalProjects />} />
+        <Route path="projects/new" element={<NationalProjects mode="new" />} />
+        <Route path="projects/:id" element={<NationalProjects mode="detail" />} />
         <Route path="sales" element={<SalesDashboard />} />
 
         <Route path="sales/leads" element={<LeadList />} />
@@ -962,3 +973,4 @@ export default function App() {
     </BrowserRouter>
   );
 }
+

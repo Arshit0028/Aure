@@ -6,7 +6,8 @@ import { PageSwap } from "./motion.jsx";
 import RouteBoundary from "./RouteBoundary.jsx";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
-import PlantSwitcher, { usePlantAccess } from "./PlantSwitcher.jsx";
+import { usePlantAccess } from "./PlantSwitcher.jsx";
+import { getWorkingPlant } from "../api/client.js";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -22,6 +23,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   ArrowLeft,
+  Factory,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useResource } from "../api/hooks.js";
@@ -207,6 +209,7 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
             <span className={railWord} aria-hidden="true">Menu</span>
           </button>
         )}
+        <button type="button" onClick={() => { navigate("/choose-plant"); onClose?.(); }} aria-label="Change workspace" className={railItem} title="Change workspace"><Factory className="size-[17px]" aria-hidden="true"/><span className={railWord} aria-hidden="true">Plant</span></button>
         <button
           type="button"
           onClick={() => { navigate("/profile"); onClose?.(); }}
@@ -442,6 +445,8 @@ function Topbar({
   module,
 }) {
   const navigate = useNavigate();
+  const plantAccess = usePlantAccess();
+  const currentPlant = plantAccess?.plants?.find(p => String(p._id) === getWorkingPlant());
 
   return (
     <header className="ms-topbar sticky top-0 z-20 flex h-14 min-w-0 items-center gap-1.5 px-2 sm:gap-3 sm:px-4 lg:px-6">
@@ -508,7 +513,7 @@ function Topbar({
       <div className="flex-1" />
 
       {/* The working plant: every screen below shows only this plant's records. */}
-      <PlantSwitcher />
+      {currentPlant && <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-secondary" title={currentPlant.name}><Factory size={14}/>{currentPlant.code}</span>}
 
       <button
         onClick={onCommand}
@@ -807,7 +812,9 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
    * than an empty rail, because a rail that flickers from blank to populated
    * looks like a fault.
    */
-  const visible = useMemo(() => filterNavigation(modules, user?.permissions, user?.roleCodes), [modules,user]);
+  const plantAccess = usePlantAccess();
+  const national = plantAccess?.plants?.some(p => p.code === "NILS002" && String(p._id) === getWorkingPlant());
+  const visible = useMemo(() => filterNavigation(modules.filter(m => m.id !== "projects" || national), user?.permissions, user?.roleCodes), [modules,user,national]);
 
   /* Landing on a module you cannot see — a stale bookmark, a link from an email
      sent to a wider group — should not leave the rail highlighting nothing. */
@@ -1028,3 +1035,4 @@ function NoDivisionBanner() {
     </div>
   );
 }
+
