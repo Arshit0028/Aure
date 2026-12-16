@@ -1,0 +1,78 @@
+import { Router } from 'express';
+import multer from 'multer';
+import mongoose from 'mongoose';
+import XLSX from 'xlsx';
+import PDFDocument from 'pdfkit';
+import { authenticate, requirePermission } from '../../middleware/auth.js';
+import { withTransaction } from '../../config/db.js';
+import { asyncHandler, ok, created } from '../../utils/http.js';
+import { badRequest, conflict } from '../../utils/errors.js';
+import { requireNationalPlant } from '../../services/civilBoq.js';
+import { NationalProject,NationalProjectEvent } from '../../models/nationalProject.js';
+import { inspectAnnexure, reviewMasters } from './import.js';
+import { digest } from './policy.js';
+import { createProject,listProjects,detail,uploadDocument,documentAction,downloadDocument,actionProject,decideEvent } from './service.js';
+
+const r=Router(), upload=multer({storage:multer.memoryStorage(),limits:{files:1,fileSize:5*1024*1024,fields:3,fieldSize:3*1024*1024}}).single('file');
+const read=requirePermission('projects.read');
+const M=n=>mongoose.model(n);
+const body=req=>{try{return JSON.parse(req.body?.payload||'{}');}catch{throw badRequest('Invalid project review payload.');}};
+const tx=fn=>withTransaction(fn).catch(e=>{if(e?.code===11000)throw conflict('A matching project, document, master or transaction already exists. Refresh and review.');throw e;});
+r.use(authenticate);
+r.use(asyncHandler(async(req,res,next)=>{req.nationalPlant=await requireNationalPlant();next();}));
+r.get('/',read,asyncHandler(async(req,res)=>ok(res,await listProjects(req.nationalPlant._id,req.query,req.user))));
+r.post('/inspect',requirePermission('projects.import'),upload,asyncHandler(async(req,res)=>ok(res,await inspectAnnexure(req.file,req.body.consent==='true'))));
+r.post('/review',requirePermission('projects.import'),asyncHandler(async(req,res)=>ok(res,await reviewMasters({plant:req.nationalPlant._id,rows:req.body.rows,sourceHash:req.body.sourceHash,taxMethod:req.body.taxMethod||"GROUP"}))));
+r.post('/',requirePermission('projects.create'),requirePermission('projects.import'),upload,asyncHandler(async(req,res)=>created(res,await tx(session=>createProject({body:body(req),file:req.file,actor:req.user,session})))));
+r.get('/lookup/:kind',read,asyncHandler(async(req,res)=>{
+ if(!['projects.update','projects.create','projects.post','projects.approve'].some(k=>req.user.permissionSet?.has(k)))throw badRequest('Project lookup requires an operational project permission.');
+ const plant=req.nationalPlant._id,q=String(req.query.q||'').trim().slice(0,100),regex=new RegExp(q.replace(/[.*+?^$${}()|[\]\\]/g,'\\$&'),'i');
+ const kind=req.params.kind;let rows=[];
+ if(kind==='items')rows=await M('Item').find({plant,isActive:true,type:{$ne:'SERVICE'},$or:[{sku:regex},{name:regex}]}).select('sku name type uom').populate('uom','code').sort({sku:1}).limit(40).lean();
+ else if(kind==='warehouses')rows=await M('Warehouse').find({plant,isActive:{$ne:false},name:regex}).select('code name type').sort({name:1}).limit(40).lean();
+ else if(kind==='users'){const ids=await M('UserPlantAccess').find({$or:[{plants:plant},{allPlants:true}]}).distinct('user');rows=await M('User').find({_id:{$in:ids},isActive:{$ne:false},name:regex}).select('name').limit(40).lean();}
+ else if(kind==='salesOrders')rows=await M('SalesOrder').find({plant,number:regex}).select('number customerPoNumber').limit(40).lean();
+ else if(kind==='vendorBills'||kind==='expenses'){
+   if(!req.user.permissionSet?.has('accounts.read'))throw badRequest('Accounts view permission required.');
+   rows=await M(kind==='vendorBills'?'VendorBill':'Expense').find({plant,status:'POSTED',number:regex}).select('number supplierBillNo amount grandTotal taxTotal').sort({date:-1}).limit(40).lean();
+ }else throw badRequest('Unknown lookup.');
+ ok(res,rows);
+}));
+r.get('/:id',read,asyncHandler(async(req,res)=>ok(res,await detail(req.nationalPlant._id,req.params.id,req.user,{page:Math.max(1,Math.min(10000,Math.floor(Number(req.query.page)||1)))}))));
+r.post('/:id/documents',requirePermission('projects.update'),upload,asyncHandler(async(req,res)=>created(res,await tx(session=>uploadDocument({plant:req.nationalPlant._id,id:req.params.id,actor:req.user,body:body(req),file:req.file,session})))));
+r.post('/:id/documents/:docId/submit',requirePermission('projects.update'),asyncHandler(async(req,res)=>ok(res,await tx(session=>documentAction({plant:req.nationalPlant._id,id:req.params.id,docId:req.params.docId,actor:req.user,action:'SUBMIT',session})))));
+r.post('/:id/documents/:docId/decision',requirePermission('projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>documentAction({plant:req.nationalPlant._id,id:req.params.id,docId:req.params.docId,actor:req.user,action:req.body.action,session})))));
+r.get('/:id/documents/:docId/download',read,asyncHandler(async(req,res)=>{
+ const d=await downloadDocument({plant:req.nationalPlant._id,id:req.params.id,docId:req.params.docId,actor:req.user});
+ const content=Buffer.isBuffer(d.content)?d.content:Buffer.from(d.content?.buffer||[]);
+ if(content.length!==d.bytes||digest(content)!==d.checksum)throw conflict('Stored document checksum differs. Contact administrator.');
+ res.set({'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename*=UTF-8\'\''+encodeURIComponent(d.name),'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store'}).send(content);
+}));
+r.post('/:id/actions',requirePermission('projects.update','projects.post','projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>actionProject({plant:req.nationalPlant._id,id:req.params.id,body:req.body,actor:req.user,session})))));
+r.post('/:id/events/:eventId/decision',requirePermission('projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>decideEvent({plant:req.nationalPlant._id,id:req.params.id,eventId:req.params.eventId,actor:req.user,decision:req.body.decision,session})))));
+r.get('/:id/events/:eventId/mis',read,asyncHandler(async(req,res)=>{
+ if(!['projects.update','projects.post','projects.approve','projects.export'].some(k=>req.user.permissionSet?.has(k)))throw badRequest('Operational project permission is required.');
+ if(!mongoose.isValidObjectId(req.params.id)||!mongoose.isValidObjectId(req.params.eventId))throw badRequest('Invalid project or slip.');
+ const p=await NationalProject.findOne({plant:req.nationalPlant._id,_id:req.params.id}).select('number name clientName points.code').lean();
+ const e=await NationalProjectEvent.findOne({plant:req.nationalPlant._id,project:req.params.id,_id:req.params.eventId,kind:'ISSUE',status:'POSTED'}).lean();
+ if(!p||!e)throw badRequest('Posted National material issue slip not found.');
+ const d=e.data,point=p.points.find(x=>String(x._id)===String(e.point));
+ res.set({'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="national-material-issue-slip.pdf"','Cache-Control':'private, no-store'});
+ const pdf=new PDFDocument({margin:45});pdf.pipe(res);
+ pdf.fontSize(20).text('NATIONAL INDUSTRIES');pdf.fontSize(15).text('Material issue slip');pdf.moveDown().fontSize(11).text('Slip: '+d.slipNo).text('Project: '+p.number+' / '+p.name).text('BOQ point: '+(point?.code||String(e.point))).text('Posted: '+new Date(e.date).toISOString()).text('Warehouse: '+d.warehouseName).text('Material: '+d.sku+' / '+d.name).text('Issued quantity: '+d.quantity+' '+d.uom).text('Actual stock issue value: INR '+(e.amount/100).toFixed(2)).moveDown().text('Stock ledger entries:');
+ for(const l of d.ledger||[])pdf.text(String(l.id)+' | Batch '+(l.batch||'unbatched')+' | '+l.quantity+' '+d.uom+' | INR '+Number(l.value).toFixed(2));
+ pdf.moveDown().text('Generated from immutable posted stock ledger records.');pdf.end();
+}));
+r.get('/:id/report',requirePermission('projects.export'),asyncHandler(async(req,res)=>{
+ const {project:p,moneyFlow,vendorCash}=await detail(req.nationalPlant._id,req.params.id,req.user);
+ const events=await NationalProjectEvent.find({plant:req.nationalPlant._id,project:p._id}).sort({createdAt:1}).limit(10001).lean();if(events.length>10000)throw badRequest('Report exceeds 10,000 entries; ask the administrator for a date-bounded export.');
+ const wb=XLSX.utils.book_new(),sheet=(name,rows)=>XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),name);
+ sheet('BOQ status',[['Point','Description','SKU','UOM','BOQ qty','Rate INR','Value INR','Contract GST %','GST INR','Executed qty','Billed qty','Budget INR','Material cost INR','Expense INR','Source'],...p.points.map(x=>[x.code,x.description,x.sku,x.uom,x.quantity,x.rate,x.amount/100,x.gst??null,x.tax==null?null:x.tax/100,x.executed,x.billed,x.budget/100,x.materialCost/100,x.expenses/100,x.source])]);
+ sheet('Store issue register',[['Slip','Date','Point ID','Material','Qty','UOM','Actual cost INR','Ledger references'],...events.filter(e=>e.kind==='ISSUE').map(e=>[e.description,e.date,String(e.point),e.data.sku,e.data.quantity,e.data.uom,e.amount/100,(e.data.ledger||[]).map(l=>String(l.id)).join(', ')])]);
+ sheet('Expense register',[['Date','Point ID','Status','Category','Description','Cost INR','Reference','After expense'],...events.filter(e=>e.kind==='EXPENSE').map(e=>[e.date,String(e.point),e.status,e.data.category,e.description,e.amount/100,e.data.billNumber||e.data.expenseNumber||e.data.reference,e.data.afterExpense])]);
+ sheet('RA bills',[['Bill','Date','Status','Point','Qty','Rate INR','Line amount INR','Bill gross INR','Bill discount INR','Bill net INR','Final'],...events.filter(e=>e.kind==='RA_BILL').flatMap(e=>e.data.lines.map((l,i)=>[e.data.number,e.date,e.status,l.code,l.quantity,l.rate,l.amount/100,i===0?e.data.gross/100:null,i===0?e.data.discount/100:null,i===0?e.data.net/100:null,e.data.final]))]);
+ sheet('Money flow',[['Date','Reference','Direction','Amount INR','Source'],...events.filter(e=>e.kind==='PAYMENT').map(e=>[e.date,e.data.reference,e.data.direction,e.cash/100,'Tracked evidence']),...moneyFlow.map(m=>[m.date,m.payment,'OUT',m.amount/100,'Posted ERP supplier allocation'])]);
+ sheet('Project summary',[['Project',p.number],['BOQ INR',p.contractValue/100],['Contract GST INR',p.taxComplete?p.contractTax/100:'Not fully provided'],['Contract total INR',p.taxComplete?(p.contractValue+p.contractTax)/100:'Not fully provided'],['Billed net INR',p.totalBilled/100],['Discount INR',p.totalDiscount/100],['Material issued INR',p.totalMaterial/100],['Expenses INR',p.totalExpense/100],['Margin INR',(p.totalBilled-p.totalMaterial-p.totalExpense)/100],['Cash received (tracked) INR',p.cashIn/100],['Cash paid (direct tracked) INR',p.cashOut/100],['Vendor payments from Accounts INR',vendorCash/100],['Total tracked cash out INR',(p.cashOut+vendorCash)/100]]);
+ const buf=XLSX.write(wb,{type:'buffer',bookType:'xlsx'});res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="national-project-report.xlsx"','Cache-Control':'private, no-store'}).send(buf);
+}));
+export default r;

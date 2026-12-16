@@ -43,6 +43,7 @@
 export const MODULES = [
   "admin",
   "sales",
+  "projects",
   "purchase",
   "inventory",
   "accounts",
@@ -68,6 +69,7 @@ export const MODULE_META = {
     hint: "Users, roles, policies and plant setup",
   },
   sales: { label: "Sales", hint: "Leads, quotations, orders, invoices" },
+  projects: { label: "National projects", hint: "National-only project BOQ, materials, billing and approval controls" },
   costing: { label: "Costing & pricing", hint: "Costing requests, cost sheets, price floors" },
   gate: { label: "Gate security", hint: "Vehicles in and out, inward entries, outward gate passes" },
   hr: { label: "HR", hint: "Employees, attendance, leave, holidays — personal data" },
@@ -156,6 +158,12 @@ const readOnly = (...mods) => mods.map((m) => `${m}.read`);
  * -------------------------------------------------------------------------- */
 
 export const ROLE_TEMPLATES = {
+  PROJECT_MANAGER: [...DESK, "projects.read", "projects.create", "projects.update", "projects.import", "projects.export"],
+  PROJECT_POINT_MANAGER: [...BASE, "projects.read", "projects.update"],
+  PROJECT_APPROVER: [...BASE, "projects.read", "projects.approve", "projects.export"],
+  PROJECT_STORE: [...BASE, "projects.read", "projects.post"],
+  PROJECT_ACCOUNTS: [...BASE, "projects.read", "projects.post", "projects.export"],
+  PROJECT_VIEWER: ["projects.read"],
   /** Unrestricted. Should be held by one or two people, not a department. */
   ADMIN: ["*"],
 
@@ -428,6 +436,12 @@ export const ROLE_TEMPLATES = {
 
 /** Display metadata for the roles screen. Purely cosmetic; grants live above. */
 export const ROLE_META = {
+  PROJECT_MANAGER: { label: "Project manager", module: "projects" },
+  PROJECT_POINT_MANAGER: { label: "BOQ point manager", module: "projects" },
+  PROJECT_APPROVER: { label: "Project approver", module: "projects" },
+  PROJECT_STORE: { label: "Project store", module: "projects" },
+  PROJECT_ACCOUNTS: { label: "Project accounts", module: "projects" },
+  PROJECT_VIEWER: { label: "Project viewer", module: "projects" },
   HR_MANAGER: { label: "HR manager", module: "hr" },
   HR_EXECUTIVE: { label: "HR executive", module: "hr" },
   COSTING: { label: "Costing & pricing", module: "costing" },
@@ -539,3 +553,4 @@ export function auditRoleCoverage(usedPermissions = []) {
 
   return { orphans, adminOnly };
 }
+

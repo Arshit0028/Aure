@@ -111,6 +111,7 @@ const MANAGEMENT = CROSS_DESK;
 const DECIDES = (allowed) => [...allowed].some((p) => p === "admin.read" || p.endsWith(".approve"));
 
 const ALL_MODULES = [
+  { id: "projects", domains: ["projects"], label: "Projects", caption: "Contracts, BOQ, materials and money flow", icon: BriefcaseBusiness, hue: "iris", home: "/projects", match: p => p.startsWith("/projects"), visibleWith: ["projects.read"], sections: [{ label: "Project workspace", items: [{to:"/projects", label:"Project register",icon:LayoutGrid,perm:"projects.read"}] }] },
   {
     id: "overview",
     domains: [],
@@ -1194,3 +1195,4 @@ export const HUE = {
 };
 
 export default MODULES;
+

@@ -130,8 +130,11 @@ const readPlant = () => {
     return null;
   }
 };
-export const getWorkingPlant = () => readPlant();
+let workingPlant = readPlant();
+export const getWorkingPlant = () => workingPlant;
+if (typeof window !== "undefined") window.addEventListener("storage", e => { if (e.key === PLANT_KEY && e.newValue !== workingPlant) window.location.reload(); });
 export function setWorkingPlant(id) {
+  workingPlant = id ? String(id) : null;
   try {
     if (id) localStorage.setItem(PLANT_KEY, String(id));
     else localStorage.removeItem(PLANT_KEY);
@@ -212,7 +215,7 @@ api.interceptors.request.use((config) => {
   }
   if (store.accessToken)
     config.headers.Authorization = `Bearer ${store.accessToken}`;
-  const plant = readPlant();
+  const plant = getWorkingPlant();
   if (plant) config.headers["X-Plant"] = plant;
   return config;
 });
@@ -441,3 +444,4 @@ export const unwrap = (r) => {
     return body.data;
   return body;
 };
+
