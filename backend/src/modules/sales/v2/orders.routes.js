@@ -143,7 +143,7 @@ router.post('/:id/mail/:audience', can('sales.order.send'), load('SalesOrder'), 
 /** Civil measured-work BOQ. Separate from panel import; preview never writes. */
 const civilUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 1, fieldSize: 10000 } }).single('file');
 router.get('/civil/availability', can('sales.order.punch'), asyncRoute(async (req,res) => {
-  try { await requireNationalPlant(); ok(res,{enabled:true}); } catch(e) { if(e.code!=='CIVIL_PLANT_REQUIRED')throw e; ok(res,{enabled:false}); }
+  try { await requireNationalPlant(); ok(res,{enabled:true}); } catch(e) { if(e.code!=='CIVIL_PLANT_REQUIRED')throw e; ok(res,{enabled:false,reason:e.message}); }
 }));
 router.post('/civil/preview', can('sales.order.punch'), civilUpload, asyncRoute(async (req,res) => ok(res, await previewCivil(req.file))));
 router.post('/civil/punch', can('sales.order.punch'), civilUpload, asyncRoute(async (req,res) => {
@@ -343,3 +343,4 @@ router.post('/:id/dispatch-decision', can('sales.dispatch.edit', 'sales.order.ed
 }));
 
 export default router;
+

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, FileSpreadsheet, IndianRupee, Info, Search, Upload, X } from "lucide-react";
-import { api, UPLOAD_TIMEOUT_MS } from "../../api/client.js";
+import { api, UPLOAD_TIMEOUT_MS, getWorkingPlant } from "../../api/client.js";
+import { usePlantAccess } from "../../components/PlantSwitcher.jsx";
+import { boqPlantMode } from "../../lib/boqPlantMode.js";
 import { fetchReference } from "../../api/salesApi.js";
 import { useToast } from "../../context/ToastContext.jsx";
 import { Modal, Skeleton, fmtNum } from "../../components/primitives.jsx";
@@ -22,6 +24,14 @@ const msg = (e) => e?.response?.data?.error?.message || e?.message || "Something
 const FILTERS = [["all", "All"], ["priced", "Priced"], ["unpriced", "No rate"], ["check", "To check"], ["off", "Not ordered"]];
 
 export default function PanelOrderFromBoq() {
+  const mode = boqPlantMode(usePlantAccess(), getWorkingPlant());
+  if (mode === 'civil') return <Navigate to="/sales/orders/from-civil-boq" replace />;
+  if (mode === 'loading') return <div className="apl"><p role="status">Checking working plant…</p></div>;
+  if (mode === 'select') return <div className="apl"><Link to="/sales/orders">Sales orders</Link><h1>Select a working plant</h1><p>Choose the plant in the top bar before importing a BOQ.</p></div>;
+  return <PanelOrderImport />;
+}
+
+function PanelOrderImport() {
   const navigate = useNavigate();
   const toast = useToast();
   const [file, setFile] = useState(null);
@@ -355,3 +365,4 @@ function PanelRow({ r, setLine, open, onOpen }) {
     </>
   );
 }
+
