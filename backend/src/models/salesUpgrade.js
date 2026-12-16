@@ -400,9 +400,8 @@ export function applySalesUpgrade() {
    * Registered before the lock guard so a new document is rooted before anything inspects it.
    */
   if (!Quotation.schema.__v2RootSelf) {
-    Quotation.schema.pre("save", function rootSelf(next) {
+    Quotation.schema.pre("save", function rootSelf() {
       if (this.isNew && !this.rootQuotation) this.rootQuotation = this._id;
-      next();
     });
     Quotation.schema.__v2RootSelf = true;
   }
@@ -412,8 +411,8 @@ export function applySalesUpgrade() {
    * this, but a stray script or a future route would otherwise silently rewrite history.
    */
   if (!Quotation.schema.__v2LockGuard) {
-    Quotation.schema.pre("save", function guardLockedQuotation(next) {
-      if (this.isNew || !this.isLocked) return next();
+    Quotation.schema.pre("save", function guardLockedQuotation() {
+      if (this.isNew || !this.isLocked) return;
       const allowed = new Set([
         "status",
         "statusHistory",
@@ -467,13 +466,8 @@ export function applySalesUpgrade() {
         (p) => !allowed.has(p.split(".")[0]),
       );
       if (illegal.length) {
-        return next(
-          new Error(
-            `${this.number} is a locked revision — ${illegal.join(", ")} cannot be changed. Create a new revision instead.`,
-          ),
-        );
+        throw new Error(`${this.number} is a locked revision — ${illegal.join(", ")} cannot be changed. Create a new revision instead.`);
       }
-      return next();
     });
     Quotation.schema.__v2LockGuard = true;
   }
@@ -713,23 +707,21 @@ export function applySalesUpgrade() {
   const attachTotalsHook = (Model, label) => {
     if (Model.schema.__v2Totals) return;
 
-    Model.schema.pre("save", async function recomputeSalesTotals(next) {
+    Model.schema.pre("save", async function recomputeSalesTotals() {
       try {
-        if (this.isLocked) return next();
-        if (!Array.isArray(this.lines) || !this.lines.length) return next();
+        if (this.isLocked) return;
+        if (!Array.isArray(this.lines) || !this.lines.length) return;
 
         const { computeSalesTotals } =
           await import("../services/salesTotals.js");
         computeSalesTotals(this, {
           companyStateCode: await companyStateCode(),
         });
-        next();
       } catch (err) {
         console.error(
           `[sales-v2] totals hook failed on ${label}:`,
           err.message,
         );
-        next();
       }
     });
 

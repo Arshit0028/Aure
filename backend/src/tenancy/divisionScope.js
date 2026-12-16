@@ -265,16 +265,14 @@ export function install(name, schema) {
         : 'Your account has no division, so this record has none to take (nothing it is raised against decides one). An administrator assigns divisions in Setup › Divisions & isolation.'), { status: 403, statusCode: 403, expose: true, code: 'DIVISION_FORBIDDEN' });
     }
   });
-  schema.pre('insertMany', function stampMany(next, docs) {
-    (async () => {
-      const user = getStore()?.req?.user;
-      const cond = await conditionNow(name);
-      for (const d of [].concat(docs || [])) {
-        if (!d.division) d.division = await deriveDivision(name, d, { userId: user?._id });
-        if (name === 'MaterialRequest' && d.procurementDivision) validateProcurementDivision(d.procurementDivision, d.division);
-        if (cond && !cond.division.$in.includes(d.division ?? null)) throw Object.assign(new Error('One or more rows belong to a division you are not assigned to.'), { status: 403, statusCode: 403, expose: true, code: 'DIVISION_FORBIDDEN' });
-      }
-    })().then(() => next(), next);
+  schema.pre('insertMany', async function stampMany(docs) {
+    const user = getStore()?.req?.user;
+    const cond = await conditionNow(name);
+    for (const d of [].concat(docs || [])) {
+      if (!d.division) d.division = await deriveDivision(name, d, { userId: user?._id });
+      if (name === 'MaterialRequest' && d.procurementDivision) validateProcurementDivision(d.procurementDivision, d.division);
+      if (cond && !cond.division.$in.includes(d.division ?? null)) throw Object.assign(new Error('One or more rows belong to a division you are not assigned to.'), { status: 403, statusCode: 403, expose: true, code: 'DIVISION_FORBIDDEN' });
+    }
   });
   installDenialLog(name, schema);
 }

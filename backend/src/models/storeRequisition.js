@@ -61,10 +61,9 @@ const storeRequisitionSchema = makeSchema({
   cancelReason: String,
 });
 storeRequisitionSchema.index({ workOrder: 1, status: 1 });
-storeRequisitionSchema.pre('validate', function needsWorkOrderOrPurpose(next) {
+storeRequisitionSchema.pre('validate', function needsWorkOrderOrPurpose() {
   if (this.mode !== 'MANUAL' && !this.workOrder) this.invalidate('workOrder', 'A work-order requisition needs its work order.');
   if (this.mode === 'MANUAL' && !this.department && !this.chargeTo) this.invalidate('department', 'Say which department the material is for.');
-  next();
 });
 
 export const StoreRequisition = models.StoreRequisition || model('StoreRequisition', storeRequisitionSchema);

@@ -2,7 +2,7 @@
   "name": "factory-erp-frontend",
   "private": true,
   "engines": {
-    "node": ">=20"
+    "node": ">=22.0.0"
   },
   "version": "0.1.0",
   "type": "module",
@@ -45,6 +45,10 @@
   },
   "description": "Factory ERP web client — React 19, React Router, Framer Motion.",
   "overrides": {
-    "ws": "8.23.2"
+    "ws": "8.23.2",
+    "cross-spawn": "7.1.1",
+    "tar": "8.1.9",
+    "semver@6": "6.3.2",
+    "minimatch": "11.0.13"
   }
 }

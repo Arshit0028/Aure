@@ -205,10 +205,9 @@ export function install(name, schema) {
     const user = getStore()?.req?.user;
     this.owner = user?._id || this.createdBy || undefined;
   });
-  schema.pre('insertMany', function stampMany(next, docs) {
+  schema.pre('insertMany', function stampMany(docs) {
     const user = getStore()?.req?.user;
     for (const d of [].concat(docs || [])) if (!d.owner) d.owner = user?._id || d.createdBy || undefined;
-    next();
   });
   denialLog?.(name, schema);
 }

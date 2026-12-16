@@ -34,7 +34,7 @@ const userPlantAccessSchema = new Schema(
   { timestamps: true, collection: 'user_plant_access' },
 );
 
-userPlantAccessSchema.pre('validate', function defaultMustBeAssigned(next) {
+userPlantAccessSchema.pre('validate', function defaultMustBeAssigned() {
   /* An all-plants user may still have a HOME plant: records they create with
      nothing to inherit a plant from are stamped with it. */
   if (this.allPlants) {
@@ -45,7 +45,6 @@ userPlantAccessSchema.pre('validate', function defaultMustBeAssigned(next) {
   if (!this.allPlants && this.plants.length === 0) {
     this.invalidate('plants', 'Assign at least one plant, or choose all plants.');
   }
-  next();
 });
 
 export const UserPlantAccess = register('UserPlantAccess', userPlantAccessSchema);

@@ -1,6 +1,6 @@
 // Explicit synthetic cloud probe. No ERP document or employee data is created.
 import PDFDocument from 'pdfkit';
-import ExcelJS from 'exceljs';
+import XLSX from 'xlsx';
 import { v2 as cloudinary } from 'cloudinary';
 import { isCloudinaryConfigured } from '../src/config/env.js';
 import { storePrivateBlob, readPrivateBlob, removePrivateBlob } from '../src/services/privateCloudStorage.js';
@@ -16,9 +16,9 @@ const pdf = await new Promise((resolve, reject) => {
   doc.text('Synthetic ERP Cloudinary storage check');
   doc.end();
 });
-const workbook = new ExcelJS.Workbook();
-workbook.addWorksheet('Probe').addRow(['Synthetic ERP storage check', 1]);
-const spreadsheet = Buffer.from(await workbook.xlsx.writeBuffer());
+const workbook = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['Synthetic ERP storage check', 1]]), 'Probe');
+const spreadsheet = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
 const cases = [
   { fileName: 'probe.txt', mimeType: 'text/plain', bytes: Buffer.from('ERP storage test') },
   { fileName: 'probe.pdf', mimeType: 'application/pdf', bytes: pdf },

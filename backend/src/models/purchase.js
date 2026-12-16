@@ -450,8 +450,8 @@ const grnSchema = makeSchema({
  * the same item twice on one GRN gets GRN/2026/00008-2, -3 … A batch given
  * explicitly (e.g. through the API) is kept.
  */
-grnSchema.pre("validate", function assignReceiptBatches(next) {
-  if (!this.number || !Array.isArray(this.lines)) return next();
+grnSchema.pre("validate", function assignReceiptBatches() {
+  if (!this.number || !Array.isArray(this.lines)) return;
   const seen = new Map();
   for (const l of this.lines) {
     const k = String(l.item);
@@ -459,7 +459,6 @@ grnSchema.pre("validate", function assignReceiptBatches(next) {
     seen.set(k, n);
     if (!l.batchNo) l.batchNo = n > 1 ? `${this.number}-${n}` : this.number;
   }
-  return next();
 });
 
 export const Grn = model("Grn", grnSchema);

@@ -5,6 +5,7 @@ import * as shopfloorScope from './shopfloorScope.js';
 import mongoose from 'mongoose';
 import { UserPlantAccess } from '../models/userPlantAccess.js';
 import { resolveWritePlant, plantUpdateFields } from './plantWritePolicy.js';
+import { preserveInsertManySession, insertManySession } from './insertManyContext.js';
 
 /**
  * Plant isolation for every collection, enforced where the data is read and
@@ -622,29 +623,27 @@ function install(name, schema, mode) {
     }
   });
 
-  schema.pre('insertMany', function checkMany(next, docs, options) {
-    (async () => {
-      const c=name==='AuditEvent'?null:await condition();
-      const store=als.getStore();
+  schema.pre('insertMany', async function checkMany(docs) {
+    const c=name==='AuditEvent'?null:await condition();
+    const store=als.getStore();
     const actor=store?.bypass ? null : store?.req?.user;
-      const session=options?.session || null;
-      for(const d of [].concat(docs||[])) {
-        if(byPlant) {
-          await stampPlant(name,d,session,true);
-          if(c && !(name==='AuditEvent' && !d.plant) && !inSet(c.allowed,d.plant)) throw forbidden('One or more rows are outside your working plant.');
-        } else {
-          const values=whPaths.map(p=>d[p]).filter(Boolean);
-          if(c && (!values.length || values.some(v=>!inSet(c.allowed,v)))) throw forbidden('One or more rows name a warehouse outside the working plant.');
-          if(actor) {
-            const plants=[]; for(const v of values) plants.push(await plantOfRef('Warehouse',v,session));
-            if(!values.length || plants.some(v=>!v) || new Set(plants.map(String)).size!==1) throw forbidden('Warehouse ownership could not be verified.');
-            const parents=await linkedPlants(name,d,session,true);
-            resolveWritePlant({parentPlants:parents,explicit:plants[0],working:c?.s.default||null,allowed:c?.s.ids??null});
+    const session=insertManySession();
+    for(const d of [].concat(docs||[])) {
+      if(byPlant) {
+        await stampPlant(name,d,session,true);
+        if(c && !(name==='AuditEvent' && !d.plant) && !inSet(c.allowed,d.plant)) throw forbidden('One or more rows are outside your working plant.');
+      } else {
+        const values=whPaths.map(p=>d[p]).filter(Boolean);
+        if(c && (!values.length || values.some(v=>!inSet(c.allowed,v)))) throw forbidden('One or more rows name a warehouse outside the working plant.');
+        if(actor) {
+          const plants=[]; for(const v of values) plants.push(await plantOfRef('Warehouse',v,session));
+          if(!values.length || plants.some(v=>!v) || new Set(plants.map(String)).size!==1) throw forbidden('Warehouse ownership could not be verified.');
+          const parents=await linkedPlants(name,d,session,true);
+          resolveWritePlant({parentPlants:parents,explicit:plants[0],working:c?.s.default||null,allowed:c?.s.ids??null});
 
-          }
         }
       }
-    })().then(()=>next(),next);
+    }
   });
 
 }
@@ -666,7 +665,7 @@ if (!proto._model.$plantWrapped) {
     } else if (typeof name === 'string' && schema?.$plantScoped) {
       MODES.set(name, schema.$plantScoped); // recompiled (sales upgrade) — same schema, same mode
     }
-    return original.call(this, name, schema, ...rest);
+    return preserveInsertManySession(original.call(this, name, schema, ...rest));
   };
   wrapped.$plantWrapped = true;
   proto._model = wrapped;

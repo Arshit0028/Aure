@@ -200,9 +200,8 @@ export function normaliseReference(ref) {
   return String(ref || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 60);
 }
 
-businessDocumentSchema.pre('validate', function setReferenceKey(next) {
+businessDocumentSchema.pre('validate', function setReferenceKey() {
   if (this.isNew) this.referenceKey = this.reference ? normaliseReference(this.reference) : undefined;
-  next();
 });
 
 /* ------------------------------------------------------------------------ *
@@ -232,22 +231,17 @@ export function assertMutable(update) {
   if (bad.length) throw immutableError(bad);
 }
 
-businessDocumentSchema.pre('save', function guardImmutable(next) {
-  if (this.isNew) return next();
+businessDocumentSchema.pre('save', function guardImmutable() {
+  if (this.isNew) return;
   const bad = IMMUTABLE_PATHS.filter((p) => this.isModified(p));
-  return next(bad.length ? immutableError(bad) : undefined);
+  if (bad.length) throw immutableError(bad);
 });
 
 for (const op of ['updateOne', 'updateMany', 'findOneAndUpdate', 'replaceOne', 'findOneAndReplace']) {
-  businessDocumentSchema.pre(op, { document: false, query: true }, function guardUpdate(next) {
-    if (this.getOptions?.().allowImmutable) return next();
-    try {
-      if (op === 'replaceOne' || op === 'findOneAndReplace') throw immutableError(['(whole document)']);
-      assertMutable(this.getUpdate());
-      return next();
-    } catch (err) {
-      return next(err);
-    }
+  businessDocumentSchema.pre(op, { document: false, query: true }, function guardUpdate() {
+    if (this.getOptions?.().allowImmutable) return;
+    if (op === 'replaceOne' || op === 'findOneAndReplace') throw immutableError(['(whole document)']);
+    assertMutable(this.getUpdate());
   });
 }
 
@@ -256,11 +250,11 @@ const deleteRefused = () => Object.assign(
   { status: 409, statusCode: 409, code: 'DOCUMENT_RETAINED', expose: true },
 );
 for (const op of ['deleteOne', 'deleteMany', 'findOneAndDelete']) {
-  businessDocumentSchema.pre(op, { document: false, query: true }, function guardDelete(next) {
-    return next(this.getOptions?.().allowDelete ? undefined : deleteRefused());
+  businessDocumentSchema.pre(op, { document: false, query: true }, function guardDelete() {
+    if (!this.getOptions?.().allowDelete) throw deleteRefused();
   });
 }
-businessDocumentSchema.pre('deleteOne', { document: true, query: false }, (next) => next(deleteRefused()));
+businessDocumentSchema.pre('deleteOne', { document: true, query: false }, () => { throw deleteRefused(); });
 
 /* Registered once; a re-import (tests, scripts) reuses the compiled model. */
 export const BusinessDocument = mongoose.models.BusinessDocument
