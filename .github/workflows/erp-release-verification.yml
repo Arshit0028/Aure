@@ -77,6 +77,12 @@ jobs:
           "$RUNNER_TEMP/aure-browser-tools/node_modules/.bin/playwright" install --with-deps chromium
           export AURE_BROWSER_TOOLS="$RUNNER_TEMP/aure-browser-tools"
           node frontend/test/browser-security.mjs
+      - name: National project authenticated integration and PDF extraction
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y poppler-utils tesseract-ocr
+          export AURE_BROWSER_TOOLS="$RUNNER_TEMP/aure-browser-tools"
+          node frontend/test/project-integration.mjs
   security-advisories:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -106,3 +112,4 @@ jobs:
           name: npm-security-advisories
           path: security-evidence/
           retention-days: 14
+
