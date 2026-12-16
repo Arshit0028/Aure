@@ -705,6 +705,15 @@ function install(name, schema, mode) {
     }
     if (!c) return;
     if (UPSERTING.has(this.op)) for (const p of schema.$plantScopePaths) assertFilterWithin(this.getFilter(), p, c.allowed);
+    // MongoDB cannot extract $setOnInsert equality fields when the same
+    // warehouse is repeated as both an equality and an $in predicate.
+    // StockBalance upserts always identify one exact warehouse. The equality
+    // already enforces the full warehouse scope after the check above; do not
+    // add a redundant condition. Other writes retain the original guard.
+    if (name === 'StockBalance' && this.getOptions?.().upsert && whPaths.length === 1) {
+      const path = whPaths[0], raw = this.getFilter()?.[path];
+      if ((typeof raw === 'string' || raw instanceof mongoose.Types.ObjectId) && mongoose.isValidObjectId(raw) && inSet(c.allowed, raw)) return;
+    }
     this.and([c.cond]);
   });
 
@@ -816,3 +825,4 @@ export default {
   plantContext, withoutPlantScope, currentPlantScope, assignedPlantScope, narrowToSelected, allowedPlantIds, assertPlantAccess,
   invalidatePlantScope, scopedModels, derivePlant, solePlant, MODES, STRICT_PARENTS,
 };
+
