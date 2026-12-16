@@ -39,11 +39,16 @@ a parent point and the **total planned material quantity**, not a work-unit
 quantity or an inferred cement mix. If no takeoff is printed, create the project
 without one and approve an engineered plan before issuing stock.
 
-PDF extraction is optional (explicit consent) via the existing configured
-Anthropic or OpenAI provider and requires a supported PDF-capable model.
-Without an enabled provider, or if the extraction is incomplete, enter reviewed
-rows manually or attach an Excel source. AI output is never authoritative;
-the user must compare the complete schedule with the contract and confirm.
+PDF extraction defaults to local Poppler text extraction and, on image-only
+pages, Tesseract OCR. Install `poppler-utils` and `tesseract-ocr` in the backend
+runtime image (verify `pdfinfo`, `pdftotext`, `pdftoppm`, and `tesseract`).
+The local review is limited to twelve pages, processes one document at a time,
+and fails closed rather than returning partial pages. Tables are provisional:
+wrapped rows and scan OCR may misread printed values. Optional, explicit
+consent permits the existing configured Anthropic or OpenAI PDF-capable
+provider; no provider credential is committed. If local tools or AI are
+unavailable, use the source Excel or manual review. AI and OCR output are never
+authoritative; the user must compare the complete schedule with the contract.
 No tax, material quantities or source costs are invented. GST is optional and
 independently reconciled; choose contract tax-rate group rounding or line rounding
 to match the awarded document. This is a contract snapshot, not a tax invoice.
@@ -114,3 +119,28 @@ through both plants. Unit coverage checks exact money, Indian grouping,
 master identity, takeoff, excess, discount and lifecycle. Authenticated
 integration, browser tests, PDF provider/OCR smoke tests, and actual test
 stock issue/payment/RA closure must pass in staging before production rollout.
+
+## Accounting handoff and reminder verification
+
+* Approved RA bills reconcile one-to-one to an existing posted National invoice
+  on the linked sales order, with exactly equal pre-GST net and a posted,
+  unreversed journal. The invoice is raised by the existing Accounts workflow,
+  not by inventing tax/dispatch data from the project. A direct cash record can
+  reconcile a matching posted receipt/payment journal or create a balanced
+  National DRAFT journal with independently selected ledger accounts. Accounts
+  remains responsible for review/authorization/posting. No duplicate event or
+  automatic statutory posting. Draft creation and event linkage are atomic.
+* BG expiry scanning runs hourly where National isolation is enabled;
+  `PROJECT_BG_REMINDERS=off` disables it. The latest approved BG revision is
+  evaluated at 30 days, 7 days, due today and expired, with one alert per
+  recipient/revision/band. Only assigned, authorized National managers and
+  configured approvers receive bell alerts. The bell filters project reminders
+  by current plant; no cross-workspace mobile/websocket push or automatic
+  external email. Closed-project scanning stops.
+* CI uses two separate loopback MongoDB replica-set databases, synthetic
+  accounts and actual Chromium. It never connects to the live Atlas cluster.
+  New scenarios exercise the local text PDF parser, arbitrary Excel headings,
+  master reuse, duplicate prevention, wrong plant denial, actual FIFO issue,
+  MIS, expense and RA approval, payment idempotency, accounting drafts, BG
+  reminders and closure. Staging still needs the deployed OCR binaries and,
+  only if desired, a configured AI provider and a consented extraction test.

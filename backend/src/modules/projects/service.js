@@ -86,6 +86,11 @@ export async function detail(plant,id,actor,{page=1}={}){
   const p=await project(id,plant);assertViewer(p,actor);const pId=p._id;
   if(!internal(actor)){const obj=p.toObject();for(const k of ['totalExpense','totalMaterial','cashOut','cashIn','approvalMatrix','viewers','manager'])delete obj[k];obj.points=obj.points.map(x=>({code:x.code,description:x.description,sku:x.sku,uom:x.uom,quantity:x.quantity,rate:x.rate,amount:x.amount,source:x.source,executed:x.executed,billed:x.billed,_id:x._id}));const approved=await Doc.find({plant,project:pId,status:'APPROVED',kind:{$in:['ANNEXURE','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE']}}).sort({revision:-1}).lean();const latest=new Map();for(const d of approved)if(!latest.has(d.kind+'|'+d.documentKey))latest.set(d.kind+'|'+d.documentKey,d);return {project:obj,events:[],docs:[...latest.values()],moneyFlow:[],vendorCash:0,hasMore:false,canManage:false,viewer:true};}
   const events=await Event.find({plant,project:pId}).sort({createdAt:-1,_id:-1}).skip((page-1)*50).limit(50).lean();
+  const refs=events.filter(e=>e.accountingRef);
+  if(refs.length&&permit(actor,'accounts.read')){
+    const [journals,invoices]=await Promise.all([M('JournalEntry').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='JournalEntry').map(e=>e.accountingRef)}}).select('number status reversedBy').lean(),M('SalesInvoice').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='SalesInvoice').map(e=>e.accountingRef)}}).select('number status').lean()]);
+    for(const e of refs)e.accounting=[...journals,...invoices].find(x=>same(x._id,e.accountingRef))||null;
+  }
   const allDocs=await Doc.find({plant,project:pId}).sort({kind:1,revision:-1}).select('-content').lean();
   const manager=isManager(p,actor)||permit(actor,'projects.approve');
   const approvedLatest=new Map();for(const d of allDocs)if(d.status==='APPROVED'&&!approvedLatest.has(d.kind+'|'+d.documentKey))approvedLatest.set(d.kind+'|'+d.documentKey,d);
@@ -141,6 +146,7 @@ export async function actionProject({plant,id,body,actor,session}){
   if(action==='HEADER'){
     need('projects.update');requireManager(p,actor);if(!['TENDERING','AWARDED'].includes(p.status))throw conflict('Contract header is locked after execution starts.');
     const award=text(body.awardNo||p.awardNo||'','Award no.',120,false),po=text(body.poNo||p.poNo||'','PO no.',120,false);
+    if(body.salesOrder){await owned('SalesOrder',body.salesOrder,plant,session,'_id');if(p.salesOrder&&!same(p.salesOrder,body.salesOrder))throw conflict('Existing sales order link is locked.');p.salesOrder=body.salesOrder;}
     const aDate=date(body.awardDate,'Award date')||p.awardDate,cDate=date(body.completionDate,'Completion date')||p.completionDate;if(aDate&&cDate&&cDate<aDate)throw badRequest('Completion cannot precede award.');
     p.contractKey=digest([identity(p.clientName),identity(award||po||p.tenderNo),identity(p.schedule)]);p.awardNo=award;p.poNo=po;p.awardDate=aDate;p.completionDate=cDate;e=await add('STATUS',{header:true,awardNo:award,poNo:po});
   }else if(action==='VIEWER'){
@@ -278,6 +284,7 @@ export async function decideEvent({plant,id,eventId,actor,decision,session}){
       else{if(pt.quantity!==d.planned)throw conflict('BOQ changed; request fresh approval.');pt.executedLimit=Math.max(pt.executedLimit,d.limit);}
     }else if(e.kind==='RA_BILL'){
       if(d.revision!==p.revision)throw conflict('BOQ revision changed. Resubmit the RA bill.');
+      if(d.final&&p.points.some(x=>qtyAdd(x.billed,d.lines.find(l=>same(l.point,x._id))?.quantity||0)!==x.executed))throw conflict('Final RA must reconcile every executed but unbilled quantity.');
       if(d.final&&await Event.exists({plant,project:p._id,kind:'RA_BILL',status:'POSTED','data.final':true}).session(session))throw conflict('A final RA bill has already been approved.');
       if(!d.final&&await Event.exists({plant,project:p._id,kind:'RA_BILL',status:'POSTED','data.final':true}).session(session))throw conflict('Final RA bill already approved.');
       for(const l of d.lines){const x=getPoint(p,l.point);if(qtyAdd(x.billed,l.quantity)>x.executed||x.rate!==l.rate||x.billed!==l.cumulativeBefore)throw conflict('Execution or prior billing changed. Prepare a fresh RA bill.');x.billed=qtyAdd(x.billed,l.quantity);}
