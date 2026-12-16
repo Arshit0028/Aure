@@ -31,3 +31,13 @@ test('dispatch must contain exact unique physical units for each allocation',()=
  assert.ok(validateShipmentSerials(lines,[a,{...b,state:'SHIPPED'}],tracked));
  assert.ok(validateShipmentSerials(lines,[a],tracked));
 });
+
+test('Quality serial inheritance requires an exact allocation and refuses ambiguous partial shipments',async()=>{
+  const {qualitySerialPlan}=await import('../../src/services/productSerialPolicy.js');
+  const lines=[{salesOrderLine:'L',quantity:1,allocations:[{workOrder:'W',quantity:1}]}], tracked=new Set(['L']);
+  const unit={_id:'1',salesOrderLine:'L',workOrder:'W',state:'ASSIGNED'};
+  assert.deepEqual(qualitySerialPlan(lines,[unit],tracked),{rows:[unit],issue:null});
+  assert.match(qualitySerialPlan(lines,[],tracked).issue,/Quality/);
+  assert.match(qualitySerialPlan(lines,[unit,{...unit,_id:'2'}],tracked).issue,/partial shipment/);
+  assert.match(qualitySerialPlan(lines,[{...unit,workOrder:'other'}],tracked).issue,/Quality/);
+});

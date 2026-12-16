@@ -92,7 +92,7 @@ export async function store({
   user,
   notes,
 }) {
-  if (!buffer?.length) throw badRequest("Nothing to store — the buffer is empty.");
+  if (!buffer?.length) throw badRequest("The selected file is empty or unreadable (0 bytes). Open or re-export it, then select the saved file again.");
   if (!filename) throw badRequest("A stored file needs a filename.");
 
   /*

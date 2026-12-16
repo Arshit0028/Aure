@@ -35,7 +35,8 @@ const M = (n) => mongoose.models[n];
 export const istDay = (d = new Date()) => new Date(new Date(d).getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
 const asDay = (v, label = 'Date') => {
   const s = String(v || '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || new Date(`${s}T00:00:00Z`).toISOString().slice(0, 10) !== s) throw bad(`${label} must be a date (YYYY-MM-DD).`);
+  const date = new Date(`${s}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== s) throw bad(`${label} must be a date (YYYY-MM-DD).`);
   return s;
 };
 export function daysBetween(from, to) {
@@ -321,15 +322,18 @@ export async function addHoliday({ day, name: n, kind, plants, departments, note
   const outside = [];
   for (const p of ids) {
     try {
-      const r = await Holiday.updateOne({ plant: oid(p), day: d }, { $setOnInsert: { ...set, plant: oid(p) } }, { upsert: true });
-      added += r.upsertedCount || 0;
-      if (!r.upsertedCount) existing.push(String(p));
+      // A scoped upsert repeats the plant equality and MongoDB rejects it.
+      // The unique plant/day index plus scoped save is atomic and preserves isolation.
+      await Holiday.create({ ...set, plant: oid(p) });
+      added++;
     } catch (err) {
       /* "All plants" from someone who manages only some: theirs are added, the others are not theirs to change. */
       if (Number(err.status || err.statusCode) === 403) { outside.push(String(p)); continue; }
+      if (err.code === 11000) { existing.push(String(p)); continue; }
       throw err;
     }
   }
+  if (!added && outside.length && !existing.length) throw E(403, 'No selected plants are within your access.', 'FORBIDDEN');
   if (!added && existing.length) {
     const had = await Holiday.find({ day: d, plant: { $in: existing.map(oid) } }).populate('plant', 'code').select('name plant').lean();
     throw bad(`${d} is already a holiday${had.length ? ` (${[...new Set(had.map((h) => h.name))].join(', ')} — ${had.map((h) => h.plant?.code).filter(Boolean).join(', ')})` : ''}. Edit it instead of adding it again.`, 'HOLIDAY_EXISTS');

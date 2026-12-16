@@ -95,7 +95,11 @@ router.use('/inspections', crudRouter({
       if (!insp) throw notFound('Inspection not found');
       if (!req.file) throw badRequest('Attach the report as `file`.');
 
-      const type = (req.body.type || 'OTHER').toUpperCase();
+      if (!req.file.size || !req.file.buffer?.length) throw badRequest('The report is empty (0 bytes). Open or re-export the PDF, save it locally, then retry.');
+      const type = String(req.body.type || 'OTHER').toUpperCase();
+      if (!['PDI','ROUTINE_TEST','TYPE_TEST','ROUTINE_TEST_CERT','GUARANTEE','PACKING_LIST','OTHER'].includes(type)) throw badRequest('Choose a valid report type.');
+      const issuedAt = req.body.issuedAt ? new Date(req.body.issuedAt) : new Date();
+      if (!Number.isFinite(+issuedAt)) throw badRequest('Enter a valid report issue date.');
       if (type === 'PDI' && insp.stage !== 'FINAL') {
         throw badRequest(
           `A PDI report belongs on a final inspection; this one is ${insp.stage.toLowerCase().replace(/_/g, ' ')}. ` +
@@ -126,7 +130,7 @@ router.use('/inspections', crudRouter({
         uploadedBy: req.user._id
       });
 
-      insp.reports = [...(insp.reports || []), {
+      const report = {
         type,
         file: asset._id,
         name: req.file.originalname,
@@ -139,12 +143,13 @@ router.use('/inspections', crudRouter({
           : ['PDI', 'ROUTINE_TEST_CERT', 'GUARANTEE', 'PACKING_LIST'].includes(type),
         number: req.body.number,
         productSerials:serialRows.map(r=>r._id),serialNumbers:serialRows.map(r=>r.number),
-        issuedAt: req.body.issuedAt ? new Date(req.body.issuedAt) : new Date(),
+        issuedAt,
         uploadedBy: req.user._id,
         uploadedAt: new Date(),
         notes: req.body.notes
-      }];
-      await insp.save();
+      };
+      const saved = await Inspection.findOneAndUpdate({_id:insp._id},{$push:{reports:report}},{new:true,runValidators:true}).select('reports number').lean();
+      if(!saved)throw notFound('Inspection no longer exists.');
 
       await recordAudit({
         action: 'UPLOAD', module: 'quality', entityType: 'Inspection',
@@ -152,7 +157,7 @@ router.use('/inspections', crudRouter({
         message: `${type} report attached — ${req.file.originalname}`
       });
 
-      created(res, { inspection: insp.number, reports: insp.reports.length, type });
+      created(res, { inspection: insp.number, reports: saved.reports.length, type });
     }));
 
     /** The reports on a work order, for dispatch to check before it ships. */

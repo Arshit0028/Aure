@@ -98,7 +98,7 @@ export default function BomEditor() {
       setColumnLayout(null);
       setImportReview({ file, preview:p, key:Date.now() });
     } catch (e) {
-      if(mapping) toast.error(e.message);
+      if(mapping || e.status!==400 || e.code==="EMPTY_FILE" || !/BOM table|column|header/i.test(e.message)) toast.error(e.message);
       else await inspectExcel(file,sheet);
     }
     finally { setBusy(false); }
@@ -188,15 +188,15 @@ export default function BomEditor() {
         </div>
         {copyFrom && !f.components.length && <div className="muted cr-small">Its components and routing are copied when you save; edit them afterwards.</div>}
       </Panel>
+      {!columnLayout&&!importReview&&<section className="bir bir-start"><div><h3>Import materials from Excel</h3><p>{product? "Selected product: "+product.name+" · "+product.sku : "Select the correct finished product first."}</p><p>Use your own workbook. Verify the detected rows and match against existing Item Master items before saving.</p></div><label className={`btn btn--primary ${!product||busy?"is-disabled":""}`} style={{cursor:product&&!busy?"pointer":"not-allowed"}}><Upload size={15}/> Choose Excel file<input type="file" accept=".xlsx,.xls,.csv" disabled={!product||busy} hidden onChange={e=>{const x=e.target.files?.[0];e.target.value="";if(x)fromExcel(x);}}/></label></section>}
       {columnLayout && <BomColumnMapping key={columnLayout.key} layout={columnLayout.layout} busy={busy} onCancel={()=>setColumnLayout(null)} onSheet={sheet=>inspectExcel(columnLayout.file,sheet)} onApply={mapping=>fromExcel(columnLayout.file,columnLayout.layout.sheet,mapping)} />}
-      {importReview && !columnLayout && <BomImportReview key={importReview.key} preview={importReview.preview} product={product} busy={busy} onCancel={()=>setImportReview(null)} onApply={applyImport} onSheet={sheet=>fromExcel(importReview.file,sheet)} onMap={()=>inspectExcel(importReview.file,importReview.preview.file?.sheet)} />}
+      {importReview && !columnLayout && <BomImportReview key={importReview.key+"-"+product?._id} preview={importReview.preview} product={product} busy={busy} onCancel={()=>setImportReview(null)} onApply={applyImport} onSheet={sheet=>fromExcel(importReview.file,sheet)} onMap={()=>inspectExcel(importReview.file,importReview.preview.file?.sheet)} />}
       <Panel title={`Components (${f.components.length})`} padded={false}>
         <div className="cr-row" style={{ padding: "8px 16px" }}>
           <div style={{ flex: 1 }}><ItemSearch onPick={(it) => addItems([it])} /></div>
           <button type="button" className="btn btn--sm" onClick={() => setChoosing(true)}><ListChecks size={13} /> Choose materials</button>
           <button className="btn btn--ghost btn--sm" onClick={() => downloadXlsx(`/bom-engineering/template${product?._id ? `?product=${product._id}` : ""}`, "BOM-format.xlsx").catch((e) => toast.error(e.message))}>Optional template</button>
-          <label className="btn btn--ghost btn--sm" style={{ cursor: "pointer" }}><Upload size={13} /> Read from Excel
-            <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; if (x) fromExcel(x); }} /></label>
+
         </div>
         <table className="grid-table">
           <thead><tr><th>Item</th><th className="right">Qty per unit</th><th className="right">Scrap %</th><th className="right" title="The BOM's own price, ₹ per the item's unit. Empty: the item's rate is used.">Rate (₹)</th><th className="right">Amount (₹)</th><th>Critical</th><th /></tr></thead>

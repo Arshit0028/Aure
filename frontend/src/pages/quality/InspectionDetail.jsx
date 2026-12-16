@@ -10,7 +10,7 @@ import {
   Download,
 } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
-import { api, post } from "../../api/client.js";
+import { api, post, UPLOAD_TIMEOUT_MS } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import {
@@ -76,8 +76,11 @@ export default function InspectionDetail() {
   const [type, setType] = useState("PDI");
   const [number, setNumber] = useState("");
   const [reportSerials,setReportSerials]=useState([]);
-  const {data:serialChoices}=useResource(`/quality/inspections/${id}/product-serials`,null,{live:["ProductSerial"]});
+  const {data:serialChoices,loading:serialLoading,error:serialError,reload:reloadSerials}=useResource(`/quality/inspections/${id}/product-serials`,null,{live:["ProductSerial"]});
   const [busy, setBusy] = useState(false);
+  const [uploadError,setUploadError]=useState("");
+  const [progress,setProgress]=useState(null);
+  const serialRequired=["PDI","ROUTINE_TEST","ROUTINE_TEST_CERT","GUARANTEE"].includes(type);
 
   const mayUpload = can("quality.update");
   const { data, loading, reload: refresh } = useResource(`/quality/inspections/${id}`);
@@ -151,8 +154,11 @@ export default function InspectionDetail() {
   };
 
   const upload = async (file) => {
-    if (!file) return;
-    setBusy(true);
+    if (!file || busy) return;
+    setUploadError("");
+    const problem = !file.size ? "The selected file is empty (0 bytes). Open and re-export the PDF, then select it again." : file.size>25*1024*1024 ? "File exceeds 25 MB. Compress or split it, then try again." : serialRequired&&serialChoices?.length&&!reportSerials.length ? "Confirm the serial numbers printed on this report first." : "";
+    if(problem){setUploadError(problem);if(fileRef.current)fileRef.current.value="";return;}
+    setBusy(true);setProgress(0);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -161,15 +167,16 @@ export default function InspectionDetail() {
       if (number.trim()) form.append("number", number.trim());
 
       await api.post(`/quality/inspections/${id}/reports`, form, {
-        headers: { "Content-Type": "multipart/form-data" },
+        silent:true, timeout:UPLOAD_TIMEOUT_MS, onUploadProgress:e=>setProgress(e.total?Math.round(e.loaded/e.total*100):null),
       });
       toast.success(`${type.replace(/_/g, " ")} attached`);
       setNumber("");setReportSerials([]);
       refresh();
     } catch (err) {
-      toast.error(err.response?.data?.error?.message || err.message || "The upload did not go through");
+      setUploadError((err.message || "The upload did not go through")+(err.requestId?" · Reference "+err.requestId:""));
     } finally {
       setBusy(false);
+      setProgress(null);
       if (fileRef.current) fileRef.current.value = "";
     }
   };
@@ -339,7 +346,7 @@ export default function InspectionDetail() {
               <Field label="Report type">
                 <Select
                   value={type}
-                  onChange={(e) => setType(e.target.value)}
+                  onChange={(e) => {setType(e.target.value);setReportSerials([]);setUploadError("");}}
                   options={REPORT_TYPES}
                 />
               </Field>
@@ -347,7 +354,7 @@ export default function InspectionDetail() {
                 <TextInput value={number} onChange={(e) => setNumber(e.target.value)} />
               </Field>
 
-              {serialChoices?.length>0&&["PDI","ROUTINE_TEST","ROUTINE_TEST_CERT","GUARANTEE"].includes(type)&&<Field label="Serial numbers on the attached report"><p className="muted">Select only units actually printed on this report.</p>{serialChoices.map(r=><label key={r._id} style={{display:"block"}}><input type="checkbox" checked={reportSerials.includes(r._id)} onChange={()=>setReportSerials(v=>v.includes(r._id)?v.filter(x=>x!==r._id):[...v,r._id])}/> {r.number}</label>)}</Field>}
+              {serialChoices?.length>0&&["PDI","ROUTINE_TEST","ROUTINE_TEST_CERT","GUARANTEE"].includes(type)&&<Field label="Serial numbers on the attached report"><p className="muted">Select the actual serials on the PDF once. Dispatch and invoice reuse these Quality-confirmed units.</p><button type="button" className="btn btn--sm" onClick={()=>setReportSerials(serialChoices.map(r=>r._id))}>All listed units are printed on this report</button>{serialChoices.map(r=><label key={r._id} style={{display:"block"}}><input type="checkbox" checked={reportSerials.includes(r._id)} onChange={()=>setReportSerials(v=>v.includes(r._id)?v.filter(x=>x!==r._id):[...v,r._id])}/> {r.number}</label>)}</Field>}
               {type === "PDI" && !isFinal && (
                 <div className="banner banner--warn" role="note">
                   A PDI belongs on a final inspection; this one is{" "}
@@ -356,6 +363,9 @@ export default function InspectionDetail() {
                 </div>
               )}
 
+              {serialRequired&&serialError&&<p role="alert">Serials could not load. <button type="button" className="btn btn--sm" onClick={reloadSerials}>Retry</button></p>}
+              {uploadError&&<div className="banner banner--warn" role="alert">{uploadError}</div>}
+              {progress!=null&&<div role="status"><progress max={100} value={progress}/> {progress===100?"Saving report…":progress+"% uploaded"}</div>}
               <input
                 ref={fileRef}
                 type="file"
@@ -366,9 +376,9 @@ export default function InspectionDetail() {
               <button
                 className="btn btn--primary"
                 onClick={() => fileRef.current?.click()}
-                disabled={busy || (type === "PDI" && !isFinal)}
+                disabled={busy || (type === "PDI" && !isFinal) || (serialRequired && (serialLoading || serialError || (serialChoices?.length>0&&!reportSerials.length)))}
               >
-                <Upload size={14} /> {busy ? "Uploading…" : "Attach report"}
+                <Upload size={14} /> {busy ? "Uploading…" : "Choose report file"}
               </button>
             </div>
           )}
@@ -409,6 +419,9 @@ function ParameterEntry({ inspection, onRecorded }) {
     rework: inspection.reworkQty || "",
   });
   const [busy, setBusy] = useState(false);
+  const [uploadError,setUploadError]=useState("");
+  const [progress,setProgress]=useState(null);
+  const serialRequired=["PDI","ROUTINE_TEST","ROUTINE_TEST_CERT","GUARANTEE"].includes(type);
 
   const set = (i, patch) => setRows((prev) => prev.map((r, n) => (n === i ? { ...r, ...patch } : r)));
 

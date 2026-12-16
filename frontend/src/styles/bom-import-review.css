@@ -26,3 +26,22 @@
 [data-theme="dark"] .bir-issue > span,[data-theme="dark"] .bir-error { color:#fbbf24; }
 .bir-footer { border-top:1px solid var(--line,#dce1e7); padding-top:12px; font-size:12px; }
 @media(max-width:760px) { .bir-row {grid-template-columns:1fr;} .bir-rows {max-height:none;} }
+/* Review is a focused task, not a second dense editor. */
+.bir {background:var(--surface,#fff);padding:20px;border-radius:18px;}
+.bir-header h3 {font-size:20px;letter-spacing:-.025em;}
+.bir-stat-ok {color:#13816f;background:rgba(19,129,111,.06)}
+.bir-stat-warn {color:#a45a0b;background:rgba(234,159,37,.10)}
+[data-theme="dark"] .bir-stat-ok {color:#78dfc7}
+[data-theme="dark"] .bir-stat-warn {color:#ffca78}
+.bir-progress {display:flex;gap:12px;align-items:center;font-size:12px;margin:16px 0}
+.bir-progress progress {flex:1;accent-color:#13816f;height:9px;border-radius:8px}
+.bir-search {max-width:330px}
+.bir-rows {max-height:none;overflow:visible;display:grid;gap:10px;padding:0}
+.bir-row {border:1px solid var(--line,#dce1e7);border-radius:12px;padding:14px;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+.bir-candidates {display:grid}
+.bir-candidates button {justify-content:start;text-align:left;padding:8px 10px}
+.bir-footer {position:sticky;bottom:0;background:var(--surface,#fff);z-index:2;padding:14px 0}
+@media(max-width:760px){.bir{padding:14px}.bir-row{grid-template-columns:1fr}.bir-footer{position:static}.bir-search{max-width:100%}}
+.bir-start {display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.bir-start h3 {margin:0;font-size:18px;letter-spacing:-.02em}
+.bir-start .is-disabled {opacity:.5}

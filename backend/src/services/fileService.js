@@ -44,6 +44,8 @@ if (isCloudinaryConfigured()) {
 
 export function validateFile(file) {
   if (!file) throw badRequest("No file received");
+  if (!file.size || (file.buffer && !file.buffer.length))
+    throw badRequest("The selected file is empty (0 bytes). Open or re-export it, then choose the saved file again.");
   if (file.size > MAX_BYTES)
     throw badRequest(
       `File is larger than the ${MAX_BYTES / 1024 / 1024}MB limit`,

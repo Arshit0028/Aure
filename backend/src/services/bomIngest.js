@@ -117,7 +117,7 @@ function detectColumns(headers) {
       /* "S.No", "Sr. No.", "Sl No" contain "no" — a row number, never the quantity (round 113). */
       if (field === "quantity" && SERIAL.test(h)) continue;
       const alias =
-        aliases.find((a) => h === a) || aliases.find((a) => h.includes(a));
+        aliases.find((a) => h === a) || aliases.find((a) => (field !== "sku" || ["itemcode","materialcode","partnumber","partno","catalogno","partcode"].includes(a)) && h.includes(a) && !(field === "sku" && /description|name/.test(h)));
       if (!alias) continue;
       const score = (h === alias ? 100 : 50) + alias.length;
       if (!best || score > best.score) best = { header, score };
@@ -127,6 +127,12 @@ function detectColumns(headers) {
       used.add(best.header);
     }
   }
+  // Many engineering workbooks have Item Name (family) plus Description
+  // (dimensions/specification). Neither is an item code; retain both.
+  const itemName=headers.find(h=>['itemname','materialname','partname'].includes(norm(h)));
+  const description=headers.find(h=>['description','materialdescription','specification','specifications','size'].includes(norm(h)));
+  if(itemName&&description&&itemName!==description&&!used.has(itemName)&&map.name===description){map.name=itemName;map.name2=description;}
+  else if(itemName&&description&&itemName!==description&&map.name===itemName&&!used.has(description))map.name2=description;
   return map;
 }
 
@@ -160,6 +166,7 @@ export function inspectCostedBomSheet(ws) {
   const rows = [], skipped = [];
   const productRow = cells.slice(0, at).find(row => norm(row[0]) === 'productcode');
   const productSku = String(productRow?.[1] || '').trim().toUpperCase();
+  const sourceTitle = cells.slice(0,at).flat().map(v=>String(v||'').trim()).filter(v=>/transformer|\bkva\b|copper wound|aluminium wound|aluminum wound/i.test(v)).join(' · ').slice(0,250);
   const aliases = { KGS: 'KG', KG: 'KG', NOS: 'NOS', PCS: 'PCS', LTR: 'LTR', ROLL: 'ROLL', PCK: 'PKT', PKT: 'PKT', SET: 'SET', MTR: 'MTR', GRAMS: 'G' };
   const value = (r, k) => r[pos(k)] ?? '';
   for (let i = at + 1; i < cells.length; i++) {
@@ -186,7 +193,7 @@ export function inspectCostedBomSheet(ws) {
     // in the source or use the mapped ERP workbook. Missing qty remains a row.
     rows.push({ __row: row, __costedSource: true, __invalidRate: invalidRate, __invalidAmount: invalidAmount, 'Item code': sku, Description: name, Qty: q, UOM: uom, 'Production Std Cost': rate, Remarks: 'Source row '+row, __raw: { Qty:q, 'Production Std Cost':rate } });
   }
-  return { suitable: rows.length > 0, headerRow: first + at + 1, headers: Object.values(columns), columns, fields: 20, rows, skipped, costedSource: true, productSku };
+  return { suitable: rows.length > 0, headerRow: first + at + 1, headers: Object.values(columns), columns, fields: 20, rows, skipped, costedSource: true, productSku, sourceTitle };
 }
 
 export function inspectBomSheet(ws) {
@@ -247,7 +254,19 @@ export function inspectBomLayout(buffer, sheet) {
   for(let row=range.s.r; row<=Math.min(range.e.r,range.s.r+29); row++){
     sample.push({row:row+1,cells:columns.map(c=>String(ws[c+(row+1)]?.w ?? ws[c+(row+1)]?.v ?? '').slice(0,160))});
   }
-  return {sheet:chosen,sheetNames:wb.SheetNames,columns,sample,firstRow:range.s.r+1,lastRow:range.e.r+1};
+  const detected=inspectBomSheet(ws);
+  let suggested=null;
+  if(detected.suitable){
+    const header=sample.find(r=>r.row===detected.headerRow);
+    if(header){
+      const labels=header.cells;
+      const map=detectColumns(labels.filter(Boolean));
+      const fields=Object.fromEntries(Object.entries(map).map(([k,v])=>[k,columns[labels.indexOf(v)]]).filter(([,v])=>v));
+      const end=detected.costedSource?Math.max(...detected.rows.map(r=>r.__row),...(detected.skipped||[]).map(r=>r.row)):range.e.r+1;
+      suggested={headerRow:detected.headerRow,startRow:detected.headerRow+1,endRow:end,columns:fields,costedSource:Boolean(detected.costedSource)};
+    }
+  }
+  return {sheet:chosen,sheetNames:wb.SheetNames,columns,sample,firstRow:range.s.r+1,lastRow:range.e.r+1,suggested};
 }
 
 export function mapBomColumns(ws,mapping) {
@@ -256,24 +275,29 @@ export function mapBomColumns(ws,mapping) {
   const start=Number(mapping.startRow), end=Number(mapping.endRow);
   if(!Number.isInteger(start)||!Number.isInteger(end)||start<range.s.r+1||end<start||end>range.e.r+1||end-start+1>5000) throw badRequest('Select a valid material row range of at most 5,000 rows.');
   const columns={};
-  for(const key of ['sku','name','quantity','uom','scrapPct','rate','remarks']){
+  for(const key of ['sku','name','name2','quantity','uom','scrapPct','rate','remarks']){
     const col=String(mapping.columns?.[key]||'').toUpperCase();
     if(!col) continue;
     if(!/^[A-Z]{1,2}$/.test(col)||XLSX.utils.decode_col(col)>Math.min(range.e.c,99)) throw badRequest('Invalid mapped column: '+key);
     columns[key]=col;
   }
   if(!(columns.sku||columns.name)||!columns.quantity||new Set(Object.values(columns)).size!==Object.keys(columns).length) throw badRequest('Map distinct material and quantity columns.');
+  const costed=inspectCostedBomSheet(ws);
+  const sourceRows=new Map((costed?.rows||[]).map(r=>[r.__row,r]));
+  const skipped=[];
+  const sourceSkipped=new Map((costed?.skipped||[]).map(r=>[r.row,r]));
   const rows=[];
   for(let row=start;row<=end;row++){
     const values=Object.values(columns);
     const raw=Object.fromEntries(values.map(c=>[c,ws[c+row]?.v??'']));
     const text=Object.fromEntries(values.map(c=>[c,ws[c+row]?.w??raw[c]]));
     if(!values.some(c=>String(raw[c]).trim()!=='')) continue;
-    rows.push({__row:row,__raw:raw,__manualMapped:true,...text});
+    if(sourceSkipped.has(row)){skipped.push(sourceSkipped.get(row));continue;}
+    const source=sourceRows.get(row);
+    rows.push({__row:row,__raw:raw,__manualMapped:true,__invalidRate:source?.__invalidRate,__invalidAmount:source?.__invalidAmount,...text});
   }
   if(!rows.length) throw badRequest('No material values in the selected range.');
-  const costed=inspectCostedBomSheet(ws);
-  return {suitable:true,headerRow:start-1,headers:Object.values(columns),columns,rows,skipped:[],costedSource:false,productSku:costed?.productSku||''};
+  return {suitable:true,headerRow:start-1,headers:Object.values(columns),columns,rows,skipped,costedSource:false,productSku:costed?.productSku||'',sourceTitle:costed?.sourceTitle||''};
 }
 
 export function parseWorkbook(buffer, { sheet, mapping } = {}) {
@@ -295,7 +319,7 @@ export function parseWorkbook(buffer, { sheet, mapping } = {}) {
       `${where} BOM table: a header row with an item column ("Item Code", "Part No" or "Description") and a quantity column ("Qty" or "Quantity"). Sheets: ${wb.SheetNames.join(", ")}`,
     );
   }
-  return { sheetNames: wb.SheetNames, sheet: chosen.name, headerRow: chosen.headerRow, headers: chosen.headers, columns: chosen.columns, rows: chosen.rows, skipped: chosen.skipped || [], costedSource: chosen.costedSource || false, productSku: chosen.productSku || '' };
+  return { sheetNames: wb.SheetNames, sheet: chosen.name, headerRow: chosen.headerRow, headers: chosen.headers, columns: chosen.columns, rows: chosen.rows, skipped: chosen.skipped || [], costedSource: chosen.costedSource || false, productSku: chosen.productSku || '', sourceTitle:chosen.sourceTitle||'' };
 }
 
 /** A number from a cell: the value itself, else the first number in its text ("2.5 kg", "1,250"). */
@@ -361,7 +385,7 @@ export async function matchRows(rows, columns) {
   rows.forEach((row, i) => {
     const at = (field) => (columns[field] ? String(row[columns[field]] ?? "").trim() : "");
     const rawSku = at("sku");
-    const rawName = at("name") || (row.__manualMapped && at("quantity") && !rawSku ? "Missing material description" : "");
+    const rawName = [at("name"),at("name2")].filter(Boolean).join(" — ") || (row.__manualMapped && at("quantity") && !rawSku ? "Missing material description" : "");
     if (!rawSku && !rawName) return;
     const sheetRow = row.__row ?? i + 2; // the sheet's own row number
     const qtyText = at("quantity");
@@ -508,7 +532,7 @@ export async function matchRows(rows, columns) {
             ...base,
             match: "AMBIGUOUS",
             item: null,
-            candidates: partial.slice(0, 5).map(describe),
+            candidates: partial.sort((a,b)=>Number(stockUnitKey(b.uom?.code)===r.rawUom)-Number(stockUnitKey(a.uom?.code)===r.rawUom)).slice(0, 5).map(describe),
             message: `${partial.length} items have a similar description.`,
           };
         }
@@ -561,7 +585,7 @@ export async function previewBom({
     headerRow,
     headers,
     columns,
-    rows, skipped: sourceSkipped, costedSource, productSku,
+    rows, skipped: sourceSkipped, costedSource, productSku, sourceTitle,
   } = parseWorkbook(buffer, { sheet, mapping });
   const matched = await matchRows(rows, columns);
   const skipped = [...(sourceSkipped || []), ...(matched.skipped || [])];
@@ -632,7 +656,7 @@ export async function previewBom({
   const shortages = resolved.filter((l) => l.shortageQty > 0);
 
   return {
-    file: { name: filename, sheet: used, sheetNames, headerRow, headers, columns, costedSource, productSku },
+    file: { name: filename, sheet: used, sheetNames, headerRow, headers, columns, costedSource, productSku, sourceTitle },
     /* Headings and totals set aside (round 113) — listed so nothing disappears silently. */
     skipped,
     quantity: Number(quantity || 1),
