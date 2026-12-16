@@ -196,10 +196,15 @@ export async function actionProject({plant,id,body,actor,session}){
     const wh=await owned('Warehouse',body.warehouse,plant,session,'type isActive name');
     if(wh.isActive===false||UNUSABLE_STORE_TYPES.includes(wh.type))throw badRequest('Select an active usable National warehouse.');
     const slip=new mongoose.Types.ObjectId(),slipNo='NIL-MIS-'+slip.toHexString().toUpperCase();
+    // The ledger's plant guard verifies its polymorphic source exists in the
+    // same transaction. Insert the issue identity first, then complete its
+    // actual valuation. No provisional record is visible until commit and
+    // a failed stock issue rolls back the source and all movements together.
+    const [created]=await Event.create([{_id:slip,plant,project:p._id,point:pt._id,kind:'ISSUE',status:'POSTED',requestKey:key,amount:0,date:new Date(),description:slipNo,createdBy:actor._id,data:{fingerprint,slipNo,item:m.item,sku:m.sku,name:m.name,uom:m.uom,warehouse:wh._id,warehouseName:wh.name,quantity:qty,ledger:[]}}],{session});
     const entries=await postOutbound({item:m.item,warehouse:wh._id,quantity:qty,movementType:'ISSUE',referenceType:'NationalProjectEvent',referenceId:slip,referenceNumber:slipNo,user:actor,allowNegative:false,remarks:p.number+' / '+pt.code},session);
     const value=entries.reduce((sum,x)=>sum+Math.round(Number(x.value)*100),0);
     if(!Number.isSafeInteger(value)||value<0)throw conflict('Issue valuation could not be reconciled.');
-    const [created]=await Event.create([{_id:slip,plant,project:p._id,point:pt._id,kind:'ISSUE',status:'POSTED',requestKey:key,amount:value,date:new Date(),description:slipNo,createdBy:actor._id,data:{fingerprint,slipNo,item:m.item,sku:m.sku,name:m.name,uom:m.uom,warehouse:wh._id,warehouseName:wh.name,quantity:qty,ledger:entries.map(l=>({id:l._id,quantity:l.quantity,unitCost:l.unitCost,value:l.value,batch:l.batchNo}))}}],{session});e=created;
+    created.amount=value;created.data={...created.data,ledger:entries.map(l=>({id:l._id,quantity:l.quantity,unitCost:l.unitCost,value:l.value,batch:l.batchNo}))};await created.save({session});e=created;
     m.issued=check.next;pt.materialCost+=value;p.totalMaterial+=value;
   }else if(action==='EXECUTION'){
     need('projects.update');work(p);if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
