@@ -3,6 +3,7 @@ import "../styles/module-shell.css";
 import { filterNavigation } from "../config/navigationPolicy.js";
 import { permissionsFor } from "../auth/RequirePermission.jsx";
 import { PageSwap } from "./motion.jsx";
+import RouteBoundary from "./RouteBoundary.jsx";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NotificationBell from "./NotificationBell.jsx";
 import PlantSwitcher, { usePlantAccess } from "./PlantSwitcher.jsx";
@@ -954,10 +955,12 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
           ) : (
             /* Only the content area changes on a click: the rail, header and bell stay put. A
                screen whose code is still arriving shows a placeholder here, never a blank shell. */
-            <Suspense fallback={<ContentSkeleton />}>
-              <DetailBack />
-              <PageSwap>{children ?? <Outlet />}</PageSwap>
-            </Suspense>
+            <RouteBoundary pathname={location.pathname} contained>
+              <Suspense fallback={<ContentSkeleton />}>
+                <DetailBack />
+                <PageSwap>{children ?? <Outlet />}</PageSwap>
+              </Suspense>
+            </RouteBoundary>
           )}
         </main>
       </div>

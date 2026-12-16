@@ -253,8 +253,34 @@ try{
  assert.equal(missing.status(),400,'PDI without serials rejected: '+await missing.text());
  const wrong=await report(pdf,[String(id())]);
  assert.equal(wrong.status(),400,'PDI with unrelated serial rejected: '+await wrong.text());
- const uploaded=await report(pdf,[String(serial)]);
- assert.equal(uploaded.status(),201,'valid PDI PDF from Quality role: '+await uploaded.text());
+ // Exercise the real screen, not just the multipart endpoint: the test-parameter
+ // component, serial picker and file upload must all render together.
+ const qualityPageErrors=[];
+ quality.p.on('pageerror',error=>qualityPageErrors.push(error.message));
+ await quality.p.goto(web+'/quality/inspections/'+inspection);
+ await quality.p.getByRole('heading',{name:'CI-FINAL-QC',exact:true}).waitFor({timeout:30000});
+ await quality.p.getByText('Test parameters',{exact:true}).waitFor({timeout:30000});
+ await quality.p.getByRole('checkbox',{name:'CI-SERIAL-0001'}).check({timeout:30000});
+ await quality.p.getByRole('button',{name:'Choose report file'}).waitFor({timeout:30000});
+ assert.equal(await quality.p.getByRole('button',{name:'Choose report file'}).isEnabled(),true);
+ const uploading=quality.p.waitForResponse(r=>r.url()===qcUrl+'/reports'&&r.request().method()==='POST',{timeout:30000});
+ await quality.p.locator('input[type="file"]').setInputFiles(pdf);
+ const uploaded=await uploading;
+ assert.equal(uploaded.status(),201,'valid PDI PDF from actual Quality screen: '+await uploaded.text());
+ await quality.p.getByText('ci-pdi.pdf',{exact:true}).waitFor({timeout:30000});
+ await quality.p.reload();
+ await quality.p.getByText('ci-pdi.pdf',{exact:true}).waitFor({timeout:30000});
+ assert.deepEqual(qualityPageErrors,[],'Quality inspection renders and reloads without uncaught browser exceptions');
+ // Simulate a route module disappearing during deployment or a network drop.
+ // Only the content area may fail; the logged-in workspace shell must survive.
+ const blockedModule='**/src/pages/quality/InspectionDetail.jsx*';
+ await quality.p.route(blockedModule,route=>route.abort());
+ await quality.p.reload();
+ await quality.p.locator('#main-content').getByRole('heading',{name:/This page needs a fresh connection|This screen could not be opened/}).waitFor({timeout:30000});
+ await quality.p.unroute(blockedModule);
+ await quality.p.getByRole('button',{name:'Reload page'}).click();
+ await quality.p.getByText('ci-pdi.pdf',{exact:true}).waitFor({timeout:30000});
+ console.log('Quality browser regression: inspection renders, PDF is uploaded through React, route chunk failure keeps the shell, explicit reload restores the saved document.');
  const inherited=await manager.c.request.get(serialUrl,{headers:manager.h});
  assert.equal(inherited.status(),200);
  const selection=(await inherited.json()).data;

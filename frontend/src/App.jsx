@@ -1,7 +1,7 @@
-import { lazy, Suspense, Component, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { SCOPE_HOME } from "./config/appScope.js";
 import { MotionRoot } from "./components/motion.jsx";
-import { isChunkLoadError } from "./lib/productionPresentation.js";
+import RouteBoundary from "./components/RouteBoundary.jsx";
 
 /*
  * Every screen is its own chunk, loaded when first opened. Each lazy screen carries `.preload`, so
@@ -373,45 +373,6 @@ function Public({ children }) {
    risk here because these chunks are fetched over the network after the app has
    already booted. This catches it and says what happened.
    -------------------------------------------------------------------------- */
-class RouteBoundary extends Component {
-  constructor(props) {
-    super(props);
-    this.state = { error: null };
-  }
-
-  static getDerivedStateFromError(error) {
-    return { error };
-  }
-
-  componentDidCatch(error, info) {
-    console.error("[route] render failed:", error, info?.componentStack);
-  }
-
-  componentDidUpdate(prevProps) {
-    // Clear the error when the user navigates away from the broken screen.
-    if (this.state.error && prevProps.pathname !== this.props.pathname) {
-      this.setState({ error: null });
-    }
-  }
-
-  render() {
-    if (!this.state.error) return this.props.children;
-    const chunk = isChunkLoadError(this.state.error);
-    return (
-      <main className="mx-auto w-full max-w-[720px] p-8" role="alert">
-        <h1 className="text-lg font-semibold">{chunk ? "This page needs a fresh connection" : "This screen could not be opened"}</h1>
-        <p className="mt-2 text-sm text-muted">
-          {chunk ? "The ERP may have just been updated, or a page file could not be downloaded. Check your internet connection and reload this page." : "An unexpected screen error occurred. Reload the page or return to your workspace. If it repeats, contact your ERP administrator."}
-        </p>
-        <p className="mt-2 text-sm text-muted">Reloading may discard unsaved changes. It does not change saved ERP records.</p>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 16 }}>
-          <button type="button" className="btn btn--primary" onClick={() => window.location.reload()}>Reload page</button>
-          <a className="btn" href="/">Return to workspace</a>
-        </div>
-      </main>
-    );
-  }
-}
 
 const resource = (key) => <ResourcePage key={key} resourceKey={key} />;
 
