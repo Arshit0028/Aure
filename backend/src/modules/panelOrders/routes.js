@@ -6,7 +6,10 @@ import { asyncHandler, ok, created } from '../../utils/http.js';
 import { can, inTransaction } from '../sales/v2/guards.js';
 import po from '../../services/panelOrders.js';
 import removal from '../../services/orderRemoval.js';
-import { badRequest } from '../../utils/errors.js';
+import { badRequest, forbidden } from '../../utils/errors.js';
+import { Plant } from '../../models/admin.js';
+import { currentPlantScope, homePlant } from '../../tenancy/plantScope.js';
+import { NATIONAL_CODE } from '../../tenancy/cataloguePolicy.js';
 
 /**
  * HT / LT panel orders (round 114, services/panelOrders.js).
@@ -49,13 +52,25 @@ const parseJson = (v, fallback) => {
 
 const noFile = (res, message) => res.status(400).json({ data: null, meta: null, error: { code: 'BAD_REQUEST', message } });
 
+// Protect direct/bookmarked/API imports too. Existing panel orders and all other
+// panel operations are untouched; only new panel BOQ imports are disallowed in National.
+async function assertPanelBoqPlant() {
+  await currentPlantScope(); // rejects an invalid or unauthorized X-Plant
+  const plant = await homePlant();
+  if (plant && await Plant.exists({ _id: plant, code: NATIONAL_CODE })) {
+    throw forbidden('National Industries uses Civil work BOQ, not the panel BOQ importer.');
+  }
+}
+
 router.post('/boq/preview', can('sales.order.punch'), boqUpload, asyncHandler(async (req, res) => {
+  await assertPanelBoqPlant();
   const file = fileOf(req, 'file'); const prices = fileOf(req, 'prices');
   sheetsOnly(file, 'The BOQ'); sheetsOnly(prices, 'The price list');
   ok(res, await po.previewBoq({ buffer: file?.buffer, filename: file?.originalname, priceBuffer: prices?.buffer, priceFilename: prices?.originalname }));
 }));
 
 router.post('/boq/order', can('sales.order.punch'), boqUpload, asyncHandler(async (req, res) => {
+  await assertPanelBoqPlant();
   const file = fileOf(req, 'file'); const prices = fileOf(req, 'prices');
   if (!file?.buffer?.length) return noFile(res, 'Choose the BOQ workbook (.xlsx).');
   sheetsOnly(file, 'The BOQ'); sheetsOnly(prices, 'The price list');
@@ -158,3 +173,4 @@ router.get('/products/:itemId', guard('production.read', 'design.read', 'sales.r
 }));
 
 export default router;
+

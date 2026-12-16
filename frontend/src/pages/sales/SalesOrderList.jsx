@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
-import { api, getWorkingPlant } from '../../api/client.js';
+import { useState } from 'react';
+import { getWorkingPlant } from '../../api/client.js';
+import { usePlantAccess } from '../../components/PlantSwitcher.jsx';
+import { boqPlantMode } from '../../lib/boqPlantMode.js';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Search, Plus, SlidersHorizontal, ChevronRight, ChevronDown, X, ClipboardList, Truck, CircleCheck, CalendarClock, ShieldCheck, FileSpreadsheet, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
@@ -25,9 +27,7 @@ export default function SalesOrderList() {
  const navigate=useNavigate();
  const {user}=useAuth();
  const [search]=useSearchParams();
- const [civilEnabled,setCivilEnabled]=useState(false);
- const workingPlant=getWorkingPlant();
- useEffect(()=>{let active=true;setCivilEnabled(false);api.get('/sales/orders/civil/availability').then(r=>{if(active)setCivilEnabled(Boolean(r.data?.data?.enabled));}).catch(()=>{});return()=>{active=false;};},[workingPlant]);
+ const boqMode=boqPlantMode(usePlantAccess(),getWorkingPlant());
  const {data,meta,loading,error,params,setFilter,setPage,reload}=useList(ordersApi.list,{
   awaitingHandoff:search.get('awaitingHandoff')||undefined,documents:search.get('documents')||undefined
  });
@@ -49,8 +49,9 @@ export default function SalesOrderList() {
    <div className="so-actions">
     {(user?.roleCodes||[]).some(r=>['ADMIN','MANAGEMENT'].includes(r))&&<Link className="btn so-button" to="/sales/orders/warranty"><ShieldCheck size={16}/> Warranty register</Link>}
     <Can any="sales.order.create">
-     {civilEnabled&&<button className="btn so-button" onClick={()=>navigate('/sales/orders/from-civil-boq')}><FileSpreadsheet size={16}/> Civil work BOQ</button>}
-     <button className="btn so-button" onClick={()=>navigate('/sales/orders/from-boq')}><FileSpreadsheet size={16}/> From a panel BOQ</button>
+     {boqMode==='civil'&&<button className="btn so-button" onClick={()=>navigate('/sales/orders/from-civil-boq')}><FileSpreadsheet size={16}/> Civil work BOQ</button>}
+     {boqMode==='panel'&&<button className="btn so-button" onClick={()=>navigate('/sales/orders/from-boq')}><FileSpreadsheet size={16}/> From a panel BOQ</button>}
+     {boqMode==='select'&&<span className="muted" role="status">Select a working plant for BOQ import.</span>}
      <button className="btn btn--primary so-button so-primary" onClick={()=>navigate('/sales/orders/new')}><Plus size={18}/> Punch an order</button>
     </Can>
    </div>
@@ -96,3 +97,4 @@ export default function SalesOrderList() {
   </section>
  </div>;
 }
+
