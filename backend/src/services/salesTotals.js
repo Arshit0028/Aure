@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { allocateCivilTax } from './civilBoqPolicy.js';
 import { amountInWords } from './pdf/documentPdf.js';
 
 /**
@@ -41,6 +42,8 @@ export function splitGst({ taxableValue, taxRate, intraState, isExport }) {
  * `taxOnCharges` on the document to bring them into the taxable value instead.
  */
 export function computeSalesTotals(doc, { companyStateCode, roundOff = true } = {}) {
+  const civil = Boolean(doc.civilImportKey);
+  if (civil) { companyStateCode = doc.civilCompanyState; roundOff = false; }
   const stateOf = (s) => String(s || '').trim().slice(0, 2);
   const intraState = Boolean(companyStateCode) && stateOf(doc.placeOfSupply) === stateOf(companyStateCode);
   const isExport = String(doc.currency || 'INR') !== 'INR' || doc.isExport === true;
@@ -48,6 +51,9 @@ export function computeSalesTotals(doc, { companyStateCode, roundOff = true } = 
   let subTotal = 0, discountTotal = 0, taxableValue = 0;
   let cgstTotal = 0, sgstTotal = 0, igstTotal = 0;
 
+  const civilTaxes = civil ? allocateCivilTax((doc.lines || []).map(l => ({net:lineValueOf(l),taxRate:Number(l.taxRate)||0}))) : null;
+  const civilHalves = civil && intraState ? allocateCivilTax(civilTaxes.map(t=>({net:t,taxRate:50}))) : null;
+  let index = 0;
   for (const line of doc.lines || []) {
     const qty = Number(line.quantity) || 0;
     const rate = Number(line.rate) || 0;
@@ -59,7 +65,8 @@ export function computeSalesTotals(doc, { companyStateCode, roundOff = true } = 
       : r2(line.discountAmount || 0);
 
     const net = r2(gross - discount);
-    const gst = splitGst({ taxableValue: net, taxRate: Number(line.taxRate) || 0, intraState, isExport });
+    let gst = splitGst({ taxableValue: net, taxRate: Number(line.taxRate) || 0, intraState, isExport });
+    if(civil) { const total = civilTaxes[index]; const half = civilHalves ? civilHalves[index] : 0; index++; gst = {cgst:half,sgst:intraState?r2(total-half):0,igst:intraState?0:total,taxAmount:total}; }
 
     line.discountAmount = discount;
     line.cgst = gst.cgst;

@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import multer from 'multer';
+import { previewCivil, createCivilOrder, requireNationalPlant } from '../../../services/civilBoq.js';
 import mongoose from 'mongoose';
 import { Handoff } from '../../../models/salesCrm.js';
 import os from '../../../services/orderService.js';
@@ -136,6 +138,21 @@ router.post('/:id/mail/:audience', can('sales.order.send'), load('SalesOrder'), 
   const [, send] = orderMail(req);
   const { default: dm } = await import('../../../services/mail/documentMail.js');
   ok(res, await dm[send]({ id: req.doc._id, body: req.body || {}, actor: req.user }));
+}));
+
+/** Civil measured-work BOQ. Separate from panel import; preview never writes. */
+const civilUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 1, fieldSize: 10000 } }).single('file');
+router.get('/civil/availability', can('sales.order.punch'), asyncRoute(async (req,res) => {
+  try { await requireNationalPlant(); ok(res,{enabled:true}); } catch(e) { if(e.code!=='CIVIL_PLANT_REQUIRED')throw e; ok(res,{enabled:false}); }
+}));
+router.post('/civil/preview', can('sales.order.punch'), civilUpload, asyncRoute(async (req,res) => ok(res, await previewCivil(req.file))));
+router.post('/civil/punch', can('sales.order.punch'), civilUpload, asyncRoute(async (req,res) => {
+  let body; try { body = JSON.parse(req.body?.data || ''); } catch { throw badRequest('Invalid civil order review data.'); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('Invalid civil order review data.');
+  try {
+    const result = await inTransaction(session => createCivilOrder({file:req.file, body, actor:req.user, session}));
+    created(res, result.order);
+  } catch(e) { if(e?.code === 11000 && (e.keyPattern?.civilImportKey || e.keyValue?.civilImportKey)) throw conflict('This customer, PO and schedule was already imported. No duplicate created.'); throw e; }
 }));
 
 /** Manual order punching — a customer PO with no preceding quotation. */

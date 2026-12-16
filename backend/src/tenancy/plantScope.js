@@ -5,6 +5,7 @@ import * as shopfloorScope from './shopfloorScope.js';
 import mongoose from 'mongoose';
 import { UserPlantAccess } from '../models/userPlantAccess.js';
 import { resolveWritePlant, plantUpdateFields } from './plantWritePolicy.js';
+import { catalogueIsolationEnabled, catalogueFilter, ownsCatalogue, LEGACY_CODE, NATIONAL_CODE, nationalStockPairAllowed } from './cataloguePolicy.js';
 import { preserveInsertManySession, insertManySession } from './insertManyContext.js';
 
 /**
@@ -146,6 +147,7 @@ const refsWarehouse = (schema, p) => {
 };
 
 function classify(name, schema) {
+  if (catalogueIsolationEnabled() && ['Item', 'Bom'].includes(name)) return 'catalogue';
   const forceShared = list(process.env.PLANT_SHARED_MODELS);
   const forceScoped = list(process.env.PLANT_SCOPED_MODELS);
   if (forceShared.has(name)) return 'shared';
@@ -506,6 +508,123 @@ function assertFilterWithin(filter, path, allowed) {
   if (values && values.some((x) => !inSet(allowed, x))) throw forbidden('That belongs to a plant you are not assigned to.');
 }
 
+/** Request-local catalogue owner. Unselected all-plant admins see the legacy catalogue;
+ * selecting National is required before seeing or changing its masters. No backfill. */
+async function catalogueContext() {
+  const store = als.getStore();
+  if (!store?.req?.user || store.bypass) return null;
+  const s = await currentPlantScope();
+  if (!store.catalogueLegacy) store.catalogueLegacy = mongoose.models.Plant.collection.findOne({code: LEGACY_CODE, isActive: {$ne:false}}, {projection:{_id:1}});
+  const legacy = (await store.catalogueLegacy)?._id;
+  if (!legacy) throw forbidden('Legacy plant NEMR001 was not verified. Catalogue isolation is blocked.');
+  const working = s ? (s.ids.length === 1 ? s.ids[0] : null) : legacy;
+  return { working, legacy, cond: catalogueFilter(working, legacy), isLegacy: String(working) === String(legacy) };
+}
+export async function nationalCatalogueSelected() {
+  if (!catalogueIsolationEnabled()) return false;
+  const c = await catalogueContext(); if (!c?.working) return false;
+  const p = await mongoose.models.Plant.collection.findOne({_id:c.working, code:NATIONAL_CODE, isActive:{$ne:false}}, {projection:{_id:1}});
+  return Boolean(p);
+}
+/** Final stock mutation guard, including callers using raw item ids rather than a picker. */
+export async function assertCatalogueStockPair(item, warehouse, session) {
+  if (!catalogueIsolationEnabled()) return;
+  const store = als.getStore();
+  if (store?.bypass) throw forbidden('Stock posting cannot bypass catalogue ownership.');
+  const options = {projection:{plant:1}, ...(session ? {session} : {})};
+  // MongoDB transactions do not support parallel commands on the same session.
+  const n = await mongoose.models.Plant.collection.findOne({code:NATIONAL_CODE, isActive:{$ne:false}}, {projection:{_id:1}});
+  const c = await catalogueContext();
+  const i = await mongoose.models.Item.collection.findOne({_id:oid(item)}, options);
+  const w = await mongoose.models.Warehouse.collection.findOne({_id:oid(warehouse)}, options);
+  if (!n || !i || !w) throw forbidden('Item, warehouse or National plant ownership could not be verified.');
+  if (!nationalStockPairAllowed(i.plant, w.plant, n._id, c?.working)) throw forbidden('National stock requires National-owned item and warehouse in the selected National plant.');
+}
+
+function installCatalogue(name, schema) {
+  schema.$plantScoped = 'catalogue';
+  schema.add({ plant: { type: mongoose.Schema.Types.ObjectId, ref: 'Plant', index: true } });
+  schema.$plantScopePaths = ['plant'];
+  async function checkBom(doc, c, session) {
+    if (name !== 'Bom') return;
+    const ids = [doc.item, ...(doc.components || []).map(x => x.item)].filter(Boolean).map(oid);
+    if (!ids.length) return;
+    const items = await mongoose.models.Item.collection.find({_id:{$in:ids}}, {projection:{plant:1}, ...(session?{session}:{})}).toArray();
+    if (items.length !== new Set(ids.map(String)).size || items.some(i=>!ownsCatalogue(i.plant,c.working,c.legacy))) throw forbidden('BOM product and all materials must belong to the working catalogue.');
+  }
+  async function checkWarehouse(doc,c,session) {
+    if(name!=='Item' || !doc.defaultWarehouse)return;
+    const w=await mongoose.models.Warehouse.collection.findOne({_id:oid(doc.defaultWarehouse)}, {projection:{plant:1},...(session?{session}:{})});
+    if(!w || !ownsCatalogue(w.plant,c.working,c.legacy))throw forbidden('The default warehouse must belong to the working plant.');
+  }
+  async function newDoc(doc, c, session) {
+    if (!c) return;
+    if (!c.working) throw forbidden('Select an authorized working plant.');
+    if (doc.plant && String(doc.plant) !== String(c.working)) throw forbidden('Catalogue ownership cannot be supplied for another plant.');
+    await verifyPlant(c.working, session);
+    // Preserve existing legacy creation semantics and ownership; explicit ownership for new other-plant records.
+    if (!c.isLegacy) doc.plant = c.working;
+    await checkBom(doc,c,session);
+    await checkWarehouse(doc,c,session);
+  }
+  schema.pre(QUERY_OPS, {document:false, query:true}, async function catalogueQuery() {
+    const c = await catalogueContext(); if (!c) return;
+    // Do not honor request-level skipPlantScope for the catalogue; only trusted ALS bypass.
+    if (UPSERTING.has(this.op)) {
+      const u = this.getUpdate() || {};
+      if (Array.isArray(u) || ['replaceOne','findOneAndReplace'].includes(this.op)) throw forbidden('Catalogue replacement/pipeline updates are not permitted.');
+      if (plantUpdateFields(u,['plant']).length) throw forbidden('Existing catalogue ownership is immutable.');
+      if (this.getOptions().upsert && !c.isLegacy) throw forbidden('Create National catalogue entries explicitly, not through upsert.');
+      if (name==='Item') {
+        for(const m of plantUpdateFields(u,['defaultWarehouse'])) {
+          if(!['$set','$unset'].includes(m.op) || m.key.includes('.')) throw forbidden('Choose a complete default warehouse reference.');
+          if(m.op==='$set') await checkWarehouse({defaultWarehouse:m.value},c,this.getOptions().session);
+        }
+      }
+      if (name === 'Bom') {
+        const changes = plantUpdateFields(u,['item','components']);
+        if (changes.length) {
+          if (changes.some(m=>!['$set'].includes(m.op) || m.key.includes('.'))) throw forbidden('Save a complete BOM revision instead of patching references.');
+          const patch = Object.fromEntries(changes.map(m=>[m.key,m.value]));
+          await checkBom(patch,c,this.getOptions().session);
+        }
+      }
+    }
+    this.and([c.cond]);
+  });
+  schema.pre('aggregate', async function catalogueAggregate() {
+    const c=await catalogueContext(); if(!c)return;
+    const first=this.pipeline()[0];
+    if(first && (first.$search || first.$geoNear || first.$vectorSearch)) throw forbidden('Catalogue search must be plant scoped.');
+    this.pipeline().unshift({$match:c.cond});
+  });
+  schema.pre('save', async function catalogueSave() {
+    const c=await catalogueContext(); if(!c)return;
+    if(this.isNew) return newDoc(this,c,this.$session());
+    if(this.isModified('plant') || !ownsCatalogue(this.plant,c.working,c.legacy)) throw forbidden('Catalogue ownership is immutable or outside the working plant.');
+    if(name==='Bom' && (this.isModified('item') || this.isModified('components'))) await checkBom(this,c,this.$session());
+    if(name==='Item' && this.isModified('defaultWarehouse')) await checkWarehouse(this,c,this.$session());
+  });
+  schema.pre('deleteOne',{document:true,query:false},async function catalogueDelete(){const c=await catalogueContext();if(c&&!ownsCatalogue(this.plant,c.working,c.legacy))throw forbidden('Catalogue entry is outside the working plant.');});
+  schema.pre('insertMany', async function catalogueInsert(docs) {
+    const c=await catalogueContext(); if(!c)return;
+    for(const doc of docs) await newDoc(doc,c,insertManySession());
+  });
+  // Mongoose bulkWrite does not run query/save middleware. Scope legacy writes and block
+  // new National bulk mutations until each operation can be validated by the ordinary paths.
+  schema.pre('bulkWrite', async function catalogueBulk(ops) {
+    const c=await catalogueContext(); if(!c)return;
+    if(!c.isLegacy || name==='Bom') throw forbidden('Use verified catalogue create/update operations instead of bulkWrite.');
+    for(const op of ops || []) {
+      const [kind,v]=Object.entries(op)[0] || [];
+      if(kind==='insertOne') {await newDoc(v.document,c,null); continue;}
+      if(!['updateOne','updateMany','deleteOne','deleteMany'].includes(kind) || Array.isArray(v.update) || plantUpdateFields(v.update || {},['plant']).length) throw forbidden('Unsafe catalogue bulk operation.');
+      if(plantUpdateFields(v.update||{},['defaultWarehouse']).length)throw forbidden('Set a default warehouse through the verified catalogue edit.');
+      v.filter={$and:[v.filter||{},c.cond]};
+    }
+  });
+}
+
 function install(name, schema, mode) {
   schema.$plantScoped = mode;
   if (mode === 'added') {
@@ -661,7 +780,8 @@ if (!proto._model.$plantWrapped) {
       const mode = classify(name, schema);
       schema.$plantClassified = true;
       MODES.set(name, mode);
-      if (mode !== 'shared') install(name, schema, mode);
+      if (mode === 'catalogue') installCatalogue(name, schema);
+      else if (mode !== 'shared') install(name, schema, mode);
     } else if (typeof name === 'string' && schema?.$plantScoped) {
       MODES.set(name, schema.$plantScoped); // recompiled (sales upgrade) — same schema, same mode
     }

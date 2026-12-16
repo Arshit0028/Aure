@@ -192,6 +192,7 @@ const OrderPackageList = lazyPage(() => import("./pages/engineering/OrderPackage
 const OrderPackageDetail = lazyPage(() => import("./pages/engineering/OrderPackages.jsx").then((m) => ({ default: m.OrderPackageDetail })));
 const OrderFolder = lazyPage(() => import("./pages/engineering/OrderFolder.jsx").then((m) => ({ default: m.OrderFolder })));
 /* HT / LT panel orders (round 114). */
+const CivilOrderFromBoq = lazyPage(() => import("./pages/sales/CivilOrderFromBoq.jsx"));
 const PanelOrderFromBoq = lazyPage(() => import("./pages/sales/PanelOrderFromBoq.jsx"));
 const OrderPanels = lazyPage(() => import("./pages/o2c/OrderPanels.jsx"));
 const PanelMaterials = lazyPage(() => import("./pages/o2c/PanelMaterials.jsx"));
@@ -538,6 +539,7 @@ function routeTree() {
         <Route path="sales/orders" element={<SalesOrderList />} />
         <Route path="sales/orders/warranty" element={<WarrantyRegister />} />
         <Route path="sales/orders/new" element={<OrderForm />} />
+        <Route path="sales/orders/from-civil-boq" element={<CivilOrderFromBoq />} />
         <Route path="sales/orders/from-boq" element={<PanelOrderFromBoq />} />
         <Route path="sales/orders/:id" element={<SalesOrderDetail />} />
         <Route path="o2c" element={<O2cBoard />} />

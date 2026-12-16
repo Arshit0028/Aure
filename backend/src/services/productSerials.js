@@ -16,6 +16,7 @@ const selectedIds = v => {
 const lock = (id, fn) => withLock('serial:so:'+sid(id), fn);
 const live = { $ne: 'VOID' };
 export async function serialEligibleLines(order,session=null){
+  if (order.civilImportKey) return []; // measured civil service quantities are not physical panel serials
   const items = await M('Item').find({_id:{$in:order.lines.map(l=>l.item)}}).select('isSerialTracked isProduct type uom').populate('uom','code').session(session).lean();
   const byItem=new Map(items.map(i=>[sid(i._id),i]));
   const uomIds=order.lines.map(l=>l.uom).filter(v=>mongoose.isValidObjectId(sid(v)));
