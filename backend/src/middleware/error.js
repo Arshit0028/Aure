@@ -11,6 +11,12 @@ export function errorHandler(err, req, res, next) { // eslint-disable-line no-un
   let message = err.message || 'Something went wrong';
   let details = err.details;
 
+  if (err.name === 'MulterError') {
+    status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    message = err.code === 'LIMIT_FILE_SIZE' ? 'File exceeds the 25 MB upload limit. Compress or split the file and retry.'
+      : err.code === 'LIMIT_FILE_COUNT' ? 'Upload at most 10 files at a time.'
+      : 'The upload could not be read. Choose the file again and retry.';
+  }
   if (err.name === 'ValidationError') {
     status = 422; code = 'VALIDATION';
     details = Object.entries(err.errors || {}).map(([field, e]) => ({ field, message: e.message }));

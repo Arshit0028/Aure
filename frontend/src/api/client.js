@@ -203,6 +203,13 @@ async function renewSession(usedToken) {
 const fromApi = (body) => Boolean(body && typeof body === "object" && ("error" in body || "data" in body));
 
 api.interceptors.request.use((config) => {
+  if (typeof FormData !== "undefined" && config.data instanceof FormData) {
+    for (const value of config.data.values()) {
+      if (typeof File !== "undefined" && value instanceof File && value.size === 0) {
+        throw Object.assign(new Error(`${value.name || "File"} is empty (0 bytes). Open or re-export it, save it locally and retry.`), { code: "EMPTY_FILE", status: 400, config });
+      }
+    }
+  }
   if (store.accessToken)
     config.headers.Authorization = `Bearer ${store.accessToken}`;
   const plant = readPlant();
@@ -228,6 +235,7 @@ api.interceptors.response.use(
   (res) => res,
   async (error) => {
     const original = error.config || {};
+    if (error.code === "EMPTY_FILE") { if(!original.silent) notify.error(error.message); return Promise.reject(error); }
     const status = error.response?.status;
 
     const read = ["get", "head"].includes(

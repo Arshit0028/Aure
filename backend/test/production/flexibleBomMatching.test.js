@@ -35,3 +35,20 @@ test('custom Excel layout maps selected columns and material range without manda
   assert.equal(p.rows[1].__raw.B,3);
   assert.throws(()=>parseWorkbook(file,{sheet:'Custom',mapping:{startRow:3,endRow:4,columns:{sku:'A',quantity:'A'}}}),/distinct/);
 });
+
+test('suggested mapping preserves family and specification and stops before cost summary',()=>{
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([
+    ['Transformer 800 KVA'],['SR.No.','Item Name','Description','Qty','UNIT','Production Std Cost','Total Production Std Cost'],
+    [1,'MS Channel','Size 150 x 75',80,'KG',85,6800],
+    [null,null,null,null,'RMC','=',6800],[null,null,null,null,'LABOUR','=',1000]
+  ]),'Sheet2');
+  const file=XLSX.write(wb,{type:'buffer',bookType:'xlsx'});
+  const result=inspectBomLayout(file,'Sheet2').suggested;
+  assert.equal(result.startRow,3);
+  assert.equal(result.endRow,3);
+  assert.equal(result.columns.name,'B');
+  assert.equal(result.columns.name2,'C');
+  assert.equal(result.columns.rate,'F');
+  assert.equal(result.columns.quantity,'D');
+});

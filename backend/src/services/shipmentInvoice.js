@@ -568,7 +568,7 @@ async function postLocked(id, actor) {
     const serialSnapshot=await (await import('./productSerials.js')).selectedSerialSnapshot(currentShipment,session);
     if(serialSnapshot.length){
       soBilling.productSerials=serialSnapshot;
-      const locked=await M('Shipment').collection.updateOne({_id:sh._id,salesInvoice:inv._id,serialSelectionLockedAt:null},{$set:{serialSelectionLockedAt:now}},{session});
+      const locked=await M('Shipment').collection.updateOne({_id:sh._id,salesInvoice:inv._id,serialSelectionLockedAt:null},{$set:{serialSelectionLockedAt:now,productSerials:serialSnapshot.map(r=>r.serial)}},{session});
       if(!locked.matchedCount)throw conflict('Serial selection already locked; review the invoice.');
     }
     const billedNow = await invoicedBySoLine(ctx.so, { exceptInvoice: inv._id, session });

@@ -4,7 +4,7 @@ import { withTransaction } from '../config/db.js';
 import { withLock } from './locks.js';
 import { recordAudit } from './audit.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
-import { sid, unitCount, warrantyView, validateShipmentSerials } from './productSerialPolicy.js';
+import { sid, unitCount, warrantyView, validateShipmentSerials, qualitySerialPlan } from './productSerialPolicy.js';
 import {serialPrefix,serialNumber,serialSeries} from './productSerialNumber.js';
 import {exactOrderLine,serialAssignmentPlan,isSafeExistingWorkOrder,eligibleSerialLine} from './serialAssignmentPolicy.js';
 const M = name => mongoose.model(name);
@@ -186,21 +186,39 @@ async function shipmentCandidates(sh,session) {
   const all=await ProductSerial.find({salesOrder:sh.salesOrder,plant:sh.plant,salesOrderLine:{$in:keys.map(oid)},state:live}).session(session||null).lean();
   return {all,tracked,available:all.filter(r=>r.state==='ASSIGNED'&&!r.shipment)};
 }
+// Only accepted PDI evidence for the exact Work Order counts. Keep serial ids,
+ // not display names, as the identity throughout dispatch and billing.
+async function qualityEligible(sh, available, session) {
+  const woIds=[...new Set(available.map(r=>sid(r.workOrder)).filter(Boolean))];
+  if(!woIds.length)return [];
+  const reports=await M('Inspection').find({referenceType:'WorkOrder',referenceId:{$in:woIds},stage:'FINAL',status:'POSTED',verdict:{$in:['PASS','PARTIAL']}}).select('referenceId reports').session(session||null).lean();
+  const reservations=await M('Shipment').find({_id:{$ne:sh._id},salesOrder:sh.salesOrder,plant:sh.plant,status:{$in:['DRAFT','PENDING_APPROVAL','APPROVED','POSTED','COMPLETED']},productSerials:{$in:available.map(r=>r._id)}}).select('productSerials').session(session||null).lean();
+  const covered=new Set(reports.flatMap(i=>(i.reports||[]).filter(r=>r.type==='PDI'&&r.file).flatMap(r=>(r.productSerials||[]).map(id=>sid(i.referenceId)+'|'+sid(id)))));
+  const reserved=new Set(reservations.flatMap(r=>(r.productSerials||[]).map(sid)));
+  return available.filter(r=>covered.has(sid(r.workOrder)+'|'+sid(r._id))&&!reserved.has(sid(r._id)));
+}
 export async function shipmentSerials(id) {
   const sh=await shipmentById(id);
   const {all,tracked,available}=await shipmentCandidates(sh);
   const selected=new Set((sh.productSerials||[]).map(sid));
   const allocations=new Set(sh.lines.flatMap(l=>(l.allocations||[]).map(a=>sid(l.salesOrderLine)+'|'+sid(a.workOrder))));
-  return {editable:['DRAFT','PENDING_APPROVAL','APPROVED'].includes(sh.status)&&!sh.clearance?.at&&!sh.serialSelectionLockedAt,trackedLines:[...tracked],selected:[...selected],rows:all.filter(r=>selected.has(sid(r._id))),eligible:available.filter(r=>allocations.has(sid(r.salesOrderLine)+'|'+sid(r.workOrder)))};
+  const eligible=await qualityEligible(sh,available.filter(r=>allocations.has(sid(r.salesOrderLine)+'|'+sid(r.workOrder))),null);
+  const plan=qualitySerialPlan(sh.lines,eligible,tracked);
+  const inherited=!selected.size&&!plan.issue&&plan.rows.length>0;
+  const editable=['DRAFT','PENDING_APPROVAL','APPROVED'].includes(sh.status)&&!sh.clearance?.at&&!sh.serialSelectionLockedAt&&!inherited;
+  return {editable, inherited, issue: !selected.size?plan.issue:null, trackedLines:[...tracked],selected:[...selected],rows:inherited?plan.rows:all.filter(r=>selected.has(sid(r._id))),eligible};
 }
 export async function selectShipmentSerials({id,serialIds,actor}) {
   const first=await shipmentById(id), ids=selectedIds(serialIds);
   return withLock('dispatch:so:'+sid(first.salesOrder),()=>withTransaction(async session=>{
     const sh=await shipmentById(id,session);
     if(!['DRAFT','PENDING_APPROVAL','APPROVED'].includes(sh.status)||sh.clearance?.at||sh.serialSelectionLockedAt) throw conflict('Serial selection is locked after clearance or dispatch.');
+    // Share the order write fence with invoice posting to prevent two concurrent reservations.
+    await M('SalesOrder').collection.updateOne({_id:sh.salesOrder,plant:sh.plant},{$inc:{billingPostingVersion:1}},{session});
     const {available,tracked}=await shipmentCandidates(sh,session);
-    const rows=available.filter(r=>ids.some(id=>sid(id)===sid(r._id)));
-    if(rows.length!==ids.length) throw conflict('One or more serials are not available.');
+    const verified=await qualityEligible(sh,available,session);
+    const rows=verified.filter(r=>ids.some(id=>sid(id)===sid(r._id)));
+    if(rows.length!==ids.length) throw conflict('One or more serials are not available or are not confirmed on an accepted final PDI.');
     const issue=validateShipmentSerials(sh.lines,rows,tracked);
     if(issue) throw conflict(issue);
     if(ids.length&&await M('Shipment').exists({_id:{$ne:sh._id},salesOrder:sh.salesOrder,status:{$in:['DRAFT','PENDING_APPROVAL','APPROVED','POSTED','COMPLETED']},productSerials:{$in:ids}}).session(session)) throw conflict('A selected serial is already on another shipment.');
@@ -210,26 +228,46 @@ export async function selectShipmentSerials({id,serialIds,actor}) {
     return {selected:ids.length};
   }));
 }
-export async function selectedSerialSnapshot(sh,session){
-  const {all,tracked}=await shipmentCandidates(sh,session);
+async function shipmentSelection(sh,session) {
+  const {tracked,available}=await shipmentCandidates(sh,session);
   if(!tracked.size)return [];
-  const ids=(sh.productSerials||[]).map(sid), rows=all.filter(r=>ids.includes(sid(r._id)));
-  if(rows.length!==ids.length)throw conflict('Selected serials no longer match the shipment.');
+  const eligible=await qualityEligible(sh,available,session);
+  const ids=(sh.productSerials||[]).map(sid);
+  if(!ids.length){
+    const plan=qualitySerialPlan(sh.lines,eligible,tracked);
+    if(plan.issue)throw conflict(plan.issue);
+    return plan.rows;
+  }
+  const rows=eligible.filter(r=>ids.includes(sid(r._id)));
+  if(rows.length!==ids.length)throw conflict('Shipment serials no longer match accepted Quality reports or are reserved elsewhere.');
   const problem=validateShipmentSerials(sh.lines,rows,tracked);if(problem)throw conflict(problem);
+  return rows;
+}
+export async function selectedSerialSnapshot(sh,session){
+  let rows;
+  if(['POSTED','COMPLETED'].includes(sh.status)){
+    // Older dispatch flows post the challan before billing. These units have
+    // already been claimed and must be invoiced with exactly the same ids.
+    const {all,tracked}=await shipmentCandidates(sh,session);
+    if(!tracked.size)return [];
+    const ids=(sh.productSerials||[]).map(sid);
+    rows=all.filter(r=>r.state==='SHIPPED'&&sid(r.shipment)===sid(sh._id));
+    if(rows.length!==ids.length||rows.some(r=>!ids.includes(sid(r._id))))throw conflict('Dispatched serial records do not match this shipment. Reconcile before billing.');
+    const problem=validateShipmentSerials(sh.lines,rows.map(r=>({...r,state:'ASSIGNED',shipment:null})),tracked);
+    if(problem)throw conflict(problem);
+  }else rows=await shipmentSelection(sh,session);
   return rows.map(r=>({serial:r._id,number:r.number,productName:r.productName,soLine:r.salesOrderLine,workOrder:r.workOrder}));
 }
 export async function claimShipmentSerials({sh,lines,session,now}) {
-  const {all,tracked}=await shipmentCandidates(sh,session);
-  if(!tracked.size) return;
   if(!session) throw conflict('Serial dispatch requires a database transaction.');
-  const ids=(sh.productSerials||[]).map(sid);
-  const rows=all.filter(r=>ids.includes(sid(r._id)));
-  if(rows.length!==ids.length) throw conflict('Selected serials no longer match the shipment.');
-  const issue=validateShipmentSerials(lines,rows,tracked);
-  if(issue) throw conflict(issue);
-  const reports=await M('Inspection').find({referenceType:'WorkOrder',referenceId:{$in:rows.map(r=>r.workOrder)},stage:'FINAL',status:'POSTED',verdict:{$in:['PASS','PARTIAL']}}).select('referenceId reports').session(session).lean();
-  const covered=new Set(reports.flatMap(i=>(i.reports||[]).filter(r=>r.type==='PDI'&&r.file).flatMap(r=>(r.productSerials||[]).map(id=>sid(i.referenceId)+'|'+sid(id)))));
-  if(rows.some(r=>!covered.has(sid(r.workOrder)+'|'+sid(r._id))))throw conflict('Attach a final accepted PDI covering every selected serial number before dispatch.');
+  await M('SalesOrder').collection.updateOne({_id:sh.salesOrder,plant:sh.plant},{$inc:{billingPostingVersion:1}},{session});
+  const rows=await shipmentSelection({...((sh.toObject&&sh.toObject())||sh),lines},session);
+  if(!rows.length)return;
+  if(!(sh.productSerials||[]).length){
+    if(sh.serialSelectionLockedAt)throw conflict('The invoice serial selection is locked but missing.');
+    const out=await M('Shipment').updateOne({_id:sh._id,serialSelectionLockedAt:null},{$set:{productSerials:rows.map(r=>r._id)}},{session});
+    if(!out.matchedCount)throw conflict('Shipment serial selection changed; refresh.');
+  }
   const out=await ProductSerial.updateMany({_id:{$in:rows.map(r=>r._id)},salesOrder:sh.salesOrder,plant:sh.plant,state:'ASSIGNED',shipment:null},{$set:{state:'SHIPPED',shipment:sh._id,shippedAt:now}},{session});
   if(out.modifiedCount!==rows.length) throw conflict('A serial was dispatched elsewhere. Refresh the shipment.');
 }

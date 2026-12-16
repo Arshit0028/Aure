@@ -52,3 +52,26 @@ export function validateShipmentSerials(lines, records, trackedLines) {
   for (const [key, count] of expected) if (found.get(key)!==count) return 'Select the exact physical serial numbers for each Work Order allocation.';
   return null;
 }
+
+/** Never guess which physical unit is on a partial shipment. Automatic selection
+ * is possible only when the accepted, unreserved Quality units exactly cover
+ * each Work Order allocation. */
+export function qualitySerialPlan(lines, eligible, trackedLines) {
+  if (!trackedLines.size) return { rows: [], issue: null };
+  const expected = new Map();
+  for (const l of lines) {
+    if (!trackedLines.has(sid(l.salesOrderLine))) continue;
+    for (const a of l.allocations || []) {
+      const key = sid(l.salesOrderLine)+'|'+sid(a.workOrder);
+      expected.set(key,(expected.get(key)||0)+Number(a.quantity));
+    }
+  }
+  const rows = [];
+  for (const [key, qty] of expected) {
+    const candidates = eligible.filter(r=>sid(r.salesOrderLine)+'|'+sid(r.workOrder)===key);
+    if (candidates.length < qty) return {rows:[],issue:'Quality must confirm the exact serials on an accepted final PDI for every allocated unit.'};
+    if (candidates.length > qty) return {rows:[],issue:'This partial shipment has more Quality-confirmed units than planned. Confirm which physical units will ship once before invoicing.'};
+    rows.push(...candidates);
+  }
+  return {rows,issue:validateShipmentSerials(lines,rows,trackedLines)};
+}
