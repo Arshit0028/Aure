@@ -247,9 +247,9 @@ export async function previewUpload({ buffer, filename, quantity = 1, sheet, map
   const bi = (await import('./bomIngest.js')).default;
   const p = await bi.previewBom({ buffer, filename, sheet, quantity, mapping });
   return {
-    summary: p.summary, sheetNames: p.sheetNames,
+    summary: p.summary, sheetNames: p.file?.sheetNames || p.sheetNames || [],
     /* Which sheet and heading row were read, and the headings / totals set aside (round 113). */
-    file: { sheet: p.file?.sheet, headerRow: p.file?.headerRow, columns: p.file?.columns, costedSource: p.file?.costedSource, productSku: p.file?.productSku },
+    file: { sheet: p.file?.sheet, headerRow: p.file?.headerRow, columns: p.file?.columns, costedSource: p.file?.costedSource, productSku: p.file?.productSku, sourceTitle: p.file?.sourceTitle, sheetNames: p.file?.sheetNames || [] },
     skipped: p.skipped || [],
     lines: p.lines.map((l) => ({
       row: l.row, rawSku: l.rawSku, rawName: l.rawName, rawUom: l.rawUom, match: l.match, resolved: l.resolved, remarks: l.remarks,

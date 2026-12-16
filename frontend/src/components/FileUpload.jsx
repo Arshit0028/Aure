@@ -12,6 +12,7 @@ import { fmtDateTime } from './primitives.jsx';
  */
 export function FileUpload({ category = 'general', entityType, entityId, existing = [], onUploaded, canDelete = true }) {
   const inputRef = useRef();
+  const uploading=useRef(false);
   const toast = useToast();
   const [progress, setProgress] = useState(null);
   /*
@@ -57,7 +58,14 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
   }, [existingKey]);
 
   const handleFiles = async (list) => {
-    if (!list?.length) return;
+    if (!list?.length || uploading.current) return;
+    const invalid=Array.from(list).find(f=>!f.size||f.size>25*1024*1024);
+    if(invalid || list.length>10){
+      toast.error(invalid ? `${invalid.name}: ${!invalid.size?"empty file — open and save it again":"larger than 25 MB — compress or split"}.` : "Choose up to 10 files per upload.");
+      if(inputRef.current)inputRef.current.value="";
+      return;
+    }
+    uploading.current=true;
     const form = new FormData();
     Array.from(list).forEach((f) => form.append('files', f));
     form.append('category', category);
@@ -66,13 +74,14 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
 
     setProgress(0);
     try {
-      const { data } = await uploadFile('/files', form, setProgress);
+      const { data } = await uploadFile('/files', form, setProgress,{silent:true});
       setFiles((f) => [...data.map(normalise), ...f]);
-      onUploaded?.(data);
+      await onUploaded?.(data);
       toast.success(`${data.length} file${data.length > 1 ? 's' : ''} uploaded`);
     } catch (err) {
       toast.error(err);
     } finally {
+      uploading.current=false;
       setProgress(null);
       if (inputRef.current) inputRef.current.value = '';
     }
@@ -98,7 +107,7 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
       >
         <Upload size={18} className="muted" />
         <div style={{ marginTop: 6, fontSize: 13 }}>Drop files here, or</div>
-        <button className="btn btn-sm" style={{ marginTop: 8 }} onClick={() => inputRef.current?.click()}>
+        <button type="button" disabled={progress!=null} className="btn btn-sm" style={{ marginTop: 8 }} onClick={() => inputRef.current?.click()}>
           <Paperclip size={14} /> Choose files
         </button>
         <input ref={inputRef} type="file" multiple hidden onChange={(e) => handleFiles(e.target.files)} />
@@ -154,7 +163,7 @@ export function FileUpload({ category = 'general', entityType, entityId, existin
                 </a>
               )}
               {canDelete && (
-                <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => remove(f.fileId || f._id)} title="Remove">
+                <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => remove(f.fileId || f._id)} title="Remove">
                   <Trash2 size={14} />
                 </button>
               )}

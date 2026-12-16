@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, Link, useLocation } from "react-router-dom";
 import { Plus, Trash2, Upload, Save, ListChecks } from "lucide-react";
 import { api } from "../../api/client.js";
@@ -33,6 +33,7 @@ export default function BomEditor() {
   const handed = useLocation().state?.product || null;
   const [loading, setLoading] = useState(Boolean(id));
   const [busy, setBusy] = useState(false);
+  const excelInput=useRef(null);
   const [product, setProduct] = useState(id ? null : handed);
   const [copyFrom, setCopyFrom] = useState("");
   const [boms, setBoms] = useState([]);
@@ -188,7 +189,7 @@ export default function BomEditor() {
         </div>
         {copyFrom && !f.components.length && <div className="muted cr-small">Its components and routing are copied when you save; edit them afterwards.</div>}
       </Panel>
-      {!columnLayout&&!importReview&&<section className="bir bir-start"><div><h3>Import materials from Excel</h3><p>{product? "Selected product: "+product.name+" · "+product.sku : "Select the correct finished product first."}</p><p>Use your own workbook. Verify the detected rows and match against existing Item Master items before saving.</p></div><label className={`btn btn--primary ${!product||busy?"is-disabled":""}`} style={{cursor:product&&!busy?"pointer":"not-allowed"}}><Upload size={15}/> Choose Excel file<input type="file" accept=".xlsx,.xls,.csv" disabled={!product||busy} hidden onChange={e=>{const x=e.target.files?.[0];e.target.value="";if(x)fromExcel(x);}}/></label></section>}
+      {!columnLayout&&!importReview&&<section className="bir bir-start"><div><h3>Import materials from Excel</h3><p>{product? "Selected product: "+product.name+" · "+product.sku : "Select the correct finished product first."}</p><p>Use your own workbook. Verify the detected rows and match against existing Item Master items before saving.</p></div><button type="button" className="btn btn--primary" disabled={!product||busy} onClick={()=>excelInput.current?.click()}><Upload size={15}/> Choose Excel file</button><input ref={excelInput} type="file" accept=".xlsx,.xls,.csv" disabled={!product||busy} hidden onChange={e=>{const x=e.target.files?.[0];e.target.value="";if(x)fromExcel(x);}}/></section>}
       {columnLayout && <BomColumnMapping key={columnLayout.key} layout={columnLayout.layout} busy={busy} onCancel={()=>setColumnLayout(null)} onSheet={sheet=>inspectExcel(columnLayout.file,sheet)} onApply={mapping=>fromExcel(columnLayout.file,columnLayout.layout.sheet,mapping)} />}
       {importReview && !columnLayout && <BomImportReview key={importReview.key+"-"+product?._id} preview={importReview.preview} product={product} busy={busy} onCancel={()=>setImportReview(null)} onApply={applyImport} onSheet={sheet=>fromExcel(importReview.file,sheet)} onMap={()=>inspectExcel(importReview.file,importReview.preview.file?.sheet)} />}
       <Panel title={`Components (${f.components.length})`} padded={false}>

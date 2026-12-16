@@ -53,7 +53,16 @@ router.post('/inspections/for-work-order/:workOrderId', authenticate, requirePer
   (out.created ? created : ok)(res, { _id: out.inspection._id, number: out.inspection.number, created: out.created });
 }));
 
-router.get('/inspections/:id/product-serials',authenticate,requirePermission('quality.read'),asyncHandler(async(req,res)=>{const i=await Inspection.findById(req.params.id).select('referenceType referenceId').lean();if(!i)throw notFound('Inspection not found');if(i.referenceType!=='WorkOrder')return ok(res,[]);const wo=await WorkOrder.findById(i.referenceId).select('_id').lean();if(!wo)throw notFound('Work Order not found');ok(res,await ProductSerial.find({workOrder:wo._id,state:{$in:['ASSIGNED','SHIPPED']}}).select('number').sort({number:1}).lean());}));
+router.get('/inspections/:id/product-serials', authenticate, requirePermission('quality.read'), asyncHandler(async (req,res)=>{
+  const i=await Inspection.findById(req.params.id).select('referenceType referenceId').lean();
+  if(!i)throw notFound('Inspection not found');
+  if(i.referenceType!=='WorkOrder')return ok(res,[],{tracked:false});
+  const wo=await WorkOrder.findById(i.referenceId).select('_id salesOrder salesOrderLine').lean();
+  if(!wo)throw notFound('Work Order not found');
+  const tracked=Boolean(wo.salesOrder&&wo.salesOrderLine&&await ProductSerial.exists({salesOrder:wo.salesOrder,salesOrderLine:wo.salesOrderLine,state:{$ne:'VOID'}}));
+  const rows=await ProductSerial.find({workOrder:wo._id,state:{$in:['ASSIGNED','SHIPPED']}}).select('number').sort({number:1}).lean();
+  ok(res,rows,{tracked});
+}));
 router.use('/inspections', crudRouter({
   model: Inspection, module: 'quality', entityType: 'Inspection',
   searchable: ['number', 'referenceNumber', 'batchNo'],
@@ -111,7 +120,7 @@ router.use('/inspections', crudRouter({
       if(insp.referenceType==='WorkOrder'&&insp.referenceId){
         const wo=await WorkOrder.findById(insp.referenceId).select('salesOrder salesOrderLine').lean();
         if(!wo)throw notFound('Work Order not found.');
-        const tracked=await ProductSerial.exists({salesOrder:wo.salesOrder,salesOrderLine:wo.salesOrderLine,state:{$ne:'VOID'}});
+        const tracked=wo.salesOrder&&wo.salesOrderLine&&await ProductSerial.exists({salesOrder:wo.salesOrder,salesOrderLine:wo.salesOrderLine,state:{$ne:'VOID'}});
         if(tracked&&['PDI','ROUTINE_TEST','ROUTINE_TEST_CERT','GUARANTEE'].includes(type)){
           let ids;try{ids=JSON.parse(req.body.productSerials||'[]');}catch{throw badRequest('Invalid serial selection.');}
           if(!Array.isArray(ids)||!ids.length||ids.length>5000||new Set(ids).size!==ids.length||ids.some(id=>! /^[a-f0-9]{24}$/i.test(id)))throw badRequest('Select the actual serial numbers printed on this report.');
