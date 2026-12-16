@@ -1,0 +1,50 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const run=promisify(execFile);
+const options={timeout:15000,maxBuffer:1024*1024,encoding:'utf8',windowsHide:true};
+const MAX_PAGES=12;
+function pageSheet(page,index,ocr=false){
+  // Preserve the printed ordering. Wrapped rows, blanks and merged cells are
+  // intentionally NOT inferred, so the operator can compare with the source.
+  const lines=page.replace(/\r/g,'').split('\n');
+  const rows=lines.map(line=>line.trim().split(/\s{2,}|\t+/).map(v=>v.trim()));
+  if(rows.length>1000||rows.some(r=>r.length>50))throw Error('Page exceeds review limits');
+  return {name:'PDF page '+index+(ocr?' (OCR)':''),rows};
+}
+let running=0;
+/** Local-only, bounded and optional. No network, shell, or user-derived paths. */
+export async function extractPdfLocal(buffer){
+  if(running>=1)return {rows:[],warnings:['Local PDF extraction is busy. Retry shortly or enter reviewed rows.']};
+  running++;
+  let dir;
+  try{
+    dir=await mkdtemp(join(tmpdir(),'aure-pdf-'));
+    const file=join(dir,'source.pdf');await writeFile(file,buffer,{mode:0o600});
+    const info=await run('pdfinfo',[file],options);
+    const count=Number(info.stdout.match(/^Pages:\s+(\d+)/m)?.[1]);
+    if(!Number.isInteger(count)||count<1||count>MAX_PAGES)return {rows:[],warnings:['Local PDF extraction supports up to '+MAX_PAGES+' pages per document. Split the review or use the consented provider.']};
+    const {stdout}=await run('pdftotext',['-layout','-enc','UTF-8',file,'-'],options);
+    const pages=stdout.split('\f').slice(0,count);
+    while(pages.length<count)pages.push('');
+    const sheets=[];let ocrPages=0;
+    for(let i=0;i<count;i++){
+      let content=pages[i],ocr=false;
+      if(!content.trim()){
+        // Do not output partial OCR or invent columns. The render is capped
+        // to 1800 pixels on the longest edge to bound memory and CPU.
+        const prefix=join(dir,'page-'+(i+1));
+        await run('pdftoppm',['-f',String(i+1),'-l',String(i+1),'-singlefile','-scale-to','1800','-gray','-png',file,prefix],options);
+        const res=await run('tesseract',[prefix+'.png','stdout','--psm','6','-c','preserve_interword_spaces=1'],{...options,env:{...process.env,OMP_THREAD_LIMIT:'2'}});
+        content=res.stdout;ocr=true;ocrPages++;
+      }
+      if(!content.trim())return {rows:[],warnings:['At least one PDF page could not be read. Use an original schedule or manual review; partial extraction was discarded.']};
+      sheets.push(pageSheet(content,i+1,ocr));
+    }
+    return {sheets,warnings:[ocrPages?'Local OCR read '+ocrPages+' scanned page(s). OCR can misread digits, UOMs and wrapped rows. Verify every value against the printed contract.':'Local text extraction completed. Verify source-column alignment, wrapped descriptions and every printed value.','PDF text columns are provisional, not an approved BOQ. Never infer material quantities from descriptions.']};
+  }catch{return {rows:[],warnings:['Local PDF extraction unavailable or incomplete. Check the server PDF/OCR installation, use the consented provider, or enter reviewed rows manually. No data was posted.']};}
+  finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});running--;}
+}

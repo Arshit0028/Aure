@@ -191,6 +191,8 @@ try{
  }
  const manager=await signInAs('admin@example.test');
  await manager.p.goto(web+'/design/home');
+ await manager.p.getByRole('heading',{name:'Choose your workspace'}).waitFor({timeout:30000});
+ await manager.p.getByRole('button',{name:/CI Plant A/}).click();
  await manager.p.getByRole('heading',{name:'Design workspace',exact:true}).waitFor({timeout:30000});
  await manager.p.getByRole('link',{name:'Open sales orders'}).click();
  await manager.p.waitForURL('**/design/workspace?view=orders*',{timeout:30000});
@@ -353,3 +355,4 @@ try{
  for(const p of children)p.kill('SIGTERM');
  if(mongoose.connection.readyState)await mongoose.disconnect();
 }
+

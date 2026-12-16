@@ -2,6 +2,7 @@ import XLSX from 'xlsx';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import mongoose from 'mongoose';
+import { extractPdfLocal } from './pdfLocal.js';
 import { env, isOpenAIConfigured, isAnthropicConfigured } from '../../config/env.js';
 import { badRequest, conflict } from '../../utils/errors.js';
 import { digest, identity, masterSku, normalizeRows, summary, allocateTax } from './policy.js';
@@ -31,8 +32,7 @@ const instruction='You extract priced BOQ and explicitly quantified material tak
 export async function inspectAnnexure(file,consent=false){
   validateFile(file);const sourceHash=digest(file.buffer);
   if(ext(file)!=='pdf')return {sourceHash,...workbook(file)};
-  if(!consent)return {sourceHash,rows:[],warnings:['PDF retained as evidence. Enable AI extraction or enter reviewed lines manually.']};
-  if(!isOpenAIConfigured()&&!isAnthropicConfigured())return {sourceHash,rows:[],warnings:['PDF extraction is not configured. Enter reviewed lines manually or upload the Excel schedule.']};
+  if(!consent||(!isOpenAIConfigured()&&!isAnthropicConfigured()))return {sourceHash,...await extractPdfLocal(file.buffer)};
   let raw;
   try{
     if(isAnthropicConfigured()&&!(env.aiProvider==='openai'&&isOpenAIConfigured())){
@@ -50,7 +50,7 @@ export async function inspectAnnexure(file,consent=false){
     if(!Array.isArray(parsed.rows)||parsed.rows.length>500)throw Error('Invalid extraction');
     const fields=['point','description','uom','quantity','rate','amount','gst','kind','sku','parent','source'];
     return {sourceHash,rows:parsed.rows.map(r=>Object.fromEntries(fields.map(k=>[k,typeof r?.[k]==='number'||typeof r?.[k]==='string'?String(r[k]).slice(0,3000):'']))),warnings:['AI extraction is provisional. Review every row against the annexure, including completeness and amounts.',...(Array.isArray(parsed.warnings)?parsed.warnings.map(v=>String(v).slice(0,300)).slice(0,50):[])]};
-  }catch{return {sourceHash,rows:[],warnings:['Could not extract this PDF reliably. Use the original Excel schedule or enter the rows manually; no records were created.']};}
+  }catch{const local=await extractPdfLocal(file.buffer);return {sourceHash,...local,warnings:['Configured provider did not complete extraction. Local fallback attempted.',...(local.warnings||[])]};}
 }
 
 function compatible(p,row) {
