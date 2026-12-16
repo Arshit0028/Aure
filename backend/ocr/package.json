@@ -1,0 +1,12 @@
+{
+  "name": "aure-project-ocr",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@napi-rs/canvas": "0.1.88",
+    "@tesseract.js-data/eng": "1.0.0",
+    "pdfjs-dist": "5.4.624",
+    "tesseract.js": "6.0.1"
+  }
+}
