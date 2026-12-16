@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 const fail = message => { throw Object.assign(new Error(message), { status: 400, statusCode: 400, expose: true, code: 'CIVIL_BOQ_INVALID' }); };
 export const HEADERS = ['Product Code', 'Item Description', 'Qty', 'Unit', 'Rate each', 'Amount', 'GST %'];
+export const MATERIAL_HEADERS = ['Work Product Code', 'Material Code', 'Qty per work unit', 'Unit', 'Source Reference'];
 const cents = n => Math.round(n * 100);
 const scaled = (n, precision) => BigInt(n.toFixed(precision).replace('.', ''));
 const multiplyCents = (qty, rate) => Number((scaled(qty,6)*scaled(rate,10)+50000000000000n)/100000000000000n);
@@ -52,3 +53,30 @@ export function civilSummary(rows) {
 export function verifyContract(summary, declared) {
   for (const k of ['subtotal', 'tax', 'total']) if (!exact(declared?.[k], 2) || cents(declared[k]) !== cents(summary[k])) fail(`Contract ${k} differs from workbook calculation. No order was created.`);
 }
+
+/** Stable National-only alternative code. Never rename or adopt the occupied SKU. */
+export function civilWorkSku(code) {
+  return `NILS002-CIV-${hash(code).slice(0,16).toUpperCase()}-${code.replace(/[^A-Z0-9-]/g,'-').slice(0,65)}`;
+}
+
+/** Only explicitly supplied per-unit material quantities are a takeoff. A priced work
+ * schedule, mix proportion or free-text material specification is never a quantity. */
+export function parseCivilMaterialRows(grid, workRows) {
+  if (!grid) return [];
+  if (!Array.isArray(grid) || !grid.length || grid.length>1501 || MATERIAL_HEADERS.some((h,i)=>String(grid[0]?.[i]??'').trim()!==h) || grid[0].slice(5).some(v=>v!=null&&v!=='')) fail('Use Material BOM with the five required headers and at most 1500 material lines.');
+  const work=new Map(workRows.map(r=>[r.code,r])), seen=new Set(), out=[];
+  for(let i=1;i<grid.length;i++){
+    const r=grid[i]; if(!r?.some(v=>v!=null&&v!==''))continue;
+    const [rawWork,rawMaterial,qty,rawUnit,source]=r;
+    const code=typeof rawWork==='string'?rawWork.trim().toUpperCase():'';
+    const material=typeof rawMaterial==='string'?rawMaterial.trim().toUpperCase():'';
+    const uom=typeof rawUnit==='string'?rawUnit.trim().toUpperCase():'';
+    const key=JSON.stringify([code,material]);
+    if(!work.has(code)||!material||material.length>100||!uom||uom.length>20||seen.has(key)||!exact(qty,6)||qty<=0||typeof source!=='string'||!source.trim()||source.length>300||r.slice(5).some(v=>v!=null&&v!==''))fail(`Material BOM row ${i+1}: invalid or duplicate work/material code, quantity, unit or source reference.`);
+    const total=qty*work.get(code).quantity;
+    if(!Number.isFinite(total)||total>1e12)fail(`Material BOM row ${i+1}: total quantity outside supported range.`);
+    seen.add(key);out.push({row:i+1,code,material,quantityPerUnit:qty,uom,sourceReference:source.trim(),totalQuantity:Number(total.toFixed(12))});
+  }
+  return out;
+}
+

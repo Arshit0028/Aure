@@ -355,6 +355,7 @@ export default function SalesOrderDetail() {
                     {open && (
                       <tr className="lbv-row" id={`line-bom-${l._id}`}>
                         <td colSpan={6}>
+                          {o.civilImportKey && <div className="lbv" role="region" aria-label="Contract material takeoff"><strong>Contract work code: {l.civilSourceCode || l.productCode}</strong><p className="lbv-muted">Material takeoff snapshot for engineering review — not an approved BOM or a stock issue.</p>{l.civilTakeoff?.length ? <div className="so-table-scroll"><table className="so-table"><thead><tr><th>Store material</th><th>Qty / work unit</th><th>Order requirement (review)</th><th>Source reference</th></tr></thead><tbody>{l.civilTakeoff.map((m,i)=><tr key={`${m.material}-${i}`}><td>{m.material} — {m.name}</td><td>{m.quantityPerUnit} {m.uom}</td><td>{Number((m.quantityPerUnit*l.quantity).toFixed(12))} {m.uom}</td><td>{m.sourceReference}</td></tr>)}</tbody></table></div>:<p>Material takeoff not supplied. Add the approved takeoff through Design before store or procurement allocation.</p>}</div>}
                           <LineBomView soId={id} lineId={l._id} />
                         </td>
                       </tr>
@@ -615,3 +616,4 @@ export default function SalesOrderDetail() {
     </div>
   );
 }
+

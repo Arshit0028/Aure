@@ -103,6 +103,9 @@ const salesLine = new Schema({
   inquiryLine: { type: Schema.Types.ObjectId },
   bom: { type: Schema.Types.ObjectId, ref: 'Bom' },
   bomVersion: Number,
+  // Contract takeoff snapshot only. Not an approved production BOM or a stock requirement.
+  civilSourceCode: { type: String, immutable: true },
+  civilTakeoff: { type: [{ _id: false, item: { type: Schema.Types.ObjectId, ref: 'Item' }, material: String, name: String, quantityPerUnit: Number, uom: String, sourceReference: String }], default: undefined, immutable: true },
   /* An HT / LT panel line's cost sheet (services/quotationPanels.js): the workbook's panel sheet,
      the price it calculates and the rate quoted beside it. Printed as the line's bill of material
      on the panel quotation format; carried with the line onto revisions and the order. */
@@ -385,3 +388,4 @@ export const SalesReturn = model('SalesReturn', makeSchema({
   status: docStatusField('DRAFT'),
   attachments: attachmentRef()
 }));
+

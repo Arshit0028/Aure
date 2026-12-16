@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { previewCivil, createCivilOrder, requireNationalPlant } from '../../../services/civilBoq.js';
+import { previewCivil, createCivilOrder, createCivilProducts, requireNationalPlant } from '../../../services/civilBoq.js';
+import { requirePermission } from '../../../middleware/auth.js';
 import mongoose from 'mongoose';
 import { Handoff } from '../../../models/salesCrm.js';
 import os from '../../../services/orderService.js';
@@ -146,6 +147,11 @@ router.get('/civil/availability', can('sales.order.punch'), asyncRoute(async (re
   try { await requireNationalPlant(); ok(res,{enabled:true}); } catch(e) { if(e.code!=='CIVIL_PLANT_REQUIRED')throw e; ok(res,{enabled:false,reason:e.message}); }
 }));
 router.post('/civil/preview', can('sales.order.punch'), civilUpload, asyncRoute(async (req,res) => ok(res, await previewCivil(req.file))));
+router.post('/civil/products', can('sales.order.punch'), requirePermission('sales.create'), civilUpload, asyncRoute(async (req,res) => {
+  let body;try{body=JSON.parse(req.body?.data||'');}catch{throw badRequest('Invalid civil product review data.');}
+  try{const result=await inTransaction(session=>createCivilProducts({file:req.file,body,actor:req.user,session}));created(res,result);}
+  catch(e){if(e?.code===11000)throw conflict('A work product code was created concurrently or is unavailable. No batch was saved; review again.');throw e;}
+}));
 router.post('/civil/punch', can('sales.order.punch'), civilUpload, asyncRoute(async (req,res) => {
   let body; try { body = JSON.parse(req.body?.data || ''); } catch { throw badRequest('Invalid civil order review data.'); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('Invalid civil order review data.');
@@ -343,4 +349,5 @@ router.post('/:id/dispatch-decision', can('sales.dispatch.edit', 'sales.order.ed
 }));
 
 export default router;
+
 
