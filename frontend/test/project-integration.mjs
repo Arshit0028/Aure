@@ -4,6 +4,7 @@ import { spawn,spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 const requireBackend=createRequire(new URL('../../backend/package.json',import.meta.url));
 const {chromium}=createRequire(process.env.AURE_BROWSER_TOOLS+'/package.json')('playwright');
+const {createCanvas}=createRequire(new URL('../../backend/ocr/package.json',import.meta.url))('@napi-rs/canvas');
 const mongoose=requireBackend('mongoose'),argon2=requireBackend('argon2'),XLSX=requireBackend('xlsx'),PDFDocument=requireBackend('pdfkit');
 const uri='mongodb://127.0.0.1:27017/aure_ci_projects?replicaSet=rs0&directConnection=true';
 const web='http://localhost:5174',api='http://localhost:4001',password='SyntheticProjectOnly42!';
@@ -46,6 +47,9 @@ try{
  const inspection=await request(m,'post','/inspect',{multipart:{file:annexure}});assert.equal(inspection.sheets[0].rows[2][4],125);
  const pdf=await new Promise((resolve,reject)=>{const p=new PDFDocument(),parts=[];p.on('data',x=>parts.push(x));p.on('end',()=>resolve(Buffer.concat(parts)));p.on('error',reject);p.text('CI Test BOQ');p.text('A1    Install test fixture    NOS    2    125    250');p.end();});
  const pdfResult=await request(m,'post','/inspect',{multipart:{file:file('test.pdf',pdf,'application/pdf'),consent:'false'}});assert.ok(pdfResult.sheets?.some(s=>s.rows.some(r=>r.join(' ').includes('Install test fixture'))),'real local PDF text extraction');
+ const canvas=createCanvas(1200,380),ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,1200,380);ctx.fillStyle='#000';ctx.font='44px sans-serif';ctx.fillText('CONTRACT SCHEDULE',50,80);ctx.fillText('A1 INSTALL PIPE NOS 2 125 250',50,180);ctx.fillText('TOTAL INR 250',50,280);
+ const scanned=await new Promise((resolve,reject)=>{const p=new PDFDocument(),parts=[];p.on('data',x=>parts.push(x));p.on('end',()=>resolve(Buffer.concat(parts)));p.on('error',reject);p.image(canvas.toBuffer('image/png'),35,50,{width:525});p.end();});
+ const ocr=await request(m,'post','/inspect',{multipart:{file:file('scanned.pdf',scanned,'application/pdf'),consent:'false'}});assert.ok(ocr.sheets?.[0]?.name.includes('(OCR)'),JSON.stringify(ocr));const printed=ocr.sheets[0].rows.flat().join(' ').toUpperCase();assert.match(printed,/INSTALL PIPE/);assert.match(printed,/\b125\b.*\b250\b/);
  const rows=[{point:'A1',description:'Install test fixture',uom:'NOS',quantity:2,rate:125,amount:250,gst:18,kind:'WORK',source:'Schedule Q row 3'},{point:'A2',description:'Supply new test fixture',uom:'NOS',quantity:1,rate:100,amount:100,gst:18,kind:'PRODUCT',source:'Schedule Q row 4'},{point:'M1',parent:'A1',description:'Test fixing',uom:'NOS',quantity:4,kind:'MATERIAL',source:'Schedule Q row 5'}];
  const review=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(review.ready,true,JSON.stringify(review.rows));assert.equal(review.rows[0].item.id,String(existing));assert.equal(review.newCount,2);assert.equal(review.total,35000);assert.equal(review.taxTotal,6300);
  const data={name:'CI National project',clientName:'CI tender customer',awardNo:'CI-NT-001',schedule:'A',salesOrder:String(order),rows,token:review.token,declaredTotal:'350.00',declaredTax:'63.00',confirmed:true};
@@ -98,6 +102,17 @@ try{
  const pay=await request(m,'post',base+'/actions',{data:paymentData});const retry=await request(m,'post',base+'/actions',{data:paymentData});assert.equal(pay._id,retry._id);
  const handoff=await request(m,'post',base+'/events/'+pay._id+'/accounting',{data:{confirmed:true,cashAccount:String(cashAccount),counterAccount:String(counterAccount)}});
  const repeated=await request(m,'post',base+'/events/'+pay._id+'/accounting',{data:{confirmed:true,cashAccount:String(cashAccount),counterAccount:String(counterAccount)}});assert.equal(handoff.id,repeated.id);
+ // Exercise the existing statutory Accounts workflow using the actual authenticated route.
+ const accountRequest=async(who,method,path,expected=200,data={})=>{const res=await who.c.request[method](api+'/api/accounts'+path,{headers:who.h,data});const raw=await res.text();assert.equal(res.status(),expected,path+': '+raw.slice(0,1200));return JSON.parse(raw).data;};
+ const journalPath='/journals/'+handoff.id;
+ await accountRequest(m,'post',journalPath+'/post',409);
+ await accountRequest(f,'get',journalPath,404);
+ const submitted=await accountRequest(m,'post',journalPath+'/submit');
+ if(submitted.status==='PENDING_APPROVAL')await accountRequest(a,'post',journalPath+'/decision',200,{action:'APPROVE'});
+ const posted=await accountRequest(a,'post',journalPath+'/post');assert.equal(posted.status,'POSTED');assert.equal(posted._id,handoff.id);assert.equal(String(posted.plant),String(national));assert.equal(posted.totalDebit,20);assert.equal(posted.totalCredit,20);
+ await accountRequest(a,'post',journalPath+'/post',409);
+ const linked=(await request(m,'get',base)).events.find(e=>e._id===pay._id);assert.equal(linked.accounting.status,'POSTED');
+
  
  await action('PAYMENT',{direction:'IN',amount:'100',reference:'CI-RECEIPT-1',evidence:proof._id});
  const report=await m.c.request.get(api+'/api/projects'+base+'/report',{headers:m.h});assert.equal(report.status(),200);const result=XLSX.read(await report.body());assert.ok(result.SheetNames.includes('Money flow'));
@@ -110,6 +125,6 @@ try{
  const close=await action('CLOSE',{reason:'Synthetic project fully measured and billed'});await approve(close);
  assert.equal((await request(m,'get',base)).project.status,'CLOSED');await action('EXECUTION',{point:secondPoint,quantity:1},409);
  await m.p.goto(web+'/projects');await m.p.getByRole('heading',{name:'CI National project'}).waitFor({timeout:30000});await m.p.getByRole('link').filter({hasText:'CI National project'}).click();await m.p.getByRole('heading',{name:'CI National project'}).waitFor({timeout:30000});
- await mongoose.connect(uri);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:first}),1);const journal=await mongoose.connection.db.collection('journalentries').findOne({_id:new mongoose.Types.ObjectId(handoff.id)});assert.equal(journal.status,'DRAFT');assert.equal(String(journal.plant),String(national));assert.equal(journal.totalDebit,20);assert.equal(journal.totalCredit,20);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:national}),3);assert.equal(await mongoose.connection.db.collection('items').countDocuments({_id:firstItem,sku:'CI-FIRST-WORK'}),1);await mongoose.disconnect();
- console.log('National authenticated regression: Excel/PDF ingestion, exact subtotal and GST, existing master reuse, duplicate blocking, plant isolation, approvals, execution, FIFO issue and MIS, BG reminder and bell scoping, RA and cash idempotency, balanced Accounts draft, XLSX export, project navigation passed.');
+ await mongoose.connect(uri);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:first}),1);const journal=await mongoose.connection.db.collection('journalentries').findOne({_id:new mongoose.Types.ObjectId(handoff.id)});assert.equal(journal.status,'POSTED');assert.equal(String(journal.plant),String(national));assert.equal(journal.totalDebit,20);assert.equal(journal.totalCredit,20);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:national}),3);assert.equal(await mongoose.connection.db.collection('items').countDocuments({_id:firstItem,sku:'CI-FIRST-WORK'}),1);await mongoose.disconnect();
+ console.log('National authenticated regression: Excel/PDF ingestion, exact subtotal and GST, existing master reuse, duplicate blocking, plant isolation, approvals, execution, FIFO issue and MIS, BG reminder and bell scoping, RA and cash idempotency, balanced Accounts draft and official posting, scanned PDF OCR, XLSX export, project navigation passed.');
 }finally{await browser?.close();await mongoose.disconnect().catch(()=>{});for(const p of children)p.kill('SIGTERM');}

@@ -3,10 +3,21 @@ import { promisify } from 'node:util';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const run=promisify(execFile);
 const options={timeout:15000,maxBuffer:1024*1024,encoding:'utf8',windowsHide:true};
 const MAX_PAGES=12;
+const portableScript=fileURLToPath(new URL('../../../ocr/extract.mjs',import.meta.url));
+// Never expose ERP credentials to an untrusted document processor.
+const isolatedEnv=()=>({PATH:process.env.PATH||'',HOME:tmpdir(),TMPDIR:tmpdir(),LANG:'C.UTF-8',OMP_THREAD_LIMIT:'2',...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})});
+const portable=async(file)=>{
+ const {stdout}=await run(process.execPath,['--max-old-space-size=256',portableScript,file],{...options,timeout:100000,maxBuffer:2*1024*1024,env:isolatedEnv(),killSignal:'SIGKILL'});
+ const {pages}=JSON.parse(stdout);
+ if(!Array.isArray(pages)||!pages.length||pages.length>MAX_PAGES||pages.some(p=>typeof p.content!=='string'||!p.content.trim()))throw Error('Incomplete local PDF read');
+ const ocrPages=pages.filter(p=>p.ocr).length;
+ return {sheets:pages.map((p,i)=>pageSheet(p.content,i+1,p.ocr)),warnings:[ocrPages?'Offline OCR read '+ocrPages+' scanned page(s). Verify every digit, unit, description and printed amount.':'Offline text extraction completed. Verify column alignment and every printed value.','PDF text columns are provisional; check every page including any image-only areas. Never infer material quantities from descriptions.']};
+};
 function pageSheet(page,index,ocr=false){
   // Preserve the printed ordering. Wrapped rows, blanks and merged cells are
   // intentionally NOT inferred, so the operator can compare with the source.
@@ -24,27 +35,31 @@ export async function extractPdfLocal(buffer){
   try{
     dir=await mkdtemp(join(tmpdir(),'aure-pdf-'));
     const file=join(dir,'source.pdf');await writeFile(file,buffer,{mode:0o600});
-    const info=await run('pdfinfo',[file],options);
+    // The packaged production engine is the default, not a system-binary dependency.
+    if(process.env.PROJECT_PDF_ENGINE!=='native'){
+      return await portable(file);
+    }
+    const info=await run('pdfinfo',[file],{...options,env:isolatedEnv()});
     const count=Number(info.stdout.match(/^Pages:\s+(\d+)/m)?.[1]);
     if(!Number.isInteger(count)||count<1||count>MAX_PAGES)return {rows:[],warnings:['Local PDF extraction supports up to '+MAX_PAGES+' pages per document. Split the review or use the consented provider.']};
-    const {stdout}=await run('pdftotext',['-layout','-enc','UTF-8',file,'-'],options);
+    const {stdout}=await run('pdftotext',['-layout','-enc','UTF-8',file,'-'],{...options,env:isolatedEnv()});
     const pages=stdout.split('\f').slice(0,count);
     while(pages.length<count)pages.push('');
     const sheets=[];let ocrPages=0;
     for(let i=0;i<count;i++){
       let content=pages[i],ocr=false;
-      if(!content.trim()){
+      if(content.replace(/\s/g,'').length<40){
         // Do not output partial OCR or invent columns. The render is capped
         // to 1800 pixels on the longest edge to bound memory and CPU.
         const prefix=join(dir,'page-'+(i+1));
-        await run('pdftoppm',['-f',String(i+1),'-l',String(i+1),'-singlefile','-scale-to','1800','-gray','-png',file,prefix],options);
-        const res=await run('tesseract',[prefix+'.png','stdout','--psm','6','-c','preserve_interword_spaces=1'],{...options,env:{...process.env,OMP_THREAD_LIMIT:'2'}});
+        await run('pdftoppm',['-f',String(i+1),'-l',String(i+1),'-singlefile','-scale-to','1800','-gray','-png',file,prefix],{...options,env:isolatedEnv()});
+        const res=await run('tesseract',[prefix+'.png','stdout','--psm','6','-c','preserve_interword_spaces=1'],{...options,env:isolatedEnv()});
         content=res.stdout;ocr=true;ocrPages++;
       }
       if(!content.trim())return {rows:[],warnings:['At least one PDF page could not be read. Use an original schedule or manual review; partial extraction was discarded.']};
       sheets.push(pageSheet(content,i+1,ocr));
     }
     return {sheets,warnings:[ocrPages?'Local OCR read '+ocrPages+' scanned page(s). OCR can misread digits, UOMs and wrapped rows. Verify every value against the printed contract.':'Local text extraction completed. Verify source-column alignment, wrapped descriptions and every printed value.','PDF text columns are provisional, not an approved BOQ. Never infer material quantities from descriptions.']};
-  }catch{return {rows:[],warnings:['Local PDF extraction unavailable or incomplete. Check the server PDF/OCR installation, use the consented provider, or enter reviewed rows manually. No data was posted.']};}
+  }catch{return {rows:[],warnings:['Local PDF extraction unavailable or incomplete. Check the server extraction readiness, use the consented provider, or enter reviewed rows manually. No data was posted.']};}
   finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});running--;}
 }

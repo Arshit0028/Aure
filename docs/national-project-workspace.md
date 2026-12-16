@@ -40,7 +40,7 @@ quantity or an inferred cement mix. If no takeoff is printed, create the project
 without one and approve an engineered plan before issuing stock.
 
 PDF extraction defaults to local Poppler text extraction and, on image-only
-pages, Tesseract OCR. Install `poppler-utils` and `tesseract-ocr` in the backend
+pages, Tesseract OCR. The offline Node engine is included in every backend npm ci. The optional native diagnostic engine requires `poppler-utils` and `tesseract-ocr` in the backend
 runtime image (verify `pdfinfo`, `pdftotext`, `pdftoppm`, and `tesseract`).
 The local review is limited to twelve pages, processes one document at a time,
 and fails closed rather than returning partial pages. Tables are provisional:
@@ -142,5 +142,7 @@ stock issue/payment/RA closure must pass in staging before production rollout.
   New scenarios exercise the local text PDF parser, arbitrary Excel headings,
   master reuse, duplicate prevention, wrong plant denial, actual FIFO issue,
   MIS, expense and RA approval, payment idempotency, accounting drafts, BG
-  reminders and closure. Staging still needs the deployed OCR binaries and,
-  only if desired, a configured AI provider and a consented extraction test.
+  reminders and closure. The default portable OCR runtime is pinned and installed by the normal backend npm ci; the production build fails if its real selectable-text and image-only PDF smoke tests fail. The separate offline dependency lock participates in the security gate. AI providers remain optional and require explicit consent.
+* A project journal must be submitted through the existing Accounts approval workflow before posting. The authenticated CI regression checks the actual posting route, journal identity, exact balanced amounts, duplicate post refusal and wrong-plant denial. The project shows cancelled, rejected, missing and reversed accounting references without rewriting the source event.
+* BG expiry e-mail is disabled by explicit operator choice; the hourly plant-scoped in-app notification remains active. Enable a dedicated verified company mailbox only after separate authorization.
+* Production deployment and live validation are separate release steps: verify backup/restore readiness and a dedicated test account, check the deployed build and smoke-test a synthetic contract without creating live master, stock, or accounting records. Do not load real National contracts into public CI fixtures.
