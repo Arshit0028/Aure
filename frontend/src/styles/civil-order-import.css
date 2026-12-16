@@ -9,3 +9,11 @@
 .civil-import .civil-ok{color:#17834a;display:flex;align-items:center;gap:8px}.civil-import .civil-problem,.civil-import .civil-alert{color:#b42318}.civil-import .civil-alert{display:flex;align-items:center;gap:8px;padding:12px;border:1px solid currentColor;border-radius:10px}
 .civil-import .civil-confirm{display:flex;align-items:flex-start;gap:9px;margin:16px 0;line-height:1.5}.civil-import .so-table td{white-space:normal}.civil-import .so-table td:nth-child(1){min-width:260px}.civil-import .so-table td:nth-child(7){min-width:190px}
 @media(max-width:600px){.civil-import .civil-card{padding:14px}.civil-import .civil-form,.civil-import .civil-metrics{grid-template-columns:1fr}}
+.civil-import .civil-card .so-table-scroll{max-height:560px;overflow:auto;margin-top:12px}
+.civil-import .civil-card .so-table thead th{position:sticky;top:0;z-index:1;background:var(--surface,#fff)}
+.civil-import .civil-card .so-table td:last-child{min-width:230px}
+.civil-import .civil-card details summary{cursor:pointer;font-weight:600;display:flex;align-items:center;gap:6px}
+.civil-import .civil-material-line{margin-top:8px;border-top:1px solid var(--border,#dce3ea);padding-top:6px;overflow-wrap:anywhere}
+.civil-import .civil-material-line p{margin:4px 0;font-size:.86rem}
+.civil-import .civil-setup{margin-top:16px;padding:16px;border:1px solid var(--border,#dce3ea);border-radius:12px}
+.civil-import .civil-form small{font-weight:400;line-height:1.45}
