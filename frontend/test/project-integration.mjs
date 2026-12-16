@@ -1,6 +1,6 @@
 // Real authenticated HTTP + Chromium, entirely disposable MongoDB replica set.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn,spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 const requireBackend=createRequire(new URL('../../backend/package.json',import.meta.url));
 const {chromium}=createRequire(process.env.AURE_BROWSER_TOOLS+'/package.json')('playwright');
@@ -16,7 +16,7 @@ const file=(name,buffer,mimeType='application/vnd.openxmlformats-officedocument.
 let browser;
 try{
  await mongoose.connect(uri);const db=mongoose.connection.db;assert.equal(db.databaseName,'aure_ci_projects');
- const national=id(),first=id(),manager=id(),approver=id(),firstUser=id(),role=id(),unit=id(),gst=id(),existing=id(),firstItem=id();
+ const national=id(),first=id(),manager=id(),approver=id(),firstUser=id(),role=id(),unit=id(),gst=id(),existing=id(),firstItem=id(),warehouse=id(),otherWarehouse=id(),cashAccount=id(),counterAccount=id();
  await db.collection('plants').insertMany([{_id:national,code:'NILS002',name:'National CI',isActive:true},{_id:first,code:'NEMR001',name:'Manufacturing CI',isActive:true}]);
  await db.collection('roles').insertOne({_id:role,code:'ADMIN',name:'Synthetic admin',permissions:['*'],isActive:true});
  const hash=await argon2.hash(password);
@@ -25,6 +25,8 @@ try{
  await db.collection('uoms').insertOne({_id:unit,code:'NOS',name:'Numbers',isActive:true,decimals:0});
  await db.collection('taxes').insertOne({_id:gst,code:'CI-GST18',name:'GST 18%',type:'GST',rate:18,isActive:true});
  await db.collection('items').insertMany([{_id:existing,plant:national,sku:'CI-NATIONAL-WORK',name:'Install test fixture',type:'SERVICE',uom:unit,isActive:true,isProduct:true,isSaleable:true,productStatus:'ACTIVE',isManufactured:false,isSerialTracked:false},{_id:firstItem,plant:first,sku:'CI-FIRST-WORK',name:'Install test fixture',type:'SERVICE',uom:unit,isActive:true,isProduct:true,isSaleable:true,productStatus:'ACTIVE'}]);
+ await db.collection('warehouses').insertMany([{_id:warehouse,plant:national,code:'CI-NIL-STORE',name:'National synthetic store',type:'RAW',isActive:true},{_id:otherWarehouse,plant:first,code:'CI-NEMR-STORE',name:'Manufacturing synthetic store',type:'RAW',isActive:true}]);
+ await db.collection('accounts').insertMany([{_id:cashAccount,code:'CI-NIL-CASH',name:'Cash CI',type:'ASSET',isBank:true,isActive:true},{_id:counterAccount,code:'CI-NIL-COST',name:'Site cost CI',type:'EXPENSE',isActive:true}]);
  await db.collection('items').createIndex({sku:1},{unique:true});
  await mongoose.disconnect();
  start(process.execPath,['src/index.js'],'backend/');start('npm',['run','dev','--','--host','localhost','--strictPort','--port','5174'],'frontend/');await ready(api+'/health');await ready(web);
@@ -58,6 +60,24 @@ try{
  await action('STATUS',{target:'AWARDED'});await action('STATUS',{target:'IN_PROGRESS'},409);
  for(const kind of ['PO','AGREEMENT'])await docApprove(await attach(kind));
  await action('STATUS',{target:'IN_PROGRESS'});
+ const materialId=new mongoose.Types.ObjectId(project.points[0].materials[0].item);
+ await mongoose.connect(uri);const testDb=mongoose.connection.db;
+ for(const [batchNo,q,cost,at] of [['FIRST',2,10,'2026-01-01'],['SECOND',3,15,'2026-01-02']]){
+  await testDb.collection('stockbalances').insertOne({item:materialId,warehouse,batchNo,quantity:q,reserved:0,valuation:q*cost,avgCost:cost});
+  await testDb.collection('stockledgerentries').insertOne({item:materialId,warehouse,batchNo,direction:'IN',quantity:q,signedQuantity:q,unitCost:cost,value:q*cost,balanceAfter:q,valuationAfter:q*cost,movementType:'OPENING',postedAt:new Date(at)});
+ }
+ await mongoose.disconnect();
+ await action('ISSUE',{point,item:String(materialId),warehouse:String(otherWarehouse),quantity:1},404);
+ await action('ISSUE',{point,item:String(materialId),warehouse:String(warehouse),quantity:5},409);
+ const issue=await action('ISSUE',{point,item:String(materialId),warehouse:String(warehouse),quantity:3});assert.equal(issue.amount,3500);assert.equal(issue.data.ledger.length,2);
+ const mis=await m.c.request.get(api+'/api/projects'+base+'/events/'+issue._id+'/mis',{headers:m.h});assert.equal(mis.status(),200);assert.equal((await mis.body()).subarray(0,5).toString(),'%PDF-');
+ const bg=await attach('BG',{bgNumber:'CI-BG-001',bank:'CI BANK',bgValue:'100',validityDate:new Date(Date.now()+5*86400000).toISOString().slice(0,10)});await docApprove(bg);
+ const scan=spawnSync(process.execPath,['--input-type=module','-e',"await import('./src/tenancy/plantScope.js'); await import('./src/app.js'); const mongoose=(await import('mongoose')).default; await mongoose.connect(process.env.MONGO_URI); const {scanProjectBgReminders}=await import('./src/modules/projects/bgReminders.js'); const a=await scanProjectBgReminders();const b=await scanProjectBgReminders();await mongoose.disconnect(); if(a!==1||b!==0)throw Error('BG scan did not deduplicate: '+a+'/'+b); process.exit(0);"],{cwd:new URL('backend/',root),env,encoding:'utf8',timeout:60000});
+ assert.equal(scan.status,0,scan.stderr+' '+scan.stdout);
+ const notice=async(headers)=>{const r=await m.c.request.get(api+'/api/notifications?module=projects',{headers});assert.equal(r.status(),200);return (await r.json()).data.rows;};
+ assert.equal((await notice(m.h)).filter(x=>x.type==='PROJECT_BG_EXPIRY').length,1);
+ assert.equal((await notice({...m.h,'X-Plant':String(first)})).filter(x=>x.type==='PROJECT_BG_EXPIRY').length,0);
+ 
  await action('EXECUTION',{point,quantity:3},409);await action('EXECUTION',{point,quantity:2});
  const bill=await action('RA_BILL',{lines:[{point,quantity:2}],discountKind:'FLAT',discountValue:'0'});
  await approve(bill,m,403);await approve(bill);await action('RA_BILL',{lines:[{point,quantity:1}]},409);
@@ -66,10 +86,20 @@ try{
  await action('PAYMENT',{direction:'OUT',amount:'21',reference:'CI-PAY-BAD',expense:expense._id,evidence:proof._id},409);
  const paymentData={action:'PAYMENT',requestKey:'ci-pay-once',direction:'OUT',amount:'20',reference:'CI-PAY-1',expense:expense._id,evidence:proof._id};
  const pay=await request(m,'post',base+'/actions',{data:paymentData});const retry=await request(m,'post',base+'/actions',{data:paymentData});assert.equal(pay._id,retry._id);
+ const handoff=await request(m,'post',base+'/events/'+pay._id+'/accounting',{data:{confirmed:true,cashAccount:String(cashAccount),counterAccount:String(counterAccount)}});
+ const repeated=await request(m,'post',base+'/events/'+pay._id+'/accounting',{data:{confirmed:true,cashAccount:String(cashAccount),counterAccount:String(counterAccount)}});assert.equal(handoff.id,repeated.id);
+ 
  await action('PAYMENT',{direction:'IN',amount:'100',reference:'CI-RECEIPT-1',evidence:proof._id});
  const report=await m.c.request.get(api+'/api/projects'+base+'/report',{headers:m.h});assert.equal(report.status(),200);const result=XLSX.read(await report.body());assert.ok(result.SheetNames.includes('Money flow'));
- const detail=await request(m,'get',base);assert.equal(detail.project.totalBilled,25000);assert.equal(detail.project.totalExpense,2000);assert.equal(detail.project.cashOut,2000);assert.equal(detail.project.cashIn,10000);
+ const detail=await request(m,'get',base);assert.equal(detail.project.totalBilled,25000);assert.equal(detail.project.totalExpense,2000);assert.equal(detail.project.totalMaterial,3500);assert.equal(detail.project.cashOut,2000);assert.equal(detail.project.cashIn,10000);
+ const secondPoint=project.points[1]._id;await action('EXECUTION',{point:secondPoint,quantity:1});
+ await action('STATUS',{target:'TESTING'});await action('STATUS',{target:'COMPLETED'},409);
+ for(const kind of ['TESTING','COMMISSIONING','COMPLETION_CERTIFICATE'])await docApprove(await attach(kind));
+ await action('STATUS',{target:'COMPLETED'});
+ const final=await action('RA_BILL',{lines:[{point:secondPoint,quantity:1}],discountKind:'FLAT',discountValue:'0',final:true});await approve(final);
+ const close=await action('CLOSE',{reason:'Synthetic project fully measured and billed'});await approve(close);
+ assert.equal((await request(m,'get',base)).project.status,'CLOSED');await action('EXECUTION',{point:secondPoint,quantity:1},409);
  await m.p.goto(web+'/projects');await m.p.getByRole('heading',{name:'CI National project'}).waitFor({timeout:30000});await m.p.getByRole('link').filter({hasText:'CI National project'}).click();await m.p.getByRole('heading',{name:'CI National project'}).waitFor({timeout:30000});
- await mongoose.connect(uri);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:first}),1);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:national}),3);assert.equal(await mongoose.connection.db.collection('items').countDocuments({_id:firstItem,sku:'CI-FIRST-WORK'}),1);await mongoose.disconnect();
- console.log('National authenticated regression: Excel/PDF ingestion, exact subtotal and GST, existing master reuse, duplicate blocking, plant isolation, approvals, execution, RA and cash idempotency, XLSX export, project navigation passed.');
+ await mongoose.connect(uri);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:first}),1);const journal=await mongoose.connection.db.collection('journalentries').findOne({_id:new mongoose.Types.ObjectId(handoff.id)});assert.equal(journal.status,'DRAFT');assert.equal(String(journal.plant),String(national));assert.equal(journal.totalDebit,20);assert.equal(journal.totalCredit,20);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:national}),3);assert.equal(await mongoose.connection.db.collection('items').countDocuments({_id:firstItem,sku:'CI-FIRST-WORK'}),1);await mongoose.disconnect();
+ console.log('National authenticated regression: Excel/PDF ingestion, exact subtotal and GST, existing master reuse, duplicate blocking, plant isolation, approvals, execution, FIFO issue and MIS, BG reminder and bell scoping, RA and cash idempotency, balanced Accounts draft, XLSX export, project navigation passed.');
 }finally{await browser?.close();await mongoose.disconnect().catch(()=>{});for(const p of children)p.kill('SIGTERM');}

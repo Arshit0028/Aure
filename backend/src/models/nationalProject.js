@@ -31,12 +31,14 @@ export const NationalProject=model('NationalProject',projectSchema);
 const eventSchema=makeSchema({
   plant:oid('Plant'),project:oid('NationalProject'),point:Schema.Types.ObjectId,requestKey:{type:String,required:true},sourceKey:String,
   kind:{type:String,enum:['EXPENSE','ISSUE','EXECUTION','EXCESS','REVISION','RA_BILL','PAYMENT','ASSIGNMENT','STATUS','BUDGET','MATERIAL_PLAN'],required:true},
+  accountingKey:String, accountingRef:Schema.Types.ObjectId, accountingKind:{type:String,enum:['SalesInvoice','JournalEntry']},
   status:{type:String,enum:['PENDING','APPROVED','REJECTED','POSTED'],required:true},date:{type:Date,default:Date.now},
   description:String,amount:{...cents(false),default:0},cash:{...cents(false),default:0},data:Schema.Types.Mixed,decidedBy:oid('User',false),decidedAt:Date
 });
 eventSchema.index({plant:1,project:1,requestKey:1},{unique:true});
 eventSchema.index({plant:1,sourceKey:1},{unique:true,partialFilterExpression:{sourceKey:{$type:'string'}}});
 eventSchema.index({plant:1,project:1,createdAt:-1});
+eventSchema.index({plant:1,accountingKey:1},{unique:true,partialFilterExpression:{accountingKey:{$type:'string'}}});
 export const NationalProjectEvent=model('NationalProjectEvent',eventSchema);
 
 const docSchema=makeSchema({

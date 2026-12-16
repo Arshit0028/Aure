@@ -11,6 +11,7 @@ import { requireNationalPlant } from '../../services/civilBoq.js';
 import { NationalProject,NationalProjectEvent } from '../../models/nationalProject.js';
 import { inspectAnnexure, reviewMasters } from './import.js';
 import { digest } from './policy.js';
+import { accountingHandoff } from './accounting.js';
 import { createProject,listProjects,detail,uploadDocument,documentAction,downloadDocument,actionProject,decideEvent } from './service.js';
 
 const r=Router(), upload=multer({storage:multer.memoryStorage(),limits:{files:1,fileSize:5*1024*1024,fields:3,fieldSize:3*1024*1024}}).single('file');
@@ -32,7 +33,11 @@ r.get('/lookup/:kind',read,asyncHandler(async(req,res)=>{
  else if(kind==='warehouses')rows=await M('Warehouse').find({plant,isActive:{$ne:false},name:regex}).select('code name type').sort({name:1}).limit(40).lean();
  else if(kind==='users'){const ids=await M('UserPlantAccess').find({$or:[{plants:plant},{allPlants:true}]}).distinct('user');rows=await M('User').find({_id:{$in:ids},isActive:{$ne:false},name:regex}).select('name').limit(40).lean();}
  else if(kind==='salesOrders')rows=await M('SalesOrder').find({plant,number:regex}).select('number customerPoNumber').limit(40).lean();
- else if(kind==='vendorBills'||kind==='expenses'){
+ else if(['invoices','journals','accounts'].includes(kind)){
+   if(!req.user.permissionSet?.has('accounts.read'))throw badRequest('Accounts view permission required.');
+   if(kind==='accounts')rows=await M('Account').find({isActive:{$ne:false},isGroup:{$ne:true},$or:[{code:regex},{name:regex}]}).select('code name type isBank subType').sort({code:1}).limit(40).lean();
+   else rows=await M(kind==='invoices'?'SalesInvoice':'JournalEntry').find({plant,status:'POSTED',number:regex}).select('number grandTotal taxTotal totalDebit type referenceNumber').limit(40).lean();
+ }else if(kind==='vendorBills'||kind==='expenses'){
    if(!req.user.permissionSet?.has('accounts.read'))throw badRequest('Accounts view permission required.');
    rows=await M(kind==='vendorBills'?'VendorBill':'Expense').find({plant,status:'POSTED',number:regex}).select('number supplierBillNo amount grandTotal taxTotal').sort({date:-1}).limit(40).lean();
  }else throw badRequest('Unknown lookup.');
@@ -50,6 +55,7 @@ r.get('/:id/documents/:docId/download',read,asyncHandler(async(req,res)=>{
 }));
 r.post('/:id/actions',requirePermission('projects.update','projects.post','projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>actionProject({plant:req.nationalPlant._id,id:req.params.id,body:req.body,actor:req.user,session})))));
 r.post('/:id/events/:eventId/decision',requirePermission('projects.approve'),asyncHandler(async(req,res)=>ok(res,await tx(session=>decideEvent({plant:req.nationalPlant._id,id:req.params.id,eventId:req.params.eventId,actor:req.user,decision:req.body.decision,session})))));
+r.post('/:id/events/:eventId/accounting',requirePermission('projects.post'),requirePermission('accounts.create'),asyncHandler(async(req,res)=>ok(res,await tx(session=>accountingHandoff({plant:req.nationalPlant._id,id:req.params.id,eventId:req.params.eventId,body:req.body,actor:req.user,session})))));
 r.get('/:id/events/:eventId/mis',read,asyncHandler(async(req,res)=>{
  if(!['projects.update','projects.post','projects.approve','projects.export'].some(k=>req.user.permissionSet?.has(k)))throw badRequest('Operational project permission is required.');
  if(!mongoose.isValidObjectId(req.params.id)||!mongoose.isValidObjectId(req.params.eventId))throw badRequest('Invalid project or slip.');

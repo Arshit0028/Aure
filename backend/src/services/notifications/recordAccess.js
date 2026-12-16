@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { currentPlantScope,getRequestStore } from '../../tenancy/plantScope.js';
 import { OWNED, individualLevels, conditionFor, teamOf, effectiveLevel } from '../../tenancy/ownerScope.js';
 import { expand, withImplied } from '../../utils/permissions.js';
 
@@ -61,10 +62,15 @@ export async function filterNewNotifications(rows){
  * Inside a $lookup pipeline the `let` variables are $$kind / $$subject; a single $ would read a field
  * of the joined document instead, so no subject would ever match and the person's own history would vanish.
  * Lookup is only enabled for the explicitly restricted models. */
+export async function projectNotificationCondition(userId){
+ const actor=getRequestStore()?.req?.user;
+ const scope=actor&&String(actor._id)===String(userId)&&actor.permissionSet?.has('projects.read')?await currentPlantScope():null;
+ return scope?.ids?.length===1?{$or:[{type:{$ne:'PROJECT_BG_EXPIRY'}},{type:'PROJECT_BG_EXPIRY',plant:scope.ids[0]}]}:{type:{$ne:'PROJECT_BG_EXPIRY'}};
+}
 export async function notificationVisibilityStages(userId){
  const access=await notificationAccess(userId);
  if(access.deny)return [{$match:{_id:null}}];
- const stages=[];
+ const stages=[{$match:await projectNotificationCondition(userId)}];
  const approvalModel=mongoose.models.ApprovalRequest;
  if(Object.keys(access.restricted).length){
    if(!approvalModel) stages.push({$match:{entityType:{$ne:'ApprovalRequest'}}});
@@ -86,3 +92,4 @@ export async function visibleUnread(Notification,userId){
  const stages=await notificationVisibilityStages(userId);
  return Notification.aggregate([{$match:{recipient:new mongoose.Types.ObjectId(id(userId)),isRead:false}},...stages,{$group:{_id:'$module',count:{$sum:1}}}]);
 }
+

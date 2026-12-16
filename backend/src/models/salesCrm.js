@@ -510,6 +510,8 @@ leadEventSchema.index({ lead: 1, category: 1, occurredAt: -1 });
  * ------------------------------------------------------------------ */
 
 const notificationSchema = new Schema({
+  // Project reminders are visible only inside the selected National workspace.
+  plant: oid('Plant'),
   recipient: oid('User', { required: true, index: true }),
   module: { type: String, default: 'sales' },
   type: { type: String, required: true },
@@ -588,3 +590,4 @@ export const EmailLog         = compile('EmailLog', emailLogSchema, { owned: tru
 export const ProformaInvoice  = compile('ProformaInvoice', proformaInvoiceSchema, { owned: true });
 export const Handoff          = compile('Handoff', handoffSchema, { owned: true });
 export const LeadEvent        = compile('LeadEvent', leadEventSchema, { owned: true });
+

@@ -3,7 +3,7 @@ import { resolveRecipients, eventAudience, notificationScope } from "./notificat
 import { EVENTS } from "./notifications/events.js";
 import { logger } from "../config/logger.js";
 import { writeNotifications, pushUnreadCount } from "./notificationStore.js";
-import { notificationVisibilityStages, visibleUnread } from "./notifications/recordAccess.js";
+import { notificationVisibilityStages, visibleUnread, projectNotificationCondition } from "./notifications/recordAccess.js";
 
 /**
  * The notification centre — one bell for every module.
@@ -215,7 +215,7 @@ export async function markRead(userId, ids = []) {
   const Notification = mongoose.models.SalesNotification || mongoose.models.Notification;
   if (!Notification) return { updated: 0 };
 
-  const filter = { recipient: userId, isRead: false };
+  const filter = { recipient: userId, isRead: false, ...await projectNotificationCondition(userId) };
   if (ids.length) filter._id = { $in: ids };
 
   const result = await Notification.updateMany(filter, {
@@ -233,3 +233,4 @@ export async function unreadCounts(userId){
  return {unread:rows.reduce((n,r)=>n+r.count,0),byModule:Object.fromEntries(rows.map(r=>[r._id||"other",r.count]))};
 }
 export default { announce, announceAsync, inbox, markRead, unreadCounts };
+
