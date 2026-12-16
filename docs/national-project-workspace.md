@@ -39,9 +39,8 @@ a parent point and the **total planned material quantity**, not a work-unit
 quantity or an inferred cement mix. If no takeoff is printed, create the project
 without one and approve an engineered plan before issuing stock.
 
-PDF extraction defaults to local Poppler text extraction and, on image-only
-pages, Tesseract OCR. The offline Node engine is included in every backend npm ci. The optional native diagnostic engine requires `poppler-utils` and `tesseract-ocr` in the backend
-runtime image (verify `pdfinfo`, `pdftotext`, `pdftoppm`, and `tesseract`).
+PDF extraction defaults to the bundled PDF.js text extraction and offline
+Tesseract OCR. The locked OCR dependencies and real text/image-only smoke test run in every backend `npm ci`, including the production-only install. For diagnostic use only, `PROJECT_PDF_ENGINE=native` requires `poppler-utils` and `tesseract-ocr` in the runtime image (verify `pdfinfo`, `pdftotext`, `pdftoppm`, and `tesseract`).
 The local review is limited to twelve pages, processes one document at a time,
 and fails closed rather than returning partial pages. Tables are provisional:
 wrapped rows and scan OCR may misread printed values. Optional, explicit
@@ -144,5 +143,6 @@ stock issue/payment/RA closure must pass in staging before production rollout.
   MIS, expense and RA approval, payment idempotency, accounting drafts, BG
   reminders and closure. The default portable OCR runtime is pinned and installed by the normal backend npm ci; the production build fails if its real selectable-text and image-only PDF smoke tests fail. The separate offline dependency lock participates in the security gate. AI providers remain optional and require explicit consent.
 * A project journal must be submitted through the existing Accounts approval workflow before posting. The authenticated CI regression checks the actual posting route, journal identity, exact balanced amounts, duplicate post refusal and wrong-plant denial. The project shows cancelled, rejected, missing and reversed accounting references without rewriting the source event.
+* Master reuse requires exact identity, UOM and compatible classification: measured WORK uses an active non-manufactured/non-serialized service, PRODUCT a saleable non-service, and MATERIAL a stockable item. An incompatible existing record is flagged for review, never overwritten or cloned silently.
 * BG expiry e-mail is disabled by explicit operator choice; the hourly plant-scoped in-app notification remains active. Enable a dedicated verified company mailbox only after separate authorization.
 * Production deployment and live validation are separate release steps: verify backup/restore readiness and a dedicated test account, check the deployed build and smoke-test a synthetic contract without creating live master, stock, or accounting records. Do not load real National contracts into public CI fixtures.

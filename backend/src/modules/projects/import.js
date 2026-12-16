@@ -57,8 +57,10 @@ function compatible(p,row) {
   // Priced raw-material supply may reference a raw item; it is a project point,
   // not a manufacturing order. Explicit takeoff must reference stockable material.
   const stockable=['RAW','CONSUMABLE','SPARE','FG','WIP','ASSET'].includes(p.type);
+  const saleable=p.isProduct===true&&p.productStatus==='ACTIVE'&&p.isSaleable===true;
+  const work=p.type==='SERVICE'&&p.isManufactured!==true&&p.isSerialTracked!==true;
   return p.isActive!==false&&identity(p.name)===identity(row.description)&&p.uom?.code===row.uom&&
-    (row.kind==='MATERIAL'?stockable: p.isProduct===true&&p.productStatus==='ACTIVE'&&p.isSaleable===true);
+    (row.kind==='MATERIAL'?stockable:row.kind==='WORK'?saleable&&work:saleable&&p.type!=='SERVICE');
 }
 
 export async function reviewMasters({plant,rows:input,sourceHash,taxMethod="GROUP",session=null}){
@@ -66,7 +68,7 @@ export async function reviewMasters({plant,rows:input,sourceHash,taxMethod="GROU
   if(!/^[a-f\d]{64}$/.test(String(sourceHash)))throw badRequest('Attach the source annexure before review.');
   const names=[...new Set(rows.map(r=>r.description))].map(name=>new RegExp('^\\s*'+name.split(/\s+/).map(s=>s.replace(/[.*+?^$${}()|[\]\\]/g,'\\$&')).join('\\s+')+'\\s*$','i')), codes=[...new Set(rows.flatMap(r=>[r.sku,masterSku(r)]).filter(Boolean))];
   // Case-insensitive literal names via collation, never fuzzy matching.
-  const itemQuery=M('Item').find({plant,$or:[{sku:{$in:codes}},{name:{$in:names}}]}).select('sku name type uom isProduct isSaleable productStatus isActive updatedAt').populate('uom','code isActive').session(session).lean();
+  const itemQuery=M('Item').find({plant,$or:[{sku:{$in:codes}},{name:{$in:names}}]}).select('sku name type uom isProduct isSaleable productStatus isActive isManufactured isSerialTracked updatedAt').populate('uom','code isActive').session(session).lean();
   const products=await itemQuery;
   const units=await M('Uom').find({code:{$in:[...new Set(rows.map(r=>r.uom))]},isActive:true}).select('code').session(session).lean();
   const taxRates=[...new Set(rows.filter(r=>r.gst!==null).map(r=>r.gst))];
