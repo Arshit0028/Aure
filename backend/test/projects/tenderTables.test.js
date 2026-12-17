@@ -8,7 +8,7 @@ test('whole workbook detects independent headers and exact takeoff parent across
 });
 test('continuation pages with OCR header noise and wrapped section do not require one page at a time',()=>{
  const hdr=['S. No.','Sub Head / Item of work','Unit','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'];
- const d=prepareTender([{name:'PDF page 1 (OCR)',ocr:true,rows:[hdr,['1','Earth work','sqm','1000.00','70.73','70733.95'],['2','Shuttering','','','0.00','0.00'],['2(a)','Steel plates','sqm','5','20','100']]},{name:'PDF page 2 (OCR)',ocr:true,rows:[['S. No.','Sub Héad / Item of work','. Unit nl','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'],['3','Excavation','cum','2','50','100'],['','','Sub Total','','','70933.95'],['','','GST @ 18%','','','12768.111']]}]);
+ const d=prepareTender([{name:'PDF page 1 (OCR)',ocr:true,rows:[hdr,['1','Earth work','sqm','1000.00','70.73','70733.95'],['2','Shuttering','','','0.00','0.00'],['2(a)','Steel plates','sqm','5','20','100']]},{name:'PDF page 2 (OCR)',ocr:true,rows:[['S. No.','Sub Héad / Item of work','. Unit nl','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'],['3','Excavation','cum','2','50','100'],['','','Sub Total','','','70933.95'],['','','GST @ 18%','','','12768.111'],['Gi','sand Total (§','chedule-Civil)','','','83702.06']]}]);
  assert.equal(d.rows.length,3);assert.equal(d.coverage[1].tableDetected,true);assert.equal(d.rows[0].roundedRate,'70.73395');assert.match(d.rows[1].description,/Shuttering/);assert.equal(d.declaredTotal,'70933.95');assert.equal(d.declaredTax,'12768.11');
 });
 test('rounded rates require explicit reconciliation and preserve the displayed source rate',()=>{
