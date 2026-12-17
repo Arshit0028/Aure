@@ -5,7 +5,7 @@ import { derivedSecret } from '../../config/env.js';
 import { badRequest,conflict } from '../../utils/errors.js';
 const signature=payload=>createHmac('sha256',derivedSecret('national-tender-inspection')).update(payload).digest('base64url');
 export function signInspection(result,plant){
- const payload=Buffer.from(JSON.stringify({v:1,plant:String(plant),hash:result.sourceHash,coverage:result.coverage.map(({name,extracted,tableDetected})=>({name,extracted,tableDetected})),total:result.declaredTotal,tax:result.declaredTax})).toString('base64url');
+ const payload=Buffer.from(JSON.stringify({v:1,plant:String(plant),hash:result.sourceHash,coverage:result.coverage.map(({name,extracted,tableDetected,uncertainSections})=>({name,extracted,tableDetected,uncertainSections})),total:result.declaredTotal,tax:result.declaredTax})).toString('base64url');
  return payload+'.'+signature(payload);
 }
 function read(receipt,plant,sourceHash){
@@ -34,7 +34,7 @@ export function verifySourceReview({body,plant,sourceHash}){
  const audit=data.coverage.map(c=>{
   const r=reviews.find(x=>x.name===c.name),count=counts.get(c.name),reason=clean(r?.reason);
   if(!r||r.count!==count)throw badRequest('Source coverage changed for '+c.name+'. Review again.');
-  if((!c.tableDetected||count!==c.extracted)&&reason.length<5)throw badRequest('Explain the reviewed row count or non-BOQ content for '+c.name+'.');
+  if((!c.tableDetected||count!==c.extracted||c.uncertainSections>0)&&reason.length<5)throw badRequest('Explain the reviewed row count or non-BOQ content for '+c.name+'.');
   return {...c,count,reason:reason.slice(0,500)};
  });
  const totalChanged=!!data.total&&amount(data.total)!==amount(body.declaredTotal);

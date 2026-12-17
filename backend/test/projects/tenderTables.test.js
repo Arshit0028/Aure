@@ -38,3 +38,8 @@ test('no inheritance for differently structured or ordinary note sheets',()=>{
  const hdr=['Point','Description','Unit','Qty','Rate','Amount'];const draft=prepareTender([{name:'PDF page 1',page:1,grid:true,rows:[hdr,['1','Work','NOS',2,100,200]]},{name:'PDF page 2',page:2,grid:true,rows:[['1','unrelated note','','','',''],['2','another note','','','','']]},{name:'Notes',rows:[['1','note','NOS',2,100,200]]}]);
  assert.equal(draft.rows.length,1);assert.equal(draft.coverage[1].tableDetected,false);assert.equal(draft.coverage[2].tableDetected,false);
 });
+
+test('no title rows become work when printed numbered caption resolves a damaged first page',()=>{
+ const d=prepareTender([{name:'PDF page 1 (OCR)',page:1,grid:true,ocr:true,rows:[['Contract title','Project heading','Text','Other','Unpriced','Cover'],['S. No.','Sub Head / {tem of work','Unit','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'],['4','2','3','4','5','6 (3x5)'],['1','Item one','NOS','2','100','200']]},{name:'PDF page 2 (OCR)',page:2,grid:true,ocr:true,rows:[['S. No.','Sub Head / Item of work','Unit','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'],['2','Section with no measure','','','0.00','7 0.00 ©'],['?','Child activity','NOS','1','100','100'],['3','Second activity','NOS','1','100','100']]}]);
+ assert.equal(d.rows.length,3);assert.equal(d.rows[0].point,'1');assert.equal(d.coverage[1].uncertainSections,1);assert.equal(d.coverage[1].sectionEvidence[0].point,'2');
+});
