@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { ProformaInvoice, Handoff, FollowUp, Notification, EmailLog, CustomerResponse } from '../../../models/salesCrm.js';
 import { scopeQuery } from '../../../config/salesPermissions.js';
 import { can, asyncRoute, ok, badRequest, forbidden } from './guards.js';
+import { mailHistoryPlantFilter } from '../../../services/nationalIdentity.js';
 import { managementOnly } from '../../../services/inquiryCoordinationPolicy.js';
 
 /**
@@ -37,6 +38,7 @@ router.get('/dashboard', can('sales.report.view'), asyncRoute(async (req, res) =
   const scope = scopeMatch(req.user);
   const base = { deletedAt: null, ...scope };
   const now = new Date();
+  const mailPlant=await mailHistoryPlantFilter();
 
   const [
     funnel, quotationStats, orderStats, pipeline,
@@ -77,7 +79,7 @@ router.get('/dashboard', can('sales.report.view'), asyncRoute(async (req, res) =
       { $sort: { '_id.y': 1, '_id.m': 1 } }
     ]),
     EmailLog.aggregate([
-      { $match: { entityType: 'Quotation', createdAt: { $gte: since } } },
+      { $match: { ...mailPlant, entityType: 'Quotation', createdAt: { $gte: since } } },
       { $group: { _id: null, sent: { $sum: 1 }, opened: { $sum: { $cond: [{ $gt: ['$openCount', 0] }, 1, 0] } }, clicked: { $sum: { $cond: [{ $gt: ['$clickCount', 0] }, 1, 0] } } } }
     ])
   ]);
