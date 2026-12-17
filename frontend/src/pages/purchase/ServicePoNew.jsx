@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, CircleAlert, FileText, Link2, Percent, Plus, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { get } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
@@ -7,6 +7,7 @@ import { useToast } from "../../context/ToastContext.jsx";
 import { useDebounced } from "../../api/hooks.js";
 import ItemPicker from "../../components/ItemPicker.jsx";
 import { PageHeader, Panel, Field, TextInput, TextArea, Modal, fmtMoney, fmtNum } from "../../components/primitives.jsx";
+import {useProjectPoLink,ProjectPoLink} from "./ProjectPoLink.jsx";
 import { P2P, errText } from "./p2p.js";
 import "../../styles/dispatch.css";
 import "../../styles/procurement.css";
@@ -33,6 +34,7 @@ const newKey = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : `spo
 
 export default function ServicePoNew() {
   const navigate = useNavigate();
+  const [params]=useSearchParams();const projectLink=useProjectPoLink(params.get("project")||"");
   const toast = useToast();
   const { can } = useAuth();
   const mayOverride = can("purchase.approve", "admin.update");
@@ -43,6 +45,7 @@ export default function ServicePoNew() {
   const [overrides, setOverrides] = useState({});
   const [overrideFor, setOverrideFor] = useState(null);
   const [target, setTarget] = useState(null); // { salesOrder?: {_id, number}, workOrder?: {_id, number} }
+  useEffect(()=>{if(projectLink.id)setTarget(null)},[projectLink.id]);
   const [terms, setTerms] = useState(undefined); // undefined loading · null none set up
   const [preview, setPreview] = useState(null);
   const [previewErr, setPreviewErr] = useState(null);
@@ -64,6 +67,8 @@ export default function ServicePoNew() {
   }, [chosen]);
 
   const problems = [
+    !projectLink.ready && "Choose an accessible National project.",
+    projectLink.id && target && "Clear the separate sales/work order cost target before linking a project.",
     !head.supplier && "Choose the supplier.",
     !chosen.length && "Add at least one service line.",
     chosen.some((l) => l.mappedTo !== head.supplier) && "A line was picked for another supplier — pick the service again or remove the line.",
@@ -91,7 +96,7 @@ export default function ServicePoNew() {
     setBusy(true); setSaveErr(null);
     try {
       const { data } = await P2P.createPo({
-        poType: "SERVICE",
+        poType: "SERVICE", ...projectLink.payload,
         supplier: head.supplier, expectedDate: head.expectedDate || undefined,
         paymentTermDays: head.paymentTermDays ? Number(head.paymentTermDays) : undefined,
         remarks: head.remarks || undefined, manualReason: head.manualReason.trim(),
@@ -117,6 +122,7 @@ export default function ServicePoNew() {
 
       <div className="pc-grid">
         <div className="stack">
+          <ProjectPoLink link={projectLink}/>
           <Panel title="Supplier and timing">
             <div className="dsk-form-grid">
               <Field label="Supplier *">
@@ -136,7 +142,7 @@ export default function ServicePoNew() {
             )}
           </Panel>
 
-          <TargetPanel value={target} onChange={setTarget} />
+          {!projectLink.id&&<TargetPanel value={target} onChange={setTarget} />}
 
           <Panel title="Service lines" actions={<button className="btn btn--sm" disabled={!head.supplier} title={head.supplier ? undefined : "Choose the supplier first"} onClick={() => setLines((m) => [...m, { key: newKey(), item: null, quantity: "", rate: "", discountPct: "" }])}><Plus size={13} /> Add line</button>}>
             {!lines.length && <p className="muted" style={{ margin: 0 }}>{head.supplier ? `Lines list only the services (Item Master type Service) ${supplier?.name || "the supplier"} is approved for.` : "Choose the supplier first: a line lists only the services that supplier is approved for."}</p>}
@@ -301,3 +307,4 @@ function OverrideModal({ line, current, itemRate, onClose, onSave }) {
     </Modal>
   );
 }
+

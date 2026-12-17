@@ -110,6 +110,7 @@ router.post('/orders', authenticate, guard('purchase.create', { label: 'PO again
     const { createPurchaseOrder: createPo } = await import('../../services/purchaseOrders.js');
     return created(res, await createPo({ ...req.body, lines: (req.body?.lines || []).map((l) => ({ ...l, item: l.item?._id || l.item })), actor: req.user }));
   }
+  if(req.body.nationalProject||req.body.projectPoint)throw badRequest('Use the project-linked purchase order form for National project purchases.');
   const po = await createPurchaseOrder({
     requisitionId: req.body.materialRequest,
     supplierQuotationId: req.body.supplierQuotation,
@@ -126,7 +127,7 @@ router.post('/orders', authenticate, guard('purchase.create', { label: 'PO again
 
 router.use('/orders', crudRouter({
   model: PurchaseOrder, module: 'purchase', entityType: 'PurchaseOrder',
-  searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus', 'poType'],
+  searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus', 'poType', 'nationalProject'],
   populate: [{ path: 'supplier', select: 'code name' }, { path: 'salesOrder', select: 'number' }, { path: 'workOrder', select: 'number' }],
   /* The enquiry comes with the reason this supplier won it: shown on the order in the ERP, never printed. */
   detailPopulate: [{ path: 'lines.item', select: 'sku name uom' }, { path: 'rfq', select: 'number selectionReason awardReason' }],
@@ -148,7 +149,7 @@ router.use('/orders', crudRouter({
    */
   beforeUpdate: async (doc, body) => {
     if (!['DRAFT', 'REJECTED'].includes(doc.status)) throw conflict(`A ${doc.status.toLowerCase()} purchase order cannot be edited`);
-    for (const f of ['lines', 'subTotal', 'taxTotal', 'grandTotal', 'roundOff', 'cgstTotal', 'sgstTotal', 'igstTotal', 'supplyType', 'materialRequest', 'materialRequests', 'supplier']) {
+    for (const f of ['lines', 'subTotal', 'taxTotal', 'grandTotal', 'roundOff', 'cgstTotal', 'sgstTotal', 'igstTotal', 'supplyType', 'materialRequest', 'materialRequests', 'supplier', 'nationalProject', 'projectPoint', 'projectNumber', 'projectPointCode']) {
       if (Object.hasOwn(body, f)) throw conflict(`${f} is set when the PO is created. Cancel this draft and raise a new PO to change lines, supplier or tax.`);
     }
   },
@@ -621,3 +622,4 @@ router.get('/reorder-suggestions', authenticate, requirePermission('purchase.rea
 }));
 
 export default router;
+

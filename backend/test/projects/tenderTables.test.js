@@ -22,3 +22,19 @@ test('formula evidence and unresolved or duplicate rows remain visible; unrelate
  const d=prepareTender([{name:'BOQ',rows:[['Description','Unit','Qty','Rate','Amount','Point'],['Work','NOS',{formula:true,value:2},125,250,'A'],['Missing unit','','1','10','10','B'],['Work','NOS',2,125,250,'A']]},{name:'Notes',rows:[['General conditions']]}]);
  assert.equal(d.rows.length,3);assert.equal(d.rows[0].needsFormulaReview,true);assert.ok(d.rows[1].issues.some(x=>x.includes('Missing')));assert.ok(d.rows[2].issues.some(x=>x.includes('Duplicate')));assert.equal(d.coverage[1].tableDetected,false);
 });
+
+
+test('ruled scanned continuation with a missing header is recovered from adjacent recognized geometry',()=>{
+ const hdr=['S. No.','Sub Head / Item of work','Unit','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'];
+ const mk=(page,rows)=>({name:'PDF page '+page+' (OCR)',page,grid:true,ocr:true,rows});
+ const draft=prepareTender([mk(1,[hdr,['1','Work one','NOS','2','100','200']]),mk(2,[['','Unreadable heading','','','',''],['2','Work two','NOS','3','100','300'],['3','Work three','NOS','4','100','400']]),mk(3,[hdr,['4','Work four','NOS','1','100','100'],['','Subtotal','','','','1000']])]);
+ assert.equal(draft.rows.length,4);assert.equal(draft.coverage[1].inherited,true);assert.equal(draft.declaredTotal,'1000');assert.equal(draft.rows[1].point,'2');
+});
+test('numbered printed caption row repairs missing point and unit header without a tender-specific template',()=>{
+ const sheet={name:'PDF page 1 (OCR)',page:1,grid:true,ocr:true,rows:[['5','Sub Head / Item of work','Un.t','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'],['1','2','3','4','5','6 (3x5)'],['1','Earth work','SQM','10','20','200']]};
+ const draft=prepareTender([sheet]);assert.equal(draft.rows.length,1);assert.equal(draft.rows[0].point,'1');assert.equal(draft.rows[0].uom,'SQM');assert.equal(draft.coverage[0].tableDetected,true);
+});
+test('no inheritance for differently structured or ordinary note sheets',()=>{
+ const hdr=['Point','Description','Unit','Qty','Rate','Amount'];const draft=prepareTender([{name:'PDF page 1',page:1,grid:true,rows:[hdr,['1','Work','NOS',2,100,200]]},{name:'PDF page 2',page:2,grid:true,rows:[['1','unrelated note','','','',''],['2','another note','','','','']]},{name:'Notes',rows:[['1','note','NOS',2,100,200]]}]);
+ assert.equal(draft.rows.length,1);assert.equal(draft.coverage[1].tableDetected,false);assert.equal(draft.coverage[2].tableDetected,false);
+});

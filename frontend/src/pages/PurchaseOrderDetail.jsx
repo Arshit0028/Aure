@@ -220,6 +220,7 @@ export default function PurchaseOrderDetail() {
       {/* Two columns on a desk, one on a phone (styles/procurement.css). */}
       <div className="grid po-detail-grid">
         <div className="stack">
+          {po.nationalProject&&<Panel title="National project"><Link to={`/projects/${po.nationalProject}`}>{po.projectNumber||"Open project"}</Link>{po.projectPointCode&&<p>BOQ point {po.projectPointCode}</p>}</Panel>}
           <Panel title="Order lines" padded={false}>
             {po.lines?.some((l) => l.lastPurchase) && <RateLegend />}
             {po.lines?.some(l=>l.uomDisplay&&l.uomDisplay.source!=="ORDER")&&<div role="alert" className="s-nudge s-nudge--warn" style={{margin:10}}>Some historical order units are missing or unresolved. An asterisk (*) means the current Item Master unit, not a verified historical PO unit. Confirm the original unit before sharing the PDF.</div>}
@@ -524,3 +525,4 @@ export default function PurchaseOrderDetail() {
     </>
   );
 }
+

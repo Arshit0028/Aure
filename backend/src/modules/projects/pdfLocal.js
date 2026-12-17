@@ -24,7 +24,7 @@ function pageSheet(page,index,ocr=false,gridRows,alternatives){
   const lines=page.replace(/\r/g,'').split('\n');
   const rows=Array.isArray(gridRows)&&gridRows.length?gridRows:lines.map(line=>line.trim().split(/\s{2,}|\t+/).map(v=>v.trim()));
   if(rows.length>1000||rows.some(r=>r.length>50))throw Error('Page exceeds review limits');
-  return {name:'PDF page '+index+(ocr?' (OCR)':''),rows,ocr,page:index,rawText:page,...(alternatives?{alternatives}:{})};
+  return {name:'PDF page '+index+(ocr?' (OCR)':''),rows,ocr,page:index,grid:Array.isArray(gridRows)&&gridRows.length>0,rawText:page,...(alternatives?{alternatives}:{})};
 }
 let running=0;
 /** Local-only, bounded and optional. No network, shell, or user-derived paths. */
@@ -41,7 +41,7 @@ export async function extractPdfLocal(buffer){
     }
     const info=await run('pdfinfo',[file],{...options,env:isolatedEnv()});
     const count=Number(info.stdout.match(/^Pages:\s+(\d+)/m)?.[1]);
-    if(!Number.isInteger(count)||count<1||count>MAX_PAGES)return {rows:[],warnings:['Local PDF extraction supports up to '+MAX_PAGES+' pages per document. Split the review or use the consented provider.']};
+    if(!Number.isInteger(count)||count<1||count>MAX_PAGES)return {rows:[],warnings:['Local PDF extraction supports up to '+MAX_PAGES+' pages per document. Split the review.']};
     const {stdout}=await run('pdftotext',['-layout','-enc','UTF-8',file,'-'],{...options,env:isolatedEnv()});
     const pages=stdout.split('\f').slice(0,count);
     while(pages.length<count)pages.push('');
@@ -60,6 +60,7 @@ export async function extractPdfLocal(buffer){
       sheets.push(pageSheet(content,i+1,ocr));
     }
     return {sheets,warnings:[ocrPages?'Local OCR read '+ocrPages+' scanned page(s). OCR can misread digits, UOMs and wrapped rows. Verify every value against the printed contract.':'Local text extraction completed. Verify source-column alignment, wrapped descriptions and every printed value.','PDF text columns are provisional, not an approved BOQ. Never infer material quantities from descriptions.']};
-  }catch{return {rows:[],warnings:['Local PDF extraction unavailable or incomplete. Check the server extraction readiness, use the consented provider, or enter reviewed rows manually. No data was posted.']};}
+  }catch{return {rows:[],warnings:['Local PDF extraction unavailable or incomplete. Check the server extraction readiness, or upload a readable original schedule. No data was posted.']};}
   finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});running--;}
 }
+

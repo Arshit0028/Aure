@@ -17,7 +17,7 @@ const projectSchema=makeSchema({
   plant:oid('Plant'),number:{type:String,required:true},contractKey:{type:String,required:true},name:{type:String,required:true},
   clientName:{type:String,required:true},tenderNo:String,awardNo:String,poNo:String,schedule:String,site:String,awardDate:Date,completionDate:Date,
   salesOrder:oid('SalesOrder',false),manager:oid('User'),viewers:[oid('User',false)],status:{type:String,enum:STATUSES,default:'TENDERING'},
-  revision:{type:Number,default:1},version:{type:Number,default:0},sourceHash:String,sourceSelectionKey:{type:String,required:true},sourceName:String,
+  revision:{type:Number,default:1},version:{type:Number,default:0},sourceHash:String,sourceSelectionKey:{type:String,required:true},sourceName:String,sourceReview:Schema.Types.Mixed,
   points:{type:[point],validate:v=>v.length>0&&v.length<=MAX_POINTS},contractValue:cents(),contractTax:cents(false),taxComplete:Boolean,taxMethod:{type:String,enum:["GROUP","LINE"],default:"GROUP"},
   totalBilled:{...cents(false),default:0},totalDiscount:{...cents(false),default:0},totalExpense:{...cents(false),default:0},totalMaterial:{...cents(false),default:0},cashOut:{...cents(false),default:0},cashIn:{...cents(false),default:0},
   approvalMatrix:{expenseLimit:{...cents(false),default:0},approvers:[oid('User',false)]},closedAt:Date,closedBy:oid('User',false)
@@ -50,3 +50,4 @@ const docSchema=makeSchema({
 docSchema.index({plant:1,project:1,kind:1,documentKey:1,revision:1},{unique:true});
 docSchema.index({plant:1,project:1,kind:1,checksum:1},{unique:true});
 export const NationalProjectDocument=model('NationalProjectDocument',docSchema);
+

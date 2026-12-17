@@ -1,12 +1,12 @@
 // Document-neutral header detection. No client, tender number or fixed column order.
 import { unit,extendedPaise } from './policy.js';
 const aliases={
- point:['point','point no','sr no','s no','sno','sl no','ss no','serial no','serial','item no','boq no','line no','ref','reference','sl','no','sn'],
- description:['description','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','sub head','item of work','activity supply','scope of work','material description','product description','material name','product name'],
+ point:['point','point no','sr no','s no','sno','sl no','ss no','slno','srno','serial no','serial','item no','boq no','line no','ref','reference','sl','no','sn'],
+ description:['description','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','sub head items of work','sub head item of works','sub head item work','sub head','item of work','activity supply','scope of work','material description','product description','material name','product name'],
  sku:['sku','product code','material code','item code','stock code'],
- uom:['unit','uom','unit of measure','measure','units'],
- quantity:['qty','quantity','boq quantity','estimated quantity','count','qty nos','aty','q ty','quantities'],
- rate:['rate','rate each','unit rate','unit rates','unit rates rs','unit rate rs','rate rs','rate inr','price','unit price','unit price inr','unit rate inr'],
+ uom:['unit','uom','unit of measure','measure','units','unit no'],
+ quantity:['qty','quantity','boq quantity','estimated quantity','count','qty nos','aty','q ty','oty','qiy','quantities'],
+ rate:['rate','rate each','unit rate','unit rates','unit rates rs','unit rate rs','unit rates rs each','unit rate rs each','rate rs','rate inr','price','unit price','unit price inr','unit rate inr'],
  amount:['amount','total amount','total amount rs','total value','value','extended amount','total','amount rs','amount inr','total price','line total','total cost','total amount inr'],
  gst:['gst','gst percentage','gst rate','tax rate','tax percentage','gst percent','tax'],
  parent:['parent point','work point','parent','work product code','parent item','boq point','parent sku'],
@@ -16,6 +16,15 @@ const norm=v=>String(v??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toL
 const value=v=>v&&typeof v==='object'?v.formula?(v.value==null?'':String(v.value)):'':String(v??'').trim();
 function mapping(row){const out={};for(const [k,aa] of Object.entries(aliases)){let j=row.findIndex(x=>aa.includes(norm(value(x))));if(j>=0)out[k]=j;}return out;}
 function score(m){return m.description!==undefined&&m.uom!==undefined&&m.quantity!==undefined&&(m.rate!==undefined||m.amount!==undefined||m.parent!==undefined)?Object.keys(m).length:0;}
+function numberedHeader(rows,i){
+ const a=rows[i]||[],b=rows[i+1]||[];
+ if(a.length!==6||b.length!==6||!b.slice(0,5).every((v,j)=>norm(value(v))===String(j+1))||!/^6(?: 3x5| 3 x 5| 3 5)?$/.test(norm(value(b[5]))))return null;
+ const m=mapping(a),expected={point:0,description:1,uom:2,quantity:3,rate:4,amount:5};
+ // The printed index row plus at least three matching captions is strong structural
+ // evidence; never infer an arbitrary six-column workbook.
+ const pairs=Object.entries(m);if(pairs.filter(([k,j])=>expected[k]===j).length<3||pairs.some(([k,j])=>expected[k]!==undefined&&expected[k]!==j))return null;
+ return {map:expected,skip:2,recovered:true};
+}
 function headerAt(rows,i){const a=rows[i]||[],b=rows[i+1]||[],m=mapping(a),both=mapping(Array.from({length:Math.max(a.length,b.length)},(_,j)=>[value(a[j]),value(b[j])].filter(Boolean).join(' ')));return score(m)?{map:m,skip:1}:score(mapping(b))?null:score(both)?{map:both,skip:2}:null;}
 const get=(a,i)=>i===undefined?'':value(a[i]);
 const blankRow=a=>a.every(c=>!value(c));
@@ -54,6 +63,21 @@ export function roundedRateCandidate(q,rate,amount){
 }
 function indexRow(a,m){return ['description','uom','quantity','rate'].every((k,i)=>norm(get(a,m[k]))===String(i+2))&&norm(get(a,m.amount)).includes('6');}
 function childOf(point,section){const k=pointKey(point),p=pointKey(section);return !!p&&k!==p&&(k.startsWith(p+'(')||k.startsWith(p+'/')||k.startsWith(p+'-')||new RegExp('^'+p.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&')+'[A-Z]$').test(k));}
+// A repeated ruled PDF table can have a damaged or absent header. Inherit only an
+// independently recognized layout with the same column count and multiple priced-row
+// anchors. Any contradictory recognized header rejects inheritance.
+function continuationMap(sheet,rows,previous,width){
+ if(!sheet.grid||!previous||!width||!rows.length||rows.some(r=>r.length!==width))return null;
+ if(['point','description','uom','quantity','rate','amount'].some(k=>previous[k]===undefined))return null;
+ const anchors=rows.filter(r=>{
+  const p=cleanPoint(get(r,previous.point)),d=get(r,previous.description),u=get(r,previous.uom);
+  const ns=['quantity','rate','amount'].map(k=>number(numeric(get(r,previous[k]),!!sheet.ocr).v));
+  return /^[A-Za-z]*\d[\w./()-]*$/.test(p)&&d.length>=3&&/[a-z]/i.test(d)&&/[a-z]/i.test(u)&&u.length<=16&&ns.every(Number.isFinite)&&ns[0]>0;
+ });
+ const partial=rows.slice(0,5).map(mapping).find(m=>Object.keys(m).length>=2);
+ if(partial&&Object.entries(partial).some(([k,j])=>previous[k]!==undefined&&previous[k]!==j))return null;
+ return anchors.length>=2||anchors.length===1&&partial&&Object.entries(partial).length>=2?previous:null;
+}
 function summaryRow(a,m){
  const joined=a.map(value).join(' ').replace(/\s+/g,' ').trim();
  // Summary labels must stand alone in a cell, or be a short merged-cell label.
@@ -67,8 +91,11 @@ function summaryRow(a,m){
 }
 export function prepareTender(sheets){
  const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0;
- for(const sheet of sheets){
-  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf)sections.length=0;let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0;
+ for(const [sheetIndex,sheet] of sheets.entries()){
+  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf)sections.length=0;let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0,inherited=false;
+  const next=sheets[sheetIndex+1];const nextHeader=next?.grid&&next?.page?next.rows.slice(0,8).map((_,i)=>headerAt(next.rows,i)).find(Boolean):null;
+  const recovery=pdf?(continuationMap(sheet,a,lastPdfMap,lastPdfWidth)||continuationMap(sheet,a,nextHeader?.map,next?.rows?.[0]?.length)):null;
+  if(recovery&&!a.slice(0,8).some((_,i)=>headerAt(a,i))){m=recovery;headerFound=true;inherited=true;tableCount++;}
   const source=i=>sheet.name+' / '+(sheet.ocr?'table row ':'row ')+(i+1);
   // Top matter and workbook title cells remain accessible in source preview.
   const top=[...(sheet.rawText?String(sheet.rawText).split('\n').slice(0,25):[]),...a.slice(0,12).map(r=>r.map(value).filter(Boolean).join(' '))];
@@ -77,21 +104,23 @@ export function prepareTender(sheets){
   }if(!metadata.clientName&&/^[A-Z][A-Z &.,()-]{12,}(?:LIMITED|LTD\.?|BOARD|CORPORATION|AUTHORITY)$/.test(x))metadata.clientName=x.slice(0,200);}
   for(let i=0;i<a.length;i++){
    const cells=a[i];if(blankRow(cells))continue;
-   let h=headerAt(a,i);
+   let h=headerAt(a,i);if(pdf&&sheet.grid){const numbered=numberedHeader(a,i);if(numbered&&(!h||h.map.point===undefined))h=numbered;}
    if(!h&&pdf&&lastPdfMap&&i<5&&cells.length===lastPdfWidth){const partial=mapping(cells),pairs=Object.entries(partial);if(pairs.filter(([k,j])=>lastPdfMap[k]===j).length>=3&&pairs.every(([k,j])=>lastPdfMap[k]===undefined||lastPdfMap[k]===j)){h={map:{...lastPdfMap,...partial},skip:1};}}
-   if(h){m=h.map;headerFound=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
-   if(!m){unmapped++;continue;}
+   if(h){m=h.map;headerFound=true;if(h.recovered)inherited=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
+   if(!m){const summary=summaryRow(cells,{});if(summary&&summary.value&&summary.kind!=='unclassifiedTotal'){totals.push({...summary,source:source(i)});recognized++;continue;}unmapped++;continue;}
    if(indexRow(cells,m))continue;
+   if(inherited&&i<5&&Object.entries(mapping(cells)).filter(([k,j])=>m[k]===j).length>=2)continue;
    const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});continue;}
    const d=get(cells,m.description),p=cleanPoint(get(cells,m.point)||get(cells,m.sku)),u=get(cells,m.uom),q0=get(cells,m.quantity),r0=get(cells,m.rate),a0=get(cells,m.amount),parent=get(cells,m.parent);
    if(!d&&!p&&!q0&&!r0&&!a0){unmapped++;continue;}
    // Preserve an unpriced section for its actual child lines, never treat it as a material quantity.
-   const nextPoints=a.slice(i+1,i+4).map(r=>cleanPoint(get(r,m.point))).filter(Boolean);
+   const following=a.slice(i+1,i+4);if(pdf&&following.length<3&&next?.grid&&next.rows[0]?.length===cells.length)following.push(...next.rows.slice(0,8));
+   const nextPoints=following.map(r=>cleanPoint(get(r,m.point))).filter(Boolean);
    const punctuationBlank=x=>!x||!/[a-z0-9]/i.test(x);const zeroOrBlank=x=>punctuationBlank(x)||number(numeric(x,ocr).v)===0;
    if(d&&p&&punctuationBlank(q0)&&zeroOrBlank(r0)&&zeroOrBlank(a0)&&!parent&&nextPoints.some(next=>childOf(next,p)||pointKey(next).startsWith(pointKey(p)+'('))){sections.push({point:p,description:d});recognized++;unpriced++;continue;}
    // Most sheets contain some non-BOQ notes after the table. Do not hide potential incomplete priced rows.
    if(!p&&!q0&&!r0&&!a0&&!u&&!parent){unmapped++;continue;}
-   const issues=[];const vals={quantity:numeric(q0,ocr),rate:numeric(r0,ocr),amount:numeric(a0,ocr),gst:numeric(get(cells,m.gst),ocr)};
+   const issues=[];if(inherited)issues.push('Continuation layout recovered from a verified adjacent table; check source alignment.');const vals={quantity:numeric(q0,ocr),rate:numeric(r0,ocr),amount:numeric(a0,ocr),gst:numeric(get(cells,m.gst),ocr)};
    const alt=sheet.alternatives?.[i];if(alt?.some(Boolean))issues.push('Independent numeric OCR differs; compare the source cells.');
    for(const [key,v] of Object.entries(vals))if(v.changed)issues.push(key+' has OCR punctuation; verify source.');
    if(ocr&&alt){
@@ -111,7 +140,7 @@ export function prepareTender(sheets){
    }
    rows.push(row);added++;recognized++;
   }
-  coverage.push({name:sheet.name,rows:a.length,extracted:added,recognized,unmapped,unpriced,tableDetected:headerFound,ocr});
+  coverage.push({name:sheet.name,rows:a.length,extracted:added,recognized,unmapped,unpriced,tableDetected:headerFound,inherited,ocr});
  }
  if(rows.length>500)throw Object.assign(Error('More than 500 possible BOQ/material lines. Split into complete contract packages; no partial import was created.'),{status:400,code:'PROJECT_VALIDATION',expose:true});
  const summaries=totals.filter(t=>t.value&&isNumber(t.value));
@@ -131,3 +160,4 @@ export function prepareTender(sheets){
  if(grand.length===1&&declaredTotal&&declaredTax&&Math.abs(number(grand[0].value)-number(declaredTotal)-number(declaredTax))>.011)warnings.push('Printed grand total does not reconcile with subtotal and GST. Verify original tender.');
  return {rows,warnings,coverage,metadata,totals,declaredTotal,declaredTax,tableCount};
 }
+

@@ -93,3 +93,15 @@ export function textGrid(items,viewport,{xs,ys}){
  }
  return rows.map(r=>r.map(tokens=>{const lines=[];for(const t of tokens){let line=lines.find(l=>Math.abs(l.y-t.y)<=Math.max(2,t.size*.35));if(!line){line={y:t.y,words:[]};lines.push(line);}line.words.push(t);}return lines.sort((a,b)=>a.y-b.y).map(l=>l.words.sort((a,b)=>a.x-b.x).map(t=>t.text).join(' ')).join(' ').trim();}));
 }
+
+
+// Re-read the top grid band independently; a small header often loses Unit/Qty
+// captions in a dense multi-row montage. This preserves cell locations.
+export function headerMontage(table,createCanvas){
+ const count=Math.min(5,table.cells.length),widths=table.cells[0].map((_,j)=>Math.min(1100,Math.max(240,...table.cells.slice(0,count).map(r=>(r[j]?.width||0)*2+30))));
+ const xs=[0];for(const w of widths)xs.push(xs.at(-1)+w);
+ const height=220,canvas=createCanvas(xs.at(-1),count*height),ctx=canvas.getContext('2d'),rects=[];
+ ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
+ for(let i=0;i<count;i++){const row=[];for(let j=0;j<widths.length;j++){const c=table.cells[i][j],l=xs[j],t=i*height;row.push([l,t,xs[j+1],t+height]);if(!c)continue;const scale=Math.min(3,(widths[j]-24)/c.width,(height-24)/c.height);ctx.drawImage(c,l+12,t+12,c.width*scale,c.height*scale);}rects.push(row);}
+ return {canvas,rects};
+}
