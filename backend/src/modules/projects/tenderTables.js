@@ -1,0 +1,132 @@
+// Document-neutral header detection. No client, tender number or fixed column order.
+import { unit,extendedPaise } from './policy.js';
+const aliases={
+ point:['point','point no','sr no','s no','sno','sl no','ss no','serial no','serial','item no','boq no','line no','ref','reference','sl','no','sn'],
+ description:['description','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','sub head','item of work','activity supply','scope of work','material description','product description','material name','product name'],
+ sku:['sku','product code','material code','item code','stock code'],
+ uom:['unit','uom','unit of measure','measure','units'],
+ quantity:['qty','quantity','boq quantity','estimated quantity','count','qty nos','aty','q ty','quantities'],
+ rate:['rate','rate each','unit rate','unit rates','unit rates rs','unit rate rs','rate rs','rate inr','price','unit price','unit price inr','unit rate inr'],
+ amount:['amount','total amount','total amount rs','total value','value','extended amount','total','amount rs','amount inr','total price','line total','total cost','total amount inr'],
+ gst:['gst','gst percentage','gst rate','tax rate','tax percentage','gst percent','tax'],
+ parent:['parent point','work point','parent','work product code','parent item','boq point','parent sku'],
+ kind:['kind','type','line type','item type'],source:['source','source reference']
+};
+const norm=v=>String(v??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const value=v=>v&&typeof v==='object'?v.formula?(v.value==null?'':String(v.value)):'':String(v??'').trim();
+function mapping(row){const out={};for(const [k,aa] of Object.entries(aliases)){let j=row.findIndex(x=>aa.includes(norm(value(x))));if(j>=0)out[k]=j;}return out;}
+function score(m){return m.description!==undefined&&m.uom!==undefined&&m.quantity!==undefined&&(m.rate!==undefined||m.amount!==undefined||m.parent!==undefined)?Object.keys(m).length:0;}
+function headerAt(rows,i){const a=rows[i]||[],b=rows[i+1]||[],m=mapping(a),both=mapping(Array.from({length:Math.max(a.length,b.length)},(_,j)=>[value(a[j]),value(b[j])].filter(Boolean).join(' ')));return score(m)?{map:m,skip:1}:score(both)?{map:both,skip:2}:null;}
+const get=(a,i)=>i===undefined?'':value(a[i]);
+const blankRow=a=>a.every(c=>!value(c));
+const pointKey=v=>String(v||'').replace(/[^a-z0-9()/-]/gi,'').toUpperCase();
+const cleanPoint=v=>{const s=String(v||'').trim().replace(/[.\s]+$/,'').replace(/^["'~\s]+/,'');return s.replace(/\s+/g,'');};
+const isNumber=s=>/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/.test(s);
+function numeric(raw,ocr){
+ let s=String(raw||'').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/%$/,'').trim();
+ if(!s||isNumber(s))return {v:s,changed:false};
+ if(!ocr)return {v:s,changed:false};
+ // Strip only peripheral OCR marks, never replace a digit or infer a missing decimal.
+ const hits=s.match(/\d[\d,.]*\d|\d/g)||[];
+ if(hits.length===1){let n=hits[0];if(!isNumber(n)&&/^\d+,\d{1,2}$/.test(n))n=n.replace(',','.');if(isNumber(n))return {v:n,changed:true};}
+ return {v:s,changed:false};
+}
+function cleanUnit(s,ocr){
+ const literal=s.trim();if(!ocr)return unit(literal);
+ // Only remove isolated punctuation around a known unit. Ambiguous words stay editable.
+ const r=literal.replace(/^\W+|\W+$/g,'').trim();
+ return unit(r);
+}
+function number(s){return isNumber(String(s))?Number(String(s).replace(/,/g,'')):NaN;}
+export function roundedRateCandidate(q,rate,amount){
+ const qty=number(q),r=number(rate),a=number(amount);
+ if(!Number.isFinite(qty)||qty<=0||!Number.isFinite(r)||!Number.isFinite(a)||r<0||a<0)return null;
+ const printedPaise=Math.round(a*100);
+ if(!Number.isSafeInteger(printedPaise)||Math.abs(a*100-printedPaise)>0.0001)return null;
+ try{
+  if(extendedPaise(qty,r)===printedPaise)return null;
+  const digits=String(rate).replace(/,/g,'').split('.')[1]?.length??0;
+  if(digits>12)return null;
+  const effective=Number((a/qty).toFixed(12));
+  if(Number(effective.toFixed(digits))!==r||extendedPaise(qty,effective)!==printedPaise)return null;
+  return effective;
+ }catch{return null;}
+}
+function indexRow(a,m){return ['description','uom','quantity','rate'].every((k,i)=>norm(get(a,m[k]))===String(i+2))&&norm(get(a,m.amount)).includes('6');}
+function childOf(point,section){const k=pointKey(point),p=pointKey(section);return !!p&&k!==p&&(k.startsWith(p+'(')||k.startsWith(p+'/')||k.startsWith(p+'-')||new RegExp('^'+p.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&')+'[A-Z]$').test(k));}
+function summaryRow(a,m){
+ const joined=a.map(value).join(' ').replace(/\s+/g,' ').trim();
+ // Summary labels must stand alone in a cell, or be a short merged-cell label.
+ const labels=a.map(value).filter(Boolean);
+ const taxLabel=labels.find(s=>/^(?:gst|cgst|sgst|igst|tax)\s*(?:@?\s*\d+(?:\.\d+)?\s*%)?$/i.test(s));
+ const totalLabel=labels.find(s=>/^(?:sub\s*total|basic amount|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract total|total excluding gst|total including gst)$/i.test(s));
+ if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
+ const last=labels.slice().reverse().find(v=>isNumber(v));const n=last??'';
+ const raw=taxLabel||totalLabel||joined;
+ return {kind:taxLabel||/^gst\b/i.test(raw)?'tax':/grand|including|contract total/i.test(raw)?'grand':'subtotal',value:n,rate:taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||'',label:raw};
+}
+export function prepareTender(sheets){
+ const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0;
+ for(const sheet of sheets){
+  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)');let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0;
+  const source=i=>sheet.name+' / '+(sheet.ocr?'table row ':'row ')+(i+1);
+  // Top matter and workbook title cells remain accessible in source preview.
+  const top=[...(sheet.rawText?String(sheet.rawText).split('\n').slice(0,25):[]),...a.slice(0,12).map(r=>r.map(value).filter(Boolean).join(' '))];
+  for(const t of top){const x=String(t).trim();for(const [key,regex,max] of [['tenderNo',/\b(?:tender(?: specification)?\s*(?:no|number|ref)\.?\s*[:.-]?\s*)([A-Z0-9][A-Z0-9./-]{2,80})/i,120],['awardNo',/\b(?:award|loa)\s*(?:no|number|ref)\.?\s*[:.-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i,120],['poNo',/\b(?:purchase order|po)\s*(?:no|number|ref)\.?\s*[:.-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i,120],['schedule',/^schedule\s*[-:–]\s*(.+)$/i,100],['name',/^(?:project name|name of work)\s*[:.-]+\s*(.+)$/i,200],['clientName',/^(?:client|employer|customer|owner)\s*[:.-]+\s*(.+)$/i,200],['site',/^(?:site|site location|location)\s*[:.-]+\s*(.+)$/i,300]]){
+    const v=x.match(regex)?.[1]?.trim();if(v&&!metadata[key])metadata[key]=v.slice(0,max);
+  }if(!metadata.clientName&&/^[A-Z][A-Z &.,()-]{12,}(?:LIMITED|LTD\.?|BOARD|CORPORATION|AUTHORITY)$/.test(x))metadata.clientName=x.slice(0,200);}
+  for(let i=0;i<a.length;i++){
+   const cells=a[i];if(blankRow(cells))continue;
+   let h=headerAt(a,i);
+   if(!h&&ocr&&lastPdfMap&&i<5&&cells.length===lastPdfWidth){const partial=mapping(cells),pairs=Object.entries(partial);if(pairs.filter(([k,j])=>lastPdfMap[k]===j).length>=3&&pairs.every(([k,j])=>lastPdfMap[k]===undefined||lastPdfMap[k]===j)){h={map:{...lastPdfMap,...partial},skip:1};}}
+   if(h){m=h.map;headerFound=true;tableCount++;if(ocr){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
+   if(!m){unmapped++;continue;}
+   if(indexRow(cells,m))continue;
+   const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});continue;}
+   const d=get(cells,m.description),p=cleanPoint(get(cells,m.point)||get(cells,m.sku)),u=get(cells,m.uom),q0=get(cells,m.quantity),r0=get(cells,m.rate),a0=get(cells,m.amount),parent=get(cells,m.parent);
+   if(!d&&!p&&!q0&&!r0&&!a0){unmapped++;continue;}
+   // Preserve an unpriced section for its actual child lines, never treat it as a material quantity.
+   const nextPoints=a.slice(i+1,i+4).map(r=>cleanPoint(get(r,m.point))).filter(Boolean);
+   const punctuationBlank=x=>!x||!/[a-z0-9]/i.test(x);const zeroOrBlank=x=>punctuationBlank(x)||number(numeric(x,ocr).v)===0;
+   if(d&&p&&punctuationBlank(q0)&&zeroOrBlank(r0)&&zeroOrBlank(a0)&&!parent&&nextPoints.some(next=>childOf(next,p)||pointKey(next).startsWith(pointKey(p)+'('))){sections.push({point:p,description:d});recognized++;unpriced++;continue;}
+   // Most sheets contain some non-BOQ notes after the table. Do not hide potential incomplete priced rows.
+   if(!p&&!q0&&!r0&&!a0&&!u&&!parent){unmapped++;continue;}
+   const issues=[];const vals={quantity:numeric(q0,ocr),rate:numeric(r0,ocr),amount:numeric(a0,ocr),gst:numeric(get(cells,m.gst),ocr)};
+   const alt=sheet.alternatives?.[i];if(alt?.some(Boolean))issues.push('Independent numeric OCR differs; compare the source cells.');
+   for(const [key,v] of Object.entries(vals))if(v.changed)issues.push(key+' has OCR punctuation; verify source.');
+   if(ocr&&alt){
+    const options=['quantity','rate','amount'].map(k=>[...new Set([vals[k].v,numeric(alt[m[k]],true).v].filter(v=>Number.isFinite(number(v))))]);
+    const matches=[];for(const q of options[0])for(const r of options[1])for(const a of options[2]){try{if(number(q)>0&&(extendedPaise(number(q),number(r))===Math.round(number(a)*100)||roundedRateCandidate(q,r,a)!==null))matches.push([q,r,a]);}catch{}}
+    if(matches.length===1){for(const [j,k] of ['quantity','rate','amount'].entries())vals[k].v=matches[0][j];issues.push('One independently read numeric combination reconciles; verify it against the source.');}
+   }
+   const formula=Object.entries(m).filter(([,j])=>cells[j]&&typeof cells[j]==='object');if(formula.length)issues.push('Cached formula or spreadsheet error: verify '+formula.map(([k])=>k).join(', ')+'.');
+   let desc=d;const section=[...sections].reverse().find(s=>childOf(p,s.point));if(section&&d&&!d.startsWith(section.description))desc=section.description+' — '+d;
+   const rawKind=get(cells,m.kind).toUpperCase();const kind=parent?'MATERIAL':/material|raw|consumable/i.test(rawKind||sheet.name)?'MATERIAL':/product|supply|finished/i.test(rawKind||sheet.name)?'PRODUCT':'WORK';
+   const row={point:p,description:desc.slice(0,3000),kind,sku:get(cells,m.sku),uom:cleanUnit(u,ocr),quantity:vals.quantity.v,rate:vals.rate.v,amount:vals.amount.v,gst:parent?'':vals.gst.v,parent,source:source(i),issues,needsFormulaReview:formula.length>0, ...(alt?.some(Boolean)?{ocrAlternatives:alt}: {})};
+   if(!p||ocr&&!/^[A-Za-z]*\d[\w./()-]*$/.test(p))issues.push('Printed point reference incomplete or unusual; verify original.');
+   if(!row.description||!row.uom||!Number.isFinite(number(row.quantity))||number(row.quantity)<=0)issues.push('Missing or unreadable description, unit or quantity.');
+   if(!parent){if(!Number.isFinite(number(row.rate))||!Number.isFinite(number(row.amount)))issues.push('Missing or unreadable printed rate/amount.');
+    else if(Number.isFinite(number(row.quantity))&&number(row.quantity)>0){try{if(extendedPaise(number(row.quantity),number(row.rate))!==Math.round(number(row.amount)*100)){const effective=roundedRateCandidate(row.quantity,row.rate,row.amount);if(effective!==null){row.roundedRate=String(effective);issues.push('Printed rate is rounded; amount reconciliation available after explicit review.');}else issues.push('Quantity × printed rate does not match printed amount. Verify every digit.');}}catch{issues.push('Invalid amount or precision.');}}
+   }
+   rows.push(row);added++;recognized++;
+  }
+  coverage.push({name:sheet.name,rows:a.length,extracted:added,recognized,unmapped,unpriced,tableDetected:headerFound,ocr});
+ }
+ if(rows.length>500)throw Object.assign(Error('More than 500 possible BOQ/material lines. Split into complete contract packages; no partial import was created.'),{status:400,code:'PROJECT_VALIDATION',expose:true});
+ const summaries=totals.filter(t=>t.value&&isNumber(t.value));
+ // A single explicit overall subtotal and GST rate can be suggested, never fabricated.
+ const base=summaries.filter(t=>t.kind==='subtotal'),gst=summaries.filter(t=>t.kind==='tax'),grand=summaries.filter(t=>t.kind==='grand');
+ const declaredTotal=base.length===1?base[0].value:'',declaredTax=gst.length===1&&Number.isFinite(number(gst[0].value))?number(gst[0].value).toFixed(2):'';
+ if(declaredTax&&String(gst[0].value).split('.')[1]?.length>2)warnings.push('Printed GST has more than two decimal places; suggested currency amount is rounded to paise. Verify the printed total.');
+ if(declaredTotal&&gst.length===1&&gst[0].rate&&rows.some(r=>!r.parent)&&rows.every(r=>r.parent||!r.gst)){
+  const rate=number(gst[0].rate),tax=Number(gst[0].value.replace(/,/g,'')),subtotal=number(declaredTotal);
+  if(Number.isFinite(rate)&&rate<=100&&Math.abs(Math.round(subtotal*rate)/100-tax)<0.011)for(const r of rows)if(!r.parent)r.gst=gst[0].rate;
+ }
+ const seen=new Set();for(const r of rows){const key=pointKey(r.parent)+'|'+pointKey(r.point);if(seen.has(key)){r.issues.push('Duplicate point reference across tables; verify schedule and material parent.');}seen.add(key);}
+ if(!rows.length)warnings.push('No unambiguous priced table header was recognized. Open source mapping or add reviewed rows; no partial project was created.');
+ if(coverage.some(c=>!c.tableDetected))warnings.push('Some source pages or worksheets have no recognized table. Review the coverage list and source preview before creating the project.');
+ if(rows.some(r=>r.issues.length))warnings.push('Review highlighted rows, formula caches, OCR alternatives and rounded rates. No values are silently repaired.');
+ if(!declaredTotal)warnings.push('No single independent printed subtotal was recognized. Enter the verified contract subtotal.');
+ if(grand.length===1&&declaredTotal&&declaredTax&&Math.abs(number(grand[0].value)-number(declaredTotal)-number(declaredTax))>.011)warnings.push('Printed grand total does not reconcile with subtotal and GST. Verify original tender.');
+ return {rows,warnings,coverage,metadata,totals,declaredTotal,declaredTax,tableCount};
+}

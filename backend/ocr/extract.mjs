@@ -5,11 +5,12 @@ import { dirname, join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { createWorker, PSM, OEM } from 'tesseract.js';
 import language from '@tesseract.js-data/eng';
-import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { tableMontage,tsvCells,numericMontage,gridBounds,textGrid } from './grid.mjs';
+import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const require=createRequire(import.meta.url);
 const root=dirname(require.resolve('pdfjs-dist/package.json'));
-const MAX_PAGES=12, MAX_EDGE=1800, MAX_TEXT=1024*1024;
+const MAX_PAGES=24, MAX_EDGE=2300, MAX_TEXT=1024*1024;
 function layout(items){
  const lines=[];
  for(const item of items){
@@ -40,10 +41,12 @@ try{
  for(let i=1;i<=doc.numPages;i++){
   const page=await doc.getPage(i);
   const text=await page.getTextContent();
-  let content=layout(text.items),ocr=false;
+  let content=layout(text.items),ocr=false,gridRows,alternatives;
+  const ops=await page.getOperatorList();
+  const largeImage=ops.fnArray.some((fn,j)=>fn===OPS.paintImageXObject&&Number(ops.argsArray[j]?.[1])*Number(ops.argsArray[j]?.[2])>180000||fn===OPS.paintInlineImageXObject&&Number(ops.argsArray[j]?.[0]?.width)*Number(ops.argsArray[j]?.[0]?.height)>180000);
   // A small selectable header does not prove that the scanned schedule is selectable.
   // For a mixed image/text page the reviewer must compare the full printed page.
-  if(content.replace(/\s/g,'').length<40){
+  if(content.replace(/\s/g,'').length<40||largeImage){
    const view=page.getViewport({scale:1});
    if(!Number.isFinite(view.width)||!Number.isFinite(view.height)||Math.min(view.width,view.height)<=0)throw Error('Invalid page dimensions');
    const viewport=page.getViewport({scale:MAX_EDGE/Math.max(view.width,view.height)});
@@ -53,13 +56,36 @@ try{
     worker=await createWorker('eng',OEM.LSTM_ONLY,{langPath:language.langPath,gzip:language.gzip,cacheMethod:'none',logger:()=>{}});
     await worker.setParameters({tessedit_pageseg_mode:PSM.SINGLE_BLOCK,preserve_interword_spaces:'1'});
    }
-   const result=await worker.recognize(canvas.toBuffer('image/png'));
+   const table=tableMontage(canvas,createCanvas);
+   const result=await worker.recognize((table?.canvas||canvas).toBuffer('image/png'),{}, {text:true,tsv:!!table});
    content=result.data.text;ocr=true;
+   if(table){
+     gridRows=tsvCells(result.data.tsv,table.rects);
+     const numbers=numericMontage(table,gridRows,createCanvas);
+     if(numbers&&numbers.canvas.width*numbers.canvas.height<=12000000){
+       try{
+         await worker.setParameters({tessedit_char_whitelist:'0123456789.,',tessedit_pageseg_mode:PSM.SINGLE_BLOCK});
+         const pass=await worker.recognize(numbers.canvas.toBuffer('image/png'),{}, {text:true,tsv:true});
+         const values=tsvCells(pass.data.tsv,numbers.rects);alternatives=gridRows.map(row=>row.map(()=>''));
+         for(let row=numbers.headerIndex+1;row<values.length;row++)for(let j=0;j<numbers.cols.length;j++){
+           const col=numbers.cols[j],v=values[row][j]?.trim(),old=gridRows[row][col];
+           if(v&&/^[0-9][0-9,.]*$/.test(v)&&v!==old){alternatives[row][col]=old||'(blank)';gridRows[row][col]=v;}
+         }
+       }catch{/* Keep first-pass grid cells when the independent numeric read fails. */}finally{await worker.setParameters({tessedit_char_whitelist:'',tessedit_pageseg_mode:PSM.SINGLE_BLOCK});}
+     }
+     if(!gridRows.some(r=>r.filter(Boolean).length>=3)){gridRows=undefined;alternatives=undefined;}
+   }
+   canvas.width=1;canvas.height=1;
+  }else if(text.items.length>10){
+   const view=page.getViewport({scale:1}),viewport=page.getViewport({scale:1600/Math.max(view.width,view.height)});
+   const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height)),ctx=canvas.getContext('2d');await page.render({canvasContext:ctx,viewport,canvas}).promise;
+   const bounds=gridBounds(ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height);
+   if(bounds){const candidate=textGrid(text.items,viewport,bounds);if(candidate.some(row=>row.filter(Boolean).length>=4))gridRows=candidate;}
    canvas.width=1;canvas.height=1;
   }
   if(!content.trim())throw Error('Unreadable PDF page');
   total+=Buffer.byteLength(content);if(total>MAX_TEXT)throw Error('PDF text limit');
-  pages.push({content,ocr});page.cleanup();
+  pages.push({content,ocr,...(gridRows?{gridRows,alternatives}: {})});page.cleanup();
  }
  process.stdout.write(JSON.stringify({pages}));
 }catch{
