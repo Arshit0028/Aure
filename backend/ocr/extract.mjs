@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { createWorker, PSM, OEM } from 'tesseract.js';
 import language from '@tesseract.js-data/eng';
-import { tableMontage,tsvCells,numericMontage,headerMontage,gridBounds,textGrid } from './grid.mjs';
+import { tableMontage,tsvCells,numericMontage,referenceMontage,headerMontage,gridBounds,textGrid } from './grid.mjs';
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const require=createRequire(import.meta.url);
@@ -86,6 +86,22 @@ try{
            if(v&&/^[0-9][0-9,.]*$/.test(v)&&v!==old){alternatives[row][col]=old||'(blank)';gridRows[row][col]=v;}
          }
        }catch{/* Keep first-pass grid cells when the independent numeric read fails. */}finally{await worker.setParameters({tessedit_char_whitelist:'',tessedit_pageseg_mode:PSM.SINGLE_BLOCK});}
+     }
+     if(numbers?.referenceCols?.length){
+       const refs=referenceMontage(table,numbers,createCanvas);
+       if(refs&&refs.canvas.width*refs.canvas.height<10000000)try{
+         alternatives ||=gridRows.map(r=>r.map(()=>''));
+         const result=await worker.recognize(refs.canvas.toBuffer('image/png'),{}, {text:true,tsv:true});
+         const values=tsvCells(result.data.tsv,refs.rects);
+         for(let i=numbers.headerIndex+1;i<values.length;i++)for(let j=0;j<refs.cols.length;j++){
+           const col=refs.cols[j],v=values[i][j]?.trim(),old=gridRows[i][col];
+           if(v&&v!==old){
+             const valid=col===numbers.pointColumn?s=>/^[A-Za-z]*\d+[A-Za-z0-9./-]*(?:\([A-Za-z0-9]+\))?$/.test(String(s||'').replace(/\s/g,'')):s=>/^[A-Za-z]{2,8}\.?$/.test(String(s||'').trim());
+             if(valid(v)&&!valid(old)){alternatives[i][col]=old||'(blank)';gridRows[i][col]=v;}
+             else alternatives[i][col]=v;
+           }
+         }
+       }catch{/* Keep primary source cells. */}
      }
      if(!gridRows.some(r=>r.filter(Boolean).length>=3)){gridRows=undefined;alternatives=undefined;}
    }
