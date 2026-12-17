@@ -4,7 +4,7 @@ import { prepareTender,roundedRateCandidate } from '../../src/modules/projects/t
 import { normalizeRows,extendedPaise } from '../../src/modules/projects/policy.js';
 test('whole workbook detects independent headers and exact takeoff parent across sheets',()=>{
  const d=prepareTender([{name:'Tender documents',rows:[['Client: Example Ltd'],['Tender No. ABC-123'],['Schedule - Erection'],['Ref','Activity / Supply','Measure','Count','Price','Total','Kind'],['A1','Install fixture','NOS',2,125,250,'WORK'],['Subtotal','','','','',250],['GST @ 18%','','','','',45]]},{name:'Takeoff',rows:[['Material list'],['Parent','Description','Unit','Quantity','Point'],['A1','Fixing','NOS',4,'M1']]}]);
- assert.equal(d.rows.length,2);assert.equal(d.coverage.length,2);assert.equal(d.rows[1].parent,'A1');assert.equal(d.rows[1].kind,'MATERIAL');assert.equal(d.declaredTotal,'250');assert.equal(d.declaredTax,'45.00');assert.equal(d.rows[0].gst,'18');assert.equal(d.metadata.tenderNo,'ABC-123');assert.equal(d.metadata.clientName,'Example Ltd');
+ assert.equal(d.rows.length,2);assert.equal(d.rows[0].point,'A1');assert.equal(d.coverage.length,2);assert.equal(d.rows[1].parent,'A1');assert.equal(d.rows[1].kind,'MATERIAL');assert.equal(d.declaredTotal,'250');assert.equal(d.declaredTax,'45.00');assert.equal(d.rows[0].gst,'18');assert.equal(d.metadata.tenderNo,'ABC-123');assert.equal(d.metadata.clientName,'Example Ltd');
 });
 test('continuation pages with OCR header noise and wrapped section do not require one page at a time',()=>{
  const hdr=['S. No.','Sub Head / Item of work','Unit','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'];
