@@ -161,8 +161,8 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       if(project.status==='CLOSED')throw conflict('Closed project cannot receive a new purchase order.');
       const point=projectPoint&&project.points.find(p=>S(p._id)===S(projectPoint));
       if(projectPoint&&!point)throw badRequest('Choose a BOQ point belonging to this project.');
-      const owned=await M('Item').countDocuments({_id:{$in:itemIds},plant:national._id,isActive:{$ne:false}}).session(session);
-      if(owned!==itemIds.length)throw badRequest('Every project purchase item must belong to the National catalogue.');
+      const owned=await M('Item').countDocuments({_id:{$in:itemIds},plant:national._id,isActive:{$ne:false},type:service?'SERVICE':{$in:['RAW','CONSUMABLE','SPARE','FG','WIP','ASSET']}}).session(session);
+      if(owned!==itemIds.length)throw badRequest('Every project purchase item must belong to the National catalogue and match the material/service PO type.');
       if(warehouse&&(!mongoose.isValidObjectId(warehouse)||!await M('Warehouse').exists({_id:warehouse,plant:national._id,isActive:{$ne:false}}).session(session)))throw badRequest('Choose a National warehouse.');
       projectLink={nationalProject:project._id,projectNumber:project.number,...(point?{projectPoint:point._id,projectPointCode:point.code}:{})};
       // Serialize creation with project closure/revision. No cost or stock is posted here.

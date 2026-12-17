@@ -70,7 +70,19 @@ export async function reviewMasters({plant,rows:input,sourceHash,taxMethod="GROU
     if(!item&&r.gst!==null&&taxMatches.length!==1)errors.push('Configure one active GST master at '+r.gst+'% before creating this master.');
     return {...r,sku,item:item?{id:String(item._id),sku:item.sku,name:item.name,type:item.type,version:item.updatedAt}:null,create:!item&&!errors.length?{sku,uomId:String(u._id),taxId:taxMatches.length===1?String(taxMatches[0]._id):undefined,type:r.kind==='MATERIAL'?'RAW':r.kind==='WORK'?'SERVICE':'FG'}:null,errors};
   });
-  const proposals=results.filter(r=>r.create);const keys=new Map();for(const r of proposals){const prev=keys.get(r.create.sku);if(prev&&(identity(prev.description)!==identity(r.description)||prev.kind!==r.kind||prev.uom!==r.uom)){r.errors.push('Conflicting new master definitions.');prev.errors.push('Conflicting new master definitions.');}else keys.set(r.create.sku,r);}
+  const proposals=results.filter(r=>r.create);
+  // Detect conflicts *within* one upload too, before either record exists.
+  // Same normalized name may legitimately recur across BOQ points; different
+  // classifications/UOMs need a deliberate master decision, never two clones.
+  const namesInDraft=new Map();
+  for(const r of results){
+    const key=identity(r.description);const prior=namesInDraft.get(key);
+    if(prior&&(prior.uom!==r.uom||prior.kind!==r.kind)&&!(prior.item&&r.item&&prior.item.id===r.item.id)){
+      const message='Same master identity has conflicting unit or classification in this tender. Resolve the exact existing master or correct the source.';
+      if(!r.errors.includes(message))r.errors.push(message);if(!prior.errors.includes(message))prior.errors.push(message);
+    }else if(!prior)namesInDraft.set(key,r);
+  }
+  const keys=new Map();for(const r of proposals){const prev=keys.get(r.create.sku);if(prev&&(identity(prev.description)!==identity(r.description)||prev.kind!==r.kind||prev.uom!==r.uom)){r.errors.push('Conflicting new master definitions.');prev.errors.push('Conflicting new master definitions.');}else keys.set(r.create.sku,r);}
   // Only global uniqueness strings are queried, no cross-plant record details.
   const occupied=await M('Item').collection.find({sku:{$in:[...keys.keys()]}},{projection:{_id:0,sku:1},...(session?{session}:{})}).toArray();
   for(const r of proposals)if(occupied.some(p=>p.sku===r.create.sku))r.errors.push('Proposed SKU is unavailable. Resolve identity in National master.');

@@ -81,6 +81,7 @@ try{
  const rows=inspection.rows;
  const review=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(review.ready,true,JSON.stringify(review.rows));assert.equal(review.rows[0].item.id,String(existing));assert.equal(review.newCount,2);assert.equal(review.total,35000);assert.equal(review.taxTotal,6300);
  const wrongKind=await request(m,'post','/review',{data:{rows:[{...rows[0],kind:'PRODUCT',sku:'CI-NATIONAL-WORK'}],sourceHash:inspection.sourceHash}});assert.equal(wrongKind.ready,false);assert.equal(wrongKind.rows[0].create,null);
+ const conflictingDraft=await request(m,'post','/review',{data:{sourceHash:inspection.sourceHash,rows:[{...rows[0],point:'X1',description:'Synthetic new conflicting identity',kind:'WORK'},{...rows[0],point:'X2',description:'Synthetic new conflicting identity',kind:'MATERIAL'}]}});assert.equal(conflictingDraft.ready,false);assert.ok(conflictingDraft.rows.every(r=>r.errors.some(e=>/conflicting unit or classification/.test(e))));
  const data={receipt:inspection.receipt,coverageReview:inspection.coverage.map(c=>({name:c.name,count:c.extracted,reason:''})),name:'CI National project',clientName:'CI tender customer',awardNo:'CI-NT-001',schedule:'A',salesOrder:String(order),rows,token:review.token,declaredTotal:'350.00',declaredTax:'63.00',confirmed:true};
  const submit=(payload,expected)=>request(m,'post','',{multipart:{file:annexure,payload:JSON.stringify(payload)}},expected);
  await submit({...data,receipt:'tampered'},400);await submit({...data,coverageReview:[]},400);await submit({...data,declaredTotal:'349.99'},409);
@@ -112,6 +113,7 @@ try{
  await poRequest(f,'/preview',poPayload,403);
  await poRequest(m,'/preview',{...poPayload,projectPoint:id().toString()},400);
  await poRequest(m,'/preview',{...poPayload,warehouse:String(otherWarehouse)},400);
+ await poRequest(m,'/preview',{...poPayload,lines:[{item:String(existing),quantity:1,rate:50}]},400);
  const linkedPo=await poRequest(m,'',poPayload,201);assert.equal(String(linkedPo.nationalProject),String(project._id));assert.equal(String(linkedPo.plant),String(national));assert.equal(linkedPo.grandTotal,118);
  const againPo=await poRequest(m,'',poPayload,201);assert.equal(againPo._id,linkedPo._id);
  const servicePo=await poRequest(m,'',{supplier:String(projectSupplier),nationalProject:project._id,projectPoint:point,poType:'SERVICE',manualReason:'Synthetic site service',lines:[{item:String(existing),quantity:1,rate:50}],requestKey:id().toString()},201);assert.equal(servicePo.poType,'SERVICE');
