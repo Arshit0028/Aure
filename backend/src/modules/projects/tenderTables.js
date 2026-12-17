@@ -63,7 +63,7 @@ function summaryRow(a,m){
  if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
  const last=labels.slice().reverse().find(v=>isNumber(v));const n=last??'';
  const raw=taxLabel||totalLabel||joined;
- return {kind:taxLabel||/^gst\b/i.test(raw)?'tax':/grand|including|contract total/i.test(raw)?'grand':'subtotal',value:n,rate:taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||'',label:raw};
+ return {kind:taxLabel||/^gst\b/i.test(raw)?'tax':/grand|including|contract total/i.test(raw)?'grand':/sub\s*total|basic amount|excluding gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate:taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||'',label:raw};
 }
 export function prepareTender(sheets){
  const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0;
