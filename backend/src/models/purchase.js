@@ -339,6 +339,11 @@ export const PurchaseOrder = model(
     workOrder: { type: Schema.Types.ObjectId, ref: "WorkOrder", index: true },
     salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder", index: true },
     job: { type: Schema.Types.ObjectId, ref: "Job", index: true },
+    // National-only verified project identity. Vendor PO is distinct from the client's contract PO.
+    nationalProject: { type: Schema.Types.ObjectId, ref: "NationalProject", index: true, immutable: true },
+    projectPoint: { type: Schema.Types.ObjectId, immutable: true },
+    projectNumber: { type: String, immutable: true },
+    projectPointCode: { type: String, immutable: true },
     date: { type: Date, default: Date.now },
     expectedDate: Date,
     lines: { type: [purchaseLine], default: [] },
@@ -577,3 +582,4 @@ export const PurchaseReturn = model(
     attachments: attachmentRef(),
   }),
 );
+

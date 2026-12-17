@@ -19,6 +19,7 @@ try{
  await mongoose.connect(uri);const db=mongoose.connection.db;assert.equal(db.databaseName,'aure_ci_projects');
  const national=id(),first=id(),manager=id(),approver=id(),firstUser=id(),role=id(),unit=id(),gst=id(),existing=id(),firstItem=id(),warehouse=id(),otherWarehouse=id(),cashAccount=id(),counterAccount=id(),order=id(),customer=id();
  await db.collection('plants').insertMany([{_id:national,code:'NILS002',name:'National CI',isActive:true},{_id:first,code:'NEMR001',name:'Manufacturing CI',isActive:true}]);
+ await db.collection('plant_document_profiles').insertOne({plant:national,legalName:'National CI Company',address:{line1:'Synthetic address',city:'Test city',stateCode:'02',pincode:'174101'},gstin:'02AAAAA0000A1Z5',signatoryName:'Synthetic signatory',isActive:true});
  const nationalMailLog=id(),firstMailLog=id(),legacyMailLog=id();
  await db.collection('emaillogs').insertMany([{_id:nationalMailLog,plant:national,number:'CI-MAIL-NATIONAL',sentBy:manager,subject:'National mail fixture',entityType:'Quotation',status:'SENT',createdAt:new Date()},{_id:firstMailLog,plant:first,number:'CI-MAIL-FIRST',sentBy:firstUser,subject:'First plant mail fixture',entityType:'Quotation',status:'SENT',createdAt:new Date()},{_id:legacyMailLog,number:'CI-MAIL-LEGACY',sentBy:firstUser,subject:'Legacy mail fixture',entityType:'Quotation',status:'SENT',createdAt:new Date()}]);
  await db.collection('mail_settings').insertOne({key:'default',companyName:'NEMR synthetic identity',alwaysBcc:['archive@nemr.example.test'],autoDeliveryMail:true});
@@ -66,7 +67,7 @@ try{
  const pdfResult=await request(m,'post','/inspect',{multipart:{file:file('test.pdf',pdf,'application/pdf'),consent:'false'}});assert.ok(pdfResult.sheets?.some(s=>s.rows.some(r=>r.join(' ').includes('Install test fixture'))),'real local PDF text extraction');
  const canvas=createCanvas(1200,380),ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,1200,380);ctx.fillStyle='#000';ctx.font='44px sans-serif';ctx.fillText('CONTRACT SCHEDULE',50,80);ctx.fillText('A1 INSTALL PIPE NOS 2 125 250',50,180);ctx.fillText('TOTAL INR 250',50,280);
  const scanned=await new Promise((resolve,reject)=>{const p=new PDFDocument(),parts=[];p.on('data',x=>parts.push(x));p.on('end',()=>resolve(Buffer.concat(parts)));p.on('error',reject);p.image(canvas.toBuffer('image/png'),35,50,{width:525});p.end();});
- const ocr=await request(m,'post','/inspect',{multipart:{file:file('scanned.pdf',scanned,'application/pdf'),consent:'false'}});assert.ok(ocr.sheets?.[0]?.name.includes('(OCR)'),JSON.stringify(ocr));const printed=ocr.sheets[0].rows.flat().join(' ').toUpperCase();assert.match(printed,/INSTALL PIPE/);assert.match(printed,/\b125\b.*\b250\b/);
+ const ocr=await request(m,'post','/inspect',{multipart:{file:file('scanned.pdf',scanned,'application/pdf'),consent:'true'}});assert.equal(ocr.method,'LOCAL');assert.ok(ocr.sheets?.[0]?.name.includes('(OCR)'),JSON.stringify(ocr));const printed=ocr.sheets[0].rows.flat().join(' ').toUpperCase();assert.match(printed,/INSTALL PIPE/);assert.match(printed,/\b125\b.*\b250\b/);
  // Real multi-page ruled scan: header alignment, numeric cells and page consolidation.
  const gridImage=(point,desc,quantity,rate,amount)=>{const c=createCanvas(1500,410),x=c.getContext('2d'),edges=[15,135,740,875,1050,1240,1485];x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.strokeStyle='#000';x.lineWidth=4;
  for(const b of edges){x.beginPath();x.moveTo(b,15);x.lineTo(b,385);x.stroke();}for(const b of [15,100,385]){x.beginPath();x.moveTo(15,b);x.lineTo(1485,b);x.stroke();}
@@ -76,13 +77,13 @@ try{
  assert.equal(gridDraft.coverage.length,2,JSON.stringify(gridDraft));assert.equal(gridDraft.rows.length,2,JSON.stringify(gridDraft.rows));assert.deepEqual(gridDraft.rows.map(r=>r.amount),['250','300']);assert.ok(gridDraft.rows.every(r=>r.description.toLowerCase().includes('approved fittings')));
  // Browser automatically prepares all sheets without selecting a worksheet.
  await m.p.goto(web+'/projects/new');await m.p.locator('input[type=file]').setInputFiles({name:'schedule.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});
- await m.p.getByRole('heading',{name:'Review 3 rows'}).waitFor({timeout:30000});assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
+ await m.p.getByRole('heading',{name:'Review 3 rows'}).waitFor({timeout:30000});assert.equal(await m.p.getByText('Allow configured AI provider').count(),0);assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
  const rows=inspection.rows;
  const review=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(review.ready,true,JSON.stringify(review.rows));assert.equal(review.rows[0].item.id,String(existing));assert.equal(review.newCount,2);assert.equal(review.total,35000);assert.equal(review.taxTotal,6300);
  const wrongKind=await request(m,'post','/review',{data:{rows:[{...rows[0],kind:'PRODUCT',sku:'CI-NATIONAL-WORK'}],sourceHash:inspection.sourceHash}});assert.equal(wrongKind.ready,false);assert.equal(wrongKind.rows[0].create,null);
- const data={name:'CI National project',clientName:'CI tender customer',awardNo:'CI-NT-001',schedule:'A',salesOrder:String(order),rows,token:review.token,declaredTotal:'350.00',declaredTax:'63.00',confirmed:true};
+ const data={receipt:inspection.receipt,coverageReview:inspection.coverage.map(c=>({name:c.name,count:c.extracted,reason:''})),name:'CI National project',clientName:'CI tender customer',awardNo:'CI-NT-001',schedule:'A',salesOrder:String(order),rows,token:review.token,declaredTotal:'350.00',declaredTax:'63.00',confirmed:true};
  const submit=(payload,expected)=>request(m,'post','',{multipart:{file:annexure,payload:JSON.stringify(payload)}},expected);
- await submit({...data,declaredTotal:'349.99'},409);
+ await submit({...data,receipt:'tampered'},400);await submit({...data,coverageReview:[]},400);await submit({...data,declaredTotal:'349.99'},409);
  const project=await submit(data,201);assert.equal(String(project.plant),String(national));assert.equal(project.points.length,2);
  // Re-review after creation; same schedule is still blocked with fresh token.
  const nextReview=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(nextReview.newCount,0);await submit({...data,token:nextReview.token},409);
@@ -96,12 +97,28 @@ try{
  await action('STATUS',{target:'IN_PROGRESS'});
  const materialId=new mongoose.Types.ObjectId(project.points[0].materials[0].item);
  await mongoose.connect(uri);const testDb=mongoose.connection.db;
+ const projectSupplier=id();await testDb.collection('suppliers').insertOne({_id:projectSupplier,code:'CI-NIL-PROJ-SUP',name:'Synthetic project supplier',stateCode:'02',registrationStatus:'APPROVED',isActive:true});
+ await testDb.collection('items').updateOne({_id:materialId},{$set:{tax:gst,preferredSupplier:projectSupplier}});
+ await testDb.collection('items').updateOne({_id:existing},{$set:{tax:gst,preferredSupplier:projectSupplier}});
  for(const [batchNo,q,cost,at] of [['FIRST',2,10,'2026-01-01'],['SECOND',3,15,'2026-01-02']]){
   await testDb.collection('stockbalances').insertOne({item:materialId,warehouse,batchNo,quantity:q,reserved:0,valuation:q*cost,avgCost:cost});
   await testDb.collection('stockledgerentries').insertOne({item:materialId,warehouse,batchNo,direction:'IN',quantity:q,signedQuantity:q,unitCost:cost,value:q*cost,balanceAfter:q,valuationAfter:q*cost,movementType:'OPENING',postedAt:new Date(at)});
  }
  await mongoose.disconnect();
- await action('ISSUE',{point,item:String(materialId),warehouse:String(otherWarehouse),quantity:1},404);
+ // Project-linked procurement uses the standard service, preview, master tax and idempotent draft.
+ const poPayload={supplier:String(projectSupplier),warehouse:String(warehouse),nationalProject:project._id,projectPoint:point,manualReason:'Synthetic site procurement',lines:[{item:String(materialId),quantity:2,rate:50}],requestKey:id().toString()};
+ const poRequest=async(who,path,data,expected)=>{const r=await who.c.request.post(api+'/api/procurement/purchase-orders'+path,{headers:who.h,data});const raw=await r.text();assert.equal(r.status(),expected,raw.slice(0,1000));return JSON.parse(raw).data;};
+ const poPreview=await poRequest(m,'/preview',poPayload,200);assert.equal(poPreview.projectNumber,project.number);assert.equal(poPreview.taxTotal,18);
+ await poRequest(f,'/preview',poPayload,403);
+ await poRequest(m,'/preview',{...poPayload,projectPoint:id().toString()},400);
+ await poRequest(m,'/preview',{...poPayload,warehouse:String(otherWarehouse)},400);
+ const linkedPo=await poRequest(m,'',poPayload,201);assert.equal(String(linkedPo.nationalProject),String(project._id));assert.equal(String(linkedPo.plant),String(national));assert.equal(linkedPo.grandTotal,118);
+ const againPo=await poRequest(m,'',poPayload,201);assert.equal(againPo._id,linkedPo._id);
+ const servicePo=await poRequest(m,'',{supplier:String(projectSupplier),nationalProject:project._id,projectPoint:point,poType:'SERVICE',manualReason:'Synthetic site service',lines:[{item:String(existing),quantity:1,rate:50}],requestKey:id().toString()},201);assert.equal(servicePo.poType,'SERVICE');
+ const projectPoDetail=await request(m,'get',base);assert.equal(projectPoDetail.purchaseOrders.length,2);assert.equal(projectPoDetail.project.totalMaterial,0);assert.equal(projectPoDetail.project.totalExpense,0);
+ await m.p.goto(web+'/projects/'+project._id);await m.p.getByRole('tab',{name:'Purchase orders'}).click();await m.p.getByRole('link',{name:linkedPo.number}).waitFor();await m.p.getByRole('link',{name:'New material PO'}).click();await m.p.getByLabel('Linked project').waitFor();assert.equal(await m.p.getByLabel('Linked project').inputValue(),String(project._id));
+ for(const po of [linkedPo,servicePo]){const cancel=await m.c.request.post(api+'/api/purchase/orders/'+po._id+'/cancel',{headers:m.h,data:{reason:'Synthetic test draft cancellation'}});assert.equal(cancel.status(),200,await cancel.text());}
+  await action('ISSUE',{point,item:String(materialId),warehouse:String(otherWarehouse),quantity:1},404);
  await action('ISSUE',{point,item:String(materialId),warehouse:String(warehouse),quantity:5},409);
  const issue=await action('ISSUE',{point,item:String(materialId),warehouse:String(warehouse),quantity:3});assert.equal(issue.amount,3500);assert.equal(issue.data.ledger.length,2);
  const mis=await m.c.request.get(api+'/api/projects'+base+'/events/'+issue._id+'/mis',{headers:m.h});assert.equal(mis.status(),200);assert.equal((await mis.body()).subarray(0,5).toString(),'%PDF-');
@@ -158,3 +175,4 @@ try{
  await mongoose.connect(uri);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:first}),1);const journal=await mongoose.connection.db.collection('journalentries').findOne({_id:new mongoose.Types.ObjectId(handoff.id)});assert.equal(journal.status,'POSTED');assert.equal(String(journal.plant),String(national));assert.equal(journal.totalDebit,20);assert.equal(journal.totalCredit,20);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:national}),3);assert.equal(await mongoose.connection.db.collection('items').countDocuments({_id:firstItem,sku:'CI-FIRST-WORK'}),1);await mongoose.disconnect();
  console.log('National authenticated regression: Excel/PDF ingestion, exact subtotal and GST, existing master reuse, duplicate blocking, plant isolation, approvals, execution, FIFO issue and MIS, BG reminder and bell scoping, RA and cash idempotency, balanced Accounts draft and official posting, scanned PDF OCR, XLSX export, project navigation passed.');
 }finally{await browser?.close();await mongoose.disconnect().catch(()=>{});for(const p of children)p.kill('SIGTERM');}
+

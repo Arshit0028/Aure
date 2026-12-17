@@ -31,7 +31,7 @@ business rules. No production migration or seed is performed by this PR.
 ## Contract import
 
 Attach original PDF, XLSX, XLS or CSV (5 MB). Excel/CSV can be read without
-an AI key: select sheet, header, columns, last row and append rows from additional
+a provider key: select sheet, header, columns, last row and append rows from additional
 sheets. The import is not tied to any worksheet or header naming convention.
 Remove non-data rows, select WORK/PRODUCT/MATERIAL, preserve printed references
 and independently check quantities/rates/amounts. Explicit material takeoff uses
@@ -44,9 +44,7 @@ Tesseract OCR. The locked OCR dependencies and real text/image-only smoke test r
 The local review is limited to twelve pages, processes one document at a time,
 and fails closed rather than returning partial pages. Tables are provisional:
 wrapped rows and scan OCR may misread printed values. Optional, explicit
-consent permits the existing configured Anthropic or OpenAI PDF-capable
-provider; no provider credential is committed. If local tools or AI are
-unavailable, use the source Excel or manual review. AI and OCR output are never
+the National importer never calls an external provider. If local tools are unavailable, use a readable source Excel. OCR output is never
 authoritative; the user must compare the complete schedule with the contract.
 No tax, material quantities or source costs are invented. GST is optional and
 independently reconciled; choose contract tax-rate group rounding or line rounding
@@ -141,7 +139,7 @@ stock issue/payment/RA closure must pass in staging before production rollout.
   New scenarios exercise the local text PDF parser, arbitrary Excel headings,
   master reuse, duplicate prevention, wrong plant denial, actual FIFO issue,
   MIS, expense and RA approval, payment idempotency, accounting drafts, BG
-  reminders and closure. The default portable OCR runtime is pinned and installed by the normal backend npm ci; the production build fails if its real selectable-text and image-only PDF smoke tests fail. The separate offline dependency lock participates in the security gate. AI providers remain optional and require explicit consent.
+  reminders and closure. The default portable OCR runtime is pinned and installed by the normal backend npm ci; the production build fails if its real selectable-text and image-only PDF smoke tests fail. The separate offline dependency lock participates in the security gate. Other ERP modules' provider settings remain optional and require explicit consent.
 * A project journal must be submitted through the existing Accounts approval workflow before posting. The authenticated CI regression checks the actual posting route, journal identity, exact balanced amounts, duplicate post refusal and wrong-plant denial. The project shows cancelled, rejected, missing and reversed accounting references without rewriting the source event.
 * Master reuse requires exact identity, UOM and compatible classification: measured WORK uses an active non-manufactured/non-serialized service, PRODUCT a saleable non-service, and MATERIAL a stockable item. An incompatible existing record is flagged for review, never overwritten or cloned silently.
 * BG expiry e-mail is disabled by explicit operator choice; the hourly plant-scoped in-app notification remains active. Enable a dedicated verified company mailbox only after separate authorization.
@@ -149,6 +147,12 @@ stock issue/payment/RA closure must pass in staging before production rollout.
 
 
 ## Whole-tender import
-Selecting a PDF, Excel or CSV initiates a local whole-file draft. Excel headers are discovered throughout all worksheets; ruled PDF grids are deskewed, segmented into actual cells, and independently re-read for numeric fields. Selectable grids retain text-layer coordinates; scanned and mixed scanned pages use bounded offline OCR. Source coverage, raw source previews, ambiguous cells and candidate totals are visible. Optional explicitly consented AI output is accepted only when it covers the locally detected populated pages; if unavailable or incomplete, local results remain. Manual mapping remains an advanced fallback, not the default.
+Selecting a PDF, Excel or CSV initiates a local whole-file draft. Excel headers are discovered throughout all worksheets; ruled PDF grids are deskewed, segmented into actual cells, and independently re-read for numeric fields. Selectable grids retain text-layer coordinates; scanned and mixed scanned pages use bounded offline OCR. Source coverage, raw source previews, ambiguous cells and candidate totals are visible. No external PDF provider or consent option exists in National Projects. The importer uses only original text, workbook cells and bounded offline OCR. Numbered captions and matching ruled continuation pages recover damaged headers; coverage and totals remain independently reviewable. Manual mapping remains an advanced fallback, not the default.
 
 No master or project is created merely by reading a document. The user reviews each source page, contract metadata, classifications, explicit material quantities and the independent printed subtotal/GST, then verifies master identities and confirms creation in the existing transaction. Blank, ambiguous or duplicate point references need correction; no quantity is invented from prose. For displayed rounded unit rates, the explicit printed-amount reconciliation is allowed only when the effective amount/quantity rate rounds to the original displayed rate and reproduces the printed paise exactly. The original displayed rate and reconciliation basis are retained on the project point and Excel export. Original PDF or workbook is preserved. Do not treat OCR as infallible. Limits remain 5 MB, 500 reviewed lines, 30 workbook sheets, 1000 rows/50 columns per worksheet; the local PDF engine supports up to 24 pages, with a bounded process and no network access. Split larger tenders by actual complete contractual package; there is no silent truncation.
+
+
+## National project purchasing and source integrity
+Project import carries a cryptographically signed inspection receipt binding source SHA-256, plant and source coverage. Every reviewed row must retain an original sheet/page reference. Changed recognized row counts and unrecognized pages require an explanation; detected subtotal/GST differences require a source correction note. This is evidence, not proof that every OCR digit is correct. The receipt, reconciled totals and reviewed master links are checked before a project transaction writes anything.
+
+Project → Purchase orders opens the normal material/service PO forms with the project preselected. A purchase can be project-wide or against an exact BOQ point. The same forms are available from Purchase; National-only access, closed-project and cross-plant checks run on the server, and the immutable link is included in preview and final draft. Manual project purchases retain existing supplier mapping, Item Master GST, approval, receipts and vendor-bill workflow. Commitments appear separately from actual cost so no double counting of PO totals, stock issues and approved expenses occurs. A posted vendor bill from a linked PO cannot be booked to another project or point. Existing NEMR procurement is unchanged.

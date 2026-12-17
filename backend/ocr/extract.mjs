@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { createWorker, PSM, OEM } from 'tesseract.js';
 import language from '@tesseract.js-data/eng';
-import { tableMontage,tsvCells,numericMontage,gridBounds,textGrid } from './grid.mjs';
+import { tableMontage,tsvCells,numericMontage,headerMontage,gridBounds,textGrid } from './grid.mjs';
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const require=createRequire(import.meta.url);
@@ -61,6 +61,20 @@ try{
    content=result.data.text;ocr=true;
    if(table){
      gridRows=tsvCells(result.data.tsv,table.rects);
+     // Recover only the header caption candidates, not numeric or description
+     // contents of actual work lines. Independently recognized captions must
+     // match position and at least three named column roles.
+     const header=headerMontage(table,createCanvas);
+     const roles=v=>{const n=String(v||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();return /^(?:s no|sr no|sl no|point|ref|serial no|item no)$/.test(n)?'point':/^(?:description|sub head item of work|activity|particulars|item description)$/.test(n)?'description':/^(?:unit|uom|measure)$/.test(n)?'uom':/^(?:qty|quantity|count)$/.test(n)?'quantity':/^(?:rate|unit rates?(?: rs| inr)?|price)$/.test(n)?'rate':/^(?:total amount(?: rs| inr)?|amount|total)$/.test(n)?'amount':null;};
+     const best=rows=>rows.slice(0,5).map((r,i)=>({i,count:r.map(roles).filter(Boolean).length})).sort((a,b)=>b.count-a.count)[0];
+     if(best(gridRows)?.count<6&&header.canvas.width*header.canvas.height<=10000000){
+       const pass=await worker.recognize(header.canvas.toBuffer('image/png'),{}, {text:true,tsv:true});
+       const values=tsvCells(pass.data.tsv,header.rects),candidate=best(values);
+       if(candidate&&candidate.count>=3&&candidate.count>best(gridRows).count){
+         const i=candidate.i;const row=gridRows[i];const newer=values[i];
+         if(!row.some((v,j)=>roles(v)&&roles(newer[j])&&roles(v)!==roles(newer[j])))gridRows[i]=row.map((v,j)=>roles(newer[j])?newer[j]:v);
+       }
+     }
      const numbers=numericMontage(table,gridRows,createCanvas);
      if(numbers&&numbers.canvas.width*numbers.canvas.height<=12000000){
        try{
@@ -94,3 +108,4 @@ try{
  if(worker)await worker.terminate().catch(()=>{});
  if(doc)await doc.destroy().catch(()=>{});
 }
+
