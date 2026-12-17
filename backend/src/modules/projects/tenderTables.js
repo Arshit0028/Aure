@@ -16,7 +16,7 @@ const norm=v=>String(v??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toL
 const value=v=>v&&typeof v==='object'?v.formula?(v.value==null?'':String(v.value)):'':String(v??'').trim();
 function mapping(row){const out={};for(const [k,aa] of Object.entries(aliases)){let j=row.findIndex(x=>aa.includes(norm(value(x))));if(j>=0)out[k]=j;}return out;}
 function score(m){return m.description!==undefined&&m.uom!==undefined&&m.quantity!==undefined&&(m.rate!==undefined||m.amount!==undefined||m.parent!==undefined)?Object.keys(m).length:0;}
-function headerAt(rows,i){const a=rows[i]||[],b=rows[i+1]||[],m=mapping(a),both=mapping(Array.from({length:Math.max(a.length,b.length)},(_,j)=>[value(a[j]),value(b[j])].filter(Boolean).join(' ')));return score(m)?{map:m,skip:1}:score(both)?{map:both,skip:2}:null;}
+function headerAt(rows,i){const a=rows[i]||[],b=rows[i+1]||[],m=mapping(a),both=mapping(Array.from({length:Math.max(a.length,b.length)},(_,j)=>[value(a[j]),value(b[j])].filter(Boolean).join(' ')));return score(m)?{map:m,skip:1}:score(mapping(b))?null:score(both)?{map:both,skip:2}:null;}
 const get=(a,i)=>i===undefined?'':value(a[i]);
 const blankRow=a=>a.every(c=>!value(c));
 const pointKey=v=>String(v||'').replace(/[^a-z0-9()/-]/gi,'').toUpperCase();
@@ -68,7 +68,7 @@ function summaryRow(a,m){
 export function prepareTender(sheets){
  const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0;
  for(const sheet of sheets){
-  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)');let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0;
+  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf)sections.length=0;let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0;
   const source=i=>sheet.name+' / '+(sheet.ocr?'table row ':'row ')+(i+1);
   // Top matter and workbook title cells remain accessible in source preview.
   const top=[...(sheet.rawText?String(sheet.rawText).split('\n').slice(0,25):[]),...a.slice(0,12).map(r=>r.map(value).filter(Boolean).join(' '))];
@@ -78,8 +78,8 @@ export function prepareTender(sheets){
   for(let i=0;i<a.length;i++){
    const cells=a[i];if(blankRow(cells))continue;
    let h=headerAt(a,i);
-   if(!h&&ocr&&lastPdfMap&&i<5&&cells.length===lastPdfWidth){const partial=mapping(cells),pairs=Object.entries(partial);if(pairs.filter(([k,j])=>lastPdfMap[k]===j).length>=3&&pairs.every(([k,j])=>lastPdfMap[k]===undefined||lastPdfMap[k]===j)){h={map:{...lastPdfMap,...partial},skip:1};}}
-   if(h){m=h.map;headerFound=true;tableCount++;if(ocr){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
+   if(!h&&pdf&&lastPdfMap&&i<5&&cells.length===lastPdfWidth){const partial=mapping(cells),pairs=Object.entries(partial);if(pairs.filter(([k,j])=>lastPdfMap[k]===j).length>=3&&pairs.every(([k,j])=>lastPdfMap[k]===undefined||lastPdfMap[k]===j)){h={map:{...lastPdfMap,...partial},skip:1};}}
+   if(h){m=h.map;headerFound=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
    if(!m){unmapped++;continue;}
    if(indexRow(cells,m))continue;
    const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});continue;}
@@ -101,7 +101,8 @@ export function prepareTender(sheets){
    }
    const formula=Object.entries(m).filter(([,j])=>cells[j]&&typeof cells[j]==='object');if(formula.length)issues.push('Cached formula or spreadsheet error: verify '+formula.map(([k])=>k).join(', ')+'.');
    let desc=d;const section=[...sections].reverse().find(s=>childOf(p,s.point));if(section&&d&&!d.startsWith(section.description))desc=section.description+' — '+d;
-   const rawKind=get(cells,m.kind).toUpperCase();const kind=parent?'MATERIAL':/material|raw|consumable/i.test(rawKind||sheet.name)?'MATERIAL':/product|supply|finished/i.test(rawKind||sheet.name)?'PRODUCT':'WORK';
+   const rawKind=get(cells,m.kind).toUpperCase();const kind=parent?'MATERIAL':/material|raw|consumable/i.test(rawKind)?'MATERIAL':/product|supply|finished/i.test(rawKind)?'PRODUCT':'WORK';
+   if(!rawKind&&!parent)issues.push('Verify line classification (default: WORK).');
    const row={point:p,description:desc.slice(0,3000),kind,sku:get(cells,m.sku),uom:cleanUnit(u,ocr),quantity:vals.quantity.v,rate:vals.rate.v,amount:vals.amount.v,gst:parent?'':vals.gst.v,parent,source:source(i),issues,needsFormulaReview:formula.length>0, ...(alt?.some(Boolean)?{ocrAlternatives:alt}: {})};
    if(!p||ocr&&!/^[A-Za-z]*\d[\w./()-]*$/.test(p))issues.push('Printed point reference incomplete or unusual; verify original.');
    if(!row.description||!row.uom||!Number.isFinite(number(row.quantity))||number(row.quantity)<=0)issues.push('Missing or unreadable description, unit or quantity.');
