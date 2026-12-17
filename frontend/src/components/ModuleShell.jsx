@@ -118,7 +118,7 @@ function useSidebarCollapsed() {
  * Module rail
  * -------------------------------------------------------------------------- */
 
-function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sidebarHidden, onShowSidebar }) {
+function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sidebarHidden, onShowSidebar, national }) {
   const navigate = useNavigate();
 
   /* One number per module so the rail can say "something needs you in Purchase"
@@ -144,11 +144,11 @@ function ModuleRail({ modules, activeId, counts, user, onSignOut, onClose, sideb
       <button
         onClick={() => { navigate("/", { state: { module: "overview" } }); onClose?.(); }}
         type="button"
-        aria-label="NEMR ERP home"
-        title="NEMR ERP home"
+        aria-label={national ? "National Enterprises ERP home" : "NEMR ERP home"}
+        title={national ? "National Enterprises ERP home" : "NEMR ERP home"}
         className="ms-brand-button"
       >
-        <img src="/apple-touch-icon.png" alt="" width={44} height={44} draggable={false} />
+        <img src={national ? "/national-logo.png" : "/apple-touch-icon.png"} alt="" width={44} height={44} draggable={false} style={national?{objectFit:"contain",background:"#fff",borderRadius:8}:undefined} />
       </button>
 
       <nav aria-label="Authorized modules" className="ms-rail-nav flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto">
@@ -905,6 +905,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
         )}
       >
         <ModuleRail
+          national={national}
           modules={visible}
           activeId={active.id}
           counts={counts}

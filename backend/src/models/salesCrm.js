@@ -263,6 +263,8 @@ customerResponseSchema.index({ rootQuotation: 1, createdAt: -1 });
  * ------------------------------------------------------------------ */
 
 const emailLogSchema = new Schema({
+  // Optional for historic records; new National messages always carry their owning plant.
+  plant: oid('Plant', { index: true }),
   number: { type: String, unique: true, index: true },
   module: { type: String, default: 'sales' },
   /* Round 120 added every document a notification mail was about (ApprovalRequest, MaterialRequest, WorkOrder,
