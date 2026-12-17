@@ -19,6 +19,8 @@ try{
  await mongoose.connect(uri);const db=mongoose.connection.db;assert.equal(db.databaseName,'aure_ci_projects');
  const national=id(),first=id(),manager=id(),approver=id(),firstUser=id(),role=id(),unit=id(),gst=id(),existing=id(),firstItem=id(),warehouse=id(),otherWarehouse=id(),cashAccount=id(),counterAccount=id(),order=id(),customer=id();
  await db.collection('plants').insertMany([{_id:national,code:'NILS002',name:'National CI',isActive:true},{_id:first,code:'NEMR001',name:'Manufacturing CI',isActive:true}]);
+ const nationalMailLog=id(),firstMailLog=id(),legacyMailLog=id();
+ await db.collection('emaillogs').insertMany([{_id:nationalMailLog,plant:national,number:'CI-MAIL-NATIONAL',sentBy:manager,subject:'National mail fixture',entityType:'Quotation',status:'SENT',createdAt:new Date()},{_id:firstMailLog,plant:first,number:'CI-MAIL-FIRST',sentBy:firstUser,subject:'First plant mail fixture',entityType:'Quotation',status:'SENT',createdAt:new Date()},{_id:legacyMailLog,number:'CI-MAIL-LEGACY',sentBy:firstUser,subject:'Legacy mail fixture',entityType:'Quotation',status:'SENT',createdAt:new Date()}]);
  await db.collection('mail_settings').insertOne({key:'default',companyName:'NEMR synthetic identity',alwaysBcc:['archive@nemr.example.test'],autoDeliveryMail:true});
  await db.collection('roles').insertOne({_id:role,code:'ADMIN',name:'Synthetic admin',permissions:['*'],isActive:true});
  const hash=await argon2.hash(password);
@@ -49,6 +51,9 @@ try{
  assert.equal((await settings(m,'put',{alwaysBcc:['archive@nationalgroupinc.com'],autoDeliveryMail:false})).status,200);
  assert.deepEqual((await settings(m)).body.alwaysBcc,['archive@nationalgroupinc.com']);assert.deepEqual((await settings(f)).body,oldMail.body);
  const sender=await m.c.request.get(api+'/api/mail/me',{headers:m.h});assert.equal(sender.status(),200);assert.equal((await sender.json()).data.reason,'NATIONAL_SENDER_REQUIRED');
+ const history=async(who)=>{const response=await who.c.request.get(api+'/api/mail/history',{headers:who.h});assert.equal(response.status(),200);return (await response.json()).data.rows.map(x=>x.number).sort();};
+ assert.deepEqual(await history(m),['CI-MAIL-NATIONAL']);assert.deepEqual(await history(f),['CI-MAIL-FIRST','CI-MAIL-LEGACY']);
+ for(const [who,log] of [[m,firstMailLog],[m,legacyMailLog],[f,nationalMailLog]])assert.equal((await who.c.request.get(api+'/api/mail/history/'+log,{headers:who.h})).status(),404);
  // Explicit plant is authoritative even for an admin.
  const request=async (who,method,path,options={},expected=200)=>{const r=await who.c.request[method](api+'/api/projects'+path,{headers:who.h,...options});const body=await r.text();assert.equal(r.status(),expected,method+' '+path+': '+body.slice(0,1200));return JSON.parse(body).data;};
  const denied=await f.c.request.get(api+'/api/projects',{headers:f.h});assert.equal(denied.status(),403);

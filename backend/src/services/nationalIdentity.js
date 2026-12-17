@@ -26,7 +26,7 @@ export const isNationalPlant=async plant=>Boolean(await nationalPlantId(plant));
 export async function mailHistoryPlantFilter(){
  const scope=await currentPlantScope();
  if(scope?.ids?.length===1){
-  const id=scope.ids[0];
+  const id=new mongoose.Types.ObjectId(String(scope.ids[0]));
   return await nationalPlantId(id)?{plant:id}:{plant:{$in:[id,null]}};
  }
  if(scope?.ids?.length===0)return {_id:{$in:[]}};
