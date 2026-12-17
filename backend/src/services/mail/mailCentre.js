@@ -4,6 +4,7 @@ import { recordAudit } from '../audit.js';
 import { gmailSenderOf, gmailTransport, disconnectGmail } from '../google/gmail.js';
 import googleOauth from '../google/oauth.js';
 import { whoSent, sentByLine, appendToHtml, appendToText } from './sentBy.js';
+import { NATIONAL_NAME,NATIONAL_DOMAIN,nationalEmail,nationalPlantId,isNationalPlant,mailHistoryPlantFilter } from '../nationalIdentity.js';
 import { VERIFY_PROJECTION, lower, isAdminVerified, verificationState } from './verified.js';
 
 /**
@@ -78,23 +79,33 @@ const googleState = () => {
   return { enabled: g.enabled, gmailSend: g.enabled && g.gmailSend, domains: g.enabled ? g.domains : [] };
 };
 
-export async function getSettings() {
-  const s = await MailSetting.findOne({ key: 'default' }).lean();
+export async function getSettings({plant}={}) {
+  const nationalId=await nationalPlantId(plant);
+  const national=Boolean(nationalId), key=national?'national-NILS002':'default';
+  const s = await MailSetting.findOne({ key }).lean();
+  const google=googleState();
   return {
-    alwaysBcc: s?.alwaysBcc || [],
-    companyName: s?.companyName || process.env.MAIL_COMPANY_NAME || '',
-    autoDeliveryMail: s?.autoDeliveryMail !== false,
-    google: googleState(),
+    ...(national?{national:true,plant:nationalId}:{}),
+    alwaysBcc: national?(s?.alwaysBcc||[]).filter(nationalEmail):s?.alwaysBcc || [],
+    companyName: national?NATIONAL_NAME:s?.companyName || process.env.MAIL_COMPANY_NAME || '',
+    autoDeliveryMail: national?false:s?.autoDeliveryMail !== false,
+    google: national?{...google,domains:google.domains.filter(d=>d===NATIONAL_DOMAIN)}:google,
   };
 }
 
 /** The archive copy, the company name and the automatic delivery mail; the sender is always the person. */
 export async function saveSettings(body = {}, actor) {
+  const national=await isNationalPlant(),key=national?'national-NILS002':'default';
+  if(national&&(body.autoDeliveryMail===true||body.autoDeliveryMail==='true'))throw bad('National automatic email is disabled until a dedicated company mailbox is authorized.','NATIONAL_AUTO_MAIL_OFF');
   const $set = { updatedBy: actor?._id };
   if (body.alwaysBcc !== undefined) $set.alwaysBcc = parseAddresses(body.alwaysBcc, 'Archive BCC');
   if (body.companyName !== undefined) $set.companyName = String(body.companyName || '').slice(0, 120);
   if (body.autoDeliveryMail !== undefined) $set.autoDeliveryMail = body.autoDeliveryMail === true || body.autoDeliveryMail === 'true';
-  await MailSetting.updateOne({ key: 'default' }, { $set, $setOnInsert: { key: 'default' } }, { upsert: true });
+  if(national){
+    if($set.alwaysBcc?.some(a=>!nationalEmail(a)))throw bad('National archive BCC must use @'+NATIONAL_DOMAIN+'.','NATIONAL_ARCHIVE_DOMAIN');
+    $set.companyName=NATIONAL_NAME;$set.autoDeliveryMail=false;
+  }
+  await MailSetting.updateOne({ key }, { $set, $setOnInsert: { key } }, { upsert: true });
   await audit({ action: 'UPDATE', entityType: 'MailSetting', actor, message: `Mail settings: ${Object.keys($set).filter((k) => k !== 'updatedBy').map((k) => `${k}=${JSON.stringify($set[k])}`).join('; ') || 'no change'}` });
   return getSettings();
 }
@@ -112,14 +123,15 @@ export async function verificationOf(userId) {
   return { _id: u._id, name: u.name, email: u.email, active: u.isActive !== false, ...verificationState(u) };
 }
 
-export async function senderFor(actor) {
-  const [v, settings] = await Promise.all([verificationOf(actor?._id), getSettings()]);
+export async function senderFor(actor,{plant}={}) {
+  const [v, settings] = await Promise.all([verificationOf(actor?._id), getSettings({plant})]);
   const g = settings.google;
   const email = v?.email || actor?.email || null;
   const gmail = g.gmailSend && v?.verified ? await gmailSenderOf(actor?._id, email).catch(() => null) : null;
-  const st = sendState({ googleOn: g.gmailSend, verified: Boolean(v?.verified), gmail, email });
+  const st = settings.national&&(!nationalEmail(email)||(gmail&&!nationalEmail(gmail.email)))?{ready:false,status:409,reason:'NATIONAL_SENDER_REQUIRED',code:'NATIONAL_SENDER_REQUIRED',message:'Connect your verified @'+NATIONAL_DOMAIN+' Gmail before sending from National.'}:sendState({ googleOn: g.gmailSend, verified: Boolean(v?.verified), gmail, email });
   const base = {
     email, fromName: v?.name || actor?.name || '', verified: Boolean(v?.verified), verifiedAt: v?.verifiedAt || null, verifiedByName: v?.verifiedByName || null,
+    ...(settings.national?{national:true,plant:settings.plant}:{}),
     alwaysBcc: settings.alwaysBcc, google: { available: g.gmailSend, connected: Boolean(gmail) },
   };
   if (!st.ready) return { ...base, mode: 'NONE', ready: false, reason: st.reason, code: st.code, httpStatus: st.status, message: st.message };
@@ -127,12 +139,12 @@ export async function senderFor(actor) {
 }
 
 /** From, reply-to and the final recipient lists — or the reason this person cannot send yet. */
-export async function envelope({ actor, to, cc, bcc }) {
+export async function envelope({ actor, to, cc, bcc, plant }) {
   if (!actor?._id) throw E(403, 'Mail is sent only by a signed-in person, from their own Gmail — the ERP has no mailbox of its own.', 'NO_SENDER');
-  const s = await senderFor(actor);
+  const s = await senderFor(actor,{plant});
   if (!s.ready) throw E(s.httpStatus, s.message, s.code);
   const r = mergeRecipients({ to, cc, bcc, alwaysBcc: s.alwaysBcc });
-  return { ...r, from: formatFrom(s), fromName: s.fromName, fromAddress: s.fromAddress, replyTo: s.replyTo, mode: 'GMAIL', userId: actor._id };
+  return { ...r, from: formatFrom(s), fromName: s.fromName, fromAddress: s.fromAddress, replyTo: s.replyTo, mode: 'GMAIL', userId: actor._id, ...(s.national?{national:true,plant:s.plant}:{}) };
 }
 
 /** The sender's own Gmail. There is no other way out. */
@@ -150,6 +162,10 @@ const nextLogNumber = async () => (await import('../numberSeries.js')).nextNumbe
 
 /** Sends one mail from the sender's Gmail and records it. Errors are recorded and re-thrown. */
 export async function sendAndLog({ actor, env, subject, html, text, attachments = [], entityType, entityId, entityNumber, templateCode, storeBody = true, plant }) {
+  const national=await nationalPlantId(plant||env.plant);
+  if(national&&(!env.national||!nationalEmail(env.fromAddress)))throw E(409,'Use a verified National company Gmail.','NATIONAL_SENDER_REQUIRED');
+  if(national)plant=national;
+  if(national)html='<div style="font-weight:700;color:#9f381c;margin-bottom:12px">National Enterprises</div>'+String(html||'');
   const EmailLog = M('EmailLog');
   const log = await EmailLog.create({
     number: await nextLogNumber(), entityType, entityId, entityNumber, plant,
@@ -160,7 +176,7 @@ export async function sendAndLog({ actor, env, subject, html, text, attachments 
   /* Round 120: who pressed Send and this mail's number, at the foot of the mail. Added after the
      sender wrote the message, so it cannot be edited out; stored with the body below. */
   try {
-    const [who, settings] = await Promise.all([whoSent(actor), getSettings()]);
+    const [who, settings] = await Promise.all([whoSent(actor), getSettings({plant})]);
     const line = sentByLine({ who, number: log.number, company: settings.companyName });
     html = appendToHtml(html, line);
     text = text ? appendToText(text, line) : String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -190,7 +206,7 @@ export async function sendTestMail(actor) {
 }
 
 export async function history({ q, status, entityType, from, to, mine, page = 1, limit = 50 } = {}, actor, { all = false } = {}) {
-  const f = {};
+  const f = await mailHistoryPlantFilter();
   if (!all || mine === '1') f.sentBy = actor?._id;
   if (status) f.status = status;
   if (entityType) f.entityType = entityType;
@@ -206,7 +222,7 @@ export async function history({ q, status, entityType, from, to, mine, page = 1,
 
 export async function historyItem(id, actor, { all = false } = {}) {
   if (!isId(id)) throw E(404, 'Not found.', 'NOT_FOUND');
-  const log = await M('EmailLog').findById(id).select('-trackingToken').populate('sentBy', 'name email').lean();
+  const log = await M('EmailLog').findOne({_id:id,...await mailHistoryPlantFilter()}).select('-trackingToken').populate('sentBy', 'name email').lean();
   if (!log || (!all && S(log.sentBy) !== S(actor?._id))) throw E(404, 'Not found.', 'NOT_FOUND');
   return log;
 }
@@ -218,10 +234,20 @@ export async function historyItem(id, actor, { all = false } = {}) {
 const domainOf = (email) => lower(email).split('@')[1] || '';
 
 /** Every login: its address, whether it is a work address, verified (by whom), waiting, Gmail. */
+async function nationalUserFilter(){
+ const plant=await nationalPlantId();if(!plant)return null;
+ const ids=await M('UserPlantAccess').find({$or:[{plants:plant},{allPlants:true}]}).distinct('user');
+ return {_id:{$in:ids},email:/@nationalgroupinc\.com$/i};
+}
+async function assertMailUserScope(user){
+ const f=await nationalUserFilter();
+ if(f&&(!nationalEmail(user.email)||!f._id.$in.some(i=>S(i)===S(user._id))))throw E(404,'User not found.','NOT_FOUND');
+}
 export async function usersWithVerification() {
   const g = googleState();
+  const filter=await nationalUserFilter();
   const [users, gmail] = await Promise.all([
-    M('User').collection.find({}, { projection: VERIFY_PROJECTION }).sort({ name: 1 }).limit(2000).toArray(),
+    M('User').collection.find(filter||{}, { projection: VERIFY_PROJECTION }).sort({ name: 1 }).limit(2000).toArray(),
     M('GoogleAccount').find({}).select('user email sendReady').lean(),
   ]);
   const acct = new Map(gmail.map((a) => [S(a.user), a]));
@@ -245,6 +271,7 @@ export async function usersWithVerification() {
 export async function verifyAddress({ userId, email, actor }) {
   const u = await rawUser(userId);
   if (!u) throw E(404, 'User not found.', 'NOT_FOUND');
+  await assertMailUserScope(u);
   if (!email || lower(email) !== lower(u.email)) throw E(409, `${u.name}'s address is now ${u.email}. Reload the list and check it before verifying.`, 'EMAIL_CHANGED');
   if (!isEmail(u.email)) throw bad(`"${u.email}" is not a real e-mail address. Set ${u.name}'s work e-mail on their login first.`, 'NOT_DELIVERABLE');
   const g = googleState();
@@ -270,6 +297,7 @@ export async function unverifyAddress({ userId, reason, actor }) {
   if (why.length < 5) throw bad('Give the reason (at least 5 characters). It is kept in the audit log.', 'REASON');
   const u = await rawUser(userId);
   if (!u) throw E(404, 'User not found.', 'NOT_FOUND');
+  await assertMailUserScope(u);
   const was = isAdminVerified(u);
   await M('User').collection.updateOne({ _id: u._id }, { $unset: { emailVerifiedAt: 1, emailVerifiedFor: 1, emailVerifiedBy: 1, emailVerifiedByName: 1, googleRequestedAt: 1, googleRequestedEmail: 1 } });
   const hadGmail = await disconnectGmail(u._id).catch(() => false);
@@ -321,7 +349,7 @@ async function loadPo(id) {
 
 export async function composePurchaseOrder(id, actor) {
   const po = await loadPo(id);
-  const s = await senderFor(actor);
+  const s = await senderFor(actor,{plant:po.plant});
   const supplier = po.supplier || {};
   return {
     number: po.number, status: po.status, sendable: PO_SENDABLE.includes(po.status) || Boolean(po.approvedAt),
@@ -336,7 +364,7 @@ export async function composePurchaseOrder(id, actor) {
 export async function sendPurchaseOrder({ id, to, cc, bcc, subject, body, actor }) {
   const po = await loadPo(id);
   if (!(PO_SENDABLE.includes(po.status) || po.approvedAt)) throw E(409, `${po.number} is ${String(po.status).toLowerCase()} — only an approved order is sent to the supplier.`, 'NOT_APPROVED');
-  const env = await envelope({ actor, to, cc, bcc });
+  const env = await envelope({ actor, to, cc, bcc, plant:po.plant });
   const { renderPurchaseOrderPdf } = await import('../pdf/purchaseOrderPdf.js');
   const { protectPdf } = await import('../pdf/protect.js');
   const pdf = await protectPdf(await renderPurchaseOrderPdf(po, { draft: false }), {

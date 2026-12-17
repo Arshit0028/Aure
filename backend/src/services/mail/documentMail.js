@@ -4,6 +4,7 @@ import { recordAudit } from '../audit.js';
 import { textToHtml } from '../salesEmail.js';
 import { allowedFloors } from '../../tenancy/shopfloorPolicy.js';
 import { expand, withImplied } from '../../utils/permissions.js';
+import { isNationalPlant } from '../nationalIdentity.js';
 import { plantAllows } from '../notifications/audiencePolicy.js';
 
 /**
@@ -197,13 +198,13 @@ export async function sendOrderAck({ id, body, actor }) {
   const state = orderAckState(o, ctx.confirmed);
   if (!state.sendable) throw E(409, state.reason, 'NOT_SENDABLE');
   const m = readMessage(body);
-  const env = await envelope({ actor, to: m.to, cc: m.cc, bcc: m.bcc });
+  const env = await envelope({actor,to:m.to,cc:m.cc,bcc:m.bcc,plant:o.plant});
   if (!m.text.trim()) m.text = (await composeOrderAck(o._id, actor)).body;
   const pdf = await orderPdf(o, actor);
   const { sendDocumentEmail } = await import('../salesEmail.js');
   try {
     const log = await sendDocumentEmail({
-      entityType: 'SalesOrder', entity: { _id: o._id, number: o.number, lead: o.lead?._id || o.lead, customer: o.customer?._id || o.customer },
+      entityType: 'SalesOrder', entity: { _id: o._id, number: o.number, plant:o.plant, lead: o.lead?._id || o.lead, customer: o.customer?._id || o.customer },
       to: env.to, cc: env.cc, bcc: m.bcc, subject: m.subject,
       bodyHtml: `${textToHtml(m.text)}${orderDetailsHtml(o, { ...ctx, prices: true })}`,
       bodyText: m.text, templateCode: 'SO_ACK', actor,
@@ -320,7 +321,7 @@ export async function sendOrderShopfloor({ id, body, actor }) {
   const ctx = await orderContext(o);
   const { of } = await floorsOfOrder(o);
   const m = readMessage(body);
-  const env = await envelope({ actor, to: m.to, cc: m.cc, bcc: m.bcc });
+  const env = await envelope({actor,to:m.to,cc:m.cc,bcc:m.bcc,plant:o.plant});
   if (!m.text.trim()) m.text = (await composeOrderShopfloor(o._id, actor)).body;
   const html = plainFrame(`${textToHtml(m.text)}${orderDetailsHtml(o, { ...ctx, prices: false, floors: of })}`);
   const log = await sendAndLog({ actor, env, subject: m.subject, html, entityType: 'SalesOrder', entityId: o._id, entityNumber: o.number, templateCode: 'SO_SHOPFLOOR', plant: o.plant });
@@ -379,7 +380,7 @@ export async function sendOrderDispatch({id,body,actor}){
  if(!draft.sendable)throw E(409,draft.blockedReason,'NOT_SENDABLE');
  const m=readMessage(body);
  validateDispatchRecipients(m);
- const env=await envelope({actor,to:m.to,cc:m.cc,bcc:m.bcc});
+ const env=await envelope({actor,to:m.to,cc:m.cc,bcc:m.bcc,plant:o.plant});
  const html=plainFrame(textToHtml(m.text.trim()||draft.body)+draft.details);
  const log=await sendAndLog({actor,env,subject:m.subject,html,entityType:'SalesOrder',entityId:o._id,entityNumber:o.number,templateCode:'SO_DISPATCH_COORDINATION',plant:o.plant});
  await recordAudit({action:'SEND',module:'sales',entityType:'SalesOrder',entityId:o._id,entityNumber:o.number,actor,message:'Dispatch coordination mail sent: '+env.to.join(', ')}).catch(()=>{});
@@ -454,13 +455,13 @@ export async function sendInvoice({ id, body, actor }) {
   const state = invoiceState(view);
   if (!state.sendable) throw E(409, state.reason, 'NOT_SENDABLE');
   const m = readMessage(body);
-  const env = await envelope({ actor, to: m.to, cc: m.cc, bcc: m.bcc });
+  const env = await envelope({actor,to:m.to,cc:m.cc,bcc:m.bcc,plant:view.plant});
   if (!m.text.trim()) m.text = (await composeInvoice(id, actor)).body;
   const pdf = await invoicePdf(view, actor);
   const { sendDocumentEmail } = await import('../salesEmail.js');
   try {
     const log = await sendDocumentEmail({
-      entityType: 'SalesInvoice', entity: { _id: inv?._id || id, number: view.number, lead: so?.lead, customer: inv?.customer },
+      entityType: 'SalesInvoice', entity: { _id: inv?._id || id, number: view.number, plant:view.plant, lead: so?.lead, customer: inv?.customer },
       to: env.to, cc: env.cc, bcc: m.bcc, subject: m.subject,
       bodyHtml: `${textToHtml(m.text)}${invoiceDetailsHtml(view)}`, bodyText: m.text, templateCode: 'INVOICE_SEND', actor,
       attachments: [{ filename: fileName(view.number), content: pdf, contentType: 'application/pdf', source: 'GENERATED_PDF' }],
@@ -576,14 +577,14 @@ export async function sendShipment({ kind, id, body, actor, auto = false }) {
   const state = shipmentState(sh, kind);
   if (!state.sendable) throw E(409, state.reason, 'NOT_SENDABLE');
   const m = readMessage(body);
-  const env = await envelope({ actor, to: m.to, cc: m.cc, bcc: m.bcc });
+  const env = await envelope({actor,to:m.to,cc:m.cc,bcc:m.bcc,plant:sh.plant||so?.plant});
   if (!m.text.trim()) m.text = shipmentText(kind, sh, so, actor, inv);
   const attachments = await shipmentAttachments(sh, inv, actor, kind);
   const { sendDocumentEmail } = await import('../salesEmail.js');
   let log;
   try {
     log = await sendDocumentEmail({
-      entityType: 'Shipment', entity: { _id: sh._id, number: sh.number, lead: so?.lead?._id || so?.lead, customer: sh.customer?._id || sh.customer },
+      entityType: 'Shipment', entity: { _id: sh._id, number: sh.number, plant:sh.plant||so?.plant, lead: so?.lead?._id || so?.lead, customer: sh.customer?._id || sh.customer },
       to: env.to, cc: env.cc, bcc: m.bcc, subject: m.subject,
       bodyHtml: `${textToHtml(m.text)}${shipmentDetailsHtml(sh, { so, inv, delivered: kind === 'SHIPMENT_DELIVERED' })}`, bodyText: m.text,
       templateCode: kind, actor, attachments,
@@ -609,7 +610,9 @@ export async function autoDeliveryMail({ shipmentId, actor, wanted = true }) {
     return { status, reason: reason || null };
   };
   try {
-    const settings = await getSettings();
+    const {sh,so}=await loadShipmentForMail(shipmentId);
+    if(await isNationalPlant(sh.plant||so?.plant))return record('SKIPPED','National automatic email is disabled until a dedicated mailbox is authorized');
+    const settings = await getSettings({plant:sh.plant||so?.plant});
     if (!settings.autoDeliveryMail) return record('SKIPPED', 'automatic delivery mail is off in Setup › Mail');
     if (!wanted) return record('SKIPPED', 'not ticked when the delivery was confirmed');
     const sender = await senderFor(actor);
@@ -685,7 +688,7 @@ export async function sendRfq({ id, body, actor }) {
   const sup = (rfq.suppliers || []).find((s) => S(s._id) === S(body?.supplier));
   if (!sup) throw E(400, 'Choose which supplier this mail is for — one supplier per mail, so no supplier sees another.', 'NO_SUPPLIER');
   const m = readMessage(body);
-  const env = await envelope({ actor, to: m.to, cc: m.cc, bcc: m.bcc });
+  const env = await envelope({actor,to:m.to,cc:m.cc,bcc:m.bcc,plant:rfq.plant});
   if (!m.text.trim()) m.text = (await composeRfq(rfq._id, actor, { supplier: sup._id })).body;
   const html = plainFrame(`${textToHtml(m.text)}${rfqDetailsHtml(rfq)}`);
   const log = await sendAndLog({ actor, env, subject: m.subject, html, entityType: 'Rfq', entityId: rfq._id, entityNumber: rfq.number, templateCode: 'RFQ_SEND', plant: rfq.plant });

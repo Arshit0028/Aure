@@ -27,7 +27,9 @@ const ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com']);
 export function config(env = process.env) {
   const clientId = String(env.GOOGLE_CLIENT_ID || '').trim();
   const clientSecret = String(env.GOOGLE_CLIENT_SECRET || '').trim();
-  const domains = list(env.GOOGLE_WORKSPACE_DOMAINS);
+  const configured = list(env.GOOGLE_WORKSPACE_DOMAINS);
+  // Do not enable a disabled Google configuration; append only the approved work domain.
+  const domains = configured.length ? [...new Set([...configured,'nationalgroupinc.com'])] : [];
   const base = directAddress(env);
   // Endpoint overrides are for local test fixtures only, not production credential destinations.
   const allowTestEndpoints=(env.NODE_ENV || process.env.NODE_ENV)==='test';
@@ -63,7 +65,9 @@ export function authorizationUrl(cfg, { state, challenge, mode, loginHint }) {
     /* Connecting Gmail must return a refresh token, which Google gives only with consent. */
     prompt: mode === 'CONNECT' ? 'consent select_account' : 'select_account',
   });
-  if (cfg.domains.length === 1) p.set('hd', cfg.domains[0]);
+  const hintDomain=String(loginHint||'').toLowerCase().split('@')[1];
+  if(cfg.domains.includes(hintDomain))p.set('hd',hintDomain);
+  else if (cfg.domains.length === 1) p.set('hd', cfg.domains[0]);
   if (loginHint) p.set('login_hint', loginHint);
   return `${cfg.authUrl}?${p}`;
 }
@@ -120,6 +124,7 @@ export async function verifyIdToken(cfg, idToken, { now = Date.now() } = {}) {
   const domain = email.split('@')[1] || '';
   if (!cfg.domains.includes(domain) || (c.hd && !cfg.domains.includes(String(c.hd).toLowerCase()))) throw fail('WRONG_DOMAIN', `Only ${cfg.domains.join(', ')} accounts can sign in`);
   if (!c.hd) throw fail('WRONG_DOMAIN', 'Use your work (Google Workspace) account, not a personal Gmail');
+  if(domain==='nationalgroupinc.com'&&String(c.hd).toLowerCase()!==domain)throw fail('WRONG_DOMAIN','Use your verified National Workspace account.');
   return { sub: String(c.sub), email, name: c.name || null, hd: String(c.hd).toLowerCase() };
 }
 

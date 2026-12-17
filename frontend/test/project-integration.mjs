@@ -19,6 +19,7 @@ try{
  await mongoose.connect(uri);const db=mongoose.connection.db;assert.equal(db.databaseName,'aure_ci_projects');
  const national=id(),first=id(),manager=id(),approver=id(),firstUser=id(),role=id(),unit=id(),gst=id(),existing=id(),firstItem=id(),warehouse=id(),otherWarehouse=id(),cashAccount=id(),counterAccount=id(),order=id(),customer=id();
  await db.collection('plants').insertMany([{_id:national,code:'NILS002',name:'National CI',isActive:true},{_id:first,code:'NEMR001',name:'Manufacturing CI',isActive:true}]);
+ await db.collection('mail_settings').insertOne({key:'default',companyName:'NEMR synthetic identity',alwaysBcc:['archive@nemr.example.test'],autoDeliveryMail:true});
  await db.collection('roles').insertOne({_id:role,code:'ADMIN',name:'Synthetic admin',permissions:['*'],isActive:true});
  const hash=await argon2.hash(password);
  await db.collection('users').insertMany([[manager,'manager'],[approver,'approver'],[firstUser,'first']].map(([uid,n])=>({_id:uid,name:n,email:n+'@example.test',passwordHash:hash,roles:[role],isActive:true})));
@@ -38,6 +39,16 @@ try{
  const m=await signIn('manager'),a=await signIn('approver'),f=await signIn('first');
  await m.p.goto(web+'/projects');await m.p.getByRole('heading',{name:'Choose your workspace'}).waitFor();await m.p.getByRole('button',{name:/National CI/}).click();await m.p.getByRole('heading',{name:'Projects',exact:true}).waitFor({timeout:30000});
  const browserRail=m.p.getByRole('navigation',{name:'Authorized modules'});await browserRail.getByRole('button',{name:'Projects',exact:true}).waitFor();
+ await m.p.getByRole('button',{name:'National Enterprises ERP home'}).waitFor();
+ assert.equal(await m.p.getByRole('button',{name:'National Enterprises ERP home'}).locator('img').getAttribute('src'),'/national-logo.png');
+ const settings=async(who,method='get',data)=>{const response=await who.c.request[method](api+'/api/mail/settings',{headers:who.h,...(data?{data}:{})});return {status:response.status(),body:(await response.json()).data};};
+ const oldMail=await settings(f);assert.equal(oldMail.status,200);assert.deepEqual(oldMail.body.alwaysBcc,['archive@nemr.example.test']);assert.equal(oldMail.body.companyName,'NEMR synthetic identity');
+ const nationalMail=await settings(m);assert.equal(nationalMail.status,200);assert.equal(nationalMail.body.companyName,'National Enterprises');assert.deepEqual(nationalMail.body.alwaysBcc,[]);assert.equal(nationalMail.body.autoDeliveryMail,false);
+ assert.equal((await settings(m,'put',{alwaysBcc:['archive@nemr.example.test']})).status,400);
+ assert.equal((await settings(m,'put',{autoDeliveryMail:true})).status,400);
+ assert.equal((await settings(m,'put',{alwaysBcc:['archive@nationalgroupinc.com'],autoDeliveryMail:false})).status,200);
+ assert.deepEqual((await settings(m)).body.alwaysBcc,['archive@nationalgroupinc.com']);assert.deepEqual((await settings(f)).body,oldMail.body);
+ const sender=await m.c.request.get(api+'/api/mail/me',{headers:m.h});assert.equal(sender.status(),200);assert.equal((await sender.json()).data.reason,'NATIONAL_SENDER_REQUIRED');
  // Explicit plant is authoritative even for an admin.
  const request=async (who,method,path,options={},expected=200)=>{const r=await who.c.request[method](api+'/api/projects'+path,{headers:who.h,...options});const body=await r.text();assert.equal(r.status(),expected,method+' '+path+': '+body.slice(0,1200));return JSON.parse(body).data;};
  const denied=await f.c.request.get(api+'/api/projects',{headers:f.h});assert.equal(denied.status(),403);
@@ -116,7 +127,9 @@ try{
 
  
  await action('PAYMENT',{direction:'IN',amount:'100',reference:'CI-RECEIPT-1',evidence:proof._id});
- const report=await m.c.request.get(api+'/api/projects'+base+'/report',{headers:m.h});assert.equal(report.status(),200);const result=XLSX.read(await report.body());assert.ok(result.SheetNames.includes('Money flow'));
+ const report=await m.c.request.get(api+'/api/projects'+base+'/report',{headers:m.h});assert.equal(report.status(),200);const result=XLSX.read(await report.body());assert.ok(result.SheetNames.includes('Money flow'));assert.equal(result.Sheets['Project summary'].B1.v,'National Enterprises');
+ const summary=await m.c.request.get(api+'/api/projects'+base+'/report.pdf',{headers:m.h});assert.equal(summary.status(),200);assert.equal((await summary.body()).subarray(0,5).toString(),'%PDF-');
+ assert.equal((await f.c.request.get(api+'/api/projects'+base+'/report.pdf',{headers:f.h})).status(),403);
  const detail=await request(m,'get',base);assert.equal(detail.project.totalBilled,25000);assert.equal(detail.project.totalExpense,2000);assert.equal(detail.project.totalMaterial,3500);assert.equal(detail.project.cashOut,2000);assert.equal(detail.project.cashIn,10000);
  const secondPoint=project.points[1]._id;await action('EXECUTION',{point:secondPoint,quantity:1});
  await action('STATUS',{target:'TESTING'});await action('STATUS',{target:'COMPLETED'},409);

@@ -75,12 +75,13 @@ function Settings() {
   return (
     <Panel title={<><Mail size={15} /> Sending</>}>
       <GoogleState g={data.google} />
+      {data.national&&<p className="text-sm text-secondary">National email settings are independent. Archive addresses must use @nationalgroupinc.com. Automatic email is disabled until a dedicated mailbox is authorized; in-app BG reminders stay active.</p>
       <div className="mc-grid">
         <label className="mc-field"><span>Archive BCC on every mail</span><input className="input" value={f.alwaysBcc} onChange={(e) => setF({ ...f, alwaysBcc: e.target.value })} placeholder="mail-archive@yourcompany.com" /></label>
-        <label className="mc-field"><span>Company name in the "Sent by" line</span><input className="input" value={f.companyName} onChange={(e) => setF({ ...f, companyName: e.target.value })} placeholder="Your company name" /></label>
+        <label className="mc-field"><span>Company name in the "Sent by" line</span><input className="input" readOnly={Boolean(data.national)} value={f.companyName} onChange={(e) => setF({ ...f, companyName: e.target.value })} placeholder="Your company name" /></label>
       </div>
       <label className="mc-check">
-        <input type="checkbox" checked={f.autoDeliveryMail} disabled={!can("admin.update")} onChange={(e) => setF({ ...f, autoDeliveryMail: e.target.checked })} />
+        <input type="checkbox" checked={f.autoDeliveryMail} disabled={!can("admin.update")||Boolean(data.national)} onChange={(e) => setF({ ...f, autoDeliveryMail: e.target.checked })} />
         <span><strong>Delivery mail</strong> — when Dispatch confirms a delivery, the customer is mailed that the goods arrived, from the Gmail of the person confirming it. They can untick it for one delivery; a mail that cannot go is noted on the shipment, with a button to send it.</span>
       </label>
       {can("admin.update") && <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>

@@ -175,7 +175,7 @@ export async function createDocument(lh,{title,subject,size='A4',compactPurchase
   /* One look for every document: the quotation's navy, unless PDF_BRAND=plant. */
   if (process.env.PDF_BRAND !== 'plant' && lh?.settings) lh.settings.accentColor = PALETTE.navy;
   /* The logo as a watermark behind the content of every page — drawn as each page opens. */
-  const logo = (isNemr(lh?.company?.legalName)&&brandAsset('logo')) || await watermarkLogo(lh?.logo);
+  const logo = lh?.plant?.code==='NILS002' ? brandAsset('logo','NILS002') : (isNemr(lh?.company?.legalName)&&brandAsset('logo')) || await watermarkLogo(lh?.logo);
   // Use the same configured NEMR asset in the header if this plant has no separate logo.
   if(lh&&!lh.logo&&logo)lh.logo=logo;
   // Reserve the actual footer height for purchase documents, including a separate
@@ -243,7 +243,7 @@ export function drawHeader(doc,lh,{title,copyLabel,subtitle,compactPurchase=fals
   const {company:c,settings:s}=lh;
   const x=doc.page.margins.left,w=contentWidth(doc),top=doc.page.margins.top;
   const compact=w<400,logoSize=compact?42:48;
-  const branded=s.showLogo!==false?officialHeader(doc,c.legalName,x,top,w,compact?48:compactPurchase?62:67):null;
+  const branded=s.showLogo!==false?officialHeader(doc,c.legalName,x,top,w,compact?48:compactPurchase?62:67,lh.plant?.code):null;
   let lineY;
   if(branded!=null){doc.y=branded+3;}
   else {

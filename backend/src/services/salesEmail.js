@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
+import { NATIONAL_NAME, NATIONAL_WEBSITE } from './nationalIdentity.js';
 import { EmailLog, CompanyProfile } from '../models/salesCrm.js';
 import { timeline } from './leadTimeline.js';
 import { audit } from './salesAudit.js';
@@ -148,12 +149,19 @@ export async function sendDocumentEmail({
   /* Mail centre: the sender's own Gmail (address verified by an administrator, Gmail connected),
      archive BCC, validated recipients. Refused with the reason before anything is logged. */
   const { envelope, transportFor } = await import('./mail/mailCentre.js');
-  const env = await envelope({ actor, to: requested, cc, bcc });
+  const env = await envelope({ actor, to: requested, cc, bcc, plant:entity.plant });
+  if(env.national)replyTo=env.replyTo;
   const recipients = env.to;
   cc = env.cc;
   bcc = env.bcc;
 
-  const profile = await CompanyProfile.findOne({}).lean();
+  // A National document must never use the legacy/company-wide legal details or logo.
+  let profile;
+  if(env.national){
+    const {loadLetterhead}=await import('./companySettings.js');
+    const lh=await loadLetterhead({plant:env.plant,documentLabel:entity.number});
+    profile={...lh.company,tradeName:NATIONAL_NAME,website:lh.company.website||NATIONAL_WEBSITE,pdfAccentColor:lh.settings.accentColor};
+  }else profile=await CompanyProfile.findOne({}).lean();
   const token = makeToken({
     e: String(entity._id),
     t: entityType,
@@ -165,6 +173,7 @@ export async function sendDocumentEmail({
     entityType,
     entityId: entity._id,
     entityNumber: entity.number,
+    ...(env.national?{plant:env.plant}:{}),
     lead: entity.lead,
     customer: entity.customer,
     to: recipients, cc, bcc, replyTo: replyTo || env.replyTo,

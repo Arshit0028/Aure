@@ -36,7 +36,7 @@ test('config: off unless client, secret and a work domain are all set; callback 
   assert.equal(google.config({}).enabled, false);
   assert.equal(google.config({ GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'y' }).enabled, false);
   assert.equal(cfg.enabled, true);
-  assert.deepEqual(cfg.domains, ['nemrgroup.com']);
+  assert.deepEqual(cfg.domains, ['nemrgroup.com','nationalgroupinc.com']);
   assert.equal(cfg.redirectUri, 'https://erp.example.com/api/auth/google/callback');
   assert.equal(google.config({ GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'y', GOOGLE_WORKSPACE_DOMAINS: 'a.com', GOOGLE_GMAIL_SEND: 'off' }).gmailSend, false);
 });
@@ -97,4 +97,11 @@ test('raw mail for Gmail: From, To, Cc, Bcc kept for Gmail to deliver, the PDF a
   assert.match(raw, /^Subject: Purchase order PO-0042/m);
   assert.match(raw, /filename=PO-0042\.pdf/);
   assert.ok(raw.includes(pdf.toString('base64')));
+});
+
+test('National work domain: verified Workspace only and exact domain matching',async()=>{
+ const national=good({email:'employee@nationalgroupinc.com',hd:'nationalgroupinc.com'});
+ assert.equal((await google.verifyIdToken(cfg,sign(national))).email,national.email);
+ await assert.rejects(google.verifyIdToken(cfg,sign({...national,hd:'nemrgroup.com'})),e=>e.code==='WRONG_DOMAIN');
+ await assert.rejects(google.verifyIdToken(cfg,sign({...national,email:'employee@nationalgroupinc.com.evil.test'})),e=>e.code==='WRONG_DOMAIN');
 });

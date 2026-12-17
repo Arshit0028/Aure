@@ -92,7 +92,7 @@ function label(doc, t, x, y, opts = {}) {
 
 function header(doc,v){
  const W=doc.page.width,w=W-2*M,top=20;
- const end=v.presentation?.showLogo===false?null:officialHeader(doc,v.company.name,M,top,w,67);
+ const end=v.presentation?.showLogo===false?null:officialHeader(doc,v.company.name,M,top,w,67,v.plantCode);
  if(end==null){
   let tx=M;
   if(v.presentation?.showLogo!==false&&v.logo){try{doc.image(v.logo,M,top,{fit:[48,48]});tx+=58;}catch{}}
@@ -445,7 +445,7 @@ export async function renderNemrQuotation(view, { insertPages = 0, include = nul
   registerFonts(doc);
 
   /* Each page opens with the logo watermark behind its content, then the header. */
-  const markLogo=(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
+  const markLogo=view.plantCode==='NILS002'?brandAsset('logo','NILS002'):(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
   let footerReserve;
   const furnish=()=>{footerReserve??=quotationFooterHeight(doc,view)+14;doc.page.margins.bottom=footerReserve;drawWatermark(doc,markLogo,{defaultOpacity:.07,scale:.62});header(doc,view);};
   doc.on('pageAdded', furnish);
