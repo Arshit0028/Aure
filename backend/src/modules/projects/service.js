@@ -68,7 +68,7 @@ export async function createProject({body,file,actor,session}){
     if(new Set(related.map(m=>m.id)).size!==related.length)throw badRequest('Repeated material identity under point '+r.point+'. Consolidate quantities explicitly.');
     const materials=related.map(m=>({item:m.id,sku:m.sku,name:m.description,uom:m.uom,planned:m.quantity,source:m.source}));
     if(r.kind==='MATERIAL'&&!materials.some(m=>same(m.item,r.id)))materials.push({item:r.id,sku:r.sku,name:r.description,uom:r.uom,planned:r.quantity,source:r.source});
-    return {code:r.point,description:r.description,kind:r.kind,item:r.id,sku:r.sku,uom:r.uom,quantity:r.quantity,rate:r.rate,amount:r.amount,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
+    return {code:r.point,description:r.description,kind:r.kind,item:r.id,sku:r.sku,uom:r.uom,quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
   });
   const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:String(file.originalname).slice(0,200),points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,createdBy:actor._id}],{session});
   await Doc.create([{plant:p.plant,project:p._id,kind:'ANNEXURE',revision:1,status:'APPROVED',name:p.sourceName,mime:file.mimetype||'application/octet-stream',checksum:sourceHash,bytes:file.buffer.length,content:file.buffer,createdBy:actor._id,approvedBy:actor._id,approvedAt:new Date()}],{session});
@@ -303,7 +303,7 @@ export async function decideEvent({plant,id,eventId,actor,decision,session}){
       p.totalBilled+=d.net;p.totalDiscount+=d.discount;
     }else if(e.kind==='REVISION'){
       if(d.revision!==p.revision)throw conflict('Another BOQ revision was approved. Prepare a fresh revision.');
-      for(const l of d.changes){const x=getPoint(p,l.point);if(l.quantity<Math.max(x.executed,x.billed))throw conflict('Revision is now below actual execution or billing.');x.quantity=l.quantity;x.rate=l.rate;x.amount=l.amount;if(x.gst!==null&&x.gst!==undefined)x.tax=Math.round(l.amount*x.gst/100);x.executedLimit=0;}
+      for(const l of d.changes){const x=getPoint(p,l.point);if(l.quantity<Math.max(x.executed,x.billed))throw conflict('Revision is now below actual execution or billing.');x.quantity=l.quantity;x.rate=l.rate;x.amount=l.amount;x.printedRate=undefined;x.rateBasis=undefined;if(x.gst!==null&&x.gst!==undefined)x.tax=Math.round(l.amount*x.gst/100);x.executedLimit=0;}
       p.contractValue=p.points.reduce((s,x)=>s+x.amount,0);if(p.taxComplete)p.contractTax=allocateTax(p.points,p.taxMethod).total;p.revision++;
     }else if(e.kind==='STATUS'&&d.target==='CLOSED'){
       if(!admin(actor))throw forbidden('Final project closure requires administrator sign-off.');

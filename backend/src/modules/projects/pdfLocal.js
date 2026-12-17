@@ -7,24 +7,24 @@ import { fileURLToPath } from 'node:url';
 
 const run=promisify(execFile);
 const options={timeout:15000,maxBuffer:1024*1024,encoding:'utf8',windowsHide:true};
-const MAX_PAGES=12;
+const MAX_PAGES=24;
 const portableScript=fileURLToPath(new URL('../../../ocr/extract.mjs',import.meta.url));
 // Never expose ERP credentials to an untrusted document processor.
 const isolatedEnv=()=>({PATH:process.env.PATH||'',HOME:tmpdir(),TMPDIR:tmpdir(),LANG:'C.UTF-8',OMP_THREAD_LIMIT:'2',...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})});
 const portable=async(file)=>{
- const {stdout}=await run(process.execPath,['--max-old-space-size=256',portableScript,file],{...options,timeout:100000,maxBuffer:2*1024*1024,env:isolatedEnv(),killSignal:'SIGKILL'});
+ const {stdout}=await run(process.execPath,['--max-old-space-size=256',portableScript,file],{...options,timeout:240000,maxBuffer:4*1024*1024,env:isolatedEnv(),killSignal:'SIGKILL'});
  const {pages}=JSON.parse(stdout);
  if(!Array.isArray(pages)||!pages.length||pages.length>MAX_PAGES||pages.some(p=>typeof p.content!=='string'||!p.content.trim()))throw Error('Incomplete local PDF read');
  const ocrPages=pages.filter(p=>p.ocr).length;
- return {sheets:pages.map((p,i)=>pageSheet(p.content,i+1,p.ocr)),warnings:[ocrPages?'Offline OCR read '+ocrPages+' scanned page(s). Verify every digit, unit, description and printed amount.':'Offline text extraction completed. Verify column alignment and every printed value.','PDF text columns are provisional; check every page including any image-only areas. Never infer material quantities from descriptions.']};
+ return {sheets:pages.map((p,i)=>pageSheet(p.content,i+1,p.ocr,p.gridRows,p.alternatives)),warnings:[ocrPages?'Offline OCR read '+ocrPages+' scanned page(s). Verify every digit, unit, description and printed amount.':'Offline text extraction completed. Verify column alignment and every printed value.','All PDF pages were read; detected grid cells and numeric OCR are provisional. Check the original values and any unrecognized pages. Never infer material quantities from descriptions.']};
 };
-function pageSheet(page,index,ocr=false){
+function pageSheet(page,index,ocr=false,gridRows,alternatives){
   // Preserve the printed ordering. Wrapped rows, blanks and merged cells are
   // intentionally NOT inferred, so the operator can compare with the source.
   const lines=page.replace(/\r/g,'').split('\n');
-  const rows=lines.map(line=>line.trim().split(/\s{2,}|\t+/).map(v=>v.trim()));
+  const rows=Array.isArray(gridRows)&&gridRows.length?gridRows:lines.map(line=>line.trim().split(/\s{2,}|\t+/).map(v=>v.trim()));
   if(rows.length>1000||rows.some(r=>r.length>50))throw Error('Page exceeds review limits');
-  return {name:'PDF page '+index+(ocr?' (OCR)':''),rows};
+  return {name:'PDF page '+index+(ocr?' (OCR)':''),rows,ocr,page:index,rawText:page,...(alternatives?{alternatives}:{})};
 }
 let running=0;
 /** Local-only, bounded and optional. No network, shell, or user-derived paths. */

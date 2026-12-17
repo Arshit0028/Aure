@@ -28,7 +28,7 @@ export function extendedPaise(q,rate) {
   return result;
 }
 export function qtyAdd(a,b){return Number((Number(a)+Number(b)).toFixed(6));}
-export function unit(v){const k=identity(v).replace(/\./g,'');return ({'M2':'SQM','M²':'SQM','SQ M':'SQM','SQ METER':'SQM','SQUARE METRE':'SQM','M3':'CUM','M³':'CUM','CU M':'CUM','CUBIC METRE':'CUM','M':'MTR','METER':'MTR','METRE':'MTR','METERS':'MTR','NO':'NOS','NUMBER':'NOS','NUMBERS':'NOS','LS':'JOB','LUMP SUM':'JOB','KGS':'KG','KILOGRAM':'KG','LITRE':'LTR','LITRES':'LTR','HOUR':'HR','HOURS':'HR'}[k]||k);}
+export function unit(v){const k=identity(v).replace(/\./g,'');return ({'M2':'SQM','M²':'SQM','SQ M':'SQM','SQ METER':'SQM','SQUARE METRE':'SQM','M3':'CUM','M³':'CUM','CU M':'CUM','CUBIC METRE':'CUM','M':'MTR','METER':'MTR','METRE':'MTR','METERS':'MTR','NO':'NOS','NUMBER':'NOS','NUMBERS':'NOS','LS':'JOB','LUMP SUM':'JOB','KGS':'KG','KILOGRAM':'KG','LITRE':'LTR','LITRES':'LTR','HOUR':'HR','HOURS':'HR','RMT':'MTR','RM':'MTR','RUNNING METRE':'MTR','RUNNING METER':'MTR','EACH':'NOS','EA':'NOS','UNIT':'NOS','SQMETER':'SQM','SQ METRE':'SQM','CU METRE':'CUM'}[k]||k);}
 export function masterSku(row) { return 'NILS002-PRJ-'+digest([row.kind==='MATERIAL'?'MATERIAL':'PRODUCT',identity(row.description),row.uom]).slice(0,24).toUpperCase(); }
 export function normalizeRows(input) {
   if (!Array.isArray(input) || !input.length || input.length>MAX_POINTS) invalid('Provide 1–'+MAX_POINTS+' reviewed lines.');
@@ -42,16 +42,25 @@ export function normalizeRows(input) {
     const key=identity(parent)+'|'+identity(point); if(seen.has(key)) invalid(label+': duplicate point code.');seen.add(key);
     const description=text(r.description,label+' description',3000),uom=text(unit(r.uom),label+' unit',30);
     const quantity=number(r.quantity,label+' quantity');
-    let rate=0,amount=0;
+    let rate=0,amount=0,printedRate,rateBasis;
     if(!parent){
       rate=number(r.rate,label+' rate',{zero:true,decimals:12});
       amount=extendedPaise(quantity,rate);
-      if(r.amount!==undefined&&r.amount!==null&&String(r.amount).trim()!==''&&paise(r.amount,label+' printed amount',true)!==amount) invalid(label+': quantity × rate differs from printed amount. Reconcile using award evidence.');
+      if(r.amount!==undefined&&r.amount!==null&&String(r.amount).trim()!==''){
+        const printedAmount=paise(r.amount,label+' printed amount',true);
+        if(printedAmount!==amount){
+          if(r.rateBasis!=='PRINTED_AMOUNT')invalid(label+': quantity × rate differs from printed amount. Verify the printed rate and amount; select rounded-rate reconciliation only if the displayed rate is rounded.');
+          const decimals=String(r.rate).replace(/,/g,'').split('.')[1]?.length??0;
+          const effective=Number((printedAmount/100/quantity).toFixed(12));
+          if(decimals>12||!Number.isFinite(effective)||Number(effective.toFixed(decimals))!==rate||extendedPaise(quantity,effective)!==printedAmount)invalid(label+': printed amount does not reconcile with the displayed rate precision.');
+          printedRate=rate;rateBasis='PRINTED_AMOUNT';rate=effective;amount=printedAmount;
+        }
+      }
     }
     const source=text(r.source||label,label+' source',180);
     const gst=!parent&&r.gst!==undefined&&r.gst!==null&&String(r.gst).trim()!==''?number(String(r.gst).replace(/%$/,'').trim(),label+' GST rate',{zero:true,decimals:4,max:100}):null;
     const tax=gst===null?null:Math.round(amount*gst/100);
-    return {point,kind,parent,description,uom,quantity,rate,amount,gst,tax,sku:text(r.sku||'',label+' SKU',100,false).toUpperCase(),source};
+    return {point,kind,parent,description,uom,quantity,rate,amount,gst,tax,...(rateBasis?{printedRate,rateBasis}:{}),sku:text(r.sku||'',label+' SKU',100,false).toUpperCase(),source};
   });
   const points=new Set(rows.filter(r=>!r.parent).map(r=>identity(r.point)));
   if(!points.size) invalid('No priced BOQ points.');
