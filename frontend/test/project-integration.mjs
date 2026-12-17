@@ -17,16 +17,17 @@ const file=(name,buffer,mimeType='application/vnd.openxmlformats-officedocument.
 let browser;
 try{
  await mongoose.connect(uri);const db=mongoose.connection.db;assert.equal(db.databaseName,'aure_ci_projects');
- const national=id(),first=id(),manager=id(),approver=id(),firstUser=id(),role=id(),unit=id(),gst=id(),existing=id(),firstItem=id(),warehouse=id(),otherWarehouse=id(),cashAccount=id(),counterAccount=id(),order=id(),customer=id();
+ const national=id(),first=id(),manager=id(),approver=id(),firstUser=id(),viewerUser=id(),viewerRole=id(),role=id(),unit=id(),gst=id(),existing=id(),firstItem=id(),warehouse=id(),otherWarehouse=id(),cashAccount=id(),counterAccount=id(),order=id(),customer=id();
  await db.collection('plants').insertMany([{_id:national,code:'NILS002',name:'National CI',isActive:true},{_id:first,code:'NEMR001',name:'Manufacturing CI',isActive:true}]);
  await db.collection('plant_document_profiles').insertOne({plant:national,legalName:'National CI Company',address:{line1:'Synthetic address',city:'Test city',stateCode:'02',pincode:'174101'},gstin:'02AAAAA0000A1Z5',signatoryName:'Synthetic signatory',isActive:true});
  const nationalMailLog=id(),firstMailLog=id(),legacyMailLog=id();
  await db.collection('emaillogs').insertMany([{_id:nationalMailLog,plant:national,number:'CI-MAIL-NATIONAL',sentBy:manager,subject:'National mail fixture',entityType:'Quotation',status:'SENT',createdAt:new Date()},{_id:firstMailLog,plant:first,number:'CI-MAIL-FIRST',sentBy:firstUser,subject:'First plant mail fixture',entityType:'Quotation',status:'SENT',createdAt:new Date()},{_id:legacyMailLog,number:'CI-MAIL-LEGACY',sentBy:firstUser,subject:'Legacy mail fixture',entityType:'Quotation',status:'SENT',createdAt:new Date()}]);
  await db.collection('mail_settings').insertOne({key:'default',companyName:'NEMR synthetic identity',alwaysBcc:['archive@nemr.example.test'],autoDeliveryMail:true});
- await db.collection('roles').insertOne({_id:role,code:'ADMIN',name:'Synthetic admin',permissions:['*'],isActive:true});
+ await db.collection('roles').insertMany([{_id:role,code:'ADMIN',name:'Synthetic admin',permissions:['*'],isActive:true},{_id:viewerRole,code:'CI_PROJECT_VIEWER',name:'Synthetic client viewer',permissions:['projects.read'],isActive:true}]);
  const hash=await argon2.hash(password);
  await db.collection('users').insertMany([[manager,'manager'],[approver,'approver'],[firstUser,'first']].map(([uid,n])=>({_id:uid,name:n,email:n+'@example.test',passwordHash:hash,roles:[role],isActive:true})));
- await db.collection('user_plant_access').insertMany([{user:manager,allPlants:true,plants:[national,first],defaultPlant:national,version:1},{user:approver,allPlants:false,plants:[national],defaultPlant:national,version:1},{user:firstUser,allPlants:false,plants:[first],defaultPlant:first,version:1}]);
+ await db.collection('users').insertOne({_id:viewerUser,name:'viewer',email:'viewer@example.test',passwordHash:hash,roles:[viewerRole],isActive:true});
+ await db.collection('user_plant_access').insertMany([{user:viewerUser,allPlants:false,plants:[national],defaultPlant:national,version:1},{user:manager,allPlants:true,plants:[national,first],defaultPlant:national,version:1},{user:approver,allPlants:false,plants:[national],defaultPlant:national,version:1},{user:firstUser,allPlants:false,plants:[first],defaultPlant:first,version:1}]);
  await db.collection('uoms').insertOne({_id:unit,code:'NOS',name:'Numbers',isActive:true,decimals:0});
  await db.collection('taxes').insertOne({_id:gst,code:'CI-GST18',name:'GST 18%',type:'GST',rate:18,isActive:true});
  await db.collection('items').insertMany([{_id:existing,plant:national,sku:'CI-NATIONAL-WORK',name:'Install test fixture',type:'SERVICE',uom:unit,isActive:true,isProduct:true,isSaleable:true,productStatus:'ACTIVE',isManufactured:false,isSerialTracked:false},{_id:firstItem,plant:first,sku:'CI-FIRST-WORK',name:'Install test fixture',type:'SERVICE',uom:unit,isActive:true,isProduct:true,isSaleable:true,productStatus:'ACTIVE'}]);
@@ -39,7 +40,7 @@ try{
  start(process.execPath,['src/index.js'],'backend/');start('npm',['run','dev','--','--host','localhost','--strictPort','--port','5174'],'frontend/');await ready(api+'/health');await ready(web);
  browser=await chromium.launch({headless:true});
  async function signIn(n){const c=await browser.newContext(),p=await c.newPage();await p.goto(web+'/login');await p.locator('input[autocomplete="username"]').fill(n+'@example.test');await p.locator('input[autocomplete="current-password"]').fill(password);await p.getByRole('button',{name:'Sign in to workspace'}).click();await p.waitForFunction(()=>!!localStorage.getItem('ferp.access'),{},{timeout:30000});return {c,p,h:{Authorization:'Bearer '+await p.evaluate(()=>localStorage.getItem('ferp.access')),'X-Plant':String(n==='first'?first:national)}};}
- const m=await signIn('manager'),a=await signIn('approver'),f=await signIn('first');
+ const m=await signIn('manager'),a=await signIn('approver'),f=await signIn('first'),viewer=await signIn('viewer');
  await m.p.goto(web+'/projects');await m.p.getByRole('heading',{name:'Choose your workspace'}).waitFor();await m.p.getByRole('button',{name:/National CI/}).click();await m.p.getByRole('heading',{name:'Projects',exact:true}).waitFor({timeout:30000});
  const browserRail=m.p.getByRole('navigation',{name:'Authorized modules'});await browserRail.getByRole('button',{name:'Projects',exact:true}).waitFor();
  await m.p.getByRole('button',{name:'National Enterprises ERP home'}).waitFor();
@@ -90,6 +91,8 @@ try{
  const nextReview=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(nextReview.newCount,0);await submit({...data,token:nextReview.token},409);
  const base='/'+project._id,point=project.points[0]._id;
  const action=(name,data={},expected=200)=>request(m,'post',base+'/actions',{data:{action:name,requestKey:id().toString(),...data}},expected);
+ await request(viewer,'get',base,{},404);await action('VIEWER',{viewer:String(viewerUser)});
+ const visibleProject=await request(viewer,'get',base);assert.equal(visibleProject.viewer,true);assert.equal(visibleProject.project.sourceReview,undefined);assert.equal(visibleProject.purchaseOrders,undefined);
  const approve=(event,who=a,expected=200)=>request(who,'post',base+'/events/'+event._id+'/decision',{data:{decision:'APPROVE'}},expected);
  const attach=async(kind,extra={})=>request(m,'post',base+'/documents',{multipart:{file:file(kind+'.pdf',pdf,'application/pdf'),payload:JSON.stringify({kind,...extra})}},201);
  const docApprove=async(doc)=>{await request(m,'post',base+'/documents/'+doc._id+'/submit');await request(m,'post',base+'/documents/'+doc._id+'/decision',{data:{action:'APPROVE'}},403);await request(a,'post',base+'/documents/'+doc._id+'/decision',{data:{action:'APPROVE'}});};
