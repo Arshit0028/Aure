@@ -1,11 +1,12 @@
 import { useEffect,useMemo,useRef,useState } from 'react';
 import { Link,useNavigate,useParams } from 'react-router-dom';
-import { ArrowUpRight,FolderKanban,Plus,FileSpreadsheet,FileText,CheckCircle2,AlertTriangle,Search,Download,ChevronLeft,ChevronRight,Package,Wallet,CalendarDays } from 'lucide-react';
+import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Search,Download,ChevronLeft,ChevronRight,Package,Wallet,CalendarDays } from 'lucide-react';
 import { api,get,post,upload,getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePlantAccess } from '../../components/PlantSwitcher.jsx';
 import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise } from './annexure.js';
 import './projects.css';
+import ProjectPreview,{TenderUpload} from './ProjectPreview.jsx';
 
 const money=v=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2}).format(Number(v||0)/100);
 const qty=v=>Number(v||0).toLocaleString('en-IN',{maximumFractionDigits:6});
@@ -41,13 +42,33 @@ function ProjectList(){const [q,setQ]=useState(''),[page,setPage]=useState(1),{d
 </>;}
 
 function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [header,setHeader]=useState({name:'',clientName:'',tenderNo:'',awardNo:'',poNo:'',schedule:'',site:'',awardDate:'',completionDate:'',salesOrder:''}),[file,setFile]=useState(null),[consent,setConsent]=useState(false),[inspection,setInspection]=useState(null),[rows,setRows]=useState([]),[sheet,setSheet]=useState(''),[headerRow,setHeaderRow]=useState(1),[lastRow,setLastRow]=useState(0),[mapping,setMapping]=useState({}),[kind,setKind]=useState('WORK'),[allowCached,setAllowCached]=useState(false),[review,setReview]=useState(null),[total,setTotal]=useState(''),[tax,setTax]=useState(''),[taxMethod,setTaxMethod]=useState('GROUP'),[confirmed,setConfirmed]=useState(false),[onlyBlocked,setOnlyBlocked]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const setH=(k,v)=>setHeader(h=>({...h,[k]:v}));const invalidate=()=>{setReview(null);setConfirmed(false)};const setR=(updated)=>{setRows(updated);invalidate();};
+ const setH=(k,v)=>{setHeader(h=>({...h,[k]:v}));setConfirmed(false);};const invalidate=()=>{setReview(null);setConfirmed(false)};const setR=(updated)=>{setRows(updated);invalidate();};
  const checks=useMemo(()=>draftChecks(rows),[rows]);const blocked=checks.filter(x=>x.length).length;
  const selected=inspection?.sheets?.find(s=>s.name===sheet);const heading=selected?.rows?.[headerRow-1]||[];
  function changeSheet(name,source=inspection){const s=source?.sheets?.find(x=>x.name===name);setSheet(name);setHeaderRow(1);setLastRow(s?.rows?.length||0);setMapping(suggest(s?.rows[0]||[]));}
  const [uploadError,setUploadError]=useState('');
  const [progress,setProgress]=useState(null);
  const previousMetadata=useRef({});
+ const sourcesRef=useRef(null),detailsRef=useRef(null),boqRef=useRef(null),previewRef=useRef(null);
+ function reveal(ref){
+   if(!ref.current)return;
+   if(ref.current.tagName==='DETAILS')ref.current.open=true;
+   ref.current.focus({preventScroll:true});
+   ref.current.scrollIntoView({block:'start'});
+ }
+ function openRows(source){
+   setOnlyBlocked(false);
+   setFilterSource(source&&file.length>1?source.id+' / ':'');
+   reveal(boqRef);
+ }
+ function showSource(source){
+   if(source.lines)return openRows(source);
+   const index=inspection.sources.indexOf(source);
+   if(file[index]?.name.toLowerCase().endsWith('.pdf'))viewSource({source:'S'+(index+1)+' / page 1'});
+   else reveal(sourcesRef);
+ }
+ function selectFiles(files){setConsent(false);inspect(files,false);}
+
  const [filterSource,setFilterSource]=useState('');
  function viewSource(row){
    const page=row.source?.match(/(?:PDF )?page\s+(\d+)/i)?.[1];
@@ -75,6 +96,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
        setUploadError('No rows were detected on retry. Your current draft was kept. '+(data.warnings?.[0]||''));
        return;
      }
+     if(sourcesRef.current)sourcesRef.current.open=false;
      const previous=previousMetadata.current;
      previousMetadata.current=data.metadata||{};
      setHeader(h=>mergeHeader(h,previous,data.metadata||{}));
@@ -83,6 +105,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      setOnlyBlocked(false);setAllowCached(false);
      setTotal(data.declaredTotal||'');setTax(data.declaredTax||'');
      if(data.sheets?.length)changeSheet(data.sheets[0].name,data);
+     requestAnimationFrame(()=>reveal(previewRef));
    }catch(e){
      setUploadError(err(e)+(inspection?' The previous annexure and draft are still selected.':''));
      if(!inspection)setFile(input);
@@ -95,13 +118,18 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  async function validate(){if(rows.some(r=>r.needsFormulaReview)&&!allowCached){setError('Verify workbook cached formula values before validation.');return;}if(blocked){setFilterSource('');setOnlyBlocked(true);setError('Correct '+blocked+' highlighted draft line(s) before master review.');return;}setBusy(true);setError('');setConfirmed(false);setReview(null);try{const {data}=await post('/projects/review',{rows,sourceHash:inspection.sourceHash,taxMethod},{silent:true});setReview(data);if(!data.ready){setFilterSource('');setOnlyBlocked(false);}}catch(e){setError(err(e));}finally{setBusy(false);}}
  async function create(){if(!review?.ready||!confirmed||busy)return;setBusy(true);setError('');try{const fd=new FormData();file.forEach(source=>fd.append('file',source));fd.append('payload',JSON.stringify({...header,rows,token:review.token,declaredTotal:total,declaredTax:tax,taxMethod,confirmed:true}));const {data}=await upload('/projects',fd,undefined,{silent:true});navigate('/projects/'+data._id);}catch(e){setError(err(e));}finally{setBusy(false);}}
  if(!can('projects.create')||!can('projects.import'))return <Notice error>Project creation requires project create and import permissions.</Notice>;
- return <><Link className="np-back" to="/projects"><ChevronLeft size={17}/> Projects</Link><div className="np-head"><div><h1>New project</h1><p>Upload the complete contract. Review detected work, products, materials and totals, then create the project.</p></div></div>
- <div className="np-panel"><h2><FileSpreadsheet size={20}/> Contract annexure</h2><Field label="PDF, Excel or CSV · up to 8 files · 5 MB each · 16 MB total">
- <input type="file" multiple accept=".pdf,.xlsx,.xls,.csv" disabled={busy} onChange={e=>{
-   const selectedFiles=Array.from(e.target.files);e.target.value='';
-   if(selectedFiles.length){setConsent(false);inspect(selectedFiles,false);}
- }}/></Field>
+ return <div className="tp-create">
+ <Link className="np-back" to="/projects"><ChevronLeft size={17}/> Projects</Link>
+ {!inspection&&<><div className="np-head"><div><h1>New project</h1><p>Upload a tender to prepare an editable project preview.</p></div></div>
+ <TenderUpload onSelect={selectFiles} busy={busy} progress={progress}/></>}
  {uploadError&&<Notice error>{uploadError}</Notice>}
+ {inspection&&<div ref={previewRef} tabIndex={-1}>
+   <ProjectPreview inspection={inspection} header={header} rows={rows} blocked={blocked} busy={busy}
+     edit={()=>reveal(detailsRef)} openFiles={()=>reveal(sourcesRef)} review={()=>openRows()} showSource={showSource}/>
+ </div>}
+ {file&&<details ref={sourcesRef} className="np-panel tp-settings" tabIndex={-1} open={!inspection}>
+ <summary>Files, extraction notes and column mapping</summary>
+ {inspection&&<TenderUpload compact onSelect={selectFiles} busy={busy} progress={progress}/>}
  {file?.map((source,i)=>{
    const info=inspection?.sources?.[i];
    return <div className="np-doc" key={i}><div><strong>{'S'+(i+1)} · {source.name}</strong>
@@ -112,14 +140,14 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  })}
  {file?.some(source=>source.name.toLowerCase().endsWith('.pdf'))&&<label className="np-check"><input type="checkbox" disabled={busy} checked={consent} onChange={e=>setConsent(e.target.checked)}/> Allow the configured AI provider to read every selected PDF when I re-read this tender.</label>}
  <Button disabled={!file||busy} onClick={()=>inspect(file,consent)}>{busy?'Reading complete tender…':inspection?'Re-read complete tender':'Read complete tender'}</Button>
- {progress!==null&&<p role="status">{progress<100?'Uploading annexure… '+progress+'%':'Reading all pages and worksheets. Scanned documents may take a few minutes.'}</p>}{inspection?.warnings?.map((w,i)=><Notice key={i}>{w}</Notice>)}
- {inspection&&<div className="np-metrics"><Metric label="Pages / worksheets read" value={inspection.coverage?.length??inspection.sheets?.length??0}/><Metric label="Detected tables" value={inspection.tableCount??0}/><Metric label="Draft lines" value={rows.length}/><Metric label="Printed subtotal" value={inspection.declaredTotal?'₹ '+inspection.declaredTotal:'Verify source'}/></div>}{inspection?.coverage?.length>0&&<details className="np-map"><summary>Source coverage · {inspection.coverage.filter(c=>c.tableDetected).length} recognized tables/pages</summary><div className="np-table-scroll"><table><thead><tr><th>Page / worksheet</th><th>Rows found</th><th>Draft lines</th><th>Unmapped source rows</th><th>Status</th></tr></thead><tbody>{inspection.coverage.map(c=><tr key={c.name}><td>{c.name}</td><td>{c.rows}</td><td>{c.extracted}</td><td>{c.unmapped}</td><td>{c.tableDetected?'Detected':'Review needed'}</td></tr>)}</tbody></table></div></details>}{selected&&<details className="np-map"><summary>Advanced source mapping / add missing rows</summary><Notice>Use this only when a source table was not recognized. Adding the same rows again causes duplicate references.</Notice><div className="np-map"><div className="np-fields"><Field label="Worksheet"><select value={sheet} onChange={e=>changeSheet(e.target.value)}>{inspection.sheets.map(s=><option key={s.name}>{s.name}</option>)}</select></Field><Input label="Header row" type="number" min="1" value={headerRow} onChange={v=>{const n=Math.max(1,Number(v)||1);setHeaderRow(n);setMapping(suggest(selected.rows[n-1]||[]));}}/><Input label="Last source row" type="number" min={headerRow+1} max={selected.rows.length} value={lastRow} onChange={v=>setLastRow(Number(v))}/><Field label="Default row kind"><select value={kind} onChange={e=>setKind(e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(k=><option key={k}>{k}</option>)}</select></Field></div><div className="np-fields">{columns.filter(c=>c[0]!=='source').map(([key,label])=><Field key={key} label={label}><select value={mapping[key]??-1} onChange={e=>setMapping(m=>({...m,[key]:Number(e.target.value)}))}><option value={-1}>Not mapped</option>{heading.map((h,i)=><option key={i} value={i}>Column {i+1}: {String(h?.value??h??'')}</option>)}</select></Field>)}</div><label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate()}}/> Use formula cached values only after checking the source Excel.</label><Button secondary onClick={mapRows}>Add mapped source rows</Button><details><summary>Preview source worksheet</summary><div className="np-table-scroll"><table><tbody>{selected.rows.slice(0,1000).map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j}>{String(c?.value??c??'')}</td>)}</tr>)}</tbody></table></div></details></div></details>}
- </div>
- <fieldset disabled={busy} style={{border:0,padding:0,margin:0,minWidth:0}}><div className="np-panel"><h2>Project information</h2><div className="np-fields">{[['name','Project name'],['clientName','Client'],['tenderNo','Tender no.'],['awardNo','Award no.'],['poNo','PO no.'],['schedule','Schedule / package'],['site','Site location'],['awardDate','Award date','date'],['completionDate','Contractual completion','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={header[k]} onChange={v=>setH(k,v)}/>)}<Lookup kind="salesOrders" label="Linked sales order (optional)" value={header.salesOrder} onChange={v=>setH('salesOrder',v)}/></div></div>
- {inspection&&<div className="np-panel"><div className="np-head-small"><div><h2>Review {rows.length} rows</h2><p>Verify every detected line against the original. Only explicitly quantified takeoffs become BOM materials. Review all pages before creating the project.</p></div><Button secondary onClick={()=>{setOnlyBlocked(false);setR([...rows,{...blank(),source:filterSource?filterSource+'manual':''}]);}} disabled={rows.length>=500}><Plus size={16}/> Row</Button></div>{inspection.sources?.length>1&&<Field label="Filter draft by document"><select value={filterSource} onChange={e=>setFilterSource(e.target.value)}><option value="">All documents</option>{inspection.sources.map(src=><option value={src.id+' / '} key={src.id}>{src.id} · {src.name}</option>)}</select></Field>}
+ {inspection?.warnings?.map((w,i)=><Notice key={i}>{w}</Notice>)}
+ {inspection?.coverage?.length>0&&<details className="np-map"><summary>Source coverage · {inspection.coverage.filter(c=>c.tableDetected).length} recognized tables/pages</summary><div className="np-table-scroll"><table><thead><tr><th>Page / worksheet</th><th>Rows found</th><th>Draft lines</th><th>Unmapped source rows</th><th>Status</th></tr></thead><tbody>{inspection.coverage.map(c=><tr key={c.name}><td>{c.name}</td><td>{c.rows}</td><td>{c.extracted}</td><td>{c.unmapped}</td><td>{c.tableDetected?'Detected':'Review needed'}</td></tr>)}</tbody></table></div></details>}{selected&&<details className="np-map"><summary>Advanced source mapping / add missing rows</summary><Notice>Use this only when a source table was not recognized. Adding the same rows again causes duplicate references.</Notice><div className="np-map"><div className="np-fields"><Field label="Worksheet"><select value={sheet} onChange={e=>changeSheet(e.target.value)}>{inspection.sheets.map(s=><option key={s.name}>{s.name}</option>)}</select></Field><Input label="Header row" type="number" min="1" value={headerRow} onChange={v=>{const n=Math.max(1,Number(v)||1);setHeaderRow(n);setMapping(suggest(selected.rows[n-1]||[]));}}/><Input label="Last source row" type="number" min={headerRow+1} max={selected.rows.length} value={lastRow} onChange={v=>setLastRow(Number(v))}/><Field label="Default row kind"><select value={kind} onChange={e=>setKind(e.target.value)}>{['WORK','PRODUCT','MATERIAL'].map(k=><option key={k}>{k}</option>)}</select></Field></div><div className="np-fields">{columns.filter(c=>c[0]!=='source').map(([key,label])=><Field key={key} label={label}><select value={mapping[key]??-1} onChange={e=>setMapping(m=>({...m,[key]:Number(e.target.value)}))}><option value={-1}>Not mapped</option>{heading.map((h,i)=><option key={i} value={i}>Column {i+1}: {String(h?.value??h??'')}</option>)}</select></Field>)}</div><label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate()}}/> Use formula cached values only after checking the source Excel.</label><Button secondary onClick={mapRows}>Add mapped source rows</Button><details><summary>Preview source worksheet</summary><div className="np-table-scroll"><table><tbody>{selected.rows.slice(0,1000).map((r,i)=><tr key={i}>{r.map((c,j)=><td key={j}>{String(c?.value??c??'')}</td>)}</tr>)}</tbody></table></div></details></div></details>}
+ </details>}
+ <fieldset disabled={busy} style={{border:0,padding:0,margin:0,minWidth:0}}><div className="np-panel" tabIndex={-1} ref={detailsRef}><h2>Project information</h2><div className="np-fields">{[['name','Project name'],['clientName','Client'],['tenderNo','Tender no.'],['awardNo','Award no.'],['poNo','PO no.'],['schedule','Schedule / package'],['site','Site location'],['awardDate','Award date','date'],['completionDate','Contractual completion','date']].map(([k,l,t])=><Input key={k} label={l} type={t} value={header[k]} onChange={v=>setH(k,v)}/>)}<Lookup kind="salesOrders" label="Linked sales order (optional)" value={header.salesOrder} onChange={v=>setH('salesOrder',v)}/></div></div>
+ {inspection&&<div className="np-panel" tabIndex={-1} ref={boqRef}><div className="np-head-small"><div><h2>Review {rows.length} rows</h2><p>Verify every detected line against the original. Only explicitly quantified takeoffs become BOM materials. Review all pages before creating the project.</p></div><Button secondary onClick={()=>{setOnlyBlocked(false);setR([...rows,{...blank(),source:filterSource?filterSource+'manual':''}]);}} disabled={rows.length>=500}><Plus size={16}/> Row</Button></div>{inspection.sources?.length>1&&<Field label="Filter draft by document"><select value={filterSource} onChange={e=>setFilterSource(e.target.value)}><option value="">All documents</option>{inspection.sources.map(src=><option value={src.id+' / '} key={src.id}>{src.id} · {src.name}</option>)}</select></Field>}
  {rows.some(r=>r.needsFormulaReview)&&<label className="np-check"><input type="checkbox" checked={allowCached} onChange={e=>{setAllowCached(e.target.checked);invalidate()}}/> I verified spreadsheet formula caches and error cells against the original.</label>}{rows.some(r=>r.roundedRate)&&<details className="np-map"><summary>Printed unit-rate rounding: {rows.filter(r=>r.roundedRate).length} candidates</summary><p>Only use the reconciled effective rate if the printed amount and displayed unit rate are verified. Original printed rate remains in the project audit/export.</p><Button secondary onClick={()=>setR(rows.map(r=>r.roundedRate?{...r,rateBasis:'PRINTED_AMOUNT'}:r))}>Use verified printed amounts for rounding candidates</Button></details>}<div className="np-metrics"><Metric label="Draft lines" value={rows.length}/><Metric label="Lines needing correction" value={blocked}/><Metric label="Material takeoffs" value={rows.filter(r=>r.parent).length}/></div><label className="np-check"><input type="checkbox" checked={onlyBlocked} onChange={e=>setOnlyBlocked(e.target.checked)}/> Show only lines needing correction</label><div className="np-table-scroll"><table className="np-edit-table"><thead><tr>{columns.map(([k,l])=><th key={k}>{l}</th>)}<th>Source checks / master review</th><th>Remove</th></tr></thead><tbody>{rows.map((r,i)=>(!onlyBlocked||checks[i]?.length)&&(!filterSource||r.source?.startsWith(filterSource))?<tr key={i}>{columns.map(([k])=><td key={k}>{k==='kind'?<select value={r[k]} onChange={e=>setR(rows.map((x,j)=>j===i?{...x,[k]:e.target.value}:x))}>{['WORK','PRODUCT','MATERIAL'].map(v=><option key={v}>{v}</option>)}</select>:<input aria-label={k+' row '+(i+1)} value={r[k]||''} onChange={e=>setR(rows.map((x,j)=>j===i?editDraft(x,k,e.target.value):x))}/>}</td>)}<td>{/page\s+\d+/i.test(r.source)&&<Button secondary onClick={()=>viewSource(r)}>Open source page</Button>}{checks[i]?.length>0&&<div className="np-warning"><strong>{checks[i].join(' · ')}</strong></div>}{r.issues?.length>0&&<div className="np-warning">{r.issues.join(' ')}{r.ocrAlternatives&&<details><summary>Other OCR reading</summary>{r.ocrAlternatives.filter(Boolean).join(' | ')}</details>}</div>}{r.roundedRate&&<label className="np-check"><input type="checkbox" checked={r.rateBasis==='PRINTED_AMOUNT'} onChange={e=>setR(rows.map((x,j)=>j===i?{...x,rateBasis:e.target.checked?'PRINTED_AMOUNT':undefined}:x))}/> Use effective rate {r.roundedRate}</label>}{review?.rows[i]&&(review.rows[i].errors.length?<span className="np-warning">{review.rows[i].errors.join(' ')}</span>:review.rows[i].item?<span className="np-good">Reuse {review.rows[i].item.sku}</span>:<span>New {review.rows[i].create?.type} · {review.rows[i].sku}</span>)}</td><td><Button secondary onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove</Button></td></tr>:null)}</tbody></table></div><Field label="GST rounding basis (if GST supplied)"><select value={taxMethod} onChange={e=>{setTaxMethod(e.target.value);invalidate()}}><option value="GROUP">Contract total by GST rate</option><option value="LINE">Round each line separately</option><option value="SCHEDULE">Round by source file and GST rate</option></select></Field><Button disabled={busy||!rows.length} onClick={validate}>Validate BOQ and master identities</Button>
  {review&&<><div className="np-metrics"><Metric label="Verified BOQ subtotal" value={money(review.total)}/>{review.taxComplete&&<Metric label="Contract GST" value={money(review.taxTotal)}/>}<Metric label="New distinct masters" value={review.newCount}/><Metric label="Blocked rows" value={review.rows.filter(r=>r.errors.length).length}/></div><Input label="Printed subtotal from contract (verify INR, excluding GST)" value={total} onChange={v=>{setTotal(v);setConfirmed(false)}}/>{review.taxComplete&&<Input label="Printed GST amount from contract (verify INR)" value={tax} onChange={v=>{setTax(v);setConfirmed(false)}}/>}<label className="np-check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I verified every source page and worksheet, the independent contract totals, all quantities, units, rates, material takeoffs and proposed master records.</label><Button disabled={busy||!review.ready||!confirmed||!total||(review.taxComplete&&!tax)} onClick={create}><CheckCircle2 size={17}/> Create project & lock BOQ</Button></>}</div>}
- </fieldset>{error&&<Notice error>{error}</Notice>}{busy&&progress===null&&<p role="status">Processing…</p>}</>;
+ </fieldset>{error&&<Notice error>{error}</Notice>}{busy&&progress===null&&<p role="status">Processing…</p>}</div>;
 }
 
 const docKinds=['AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'];

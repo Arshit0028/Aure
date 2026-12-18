@@ -55,3 +55,23 @@ test('intact matching headers restore damaged first-page column names',()=>{
  const d=prepareTender([first,next].map((rows,i)=>({name:'Page '+(i+1),page:i+1,ocr:true,rows})));
  assert.deepEqual(d.rows.map(x=>x.amount),['40','15']);
 });
+
+test('automatic preview keeps the award separate and accepts missing annexures',()=>{
+ const sheets=[{name:'Page 1',page:1,rows:[],rawText:'EXAMPLE STATE ENERGY BOARD LIMITED\nSubject: Letter of Award for Construction of Sample Station by Main Road, District Sample against tender No. ABC-001\nAnnexure III, IV & V\nTotal contract 1,23,456.78'}];
+ const award={name:'Award.pdf',role:'AWARD',result:{...prepareTender(sheets),sheets}};
+ const schedule={name:'Annexure-4.pdf',role:'REVIEW',result:{...prepareTender([]),sheets:[]}};
+ const d=combineTender([award,schedule],'test');
+ assert.deepEqual(d.missingAnnexures,['III','V']);
+ assert.equal(d.metadata.clientName,'EXAMPLE STATE ENERGY BOARD LIMITED');
+ assert.equal(d.metadata.name,'Construction of Sample Station');
+ assert.equal(d.metadata.site,'District Sample');
+ assert.equal(d.awardTotal,'123456.78');
+ assert.equal(d.declaredTotal,'');
+ assert.equal(d.rows.length,0);
+});
+
+test('conflicting award totals leave preview value unconfirmed',()=>{
+ const sheets=[{name:'Page 1',page:1,rows:[],rawText:'Total contract 123.00\nTotal contract 456.00'}];
+ const d=combineTender([{name:'Award.pdf',role:'AWARD',result:{...prepareTender(sheets),sheets}}],'test');
+ assert.equal(d.awardTotal,null);
+});

@@ -77,6 +77,16 @@ try{
  // Browser automatically prepares all sheets without selecting a worksheet.
  await m.p.goto(web+'/projects/new');await m.p.locator('input[type=file]').setInputFiles({name:'schedule.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});
  await m.p.getByRole('heading',{name:'Review 3 rows'}).waitFor({timeout:30000});assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
+ const preview=m.p.getByTestId('project-preview');
+ await preview.waitFor({timeout:30000});
+ assert.match(await preview.innerText(),/schedule.xlsx/i);
+ await preview.getByRole('button',{name:'Edit details'}).click();
+ await m.p.getByLabel('Project name',{exact:true}).fill('Preview only');
+ await preview.getByRole('heading',{name:'Preview only'}).waitFor();
+ await preview.getByRole('button',{name:'Manage files'}).click();
+ await m.p.getByRole('button',{name:'Replace files'}).waitFor();
+ await preview.getByRole('button',{name:'Review BOQ'}).click();
+ assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
  const rows=inspection.rows;
  const review=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(review.ready,true,JSON.stringify(review.rows));assert.equal(review.rows[0].item.id,String(existing));assert.equal(review.newCount,2);assert.equal(review.total,35000);assert.equal(review.taxTotal,6300);
  const wrongKind=await request(m,'post','/review',{data:{rows:[{...rows[0],kind:'PRODUCT',sku:'CI-NATIONAL-WORK'}],sourceHash:inspection.sourceHash}});assert.equal(wrongKind.ready,false);assert.equal(wrongKind.rows[0].create,null);

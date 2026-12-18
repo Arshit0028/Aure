@@ -1,3 +1,4 @@
+import {suggestHeader,annexureKey} from './preview.js';
 import {digest,invalid} from './policy.js';
 import {inspectAnnexure,validateFile} from './import.js';
 
@@ -32,7 +33,8 @@ export function combineTender(parts,sourceHash){
   const multi=parts.length>1;
   const out={sourceHash,method:multi?'PACKAGE':parts[0].result.method,rows:[],sheets:[],coverage:[],warnings:[],metadata:{},sources:[],totals:[],tableCount:0};
   const schedules=[];
-  const annexId=label=>label.toUpperCase().replace(/L/g,'I');
+  const annexId=annexureKey;
+  const awardTotals=new Set();
   const supplied=new Set(parts.map(p=>p.name.match(/annexure[\s._-]*([ivxl]+|\d+)\b/i)?.[1]).filter(Boolean).map(annexId));
   const mentioned=new Set();
   for(const {role,result} of parts)if(role==='AWARD'){
@@ -43,10 +45,13 @@ export function combineTender(parts,sourceHash){
       }
       for(const line of raw.split('\n')){
         const amount=line.match(/\b(?:grand\s+)?total\b[^\n]{0,70}?\s(\d[\d,]*\.\d{2})\s*$/i)?.[1];
+        if(amount)awardTotals.add(amount.replace(/,/g,''));
         if(amount)out.warnings.push('Award total found on '+sheet.name+': ₹ '+amount+'. Check the tax basis and compare with the priced schedules.');
       }
     }
   }
+  out.missingAnnexures=[...mentioned].filter(id=>!supplied.has(id));
+  out.awardTotal=awardTotals.size===1?[...awardTotals][0]:null;
   for(const id of mentioned)if(!supplied.has(id))out.warnings.push('Award refers to Annexure '+id+'. No matching filename was found. Check whether it is included or belongs to a separate package.');
 
   for(const [i,{name,role,result:r}] of parts.entries()){
@@ -76,6 +81,7 @@ export function combineTender(parts,sourceHash){
     (schedules.reduce((n,s)=>n+Math.round(Number(String(s[key]).replace(/,/g,''))*100),0)/100).toFixed(2):'';
   out.declaredTotal=multi?sum('declaredTotal'):schedules[0]?.declaredTotal||'';
   out.declaredTax=multi?sum('declaredTax'):schedules[0]?.declaredTax||'';
+  out.metadata=suggestHeader(parts,out.metadata);
   if(!multi)return {...parts[0].result,...out};
   out.warnings.unshift('Verify every source. Totals cover detected priced schedules only. Point codes include the file number. All originals remain internal project documents.');
   return out;
