@@ -44,12 +44,13 @@ const COLS = [
   { key: 'amount', label: 'Amount', w: 76, align: 'right' },
 ];
 
-function layout(width,purchase=false,discounts=true){
+function layout(width,purchase=false,discounts=true,catalogues=false){
   const po = {
-    description:{label:'Description / CAT No.'}, gst:{label:'GST / Amount',w:68},
-    amount:{label:'Total incl. GST',w:78}, uom:{w:31}, qty:{w:35}, rate:{w:63}, hsn:{w:52}
+    description:{label:'Item description'}, gst:{label:'GST / Amount',w:68},
+    amount:{label:'Total incl. GST',w:78}, qty:{label:'Qty / Unit',w:46}, rate:{label:'Unit rate',w:64},
+    hsn:catalogues ? {label:'CAT No. / HSN',w:98,align:'left'} : {w:52}
   };
-  const definitions=purchase ? COLS.filter(c=>discounts || c.key!=='disc').map(c=>({...c,...po[c.key]})) : COLS;
+  const definitions=purchase ? COLS.filter(c=>c.key!=='uom' && (discounts || c.key!=='disc')).map(c=>({...c,...po[c.key]})) : COLS;
   const fixed=definitions.filter(c=>c.w).reduce((s,c)=>s+c.w,0);
   let x=0;
   return definitions.map(c=>{
@@ -62,8 +63,8 @@ function layout(width,purchase=false,discounts=true){
 
 function tableHead(doc,lh,cols,x,y){return measuredHead(doc,x,y,cols,{pad:3,size:7.1});}
 
-function party(doc, lh, x, y, w, p) {
-  doc.font(FONT.BOLD).fontSize(7.4).fillColor(lh.settings.accentColor)
+function party(doc, lh, x, y, w, p, purchase) {
+  doc.font(FONT.BOLD).fontSize(7.4).fillColor(purchase ? "#087671" : lh.settings.accentColor)
     .text(String(p.heading || '').toUpperCase(), x + 6, y + 5, { width: w - 12, characterSpacing: 0.4 });
   doc.font(FONT.BOLD).fontSize(9.3).fillColor('#0E2557').text(p.name || '—', x + 6, doc.y + 2, { width: w - 12 });
   doc.font(FONT.REG).fontSize(8).fillColor('#3A4250');
@@ -74,7 +75,7 @@ function party(doc, lh, x, y, w, p) {
   return doc.y + 5;
 }
 
-function watermark(doc, text) {
+function watermark(doc, text, purchase) {
   const range = doc.bufferedPageRange();
   for (let i = range.start; i < range.start + range.count; i += 1) {
     doc.switchToPage(i);
@@ -83,7 +84,7 @@ function watermark(doc, text) {
     doc.page.margins.bottom = 0;
     doc.save()
       .rotate(-35, { origin: [width / 2, height / 2] })
-      .font(FONT.BOLD).fontSize(68).fillColor('#DC2626').opacity(0.08)
+      .font(FONT.BOLD).fontSize(purchase ? 48 : 68).fillColor('#DC2626').opacity(purchase ? 0.065 : 0.08)
       .text(text, 0, height / 2 - 40, { width, align: 'center', lineBreak: false })
       .restore();
     doc.opacity(1);
@@ -106,7 +107,11 @@ export async function renderCommercialDocument(lh, spec) {
     ? `${spec.currency} ${fmtMoney(n, { symbol: false })}`
     : fmtMoney(n));
   let firstHeaderEnd;
-  const header=()=>{const end=drawHeader(doc,lh,{title:spec.title,subtitle:compactPurchase&&doc.bufferedPageRange().count===1&&spec.meta?.some(([k,v])=>k==='PO no.'&&v===spec.number)?undefined:spec.number,copyLabel:spec.copyLabel,compactPurchase});firstHeaderEnd??=end;return end;};
+  const header = () => {
+    const end = drawHeader(doc, lh, {title:spec.title, subtitle:spec.number, copyLabel:spec.copyLabel, compactPurchase});
+    firstHeaderEnd ??= end;
+    return end;
+  };
 
   let y = header();
 
@@ -118,19 +123,22 @@ export async function renderCommercialDocument(lh, spec) {
   if (parties.length) {
     const pw = w / parties.length;
     const top = y;
-    const bottoms = parties.map((p, i) => party(doc, lh, x + i * pw, top, pw, p));
+    const bottoms = parties.map((p, i) => party(doc, lh, x + i * pw, top, pw, p,compactPurchase));
     const bottom = Math.max(...bottoms);
-    parties.forEach((_, i) => doc.save().rect(x + i * pw, top, pw, bottom - top).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore());
+    if (compactPurchase) {
+      for (let i=1;i<parties.length;i++) doc.save().moveTo(x+i*pw,top+4).lineTo(x+i*pw,bottom-4).lineWidth(.6).strokeColor(PALETTE.line).stroke().restore();
+    } else parties.forEach((_, i) => doc.save().rect(x + i * pw, top, pw, bottom - top).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore());
     y=bottom+(compactPurchase?5:8);
   }
 
-  if(compactPurchase&&spec.meta?.length)y=drawKeyValueGrid(doc,x,y,w,spec.meta,{columns:spec.meta.length<=4?4:3,onNewPage:header,compactPurchase:true})+6;
+  if(compactPurchase&&spec.meta?.length)y=drawKeyValueGrid(doc,x,y,w,spec.meta,{columns:spec.meta.length<=4?spec.meta.length:3,onNewPage:header,compactPurchase:true})+6;
 
   /* The plant's opening letter, when it is ticked for this document (Setup › Plant documents › Document text). */
   y = drawNarrative(doc, lh, spec.narrative?.opening, y, { onNewPage: header });
 
   /* Lines */
-  const cols=layout(w,spec.purchaseLayout,(spec.lines||[]).some(l=>Number(l.discountPct)));
+  const catalogues=compactPurchase && (spec.lines||[]).some(l=>l.catalogueNo);
+  const cols=layout(w,compactPurchase,(spec.lines||[]).some(l=>Number(l.discountPct)),catalogues);
   if(y+55>bottomLimit(doc)){doc.addPage();y=header();}
   y=tableHead(doc,lh,cols,x,y);
   let previousLot = '';
@@ -144,6 +152,10 @@ export async function renderCommercialDocument(lh, spec) {
       gst:l.taxRate!=null?fmtQty(l.taxRate)+(spec.purchaseLayout&&l.taxAmount!=null?`%\n${fmtMoney(l.taxAmount,{symbol:false})}`:''):'—',
       amount:fmtMoney(l.amount,{symbol:false})
     };
+    if (compactPurchase) {
+      cells.qty += '\n' + cells.uom;
+      if (catalogues) cells.hsn = (l.catalogueNo || '—') + '\n' + cells.hsn;
+    }
     const descH=doc.font(FONT.BOLD).fontSize(8).heightOfString(l.description||'—',{width:descW,lineGap:1});
     const extraH=extra?doc.font(FONT.REG).fontSize(6.9).heightOfString(extra,{width:descW,lineGap:1}):0;
     const otherH=Math.max(...cols.filter(c=>c.key!=='description').map(c=>doc.font(FONT.REG).fontSize(7.6).heightOfString(cells[c.key]||'—',{width:c.w-6,lineGap:1})));
@@ -170,7 +182,11 @@ export async function renderCommercialDocument(lh, spec) {
       if(c.key==='description'){
         doc.font(FONT.BOLD).fontSize(8).fillColor(PALETTE.navy).text(l.description||'—',x+c.x+3,y+5,{width:descW,lineGap:1});
         if(extra)doc.font(FONT.REG).fontSize(6.9).fillColor(compactPurchase && l.detail ? "#00695F" : PALETTE.muted).text(extra,x+c.x+3,doc.y,{width:descW,lineGap:1});
-      }else doc.font(FONT.REG).fontSize(7.6).fillColor(PALETTE.text).text(cells[c.key],x+c.x+3,y+5,{width:c.w-6,align:c.align,lineGap:1});
+      } else if (catalogues && c.key==='hsn') {
+        const opts={width:c.w-6,lineGap:1};
+        doc.font(FONT.REG).fontSize(7.6).fillColor('#006962').text(l.catalogueNo||'—',x+c.x+3,y+5,opts);
+        doc.fillColor(PALETTE.muted).text(l.hsn||'—',x+c.x+3,doc.y,opts);
+      } else doc.font(FONT.REG).fontSize(7.6).fillColor(PALETTE.text).text(cells[c.key],x+c.x+3,y+5,{width:c.w-6,align:c.align,lineGap:1});
     }
     y += rowH;
   });
@@ -191,8 +207,9 @@ export async function renderCommercialDocument(lh, spec) {
     doc.save().moveTo(tx,y+13).lineTo(tx+tw,y+13).lineWidth(.4).strokeColor(PALETTE.line).stroke().restore();
     y+=15;
   }
-  doc.save().rect(tx, y, tw, 20).fill(lh.settings.accentColor).restore();
-  doc.save().rect(tx, y, 3, 20).fill(PALETTE.orange).restore();
+  if (compactPurchase) doc.save().roundedRect(tx,y,tw,20,4).fill(PALETTE.navy).restore();
+  else doc.save().rect(tx, y, tw, 20).fill(lh.settings.accentColor).restore();
+  if (!compactPurchase) doc.save().rect(tx, y, 3, 20).fill(PALETTE.orange).restore();
   doc.font(FONT.BOLD).fontSize(9).fillColor('#FFFFFF').text('Grand total', tx + 6, y + 5.5, { width: 100 });
   doc.text(money(spec.grandTotal), tx + 100, y + 5.5, { width: tw - 106, align: 'right' });
   y += 26;
@@ -221,7 +238,7 @@ export async function renderCommercialDocument(lh, spec) {
   const sig=spec.signatory||{};
   const bw=w*.55,sw=w-bw,b=spec.bank;
   const signText=`For ${sig.forName||lh.company.legalName}`;
-  const signName=sig.name||lh.company.signatoryName||'Authorised signatory';
+  const signName=sig.name||lh.company.signatoryName||(compactPurchase && sig.designation ? '' : 'Authorised signatory');
   const signDesignation=sig.designation||lh.company.signatoryDesignation||'Authorised signatory';
   const imageAllowed=!spec.watermark&&lh.settings.showSignature!==false&&lh.signature;
   const signHeadH=doc.font(FONT.BOLD).fontSize(7.8).heightOfString(signText,{width:sw-12,align:'right'});
@@ -271,7 +288,7 @@ export async function renderCommercialDocument(lh, spec) {
   const bottom=Math.max(doc.y+5,top+bandH);
   doc.save().rect(x, top, bw, bottom - top).rect(sx, top, sw, bottom - top).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
 
-  if (spec.watermark) watermark(doc, spec.watermark);
+  if (spec.watermark) watermark(doc, spec.watermark, compactPurchase);
   finalise(doc, lh, { documentNumber: spec.number });
 
   const pages = doc.bufferedPageRange().count; // read before end() flushes the page buffer

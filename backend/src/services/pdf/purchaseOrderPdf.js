@@ -1,6 +1,5 @@
 import { loadLetterhead } from '../companySettings.js';
 import { pickPlant } from '../plantDocuments.js';
-import { snapshot as termsSnapshot } from '../termsLibrary.js';
 import { renderCommercialDocument } from './commercialDocument.js';
 import { narrativeFor } from './quotationContent.js';
 import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
@@ -24,8 +23,8 @@ import {unitCode,recordedTaxRows} from '../purchaseUnitPolicy.js';
  * prints — a buyer needs to walk a paper copy to an approver — but in a form
  * no supplier would mistake for a commitment.
  *
- * Terms: the PO's own terms if it has any; otherwise the Purchase Order
- * default from Admin › Terms and conditions.
+ * Templates are copied at creation or explicit revision. A reprint must never
+ * adopt today's template or another order's payment schedule.
  */
 
 const hasText = (v) => v != null && String(v).trim() !== '' && String(v).trim() !== '0';
@@ -66,7 +65,7 @@ function deliverTo(lh) {
   };
 }
 
-async function termsOf(po) {
+function termsOf(po) {
   const own = (po.terms || [])
     .map((t) => (typeof t === 'string' ? { text: t } : { heading: t.heading || t.title, text: t.text ?? t.body }))
     .filter((c) => hasText(c.text));
@@ -75,11 +74,7 @@ async function termsOf(po) {
   if (hasText(po.paymentTerms)) clauses.push({ heading: 'Payment', text: `${String(po.paymentTerms).trim()}${Number(po.paymentTermDays) ? ` (${po.paymentTermDays} days)` : ''}.`.replace(/\.\.$/, '.') });
   else if (Number(po.paymentTermDays)) clauses.push({ heading: 'Payment', text: `${po.paymentTermDays} days from the date of accepted receipt.` });
   if (hasText(po.deliveryTerms)) clauses.push({ heading: 'Delivery', text: String(po.deliveryTerms) });
-  if (own.length) return { title: 'Terms and Conditions', clauses: [...clauses, ...own] };
-
-  /* A service PO prints the Service PO terms only — never the material PO's. */
-  const lib = po.termsVersion === 0 ? null : await termsSnapshot(po.poType === 'SERVICE' ? 'SERVICE_PURCHASE_ORDER' : 'PURCHASE_ORDER', po.termsTemplate || null).catch(() => null);
-  if (lib) return { title: 'Terms and Conditions', clauses: [...clauses, ...lib.clauses] };
+  clauses.push(...own);
   return clauses.length ? { title: 'Terms and Conditions', clauses } : null;
 }
 
@@ -91,12 +86,16 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     documentLabel: po.number,
   });
 
+  return renderCommercialDocument(lh, purchaseOrderSpec(po, lh, { draft }));
+}
+
+export function purchaseOrderSpec(po, lh, { draft = false } = {}) {
   const supplier = obj(po.supplier);
   const so = obj(po.salesOrder);
   const sq = obj(po.supplierQuotation);
 
   const meta = [
-    ['PO no.', po.number],
+    ['Currency', po.currency || 'INR'],
     /* An amended order says so: the supplier works to the latest revision (history in the ERP). */
     ['Amendment', po.revision ? `A${po.revision}${po.amendedAt ? ` of ${new Date(po.amendedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : ''} — supersedes earlier copies` : null],
     ['PO date', fmtDate(po.date || po.createdAt)],
@@ -106,8 +105,7 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     ['Sales order', so.number ? `${so.number}${so.customerPoNumber ? ` (cust. PO ${so.customerPoNumber})` : ''}` : null],
     ['RFQ', obj(po.rfq).number],
     ['Supplier quotation', sq.number ? `${sq.number}${sq.leadTimeDays ? ` · ${sq.leadTimeDays} days lead` : ''}` : null],
-    ['Payment terms', hasText(po.paymentTerms) ? `${String(po.paymentTerms).trim()}${Number(po.paymentTermDays) ? ` · ${po.paymentTermDays} days` : ''}` : Number(po.paymentTermDays) ? `${po.paymentTermDays} days` : null],
-    ['Approved', po.approvedAt ? `${fmtDate(po.approvedAt)}${obj(po.approvedBy).name ? ` · ${po.approvedBy.name}` : ''}` : (draft ? 'Pending approval' : null)],
+    [po.approvedAt ? 'Approved' : 'Status', po.approvedAt ? `${fmtDate(po.approvedAt)}${obj(po.approvedBy).name ? ` · ${po.approvedBy.name}` : ''}` : (draft ? 'Pending approval' : null)],
   ].filter(([, v]) => v);
 
   const lines = (po.lines || []).map((l) => {
@@ -121,7 +119,7 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
       sku: item.sku,
       /* A line's note is the plant's own ("Short 7.168; requisitioned 8, rounded up by the
          store"), so it stays on the order in the ERP and off the supplier's copy (round 69). */
-      detail: hasText(l.catalogueNo) ? 'CAT No. ' + l.catalogueNo.trim() : null,
+      catalogueNo: hasText(l.catalogueNo) ? l.catalogueNo.trim() : null,
       hsn: l.hsnSac || l.hsnCode || item.hsnSac || item.hsnCode,
       qty,
       uom:unitCode(l.uom)||(l.uomDisplay?.code?(l.uomDisplay.code+(l.uomDisplay.source==='MASTER_FALLBACK'?'*':'')):'Not set'),
@@ -145,9 +143,9 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
    */
   const notes = po.includedScope?.length ? ['Included in quoted prices', ...po.includedScope].join('\n') : '';
 
-  return renderCommercialDocument(lh, {
+  return {
     title: po.poType === 'SERVICE' ? (lh.settings.titles?.SERVICE_PURCHASE_ORDER || 'SERVICE ORDER') : (lh.settings.titles?.PURCHASE_ORDER || 'PURCHASE ORDER'),
-    number:po.number,purchaseLayout:true,
+    number:po.number,date:po.date,purchaseLayout:true,
     unitNote:[po.lines?.some(l=>l.uomDisplay?.source==='MASTER_FALLBACK')?'* Unit from current Item Master; original order did not record a unit. Verify before external issue.':null,po.lines?.some(l=>!unitCode(l.uom)&&l.uomDisplay?.source!=='MASTER_FALLBACK')?'One or more order units are missing or unresolved. Verify before external issue.':null].filter(Boolean).join('\n'),
     meta,
     parties:[supplierParty(supplier),{...deliverTo(lh),lines:[...deliverTo(lh).lines,...(hasText(po.deliveryAddress)?['Delivery address: '+po.deliveryAddress]:[])]}],
@@ -163,13 +161,13 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     grandTotal: po.grandTotal,
     currency: po.currency || 'INR',
     notes,
-    terms: await termsOf(po),
+    terms: termsOf(po),
     bank: null,
-    signatory: { designation: 'Authorised signatory — Purchase' },
+    signatory: { designation: lh.company.signatoryDesignation || 'Authorised signatory — Purchase' },
     watermark: draft ? 'NOT APPROVED' : null,
     /* The plant's own text, where Setup › Plant documents ticks it for purchase orders. */
     narrative: narrativeFor(lh.quotationContent, 'PURCHASE_ORDER', (t) => fillPlaceholders(t, placeholderValues(lh, { number: po.number, date: po.date }))),
-  });
+  };
 }
 
 export default { renderPurchaseOrderPdf };

@@ -25,7 +25,7 @@ export function correctTagline(value){return String(value||'').replace(/emplower
 export function isNemr(name){return /^nemr\s+industr(?:y|ies)\b/i.test(String(name||'').trim());}
 export function officialHeader(doc,name,x,y,w,maxHeight=92,plantCode){
  const national=plantCode==='NILS002';
- if(!national&&!isNemr(name))return null;
+ if(!national && !(plantCode ? plantCode==='NEMR001' : isNemr(name)))return null;
  const image=brandAsset('header',plantCode);if(!image)return null;
  const aspect=national?801/187:832/192;
  const h=Math.min(maxHeight,w/aspect),iw=h*aspect;
