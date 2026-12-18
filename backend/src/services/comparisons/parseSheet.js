@@ -1,4 +1,5 @@
 import XLSX from 'xlsx';
+import { readCatalogueCell } from './catalogueIdentity.js';
 import { approverNames, lotHeadingOf } from './lotMetadata.js';
 
 /**
@@ -60,13 +61,14 @@ export function dateOf(v) {
 
 /** The sheet as rows of cells, with a merged range's value in every cell it covers. */
 export function gridOf(ws) {
+  const start = XLSX.utils.decode_range(ws['!ref']).s;
   const g = XLSX.utils.sheet_to_json(ws, { header: 1, defval: null, raw: true, blankrows: true });
   for (const m of ws['!merges'] || []) {
-    const v = g[m.s.r]?.[m.s.c];
+    const v = g[m.s.r - start.r]?.[m.s.c - start.c];
     if (v == null || v === '') continue;
     for (let r = m.s.r; r <= m.e.r; r += 1) {
-      g[r] ||= [];
-      for (let c = m.s.c; c <= m.e.c; c += 1) if (g[r][c] == null || g[r][c] === '') g[r][c] = v;
+      g[r - start.r] ||= [];
+      for (let c = m.s.c; c <= m.e.c; c += 1) if (g[r - start.r][c - start.c] == null || g[r - start.r][c - start.c] === '') g[r - start.r][c - start.c] = v;
     }
   }
   return g;
@@ -101,7 +103,7 @@ function findHeader(grid) {
  * Returns the sheet's suppliers (in column order), its lines with each supplier's LP / rate / total,
  * the terms per supplier, and warnings for anything that did not read cleanly.
  */
-export function parseGrid(grid, sheetName = 'Sheet1') {
+export function parseGrid(grid, sheetName = 'Sheet1', { cellAt = () => undefined, rowOffset = 0 } = {}) {
   const h = findHeader(grid);
   if (!h) return { sheetName, skipped: 'No header row with Description and Qty.' };
   const warnings = [];
@@ -110,12 +112,24 @@ export function parseGrid(grid, sheetName = 'Sheet1') {
   const continued = !text(grid[h.row + 1]?.[h.desc]) && num(grid[h.row + 1]?.[h.qty]) == null && next.some((s) => IS.rate(s) || IS.total(s) || IS.lp(s));
   const head = (c) => LOWER(`${text(grid[h.row]?.[c])} ${continued ? text(grid[h.row + 1]?.[c]) : ''}`);
   const firstItemRow = h.row + (continued ? 2 : 1);
-  const base = Math.max(h.desc, h.qty, h.uom, h.sno, h.lot);
+  let base = Math.max(h.desc, h.qty, h.uom, h.sno, h.lot);
   const width = Math.max(...grid.slice(0, Math.min(grid.length, h.row + 40)).map((r) => (r || []).length), 0);
 
   const rateCols = [];
   for (let c = base + 1; c < width; c += 1) if (IS.rate(head(c))) rateCols.push(c);
   if (!rateCols.length) return { sheetName, skipped: 'No supplier price columns (Quoted price / Rate) next to the items.' };
+
+  // Only common item columns, never a supplier-specific catalogue/ordering code.
+  const alias = c => { const a = LOWER(grid[h.row]?.[c]), b = continued ? LOWER(grid[h.row + 1]?.[c]) : ''; return (a === b ? a : head(c)).replace(/[.\s_-]+/g, ''); };
+  const columns = re => Array.from({ length: width }, (_, c) => c).filter(c => re.test(alias(c)));
+  const catCols = columns(/^(?:cat|catalog|catalogue|manufacturerpart|mfrpart|part)(?:no|number|#)$|^(?:mpn|catalogue|catalog|catno|catalogueno|catalogno)$/);
+  const makeCols = columns(/^(?:make|brand|manufacturer|mfr)$/);
+  const firstPrice = rateCols[0] - (IS.lp(head(rateCols[0] - 1)) ? 1 : 0);
+  const cat = catCols.length === 1 && catCols[0] < firstPrice ? catCols[0] : -1;
+  const make = makeCols.length === 1 && makeCols[0] < firstPrice ? makeCols[0] : -1;
+  const ambiguous = (catCols.length && cat < 0) || (makeCols.length && make < 0);
+  if (ambiguous) warnings.push("Catalogue/make columns are repeated or supplier-specific; verify the common item identity before importing.");
+  base = Math.max(base, cat, make);
 
   const vendors = rateCols.map((c, i) => {
     const lp = c - 1 > base && !rateCols.includes(c - 1) && IS.lp(head(c - 1)) ? c - 1 : null;
@@ -211,7 +225,10 @@ export function parseGrid(grid, sheetName = 'Sheet1') {
       if (!(rate > 0)) { rate = null; total = null; }
       return { vendor: v.key, listPrice: lp ?? undefined, rate: rate ?? undefined, total: total ?? undefined };
     });
-    lines.push({ row: r + 1, sno: text(h.sno >= 0 ? row[h.sno] : '') || String(lines.length + 1), description: desc.slice(0, 500), ...(lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) ? { lotHeading: lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) } : {}), quantity: qty, uom: text(h.uom >= 0 ? row[h.uom] : '').toUpperCase().slice(0, 20) || 'NOS', quotes });
+    const codeCell = cat >= 0 ? readCatalogueCell(row[cat], cellAt(r, cat)) : { value: "" };
+    const makeCell = make >= 0 ? readCatalogueCell(row[make], cellAt(r, make), 100) : { value: "" };
+    const catalogueReview = [ambiguous && "Multiple or supplier-specific catalogue/make columns: verify item identity.", codeCell.review, makeCell.review].filter(Boolean).join(" ");
+    lines.push({ row: r + 1 + rowOffset, ...(codeCell.value ? { catalogueNo: codeCell.value } : {}), ...(makeCell.value ? { catalogueMake: makeCell.value } : {}), ...(catalogueReview ? { catalogueReview } : {}), sno: text(h.sno >= 0 ? row[h.sno] : '') || String(lines.length + 1), description: desc.slice(0, 500), ...(lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) ? { lotHeading: lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) } : {}), quantity: qty, uom: text(h.uom >= 0 ? row[h.uom] : '').toUpperCase().slice(0, 20) || 'NOS', quotes });
   }
 
   /* The footer: totals, GST, and each supplier's terms. */
@@ -309,7 +326,7 @@ export function computeTotals({ vendors = [], lines = [], gstPct = null }) {
 export function parseWorkbook(buffer) {
   let wb;
   try {
-    wb = XLSX.read(buffer, { type: 'buffer', cellDates: true });
+    wb = XLSX.read(buffer, { type: 'buffer', cellDates: true, cellNF: true });
   } catch {
     const e = new Error('That file could not be read as a spreadsheet. Save it as .xlsx and try again.');
     throw Object.assign(e, { status: 400, statusCode: 400, expose: true, code: 'BAD_FILE' });
@@ -319,7 +336,8 @@ export function parseWorkbook(buffer) {
   for (const name of wb.SheetNames) {
     const ws = wb.Sheets[name];
     if (!ws || !ws['!ref'] || wb.Workbook?.Sheets?.find((s) => s.name === name)?.Hidden) continue;
-    const parsed = parseGrid(gridOf(ws), name);
+    const start = XLSX.utils.decode_range(ws['!ref']).s;
+    const parsed = parseGrid(gridOf(ws), name, { rowOffset: start.r, cellAt: (r, c) => ws[XLSX.utils.encode_cell({ r: r + start.r, c: c + start.c })] });
     if (parsed.skipped) skipped.push({ sheetName: name, reason: parsed.skipped });
     else sheets.push(parsed);
   }
@@ -327,4 +345,5 @@ export function parseWorkbook(buffer) {
 }
 
 export default { parseWorkbook, parseGrid, gridOf, computeTotals, num, text, percentOf, dateOf };
+
 

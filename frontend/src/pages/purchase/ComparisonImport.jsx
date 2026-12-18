@@ -33,11 +33,16 @@ function prepare(preview) {
     open: true,
     defaults: { materialGroup: "", type: "RAW", tax: tax18(s.gstPct), hsnSac: "" },
     vendors: s.vendors.map((v) => ({ ...v, newSupplier: { ...v.newSupplier } })),
-    lines: s.lines.map((l) => ({ ...l, pick: l.match ? { _id: l.match._id, sku: l.match.sku, name: l.match.name } : null, newItem: { ...l.newItem, materialGroup: "" } })),
+    lines: s.lines.map((l) => ({ ...l, pick: l.match || null, sourceCatalogueNo: l.catalogueNo || "", sourceCatalogueMake: l.catalogueMake || "", newItem: { ...l.newItem, materialGroup: "" } })),
   }));
 }
 
 /** What still stops a sheet from importing, in words (the server checks the same). */
+const keyOfCatalogue = v => String(v || "").trim().toUpperCase();
+const catalogueChanged = l => keyOfCatalogue(l.catalogueNo) !== keyOfCatalogue(l.sourceCatalogueNo) || keyOfCatalogue(l.catalogueMake) !== keyOfCatalogue(l.sourceCatalogueMake);
+const pickConflict = l => ["catalogueNo", "catalogueMake"].some(f => l[f] && l.pick?.[f] && keyOfCatalogue(l[f]) !== keyOfCatalogue(l.pick[f]));
+const needsCatalogueReview = l => Boolean(l.catalogueReview || catalogueChanged(l));
+const canFillCatalogue = l => l.pick && !pickConflict(l) && ["catalogueNo", "catalogueMake"].some(f => l[f] && !l.pick[f]);
 function problemsOf(s) {
   if (!s.include) return [];
   const out = [];
@@ -51,6 +56,8 @@ function problemsOf(s) {
   if (!lines.length) out.push("Keep at least one line.");
   for (const l of lines) {
     const w = `Line ${l.sno || ""} "${String(l.description).slice(0, 30)}"`;
+    if (needsCatalogueReview(l) && !l.catalogueReviewed) out.push(`${w}: verify catalogue fields against the original sheet.`);
+    if (l.action === "EXISTING" && pickConflict(l)) out.push(`${w}: catalogue number or make conflicts with the selected item.`);
     if (!(Number(l.quantity) > 0)) out.push(`${w}: give the quantity.`);
     if (l.action === "EXISTING" && !l.item) out.push(`${w}: choose the Item Master item, or add it as new.`);
     if (l.action === "NEW") {
@@ -175,7 +182,11 @@ function SheetCard({ s, idx, reference, suppliers, update }) {
               <tbody>{s.lines.map((l, i) => (
                 <tr key={i} className={l.action === "SKIP" ? "is-off" : ""}>
                   <td data-label="#">{l.sno || i + 1}</td>
-                  <td data-label="Description"><div className="cmp-mini cmp-mini--col"><TextInput list={`cmp-lots-${idx}`} maxLength={160} value={l.lotHeading || ""} onChange={e => setL(i, x => ({ ...x, lotHeading: e.target.value }))} placeholder="Lot heading (optional)" aria-label={`Line ${i + 1} lot heading`} /><textarea className="textarea cmp-desc" rows={2} value={l.description} onChange={(e) => setL(i, (x) => ({ ...x, description: e.target.value }))} aria-label={`Line ${i + 1} description`} /></div></td>
+                  <td data-label="Description"><div className="cmp-mini cmp-mini--col"><TextInput list={`cmp-lots-${idx}`} maxLength={160} value={l.lotHeading || ""} onChange={e => setL(i, x => ({ ...x, lotHeading: e.target.value }))} placeholder="Lot heading (optional)" aria-label={`Line ${i + 1} lot heading`} /><textarea className="textarea cmp-desc" rows={2} value={l.description} onChange={(e) => setL(i, (x) => ({ ...x, description: e.target.value }))} aria-label={`Line ${i + 1} description`} />
+                    <TextInput maxLength={120} value={l.catalogueNo || ""} onChange={e => setL(i, x => ({ ...x, catalogueNo: e.target.value, catalogueReviewed: false, saveCatalogue: false }))} placeholder="Catalogue / part no." aria-label={`Line ${i + 1} catalogue number`} />
+                    <TextInput maxLength={100} value={l.catalogueMake || ""} onChange={e => setL(i, x => ({ ...x, catalogueMake: e.target.value, catalogueReviewed: false, saveCatalogue: false }))} placeholder="Make / manufacturer (optional)" aria-label={`Line ${i + 1} catalogue make`} />
+                    {needsCatalogueReview(l) && <div className="twr-small cmp-diff">{l.catalogueReview || "Catalogue values changed from the workbook."}<label style={{display:"block"}}><input type="checkbox" checked={Boolean(l.catalogueReviewed)} onChange={e => setL(i, x => ({ ...x, catalogueReviewed: e.target.checked }))} /> Verified against source row {l.row}</label></div>}
+                  </div></td>
                   <td data-label="Qty" className="num"><TextInput numeric type="number" min="0" step="any" className="input num-input cmp-num" value={l.quantity ?? ""} onChange={(e) => setL(i, (x) => ({ ...x, quantity: e.target.value }))} aria-label={`Line ${i + 1} quantity`} /></td>
                   <td data-label="UOM">{l.uom || "—"}</td>
                   <td data-label="Item Master">
@@ -187,7 +198,11 @@ function SheetCard({ s, idx, reference, suppliers, update }) {
                       </div>
                       {l.action === "EXISTING" && (
                         <>
-                          <ItemPicker value={l.pick} onChange={(it) => setL(i, (x) => ({ ...x, pick: it ? { _id: it._id, sku: it.sku, name: it.name } : null, item: it?._id || null }))} />
+                          <ItemPicker value={l.pick} onChange={(it) => setL(i, (x) => ({ ...x, pick: it || null, item: it?._id || null, saveCatalogue: false }))} />
+                          {l.pick?.catalogueNo && <span className="twr-small">Master Cat. no. {l.pick.catalogueNo}{l.pick.catalogueMake ? ` · ${l.pick.catalogueMake}` : ""}</span>}
+                          {pickConflict(l) && <span className="twr-small cmp-diff">Catalogue identity conflicts with the selected master item.</span>}
+                          {l.catalogueConflict && !l.pick && <span className="twr-small cmp-diff">{l.catalogueConflict}</span>}
+                          {canFillCatalogue(l) && <label className="twr-small"><input type="checkbox" checked={Boolean(l.saveCatalogue)} onChange={e => setL(i, x => ({ ...x, saveCatalogue: e.target.checked }))} /> Fill blank catalogue fields in Item Master</label>}
                           {l.match && String(l.match._id) === String(l.item) && <span className="twr-small cmp-ok"><CheckCircle2 size={12} aria-hidden="true" /> {l.match.sku} found{l.match.how === "EXACT" ? "" : " (close match — check it)"}</span>}
                         </>
                       )}
@@ -257,7 +272,7 @@ export default function ComparisonImport() {
         sheets: sheets.map((s) => ({
           sheetName: s.sheetName, include: s.include, title: s.title, date: s.date, gstPct: s.gstPct, notes: s.notes, defaults: s.defaults, preparedBy: s.preparedBy, approvedByNames: s.approvedByNames.filter(x => x.trim()),
           vendors: s.vendors.map((v) => ({ key: v.key, name: v.name, action: v.action, supplier: v.supplier, newSupplier: v.newSupplier, location: v.location, contactPerson: v.contactPerson, capacity: v.capacity, gstPct: v.gstPct, freight: v.freight, delivery: v.delivery, warranty: v.warranty, paymentTerms: v.paymentTerms, sheetBasicTotal: v.sheetBasicTotal, sheetGst: v.sheetGst, sheetGrandTotal: v.sheetGrandTotal })),
-          lines: s.lines.map((l) => ({ sno: l.sno, lotHeading: l.lotHeading || "", description: l.description, quantity: l.quantity, uom: l.uom, action: l.action, item: l.item, newItem: l.newItem, quotes: (l.quotes || []).filter((q) => q.rate !== "" && q.rate != null) })),
+          lines: s.lines.map((l) => ({ row: l.row, sno: l.sno, lotHeading: l.lotHeading || "", catalogueNo: l.catalogueNo || "", catalogueMake: l.catalogueMake || "", catalogueReviewed: Boolean(l.catalogueReviewed), saveCatalogue: Boolean(l.saveCatalogue), description: l.description, quantity: l.quantity, uom: l.uom, action: l.action, item: l.item, newItem: l.newItem, quotes: (l.quotes || []).filter((q) => q.rate !== "" && q.rate != null) })),
         })),
       };
       const fd = new FormData(); fd.append("file", file); fd.append("payload", JSON.stringify(payload));
@@ -282,7 +297,7 @@ export default function ComparisonImport() {
           </label>
           <button className="btn btn--primary" disabled={!file || busy} onClick={read}>{busy && !preview ? "Reading…" : preview ? "Read again" : "Read the workbook"}</button>
         </div>
-        <p className="twr-small twr-muted" style={{ marginBottom: 0 }}>Read from each sheet: the header row with S.No, Description, Qty and UOM; each supplier's name above its LP / Quoted price / Total columns; and below the items, GST %, Freight, Delivery, Warranty, Payment terms, Prepared by and Approved by. Sheets without a comparison are listed and left out.</p>
+        <p className="twr-small twr-muted" style={{ marginBottom: 0 }}>Read from each sheet: S.No, Description, Qty, UOM and optional common Cat. No. / Make columns (format catalogue numbers as Excel text to preserve zeros); each supplier's name above its LP / Quoted price / Total columns; and below the items, GST %, Freight, Delivery, Warranty, Payment terms, Prepared by and Approved by. Sheets without a comparison are listed and left out.</p>
         {error && <div className="o2c-note" role="alert" style={{ marginTop: 10 }}><CircleAlert size={14} aria-hidden="true" /> {error}</div>}
       </Panel>
 
@@ -308,4 +323,5 @@ export default function ComparisonImport() {
     </>
   );
 }
+
 

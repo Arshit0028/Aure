@@ -30,6 +30,9 @@ const quoteSchema = new Schema({
 
 const lineSchema = new Schema({
   sno: String,
+  sourceRow: { type: Number, min: 1 },
+  catalogueNo: { type: String, trim: true, maxlength: 120 },
+  catalogueMake: { type: String, trim: true, maxlength: 100 },
   lotHeading: { type: String, trim: true, maxlength: 160 },
   description: { type: String, required: true, trim: true, maxlength: 500 },
   quantity: { type: Number, required: true, min: 0 },
@@ -121,4 +124,5 @@ comparisonSchema.index({ status: 1, createdAt: -1 });
 
 export const PurchaseComparison = model('PurchaseComparison', comparisonSchema);
 export default PurchaseComparison;
+
 

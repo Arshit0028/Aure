@@ -295,7 +295,60 @@ try{
  const orderPdfText=orderPdfRead.sheets.flatMap(s=>s.rows).flat().join(' ');
  assert.match(orderPdfText,/Lot 1\s*-\s*Equipment/i);assert.match(orderPdfText,/Lot 2\s*-\s*Accessories/i);
  console.log('Authenticated lot comparison regression: draft edit, recorded approvers, plant scope, frozen award terms, PO round-off, idempotency, PO screen and PDF headings passed.');
+ // Catalogue number comparison import: synthetic records only, including an
+ // identical catalogue code in the OTHER plant. Verify literal identity and
+ // transactional conflict rejection with real authenticated routes.
+ const catGroup=id(), otherCat=id();
+ await mongoose.connect(uri);
+ const catDb=mongoose.connection.db;
+ await catDb.collection('materialgroups').insertOne({_id:catGroup,code:'CATCI',name:'Catalogue CI materials',codePrefix:'RM',digits:4,isActive:true});
+ await catDb.collection('items').insertOne({_id:otherCat,plant:first,sku:'CI-FIRST-CAT',name:'Lot test material 0',catalogueNo:'000125-A/7',catalogueMake:'ABB',type:'RAW',uom:unit,isProduct:false,isActive:true});
+ await mongoose.disconnect();
+ const comparisonImport=async(who,path,multipart,expected=200)=>{
+   const r=await who.c.request.post(api+'/api/procurement/comparisons/import'+path,{headers:who.h,multipart});
+   const raw=await r.text();assert.equal(r.status(),expected,raw.slice(0,1200));return JSON.parse(raw).data;
+ };
+ const catalogueWorkbook=(code,qty=2)=>{const w=XLSX.utils.book_new();XLSX.utils.book_append_sheet(w,XLSX.utils.aoa_to_sheet([
+   ['Comparative sheet Catalogue fixture'],['','','','','','','Synthetic project supplier'],
+   ['S.No','Description','Cat. No.','Make','Qty','UOM','Quoted price','Total'],
+   ['1','Lot test material 0',code,'ABB',qty,'NOS',10,qty*10],
+   ['2','Catalogue CI new relay','000007/B','Siemens',1,'NOS',11,11]
+ ]),'Catalogue');return file('catalogue.xlsx',XLSX.write(w,{bookType:'xlsx',type:'buffer'}));};
+ const catalogFile=catalogueWorkbook('000125-A/7');
+ const cp=await comparisonImport(m,'/preview',{file:catalogFile});
+ assert.equal(cp.sheets[0].lines[0].catalogueNo,'000125-A/7');
+ assert.equal(String(cp.sheets[0].lines[0].item),String(lotItem1));assert.equal(cp.sheets[0].lines[0].saveCatalogue,true);
+ const payloadFor=preview=>({sheets:preview.sheets.map(s=>({...s,include:true,lines:s.lines.map(l=>({...l,newItem:{...l.newItem,materialGroup:String(catGroup)}}))}))});
+ const importedCat=await comparisonImport(m,'',{file:catalogFile,payload:JSON.stringify(payloadFor(cp))},201);
+ assert.equal(importedCat.items.length,1);assert.equal(importedCat.catalogueUpdates.length,1);
+ const catCmpId=importedCat.comparisons[0]._id;
+ const catRead=await m.c.request.get(api+'/api/procurement/comparisons/'+catCmpId,{headers:m.h});
+ const catDetail=(await catRead.json()).data;
+ assert.equal(catDetail.lines[0].catalogueNo,'000125-A/7');assert.equal(catDetail.lines[0].itemInfo.catalogueNo,'000125-A/7');
+ assert.equal(catDetail.lines[0].sourceRow,4);assert.equal(catDetail.lines[1].itemInfo.catalogueNo,'000007/B');
+ await m.p.goto(web+'/purchase/comparisons/'+catCmpId);await m.p.getByText('Cat. no. 000125-A/7 · ABB',{exact:true}).waitFor();
+ const repeatFile=catalogueWorkbook('000125-A/7',3);
+ const repeatPreview=await comparisonImport(m,'/preview',{file:repeatFile});
+ assert.equal(repeatPreview.sheets[0].lines[1].action,'EXISTING');
+ const repeat=await comparisonImport(m,'',{file:repeatFile,payload:JSON.stringify(payloadFor(repeatPreview))},201);
+ assert.equal(repeat.items.length,0);assert.equal(repeat.catalogueUpdates.length,0);
+ const wrongFile=catalogueWorkbook('WRONG-CODE',4);
+ const wrongPreview=await comparisonImport(m,'/preview',{file:wrongFile});
+ assert.equal(wrongPreview.sheets[0].lines[0].item,null);
+ const wrong=payloadFor(wrongPreview);Object.assign(wrong.sheets[0].lines[0],{action:'EXISTING',item:String(lotItem1),saveCatalogue:true});
+ await comparisonImport(m,'',{file:wrongFile,payload:JSON.stringify(wrong)},409);
+ const otherPreview=await comparisonImport(f,'/preview',{file:catalogFile});
+ assert.equal(String(otherPreview.sheets[0].lines[0].item),String(otherCat));
+ await mongoose.connect(uri);const finalCatDb=mongoose.connection.db;
+ assert.equal((await finalCatDb.collection('items').findOne({_id:lotItem1})).catalogueNo,'000125-A/7');
+ assert.equal(await finalCatDb.collection('items').countDocuments({plant:national,catalogueNo:'000007/B'}),1);
+ assert.equal(await finalCatDb.collection('items').countDocuments({plant:national,catalogueNo:'WRONG-CODE'}),0);
+ assert.equal((await finalCatDb.collection('items').findOne({_id:otherCat})).catalogueNo,'000125-A/7');
+ await mongoose.disconnect();
+ console.log('Catalogue comparison regression: literal identity, fill-only master update, reuse, conflict rejection, source row, authenticated comparison and plant isolation passed.');
+
 }finally{await browser?.close();await mongoose.disconnect().catch(()=>{});for(const p of children)p.kill('SIGTERM');}
+
 
 
 

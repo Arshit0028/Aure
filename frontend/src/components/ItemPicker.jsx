@@ -35,7 +35,7 @@ const possessive = (name) => (/s$/i.test(String(name || "")) ? `${name}'` : `${n
 
 export default function ItemPicker({ value, onChange, exclude = [], placeholder, autoFocus = false, invalid = false, supplier = null, itemType = null, includeProducts = false }) {
   const supplierId = supplier?._id || null;
-  placeholder ||= supplierId ? `Search ${possessive(supplier.name || "the supplier")} approved ${itemType === "SERVICE" ? "services" : "items"}…` : "Search item master by SKU or name…";
+  placeholder ||= supplierId ? `Search ${possessive(supplier.name || "the supplier")} approved ${itemType === "SERVICE" ? "services" : "items"}…` : "Search item master by SKU, name or Cat. no.…";
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState([]);
@@ -190,7 +190,7 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
               className={`ip__opt${i === active ? " is-active" : ""}`}
               onMouseEnter={() => setActive(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => pick(r)}>
               <span style={{ gridColumn: "1 / -1", minWidth: 0 }}>
-                <ItemCell name={r.name} sku={r.sku} extra={`${r.materialGroup?.code ? `${r.materialGroup.code} · ` : ""}${r.uom?.code || ""}${r.mapping?.lastRate ? ` · last ${fmtMoney(r.mapping.lastRate)} from this supplier` : r.movingAverageCost ? ` · ${fmtMoney(r.movingAverageCost)}` : ""}${r.mapping?.supplierItemCode ? ` · their code ${r.mapping.supplierItemCode}` : ""}${r.type ? ` · ${String(r.type).toLowerCase()}` : ""}` || undefined} />
+                <ItemCell name={r.name} sku={r.sku} extra={`${r.materialGroup?.code ? `${r.materialGroup.code} · ` : ""}${r.uom?.code || ""}${r.catalogueNo ? ` · Cat. no. ${r.catalogueNo}` : ""}${r.catalogueMake ? ` · ${r.catalogueMake}` : ""}${r.mapping?.lastRate ? ` · last ${fmtMoney(r.mapping.lastRate)} from this supplier` : r.movingAverageCost ? ` · ${fmtMoney(r.movingAverageCost)}` : ""}${r.mapping?.supplierItemCode ? ` · their code ${r.mapping.supplierItemCode}` : ""}${r.type ? ` · ${String(r.type).toLowerCase()}` : ""}` || undefined} />
               </span>
             </button>
           ))}
@@ -215,3 +215,4 @@ export default function ItemPicker({ value, onChange, exclude = [], placeholder,
     </div>
   );
 }
+

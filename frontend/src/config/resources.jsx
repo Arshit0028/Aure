@@ -501,6 +501,7 @@ export const RESOURCES = {
     columns: [
       /* The makes and specification under the name — "Make: SIEMENS/SCHNEIDER" (round 115). */
       { key: "name", header: "Item", render: (r) => <ItemCell item={r} extra={r.description ? (r.description.length > 90 ? `${r.description.slice(0, 90)}…` : r.description) : undefined} /> },
+      { key: "catalogueNo", header: "Cat. no.", render: r => r.catalogueNo ? <span className="mono">{r.catalogueNo}{r.catalogueMake && <span className="muted"> · {r.catalogueMake}</span>}</span> : <span className="muted">—</span> },
       { ...status("type"), header: "Type" },
       { key: "materialGroup.name", header: "Group", render: (r) => r.materialGroup ? <span className="grp-tag"><b>{r.materialGroup.code}</b> {r.materialGroup.name}</span> : <span className="muted">—</span> },
       { key: "category", header: "Category" },
@@ -536,6 +537,8 @@ export const RESOURCES = {
       },
       { name: "sku", label: "Item code", type: "itemCode", groupField: "materialGroup", lockOnEdit: true },
       { name: "name", label: "Description", required: true, hint: "What the material is — not who makes it. The make goes below." },
+      { name: "catalogueNo", label: "Catalogue / part number", hint: "Manufacturer's exact identifier, not the ERP item code. Preserve leading zeros." },
+      { name: "catalogueMake", label: "Catalogue make / manufacturer", hint: "Identifies the make for this catalogue number." },
       /* Makes are a detail of the item, not part of its name (round 115). */
       { name: "description", label: "Makes and specification", type: "textarea", hint: "e.g. Make: SIEMENS/SCHNEIDER · Cat. no.: 5SL6106-7. Several makes: Makes: SIEMENS/SCHNEIDER; L&T." },
       {
@@ -1285,3 +1288,4 @@ export const RESOURCES = {
     ],
   },
 };
+

@@ -256,3 +256,42 @@ test('PO groups lots by first appearance, consolidating only compatible same-lot
   assert.match(awardProblems(after, 'V1').join(' '), /multiple lots/);
   assert.throws(() => poLinesOf(after), /multiple lots/);
 });
+
+
+test('comparison imports common catalogue columns without changing quoted prices or lots', async () => {
+  const XLSX = (await import('xlsx')).default;
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Comparative sheet catalogue test'],
+    ['', '', '', '', '', '', 'Supplier A', '', 'Supplier B', ''],
+    ['S.No', 'Description', 'Cat. No.', 'Make', 'Qty', 'UOM', 'Rate', 'Total', 'Rate', 'Total'],
+    ['', 'Lot 1 - Switchgear'],
+    ['1', 'Breaker', '000125-A/7', 'ABB', 2, 'NOS', 100, 200, 110, 220],
+    ['2', 'Relay', 123, 'Siemens', 1, 'NOS', 50, 50, 55, 55],
+    ['3', 'Fuse', 1234567890123456, 'ABB', 1, 'NOS', 10, 10, 12, 12],
+  ]);
+  ws.C6.z = '000000';
+  XLSX.utils.book_append_sheet(wb, ws, 'Catalogues');
+  const { sheets } = parseWorkbook(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+  const s = sheets[0];
+  assert.equal(s.lines.length, 3);
+  assert.equal(s.lines[0].catalogueNo, '000125-A/7');
+  assert.equal(s.lines[0].catalogueMake, 'ABB');
+  assert.equal(s.lines[0].lotHeading, 'Lot 1 - Switchgear');
+  assert.equal(s.lines[1].catalogueNo, '000123');
+  assert.equal(s.lines[2].catalogueNo, undefined);
+  assert.ok(s.lines[2].catalogueReview);
+  assert.equal(computeTotals(s).vendors.V1.basic, 260);
+  assert.equal(computeTotals(s).vendors.V2.basic, 287);
+});
+
+test('supplier-specific catalogue numbers are not silently treated as a master identity', () => {
+  const s = parseGrid([
+    ['S.No', 'Description', 'Qty', 'UOM', 'Rate', 'Cat. No.', 'Rate', 'Cat. No.'],
+    ['1', 'Breaker', 2, 'NOS', 100, 'A001', 110, 'B002'],
+  ]);
+  assert.equal(s.lines[0].catalogueNo, undefined);
+  assert.ok(s.lines[0].catalogueReview);
+  assert.equal(s.lines[0].quotes[0].rate, 100);
+  assert.equal(s.lines[0].quotes[1].rate, 110);
+});

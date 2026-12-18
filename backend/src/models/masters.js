@@ -9,6 +9,8 @@ export const VALUATION_METHODS = ['MOVING_AVERAGE', 'FIFO', 'STANDARD'];
 const itemSchema = makeSchema({
   sku: { type: String, required: true, unique: true, uppercase: true, trim: true },
   /** Original contract work code when a National service was explicitly created from a BOQ. */
+  catalogueNo: { type: String, trim: true, maxlength: 120 },
+  catalogueMake: { type: String, trim: true, maxlength: 100 },
   civilSourceCode: { type: String, trim: true, uppercase: true, immutable: true, maxlength: 100 },
   name: { type: String, required: true },
   description: String,
@@ -252,4 +254,5 @@ export const MaterialGroup = model('MaterialGroup', makeSchema({
   digits: { type: Number, default: 4, min: 3, max: 8 },
   sortOrder: { type: Number, default: 0 },
 }));
+
 

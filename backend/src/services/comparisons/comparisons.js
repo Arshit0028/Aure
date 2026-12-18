@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { PurchaseComparison } from "../../models/purchaseComparison.js";
 import { ITEM_TYPES } from "../../models/masters.js";
 import { parseWorkbook, computeTotals } from "./parseSheet.js";
+import { identityOf, hasCatalogue, identityConflict, catalogueCandidates, blankIdentityPatch, catalogueKey } from "./catalogueIdentity.js";
 import { approverNames, cleanHeading, lotHeadingOf, lotGroups, duplicateLotProblems, MAX_LOT_LENGTH, MAX_APPROVERS, MAX_APPROVER_LENGTH } from "./lotMetadata.js";
 import { nextNumber } from "../numberSeries.js";
 import { recordAudit } from "../audit.js";
@@ -245,7 +246,7 @@ async function masters() {
       .lean(),
     M("Item")
       .find({ isProduct: { $ne: true }, isActive: { $ne: false } })
-      .select("sku name uom materialGroup tax hsnSac type")
+      .select("sku name uom materialGroup tax hsnSac type catalogueNo catalogueMake")
       .populate("uom", "code")
       .lean(),
     M("Uom").find({}).select("code name").sort({ code: 1 }).lean(),
@@ -285,6 +286,41 @@ const skuIn = (item, text) =>
     `(^|[^A-Z0-9-])${String(item.sku).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^A-Z0-9-])`,
     "i",
   ).test(String(text || ""));
+
+// All candidates are already scoped by the Item model to the active plant.
+const sameUnit = (item, id) => S(item.uom?._id || item.uom) === S(id);
+const readIdentity = (raw, where) => {
+  try { return identityOf(raw); } catch (e) { throw badRequest(`${where}: ${e.message}`); }
+};
+function catalogueMatch(line, items, uom) {
+  const byCode = catalogueCandidates(line, items);
+  const exactName = items.filter(x => normName(x.name) === normName(line.description) || skuIn(x, line.description));
+  const pool = byCode.length ? byCode : exactName;
+  // Without a verified manufacturer, a code alone is insufficient across unrelated descriptions.
+  const confirmedIdentity = candidate => exactName.includes(candidate) || (line.catalogueNo && line.catalogueMake && candidate.catalogueMake && catalogueKey(candidate.catalogueNo) === catalogueKey(line.catalogueNo) && catalogueKey(candidate.catalogueMake) === catalogueKey(line.catalogueMake));
+  const best = pool.length === 1 && (!byCode.length || !exactName.length || exactName.every(x => S(x._id) === S(pool[0]._id))) && confirmedIdentity(pool[0]) && !identityConflict(pool[0], line) && sameUnit(pool[0], uom?._id) ? pool[0] : null;
+  return { best, how: best ? "EXACT" : null, suggestions: pool.slice(0, 5).map(c => ({ c, score: 100 })),
+    review: !best && pool.length ? "Catalogue identity or unit is ambiguous/conflicting. Select the correct item; do not overwrite the master." : "" };
+}
+function assertCatalogueMatch(item, source, items, uom, where) {
+  if (!hasCatalogue(source)) return;
+  const problem = identityConflict(item, source);
+  if (problem) throw conflict(`${where}: ${problem} Choose the correct item.`);
+  if (!sameUnit(item, uom)) throw conflict(`${where}: catalogue item unit differs from the sheet. Verify the unit.`);
+  const peers = catalogueCandidates({ ...source, catalogueMake: source.catalogueMake || item.catalogueMake }, items)
+    .filter(x => S(x._id) !== S(item._id));
+  if (peers.length) throw conflict(`${where}: catalogue number also belongs to ${peers.map(x => x.sku).join(", ")}. Resolve the Item Master ambiguity first.`);
+}
+function sourceIdentity(line, source, where) {
+  const id = readIdentity({
+    catalogueNo: line.catalogueNo ?? source?.catalogueNo,
+    catalogueMake: line.catalogueMake ?? source?.catalogueMake,
+  }, where);
+  if ((source?.catalogueReview || (source?.catalogueNo && catalogueKey(source.catalogueNo) !== catalogueKey(id.catalogueNo)) ||
+    (source?.catalogueMake && catalogueKey(source.catalogueMake) !== catalogueKey(id.catalogueMake))) && line.catalogueReviewed !== true)
+    throw badRequest(`${where}: verify the catalogue fields against the original workbook.`);
+  return id;
+}
 
 /** What importing the file would do, sheet by sheet. Nothing is written. */
 export async function previewImport({ buffer, fileName }) {
@@ -355,14 +391,16 @@ export async function previewImport({ buffer, fileName }) {
         };
       }),
       lines: s.lines.map((l) => {
-        const hit = matchName(l.description, m.items, {
+        const uom = uomFor(l.uom, m.uoms);
+        const hit = hasCatalogue(l) || l.catalogueReview ? catalogueMatch(l, m.items, uom) : matchName(l.description, m.items, {
           extra: (c, name) => skuIn(c, name),
           threshold: 0.55,
         });
-        const uom = uomFor(l.uom, m.uoms);
         return {
           ...l,
-          action: hit.best ? "EXISTING" : "NEW",
+          catalogueConflict: hit.review || undefined,
+          saveCatalogue: Boolean(hit.best && !l.catalogueReview && hasCatalogue(l) && Object.keys(blankIdentityPatch(hit.best, l)).length),
+          action: hit.best || hit.review ? "EXISTING" : "NEW",
           item: hit.best?._id || null,
           match: hit.best
             ? {
@@ -370,6 +408,8 @@ export async function previewImport({ buffer, fileName }) {
                 sku: hit.best.sku,
                 name: hit.best.name,
                 uom: hit.best.uom?.code || null,
+                catalogueNo: hit.best.catalogueNo,
+                catalogueMake: hit.best.catalogueMake,
                 how: hit.how,
               }
             : null,
@@ -377,6 +417,8 @@ export async function previewImport({ buffer, fileName }) {
             _id: x.c._id,
             sku: x.c.sku,
             name: x.c.name,
+            catalogueNo: x.c.catalogueNo,
+            catalogueMake: x.c.catalogueMake,
             score: Math.round(x.score * 100),
           })),
           newItem: {
@@ -494,7 +536,7 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
     parseWorkbook(buffer).sheets.map((s) => [s.sheetName, s]),
   );
   const parsedNames = new Set(parsed.keys());
-  return withLock(`import:comparison:${fileHash}`, async () => {
+  return withLock("import:comparison:catalogue", async () => {
     const ref = await masters();
     /* The same sheet — this file, or another copy with the same figures — is imported once while it is live. */
     const keys = chosen.map((s) => ({
@@ -555,9 +597,18 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
       );
       if (!lines.length) throw badRequest(`${where}: keep at least one line.`);
       const lPlans = [];
+      const sourceLines = parsed.get(s.sheetName).lines;
+      const hasSourceCatalogue = sourceLines.some(x => hasCatalogue(x) || x.catalogueReview);
+      const seenRows = new Set();
       for (const [i, l] of lines.entries()) {
         const w = `${where}, line ${l.sno || i + 1} ("${txt(l.description, 40)}")`;
         readLotHeading(l.lotHeading);
+        const source = sourceLines.find(x => x.row === l.row);
+        if (hasSourceCatalogue && (!source || seenRows.has(l.row)))
+          throw badRequest(`${w}: re-read the workbook to preserve the catalogue source row.`);
+        seenRows.add(l.row);
+        const identity = sourceIdentity(l, source, w);
+        const unit = uomFor(l.uom, ref.uoms)?._id;
         const quantity = Number(l.quantity);
         if (!(quantity > 0)) throw badRequest(`${w}: give the quantity.`);
         const quotes = readQuotes(l.quotes, keys, w);
@@ -567,12 +618,14 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
             throw badRequest(
               `${w}: choose the item from the Item Master, or enter it as a new item.`,
             );
-          lPlans.push({ l, quantity, quotes, item });
+          assertCatalogueMatch(item, identity, ref.items, unit, w);
+          lPlans.push({ l, quantity, quotes, item, identity, unit, where: w });
         } else if (l.action === "NEW") {
           lPlans.push({
             l,
             quantity,
             quotes,
+            identity, unit, where: w,
             draft: await readItemDraft(
               l.newItem || { name: l.description },
               s.defaults || {},
@@ -609,9 +662,20 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
       items: [],
       comparisons: [],
       approvals: { added: 0, refreshed: 0 },
+      catalogueUpdates: [],
     };
     const reused = { suppliers: [], items: [] };
+    // Preserve original choices if MongoDB retries a transaction.
+    for (const p of plans) {
+      for (const lp of p.lPlans) lp.originalItem = lp.item;
+      for (const vp of p.vPlans) vp.originalSupplier = vp.supplier;
+    }
     await withTransaction(async (session) => {
+      created.catalogueUpdates.length = 0;
+      for (const p of plans) {
+        for (const lp of p.lPlans) { lp.item = lp.originalItem; lp.created = false; }
+        for (const vp of p.vPlans) { vp.supplier = vp.originalSupplier; vp.created = false; }
+      }
       created.suppliers.length = 0;
       created.items.length = 0;
       created.comparisons.length = 0;
@@ -631,6 +695,9 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
       const nextCode = codeSeries([], allCodes);
       const supByName = new Map();
       const itemByName = new Map();
+      const currentItems = await M("Item").find({ isProduct: { $ne: true } })
+        .select("sku name uom catalogueNo catalogueMake isActive").session(session || null).lean();
+      const identityByItem = new Map();
       for (const p of plans) {
         for (const vp of p.vPlans) {
           if (vp.supplier) continue;
@@ -680,28 +747,49 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
           });
         }
         for (const lp of p.lPlans) {
-          if (lp.item) continue;
-          const k = normName(lp.draft.name);
-          if (itemByName.has(k)) {
-            lp.item = itemByName.get(k);
+          const { identity, where } = lp;
+          const k = normName(lp.draft?.name);
+          if (lp.item) {
+            lp.item = currentItems.find(x => x.isActive !== false && S(x._id) === S(lp.item._id));
+            if (!lp.item) throw conflict(`${where}: selected item is no longer available.`);
+          } else {
+            const byName = currentItems.filter(x => x.isActive !== false && normName(x.name) === k);
+            const byCode = catalogueCandidates(identity, currentItems);
+            if (hasCatalogue(identity) && (byCode.length > 1 || byName.length > 1 || (byCode.length && byName.length && S(byCode[0]._id) !== S(byName[0]._id))))
+              throw conflict(`${where}: multiple existing item identities. Choose the correct master record.`);
+            const twin = byCode[0] || itemByName.get(k) || byName[0];
+            if (twin) {
+              if (twin.isActive === false) throw conflict(`${where}: catalogue item ${twin.sku} is inactive. Review it in the Item Master.`);
+              // An existing blank catalogue field is not permission to silently attach a new number.
+              if (hasCatalogue(identity) && (Object.keys(blankIdentityPatch(twin, identity)).length || (normName(twin.name) !== k && !(identity.catalogueNo && identity.catalogueMake && twin.catalogueMake && catalogueKey(twin.catalogueMake) === catalogueKey(identity.catalogueMake)))))
+                throw conflict(`${where}: ${twin.sku} already exists. Select it and confirm any blank catalogue fields to fill.`);
+              lp.item = twin;
+              reused.items.push({ _id: twin._id, sku: twin.sku, name: twin.name });
+            }
+          }
+          if (lp.item) {
+            assertCatalogueMatch(lp.item, identity, currentItems, lp.unit, where);
+            const previous = identityByItem.get(S(lp.item._id)) || {};
+            if (identityConflict(previous, identity)) throw conflict(`${where}: conflicting catalogue identity for the same item in this import.`);
+            identityByItem.set(S(lp.item._id), { ...previous, ...Object.fromEntries(Object.entries(identity).filter(([, v]) => v)) });
+            const patch = lp.l.saveCatalogue === true ? blankIdentityPatch(lp.item, identity) : {};
+            if (Object.keys(patch).length) {
+              const filter = { _id: lp.item._id, $and: Object.keys(patch).map(f => ({ $or: [{ [f]: { $exists: false } }, { [f]: null }, { [f]: "" }] })) };
+              const result = await M("Item").updateOne(filter, { $set: { ...patch, updatedBy: actor?._id } }, { ...opt, runValidators: true });
+              if (result.matchedCount !== 1) throw conflict(`${where}: catalogue fields changed; re-read the workbook.`);
+              Object.assign(lp.item, patch);
+              created.catalogueUpdates.push({ _id: lp.item._id, sku: lp.item.sku, ...patch });
+            }
             continue;
           }
-          const twin = ref.items.find((x) => normName(x.name) === k);
-          if (twin) {
-            lp.item = twin;
-            itemByName.set(k, twin);
-            reused.items.push({
-              _id: twin._id,
-              sku: twin.sku,
-              name: twin.name,
-            });
-            continue;
-          }
+          if (hasCatalogue(identity) && !sameUnit({uom: lp.draft.uom}, lp.unit))
+            throw conflict(`${where}: new catalogue item unit differs from the sheet.`);
           const sku = await nextItemCode(lp.draft.materialGroup);
           const [doc] = await M("Item").create(
             [
               {
                 ...lp.draft,
+                ...Object.fromEntries(Object.entries(identity).filter(([, v]) => v)),
                 sku,
                 isProduct: false,
                 isActive: true,
@@ -714,6 +802,8 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
           lp.item = doc.toObject();
           lp.created = true;
           itemByName.set(k, lp.item);
+          currentItems.push(lp.item);
+          identityByItem.set(S(lp.item._id), identity);
           created.items.push({ _id: doc._id, sku: doc.sku, name: doc.name });
         }
         const s = p.s;
@@ -740,7 +830,9 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
           sheetGrandTotal: v.sheetGrandTotal ?? undefined,
         }));
         const lines = p.lPlans.map(
-          ({ l, quantity, quotes, item, created: c }) => ({
+          ({ l, quantity, quotes, item, identity, created: c }) => ({
+            ...Object.fromEntries(Object.entries(identity).filter(([, v]) => v)),
+            ...(Number.isInteger(l.row) ? { sourceRow: l.row } : {}),
             sno: txt(l.sno, 10) || undefined,
             lotHeading: readLotHeading(l.lotHeading),
             description: txt(l.description, 500),
@@ -829,6 +921,9 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
         actor,
         message: `Item ${x.name} created from a comparison sheet import (${fileName || "workbook"})`,
       }).catch(() => {});
+    for (const x of created.catalogueUpdates)
+      await recordAudit({ action: "UPDATE", module: "inventory", entityType: "Item", entityId: x._id, entityNumber: x.sku, actor,
+        message: `Filled blank catalogue fields from comparison import (${fileName || "workbook"}): ${x.catalogueNo || ""} ${x.catalogueMake || ""}` }).catch(() => {});
     for (const x of created.comparisons)
       await recordAudit({
         action: "CREATE",
@@ -840,7 +935,7 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
         message: `Comparison ${x.number} imported from ${fileName || "workbook"}, sheet "${x.sheetName}"${x.approvalsAdded ? ` — ${x.approvalsAdded} supplier approval(s) added to the Item Master` : ""}`,
       }).catch(() => {});
     return { ...created, reused };
-  });
+  }, { ttlMs: 120_000 });
 }
 
 /* ------------------------------------------------------------------------ *
@@ -976,7 +1071,7 @@ export async function getComparison({ id, actor }) {
       ? await M("Item")
           .find({ _id: { $in: itemIds } })
           .select(
-            "sku name hsnSac tax uom materialGroup approvedSuppliers.supplier approvedSuppliers.quotedRate isActive",
+            "sku name catalogueNo catalogueMake hsnSac tax uom materialGroup approvedSuppliers.supplier approvedSuppliers.quotedRate isActive",
           )
           .populate("uom", "code")
           .populate("tax", "code rate")
@@ -1024,6 +1119,8 @@ export async function getComparison({ id, actor }) {
               _id: it._id,
               sku: it.sku,
               name: it.name,
+              catalogueNo: it.catalogueNo,
+              catalogueMake: it.catalogueMake,
               uom: it.uom?.code || null,
               hsnSac: it.hsnSac || null,
               tax: it.tax ? `${it.tax.code}` : null,
@@ -1190,11 +1287,13 @@ export function describeChanges(before, after) {
   let items = 0;
   let lots = 0;
   let descriptions = 0;
+  let catalogues = 0;
   for (const l of kept) {
     const b = bl.get(S(l._id));
     if (Number(b.quantity) !== Number(l.quantity)) qty += 1;
     if (S(b.item) !== S(l.item)) items += 1;
     if (lotHeadingOf(b.lotHeading) !== lotHeadingOf(l.lotHeading)) lots += 1;
+    if (["catalogueNo", "catalogueMake"].some(k => String(b[k] ?? "") !== String(l[k] ?? ""))) catalogues++;
     if (["description", "sno", "uom"].some(k => String(b[k] ?? "") !== String(l[k] ?? ""))) descriptions += 1;
     const key = (q) =>
       (q || [])
@@ -1207,6 +1306,7 @@ export function describeChanges(before, after) {
   if (qty) out.push(`quantity changed on ${qty} line(s)`);
   if (items) out.push(`item changed on ${items} line(s)`);
   if (lots) out.push(`lot heading changed on ${lots} line(s)`);
+  if (catalogues) out.push(`catalogue identity changed on ${catalogues} line(s)`);
   if (descriptions) out.push(`description, serial or unit changed on ${descriptions} line(s)`);
   return out;
 }
@@ -1298,7 +1398,7 @@ export async function updateComparison({ id, body = {}, actor }) {
         (ids.length
           ? await M("Item")
               .find({ _id: { $in: ids }, isProduct: { $ne: true } })
-              .select("sku name")
+              .select("sku name catalogueNo catalogueMake")
               .lean()
           : []
         ).map((x) => [S(x._id), x]),
@@ -1316,7 +1416,11 @@ export async function updateComparison({ id, body = {}, actor }) {
         const prior = l._id
           ? before.lines.find((x) => S(x._id) === S(l._id))
           : null;
+        const identity = readIdentity({ catalogueNo: l.catalogueNo ?? prior?.catalogueNo, catalogueMake: l.catalogueMake ?? prior?.catalogueMake }, where);
+        if (item && identityConflict(item, identity)) throw conflict(`${where}: ${identityConflict(item, identity)}`);
         return {
+          ...identity,
+          ...(prior?.sourceRow ? { sourceRow: prior.sourceRow } : {}),
           ...(prior?._id ? { _id: prior._id } : {}),
           sno: txt(l.sno, 10) || String(i + 1),
           lotHeading: l.lotHeading === undefined ? prior?.lotHeading : readLotHeading(l.lotHeading),
@@ -1336,6 +1440,12 @@ export async function updateComparison({ id, body = {}, actor }) {
     } else {
       for (const l of c.lines)
         l.quotes = l.quotes.filter((q) => vendorKeys.has(q.vendor));
+    }
+    const seenCatalogue = new Map();
+    for (const l of c.lines) if (l.item && hasCatalogue(l)) {
+      const k = S(l.item), prior = seenCatalogue.get(k) || {};
+      if (identityConflict(prior, l)) throw conflict("The same item has conflicting catalogue identities in this comparison.");
+      seenCatalogue.set(k, { ...prior, ...Object.fromEntries(Object.entries(identityOf(l)).filter(([, v]) => v)) });
     }
     const changes = describeChanges(before, c.toObject());
     if (!changes.length) return getComparison({ id, actor });
@@ -1421,7 +1531,7 @@ export async function createSupplierFor({ id, key, body = {}, actor }) {
 
 /** An item not on the Item Master yet, created from the comparison and put on its line. */
 export async function createItemFor({ id, lineId, body = {}, actor }) {
-  return withLock(`cmp:${S(id)}`, async () => {
+  return withLock("import:comparison:catalogue", () => withLock(`cmp:${S(id)}`, async () => {
     const c = await load(id);
     assertDraft(c);
     const line = c.lines.id(lineId);
@@ -1433,7 +1543,11 @@ export async function createItemFor({ id, lineId, body = {}, actor }) {
       ref,
       `Line ${line.sno || ""}`.trim(),
     );
-    const twin = ref.items.find(
+    const identity = readIdentity({ catalogueNo: body.catalogueNo ?? line.catalogueNo, catalogueMake: body.catalogueMake ?? line.catalogueMake }, "Item");
+    const candidates = hasCatalogue(identity) ? await M("Item").find({ isProduct: { $ne: true } }).select("sku name catalogueNo catalogueMake").lean() : ref.items;
+    if (hasCatalogue(identity) && !sameUnit({ uom: draft.uom }, uomFor(line.uom, ref.uoms)?._id))
+      throw conflict("Catalogue item unit differs from the comparison line.");
+    const twin = catalogueCandidates(identity, candidates)[0] || ref.items.find(
       (x) => normName(x.name) === normName(draft.name),
     );
     if (twin)
@@ -1443,6 +1557,7 @@ export async function createItemFor({ id, lineId, body = {}, actor }) {
     const { nextItemCode } = await import("../itemCodes.js");
     const doc = await M("Item").create({
       ...draft,
+      ...identity,
       sku: await nextItemCode(draft.materialGroup),
       isProduct: false,
       isActive: true,
@@ -1450,6 +1565,7 @@ export async function createItemFor({ id, lineId, body = {}, actor }) {
       notes: `Created from comparison ${c.number}`,
     });
     Object.assign(line, {
+      ...identity,
       item: doc._id,
       itemSku: doc.sku,
       itemName: doc.name,
@@ -1473,7 +1589,7 @@ export async function createItemFor({ id, lineId, body = {}, actor }) {
       message: `Item ${doc.name} created from comparison ${c.number}`,
     }).catch(() => {});
     return getComparison({ id, actor });
-  });
+  }), { ttlMs: 120_000 });
 }
 
 /** Pure: the HSN / SAC and GST a buyer completes on an item, checked. Tested. */
@@ -1933,4 +2049,5 @@ export default {
   awardProblems,
   poLinesOf,
 };
+
 

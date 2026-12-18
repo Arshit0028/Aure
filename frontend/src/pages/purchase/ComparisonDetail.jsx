@@ -50,7 +50,7 @@ function CreateSupplierDialog({ v, busy, onClose, onSubmit }) {
 
 function CreateItemDialog({ line, reference, busy, onClose, onSubmit }) {
   const uomId = reference.uoms.find((u) => u.code === line.uom)?._id || "";
-  const [f, setF] = useState({ name: line.description.slice(0, 200), uom: uomId, materialGroup: "", type: "RAW", tax: "", hsnSac: "" });
+  const [f, setF] = useState({ name: line.description.slice(0, 200), uom: uomId, materialGroup: "", type: "RAW", tax: "", hsnSac: "", catalogueNo: line.catalogueNo || "", catalogueMake: line.catalogueMake || "" });
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   return (
     <Modal open onClose={onClose} title="Add the item to the Item Master"
@@ -58,6 +58,8 @@ function CreateItemDialog({ line, reference, busy, onClose, onSubmit }) {
       <p className="o2c-muted" style={{ marginTop: 0 }}>Its code comes from the material group (e.g. RM-ELE-0001). An item with the same name already on the Item Master is refused — choose it instead.</p>
       <Field label="Name *"><TextInput value={f.name} onChange={set("name")} /></Field>
       <div className="cmp-grid2">
+        <Field label="Catalogue / part no."><TextInput value={f.catalogueNo} maxLength={120} onChange={set("catalogueNo")} /></Field>
+        <Field label="Make / manufacturer"><TextInput value={f.catalogueMake} maxLength={100} onChange={set("catalogueMake")} /></Field>
         <Field label="Unit *"><Select value={f.uom} onChange={set("uom")} options={reference.uoms.map((u) => ({ value: u._id, label: u.code }))} /></Field>
         <Field label="Material group *"><Select value={f.materialGroup} onChange={set("materialGroup")} options={reference.groups.map((g) => ({ value: g._id, label: `${g.code} — ${g.name}` }))} /></Field>
         <Field label="Item type"><select className="select" value={f.type} onChange={set("type")}>{reference.itemTypes.map((t) => <option key={t} value={t}>{t}</option>)}</select></Field>
@@ -158,7 +160,7 @@ function toDraft(c) {
   return {
     title: c.title, preparedByName: c.preparedByName || "", approvedByNames: sheetApproverNames(c), gstPct: c.gstPct ?? "", notes: c.notes || "",
     vendors: c.vendors.map((v) => ({ key: v.key, name: v.name, supplier: v.supplier || "", location: v.location || "", contactPerson: v.contactPerson || "", gstPct: v.gstPct ?? "", paymentTerms: v.paymentTerms || "", delivery: v.delivery || "", freight: v.freight || "", warranty: v.warranty || "" })),
-    lines: c.lines.map((l) => ({ _id: l._id, sno: l.sno || "", lotHeading: l.lotHeading || "", description: l.description, quantity: l.quantity, uom: l.uom, item: l.item || null, pick: l.item ? { _id: l.item, sku: l.itemSku, name: l.itemName } : null, quotes: (l.quotes || []).map((q) => ({ vendor: q.vendor, listPrice: q.listPrice ?? "", rate: q.rate ?? "" })) })),
+    lines: c.lines.map((l) => ({ _id: l._id, sno: l.sno || "", lotHeading: l.lotHeading || "", catalogueNo: l.catalogueNo || "", catalogueMake: l.catalogueMake || "", description: l.description, quantity: l.quantity, uom: l.uom, item: l.item || null, pick: l.item ? { _id: l.item, sku: l.itemSku, name: l.itemName } : null, quotes: (l.quotes || []).map((q) => ({ vendor: q.vendor, listPrice: q.listPrice ?? "", rate: q.rate ?? "" })) })),
   };
 }
 
@@ -359,12 +361,15 @@ export default function ComparisonDetail() {
                       <div className="cmp-mini cmp-mini--col">
                         <TextInput list="comparison-lot-options" maxLength={160} value={l.lotHeading || ""} onChange={e => setL(i, x => ({ ...x, lotHeading: e.target.value }))} placeholder="Lot heading (optional)" aria-label={`Line ${i + 1} lot heading`} />
                         <textarea className="textarea cmp-desc" rows={2} value={l.description} onChange={(e) => setL(i, (x) => ({ ...x, description: e.target.value }))} aria-label={`Line ${i + 1} description`} />
+                        <TextInput maxLength={120} value={l.catalogueNo || ""} onChange={e => setL(i, x => ({ ...x, catalogueNo: e.target.value }))} placeholder="Catalogue / part no." aria-label={`Line ${i + 1} catalogue number`} />
+                        <TextInput maxLength={100} value={l.catalogueMake || ""} onChange={e => setL(i, x => ({ ...x, catalogueMake: e.target.value }))} placeholder="Make / manufacturer (optional)" aria-label={`Line ${i + 1} catalogue make`} />
                         <ItemPicker value={l.pick} onChange={(it) => setL(i, (x) => ({ ...x, pick: it ? { _id: it._id, sku: it.sku, name: it.name } : null, item: it?._id || null }))} placeholder="Item Master item…" />
                         <button type="button" className="btn btn--sm btn--ghost" onClick={() => setDraft((d) => ({ ...d, lines: d.lines.filter((_, j) => j !== i) }))}><Trash2 size={12} aria-hidden="true" /> Remove line</button>
                       </div>
                     ) : (
                       <>
                         <div>{l.description}</div>
+                        {(l.catalogueNo || l.catalogueMake || l.itemInfo?.catalogueNo || l.itemInfo?.catalogueMake) && <div className="twr-small twr-muted">{[l.catalogueNo || l.itemInfo?.catalogueNo ? `Cat. no. ${l.catalogueNo || l.itemInfo.catalogueNo}` : "", l.catalogueMake || l.itemInfo?.catalogueMake].filter(Boolean).join(" · ")}</div>}
                         {l.itemInfo ? (
                           <div className="twr-small"><b>{l.itemInfo.sku}</b>{l.itemCreated ? " · added from this sheet" : ""}{l.itemInfo.needsDetails ? <span className="cmp-diff"> · needs {[!l.itemInfo.hsnSac && "HSN", !l.itemInfo.tax && "GST"].filter(Boolean).join(" & ")}</span> : <span className="twr-muted"> · HSN {l.itemInfo.hsnSac} · {l.itemInfo.tax}</span>}</div>
                         ) : (
@@ -420,4 +425,5 @@ export default function ComparisonDetail() {
     </>
   );
 }
+
 
