@@ -24,6 +24,7 @@ import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PoReceiptPosition, PoInvoiceMatching } from "../components/ProcurementPanels.jsx";
+import ChangePoTerms, { SavedPoTerms } from "../components/purchase/ChangePoTerms.jsx";
 import { PoAmendmentPanel } from "../components/purchase/PoAmendments.jsx";
 import { ServiceCompletionPanel, ServiceTermsPanel } from "../components/purchase/ServiceCompletions.jsx";
 import ItemCell from "../components/ItemCell.jsx";
@@ -53,6 +54,7 @@ export default function PurchaseOrderDetail() {
     lines: {},
   });
   const [busy, setBusy] = useState(false);
+  const [termsOrder, setTermsOrder] = useState(null);
   const [printing, setPrinting] = useState(false);
   /* Hooks stay above the loading return below. */
   const [mail, setMail] = useState(null);
@@ -146,6 +148,14 @@ export default function PurchaseOrderDetail() {
 
   return (
     <>
+      {termsOrder?._id === po._id && <ChangePoTerms po={termsOrder}
+        onClose={() => setTermsOrder(null)}
+        onSaved={async () => {
+          await reload({ fresh: true });
+          setTermsOrder(null);
+          toast.success("Terms saved. Check the updated Draft PDF.");
+        }}
+      />}
       {mail && (
         <EmailComposer
           title={`Email ${mail.number} to ${mail.supplierName || "the supplier"}`}
@@ -163,6 +173,12 @@ export default function PurchaseOrderDetail() {
         actions={
           <>
             <StatusPill value={po.status} />
+            {!isApproved && !po.revision && ["DRAFT","PENDING_APPROVAL"].includes(po.status) &&
+              can("purchase.create", "purchase.update") && (
+                <button className="btn" disabled={busy || printing} onClick={() => setTermsOrder(po)}>
+                  Change T&C template
+                </button>
+              )}
             {po.status === "DRAFT" && can("purchase.create") && (
               <button
                 className="btn btn-signal"
@@ -301,7 +317,7 @@ export default function PurchaseOrderDetail() {
 
         <div className="stack">
           <Panel title="Approval">
-            <ApprovalPanel
+            <ApprovalPanel key={po.approval?.requestId || "draft"}
               requestId={po.approval?.requestId}
               decisionUrl={`/purchase/orders/${id}/decision`}
               onDecided={reload}
@@ -431,7 +447,7 @@ export default function PurchaseOrderDetail() {
           {/* Amendments after approval: the original, every revision and its money difference, linked GRNs, bills and payments. */}
           {["APPROVED", "PARTIAL", "COMPLETED", "CLOSED"].includes(po.status) && <div id="amendments"><PoAmendmentPanel key={po.revision || 0} poId={id} onChanged={reload} /></div>}
 
-          {service && <ServiceTermsPanel po={po} />}
+          {service ? <ServiceTermsPanel po={po} /> : <Panel title="Terms and conditions"><SavedPoTerms po={po} /></Panel>}
 
           <Panel title="Attachments">
             <FileUpload

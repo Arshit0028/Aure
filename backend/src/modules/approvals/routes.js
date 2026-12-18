@@ -75,6 +75,10 @@ async function syncOwningDocument(request) {
   if (!Model) return;
   const doc = await Model.findById(request.entityId);
   if (!doc || !doc.approval) return;
+  if (request.entityType === 'PurchaseOrder') {
+    if (String(doc.approval.requestId) !== String(request._id)) return;
+    doc.$where = {'approval.requestId': request._id};
+  }
 
   doc.approval.status = request.status === 'PENDING' ? 'PENDING' : request.status;
   if (request.status === 'APPROVED') {

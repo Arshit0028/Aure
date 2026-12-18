@@ -28,7 +28,7 @@ export function ApprovalPanel({ requestId, decisionUrl, onDecided, readOnly = fa
   const act = async (action) => {
     setBusy(true);
     try {
-      await post(decisionUrl || `/approvals/${requestId}/action`, { action, comment });
+      await post(decisionUrl || `/approvals/${requestId}/action`, { action, comment, ...(decisionUrl?.startsWith('/purchase/orders/') ? {requestId} : {}) });
       toast.success(`Recorded: ${action.toLowerCase().replace(/_/g, ' ')}`);
       setComment('');
       await reload();

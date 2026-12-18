@@ -196,6 +196,8 @@ export async function actOnRequest({ requestId, action, user, comment, isAdminOv
   }
 
   request.history.push({ action, step: request.currentStep, by: user._id, byName: user.name, comment, at: new Date() });
+  // A terms change can supersede a PO request while an approver is reviewing it.
+  if (request.entityType === 'PurchaseOrder') request.$where = {status:'PENDING'};
   await request.save({ session });
 
   await recordAudit({
