@@ -1790,6 +1790,7 @@ export async function raisePurchaseOrder({ id, body = {}, actor }) {
     const v = c.vendors.find((x) => x.key === c.award.vendor);
     const po = await createPurchaseOrder({
       supplier: c.award.supplier,
+      termsTemplate: body.termsTemplate, termsVersion: body.termsVersion,
       lines: poLinesOf(c),
       manualReason: `As awarded on comparison ${c.number} (${c.title})`,
       requestKey: `cmp:${S(c._id)}`,

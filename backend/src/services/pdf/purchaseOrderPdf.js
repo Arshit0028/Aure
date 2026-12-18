@@ -78,7 +78,7 @@ async function termsOf(po) {
   if (own.length) return { title: po.termsTitle || 'Terms and conditions', clauses: [...clauses, ...own] };
 
   /* A service PO prints the Service PO terms only — never the material PO's. */
-  const lib = await termsSnapshot(po.poType === 'SERVICE' ? 'SERVICE_PURCHASE_ORDER' : 'PURCHASE_ORDER', po.termsTemplate || null).catch(() => null);
+  const lib = po.termsVersion === 0 ? null : await termsSnapshot(po.poType === 'SERVICE' ? 'SERVICE_PURCHASE_ORDER' : 'PURCHASE_ORDER', po.termsTemplate || null).catch(() => null);
   if (lib) return { title: lib.title, clauses: [...clauses, ...lib.clauses] };
   return clauses.length ? { title: 'Terms and conditions', clauses } : null;
 }

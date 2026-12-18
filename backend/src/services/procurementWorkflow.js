@@ -1370,7 +1370,7 @@ export async function selectQuotation({ quotationId, reason, actor }) {
  * requisition's open quantity.
  */
 export async function createPurchaseOrder({ requisitionId, supplierQuotationId, supplierId, lines, expectedDate, remarks, warehouse, actor, requestKey, session = null,
-  paymentTerms, paymentTermDays, deliveryTerms, freight, dryRun = false }) {
+  paymentTerms, paymentTermDays, deliveryTerms, termsTemplate, termsVersion, freight, dryRun = false }) {
   const mr = await MaterialRequest.findById(requisitionId).session(session).lean();
   if (!mr) throw notFound("Purchase requisition not found");
   assertApproved(mr);
@@ -1452,7 +1452,7 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
        order with no store of its own left the order with nothing to go on. */
     supplier, lines: poLines, expectedDate: expectedDate || mr.requiredBy, warehouse: warehouse || mr.warehouse,
     paymentTermDays: has(days) ? days : undefined, paymentTerms: paymentTerms !== undefined ? paymentTerms : supplierDoc?.paymentTerms,
-    deliveryTerms, freight: has(freight) ? Number(freight) : Number(quote?.freight || 0),
+    deliveryTerms, termsTemplate, termsVersion, freight: has(freight) ? Number(freight) : Number(quote?.freight || 0),
     supplierQuotation: quote?._id, rfq: quote?.rfq || (mr.rfqs?.length === 1 ? mr.rfqs[0] : undefined),
     remarks: remarks || `Against ${mr.number}${mr.workOrderNumber ? ` for ${mr.workOrderNumber}` : ""}${quote ? ` from quotation ${quote.number}` : ""}`,
     requestKey: dryRun ? undefined : requestKey, actor, session, dryRun,
@@ -1554,7 +1554,7 @@ export async function awardRfqLines({ rfqId, lines: choices, reason, actor, orde
       });
       return {
         requisitionId: rfq.materialRequest, supplierQuotationId: g.quotation._id, lines,
-        ...(o ? { paymentTerms: o.paymentTerms, paymentTermDays: o.paymentTermDays, deliveryTerms: o.deliveryTerms, freight: o.freight, expectedDate: o.expectedDate || undefined } : {}),
+        ...(o ? { paymentTerms: o.paymentTerms, paymentTermDays: o.paymentTermDays, deliveryTerms: o.deliveryTerms, termsTemplate: o.termsTemplate, termsVersion: o.termsVersion, freight: o.freight, expectedDate: o.expectedDate || undefined } : {}),
         remarks: `Against ${mr.number} from quotation ${g.quotation.number} — ${rfq.number} awarded by line${why ? `: ${why}` : ""}`,
       };
     };

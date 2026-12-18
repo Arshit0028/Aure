@@ -112,6 +112,7 @@ router.post('/orders', authenticate, guard('purchase.create', { label: 'PO again
   }
   const po = await createPurchaseOrder({
     requisitionId: req.body.materialRequest,
+    termsTemplate: req.body.termsTemplate, termsVersion: req.body.termsVersion,
     supplierQuotationId: req.body.supplierQuotation,
     supplierId: req.body.supplier,
     lines: Array.isArray(req.body.lines) && req.body.lines.length

@@ -970,7 +970,7 @@ router.post(
       /* Round 111: as confirmed on the Review & Confirm screen. */
       paymentTerms: req.body?.paymentTerms,
       paymentTermDays: req.body?.paymentTermDays,
-      deliveryTerms: req.body?.deliveryTerms,
+      deliveryTerms: req.body?.deliveryTerms, termsTemplate: req.body?.termsTemplate, termsVersion: req.body?.termsVersion,
       freight: req.body?.freight,
       requestKey: req.body?.requestKey,
       actor: req.user,
@@ -987,7 +987,7 @@ router.post(
     ok(res, await pw.createPurchaseOrder({
       requisitionId: req.params.id, supplierQuotationId: req.body?.supplierQuotation, supplierId: req.body?.supplier,
       lines: req.body?.lines, expectedDate: req.body?.expectedDate, remarks: req.body?.remarks, warehouse: req.body?.warehouse,
-      paymentTerms: req.body?.paymentTerms, paymentTermDays: req.body?.paymentTermDays, deliveryTerms: req.body?.deliveryTerms, freight: req.body?.freight,
+      paymentTerms: req.body?.paymentTerms, paymentTermDays: req.body?.paymentTermDays, deliveryTerms: req.body?.deliveryTerms, termsTemplate: req.body?.termsTemplate, termsVersion: req.body?.termsVersion, freight: req.body?.freight,
       actor: req.user, dryRun: true,
     }));
   }),

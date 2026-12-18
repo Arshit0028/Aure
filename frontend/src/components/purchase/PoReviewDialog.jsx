@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, ShieldCheck } from "lucide-react";
+import PoTermsPicker from "./PoTermsPicker.jsx";
 import { Modal, Field, TextInput, TextArea, fmtMoney, fmtNum } from "../primitives.jsx";
 import { P2P, errText, r2, r3 } from "../../pages/purchase/p2p.js";
 import "../../styles/procurement.css";
@@ -24,6 +25,7 @@ function initial(draft) {
   const po = draft.po;
   return {
     header: {
+      termsChoice: { termsTemplate: po.termsTemplate, termsVersion: po.termsVersion },
       paymentTerms: po.paymentTerms || "",
       paymentTermDays: po.paymentTermDays ?? "",
       deliveryTerms: po.deliveryTerms || "",
@@ -91,6 +93,7 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
   const confirm = (submit = false) => onConfirm(drafts.map((d, i) => ({
     key: d.key,
     header: {
+      ...state[i].header.termsChoice,
       paymentTerms: state[i].header.paymentTerms.trim(),
       paymentTermDays: Number(state[i].header.paymentTermDays),
       deliveryTerms: state[i].header.deliveryTerms.trim(),
@@ -191,6 +194,7 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
                 <dt className="por-grand">Total</dt><dd className="por-grand">{fmtMoney(t.grandTotal)}</dd>
               </dl>
             </div>
+            <PoTermsPicker value={st.header.termsChoice} onChange={(v) => setHeader(i, "termsChoice", v)} />
             <Field label="Remarks (on the order in the ERP, not printed)"><TextArea rows={2} value={st.header.remarks} onChange={(ev) => setHeader(i, "remarks", ev.target.value)} /></Field>
             {(d.po.warnings || []).length > 0 && problems[i].some((p) => /enter the rate/.test(p)) && <p className="por-note"><CircleAlert size={14} /> Some lines have no rate yet (no quotation or past purchase) — enter them.</p>}
             {calcErr[i] && <p className="por-err" role="alert"><CircleAlert size={14} /> {calcErr[i]}</p>}
