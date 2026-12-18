@@ -7,6 +7,7 @@ import { recordAudit } from '../../services/audit.js';
 import { digest, identity, text, number, paise, extendedPaise, qtyAdd, checkExcess, raValue, canTransition, allocateTax } from './policy.js';
 import { sourceManifest } from './tenderPackage.js';
 import { reviewMasters, ensureMasters } from './import.js';
+import { verifySourceReview } from './sourceReview.js';
 const M=n=>mongoose.model(n),same=(a,b)=>String(a?._id||a)===String(b?._id||b);
 const permit=(actor,key)=>actor.permissionSet?.has(key)||actor.permissionSet?.has('*');
 const admin=actor=>permit(actor,'admin.update');
@@ -54,10 +55,11 @@ export async function createProject({body,file,files=[file],actor,session}){
   const contractKey=digest([identity(clientName),identity(awardNo||poNo||tenderNo),identity(schedule)]);
   await Promise.all([Project.init(),Event.init(),Doc.init()]);
   const idx=await M('Item').collection.indexes();if(!idx.some(i=>i.unique&&i.key?.sku===1&&Object.keys(i.key).length===1))throw conflict('Global item SKU uniqueness index must be ready before import.');
-
+  const sourceReview=verifySourceReview({body,plant:plant._id,sourceHash});
   const review=await reviewMasters({plant:plant._id,rows:body.rows,sourceHash,taxMethod:body.taxMethod||"GROUP",session});
   if(!review.ready||review.token!==body.token)throw conflict('The annexure or master identities changed. Review again.');
   if(paise(body.declaredTotal,'Independently verified base contract subtotal',true)!==review.total)throw conflict('Independent contract subtotal does not match reviewed BOQ.');
+  if(sourceReview.detectedTax&&Number(String(sourceReview.detectedTax).replace(/,/g,''))>0&&!review.taxComplete&&!sourceReview.totalsNote)throw conflict('The source has GST. Verify GST for every priced row before locking the project.');
   if(review.taxComplete&&paise(body.declaredTax,'Independently verified GST amount',true)!==review.taxTotal)throw conflict('Independent tax subtotal does not match reviewed BOQ.');
   if(await Project.exists({plant:plant._id,contractKey}).session(session))throw conflict('A project already exists for this contract and schedule.');
   // Prevent accidental duplication even if the operator enters a different award number.
@@ -75,7 +77,7 @@ export async function createProject({body,file,files=[file],actor,session}){
     if(r.kind==='MATERIAL'&&!materials.some(m=>same(m.item,r.id)))materials.push({item:r.id,sku:r.sku,name:r.description,uom:r.uom,planned:r.quantity,source:r.source});
     return {code:r.point,description:r.description,kind:r.kind,item:r.id,sku:r.sku,uom:r.uom,quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
   });
-  const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,createdBy:actor._id}],{session});
+  const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,createdBy:actor._id}],{session});
   for(const [i,original] of files.entries()){
     const multi=files.length>1;
     await Doc.create([{plant:p.plant,project:p._id,kind:multi?'TENDER_SOURCE':'ANNEXURE',
@@ -96,7 +98,7 @@ export async function listProjects(plant,query,actor){
 }
 export async function detail(plant,id,actor,{page=1}={}){
   const p=await project(id,plant);assertViewer(p,actor);const pId=p._id;
-  if(!internal(actor)){const obj=p.toObject();for(const k of ['totalExpense','totalMaterial','cashOut','cashIn','approvalMatrix','viewers','manager'])delete obj[k];obj.points=obj.points.map(x=>({code:x.code,description:x.description,sku:x.sku,uom:x.uom,quantity:x.quantity,rate:x.rate,amount:x.amount,source:x.source,executed:x.executed,billed:x.billed,_id:x._id}));const approved=await Doc.find({plant,project:pId,status:'APPROVED',kind:{$in:['ANNEXURE','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE']}}).sort({revision:-1}).select('-content').lean();const latest=new Map();for(const d of approved)if(!latest.has(d.kind+'|'+d.documentKey))latest.set(d.kind+'|'+d.documentKey,d);return {project:obj,events:[],docs:[...latest.values()],moneyFlow:[],vendorCash:0,hasMore:false,canManage:false,viewer:true};}
+  if(!internal(actor)){const obj=p.toObject();for(const k of ['totalExpense','totalMaterial','cashOut','cashIn','approvalMatrix','viewers','manager','sourceReview'])delete obj[k];obj.points=obj.points.map(x=>({code:x.code,description:x.description,sku:x.sku,uom:x.uom,quantity:x.quantity,rate:x.rate,amount:x.amount,source:x.source,executed:x.executed,billed:x.billed,_id:x._id}));const approved=await Doc.find({plant,project:pId,status:'APPROVED',kind:{$in:['ANNEXURE','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE']}}).sort({revision:-1}).select('-content').lean();const latest=new Map();for(const d of approved)if(!latest.has(d.kind+'|'+d.documentKey))latest.set(d.kind+'|'+d.documentKey,d);return {project:obj,events:[],docs:[...latest.values()],moneyFlow:[],vendorCash:0,hasMore:false,canManage:false,viewer:true};}
   const events=await Event.find({plant,project:pId}).sort({createdAt:-1,_id:-1}).skip((page-1)*50).limit(50).lean();
   const refs=events.filter(e=>e.accountingRef);
   if(refs.length&&permit(actor,'accounts.read')){
@@ -115,11 +117,17 @@ export async function detail(plant,id,actor,{page=1}={}){
   const approvedLatest=new Map();for(const d of allDocs)if(d.status==='APPROVED'&&!approvedLatest.has(d.kind+'|'+d.documentKey))approvedLatest.set(d.kind+'|'+d.documentKey,d);
   const docs=allDocs.filter(d=>!['GTP','DRAWING'].includes(d.kind)||manager||same(approvedLatest.get(d.kind+'|'+d.documentKey)?._id,d._id));
   const vendorLinks=await Event.find({plant,project:pId,kind:'EXPENSE',status:'POSTED','data.vendorBill':{$exists:true}}).select('data.vendorBill point').lean();
-  const billIds=vendorLinks.map(e=>e.data.vendorBill);
+  const purchaseOrders=permit(actor,'purchase.read')?await M('PurchaseOrder').find({plant,nationalProject:pId}).select('number poType status receiptStatus billingStatus projectPointCode grandTotal subTotal taxTotal supplier date expectedDate').populate('supplier','name code').sort({date:-1,_id:-1}).limit(501).lean():[];
+  // No unbounded register or hidden partial aggregate. Active commitments are shown separately.
+  const purchaseTruncated=purchaseOrders.length>500;
+  const poIds=await M('PurchaseOrder').find({plant,nationalProject:pId}).distinct('_id');
+  const linkedBills=poIds.length?await M('VendorBill').find({plant,purchaseOrder:{$in:poIds},status:'POSTED'}).select('number supplierBillNo purchaseOrder grandTotal taxTotal').lean():[];
+  const billIds=[...new Set([...vendorLinks.map(e=>String(e.data.vendorBill)),...linkedBills.map(b=>String(b._id))])];
+  const pendingPurchaseBills=permit(actor,'accounts.read')?linkedBills.filter(b=>!vendorLinks.some(e=>same(e.data.vendorBill,b._id))):[];
   const payments=billIds.length?await M('SupplierPayment').find({plant,status:'POSTED','allocations.bill':{$in:billIds}}).select('number date supplier allocations referenceNo').lean():[];
   let vendorCash=0;const moneyFlow=[];
   for(const pay of payments)for(const a of pay.allocations||[])if(billIds.some(id=>same(a.bill,id))){const amount=Math.round(Number(a.amount||0)*100);vendorCash+=amount;moneyFlow.push({payment:pay.number,date:pay.date,amount,bill:String(a.bill),reference:pay.referenceNo});}
-  return {project:p.toObject(),events,docs,moneyFlow,vendorCash,hasMore:events.length===50,canManage:isManager(p,actor)};
+  return {project:p.toObject(),events,docs,moneyFlow,vendorCash,purchaseOrders:purchaseOrders.slice(0,500),purchaseTruncated,pendingPurchaseBills,hasMore:events.length===50,canManage:isManager(p,actor)};
 }
 export async function uploadDocument({plant,id,actor,body,file,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');
@@ -239,8 +247,9 @@ export async function actionProject({plant,id,body,actor,session}){
     const evidenceId=await evidence(p,body.evidence,'EXPENSE_EVIDENCE',session);
     let amount,sourceKey,data={description,category,evidence:evidenceId,afterExpense:p.status==='COMPLETED'},cash=0;
     if(body.vendorBill){
-      need('accounts.read');const bill=await owned('VendorBill',body.vendorBill,plant,session,'number supplier status grandTotal taxTotal supplierBillNo lines.item');
+      need('accounts.read');const bill=await owned('VendorBill',body.vendorBill,plant,session,'number supplier status grandTotal taxTotal supplierBillNo lines.item purchaseOrder');
       if(bill.status!=='POSTED')throw conflict('Only a posted vendor bill can be linked.');
+      if(bill.purchaseOrder){const po=await owned('PurchaseOrder',bill.purchaseOrder,plant,session,'nationalProject projectPoint');if(po.nationalProject&&!same(po.nationalProject,p._id))throw conflict('The purchase order belongs to another National project.');if(po.projectPoint&&!same(po.projectPoint,pt._id))throw conflict('The purchase order belongs to another BOQ point.');}
       sourceKey='VENDOR_BILL:'+bill._id;const ids=[...new Set((bill.lines||[]).map(l=>String(l.item)))];const billItems=await M('Item').find({plant,_id:{$in:ids}}).select('type').session(session).lean();if(!ids.length||billItems.length!==ids.length)throw conflict('Verify all bill item identities in the National catalogue.');
       const kinds=new Set(billItems.map(i=>i.type==='SERVICE'?'SERVICE':'STOCK'));if(kinds.size!==1)throw conflict('Mixed stock and service vendor bills require a separately reviewed cost allocation; link separate bills or finance expense records.');
       const stockProcurement=kinds.has('STOCK');if(stockProcurement!==Boolean(body.stockProcurement))throw conflict('Bill item types differ from selected classification. Confirm whether the bill is stock procurement.');
@@ -324,6 +333,7 @@ export async function decideEvent({plant,id,eventId,actor,decision,session}){
       if(!admin(actor))throw forbidden('Final project closure requires administrator sign-off.');
       if(p.status!=='COMPLETED'||!await Event.exists({plant,project:p._id,kind:'RA_BILL',status:'POSTED','data.final':true}).session(session))throw conflict('An approved final bill is required before closure.');
       if(await Event.exists({plant,project:p._id,status:'PENDING',_id:{$ne:e._id}}).session(session))throw conflict('Resolve remaining approvals before closing.');
+      if(await M('PurchaseOrder').exists({plant,nationalProject:p._id,status:{$nin:['CANCELLED','REJECTED']},$or:[{billingStatus:{$ne:'BILLED'}},{receiptStatus:{$ne:'RECEIVED'}}]}).session(session))throw conflict('Resolve open linked purchase commitments before final closure.');
       p.status='CLOSED';p.closedAt=new Date();p.closedBy=actor._id;
     }else throw badRequest('Unsupported approval request.');
     e.status=['EXCESS','MATERIAL_PLAN','STATUS'].includes(e.kind)?'APPROVED':'POSTED';
@@ -331,3 +341,4 @@ export async function decideEvent({plant,id,eventId,actor,decision,session}){
   e.decidedBy=actor._id;e.decidedAt=new Date();p.version++;await p.save({session});await e.save({session});
   await audit(p,actor,'UPDATE',decision+' '+e.kind,session);return e;
 }
+

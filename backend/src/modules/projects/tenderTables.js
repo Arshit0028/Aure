@@ -1,13 +1,13 @@
 // Document-neutral header detection. No client, tender number or fixed column order.
 import { unit,extendedPaise } from './policy.js';
 const aliases={
- point:['point','sr','slno','srno','item number','serial number','point no','sr no','s no','sno','sl no','ss no','serial no','serial','item no','boq no','line no','ref','reference','sl','no','sn'],
- description:['description','description of item','description of items','description of work','description of works','item particulars','item of works','details of work','particulars of work','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','sub head','item of work','activity supply','scope of work','material description','product description','material name','product name'],
- sku:['sku','product code','material code','item code','stock code'],
- uom:['unit','uom','unit of measure','measure','units'],
- quantity:['qty','total qty','total quantity','approx qty','approximate quantity','quantity','boq quantity','estimated quantity','count','qty nos','aty','q ty','quantities'],
- rate:['rate','rate per unit','rate per unit rs','rate in rs','unit price rs','unit rate in rs','rate each','unit rate','unit rates','unit rates rs','unit rate rs','rate rs','rate inr','price','unit price','unit price inr','unit rate inr'],
- amount:['amount','amount in rs','total amount in rs','amount in inr','total amount','total amount rs','total value','value','extended amount','total','amount rs','amount inr','total price','line total','total cost','total amount inr'],
+ point:['point', 'sr', 'slno', 'srno', 'item number', 'serial number', 'point no', 'sr no', 's no', 'sno', 'sl no', 'ss no', 'serial no', 'serial', 'item no', 'boq no', 'line no', 'ref', 'reference', 'sl', 'no', 'sn'],
+ description:['description', 'description of item', 'description of items', 'description of work', 'description of works', 'item particulars', 'item of works', 'details of work', 'particulars of work', 'item description', 'work description', 'particulars', 'activity', 'name of work', 'item', 'work item', 'sub head item of work', 'sub head', 'item of work', 'activity supply', 'scope of work', 'material description', 'product description', 'material name', 'product name', 'sub head items of work', 'sub head item of works', 'sub head tem of work', 'sub head item work'],
+ sku:['sku', 'product code', 'material code', 'item code', 'stock code'],
+ uom:['unit', 'uom', 'unit of measure', 'measure', 'units', 'unit no'],
+ quantity:['qty', 'total qty', 'total quantity', 'approx qty', 'approximate quantity', 'quantity', 'boq quantity', 'estimated quantity', 'count', 'qty nos', 'aty', 'q ty', 'quantities', 'oty', 'qiy'],
+ rate:['rate', 'rate per unit', 'rate per unit rs', 'rate in rs', 'unit price rs', 'unit rate in rs', 'rate each', 'unit rate', 'unit rates', 'unit rates rs', 'unit rate rs', 'rate rs', 'rate inr', 'price', 'unit price', 'unit price inr', 'unit rate inr', 'unit rates rs each', 'unit rate rs each'],
+ amount:['amount', 'amount in rs', 'total amount in rs', 'amount in inr', 'total amount', 'total amount rs', 'total value', 'value', 'extended amount', 'total', 'amount rs', 'amount inr', 'total price', 'line total', 'total cost', 'total amount inr'],
  gst:['gst','gst percentage','gst rate','tax rate','tax percentage','gst percent','tax'],
  parent:['parent point','work point','parent','work product code','parent item','boq point','parent sku'],
  kind:['kind','type','line type','item type'],source:['source','source reference']
@@ -36,6 +36,15 @@ function repairHeader(cells,known){
  return {...known,...partial};
 }
 function score(m){return m.description!==undefined&&m.uom!==undefined&&m.quantity!==undefined&&(m.rate!==undefined||m.amount!==undefined||m.parent!==undefined)?Object.keys(m).length:0;}
+function numberedHeader(rows,i){
+ const a=rows[i]||[],b=rows[i+1]||[];
+ if(a.length!==6||b.length!==6||!b.slice(1,5).every((v,j)=>norm(value(v))===String(j+2))||!/^6(?: 3x5| 3 x 5| 3 5)?$/.test(norm(value(b[5]))))return null;
+ const m=mapping(a),expected={point:0,description:1,uom:2,quantity:3,rate:4,amount:5};
+ // The printed index row plus at least three matching captions is strong structural
+ // evidence; never infer an arbitrary six-column workbook.
+ const pairs=Object.entries(m);if(norm(value(b[0]))!=='1'&&m.point!==0)return null;if(pairs.filter(([k,j])=>expected[k]===j).length<3||pairs.some(([k,j])=>expected[k]!==undefined&&expected[k]!==j))return null;
+ return {map:expected,skip:2,recovered:true};
+}
 function headerAt(rows,i){const a=rows[i]||[],b=rows[i+1]||[],m=mapping(a),both=mapping(Array.from({length:Math.max(a.length,b.length)},(_,j)=>[value(a[j]),value(b[j])].filter(Boolean).join(' ')));return score(m)?{map:m,skip:1}:score(mapping(b))?null:score(both)?{map:both,skip:2}:null;}
 const get=(a,i)=>i===undefined?'':value(a[i]);
 const blankRow=a=>a.every(c=>!value(c));
@@ -80,6 +89,21 @@ function indexRow(a,m){
  if(a.length>=5&&numbered>=a.length-2&&norm(get(a,m.amount)).startsWith('6')&&norm(get(a,m.uom))==='3')return true;
  return ['description','uom','quantity','rate'].every((k,i)=>norm(get(a,m[k]))===String(i+2))&&norm(get(a,m.amount)).includes('6');}
 function childOf(point,section){const k=pointKey(point),p=pointKey(section);return !!p&&k!==p&&(k.startsWith(p+'(')||k.startsWith(p+'/')||k.startsWith(p+'-')||new RegExp('^'+p.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&')+'[A-Z]$').test(k));}
+// A repeated ruled PDF table can have a damaged or absent header. Inherit only an
+// independently recognized layout with the same column count and multiple priced-row
+// anchors. Any contradictory recognized header rejects inheritance.
+function continuationMap(sheet,rows,previous,width){
+ if(!sheet.grid||!previous||!width||!rows.length||rows.some(r=>r.length!==width))return null;
+ if(['point','description','uom','quantity','rate','amount'].some(k=>previous[k]===undefined))return null;
+ const anchors=rows.filter(r=>{
+  const p=cleanPoint(get(r,previous.point)),d=get(r,previous.description),u=get(r,previous.uom);
+  const ns=['quantity','rate','amount'].map(k=>number(numeric(get(r,previous[k]),!!sheet.ocr).v));
+  return /^[A-Za-z]*\d[\w./()-]*$/.test(p)&&d.length>=3&&/[a-z]/i.test(d)&&/[a-z]/i.test(u)&&u.length<=16&&ns.every(Number.isFinite)&&ns[0]>0;
+ });
+ const partial=rows.slice(0,5).map(mapping).find(m=>Object.keys(m).length>=2);
+ if(partial&&Object.entries(partial).some(([k,j])=>previous[k]!==undefined&&previous[k]!==j))return null;
+ return anchors.length>=2||anchors.length===1&&partial&&Object.entries(partial).length>=2?previous:null;
+}
 function summaryRow(a,m){
  // A priced line can itself contain a standalone label such as GST.
  if(get(a,m.uom)&&isNumber(get(a,m.quantity))&&get(a,m.description))return null;
@@ -107,8 +131,11 @@ export function prepareTender(sheets){
    }
  }
  const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0;
- for(const sheet of sheets){
-  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf)sections.length=0;let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0;
+ for(const [sheetIndex,sheet] of sheets.entries()){
+  const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf)sections.length=0;let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0,inherited=false,uncertainSections=0;const sectionEvidence=[];
+  const next=sheets[sheetIndex+1];const nextHeader=next?.grid&&next?.page?next.rows.slice(0,8).map((_,i)=>headerAt(next.rows,i)).find(Boolean):null;
+  const recovery=pdf?(continuationMap(sheet,a,lastPdfMap,lastPdfWidth)||continuationMap(sheet,a,nextHeader?.map,next?.rows?.[0]?.length)):null;
+  if(recovery&&!a.slice(0,8).some((_,i)=>headerAt(a,i)||numberedHeader(a,i))){m=recovery;headerFound=true;inherited=true;tableCount++;}
   const source=i=>sheet.name+' / '+(sheet.ocr?'table row ':'row ')+(i+1);
   // Top matter and workbook title cells remain accessible in source preview.
   const top=[...(sheet.rawText?String(sheet.rawText).split('\n').slice(0,25):[]),...a.slice(0,12).map(r=>r.map(value).filter(Boolean).join(' '))];
@@ -117,25 +144,38 @@ export function prepareTender(sheets){
   }if(!metadata.clientName&&/^[A-Z][A-Z &.,()-]{12,}(?:LIMITED|LTD\.?|BOARD|CORPORATION|AUTHORITY)$/.test(x))metadata.clientName=x.slice(0,200);}
   for(let i=0;i<a.length;i++){
    const cells=a[i];if(blankRow(cells))continue;
-   let h=headerAt(a,i);
+   let h=headerAt(a,i);if(pdf&&sheet.grid){const numbered=numberedHeader(a,i);if(numbered&&(!h||h.map.point===undefined))h=numbered;}
    if(pdf&&i<8){
      const prior=templates.get(cells.length)||(cells.length===lastPdfWidth?lastPdfMap:null);
      const repaired=prior&&repairHeader(cells,prior);
      if(repaired&&(!h||Object.keys(repaired).length>Object.keys(h.map).length))h={map:repaired,skip:1};
    }
-   if(h){m=h.map;headerFound=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
-   if(!m){unmapped++;continue;}
+   if(!h&&pdf&&lastPdfMap&&i<5&&cells.length===lastPdfWidth){const partial=mapping(cells),pairs=Object.entries(partial);if(pairs.filter(([k,j])=>lastPdfMap[k]===j).length>=3&&pairs.every(([k,j])=>lastPdfMap[k]===undefined||lastPdfMap[k]===j)){h={map:{...lastPdfMap,...partial},skip:1};}}
+   if(h){m=h.map;headerFound=true;if(h.recovered)inherited=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
+   if(!m){const summary=summaryRow(cells,{});if(summary&&summary.value&&summary.kind!=='unclassifiedTotal'){totals.push({...summary,source:source(i)});recognized++;continue;}unmapped++;continue;}
    if(indexRow(cells,m))continue;
+   if(inherited&&i<5&&Object.entries(mapping(cells)).filter(([k,j])=>m[k]===j).length>=2)continue;
    const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});continue;}
    const d=get(cells,m.description),p=cleanPoint(get(cells,m.point)||get(cells,m.sku)),u=get(cells,m.uom),q0=get(cells,m.quantity),r0=get(cells,m.rate),a0=get(cells,m.amount),parent=get(cells,m.parent);
    if(!d&&!p&&!q0&&!r0&&!a0){unmapped++;continue;}
    // Preserve an unpriced section for its actual child lines, never treat it as a material quantity.
-   const nextPoints=a.slice(i+1,i+4).map(r=>cleanPoint(get(r,m.point))).filter(Boolean);
-   const punctuationBlank=x=>!x||!/[a-z0-9]/i.test(x);const zeroOrBlank=x=>punctuationBlank(x)||number(numeric(x,ocr).v)===0;
-   if(d&&p&&punctuationBlank(q0)&&zeroOrBlank(r0)&&zeroOrBlank(a0)&&!parent&&nextPoints.some(next=>childOf(next,p)||pointKey(next).startsWith(pointKey(p)+'('))){sections.push({point:p,description:d});recognized++;unpriced++;continue;}
+   const following=a.slice(i+1,i+4);if(pdf&&following.length<3&&next?.grid&&next.rows[0]?.length===cells.length)following.push(...next.rows.slice(0,8));
+   const nextPoints=following.map(r=>cleanPoint(get(r,m.point))).filter(Boolean);
+   const punctuationBlank=x=>!x||!/[a-z0-9]/i.test(x);const zeroOrBlank=x=>punctuationBlank(x)||number(numeric(x,ocr).v)===0;const noNonzero=x=>zeroOrBlank(x)||ocr&&!/[1-9]/.test(x);
+   const namedChild=nextPoints.some(next=>childOf(next,p)||pointKey(next).startsWith(pointKey(p)+'('));
+   // On a scan, a zero-rate, zero-looking amount with no measured quantity or
+   // unit can be a section whose child reference was damaged by OCR. Preserve
+   // its exact cells and require an explicit coverage explanation; never discard
+   // a nonzero readable amount or assume a child reference.
+   const possibleSection=ocr&&!namedChild&&number(numeric(r0,ocr).v)===0&&/(?:^|[^0-9])0[.,]00(?:[^0-9]|$)/.test(a0)&&following.some(r=>number(numeric(get(r,m.quantity),ocr).v)>0);
+   if(d&&p&&punctuationBlank(q0)&&punctuationBlank(u)&&!parent&&(namedChild&&noNonzero(r0)&&noNonzero(a0)||possibleSection)){
+     sections.push({point:p,description:d});recognized++;unpriced++;
+     if(possibleSection||!zeroOrBlank(r0)||!zeroOrBlank(a0)){uncertainSections++;sectionEvidence.push({source:source(i),point:p,description:d,rate:r0,amount:a0});}
+     continue;
+   }
    // Most sheets contain some non-BOQ notes after the table. Do not hide potential incomplete priced rows.
    if(!p&&!q0&&!r0&&!a0&&!u&&!parent){unmapped++;continue;}
-   const issues=[];const vals={quantity:numeric(q0,ocr),rate:numeric(r0,ocr),amount:numeric(a0,ocr),gst:numeric(get(cells,m.gst),ocr)};
+   const issues=[];if(inherited)issues.push('Continuation layout recovered from a verified adjacent table; check source alignment.');const vals={quantity:numeric(q0,ocr),rate:numeric(r0,ocr),amount:numeric(a0,ocr),gst:numeric(get(cells,m.gst),ocr)};
    // A digit run split by OCR can only be suggested if the printed amount
    // independently reconciles to the displayed rate and measured quantity.
    if(ocr&&!isNumber(vals.amount.v)&&isNumber(vals.quantity.v)&&isNumber(vals.rate.v)){
@@ -145,7 +185,7 @@ export function prepareTender(sheets){
      });
      if(matches.length===1){vals.amount={v:matches[0],changed:true};issues.push('Verify the split amount against the printed cell: '+a0);}
    }
-   const alt=sheet.alternatives?.[i];if(alt?.some(Boolean))issues.push('Independent numeric OCR differs; compare the source cells.');
+   const alt=sheet.alternatives?.[i];if(alt?.some(Boolean))issues.push('Independent cell OCR differs; compare the source cells.');
    for(const [key,v] of Object.entries(vals))if(v.changed)issues.push(key+' has OCR punctuation; verify source.');
    if(ocr&&alt){
     const options=['quantity','rate','amount'].map(k=>[...new Set([vals[k].v,numeric(alt[m[k]],true).v].filter(v=>Number.isFinite(number(v))))]);
@@ -164,7 +204,7 @@ export function prepareTender(sheets){
    }
    rows.push(row);added++;recognized++;
   }
-  coverage.push({name:sheet.name,rows:a.length,extracted:added,recognized,unmapped,unpriced,tableDetected:headerFound,ocr});
+  coverage.push({name:sheet.name,rows:a.length,extracted:added,recognized,unmapped,unpriced,tableDetected:headerFound,inherited,uncertainSections,sectionEvidence,ocr});
  }
  if(rows.length>500)throw Object.assign(Error('More than 500 possible BOQ/material lines. Split into complete contract packages; no partial import was created.'),{status:400,code:'PROJECT_VALIDATION',expose:true});
  const summaries=totals.filter(t=>t.value&&isNumber(t.value));
@@ -179,8 +219,10 @@ export function prepareTender(sheets){
  const seen=new Set();for(const r of rows){const key=pointKey(r.parent)+'|'+pointKey(r.point);if(seen.has(key)){r.issues.push('Duplicate point reference across tables; verify schedule and material parent.');}seen.add(key);}
  if(!rows.length)warnings.push('No unambiguous priced table header was recognized. Open source mapping or add reviewed rows; no partial project was created.');
  if(coverage.some(c=>!c.tableDetected))warnings.push('Some source pages or worksheets have no recognized table. Review the coverage list and source preview before creating the project.');
+ if(coverage.some(c=>c.uncertainSections))warnings.push('An unpriced section heading has an unclear OCR zero/blank amount. Confirm it is not a priced work item in source coverage.');
  if(rows.some(r=>r.issues.length))warnings.push('Review highlighted rows, formula caches, OCR alternatives and rounded rates. No values are silently repaired.');
  if(!declaredTotal)warnings.push('No single independent printed subtotal was recognized. Enter the verified contract subtotal.');
  if(grand.length===1&&declaredTotal&&declaredTax&&Math.abs(number(grand[0].value)-number(declaredTotal)-number(declaredTax))>.011)warnings.push('Printed grand total does not reconcile with subtotal and GST. Verify original tender.');
  return {rows,warnings,coverage,metadata,totals,declaredTotal,declaredTax,tableCount};
 }
+

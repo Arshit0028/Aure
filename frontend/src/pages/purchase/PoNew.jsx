@@ -10,6 +10,7 @@ import ItemCell from "../../components/ItemCell.jsx";
 import RateVsLast, { trendClass, rateTrend } from "../../components/purchase/RateVsLast.jsx";
 import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, fmtMoney, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { P2P, errText, idOf, r3 } from "./p2p.js";
+import {useProjectPoLink,ProjectPoLink} from "./ProjectPoLink.jsx";
 import PoReviewDialog from "../../components/purchase/PoReviewDialog.jsx";
 import "../../styles/dispatch.css";
 import "../../styles/procurement.css";
@@ -43,6 +44,7 @@ const unitsOf = (g) => [...new Set((g?.lines || []).map((l) => l.uomCode).filter
 export default function PoNew() {
   const [params] = useSearchParams();
   const prFocus = params.get("pr");
+  const projectLink=useProjectPoLink(params.get("project")||"");
   const navigate = useNavigate();
   const toast = useToast();
   const { can } = useAuth();
@@ -157,6 +159,8 @@ export default function PoNew() {
   const unmappedPr = head.supplier ? lines.filter((l) => !l._manual && !groupOf(l.item)?.approvedSuppliers.includes(head.supplier)) : [];
   const unmappedManual = head.supplier ? manual.filter((m) => m.item && m.mappedTo !== head.supplier) : [];
   const problems = [
+    !projectLink.ready && "Choose an accessible National project.",
+    projectLink.id && lines.some(l=>!l._manual) && "Project purchases use manual lines; clear requisition selections.",
     !head.supplier && "Choose the supplier.",
     unmappedPr.length > 0 && `${supplier?.name || "This supplier"} is not approved for ${unmappedPr.map((l) => l._label.split(" — ").pop()).join(", ")} — untick ${unmappedPr.length === 1 ? "it" : "them"}, choose a supplier approved for ${unmappedPr.length === 1 ? "it" : "them"}, or approve ${supplier?.name || "the supplier"} for ${unmappedPr.length === 1 ? "it" : "them"} on its page.`,
     unmappedManual.length > 0 && `${unmappedManual.length} manual line${unmappedManual.length === 1 ? " was" : "s were"} picked for another supplier — pick the item again from the items ${supplier?.name || "this supplier"} is approved for, or remove the line.`,
@@ -190,6 +194,7 @@ export default function PoNew() {
   const setGroupField = (itemId, k, v) => setPicked((p) => ({ ...p, [itemId]: { ...p[itemId], [k]: v } }));
 
   const body = () => ({
+    ...projectLink.payload,
     supplier: head.supplier, warehouse: head.warehouse || undefined, expectedDate: head.expectedDate || undefined,
     paymentTermDays: head.paymentTermDays !== "" ? Number(head.paymentTermDays) : undefined, freight: Number(head.freight) || 0,
     remarks: head.remarks || undefined, manualReason: hasManual ? head.manualReason.trim() : undefined,
@@ -238,6 +243,7 @@ export default function PoNew() {
 
       <div className="pc-grid">
         <div className="stack">
+          <ProjectPoLink link={projectLink}/>
           <Panel title="Supplier and delivery">
             <div className="dsk-form-grid">
               <Field label="Supplier *">
@@ -422,3 +428,4 @@ function OverrideModal({ line, current, itemRate, onClose, onSave }) {
     </Modal>
   );
 }
+

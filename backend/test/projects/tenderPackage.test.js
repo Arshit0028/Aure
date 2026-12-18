@@ -1,3 +1,4 @@
+import { verifySourceReview } from '../../src/modules/projects/sourceReview.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inspectPackage,sourceManifest,combineTender,classify} from '../../src/modules/projects/tenderPackage.js';
@@ -11,7 +12,10 @@ test('single file compatibility and separate point numbers for multi-schedule im
  const single=await inspectPackage([a],false);
  assert.equal(single.rows[0].point,'1');
  assert.equal(single.sourceHash,digest(a.buffer));
- const d=await inspectPackage([a,b],false);
+ const d=await inspectPackage([a,b],'NILS002');
+ const body={...d,coverageReview:d.coverage.map(c=>({name:c.name,count:c.extracted}))};
+ assert.equal(verifySourceReview({body,plant:'NILS002',sourceHash:d.sourceHash}).coverage.length,2);
+ assert.throws(()=>verifySourceReview({body,plant:'NILS002',sourceHash:single.sourceHash}),/does not match/);
  assert.equal(d.declaredTotal,'0.06');
  assert.deepEqual(d.rows.map(r=>r.point),['S1-1','S2-1']);
  assert.equal(allocateTax(normalizeRows(d.rows),'SCHEDULE').total,2);

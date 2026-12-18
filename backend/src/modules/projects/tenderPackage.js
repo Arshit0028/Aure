@@ -1,3 +1,4 @@
+import {signInspection} from './sourceReview.js';
 import {suggestHeader,annexureKey} from './preview.js';
 import {digest,invalid} from './policy.js';
 import {inspectAnnexure,validateFile} from './import.js';
@@ -18,15 +19,16 @@ export function classify(name,result){
   return result.rows.length?'SCHEDULE':'REVIEW';
 }
 
-export async function inspectPackage(files,consent){
+export async function inspectPackage(files,plant){
   const {sourceHash}=sourceManifest(files);
   const parts=[];
   // Run OCR serially so pages do not race the local worker.
   for(const file of files){
-    const result=await inspectAnnexure(file,consent);
+    const result=await inspectAnnexure(file,plant);
     parts.push({name:file.originalname,role:classify(file.originalname,result),result});
   }
-  return combineTender(parts,sourceHash);
+  const draft=combineTender(parts,sourceHash);
+  return {...draft,receipt:signInspection(draft,plant)};
 }
 
 export function combineTender(parts,sourceHash){
