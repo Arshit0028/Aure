@@ -16,6 +16,8 @@ const line=['001','Café wiring','Nos','2','₹125','₹250'];
 test('UTF-8 CSV keeps printed references, Unicode and currency through review',async()=>{
   const buffer=Buffer.from([headings,line,['','Subtotal','','','','₹250']].map(r=>r.join(',')).join('\r\n'));
   const draft=await inspectAnnexure({originalname:'contract.CSV',buffer});
+  const bom=await inspectAnnexure({originalname:'contract.csv',buffer:Buffer.concat([Buffer.from([239,187,191]),buffer])});
+  assert.equal(bom.rows[0].point,'001');
   assert.equal(draft.rows[0].description,'Café wiring');
   assert.equal(draft.rows[0].point,'001');
   assert.equal(summary(normalizeRows(draft.rows)),25000);

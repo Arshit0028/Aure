@@ -87,7 +87,7 @@ try{
  await m.p.getByLabel('Project name',{exact:true}).fill('Preview only');
  await preview.getByRole('heading',{name:'Preview only'}).waitFor();
  await preview.getByRole('button',{name:'Manage files'}).click();
- await m.p.getByRole('button',{name:'Replace files'}).waitFor();
+ await m.p.getByRole('button',{name:'Add files'}).waitFor();
  await preview.getByRole('button',{name:'Review BOQ'}).click();
  assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
  await m.p.locator('.tp-row-details summary').first().click();await m.p.getByLabel('sku row 1',{exact:true}).waitFor();assert.equal(await m.p.locator('.tp-essential-table thead th').count(),7);

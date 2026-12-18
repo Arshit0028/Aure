@@ -52,3 +52,15 @@ export function pendingDocuments(status,docs){
   const approved=new Set([...latest.values()].filter(d=>d.status==='APPROVED').map(d=>d.kind));
   return required.filter(kind=>!approved.has(kind));
 }
+
+// Compare the printed rate to amount / quantity with exact half-up rounding.
+// Binary toFixed can round a decimal tie such as 301.955 down to 301.95.
+export function matchesPrintedRate(quantity, paise, rate, digits) {
+  if (!Number.isSafeInteger(paise) || paise < 0 || quantity <= 0 || quantity > 1e9 ||
+      !Number.isFinite(quantity) || !Number.isFinite(rate) || rate < 0 || rate > 1e9 ||
+      !Number.isInteger(digits) || digits < 0 || digits > 12) return false;
+  const q = globalThis.BigInt(quantity.toFixed(6).replace('.', ''));
+  if (!q) return false;
+  const scaled = globalThis.BigInt(paise) * 10000n * 10n ** globalThis.BigInt(digits);
+  return (scaled * 2n + q) / (2n * q) === globalThis.BigInt(rate.toFixed(digits).replace('.', ''));
+}

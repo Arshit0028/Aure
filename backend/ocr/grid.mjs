@@ -85,6 +85,26 @@ export function tsvCells(tsv,rects){
   return lines.sort((a,b)=>a.y-b.y).map(l=>l.words.sort((a,b)=>a.x-b.x).map(t=>t.text).join(' ')).join(' ');
  }));
 }
+// Trim isolated scan specks for the independent pass only. Keep the full
+// original cell in the primary pass, including punctuation and alternatives.
+export function textBand(cell) {
+ const {width:w,height:h}=cell;
+ const data=cell.getContext('2d').getImageData(0,0,w,h).data;
+ const bands=[];
+ for(let y=0;y<h;y++){
+   let ink=0;
+   for(let x=0;x<w;x++)if(data[(y*w+x)*4]<160)ink++;
+   if(ink<2)continue;
+   let last=bands.at(-1);
+   if(!last||y-last.end>5){last={start:y,end:y,weight:0};bands.push(last);}
+   last.end=y;last.weight+=ink;
+ }
+ const [main,other]=bands.sort((a,b)=>b.weight-a.weight);
+ if(!main||other&&other.weight*5>=main.weight)return [0,h];
+ const top=Math.max(0,main.start-4);
+ return [top,Math.min(h,main.end+5)-top];
+}
+
 export function numericMontage(table,rows,createCanvas){
  const norm=v=>String(v||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
  const detected=rows.slice(0,12).map((r,index)=>({index,cols:r.map((x,i)=>/^(qty|aty|oty|q ty|quantity|count|estimated quantity|unit rates?(?: rs| inr)?|rate(?: rs| inr)?|(?:total )?amount(?: rs| inr)?|total value|price)$/.test(norm(x))?i:-1).filter(i=>i>=0)})).sort((a,b)=>b.cols.length-a.cols.length)[0];const cols=detected?.cols||[];
@@ -96,8 +116,9 @@ export function numericMontage(table,rows,createCanvas){
  if(cols.length<2)return null;
  // Independently read numeric cells in a compact, enlarged, ruled-line-free image.
  const rowH=105,colW=410,rects=[],out=createCanvas(cols.length*colW,rows.length*rowH+10),ctx=out.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,out.width,out.height);
- for(let i=0;i<rows.length;i++){const rect=[];for(let j=0;j<cols.length;j++){const c=table.cells[i]?.[cols[j]],x=j*colW,y=i*rowH;rect.push([x,y,x+colW,y+rowH]);if(i<=detected.index||!c||c.height>c.width*1.4)continue;
-   const scale=Math.min(2.2,(colW-30)/c.width,(rowH-18)/c.height),cw=c.width*scale,ch=c.height*scale;ctx.drawImage(c,x+(colW-cw)/2,y+(rowH-ch)/2,cw,ch);
+ for(let i=0;i<rows.length;i++){const rect=[];for(let j=0;j<cols.length;j++){const c=table.cells[i]?.[cols[j]],x=j*colW,y=i*rowH;rect.push([x,y,x+colW,y+rowH]);if(i<=detected.index||!c)continue;
+   const [top,height]=textBand(c);if(height>c.width*1.4)continue;
+   const scale=Math.min(2.2,(colW-30)/c.width,(rowH-18)/height),cw=c.width*scale,ch=height*scale;ctx.drawImage(c,0,top,c.width,height,x+(colW-cw)/2,y+(rowH-ch)/2,cw,ch);
  }rects.push(rect);}
  return {canvas:out,rects,cols,referenceCols,pointColumn:point,headerIndex:detected.index};
 }
@@ -131,6 +152,6 @@ export function referenceMontage(table,numbers,createCanvas){
  const cols=numbers.referenceCols;if(!cols?.length)return null;
  const w=310,h=112,canvas=createCanvas(w*cols.length,h*table.cells.length),ctx=canvas.getContext('2d'),rects=[];
  ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
- for(let i=0;i<table.cells.length;i++){const row=[];for(let j=0;j<cols.length;j++){const c=table.cells[i][cols[j]],x=j*w,y=i*h;row.push([x,y,x+w,y+h]);if(!c||i<=numbers.headerIndex)continue;const scale=Math.min(4,(w-24)/c.width,(h-20)/c.height),cw=c.width*scale,ch=c.height*scale;ctx.drawImage(c,x+(w-cw)/2,y+(h-ch)/2,cw,ch);}rects.push(row);}
+ for(let i=0;i<table.cells.length;i++){const row=[];for(let j=0;j<cols.length;j++){const c=table.cells[i][cols[j]],x=j*w,y=i*h;row.push([x,y,x+w,y+h]);if(!c||i<=numbers.headerIndex)continue;const [top,height]=textBand(c);const scale=Math.min(4,(w-24)/c.width,(h-20)/height),cw=c.width*scale,ch=height*scale;ctx.drawImage(c,0,top,c.width,height,x+(w-cw)/2,y+(h-ch)/2,cw,ch);}rects.push(row);}
  return {canvas,rects,cols};
 }

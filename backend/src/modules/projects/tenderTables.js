@@ -1,5 +1,5 @@
 // Document-neutral header detection. No client, tender number or fixed column order.
-import { unit,extendedPaise } from './policy.js';
+import { unit,extendedPaise,matchesPrintedRate } from './policy.js';
 const aliases={
  point:['point', 'sr', 'slno', 'srno', 'item number', 'serial number', 'point no', 'sr no', 's no', 'sno', 'sl no', 'ss no', 'serial no', 'serial', 'item no', 'boq no', 'line no', 'ref', 'reference', 'sl', 'no', 'sn'],
  description:['description', 'description of item', 'description of items', 'description of work', 'description of works', 'item particulars', 'item of works', 'details of work', 'particulars of work', 'item description', 'work description', 'particulars', 'activity', 'name of work', 'item', 'work item', 'sub head item of work', 'sub head', 'item of work', 'activity supply', 'scope of work', 'material description', 'product description', 'material name', 'product name', 'sub head items of work', 'sub head item of works', 'sub head tem of work', 'sub head item work'],
@@ -129,7 +129,7 @@ export function roundedRateCandidate(q,rate,amount){
   const digits=String(rate).replace(/,/g,'').split('.')[1]?.length??0;
   if(digits>12)return null;
   const effective=Number((a/qty).toFixed(12));
-  if(Number(effective.toFixed(digits))!==r||extendedPaise(qty,effective)!==printedPaise)return null;
+  if(!matchesPrintedRate(qty,printedPaise,r,digits)||extendedPaise(qty,effective)!==printedPaise)return null;
   return effective;
  }catch{return null;}
 }
@@ -244,6 +244,20 @@ export function prepareTender(sheets){
        try{return extendedPaise(number(vals.quantity.v),number(vals.rate.v))===Math.round(number(v)*100)||roundedRateCandidate(vals.quantity.v,vals.rate.v,v)!==null;}catch{return false;}
      });
      if(matches.length===1){vals.amount={v:matches[0],changed:true};issues.push('Verify the split amount against the printed cell: '+a0);}
+   }
+   // A scan can attach a short fragment to an otherwise intact currency cell.
+   // Only use the literal amount if both other cells independently support it.
+   if(ocr&&!parent&&!isNumber(vals.amount.v)&&isNumber(vals.quantity.v)&&isNumber(vals.rate.v)){
+     const token=a0.match(/^[A-Za-z]{1,2}\s+(\d[\d,]*\.\d{2})$/);
+     if(token&&isNumber(token[1])&&number(vals.quantity.v)>0&&number(vals.rate.v)>0){
+       try{
+         if(extendedPaise(number(vals.quantity.v),number(vals.rate.v))===Math.round(number(token[1])*100)
+             ||roundedRateCandidate(vals.quantity.v,vals.rate.v,token[1])!==null){
+           vals.amount={v:token[1],changed:true};
+           issues.push('Check the original OCR amount: '+a0);
+         }
+       }catch{/* Keep unreadable amounts for manual review. */}
+     }
    }
    const alt=sheet.alternatives?.[i];if(alt?.some(Boolean))issues.push('Independent cell OCR differs; compare the source cells.');
    for(const [key,v] of Object.entries(vals))if(v.changed)issues.push(key+' has OCR punctuation; verify source.');

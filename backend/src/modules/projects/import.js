@@ -17,7 +17,7 @@ export function validateFile(file) {
 function workbook(file) {
   // SheetJS otherwise treats BOM-less CSV as a legacy code page.
   const csvOptions=ext(file)==='csv'&&isUtf8(file.buffer)?{codepage:65001}:{};
-  let wb;try{wb=XLSX.read(file.buffer,{...csvOptions,type:'buffer',sheetRows:1002,cellFormula:true,cellText:true,cellNF:true,raw:true});}catch{throw badRequest('The workbook could not be read.');}
+  let wb;try{wb=XLSX.read(csvOptions.codepage && file.buffer.subarray(0,3).toString("hex")==="efbbbf" ? file.buffer.subarray(3) : file.buffer,{...csvOptions,type:'buffer',sheetRows:1002,cellFormula:true,cellText:true,cellNF:true,raw:true});}catch{throw badRequest('The workbook could not be read.');}
   if(wb.SheetNames.length>30)throw badRequest('Select a workbook with up to 30 worksheets.');
   const sheets=wb.SheetNames.map(name=>{
     const ws=wb.Sheets[name];if(!ws?.['!ref'])return {name,rows:[]};

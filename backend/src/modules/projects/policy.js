@@ -52,7 +52,7 @@ export function normalizeRows(input) {
           if(r.rateBasis!=='PRINTED_AMOUNT')invalid(label+': quantity × rate differs from printed amount. Verify the printed rate and amount; select rounded-rate reconciliation only if the displayed rate is rounded.');
           const decimals=String(r.rate).replace(/,/g,'').split('.')[1]?.length??0;
           const effective=Number((printedAmount/100/quantity).toFixed(12));
-          if(decimals>12||!Number.isFinite(effective)||Number(effective.toFixed(decimals))!==rate||extendedPaise(quantity,effective)!==printedAmount)invalid(label+': printed amount does not reconcile with the displayed rate precision.');
+          if(decimals>12||!Number.isFinite(effective)||!matchesPrintedRate(quantity,printedAmount,rate,decimals)||extendedPaise(quantity,effective)!==printedAmount)invalid(label+': printed amount does not reconcile with the displayed rate precision.');
           printedRate=rate;rateBasis='PRINTED_AMOUNT';rate=effective;amount=printedAmount;
         }
       }
@@ -99,4 +99,16 @@ export function allocateTax(rows,method='GROUP'){
     for(const x of [...group].sort((a,b)=>b.remainder-a.remainder)){x.r.tax=x.floor+(extra>0?1:0);extra--;}
   }
   return {complete:true,total:priced.reduce((s,r)=>s+r.tax,0)};
+}
+
+// Compare the printed rate to amount / quantity with exact half-up rounding.
+// Binary toFixed can round a decimal tie such as 301.955 down to 301.95.
+export function matchesPrintedRate(quantity, paise, rate, digits) {
+  if (!Number.isSafeInteger(paise) || paise < 0 || quantity <= 0 || quantity > 1e9 ||
+      !Number.isFinite(quantity) || !Number.isFinite(rate) || rate < 0 || rate > 1e9 ||
+      !Number.isInteger(digits) || digits < 0 || digits > 12) return false;
+  const q = globalThis.BigInt(quantity.toFixed(6).replace('.', ''));
+  if (!q) return false;
+  const scaled = globalThis.BigInt(paise) * 10000n * 10n ** globalThis.BigInt(digits);
+  return (scaled * 2n + q) / (2n * q) === globalThis.BigInt(rate.toFixed(digits).replace('.', ''));
 }

@@ -79,3 +79,12 @@ test('conflicting award totals leave preview value unconfirmed',()=>{
  const d=combineTender([{name:'Award.pdf',role:'AWARD',result:{...prepareTender(sheets),sheets}}],'test');
  assert.equal(d.awardTotal,null);
 });
+
+test('damaged Roman reference is flagged without claiming a missing schedule',()=>{
+ const award={role:'AWARD',name:'award.pdf',result:{metadata:{},warnings:[],coverage:[],rows:[],sheets:[
+   {name:'PDF page 2',rawText:'Annexures LIL, V',rows:[]}
+ ]}};
+ const d=combineTender([award],'test');
+ assert.deepEqual(d.missingAnnexures,['V']);
+ assert.match(d.warnings.join(' '),/Unclear annexure reference/);
+});

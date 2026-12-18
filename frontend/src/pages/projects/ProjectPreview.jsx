@@ -5,7 +5,7 @@ import './preview.css';
 const format = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'});
 const roleNames = {SCHEDULE:'Priced schedule',AWARD:'Award letter',FREE_SUPPLY:'Free supply',QUANTITY_LIST:'Quantity list',REVIEW:'Manual review'};
 
-export function TenderUpload({onSelect,busy,progress,compact=false}) {
+export function TenderUpload({onSelect,busy,progress,compact=false,replace=false}) {
   const input=useRef(null);
   const [over,setOver]=useState(false);
   const select=files=>{
@@ -27,7 +27,7 @@ export function TenderUpload({onSelect,busy,progress,compact=false}) {
         <h2>Drop your tender files here</h2>
         <p>Start with the documents you have. You can preview an incomplete tender.</p></>}
       <button type="button" className="np-btn np-btn-primary" disabled={busy} onClick={()=>input.current.click()}>
-        <ArrowUpFromLine size={16}/>{compact?'Replace files':'Choose files'}</button>
+        <ArrowUpFromLine size={16}/>{compact?(replace?'Replace files':'Add files'):'Choose files'}</button>
       <small>PDF, Excel or CSV · Up to 8 files · 5 MB each · 16 MB total</small>
     </>}
   </div>;

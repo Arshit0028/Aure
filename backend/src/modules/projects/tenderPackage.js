@@ -43,7 +43,11 @@ export function combineTender(parts,sourceHash){
     for(const sheet of result.sheets||[]){
       const raw=sheet.rawText||'';
       for(const match of raw.matchAll(/\bannexures?[\s.:–-]+((?:[ivxl]+|\d+)\b(?:\s*(?:,|&|and)\s*(?:[ivxl]+|\d+)\b)*)/gi)){
-        for(const label of match[1].split(/\s*(?:,|&|and)\s*/i))mentioned.add(annexId(label));
+        for(const label of match[1].split(/\s*(?:,|&|and)\s*/i)){
+          if(/^lil$/i.test(label)){
+            out.warnings.push('Unclear annexure reference on '+sheet.name+' (OCR read “'+label+'”). Check the award letter for the printed number.');
+          }else mentioned.add(annexId(label));
+        }
       }
       for(const line of raw.split('\n')){
         const amount=line.match(/\b(?:grand\s+)?total\b[^\n]{0,70}?\s(\d[\d,]*\.\d{2})\s*$/i)?.[1];
