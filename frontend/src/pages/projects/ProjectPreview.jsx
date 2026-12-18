@@ -33,12 +33,12 @@ export function TenderUpload({onSelect,busy,progress,compact=false}) {
   </div>;
 }
 
-export default function ProjectPreview({inspection,header,rows,blocked,openFiles,edit,review,showSource,busy}){
+export default function ProjectPreview({inspection,header,rows,blocked,pendingRounding,openFiles,edit,review,showSource,busy}){
   const sources=inspection.sources||[];
   const missing=inspection.missingAnnexures||[];
   const total=inspection.awardTotal;
   const printed=inspection.declaredTotal;
-  const title=header.name||header.tenderNo||header.awardNo||header.poNo||'Untitled project';
+  const title=header.name||header.tenderNo||header.awardNo||header.poNo||'Project name required';
   return <section className="tp-preview" aria-label="Project preview" data-testid="project-preview">
     <header className="tp-heading">
       <div className="tp-meta"><span className="tp-tag">Draft preview</span>{header.tenderNo&&<span>{header.tenderNo}</span>}</div>
@@ -47,9 +47,9 @@ export default function ProjectPreview({inspection,header,rows,blocked,openFiles
     <h1>{title}</h1>
     <p className="tp-client">{[header.clientName,header.site].filter(Boolean).join(' · ')||'Add the client and site in project details.'}</p>
     <div className="tp-stats">
-      <div><span>Award value</span><strong>{total?format.format(total):'Unconfirmed'}</strong><small>From award letter</small></div>
+      {total&&<div><span>Award value</span><strong>{format.format(total)}</strong><small>From award letter</small></div>}
       <div><span>Printed BOQ subtotal</span><strong>{printed?format.format(String(printed).replace(/,/g,'')):'Check source'}</strong><small>Excluding GST</small></div>
-      <div><span>Draft lines</span><strong>{rows.length}</strong><small>{blocked?blocked+' need correction':'Verify against originals'}</small></div>
+      <div><span>Work and material lines</span><strong>{rows.length}</strong><small>{blocked?blocked+' need correction':'Verify against originals'}{pendingRounding?' · '+pendingRounding+' rounded rates':''}</small></div>
     </div>
     {missing.length>0&&<div className="tp-note" role="status"><Info size={19}/><div><strong>{missing.length===1?'Annexure ':'Annexures '}{missing.join(', ')} not matched</strong>
       <p>You can continue with the available files. No amount was added for missing work.</p></div></div>}
@@ -66,3 +66,4 @@ export default function ProjectPreview({inspection,header,rows,blocked,openFiles
       <button type="button" className="np-btn np-btn-primary" onClick={review} disabled={busy}>Review BOQ <ArrowDown size={15}/></button></footer>
   </section>;
 }
+

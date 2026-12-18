@@ -70,12 +70,13 @@ try{
  const scanned=await new Promise((resolve,reject)=>{const p=new PDFDocument(),parts=[];p.on('data',x=>parts.push(x));p.on('end',()=>resolve(Buffer.concat(parts)));p.on('error',reject);p.image(canvas.toBuffer('image/png'),35,50,{width:525});p.end();});
  const ocr=await request(m,'post','/inspect',{multipart:{file:file('scanned.pdf',scanned,'application/pdf'),consent:'true'}});assert.equal(ocr.method,'LOCAL');assert.ok(ocr.sheets?.[0]?.name.includes('(OCR)'),JSON.stringify(ocr));const printed=ocr.sheets[0].rows.flat().join(' ').toUpperCase();assert.match(printed,/INSTALL PIPE/);assert.match(printed,/\b125\b.*\b250\b/);
  // Real multi-page ruled scan: header alignment, numeric cells and page consolidation.
- const gridImage=(point,desc,quantity,rate,amount)=>{const c=createCanvas(1500,410),x=c.getContext('2d'),edges=[15,135,740,875,1050,1240,1485];x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.strokeStyle='#000';x.lineWidth=4;
- for(const b of edges){x.beginPath();x.moveTo(b,15);x.lineTo(b,385);x.stroke();}for(const b of [15,100,385]){x.beginPath();x.moveTo(15,b);x.lineTo(1485,b);x.stroke();}
- x.fillStyle='#000';x.font='bold 35px sans-serif';['Point','Description','Unit','Qty','Rate','Amount'].forEach((v,i)=>x.fillText(v,edges[i]+12,70));x.font='36px sans-serif';[point,desc,'NOS',quantity,rate,amount].forEach((v,i)=>x.fillText(String(v),edges[i]+12,175));x.fillText('including approved fittings',edges[1]+12,235);return c.toBuffer('image/png');};
+ const gridImage=(point,desc,quantity,rate,amount)=>{const c=createCanvas(1500,620),x=c.getContext('2d'),edges=[15,135,740,875,1050,1240,1485];x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.strokeStyle='#000';x.lineWidth=4;
+ x.fillStyle='#000';x.font='36px sans-serif';x.fillText('Project name: CI grid project',40,55);x.fillText('Client: CI grid customer',40,105);x.fillText('Tender No. CI-2027',40,155);
+ for(const b of edges){x.beginPath();x.moveTo(b,215);x.lineTo(b,585);x.stroke();}for(const b of [215,300,585]){x.beginPath();x.moveTo(15,b);x.lineTo(1485,b);x.stroke();}
+ x.fillStyle='#000';x.font='bold 35px sans-serif';['Point','Description','Unit','Qty','Rate','Amount'].forEach((v,i)=>x.fillText(v,edges[i]+12,270));x.font='36px sans-serif';[point,desc,'NOS',quantity,rate,amount].forEach((v,i)=>x.fillText(String(v),edges[i]+12,375));x.fillText('including approved fittings',edges[1]+12,435);return c.toBuffer('image/png');};
  const ruled=await new Promise((resolve,reject)=>{const p=new PDFDocument(),parts=[];p.on('data',x=>parts.push(x));p.on('end',()=>resolve(Buffer.concat(parts)));p.on('error',reject);p.image(gridImage('1','Install pipe',2,125,250),35,50,{width:525});p.addPage().image(gridImage('2','Fit valve',3,100,300),35,50,{width:525});p.end();});
  const gridDraft=await request(m,'post','/inspect',{multipart:{file:file('ruled-tender.pdf',ruled,'application/pdf'),consent:'false'}});
- assert.equal(gridDraft.coverage.length,2,JSON.stringify(gridDraft));assert.equal(gridDraft.rows.length,2,JSON.stringify(gridDraft.rows));assert.deepEqual(gridDraft.rows.map(r=>r.amount),['250','300']);assert.ok(gridDraft.rows.every(r=>r.description.toLowerCase().includes('approved fittings')));
+ assert.equal(gridDraft.coverage.length,2,JSON.stringify(gridDraft));assert.equal(gridDraft.rows.length,2,JSON.stringify(gridDraft.rows));assert.deepEqual(gridDraft.rows.map(r=>r.amount),['250','300']);assert.ok(gridDraft.rows.every(r=>r.description.toLowerCase().includes('approved fittings')));assert.equal(gridDraft.metadata.name,'CI grid project');assert.equal(gridDraft.metadata.clientName,'CI grid customer');assert.equal(gridDraft.metadata.tenderNo,'CI-2027');
  // Browser automatically prepares all sheets without selecting a worksheet.
  await m.p.goto(web+'/projects/new');await m.p.locator('input[type=file]').setInputFiles({name:'schedule.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});
  await m.p.getByRole('heading',{name:'Review 3 rows'}).waitFor({timeout:30000});assert.equal(await m.p.getByText('Allow configured AI provider').count(),0);assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
@@ -89,6 +90,7 @@ try{
  await m.p.getByRole('button',{name:'Replace files'}).waitFor();
  await preview.getByRole('button',{name:'Review BOQ'}).click();
  assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
+ await m.p.locator('.tp-row-details summary').first().click();await m.p.getByLabel('sku row 1',{exact:true}).waitFor();assert.equal(await m.p.locator('.tp-essential-table thead th').count(),7);
  const rows=inspection.rows;
  const review=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(review.ready,true,JSON.stringify(review.rows));assert.equal(review.rows[0].item.id,String(existing));assert.equal(review.newCount,2);assert.equal(review.total,35000);assert.equal(review.taxTotal,6300);
  const wrongKind=await request(m,'post','/review',{data:{rows:[{...rows[0],kind:'PRODUCT',sku:'CI-NATIONAL-WORK'}],sourceHash:inspection.sourceHash}});assert.equal(wrongKind.ready,false);assert.equal(wrongKind.rows[0].create,null);
@@ -294,5 +296,6 @@ try{
  assert.match(orderPdfText,/Lot 1\s*-\s*Equipment/i);assert.match(orderPdfText,/Lot 2\s*-\s*Accessories/i);
  console.log('Authenticated lot comparison regression: draft edit, recorded approvers, plant scope, frozen award terms, PO round-off, idempotency, PO screen and PDF headings passed.');
 }finally{await browser?.close();await mongoose.disconnect().catch(()=>{});for(const p of children)p.kill('SIGTERM');}
+
 
 

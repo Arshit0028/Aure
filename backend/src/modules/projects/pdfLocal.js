@@ -17,15 +17,15 @@ const portable=async(file)=>{
  const {pages}=JSON.parse(stdout);
  if(!Array.isArray(pages)||!pages.length||pages.length>MAX_PAGES||pages.some(p=>typeof p.content!=='string'||!p.content.trim()))throw Error('Incomplete local PDF read');
  const ocrPages=pages.filter(p=>p.ocr).length;
- return {sheets:pages.map((p,i)=>pageSheet(p.content,i+1,p.ocr,p.gridRows,p.alternatives)),warnings:[ocrPages?'Offline OCR read '+ocrPages+' scanned page(s). Verify every digit, unit, description and printed amount.':'Offline text extraction completed. Verify column alignment and every printed value.','All PDF pages were read; detected grid cells and numeric OCR are provisional. Check the original values and any unrecognized pages. Never infer material quantities from descriptions.']};
+ return {sheets:pages.map((p,i)=>pageSheet(p.content,i+1,p.ocr,p.gridRows,p.alternatives,p.topMatter)),warnings:[ocrPages?'Offline OCR read '+ocrPages+' scanned page(s). Verify every digit, unit, description and printed amount.':'Offline text extraction completed. Verify column alignment and every printed value.','All PDF pages were read; detected grid cells and numeric OCR are provisional. Check the original values and any unrecognized pages. Never infer material quantities from descriptions.']};
 };
-function pageSheet(page,index,ocr=false,gridRows,alternatives){
+function pageSheet(page,index,ocr=false,gridRows,alternatives,topMatter){
   // Preserve the printed ordering. Wrapped rows, blanks and merged cells are
   // intentionally NOT inferred, so the operator can compare with the source.
   const lines=page.replace(/\r/g,'').split('\n');
   const rows=Array.isArray(gridRows)&&gridRows.length?gridRows:lines.map(line=>line.trim().split(/\s{2,}|\t+/).map(v=>v.trim()));
   if(rows.length>1000||rows.some(r=>r.length>50))throw Error('Page exceeds review limits');
-  return {name:'PDF page '+index+(ocr?' (OCR)':''),rows,ocr,page:index,grid:Array.isArray(gridRows)&&gridRows.length>0,rawText:page,...(alternatives?{alternatives}:{})};
+  return {name:'PDF page '+index+(ocr?' (OCR)':''),rows,ocr,page:index,grid:Array.isArray(gridRows)&&gridRows.length>0,rawText:page,...(topMatter?{topMatter}:{}),...(alternatives?{alternatives}:{})};
 }
 let running=0;
 /** Local-only, bounded and optional. No network, shell, or user-derived paths. */
@@ -74,4 +74,5 @@ export async function extractPdfLocal(buffer){
   }catch{return {rows:[],warnings:['Local PDF extraction unavailable or incomplete. Check the server extraction readiness, or upload a readable original schedule. No data was posted.']};}
   finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});running--;}
 }
+
 

@@ -41,7 +41,7 @@ try{
  for(let i=1;i<=doc.numPages;i++){
   const page=await doc.getPage(i);
   const text=await page.getTextContent();
-  let content=layout(text.items),ocr=false,gridRows,alternatives;
+  let content=layout(text.items),ocr=false,gridRows,alternatives,topMatter;
   const ops=await page.getOperatorList();
   const largeImage=ops.fnArray.some((fn,j)=>fn===OPS.paintImageXObject&&Number(ops.argsArray[j]?.[1])*Number(ops.argsArray[j]?.[2])>180000||fn===OPS.paintInlineImageXObject&&Number(ops.argsArray[j]?.[0]?.width)*Number(ops.argsArray[j]?.[0]?.height)>180000);
   // A small selectable header does not prove that the scanned schedule is selectable.
@@ -60,6 +60,14 @@ try{
    const result=await worker.recognize((table?.canvas||canvas).toBuffer('image/png'),{}, {text:true,tsv:!!table});
    content=result.data.text;ocr=true;
    if(table){
+     // The grid montage deliberately separates columns. Read the uncut
+     // heading independently so a full-width scope is not split into prices.
+     // Bound the extra OCR to a small section of each original page.
+     const cap=createCanvas(canvas.width,Math.ceil(canvas.height*.28));
+     cap.getContext('2d').drawImage(canvas,0,0);
+     try{const heading=await worker.recognize(cap.toBuffer('image/png'),{}, {text:true});topMatter=heading.data.text;}
+     catch{/* Source review remains available when header OCR fails. */}
+     finally{cap.width=1;cap.height=1;}
      gridRows=tsvCells(result.data.tsv,table.rects);
      // Recover only the header caption candidates, not numeric or description
      // contents of actual work lines. Independently recognized captions must
@@ -83,7 +91,14 @@ try{
          const values=tsvCells(pass.data.tsv,numbers.rects);alternatives=gridRows.map(row=>row.map(()=>''));
          for(let row=numbers.headerIndex+1;row<values.length;row++)for(let j=0;j<numbers.cols.length;j++){
            const col=numbers.cols[j],v=values[row][j]?.trim(),old=gridRows[row][col];
-           if(v&&/^[0-9][0-9,.]*$/.test(v)&&v!==old){alternatives[row][col]=old||'(blank)';gridRows[row][col]=v;}
+           if(v&&/^[0-9][0-9,.]*$/.test(v)&&v!==old){
+             // Keep a readable first-pass value; the tender parser compares
+             // both readings and may suggest only a unique reconciliation.
+             // Never prefer the whitelist blindly (it can drop punctuation).
+             const readable=/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/;
+             if(readable.test(String(old||'').trim())||!readable.test(v))alternatives[row][col]=v;
+             else {alternatives[row][col]=old||'(blank)';gridRows[row][col]=v;}
+           }
          }
        }catch{/* Keep first-pass grid cells when the independent numeric read fails. */}finally{await worker.setParameters({tessedit_char_whitelist:'',tessedit_pageseg_mode:PSM.SINGLE_BLOCK});}
      }
@@ -114,8 +129,8 @@ try{
    canvas.width=1;canvas.height=1;
   }
   if(!content.trim())throw Error('Unreadable PDF page');
-  total+=Buffer.byteLength(content);if(total>MAX_TEXT)throw Error('PDF text limit');
-  pages.push({content,ocr,...(gridRows?{gridRows,alternatives}: {})});page.cleanup();
+  total+=Buffer.byteLength(content)+Buffer.byteLength(topMatter||'');if(total>MAX_TEXT)throw Error('PDF text limit');
+  pages.push({content,ocr,...(topMatter?{topMatter}:{}),...(gridRows?{gridRows,alternatives}: {})});page.cleanup();
  }
  process.stdout.write(JSON.stringify({pages}));
 }catch{
@@ -124,4 +139,5 @@ try{
  if(worker)await worker.terminate().catch(()=>{});
  if(doc)await doc.destroy().catch(()=>{});
 }
+
 
