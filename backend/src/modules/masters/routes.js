@@ -14,6 +14,7 @@ import costing from '../../services/costing.js';
 import pm from '../../services/productMaster.js';
 import { availableQty } from '../../services/stockService.js';
 import { MATERIALS, PRODUCTS, keepCatalogue } from '../../services/catalogues.js';
+import { identityOf, catalogueCandidates } from '../../services/comparisons/catalogueIdentity.js';
 import { upload } from '../../middleware/upload.js';
 import { idempotent } from '../../middleware/idempotency.js';
 import supplierIngest from '../../services/supplierIngest.js';
@@ -181,10 +182,26 @@ router.use('/material-groups', crudRouter({
  * master it was sent to whatever the body says. On every mount, an ordinary edit
  * cannot move a row between the masters — that is /items/:id/catalogue below.
  */
+// Catalogue identifiers are optional and distinct from the unique ERP SKU.
+async function checkItemCatalogue(payload, doc = null) {
+  if (!Object.hasOwn(payload, 'catalogueNo') && !Object.hasOwn(payload, 'catalogueMake')) return;
+  let id;
+  try { id = identityOf({ catalogueNo: payload.catalogueNo ?? doc?.catalogueNo, catalogueMake: payload.catalogueMake ?? doc?.catalogueMake }); }
+  catch (e) { throw badRequest(e.message); }
+  if (doc && id.catalogueNo === (doc.catalogueNo || '') && id.catalogueMake === (doc.catalogueMake || '')) return;
+  if (id.catalogueNo) {
+    const query = { catalogueNo: { $exists: true, $ne: '' }, isProduct: (doc?.isProduct ?? payload.isProduct) ? true : { $ne: true } };
+    if (doc) query._id = { $ne: doc._id };
+    const candidates = await Item.find(query).select('sku catalogueNo catalogueMake').lean();
+    const peers = catalogueCandidates(id, candidates);
+    if (peers.length) throw conflict(`Catalogue number is already assigned to ${peers.map(x => x.sku).join(', ')}. Verify the manufacturer and use the existing record.`);
+  }
+  Object.assign(payload, id);
+}
 const itemResource = ({ scope = null, withExtras = false } = {}) => crudRouter({
   model: Item, module: 'inventory', entityType: 'Item',
   scope,
-  searchable: ['sku', 'name', 'category'],
+  searchable: ['sku', 'name', 'category', 'catalogueNo', 'catalogueMake'],
   filters: ['sku', 'type', 'category', 'isActive', 'isProduct', 'isSaleable', 'isManufactured', 'productStatus', 'materialGroup'],
   /* The "No group" tab asks for materialGroup=none: items whose group is not set (null or missing). */
   listFilter: (filter) => {
@@ -198,6 +215,7 @@ const itemResource = ({ scope = null, withExtras = false } = {}) => crudRouter({
    * Product Master items keep their own codes.
    */
   beforeCreate: async (payload) => {
+    await checkItemCatalogue(payload);
     for(const key of ['gtps','videos','technicalDocuments'])delete payload[key];
     if (payload.materialGroup === '') delete payload.materialGroup;
     /* A cleared select sends '' — that means "none", not an id. */
@@ -209,6 +227,7 @@ const itemResource = ({ scope = null, withExtras = false } = {}) => crudRouter({
   },
   beforeUpdate: async (doc, body) => {
     keepCatalogue(doc, body);
+    await checkItemCatalogue(body, doc);
     for(const key of ['gtps','videos','technicalDocuments'])delete body[key];
     if (body.materialGroup === '') body.materialGroup = null;
     for (const k of ['tax', 'preferredSupplier']) if (body[k] === '') body[k] = null;
@@ -523,3 +542,4 @@ async function gstinFree(gstin, selfId = null) {
 }
 
 export default router;
+
