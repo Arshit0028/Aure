@@ -10,6 +10,9 @@ export const STATUS_WORD = { DRAFT: "Draft", SUBMITTED: "Award awaiting approval
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const hasRate = (q) => q && q.rate !== "" && q.rate != null && Number(q.rate) > 0;
 
+const included = q => q?.included === true && Number(q.rate) === 0 && q.rate !== "" && q.rate != null && !!q.offer;
+const covers = q => hasRate(q) || included(q);
+
 /** Each supplier's basic, GST and total; L1 among those who quoted every line; L1 per line (by index). */
 export function computeTotals({ vendors = [], lines = [], gstPct = null }) {
   const out = {};
@@ -17,11 +20,11 @@ export function computeTotals({ vendors = [], lines = [], gstPct = null }) {
     let basic = 0; let quotedLines = 0;
     for (const l of lines) {
       const q = (l.quotes || []).find((x) => x.vendor === v.key);
-      if (hasRate(q)) { basic += Number(q.rate) * Number(l.quantity || 0); quotedLines += 1; }
+      if (covers(q)) { basic += Number(q.rate) * Number(l.quantity || 0); quotedLines += 1; }
     }
     const pct = v.gstPct !== "" && v.gstPct != null ? Number(v.gstPct) : gstPct !== "" && gstPct != null ? Number(gstPct) : 0;
     const gst = r2((basic * pct) / 100);
-    out[v.key] = { basic: r2(basic), gst, total: r2(basic + gst), gstPct: pct, quotedLines, complete: quotedLines === lines.length && lines.length > 0 };
+    out[v.key] = { basic: r2(basic), gst, total: r2(basic + gst), gstPct: pct, quotedLines, complete: quotedLines === lines.length && basic > 0 };
   }
   const complete = vendors.filter((v) => out[v.key].complete);
   const l1 = complete.length ? complete.reduce((a, b) => (out[b.key].basic < out[a.key].basic ? b : a)).key : null;
@@ -40,23 +43,26 @@ export function awardProblems(c, key) {
   if (!v.supplier) out.push(`"${v.name}" is not on the Supplier master — create or choose it first.`);
   const noItem = (c.lines || []).filter((l) => !l.item);
   if (noItem.length) out.push(`${noItem.length} line(s) have no Item Master item.`);
-  const noRate = (c.lines || []).filter((l) => !hasRate((l.quotes || []).find((q) => q.vendor === key)));
+  const noRate = (c.lines || []).filter((l) => !covers((l.quotes || []).find((q) => q.vendor === key)));
   if (noRate.length) out.push(`No rate on ${noRate.length} line(s).`);
   if (noItem.length || noRate.length) return out;
-  const items = new Map();
-  for (const l of c.lines || []) {
-    if (!l.item) continue;
-    const keyOfItem = String(l.item?._id ?? l.item);
-    const current = { lot: lotLabel(l.lotHeading).toLowerCase(), rate: Number(quoteOf(l, key)?.rate), uom: lotLabel(l.uom).toUpperCase() };
-    const prior = items.get(keyOfItem);
-    if (prior) {
-      const name = l.itemName || l.description || keyOfItem;
-      if (prior.lot !== current.lot) out.push(`"${name}" belongs to multiple lots — consolidate it under one lot before ordering (one PO line per item).`);
-      else if (prior.rate !== current.rate) out.push(`"${name}" is on two lines at different rates — make it one line before ordering.`);
-      else if (prior.uom !== current.uom) out.push(`"${name}" is on two lines with different units — reconcile the unit before ordering.`);
-    } else items.set(keyOfItem, current);
-  }
-  return [...new Set(out)];
+  if (!c.lines.some(l => hasRate(quoteOf(l,key)))) out.push("At least one priced line is required.");
+  return out.concat(comparisonUnitProblems(c.lines));
+}
+
+function comparisonUnitProblems(lines = []) {
+  const first = new Map();
+  const errors = [];
+  lines.forEach((line, index) => {
+    const item = String(line.item?._id ?? line.item ?? '');
+    if (!item) return;
+    const unit = lotLabel(line.uom).toUpperCase();
+    const prior = first.get(item);
+    if (!prior) first.set(item, { unit, row: index + 1 });
+    else if (prior.unit !== unit)
+      errors.push(`Rows ${prior.row} and ${index + 1} use different units for the same item. Check the unit and Item Master link.`);
+  });
+  return errors;
 }
 
 export const quoteOf = (line, key) => (line.quotes || []).find((q) => q.vendor === key) || null;
@@ -66,6 +72,7 @@ export function withQuote(line, key, field, value) {
   const quotes = [...(line.quotes || [])];
   const i = quotes.findIndex((q) => q.vendor === key);
   const next = { ...(i >= 0 ? quotes[i] : { vendor: key }), [field]: value };
+  if (field === "rate" && (value === "" || Number(value) !== 0)) next.included = false;
   if (field === "rate") next.total = value === "" ? undefined : r2(Number(value) * Number(line.quantity || 0));
   if (i >= 0) quotes[i] = next; else quotes.push(next);
   return { ...line, quotes };

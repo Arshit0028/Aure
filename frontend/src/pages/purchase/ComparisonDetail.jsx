@@ -104,12 +104,16 @@ function AwardDialog({ c, busy, onClose, onSubmit }) {
   const [vendor, setVendor] = useState(totals.l1 || c.vendors[0]?.key || "");
   const [reason, setReason] = useState("");
   const [termsChoice, setTermsChoice] = useState({});
+  const [checkedScope, setCheckedScope] = useState(false);
+  const extras = c.lines.filter(l => quoteOf(l,vendor)?.included);
   const problems = awardProblems(c, vendor);
+  const ids = c.lines.filter(l => l.item).map(l => String(l.item?._id ?? l.item));
+  const repeated = new Set(ids).size < ids.length;
   const notL1 = totals.l1 && vendor !== totals.l1;
-  const ok = termsChoice.termsVersion !== undefined && !problems.length && (!notL1 || reason.trim().length >= 10);
+  const ok = (!extras.length || checkedScope) && termsChoice.termsVersion !== undefined && !problems.length && (!notL1 || reason.trim().length >= 10);
   return (
     <Modal open onClose={onClose} title="Award the comparison" width={720}
-      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !ok} onClick={() => onSubmit({ vendor, reason: reason.trim() || undefined, ...termsChoice })}>{busy ? "Submitting…" : "Submit for approval"}</button></>}>
+      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !ok} onClick={() => onSubmit({ vendor, confirmedIncluded: checkedScope, reason: reason.trim() || undefined, ...termsChoice })}>{busy ? "Submitting…" : "Submit for approval"}</button></>}>
       <p className="o2c-muted" style={{ marginTop: 0 }}>The purchase manager approves the award. Approving it approves the supplier for every item here at its quoted rate; the purchase order is then raised from the comparison.</p>
       <div className="cmp-award" role="radiogroup" aria-label="Supplier to award">
         {c.vendors.map((v) => {
@@ -117,14 +121,20 @@ function AwardDialog({ c, busy, onClose, onSubmit }) {
           const p = awardProblems(c, v.key);
           return (
             <label key={v.key} className={`cmp-award__opt${vendor === v.key ? " is-on" : ""}${p.length ? " has-issue" : ""}`}>
-              <input type="radio" name="award" checked={vendor === v.key} onChange={() => setVendor(v.key)} />
+              <input type="radio" name="award" checked={vendor === v.key} onChange={() => {setVendor(v.key); setCheckedScope(false);}} />
               <span className="cmp-award__name">{v.supplierName || v.name} {totals.l1 === v.key && <StatusPill value="L1" tone="ok" />}</span>
               <span className="cmp-award__amt">{inr(t?.basic)} <span className="twr-muted">+ GST = {inr(t?.total)}</span></span>
-              {p.length > 0 && <span className="cmp-award__why">{p.join(" ")}</span>}
+              {p.length > 0 && <span className="cmp-award__why">{p.slice(0,2).join(" ")}{p.length>2 && ` (+${p.length-2} more)`}</span>}
             </label>
           );
         })}
       </div>
+      {extras.length > 0 && <section>
+        <strong>Included in the quoted price</strong>
+        <ul>{extras.map(l=><li key={l._id}>{l.sno} · {quoteOf(l,vendor).offer} · {l.quantity} {l.uom}</li>)}</ul>
+        <label><input type="checkbox" checked={checkedScope} onChange={e=>setCheckedScope(e.target.checked)}/> I verified these accessories are included. Print them on the PO without separate stock or billing lines.</label>
+      </section>}
+      {repeated && <p className="o2c-muted">Repeated items stay on separate PO lines with their own quantities, rates and lot headings. Check the linked SKU for each distinct model.</p>}
       <PoTermsPicker value={termsChoice} onChange={setTermsChoice} />
       <p className="twr-small twr-muted">The selected clauses are saved with the award and carried into the purchase order.</p>
       {notL1 && (
@@ -160,7 +170,7 @@ function toDraft(c) {
   return {
     title: c.title, preparedByName: c.preparedByName || "", approvedByNames: sheetApproverNames(c), gstPct: c.gstPct ?? "", notes: c.notes || "",
     vendors: c.vendors.map((v) => ({ key: v.key, name: v.name, supplier: v.supplier || "", location: v.location || "", contactPerson: v.contactPerson || "", gstPct: v.gstPct ?? "", paymentTerms: v.paymentTerms || "", delivery: v.delivery || "", freight: v.freight || "", warranty: v.warranty || "" })),
-    lines: c.lines.map((l) => ({ _id: l._id, sno: l.sno || "", lotHeading: l.lotHeading || "", catalogueNo: l.catalogueNo || "", catalogueMake: l.catalogueMake || "", description: l.description, quantity: l.quantity, uom: l.uom, item: l.item || null, pick: l.item ? { _id: l.item, sku: l.itemSku, name: l.itemName } : null, quotes: (l.quotes || []).map((q) => ({ vendor: q.vendor, listPrice: q.listPrice ?? "", rate: q.rate ?? "" })) })),
+    lines: c.lines.map((l) => ({ _id: l._id, sno: l.sno || "", lotHeading: l.lotHeading || "", catalogueNo: l.catalogueNo || "", catalogueMake: l.catalogueMake || "", description: l.description, quantity: l.quantity, uom: l.uom, item: l.item || null, pick: l.item ? { _id: l.item, sku: l.itemSku, name: l.itemName } : null, quotes: (l.quotes || []).map((q) => ({ vendor: q.vendor, offer:q.offer, included:q.included, listPrice: q.listPrice ?? "", rate: q.rate ?? "" })) })),
   };
 }
 
@@ -384,8 +394,9 @@ export default function ComparisonDetail() {
                     const best = totals.lineL1[i] === v.key;
                     return [
                       <td key={`${v.key}r`} data-label={`${v.name} rate`} className={`num${best ? " cmp-l1" : ""}`}>
+                        {editing ? <TextInput maxLength={260} value={q?.offer ?? ""} placeholder="Model / catalogue" aria-label={`${v.name} PO specification, line ${i + 1}`} onChange={e=>setL(i,x=>withQuote(x,v.key,"offer",e.target.value))}/> : q?.offer && <div className="twr-small">{q.offer}</div>}
                         {editing ? <TextInput numeric type="number" min="0" step="any" className="input num-input cmp-num" value={q?.rate ?? ""} onChange={(e) => setL(i, (x) => withQuote(x, v.key, "rate", e.target.value))} aria-label={`${v.name} rate, line ${i + 1}`} />
-                          : <>{q?.rate != null && q.rate !== "" ? inr(q.rate) : <span className="twr-muted">—</span>}{q?.listPrice != null && q.listPrice !== "" && <div className="twr-small twr-muted">LP {inr(q.listPrice)}</div>}</>}
+                          : <>{q?.included ? "Included" : q?.rate != null && q.rate !== "" ? inr(q.rate) : <span className="twr-muted">—</span>}{q?.listPrice != null && q.listPrice !== "" && <div className="twr-small twr-muted">LP {inr(q.listPrice)}</div>}</>}
                       </td>,
                       <td key={`${v.key}a`} data-label={`${v.name} amount`} className={`num${best ? " cmp-l1" : ""}`}>{q?.rate != null && q.rate !== "" ? inr(Math.round(Number(q.rate) * Number(l.quantity || 0) * 100) / 100) : ""}</td>,
                     ];

@@ -135,13 +135,19 @@ test('an award needs the supplier on the master, an item and its rate on every l
   assert.match(awardProblems(cmpOf(), 'V9')[0], /Choose the supplier/);
 });
 
-test('the purchase order from an award: one line per item at the awarded rate', () => {
+test('repeated master item keeps both awarded prices and descriptions', () => {
   const c = cmpOf({ award: { vendor: 'V1' } });
-  assert.deepEqual(poLinesOf(c), [{ item: 'i1', quantity: 1, rate: 100 }, { item: 'i2', quantity: 40, rate: 2 }]);
-  c.lines.push({ _id: 'l3', description: 'MCB 6A again', quantity: 10, item: 'i2', quotes: [{ vendor: 'V1', rate: 2 }] });
-  assert.equal(poLinesOf(c)[1].quantity, 50, 'the same item at one rate is added up');
-  c.lines[2].quotes[0].rate = 3;
-  assert.throws(() => poLinesOf(c), /two lines at different rates/);
+  c.lines.push({ ...c.lines[1], _id: 'l3', description: 'MCB variant', quantity: 10, quotes: [{vendor:'V1',rate:3}] });
+  assert.deepEqual(awardProblems(c,'V1'), []);
+  const lines = poLinesOf(c);
+  assert.deepEqual(lines.slice(1), [
+    {item:'i2',description:'MCB 6A',quantity:40,rate:2},
+    {item:'i2',description:'MCB variant',quantity:10,rate:3},
+  ]);
+  assert.equal(lines.reduce((s,l)=>s+l.quantity*l.rate,0),210);
+  c.lines[2].uom='KG';
+  assert.match(awardProblems(c,'V1').join(' '), /different units/);
+  assert.throws(()=>poLinesOf(c), /different units/);
 });
 
 test('edits are described for the history', () => {
@@ -237,24 +243,22 @@ test('a dedicated lot column carries a group until the next explicit lot', () =>
   assert.equal(computeTotals(result).vendors.V1.basic, 430);
 });
 
-test('PO groups lots by first appearance, consolidating only compatible same-lot items', () => {
+test('PO groups lots by first appearance, retaining each quoted line', () => {
   const c = cmpOf({ award: { vendor: 'V1' }, approvedByNames: ['Buyer', 'Manager'] });
   c.lines[0].lotHeading = 'Lot 1';
   c.lines[1].lotHeading = 'Lot 2';
   c.lines.push({ _id: 'l3', description: 'Another item', quantity: 3, item: 'i3', lotHeading: 'lot 1', quotes: [{ vendor: 'V1', rate: 5 }] });
   c.lines.push({ _id: 'l4', description: 'Another breaker', quantity: 2, item: 'i1', lotHeading: 'Lot 1', quotes: [{ vendor: 'V1', rate: 100 }] });
-  assert.deepEqual(poLinesOf(c), [
-    { item: 'i1', quantity: 3, rate: 100, lotHeading: 'Lot 1' },
-    { item: 'i3', quantity: 3, rate: 5, lotHeading: 'Lot 1' },
-    { item: 'i2', quantity: 40, rate: 2, lotHeading: 'Lot 2' },
+  assert.deepEqual(poLinesOf(c).map(l=>[l.item,l.quantity,l.rate,l.lotHeading]), [
+    ['i1',1,100,'Lot 1'], ['i3',3,5,'Lot 1'], ['i1',2,100,'Lot 1'], ['i2',40,2,'Lot 2']
   ]);
   const after = JSON.parse(JSON.stringify(c));
   after.approvedByNames.push('Director');
   after.lines[3].lotHeading = 'Lot 2';
   assert.ok(describeChanges(c, after).includes('printed approver names changed'));
   assert.ok(describeChanges(c, after).includes('lot heading changed on 1 line(s)'));
-  assert.match(awardProblems(after, 'V1').join(' '), /multiple lots/);
-  assert.throws(() => poLinesOf(after), /multiple lots/);
+  assert.deepEqual(awardProblems(after, 'V1'), []);
+  assert.equal(poLinesOf(after).at(-1).lotHeading, 'Lot 2');
 });
 
 
@@ -294,4 +298,27 @@ test('supplier-specific catalogue numbers are not silently treated as a master i
   assert.ok(s.lines[0].catalogueReview);
   assert.equal(s.lines[0].quotes[0].rate, 100);
   assert.equal(s.lines[0].quotes[1].rate, 110);
+});
+
+import {awardScope} from '../../src/services/comparisons/comparisons.js';
+test('supplier model and catalogue stay local to each offer, included accessories print separately',()=>{
+  const s=parseGrid([
+    ['S.No','Description','Qty','UOM','Rate','Total','LP','Model','CAT NUMBER','DISCOUNT','Quoted price (INR)','Total'],
+    ['1','Breaker',2,'NOS',44,88,20,'Contact','AC001',0,20,40],
+    ['2','Breaker',1,'NOS',31,31,33,'Handle','RH001',0,33,33],
+    ['3','Breaker',3,'NOS',20,60,0,'Link INCLUDED','',0,0,0]
+  ]);
+  s.award={vendor:'V2'};
+  s.vendors.forEach(v=>v.supplier=v.key);
+  s.lines.forEach(l=>l.item='same');
+  assert.deepEqual(awardProblems(s,'V2'),[]);
+  const {lines,includedScope}=awardScope(s);
+  assert.deepEqual(lines.map(l=>l.rate),[20,33]);
+  assert.match(lines[1].description,/Handle.*RH001/);
+  assert.equal(includedScope.length,1);
+  assert.match(includedScope[0],/Link INCLUDED.*3 NOS/);
+  assert.equal(s.lines[0].catalogueNo,undefined);
+  assert.equal(s.lines[0].quotes[0].offer,undefined);
+  s.lines[2].quotes[1].included=false;
+  assert.match(awardProblems(s,'V2').join(' '),/no rate/);
 });

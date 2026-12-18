@@ -4,7 +4,7 @@ import { PurchaseComparison } from "../../models/purchaseComparison.js";
 import { ITEM_TYPES } from "../../models/masters.js";
 import { parseWorkbook, computeTotals } from "./parseSheet.js";
 import { identityOf, hasCatalogue, identityConflict, catalogueCandidates, blankIdentityPatch, catalogueKey } from "./catalogueIdentity.js";
-import { approverNames, cleanHeading, lotHeadingOf, lotGroups, duplicateLotProblems, MAX_LOT_LENGTH, MAX_APPROVERS, MAX_APPROVER_LENGTH } from "./lotMetadata.js";
+import { approverNames, cleanHeading, lotHeadingOf, lotGroups, comparisonUnitProblems, MAX_LOT_LENGTH, MAX_APPROVERS, MAX_APPROVER_LENGTH } from "./lotMetadata.js";
 import { nextNumber } from "../numberSeries.js";
 import { recordAudit } from "../audit.js";
 import { withLock } from "../locks.js";
@@ -504,10 +504,16 @@ function readQuotes(quotes, keys, where) {
       const n = (v) => (v === "" || v == null ? undefined : Number(v));
       const out = {
         vendor: String(q.vendor),
+        ...(q.offer ? {offer: txt(q.offer,260)} : {}),
         listPrice: n(q.listPrice),
         rate: n(q.rate),
         total: n(q.total),
       };
+      if (q.included === true && out.rate === 0) {
+        if (!out.offer || !/\bINCLUDED\b/i.test(out.offer) || out.total)
+          throw badRequest(where + ': check the included item against the supplier offer.');
+        out.included = true;
+      }
       for (const k of ["listPrice", "rate", "total"])
         if (out[k] !== undefined && !(out[k] >= 0 && Number.isFinite(out[k])))
           throw badRequest(
@@ -1297,7 +1303,7 @@ export function describeChanges(before, after) {
     if (["description", "sno", "uom"].some(k => String(b[k] ?? "") !== String(l[k] ?? ""))) descriptions += 1;
     const key = (q) =>
       (q || [])
-        .map((x) => `${x.vendor}:${x.rate ?? ""}:${x.listPrice ?? ""}`)
+        .map((x) => `${x.vendor}:${x.rate ?? ""}:${x.listPrice ?? ""}:${x.offer || ""}:${!!x.included}`)
         .sort()
         .join("|");
     if (key(b.quotes) !== key(l.quotes)) rates += 1;
@@ -1691,9 +1697,12 @@ export function awardProblems(c, vendorKey) {
         .map((l) => `"${l.description.slice(0, 40)}"`)
         .join(", ")}.`,
     );
-  const noRate = (c.lines || []).filter(
-    (l) => !((l.quotes || []).find((q) => q.vendor === vendorKey)?.rate > 0),
-  );
+  const bids = (c.lines || []).map(l => l.quotes?.find(q => q.vendor === vendorKey));
+  const noRate = (c.lines || []).filter((_, i) => {
+    const q = bids[i];
+    return !(q?.rate > 0 || (q?.included && q.rate === 0 && q.offer));
+  });
+  if (!noRate.length && !bids.some(q => q?.rate > 0)) out.push('At least one priced line is required.');
   if (noRate.length)
     out.push(
       `${v.name} has no rate for ${noRate.length} line(s): ${noRate
@@ -1701,14 +1710,16 @@ export function awardProblems(c, vendorKey) {
         .map((l) => `"${l.description.slice(0, 40)}"`)
         .join(", ")} — remove them or award another supplier.`,
     );
-  if (!noItem.length && !noRate.length) out.push(...duplicateLotProblems(c.lines, vendorKey));
+  if (!noItem.length && !noRate.length) out.push(...comparisonUnitProblems(c.lines));
   return out;
 }
 
-export async function submitAward({ id, vendor, reason, termsTemplate, termsVersion, actor }) {
+export async function submitAward({ id, vendor, reason, confirmedIncluded, termsTemplate, termsVersion, actor }) {
   return withLock(`cmp:${S(id)}`, async () => {
     const c = await load(id);
     assertDraft(c);
+    if (c.lines.some(l => l.quotes.some(q => q.vendor === vendor && q.included)) && confirmedIncluded !== true)
+      throw badRequest("Review and confirm the included accessories before submitting the award.");
     const problems = awardProblems(c, vendor);
     if (problems.length) throw conflict(problems.join(" "), { problems });
     const t = computeTotals(c);
@@ -1828,10 +1839,11 @@ export async function decideAward({ id, decision, note, actor }) {
       const supplier = c.award.supplier;
       await withTransaction(async (session) => {
         const opt = session ? { session } : {};
-        for (const l of c.lines) {
-          const rate = c.award
-            ? l.quotes.find((q) => q.vendor === c.award.vendor)?.rate
-            : null;
+        // Match the import policy for the single supplier reference price.
+        // The actual PO always takes each individual rate from the award.
+        const awarded = c.vendors.filter(v => v.key === c.award.vendor);
+        for (const l of quotedPairs({ lines: c.lines, vendors: awarded })) {
+          const rate = l.rate;
           const set = {
             "approvedSuppliers.$[a].quotedRate": rate,
             "approvedSuppliers.$[a].quotedAt": now,
@@ -1910,22 +1922,27 @@ export async function decideAward({ id, decision, note, actor }) {
   });
 }
 
-/** Pure: the PO lines of an award (one per item; the same item twice at one rate is added up). Tested. */
-export function poLinesOf(c) {
-  const problems = duplicateLotProblems(c.lines, c.award.vendor);
+// Preserve each quoted row, including paise rounding, description and receipt identity.
+export function awardScope(c) {
+  const problems = comparisonUnitProblems(c.lines);
   if (problems.length) throw conflict(problems.join(" "));
-  const byItem = new Map();
-  // Preserve the first-seen lot order and original order within a lot.
-  for (const group of lotGroups(c.lines)) for (const { line: l } of group.rows) {
-    const rate = (l.quotes || []).find(q => q.vendor === c.award.vendor)?.rate;
-    const k = S(l.item);
-    const prev = byItem.get(k);
-    byItem.set(k, prev
-      ? { ...prev, quantity: Math.round((prev.quantity + Number(l.quantity)) * 1000) / 1000 }
-      : { item: l.item, quantity: Number(l.quantity), rate: Number(rate), ...(group.heading ? { lotHeading: group.heading } : {}) });
+  const lines = [], includedScope = [];
+  for (const {heading, rows} of lotGroups(c.lines)) for (const {line} of rows) {
+    const bid = line.quotes.find(q => q.vendor === c.award.vendor);
+    const description = [line.description, bid?.offer].filter(Boolean).join(' — ');
+    if (bid?.included && bid.rate === 0 && bid.offer) {
+      includedScope.push([heading, description, line.quantity + ' ' + line.uom].filter(Boolean).join(' · '));
+      continue;
+    }
+    if (!(bid?.rate > 0)) throw conflict('A comparison line has no awarded price.');
+    lines.push({ item:line.item, description, quantity:Number(line.quantity), rate:Number(bid.rate),
+      ...(heading ? { lotHeading:heading } : {}) });
   }
-  return [...byItem.values()];
+  if (!lines.length) throw conflict('At least one priced line is required.');
+  return { lines, includedScope };
 }
+
+export function poLinesOf(c) { return awardScope(c).lines; }
 
 export async function raisePurchaseOrder({ id, body = {}, actor }) {
   return withLock(`cmp:${S(id)}`, async () => {
@@ -1946,17 +1963,21 @@ export async function raisePurchaseOrder({ id, body = {}, actor }) {
       (S(body.termsTemplate) !== S(locked.template) || body.termsVersion !== locked.version)) {
       throw conflict("The PO must use the terms approved with this award.");
     }
+    const {lines, includedScope} = awardScope(c);
     const po = await createPurchaseOrder({
       supplier: c.award.supplier,
       ...(!locked ? { termsTemplate: body.termsTemplate, termsVersion: body.termsVersion } : {}),
-      lines: poLinesOf(c),
+      lines,
       manualReason: `As awarded on comparison ${c.number} (${c.title})`,
       requestKey: `cmp:${S(c._id)}`,
       expectedDate: body.expectedDate || undefined,
       warehouse: body.warehouse || undefined,
       remarks: `Comparison ${c.number}${v?.paymentTerms ? ` · payment ${v.paymentTerms}` : ""}${v?.delivery ? ` · delivery ${v.delivery}` : ""}${v?.freight ? ` · freight ${v.freight}` : ""}`,
       actor,
-    }, locked ? { comparisonTerms: locked.version === 0 ? null : locked.toObject() } : undefined);
+    }, {
+      comparisonAward: true, includedScope,
+      ...(locked ? { comparisonTerms: locked.version === 0 ? null : locked.toObject() } : {}),
+    });
     c.purchaseOrder = po._id;
     c.purchaseOrderNumber = po.number;
     log(

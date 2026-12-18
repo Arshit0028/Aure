@@ -133,6 +133,9 @@ export function parseGrid(grid, sheetName = 'Sheet1', { cellAt = () => undefined
 
   const vendors = rateCols.map((c, i) => {
     const lp = c - 1 > base && !rateCols.includes(c - 1) && IS.lp(head(c - 1)) ? c - 1 : null;
+    // Supplier-only specifications must stay with that bid, never the shared master.
+    const model = c >= 4 && c - 4 > base && IS.lp(head(c - 4)) &&
+      alias(c - 3) === 'model' && catCols.includes(c - 2) && alias(c - 1) === 'discount' ? c - 3 : null;
     const total = [c + 1, c + 2].find((x) => x < width && !rateCols.includes(x) && IS.total(head(x)) && !IS.lp(head(x))) ?? null;
     let name = '';
     let nameRow = null;
@@ -143,7 +146,7 @@ export function parseGrid(grid, sheetName = 'Sheet1', { cellAt = () => undefined
         if (t.length >= 2 && num(v) == null && !(v instanceof Date) && !IS.headerish(LOWER(t)) && !/comparative|comparison/i.test(t)) { name = t; nameRow = r; break; }
       }
     }
-    return { key: `V${i + 1}`, name: name || `Supplier ${i + 1}`, nameRow, cols: { lp, rate: c, total }, start: lp ?? c, end: total ?? c };
+    return { key: `V${i + 1}`, name: name || `Supplier ${i + 1}`, nameRow, cols: { lp, rate: c, total, model }, start: lp ?? c, end: total ?? c };
   });
 
   /* Per-supplier rows above the header: Location, Contact person, Capacity. */
@@ -221,9 +224,16 @@ export function parseGrid(grid, sheetName = 'Sheet1', { cellAt = () => undefined
       let total = v.cols.total != null ? num(row[v.cols.total]) : null;
       if (rate == null && total > 0) rate = Math.round((total / qty) * 100) / 100;
       if (total == null && rate != null) total = Math.round(rate * qty * 100) / 100;
+      const col = v.cols.model;
+      const model = col == null ? '' : readCatalogueCell(row[col], cellAt(r,col)).value;
+      const code = col == null ? '' : readCatalogueCell(row[col+1], cellAt(r,col+1)).value;
+      const offer = [model, code && 'Cat. ' + code].filter(Boolean).join(' · ');
+      const included = rate === 0 && (total == null || total === 0) &&
+        /\bINCLUDED$/i.test(model) && !/\b(?:not|never|isn.t)\s+included$/i.test(model);
+      if (included) return { vendor:v.key, offer, included:true, rate:0, total:0 };
       /* A zero or blank rate is no offer (an empty supplier column shows ₹0 totals). */
       if (!(rate > 0)) { rate = null; total = null; }
-      return { vendor: v.key, listPrice: lp ?? undefined, rate: rate ?? undefined, total: total ?? undefined };
+      return { vendor: v.key, ...(offer ? {offer} : {}), listPrice: lp ?? undefined, rate: rate ?? undefined, total: total ?? undefined };
     });
     const codeCell = cat >= 0 ? readCatalogueCell(row[cat], cellAt(r, cat)) : { value: "" };
     const makeCell = make >= 0 ? readCatalogueCell(row[make], cellAt(r, make), 100) : { value: "" };
@@ -276,7 +286,7 @@ export function parseGrid(grid, sheetName = 'Sheet1', { cellAt = () => undefined
   }
 
   /* A supplier column with no rate on any line is an empty column (a blank fourth supplier). */
-  const quoted = new Set(lines.flatMap((l) => l.quotes.filter((q) => q.rate != null).map((q) => q.vendor)));
+  const quoted = new Set(lines.flatMap((l) => l.quotes.filter((q) => q.rate > 0).map((q) => q.vendor)));
   const empty = vendors.filter((v) => !quoted.has(v.key));
   const kept = vendors.filter((v) => quoted.has(v.key)).map(({ cols, start, end, nameRow, ...v }) => ({ ...v, gstPct: gstPct ?? undefined }));
   for (const l of lines) l.quotes = l.quotes.filter((q) => quoted.has(q.vendor));
@@ -306,11 +316,11 @@ export function computeTotals({ vendors = [], lines = [], gstPct = null }) {
     let basic = 0; let quotedLines = 0;
     for (const l of lines) {
       const q = (l.quotes || []).find((x) => x.vendor === v.key);
-      if (q && q.rate != null && q.rate !== '') { basic += Number(q.rate) * Number(l.quantity || 0); quotedLines += 1; }
+      if (q && (q.rate > 0 || (q.included && q.rate === 0))) { basic += Number(q.rate) * Number(l.quantity || 0); quotedLines += 1; }
     }
     const pct = v.gstPct ?? gstPct ?? 0;
     const gst = r2(basic * (Number(pct) || 0) / 100);
-    out[v.key] = { basic: r2(basic), gst, total: r2(basic + gst), gstPct: pct, quotedLines, complete: quotedLines === lines.length && lines.length > 0 };
+    out[v.key] = { basic: r2(basic), gst, total: r2(basic + gst), gstPct: pct, quotedLines, complete: quotedLines === lines.length && basic > 0 };
   }
   const complete = vendors.filter((v) => out[v.key].complete);
   const l1 = complete.length ? complete.reduce((a, b) => (out[b.key].basic < out[a.key].basic ? b : a)).key : null;

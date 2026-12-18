@@ -333,6 +333,7 @@ export const PurchaseOrder = model(
      * name the sales order / work order the service is for, so its cost lands on that order.
      */
     poType: { type: String, enum: ["MATERIAL", "SERVICE"], default: "MATERIAL", index: true },
+    includedScope: [String],
     termsTitle: String,
     termsTemplate: { type: Schema.Types.ObjectId, ref: "DocumentTermsTemplate" },
     termsVersion: Number,

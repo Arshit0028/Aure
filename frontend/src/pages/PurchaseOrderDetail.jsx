@@ -243,6 +243,7 @@ export default function PurchaseOrderDetail() {
                     <tr className={trendClass(l.trend)}>
                       <td>
                         <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
+                        {l.item?.name && l.description && l.description !== l.item.name && <div className="po-line-note">{l.description}</div>}
                         {/* The store's or buyer's note on the line — in the ERP only (round 69). */}
                         {l.remarks && <div className="po-line-note">{l.remarks}</div>}
                       </td>
@@ -269,6 +270,10 @@ export default function PurchaseOrderDetail() {
                 </tbody>
               </table>
             </div>
+            {po.includedScope?.length > 0 && <section style={{padding:16}}>
+              <strong>Included in quoted prices</strong>
+              <ul>{po.includedScope.map((note,index)=><li key={index}>{note}</li>)}</ul>
+            </section>}
             <div className="panel-foot" style={{ justifyContent: "flex-end" }}>
               <dl
                 className="kv"

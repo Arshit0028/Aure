@@ -143,7 +143,7 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
    * (round 69). What the supplier is meant to read is the terms and the plant's own text, which
    * are chosen for printing in Setup.
    */
-  const notes = '';
+  const notes = po.includedScope?.length ? ['Included in quoted prices', ...po.includedScope].join('\n') : '';
 
   return renderCommercialDocument(lh, {
     title: po.poType === 'SERVICE' ? (lh.settings.titles?.SERVICE_PURCHASE_ORDER || 'SERVICE ORDER') : (lh.settings.titles?.PURCHASE_ORDER || 'PURCHASE ORDER'),
