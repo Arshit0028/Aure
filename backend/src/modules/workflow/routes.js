@@ -1047,6 +1047,7 @@ router.post(
         "Say what you are doing: ACCEPT, REJECT or RETURN (to the store).",
       );
     const out = await pw.decidePurchaseOrder({
+      requestId: req.body.requestId,
       id: req.params.id,
       action: req.body.action,
       comment: req.body.comment,

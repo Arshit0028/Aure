@@ -126,6 +126,11 @@ router.post('/orders', authenticate, guard('purchase.create', { label: 'PO again
   created(res, po);
 }));
 
+router.post('/orders/:id/terms', authenticate, guard('purchase.create', 'purchase.update'), asyncHandler(async (req, res) => {
+  const { changePoTerms } = await import('../../services/poTermsChange.js');
+  ok(res, await changePoTerms(req.params.id, req.body || {}, req.user));
+}));
+
 router.use('/orders', crudRouter({
   model: PurchaseOrder, module: 'purchase', entityType: 'PurchaseOrder',
   searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus', 'poType', 'nationalProject'],
@@ -150,6 +155,8 @@ router.use('/orders', crudRouter({
    */
   beforeUpdate: async (doc, body) => {
     if (!['DRAFT', 'REJECTED'].includes(doc.status)) throw conflict(`A ${doc.status.toLowerCase()} purchase order cannot be edited`);
+    if (Object.keys(body).some(key => /^(terms|termsTitle|termsTemplate|termsVersion|termsChangedAt)(\.|$)/.test(key)))
+      throw conflict('Use Change T&C template on the purchase order.');
     for (const f of ['lines', 'subTotal', 'taxTotal', 'grandTotal', 'roundOff', 'cgstTotal', 'sgstTotal', 'igstTotal', 'supplyType', 'materialRequest', 'materialRequests', 'supplier', 'nationalProject', 'projectPoint', 'projectNumber', 'projectPointCode']) {
       if (Object.hasOwn(body, f)) throw conflict(`${f} is set when the PO is created. Cancel this draft and raise a new PO to change lines, supplier or tax.`);
     }
@@ -172,7 +179,7 @@ router.use('/orders', crudRouter({
     r.post('/:id/decision', requirePermission('purchase.approve'), asyncHandler(async (req, res) => {
       const doc = await PurchaseOrder.findById(req.params.id);
       if (!doc) throw notFound('Purchase order not found');
-      const out = await decideDocument({ doc, module: 'purchase', entityType: 'PurchaseOrder', action: req.body.action, comment: req.body.comment, user: req.user });
+      const out = await decideDocument({ doc, module: 'purchase', entityType: 'PurchaseOrder', requestId: req.body.requestId, action: req.body.action, comment: req.body.comment, user: req.user });
       if (out.doc.status === 'APPROVED') await PurchaseOrder.updateOne({ _id: doc._id, taxSnapshotAt: { $exists: false } }, { $set: { taxSnapshotAt: new Date() } });
       ok(res, out.doc, { approvalStatus: out.request.status });
     }));

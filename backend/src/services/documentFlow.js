@@ -32,7 +32,12 @@ export async function submitDocument({ doc, model, module, entityType, amountFie
 }
 
 /** Applies an approval decision back onto the owning business document. */
-export async function decideDocument({ doc, module, entityType, action, user, comment }, session = null) {
+export async function decideDocument({ doc, module, entityType, action, user, comment, requestId }, session = null) {
+  if (entityType === 'PurchaseOrder') {
+    if ((doc.termsChangedAt || requestId) && String(requestId) !== String(doc.approval?.requestId))
+      throw conflict('The purchase order terms or approval changed. Reload and review the latest PDF.');
+    doc.$where = { 'approval.requestId': doc.approval?.requestId };
+  }
   if (!doc.approval?.requestId) throw badRequest('This document has no open approval request');
   const { request, state } = await actOnRequest({ requestId: doc.approval.requestId, action, user, comment }, session);
 

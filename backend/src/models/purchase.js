@@ -337,6 +337,7 @@ export const PurchaseOrder = model(
     termsTitle: String,
     termsTemplate: { type: Schema.Types.ObjectId, ref: "DocumentTermsTemplate" },
     termsVersion: Number,
+    termsChangedAt: Date,
     manualReason: String,
     workOrder: { type: Schema.Types.ObjectId, ref: "WorkOrder", index: true },
     salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder", index: true },

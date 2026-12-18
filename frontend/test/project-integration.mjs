@@ -298,6 +298,53 @@ try{
  const orderPdfText=orderPdfRead.sheets.flatMap(s=>s.rows).flat().join(' ');
  assert.match(orderPdfText,/Lot 1\s*-\s*Equipment/i);assert.match(orderPdfText,/Lot 2\s*-\s*Accessories/i);
  console.log('Authenticated lot comparison regression: draft edit, recorded approvers, plant scope, frozen award terms, PO round-off, idempotency, PO screen and PDF headings passed.');
+ // Submit a synthetic PO, change its terms mid-approval and inspect the actual PDF.
+ await mongoose.connect(uri);
+ await mongoose.connection.db.collection('approvalpolicies').insertOne({
+  module:'purchase',documentType:'PurchaseOrder',enabled:true,isActive:true,minAmount:189,maxAmount:189,
+  appliesToUsers:[manager],steps:[{order:1,approverType:'USER',user:approver},{order:2,approverType:'USER',user:approver}]
+ });
+ await mongoose.disconnect();
+ const poAction=async(who,action,data,status=200)=>{
+  const result=await who.c.request.post(api+'/api/purchase/orders/'+awardedPoId+'/'+action,{headers:who.h,data});
+  const raw=await result.text();assert.equal(result.status(),status,raw.slice(0,500));return JSON.parse(raw).data;
+ };
+ const submittedOrder=await poAction(m,'submit',{});
+ assert.equal(submittedOrder.status,'PENDING_APPROVAL');
+ const oldRequest=submittedOrder.approval.requestId;
+ const reviewedOrder=await poAction(a,'decision',{action:'APPROVE',requestId:oldRequest});
+ assert.equal(reviewedOrder.status,'PENDING_APPROVAL');
+ const changeTerms={termsTemplate:String(materialTerms),termsVersion:3,expectedUpdatedAt:reviewedOrder.updatedAt,expectedRequest:oldRequest};
+ await poAction(m,'terms',{...changeTerms,termsTemplate:String(serviceTerms),termsVersion:1},400);
+ await poAction(m,'terms',{...changeTerms,termsVersion:2},409);
+ await m.p.reload();
+ await m.p.getByRole('button',{name:'Change T&C template'}).click();
+ const changeDialog=m.p.getByRole('dialog',{name:'Change T&C template'});
+ await changeDialog.getByRole('combobox').selectOption(String(materialTerms)+':3');
+ await changeDialog.getByText('Deliver to site.',{exact:true}).waitFor();
+ const restartButton=changeDialog.getByRole('button',{name:'Save and restart approval'});
+ assert.ok(await restartButton.isDisabled());
+ await changeDialog.getByRole('checkbox').check();
+ const savedResponse=m.p.waitForResponse(r=>r.url().endsWith('/orders/'+awardedPoId+'/terms') && r.request().method()==='POST');
+ await restartButton.click();
+ const savedResult=await savedResponse;assert.equal(savedResult.status(),200,(await savedResult.text()).slice(0,500));
+ await changeDialog.waitFor({state:'hidden'});
+ const changedOrder=(await (await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId,{headers:m.h})).json()).data;
+ assert.equal(changedOrder.status,'PENDING_APPROVAL');assert.notEqual(changedOrder.approval.requestId,oldRequest);
+ assert.equal(changedOrder.termsVersion,3);assert.equal(changedOrder.terms[0].body,'Deliver to site.');
+ assert.equal(changedOrder.grandTotal,awardOrder.grandTotal);
+ await poAction(a,'decision',{action:'APPROVE',requestId:oldRequest},409);
+ await poAction(m,'terms',changeTerms,409);
+ const updatedPdf=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId+'/pdf',{headers:m.h});
+ assert.equal(updatedPdf.status(),200);
+ const updatedRead=await request(m,'post','/inspect',{multipart:{file:file('updated-order.pdf',await updatedPdf.body(),'application/pdf')}});
+ const updatedText=updatedRead.sheets.flatMap(s=>s.rows).flat().join(' ');
+ assert.match(updatedText,/Deliver\s+to\s+site/i);assert.doesNotMatch(updatedText,/Original\s+lot\s+delivery/i);
+ const newDecision={action:'APPROVE',requestId:changedOrder.approval.requestId};
+ assert.equal((await poAction(a,'decision',newDecision)).status,'PENDING_APPROVAL');
+ assert.equal((await poAction(a,'decision',newDecision)).status,'APPROVED');
+ await poAction(m,'terms',changeTerms,409);
+ console.log('Pending PO terms replacement, restarted approval, locked final terms and PDF passed.');
  // Catalogue number comparison import: synthetic records only, including an
  // identical catalogue code in the OTHER plant. Verify literal identity and
  // transactional conflict rejection with real authenticated routes.

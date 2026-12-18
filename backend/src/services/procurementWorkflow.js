@@ -1657,14 +1657,14 @@ export async function submitPurchaseOrder({ id, actor }) {
   return { purchaseOrder: out.doc, approvalRequired: out.required };
 }
 
-export async function decidePurchaseOrder({ id, action, comment, actor }) {
+export async function decidePurchaseOrder({ id, action, comment, actor, requestId }) {
   const po = await PurchaseOrder.findById(id);
   if (!po) throw notFound("Purchase order not found");
   const out = await decideDocument({
     doc: po,
     module: "purchase",
     entityType: "PurchaseOrder",
-    action,
+    requestId, action,
     comment,
     user: actor,
   });
