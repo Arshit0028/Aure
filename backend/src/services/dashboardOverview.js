@@ -226,8 +226,10 @@ export async function computeOverview({ user, now = new Date() } = {}) {
 
   const orders = await section('orders', () => openOrders({ catOf })) || [];
 
+  // Run independent sections in small groups. Finance depends on receivables,
+  // and the attention list waits for all contributing sections.
   /* ---------------- KPI tiles ---------------- */
-  const orderBook = await section('orderBook', async () => {
+  const orderBookTask = section('orderBook', async () => {
     const intake = async (from, to) => {
       const rows = await timed(M('SalesOrder').find({ deletedAt: null, confirmedAt: { $gte: from, $lte: to }, status: { $ne: 'CANCELLED' } }).select('lines').lean());
       return r2(rows.reduce((t, s) => t + (s.lines || []).reduce((a, l) => a + lineValueOf(l), 0), 0));
@@ -242,7 +244,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
     };
   });
 
-  const salesMtd = await section('salesMtd', async () => {
+  const salesMtdTask = section('salesMtd', async () => {
     const sum = async (from, to) => {
       const [r] = await agg('SalesInvoice', [{ $match: { status: 'POSTED', date: { $gte: from, $lte: to } } },
         { $group: { _id: null, v: { $sum: { $ifNull: ['$taxableValue', '$subTotal'] } }, gross: { $sum: '$grandTotal' }, n: { $sum: 1 } } }]);
@@ -252,7 +254,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
     return { value: cur.v, withGst: cur.gross, invoices: cur.n, prevValue: prev.v, deltaPct: pctChange(cur.v, prev.v), hint: 'Posted tax invoices dated this month, taxable value (excl. GST). Compared with the same days last month.', link: '/accounts/sales-invoices' };
   });
 
-  const production = await section('production', async () => {
+  const productionTask = section('production', async () => {
     const wos = await timed(M('WorkOrder').find({
       status: { $ne: 'CANCELLED' }, productionStage: { $ne: 'CANCELLED' },
       $or: [{ plannedEnd: { $gte: mStart, $lt: nextMonth } }, { plannedEnd: null, requiredBy: { $gte: mStart, $lt: nextMonth } }],
@@ -274,8 +276,9 @@ export async function computeOverview({ user, now = new Date() } = {}) {
       link: '/workflow/work-orders',
     };
   });
+  const [orderBook, salesMtd, production] = await Promise.all([orderBookTask, salesMtdTask, productionTask]);
 
-  const otd = await section('onTimeDelivery', async () => {
+  const otdTask = section('onTimeDelivery', async () => {
     const window = async (from, to) => {
       const ships = await timed(M('Shipment').find({ status: { $in: ['POSTED', 'COMPLETED'] }, salesOrder: { $ne: null }, dispatchedAt: { $gte: from, $lt: to } })
         .select('salesOrder dispatchedAt lines.salesOrderLine').limit(5000).lean());
@@ -297,7 +300,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
       hint: 'Shipments dispatched in the last 30 days on or before their committed date (line delivery date, else the order\'s delivery or promised date). Shipments with no committed date are left out.', link: '/dispatch/shipments' };
   });
 
-  const shortages = await section('shortages', async () => {
+  const shortagesTask = section('shortages', async () => {
     /* Live: each open work order's own material check, as its page and the WO shortages page
        show it. This counted only the figures saved by the store's last "Re-check stock", so a
        work order nobody had checked yet — WO/2026/00020, 86 lines short — showed 0 here. */
@@ -315,7 +318,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
       hint: 'Distinct items short on open work orders right now: what each work order still needs against free stock and open requests, as on its material check. Critical = marked critical on the BOM; to order = not yet on an open requisition or purchase order.', link: '/inventory/shortages' };
   });
 
-  const receivables = await section('receivables', async () => {
+  const receivablesTask = section('receivables', async () => {
     const [all, over] = await Promise.all([
       agg('SalesInvoice', [{ $match: { status: 'POSTED', outstanding: { $gt: 0.005 } } }, { $group: { _id: null, v: { $sum: '$outstanding' }, n: { $sum: 1 } } }]),
       agg('SalesInvoice', [{ $match: { status: 'POSTED', outstanding: { $gt: 0.005 }, dueDate: { $lt: today } } }, { $group: { _id: null, v: { $sum: '$outstanding' }, n: { $sum: 1 } } }]),
@@ -325,8 +328,9 @@ export async function computeOverview({ user, now = new Date() } = {}) {
       rebuiltNow: asNow, thirtyDaysAgo: then, deltaPct: pctChange(asNow, then),
       hint: 'Outstanding on posted tax invoices; overdue = past the due date. The change compares what was owed 30 days ago (invoices then, less receipts applied by then).', link: '/accounts/receivables' };
   });
+  const [otd, shortages, receivables] = await Promise.all([otdTask, shortagesTask, receivablesTask]);
 
-  const qualityRate = await section('qualityRejection', async () => {
+  const qualityRateTask = section('qualityRejection', async () => {
     const rate = async (from, to) => {
       const [r] = await agg('Inspection', [{ $match: { status: 'POSTED', date: { $gte: from, $lte: to } } },
         { $group: { _id: null, acc: { $sum: { $ifNull: ['$acceptedQty', 0] } }, rej: { $sum: { $ifNull: ['$rejectedQty', 0] } }, rw: { $sum: { $ifNull: ['$reworkQty', 0] } }, n: { $sum: 1 } } }]);
@@ -338,7 +342,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
       hint: 'Quantity rejected or sent for rework at inspections recorded this month, as a share of the quantity inspected. Compared with the same days last month.', link: '/quality/inspections' };
   });
 
-  const attendance = await section('attendance', async () => {
+  const attendanceTask = section('attendance', async () => {
     if (!M('Employee') || !M('AttendanceDay')) return null;
     const [staff, rows] = await Promise.all([
       timed(M('Employee').countDocuments({ status: { $in: ['ACTIVE', 'ON_NOTICE'] } })),
@@ -348,6 +352,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
     return { staff, marked: rows.length, present, onLeave: rows.filter((r) => r.status === 'LEAVE').length, pct: pct(present, staff),
       hint: 'Employees on the HR register (active or on notice) and today\'s attendance — present, on duty or half day.', link: '/hr' };
   });
+  const [qualityRate, attendance] = await Promise.all([qualityRateTask, attendanceTask]);
 
   /* ---------------- Sales order status, order value by product ---------------- */
   const soStatus = await section('soStatus', async () => {
@@ -370,7 +375,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
   /* ---------------- Stock, purchase, quality, dispatch, finance, maintenance ---------------- */
   const scope = await currentPlantScope().catch(() => null);
   const scopeKey = scope ? scope.ids.map(String).sort().join(',') : 'all';
-  const stock = await section('stock', () => remember(`dash:stock:${scopeKey}`, 60_000, async () => {
+  const stockTask = section('stock', () => remember(`dash:stock:${scopeKey}`, 60_000, async () => {
     const items = await timed(M('Item').find({ isActive: { $ne: false }, type: { $in: ['RAW', 'CONSUMABLE', 'SPARE'] } }).select('reorderLevel').lean());
     const unusable = (await timed(M('Warehouse').find({ type: { $in: ['SCRAP', 'QUARANTINE'] } }).select('_id').lean())).map((w) => w._id);
     const bal = await agg('StockBalance', [{ $match: { item: { $in: items.map((i) => i._id) }, warehouse: { $nin: unusable } } }, { $group: { _id: '$item', q: { $sum: '$quantity' } } }]);
@@ -382,7 +387,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
       hint: 'Raw material, consumables and spares that are stocked (a balance on record or a reorder level). Usable stock only — scrap and quarantine stores left out. Low = at or below the reorder level.', link: '/inventory/low-stock' };
   }));
 
-  const purchase = await section('purchase', async () => {
+  const purchaseTask = section('purchase', async () => {
     const [prPending, rfqOpen, poPending, awaited] = await Promise.all([
       timed(M('MaterialRequest').countDocuments({ status: 'PENDING_APPROVAL' })),
       M('Rfq') ? timed(M('Rfq').countDocuments({ status: { $nin: ['DRAFT', 'CLOSED', 'CANCELLED', 'COMPLETED', 'REJECTED'] } })) : 0,
@@ -391,8 +396,9 @@ export async function computeOverview({ user, now = new Date() } = {}) {
     ]);
     return { prPending, rfqOpen, poPending, materialAwaited: awaited, links: { prPending: '/purchase/requests', rfqOpen: '/purchase/rfqs', poPending: '/purchase/orders', materialAwaited: '/purchase/orders' } };
   });
+  const [stock, purchase] = await Promise.all([stockTask, purchaseTask]);
 
-  const quality = await section('quality', async () => {
+  const qualityTask = section('quality', async () => {
     const [inspectionPending, ncrOpen, testingPending, reworkOpen] = await Promise.all([
       timed(M('Inspection').countDocuments({ status: { $nin: ['POSTED', 'CANCELLED'] } })),
       M('Ncr') ? timed(M('Ncr').countDocuments({ status: { $nin: ['CLOSED', 'CANCELLED', 'COMPLETED'] } })) : 0,
@@ -404,7 +410,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
       links: { inspectionPending: '/quality/queue', ncrOpen: '/quality/ncrs', testingPending: '/quality/queue', reworkOpen: '/quality/rework' } };
   });
 
-  const dispatch = await section('dispatch', async () => {
+  const dispatchTask = section('dispatch', async () => {
     const [clearance, awaitingInvoice, todayShips] = await Promise.all([
       timed(M('Shipment').countDocuments({ salesOrder: { $ne: null }, status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED'] }, 'clearance.at': { $exists: false } })),
       timed(M('Shipment').countDocuments({ salesOrder: { $ne: null }, status: 'POSTED', salesInvoice: { $exists: false } })),
@@ -414,8 +420,9 @@ export async function computeOverview({ user, now = new Date() } = {}) {
       hint: 'Ready = orders whose work orders have all passed QC and are not fully dispatched. Clearance pending = planned shipments not yet cleared. Awaiting invoice = challans issued without a tax invoice. Dispatched today = left the gate today.',
       links: { ready: '/dispatch/desk', clearancePending: '/dispatch/desk?tab=shipments', awaitingInvoice: '/accounts/sales-invoices', dispatchedToday: '/dispatch/shipments' } };
   });
+  const [quality, dispatch] = await Promise.all([qualityTask, dispatchTask]);
 
-  const finance = await section('finance', async () => {
+  const financeTask = section('finance', async () => {
     const day = async (from) => { const [r] = await agg('CustomerReceipt', [{ $match: { status: 'POSTED', date: { $gte: from, $lt: new Date(from.getTime() + DAY) } } }, { $group: { _id: null, v: { $sum: '$amount' } } }]); return r2(r?.v); };
     const [pay, payNow, payThen, todayIn, yesterdayIn, money] = await Promise.all([
       agg('VendorBill', [{ $match: { status: { $in: ['POSTED', 'PARTIAL'] }, outstanding: { $gt: 0.005 } } }, { $group: { _id: null, v: { $sum: '$outstanding' }, n: { $sum: 1 } } }]),
@@ -434,7 +441,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
     };
   });
 
-  const maintenance = await section('maintenance', async () => {
+  const maintenanceTask = section('maintenance', async () => {
     const [down, pmDue, open, closed] = await Promise.all([
       M('Machine') ? timed(M('Machine').countDocuments({ isActive: { $ne: false }, status: 'BREAKDOWN' })) : 0,
       M('Machine') ? timed(M('Machine').countDocuments({ isActive: { $ne: false }, nextMaintenanceAt: { $lt: new Date(tomorrow.getTime() + 7 * DAY) } })) : 0,
@@ -444,6 +451,7 @@ export async function computeOverview({ user, now = new Date() } = {}) {
     return { breakdowns: down, pmDue, openTickets: open, closedThisMonth: closed, hint: 'Machines in breakdown now; preventive maintenance due within 7 days (or overdue); open breakdown tickets; tickets resolved this month.',
       links: { breakdowns: '/maintenance/machines', pmDue: '/maintenance/machines', openTickets: '/maintenance/tickets', closedThisMonth: '/maintenance/tickets' } };
   });
+  const [finance, maintenance] = await Promise.all([financeTask, maintenanceTask]);
 
   /* ---------------- The production order tracker ---------------- */
   const tracker = await section('tracker', async () => {

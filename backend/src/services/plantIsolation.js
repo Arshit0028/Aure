@@ -1,3 +1,4 @@
+import { mapLimited } from './notifications/mapLimited.js';
 import mongoose from 'mongoose';
 import { MODES, linkedPlants, solePlant, forgetSolePlant, strictPlantScope, assignedPlantScope } from '../tenancy/plantScope.js';
 import { safeLegacyPlant } from '../tenancy/plantWritePolicy.js';
@@ -72,12 +73,12 @@ export async function overview() {
 
 /** Plant-held records with no plant, by collection — people assigned to a plant cannot see these. */
 export async function recordsWithoutPlant() {
-  const missing = [];
-  for (const name of plantModels()) {
-    const n = await mongoose.models[name].collection.countDocuments({ $or: [{ plant: null }, { plant: { $exists: false } }] });
-    if (n) missing.push({ model: name, withoutPlant: n });
-  }
-  return missing;
+  // These collection counts are independent. Keep a small cap per administrative scan.
+  const rows = await mapLimited(plantModels(), 4, async model => {
+    const withoutPlant = await mongoose.models[model].collection.countDocuments({ plant: null });
+    return { model, withoutPlant };
+  });
+  return rows.filter(row => row.withoutPlant > 0);
 }
 
 export async function setStrict({ on, reason, actor }) {

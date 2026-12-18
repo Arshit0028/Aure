@@ -3,6 +3,16 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../../assets/letterhead');
 const cache=new Map();
+// PDFKit caches paths but opens a new XObject on every use of a Buffer.
+// Reuse image resources across pages only within the document that owns them.
+const resources = new WeakMap();
+export function pageImage(doc, source) {
+ if (!Buffer.isBuffer(source) || typeof doc.openImage !== 'function') return source;
+ if (!resources.has(doc)) resources.set(doc, new WeakMap());
+ const images = resources.get(doc);
+ if (!images.has(source)) images.set(source, doc.openImage(source));
+ return images.get(source);
+}
 export const BRAND_TEAL='#26999A';
 export function brandAsset(kind,plantCode){
  const prefix=plantCode==='NILS002'?'national':'nemr';
@@ -19,7 +29,7 @@ export function officialHeader(doc,name,x,y,w,maxHeight=92,plantCode){
  const image=brandAsset('header',plantCode);if(!image)return null;
  const aspect=national?801/187:832/192;
  const h=Math.min(maxHeight,w/aspect),iw=h*aspect;
- try{doc.image(image,x,y,{fit:[iw,h],align:'left',valign:'center'});return y+h;}catch{return null;}
+ try{doc.image(pageImage(doc,image),x,y,{fit:[iw,h],align:'left',valign:'center'});return y+h;}catch{return null;}
 }
 export function footerDetails(company,settings={}){
  const a=company.address;
