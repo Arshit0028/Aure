@@ -1,13 +1,13 @@
 // Document-neutral header detection. No client, tender number or fixed column order.
 import { unit,extendedPaise } from './policy.js';
 const aliases={
- point:['point','point no','sr no','s no','sno','sl no','ss no','serial no','serial','item no','boq no','line no','ref','reference','sl','no','sn'],
- description:['description','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','sub head','item of work','activity supply','scope of work','material description','product description','material name','product name'],
+ point:['point','sr','slno','srno','item number','serial number','point no','sr no','s no','sno','sl no','ss no','serial no','serial','item no','boq no','line no','ref','reference','sl','no','sn'],
+ description:['description','description of item','description of items','description of work','description of works','item particulars','item of works','details of work','particulars of work','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','sub head','item of work','activity supply','scope of work','material description','product description','material name','product name'],
  sku:['sku','product code','material code','item code','stock code'],
  uom:['unit','uom','unit of measure','measure','units'],
- quantity:['qty','quantity','boq quantity','estimated quantity','count','qty nos','aty','q ty','quantities'],
- rate:['rate','rate each','unit rate','unit rates','unit rates rs','unit rate rs','rate rs','rate inr','price','unit price','unit price inr','unit rate inr'],
- amount:['amount','total amount','total amount rs','total value','value','extended amount','total','amount rs','amount inr','total price','line total','total cost','total amount inr'],
+ quantity:['qty','total qty','total quantity','approx qty','approximate quantity','quantity','boq quantity','estimated quantity','count','qty nos','aty','q ty','quantities'],
+ rate:['rate','rate per unit','rate per unit rs','rate in rs','unit price rs','unit rate in rs','rate each','unit rate','unit rates','unit rates rs','unit rate rs','rate rs','rate inr','price','unit price','unit price inr','unit rate inr'],
+ amount:['amount','amount in rs','total amount in rs','amount in inr','total amount','total amount rs','total value','value','extended amount','total','amount rs','amount inr','total price','line total','total cost','total amount inr'],
  gst:['gst','gst percentage','gst rate','tax rate','tax percentage','gst percent','tax'],
  parent:['parent point','work point','parent','work product code','parent item','boq point','parent sku'],
  kind:['kind','type','line type','item type'],source:['source','source reference']
@@ -55,13 +55,16 @@ export function roundedRateCandidate(q,rate,amount){
 function indexRow(a,m){return ['description','uom','quantity','rate'].every((k,i)=>norm(get(a,m[k]))===String(i+2))&&norm(get(a,m.amount)).includes('6');}
 function childOf(point,section){const k=pointKey(point),p=pointKey(section);return !!p&&k!==p&&(k.startsWith(p+'(')||k.startsWith(p+'/')||k.startsWith(p+'-')||new RegExp('^'+p.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&')+'[A-Z]$').test(k));}
 function summaryRow(a,m){
+ // A priced line can itself contain a standalone label such as GST.
+ if(get(a,m.uom)&&isNumber(get(a,m.quantity))&&get(a,m.description))return null;
  const joined=a.map(value).join(' ').replace(/\s+/g,' ').trim();
  // Summary labels must stand alone in a cell, or be a short merged-cell label.
  const labels=a.map(value).filter(Boolean);
  const taxLabel=labels.find(s=>/^(?:gst|cgst|sgst|igst|tax)\s*(?:@?\s*\d+(?:\.\d+)?\s*%)?$/i.test(s));
  const totalLabel=labels.find(s=>/^(?:sub\s*total|basic amount|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract total|total excluding gst|total including gst)$/i.test(s));
  if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
- const last=labels.slice().reverse().find(v=>isNumber(v));const n=last??'';
+ const amounts=labels.filter(v=>!v.endsWith('%')).map(v=>numeric(v,false).v);
+ const last=amounts.slice().reverse().find(v=>isNumber(v));const n=last??'';
  const raw=taxLabel||totalLabel||joined;
  return {kind:taxLabel||/^gst\b/i.test(raw)?'tax':/grand|including|contract total/i.test(raw)?'grand':/sub\s*total|basic amount|excluding gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate:taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||'',label:raw};
 }

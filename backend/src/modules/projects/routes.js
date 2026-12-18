@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import multer from 'multer';
+import { annexureUpload } from '../../middleware/annexureUpload.js';
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import PDFDocument from 'pdfkit';
@@ -16,7 +16,8 @@ import { digest } from './policy.js';
 import { accountingHandoff } from './accounting.js';
 import { createProject,listProjects,detail,uploadDocument,documentAction,downloadDocument,actionProject,decideEvent } from './service.js';
 
-const r=Router(), upload=multer({storage:multer.memoryStorage(),limits:{files:1,fileSize:5*1024*1024,fields:3,fieldSize:3*1024*1024}}).single('file');
+const r=Router();
+const upload=annexureUpload('Project files',5*1024*1024,{fields:3,fieldSize:3*1024*1024});
 const read=requirePermission('projects.read');
 const M=n=>mongoose.model(n);
 const body=req=>{try{return JSON.parse(req.body?.payload||'{}');}catch{throw badRequest('Invalid project review payload.');}};

@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import XLSX from 'xlsx';
+import PDFDocument from 'pdfkit';
+import { inspectAnnexure, validateFile } from '../../src/modules/projects/import.js';
+import { normalizeRows, summary } from '../../src/modules/projects/policy.js';
+import express from 'express';
+import {once} from 'node:events';
+import {annexureUpload} from '../../src/middleware/annexureUpload.js';
+import {ANNEXURE_MAX_BYTES} from '../../src/models/quotationAnnexure.js';
+import {errorHandler} from '../../src/middleware/error.js';
+
+const headings=['Sl.No.', 'Description of Work', 'Unit', 'Qty', 'Rate per unit', 'Amount (in Rs.)'];
+const line=['001','Café wiring','Nos','2','₹125','₹250'];
+
+test('UTF-8 CSV keeps printed references, Unicode and currency through review',async()=>{
+  const buffer=Buffer.from([headings,line,['','Subtotal','','','','₹250']].map(r=>r.join(',')).join('\r\n'));
+  const draft=await inspectAnnexure({originalname:'contract.CSV',buffer});
+  assert.equal(draft.rows[0].description,'Café wiring');
+  assert.equal(draft.rows[0].point,'001');
+  assert.equal(summary(normalizeRows(draft.rows)),25000);
+  assert.equal(draft.declaredTotal,'250');
+});
+
+test('wide Excel formatting is harmless but actual out-of-range cells still block import',async()=>{
+  const sheet=XLSX.utils.aoa_to_sheet([headings,line]);
+  sheet['!ref']='A1:BA2';
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,sheet,'Schedule');
+  const read=()=>inspectAnnexure({originalname:'a.xlsx',buffer:XLSX.write(book,{type:'buffer',bookType:'xlsx'})});
+  assert.equal((await read()).rows[0].amount,'250');
+  sheet.BA2={t:'n',v:0};
+  await assert.rejects(read,/50 columns/);
+});
+
+test('project file size boundary and empty files',()=>{
+  const file={originalname:'contract.csv',buffer:Buffer.alloc(5*1024*1024)};
+  assert.equal(validateFile(file),file);
+  for(const size of [0,file.buffer.length+1])assert.throws(()=>validateFile({...file,buffer:Buffer.alloc(size)}),/5 MB/);
+});
+
+test('read a complete selectable PDF schedule without a provider',async()=>{
+  const buffer=await new Promise((resolve,reject)=>{
+    const doc=new PDFDocument(),parts=[];
+    doc.on('data',x=>parts.push(x)).on('end',()=>resolve(Buffer.concat(parts))).on('error',reject);
+    doc.fontSize(10);
+    [['Point','Description','Unit','Quantity','Rate','Amount'],['A1','Install wiring','NOS','2','125','250']].forEach((row,i)=>
+      row.forEach((value,j)=>doc.text(value,[40,110,260,320,410,490][j],60+i*24,{lineBreak:false})));
+    doc.end();
+  });
+  const draft=await inspectAnnexure({originalname:'schedule.pdf',buffer});
+  assert.equal(draft.rows.length,1,JSON.stringify(draft.warnings));
+  assert.equal(summary(normalizeRows(draft.rows)),25000);
+});
+
+
+test('multipart accepts the inclusive boundary and reports the correct per-module limit',async t=>{
+  const app=express();
+  const limits={projects:5*1024*1024,quotations:ANNEXURE_MAX_BYTES};
+  for(const [name,bytes] of Object.entries(limits)){
+    app.post('/'+name,annexureUpload(name,bytes),(req,res)=>res.json({size:req.file.size}));
+  }
+  app.use(errorHandler);
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>server.close());
+  await once(server,'listening');
+  for(const [name,bytes] of Object.entries(limits)){
+    for(const extra of [0,1]){
+      const body=new FormData();
+      body.append('file',new Blob([Buffer.alloc(bytes+extra)]),'schedule.pdf');
+      const response=await fetch('http://127.0.0.1:'+server.address().port+'/'+name,{method:'POST',body});
+      const data=await response.json();
+      assert.equal(response.status,extra?413:200);
+      if(extra)assert.ok(data.error.message.includes(bytes/1048576+' MB'));
+      else assert.equal(data.size,bytes);
+    }
+  }
+});

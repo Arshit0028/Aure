@@ -37,7 +37,11 @@ export async function extractPdfLocal(buffer){
     const file=join(dir,'source.pdf');await writeFile(file,buffer,{mode:0o600});
     // The packaged production engine is the default, not a system-binary dependency.
     if(process.env.PROJECT_PDF_ENGINE!=='native'){
-      return await portable(file);
+      try{return await portable(file);}
+      catch(error){
+        // Only fall back for a missing runtime. Keep document and time limits.
+        if(!/ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find native binding/.test(error.stderr||''))throw error;
+      }
     }
     const info=await run('pdfinfo',[file],{...options,env:isolatedEnv()});
     const count=Number(info.stdout.match(/^Pages:\s+(\d+)/m)?.[1]);

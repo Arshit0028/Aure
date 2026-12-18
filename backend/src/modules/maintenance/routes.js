@@ -7,18 +7,16 @@ import { asyncHandler, ok } from '../../utils/http.js';
 import { notFound } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
 
-const router = Router();
+import { nextDue, breakdownCost } from './calculations.js';
 
-const FREQ_UNIT = { DAILY: 'day', WEEKLY: 'week', MONTHLY: 'month', QUARTERLY: 'quarter', YEARLY: 'year' };
+const router = Router();
 
 router.use('/schedules', crudRouter({
   model: MaintenanceSchedule, module: 'maintenance', entityType: 'MaintenanceSchedule',
   searchable: ['code', 'title'], filters: ['machine', 'isActive'],
   populate: [{ path: 'machine', select: 'code name status' }],
   beforeCreate: async (payload) => {
-    if (!payload.nextDueAt && FREQ_UNIT[payload.frequency]) {
-      payload.nextDueAt = dayjs().add(payload.intervalValue || 1, FREQ_UNIT[payload.frequency]).toDate();
-    }
+    if (!payload.nextDueAt) payload.nextDueAt = nextDue(payload, new Date());
   }
 }));
 
@@ -40,7 +38,7 @@ router.use('/tickets', crudRouter({
       ticket.rootCause = req.body.rootCause ?? ticket.rootCause;
       ticket.actionTaken = req.body.actionTaken ?? ticket.actionTaken;
       ticket.spares = req.body.spares ?? ticket.spares;
-      ticket.cost = (ticket.spares || []).reduce((s, x) => s + (x.cost || 0), req.body.labourCost || 0);
+      ticket.cost = breakdownCost(ticket.spares || [], req.body.labourCost);
       ticket.status = 'RESOLVED';
       await ticket.save();
 
@@ -65,9 +63,10 @@ router.use('/logs', crudRouter({
   afterCreate: async (doc) => {
     if (doc.schedule) {
       const sch = await MaintenanceSchedule.findById(doc.schedule);
-      if (sch && FREQ_UNIT[sch.frequency]) {
+      const due = sch && nextDue(sch, doc.performedAt);
+      if (due) {
         sch.lastPerformedAt = doc.performedAt;
-        sch.nextDueAt = dayjs(doc.performedAt).add(sch.intervalValue || 1, FREQ_UNIT[sch.frequency]).toDate();
+        sch.nextDueAt = due;
         await sch.save();
       }
     }

@@ -34,7 +34,7 @@ let doc,worker;
 try{
  const input=await fs.readFile(process.argv[2]);
  if(input.length>5*1024*1024)throw Error('PDF size exceeds limit');
- const task=getDocument({data:new Uint8Array(input),cMapUrl:join(root,'cmaps')+'/',cMapPacked:true,standardFontDataUrl:join(root,'standard_fonts')+'/',useSystemFonts:false,isEvalSupported:false,stopAtErrors:true,maxImageSize:20000000,disableFontFace:true});
+ const task=getDocument({verbosity:0,data:new Uint8Array(input),cMapUrl:join(root,'cmaps')+'/',cMapPacked:true,standardFontDataUrl:join(root,'standard_fonts')+'/',useSystemFonts:false,isEvalSupported:false,stopAtErrors:true,maxImageSize:20000000,disableFontFace:true});
  doc=await task.promise;
  if(doc.numPages<1||doc.numPages>MAX_PAGES)throw Error('PDF page limit');
  const pages=[];let total=0;
