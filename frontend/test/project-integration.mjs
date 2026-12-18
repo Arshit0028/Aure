@@ -145,8 +145,8 @@ try{
  await m.p.getByLabel('Approver name 2').fill('Printed Second');
  await m.p.getByRole('button',{name:'Save changes'}).click();
  await m.p.getByRole('button',{name:'Edit',exact:true}).waitFor();
- await m.p.getByRole('columnheader',{name:'Lot 1 - Equipment',exact:true}).waitFor();
- const editedCmp=await cmpReq(m,'get');assert.deepEqual(editedCmp.approvedByNames,['Printed Original','Printed Second']);assert.equal(editedCmp.totals.vendors.V1.basic,160);
+ const editedCmp=await cmpReq(m,'get');assert.deepEqual(editedCmp.approvedByNames,['Printed Original','Printed Second']);assert.deepEqual(editedCmp.lines.map(l=>l.lotHeading),['Lot 1 - Equipment','Lot 2 - Accessories']);assert.equal(editedCmp.totals.vendors.V1.basic,160);
+ await m.p.locator('.cmp-lot-heading').getByText('Lot 1 - Equipment',{exact:true}).waitFor();
  await cmpReq(m,'post','/award',{vendor:'V1',termsTemplate:String(lotTerms),termsVersion:0},409);
  await m.p.getByRole('button',{name:'Award a supplier…'}).click();
  await m.p.getByLabel('Terms and conditions').selectOption(String(lotTerms));
