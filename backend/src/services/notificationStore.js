@@ -1,3 +1,4 @@
+import { dispatchCritical } from './push/whatsapp.js';
 import { mapLimited } from './notifications/mapLimited.js';
 import mongoose from 'mongoose';
 import { logger } from '../config/logger.js';
@@ -64,8 +65,10 @@ export async function writeNotifications(rows = []) {
     };
   });
   /* repeatCount starts at 1 on insert: $inc on an upsert creates it at 1. */
+  let inserted;
   try {
-    await Notification.bulkWrite(ops, { ordered: false, timestamps: false });
+    const result = await Notification.bulkWrite(ops, { ordered: false, timestamps: false });
+    inserted = new Set(Object.values(result?.upsertedIds || {}).map(String));
   } catch (err) {
     /* E11000: a parallel request wrote the same unread row first — that row stands. */
     if (err?.code !== 11000 && !(err?.writeErrors?.length && err.writeErrors.every((e) => e.code === 11000))) {
@@ -83,6 +86,9 @@ export async function writeNotifications(rows = []) {
     /* Open tabs are already told; phones are not. URGENT and HIGH only, and
        deliberately not awaited — a slow Google must not be added to the time it
        takes to confirm an order. Everything inside is caught. */
+    // Only inserts win deduplication. Repeated unread events must not send again.
+    if (inserted?.size) dispatchCritical(written.filter(row => inserted.has(String(row._id))))
+      .catch(() => logger.warn('[notifications] WhatsApp delivery failed, check the business sender'));
     pushNotifications(written).catch((err) => logger.warn({ err }, '[notifications] push fan-out failed'));
     await mapLimited(recipients, 8, async (id) => {
       const unread = (await visibleUnread(Notification,id)).reduce((n,r)=>n+r.count,0);

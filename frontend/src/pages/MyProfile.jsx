@@ -7,6 +7,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import UserAvatar from "../components/UserAvatar.jsx";
 import UpcomingHolidays from "../components/UpcomingHolidays.jsx";
+import WhatsAppAlerts from "../components/WhatsAppAlerts.jsx";
 import GmailCard from "../components/GmailCard.jsx";
 import "../styles/profile.css";
 
@@ -265,6 +266,7 @@ export default function MyProfile() {
 
       {/* Send ERP mail from my own Gmail (round 119) — only when the server has Google sign-in. */}
       <GmailCard />
+      <WhatsAppAlerts />
 
       {!e && (
         <div className="pf-note">

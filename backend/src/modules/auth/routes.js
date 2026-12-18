@@ -1,3 +1,4 @@
+import { preference } from '../../services/push/whatsapp.js';
 import { Router } from 'express';
 import argon2 from 'argon2';
 import { z } from 'zod';
@@ -85,6 +86,17 @@ router.post('/logout', authenticate, asyncHandler(async (req, res) => {
 }));
 
 router.get('/me', authenticate, asyncHandler(async (req, res) => ok(res, publicUser(req.user))));
+
+router.get('/whatsapp-alerts', authenticate, asyncHandler(async (req,res) => {
+  ok(res, await preference(req.user));
+}));
+router.put('/whatsapp-alerts', authenticate, asyncHandler(async (req,res) => {
+  if (typeof req.body?.enabled !== 'boolean') throw badRequest('Choose whether to receive critical alerts.');
+  const settings = await preference(req.user, req.body.enabled, req.body.ending);
+  await recordAudit({action:'UPDATE', module:'admin', entityType:'User', entityId:req.user._id,
+    actor:req.user, message:settings.enabled ? 'Opted into critical WhatsApp alerts' : 'Disabled WhatsApp alerts'});
+  ok(res,settings);
+}));
 
 router.post('/change-password', authenticate, asyncHandler(async (req, res) => {
   const { currentPassword, newPassword } = req.body || {};
