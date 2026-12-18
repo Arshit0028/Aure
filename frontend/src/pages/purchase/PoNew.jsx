@@ -1,19 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ArrowLeft, CircleAlert, Layers, Plus, Percent, Trash2, ShieldCheck } from "lucide-react";
+import { ArrowLeft, CircleAlert, Plus, Percent, Trash2, ShieldCheck, Search, ChevronLeft, ChevronRight, Package, ClipboardList, Truck, ReceiptText, ArrowRight, X } from "lucide-react";
 import { get, getWorkingPlant } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
 import ItemCell from "../../components/ItemCell.jsx";
 import RateVsLast, { trendClass, rateTrend } from "../../components/purchase/RateVsLast.jsx";
-import { PageHeader, Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, fmtMoney, fmtDate, fmtNum } from "../../components/primitives.jsx";
+import { Panel, Field, TextInput, TextArea, Modal, EmptyState, TableSkeleton, fmtMoney, fmtDate, fmtNum } from "../../components/primitives.jsx";
 import { P2P, errText, idOf, r3 } from "./p2p.js";
 import {useProjectPoLink,ProjectPoLink} from "./ProjectPoLink.jsx";
 import PoReviewDialog from "../../components/purchase/PoReviewDialog.jsx";
 import "../../styles/dispatch.css";
 import "../../styles/procurement.css";
+import "../../styles/purchase-order-composer.css";
+import { filterRequisitions, requisitionPage } from "./poComposer.js";
 
 /**
  * Purchase › New purchase order.
@@ -71,6 +73,21 @@ export default function PoNew() {
   const requestKey = useRef(newKey());
   const [review, setReview] = useState(null);
   const [reviewErr, setReviewErr] = useState(null);
+  // These controls change only which rows are displayed. All allocations stay in picked.
+  const [source, setSource] = useState("requisition");
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState(prFocus ? "selected" : "all");
+  const [requestedPage, setRequestedPage] = useState(0);
+  const filteredGroups = useMemo(() => filterRequisitions(groups, {
+    query, mode: filter, supplier: head.supplier, picked,
+  }), [groups, query, filter, head.supplier, picked]);
+  const { page, pageCount, start, end, rows: visibleGroups } = requisitionPage(filteredGroups, requestedPage);
+  const selectedCount = Object.keys(picked).length;
+  const setRowFilter = (mode) => { setFilter(mode); setRequestedPage(0); };
+  const addManual = () => {
+    setSource("manual");
+    setManual((m) => [...m, { key: newKey(), item: null, quantity: "", rate: "", discountPct: "" }]);
+  };
 
   useEffect(() => {
     get("/masters/suppliers", { limit: 500 }, { silent: true }).then((r) => setSuppliers((r.data || []).filter((s) => s.isActive !== false))).catch(() => {});
@@ -237,18 +254,26 @@ export default function PoNew() {
 
   return (
     <>
-      <Link to="/purchase/orders" className="dsk-back muted"><ArrowLeft size={14} /> Purchase orders</Link>
-      <PageHeader eyebrow="Purchase" title="New purchase order"
-        subtitle="Combine accepted requisitions into one order — the same item from several PRs becomes one line, each PR's share kept — or add manual lines with a reason. GST comes from the Item Master." />
+    <div className="po-composer">
+      <header className="po-page-header">
+        <div>
+          <Link to="/purchase/orders" className="po-back"><ArrowLeft size={15} /> Purchase orders</Link>
+          <h1>New purchase order</h1>
+          <p>Combine accepted requisitions or add manual items. GST is calculated from the Item Master.</p>
+        </div>
+        <button type="button" className="btn po-summary-jump" onClick={() => document.getElementById("po-order-summary")?.scrollIntoView({ block: "start" })}>
+          <ReceiptText size={16} /> Order summary <span className="po-count">{lines.length}</span>
+        </button>
+      </header>
 
-      <div className="pc-grid">
-        <div className="stack">
+      <div className="po-layout">
+        <div className="po-main">
           <ProjectPoLink link={projectLink}/>
-          <Panel title="Supplier and delivery">
-            <div className="dsk-form-grid">
+          <Panel title={<span className="po-section-title"><Truck size={17} /> Supplier and delivery</span>}>
+            <div className="po-fields po-supplier-fields">
               <Field label="Supplier *">
-                <select className="select" aria-label="Supplier" value={head.supplier} onChange={(e)=>{const supplier=e.target.value;setHead(h=>({...h,supplier}));setPicked(prev=>Object.fromEntries(Object.entries(prev).map(([id,x])=>[id,{...x,rate:"",discountPct:""}])));setManual(prev=>prev.map(x=>({...x,rate:"",discountPct:""})));setOverrides({});}} aria-required="true">
-                  <option value="">Choose…</option>
+                <select className="select" aria-label="Supplier" value={head.supplier} onChange={(e)=>{const supplier=e.target.value;setHead(h=>({...h,supplier}));setPicked(prev=>Object.fromEntries(Object.entries(prev).map(([id,x])=>[id,{...x,rate:"",discountPct:""}])));setManual(prev=>prev.map(x=>({...x,rate:"",discountPct:""})));setOverrides({});setRequestedPage(0);if(!supplier)setFilter((f)=>f==="approved"?"all":f);}} aria-required="true">
+                  <option value="">Choose supplier</option>
                   {suppliers.map((s) => <option key={s._id} value={s._id}>{s.code} — {s.name}{s.gstin ? "" : " (no GSTIN)"}</option>)}
                 </select>
               </Field>
@@ -268,32 +293,51 @@ export default function PoNew() {
               <div className="pc-inline-err"><CircleAlert size={15} /> {supplier.name} has no GSTIN or state — CGST/SGST vs IGST cannot be decided. Fix the supplier master first.</div>
             )}
           </Panel>
-
-          <Panel title={<span><Layers size={15} style={{ verticalAlign: -2 }} /> Accepted requisitions</span>} padded={false}>
-            {!groups && !loadErr && <TableSkeleton rows={4} cols={4} />}
-            {loadErr && <div className="dsk-error" role="alert"><CircleAlert size={15} /> {loadErr}</div>}
-            {groups && !groups.length && <EmptyState title="Nothing open to order" body="Accepted requisitions with quantity still to order appear here. The store raises PRs; the purchase desk accepts them." />}
-            {(groups || []).map((g) => {
+          <Panel title={<span className="po-section-title"><ClipboardList size={17}/> Order items</span>} padded={false}>
+            <div className="po-item-toolbar">
+              <div className="po-segment" role="group" aria-label="Order item source">
+                <button type="button" aria-pressed={source === "requisition"} onClick={() => setSource("requisition")}>Accepted requisitions <span className="po-count">{selectedCount}</span></button>
+                <button type="button" aria-pressed={source === "manual"} onClick={() => setSource("manual")}>Manual lines <span className="po-count">{manual.length}</span></button>
+              </div>
+              {source === "manual" && manual.length > 0 && <button type="button" className="btn po-secondary" disabled={!head.supplier} onClick={addManual}><Plus size={15}/> Add line</button>}
+            </div>
+            {projectLink.id && <div className="po-project-note"><CircleAlert size={16}/><span>Project-linked purchases use manual lines.</span><button type="button" className="po-text-button" onClick={() => setSource("manual")}>Go to manual lines <ArrowRight size={13}/></button></div>}
+            {source === "requisition" ? <>
+              <div className="po-search-tools">
+                <div className="po-search"><Search size={17}/><input type="search" aria-label="Search accepted requisitions" placeholder="Search item, SKU, PR or work order" value={query} onChange={(e) => { setQuery(e.target.value); setRequestedPage(0); }}/>{query && <button type="button" className="po-icon-button" aria-label="Clear requisition search" onClick={() => { setQuery(""); setRequestedPage(0); }}><X size={16}/></button>}</div>
+                <div className="po-filters" role="group" aria-label="Filter requisitions">
+                  <button type="button" aria-pressed={filter === "all"} onClick={() => setRowFilter("all")}>All</button>
+                  <button type="button" aria-pressed={filter === "selected"} onClick={() => setRowFilter("selected")}>Selected ({selectedCount})</button>
+                  {head.supplier && <button type="button" aria-pressed={filter === "approved"} onClick={() => setRowFilter("approved")}>Supplier approved</button>}
+                </div>
+                {groups && <div className="po-results" role="status">{filteredGroups.length ? `${start + 1}–${end} of ${filteredGroups.length} items` : "0 items"}{selectedCount > 0 && ` · ${selectedCount} selected across all pages`}</div>}
+              </div>
+              {!groups && !loadErr && <TableSkeleton rows={4} cols={4} />}
+              {loadErr && <div className="dsk-error" role="alert"><CircleAlert size={15} /> {loadErr}</div>}
+              {groups && !groups.length && <EmptyState title="Nothing open to order" body="Accepted requisitions with quantity still to order appear here." />}
+              {groups?.length > 0 && !filteredGroups.length && <div className="po-empty"><span className="po-empty-icon"><Search size={22}/></span><strong>No matching requisitions</strong><p>Try another search or show all accepted requisitions.</p><button type="button" className="btn po-secondary" onClick={() => { setQuery(""); setRowFilter("all"); }}>Show all items</button></div>}
+            {visibleGroups.map((g) => {
               const id = idOf(g.item._id);
               const p = picked[id];
               const mapped = !head.supplier || g.approvedSuppliers.includes(head.supplier);
               return (
-                <div key={id} className="pc-group">
+                <div key={id} className={`pc-group${p ? " po-group-selected" : ""}`}>
                   <div className="pc-group__head">
                     <label className="pc-group__title">
                       <input type="checkbox" checked={Boolean(p)} onChange={(e) => toggleGroup(g, e.target.checked)} aria-label={`Order ${g.item.sku}`} />
-                      <span><ItemCell item={g.item} />
-                        <div className="muted cr-small">{fmtNum(g.open)} {g.item.uom || ""} open on {g.lines.length} PR line{g.lines.length === 1 ? "" : "s"} · same-supplier prior PO {known(idOf(g.item._id)) ? (lastBy[idOf(g.item._id)] ? `${fmtMoney(lastBy[idOf(g.item._id)].rate)}${lastBy[idOf(g.item._id)].poNumber ? ` on ${lastBy[idOf(g.item._id)].poNumber}` : ""}` : "never") : "No comparable rate"}</div>
+                      <span className="po-item-info"><ItemCell item={g.item} />
+                        <div className="muted po-item-meta">{fmtNum(g.open)} {g.item.uom || ""} open on {g.lines.length} PR line{g.lines.length === 1 ? "" : "s"}</div>
+                        {head.supplier && <div className="muted po-item-meta">{known(id) ? (lastBy[id] ? `Last supplier PO: ${fmtMoney(lastBy[id].rate)}${lastBy[id].poNumber ? ` · ${lastBy[id].poNumber}` : ""}` : "No prior supplier PO") : "No comparable supplier rate"}</div>}
                       </span>
                     </label>
-                    <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <span className="po-item-tags">
                       {g.taxRate == null ? <span className="pc-tag pc-tag--bad">no GST on Item Master</span> : <span className="pc-tag">GST {g.taxRate}%{g.item.hsnSac ? ` · HSN ${g.item.hsnSac}` : ""}</span>}
                       {!mapped && <span className="pc-tag pc-tag--bad" title="Only items the supplier is approved for can go on its PO">not approved for {supplier?.name || "this supplier"}</span>}
                     </span>
                   </div>
                   <AnimatePresence initial={false}>
                     {p && (
-                      <motion.div initial={reduce ? false : { height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={reduce ? undefined : { height: 0, opacity: 0 }} transition={{ duration: 0.2 }} style={{ overflow: "hidden" }}>
+                      <motion.div initial={reduce ? false : { height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={reduce ? undefined : { height: 0, opacity: 0 }} transition={{ duration: 0.2 }} className="po-alloc-editor" style={{ overflow: "hidden" }}>
                         {g.lines.map((l) => {
                           const lid = idOf(l.materialRequestLine);
                           const v = p.alloc[lid] ?? "";
@@ -311,95 +355,103 @@ export default function PoNew() {
                             </div>
                           );
                         })}
-                        <div className="dsk-form-grid" style={{ marginLeft: 28 }}>
+                        <div className="po-fields po-rate-fields">
                           <Field label="Rate (₹ per unit) *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={p.rate} onChange={(e) => setGroupField(id, "rate", e.target.value)} /></Field>
                           <Field label="Discount %"><TextInput type="number" min="0" max="100" step="any" inputMode="decimal" value={p.discountPct} onChange={(e) => setGroupField(id, "discountPct", e.target.value)} /></Field>
-                          <Field label="PO quantity"><div style={{ paddingTop: 8 }}><b>{fmtNum(lines.find((x) => x.item === id)?._qty || 0)}</b> {unitsOf(g).length === 1 ? unitsOf(g)[0] : g.item.uom || ""}</div></Field>
+                          <Field label="PO quantity"><div className="po-quantity"><b>{fmtNum(lines.find((x) => x.item === id)?._qty || 0)}</b> {unitsOf(g).length === 1 ? unitsOf(g)[0] : g.item.uom || ""}</div></Field>
                         </div>
-                        {known(id) && Number(p.rate) > 0 && <div style={{ margin: "0 0 8px 28px" }}><RateVsLast rate={net(p.rate,p.discountPct)} last={lastBy[id]} /></div>}
+                        {known(id) && Number(p.rate) > 0 && <div className="po-rate-history"><RateVsLast rate={net(p.rate,p.discountPct)} last={lastBy[id]} /></div>}
                       </motion.div>
                     )}
                   </AnimatePresence>
                 </div>
               );
             })}
-          </Panel>
-
-          <Panel title="Manual lines (no requisition)" actions={<button className="btn btn--sm" disabled={!head.supplier} title={head.supplier ? undefined : "Choose the supplier first"} onClick={() => setManual((m) => [...m, { key: newKey(), item: null, quantity: "", rate: "", discountPct: "" }])}><Plus size={13} /> Add line</button>}>
-            {!manual.length && <p className="muted" style={{ margin: 0 }}>{head.supplier ? `Only when there is no PR — e.g. an urgent breakdown spare. A manual PO records why. Lines list only the items ${supplier?.name || "the supplier"} is approved for.` : "Choose the supplier first: a manual line lists only the items that supplier is approved for."}</p>}
+              {pageCount > 1 && <div className="po-pagination">
+                <span>Page {page + 1} of {pageCount}</span>
+                <div><button type="button" className="btn po-page-button" aria-label="Previous requisition page" disabled={page === 0} onClick={() => setRequestedPage(page - 1)}><ChevronLeft size={17}/> Previous</button><button type="button" className="btn po-page-button" aria-label="Next requisition page" disabled={page + 1 === pageCount} onClick={() => setRequestedPage(page + 1)}>Next <ChevronRight size={17}/></button></div>
+              </div>}
+            </> : <div className="po-manual-body">
+            {!manual.length && <div className="po-empty">
+                  <span className="po-empty-icon"><Package size={22}/></span>
+                  <strong>No manual lines</strong>
+                  <p>{head.supplier ? "Add approved items from the Item Master and record the reason for buying without a requisition." : "Choose a supplier before adding items approved for that supplier."}</p>
+                  <button type="button" className="btn po-secondary" disabled={!head.supplier} onClick={addManual}><Plus size={15}/> Add line</button>
+                </div>}
             {manual.map((m, i) => (
-              <div key={m.key} className="dsk-form-grid" style={{ alignItems: "end", borderTop: i ? "1px solid var(--border, #e5e7eb)" : 0, paddingTop: i ? 8 : 0 }}>
-                <Field label="Item *" hint={m.item && head.supplier && m.mappedTo !== head.supplier ? `Not approved for ${supplier?.name || "this supplier"} — pick again` : undefined}>
+              <div key={m.key} className="po-manual-row">
+                <div className="po-manual-heading"><strong>Item {i + 1}</strong><button type="button" className="btn btn--ghost btn--sm po-remove" onClick={() => setManual((xs) => xs.filter((x) => x.key !== m.key))} aria-label="Remove manual line"><Trash2 size={14} /> Remove</button></div>
+                <div className="po-manual-picker"><Field label="Item *" hint={m.item && head.supplier && m.mappedTo !== head.supplier ? `Not approved for ${supplier?.name || "this supplier"} — pick again` : undefined}>
                   <ItemPicker supplier={supplier ? { _id: supplier._id, name: supplier.name } : null} value={m.item}
                     onChange={(it) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, item: it, mappedTo: it ? head.supplier : undefined, rate: "" } : x)))}
                     invalid={Boolean(m.item && (dupItems.includes(m.item._id) || m.mappedTo !== head.supplier))} />
-                </Field>
+                </Field></div>
                 <Field label="Quantity *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={m.quantity} onChange={(e) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, quantity: e.target.value } : x)))} /></Field>
                 <Field label="Rate (₹) *"><TextInput type="number" min="0" step="any" inputMode="decimal" value={m.rate} onChange={(e) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, rate: e.target.value } : x)))} /></Field>
                 <Field label="Discount %"><TextInput type="number" min="0" max="100" step="any" inputMode="decimal" value={m.discountPct} onChange={(e) => setManual((xs) => xs.map((x) => (x.key === m.key ? { ...x, discountPct: e.target.value } : x)))} /></Field>
-                <div className="field"><button className="btn btn--ghost btn--sm" onClick={() => setManual((xs) => xs.filter((x) => x.key !== m.key))} aria-label="Remove manual line"><Trash2 size={14} /> Remove</button></div>
                 {m.item && known(m.item._id) && Number(m.rate) > 0 && <div style={{ gridColumn: "1 / -1" }}><RateVsLast rate={net(m.rate,m.discountPct)} last={lastBy[String(m.item._id)]} /></div>}
               </div>
             ))}
             {hasManual && (
-              <Field label="Why without a requisition? *" hint="Recorded on the PO and in the audit log.">
+              <div className="po-reason"><Field label="Why without a requisition? *" hint="Recorded on the PO and in the audit log.">
                 <TextArea rows={2} value={head.manualReason} onChange={(e) => setHead({ ...head, manualReason: e.target.value })} />
-              </Field>
+              </Field></div>
             )}
+            </div>}
           </Panel>
-
-          <Panel title="Remarks"><TextArea rows={2} value={head.remarks} onChange={(e) => setHead({ ...head, remarks: e.target.value })} /></Panel>
+          <Panel title="Remarks"><TextArea rows={2} placeholder="Optional order or delivery instructions" aria-label="Remarks" value={head.remarks} onChange={(e) => setHead({ ...head, remarks: e.target.value })} /></Panel>
         </div>
 
-        <div className="pc-sticky stack">
-          <Panel title="Lines and GST" padded={false}>
-            {!lines.length && <p className="muted" style={{ padding: "10px 14px", margin: 0 }}>Pick lines to see the order.</p>}
-            {lines.length > 0 && (
-              <div className="table-wrap"><table className="grid-table dsk-table">
-                <thead><tr><th>Item</th><th className="num">Qty × rate</th><th className="num">GST</th><th className="num">Line total</th></tr></thead>
-                <tbody>{lines.map((l) => {
+        <aside className="po-summary" id="po-order-summary" aria-label="Order summary">
+          <section className="panel po-summary-card">
+            <header className="po-summary-head"><h2 className="po-section-title"><ReceiptText size={18}/> Order summary</h2><span className="po-count" aria-live="polite">{lines.length} {lines.length === 1 ? "line" : "lines"}</span></header>
+            <div className="po-summary-scroll">
+              <div className="po-total">
+                <span>Order total (incl. GST)</span>
+                <strong aria-live="polite">{preview ? fmtMoney(preview.grandTotal) : "—"}</strong>
+                {previewPending ? <small role="status">Calculating current taxes…</small> : <small>{preview ? (preview.supplyType === "INTRA" ? "Intra-state supply" : "Inter-state supply") : "Calculated after entering item quantities and rates"}</small>}
+              </div>
+              {!lines.length && <div className="po-empty po-summary-empty"><span className="po-empty-icon"><Package size={22}/></span><strong>No items selected</strong><p>Choose requisitions or add manual lines to build your order.</p></div>}
+              {lines.length > 0 && <div className="po-summary-lines">
+                {lines.map((l, index) => {
                   const pv = pvLine(l.item);
                   const last = known(l.item) ? lastBy[String(l.item)] : undefined;
+                  const item = l._manual ? manual.find((m) => m.item?._id === l.item)?.item : groupOf(l.item)?.item;
                   return (
-                    <tr key={l.item} className={trendClass(rateTrend(net(l.rate,l.discountPct), last).trend)}>
-                      <td data-label="Item">{l._label}{l._manual && <span className="pc-tag" style={{ marginLeft: 6 }}>manual</span>}
-                        {l.allocations && <div className="muted cr-small">{l.allocations.length} PR allocation{l.allocations.length === 1 ? "" : "s"}</div>}</td>
-                      <td data-label="Qty × rate" className="num">{fmtNum(l._qty)} × {fmtMoney(l.rate)}
-                        {last !== undefined && l.rate > 0 && <div><RateVsLast rate={net(l.rate,l.discountPct)} last={last} mini /></div>}</td>
-                      <td data-label="GST" className="num">
-                        {pv ? <>{pv.taxRate}%{pv.taxSource === "OVERRIDE" && <span className="pc-tag pc-tag--warn" style={{ marginLeft: 4 }}>override</span>}</> : "—"}
-                        {mayOverride && <button className="btn btn--ghost btn--sm" onClick={() => setOverrideFor(l)} aria-label={`Override GST for ${l._label}`}><Percent size={12} /></button>}
-                      </td>
-                      <td data-label="Line total" className="num">{pv ? fmtMoney(pv.lineTotal) : "—"}</td>
-                    </tr>
+                    <div key={`${l.item}-${index}`} className={`po-summary-line ${trendClass(rateTrend(net(l.rate,l.discountPct), last).trend) || ""}`}>
+                      <div className="po-summary-line-top"><div className="po-summary-item"><ItemCell item={item} name={item?.name || l._label} /></div><strong className="po-line-total">{pv ? fmtMoney(pv.lineTotal) : "—"}</strong></div>
+                      <div className="po-summary-line-meta"><span>{fmtNum(l._qty)} × {fmtMoney(l.rate)}{Number(l.discountPct) > 0 ? ` · ${l.discountPct}% off` : ""}</span><span>{pv ? `GST ${pv.taxRate}%` : "GST —"} {pv?.taxSource === "OVERRIDE" && <span className="pc-tag pc-tag--warn">override</span>}{mayOverride && <button type="button" className="po-icon-button" onClick={() => setOverrideFor(l)} aria-label={`Override GST for ${l._label}`} title="Override GST"><Percent size={13} /></button>}</span></div>
+                      <div className="po-summary-source">{l._manual ? "Manual line" : `${l.allocations?.length || 0} PR allocation${l.allocations?.length === 1 ? "" : "s"}`}</div>
+                      {last !== undefined && l.rate > 0 && <RateVsLast rate={net(l.rate,l.discountPct)} last={last} mini />}
+                    </div>
                   );
-                })}</tbody>
-              </table></div>
-            )}
-            <div style={{ padding: "10px 14px" }}>
-              {previewPending&&<p role="status" className="muted">Calculating current taxes…</p>}
-               {previewErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {previewErr}</div>}
+                })}
+              </div>}
+              {previewErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {previewErr}</div>}
               {preview && (
-                <dl className="pc-sum">
-                  <dt>Supply</dt><dd>{preview.supplyType === "INTRA" ? "Within the state" : "Inter-state"} ({preview.supplierStateCode} → {preview.deliveryStateCode})</dd>
+                <dl className="po-totals">
+                  <dt>Supply</dt><dd>{preview.supplierStateCode} → {preview.deliveryStateCode}</dd>
                   <dt>Taxable value</dt><dd>{fmtMoney(preview.subTotal)}</dd>
                   {preview.supplyType === "INTRA" ? (<><dt>CGST</dt><dd>{fmtMoney(preview.cgstTotal)}</dd><dt>SGST</dt><dd>{fmtMoney(preview.sgstTotal)}</dd></>) : (<><dt>IGST</dt><dd>{fmtMoney(preview.igstTotal)}</dd></>)}
                   {Number(head.freight) > 0 && (<><dt>Freight</dt><dd>{fmtMoney(head.freight)}</dd></>)}
                   <dt>Round off</dt><dd>{fmtMoney(preview.roundOff)}</dd>
-                  <dt className="is-total">Order total</dt><dd className="is-total">{fmtMoney(preview.grandTotal)}</dd>
                 </dl>
               )}
-              {problems.length > 0 && lines.length > 0 && <ul className="pc-issues">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+              {problems.length > 0 && lines.length > 0 && <div className="po-validation"><strong><CircleAlert size={15}/> Review required</strong><ul>{problems.map((p) => <li key={p}>{p}</li>)}</ul></div>}
               {saveErr && <div className="pc-inline-err" role="alert"><CircleAlert size={15} /> {saveErr}</div>}
-              <button className="btn btn-signal" style={{ width: "100%", marginTop: 12, minHeight: 44 }} disabled={busy || previewPending || problems.length > 0 || Boolean(previewErr)} onClick={startReview}>
-                {busy ? "Preparing…" : "Review and raise purchase order"}
-              </button>
-              <p className="hint">The order is saved as a draft; submit it for approval from the order page. Tax is fixed on the order when it is approved.</p>
             </div>
-          </Panel>
-        </div>
+            <footer className="po-summary-footer">
+              <button type="button" className="btn po-primary" disabled={busy || previewPending || problems.length > 0 || Boolean(previewErr)} onClick={startReview}>
+                {busy ? "Preparing…" : "Review and raise purchase order"} <ArrowRight size={17}/>
+              </button>
+              <p>Saved as a draft. Submit for approval from the order page.</p>
+              <span className="po-tax-note"><ShieldCheck size={14}/> Tax is fixed when approved.</span>
+            </footer>
+          </section>
+        </aside>
       </div>
 
+    </div>
       <PoReviewDialog open={Boolean(review)} drafts={review?.drafts || []} busy={busy} error={reviewErr}
         onClose={() => { if (!busy) { setReview(null); setReviewErr(null); } }} onConfirm={save} />
       <OverrideModal line={overrideFor} current={overrideFor ? overrides[overrideFor.item] : null} itemRate={overrideFor ? pvLine(overrideFor.item)?.itemTaxRate : null}

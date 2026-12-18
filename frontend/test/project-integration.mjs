@@ -142,6 +142,54 @@ try{
  const servicePo=await poRequest(m,'',{supplier:String(projectSupplier),nationalProject:project._id,projectPoint:point,poType:'SERVICE',manualReason:'Synthetic site service',lines:[{item:String(existing),quantity:1,rate:50}],requestKey:id().toString()},201);assert.equal(servicePo.poType,'SERVICE');assert.equal(servicePo.terms[0].body,'Provide test reports.');
  const projectPoDetail=await request(m,'get',base);assert.equal(projectPoDetail.purchaseOrders.length,2);assert.equal(projectPoDetail.project.totalMaterial,0);assert.equal(projectPoDetail.project.totalExpense,0);
  await m.p.goto(web+'/projects/'+project._id);await m.p.getByRole('tab',{name:'Purchase orders'}).click();await m.p.getByRole('link',{name:linkedPo.number}).waitFor();await m.p.getByRole('link',{name:'New material PO'}).click();await m.p.getByLabel('Linked project').waitFor();assert.equal(await m.p.getByLabel('Linked project').inputValue(),String(project._id));
+ // Authenticated purchase composer presentation regression. Only this page's
+ // requisition GET is decorated with synthetic rows; no PO is submitted.
+ await m.p.getByRole('button',{name:'Go to manual lines'}).click();
+ await m.p.getByText('No manual lines',{exact:true}).waitFor();
+ assert.equal(await m.p.getByRole('button',{name:'Add line',exact:true}).isDisabled(),true);
+ const fixtureGroups=Array.from({length:13},(_,i)=>({
+   item:{_id:id().toString(),name:'Composer test item '+i,sku:'CI-PO-'+i,uom:'NOS',hsnSac:'8536'},
+   open:5,taxRate:18,approvedSuppliers:[String(projectSupplier)],
+   lines:[{materialRequest:id().toString(),materialRequestLine:id().toString(),materialRequestNumber:'CI-PR-'+i,workOrderNumber:'CI-WO-'+i,open:5,quantity:5,uomCode:'NOS'}]
+ }));
+ const requisitionRoute='**/api/procurement/requisition-lines**';
+ await f.p.route(requisitionRoute,async route=>{
+   const response=await route.fetch();
+   assert.equal(response.status(),200);
+   const json=await response.json();
+   await route.fulfill({response,json:{...json,data:fixtureGroups}});
+ });
+ await f.p.goto(web+'/purchase/orders/new');
+ await f.p.getByRole('heading',{name:'New purchase order',exact:true}).waitFor();
+ await f.p.getByLabel('Order CI-PO-0',{exact:true}).waitFor();
+ assert.equal(await f.p.locator('.pc-group').count(),6);
+ await f.p.getByLabel('Order CI-PO-0',{exact:true}).check();
+ await f.p.getByLabel('Quantity from CI-PR-0').fill('2');
+ await f.p.getByLabel('Rate (₹ per unit) *',{exact:true}).fill('45');
+ await f.p.getByRole('button',{name:'Next requisition page'}).click();
+ await f.p.getByLabel('Order CI-PO-6',{exact:true}).waitFor();
+ await f.p.getByLabel('Search accepted requisitions').fill('CI-WO-12');
+ await f.p.getByLabel('Order CI-PO-12',{exact:true}).waitFor();
+ assert.equal(await f.p.locator('.pc-group').count(),1);
+ await f.p.getByLabel('Order CI-PO-12',{exact:true}).check();
+ await f.p.getByRole('button',{name:'Clear requisition search'}).click();
+ await f.p.getByRole('button',{name:'Selected (2)',exact:true}).click();
+ await f.p.getByLabel('Order CI-PO-0',{exact:true}).waitFor();
+ assert.equal(await f.p.getByLabel('Quantity from CI-PR-0').inputValue(),'2');
+ assert.equal(await f.p.locator('.pc-group').count(),2);
+ await f.p.getByRole('button',{name:/Manual lines 0/}).click();
+ await f.p.getByText('No manual lines',{exact:true}).waitFor();
+ await f.p.getByRole('button',{name:/Accepted requisitions 2/}).click();
+ await f.p.getByLabel('Quantity from CI-PR-0').waitFor();
+ assert.equal(await f.p.getByLabel('Quantity from CI-PR-0').inputValue(),'2');
+ assert.equal(await f.p.getByRole('button',{name:'Review and raise purchase order'}).isDisabled(),true);
+ assert.equal(await f.p.locator('#po-order-summary .po-summary-line').count(),2);
+ await f.p.setViewportSize({width:390,height:844});
+ assert.ok(await f.p.locator('.po-composer').evaluate(el=>el.scrollWidth<=el.clientWidth+2),'PO composer must not overflow on mobile');
+ await f.p.setViewportSize({width:1280,height:720});
+ await f.p.unroute(requisitionRoute);
+ console.log('Authenticated PO composer: search, pagination, allocation retention, manual navigation, summary and mobile width passed.');
+
  for(const po of [linkedPo,servicePo]){const cancel=await m.c.request.post(api+'/api/purchase/orders/'+po._id+'/cancel',{headers:m.h,data:{reason:'Synthetic test draft cancellation'}});assert.equal(cancel.status(),200,await cancel.text());}
   await action('ISSUE',{point,item:String(materialId),warehouse:String(otherWarehouse),quantity:1},404);
  await action('ISSUE',{point,item:String(materialId),warehouse:String(warehouse),quantity:5},409);
