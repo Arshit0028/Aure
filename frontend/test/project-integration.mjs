@@ -124,51 +124,6 @@ try{
   await testDb.collection('stockledgerentries').insertOne({item:materialId,warehouse,batchNo,direction:'IN',quantity:q,signedQuantity:q,unitCost:cost,value:q*cost,balanceAfter:q,valuationAfter:q*cost,movementType:'OPENING',postedAt:new Date(at)});
  }
  await mongoose.disconnect();
- // Lot-wise comparison: edit the existing draft, record multiple names, freeze
- // the chosen terms at award, and verify the resulting real PO and printed PDF.
- const comparisonId=id(),lotItem1=id(),lotItem2=id(),lotTerms=id();
- await mongoose.connect(uri);
- const lotDb=mongoose.connection.db;
- await lotDb.collection('document_terms_templates').insertOne({_id:lotTerms,code:'LOT-CI',title:'Lot delivery',module:'PURCHASE_ORDER',isActive:true,isDefault:false,version:1,clauses:[{text:'Original lot delivery clause.'}]});
- await lotDb.collection('items').insertMany([lotItem1,lotItem2].map((item,i)=>({_id:item,plant:national,sku:'CI-LOT-'+i,name:'Lot test material '+i,type:'RAW',uom:unit,tax:gst,hsnSac:'8536',isProduct:false,isActive:true,preferredSupplier:projectSupplier})));
- await lotDb.collection('purchasecomparisons').insertOne({_id:comparisonId,plant:national,number:'CI-CMP-LOT',title:'Lot fixture',status:'DRAFT',gstPct:18,approvedByName:'Printed Original',vendors:[{key:'V1',name:'Synthetic project supplier',supplier:projectSupplier,supplierName:'Synthetic project supplier'}],lines:[{_id:id(),sno:'1',description:'Lot test material 0',item:lotItem1,quantity:2,uom:'NOS',quotes:[{vendor:'V1',rate:50}]},{_id:id(),sno:'2',description:'Lot test material 1',item:lotItem2,quantity:3,uom:'NOS',quotes:[{vendor:'V1',rate:20}]}],createdAt:new Date(),updatedAt:new Date()});
- await mongoose.disconnect();
- const cmpPath='/api/procurement/comparisons/'+comparisonId;
- const cmpReq=async(who,method,suffix='',data,expected=200)=>{const r=await who.c.request[method](api+cmpPath+suffix,{headers:who.h,...(data?{data}:{})});const raw=await r.text();assert.equal(r.status(),expected,raw.slice(0,1200));return JSON.parse(raw).data;};
- await cmpReq(f,'get','',undefined,404);
- const legacyCmp=await cmpReq(m,'get');assert.deepEqual(legacyCmp.approvedByNames,['Printed Original']);
- await m.p.goto(web+'/purchase/comparisons/'+comparisonId);
- await m.p.getByRole('button',{name:'Edit',exact:true}).click();
- await m.p.getByLabel('Line 1 lot heading').fill('Lot 1 - Equipment');
- await m.p.getByLabel('Line 2 lot heading').fill('Lot 2 - Accessories');
- await m.p.getByRole('button',{name:'Add approver name'}).click();
- await m.p.getByLabel('Approver name 2').fill('Printed Second');
- await m.p.getByRole('button',{name:'Save changes'}).click();
- await m.p.getByRole('button',{name:'Edit',exact:true}).waitFor();
- const editedCmp=await cmpReq(m,'get');assert.deepEqual(editedCmp.approvedByNames,['Printed Original','Printed Second']);assert.deepEqual(editedCmp.lines.map(l=>l.lotHeading),['Lot 1 - Equipment','Lot 2 - Accessories']);assert.equal(editedCmp.totals.vendors.V1.basic,160);
- await m.p.locator('.cmp-lot-heading').getByText('Lot 1 - Equipment',{exact:true}).waitFor();
- await cmpReq(m,'post','/award',{vendor:'V1',termsTemplate:String(lotTerms),termsVersion:0},409);
- await m.p.getByRole('button',{name:'Award a supplier…'}).click();
- await m.p.getByLabel('Terms and conditions').selectOption(String(lotTerms));
- await m.p.getByRole('button',{name:'Submit for approval'}).click();
- await m.p.getByText('PO terms:',{exact:true}).waitFor();
- const submittedCmp=await cmpReq(m,'get');assert.equal(submittedCmp.award.termsSelection.version,1);assert.equal(submittedCmp.award.termsSelection.clauses[0].text,'Original lot delivery clause.');
- await cmpReq(a,'post','/decision',{decision:'APPROVE'});
- await mongoose.connect(uri);
- await mongoose.connection.db.collection('document_terms_templates').updateOne({_id:lotTerms},{$set:{version:2,clauses:[{text:'Changed later.'}]}});
- await mongoose.disconnect();
- await cmpReq(m,'post','/purchase-order',{warehouse:String(warehouse),termsTemplate:String(lotTerms),termsVersion:2},409);
- const awardPo=await cmpReq(m,'post','/purchase-order',{warehouse:String(warehouse)},201);
- const awardPoAgain=await cmpReq(m,'post','/purchase-order',{warehouse:String(warehouse)});assert.equal(awardPoAgain.purchaseOrder._id,awardPo.purchaseOrder._id);
- const awardedPoId=awardPo.purchaseOrder._id;
- const orderResponse=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId,{headers:m.h});assert.equal(orderResponse.status(),200);
- const awardOrder=(await orderResponse.json()).data;assert.deepEqual(awardOrder.lines.map(l=>l.lotHeading),['Lot 1 - Equipment','Lot 2 - Accessories']);assert.equal(awardOrder.subTotal,160);assert.equal(awardOrder.taxTotal,28.8);assert.equal(awardOrder.roundOff,0.2);assert.equal(awardOrder.grandTotal,189);assert.equal(awardOrder.termsVersion,1);assert.equal(awardOrder.terms[0].body,'Original lot delivery clause.');
- await m.p.goto(web+'/purchase/orders/'+awardedPoId);await m.p.getByText('Lot 1 - Equipment',{exact:true}).waitFor();await m.p.getByText('Lot 2 - Accessories',{exact:true}).waitFor();
- const orderPdf=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId+'/pdf',{headers:m.h});assert.equal(orderPdf.status(),200);
- const orderPdfBytes=await orderPdf.body();assert.equal(orderPdfBytes.subarray(0,5).toString(),'%PDF-');
- const orderPdfRead=await request(m,'post','/inspect',{multipart:{file:file('lot-order.pdf',orderPdfBytes,'application/pdf')}});
- const orderPdfText=orderPdfRead.sheets.flatMap(s=>s.rows).flat().join(' ');
- assert.match(orderPdfText,/Lot 1\s*-\s*Equipment/i);assert.match(orderPdfText,/Lot 2\s*-\s*Accessories/i);
  // Project-linked procurement uses the standard service, preview, master tax and idempotent draft.
  const poPayload={termsTemplate:String(materialTerms),termsVersion:3,supplier:String(projectSupplier),warehouse:String(warehouse),nationalProject:project._id,projectPoint:point,manualReason:'Synthetic site procurement',lines:[{item:String(materialId),quantity:2,rate:50}],requestKey:id().toString()};
  const poRequest=async(who,path,data,expected)=>{const r=await who.c.request.post(api+'/api/procurement/purchase-orders'+path,{headers:who.h,data});const raw=await r.text();assert.equal(r.status(),expected,raw.slice(0,1000));return JSON.parse(raw).data;};
@@ -292,6 +247,52 @@ try{
  await m.p.goto(web+'/projects');await m.p.getByRole('heading',{name:'CI National project'}).waitFor({timeout:30000});await m.p.getByRole('link').filter({hasText:'CI National project'}).click();await m.p.getByRole('heading',{name:'CI National project'}).waitFor({timeout:30000});
  await mongoose.connect(uri);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:first}),1);const journal=await mongoose.connection.db.collection('journalentries').findOne({_id:new mongoose.Types.ObjectId(handoff.id)});assert.equal(journal.status,'POSTED');assert.equal(String(journal.plant),String(national));assert.equal(journal.totalDebit,20);assert.equal(journal.totalCredit,20);assert.equal(await mongoose.connection.db.collection('items').countDocuments({plant:national}),3);assert.equal(await mongoose.connection.db.collection('items').countDocuments({_id:firstItem,sku:'CI-FIRST-WORK'}),1);await mongoose.disconnect();
  console.log('National authenticated regression: Excel/PDF ingestion, exact subtotal and GST, existing master reuse, duplicate blocking, plant isolation, approvals, execution, FIFO issue and MIS, BG reminder and bell scoping, RA and cash idempotency, balanced Accounts draft and official posting, scanned PDF OCR, XLSX export, project navigation passed.');
+ // Lot-wise comparison: edit the existing draft, record multiple names, freeze
+ // the chosen terms at award, and verify the resulting real PO and printed PDF.
+ const comparisonId=id(),lotItem1=id(),lotItem2=id(),lotTerms=id();
+ await mongoose.connect(uri);
+ const lotDb=mongoose.connection.db;
+ await lotDb.collection('document_terms_templates').insertOne({_id:lotTerms,code:'LOT-CI',title:'Lot delivery',module:'PURCHASE_ORDER',isActive:true,isDefault:false,version:1,clauses:[{text:'Original lot delivery clause.'}]});
+ await lotDb.collection('items').insertMany([lotItem1,lotItem2].map((item,i)=>({_id:item,plant:national,sku:'CI-LOT-'+i,name:'Lot test material '+i,type:'RAW',uom:unit,tax:gst,hsnSac:'8536',isProduct:false,isActive:true,preferredSupplier:projectSupplier})));
+ await lotDb.collection('purchasecomparisons').insertOne({_id:comparisonId,plant:national,number:'CI-CMP-LOT',title:'Lot fixture',status:'DRAFT',gstPct:18,approvedByName:'Printed Original',vendors:[{key:'V1',name:'Synthetic project supplier',supplier:projectSupplier,supplierName:'Synthetic project supplier'}],lines:[{_id:id(),sno:'1',description:'Lot test material 0',item:lotItem1,quantity:2,uom:'NOS',quotes:[{vendor:'V1',rate:50}]},{_id:id(),sno:'2',description:'Lot test material 1',item:lotItem2,quantity:3,uom:'NOS',quotes:[{vendor:'V1',rate:20}]}],createdAt:new Date(),updatedAt:new Date()});
+ await mongoose.disconnect();
+ const cmpPath='/api/procurement/comparisons/'+comparisonId;
+ const cmpReq=async(who,method,suffix='',data,expected=200)=>{const r=await who.c.request[method](api+cmpPath+suffix,{headers:who.h,...(data?{data}:{})});const raw=await r.text();assert.equal(r.status(),expected,raw.slice(0,1200));return JSON.parse(raw).data;};
+ await cmpReq(f,'get','',undefined,404);
+ const legacyCmp=await cmpReq(m,'get');assert.deepEqual(legacyCmp.approvedByNames,['Printed Original']);
+ await m.p.goto(web+'/purchase/comparisons/'+comparisonId);
+ await m.p.getByRole('button',{name:'Edit',exact:true}).click();
+ await m.p.getByLabel('Line 1 lot heading').fill('Lot 1 - Equipment');
+ await m.p.getByLabel('Line 2 lot heading').fill('Lot 2 - Accessories');
+ await m.p.getByRole('button',{name:'Add approver name'}).click();
+ await m.p.getByLabel('Approver name 2').fill('Printed Second');
+ await m.p.getByRole('button',{name:'Save changes'}).click();
+ await m.p.getByRole('button',{name:'Edit',exact:true}).waitFor();
+ const editedCmp=await cmpReq(m,'get');assert.deepEqual(editedCmp.approvedByNames,['Printed Original','Printed Second']);assert.deepEqual(editedCmp.lines.map(l=>l.lotHeading),['Lot 1 - Equipment','Lot 2 - Accessories']);assert.equal(editedCmp.totals.vendors.V1.basic,160);
+ await m.p.locator('.cmp-lot-heading').getByText('Lot 1 - Equipment',{exact:true}).waitFor();
+ await cmpReq(m,'post','/award',{vendor:'V1',termsTemplate:String(lotTerms),termsVersion:0},409);
+ await m.p.getByRole('button',{name:'Award a supplier…'}).click();
+ await m.p.getByLabel('Terms and conditions').selectOption(String(lotTerms));
+ await m.p.getByRole('button',{name:'Submit for approval'}).click();
+ await m.p.getByText('PO terms:',{exact:true}).waitFor();
+ const submittedCmp=await cmpReq(m,'get');assert.equal(submittedCmp.award.termsSelection.version,1);assert.equal(submittedCmp.award.termsSelection.clauses[0].text,'Original lot delivery clause.');
+ await cmpReq(a,'post','/decision',{decision:'APPROVE'});
+ await mongoose.connect(uri);
+ await mongoose.connection.db.collection('document_terms_templates').updateOne({_id:lotTerms},{$set:{version:2,clauses:[{text:'Changed later.'}]}});
+ await mongoose.disconnect();
+ await cmpReq(m,'post','/purchase-order',{warehouse:String(warehouse),termsTemplate:String(lotTerms),termsVersion:2},409);
+ const awardPo=await cmpReq(m,'post','/purchase-order',{warehouse:String(warehouse)},201);
+ const awardPoAgain=await cmpReq(m,'post','/purchase-order',{warehouse:String(warehouse)});assert.equal(awardPoAgain.purchaseOrder._id,awardPo.purchaseOrder._id);
+ const awardedPoId=awardPo.purchaseOrder._id;
+ const orderResponse=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId,{headers:m.h});assert.equal(orderResponse.status(),200);
+ const awardOrder=(await orderResponse.json()).data;assert.deepEqual(awardOrder.lines.map(l=>l.lotHeading),['Lot 1 - Equipment','Lot 2 - Accessories']);assert.equal(awardOrder.subTotal,160);assert.equal(awardOrder.taxTotal,28.8);assert.equal(awardOrder.roundOff,0.2);assert.equal(awardOrder.grandTotal,189);assert.equal(awardOrder.termsVersion,1);assert.equal(awardOrder.terms[0].body,'Original lot delivery clause.');
+ await m.p.goto(web+'/purchase/orders/'+awardedPoId);await m.p.getByText('Lot 1 - Equipment',{exact:true}).waitFor();await m.p.getByText('Lot 2 - Accessories',{exact:true}).waitFor();
+ const orderPdf=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId+'/pdf',{headers:m.h});assert.equal(orderPdf.status(),200);
+ const orderPdfBytes=await orderPdf.body();assert.equal(orderPdfBytes.subarray(0,5).toString(),'%PDF-');
+ const orderPdfRead=await request(m,'post','/inspect',{multipart:{file:file('lot-order.pdf',orderPdfBytes,'application/pdf')}});
+ const orderPdfText=orderPdfRead.sheets.flatMap(s=>s.rows).flat().join(' ');
+ assert.match(orderPdfText,/Lot 1\s*-\s*Equipment/i);assert.match(orderPdfText,/Lot 2\s*-\s*Accessories/i);
+ console.log('Authenticated lot comparison regression: draft edit, recorded approvers, plant scope, frozen award terms, PO round-off, idempotency, PO screen and PDF headings passed.');
 }finally{await browser?.close();await mongoose.disconnect().catch(()=>{});for(const p of children)p.kill('SIGTERM');}
 
 
