@@ -43,3 +43,39 @@ test('no title rows become work when printed numbered caption resolves a damaged
  const d=prepareTender([{name:'PDF page 1 (OCR)',page:1,grid:true,ocr:true,rows:[['Contract title','Project heading','Text','Other','Unpriced','Cover'],['S. No.','Sub Head / {tem of work','Unit','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'],['4','2','3','4','5','6 (3x5)'],['1','Item one','NOS','2','100','200']]},{name:'PDF page 2 (OCR)',page:2,grid:true,ocr:true,rows:[['S. No.','Sub Head / Item of work','Unit','Qty','Unit Rates (Rs.)','Total Amount (Rs.)'],['2','Section with no measure','','','0.00','7 0.00 ©'],['?','Child activity','NOS','1','100','100'],['3','Second activity','NOS','1','100','100']]}]);
  assert.equal(d.rows.length,3);assert.equal(d.rows[0].point,'1');assert.equal(d.coverage[1].uncertainSections,1);assert.equal(d.coverage[1].sectionEvidence[0].point,'2');
 });
+
+
+test('first scanned page inherited geometry excludes merged tender title and captions, preserves  actual priced data',()=>{
+ const hdr=['Point','Description','Unit','Qty','Rate','Amount'];
+ const first={name:'PDF page 1 (OCR)',page:1,grid:true,ocr:true,topMatter:'EXAMPLE ELECTRICITY BOARD LIMITED\nName of Work:- Design, engineering and testing for Construction of a transmission station by connecting an existing line\nat Sample Town, District Sample (Example State) against tender specification No. XR-123/2027.\nSCHEDULE- CIVIL WORKS (CIVIL:\nSCHEDULE OF QUANTITIES & PRICES',rows:[
+ ['NamWorLILC','2 of Work:- Design, Engineering, Manufacturing','storage at site','station, 2x20 MVA','5','XR-123/2027'],
+ ['_','SCHEDULE- CIVIL WORF','S (CIVIL','','',''],
+ ['','SCHEDULE OF QUANTITIE:','3&PRIC','=S','',''],
+ ['1','Excavation','SQM','1000.00','70.73','70733.95'],
+ ['2','Concrete','CUM','5','50','250'],
+ ['?','Potential damaged item','???','unreadable','?','?'],
+ ]};
+ const second={name:'PDF page 2 (OCR)',page:2,grid:true,ocr:true,rows:[hdr,['3','Painting','SQM',2,100,200],['','Subtotal','','','','71183.95']]};
+ const d=prepareTender([first,second]);
+ assert.deepEqual(d.rows.map(r=>r.point),['1','2','3']);
+ assert.equal(d.metadata.name,'Construction of a transmission station');
+ assert.equal(d.metadata.tenderNo,'XR-123/2027');
+ assert.equal(d.metadata.clientName,'EXAMPLE ELECTRICITY BOARD LIMITED');
+ assert.equal(d.metadata.schedule,'CIVIL WORKS');
+ assert.equal(d.metadata.site,'Sample Town, District Sample (Example State)');
+ assert.equal(d.declaredTotal,'71183.95');
+ assert.equal(d.coverage[0].uncertainSections,1);
+ assert.match(d.coverage[0].sectionEvidence[0].description,/Potential damaged item/);
+ assert.ok(d.rows[0].roundedRate);
+});
+
+test('explicit header metadata and independently ordered supply table need no fixed layout',()=>{
+ const d=prepareTender([{name:'Various',rows:[['Project name: Replacement equipment'],['Employer: Example Customer'],['Bid No. B-2027'],['Award date: 20/02/2027'],['Contractual completion date: 2027-07-01'],['Schedule - Supply of equipment'],['Total Amount','Quantity','Item Description','UOM','Unit Rate','Item No.'],[250,2,'Electrical component','NOS',125,'A1']]}]);
+ assert.equal(d.metadata.name,'Replacement equipment');assert.equal(d.metadata.tenderNo,'B-2027');assert.equal(d.metadata.awardDate,'2027-02-20');assert.equal(d.metadata.completionDate,'2027-07-01');assert.equal(d.rows.length,1);assert.equal(d.rows[0].kind,'PRODUCT');
+});
+
+test('plausible incomplete measured work is retained even when called a schedule',()=>{
+ const hdr=['Point','Description','Unit','Qty','Rate','Amount'];
+ const d=prepareTender([{name:'PDF page 1 (OCR)',page:1,grid:true,ocr:true,rows:[hdr,['1','Schedule of quantities to be surveyed','NOS','2','',''],['2','Second measurement','NOS','3','10','30']]}]);
+ assert.equal(d.rows.length,2);assert.equal(d.rows[0].point,'1');assert.ok(d.rows[0].issues.some(x=>x.includes('Missing')));
+});

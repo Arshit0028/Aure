@@ -4,10 +4,10 @@ const aliases={
  point:['point', 'sr', 'slno', 'srno', 'item number', 'serial number', 'point no', 'sr no', 's no', 'sno', 'sl no', 'ss no', 'serial no', 'serial', 'item no', 'boq no', 'line no', 'ref', 'reference', 'sl', 'no', 'sn'],
  description:['description', 'description of item', 'description of items', 'description of work', 'description of works', 'item particulars', 'item of works', 'details of work', 'particulars of work', 'item description', 'work description', 'particulars', 'activity', 'name of work', 'item', 'work item', 'sub head item of work', 'sub head', 'item of work', 'activity supply', 'scope of work', 'material description', 'product description', 'material name', 'product name', 'sub head items of work', 'sub head item of works', 'sub head tem of work', 'sub head item work'],
  sku:['sku', 'product code', 'material code', 'item code', 'stock code'],
- uom:['unit', 'uom', 'unit of measure', 'measure', 'units', 'unit no'],
- quantity:['qty', 'total qty', 'total quantity', 'approx qty', 'approximate quantity', 'quantity', 'boq quantity', 'estimated quantity', 'count', 'qty nos', 'aty', 'q ty', 'quantities', 'oty', 'qiy'],
- rate:['rate', 'rate per unit', 'rate per unit rs', 'rate in rs', 'unit price rs', 'unit rate in rs', 'rate each', 'unit rate', 'unit rates', 'unit rates rs', 'unit rate rs', 'rate rs', 'rate inr', 'price', 'unit price', 'unit price inr', 'unit rate inr', 'unit rates rs each', 'unit rate rs each'],
- amount:['amount', 'amount in rs', 'total amount in rs', 'amount in inr', 'total amount', 'total amount rs', 'total value', 'value', 'extended amount', 'total', 'amount rs', 'amount inr', 'total price', 'line total', 'total cost', 'total amount inr'],
+ uom:['unit', 'uom', 'unit of measure', 'measure', 'units', 'unit no', 'unit of measurement', 'measurement unit'],
+ quantity:['qty', 'total qty', 'total quantity', 'approx qty', 'approximate quantity', 'quantity', 'boq quantity', 'estimated quantity', 'count', 'qty nos', 'aty', 'q ty', 'quantities', 'oty', 'qiy', 'estimated qty', 'req qty', 'required quantity', 'contract quantity'],
+ rate:['rate', 'rate per unit', 'rate per unit rs', 'rate in rs', 'unit price rs', 'unit rate in rs', 'rate each', 'unit rate', 'unit rates', 'unit rates rs', 'unit rate rs', 'rate rs', 'rate inr', 'price', 'unit price', 'unit price inr', 'unit rate inr', 'unit rates rs each', 'unit rate rs each', 'quoted unit rate', 'quoted rate', 'rate per unit inr'],
+ amount:['amount', 'amount in rs', 'total amount in rs', 'amount in inr', 'total amount', 'total amount rs', 'total value', 'value', 'extended amount', 'total', 'amount rs', 'amount inr', 'total price', 'line total', 'total cost', 'total amount inr', 'extended price', 'quoted amount', 'net amount', 'amount excluding tax'],
  gst:['gst','gst percentage','gst rate','tax rate','tax percentage','gst percent','tax'],
  parent:['parent point','work point','parent','work product code','parent item','boq point','parent sku'],
  kind:['kind','type','line type','item type'],source:['source','source reference']
@@ -55,9 +55,10 @@ function numeric(raw,ocr){
  let s=String(raw||'').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/%$/,'').trim();
  if(!s||isNumber(s))return {v:s,changed:false};
  if(!ocr)return {v:s,changed:false};
- const decimal=s.match(/^[^\d]*?(\d+):(\d{2})[^\d]*$/);
+ const decimal=s.match(/^[^\da-z]*?(\d+):(\d{2})[^\da-z]*$/i);
  if(decimal)return {v:decimal[1]+'.'+decimal[2],changed:true};
  // Strip only peripheral OCR marks, never replace a digit or infer a missing decimal.
+ if(/[A-Za-z]/.test(s))return {v:s,changed:false};
  const hits=s.match(/\d[\d,.]*\d|\d/g)||[];
  if(hits.length===1){let n=hits[0];if(!isNumber(n)&&/^\d+,\d{1,2}$/.test(n))n=n.replace(',','.');if(isNumber(n))return {v:n,changed:true};}
  return {v:s,changed:false};
@@ -67,6 +68,55 @@ function cleanUnit(s,ocr){
  // Only remove isolated punctuation around a known unit. Ambiguous words stay editable.
  const r=literal.replace(/^\W+|\W+$/g,'').trim();
  return unit(r);
+}
+// An OCR token is numeric evidence only if it is a numeric cell, not prose
+// containing a number (voltage, date, page number, or a tender reference).
+function measuredNumber(raw){
+ const s=String(raw||'').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').trim();
+ return /^[\s"'|~*©:;._-]*\d[\d,.]*\s*["'|~*©:;._-]*$/.test(s)&&Number.isFinite(number(numeric(s,true).v));
+}
+function measuredUnit(raw){const s=cleanUnit(raw,true);return /^[A-Z][A-Z0-9²³ /-]{0,11}$/.test(s)&&s.split(/ +/).length<=3&&/[A-Z]/.test(s);}
+const printedPoint=p=>/^(?:[A-Za-z]*\d[\w./()-]*|[A-Za-z]{1,3}(?:[.)])?)$/.test(p);
+function metadataCaption(cells){
+ const line=cells.map(value).join(' ').replace(/\s+/g,' ').trim();
+ const compact=line.replace(/[^a-z0-9]/gi,'').toLowerCase();
+ return /^(?:annexure|scheduleofquantit|schedulecivilwor|scheduleofprice|billofquantit|nameofwork|projectname|scopeofwork|contracttitle|tenderspecification|subject)/.test(compact)||
+   /\bof\s+work\s*[:.-]+/i.test(line)&&/\b(?:design|construction|engineering|installation|supply)\b/i.test(line)||
+   /\bschedule\s*[-:–]\s*(?:civil|erection|supply|work|services?)/i.test(line);
+}
+// Extract only actionable project metadata, from intact source text. Never
+// use a split OCR table cell or a guessed award amount as a contract value.
+export function extractProjectMetadata(sheet){
+ const m={};
+ const raw=String(sheet.topMatter||sheet.rawText||'').split(/\r?\n/).slice(0,35).map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
+ const workbookRows=(sheet.rows||[]).slice(0,12);
+ const headerIndex=workbookRows.findIndex((_,i)=>headerAt(workbookRows,i));
+ const top=[...raw,...(sheet.ocr&&sheet.grid?[]:workbookRows.slice(0,headerIndex>=0?headerIndex:12).map(r=>r.map(value).filter(Boolean).join(' ')))];
+ const text=top.join(' ');
+ const set=(key,v,max)=>{v=String(v||'').trim();if(v&&!m[key])m[key]=v.slice(0,max);};
+ for(const [key,re] of [['tenderNo',/\b(?:tender(?: specification)?|nit|bid|rfp|rfq)\s*(?:no|number|ref)\.?\s*[:,.–-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i],['awardNo',/\b(?:award|loa|letter of award)\s*(?:no|number|ref)\.?\s*[:,.–-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i],['poNo',/\b(?:purchase order|po|work order)\s*(?:no|number|ref)\.?\s*[:,.–-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i]]){
+  const v=text.match(re)?.[1]?.replace(/[.,]+$/,'');if(v&&/\d/.test(v))set(key,v,120);
+ }
+ for(const x of top){
+  set('clientName',x.match(/^(?:client|employer|customer|owner)\s*[:.-]+\s*(.+)$/i)?.[1],200);
+  if(/^[A-Z][A-Z &.,()-]{12,}(?:LIMITED|LTD\.?|BOARD|CORPORATION|AUTHORITY)$/.test(x))set('clientName',x,200);
+  const schedule=x.match(/^schedule\s*[-:–]\s*(.+)$/i)?.[1];if(schedule)set('schedule',schedule.replace(/\s*\([^)]*$/,'').trim(),100);
+  set('site',x.match(/^(?:site location|site|location)\s*[:.-]+\s*(.+)$/i)?.[1],300);
+  for(const [key,label] of [['awardDate','(?:award|loa) date'],['completionDate','(?:contractual completion|completion|due) date']]){
+   const v=x.match(new RegExp('^'+label+'\\s*[:.-]+\\s*(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4})','i'))?.[1];
+   if(v){const [a,b,c]=v.split(/[/-]/);const iso=a.length===4?v:c+'-'+b.padStart(2,'0')+'-'+a.padStart(2,'0');const d=new Date(iso+'T00:00:00Z');if(!isNaN(d)&&d.toISOString().slice(0,10)===iso)set(key,iso,10);}
+  }
+ }
+ // Scope may wrap across several text lines. Stop before schedule or
+ // reference labels, not after a fixed column or a single OCR line.
+ const scope=top.find(x=>/^project name\s*[:.-]+/i.test(x))?.replace(/^project name\s*[:.-]+\s*/i,'')||top.join('\n').match(/(?:^|\n)(?:project name|name of work|scope of work|subject)\s*[:.-]+\s*([\s\S]{1,1400}?)(?=\n(?:schedule\b|bill of quantities|tender (?:no|specification)|reference\b|client\b|employer\b|site\b|s\.?\s*no\b)|\bagainst tender\b|$)/i)?.[1]?.replace(/\s+/g,' ').trim();
+ if(scope){
+  const title=scope.match(/\b(?:for\s+)?((?:construction|installation|erection|renovation|maintenance|supply|development|upgradation) of .{5,180}?)(?=\s+by\b|\s+under\b|\s+on (?:turn|tur)\s*key\b|$)/i)?.[1];
+  const name=(title||scope).replace(/\s*[-–—]\s*station\b/i,'-station');
+  if(name.length<=200)set('name',name,200);else {const cut=name.slice(0,197).lastIndexOf(' ');set('name',name.slice(0,cut>0?cut:197)+'…',200);}
+  set('site',scope.match(/\bat\s+([A-Za-z][A-Za-z .-]{1,60},\s*District\s+[A-Za-z][A-Za-z .-]{1,60}(?:\s*\([A-Za-z .-]+\))?)/i)?.[1],300);
+ }
+ return m;
 }
 function number(s){return isNumber(String(s))?Number(String(s).replace(/,/g,'')):NaN;}
 export function roundedRateCandidate(q,rate,amount){
@@ -98,7 +148,7 @@ function continuationMap(sheet,rows,previous,width){
  const anchors=rows.filter(r=>{
   const p=cleanPoint(get(r,previous.point)),d=get(r,previous.description),u=get(r,previous.uom);
   const ns=['quantity','rate','amount'].map(k=>number(numeric(get(r,previous[k]),!!sheet.ocr).v));
-  return /^[A-Za-z]*\d[\w./()-]*$/.test(p)&&d.length>=3&&/[a-z]/i.test(d)&&/[a-z]/i.test(u)&&u.length<=16&&ns.every(Number.isFinite)&&ns[0]>0;
+  return printedPoint(p)&&d.length>=3&&/[a-z]/i.test(d)&&measuredUnit(u)&&['quantity','rate','amount'].every(k=>measuredNumber(get(r,previous[k])))&&ns.every(Number.isFinite)&&ns[0]>0;
  });
  const partial=rows.slice(0,5).map(mapping).find(m=>Object.keys(m).length>=2);
  if(partial&&Object.entries(partial).some(([k,j])=>previous[k]!==undefined&&previous[k]!==j))return null;
@@ -137,11 +187,10 @@ export function prepareTender(sheets){
   const recovery=pdf?(continuationMap(sheet,a,lastPdfMap,lastPdfWidth)||continuationMap(sheet,a,nextHeader?.map,next?.rows?.[0]?.length)):null;
   if(recovery&&!a.slice(0,8).some((_,i)=>headerAt(a,i)||numberedHeader(a,i))){m=recovery;headerFound=true;inherited=true;tableCount++;}
   const source=i=>sheet.name+' / '+(sheet.ocr?'table row ':'row ')+(i+1);
-  // Top matter and workbook title cells remain accessible in source preview.
-  const top=[...(sheet.rawText?String(sheet.rawText).split('\n').slice(0,25):[]),...a.slice(0,12).map(r=>r.map(value).filter(Boolean).join(' '))];
-  for(const t of top){const x=String(t).trim();for(const [key,regex,max] of [['tenderNo',/\b(?:tender(?: specification)?\s*(?:no|number|ref)\.?\s*[:.-]?\s*)([A-Z0-9][A-Z0-9./-]{2,80})/i,120],['awardNo',/\b(?:award|loa)\s*(?:no|number|ref)\.?\s*[:.-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i,120],['poNo',/\b(?:purchase order|po)\s*(?:no|number|ref)\.?\s*[:.-]?\s*([A-Z0-9][A-Z0-9./-]{2,80})/i,120],['schedule',/^schedule\s*[-:–]\s*(.+)$/i,100],['name',/^(?:project name|name of work)\s*[:.-]+\s*(.+)$/i,200],['clientName',/^(?:client|employer|customer|owner)\s*[:.-]+\s*(.+)$/i,200],['site',/^(?:site|site location|location)\s*[:.-]+\s*(.+)$/i,300]]){
-    const v=x.match(regex)?.[1]?.trim();if(v&&!metadata[key])metadata[key]=v.slice(0,max);
-  }if(!metadata.clientName&&/^[A-Z][A-Z &.,()-]{12,}(?:LIMITED|LTD\.?|BOARD|CORPORATION|AUTHORITY)$/.test(x))metadata.clientName=x.slice(0,200);}
+  // Extraction is independent of the BOQ geometry; only actionable fields.
+  const sheetMetadata=extractProjectMetadata(sheet);
+  for(const [key,v] of Object.entries(sheetMetadata))if(v&&!metadata[key])metadata[key]=v;
+  const schedule=sheetMetadata.schedule||metadata.schedule||'';
   for(let i=0;i<a.length;i++){
    const cells=a[i];if(blankRow(cells))continue;
    let h=headerAt(a,i);if(pdf&&sheet.grid){const numbered=numberedHeader(a,i);if(numbered&&(!h||h.map.point===undefined))h=numbered;}
@@ -158,6 +207,17 @@ export function prepareTender(sheets){
    const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});continue;}
    const d=get(cells,m.description),p=cleanPoint(get(cells,m.point)||get(cells,m.sku)),u=get(cells,m.uom),q0=get(cells,m.quantity),r0=get(cells,m.rate),a0=get(cells,m.amount),parent=get(cells,m.parent);
    if(!d&&!p&&!q0&&!r0&&!a0){unmapped++;continue;}
+   // Do not turn wide merged title blocks into line items when a continuation
+   // layout was recovered from another page. Numeric prose is not a price.
+   // A genuinely measured row always survives, even with an unusual caption.
+   const evidence=[q0,r0,a0].filter(measuredNumber).length;
+   if(pdf&&metadataCaption(cells)&&evidence<2&&(!printedPoint(p)||evidence===0)&&!(measuredUnit(u)&&measuredNumber(q0))){recognized++;unpriced++;continue;}
+   if(pdf&&ocr&&inherited&&evidence<2&&!printedPoint(p)&&!parent&&!(measuredUnit(u)&&measuredNumber(q0))){
+     // Preserve uncertain data as source coverage, not as a fabricated item.
+     // The signed coverage gate requires the operator to account for it.
+     unmapped++;uncertainSections++;sectionEvidence.push({source:source(i),point:p,description:cells.map(value).filter(Boolean).join(' '),rate:r0,amount:a0});
+     continue;
+   }
    // Preserve an unpriced section for its actual child lines, never treat it as a material quantity.
    const following=a.slice(i+1,i+4);if(pdf&&following.length<3&&next?.grid&&next.rows[0]?.length===cells.length)following.push(...next.rows.slice(0,8));
    const nextPoints=following.map(r=>cleanPoint(get(r,m.point))).filter(Boolean);
@@ -194,8 +254,7 @@ export function prepareTender(sheets){
    }
    const formula=Object.entries(m).filter(([,j])=>cells[j]&&typeof cells[j]==='object');if(formula.length)issues.push('Cached formula or spreadsheet error: verify '+formula.map(([k])=>k).join(', ')+'.');
    let desc=d;const section=[...sections].reverse().find(s=>childOf(p,s.point));if(section&&d&&!d.startsWith(section.description))desc=section.description+' — '+d;
-   const rawKind=get(cells,m.kind).toUpperCase();const kind=parent?'MATERIAL':/material|raw|consumable/i.test(rawKind)?'MATERIAL':/product|supply|finished/i.test(rawKind)?'PRODUCT':'WORK';
-   if(!rawKind&&!parent)issues.push('Verify line classification (default: WORK).');
+   const rawKind=get(cells,m.kind).toUpperCase();const kind=parent?'MATERIAL':/material|raw|consumable/i.test(rawKind)?'MATERIAL':/product|supply|finished/i.test(rawKind)||!rawKind&&/^supply(?: of|$)/i.test(schedule)&&!/erection|install|commission|service|work|construction/i.test(schedule)?'PRODUCT':'WORK';
    const row={point:p,description:desc.slice(0,3000),kind,sku:get(cells,m.sku),uom:cleanUnit(u,ocr),quantity:vals.quantity.v,rate:vals.rate.v,amount:vals.amount.v,gst:parent?'':vals.gst.v,parent,source:source(i),issues,needsFormulaReview:formula.length>0, ...(alt?.some(Boolean)?{ocrAlternatives:alt}: {})};
    if(!p||ocr&&!/^[A-Za-z]*\d[\w./()-]*$/.test(p))issues.push('Printed point reference incomplete or unusual; verify original.');
    if(!row.description||!row.uom||!Number.isFinite(number(row.quantity))||number(row.quantity)<=0)issues.push('Missing or unreadable description, unit or quantity.');
@@ -225,4 +284,5 @@ export function prepareTender(sheets){
  if(grand.length===1&&declaredTotal&&declaredTax&&Math.abs(number(grand[0].value)-number(declaredTotal)-number(declaredTax))>.011)warnings.push('Printed grand total does not reconcile with subtotal and GST. Verify original tender.');
  return {rows,warnings,coverage,metadata,totals,declaredTotal,declaredTax,tableCount};
 }
+
 

@@ -156,3 +156,24 @@ No master or project is created merely by reading a document. The user reviews e
 Project import carries a cryptographically signed inspection receipt binding source SHA-256, plant and source coverage. Every reviewed row must retain an original sheet/page reference. Changed recognized row counts and unrecognized pages require an explanation; detected subtotal/GST differences require a source correction note. This is evidence, not proof that every OCR digit is correct. The receipt, reconciled totals and reviewed master links are checked before a project transaction writes anything.
 
 Project → Purchase orders opens the normal material/service PO forms with the project preselected. A purchase can be project-wide or against an exact BOQ point. The same forms are available from Purchase; National-only access, closed-project and cross-plant checks run on the server, and the immutable link is included in preview and final draft. Manual project purchases retain existing supplier mapping, Item Master GST, approval, receipts and vendor-bill workflow. Commitments appear separately from actual cost so no double counting of PO totals, stock issues and approved expenses occurs. A posted vendor bill from a linked PO cannot be booked to another project or point. Existing NEMR procurement is unchanged.
+
+
+### Essential project import review
+The priced schedule is not the project title. On a ruled scanned page the
+portable reader additionally reads a bounded, uncut heading area, separately
+from the extracted grid. Explicit work scope, client, tender/award/PO reference,
+schedule, site and labelled dates populate project details when available.
+Non-priced merged titles and captions do not become work. In a recovered layout
+an ambiguous fragment without reliable measured evidence is kept in source
+coverage, requiring the operator to explain it or add the missing measured
+line. A real measured or incomplete priced row remains editable. Incompatible
+or conflicting metadata must be checked against the original; no award amount,
+GST, completion date or material quantity is invented.
+
+The operator sees six essential BOQ columns; classification, SKU, GST,
+takeoff parent, original source reference and detailed OCR diagnostics remain
+available per line. Exact rounded-rate reconciliation is a separate explicit
+bulk/per-line decision, not an apparent OCR correction. Project creation still
+requires the independent subtotal, signed source coverage, master review and
+final confirmation. This import does not change the project lifecycle, purchase,
+inventory, accounting or plant authorization model.
