@@ -219,6 +219,7 @@ function SheetCard({ s, idx, reference, suppliers, update }) {
                     const q = quoteOf(l, v.key);
                     return (
                       <td key={v.key} data-label={v.name} className={`num${lineL1[i] === v.key && l.action !== "SKIP" ? " cmp-l1" : ""}`}>
+                        {q?.offer && <div className="twr-small">{q.offer}</div>}
                         <TextInput numeric type="number" min="0" step="any" className="input num-input cmp-num" value={q?.rate ?? ""} onChange={(e) => setL(i, (x) => withQuote(x, v.key, "rate", e.target.value))} aria-label={`${v.name} rate, line ${i + 1}`} />
                         {q?.listPrice != null && <div className="twr-small twr-muted">LP {inr(q.listPrice)}</div>}
                       </td>

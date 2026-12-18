@@ -119,7 +119,7 @@ export async function orderTerms(service, template, version) {
 }
 
 async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, paymentTerms, deliveryTerms, termsTemplate, termsVersion, freight = 0,
-  supplierQuotation, rfq, requestKey, actor, session: outer, poType = 'MATERIAL', salesOrder, workOrder, nationalProject, projectPoint, dryRun = false }, { comparisonTerms } = {}) {
+  supplierQuotation, rfq, requestKey, actor, session: outer, poType = 'MATERIAL', salesOrder, workOrder, nationalProject, projectPoint, dryRun = false }, { comparisonTerms, comparisonAward = false, includedScope = [] } = {}) {
   const national= nationalProject ? await requireNationalPlant() : null;
   if(national&&!actor?.permissionSet?.has('*')&&(!actor?.permissionSet?.has('projects.read')||!['projects.update','projects.create','projects.approve','projects.post','projects.export','admin.read'].some(k=>actor.permissionSet.has(k))))throw Object.assign(new Error('Operational National project access is required.'),{status:403,statusCode:403,expose:true});
   if(projectPoint&&!nationalProject)throw badRequest('Choose the National project before its BOQ point.');
@@ -137,11 +137,14 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
   if (sup.isActive === false) throw conflict(`${sup.name} is inactive.`);
   if (!Array.isArray(lines) || !lines.length) throw badRequest('Add at least one line.');
 
-  /* One line per item: duplicate items are consolidated into one line, its allocations kept. */
+  // Only the internal award service supplies this option. Never infer it from a
+  // user-supplied request key, lot heading or PO body.
+  const separateQuotes = comparisonAward && poType === 'MATERIAL' &&
+    lines.every(line => !line.allocations?.length);
   const seen = new Set();
   for (const l of lines) {
     if (!mongoose.isValidObjectId(S(l.item))) throw badRequest('Every line needs an item from the Item Master.');
-    if (seen.has(S(l.item))) throw badRequest('An item appears on two lines — put it on one line; its requisitions stay listed as allocations.');
+    if (!separateQuotes && seen.has(S(l.item))) throw badRequest('An item appears on two lines — put it on one line; its requisitions stay listed as allocations.');
     seen.add(S(l.item));
   }
   /* Every line, requisition or manual: only items approved for (mapped to) this supplier. */
@@ -246,6 +249,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       /* A preview takes no number: nothing is saved. */
       number: dryRun ? null : await nextNumber('PurchaseOrder'),
       supplier: sup._id, supplierQuotation, rfq, ...projectLink,
+      ...(separateQuotes && includedScope.length ? { includedScope } : {}),
       materialRequest: firstMr?._id, materialRequests: mrs.map((m) => m._id),
       manual: !mrs.length, manualReason: anyManual ? String(manualReason || '').trim().slice(0, 300) : undefined,
       workOrder: mrs.length === 1 ? firstMr.workOrder : undefined, salesOrder: mrs.length === 1 ? firstMr.salesOrder : undefined,

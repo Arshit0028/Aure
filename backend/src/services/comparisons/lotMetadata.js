@@ -26,23 +26,18 @@ export function lotGroups(lines = []) {
   return [...groups.values()];
 }
 
-// Existing PO invariant: one stock/receipt line per item. Never merge across
-// different lots (or units) and thereby lose their contractual headings.
-export function duplicateLotProblems(lines = [], vendor) {
-  const byItem = new Map();
+// Each comparison row retains its own price. Stock is still held in one unit per item.
+export function comparisonUnitProblems(lines = []) {
+  const first = new Map();
   const errors = [];
-  for (const l of lines) {
-    const item = String(l.item?._id ?? l.item ?? '');
-    if (!item) continue;
-    const lot = lotHeadingOf(l.lotHeading).toLowerCase();
-    const rate = (l.quotes || []).find(q => q.vendor === vendor)?.rate;
-    const previous = byItem.get(item);
-    if (previous) {
-      const name = l.itemName || l.description || item;
-      if (previous.lot !== lot) errors.push(`"${name}" belongs to multiple lots — consolidate it under one lot before ordering (one PO line per item).`);
-      else if (Number(previous.rate) !== Number(rate)) errors.push(`"${name}" is on two lines at different rates — make it one line before ordering.`);
-      else if (previous.uom !== cleanHeading(l.uom).toUpperCase()) errors.push(`"${name}" is on two lines with different units — reconcile the unit before ordering.`);
-    } else byItem.set(item, { lot, rate, uom: cleanHeading(l.uom).toUpperCase() });
-  }
-  return [...new Set(errors)];
+  lines.forEach((line, index) => {
+    const item = String(line.item?._id ?? line.item ?? '');
+    if (!item) return;
+    const unit = cleanHeading(line.uom).toUpperCase();
+    const prior = first.get(item);
+    if (!prior) first.set(item, { unit, row: index + 1 });
+    else if (prior.unit !== unit)
+      errors.push(`Rows ${prior.row} and ${index + 1} use different units for the same item. Check the unit and Item Master link.`);
+  });
+  return errors;
 }

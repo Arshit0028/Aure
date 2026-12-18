@@ -23,6 +23,8 @@ export const COMPARISON_STATUSES = ['DRAFT', 'SUBMITTED', 'AWARDED', 'CANCELLED'
 
 const quoteSchema = new Schema({
   vendor: { type: String, required: true },
+  offer: { type: String, maxlength: 260 },
+  included: Boolean,
   listPrice: { type: Number, min: 0 },
   rate: { type: Number, min: 0 },
   total: { type: Number, min: 0 },

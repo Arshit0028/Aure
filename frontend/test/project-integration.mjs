@@ -256,7 +256,7 @@ try{
  const lotDb=mongoose.connection.db;
  await lotDb.collection('document_terms_templates').insertOne({_id:lotTerms,code:'LOT-CI',title:'Lot delivery',module:'PURCHASE_ORDER',isActive:true,isDefault:false,version:1,clauses:[{text:'Original lot delivery clause.'}]});
  await lotDb.collection('items').insertMany([lotItem1,lotItem2].map((item,i)=>({_id:item,plant:national,sku:'CI-LOT-'+i,name:'Lot test material '+i,type:'RAW',uom:unit,tax:gst,hsnSac:'8536',isProduct:false,isActive:true,preferredSupplier:projectSupplier})));
- await lotDb.collection('purchasecomparisons').insertOne({_id:comparisonId,plant:national,number:'CI-CMP-LOT',title:'Lot fixture',status:'DRAFT',gstPct:18,approvedByName:'Printed Original',vendors:[{key:'V1',name:'Synthetic project supplier',supplier:projectSupplier,supplierName:'Synthetic project supplier'}],lines:[{_id:id(),sno:'1',description:'Lot test material 0',item:lotItem1,quantity:2,uom:'NOS',quotes:[{vendor:'V1',rate:50}]},{_id:id(),sno:'2',description:'Lot test material 1',item:lotItem2,quantity:3,uom:'NOS',quotes:[{vendor:'V1',rate:20}]}],createdAt:new Date(),updatedAt:new Date()});
+ await lotDb.collection('purchasecomparisons').insertOne({_id:comparisonId,plant:national,number:'CI-CMP-LOT',title:'Lot fixture',status:'DRAFT',gstPct:18,approvedByName:'Printed Original',vendors:[{key:'V1',name:'Synthetic project supplier',supplier:projectSupplier,supplierName:'Synthetic project supplier'}],lines:[{_id:id(),sno:'1',description:'Lot test material 0',item:lotItem1,quantity:2,uom:'NOS',quotes:[{vendor:'V1',rate:50}]},{_id:id(),sno:'2',description:'Alternate quoted configuration',item:lotItem1,quantity:3,uom:'NOS',quotes:[{vendor:'V1',rate:20}]}],createdAt:new Date(),updatedAt:new Date()});
  await mongoose.disconnect();
  const cmpPath='/api/procurement/comparisons/'+comparisonId;
  const cmpReq=async(who,method,suffix='',data,expected=200)=>{const r=await who.c.request[method](api+cmpPath+suffix,{headers:who.h,...(data?{data}:{})});const raw=await r.text();assert.equal(r.status(),expected,raw.slice(0,1200));return JSON.parse(raw).data;};
@@ -287,7 +287,10 @@ try{
  const awardPoAgain=await cmpReq(m,'post','/purchase-order',{warehouse:String(warehouse)});assert.equal(awardPoAgain.purchaseOrder._id,awardPo.purchaseOrder._id);
  const awardedPoId=awardPo.purchaseOrder._id;
  const orderResponse=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId,{headers:m.h});assert.equal(orderResponse.status(),200);
- const awardOrder=(await orderResponse.json()).data;assert.deepEqual(awardOrder.lines.map(l=>l.lotHeading),['Lot 1 - Equipment','Lot 2 - Accessories']);assert.equal(awardOrder.subTotal,160);assert.equal(awardOrder.taxTotal,28.8);assert.equal(awardOrder.roundOff,0.2);assert.equal(awardOrder.grandTotal,189);assert.equal(awardOrder.termsVersion,1);assert.equal(awardOrder.terms[0].body,'Original lot delivery clause.');
+ const awardOrder=(await orderResponse.json()).data;assert.deepEqual(awardOrder.lines.map(l=>l.lotHeading),['Lot 1 - Equipment','Lot 2 - Accessories']);assert.deepEqual(awardOrder.lines.map(l=>[l.quantity,l.rate]),[[2,50],[3,20]]);
+ assert.notEqual(awardOrder.lines[0]._id,awardOrder.lines[1]._id);
+ assert.equal(awardOrder.lines[1].description,'Alternate quoted configuration');
+ assert.equal(awardOrder.subTotal,160);assert.equal(awardOrder.taxTotal,28.8);assert.equal(awardOrder.roundOff,0.2);assert.equal(awardOrder.grandTotal,189);assert.equal(awardOrder.termsVersion,1);assert.equal(awardOrder.terms[0].body,'Original lot delivery clause.');
  await m.p.goto(web+'/purchase/orders/'+awardedPoId);await m.p.getByText('Lot 1 - Equipment',{exact:true}).waitFor();await m.p.getByText('Lot 2 - Accessories',{exact:true}).waitFor();
  const orderPdf=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId+'/pdf',{headers:m.h});assert.equal(orderPdf.status(),200);
  const orderPdfBytes=await orderPdf.body();assert.equal(orderPdfBytes.subarray(0,5).toString(),'%PDF-');
