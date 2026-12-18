@@ -201,3 +201,58 @@ test('the suppliers a comparison approves for its items: each one that quoted a 
   assert.deepEqual(pairs, ['i1:s1:95', 'i1:s2:90', 'i2:s1:5'], 'not the supplier off the master, not a zero rate, not a line without an item; the same item twice keeps the lower quote');
   assert.deepEqual(quotedPairs({}), []);
 });
+
+
+test('lots with headings, a subtotal, extra blank rows and multiple printed names do not become priced items', () => {
+  const result = parseGrid([
+    [null, null, null, null, 'ACME'],
+    ['S.No', 'Description', 'Qty', 'UOM', 'Rate', 'Total'],
+    [null, 'Lot 1 — Switchgear'],
+    [1, 'Breaker', 2, 'NOS', 100, 200],
+    [null, 'Lot 1 subtotal', null, null, null, 200],
+    [], [], [],
+    [null, 'Lot 2 — Cable'],
+    [2, 'Cable', 3, 'MTR', 50, 150],
+    [null, 'Total of Basic Price', null, null, null, 350],
+    [null, 'GST', null, null, '18%', 63],
+    [null, 'Total amount with tax', null, null, null, 413],
+    ['Prepared by: Buyer', null, 'Approved by: Alice', null, 'Approved by: Bob; Alice'],
+  ]);
+  assert.deepEqual(result.lines.map(l => [l.lotHeading, l.description, l.quantity]), [['Lot 1 — Switchgear', 'Breaker', 2], ['Lot 2 — Cable', 'Cable', 3]]);
+  assert.equal(computeTotals(result).vendors.V1.basic, 350);
+  assert.equal(computeTotals(result).vendors.V1.total, 413);
+  assert.deepEqual(result.approvedByNames, ['Alice', 'Bob']);
+});
+
+test('a dedicated lot column carries a group until the next explicit lot', () => {
+  const result = parseGrid([
+    [null, null, null, null, null, 'ACME'],
+    ['Lot', 'S.No', 'Description', 'Qty', 'UOM', 'Rate', 'Total'],
+    ['Switchgear', 1, 'Breaker', 2, 'NOS', 100, 200],
+    [null, 2, 'Lugs', 3, 'NOS', 10, 30],
+    ['Cable', 3, 'Cable', 4, 'MTR', 50, 200],
+    [null, null, 'Total of Basic Price', null, null, null, 430],
+  ]);
+  assert.deepEqual(result.lines.map(l => l.lotHeading), ['Switchgear', 'Switchgear', 'Cable']);
+  assert.equal(computeTotals(result).vendors.V1.basic, 430);
+});
+
+test('PO groups lots by first appearance, consolidating only compatible same-lot items', () => {
+  const c = cmpOf({ award: { vendor: 'V1' }, approvedByNames: ['Buyer', 'Manager'] });
+  c.lines[0].lotHeading = 'Lot 1';
+  c.lines[1].lotHeading = 'Lot 2';
+  c.lines.push({ _id: 'l3', description: 'Another item', quantity: 3, item: 'i3', lotHeading: 'lot 1', quotes: [{ vendor: 'V1', rate: 5 }] });
+  c.lines.push({ _id: 'l4', description: 'Another breaker', quantity: 2, item: 'i1', lotHeading: 'Lot 1', quotes: [{ vendor: 'V1', rate: 100 }] });
+  assert.deepEqual(poLinesOf(c), [
+    { item: 'i1', quantity: 3, rate: 100, lotHeading: 'Lot 1' },
+    { item: 'i3', quantity: 3, rate: 5, lotHeading: 'Lot 1' },
+    { item: 'i2', quantity: 40, rate: 2, lotHeading: 'Lot 2' },
+  ]);
+  const after = JSON.parse(JSON.stringify(c));
+  after.approvedByNames.push('Director');
+  after.lines[3].lotHeading = 'Lot 2';
+  assert.ok(describeChanges(c, after).includes('printed approver names changed'));
+  assert.ok(describeChanges(c, after).includes('lot heading changed on 1 line(s)'));
+  assert.match(awardProblems(after, 'V1').join(' '), /multiple lots/);
+  assert.throws(() => poLinesOf(after), /multiple lots/);
+});

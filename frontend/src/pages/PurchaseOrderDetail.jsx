@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { Send, PackagePlus, Download, ExternalLink, Mail, Wrench } from "lucide-react";
 import EmailComposer from "../components/EmailComposer.jsx";
@@ -237,8 +237,10 @@ export default function PurchaseOrderDetail() {
                   </tr>
                 </thead>
                 <tbody>
-                  {po.lines?.map((l) => (
-                    <tr key={l._id} className={trendClass(l.trend)}>
+                  {po.lines?.map((l, i) => (
+                    <Fragment key={l._id}>
+                    {po.lines.some(row => row.lotHeading) && (i === 0 || (po.lines[i - 1].lotHeading || "").toLowerCase() !== (l.lotHeading || "").toLowerCase()) && <tr><th colSpan={6} scope="rowgroup" style={{ textAlign: "left", fontWeight: 650, paddingBlock: 12 }}>{l.lotHeading || "Ungrouped items"}</th></tr>}
+                    <tr className={trendClass(l.trend)}>
                       <td>
                         <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
                         {/* The store's or buyer's note on the line — in the ERP only (round 69). */}
@@ -262,6 +264,7 @@ export default function PurchaseOrderDetail() {
                         {fmtMoney(l.lineTotal)}
                       </td>
                     </tr>
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
@@ -525,4 +528,5 @@ export default function PurchaseOrderDetail() {
     </>
   );
 }
+
 

@@ -116,6 +116,7 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
     const rate = Number(l.rate) || 0;
     const discountPct = Number(l.discountPercent ?? l.discountPct) || 0;
     return {
+      lotHeading: l.lotHeading,
       description: (hasText(l.description) && l.description) || item.name || '—',
       sku: item.sku,
       /* A line's note is the plant's own ("Short 7.168; requisitioned 8, rounded up by the
@@ -172,3 +173,4 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
 }
 
 export default { renderPurchaseOrderPdf };
+

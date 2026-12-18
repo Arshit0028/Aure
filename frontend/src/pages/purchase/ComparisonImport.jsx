@@ -3,8 +3,9 @@ import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, CheckCircle2, CircleAlert, FileSpreadsheet, Upload, Building2, Package } from "lucide-react";
 import { get, post } from "../../api/client.js";
 import { PageHeader, Panel, Field, TextInput, Select, StatusPill, fmtDate } from "../../components/primitives.jsx";
+import ComparisonApproverNames from "../../components/purchase/ComparisonApproverNames.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
-import { computeTotals, withQuote, quoteOf, inr } from "./comparisonShared.js";
+import { computeTotals, withQuote, quoteOf, inr, groupComparisonLines, sheetApproverNames } from "./comparisonShared.js";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/inquiry.css";
@@ -27,6 +28,7 @@ function prepare(preview) {
   const tax18 = (pct) => preview.reference.taxes.find((t) => Number(t.rate) === Number(pct) && t.type !== "NONE")?._id || "";
   return preview.sheets.map((s) => ({
     ...s,
+    approvedByNames: sheetApproverNames(s),
     include: !s.alreadyImported,
     open: true,
     defaults: { materialGroup: "", type: "RAW", tax: tax18(s.gstPct), hsnSac: "" },
@@ -126,7 +128,7 @@ function SheetCard({ s, idx, reference, suppliers, update }) {
             <Field label="Title"><TextInput value={s.title || ""} onChange={(e) => set({ title: e.target.value })} /></Field>
             <Field label="GST % on the sheet" hint={s.gstPct == null ? "Not found on the sheet" : undefined}><TextInput numeric type="number" min="0" max="100" step="0.01" value={s.gstPct ?? ""} onChange={(e) => set({ gstPct: e.target.value === "" ? null : Number(e.target.value) })} /></Field>
             <Field label="Prepared by"><TextInput value={s.preparedBy || ""} onChange={(e) => set({ preparedBy: e.target.value })} /></Field>
-            <Field label="Approved by (on the sheet)"><TextInput value={s.approvedBy || ""} onChange={(e) => set({ approvedBy: e.target.value })} /></Field>
+            <ComparisonApproverNames value={s.approvedByNames} onChange={names => set({ approvedByNames: names })} />
           </div>
           {s.warnings?.length > 0 && <ul className="cmp-warn">{s.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
 
@@ -166,13 +168,14 @@ function SheetCard({ s, idx, reference, suppliers, update }) {
             <Field label="GST"><Select value={s.defaults.tax} onChange={(e) => set({ defaults: { ...s.defaults, tax: e.target.value } })} options={taxes} placeholder="Later" /></Field>
             <Field label="HSN / SAC"><TextInput value={s.defaults.hsnSac} onChange={(e) => set({ defaults: { ...s.defaults, hsnSac: e.target.value } })} placeholder="Later" inputMode="numeric" /></Field>
           </div>
+          <datalist id={`cmp-lots-${idx}`}>{groupComparisonLines(s.lines).filter(g => g.heading).map(g => <option key={g.heading} value={g.heading} />)}</datalist>
           <div className="table-wrap">
             <table className="twr-table cmp-table cmp-lines">
               <thead><tr><th>#</th><th>Description</th><th className="num">Qty</th><th>UOM</th><th>Item Master</th>{kept.map((v) => <th key={v.key} className="num">{v.name}</th>)}</tr></thead>
               <tbody>{s.lines.map((l, i) => (
                 <tr key={i} className={l.action === "SKIP" ? "is-off" : ""}>
                   <td data-label="#">{l.sno || i + 1}</td>
-                  <td data-label="Description"><textarea className="textarea cmp-desc" rows={2} value={l.description} onChange={(e) => setL(i, (x) => ({ ...x, description: e.target.value }))} aria-label={`Line ${i + 1} description`} /></td>
+                  <td data-label="Description"><div className="cmp-mini cmp-mini--col"><TextInput list={`cmp-lots-${idx}`} maxLength={160} value={l.lotHeading || ""} onChange={e => setL(i, x => ({ ...x, lotHeading: e.target.value }))} placeholder="Lot heading (optional)" aria-label={`Line ${i + 1} lot heading`} /><textarea className="textarea cmp-desc" rows={2} value={l.description} onChange={(e) => setL(i, (x) => ({ ...x, description: e.target.value }))} aria-label={`Line ${i + 1} description`} /></div></td>
                   <td data-label="Qty" className="num"><TextInput numeric type="number" min="0" step="any" className="input num-input cmp-num" value={l.quantity ?? ""} onChange={(e) => setL(i, (x) => ({ ...x, quantity: e.target.value }))} aria-label={`Line ${i + 1} quantity`} /></td>
                   <td data-label="UOM">{l.uom || "—"}</td>
                   <td data-label="Item Master">
@@ -252,9 +255,9 @@ export default function ComparisonImport() {
     try {
       const payload = {
         sheets: sheets.map((s) => ({
-          sheetName: s.sheetName, include: s.include, title: s.title, date: s.date, gstPct: s.gstPct, notes: s.notes, defaults: s.defaults, preparedBy: s.preparedBy, approvedBy: s.approvedBy,
+          sheetName: s.sheetName, include: s.include, title: s.title, date: s.date, gstPct: s.gstPct, notes: s.notes, defaults: s.defaults, preparedBy: s.preparedBy, approvedByNames: s.approvedByNames.filter(x => x.trim()),
           vendors: s.vendors.map((v) => ({ key: v.key, name: v.name, action: v.action, supplier: v.supplier, newSupplier: v.newSupplier, location: v.location, contactPerson: v.contactPerson, capacity: v.capacity, gstPct: v.gstPct, freight: v.freight, delivery: v.delivery, warranty: v.warranty, paymentTerms: v.paymentTerms, sheetBasicTotal: v.sheetBasicTotal, sheetGst: v.sheetGst, sheetGrandTotal: v.sheetGrandTotal })),
-          lines: s.lines.map((l) => ({ sno: l.sno, description: l.description, quantity: l.quantity, uom: l.uom, action: l.action, item: l.item, newItem: l.newItem, quotes: (l.quotes || []).filter((q) => q.rate !== "" && q.rate != null) })),
+          lines: s.lines.map((l) => ({ sno: l.sno, lotHeading: l.lotHeading || "", description: l.description, quantity: l.quantity, uom: l.uom, action: l.action, item: l.item, newItem: l.newItem, quotes: (l.quotes || []).filter((q) => q.rate !== "" && q.rate != null) })),
         })),
       };
       const fd = new FormData(); fd.append("file", file); fd.append("payload", JSON.stringify(payload));
@@ -305,3 +308,4 @@ export default function ComparisonImport() {
     </>
   );
 }
+

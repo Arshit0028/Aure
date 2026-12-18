@@ -42,7 +42,21 @@ export function awardProblems(c, key) {
   if (noItem.length) out.push(`${noItem.length} line(s) have no Item Master item.`);
   const noRate = (c.lines || []).filter((l) => !hasRate((l.quotes || []).find((q) => q.vendor === key)));
   if (noRate.length) out.push(`No rate on ${noRate.length} line(s).`);
-  return out;
+  if (noItem.length || noRate.length) return out;
+  const items = new Map();
+  for (const l of c.lines || []) {
+    if (!l.item) continue;
+    const keyOfItem = String(l.item?._id ?? l.item);
+    const current = { lot: lotLabel(l.lotHeading).toLowerCase(), rate: Number(quoteOf(l, key)?.rate), uom: lotLabel(l.uom).toUpperCase() };
+    const prior = items.get(keyOfItem);
+    if (prior) {
+      const name = l.itemName || l.description || keyOfItem;
+      if (prior.lot !== current.lot) out.push(`"${name}" belongs to multiple lots — consolidate it under one lot before ordering (one PO line per item).`);
+      else if (prior.rate !== current.rate) out.push(`"${name}" is on two lines at different rates — make it one line before ordering.`);
+      else if (prior.uom !== current.uom) out.push(`"${name}" is on two lines with different units — reconcile the unit before ordering.`);
+    } else items.set(keyOfItem, current);
+  }
+  return [...new Set(out)];
 }
 
 export const quoteOf = (line, key) => (line.quotes || []).find((q) => q.vendor === key) || null;
@@ -58,3 +72,21 @@ export function withQuote(line, key, field, value) {
 }
 
 export const inr = (n) => (n == null || n === "" ? "—" : `₹${Number(n).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`);
+
+
+export function lotLabel(value) {
+  return String(value ?? "").replace(/[\u0000-\u001f\u202a-\u202e]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function groupComparisonLines(lines = []) {
+  const groups = new Map();
+  lines.forEach((line, index) => {
+    const heading = lotLabel(line.lotHeading);
+    const key = heading.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { heading, rows: [] });
+    groups.get(key).rows.push({ line, index });
+  });
+  return [...groups.values()];
+}
+
+export const sheetApproverNames = c => c.approvedByNames ?? (c.approvedByName || c.approvedBy ? [c.approvedByName || c.approvedBy] : []);

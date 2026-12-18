@@ -1,4 +1,5 @@
 import XLSX from 'xlsx';
+import { approverNames, lotHeadingOf } from './lotMetadata.js';
 
 /**
  * Reading Purchase's comparative sheets (Excel), as the plant prepares them:
@@ -75,6 +76,7 @@ const IS = {
   description: (s) => /^(item\s+)?description\b|^particulars?\b|^material(\s+description)?$|^item(\s+name)?$/.test(s),
   qty: (s) => /^(qty|quantity|qnty|qty\.)\b/.test(s),
   uom: (s) => /^(uom|unit|units|u\/m|unit of measure)$/.test(s),
+  lot: (s) => /^(lot(\s*(no\.?|number|heading|name))?|section|group|package)$/.test(s),
   sno: (s) => /^(s\.?\s*no\.?|sr\.?\s*no\.?|sl\.?\s*no\.?|#|no\.?)$/.test(s),
   rate: (s) => /quoted|offer|unit\s*(rate|price)|\brate\b|\bprice\b/.test(s) && !/total|amount|value|^l\.?p\.?\b|list/.test(s),
   lp: (s) => /^l\.?\s?p\.?\b|list\s*price|^mrp\b/.test(s),
@@ -88,7 +90,7 @@ function findHeader(grid) {
     const desc = row.findIndex(IS.description);
     const qty = row.findIndex(IS.qty);
     if (desc >= 0 && qty >= 0) {
-      return { row: r, desc, qty, uom: row.findIndex(IS.uom), sno: row.findIndex(IS.sno) };
+      return { row: r, desc, qty, uom: row.findIndex(IS.uom), sno: row.findIndex(IS.sno), lot: row.findIndex(IS.lot) };
     }
   }
   return null;
@@ -108,7 +110,7 @@ export function parseGrid(grid, sheetName = 'Sheet1') {
   const continued = !text(grid[h.row + 1]?.[h.desc]) && num(grid[h.row + 1]?.[h.qty]) == null && next.some((s) => IS.rate(s) || IS.total(s) || IS.lp(s));
   const head = (c) => LOWER(`${text(grid[h.row]?.[c])} ${continued ? text(grid[h.row + 1]?.[c]) : ''}`);
   const firstItemRow = h.row + (continued ? 2 : 1);
-  const base = Math.max(h.desc, h.qty, h.uom, h.sno);
+  const base = Math.max(h.desc, h.qty, h.uom, h.sno, h.lot);
   const width = Math.max(...grid.slice(0, Math.min(grid.length, h.row + 40)).map((r) => (r || []).length), 0);
 
   const rateCols = [];
@@ -163,17 +165,42 @@ export function parseGrid(grid, sheetName = 'Sheet1') {
   const lines = [];
   let r = firstItemRow;
   let blanks = 0;
+  let currentLot = '';
+  const lotLabel = t => /^lot(?:\b|[-#])\s*.+/i.test(t) && !/\b(?:sub\s*total|total)\b/i.test(t);
+  const isLotSubtotal = t => /^(?:lot\b.*\b(?:sub\s*total|total)\b|(?:sub\s*total|total)\s*(?:of|for)?\s*lot\b)/i.test(t);
+  // Only scan ahead to a genuine subsequent line or explicit lot heading,
+  // never through the final total/terms block.
+  const moreItems = from => {
+    for (let j = from; j < grid.length; j++) {
+      const rr = grid[j] || [];
+      const labels = rr.slice(0, Math.max(h.desc, h.sno, h.lot, 0) + 1).map(text);
+      if (labels.some(t => /^(?:grand\s+total|total of basic|total amount|gst|payment terms|freight|delivery|prepared by|approved by)\b/i.test(t))) return false;
+      if (labels.some(lotLabel) || (text(rr[h.desc]) && num(rr[h.qty]) > 0)) return true;
+    }
+    return false;
+  };
+
   for (; r < grid.length; r += 1) {
     const row = grid[r] || [];
     const desc = text(row[h.desc]);
     const qty = num(row[h.qty]);
-    /* The footer starts at the first total row (a label, no quantity). */
-    if (qty == null && [...Array(h.desc + 1).keys()].some((c) => /^(grand\s+)?total\b|^sub\s*total|total of basic/.test(LOWER(text(row[c]))))) break;
+    const labels = row.slice(0, Math.max(h.desc, h.sno, h.lot, 0) + 1).map(text);
     const anyRate = vendors.some((v) => num(row[v.cols.rate]) != null);
-    if (!desc && qty == null && !anyRate) { blanks += 1; if (blanks >= 3 && lines.length) break; continue; }
+    const anyAmount = vendors.some(v => [v.cols.lp, v.cols.total].filter(c => c != null).some(c => num(row[c]) != null));
+    const section = labels.find(lotLabel);
+    if (qty == null && !anyRate && !anyAmount && section) {
+      currentLot = lotHeadingOf(section); blanks = 0; continue;
+    }
+    if (qty == null && currentLot && (labels.some(isLotSubtotal) || labels.some(t => /^sub\s*total\b/i.test(t))) && moreItems(r + 1)) {
+      blanks = 0; continue;
+    }
+    /* The final total begins the footer; lot subtotals are not item lines. */
+    if (qty == null && labels.some(t => /^(grand\s+)?total\b|^sub\s*total|total of basic/.test(LOWER(t)))) break;
+    if (!desc && qty == null && !anyRate) { blanks += 1; if (blanks >= 3 && lines.length && !moreItems(r + 1)) break; continue; }
     blanks = 0;
     if (!desc) { warnings.push(`Row ${r + 1}: a quantity or rate without a description — skipped.`); continue; }
     if (!(qty > 0)) { warnings.push(`Row ${r + 1} (“${desc.slice(0, 40)}”): no quantity — skipped.`); continue; }
+    if (h.lot >= 0 && text(row[h.lot])) currentLot = lotHeadingOf(text(row[h.lot]));
     const quotes = vendors.map((v) => {
       const lp = v.cols.lp != null ? num(row[v.cols.lp]) : null;
       let rate = num(row[v.cols.rate]);
@@ -184,13 +211,14 @@ export function parseGrid(grid, sheetName = 'Sheet1') {
       if (!(rate > 0)) { rate = null; total = null; }
       return { vendor: v.key, listPrice: lp ?? undefined, rate: rate ?? undefined, total: total ?? undefined };
     });
-    lines.push({ row: r + 1, sno: text(h.sno >= 0 ? row[h.sno] : '') || String(lines.length + 1), description: desc.slice(0, 500), quantity: qty, uom: text(h.uom >= 0 ? row[h.uom] : '').toUpperCase().slice(0, 20) || 'NOS', quotes });
+    lines.push({ row: r + 1, sno: text(h.sno >= 0 ? row[h.sno] : '') || String(lines.length + 1), description: desc.slice(0, 500), ...(lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) ? { lotHeading: lotHeadingOf(h.lot >= 0 ? text(row[h.lot]) || currentLot : currentLot) } : {}), quantity: qty, uom: text(h.uom >= 0 ? row[h.uom] : '').toUpperCase().slice(0, 20) || 'NOS', quotes });
   }
 
   /* The footer: totals, GST, and each supplier's terms. */
   let gstPct = null;
   let preparedBy = '';
   let approvedBy = '';
+  const printedApprovers = [];
   const firstStart = Math.min(...vendors.map((v) => v.start));
   const footLabel = (row) => {
     for (let c = 0; c < firstStart; c += 1) { const t = text(row[c]); if (t && !/^\d+(\.\d+)?%?$/.test(t)) return LOWER(t); }
@@ -206,7 +234,14 @@ export function parseGrid(grid, sheetName = 'Sheet1') {
     for (const cell of row) {
       const t = text(cell);
       if (!preparedBy && /prepared\s*by/i.test(t)) preparedBy = person(t, 'prepared') || text(grid[f + 1]?.[row.indexOf(cell)]).replace(/[()]/g, '').trim();
-      if (!approvedBy && /approved\s*by/i.test(t)) approvedBy = person(t, 'approved') || text(grid[f + 1]?.[row.indexOf(cell)]).replace(/[()]/g, '').trim();
+      if (/approved\s*by/i.test(t)) {
+        const rest = String(cell ?? '').replace(/^.*?approved\s*by\s*[:\-]?\s*/i, '').trim();
+        const trailing = rest || String(grid[f + 1]?.[row.indexOf(cell)] ?? '').trim();
+        if (trailing && !/^(prepared|approved)\s*by/i.test(trailing)) {
+          printedApprovers.push(...approverNames(trailing));
+          if (!approvedBy) approvedBy = person(t, 'approved') || approverNames(trailing)[0] || '';
+        }
+      }
     }
     if (!label) continue;
     if (/gst|tax\s*%/.test(label) && !/with|amount/.test(label)) {
@@ -231,7 +266,7 @@ export function parseGrid(grid, sheetName = 'Sheet1') {
   if (!lines.length) return { sheetName, skipped: 'No item lines with a description and quantity.' };
   if (!kept.length) return { sheetName, skipped: 'No supplier has a rate on any line.' };
   if (empty.length) warnings.push(`${empty.map((v) => v.name).join(', ')}: no rates — left out.`);
-  const out = { sheetName, title: (title || sheetName).slice(0, 200), date, gstPct: gstPct ?? null, vendors: kept, lines, preparedBy: preparedBy || null, approvedBy: approvedBy || null, warnings };
+  const out = { sheetName, title: (title || sheetName).slice(0, 200), date, gstPct: gstPct ?? null, vendors: kept, lines, preparedBy: preparedBy || null, approvedBy: approvedBy || null, approvedByNames: approverNames(printedApprovers), warnings };
   const t = computeTotals(out);
   for (const v of kept) {
     const c = t.vendors[v.key];
@@ -292,3 +327,4 @@ export function parseWorkbook(buffer) {
 }
 
 export default { parseWorkbook, parseGrid, gridOf, computeTotals, num, text, percentOf, dateOf };
+
