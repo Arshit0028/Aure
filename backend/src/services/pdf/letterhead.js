@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { placeholderValues, fillPlaceholders } from './plantPlaceholders.js';
-import {brandAsset,officialHeader,correctTagline,isNemr,footerDetails,BRAND_TEAL} from './officialBrand.js';
+import {pageImage,brandAsset,officialHeader,correctTagline,isNemr,footerDetails,BRAND_TEAL} from './officialBrand.js';
 
 /**
  * The letterhead every Aure PDF draws, in one place.
@@ -222,7 +222,7 @@ export function drawWatermark(doc,logo,{defaultOpacity=.035,scale=.45}={}) {
   const side = Math.min(doc.page.width,doc.page.height)*scale;
   doc.save();
   try {
-    doc.opacity(opacity).image(logo, (doc.page.width - side) / 2, (doc.page.height - side) / 2, { fit: [side, side], align: 'center', valign: 'center' });
+    doc.opacity(opacity).image(pageImage(doc,logo), (doc.page.width - side) / 2, (doc.page.height - side) / 2, { fit: [side, side], align: 'center', valign: 'center' });
   } catch { /* a bad logo never costs the page */ }
   finally { doc.restore(); doc.opacity(1); doc.x=x; doc.y=y; }
 }
@@ -248,7 +248,7 @@ export function drawHeader(doc,lh,{title,copyLabel,subtitle,compactPurchase=fals
   if(branded!=null){doc.y=branded+3;}
   else {
     let tx=x;
-    if(s.showLogo!==false&&lh.logo){try{doc.image(lh.logo,x,top,{fit:[logoSize,logoSize]});tx=x+logoSize+10;}catch{}}
+    if(s.showLogo!==false&&lh.logo){try{doc.image(pageImage(doc,lh.logo),x,top,{fit:[logoSize,logoSize]});tx=x+logoSize+10;}catch{}}
     const cw=w-(tx-x);
     doc.font(FONT.HEAD_BOLD).fontSize(compact?11:15).fillColor(PALETTE.navy).text(c.legalName||'',tx,top,{width:cw});
     if(c.tagline)doc.font(FONT.REG).fontSize(7.5).fillColor(PALETTE.muted).text(correctTagline(c.tagline),tx,doc.y+2,{width:cw});
