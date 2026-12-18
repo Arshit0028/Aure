@@ -162,7 +162,7 @@ try{
  const awardPoAgain=await cmpReq(m,'post','/purchase-order',{warehouse:String(warehouse)});assert.equal(awardPoAgain.purchaseOrder._id,awardPo.purchaseOrder._id);
  const awardedPoId=awardPo.purchaseOrder._id;
  const orderResponse=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId,{headers:m.h});assert.equal(orderResponse.status(),200);
- const awardOrder=(await orderResponse.json()).data;assert.deepEqual(awardOrder.lines.map(l=>l.lotHeading),['Lot 1 - Equipment','Lot 2 - Accessories']);assert.equal(awardOrder.subTotal,160);assert.equal(awardOrder.grandTotal,188.8);assert.equal(awardOrder.termsVersion,1);assert.equal(awardOrder.terms[0].body,'Original lot delivery clause.');
+ const awardOrder=(await orderResponse.json()).data;assert.deepEqual(awardOrder.lines.map(l=>l.lotHeading),['Lot 1 - Equipment','Lot 2 - Accessories']);assert.equal(awardOrder.subTotal,160);assert.equal(awardOrder.taxTotal,28.8);assert.equal(awardOrder.roundOff,0.2);assert.equal(awardOrder.grandTotal,189);assert.equal(awardOrder.termsVersion,1);assert.equal(awardOrder.terms[0].body,'Original lot delivery clause.');
  await m.p.goto(web+'/purchase/orders/'+awardedPoId);await m.p.getByText('Lot 1 - Equipment',{exact:true}).waitFor();await m.p.getByText('Lot 2 - Accessories',{exact:true}).waitFor();
  const orderPdf=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId+'/pdf',{headers:m.h});assert.equal(orderPdf.status(),200);
  const orderPdfBytes=await orderPdf.body();assert.equal(orderPdfBytes.subarray(0,5).toString(),'%PDF-');
