@@ -121,7 +121,7 @@ export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {
       sku: item.sku,
       /* A line's note is the plant's own ("Short 7.168; requisitioned 8, rounded up by the
          store"), so it stays on the order in the ERP and off the supplier's copy (round 69). */
-      detail: null,
+      detail: hasText(l.catalogueNo) ? 'CAT No. ' + l.catalogueNo.trim() : null,
       hsn: l.hsnSac || l.hsnCode || item.hsnSac || item.hsnCode,
       qty,
       uom:unitCode(l.uom)||(l.uomDisplay?.code?(l.uomDisplay.code+(l.uomDisplay.source==='MASTER_FALLBACK'?'*':'')):'Not set'),

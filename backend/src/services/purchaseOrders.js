@@ -168,7 +168,9 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
   if (!Number.isFinite(freightAmt) || freightAmt < 0) throw badRequest('Freight must be zero or more.');
   /* A manual line is in the item's own unit (round 111): it used to carry none at all. */
   const itemIds=lines.map(l=>oid(l.item));
-  const unitOf=new Map((await M('Item').find({_id:{$in:itemIds}}).select('uom').lean()).map(i=>[S(i._id),i.uom||null]));
+  const materials=await M('Item').find({_id:{$in:itemIds}}).select('uom catalogueNo').lean();
+  const unitOf=new Map(materials.map(i=>[S(i._id),i.uom||null]));
+  const catOf=new Map(materials.map(i=>[S(i._id),i.catalogueNo]));
 
   const run = async (session) => {
     let projectLink={};
@@ -212,6 +214,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       if(!selectedUnit.ok)throw badRequest((l.description||allocations[0]?._ml?.description||'Material')+': '+selectedUnit.reason,{code:'UOM_MISMATCH'});
       if(!mongoose.isValidObjectId(selectedUnit.unit))throw badRequest('A valid unit is required for each PO line.',{code:'UOM_REQUIRED'});
       return {
+        catalogueNo: (comparisonAward && l.catalogueNo) || catOf.get(S(l.item)),
         item: l.item, description: l.description || allocations[0]?._ml?.description, ...(l.lotHeading ? { lotHeading: String(l.lotHeading).trim().slice(0, 160) } : {}), quantity, rate: rate > 0 ? rate : 0,
         discountPct: Math.min(100, Math.max(0, Number(l.discountPct || 0))), taxOverride: l.taxOverride,
         uom:selectedUnit.unit, requiredBy: allocations[0]?._ml?.requiredBy || allocations[0]?._mr?.requiredBy,

@@ -24,6 +24,7 @@ import { FileUpload } from "../components/FileUpload.jsx";
 import { useToast } from "../context/ToastContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PoReceiptPosition, PoInvoiceMatching } from "../components/ProcurementPanels.jsx";
+import OrderCopy from "../components/purchase/OrderCopy.jsx";
 import ChangePoTerms, { SavedPoTerms } from "../components/purchase/ChangePoTerms.jsx";
 import { PoAmendmentPanel } from "../components/purchase/PoAmendments.jsx";
 import { ServiceCompletionPanel, ServiceTermsPanel } from "../components/purchase/ServiceCompletions.jsx";
@@ -54,6 +55,7 @@ export default function PurchaseOrderDetail() {
     lines: {},
   });
   const [busy, setBusy] = useState(false);
+  const [copyOrder,setCopyOrder] = useState(null);
   const [termsOrder, setTermsOrder] = useState(null);
   const [printing, setPrinting] = useState(false);
   /* Hooks stay above the loading return below. */
@@ -148,6 +150,8 @@ export default function PurchaseOrderDetail() {
 
   return (
     <>
+      {copyOrder?._id === po._id && <OrderCopy po={copyOrder} close={()=>setCopyOrder(null)}
+        saved={async()=>{await reload({fresh:true});setCopyOrder(null);toast.success("Updated this PO only. Check the draft PDF.");}} />}
       {termsOrder?._id === po._id && <ChangePoTerms po={termsOrder}
         onClose={() => setTermsOrder(null)}
         onSaved={async () => {
@@ -175,9 +179,11 @@ export default function PurchaseOrderDetail() {
             <StatusPill value={po.status} />
             {!isApproved && !po.revision && ["DRAFT","PENDING_APPROVAL"].includes(po.status) &&
               can("purchase.create", "purchase.update") && (
+                <>
+                <button className="btn" disabled={busy || printing} onClick={() => setCopyOrder(po)}>Edit terms &amp; CAT numbers</button>
                 <button className="btn" disabled={busy || printing} onClick={() => setTermsOrder(po)}>
                   Change T&C template
-                </button>
+                </button></>
               )}
             {po.status === "DRAFT" && can("purchase.create") && (
               <button
