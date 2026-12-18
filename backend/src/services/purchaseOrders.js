@@ -33,8 +33,8 @@ import { derivePlant, homePlant, solePlant } from '../tenancy/plantScope.js';
  *
  * Round 111: `dryRun` builds the same order — lines, units, tax, totals, terms — without saving it,
  * taking a number or claiming any quantity: the Review & Confirm screen shows it, the buyer corrects
- * it, and the confirmed version is created through the same checks. Payment terms come from the
- * supplier (in words and days; 0 days — an advance — stays 0), each line keeps its requisition
+ * it, and the confirmed version is created through the same checks. Supplier defaults are hints only. Payment terms stay
+ * blank unless supplied on the order, each line keeps its requisition
  * line's unit, and requisition lines in different units are never added up on one line.
  */
 const M = (n) => mongoose.models[n];
@@ -157,12 +157,12 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
   if (anyManual && String(manualReason || '').trim().length < 5 && !dryRun) {
     throw badRequest('A line without a purchase requisition makes this a manual PO — give the reason (at least 5 characters).');
   }
-  /* Payment days as given — 0 is an advance, not "not given"; else the supplier's; else 30 as before. */
+  /* Keep zero distinct from blank. Supplier credit defaults are for accounting. */
   const givenDays = paymentTermDays !== undefined && paymentTermDays !== null && String(paymentTermDays).trim() !== '';
-  const days = givenDays ? Number(paymentTermDays) : (sup.paymentTermDays ?? 30);
-  if (!Number.isFinite(days) || days < 0 || days > 365 || !Number.isInteger(days)) throw badRequest('Payment terms (days) must be a whole number from 0 to 365.');
+  const days = givenDays ? Number(paymentTermDays) : undefined;
+  if (givenDays && (!Number.isInteger(days) || days < 0 || days > 365)) throw badRequest('Payment terms (days) must be a whole number from 0 to 365.');
   const termsText = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
-  const payText = paymentTerms !== undefined ? termsText(paymentTerms) : termsText(sup.paymentTerms);
+  const payText = paymentTerms !== undefined ? termsText(paymentTerms) : '';
   const deliveryText = deliveryTerms !== undefined ? termsText(deliveryTerms) : '';
   const freightAmt = Number(freight || 0);
   if (!Number.isFinite(freightAmt) || freightAmt < 0) throw badRequest('Freight must be zero or more.');

@@ -353,7 +353,7 @@ export const PurchaseOrder = model(
     ...totals,
     ...gstHeader,
     requestKey: String,
-    paymentTermDays: { type: Number, default: 30 },
+    paymentTermDays: Number,
     /* The payment terms as agreed, in words ("100% advance", "45 days from invoice") — taken from the
        supplier when the order is raised and editable on the review before it is created (round 111). */
     paymentTerms: String,

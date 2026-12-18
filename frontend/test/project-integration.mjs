@@ -130,6 +130,7 @@ try{
  const poPayload={termsTemplate:String(materialTerms),termsVersion:3,supplier:String(projectSupplier),warehouse:String(warehouse),nationalProject:project._id,projectPoint:point,manualReason:'Synthetic site procurement',lines:[{item:String(materialId),quantity:2,rate:50}],requestKey:id().toString()};
  const poRequest=async(who,path,data,expected)=>{const r=await who.c.request.post(api+'/api/procurement/purchase-orders'+path,{headers:who.h,data});const raw=await r.text();assert.equal(r.status(),expected,raw.slice(0,1000));return JSON.parse(raw).data;};
  const poPreview=await poRequest(m,'/preview',poPayload,200);assert.equal(poPreview.projectNumber,project.number);assert.equal(poPreview.taxTotal,18);
+ assert.equal(poPreview.paymentTermDays ?? null,null);
  assert.equal(poPreview.termsTemplate,String(materialTerms));
  await poRequest(m,'/preview',{...poPayload,termsVersion:2},409);
  await poRequest(m,'/preview',{...poPayload,termsTemplate:String(serviceTerms)},400);
@@ -324,6 +325,31 @@ try{
  const orderPdfRead=await request(m,'post','/inspect',{multipart:{file:file('lot-order.pdf',orderPdfBytes,'application/pdf')}});
  const orderPdfText=orderPdfRead.sheets.flatMap(s=>s.rows).flat().join(' ');
  assert.match(orderPdfText,/Lot 1\s*-\s*Equipment/i);assert.match(orderPdfText,/Lot 2\s*-\s*Accessories/i);
+ assert.equal(awardOrder.paymentTermDays ?? null,null);
+ assert.match(orderPdfText,/Terms\s+and\s+Conditions/);
+ assert.doesNotMatch(orderPdfText,/30\s+days\s+from\s+the\s+date|^Lot delivery\s|\sLot delivery\s+1\./);
+ // Import a generated Word document into the selected template without modifying this PO.
+ const {zipSync,strToU8}=await import('fflate');
+ const para=t=>'<w:p><w:r><w:t>'+t+'</w:t></w:r></w:p>';
+ const tableRows=['20%','70%','10%','100%'].map((v,i)=>'<w:tr><w:tc>'+para('Stage '+i)+'</w:tc><w:tc>'+para(v)+'</w:tc></w:tr>').join('');
+ const wordXml='<w:document xmlns:w="urn:word"><w:body>'+para('Terms &amp; Conditions')+para('1. Payment Terms')+'<w:tbl>'+tableRows+'</w:tbl>'+para('2. Warranty</w:t><w:br/><w:t>Two years.')+para('Confirm acceptance.')+'</w:body></w:document>';
+ await m.p.goto(web+'/admin/terms-templates?module=PURCHASE_ORDER');
+ await m.p.getByRole('button',{name:/Lot delivery/}).click();
+ await m.p.getByLabel('Import destination').selectOption(String(lotTerms));
+ await m.p.locator('input[type=file][aria-label="Import terms"]').setInputFiles({name:'test.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from(zipSync({'word/document.xml':strToU8(wordXml)}))});
+ await m.p.getByText(/3 clauses will replace/).waitFor();
+ const importResult=m.p.waitForResponse(r=>r.request().method()==='PATCH' && r.url().endsWith('/settings/terms/'+lotTerms));
+ await m.p.getByRole('button',{name:'Save new version'}).click();
+ const templateResult=await importResult;
+ assert.equal(templateResult.status(),200);
+ const revised=(await templateResult.json()).data;
+ assert.equal(revised.version,3);assert.equal(revised.title,'Lot delivery');assert.equal(revised.clauses.length,3);
+ assert.match(revised.clauses[0].text,/20%.*70%.*10%.*100%/s);
+ assert.equal(revised.clauses[2].text,'Confirm acceptance.');
+ const frozenOrder=(await (await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId,{headers:m.h})).json()).data;
+ assert.equal(frozenOrder.terms[0].body,'Original lot delivery clause.');
+ await m.p.goto(web+'/purchase/orders/'+awardedPoId);
+ console.log('PO public heading, blank payment days and selected Word template replacement passed.');
  console.log('Authenticated lot comparison regression: draft edit, recorded approvers, plant scope, frozen award terms, PO round-off, idempotency, PO screen and PDF headings passed.');
  // Submit a synthetic PO, change its terms mid-approval and inspect the actual PDF.
  await mongoose.connect(uri);

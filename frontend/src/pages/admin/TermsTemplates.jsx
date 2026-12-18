@@ -51,6 +51,7 @@ export default function TermsTemplates() {
   const templates = useMemo(() => (Array.isArray(data) ? data.filter(t => t.module === module) : []), [data, module]);
 
   const [draft, setDraft] = useState(null);
+  const [target, setTarget] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [saved, setSaved] = useState(null);
@@ -60,14 +61,14 @@ export default function TermsTemplates() {
     if (!data) return;
     setDraft((d) => {
       if (d && d.module === module && (d._id === null || templates.some((t) => t._id === d._id))) {
-        return d._id ? { ...templates.find((t) => t._id === d._id) } : d;
+        return d._id && !d.dirty ? { ...templates.find(t => t._id === d._id) } : d;
       }
       const pick = templates.find((t) => t.isDefault) || templates[0];
       return pick ? { ...pick } : blank(module);
     });
   }, [data, module, templates]);
 
-  const set = (patch) => { setSaved(null); setDraft((d) => ({ ...d, ...patch })); };
+  const set = (patch) => { setSaved(null); setDraft((d) => ({ ...d, ...patch, dirty:true })); };
   const setClause = (i, patch) => set({ clauses: draft.clauses.map((c, idx) => (idx === i ? { ...c, ...patch } : c)) });
   const move = (i, dir) => {
     const c = [...draft.clauses];
@@ -86,6 +87,11 @@ export default function TermsTemplates() {
     setSaved(null);
     try {
       const imported = await readTerms(file);
+      if (target && target === draft?._id && draft.isActive !== false) {
+        setDraft({ ...draft, dirty:true, clauses: imported.clauses });
+        setSaved(`Preview · ${imported.clauses.length} clauses will replace the clauses in ${draft.title} when you save. Review payment milestones and the closing statement.`);
+        return;
+      }
       setDraft({ ...blank(module), ...imported });
       setSaved(`Preview only · ${imported.clauses.length} clauses. Give this template a unique title and check company names and payment terms before saving. Templates are shared across plants.`);
     } catch (err) {
@@ -101,6 +107,7 @@ export default function TermsTemplates() {
     try {
       const body = {
         module: draft.module,
+        expectedVersion: draft.version,
         title: draft.title,
         clauses: draft.clauses.filter((c) => c.text?.trim()),
         isDefault: draft.isDefault,
@@ -110,6 +117,7 @@ export default function TermsTemplates() {
         : await api.post("/settings/terms", body);
       const out = unwrap(res);
       setDraft({ ...out });
+      setTarget("");
       setSaved(`Saved${out.version ? ` as version ${out.version}` : ""}. Documents already raised keep their own copy.`);
       reload();
     } catch (err) {
@@ -149,7 +157,7 @@ export default function TermsTemplates() {
         <aside className="dc-list">
           <label className="dc-field">
             <span>Document type</span>
-            <select disabled={saving} value={module} onChange={(e) => { setDraft(null); setModule(e.target.value); }}>
+            <select disabled={saving} value={module} onChange={(e) => { setTarget(""); setDraft(null); setModule(e.target.value); }}>
               {Object.entries(MODULE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
           </label>
@@ -159,7 +167,7 @@ export default function TermsTemplates() {
 
           {loading && !data && <div className="dc-step__meta">Loading…</div>}
           {templates.map((t) => (
-            <button key={t._id} aria-current={draft?._id === t._id} onClick={() => { setSaved(null); setError(null); setDraft({ ...t }); }}>
+            <button disabled={saving} key={t._id} aria-current={draft?._id === t._id} onClick={() => { setSaved(null); setError(null); setTarget(""); setDraft({ ...t }); }}>
               <strong>
                 {t.title} {t.isDefault && <Star size={12} style={{ verticalAlign: "-1px", color: "#b45309" }} />}
               </strong>
@@ -167,17 +175,23 @@ export default function TermsTemplates() {
             </button>
           ))}
           {editable && (
-            <button onClick={() => { setSaved(null); setError(null); setDraft(blank(module)); }}>
+            <button disabled={saving} onClick={() => { setTarget(""); setSaved(null); setError(null); setDraft(blank(module)); }}>
               <strong><Plus size={13} style={{ verticalAlign: "-2px" }} /> New template</strong>
               <small>for {MODULE_LABELS[module].toLowerCase()}</small>
             </button>
           )}
-          {editable && <label className="dc-field" style={{padding:12}}>
+          {editable && <div className="dc-field" style={{padding:12}}>
             <strong>Import terms</strong>
-            <input type="file" accept=".docx,.txt" disabled={saving || loading}
+            <select aria-label="Import destination" disabled={saving || loading} value={target === draft?._id ? target : ""}
+              onChange={e => setTarget(e.target.value)} style={{maxWidth:"100%"}}>
+              <option value="">Create new template</option>
+              {draft?._id && !ro && <option value={draft._id}>Update selected template</option>}
+            </select>
+            {target && target === draft?._id && <small>Replace clauses in {draft.title} · v{draft.version}. The internal title and default setting stay the same.</small>}
+            <input aria-label="Import terms" type="file" accept=".docx,.txt" disabled={saving || loading}
               style={{maxWidth:"100%"}} onChange={importFile} />
-            <small>Word or text · up to 5 MB. Opens a new editable draft. Save any current edits first.</small>
-          </label>}
+            <small>Word or text · up to 5 MB. Review before saving. Import replaces unsaved edits.</small>
+          </div>}
         </aside>
 
         {draft && (
@@ -185,7 +199,7 @@ export default function TermsTemplates() {
             <div className="card__body">
               <div className="dc-grid dc-grid--wide">
                 <label className="dc-field">
-                  <span>Title</span>
+                  <span>{["PURCHASE_ORDER","SERVICE_PURCHASE_ORDER"].includes(module) ? "Internal title · PDF shows Terms and Conditions" : "Title"}</span>
                   <input readOnly={ro} value={draft.title} placeholder="e.g. Terms of sale"
                     onChange={(e) => set({ title: e.target.value })} />
                 </label>
@@ -195,6 +209,7 @@ export default function TermsTemplates() {
                 </label>
               </div>
 
+              {saved && <div className="dc-ok" role="status" style={{marginBlock:12}}>{saved}</div>}
               {/* Shared templates must not hard-code one plant's GSTIN or bank. */}
               <PlaceholderHelp />
 
@@ -229,7 +244,7 @@ export default function TermsTemplates() {
               </div>
 
               {error && <div className="dc-error" role="alert" style={{ marginTop: 12 }}>{error}</div>}
-              {saved && <div className="dc-ok" style={{ marginTop: 12 }}>{saved}</div>}
+
 
               {editable && draft.isActive !== false && (
                 <div className="dc-actions">

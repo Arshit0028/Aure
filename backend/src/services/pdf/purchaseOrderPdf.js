@@ -75,12 +75,12 @@ async function termsOf(po) {
   if (hasText(po.paymentTerms)) clauses.push({ heading: 'Payment', text: `${String(po.paymentTerms).trim()}${Number(po.paymentTermDays) ? ` (${po.paymentTermDays} days)` : ''}.`.replace(/\.\.$/, '.') });
   else if (Number(po.paymentTermDays)) clauses.push({ heading: 'Payment', text: `${po.paymentTermDays} days from the date of accepted receipt.` });
   if (hasText(po.deliveryTerms)) clauses.push({ heading: 'Delivery', text: String(po.deliveryTerms) });
-  if (own.length) return { title: po.termsTitle || 'Terms and conditions', clauses: [...clauses, ...own] };
+  if (own.length) return { title: 'Terms and Conditions', clauses: [...clauses, ...own] };
 
   /* A service PO prints the Service PO terms only — never the material PO's. */
   const lib = po.termsVersion === 0 ? null : await termsSnapshot(po.poType === 'SERVICE' ? 'SERVICE_PURCHASE_ORDER' : 'PURCHASE_ORDER', po.termsTemplate || null).catch(() => null);
-  if (lib) return { title: lib.title, clauses: [...clauses, ...lib.clauses] };
-  return clauses.length ? { title: 'Terms and conditions', clauses } : null;
+  if (lib) return { title: 'Terms and Conditions', clauses: [...clauses, ...lib.clauses] };
+  return clauses.length ? { title: 'Terms and Conditions', clauses } : null;
 }
 
 export async function renderPurchaseOrderPdf(po, { draft = false } = {}) {

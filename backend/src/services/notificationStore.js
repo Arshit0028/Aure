@@ -1,3 +1,4 @@
+import { mapLimited } from './notifications/mapLimited.js';
 import mongoose from 'mongoose';
 import { logger } from '../config/logger.js';
 import { emitToUser } from './realtime.js';
@@ -83,10 +84,10 @@ export async function writeNotifications(rows = []) {
        deliberately not awaited — a slow Google must not be added to the time it
        takes to confirm an order. Everything inside is caught. */
     pushNotifications(written).catch((err) => logger.warn({ err }, '[notifications] push fan-out failed'));
-    await Promise.all(recipients.map(async (id) => {
+    await mapLimited(recipients, 8, async (id) => {
       const unread = (await visibleUnread(Notification,id)).reduce((n,r)=>n+r.count,0);
       emitToUser(id, 'notification:count', { unread });
-    }));
+    });
   } catch (err) {
     logger.warn({ err }, '[notifications] live push failed — the bell will pick them up on its next poll');
   }

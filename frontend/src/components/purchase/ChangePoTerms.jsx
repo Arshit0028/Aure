@@ -21,6 +21,11 @@ export default function ChangePoTerms({ po, onClose, onSaved }) {
   const { data, loading, error, reload } = useResource(`/settings/terms?module=${kind}`);
   const choices = (Array.isArray(data) ? data : []).filter(t =>
     t.isActive !== false && (t._id !== po.termsTemplate || t.version !== po.termsVersion));
+  const [clearDays, setClearDays] = useState(false);
+  if (clearDays && po.termsTemplate && po.termsVersion && po.terms?.length) {
+    choices.unshift({_id:po.termsTemplate, version:po.termsVersion, title:"Keep current clauses", code:"",
+      clauses:po.terms.map(t => ({heading:t.heading, text:t.body}))});
+  }
   const [selection, select] = useState("");
   const [confirmed, confirm] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -32,7 +37,7 @@ export default function ChangePoTerms({ po, onClose, onSaved }) {
     setFailure("");
     try {
       await post(`/purchase/orders/${po._id}/terms`, {
-        termsTemplate: template._id, termsVersion: template.version,
+        clearPaymentDays: clearDays, termsTemplate: template._id, termsVersion: template.version,
         expectedUpdatedAt: po.updatedAt, expectedRequest: po.approval?.requestId || null
       }, { silent: true });
       await onSaved();
@@ -54,6 +59,11 @@ export default function ChangePoTerms({ po, onClose, onSaved }) {
       {pending && <div style={{padding:12, borderRadius:12, background:"rgba(220,145,18,.12)"}}>
         Only the requester or an approval admin can replace pending terms. Saving cancels the current request and restarts approval at step one.
       </div>}
+      {po.paymentTermDays != null && <label>
+        <input type="checkbox" checked={clearDays} disabled={saving} onChange={e => {
+          setClearDays(e.target.checked); select(""); confirm(false);
+        }} /> Remove the separate payment period ({po.paymentTermDays} days) from this PO. Payment clauses in the template stay intact.
+      </label>}
       {loading ? "Loading templates…" : error ? <div role="alert">Could not load templates. <button className="btn" onClick={() => reload()}>Retry</button></div>
         : !choices.length ? "No other active template or newer version is available."
         : <label style={{display:"grid", gap:6}}>Replacement template
@@ -66,9 +76,9 @@ export default function ChangePoTerms({ po, onClose, onSaved }) {
       {template && <>
         <section style={{border:"1px solid var(--line, #ccd2dc)", borderRadius:14, padding:16, lineHeight:1.55}}>
           <strong>{template.title} · v{template.version}</strong>
-          {(po.paymentTerms || !!po.paymentTermDays || po.deliveryTerms) && <p>
+          {(po.paymentTerms || (!clearDays && !!po.paymentTermDays) || po.deliveryTerms) && <p>
             <b>Also printed separately, unchanged</b><br />
-            {(po.paymentTerms || !!po.paymentTermDays) && <>Payment · {po.paymentTerms} {po.paymentTermDays ? po.paymentTermDays + " days" : ""}<br /></>}
+            {(po.paymentTerms || (!clearDays && !!po.paymentTermDays)) && <>Payment · {po.paymentTerms} {!clearDays && po.paymentTermDays ? po.paymentTermDays + " days" : ""}<br /></>}
             {po.deliveryTerms && <>Delivery · {po.deliveryTerms}</>}
           </p>}
           <ol style={{paddingLeft:20, marginBottom:0}}>{template.clauses.map((c,i) =>
