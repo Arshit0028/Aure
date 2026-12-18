@@ -14,6 +14,7 @@ const purchaseLine = new Schema(
   {
     item: { type: Schema.Types.ObjectId, ref: "Item", required: true },
     description: String,
+    catalogueNo: { type: String, trim: true, maxlength: 120 },
     lotHeading: { type: String, trim: true, maxlength: 160 },
     quantity: { type: Number, required: true, min: 0 },
     receivedQty: { type: Number, default: 0 },

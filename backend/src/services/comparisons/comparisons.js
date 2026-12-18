@@ -1935,7 +1935,7 @@ export function awardScope(c) {
       continue;
     }
     if (!(bid?.rate > 0)) throw conflict('A comparison line has no awarded price.');
-    lines.push({ item:line.item, description, quantity:Number(line.quantity), rate:Number(bid.rate),
+    lines.push({ item:line.item, ...(line.catalogueNo ? {catalogueNo:line.catalogueNo} : {}), description, quantity:Number(line.quantity), rate:Number(bid.rate),
       ...(heading ? { lotHeading:heading } : {}) });
   }
   if (!lines.length) throw conflict('At least one priced line is required.');

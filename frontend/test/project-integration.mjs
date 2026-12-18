@@ -393,7 +393,27 @@ try{
  const updatedRead=await request(m,'post','/inspect',{multipart:{file:file('updated-order.pdf',await updatedPdf.body(),'application/pdf')}});
  const updatedText=updatedRead.sheets.flatMap(s=>s.rows).flat().join(' ');
  assert.match(updatedText,/Deliver\s+to\s+site/i);assert.doesNotMatch(updatedText,/Original\s+lot\s+delivery/i);
- const newDecision={action:'APPROVE',requestId:changedOrder.approval.requestId};
+ const reviewFile={number:changedOrder.number,supplier:changedOrder.supplier.code,subTotal:160,grandTotal:189,
+  clauses:[{heading:'Payment',text:'Payment on acceptance.'}],
+  lines:changedOrder.lines.map((l,i)=>({sku:l.item.sku,quantity:l.quantity,rate:l.rate,catalogueNo:'CAT-TEST-'+(i+1)}))};
+ await m.p.getByRole('button',{name:'Edit terms & CAT numbers'}).click();
+ const copyDialog=m.p.getByRole('dialog',{name:'Edit '+changedOrder.number});
+ await copyDialog.locator('input[type=file]').setInputFiles({name:'review.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(reviewFile))});
+ await copyDialog.getByText('CAT numbers · 2 of 2 lines').waitFor();
+ await copyDialog.getByLabel(/I checked the clauses/).check();
+ const copyResponse=m.p.waitForResponse(r=>r.url().endsWith('/orders/'+awardedPoId+'/terms')&&r.request().method()==='POST');
+ await copyDialog.getByRole('button',{name:'Save and restart approval'}).click();
+ const copyResult=await copyResponse;
+ assert.equal(copyResult.status(),200,(await copyResult.text()).slice(0,500));
+ const orderOnly=(await copyResult.json()).data;
+ assert.equal(orderOnly._id,awardedPoId);assert.equal(orderOnly.grandTotal,189);
+ assert.deepEqual(orderOnly.lines.map(l=>l.catalogueNo),['CAT-TEST-1','CAT-TEST-2']);
+ const catPdf=await m.c.request.get(api+'/api/workflow/purchase-orders/'+awardedPoId+'/pdf',{headers:m.h});
+ const orderCatRead=await request(m,'post','/inspect',{multipart:{file:file('cats.pdf',await catPdf.body(),'application/pdf')}});
+ const catText=orderCatRead.sheets.flatMap(s=>s.rows).flat().join(' ');
+ assert.match(catText,/CAT-TEST-1/);assert.match(catText,/CAT-TEST-2/);assert.match(catText,/Payment on acceptance/);
+ console.log('Order-only terms, separate catalogue numbers and same PO ID verified.');
+ const newDecision={action:'APPROVE',requestId:orderOnly.approval.requestId};
  assert.equal((await poAction(a,'decision',newDecision)).status,'PENDING_APPROVAL');
  assert.equal((await poAction(a,'decision',newDecision)).status,'APPROVED');
  await poAction(m,'terms',changeTerms,409);

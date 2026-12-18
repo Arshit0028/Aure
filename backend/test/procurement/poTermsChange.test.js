@@ -32,3 +32,14 @@ test('a stale approval screen cannot decide a replacement request', async () => 
   for (const requestId of ['old',undefined]) await assert.rejects(
     decideDocument({doc:{...po,termsChangedAt:updatedAt},entityType:'PurchaseOrder',requestId}), /Reload/);
 });
+
+test('order-only edits bind each catalogue number to a specific line and preserve prices', async () => {
+  const {orderCopy}=await import('../../src/services/poTermsChange.js');
+  const lines=[{_id:'one',rate:10,quantity:2},{_id:'two',rate:20,quantity:2}];
+  const order={number:'PO-1',subTotal:60,grandTotal:60,lines};
+  const copy={...order,clauses:[{heading:'Scope',text:'On site'}],
+    lines:lines.map(l=>({...l,id:l._id,catalogueNo:'CAT-'+l._id}))};
+  assert.deepEqual(orderCopy(order,copy).numbers,['CAT-one','CAT-two']);
+  for (const patch of [{subTotal:90},{lines:[...copy.lines].reverse()},{lines:[]},{clauses:[]},{number:'other'}])
+    assert.throws(()=>orderCopy(order,{...copy,...patch}));
+});

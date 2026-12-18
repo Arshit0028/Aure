@@ -44,8 +44,12 @@ const COLS = [
   { key: 'amount', label: 'Amount', w: 76, align: 'right' },
 ];
 
-function layout(width,purchase=false){
-  const definitions=COLS.map(c=>purchase?{...c,...(c.key==='gst'?{label:'GST % / Amt',w:53}:c.key==='amount'?{label:'Total incl. GST',w:76}:c.key==='uom'?{label:'UOM',w:40}:c.key==='rate'?{w:62}:c.key==='hsn'?{w:44}:{})}:c);
+function layout(width,purchase=false,discounts=true){
+  const po = {
+    description:{label:'Description / CAT No.'}, gst:{label:'GST / Amount',w:68},
+    amount:{label:'Total incl. GST',w:78}, uom:{w:31}, qty:{w:35}, rate:{w:63}, hsn:{w:52}
+  };
+  const definitions=purchase ? COLS.filter(c=>discounts || c.key!=='disc').map(c=>({...c,...po[c.key]})) : COLS;
   const fixed=definitions.filter(c=>c.w).reduce((s,c)=>s+c.w,0);
   let x=0;
   return definitions.map(c=>{
@@ -126,14 +130,14 @@ export async function renderCommercialDocument(lh, spec) {
   y = drawNarrative(doc, lh, spec.narrative?.opening, y, { onNewPage: header });
 
   /* Lines */
-  const cols=layout(w,spec.purchaseLayout);
+  const cols=layout(w,spec.purchaseLayout,(spec.lines||[]).some(l=>Number(l.discountPct)));
   if(y+55>bottomLimit(doc)){doc.addPage();y=header();}
   y=tableHead(doc,lh,cols,x,y);
   let previousLot = '';
   const hasLots = compactPurchase && (spec.lines || []).some(l => l.lotHeading);
   (spec.lines || []).forEach((l, idx) => {
     const descW=cols[1].w-6;
-    const extra=[l.sku,l.detail].filter(Boolean).join(' · ');
+    const extra=compactPurchase ? [l.detail,l.sku].filter(Boolean).join('   ·   ') : [l.sku,l.detail].filter(Boolean).join(' · ');
     const cells={
       sno:String(idx+1),hsn:l.hsn||'—',qty:fmtQty(l.qty),uom:l.uom||'—',
       rate:fmtMoney(l.rate,{symbol:false}),disc:l.discountPct?fmtQty(l.discountPct):'—',
@@ -157,11 +161,15 @@ export async function renderCommercialDocument(lh, spec) {
       y+=headingH;
     }
     previousLot=lot;
-    ruledRow(doc,x,y,w,rowH,cols,{alternate:idx%2===1});
+    if (compactPurchase) {
+      doc.save();
+      if (idx%2) doc.rect(x,y,w,rowH).fill('#F5F8FB');
+      doc.moveTo(x,y+rowH).lineTo(x+w,y+rowH).strokeColor('#DBE3EC').lineWidth(.45).stroke().restore();
+    } else ruledRow(doc,x,y,w,rowH,cols,{alternate:idx%2===1});
     for(const c of cols){
       if(c.key==='description'){
         doc.font(FONT.BOLD).fontSize(8).fillColor(PALETTE.navy).text(l.description||'—',x+c.x+3,y+5,{width:descW,lineGap:1});
-        if(extra)doc.font(FONT.REG).fontSize(6.9).fillColor(PALETTE.muted).text(extra,x+c.x+3,doc.y,{width:descW,lineGap:1});
+        if(extra)doc.font(FONT.REG).fontSize(6.9).fillColor(compactPurchase && l.detail ? "#00695F" : PALETTE.muted).text(extra,x+c.x+3,doc.y,{width:descW,lineGap:1});
       }else doc.font(FONT.REG).fontSize(7.6).fillColor(PALETTE.text).text(cells[c.key],x+c.x+3,y+5,{width:c.w-6,align:c.align,lineGap:1});
     }
     y += rowH;
