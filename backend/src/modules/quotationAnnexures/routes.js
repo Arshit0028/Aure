@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import multer from 'multer';
+import { annexureUpload } from '../../middleware/annexureUpload.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { asyncHandler, ok, created } from '../../utils/http.js';
 import ann from '../../services/quotationAnnexures.js';
@@ -15,21 +15,12 @@ const router = Router({ mergeParams: true });
 const READ = ['sales.read'];
 const WRITE = ['sales.update', 'sales.create'];
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: ANNEXURE_MAX_BYTES, files: 1 } }).single('file');
-const receive = (req, res) => new Promise((resolve, reject) => {
-  upload(req, res, (err) => {
-    if (!err) return resolve();
-    err.status = 400;
-    if (err.code === 'LIMIT_FILE_SIZE') err.message = 'Annexures are limited to 15 MB.';
-    reject(err);
-  });
-});
+const upload = annexureUpload('Quotation annexures', ANNEXURE_MAX_BYTES);
 
 router.get('/', authenticate, requirePermission(...READ),
   asyncHandler(async (req, res) => ok(res, await ann.listAnnexures(req.params.id))));
 
-router.post('/', authenticate, requirePermission(...WRITE), asyncHandler(async (req, res) => {
-  await receive(req, res);
+router.post('/', authenticate, requirePermission(...WRITE), upload, asyncHandler(async (req, res) => {
   created(res, await ann.addAnnexure(req.params.id, { file: req.file, title: req.body?.title }, req.user));
 }));
 

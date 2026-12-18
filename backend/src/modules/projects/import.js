@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import XLSX from 'xlsx';
 import mongoose from 'mongoose';
 import { extractPdfLocal } from './pdfLocal.js';
@@ -14,11 +15,23 @@ export function validateFile(file) {
   return file;
 }
 function workbook(file) {
-  let wb;try{wb=XLSX.read(file.buffer,{type:'buffer',sheetRows:1002,cellFormula:true,cellText:true,cellNF:true,raw:true});}catch{throw badRequest('The workbook could not be read.');}
+  // SheetJS otherwise treats BOM-less CSV as a legacy code page.
+  const csvOptions=ext(file)==='csv'&&isUtf8(file.buffer)?{codepage:65001}:{};
+  let wb;try{wb=XLSX.read(file.buffer,{...csvOptions,type:'buffer',sheetRows:1002,cellFormula:true,cellText:true,cellNF:true,raw:true});}catch{throw badRequest('The workbook could not be read.');}
   if(wb.SheetNames.length>30)throw badRequest('Select a workbook with up to 30 worksheets.');
   const sheets=wb.SheetNames.map(name=>{
     const ws=wb.Sheets[name];if(!ws?.['!ref'])return {name,rows:[]};
     const range=XLSX.utils.decode_range(ws['!fullref']||ws['!ref']);
+    // Formatting can extend !ref far beyond the data. Only trim unused
+    // columns when every row was read. Never discard a cell or a truncated tail.
+    if(range.e.r<1000&&range.e.c>=50){
+      range.e.c=0;
+      for(const address of Object.keys(ws)){
+        if(address.startsWith('!'))continue;
+        const cell=ws[address];
+        if(cell.f||cell.t==='e'||(cell.v!=null&&cell.v!==''))range.e.c=Math.max(range.e.c,XLSX.utils.decode_cell(address).c);
+      }
+    }
     if(range.e.r>=1000||range.e.c>=50)throw badRequest('Worksheet '+name+' exceeds 1,000 rows or 50 columns. Split the schedule, preserving original references.');
     const rows=[];
     for(let r=0;r<=range.e.r;r++){

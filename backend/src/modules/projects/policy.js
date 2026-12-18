@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 export const MAX_POINTS = 500;
 export const STATUSES = ['TENDERING','AWARDED','IN_PROGRESS','TESTING','COMPLETED','CLOSED'];
-export const DOCUMENT_TYPES = ['ANNEXURE','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'];
+export const DOCUMENT_TYPES = ['TENDER_SOURCE','AWARD','FREE_SUPPLY','ANNEXURE','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'];
 export const normalize = v => String(v ?? '').trim().replace(/\s+/g, ' ');
 export const identity = v => normalize(v).toUpperCase();
 export const digest = value => crypto.createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex');
@@ -85,11 +85,13 @@ export function canTransition(from,to,approvedDocs){
 /** Contract may round GST on each line or on each tax-rate group. In group mode,
  * distribute the group paise using largest remainder so every row reconciles. */
 export function allocateTax(rows,method='GROUP'){
-  if(!['GROUP','LINE'].includes(method))invalid('Choose the contract GST rounding basis.');
+  if(!['GROUP','LINE','SCHEDULE'].includes(method))invalid('Choose the contract GST rounding basis.');
   const priced=rows.filter(r=>!r.parent),complete=priced.every(r=>r.gst!==null&&r.gst!==undefined);
   if(!complete)return {complete:false,total:null};
   const groups=new Map();
-  for(const r of priced){const n=BigInt(r.amount)*BigInt(Math.round(r.gst*1e4));const floor=Number(n/1000000n),remainder=Number(n%1000000n);const group=groups.get(r.gst)||[];group.push({r,n,floor,remainder});groups.set(r.gst,group);}
+  for(const r of priced){const n=BigInt(r.amount)*BigInt(Math.round(r.gst*1e4));const floor=Number(n/1000000n),remainder=Number(n%1000000n);const source=String(r.source||'').match(/^S(\d+) \/ /)?.[1];
+    const key=method==='SCHEDULE'?(source||'manual')+'|'+r.gst:r.gst;
+    const group=groups.get(key)||[];group.push({r,n,floor,remainder});groups.set(key,group);}
   for(const group of groups.values()){
     if(method==='LINE'){for(const x of group)x.r.tax=x.floor+(x.remainder>=500000?1:0);continue;}
     const target=Number((group.reduce((s,x)=>s+x.n,0n)+500000n)/1000000n);

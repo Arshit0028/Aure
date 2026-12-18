@@ -31,7 +31,21 @@ export function gridBounds(rgba,w,h){
  if(ys.length<3||ys.length>302||ys.at(-1)-ys[0]<70)return null;
  const top=ys[0],bottom=ys.at(-1),vr=new Uint32Array(w),vw=new Uint32Array(w);
  for(let y=top;y<bottom;y++){let n=0;for(let x=-3;x<w;x++){if(x+3<w)n+=ink[y*w+x+3];if(x-4>=0)n-=ink[y*w+x-4];if(x>=0&&n>0)vw[x]++;if(x>=0&&ink[y*w+x])vr[x]++;}}
- const xs=peaks(vw,vr,(bottom-top)*.65,8);
+ let xs=peaks(vw,vr,(bottom-top)*.65,8);
+ // A merged title block can occupy half of a short table. Recover columns
+ // only where a continuous vertical rule also crosses multiple horizontal rules.
+ if(xs.length<4){
+   const candidates=peaks(vw,vr,(bottom-top)*.40,8);
+   xs=candidates.filter(x=>ys.some((a,i)=>i+2<ys.length&&ys[i+2]-a>70&&
+     ys.slice(i,i+3).every((y,j)=>!j||continuous(x,ys[i+j-1],y))));
+ }
+ function continuous(x,start,end){
+   let count=0;
+   for(let y=start;y<end;y++){
+     for(let dx=-5;dx<=5;dx++)if(ink[y*w+x+dx]){count++;break;}
+   }
+   return count>=(end-start)*.8;
+ }
  if(xs.length<4||xs.length>31||xs.some((x,i)=>i&&x-xs[i-1]<20)||xs.at(-1)-xs[0]<w*.45)return null;
  return {xs,ys};
 }

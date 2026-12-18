@@ -5,6 +5,7 @@ import { get } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 import { useDebounced } from "../../api/hooks.js";
+import PoTermsPicker from "../../components/purchase/PoTermsPicker.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
 import { PageHeader, Panel, Field, TextInput, TextArea, Modal, fmtMoney, fmtNum } from "../../components/primitives.jsx";
 import {useProjectPoLink,ProjectPoLink} from "./ProjectPoLink.jsx";
@@ -46,7 +47,7 @@ export default function ServicePoNew() {
   const [overrideFor, setOverrideFor] = useState(null);
   const [target, setTarget] = useState(null); // { salesOrder?: {_id, number}, workOrder?: {_id, number} }
   useEffect(()=>{if(projectLink.id)setTarget(null)},[projectLink.id]);
-  const [terms, setTerms] = useState(undefined); // undefined loading · null none set up
+  const [terms, setTerms] = useState({});
   const [preview, setPreview] = useState(null);
   const [previewErr, setPreviewErr] = useState(null);
   const [saveErr, setSaveErr] = useState(null);
@@ -55,7 +56,6 @@ export default function ServicePoNew() {
 
   useEffect(() => {
     get("/masters/suppliers", { limit: 500 }, { silent: true }).then((r) => setSuppliers((r.data || []).filter((s) => s.isActive !== false))).catch(() => {});
-    P2P.serviceTerms().then((r) => setTerms(r.data || null)).catch(() => setTerms(null));
   }, []);
 
   const supplier = suppliers.find((s) => s._id === head.supplier);
@@ -96,7 +96,7 @@ export default function ServicePoNew() {
     setBusy(true); setSaveErr(null);
     try {
       const { data } = await P2P.createPo({
-        poType: "SERVICE", ...projectLink.payload,
+        poType: "SERVICE", ...terms, ...projectLink.payload,
         supplier: head.supplier, expectedDate: head.expectedDate || undefined,
         paymentTermDays: head.paymentTermDays ? Number(head.paymentTermDays) : undefined,
         remarks: head.remarks || undefined, manualReason: head.manualReason.trim(),
@@ -118,7 +118,7 @@ export default function ServicePoNew() {
     <>
       <Link to="/purchase/service-orders" className="dsk-back muted"><ArrowLeft size={14} /> Service purchase orders</Link>
       <PageHeader eyebrow="Purchase" title="New service PO"
-        subtitle="Buy work, not goods — job work, installation, testing, transport. Same procedure as a manual PO: supplier, its approved service items, the reason, GST from the Item Master. The Service PO terms are applied automatically." />
+        subtitle="Buy work, not goods — job work, installation, testing, transport. Same procedure as a manual PO: supplier, its approved service items, the reason, GST from the Item Master. Review the default service terms or choose another template." />
 
       <div className="pc-grid">
         <div className="stack">
@@ -165,21 +165,7 @@ export default function ServicePoNew() {
           </Panel>
 
           <Panel title={<span><FileText size={15} style={{ verticalAlign: -2 }} /> Service PO terms</span>}>
-            {terms === undefined && <p className="muted" style={{ margin: 0 }}>Loading…</p>}
-            {terms === null && (
-              <div className="pc-inline-err" style={{ background: "var(--amber-50, #fffbeb)", color: "var(--amber-800, #92400e)" }}>
-                <CircleAlert size={15} />
-                <span>No Service PO terms are set up, so this order will carry none. {can("admin.update") ? <Link to="/admin/terms-templates?module=SERVICE_PURCHASE_ORDER">Set them up in Setup › Terms templates › Service purchase order</Link> : "Ask an administrator to set them up in Setup › Terms templates › Service purchase order"}.</span>
-              </div>
-            )}
-            {terms && (
-              <>
-                <p className="muted" style={{ marginTop: 0 }}><b>{terms.title}</b> · {terms.code} v{terms.version} — copied onto this order when it is raised. Later edits in Setup change future service POs only.</p>
-                <ol className="spo-terms">
-                  {terms.clauses.map((c, i) => <li key={i}>{c.heading ? <b>{c.heading}. </b> : null}{c.text}</li>)}
-                </ol>
-              </>
-            )}
+            <PoTermsPicker service value={terms} onChange={setTerms} />
           </Panel>
 
           <Panel title="Remarks"><TextArea rows={2} value={head.remarks} onChange={(e) => setHead({ ...head, remarks: e.target.value })} /></Panel>

@@ -18,9 +18,9 @@ const projectSchema=makeSchema({
   clientName:{type:String,required:true},tenderNo:String,awardNo:String,poNo:String,schedule:String,site:String,awardDate:Date,completionDate:Date,
   salesOrder:oid('SalesOrder',false),manager:oid('User'),viewers:[oid('User',false)],status:{type:String,enum:STATUSES,default:'TENDERING'},
   revision:{type:Number,default:1},version:{type:Number,default:0},sourceHash:String,sourceSelectionKey:{type:String,required:true},sourceName:String,sourceReview:Schema.Types.Mixed,
-  points:{type:[point],validate:v=>v.length>0&&v.length<=MAX_POINTS},contractValue:cents(),contractTax:cents(false),taxComplete:Boolean,taxMethod:{type:String,enum:["GROUP","LINE"],default:"GROUP"},
+  points:{type:[point],validate:v=>v.length>0&&v.length<=MAX_POINTS},contractValue:cents(),contractTax:cents(false),taxComplete:Boolean,taxMethod:{type:String,enum:["GROUP","LINE","SCHEDULE"],default:"GROUP"},
   totalBilled:{...cents(false),default:0},totalDiscount:{...cents(false),default:0},totalExpense:{...cents(false),default:0},totalMaterial:{...cents(false),default:0},cashOut:{...cents(false),default:0},cashIn:{...cents(false),default:0},
-  approvalMatrix:{expenseLimit:{...cents(false),default:0},approvers:[oid('User',false)]},closedAt:Date,closedBy:oid('User',false)
+  approvalMatrix:{revisionApprover:oid('User',false),excessApprover:oid('User',false),expenseApprover:oid('User',false),finalApprover:oid('User',false),expenseLimit:{...cents(false),default:0},approvers:[oid('User',false)]},closedAt:Date,closedBy:oid('User',false)
 });
 projectSchema.index({plant:1,contractKey:1},{unique:true});
 projectSchema.index({plant:1,number:1},{unique:true});

@@ -5,7 +5,8 @@ import { postOutbound, UNUSABLE_STORE_TYPES } from '../../services/stockService.
 import { badRequest, conflict, forbidden, notFound } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
 import { digest, identity, text, number, paise, extendedPaise, qtyAdd, checkExcess, raValue, canTransition, allocateTax } from './policy.js';
-import { reviewMasters, ensureMasters, validateFile } from './import.js';
+import { sourceManifest } from './tenderPackage.js';
+import { reviewMasters, ensureMasters } from './import.js';
 import { verifySourceReview } from './sourceReview.js';
 const M=n=>mongoose.model(n),same=(a,b)=>String(a?._id||a)===String(b?._id||b);
 const permit=(actor,key)=>actor.permissionSet?.has(key)||actor.permissionSet?.has('*');
@@ -37,20 +38,23 @@ function dateOrNow(value){return date(value,'Date')||new Date();}
 async function currentDocs(p,session){const list=await Doc.find({plant:p.plant,project:p._id}).sort({kind:1,revision:-1}).session(session).lean();const map=new Map();for(const d of list){const key=d.kind+'|'+d.documentKey;if(!map.has(key))map.set(key,d);}return map;}
 function assertApprover(p,a,e){
   if(!permit(a,'projects.approve'))throw forbidden('Project approval permission is required.');
-  if(p.approvalMatrix?.approvers?.length&&!p.approvalMatrix.approvers.some(id=>same(id,a._id))&&!admin(a))throw forbidden('You are not an assigned project approver.');
+  const assignee=({REVISION:'revisionApprover',EXCESS:'excessApprover',EXPENSE:'expenseApprover',RA_BILL:e?.data?.final?'finalApprover':null})[e?.kind];
+  const designated=assignee&&p.approvalMatrix?.[assignee];
+  if(designated&&!same(designated,a._id)&&!admin(a))throw forbidden('This decision is assigned to another project approver.');
+  if(!designated&&p.approvalMatrix?.approvers?.length&&!p.approvalMatrix.approvers.some(id=>same(id,a._id))&&!admin(a))throw forbidden('You are not an assigned project approver.');
   if(e&&same(e.createdBy,a._id))throw forbidden('The requester cannot approve their own request.');
 }
 
 async function evidence(p,id,kind,session){validId(id,'Evidence');const d=await Doc.findOne({_id:id,plant:p.plant,project:p._id,kind}).select('_id').session(session).lean();if(!d)throw badRequest('Attach the required evidence in this project first.');return d._id;}
-export async function createProject({body,file,actor,session}){
-  const plant=await requireNationalPlant();validateFile(file);
+export async function createProject({body,file,files=[file],actor,session}){
+  const plant=await requireNationalPlant();
+  const {hashes,sourceHash}=sourceManifest(files);
   if(body.confirmed!==true)throw badRequest('Explicitly verify the annexure rows and master identities.');
   const name=text(body.name,'Project name'),clientName=text(body.clientName,'Client'),tenderNo=text(body.tenderNo||'','Tender number',120,false),awardNo=text(body.awardNo||'','Award number',120,false),poNo=text(body.poNo||'','PO number',120,false),schedule=text(body.schedule||'','Schedule / package',100,false);
   if(!tenderNo&&!awardNo&&!poNo)throw badRequest('Enter tender, award or PO reference.');
   const contractKey=digest([identity(clientName),identity(awardNo||poNo||tenderNo),identity(schedule)]);
   await Promise.all([Project.init(),Event.init(),Doc.init()]);
   const idx=await M('Item').collection.indexes();if(!idx.some(i=>i.unique&&i.key?.sku===1&&Object.keys(i.key).length===1))throw conflict('Global item SKU uniqueness index must be ready before import.');
-  const sourceHash=digest(file.buffer);
   const sourceReview=verifySourceReview({body,plant:plant._id,sourceHash});
   const review=await reviewMasters({plant:plant._id,rows:body.rows,sourceHash,taxMethod:body.taxMethod||"GROUP",session});
   if(!review.ready||review.token!==body.token)throw conflict('The annexure or master identities changed. Review again.');
@@ -73,8 +77,15 @@ export async function createProject({body,file,actor,session}){
     if(r.kind==='MATERIAL'&&!materials.some(m=>same(m.item,r.id)))materials.push({item:r.id,sku:r.sku,name:r.description,uom:r.uom,planned:r.quantity,source:r.source});
     return {code:r.point,description:r.description,kind:r.kind,item:r.id,sku:r.sku,uom:r.uom,quantity:r.quantity,rate:r.rate,amount:r.amount,printedRate:r.printedRate,rateBasis:r.rateBasis,gst:r.gst??undefined,tax:r.tax??undefined,source:r.source,manager:actor._id,materials};
   });
-  const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:String(file.originalname).slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,createdBy:actor._id}],{session});
-  await Doc.create([{plant:p.plant,project:p._id,kind:'ANNEXURE',revision:1,status:'APPROVED',name:p.sourceName,mime:file.mimetype||'application/octet-stream',checksum:sourceHash,bytes:file.buffer.length,content:file.buffer,createdBy:actor._id,approvedBy:actor._id,approvedAt:new Date()}],{session});
+  const [p]=await Project.create([{_id:id,plant:plant._id,number:'NIL-PRJ-'+id.toHexString().toUpperCase(),contractKey,name,clientName,tenderNo,awardNo,poNo,schedule,site:text(body.site||'','Site',300,false),awardDate,completionDate,salesOrder:body.salesOrder||undefined,manager:actor._id,sourceHash,sourceSelectionKey,sourceName:files.map(f=>f.originalname).join(", ").slice(0,200),sourceReview,points,contractValue:review.total,contractTax:review.taxTotal??undefined,taxComplete:review.taxComplete,taxMethod:review.taxMethod,createdBy:actor._id}],{session});
+  for(const [i,original] of files.entries()){
+    const multi=files.length>1;
+    await Doc.create([{plant:p.plant,project:p._id,kind:multi?'TENDER_SOURCE':'ANNEXURE',
+      documentKey:multi?'S'+(i+1):'DEFAULT',revision:1,status:'APPROVED',
+      name:String(original.originalname).slice(0,200),mime:original.mimetype||'application/octet-stream',
+      checksum:hashes[i],bytes:original.buffer.length,content:original.buffer,
+      createdBy:actor._id,approvedBy:actor._id,approvedAt:new Date()}],{session});
+  }
   await audit(p,actor,'CREATE','Created reviewed project and locked BOQ revision 1.',session);return p.toObject();
 }
 export async function listProjects(plant,query,actor){
@@ -121,7 +132,7 @@ export async function detail(plant,id,actor,{page=1}={}){
 export async function uploadDocument({plant,id,actor,body,file,session}){
   const p=await project(id,plant,session);if(p.status==='CLOSED')throw conflict('Closed project is locked.');
   const kind=String(body.kind);
-  if(!['PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))throw badRequest('Choose a valid project document type.');
+  if(!['AWARD','FREE_SUPPLY','PO','BG','AGREEMENT','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE','EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))throw badRequest('Choose a valid project document type.');
   if(!['EXPENSE_EVIDENCE','PAYMENT_EVIDENCE'].includes(kind))requireManager(p,actor);
   else if(!isManager(p,actor)&&!p.points.some(x=>same(x.manager,actor._id)))throw forbidden('You are not assigned to a BOQ point.');
   if(!file?.buffer?.length||file.buffer.length>5*1024*1024||!/\.(pdf|xlsx|xls|csv|png|jpe?g)$/i.test(file.originalname))throw badRequest('Attach a PDF, Excel, CSV or image up to 5 MB.');
@@ -185,7 +196,10 @@ export async function actionProject({plant,id,body,actor,session}){
     const ids=Array.isArray(body.approvers)?body.approvers:[];if(ids.length>20)throw badRequest('At most 20 project approvers.');
     p.approvalMatrix={expenseLimit:paise(body.expenseLimit,'Expense approval limit',true),approvers:[]};
     for(const user of [...new Set(ids)])p.approvalMatrix.approvers.push(await assignedUser(user,plant,session));
-    e=await add('ASSIGNMENT',{policy:true,expenseLimit:p.approvalMatrix.expenseLimit,approvers:p.approvalMatrix.approvers});
+    for(const key of ['revisionApprover','excessApprover','expenseApprover','finalApprover']){
+      if(body[key])p.approvalMatrix[key]=await assignedUser(body[key],plant,session);
+    }
+    e=await add('ASSIGNMENT',{policy:true,...p.toObject().approvalMatrix});
   }else if(action==='MATERIAL_PLAN'){
     need('projects.update');work(p);if(!pt)throw badRequest('Choose a point.');requirePoint(p,pt,actor);
     const item=await owned('Item',body.item,plant,session,'sku name type uom isActive isSerialTracked');

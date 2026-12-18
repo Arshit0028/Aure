@@ -79,6 +79,16 @@ try{
  // Browser automatically prepares all sheets without selecting a worksheet.
  await m.p.goto(web+'/projects/new');await m.p.locator('input[type=file]').setInputFiles({name:'schedule.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});
  await m.p.getByRole('heading',{name:'Review 3 rows'}).waitFor({timeout:30000});assert.equal(await m.p.getByText('Allow configured AI provider').count(),0);assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
+ const preview=m.p.getByTestId('project-preview');
+ await preview.waitFor({timeout:30000});
+ assert.match(await preview.innerText(),/schedule.xlsx/i);
+ await preview.getByRole('button',{name:'Edit details'}).click();
+ await m.p.getByLabel('Project name',{exact:true}).fill('Preview only');
+ await preview.getByRole('heading',{name:'Preview only'}).waitFor();
+ await preview.getByRole('button',{name:'Manage files'}).click();
+ await m.p.getByRole('button',{name:'Replace files'}).waitFor();
+ await preview.getByRole('button',{name:'Review BOQ'}).click();
+ assert.equal(await m.p.getByLabel('point row 3').inputValue(),'M1');
  const rows=inspection.rows;
  const review=await request(m,'post','/review',{data:{rows,sourceHash:inspection.sourceHash}});assert.equal(review.ready,true,JSON.stringify(review.rows));assert.equal(review.rows[0].item.id,String(existing));assert.equal(review.newCount,2);assert.equal(review.total,35000);assert.equal(review.taxTotal,6300);
  const wrongKind=await request(m,'post','/review',{data:{rows:[{...rows[0],kind:'PRODUCT',sku:'CI-NATIONAL-WORK'}],sourceHash:inspection.sourceHash}});assert.equal(wrongKind.ready,false);assert.equal(wrongKind.rows[0].create,null);
@@ -101,6 +111,11 @@ try{
  await action('STATUS',{target:'IN_PROGRESS'});
  const materialId=new mongoose.Types.ObjectId(project.points[0].materials[0].item);
  await mongoose.connect(uri);const testDb=mongoose.connection.db;
+ const materialTerms=id(), serviceTerms=id();
+ await testDb.collection('document_terms_templates').insertMany([
+  {_id:materialTerms,code:'SITE',title:'Site delivery',module:'PURCHASE_ORDER',isActive:true,isDefault:false,version:3,clauses:[{text:'Deliver to site.'}]},
+  {_id:serviceTerms,code:'TEST',title:'Commissioning',module:'SERVICE_PURCHASE_ORDER',isActive:true,isDefault:true,version:1,clauses:[{text:'Provide test reports.'}]}
+ ]);
  const projectSupplier=id();await testDb.collection('suppliers').insertOne({_id:projectSupplier,code:'CI-NIL-PROJ-SUP',name:'Synthetic project supplier',stateCode:'02',registrationStatus:'APPROVED',isActive:true});
  await testDb.collection('items').updateOne({_id:materialId},{$set:{tax:gst,preferredSupplier:projectSupplier}});
  await testDb.collection('items').updateOne({_id:existing},{$set:{tax:gst,preferredSupplier:projectSupplier}});
@@ -110,16 +125,21 @@ try{
  }
  await mongoose.disconnect();
  // Project-linked procurement uses the standard service, preview, master tax and idempotent draft.
- const poPayload={supplier:String(projectSupplier),warehouse:String(warehouse),nationalProject:project._id,projectPoint:point,manualReason:'Synthetic site procurement',lines:[{item:String(materialId),quantity:2,rate:50}],requestKey:id().toString()};
+ const poPayload={termsTemplate:String(materialTerms),termsVersion:3,supplier:String(projectSupplier),warehouse:String(warehouse),nationalProject:project._id,projectPoint:point,manualReason:'Synthetic site procurement',lines:[{item:String(materialId),quantity:2,rate:50}],requestKey:id().toString()};
  const poRequest=async(who,path,data,expected)=>{const r=await who.c.request.post(api+'/api/procurement/purchase-orders'+path,{headers:who.h,data});const raw=await r.text();assert.equal(r.status(),expected,raw.slice(0,1000));return JSON.parse(raw).data;};
  const poPreview=await poRequest(m,'/preview',poPayload,200);assert.equal(poPreview.projectNumber,project.number);assert.equal(poPreview.taxTotal,18);
+ assert.equal(poPreview.termsTemplate,String(materialTerms));
+ await poRequest(m,'/preview',{...poPayload,termsVersion:2},409);
+ await poRequest(m,'/preview',{...poPayload,termsTemplate:String(serviceTerms)},400);
  await poRequest(f,'/preview',poPayload,403);
  await poRequest(m,'/preview',{...poPayload,projectPoint:id().toString()},400);
  await poRequest(m,'/preview',{...poPayload,warehouse:String(otherWarehouse)},400);
  await poRequest(m,'/preview',{...poPayload,lines:[{item:String(existing),quantity:1,rate:50}]},400);
  const linkedPo=await poRequest(m,'',poPayload,201);assert.equal(String(linkedPo.nationalProject),String(project._id));assert.equal(String(linkedPo.plant),String(national));assert.equal(linkedPo.grandTotal,118);
+ assert.equal(linkedPo.terms[0].body,'Deliver to site.');
+ assert.equal(linkedPo.termsVersion,3);
  const againPo=await poRequest(m,'',poPayload,201);assert.equal(againPo._id,linkedPo._id);
- const servicePo=await poRequest(m,'',{supplier:String(projectSupplier),nationalProject:project._id,projectPoint:point,poType:'SERVICE',manualReason:'Synthetic site service',lines:[{item:String(existing),quantity:1,rate:50}],requestKey:id().toString()},201);assert.equal(servicePo.poType,'SERVICE');
+ const servicePo=await poRequest(m,'',{supplier:String(projectSupplier),nationalProject:project._id,projectPoint:point,poType:'SERVICE',manualReason:'Synthetic site service',lines:[{item:String(existing),quantity:1,rate:50}],requestKey:id().toString()},201);assert.equal(servicePo.poType,'SERVICE');assert.equal(servicePo.terms[0].body,'Provide test reports.');
  const projectPoDetail=await request(m,'get',base);assert.equal(projectPoDetail.purchaseOrders.length,2);assert.equal(projectPoDetail.project.totalMaterial,0);assert.equal(projectPoDetail.project.totalExpense,0);
  await m.p.goto(web+'/projects/'+project._id);await m.p.getByRole('tab',{name:'Purchase orders'}).click();await m.p.getByRole('link',{name:linkedPo.number}).waitFor();await m.p.getByRole('link',{name:'New material PO'}).click();await m.p.getByLabel('Linked project').waitFor();assert.equal(await m.p.getByLabel('Linked project').inputValue(),String(project._id));
  for(const po of [linkedPo,servicePo]){const cancel=await m.c.request.post(api+'/api/purchase/orders/'+po._id+'/cancel',{headers:m.h,data:{reason:'Synthetic test draft cancellation'}});assert.equal(cancel.status(),200,await cancel.text());}

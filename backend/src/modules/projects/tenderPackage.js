@@ -1,0 +1,90 @@
+import {signInspection} from './sourceReview.js';
+import {suggestHeader,annexureKey} from './preview.js';
+import {digest,invalid} from './policy.js';
+import {inspectAnnexure,validateFile} from './import.js';
+
+export function sourceManifest(files){
+  if(!files?.length||files.length>8)invalid('Select one to eight tender documents.');
+  const hashes=files.map(file=>digest(validateFile(file).buffer));
+  if(new Set(hashes).size!==files.length)invalid('The same file was selected twice. Remove the duplicate.');
+  if(files.reduce((s,f)=>s+f.buffer.length,0)>16*1024*1024)invalid('Select up to 16 MB of tender documents in total.');
+  return {hashes,sourceHash:hashes.length===1?hashes[0]:digest(hashes)};
+}
+
+export function classify(name,result){
+  const text=[name,...(result.sheets||[]).slice(0,2).map(s=>s.rawText||s.rows.slice(0,10).flat().join(' '))].join(' ').replace(/\s+/g,' ');
+  if(/free of cost|free issue items|without charge/i.test(text.slice(0,700)))return 'FREE_SUPPLY';
+  if(!result.rows.length&&/letter of award|\baward\b|\bLOA\b/i.test(text))return 'AWARD';
+  if(!result.rows.length&&/description of (?:the )?items/i.test(text)&&/as required/i.test(text))return 'QUANTITY_LIST';
+  return result.rows.length?'SCHEDULE':'REVIEW';
+}
+
+export async function inspectPackage(files,plant){
+  const {sourceHash}=sourceManifest(files);
+  const parts=[];
+  // Run OCR serially so pages do not race the local worker.
+  for(const file of files){
+    const result=await inspectAnnexure(file,plant);
+    parts.push({name:file.originalname,role:classify(file.originalname,result),result});
+  }
+  const draft=combineTender(parts,sourceHash);
+  return {...draft,receipt:signInspection(draft,plant)};
+}
+
+export function combineTender(parts,sourceHash){
+  const multi=parts.length>1;
+  const out={sourceHash,method:multi?'PACKAGE':parts[0].result.method,rows:[],sheets:[],coverage:[],warnings:[],metadata:{},sources:[],totals:[],tableCount:0};
+  const schedules=[];
+  const annexId=annexureKey;
+  const awardTotals=new Set();
+  const supplied=new Set(parts.map(p=>p.name.match(/annexure[\s._-]*([ivxl]+|\d+)\b/i)?.[1]).filter(Boolean).map(annexId));
+  const mentioned=new Set();
+  for(const {role,result} of parts)if(role==='AWARD'){
+    for(const sheet of result.sheets||[]){
+      const raw=sheet.rawText||'';
+      for(const match of raw.matchAll(/\bannexures?[\s.:–-]+((?:[ivxl]+|\d+)\b(?:\s*(?:,|&|and)\s*(?:[ivxl]+|\d+)\b)*)/gi)){
+        for(const label of match[1].split(/\s*(?:,|&|and)\s*/i))mentioned.add(annexId(label));
+      }
+      for(const line of raw.split('\n')){
+        const amount=line.match(/\b(?:grand\s+)?total\b[^\n]{0,70}?\s(\d[\d,]*\.\d{2})\s*$/i)?.[1];
+        if(amount)awardTotals.add(amount.replace(/,/g,''));
+        if(amount)out.warnings.push('Award total found on '+sheet.name+': ₹ '+amount+'. Check the tax basis and compare with the priced schedules.');
+      }
+    }
+  }
+  out.missingAnnexures=[...mentioned].filter(id=>!supplied.has(id));
+  out.awardTotal=awardTotals.size===1?[...awardTotals][0]:null;
+  for(const id of mentioned)if(!supplied.has(id))out.warnings.push('Award refers to Annexure '+id+'. No matching filename was found. Check whether it is included or belongs to a separate package.');
+
+  for(const [i,{name,role,result:r}] of parts.entries()){
+    const id='S'+(i+1),prefix=multi?id+' / ':'';
+    const included=role==='SCHEDULE';
+    out.sources.push({id,name,role,lines:included?r.rows.length:0,pages:r.sheets?.length||0,subtotal:r.declaredTotal,tax:r.declaredTax});
+    for(const [k,v] of Object.entries(r.metadata||{})){
+      if(v&&out.metadata[k]&&out.metadata[k]!==v)out.warnings.push(prefix+'Conflicting '+k+' across documents. Check the contract header.');
+      else if(v)out.metadata[k]=v;
+    }
+    if(!r.sheets?.length)out.warnings.push(prefix+'Source pages unavailable. Verify the original before using any draft lines.');
+    if(role==='QUANTITY_LIST')out.warnings.push(prefix+'Unpriced item list. Confirm free supply and quantities against the original. Do not create priced work from this list.');
+    else if(role==='AWARD'||role==='FREE_SUPPLY'){
+      out.warnings.push(prefix+(role==='AWARD'?'Award reference only. Compare all listed schedules against the original. Do not duplicate award totals as work.':'Free supply reference only. Link verified quantities to a BOQ point through material planning. No rates or stock movements inferred.'));
+    }else out.warnings.push(...r.warnings.map(w=>prefix+w));
+    out.sheets.push(...(r.sheets||[]).map(s=>({...s,name:prefix+s.name})));
+    out.coverage.push(...r.coverage.map(c=>({...c,name:prefix+c.name,extracted:included?c.extracted:0})));
+    out.totals.push(...(r.totals||[]).map(t=>({...t,source:prefix+t.source})));
+    if(!included)continue;
+    schedules.push(r);
+    out.tableCount+=r.tableCount||0;
+    const ref=v=>multi&&v?id+'-'+v:v;
+    out.rows.push(...r.rows.map(row=>({...row,point:ref(row.point),parent:ref(row.parent),source:prefix+row.source})));
+  }
+  if(out.rows.length>500)invalid('The combined BOQ exceeds 500 lines. Split the tender into complete packages.');
+  const sum=key=>schedules.length&&schedules.every(s=>/^\d+(\.\d{1,2})?$/.test(String(s[key]).replace(/,/g,'')))?
+    (schedules.reduce((n,s)=>n+Math.round(Number(String(s[key]).replace(/,/g,''))*100),0)/100).toFixed(2):'';
+  out.declaredTotal=multi?sum('declaredTotal'):schedules[0]?.declaredTotal||'';
+  out.declaredTax=multi?sum('declaredTax'):schedules[0]?.declaredTax||'';
+  out.metadata=suggestHeader(parts,out.metadata);
+  if(!multi)return {...parts[0].result,...out};
+  out.warnings.unshift('Verify every source. Totals cover detected priced schedules only. Point codes include the file number. All originals remain internal project documents.');
+  return out;
+}

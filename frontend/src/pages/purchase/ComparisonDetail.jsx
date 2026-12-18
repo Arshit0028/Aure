@@ -4,6 +4,7 @@ import { ArrowLeft, Award, CheckCircle2, CircleAlert, Download, Pencil, Plus, Sh
 import { useResource } from "../../api/hooks.js";
 import { post, put, request } from "../../api/client.js";
 import { PageHeader, Panel, Skeleton, StatusPill, Modal, Field, TextInput, TextArea, Select, fmtDate, fmtDateTime } from "../../components/primitives.jsx";
+import PoTermsPicker from "../../components/purchase/PoTermsPicker.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
 import { downloadXlsx } from "../../lib/downloadXlsx.js";
 import { STATUS_TONE, STATUS_WORD, computeTotals, awardProblems, quoteOf, withQuote, inr } from "./comparisonShared.js";
@@ -160,6 +161,7 @@ export default function ComparisonDetail() {
      when the plant cannot be told from anything else. It never prints on the supplier's copy. */
   const { data: stores } = useResource("/masters/warehouses", { limit: 100 }, { quiet: true });
   const storeList = (stores?.data || stores || []).filter((w) => w?._id);
+  const [termsChoice, setTermsChoice] = useState({});
   const [store, setStore] = useState("");
 
   const run = async (fn) => { setBusy(true); try { await fn(); setDlg(null); await reload(); return true; } catch { return false; } finally { setBusy(false); } };
@@ -237,6 +239,7 @@ export default function ComparisonDetail() {
             {c.purchaseOrder ? <Link className="btn" to={`/purchase/orders/${c.purchaseOrder}`}><ShoppingCart size={15} aria-hidden="true" /> {c.purchaseOrderNumber}</Link>
               : c.can.purchaseOrder && (
                 <div className="cmp-raise">
+                  <PoTermsPicker value={termsChoice} onChange={setTermsChoice} />
                   <label className="cmp-raise__store">
                     <span>Deliver into</span>
                     <Select
@@ -247,7 +250,7 @@ export default function ComparisonDetail() {
                       options={storeList.map((w) => ({ value: w._id, label: `${w.name}${w.code ? ` (${w.code})` : ""}` }))}
                     />
                   </label>
-                  <button className="btn btn--primary" disabled={busy || Boolean(awardedNoState)} title={awardedNoState ? `Add ${awardedNoState.supplierName}'s GSTIN or state on the Supplier master first` : undefined} onClick={() => run(async () => { const { data } = await post(`${base}/purchase-order`, store ? { warehouse: store } : {}, { notify: "Purchase order raised" }); return data; })}><ShoppingCart size={15} aria-hidden="true" /> Raise the purchase order</button>
+                  <button className="btn btn--primary" disabled={busy || Boolean(awardedNoState)} title={awardedNoState ? `Add ${awardedNoState.supplierName}'s GSTIN or state on the Supplier master first` : undefined} onClick={() => run(async () => { const { data } = await post(`${base}/purchase-order`, { ...termsChoice, warehouse: store || undefined }, { notify: "Purchase order raised" }); return data; })}><ShoppingCart size={15} aria-hidden="true" /> Raise the purchase order</button>
                 </div>
               )}
           </>

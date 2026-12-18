@@ -1,3 +1,4 @@
+import { snapshot as termsSnapshot } from './termsLibrary.js';
 import mongoose from 'mongoose';
 import {choosePurchaseUnit} from './purchaseUnitPolicy.js';
 import { withTransaction } from '../config/db.js';
@@ -103,7 +104,18 @@ export async function createPurchaseOrder(args = {}) {
   });
 }
 
-async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, paymentTerms, deliveryTerms, freight = 0,
+export async function orderTerms(service, template, version) {
+  if (template != null && (typeof template !== 'string' || !mongoose.isObjectIdOrHexString(template))) {
+    throw badRequest('Choose a valid terms template.');
+  }
+  const terms = await termsSnapshot(service ? 'SERVICE_PURCHASE_ORDER' : 'PURCHASE_ORDER', template);
+  if (version !== undefined && version !== (terms?.version ?? 0)) {
+    throw conflict('Terms changed in Setup. Reopen the order review and check the latest clauses.');
+  }
+  return terms;
+}
+
+async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, paymentTerms, deliveryTerms, termsTemplate, termsVersion, freight = 0,
   supplierQuotation, rfq, requestKey, actor, session: outer, poType = 'MATERIAL', salesOrder, workOrder, nationalProject, projectPoint, dryRun = false }) {
   const national= nationalProject ? await requireNationalPlant() : null;
   if(national&&!actor?.permissionSet?.has('*')&&(!actor?.permissionSet?.has('projects.read')||!['projects.update','projects.create','projects.approve','projects.post','projects.export','admin.read'].some(k=>actor.permissionSet.has(k))))throw Object.assign(new Error('Operational National project access is required.'),{status:403,statusCode:403,expose:true});
@@ -225,8 +237,8 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       job: serviceFor.job,
     })) || (await homePlant()) || (await solePlant()) || undefined;
     const tax = await resolvePurchaseTax({ lines: built, supplier: sup, plant: deliveringPlant, warehouse: whId, actor, freight: freightAmt });
-    /* A service PO takes the Service PO terms from Setup (copied now, so a later edit of the template never changes it). */
-    const terms = service ? await serviceTerms() : null;
+    // Freeze material and service terms alike, including the absence of a default.
+    const terms = await orderTerms(service, termsTemplate, termsVersion);
     const doc = {
       /* A preview takes no number: nothing is saved. */
       number: dryRun ? null : await nextNumber('PurchaseOrder'),
@@ -246,10 +258,10 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       status: 'DRAFT', requestKey: requestKey ? String(requestKey).slice(0, 80) : undefined,
       remarks: remarks || (service ? `Service PO — ${String(manualReason || '').trim()}` : mrs.length ? `Against ${mrs.map((m) => m.number).join(', ')}` : `Manual PO — ${String(manualReason || '').trim()}`),
       createdBy: actor?._id,
+      ...(terms ? { terms: terms.clauses.map((c, i) => ({ heading: c.heading, body: c.text, sortOrder: i + 1 })), termsTitle: terms.title, termsTemplate: terms.template, termsVersion: terms.version } : { termsVersion: 0 }),
       ...(service ? {
         poType: 'SERVICE', manual: true,
         salesOrder: serviceFor.salesOrder || undefined, workOrder: serviceFor.workOrder || undefined, job: serviceFor.job || undefined,
-        ...(terms ? { terms: terms.clauses.map((c, i) => ({ heading: c.heading, body: c.text, sortOrder: i + 1 })), termsTitle: terms.title, termsTemplate: terms.template, termsVersion: terms.version } : {}),
       } : {}),
     };
     if (dryRun) return previewOf(doc, built, sup, { manualReasonNeeded: anyManual && String(manualReason || '').trim().length < 5 });
@@ -311,7 +323,7 @@ async function previewOf(doc, built, sup, { manualReasonNeeded = false } = {}) {
     };
   });
   return {
-    preview: true, nationalProject:doc.nationalProject,projectNumber:doc.projectNumber,projectPointCode:doc.projectPointCode,
+    preview: true, termsTemplate: doc.termsTemplate, termsVersion: doc.termsVersion, nationalProject:doc.nationalProject,projectNumber:doc.projectNumber,projectPointCode:doc.projectPointCode,
     supplier: { _id: sup._id, code: sup.code, name: sup.name, gstin: sup.gstin || null, stateCode: sup.stateCode || null, paymentTerms: sup.paymentTerms || null, paymentTermDays: sup.paymentTermDays ?? null },
     warehouse: wh ? { _id: wh._id, code: wh.code, name: wh.name } : null,
     expectedDate: doc.expectedDate || null, paymentTermDays: doc.paymentTermDays, paymentTerms: doc.paymentTerms || '', deliveryTerms: doc.deliveryTerms || '',

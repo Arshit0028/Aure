@@ -6,6 +6,7 @@ import { api } from "../../api/client.js";
 import { useAuth } from "../../context/AuthContext.jsx";
 import { PageHeader } from "../../components/primitives.jsx";
 import "../../styles/document-centre.css";
+import { readTerms } from "../../lib/termsImport.js";
 import PlaceholderHelp from "../../components/PlaceholderHelp.jsx";
 
 /**
@@ -35,7 +36,7 @@ const MODULE_LABELS = {
 };
 
 import { unwrap } from "../../api/client.js";
-const errorText = (err) => err?.response?.data?.message || err?.message || "Could not save.";
+const errorText = (err) => err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || "Could not save.";
 const blank = (module) => ({ _id: null, module, title: "", clauses: [{ heading: "", text: "" }], isDefault: false, isActive: true });
 
 export default function TermsTemplates() {
@@ -47,7 +48,7 @@ export default function TermsTemplates() {
   const [module, setModule] = useState(MODULE_LABELS[params.get("module")] ? params.get("module") : "SALES_INVOICE");
   const [showRetired, setShowRetired] = useState(false);
   const { data, loading, reload } = useResource(`/settings/terms?module=${module}&includeInactive=${showRetired}`);
-  const templates = useMemo(() => (Array.isArray(data) ? data : []), [data]);
+  const templates = useMemo(() => (Array.isArray(data) ? data.filter(t => t.module === module) : []), [data, module]);
 
   const [draft, setDraft] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -74,6 +75,24 @@ export default function TermsTemplates() {
     if (j < 0 || j >= c.length) return;
     [c[i], c[j]] = [c[j], c[i]];
     set({ clauses: c });
+  };
+
+  const importFile = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setSaving(true);
+    setError(null);
+    setSaved(null);
+    try {
+      const imported = await readTerms(file);
+      setDraft({ ...blank(module), ...imported });
+      setSaved(`Preview only · ${imported.clauses.length} clauses. Give this template a unique title and check company names and payment terms before saving. Templates are shared across plants.`);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const save = async () => {
@@ -130,7 +149,7 @@ export default function TermsTemplates() {
         <aside className="dc-list">
           <label className="dc-field">
             <span>Document type</span>
-            <select value={module} onChange={(e) => { setDraft(null); setModule(e.target.value); }}>
+            <select disabled={saving} value={module} onChange={(e) => { setDraft(null); setModule(e.target.value); }}>
               {Object.entries(MODULE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
           </label>
@@ -153,6 +172,12 @@ export default function TermsTemplates() {
               <small>for {MODULE_LABELS[module].toLowerCase()}</small>
             </button>
           )}
+          {editable && <label className="dc-field" style={{padding:12}}>
+            <strong>Import terms</strong>
+            <input type="file" accept=".docx,.txt" disabled={saving || loading}
+              style={{maxWidth:"100%"}} onChange={importFile} />
+            <small>Word or text · up to 5 MB. Opens a new editable draft. Save any current edits first.</small>
+          </label>}
         </aside>
 
         {draft && (
