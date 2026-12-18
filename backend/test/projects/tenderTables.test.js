@@ -79,3 +79,34 @@ test('plausible incomplete measured work is retained even when called a schedule
  const d=prepareTender([{name:'PDF page 1 (OCR)',page:1,grid:true,ocr:true,rows:[hdr,['1','Schedule of quantities to be surveyed','NOS','2','',''],['2','Second measurement','NOS','3','10','30']]}]);
  assert.equal(d.rows.length,2);assert.equal(d.rows[0].point,'1');assert.ok(d.rows[0].issues.some(x=>x.includes('Missing')));
 });
+
+import {textBand} from '../../ocr/grid.mjs';
+test('independent crop ignores specks and preserves multiline evidence',()=>{
+ const pixels=new Uint8Array(100*50*4).fill(255);
+ const cell={width:100,height:50,getContext:()=>({getImageData:()=>({data:pixels})})};
+ pixels.fill(0,0,8);
+ pixels.fill(0,20*400,30*400);
+ assert.deepEqual(textBand(cell),[16,18]);
+ pixels.fill(0,37*400,46*400);
+ assert.deepEqual(textBand(cell),[0,50]);
+});
+test('a decimal half tie reconciles only after explicit review',()=>{
+ const row={point:'52(b)',description:'PVC pipe',uom:'MTR',quantity:'50',rate:'301.96',amount:'15097.75'};
+ assert.equal(roundedRateCandidate(row.quantity,row.rate,row.amount),301.955);
+ assert.equal(roundedRateCandidate('50','301.95','15097.75'),null);
+ assert.throws(()=>normalizeRows([row]),/differs/);
+ assert.equal(normalizeRows([{...row,rateBasis:'PRINTED_AMOUNT'}])[0].amount,1509775);
+});
+test('OCR fragments need independent price evidence and remain traceable',()=>{
+ const d=prepareTender([{name:'PDF page 1 (OCR)',ocr:true,page:1,rows:[
+  ['Point','Description','Unit','Qty','Rate','Amount'],
+  ['7','Concrete','CUM','590','5470.68','or 3227701.33'],
+  ['12','Brick masonry','SQM','713','926.50','TT 660595.91'],
+  ['13','Other','SQM','713','926.50','TT 660000.00'],
+  ['14','Work','SQM','563900','490.19','2858278.95']
+ ]}]);
+ assert.deepEqual(d.rows.map(r=>r.amount),['3227701.33','660595.91','TT 660000.00','2858278.95']);
+ assert.match(d.rows[0].issues.join(' '),/or 3227701.33/);
+ assert.equal(d.rows[3].quantity,'563900');
+ assert.equal(d.rows[3].roundedRate,undefined);
+});

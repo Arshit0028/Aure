@@ -42,3 +42,10 @@ test('execution and completion gates require the latest document revision',()=>{
  assert.deepEqual(pendingDocuments('TESTING',docs),['COMPLETION_CERTIFICATE']);
  assert.deepEqual(pendingDocuments('AWARDED',[...docs,{kind:'PO',revision:2,status:'DRAFT'}]),['PO']);
 });
+
+import {matchesPrintedRate} from '../src/pages/projects/annexure.js';
+test('currency rate ties round up at the printed precision',()=>{
+  assert.equal(matchesPrintedRate(50,1509775,301.96,2),true);
+  assert.equal(matchesPrintedRate(50,1509775,301.95,2),false);
+  assert.equal(matchesPrintedRate(50,1509774,301.96,2),false);
+});

@@ -4,7 +4,7 @@ import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Sear
 import { api,get,post,upload,getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePlantAccess } from '../../components/PlantSwitcher.jsx';
-import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise } from './annexure.js';
+import { tenderProblem, progressFigures, pendingDocuments, mergeHeader, linePaise, matchesPrintedRate } from './annexure.js';
 import './projects.css';
 import ProjectPreview,{TenderUpload} from './ProjectPreview.jsx';
 
@@ -15,8 +15,8 @@ const date=v=>v?String(v).slice(0,10):'—';
 const statuses=['TENDERING','AWARDED','IN_PROGRESS','TESTING','COMPLETED','CLOSED'];
 const display=v=>String(v||'').replaceAll('_',' ');
 const blank=()=>({point:'',description:'',kind:'WORK',sku:'',uom:'',quantity:'',rate:'',amount:'',gst:'',parent:'',source:''});
-function roundingPreview(r){const n=v=>Number(String(v??'').replace(/,/g,''));if(!r.quantity||!r.rate||!r.amount)return undefined;const q=n(r.quantity),rate=n(r.rate),amount=n(r.amount),decimals=String(r.rate).split('.')[1]?.length||0;if(![q,rate,amount].every(Number.isFinite)||q<=0||rate<0||amount<0||decimals>12||linePaise(q,rate)===Math.round(amount*100))return undefined;const effective=Number((amount/q).toFixed(12));return Number(effective.toFixed(decimals))===rate&&linePaise(q,effective)===Math.round(amount*100)?String(effective):undefined;}
-function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ').toUpperCase();const counts=new Map(),points=new Set(rows.filter(r=>!r.parent).map(r=>key(r.point)));for(const r of rows){const k=key(r.parent)+'|'+key(r.point);counts.set(k,(counts.get(k)||0)+1);}const numeric=v=>/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/.test(String(v??'').trim())&&Number.isFinite(Number(String(v).replace(/,/g,'')));return rows.map(r=>{const errors=[];if(!key(r.point))errors.push('Enter printed point');if(!String(r.description||'').trim())errors.push('Enter description');if(!String(r.uom||'').trim())errors.push('Enter unit');if(!numeric(r.quantity)||Number(String(r.quantity).replace(/,/g,''))<=0)errors.push('Verify positive quantity');if(counts.get(key(r.parent)+'|'+key(r.point))>1)errors.push('Duplicate point');if(r.parent&&(!points.has(key(r.parent))||r.kind!=='MATERIAL'))errors.push('Verify material parent and kind');if(!r.parent){if(!numeric(r.rate)||Number(String(r.rate).replace(/,/g,''))<0)errors.push('Verify printed rate');if(r.amount&&!numeric(r.amount))errors.push('Verify printed amount');if(r.amount&&numeric(r.quantity)&&numeric(r.rate)&&numeric(r.amount)){const n=v=>Number(String(v).replace(/,/g,'')),diff=Math.abs(linePaise(n(r.quantity),n(r.rate))-Math.round(n(r.amount)*100));if(diff>0&&!r.roundedRate)errors.push('Reconcile quantity, rate and amount');}}return errors;});}
+function roundingPreview(r){const n=v=>Number(String(v??'').replace(/,/g,''));if(!r.quantity||!r.rate||!r.amount)return undefined;const q=n(r.quantity),rate=n(r.rate),amount=n(r.amount),decimals=String(r.rate).split('.')[1]?.length||0;if(![q,rate,amount].every(Number.isFinite)||q<=0||rate<0||amount<0||decimals>12||linePaise(q,rate)===Math.round(amount*100))return undefined;const effective=Number((amount/q).toFixed(12));return matchesPrintedRate(q,Math.round(amount*100),rate,decimals)&&linePaise(q,effective)===Math.round(amount*100)?String(effective):undefined;}
+function draftChecks(rows){const key=v=>String(v??'').trim().replace(/\s+/g,' ').toUpperCase();const counts=new Map(),points=new Set(rows.filter(r=>!r.parent).map(r=>key(r.point)));for(const r of rows){const k=key(r.parent)+'|'+key(r.point);counts.set(k,(counts.get(k)||0)+1);}const numeric=v=>/^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?$/.test(String(v??'').trim())&&Number.isFinite(Number(String(v).replace(/,/g,'')));return rows.map(r=>{const errors=[];if(!key(r.point))errors.push('Enter printed point');if(!String(r.description||'').trim())errors.push('Enter description');if(!String(r.uom||'').trim())errors.push('Enter unit');if(!numeric(r.quantity)||Number(String(r.quantity).replace(/,/g,''))<=0)errors.push('Verify positive quantity');if(counts.get(key(r.parent)+'|'+key(r.point))>1)errors.push('Duplicate point · also on row '+rows.flatMap((x,j)=>x!==r&&key(x.parent)===key(r.parent)&&key(x.point)===key(r.point)?[j+1]:[]).join(', '));if(r.parent&&(!points.has(key(r.parent))||r.kind!=='MATERIAL'))errors.push('Verify material parent and kind');if(!r.parent){if(!numeric(r.rate)||Number(String(r.rate).replace(/,/g,''))<0)errors.push('Verify printed rate');if(r.amount&&!numeric(r.amount))errors.push('Verify printed amount');if(r.amount&&numeric(r.quantity)&&numeric(r.rate)&&numeric(r.amount)){const n=v=>Number(String(v).replace(/,/g,'')),diff=Math.abs(linePaise(n(r.quantity),n(r.rate))-Math.round(n(r.amount)*100));if(diff>0&&!r.roundedRate)errors.push('Reconcile quantity, rate and amount');}}return errors;});}
 function editDraft(r,key,value){const next={...r,[key]:value};if(['quantity','rate','amount'].includes(key)){next.rateBasis=undefined;next.roundedRate=roundingPreview(next);}return next;}
 const columns=[['point','Point no.'],['description','Description'],['kind','Kind'],['sku','Existing SKU'],['uom','UOM'],['quantity','Quantity'],['rate','Rate ₹'],['amount','Printed amount ₹'],['gst','GST % (optional)'],['parent','Material parent'],['source','Source']];
 const aliases={point:['point','point no','sr no','s no','sl no','item no','boq no','line no','serial no','serial','ref','reference','ss no'],description:['description','item description','work description','particulars','activity','name of work','item','work item','sub head item of work','activity supply'],sku:['product code','material code','item code','sku'],uom:['unit','uom','unit of measure'],quantity:['qty','quantity','boq quantity','estimated quantity','count','aty'],rate:['rate','rate each','unit rate','rate rs','rate inr','price','unit rates rs','unit rate rs','unit rates'],amount:['amount','total amount','total value','value','extended amount','total amount rs','total'],gst:['gst','gst percentage','gst rate','tax rate','tax percentage'],parent:['parent point','work point','parent'],kind:['kind','type','line type']};
@@ -76,7 +76,11 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    if(file[index]?.name.toLowerCase().endsWith('.pdf'))viewSource({source:'S'+(index+1)+' / page 1'});
    else reveal(sourcesRef);
  }
- function selectFiles(files){inspect(files);}
+ const [replace,setReplace]=useState(false);
+ function selectFiles(files){
+   const next=inspection&&!replace?[...file,...files]:files;
+   inspect(next);
+ }
 
  const [filterSource,setFilterSource]=useState('');
  function viewSource(row){
@@ -94,13 +98,15 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
    const problem=tenderProblem(input);
    setUploadError(problem);
    if(problem)return;
+   if(inspection && (rows.length || review || Object.keys(sourceReasons).length) &&
+     !window.confirm('Re-read these documents? This will rebuild the BOQ and clear manual line edits and review decisions.'))return;
    setBusy(true);setError('');setProgress(0);
    try{
      const fd=new FormData();
      input.forEach(source=>fd.append('file',source));
      const {data}=await upload('/projects/inspect',fd,setProgress,{silent:true});
      const draft=(data.rows||[]).map(r=>({...blank(),...r,roundedRate:r.roundedRate||roundingPreview(r)}));
-     if(input===file&&rows.length&&!draft.length){
+     if((input===file||!replace)&&rows.length&&!draft.length){
        setUploadError('No rows were detected on retry. Your current draft was kept. '+(data.warnings?.[0]||''));
        return;
      }
@@ -108,7 +114,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
      const previous=previousMetadata.current;
      previousMetadata.current=data.metadata||{};
      setHeader(h=>mergeHeader(h,previous,data.metadata||{}));
-     setSourceReasons({});setTotalsNote('');setFile(input);setInspection(data);setR(draft);setFilterSource('');
+     setReplace(false);setSourceReasons({});setTotalsNote('');setFile(input);setInspection(data);setR(draft);setFilterSource('');
      setTaxMethod(input.length>1?'SCHEDULE':'GROUP');
      setOnlyBlocked(draftChecks(draft).some(x=>x.length));setAllowCached(false);
      setTotal(data.declaredTotal||'');setTax(data.declaredTax||'');
@@ -137,7 +143,10 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
  </div>}
  {file&&<details ref={sourcesRef} className="np-panel tp-settings" tabIndex={-1} open={!inspection}>
  <summary>Files, extraction notes and column mapping</summary>
- {inspection&&<TenderUpload compact onSelect={selectFiles} busy={busy} progress={progress}/>}
+ {inspection&&<>
+ <label className="np-check"><input type="checkbox" disabled={busy} checked={replace} onChange={e=>setReplace(e.target.checked)}/> Replace all current documents</label>
+ <TenderUpload compact replace={replace} onSelect={selectFiles} busy={busy} progress={progress}/>
+ </>}
  {file?.map((source,i)=>{
    const info=inspection?.sources?.[i];
    return <div className="np-doc" key={i}><div><strong>{'S'+(i+1)} · {source.name}</strong>
@@ -173,14 +182,23 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
   <div className="np-metrics"><Metric label="Lines needing correction" value={blocked}/><Metric label="Rounded rates to verify" value={pendingRounding}/><Metric label="Explicit material takeoffs" value={rows.filter(r=>r.parent).length}/></div>
   {pendingRounding>0&&<div className="tp-rounding"><div><strong>{pendingRounding} printed unit rates are rounded</strong><p>After checking the displayed rates and amounts against the original, confirm the exact effective rates in one step. The original printed rates remain in the audit.</p></div><Button secondary onClick={()=>setR(rows.map(r=>r.roundedRate?{...r,rateBasis:'PRINTED_AMOUNT'}:r))}>Use verified printed amounts for rounding candidates</Button></div>}
   {inspection.declaredTotal&&draftAmount!==Math.round(n(inspection.declaredTotal)*100)&&<Notice error>Current BOQ amount differs from the printed subtotal by {money(Math.abs(draftAmount-Math.round(n(inspection.declaredTotal)*100)))}. Check the highlighted rows and source coverage.</Notice>}
+  <div className="tp-review-strip">
+    <span>Readable amounts <b>{money(draftAmount)}</b></span>
+    <span>Printed subtotal <b>{inspection.declaredTotal?money(Math.round(n(inspection.declaredTotal)*100)):'Check source'}</b></span>
+    <span>Missing or unreadable <b>{rows.filter(r=>!r.parent&&(!String(r.amount??'').trim()||!Number.isFinite(n(r.amount)))).length}</b></span>
+  </div>
   <label className="np-check"><input type="checkbox" checked={onlyBlocked} onChange={e=>setOnlyBlocked(e.target.checked)}/> Show only lines needing correction</label>
+  {onlyBlocked&&!blocked&&<p role="status">No corrections outstanding. <Button secondary onClick={()=>setOnlyBlocked(false)}>Show all rows</Button></p>}
+  {!rows.length?<Notice>For an award letter, add the priced BOQ to the same draft. For an unreadable table, check column mapping. <Button secondary onClick={()=>reveal(sourcesRef)}>Manage files</Button></Notice>:
   <div className="np-table-scroll"><table className="tp-essential-table"><thead><tr>{essentialColumns.map(([k,l])=><th key={k}>{l}</th>)}<th>Review</th></tr></thead><tbody>{rows.map((r,i)=>{
    const errors=[...checks[i],...(review?.rows[i]?.errors||[])];
    if(onlyBlocked&&!errors.length||filterSource&&!r.source?.startsWith(filterSource))return null;
    const update=(key,value)=>setR(rows.map((x,j)=>j===i?editDraft(x,key,value):x));
-   return <tr key={i}>{essentialColumns.map(([k])=><td key={k}>{k==='description'?<textarea rows={3} aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>:<input aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>}</td>)}
+   return <tr key={i}>{essentialColumns.map(([k])=><td key={k}>
+      {k==='point'&&<small className="tp-row-no">Row {i+1}</small>}{k==='description'?<textarea rows={3} aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>:<input aria-label={k+' row '+(i+1)} value={r[k]??''} onChange={e=>update(k,e.target.value)}/>}</td>)}
     <td>
-     {errors.length>0?<span className="np-warning">{errors[0]}{errors.length>1?' +'+(errors.length-1):''}</span>:r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT'?<span className="np-warning">Rounded rate</span>:review?.rows[i]?.item?<span className="np-good">Reuse {review.rows[i].item.sku}</span>:review?.rows[i]?.create?<span>New {review.rows[i].create?.type}</span>:<span className="np-good">Check source</span>}
+     <small className="tp-row-no">{r.source}</small>
+     {errors.length>0?<span className="np-warning">{errors.join(' · ')}</span>:r.roundedRate&&r.rateBasis!=='PRINTED_AMOUNT'?<span className="np-warning">Rounded rate</span>:review?.rows[i]?.item?<span className="np-good">Reuse {review.rows[i].item.sku}</span>:review?.rows[i]?.create?<span>New {review.rows[i].create?.type}</span>:<span className="np-good">Check source</span>}
      {/page\s+\d+/i.test(r.source)&&<button type="button" className="tp-source-link" onClick={()=>viewSource(r)}>Open source page</button>}
      <details className="tp-row-details"><summary>Line details</summary>
       {errors.length>0&&<p className="np-warning">{errors.join(' · ')}</p>}
@@ -191,7 +209,7 @@ function CreateProject(){const navigate=useNavigate(),{can}=useAuth();const [hea
       <Button secondary onClick={()=>setR(rows.filter((_,j)=>i!==j))}>Remove</Button>
      </details>
     </td></tr>;
-  })}</tbody></table></div>
+  })}</tbody></table></div>}
   <details className="np-map"><summary>Tax and rounding settings</summary><Field label="GST rounding basis (if GST supplied)"><select value={taxMethod} onChange={e=>{setTaxMethod(e.target.value);invalidate()}}><option value="GROUP">Contract total by GST rate</option><option value="LINE">Round each line separately</option><option value="SCHEDULE">Round by source file and GST rate</option></select></Field></details>
   <Button disabled={busy||!rows.length} onClick={validate}>Validate BOQ and master identities</Button>
  {review&&<><div className="np-metrics"><Metric label="Verified BOQ subtotal" value={money(review.total)}/>{review.taxComplete&&<Metric label="Contract GST" value={money(review.taxTotal)}/>}<Metric label="New distinct masters" value={review.newCount}/><Metric label="Blocked rows" value={review.rows.filter(r=>r.errors.length).length}/></div><Input label="Printed subtotal from contract (verify INR, excluding GST)" value={total} onChange={v=>{setTotal(v);setConfirmed(false)}}/>{review.taxComplete&&<Input label="Printed GST amount from contract (verify INR)" value={tax} onChange={v=>{setTax(v);setConfirmed(false)}}/>}{totalsChanged&&<Input label="Why the detected source totals need correction" value={totalsNote} onChange={v=>{setTotalsNote(v);setConfirmed(false)}}/>}{!verifiedTotalsMatch&&<Notice error>Verified BOQ and independently entered contract totals must match exactly before creating the project.</Notice>}{!coverageReady&&<div className="tp-rounding"><div><strong>Source coverage requires review</strong><p>Confirm any unclear headings or unmatched page counts. Every retained work/material line needs its original source.</p></div><Button secondary onClick={()=>reveal(sourcesRef)}>Review source coverage</Button></div>}<label className="np-check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I verified the project details, line classifications, original source pages, contract totals, work quantities, units, rates, explicit material takeoffs and proposed master records.</label>{!headerReady&&<Notice error>Enter the project name, client and at least one tender, award or PO reference.</Notice>}<Button disabled={!headerReady||busy||!review.ready||!confirmed||!verifiedTotalsMatch||!coverageReady||(totalsChanged&&totalsNote.trim().length<5)||(inspection?.declaredTax&&n(inspection.declaredTax)>0&&!review.taxComplete&&!totalsNote)||!total||(review.taxComplete&&!tax)} onClick={create}><CheckCircle2 size={17}/> Create project & lock BOQ</Button></>}</div>}
