@@ -175,7 +175,10 @@ export async function createDocument(lh,{title,subject,size='A4',compactPurchase
   /* One look for every document: the quotation's navy, unless PDF_BRAND=plant. */
   if (process.env.PDF_BRAND !== 'plant' && lh?.settings) lh.settings.accentColor = PALETTE.navy;
   /* The logo as a watermark behind the content of every page — drawn as each page opens. */
-  const logo = lh?.plant?.code==='NILS002' ? brandAsset('logo','NILS002') : (isNemr(lh?.company?.legalName)&&brandAsset('logo')) || await watermarkLogo(lh?.logo);
+  const code = lh?.plant?.code;
+  const logo = compactPurchase && lh.plant
+    ? (['NEMR001','NILS002'].includes(code) ? brandAsset('logo',code) : lh.logo)
+    : code==='NILS002' ? brandAsset('logo','NILS002') : (isNemr(lh?.company?.legalName)&&brandAsset('logo')) || await watermarkLogo(lh?.logo);
   // Use the same configured NEMR asset in the header if this plant has no separate logo.
   if(lh&&!lh.logo&&logo)lh.logo=logo;
   // Reserve the actual footer height for purchase documents, including a separate
@@ -190,7 +193,7 @@ export async function createDocument(lh,{title,subject,size='A4',compactPurchase
   }
   const mark=()=>{
     if(compactPurchase)doc.page.margins.bottom=footerReserve;
-    drawWatermark(doc,logo,compactPurchase?{defaultOpacity:.07,scale:.62}:undefined);
+    drawWatermark(doc,logo,compactPurchase?{defaultOpacity:.045,scale:.62}:undefined);
   };
   doc.on('pageAdded', mark);
   mark();
@@ -255,6 +258,24 @@ export function drawHeader(doc,lh,{title,copyLabel,subtitle,compactPurchase=fals
     doc.y=Math.max(doc.y,tx>x?top+logoSize:top)+3;
   }
   const reg=[s.showGstin!==false&&c.gstin&&`GSTIN: ${c.gstin}`,s.showPan!==false&&c.pan&&`PAN: ${c.pan}`,s.showCin&&c.cin&&`CIN: ${c.cin}`].filter(Boolean).join('  |  ');
+  // Keep the historical artwork intact. Use its free right margin for the
+  // reference on every PO page, measuring both sides before drawing the rule.
+  if (compactPurchase && branded != null && !compact) {
+    const right = {width:w*.45,align:'right'};
+    const left = x + w - right.width;
+    doc.font(FONT.HEAD_BOLD).fontSize(16).fillColor(PALETTE.navy)
+      .text(String(title || '').toUpperCase(),left,top+7,right);
+    const ref = [subtitle,copyLabel].filter(Boolean).join('  |  ');
+    if (ref) doc.font(FONT.BOLD).fontSize(10).fillColor('#087671').text(ref,left,doc.y+2,right);
+    if (reg) doc.font(FONT.REG).fontSize(7.5).fillColor(PALETTE.text).text(reg,left,doc.y+5,right);
+    doc.y = Math.max(branded,doc.y);
+    if (s.headerNote) doc.font(FONT.REG).fontSize(7).text(s.headerNote,x,doc.y+3,{width:w});
+    const rule = doc.y+7;
+    doc.save().rect(x,rule,w,1.2).fill(BRAND_TEAL).restore();
+    doc.x=x;
+    doc.y=rule+8;
+    return doc.y;
+  }
   if(reg)doc.font(FONT.BOLD).fontSize(7).fillColor(PALETTE.navy).text(reg,x,doc.y,{width:w,align:'right'});
   if(s.headerNote)doc.font(FONT.REG).fontSize(7).fillColor(PALETTE.orange).text(s.headerNote,x,doc.y+1,{width:w});
   lineY=doc.y+5;
@@ -317,16 +338,17 @@ export function drawKeyValueGrid(doc,x,y,width,pairs,{columns=3,labelColor='#647
       needed=Math.max(needed,labelH+valH+(compactPurchase?8:12));
     }
     if(onNewPage&&rowY+needed>bottomLimit(doc)){doc.addPage();rowY=onNewPage();}
+    if (compactPurchase) doc.save().roundedRect(x,rowY,width,needed,4).fill('#EFF4F8').restore();
     let rowH=0;
     for (let cIdx = 0; cIdx < columns; cIdx += 1) {
       const p = pairs[r * columns + cIdx];
       if (!p) continue;
       const cx = x + cIdx * colW + 6;
-      doc.font(FONT.BOLD).fontSize(7).fillColor(labelColor).text(String(p[0]).toUpperCase(), cx,rowY+(compactPurchase?2:4),{width:colW-12,characterSpacing:.3});
+      doc.font(FONT.BOLD).fontSize(7).fillColor(labelColor).text(String(p[0]).toUpperCase(), cx,rowY+4,{width:colW-12,characterSpacing:.3});
       doc.font(FONT.BOLD).fontSize(8.5).fillColor('#0E2557').text(p[1] == null || p[1] === '' ? '—' : String(p[1]), cx, doc.y + 1, { width: colW - 12 });
-      rowH=Math.max(rowH,doc.y-rowY+(compactPurchase?2:4));
+      rowH=Math.max(rowH,doc.y-rowY+4);
     }
-    doc.save().rect(x, rowY, width, rowH).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
+    if (!compactPurchase) doc.save().rect(x, rowY, width, rowH).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
     for (let cIdx = 1; cIdx < columns; cIdx += 1) {
       doc.save().moveTo(x + cIdx * colW, rowY).lineTo(x + cIdx * colW, rowY + rowH).lineWidth(0.5).strokeColor('#E3E8EF').stroke().restore();
     }
@@ -403,15 +425,19 @@ export function drawTerms(doc,lh,terms,y,{onNewPage,values,compactPurchase=false
     const label=compactPurchase?String(c.heading||'').trim().replace(/:+\s*$/,''):c.heading;
     const text=`${label?`${label}: `:''}${c.text}`;
     const options={width:w-23,lineGap:compactPurchase?.6:1.2};
-    const gap=compactPurchase?2:4;
-    const h=doc.font(FONT.REG).fontSize(8).heightOfString(text,options);
+    const gap=4;
+    const separate = compactPurchase && label && String(c.text).length > 90;
+    const labelH = separate ? doc.font(FONT.BOLD).fontSize(8).heightOfString(label, options)+1 : 0;
+    const body = separate ? c.text : text;
+    const h=labelH+doc.font(FONT.REG).fontSize(8).heightOfString(body,options);
     const last=i===terms.clauses.length-1;
     // Keep the last clause beside the approval block, not on an otherwise empty sheet.
     const tail=compactPurchase&&last?reserveAfter+4:0;
     const roomOnFresh=bottomLimit(doc)-freshPageTop-30;
     if(y+h+gap>bottomLimit(doc)||(tail&&h+gap+tail<=roomOnFresh&&y+h+gap+tail>bottomLimit(doc))){doc.addPage();y=onNewPage?onNewPage():doc.page.margins.top;heading(true);}
     doc.font(FONT.BOLD).fontSize(8).fillColor(PALETTE.navy).text(String(i+1)+'.',x,y,{width:20});
-    doc.font(FONT.REG).fontSize(8).fillColor(PALETTE.text).text(text,x+23,y,options);
+    if (separate) doc.font(FONT.BOLD).fontSize(8).text(label,x+23,y,options);
+    doc.font(FONT.REG).fontSize(8).fillColor(PALETTE.text).text(body,x+23,y+labelH,options);
     y=doc.y+gap;
   });
   return y+(compactPurchase?3:5);

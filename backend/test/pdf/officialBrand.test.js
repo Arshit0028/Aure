@@ -23,3 +23,8 @@ test('actual National commercial letterhead renders a PDF with embedded artwork'
  drawHeader(doc,lh,{title:'Purchase order'});finalise(doc,lh,{documentNumber:'TEST-ONLY'});
  const buffer=await toBuffer(doc);assert.equal(buffer.subarray(0,4).toString(),'%PDF');assert.ok(buffer.includes(Buffer.from('/Subtype /Image')));
 });
+
+test('an unrelated plant cannot inherit an official banner by display name', () => {
+  const doc={image:()=>assert.fail('foreign banner')};
+  assert.equal(officialHeader(doc,'NEMR Industries',0,0,500,62,'OTHER'),null);
+});

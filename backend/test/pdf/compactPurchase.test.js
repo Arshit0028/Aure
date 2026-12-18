@@ -11,3 +11,21 @@ function fixture(){
 }
 test('one-line purchase order with ten terms fits one A4 page',async()=>{const {lh,spec}=fixture();const before=JSON.stringify(spec);const buf=await renderCommercialDocument(lh,spec);const pdf=await PDFDocument.load(buf);assert.equal(pdf.getPageCount(),1);assert.equal(buf.pageCount,1);assert.equal(JSON.stringify(spec),before);});
 test('long purchase orders continue without forcing one page or mutating data',async()=>{const {lh,spec}=fixture();spec.lines=Array.from({length:75},(_,i)=>({...spec.lines[0],description:'Test material '+(i+1)}));const before=JSON.stringify(spec);const buf=await renderCommercialDocument(lh,spec);const pdf=await PDFDocument.load(buf);assert.ok(pdf.getPageCount()>1);assert.equal(pdf.getPageCount(),buf.pageCount);assert.equal(JSON.stringify(spec),before);});
+test('both plants share PO columns but use their own buyer and saved terms', async () => {
+  const { purchaseOrderSpec } = await import('../../src/services/pdf/purchaseOrderPdf.js');
+  const po = { number:'TEST', date:'2026-03-01', lines:[{quantity:1, rate:10, uom:'NOS', catalogueNo:'000-A'}],
+    termsTitle:'Private job name', terms:[{heading:'Payment',body:'Pay after inspection.'}] };
+  const specs = ['NEMR001','NILS002'].map(code => {
+    const lh = {plant:{code},company:{legalName:code, address:{city:code},gstin:'gst-'+code},settings:{}};
+    return purchaseOrderSpec(code==='NEMR001' ? po : {...po, terms:[]}, lh);
+  });
+  const [a,b]=specs;
+  assert.ok(a.purchaseLayout && b.purchaseLayout);
+  assert.deepEqual(a.lines,b.lines);
+  assert.equal(b.lines[0].catalogueNo,'000-A');
+  assert.equal(a.parties[1].gstin,'gst-NEMR001');
+  assert.equal(b.parties[1].gstin,'gst-NILS002');
+  assert.deepEqual(a.terms,{title:'Terms and Conditions',clauses:[{heading:'Payment',text:'Pay after inspection.'}]});
+  assert.equal(b.terms,null);
+  assert.doesNotMatch(JSON.stringify(b),/NEMR001|inspection|30 days/);
+});
