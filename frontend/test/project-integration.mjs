@@ -264,6 +264,33 @@ try{
  const legacyCmp=await cmpReq(m,'get');assert.deepEqual(legacyCmp.approvedByNames,['Printed Original']);
  await m.p.goto(web+'/purchase/comparisons/'+comparisonId);
  await m.p.getByRole('button',{name:'Edit',exact:true}).click();
+ // The quote editor must keep each field and computed amount within its supplier card.
+ const originalSize=m.p.viewportSize();
+ const comparisonEditor=m.p.locator('.ce');
+ await comparisonEditor.getByText('Suppliers and terms',{exact:false}).click();
+ for(let i=0;i<3;i++)await comparisonEditor.getByRole('button',{name:'Add supplier'}).click();
+ await comparisonEditor.getByText('Suppliers and terms',{exact:false}).click();
+ const firstQuote=comparisonEditor.locator('.ce-bid').first();
+ await firstQuote.getByLabel(/PO specification/).fill('Long model name for an electrical switch with contact kit');
+ await firstQuote.getByLabel(/rate, line 1/).fill('12039.12');
+ assert.equal(await firstQuote.locator('.ce-amount b').innerText(),'₹24,078.24');
+ for(const width of [1435,1024,768,390]){
+   await m.p.setViewportSize({width,height:900});
+   await comparisonEditor.locator('.ce-line').first().scrollIntoViewIfNeeded();
+   const fits=await comparisonEditor.locator('.ce-line').first().evaluate(line=>{
+     const bids=[...line.querySelectorAll('.ce-bid')];
+     return bids.length===4 && line.scrollWidth<=line.clientWidth+1 && bids.every(bid=>{
+       const [model,rate,amount]=[...bid.querySelectorAll('input,.ce-amount')].map(x=>x.getBoundingClientRect());
+       return model.height>0 && model.bottom<=rate.top && rate.bottom<=amount.top && bid.scrollWidth<=bid.clientWidth+1;
+     });
+   });
+   assert.ok(fits,'Quote layout overflow at '+width);
+ }
+ await m.p.setViewportSize(originalSize || {width:1280,height:800});
+ await comparisonEditor.getByLabel('Find line').fill('Alternate quoted');
+ assert.equal(await comparisonEditor.locator('.ce-line').count(),1);
+ await m.p.getByRole('button',{name:'Discard',exact:true}).click();
+ await m.p.getByRole('button',{name:'Edit',exact:true}).click();
  await m.p.getByLabel('Line 1 lot heading').fill('Lot 1 - Equipment');
  await m.p.getByLabel('Line 2 lot heading').fill('Lot 2 - Accessories');
  await m.p.getByRole('button',{name:'Add approver name'}).click();

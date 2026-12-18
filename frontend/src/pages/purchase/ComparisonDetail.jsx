@@ -1,14 +1,14 @@
+import ComparisonEditor from "./ComparisonEditor.jsx";
 import { Fragment, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Award, CheckCircle2, CircleAlert, Download, Pencil, Plus, ShoppingCart, Trash2, XCircle, Building2, PackagePlus, FileCheck2, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Award, CheckCircle2, CircleAlert, Download, Pencil, Plus, ShoppingCart, XCircle, Building2, PackagePlus, FileCheck2, ShieldCheck } from "lucide-react";
 import { useResource } from "../../api/hooks.js";
 import { post, put, request } from "../../api/client.js";
 import { PageHeader, Panel, Skeleton, StatusPill, Modal, Field, TextInput, TextArea, Select, fmtDate, fmtDateTime } from "../../components/primitives.jsx";
 import ComparisonApproverNames from "../../components/purchase/ComparisonApproverNames.jsx";
 import PoTermsPicker from "../../components/purchase/PoTermsPicker.jsx";
-import ItemPicker from "../../components/ItemPicker.jsx";
 import { downloadXlsx } from "../../lib/downloadXlsx.js";
-import { STATUS_TONE, STATUS_WORD, computeTotals, awardProblems, quoteOf, withQuote, inr, groupComparisonLines, lotLabel, sheetApproverNames } from "./comparisonShared.js";
+import { STATUS_TONE, STATUS_WORD, computeTotals, awardProblems, quoteOf, inr, groupComparisonLines, sheetApproverNames } from "./comparisonShared.js";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/inquiry.css";
@@ -181,7 +181,6 @@ export default function ComparisonDetail() {
   const [dlg, setDlg] = useState(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState(null);
-  const [lotTitle, setLotTitle] = useState("");
   /* Where the goods land. The order needs it to know which plant buys — and so which GST applies —
      when the plant cannot be told from anything else. It never prints on the supplier's copy. */
   const { data: stores } = useResource("/masters/warehouses", { limit: 100 }, { quiet: true });
@@ -229,7 +228,6 @@ export default function ComparisonDetail() {
 
   const lotGroups = groupComparisonLines(view.lines);
   const hasLots = lotGroups.some(g => g.heading);
-  const displayGroups = editing ? [{ heading: "", rows: view.lines.map((line, index) => ({ line, index })) }] : lotGroups;
   const lockedTerms = c.award?.termsSelection;
 
   return (
@@ -239,7 +237,7 @@ export default function ComparisonDetail() {
         subtitle={`${c.title}${c.sheetDate ? ` · sheet dated ${fmtDate(c.sheetDate)}` : ""}${c.source?.fileName ? ` · from ${c.source.fileName}, sheet "${c.source.sheetName}"` : ""}`}
         actions={<div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
           {c.source?.file && <button className="btn btn--ghost" onClick={() => downloadXlsx(`${base}/source`, c.source.fileName || `${c.number}.xlsx`)}><Download size={14} aria-hidden="true" /> Original sheet</button>}
-          {c.can.edit && !editing && <button className="btn" onClick={() => { setLotTitle(""); setDraft(toDraft(c)); }}><Pencil size={14} aria-hidden="true" /> Edit</button>}
+          {c.can.edit && !editing && <button className="btn" onClick={() => { setDraft(toDraft(c)); }}><Pencil size={14} aria-hidden="true" /> Edit</button>}
           {c.can.cancel && !editing && <button className="btn btn--ghost" onClick={() => setDlg({ k: "cancel" })}><XCircle size={14} aria-hidden="true" /> Cancel</button>}
         </div>} />
 
@@ -325,12 +323,7 @@ export default function ComparisonDetail() {
             <Field label="Notes"><TextInput value={draft.notes} onChange={(e) => setDraft((d) => ({ ...d, notes: e.target.value }))} /></Field>
           </div>
         )}
-        {editing && <div className="cmp-lot-editor">
-          <Field label="New lot heading"><TextInput maxLength={160} value={lotTitle} onChange={e => setLotTitle(e.target.value)} placeholder="e.g. Lot 1 — Switchgear" /></Field>
-          <button type="button" className="btn" disabled={!lotLabel(lotTitle)} onClick={() => { addLine(lotLabel(lotTitle)); setLotTitle(""); }}><Plus size={14} /> Add lot and line</button>
-          <span className="twr-small twr-muted">Assign existing lines to a lot using the heading field. Blank means ungrouped.</span>
-          <datalist id="comparison-lot-options">{lotGroups.filter(g => g.heading).map(g => <option key={g.heading} value={g.heading} />)}</datalist>
-        </div>}
+        {editing ? <ComparisonEditor {...{draft, totals, setDraft, setV, setL, addLine, addVendor, supOptions, lotGroups}} terms={TERMS} /> : <>
         <p className="cmp-swipe twr-small twr-muted">Swipe sideways for each supplier's rates and totals.</p>
         <div className="table-wrap cmp-matrix-wrap">
           <table className="cmp-matrix">
@@ -339,45 +332,23 @@ export default function ComparisonDetail() {
                 <th rowSpan={2}>#</th><th rowSpan={2}>Description / item</th><th rowSpan={2} className="num">Qty</th>
                 {view.vendors.map((v) => (
                   <th key={v.key} colSpan={2} className={`cmp-vh${totals.l1 === v.key ? " is-l1" : ""}${c.award?.vendor === v.key ? " is-award" : ""}`}>
-                    {editing ? (
-                      <div className="cmp-mini cmp-mini--col">
-                        <TextInput value={v.name} onChange={(e) => setV(v.key, { name: e.target.value })} placeholder="Name on the sheet" aria-label="Supplier name" />
-                        <Select value={v.supplier} onChange={(e) => setV(v.key, { supplier: e.target.value })} options={supOptions} placeholder="Not on the master" aria-label={`${v.name}: supplier master`} />
-                        {view.vendors.length > 1 && <button type="button" className="btn btn--sm btn--ghost" onClick={() => setDraft((d) => ({ ...d, vendors: d.vendors.filter((x) => x.key !== v.key), lines: d.lines.map((l) => ({ ...l, quotes: l.quotes.filter((q) => q.vendor !== v.key) })) }))}><Trash2 size={12} aria-hidden="true" /> Remove column</button>}
-                      </div>
-                    ) : (
-                      <>
                         <span className="cmp-vh__name">{v.supplierName || v.name}</span>
                         {totals.l1 === v.key && <StatusPill value="L1" tone="ok" />}
                         {c.award?.vendor === v.key && <StatusPill value={c.status === "AWARDED" ? "Awarded" : "Proposed"} tone="signal" />}
                         <div className="twr-small twr-muted">{v.supplierCode ? `${v.supplierCode}${v.supplierCreated ? " · added from this sheet" : ""}` : "not on the Supplier master"}</div>
                         {!v.supplier && c.can.edit && <button className="btn btn--sm" onClick={() => setDlg({ k: "supplier", v })}><Plus size={12} aria-hidden="true" /> Add to master</button>}
-                      </>
-                    )}
                   </th>
                 ))}
-                {editing && <th rowSpan={2}><button type="button" className="btn btn--sm" onClick={addVendor}><Plus size={12} aria-hidden="true" /> Supplier</button></th>}
               </tr>
               <tr>{view.vendors.flatMap((v) => [<th key={`${v.key}r`} className="num cmp-sub">Rate</th>, <th key={`${v.key}a`} className="num cmp-sub">Amount</th>])}</tr>
             </thead>
             <tbody>
-              {displayGroups.map((group, gi) => <Fragment key={gi}>
-                {!editing && hasLots && <tr className="cmp-lot-heading"><th colSpan={3 + view.vendors.length * 2}>{group.heading || "Ungrouped items"}</th></tr>}
+              {lotGroups.map((group, gi) => <Fragment key={gi}>
+                {hasLots && <tr className="cmp-lot-heading"><th colSpan={3 + view.vendors.length * 2}>{group.heading || "Ungrouped items"}</th></tr>}
                 {group.rows.map(({ line: l, index: i }) => (
                 <tr key={l._id || `n${i}`}>
-                  <td data-label="#">{editing ? <TextInput className="input cmp-sno" value={l.sno} onChange={(e) => setL(i, (x) => ({ ...x, sno: e.target.value }))} aria-label="S.No" /> : l.sno || i + 1}</td>
+                  <td data-label="#">{l.sno || i + 1}</td>
                   <td data-label="Description / item" className="cmp-desc-cell">
-                    {editing ? (
-                      <div className="cmp-mini cmp-mini--col">
-                        <TextInput list="comparison-lot-options" maxLength={160} value={l.lotHeading || ""} onChange={e => setL(i, x => ({ ...x, lotHeading: e.target.value }))} placeholder="Lot heading (optional)" aria-label={`Line ${i + 1} lot heading`} />
-                        <textarea className="textarea cmp-desc" rows={2} value={l.description} onChange={(e) => setL(i, (x) => ({ ...x, description: e.target.value }))} aria-label={`Line ${i + 1} description`} />
-                        <TextInput maxLength={120} value={l.catalogueNo || ""} onChange={e => setL(i, x => ({ ...x, catalogueNo: e.target.value }))} placeholder="Catalogue / part no." aria-label={`Line ${i + 1} catalogue number`} />
-                        <TextInput maxLength={100} value={l.catalogueMake || ""} onChange={e => setL(i, x => ({ ...x, catalogueMake: e.target.value }))} placeholder="Make / manufacturer (optional)" aria-label={`Line ${i + 1} catalogue make`} />
-                        <ItemPicker value={l.pick} onChange={(it) => setL(i, (x) => ({ ...x, pick: it ? { _id: it._id, sku: it.sku, name: it.name } : null, item: it?._id || null }))} placeholder="Item Master item…" />
-                        <button type="button" className="btn btn--sm btn--ghost" onClick={() => setDraft((d) => ({ ...d, lines: d.lines.filter((_, j) => j !== i) }))}><Trash2 size={12} aria-hidden="true" /> Remove line</button>
-                      </div>
-                    ) : (
-                      <>
                         <div>{l.description}</div>
                         {(l.catalogueNo || l.catalogueMake || l.itemInfo?.catalogueNo || l.itemInfo?.catalogueMake) && <div className="twr-small twr-muted">{[l.catalogueNo || l.itemInfo?.catalogueNo ? `Cat. no. ${l.catalogueNo || l.itemInfo.catalogueNo}` : "", l.catalogueMake || l.itemInfo?.catalogueMake].filter(Boolean).join(" · ")}</div>}
                         {l.itemInfo ? (
@@ -385,39 +356,35 @@ export default function ComparisonDetail() {
                         ) : (
                           <div className="twr-small cmp-diff">No Item Master item {c.can.edit && reference && <button className="btn btn--sm" onClick={() => setDlg({ k: "item", line: l })}><Plus size={12} aria-hidden="true" /> Add item</button>}</div>
                         )}
-                      </>
-                    )}
                   </td>
-                  <td data-label="Qty" className="num">{editing ? <div className="cmp-mini"><TextInput numeric type="number" min="0" step="any" className="input num-input cmp-num" value={l.quantity} onChange={(e) => setL(i, (x) => ({ ...x, quantity: e.target.value }))} aria-label="Quantity" /><TextInput className="input cmp-uom" value={l.uom} onChange={(e) => setL(i, (x) => ({ ...x, uom: e.target.value.toUpperCase() }))} aria-label="UOM" /></div> : <>{Number(l.quantity).toLocaleString("en-IN")} {l.uom}</>}</td>
+                  <td data-label="Qty" className="num">{Number(l.quantity).toLocaleString("en-IN")} {l.uom}</td>
                   {view.vendors.map((v) => {
                     const q = quoteOf(l, v.key);
                     const best = totals.lineL1[i] === v.key;
                     return [
                       <td key={`${v.key}r`} data-label={`${v.name} rate`} className={`num${best ? " cmp-l1" : ""}`}>
-                        {editing ? <TextInput maxLength={260} value={q?.offer ?? ""} placeholder="Model / catalogue" aria-label={`${v.name} PO specification, line ${i + 1}`} onChange={e=>setL(i,x=>withQuote(x,v.key,"offer",e.target.value))}/> : q?.offer && <div className="twr-small">{q.offer}</div>}
-                        {editing ? <TextInput numeric type="number" min="0" step="any" className="input num-input cmp-num" value={q?.rate ?? ""} onChange={(e) => setL(i, (x) => withQuote(x, v.key, "rate", e.target.value))} aria-label={`${v.name} rate, line ${i + 1}`} />
-                          : <>{q?.included ? "Included" : q?.rate != null && q.rate !== "" ? inr(q.rate) : <span className="twr-muted">—</span>}{q?.listPrice != null && q.listPrice !== "" && <div className="twr-small twr-muted">LP {inr(q.listPrice)}</div>}</>}
+                        {q?.offer && <div className="twr-small cmp-offer">{q.offer}</div>}
+                          <>{q?.included ? "Included" : q?.rate != null && q.rate !== "" ? inr(q.rate) : <span className="twr-muted">—</span>}{q?.listPrice != null && q.listPrice !== "" && <div className="twr-small twr-muted">LP {inr(q.listPrice)}</div>}</>
                       </td>,
                       <td key={`${v.key}a`} data-label={`${v.name} amount`} className={`num${best ? " cmp-l1" : ""}`}>{q?.rate != null && q.rate !== "" ? inr(Math.round(Number(q.rate) * Number(l.quantity || 0) * 100) / 100) : ""}</td>,
                     ];
                   })}
-                  {editing && <td />}
                 </tr>
                 ))}
-                {!editing && hasLots && <tr className="cmp-lot-subtotal"><th colSpan={3}>{group.heading || "Ungrouped"} subtotal</th>{view.vendors.map(v => <td key={v.key} colSpan={2} className="num">{inr(computeTotals({ vendors: [v], lines: group.rows.map(r => r.line), gstPct: view.gstPct }).vendors[v.key].basic)}</td>)}</tr>}
+                {hasLots && <tr className="cmp-lot-subtotal"><th colSpan={3}>{group.heading || "Ungrouped"} subtotal</th>{view.vendors.map(v => <td key={v.key} colSpan={2} className="num">{inr(computeTotals({ vendors: [v], lines: group.rows.map(r => r.line), gstPct: view.gstPct }).vendors[v.key].basic)}</td>)}</tr>}
               </Fragment>)}
-              {editing && <tr><td colSpan={3 + view.vendors.length * 2 + 1}><button type="button" className="btn btn--sm" onClick={() => addLine()}><Plus size={12} aria-hidden="true" /> Add a line</button></td></tr>}
             </tbody>
             <tfoot>
-              <tr><th colSpan={3}>Total of basic price</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className={`num${totals.l1 === v.key ? " cmp-l1" : ""}`}><b>{inr(totals.vendors[v.key]?.basic)}</b>{!totals.vendors[v.key]?.complete && <div className="twr-small twr-muted">{totals.vendors[v.key]?.quotedLines}/{view.lines.length} lines quoted</div>}</td>)}{editing && <td />}</tr>
-              <tr><th colSpan={3}>GST</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className="num">{editing ? <TextInput numeric type="number" min="0" max="100" step="0.01" className="input num-input cmp-num" value={v.gstPct} onChange={(e) => setV(v.key, { gstPct: e.target.value })} placeholder={`${draft.gstPct || 0}%`} aria-label={`${v.name} GST %`} /> : <>{totals.vendors[v.key]?.gstPct}% · {inr(totals.vendors[v.key]?.gst)}</>}</td>)}{editing && <td />}</tr>
-              <tr><th colSpan={3}>Total amount with tax</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className="num"><b>{inr(totals.vendors[v.key]?.total)}</b></td>)}{editing && <td />}</tr>
+              <tr><th colSpan={3}>Total of basic price</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className={`num${totals.l1 === v.key ? " cmp-l1" : ""}`}><b>{inr(totals.vendors[v.key]?.basic)}</b>{!totals.vendors[v.key]?.complete && <div className="twr-small twr-muted">{totals.vendors[v.key]?.quotedLines}/{view.lines.length} lines quoted</div>}</td>)}</tr>
+              <tr><th colSpan={3}>GST</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className="num">{totals.vendors[v.key]?.gstPct}% · {inr(totals.vendors[v.key]?.gst)}</td>)}</tr>
+              <tr><th colSpan={3}>Total amount with tax</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className="num"><b>{inr(totals.vendors[v.key]?.total)}</b></td>)}</tr>
               {TERMS.map(([k, label]) => (
-                <tr key={k}><th colSpan={3}>{label}</th>{view.vendors.map((v) => <td key={v.key} colSpan={2}>{editing ? <TextInput value={v[k]} onChange={(e) => setV(v.key, { [k]: e.target.value })} aria-label={`${v.name} ${label}`} /> : v[k] || "—"}</td>)}{editing && <td />}</tr>
+                <tr key={k}><th colSpan={3}>{label}</th>{view.vendors.map((v) => <td key={v.key} colSpan={2}>{v[k] || "—"}</td>)}</tr>
               ))}
             </tfoot>
           </table>
         </div>
+        </>}
         {editing ? <ComparisonApproverNames value={draft.approvedByNames} onChange={names => setDraft(d => ({ ...d, approvedByNames: names }))} /> : (c.preparedByName || sheetApproverNames(c).length > 0) && <p className="twr-small twr-muted">On the sheet — prepared by {c.preparedByName || "—"}; recorded approver names: {sheetApproverNames(c).join(", ") || "—"}.</p>}
       </Panel>
 
