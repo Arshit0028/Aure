@@ -4,10 +4,11 @@ import { ArrowLeft, Award, CheckCircle2, CircleAlert, Download, Pencil, Plus, Sh
 import { useResource } from "../../api/hooks.js";
 import { post, put, request } from "../../api/client.js";
 import { PageHeader, Panel, Skeleton, StatusPill, Modal, Field, TextInput, TextArea, Select, fmtDate, fmtDateTime } from "../../components/primitives.jsx";
+import ComparisonApproverNames from "../../components/purchase/ComparisonApproverNames.jsx";
 import PoTermsPicker from "../../components/purchase/PoTermsPicker.jsx";
 import ItemPicker from "../../components/ItemPicker.jsx";
 import { downloadXlsx } from "../../lib/downloadXlsx.js";
-import { STATUS_TONE, STATUS_WORD, computeTotals, awardProblems, quoteOf, withQuote, inr } from "./comparisonShared.js";
+import { STATUS_TONE, STATUS_WORD, computeTotals, awardProblems, quoteOf, withQuote, inr, groupComparisonLines, lotLabel, sheetApproverNames } from "./comparisonShared.js";
 import "../../styles/o2c.css";
 import "../../styles/tower.css";
 import "../../styles/inquiry.css";
@@ -100,12 +101,13 @@ function AwardDialog({ c, busy, onClose, onSubmit }) {
   const totals = c.totals;
   const [vendor, setVendor] = useState(totals.l1 || c.vendors[0]?.key || "");
   const [reason, setReason] = useState("");
+  const [termsChoice, setTermsChoice] = useState({});
   const problems = awardProblems(c, vendor);
   const notL1 = totals.l1 && vendor !== totals.l1;
-  const ok = !problems.length && (!notL1 || reason.trim().length >= 10);
+  const ok = termsChoice.termsVersion !== undefined && !problems.length && (!notL1 || reason.trim().length >= 10);
   return (
     <Modal open onClose={onClose} title="Award the comparison" width={720}
-      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !ok} onClick={() => onSubmit({ vendor, reason: reason.trim() || undefined })}>{busy ? "Submitting…" : "Submit for approval"}</button></>}>
+      footer={<><button className="btn" onClick={onClose}>Back</button><button className="btn btn--primary" disabled={busy || !ok} onClick={() => onSubmit({ vendor, reason: reason.trim() || undefined, ...termsChoice })}>{busy ? "Submitting…" : "Submit for approval"}</button></>}>
       <p className="o2c-muted" style={{ marginTop: 0 }}>The purchase manager approves the award. Approving it approves the supplier for every item here at its quoted rate; the purchase order is then raised from the comparison.</p>
       <div className="cmp-award" role="radiogroup" aria-label="Supplier to award">
         {c.vendors.map((v) => {
@@ -121,6 +123,8 @@ function AwardDialog({ c, busy, onClose, onSubmit }) {
           );
         })}
       </div>
+      <PoTermsPicker value={termsChoice} onChange={setTermsChoice} />
+      <p className="twr-small twr-muted">The selected clauses are saved with the award and carried into the purchase order.</p>
       {notL1 && (
         <Field label="Why not the lowest (L1) supplier *" hint="At least 10 characters — kept on the award and in the audit log">
           <TextArea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. L1's delivery is 12 weeks against 10 days required; approved make…" />
@@ -128,6 +132,14 @@ function AwardDialog({ c, busy, onClose, onSubmit }) {
       )}
     </Modal>
   );
+}
+
+function AwardTermsSummary({ selection }) {
+  if (!selection) return null;
+  return <details className="cmp-award-terms">
+    <summary><b>PO terms:</b> {selection.title ? `${selection.title} · ${selection.code} v${selection.version}` : "No template"} (saved at award)</summary>
+    {selection.clauses?.length ? <ol>{selection.clauses.map((c, i) => <li key={i}>{c.heading && <strong>{c.heading}{"\n"}</strong>}{c.text}</li>)}</ol> : <p>No template clauses selected.</p>}
+  </details>;
 }
 
 function ReasonDialog({ title, intro, label, min = 5, confirm, danger, busy, onClose, onSubmit }) {
@@ -144,9 +156,9 @@ function ReasonDialog({ title, intro, label, min = 5, confirm, danger, busy, onC
 /** The editable copy of a draft: title, GST, suppliers and terms, lines and rates. */
 function toDraft(c) {
   return {
-    title: c.title, gstPct: c.gstPct ?? "", notes: c.notes || "",
+    title: c.title, preparedByName: c.preparedByName || "", approvedByNames: sheetApproverNames(c), gstPct: c.gstPct ?? "", notes: c.notes || "",
     vendors: c.vendors.map((v) => ({ key: v.key, name: v.name, supplier: v.supplier || "", location: v.location || "", contactPerson: v.contactPerson || "", gstPct: v.gstPct ?? "", paymentTerms: v.paymentTerms || "", delivery: v.delivery || "", freight: v.freight || "", warranty: v.warranty || "" })),
-    lines: c.lines.map((l) => ({ _id: l._id, sno: l.sno || "", description: l.description, quantity: l.quantity, uom: l.uom, item: l.item || null, pick: l.item ? { _id: l.item, sku: l.itemSku, name: l.itemName } : null, quotes: (l.quotes || []).map((q) => ({ vendor: q.vendor, listPrice: q.listPrice ?? "", rate: q.rate ?? "" })) })),
+    lines: c.lines.map((l) => ({ _id: l._id, sno: l.sno || "", lotHeading: l.lotHeading || "", description: l.description, quantity: l.quantity, uom: l.uom, item: l.item || null, pick: l.item ? { _id: l.item, sku: l.itemSku, name: l.itemName } : null, quotes: (l.quotes || []).map((q) => ({ vendor: q.vendor, listPrice: q.listPrice ?? "", rate: q.rate ?? "" })) })),
   };
 }
 
@@ -157,6 +169,7 @@ export default function ComparisonDetail() {
   const [dlg, setDlg] = useState(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState(null);
+  const [lotTitle, setLotTitle] = useState("");
   /* Where the goods land. The order needs it to know which plant buys — and so which GST applies —
      when the plant cannot be told from anything else. It never prints on the supplier's copy. */
   const { data: stores } = useResource("/masters/warehouses", { limit: 100 }, { quiet: true });
@@ -176,14 +189,14 @@ export default function ComparisonDetail() {
   const editing = Boolean(draft);
   const setV = (key, p) => setDraft((d) => ({ ...d, vendors: d.vendors.map((v) => (v.key === key ? { ...v, ...p } : v)) }));
   const setL = (i, fn) => setDraft((d) => ({ ...d, lines: d.lines.map((l, j) => (j === i ? fn(l) : l)) }));
-  const addLine = () => setDraft((d) => ({ ...d, lines: [...d.lines, { sno: String(d.lines.length + 1), description: "", quantity: 1, uom: "NOS", item: null, pick: null, quotes: [] }] }));
+  const addLine = (heading = "") => setDraft((d) => ({ ...d, lines: [...d.lines, { sno: String(d.lines.length + 1), lotHeading: heading, description: "", quantity: 1, uom: "NOS", item: null, pick: null, quotes: [] }] }));
   const addVendor = () => setDraft((d) => {
     let n = d.vendors.length + 1; while (d.vendors.some((v) => v.key === `V${n}`)) n += 1;
     return { ...d, vendors: [...d.vendors, { key: `V${n}`, name: "", supplier: "", location: "", contactPerson: "", gstPct: "", paymentTerms: "", delivery: "", freight: "", warranty: "" }] };
   });
   const save = () => run(async () => {
     const body = {
-      title: draft.title, gstPct: draft.gstPct === "" ? null : Number(draft.gstPct), notes: draft.notes,
+      title: draft.title, preparedByName: draft.preparedByName, approvedByNames: draft.approvedByNames.filter(x => x.trim()), gstPct: draft.gstPct === "" ? null : Number(draft.gstPct), notes: draft.notes,
       vendors: draft.vendors.map((v) => ({ ...v, supplier: v.supplier || undefined, name: v.name || reference?.suppliers.find((x) => String(x._id) === String(v.supplier))?.name })),
       lines: draft.lines.map(({ pick, ...l }) => ({ ...l, item: l.item || undefined, quotes: l.quotes.filter((q) => q.rate !== "" && q.rate != null) })),
     };
@@ -202,6 +215,11 @@ export default function ComparisonDetail() {
   const awarded = c.vendors.find((v) => v.key === c.award?.vendor);
   const supOptions = (reference?.suppliers || []).map((x) => ({ value: x._id, label: `${x.name} (${x.code})` }));
 
+  const lotGroups = groupComparisonLines(view.lines);
+  const hasLots = lotGroups.some(g => g.heading);
+  const displayGroups = editing ? [{ heading: "", rows: view.lines.map((line, index) => ({ line, index })) }] : lotGroups;
+  const lockedTerms = c.award?.termsSelection;
+
   return (
     <>
       <PageHeader eyebrow={<Link to="/purchase/comparisons" className="dsk-back"><ArrowLeft size={13} /> Comparison sheets</Link>}
@@ -209,7 +227,7 @@ export default function ComparisonDetail() {
         subtitle={`${c.title}${c.sheetDate ? ` · sheet dated ${fmtDate(c.sheetDate)}` : ""}${c.source?.fileName ? ` · from ${c.source.fileName}, sheet "${c.source.sheetName}"` : ""}`}
         actions={<div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
           {c.source?.file && <button className="btn btn--ghost" onClick={() => downloadXlsx(`${base}/source`, c.source.fileName || `${c.number}.xlsx`)}><Download size={14} aria-hidden="true" /> Original sheet</button>}
-          {c.can.edit && !editing && <button className="btn" onClick={() => setDraft(toDraft(c))}><Pencil size={14} aria-hidden="true" /> Edit</button>}
+          {c.can.edit && !editing && <button className="btn" onClick={() => { setLotTitle(""); setDraft(toDraft(c)); }}><Pencil size={14} aria-hidden="true" /> Edit</button>}
           {c.can.cancel && !editing && <button className="btn btn--ghost" onClick={() => setDlg({ k: "cancel" })}><XCircle size={14} aria-hidden="true" /> Cancel</button>}
         </div>} />
 
@@ -239,7 +257,7 @@ export default function ComparisonDetail() {
             {c.purchaseOrder ? <Link className="btn" to={`/purchase/orders/${c.purchaseOrder}`}><ShoppingCart size={15} aria-hidden="true" /> {c.purchaseOrderNumber}</Link>
               : c.can.purchaseOrder && (
                 <div className="cmp-raise">
-                  <PoTermsPicker value={termsChoice} onChange={setTermsChoice} />
+                  {!lockedTerms && <PoTermsPicker value={termsChoice} onChange={setTermsChoice} />}
                   <label className="cmp-raise__store">
                     <span>Deliver into</span>
                     <Select
@@ -250,13 +268,15 @@ export default function ComparisonDetail() {
                       options={storeList.map((w) => ({ value: w._id, label: `${w.name}${w.code ? ` (${w.code})` : ""}` }))}
                     />
                   </label>
-                  <button className="btn btn--primary" disabled={busy || Boolean(awardedNoState)} title={awardedNoState ? `Add ${awardedNoState.supplierName}'s GSTIN or state on the Supplier master first` : undefined} onClick={() => run(async () => { const { data } = await post(`${base}/purchase-order`, { ...termsChoice, warehouse: store || undefined }, { notify: "Purchase order raised" }); return data; })}><ShoppingCart size={15} aria-hidden="true" /> Raise the purchase order</button>
+                  <button className="btn btn--primary" disabled={busy || Boolean(awardedNoState) || (!lockedTerms && termsChoice.termsVersion === undefined)} title={awardedNoState ? `Add ${awardedNoState.supplierName}'s GSTIN or state on the Supplier master first` : undefined} onClick={() => run(async () => { const { data } = await post(`${base}/purchase-order`, { ...(lockedTerms ? {} : termsChoice), warehouse: store || undefined }, { notify: "Purchase order raised" }); return data; })}><ShoppingCart size={15} aria-hidden="true" /> Raise the purchase order</button>
                 </div>
               )}
           </>
         )}
         {c.status === "CANCELLED" && <div><b>Cancelled.</b> <span className="twr-small">{c.cancelReason}</span></div>}
       </div>
+
+      {!editing && ["SUBMITTED", "AWARDED"].includes(c.status) && <AwardTermsSummary selection={lockedTerms} />}
 
       {/* The quoting suppliers are approved for their items on import (round 66); one imported before, here. */}
       {c.status !== "CANCELLED" && (c.supplierApprovals?.quoted > 0) && (
@@ -289,9 +309,16 @@ export default function ComparisonDetail() {
           <div className="cmp-grid4" style={{ marginBottom: 10 }}>
             <Field label="Title"><TextInput value={draft.title} onChange={(e) => setDraft((d) => ({ ...d, title: e.target.value }))} /></Field>
             <Field label="GST %"><TextInput numeric type="number" min="0" max="100" step="0.01" value={draft.gstPct} onChange={(e) => setDraft((d) => ({ ...d, gstPct: e.target.value }))} /></Field>
+            <Field label="Prepared by"><TextInput value={draft.preparedByName} onChange={e => setDraft(d => ({ ...d, preparedByName: e.target.value }))} /></Field>
             <Field label="Notes"><TextInput value={draft.notes} onChange={(e) => setDraft((d) => ({ ...d, notes: e.target.value }))} /></Field>
           </div>
         )}
+        {editing && <div className="cmp-lot-editor">
+          <Field label="New lot heading"><TextInput maxLength={160} value={lotTitle} onChange={e => setLotTitle(e.target.value)} placeholder="e.g. Lot 1 — Switchgear" /></Field>
+          <button type="button" className="btn" disabled={!lotLabel(lotTitle)} onClick={() => { addLine(lotLabel(lotTitle)); setLotTitle(""); }}><Plus size={14} /> Add lot and line</button>
+          <span className="twr-small twr-muted">Assign existing lines to a lot using the heading field. Blank means ungrouped.</span>
+          <datalist id="comparison-lot-options">{lotGroups.filter(g => g.heading).map(g => <option key={g.heading} value={g.heading} />)}</datalist>
+        </div>}
         <p className="cmp-swipe twr-small twr-muted">Swipe sideways for each supplier's rates and totals.</p>
         <div className="table-wrap cmp-matrix-wrap">
           <table className="cmp-matrix">
@@ -322,12 +349,15 @@ export default function ComparisonDetail() {
               <tr>{view.vendors.flatMap((v) => [<th key={`${v.key}r`} className="num cmp-sub">Rate</th>, <th key={`${v.key}a`} className="num cmp-sub">Amount</th>])}</tr>
             </thead>
             <tbody>
-              {view.lines.map((l, i) => (
+              {displayGroups.map((group, gi) => <Fragment key={gi}>
+                {!editing && hasLots && <tr className="cmp-lot-heading"><th colSpan={3 + view.vendors.length * 2}>{group.heading || "Ungrouped items"}</th></tr>}
+                {group.rows.map(({ line: l, index: i }) => (
                 <tr key={l._id || `n${i}`}>
                   <td data-label="#">{editing ? <TextInput className="input cmp-sno" value={l.sno} onChange={(e) => setL(i, (x) => ({ ...x, sno: e.target.value }))} aria-label="S.No" /> : l.sno || i + 1}</td>
                   <td data-label="Description / item" className="cmp-desc-cell">
                     {editing ? (
                       <div className="cmp-mini cmp-mini--col">
+                        <TextInput list="comparison-lot-options" maxLength={160} value={l.lotHeading || ""} onChange={e => setL(i, x => ({ ...x, lotHeading: e.target.value }))} placeholder="Lot heading (optional)" aria-label={`Line ${i + 1} lot heading`} />
                         <textarea className="textarea cmp-desc" rows={2} value={l.description} onChange={(e) => setL(i, (x) => ({ ...x, description: e.target.value }))} aria-label={`Line ${i + 1} description`} />
                         <ItemPicker value={l.pick} onChange={(it) => setL(i, (x) => ({ ...x, pick: it ? { _id: it._id, sku: it.sku, name: it.name } : null, item: it?._id || null }))} placeholder="Item Master item…" />
                         <button type="button" className="btn btn--sm btn--ghost" onClick={() => setDraft((d) => ({ ...d, lines: d.lines.filter((_, j) => j !== i) }))}><Trash2 size={12} aria-hidden="true" /> Remove line</button>
@@ -357,8 +387,10 @@ export default function ComparisonDetail() {
                   })}
                   {editing && <td />}
                 </tr>
-              ))}
-              {editing && <tr><td colSpan={3 + view.vendors.length * 2 + 1}><button type="button" className="btn btn--sm" onClick={addLine}><Plus size={12} aria-hidden="true" /> Add a line</button></td></tr>}
+                ))}
+                {!editing && hasLots && <tr className="cmp-lot-subtotal"><th colSpan={3}>{group.heading || "Ungrouped"} subtotal</th>{view.vendors.map(v => <td key={v.key} colSpan={2} className="num">{inr(computeTotals({ vendors: [v], lines: group.rows.map(r => r.line), gstPct: view.gstPct }).vendors[v.key].basic)}</td>)}</tr>}
+              </Fragment>)}
+              {editing && <tr><td colSpan={3 + view.vendors.length * 2 + 1}><button type="button" className="btn btn--sm" onClick={() => addLine()}><Plus size={12} aria-hidden="true" /> Add a line</button></td></tr>}
             </tbody>
             <tfoot>
               <tr><th colSpan={3}>Total of basic price</th>{view.vendors.map((v) => <td key={v.key} colSpan={2} className={`num${totals.l1 === v.key ? " cmp-l1" : ""}`}><b>{inr(totals.vendors[v.key]?.basic)}</b>{!totals.vendors[v.key]?.complete && <div className="twr-small twr-muted">{totals.vendors[v.key]?.quotedLines}/{view.lines.length} lines quoted</div>}</td>)}{editing && <td />}</tr>
@@ -370,7 +402,7 @@ export default function ComparisonDetail() {
             </tfoot>
           </table>
         </div>
-        {(c.preparedByName || c.approvedByName) && <p className="twr-small twr-muted">On the sheet — prepared by {c.preparedByName || "—"}, approved by {c.approvedByName || "—"}.</p>}
+        {editing ? <ComparisonApproverNames value={draft.approvedByNames} onChange={names => setDraft(d => ({ ...d, approvedByNames: names }))} /> : (c.preparedByName || sheetApproverNames(c).length > 0) && <p className="twr-small twr-muted">On the sheet — prepared by {c.preparedByName || "—"}; recorded approver names: {sheetApproverNames(c).join(", ") || "—"}.</p>}
       </Panel>
 
       <Panel title="History">
@@ -388,3 +420,4 @@ export default function ComparisonDetail() {
     </>
   );
 }
+

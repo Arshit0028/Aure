@@ -86,3 +86,16 @@
 .cmp-raise { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .cmp-raise__store { display: grid; gap: 3px; font-size: 12px; color: var(--text-2); }
 .cmp-raise__store select { min-width: 13rem; }
+
+
+/* Lot headers are metadata, not additional priced or stock rows. */
+.cmp-matrix .cmp-lot-heading th { background: var(--surface-2, #f0f3f8); color: var(--text, #23334b); padding: 11px 12px; text-align: left; font-weight: 700; text-transform: none; }
+.cmp-matrix .cmp-lot-subtotal th, .cmp-matrix .cmp-lot-subtotal td { background: var(--surface-2, #f8f9fb); font-weight: 600; }
+.cmp-lot-editor { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-block: 12px; }
+.cmp-lot-editor > .twr-small { flex-basis: 100%; }
+.cmp-approvers { display: grid; gap: 8px; align-content: start; margin-block: 12px; max-width: 540px; }
+.cmp-approvers > .btn { justify-self: start; }
+.cmp-approver-row { display: flex; align-items: center; gap: 8px; }
+.cmp-approver-row > .input { flex: 1; min-width: 0; }
+.cmp-award-terms { margin-block: 12px; padding: 13px 16px; border: 1px solid var(--line, #d9e0ea); border-radius: 12px; background: var(--surface, #fff); }
+.cmp-award-terms ol { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

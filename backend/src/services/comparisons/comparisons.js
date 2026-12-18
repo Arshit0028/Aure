@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { PurchaseComparison } from "../../models/purchaseComparison.js";
 import { ITEM_TYPES } from "../../models/masters.js";
 import { parseWorkbook, computeTotals } from "./parseSheet.js";
+import { approverNames, cleanHeading, lotHeadingOf, lotGroups, duplicateLotProblems, MAX_LOT_LENGTH, MAX_APPROVERS, MAX_APPROVER_LENGTH } from "./lotMetadata.js";
 import { nextNumber } from "../numberSeries.js";
 import { recordAudit } from "../audit.js";
 import { withLock } from "../locks.js";
@@ -46,6 +47,19 @@ const txt = (v, max = 500) =>
         .slice(0, max);
 const has = (u, p) => Boolean(u?.permissionSet?.has?.(p));
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const readLotHeading = (raw) => {
+  if (raw != null && typeof raw !== "string") throw badRequest("A lot heading must be text.");
+  const heading = cleanHeading(raw);
+  if (heading.length > MAX_LOT_LENGTH) throw badRequest(`Lot headings must be at most ${MAX_LOT_LENGTH} characters.`);
+  return heading || undefined;
+};
+function readApprovers(raw) {
+  if (raw != null && typeof raw !== "string" && (!Array.isArray(raw) || raw.some(x => typeof x !== "string"))) throw badRequest("Approver names must be text.");
+  const names = approverNames(raw);
+  if (names.length > MAX_APPROVERS || names.some(n => n.length > MAX_APPROVER_LENGTH)) throw badRequest(`Enter up to ${MAX_APPROVERS} approver names, each at most ${MAX_APPROVER_LENGTH} characters.`);
+  return names;
+}
+const sheetApprovers = c => approverNames(c.approvedByNames ?? c.approvedByName);
 const XLSX_MIME =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -504,6 +518,7 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
     const plans = [];
     for (const s of chosen) {
       const where = `Sheet "${s.sheetName}"`;
+      readApprovers(s.approvedByNames ?? s.approvedBy ?? parsed.get(s.sheetName)?.approvedByNames);
       if (!parsedNames.has(s.sheetName))
         throw badRequest(`${where} is not in this file.`);
       const vendors = (Array.isArray(s.vendors) ? s.vendors : []).filter(
@@ -542,6 +557,7 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
       const lPlans = [];
       for (const [i, l] of lines.entries()) {
         const w = `${where}, line ${l.sno || i + 1} ("${txt(l.description, 40)}")`;
+        readLotHeading(l.lotHeading);
         const quantity = Number(l.quantity);
         if (!(quantity > 0)) throw badRequest(`${w}: give the quantity.`);
         const quotes = readQuotes(l.quotes, keys, w);
@@ -726,6 +742,7 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
         const lines = p.lPlans.map(
           ({ l, quantity, quotes, item, created: c }) => ({
             sno: txt(l.sno, 10) || undefined,
+            lotHeading: readLotHeading(l.lotHeading),
             description: txt(l.description, 500),
             quantity,
             uom: txt(l.uom, 20).toUpperCase() || "NOS",
@@ -752,7 +769,8 @@ export async function commitImport({ buffer, fileName, payload, actor }) {
               lines,
               notes: txt(s.notes, 2000) || undefined,
               preparedByName: txt(s.preparedBy, 120) || undefined,
-              approvedByName: txt(s.approvedBy, 120) || undefined,
+              approvedByNames: readApprovers(s.approvedByNames ?? s.approvedBy ?? parsed.get(s.sheetName)?.approvedByNames),
+              approvedByName: readApprovers(s.approvedByNames ?? s.approvedBy ?? parsed.get(s.sheetName)?.approvedByNames)[0] || undefined,
               source: {
                 fileName: fileName || undefined,
                 sheetName: s.sheetName,
@@ -988,6 +1006,7 @@ export async function getComparison({ id, actor }) {
   const admin = has(actor, "admin.update");
   return {
     ...c,
+    approvedByNames: sheetApprovers(c),
     statusLabel: STATUS_WORD[c.status],
     totals,
     vendors: c.vendors.map((v) => ({
@@ -1132,6 +1151,11 @@ const log = (c, actor, action, note) =>
 export function describeChanges(before, after) {
   const out = [];
   if (before.title !== after.title) out.push("title");
+  if (String(before.notes ?? "") !== String(after.notes ?? "")) out.push("notes changed");
+  if (String(before.gstPct ?? "") !== String(after.gstPct ?? "")) out.push("sheet GST changed");
+  if (String(before.sheetDate ?? "") !== String(after.sheetDate ?? "")) out.push("sheet date changed");
+  if (String(before.preparedByName ?? "") !== String(after.preparedByName ?? "")) out.push("printed preparer changed");
+  if (JSON.stringify(sheetApprovers(before)) !== JSON.stringify(sheetApprovers(after))) out.push("printed approver names changed");
   const bv = new Map(before.vendors.map((v) => [v.key, v]));
   const av = new Map(after.vendors.map((v) => [v.key, v]));
   const addedV = after.vendors.filter((v) => !bv.has(v.key)).map((v) => v.name);
@@ -1164,10 +1188,14 @@ export function describeChanges(before, after) {
   let rates = 0;
   let qty = 0;
   let items = 0;
+  let lots = 0;
+  let descriptions = 0;
   for (const l of kept) {
     const b = bl.get(S(l._id));
     if (Number(b.quantity) !== Number(l.quantity)) qty += 1;
     if (S(b.item) !== S(l.item)) items += 1;
+    if (lotHeadingOf(b.lotHeading) !== lotHeadingOf(l.lotHeading)) lots += 1;
+    if (["description", "sno", "uom"].some(k => String(b[k] ?? "") !== String(l[k] ?? ""))) descriptions += 1;
     const key = (q) =>
       (q || [])
         .map((x) => `${x.vendor}:${x.rate ?? ""}:${x.listPrice ?? ""}`)
@@ -1178,6 +1206,8 @@ export function describeChanges(before, after) {
   if (rates) out.push(`rates changed on ${rates} line(s)`);
   if (qty) out.push(`quantity changed on ${qty} line(s)`);
   if (items) out.push(`item changed on ${items} line(s)`);
+  if (lots) out.push(`lot heading changed on ${lots} line(s)`);
+  if (descriptions) out.push(`description, serial or unit changed on ${descriptions} line(s)`);
   return out;
 }
 
@@ -1192,6 +1222,11 @@ export async function updateComparison({ id, body = {}, actor }) {
       c.title = t;
     }
     if (body.notes !== undefined) c.notes = txt(body.notes, 2000) || undefined;
+    if (body.preparedByName !== undefined) c.preparedByName = txt(body.preparedByName, 120) || undefined;
+    if (body.approvedByNames !== undefined) {
+      c.approvedByNames = readApprovers(body.approvedByNames);
+      c.approvedByName = c.approvedByNames[0] || undefined;
+    }
     if (body.gstPct !== undefined) {
       const g =
         body.gstPct === "" || body.gstPct == null
@@ -1284,6 +1319,7 @@ export async function updateComparison({ id, body = {}, actor }) {
         return {
           ...(prior?._id ? { _id: prior._id } : {}),
           sno: txt(l.sno, 10) || String(i + 1),
+          lotHeading: l.lotHeading === undefined ? prior?.lotHeading : readLotHeading(l.lotHeading),
           description,
           quantity,
           uom: txt(l.uom, 20).toUpperCase() || "NOS",
@@ -1549,10 +1585,11 @@ export function awardProblems(c, vendorKey) {
         .map((l) => `"${l.description.slice(0, 40)}"`)
         .join(", ")} — remove them or award another supplier.`,
     );
+  if (!noItem.length && !noRate.length) out.push(...duplicateLotProblems(c.lines, vendorKey));
   return out;
 }
 
-export async function submitAward({ id, vendor, reason, actor }) {
+export async function submitAward({ id, vendor, reason, termsTemplate, termsVersion, actor }) {
   return withLock(`cmp:${S(id)}`, async () => {
     const c = await load(id);
     assertDraft(c);
@@ -1567,6 +1604,11 @@ export async function submitAward({ id, vendor, reason, actor }) {
         `${l1.supplierName || l1.name} is L1 at ₹${t.vendors[t.l1].basic.toLocaleString("en-IN")} — say why ${v.supplierName || v.name} is awarded instead (at least 10 characters).`,
       );
     }
+    // Validate template type/version using the existing PO policy before saving the
+    // award. Store the reviewed clauses, not a live template reference.
+    const { orderTerms } = await import("../purchaseOrders.js");
+    const terms = await orderTerms(false, termsTemplate, termsVersion);
+    const termsSelection = terms ? { template: terms.template, code: terms.code, title: terms.title, version: terms.version, clauses: terms.clauses } : { version: 0, clauses: [] };
     const now = new Date();
     c.award = {
       vendor,
@@ -1578,6 +1620,7 @@ export async function submitAward({ id, vendor, reason, actor }) {
       l1Vendor: t.l1 || undefined,
       l1Basic: t.l1 ? t.vendors[t.l1].basic : undefined,
       reason: why || undefined,
+      termsSelection,
       submittedBy: actor?._id,
       submittedByName: nameOf(actor),
       submittedAt: now,
@@ -1587,7 +1630,7 @@ export async function submitAward({ id, vendor, reason, actor }) {
       c,
       actor,
       "AWARD_SUBMITTED",
-      `${c.award.supplierName} at ₹${c.award.basic.toLocaleString("en-IN")} + GST${t.l1 === vendor ? " (L1)" : ` — not L1: ${why}`}`,
+      `${c.award.supplierName} at ₹${c.award.basic.toLocaleString("en-IN")} + GST${t.l1 === vendor ? " (L1)" : ` — not L1: ${why}`} · PO terms: ${termsSelection.title || "No template"} (v${termsSelection.version})`,
     );
     await c.save();
     await recordAudit({
@@ -1753,23 +1796,17 @@ export async function decideAward({ id, decision, note, actor }) {
 
 /** Pure: the PO lines of an award (one per item; the same item twice at one rate is added up). Tested. */
 export function poLinesOf(c) {
+  const problems = duplicateLotProblems(c.lines, c.award.vendor);
+  if (problems.length) throw conflict(problems.join(" "));
   const byItem = new Map();
-  for (const l of c.lines) {
-    const rate = (l.quotes || []).find(
-      (q) => q.vendor === c.award.vendor,
-    )?.rate;
+  // Preserve the first-seen lot order and original order within a lot.
+  for (const group of lotGroups(c.lines)) for (const { line: l } of group.rows) {
+    const rate = (l.quotes || []).find(q => q.vendor === c.award.vendor)?.rate;
     const k = S(l.item);
     const prev = byItem.get(k);
-    if (prev && Number(prev.rate) !== Number(rate))
-      throw conflict(
-        `"${l.itemName || l.description}" is on two lines at different rates — make it one line before ordering.`,
-      );
-    byItem.set(
-      k,
-      prev
-        ? { ...prev, quantity: r2(prev.quantity + Number(l.quantity)) }
-        : { item: l.item, quantity: Number(l.quantity), rate: Number(rate) },
-    );
+    byItem.set(k, prev
+      ? { ...prev, quantity: Math.round((prev.quantity + Number(l.quantity)) * 1000) / 1000 }
+      : { item: l.item, quantity: Number(l.quantity), rate: Number(rate), ...(group.heading ? { lotHeading: group.heading } : {}) });
   }
   return [...byItem.values()];
 }
@@ -1788,9 +1825,14 @@ export async function raisePurchaseOrder({ id, body = {}, actor }) {
       };
     const { createPurchaseOrder } = await import("../purchaseOrders.js");
     const v = c.vendors.find((x) => x.key === c.award.vendor);
+    const locked = c.award?.termsSelection;
+    if (locked && (body.termsTemplate !== undefined || body.termsVersion !== undefined) &&
+      (S(body.termsTemplate) !== S(locked.template) || body.termsVersion !== locked.version)) {
+      throw conflict("The PO must use the terms approved with this award.");
+    }
     const po = await createPurchaseOrder({
       supplier: c.award.supplier,
-      termsTemplate: body.termsTemplate, termsVersion: body.termsVersion,
+      ...(!locked ? { termsTemplate: body.termsTemplate, termsVersion: body.termsVersion } : {}),
       lines: poLinesOf(c),
       manualReason: `As awarded on comparison ${c.number} (${c.title})`,
       requestKey: `cmp:${S(c._id)}`,
@@ -1798,7 +1840,7 @@ export async function raisePurchaseOrder({ id, body = {}, actor }) {
       warehouse: body.warehouse || undefined,
       remarks: `Comparison ${c.number}${v?.paymentTerms ? ` · payment ${v.paymentTerms}` : ""}${v?.delivery ? ` · delivery ${v.delivery}` : ""}${v?.freight ? ` · freight ${v.freight}` : ""}`,
       actor,
-    });
+    }, locked ? { comparisonTerms: locked.version === 0 ? null : locked.toObject() } : undefined);
     c.purchaseOrder = po._id;
     c.purchaseOrderNumber = po.number;
     log(
@@ -1891,3 +1933,4 @@ export default {
   awardProblems,
   poLinesOf,
 };
+

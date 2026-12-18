@@ -30,6 +30,7 @@ const quoteSchema = new Schema({
 
 const lineSchema = new Schema({
   sno: String,
+  lotHeading: { type: String, trim: true, maxlength: 160 },
   description: { type: String, required: true, trim: true, maxlength: 500 },
   quantity: { type: Number, required: true, min: 0 },
   uom: { type: String, trim: true, maxlength: 20, default: 'NOS' },
@@ -76,6 +77,8 @@ const comparisonSchema = makeSchema({
   notes: { type: String, maxlength: 2000 },
   preparedByName: String,
   approvedByName: String,
+  // Names printed on the imported sheet, NOT authenticated award approvals.
+  approvedByNames: { type: [String], default: undefined },
   source: {
     fileName: String,
     sheetName: String,
@@ -98,6 +101,12 @@ const comparisonSchema = makeSchema({
     l1Vendor: String,
     l1Basic: Number,
     reason: String,
+    // Frozen on submission and retained through approval/PO creation.
+    termsSelection: new Schema({
+      template: oid('DocumentTermsTemplate'), code: String, title: String,
+      version: { type: Number, required: true, min: 0 },
+      clauses: [{ _id: false, heading: String, text: String }],
+    }, { _id: false }),
     submittedBy: oid('User'), submittedByName: String, submittedAt: Date,
     decision: { type: String, enum: ['APPROVED', 'REJECTED'] },
     decisionNote: String,
@@ -112,3 +121,4 @@ comparisonSchema.index({ status: 1, createdAt: -1 });
 
 export const PurchaseComparison = model('PurchaseComparison', comparisonSchema);
 export default PurchaseComparison;
+

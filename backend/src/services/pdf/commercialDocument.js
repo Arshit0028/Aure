@@ -129,6 +129,8 @@ export async function renderCommercialDocument(lh, spec) {
   const cols=layout(w,spec.purchaseLayout);
   if(y+55>bottomLimit(doc)){doc.addPage();y=header();}
   y=tableHead(doc,lh,cols,x,y);
+  let previousLot = '';
+  const hasLots = compactPurchase && (spec.lines || []).some(l => l.lotHeading);
   (spec.lines || []).forEach((l, idx) => {
     const descW=cols[1].w-6;
     const extra=[l.sku,l.detail].filter(Boolean).join(' · ');
@@ -142,7 +144,19 @@ export async function renderCommercialDocument(lh, spec) {
     const extraH=extra?doc.font(FONT.REG).fontSize(6.9).heightOfString(extra,{width:descW,lineGap:1}):0;
     const otherH=Math.max(...cols.filter(c=>c.key!=='description').map(c=>doc.font(FONT.REG).fontSize(7.6).heightOfString(cells[c.key]||'—',{width:c.w-6,lineGap:1})));
     const rowH=Math.max(23,descH+extraH+10,otherH+10);
-    if(y+rowH>bottomLimit(doc)-8){doc.addPage();y=header();y=tableHead(doc,lh,cols,x,y);}
+    // A section is a full-width printed heading, not an order line. Keep it
+    // with the next item and repeat it when a lot continues onto a new page.
+    const lot = hasLots ? String(l.lotHeading || 'Ungrouped items').trim() : '';
+    const changed = hasLots && lot !== previousLot;
+    const headingH = lot ? Math.max(19, doc.font(FONT.BOLD).fontSize(8).heightOfString(lot,{width:w-12,lineGap:1})+8) : 0;
+    let newPage = false;
+    if(y+rowH+(changed?headingH:0)>bottomLimit(doc)-8){doc.addPage();y=header();y=tableHead(doc,lh,cols,x,y);newPage=true;}
+    if(lot && (changed || newPage)){
+      doc.save().rect(x,y,w,headingH).fill('#EEF2F7').restore();
+      doc.font(FONT.BOLD).fontSize(8).fillColor(PALETTE.navy).text(lot,x+6,y+4,{width:w-12,lineGap:1});
+      y+=headingH;
+    }
+    previousLot=lot;
     ruledRow(doc,x,y,w,rowH,cols,{alternate:idx%2===1});
     for(const c of cols){
       if(c.key==='description'){
@@ -261,3 +275,4 @@ export async function renderCommercialDocument(lh, spec) {
 }
 
 export default { renderCommercialDocument, wordsFor };
+

@@ -95,11 +95,14 @@ export async function openRequisitionLines({ item, q } = {}) {
  *   quantity?                                                            // manual line
  * }]
  */
-export async function createPurchaseOrder(args = {}) {
+// Second argument is internal only: HTTP routes pass the first body argument.
+// A comparison carries the terms copied at its authenticated award, even if
+// a setup template is subsequently edited or retired.
+export async function createPurchaseOrder(args = {}, options = {}) {
   /* The same request (requestKey) saved twice at once — a double click, a retry — makes one PO:
      the second waits, then finds the first. The key check alone ran outside any lock. */
-  if (!args.requestKey) return createPurchaseOrderUnlocked(args);
-  return withLock(`po:create:${String(args.requestKey).slice(0, 80)}`, () => createPurchaseOrderUnlocked(args), {
+  if (!args.requestKey) return createPurchaseOrderUnlocked(args, options);
+  return withLock(`po:create:${String(args.requestKey).slice(0, 80)}`, () => createPurchaseOrderUnlocked(args, options), {
     busyMessage: 'This purchase order is already being saved — wait a moment and reload.',
   });
 }
@@ -116,7 +119,7 @@ export async function orderTerms(service, template, version) {
 }
 
 async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason, expectedDate, warehouse, plant, remarks, paymentTermDays, paymentTerms, deliveryTerms, termsTemplate, termsVersion, freight = 0,
-  supplierQuotation, rfq, requestKey, actor, session: outer, poType = 'MATERIAL', salesOrder, workOrder, nationalProject, projectPoint, dryRun = false }) {
+  supplierQuotation, rfq, requestKey, actor, session: outer, poType = 'MATERIAL', salesOrder, workOrder, nationalProject, projectPoint, dryRun = false }, { comparisonTerms } = {}) {
   const national= nationalProject ? await requireNationalPlant() : null;
   if(national&&!actor?.permissionSet?.has('*')&&(!actor?.permissionSet?.has('projects.read')||!['projects.update','projects.create','projects.approve','projects.post','projects.export','admin.read'].some(k=>actor.permissionSet.has(k))))throw Object.assign(new Error('Operational National project access is required.'),{status:403,statusCode:403,expose:true});
   if(projectPoint&&!nationalProject)throw badRequest('Choose the National project before its BOQ point.');
@@ -206,7 +209,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
       if(!selectedUnit.ok)throw badRequest((l.description||allocations[0]?._ml?.description||'Material')+': '+selectedUnit.reason,{code:'UOM_MISMATCH'});
       if(!mongoose.isValidObjectId(selectedUnit.unit))throw badRequest('A valid unit is required for each PO line.',{code:'UOM_REQUIRED'});
       return {
-        item: l.item, description: l.description || allocations[0]?._ml?.description, quantity, rate: rate > 0 ? rate : 0,
+        item: l.item, description: l.description || allocations[0]?._ml?.description, ...(l.lotHeading ? { lotHeading: String(l.lotHeading).trim().slice(0, 160) } : {}), quantity, rate: rate > 0 ? rate : 0,
         discountPct: Math.min(100, Math.max(0, Number(l.discountPct || 0))), taxOverride: l.taxOverride,
         uom:selectedUnit.unit, requiredBy: allocations[0]?._ml?.requiredBy || allocations[0]?._mr?.requiredBy,
         warehouse: warehouse || allocations[0]?._mr?.warehouse,
@@ -238,7 +241,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     })) || (await homePlant()) || (await solePlant()) || undefined;
     const tax = await resolvePurchaseTax({ lines: built, supplier: sup, plant: deliveringPlant, warehouse: whId, actor, freight: freightAmt });
     // Freeze material and service terms alike, including the absence of a default.
-    const terms = await orderTerms(service, termsTemplate, termsVersion);
+    const terms = comparisonTerms !== undefined ? comparisonTerms : await orderTerms(service, termsTemplate, termsVersion);
     const doc = {
       /* A preview takes no number: nothing is saved. */
       number: dryRun ? null : await nextNumber('PurchaseOrder'),
@@ -314,7 +317,7 @@ async function previewOf(doc, built, sup, { manualReasonNeeded = false } = {}) {
     const b = built[i] || {};
     const maxQty = (b.allocations || []).length ? r3(b.allocations.reduce((t, a) => t + r3(Number(a._ml.quantity || 0) - Number(a._ml.orderedQty || 0)), 0)) : null;
     return {
-      item: l.item, sku: it.sku || null, name: it.name || null, description: l.description || it.name || null,
+      item: l.item, sku: it.sku || null, name: it.name || null, description: l.description || it.name || null, lotHeading: l.lotHeading,
       uom: l.uom || null, uomCode: (l.uom && uomOf.get(S(l.uom))) || null,
       quantity: l.quantity, maxQuantity: maxQty, rate: l.rate, discountPct: l.discountPct,
       taxRate: l.taxRate, hsnSac: l.hsnSac || null, taxSource: l.taxSource, taxOverrideReason: l.taxOverrideReason || null,
@@ -470,4 +473,5 @@ export async function reclaimLineFromRequisitions(po, line, qty, session) {
 }
 
 export default { openRequisitionLines, createPurchaseOrder, refreshRequisition, releaseLineToRequisitions, reclaimLineFromRequisitions, assertServiceLines, serviceTarget, serviceTargets, serviceTerms };
+
 
