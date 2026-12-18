@@ -133,7 +133,7 @@ export default function ServicePoNew() {
                 </select>
               </Field>
               <Field label="Work to be done by"><TextInput type="date" value={head.expectedDate} onChange={(e) => setHead({ ...head, expectedDate: e.target.value })} /></Field>
-              <Field label="Payment terms (days)" hint={supplier ? `Supplier default ${supplier.paymentTermDays ?? 30}` : undefined}>
+              <Field label="Payment terms (days)" hint="Leave blank to omit payment days from the PO.">
                 <TextInput type="number" min="0" inputMode="numeric" value={head.paymentTermDays} onChange={(e) => setHead({ ...head, paymentTermDays: e.target.value })} />
               </Field>
             </div>

@@ -1,3 +1,4 @@
+import { mapLimited } from './mapLimited.js';
 import mongoose from 'mongoose';
 import { currentPlantScope,getRequestStore } from '../../tenancy/plantScope.js';
 import { OWNED, individualLevels, conditionFor, teamOf, effectiveLevel } from '../../tenancy/ownerScope.js';
@@ -15,8 +16,10 @@ export function recordMatchesScope(record,recipient,team=[]){
 export async function notificationAccess(userId){
  const db=mongoose.connection.db;
  if(!db||!valid(userId))return {restricted:{},userId};
- const levels=await individualLevels(userId);
- const user=await db.collection('users').findOne({_id:new mongoose.Types.ObjectId(id(userId))},{projection:{roles:1,extraPermissions:1,deniedPermissions:1,isActive:1,deletedAt:1}});
+ const [levels,user]=await Promise.all([
+   individualLevels(userId),
+   db.collection('users').findOne({_id:new mongoose.Types.ObjectId(id(userId))},{projection:{roles:1,extraPermissions:1,deniedPermissions:1,isActive:1,deletedAt:1}})
+ ]);
  if(!user||user.isActive===false||user.deletedAt)return {restricted:{},userId,deny:true};
  if(!Object.values(levels).some(l=>l==='OWN'||l==='TEAM'||l==='NONE'))return {restricted:{},userId};
  const roles=await db.collection('roles').find({_id:{$in:user.roles||[]}}).project({code:1,permissions:1}).toArray();
@@ -51,11 +54,11 @@ export async function permitsNotification(row,access){
 }
 export async function filterNewNotifications(rows){
  const cache=new Map();
- const out=await Promise.all(rows.map(async row=>{
+ const out=await mapLimited(rows, 8, async row=>{
    const key=id(row.recipient);
    if(!cache.has(key))cache.set(key,notificationAccess(key));
    return await permitsNotification(row,await cache.get(key))?row:null;
- }));
+ });
  return out.filter(Boolean);
 }
 /** For historical rows, match before pagination and before counts, without deleting history.
@@ -88,8 +91,8 @@ export async function notificationVisibilityStages(userId){
  if(Object.keys(access.restricted).length)stages.push({$unset:'_approvalSubject'});
  return stages;
 }
-export async function visibleUnread(Notification,userId){
- const stages=await notificationVisibilityStages(userId);
+export async function visibleUnread(Notification,userId,visibility){
+ const stages=visibility ?? await notificationVisibilityStages(userId);
  return Notification.aggregate([{$match:{recipient:new mongoose.Types.ObjectId(id(userId)),isRead:false}},...stages,{$group:{_id:'$module',count:{$sum:1}}}]);
 }
 

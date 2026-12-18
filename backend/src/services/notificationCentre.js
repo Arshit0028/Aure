@@ -200,7 +200,7 @@ export async function inbox(userId, { unreadOnly = false, module, limit = 30, be
   const visibility=await notificationVisibilityStages(userId);
   const [rows, byModule] = await Promise.all([
     Notification.aggregate([{$match:filter},...visibility,{$sort:{createdAt:-1,_id:-1}},{$limit:Math.max(1,Math.min(Math.floor(Number(limit)||30),100))}]),
-    visibleUnread(Notification,userId),
+    visibleUnread(Notification,userId,visibility),
   ]);
 
   return {

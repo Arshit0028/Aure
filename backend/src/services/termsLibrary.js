@@ -81,6 +81,9 @@ export async function updateTemplate(id, body, actor) {
   const t = await DocumentTermsTemplate.findById(id);
   if (!t) throw notFound('Terms template not found');
 
+  if (body.expectedVersion !== undefined && body.expectedVersion !== t.version)
+    throw conflict('This template changed. Reload and review the current version before saving.');
+  if (body.clauses !== undefined) t.$where = { version: t.version };
   if (body.title !== undefined) t.title = String(body.title).trim();
   if (body.clauses !== undefined) {
     const clauses = normaliseClauses(body.clauses);

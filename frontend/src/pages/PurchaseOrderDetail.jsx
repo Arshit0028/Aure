@@ -334,7 +334,7 @@ export default function PurchaseOrderDetail() {
               <dt>Expected</dt>
               <dd>{fmtDate(po.expectedDate)}</dd>
               <dt>Payment terms</dt>
-              <dd>{po.paymentTerms ? `${po.paymentTerms} · ` : ""}{po.paymentTermDays} days</dd>
+              <dd>{[po.paymentTerms, po.paymentTermDays != null ? `${po.paymentTermDays} days` : ""].filter(Boolean).join(" · ") || "—"}</dd>
               {po.deliveryTerms && (<><dt>Delivery terms</dt><dd>{po.deliveryTerms}</dd></>)}
               <dt>Receipt</dt>
               <dd>

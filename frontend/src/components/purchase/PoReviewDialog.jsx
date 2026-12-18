@@ -50,7 +50,7 @@ function problemsOf(draft, st) {
     if (!(d >= 0 && d <= 100)) out.push(`${name}: discount is 0–100%.`);
   });
   const days = st.header.paymentTermDays;
-  if (String(days).trim() === "" || !Number.isInteger(Number(days)) || Number(days) < 0 || Number(days) > 365) out.push("Payment days: a whole number from 0 to 365.");
+  if (String(days).trim() !== "" && (!Number.isInteger(Number(days)) || Number(days) < 0 || Number(days) > 365)) out.push("Payment days: a whole number from 0 to 365.");
   if (st.header.freight !== "" && !(Number(st.header.freight) >= 0)) out.push("Freight must be zero or more.");
   return out;
 }
@@ -95,7 +95,7 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
     header: {
       ...state[i].header.termsChoice,
       paymentTerms: state[i].header.paymentTerms.trim(),
-      paymentTermDays: Number(state[i].header.paymentTermDays),
+      paymentTermDays: String(state[i].header.paymentTermDays).trim() ? Number(state[i].header.paymentTermDays) : null,
       deliveryTerms: state[i].header.deliveryTerms.trim(),
       freight: Number(state[i].header.freight) || 0,
       expectedDate: state[i].header.expectedDate || undefined,
@@ -178,7 +178,7 @@ export default function PoReviewDialog({ open, drafts = [], onClose, onConfirm, 
                 <Field label="Payment terms" hint={sp.paymentTerms ? `Supplier: ${sp.paymentTerms}` : "Not set on the supplier"}>
                   <TextInput aria-label="Payment terms" value={st.header.paymentTerms} onChange={(ev) => setHeader(i, "paymentTerms", ev.target.value)} placeholder="e.g. 45 days from invoice" />
                 </Field>
-                <Field label="Payment days *" hint={sp.paymentTermDays != null ? `Supplier: ${sp.paymentTermDays} days` : undefined}>
+                <Field label="Payment days (optional)" hint={sp.paymentTermDays != null ? `Supplier: ${sp.paymentTermDays} days` : undefined}>
                   <TextInput aria-label="Payment days" inputMode="numeric" value={st.header.paymentTermDays} onChange={(ev) => setHeader(i, "paymentTermDays", ev.target.value)} />
                 </Field>
                 <Field label="Delivery terms"><TextInput aria-label="Delivery terms" value={st.header.deliveryTerms} onChange={(ev) => setHeader(i, "deliveryTerms", ev.target.value)} placeholder="e.g. FOR our works, door delivery" /></Field>

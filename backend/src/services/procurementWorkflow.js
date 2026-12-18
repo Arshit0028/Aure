@@ -1441,17 +1441,15 @@ export async function createPurchaseOrder({ requisitionId, supplierQuotationId, 
   }
 
   const { createPurchaseOrder: create } = await import("./purchaseOrders.js");
-  const supplierDoc = await Supplier.findById(supplier).select("paymentTermDays paymentTerms").lean();
-  /* Terms (round 111): what the buyer confirmed on the review; else what the supplier quoted; else the
-     supplier's own — in words and in days. 0 days (an advance) is kept as 0. */
   const has = (v) => v !== undefined && v !== null && String(v).trim() !== "";
-  const days = has(paymentTermDays) ? paymentTermDays : has(quote?.paymentTermDays) ? quote.paymentTermDays : supplierDoc?.paymentTermDays;
+  // Show quoted days during review, but respect a buyer who clears the field.
+  const days = paymentTermDays === undefined ? quote?.paymentTermDays : paymentTermDays;
   return create({
     /* Where the goods land: the store the buyer names, else the requisition's own. It decides which
        plant takes delivery, and so the GST split (round 70) — a requisition raised against a work
        order with no store of its own left the order with nothing to go on. */
     supplier, lines: poLines, expectedDate: expectedDate || mr.requiredBy, warehouse: warehouse || mr.warehouse,
-    paymentTermDays: has(days) ? days : undefined, paymentTerms: paymentTerms !== undefined ? paymentTerms : supplierDoc?.paymentTerms,
+    paymentTermDays: has(days) ? days : undefined, paymentTerms,
     deliveryTerms, termsTemplate, termsVersion, freight: has(freight) ? Number(freight) : Number(quote?.freight || 0),
     supplierQuotation: quote?._id, rfq: quote?.rfq || (mr.rfqs?.length === 1 ? mr.rfqs[0] : undefined),
     remarks: remarks || `Against ${mr.number}${mr.workOrderNumber ? ` for ${mr.workOrderNumber}` : ""}${quote ? ` from quotation ${quote.number}` : ""}`,

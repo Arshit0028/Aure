@@ -1,3 +1,4 @@
+import { createBurstReader } from "./burstReader.js";
 import { api, accessToken, get, getWorkingPlant } from "./client.js";
 
 /**
@@ -103,6 +104,7 @@ export function invalidateSession() {
   activeFingerprint = fingerprint();
   cache = new Map();
   inFlight.clear();
+  burst.clear();
   try {
     sessionStorage.removeItem(STORE_KEY);
   } catch {
@@ -115,6 +117,12 @@ export function invalidateSession() {
  * through, except that two identical requests already in the air are shared.
  */
 /* `async`, so a cached answer is a promise too: callers use `.then()` as they would on `get`. */
+const burst = createBurstReader();
+export function liveGet(url, params) {
+  if (fingerprint() !== activeFingerprint) invalidateSession();
+  // A live event must not join a page read started before the write.
+  return burst.read(JSON.stringify(["live",url,params]), () => get(url, params, {silent:true}));
+}
 export async function cachedGet(url, params, config) {
   const identity = fingerprint();
   if (identity !== activeFingerprint) invalidateSession();
@@ -126,13 +134,11 @@ export async function cachedGet(url, params, config) {
     if (hit && Date.now() - hit.at < ttl) return hit.value;
   }
 
-  /*
-   * Sharing one request between callers is only safe for the handful of reads above. It was
-   * applied to EVERY read, and that is a trap: a request the server never answers is then handed
-   * to every screen that asks for the same thing, so one stall takes them all down together
-   * instead of one. Lists, documents and dashboards go straight through, as they did before.
-   */
-  if (!ttl) return get(url, params, config);
+  // Only combine simultaneous screen reads. Explicit refreshes always reach the server.
+  if (!ttl) {
+    if (params?.refresh || !accessToken()) return get(url, params, config);
+    return burst.read(JSON.stringify([url,params,!!config?.silent]), () => get(url, params, config));
+  }
 
   const live = inFlight.get(key);
   if (live) return live;

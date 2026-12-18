@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { get } from "./client.js";
+import { liveGet } from "./sessionCache.js";
 import { cachedGet } from "./sessionCache.js";
 import { notify } from "../lib/notify.js";
 import { onRealtime, isEditing } from "./realtime.js";
@@ -107,7 +107,7 @@ export function useResource(
     const id = ++requestId.current;
     busy.current = true;
     try {
-      const { data, meta } = await get(url, params, { silent: true });
+      const { data, meta } = await liveGet(url, params);
       if (mounted.current && id === requestId.current) { shown.current = { url, key }; setState({ data, meta, loading: false, refreshing: false, error: null }); }
     } catch (err) {
       /* Keep what is on screen — but a first load that never landed must not stay a skeleton. */
