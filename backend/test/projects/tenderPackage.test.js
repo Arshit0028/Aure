@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {inspectPackage,sourceManifest,combineTender,classify} from '../../src/modules/projects/tenderPackage.js';
+import {prepareTender} from '../../src/modules/projects/tenderTables.js';
+import {normalizeRows,allocateTax,digest} from '../../src/modules/projects/policy.js';
+
+const file=(name,data)=>({originalname:name,buffer:Buffer.from(data)});
+const csv=title=>'Point,Description,Unit,Qty,Rate,Amount,GST\n1,'+title+',NOS,1,0.03,0.03,18\n,Subtotal,,,,0.03,';
+test('single file compatibility and separate point numbers for multi-schedule imports',async()=>{
+ const a=file('a.csv',csv('Installation')),b=file('b.csv',csv('Testing'));
+ const single=await inspectPackage([a],false);
+ assert.equal(single.rows[0].point,'1');
+ assert.equal(single.sourceHash,digest(a.buffer));
+ const d=await inspectPackage([a,b],false);
+ assert.equal(d.declaredTotal,'0.06');
+ assert.deepEqual(d.rows.map(r=>r.point),['S1-1','S2-1']);
+ assert.equal(allocateTax(normalizeRows(d.rows),'SCHEDULE').total,2);
+ assert.equal(allocateTax(normalizeRows(d.rows),'GROUP').total,1);
+ assert.notEqual(d.sourceHash,sourceManifest([b,a]).sourceHash);
+ assert.throws(()=>sourceManifest([a,a]),/twice/);
+ assert.throws(()=>sourceManifest([]),/one to eight/);
+});
+test('a parent and its scheduled materials receive the same file prefix',async()=>{
+ const a=file('schedule.csv','Point,Description,Unit,Qty,Rate,Amount,Parent\n01,Wiring,NOS,1,200,200,\n02,Wire,M,2,,,01');
+ const b=file('other.csv',csv('Testing'));
+ const d=await inspectPackage([a,b],false);
+ assert.equal(normalizeRows(d.rows)[1].parent,'S1-01');
+});
+test('award and unpriced supplies stay separate, missing annexures are called out',()=>{
+ const part=(name,rawText)=>{
+   const sheets=[{name:'Page 1',rows:[],rawText,page:1}];
+   const result={...prepareTender(sheets),sheets};
+   return {name,result,role:classify(name,result)};
+ };
+ const parts=[part('Award.pdf','Letter of Award\nAnnexure II, III & IV\nTotal contract 12,345.67'),part('Annexure-III.pdf','Supplied free of cost'),part('Annexure-IV.pdf','Description of the items\nAs required')];
+ const d=combineTender(parts,'test');
+ assert.deepEqual(d.sources.map(x=>x.role),['AWARD','FREE_SUPPLY','QUANTITY_LIST']);
+ assert.equal(d.rows.length,0);
+ assert.equal(d.declaredTotal,'');
+ assert.equal(d.warnings.filter(w=>w.includes('No matching filename')).length,1);
+ assert.ok(d.warnings.some(w=>w.includes('Annexure II.')));
+});
+test('monthly headings and split scan amounts preserve explicit printed rate confirmation',()=>{
+ const rows=[['S.No.','DESCRIPTION','Qty.',': Unit','Total Rate per Month (Rs.)','Amount for 12 Months (Rs.)'],['1','Operations','12','Months','123:45','1 481.41'],['','','','','GST @18%','266.65']];
+ const d=prepareTender([{name:'Scan',page:1,ocr:true,rows}]);
+ assert.equal(d.rows.length,1);
+ assert.equal(d.rows[0].amount,'1481.41');
+ assert.throws(()=>normalizeRows(d.rows),/differs/);
+ assert.equal(normalizeRows([{...d.rows[0],rateBasis:'PRINTED_AMOUNT'}])[0].amount,148141);
+ assert.equal(d.declaredTax,'266.65');
+});
+test('intact matching headers restore damaged first-page column names',()=>{
+ const first=[['S No','Description','x Unit','Qty','x Rate','Amount'],['1','Cable','M','20','2','40']];
+ const next=[['S No','Description','Unit','Qty','Rate','Amount'],['2','Tray','M','3','5','15']];
+ const d=prepareTender([first,next].map((rows,i)=>({name:'Page '+(i+1),page:i+1,ocr:true,rows})));
+ assert.deepEqual(d.rows.map(x=>x.amount),['40','15']);
+});

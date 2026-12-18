@@ -14,7 +14,27 @@ const aliases={
 };
 const norm=v=>String(v??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 const value=v=>v&&typeof v==='object'?v.formula?(v.value==null?'':String(v.value)):'':String(v??'').trim();
-function mapping(row){const out={};for(const [k,aa] of Object.entries(aliases)){let j=row.findIndex(x=>aa.includes(norm(value(x))));if(j>=0)out[k]=j;}return out;}
+function mapping(row){
+ const out={};
+ for(const [k,aa] of Object.entries(aliases)){
+   const j=row.findIndex(x=>{
+     const label=norm(value(x));
+     if(aa.includes(label))return true;
+     if(k==='rate')return /^(?:total |unit )?rate per (?:month|day|week|year|hour|annum|km|metre|meter)s?(?: rs| inr)?$/.test(label);
+     if(k==='amount')return /^(?:total )?amount for (?:\d+ )?(?:months?|days?|weeks?|years?|hours?)(?: rs| inr)?$/.test(label);
+     return false;
+   });
+   if(j>=0)out[k]=j;
+ }
+ return out;
+}
+// For damaged repeated headers use only positions supported by intact matching cells.
+// Never infer a price column from numeric values.
+function repairHeader(cells,known){
+ const partial=mapping(cells),pairs=Object.entries(partial);
+ if(pairs.filter(([k,j])=>known[k]===j).length<3||pairs.some(([k,j])=>known[k]!==undefined&&known[k]!==j))return null;
+ return {...known,...partial};
+}
 function score(m){return m.description!==undefined&&m.uom!==undefined&&m.quantity!==undefined&&(m.rate!==undefined||m.amount!==undefined||m.parent!==undefined)?Object.keys(m).length:0;}
 function headerAt(rows,i){const a=rows[i]||[],b=rows[i+1]||[],m=mapping(a),both=mapping(Array.from({length:Math.max(a.length,b.length)},(_,j)=>[value(a[j]),value(b[j])].filter(Boolean).join(' ')));return score(m)?{map:m,skip:1}:score(mapping(b))?null:score(both)?{map:both,skip:2}:null;}
 const get=(a,i)=>i===undefined?'':value(a[i]);
@@ -26,6 +46,8 @@ function numeric(raw,ocr){
  let s=String(raw||'').trim().replace(/^(?:₹|INR|Rs\.?)\s*/i,'').replace(/%$/,'').trim();
  if(!s||isNumber(s))return {v:s,changed:false};
  if(!ocr)return {v:s,changed:false};
+ const decimal=s.match(/^[^\d]*?(\d+):(\d{2})[^\d]*$/);
+ if(decimal)return {v:decimal[1]+'.'+decimal[2],changed:true};
  // Strip only peripheral OCR marks, never replace a digit or infer a missing decimal.
  const hits=s.match(/\d[\d,.]*\d|\d/g)||[];
  if(hits.length===1){let n=hits[0];if(!isNumber(n)&&/^\d+,\d{1,2}$/.test(n))n=n.replace(',','.');if(isNumber(n))return {v:n,changed:true};}
@@ -52,7 +74,11 @@ export function roundedRateCandidate(q,rate,amount){
   return effective;
  }catch{return null;}
 }
-function indexRow(a,m){return ['description','uom','quantity','rate'].every((k,i)=>norm(get(a,m[k]))===String(i+2))&&norm(get(a,m.amount)).includes('6');}
+function indexRow(a,m){
+ // Printed ordinal keys often have one damaged character on scanned pages.
+ const numbered=a.filter((cell,j)=>norm(value(cell))===String(j+1)).length;
+ if(a.length>=5&&numbered>=a.length-2&&norm(get(a,m.amount)).startsWith('6')&&norm(get(a,m.uom))==='3')return true;
+ return ['description','uom','quantity','rate'].every((k,i)=>norm(get(a,m[k]))===String(i+2))&&norm(get(a,m.amount)).includes('6');}
 function childOf(point,section){const k=pointKey(point),p=pointKey(section);return !!p&&k!==p&&(k.startsWith(p+'(')||k.startsWith(p+'/')||k.startsWith(p+'-')||new RegExp('^'+p.replace(/[.*+?^$\{\}()|[\]\\]/g,'\\$&')+'[A-Z]$').test(k));}
 function summaryRow(a,m){
  // A priced line can itself contain a standalone label such as GST.
@@ -60,8 +86,10 @@ function summaryRow(a,m){
  const joined=a.map(value).join(' ').replace(/\s+/g,' ').trim();
  // Summary labels must stand alone in a cell, or be a short merged-cell label.
  const labels=a.map(value).filter(Boolean);
+ if(!get(a,m.uom)&&labels.some(s=>/^(?:gst|cgst|sgst|igst)\s*[@() ]*\d+(?:\.\d+)?%$/i.test(s))&&!isNumber(get(a,m.amount)))return {kind:'tax',value:'',label:joined};
  const taxLabel=labels.find(s=>/^(?:gst|cgst|sgst|igst|tax)\s*(?:@?\s*\d+(?:\.\d+)?\s*%)?$/i.test(s));
  const totalLabel=labels.find(s=>/^(?:sub\s*total|basic amount|total(?:\s*\(.*\))?|grand\s*total(?:\s*\(.*\))?|contract total|total excluding gst|total including gst)$/i.test(s));
+ if(!taxLabel&&!totalLabel&&/\btotal\s*\((?:rs\.?|inr|schedule[^)]*)\)/i.test(joined)&&!isNumber(get(a,m.quantity)))return {kind:'unclassifiedTotal',label:joined,value:''};
  if(!taxLabel&&!totalLabel&&!(joined.length<100&&/^(?:sub\s*total|grand\s*total|gst\s*@)/i.test(joined))&&!(joined.length<90&&/\btotal\b/i.test(joined)&&!isNumber(get(a,m.quantity))&&!get(a,m.uom).match(/^[a-z]{2,6}$/i)))return null;
  const amounts=labels.filter(v=>!v.endsWith('%')).map(v=>numeric(v,false).v);
  const last=amounts.slice().reverse().find(v=>isNumber(v));const n=last??'';
@@ -69,6 +97,15 @@ function summaryRow(a,m){
  return {kind:taxLabel||/^gst\b/i.test(raw)?'tax':/grand|including|contract total/i.test(raw)?'grand':/sub\s*total|basic amount|excluding gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate:taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||'',label:raw};
 }
 export function prepareTender(sheets){
+ const templates=new Map();
+ for(const sheet of sheets)if(sheet.page&&sheet.ocr)for(const cells of sheet.rows.slice(0,8)){
+   const m=mapping(cells);
+   if(score(m)&&m.point!==undefined&&m.amount!==undefined&&m.rate!==undefined){
+     const prev=templates.get(cells.length);
+     if(prev===undefined)templates.set(cells.length,m);
+     else if(prev&&JSON.stringify(prev)!==JSON.stringify(m))templates.set(cells.length,null);
+   }
+ }
  const rows=[],warnings=[],coverage=[],totals=[],metadata={},sections=[];let tableCount=0,lastPdfMap=null,lastPdfWidth=0;
  for(const sheet of sheets){
   const a=sheet.rows||[],ocr=!!sheet.ocr||String(sheet.name).includes('(OCR)'),pdf=!!sheet.page||/^(?:PDF page )/.test(sheet.name);if(!pdf)sections.length=0;let m=null,recognized=0,unmapped=0,added=0,headerFound=false,unpriced=0;
@@ -81,7 +118,11 @@ export function prepareTender(sheets){
   for(let i=0;i<a.length;i++){
    const cells=a[i];if(blankRow(cells))continue;
    let h=headerAt(a,i);
-   if(!h&&pdf&&lastPdfMap&&i<5&&cells.length===lastPdfWidth){const partial=mapping(cells),pairs=Object.entries(partial);if(pairs.filter(([k,j])=>lastPdfMap[k]===j).length>=3&&pairs.every(([k,j])=>lastPdfMap[k]===undefined||lastPdfMap[k]===j)){h={map:{...lastPdfMap,...partial},skip:1};}}
+   if(pdf&&i<8){
+     const prior=templates.get(cells.length)||(cells.length===lastPdfWidth?lastPdfMap:null);
+     const repaired=prior&&repairHeader(cells,prior);
+     if(repaired&&(!h||Object.keys(repaired).length>Object.keys(h.map).length))h={map:repaired,skip:1};
+   }
    if(h){m=h.map;headerFound=true;tableCount++;if(pdf){lastPdfMap=m;lastPdfWidth=cells.length;}i+=h.skip-1;continue;}
    if(!m){unmapped++;continue;}
    if(indexRow(cells,m))continue;
@@ -95,6 +136,15 @@ export function prepareTender(sheets){
    // Most sheets contain some non-BOQ notes after the table. Do not hide potential incomplete priced rows.
    if(!p&&!q0&&!r0&&!a0&&!u&&!parent){unmapped++;continue;}
    const issues=[];const vals={quantity:numeric(q0,ocr),rate:numeric(r0,ocr),amount:numeric(a0,ocr),gst:numeric(get(cells,m.gst),ocr)};
+   // A digit run split by OCR can only be suggested if the printed amount
+   // independently reconciles to the displayed rate and measured quantity.
+   if(ocr&&!isNumber(vals.amount.v)&&isNumber(vals.quantity.v)&&isNumber(vals.rate.v)){
+     const candidates=[...a0.matchAll(/\b\d{1,4}(?:\s+\d{2,4})+\.\d{2}\b/g)].map(m=>m[0].replace(/\s/g,''));
+     const matches=candidates.filter(v=>{
+       try{return extendedPaise(number(vals.quantity.v),number(vals.rate.v))===Math.round(number(v)*100)||roundedRateCandidate(vals.quantity.v,vals.rate.v,v)!==null;}catch{return false;}
+     });
+     if(matches.length===1){vals.amount={v:matches[0],changed:true};issues.push('Verify the split amount against the printed cell: '+a0);}
+   }
    const alt=sheet.alternatives?.[i];if(alt?.some(Boolean))issues.push('Independent numeric OCR differs; compare the source cells.');
    for(const [key,v] of Object.entries(vals))if(v.changed)issues.push(key+' has OCR punctuation; verify source.');
    if(ocr&&alt){

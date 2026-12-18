@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { unrule } from './nativeGrid.js';
 const run=promisify(execFile);
 const options={timeout:15000,maxBuffer:1024*1024,encoding:'utf8',windowsHide:true};
 const MAX_PAGES=24;
@@ -51,17 +52,23 @@ export async function extractPdfLocal(buffer){
     while(pages.length<count)pages.push('');
     const sheets=[];let ocrPages=0;
     for(let i=0;i<count;i++){
-      let content=pages[i],ocr=false;
+      let content=pages[i],ocr=false,gridRows;
       if(content.replace(/\s/g,'').length<40){
         // Do not output partial OCR or invent columns. The render is capped
-        // to 1800 pixels on the longest edge to bound memory and CPU.
+        // to 2300 pixels on the longest edge to bound memory and CPU.
         const prefix=join(dir,'page-'+(i+1));
-        await run('pdftoppm',['-f',String(i+1),'-l',String(i+1),'-singlefile','-scale-to','1800','-gray','-png',file,prefix],{...options,env:isolatedEnv()});
-        const res=await run('tesseract',[prefix+'.png','stdout','--psm','6','-c','preserve_interword_spaces=1'],{...options,env:isolatedEnv()});
-        content=res.stdout;ocr=true;ocrPages++;
+        await run('pdftoppm',['-f',String(i+1),'-l',String(i+1),'-singlefile','-scale-to','2300','-gray',file,prefix],{...options,env:isolatedEnv()});
+        const image=prefix+'.pgm',grid=unrule(await readFile(image));
+        if(grid)await writeFile(image,grid.image);
+        const args=[image,prefix,'--psm','6','-c','preserve_interword_spaces=1','txt'];
+        if(grid)args.push('tsv');
+        await run('tesseract',args,{...options,timeout:45000,env:isolatedEnv()});
+        content=await readFile(prefix+'.txt','utf8');
+        if(grid)gridRows=grid.rows(await readFile(prefix+'.tsv','utf8'));
+        ocr=true;ocrPages++;
       }
       if(!content.trim())return {rows:[],warnings:['At least one PDF page could not be read. Use an original schedule or manual review; partial extraction was discarded.']};
-      sheets.push(pageSheet(content,i+1,ocr));
+      sheets.push(pageSheet(content,i+1,ocr,gridRows));
     }
     return {sheets,warnings:[ocrPages?'Local OCR read '+ocrPages+' scanned page(s). OCR can misread digits, UOMs and wrapped rows. Verify every value against the printed contract.':'Local text extraction completed. Verify source-column alignment, wrapped descriptions and every printed value.','PDF text columns are provisional, not an approved BOQ. Never infer material quantities from descriptions.']};
   }catch{return {rows:[],warnings:['Local PDF extraction unavailable or incomplete. Check the server extraction readiness, use the consented provider, or enter reviewed rows manually. No data was posted.']};}

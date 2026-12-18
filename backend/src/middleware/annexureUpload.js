@@ -1,11 +1,12 @@
 import multer from 'multer';
 import {AppError, badRequest} from '../utils/errors.js';
 
-export function annexureUpload(label, maxBytes, fields = {}) {
-  const parse = multer({
+export function annexureUpload(label, maxBytes, fields = {}, count = 1) {
+  const upload = multer({
     storage: multer.memoryStorage(),
-    limits: {...fields, files: 1, fileSize: maxBytes}
-  }).single('file');
+    limits: {...fields, files: count, fileSize: maxBytes}
+  });
+  const parse=count===1?upload.single('file'):upload.array('file',count);
 
   return (req, res, next) => parse(req, res, error => {
     if (error?.code === 'LIMIT_FILE_SIZE') {
@@ -14,7 +15,7 @@ export function annexureUpload(label, maxBytes, fields = {}) {
     if (error?.code === 'LIMIT_FIELD_VALUE') {
       return next(new AppError('The attached form data is too large. Reduce the review details and retry.',413,error.code));
     }
-    if (error?.code === 'LIMIT_FILE_COUNT') return next(badRequest('Choose one file at a time.'));
+    if (error?.code === 'LIMIT_FILE_COUNT') return next(badRequest(count===1?'Choose one file at a time.':'Select up to '+count+' files.'));
     next(error);
   });
 }
