@@ -98,6 +98,7 @@ export function purchaseOrderSpec(po, lh, { draft = false } = {}) {
     ['Currency', po.currency || 'INR'],
     /* An amended order says so: the supplier works to the latest revision (history in the ERP). */
     ['Amendment', po.revision ? `A${po.revision}${po.amendedAt ? ` of ${new Date(po.amendedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}` : ''} — supersedes earlier copies` : null],
+    ['T&C revision', po.termsRevisionNo ? `T${po.termsRevisionNo} — approved ${fmtDate(po.termsRevisionApprovedAt)}${po.termsRevisionApprovedByName ? ` · ${po.termsRevisionApprovedByName}` : ''} (supersedes prior terms)` : null],
     ['PO date', fmtDate(po.date || po.createdAt)],
     ['Delivery by', fmtDate(po.expectedDate || po.deliveryDate)],
     ['Requisition', obj(po.materialRequest).number],
