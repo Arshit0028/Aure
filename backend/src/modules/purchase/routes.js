@@ -132,6 +132,20 @@ router.post('/orders/:id/terms', authenticate, guard('purchase.create', 'purchas
   ok(res, await changePoTerms(req.params.id, req.body || {}, req.user));
 }));
 
+// A separate contractual amendment; the original approved order remains in force until decision.
+router.get('/orders/:id/terms-revision', authenticate, guard('purchase.read'), asyncHandler(async (req,res)=>{
+  const { reviewTermsRevision }=await import('../../services/poTermsRevision.js');
+  ok(res,await reviewTermsRevision(req.params.id,req.user));
+}));
+router.post('/orders/:id/terms-revision', authenticate, guard('purchase.create','purchase.update'), asyncHandler(async (req,res)=>{
+  const { proposeTermsRevision }=await import('../../services/poTermsRevision.js');
+  ok(res,await proposeTermsRevision(req.params.id,req.body||{},req.user));
+}));
+router.post('/orders/:id/terms-revision/decision', authenticate, guard('purchase.approve'), asyncHandler(async (req,res)=>{
+  const { decideTermsRevision }=await import('../../services/poTermsRevision.js');
+  ok(res,await decideTermsRevision(req.params.id,req.body||{},req.user));
+}));
+
 router.use('/orders', crudRouter({
   model: PurchaseOrder, module: 'purchase', entityType: 'PurchaseOrder',
   searchable: ['number'], filters: ['supplier', 'status', 'receiptStatus', 'billingStatus', 'poType', 'nationalProject'],
@@ -140,6 +154,7 @@ router.use('/orders', crudRouter({
   detailPopulate: [{ path: 'lines.item', select: 'sku name uom' }, { path: 'rfq', select: 'number selectionReason awardReason' }],
   numberField: 'number',
   beforeCreate: async (payload) => {
+    if (Object.keys(payload).some(key=>/^termsRevision/.test(key))) throw conflict('Use the T&C revision workflow.');
     if (payload.materialRequest) {
       const mr = await MaterialRequest.findById(payload.materialRequest).lean();
       if (!mr) throw badRequest('Material request not found');
@@ -156,7 +171,7 @@ router.use('/orders', crudRouter({
    */
   beforeUpdate: async (doc, body) => {
     if (!['DRAFT', 'REJECTED'].includes(doc.status)) throw conflict(`A ${doc.status.toLowerCase()} purchase order cannot be edited`);
-    if (Object.keys(body).some(key => /^(terms|termsTitle|termsTemplate|termsVersion|termsChangedAt)(\.|$)/.test(key)))
+    if (Object.keys(body).some(key => /^(terms|termsTitle|termsTemplate|termsVersion|termsChangedAt|termsRevision[^.]*)(\.|$)/.test(key)))
       throw conflict('Use Change T&C template on the purchase order.');
     for (const f of ['lines', 'subTotal', 'taxTotal', 'grandTotal', 'roundOff', 'cgstTotal', 'sgstTotal', 'igstTotal', 'supplyType', 'materialRequest', 'materialRequests', 'supplier', 'nationalProject', 'projectPoint', 'projectNumber', 'projectPointCode']) {
       if (Object.hasOwn(body, f)) throw conflict(`${f} is set when the PO is created. Cancel this draft and raise a new PO to change lines, supplier or tax.`);

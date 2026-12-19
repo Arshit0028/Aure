@@ -339,6 +339,13 @@ export const PurchaseOrder = model(
     termsTemplate: { type: Schema.Types.ObjectId, ref: "DocumentTermsTemplate" },
     termsVersion: Number,
     termsChangedAt: Date,
+    // Proposed T&C revisions are isolated from the issued terms until management approves.
+    termsRevisionProposal: { type: Schema.Types.Mixed, select: false },
+    termsRevisionHistory: { type: [Schema.Types.Mixed], default: undefined, select: false },
+    termsRevisionNo: Number,
+    termsRevisionApprovedAt: Date,
+    termsRevisionApprovedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    termsRevisionApprovedByName: String,
     manualReason: String,
     workOrder: { type: Schema.Types.ObjectId, ref: "WorkOrder", index: true },
     salesOrder: { type: Schema.Types.ObjectId, ref: "SalesOrder", index: true },
