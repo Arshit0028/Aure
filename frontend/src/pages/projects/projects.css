@@ -29,3 +29,5 @@
 .tp-review-strip { display:flex; flex-wrap:wrap; gap:8px 24px; font-size:13px; margin:12px 0; font-variant-numeric:tabular-nums; }
 .tp-row-no { display:block; margin-bottom:4px; font-size:11px; opacity:.8; overflow-wrap:anywhere; }
 .tp-essential-table td:nth-child(n+4):nth-child(-n+6) input { text-align:right; font-variant-numeric:tabular-nums; }
+
+.np-workspace .tp-essential-table thead th{white-space:normal;overflow-wrap:anywhere;line-height:1.35}

@@ -298,7 +298,7 @@ async function buildOrder({ source, origin, extra, payload, actor, session }) {
     ...copyCommercials(source, {}),
     ...extra,
     ...(payload.lines ? { lines: payload.lines } : {}),
-    number: await nextNumber(extra?.civilImportKey ? 'NationalCivilOrder' : 'SalesOrder'),
+    number: await nextNumber(extra?.civilImportKey ? 'NationalCivilOrder' : 'SalesOrder', {plant:origin === 'MANUAL_PUNCH' || origin === 'REPEAT_ORDER' ? undefined : source.plant}),
     date: payload.date || new Date(),
     origin,
     punchedAt: new Date(),

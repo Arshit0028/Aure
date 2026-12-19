@@ -314,6 +314,8 @@ test('supplier model and catalogue stay local to each offer, included accessorie
   assert.deepEqual(awardProblems(s,'V2'),[]);
   const {lines,includedScope}=awardScope(s);
   assert.deepEqual(lines.map(l=>l.rate),[20,33]);
+  assert.deepEqual(lines.map(l=>l.catalogueNo),['AC001','RH001']);
+  assert.ok(awardScope({...s,award:{vendor:'V1'}}).lines.every(l=>!l.catalogueNo));
   assert.match(lines[1].description,/Handle.*RH001/);
   assert.equal(includedScope.length,1);
   assert.match(includedScope[0],/Link INCLUDED.*3 NOS/);

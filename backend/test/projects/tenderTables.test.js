@@ -110,3 +110,32 @@ test('OCR fragments need independent price evidence and remain traceable',()=>{
  assert.equal(d.rows[3].quantity,'563900');
  assert.equal(d.rows[3].roundedRate,undefined);
 });
+
+test('damaged duplicate references keep both rows and offer the independent reading',()=>{
+ const d=prepareTender([{name:'Scan',ocr:true,page:1,grid:true,
+  rows:[['Point','Description','Unit','Qty','Rate','Amount'],['1','Earthwork','CUM','2','20','40'],['1','Brickwork','CUM','2','45','9000']],
+  alternatives:[[],[],['11']]}]);
+ assert.equal(d.rows.length,2);
+ assert.equal(d.rows[1].point,'1');
+ assert.equal(d.rows[1].otherPoint,'11');
+ assert.equal(d.rows[1].amount,'9000');
+ assert.equal(d.rows[1].scanSuggestion.value,'90.00');
+ assert.throws(()=>normalizeRows(d.rows),/duplicate point/i);
+});
+
+test('tax with damaged caption requires matching subtotal and percentage',()=>{
+ const scan=value=>prepareTender([{name:'Scan',ocr:true,page:1,grid:true,rows:[
+  ['Point','Description','Unit','Qty','Rate','Amount'],['1','Site work','JOB','1','200','200'],
+  ['','Sub Total','','','','200'],['','B :','','18','',value]]}]);
+ assert.equal(scan('36').rows.length,1);
+ assert.equal(scan('36').declaredTax,'36.00');
+ assert.equal(scan('37').rows.length,2);
+});
+
+test('only independently reconciling OCR fragments yield suggestions',()=>{
+ const rows=[['Point','Description','Unit','Qty','Rate','Amount'],['2','Floor','SQM','100','3 603.17','360317.00'],['3','Floor','SQM','100','3 603.17','69317.31']];
+ const d=prepareTender([{name:'Scan',ocr:true,page:1,grid:true,rows}]);
+ assert.equal(d.rows[0].scanSuggestion.value,'3603.17');
+ assert.equal(d.rows[1].scanSuggestion,undefined);
+ assert.equal(prepareTender([{name:'Sheet',rows}]).rows[0].scanSuggestion,undefined);
+});

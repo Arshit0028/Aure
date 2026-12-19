@@ -1935,7 +1935,12 @@ export function awardScope(c) {
       continue;
     }
     if (!(bid?.rate > 0)) throw conflict('A comparison line has no awarded price.');
-    lines.push({ item:line.item, ...(line.catalogueNo ? {catalogueNo:line.catalogueNo} : {}), description, quantity:Number(line.quantity), rate:Number(bid.rate),
+    // Only an explicitly labelled code from the winning offer belongs on
+    // this PO. A repeated item may have a different accessory on each line.
+    const offer = String(bid.offer || '').trim();
+    const supplierCode = offer.match(/(?:^| · )Cat\. ([^·\r\n]{1,120})$/)?.[1]?.trim();
+    const catalogueNo = supplierCode || line.catalogueNo;
+    lines.push({ item:line.item, ...(catalogueNo ? {catalogueNo} : {}), description, quantity:Number(line.quantity), rate:Number(bid.rate),
       ...(heading ? { lotHeading:heading } : {}) });
   }
   if (!lines.length) throw conflict('At least one priced line is required.');

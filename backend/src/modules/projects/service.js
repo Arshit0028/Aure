@@ -99,7 +99,13 @@ export async function listProjects(plant,query,actor){
 export async function detail(plant,id,actor,{page=1}={}){
   const p=await project(id,plant);assertViewer(p,actor);const pId=p._id;
   if(!internal(actor)){const obj=p.toObject();for(const k of ['totalExpense','totalMaterial','cashOut','cashIn','approvalMatrix','viewers','manager','sourceReview'])delete obj[k];obj.points=obj.points.map(x=>({code:x.code,description:x.description,sku:x.sku,uom:x.uom,quantity:x.quantity,rate:x.rate,amount:x.amount,source:x.source,executed:x.executed,billed:x.billed,_id:x._id}));const approved=await Doc.find({plant,project:pId,status:'APPROVED',kind:{$in:['ANNEXURE','GTP','DRAWING','TESTING','COMMISSIONING','COMPLETION_CERTIFICATE']}}).sort({revision:-1}).select('-content').lean();const latest=new Map();for(const d of approved)if(!latest.has(d.kind+'|'+d.documentKey))latest.set(d.kind+'|'+d.documentKey,d);return {project:obj,events:[],docs:[...latest.values()],moneyFlow:[],vendorCash:0,hasMore:false,canManage:false,viewer:true};}
-  const events=await Event.find({plant,project:pId}).sort({createdAt:-1,_id:-1}).skip((page-1)*50).limit(50).lean();
+  // Authorisation and the restricted viewer return must precede all reads.
+  const [events,allDocs,vendorLinks,purchaseOrders]=await Promise.all([
+    Event.find({plant,project:pId}).sort({createdAt:-1,_id:-1}).skip((page-1)*50).limit(50).lean(),
+    Doc.find({plant,project:pId}).sort({kind:1,revision:-1}).select('-content').lean(),
+    Event.find({plant,project:pId,kind:'EXPENSE',status:'POSTED','data.vendorBill':{$exists:true}}).select('data.vendorBill point').lean(),
+    permit(actor,'purchase.read')?M('PurchaseOrder').find({plant,nationalProject:pId}).select('number poType status receiptStatus billingStatus projectPointCode grandTotal subTotal taxTotal supplier date expectedDate').populate('supplier','name code').sort({date:-1,_id:-1}).limit(501).lean():[]
+  ]);
   const refs=events.filter(e=>e.accountingRef);
   if(refs.length&&permit(actor,'accounts.read')){
     const [journals,invoices]=await Promise.all([M('JournalEntry').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='JournalEntry').map(e=>e.accountingRef)}}).select('number status reversedBy').lean(),M('SalesInvoice').find({plant,_id:{$in:refs.filter(e=>e.accountingKind==='SalesInvoice').map(e=>e.accountingRef)}}).select('number status journalEntry').lean()]);
@@ -112,21 +118,25 @@ export async function detail(plant,id,actor,{page=1}={}){
       e.accounting={number:item.number,status:item.status,...(issue?{issue}:{})};
     }
   }
-  const allDocs=await Doc.find({plant,project:pId}).sort({kind:1,revision:-1}).select('-content').lean();
+
   const manager=isManager(p,actor)||permit(actor,'projects.approve');
   const approvedLatest=new Map();for(const d of allDocs)if(d.status==='APPROVED'&&!approvedLatest.has(d.kind+'|'+d.documentKey))approvedLatest.set(d.kind+'|'+d.documentKey,d);
   const docs=allDocs.filter(d=>!['GTP','DRAWING'].includes(d.kind)||manager||same(approvedLatest.get(d.kind+'|'+d.documentKey)?._id,d._id));
-  const vendorLinks=await Event.find({plant,project:pId,kind:'EXPENSE',status:'POSTED','data.vendorBill':{$exists:true}}).select('data.vendorBill point').lean();
-  const purchaseOrders=permit(actor,'purchase.read')?await M('PurchaseOrder').find({plant,nationalProject:pId}).select('number poType status receiptStatus billingStatus projectPointCode grandTotal subTotal taxTotal supplier date expectedDate').populate('supplier','name code').sort({date:-1,_id:-1}).limit(501).lean():[];
+
+
   // No unbounded register or hidden partial aggregate. Active commitments are shown separately.
   const purchaseTruncated=purchaseOrders.length>500;
-  const poIds=await M('PurchaseOrder').find({plant,nationalProject:pId}).distinct('_id');
+  const poIds=permit(actor,'purchase.read')&&!purchaseTruncated
+    ? purchaseOrders.map(order=>order._id)
+    : await M('PurchaseOrder').find({plant,nationalProject:pId}).distinct('_id');
   const linkedBills=poIds.length?await M('VendorBill').find({plant,purchaseOrder:{$in:poIds},status:'POSTED'}).select('number supplierBillNo purchaseOrder grandTotal taxTotal').lean():[];
   const billIds=[...new Set([...vendorLinks.map(e=>String(e.data.vendorBill)),...linkedBills.map(b=>String(b._id))])];
-  const pendingPurchaseBills=permit(actor,'accounts.read')?linkedBills.filter(b=>!vendorLinks.some(e=>same(e.data.vendorBill,b._id))):[];
+  const recordedBills=new Set(vendorLinks.map(e=>String(e.data.vendorBill)));
+  const billSet=new Set(billIds);
+  const pendingPurchaseBills=permit(actor,'accounts.read')?linkedBills.filter(b=>!recordedBills.has(String(b._id))):[];
   const payments=billIds.length?await M('SupplierPayment').find({plant,status:'POSTED','allocations.bill':{$in:billIds}}).select('number date supplier allocations referenceNo').lean():[];
   let vendorCash=0;const moneyFlow=[];
-  for(const pay of payments)for(const a of pay.allocations||[])if(billIds.some(id=>same(a.bill,id))){const amount=Math.round(Number(a.amount||0)*100);vendorCash+=amount;moneyFlow.push({payment:pay.number,date:pay.date,amount,bill:String(a.bill),reference:pay.referenceNo});}
+  for(const pay of payments)for(const a of pay.allocations||[])if(billSet.has(String(a.bill))){const amount=Math.round(Number(a.amount||0)*100);vendorCash+=amount;moneyFlow.push({payment:pay.number,date:pay.date,amount,bill:String(a.bill),reference:pay.referenceNo});}
   return {project:p.toObject(),events,docs,moneyFlow,vendorCash,purchaseOrders:purchaseOrders.slice(0,500),purchaseTruncated,pendingPurchaseBills,hasMore:events.length===50,canManage:isManager(p,actor)};
 }
 export async function uploadDocument({plant,id,actor,body,file,session}){

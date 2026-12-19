@@ -265,6 +265,7 @@ export default function PurchaseOrderDetail() {
                     <tr className={trendClass(l.trend)}>
                       <td>
                         <ItemCell name={l.item?.name || l.description} sku={l.item?.sku} />
+                        {l.catalogueNo && <div className="po-line-note">CAT No. {l.catalogueNo}</div>}
                         {l.item?.name && l.description && l.description !== l.item.name && <div className="po-line-note">{l.description}</div>}
                         {/* The store's or buyer's note on the line — in the ERP only (round 69). */}
                         {l.remarks && <div className="po-line-note">{l.remarks}</div>}

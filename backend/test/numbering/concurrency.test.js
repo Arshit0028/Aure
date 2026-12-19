@@ -30,3 +30,29 @@ test('a shared sales-order number is never handed to two callers at once', async
     assert.equal(out.filter((v) => !v.includes('-')).length, 1, 'and only one of them');
   } finally { await mongoose.disconnect().catch(() => {}); }
 });
+
+test('plant counters survive parallel allocations, period changes and split dispatch', async t => {
+  if (!URI) return t.skip('needs real MongoDB');
+  await mongoose.connect(URI,{serverSelectionTimeoutMS:4000});
+  const counters=mongoose.connection.db.collection('test_sequences_'+new mongoose.Types.ObjectId());
+  try {
+    const {reserveOperationalNumber,numberFromSalesOrder}=await import('../../src/services/numberSeries.js');
+    const series={prefix:'SO',nextNumber:31,lastResetKey:'2026',padding:5};
+    const code='TEST'+String(new mongoose.Types.ObjectId()).toUpperCase();
+    const allocate=(plant,period='2026')=>reserveOperationalNumber(series,plant,period,counters);
+    const batch=await Promise.all(Array.from({length:80},(_,i)=>allocate(code+i%2)));
+    assert.equal(new Set(batch).size,80);
+    for(const plant of [code+'0',code+'1']){
+      const so='SO/'+plant+'/2026/00031';
+      assert.ok(batch.includes(so));
+      assert.equal(await allocate(plant,'2027'),'SO/'+plant+'/2027/00001');
+      assert.equal(await allocate(plant),'SO/'+plant+'/2026/00071');
+      assert.equal(await numberFromSalesOrder('WorkOrder',so),'WO/'+plant+'/2026/00031');
+      const shipments=await Promise.all([1,2].map(()=>numberFromSalesOrder('Shipment',so)));
+      assert.deepEqual(shipments.sort(),['SHP/'+plant+'/2026/00031','SHP/'+plant+'/2026/00031-2']);
+    }
+  } finally {
+    await counters.drop().catch(()=>{});
+    await mongoose.disconnect();
+  }
+});
