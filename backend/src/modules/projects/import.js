@@ -2,11 +2,13 @@ import { isUtf8 } from 'node:buffer';
 import XLSX from 'xlsx';
 import mongoose from 'mongoose';
 import { extractPdfLocal } from './pdfLocal.js';
+import { pdfReader } from './pdfReads.js';
 import { prepareTender } from './tenderTables.js';
 import { signInspection } from './sourceReview.js';
 import { badRequest, conflict } from '../../utils/errors.js';
 import { digest, identity, masterSku, normalizeRows, summary, allocateTax } from './policy.js';
 
+const readPdf=pdfReader(extractPdfLocal);
 const M=n=>mongoose.model(n);
 const ext=f=>String(f?.originalname||'').split('.').pop().toLowerCase();
 export function validateFile(file) {
@@ -43,7 +45,7 @@ function workbook(file) {
 // Local-only. An obsolete consent flag from an older client cannot enable remote extraction.
 export async function inspectAnnexure(file,plant){
   validateFile(file);const sourceHash=digest(file.buffer);
-  const local=ext(file)==='pdf'?await extractPdfLocal(file.buffer):workbook(file);
+  const local=ext(file)==='pdf'?await readPdf(file.buffer,plant,sourceHash):workbook(file);
   const draft=prepareTender(local.sheets||[]);
   const result={sourceHash,...local,...draft,method:ext(file)==='pdf'?'LOCAL':'WORKBOOK',warnings:[...(local.warnings||[]),...draft.warnings]};
   return {...result,receipt:signInspection(result,plant)};

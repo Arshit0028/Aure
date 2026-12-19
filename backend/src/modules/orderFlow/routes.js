@@ -10,6 +10,7 @@ import quality from '../../services/o2c/quality.js';
 import logistics from '../../services/o2c/logistics.js';
 import finance from '../../services/o2c/finance.js';
 import collections from '../../services/o2c/collections.js';
+import { loadContext } from '../../services/o2c/derive.js';
 import { tracker } from '../../services/o2c/tracker.js';
 import { controlTower } from '../../services/o2c/journey.js';
 import { designQueue, designStepOf, productionInbox } from '../../services/o2c/queues.js';
@@ -111,8 +112,9 @@ export const designFlow = Router();
   }));
   r.get('/:id', read, run(async (req, res) => {
     await dw.assertCanSee({ kind: 'order', id: id(req), actor: req.user });
-    const t = await tracker(id(req));
-    const tower = await controlTower(id(req), { see: seeOf(req) });
+    const context = await loadContext([id(req)]);
+    const t = await tracker(id(req), { context });
+    const tower = await controlTower(id(req), { see: seeOf(req), designOnly: true, context });
     send(res, {
       order: tower.order, design: tower.design, documents: t.documents, lifecycle: t.lifecycle, enforced: t.enforced,
       step: designStepOf(t, t.lifecycle), current: t.current, attention: t.attention,

@@ -196,6 +196,13 @@ try{
  await manager.p.getByRole('heading',{name:'Design workspace',exact:true}).waitFor({timeout:30000});
  await manager.p.getByRole('link',{name:'Open sales orders'}).click();
  await manager.p.waitForURL('**/design/workspace?view=orders*',{timeout:30000});
+ const designRead=await manager.c.request.get(api+'/api/design/orders/'+order,{headers:manager.h});
+ assert.equal(designRead.status(),200,'Design detail: '+await designRead.text());
+ const designData=(await designRead.json()).data;
+ assert.equal(designData.order.number,'CI-SERIAL-SO');
+ assert.equal(designData.design.workOrders[0].workOrder.number,'CI-SERIAL-WO');
+ assert.ok(designData.work && designData.sees && Array.isArray(designData.stages));
+ assert.equal(Object.hasOwn(designData,'profitability'),false);
  console.log('Design regression: authenticated home loads and the primary Sales Order action opens the work desk.');
 
  // Arbitrary headings, multiple sheets, repeated existing material, and a non-material total.
