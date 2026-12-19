@@ -5,7 +5,7 @@ import { BusinessDocument, APPROVABLE_TYPES } from '../models/businessDocument.j
 import { withLock } from './locks.js';
 import { recordAudit } from './audit.js';
 import { getPolicy } from './o2c/policy.js';
-import { shopfloorOf, shopfloorLabel, designLinesFor, nationalFloorPlantId } from './shopfloors.js';
+import { shopfloorOf, shopfloorLabel, designLinesFor, shopfloorPlantIds } from './shopfloors.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 
 /**
@@ -64,7 +64,7 @@ export function linesOf({ products = [], chosen, nationalPlant = null } = {}) {
 
 async function loadTarget(kind, id) {
   if (!mongoose.isValidObjectId(S(id))) throw notFound(kind === 'inquiry' ? 'Order inquiry not found.' : 'Sales order not found.');
-  const nationalPlant = await nationalFloorPlantId();
+  const nationalPlant = await shopfloorPlantIds();
   if (kind === 'inquiry') {
     const doc = await OrderInquiry.findById(id);
     if (!doc || doc.deletedAt) throw notFound('Order inquiry not found.');

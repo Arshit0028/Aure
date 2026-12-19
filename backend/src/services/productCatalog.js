@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
-import { nationalFloorKey } from '../tenancy/shopfloorPolicy.js';
-import { NATIONAL_CODE } from '../tenancy/cataloguePolicy.js';
+import { explicitCatalogueFloor } from '../tenancy/shopfloorPolicy.js';
+import { shopfloorPlantIds } from './shopfloorPlants.js';
 
 /**
  * NEMR's product catalogue, as the Product Master holds it.
@@ -235,7 +235,7 @@ export async function buildableProducts() {
     productStatus: { $nin: ['DISCONTINUED', 'OBSOLETE'] },
     $or: [{ isProduct: true }, { type: 'FG' }, { _id: { $in: withBom } }],
   })
-    .select('sku name description category subCategory specSheet specifications sellingPrice hsnSac uom tax primaryImage images productStatus isManufactured isProduct type')
+    .select('sku name plant description category subCategory specSheet specifications sellingPrice hsnSac uom tax primaryImage images productStatus isManufactured isProduct type')
     .populate('uom', 'code name').populate('tax', 'code rate').sort({ category: 1, subCategory: 1, sku: 1 }).lean();
   if (!rows.length) return rows;
   const boms = Bom ? await Bom.find({ item: { $in: rows.map((r) => r._id) } }).select('item version status isDefault code number').lean() : [];
@@ -252,15 +252,15 @@ export async function quotableProducts() {
   if (!Item) throw Object.assign(new Error('Item model not loaded.'), { status: 503, expose: true });
   /* Same rule as GET /masters/products: products only, saleable, ACTIVE. */
   return Item.find({ isProduct: true, isSaleable: true, productStatus: 'ACTIVE', isActive: true })
-    .select('sku name description category subCategory specSheet specifications sellingPrice hsnSac uom tax primaryImage images')
+    .select('sku name plant description category subCategory specSheet specifications sellingPrice hsnSac uom tax primaryImage images')
     .populate('uom', 'code name').populate('tax', 'code rate').sort({ category: 1, subCategory: 1, sku: 1 }).lean();
 }
 
 /** The /masters/products row shape (so a quotation line fills exactly as before), plus filter values. */
-export function toPickerRow(p) {
+export function toPickerRow(p, owners = {}) {
   return {
     _id: p._id, sku: p.sku, name: p.name, description: p.description, category: p.category, subCategory: p.subCategory,
-    group: groupOf(p).label,
+    group: groupOf(p, owners).label,
     specs: Object.fromEntries(FACETS.slice(2).map((f) => [f.key, f.of(p)]).filter(([, v]) => v)),
     specifications: p.specifications, specSheet: p.specSheet || [], sellingPrice: p.sellingPrice || 0, hsnSac: p.hsnSac || '',
     uom: p.uom && typeof p.uom === 'object' ? { _id: p.uom._id, code: p.uom.code } : p.uom || null,
@@ -314,12 +314,10 @@ export function groupFromText(text) {
 }
 
 /** A product's group: from its "Group" spec, else its category (or sub-category); anything else is "Other". */
-export function groupOf(p, nationalPlant = null) {
+export function groupOf(p, owners = {}) {
   const tag = specOf(p, 'Group');
-  if(nationalPlant && p?.plant && String(p.plant?._id || p.plant)===String(nationalPlant)){
-    const k=nationalFloorKey(tag || p.category);
-    if(k) return k==='SS' ? {letter:'SS',name:'SS',label:'SS'} : {letter:'CLEAN_ROOM',name:'Clean Room',label:'Clean Room'};
-  }
+  const k = explicitCatalogueFloor(p, owners);
+  if(k) return k==='SS' ? {letter:'SS',name:'SS',label:'SS'} : {letter:'CLEAN_ROOM',name:'Clean Room',label:'Clean Room'};
   const letter = /^([A-Z])\b/.exec(String(tag || ''))?.[1];
   const byLetter = GROUPS.find((g) => g.letter === letter);
   const g = byLetter || groupFromText(tag) || groupFromText(p?.category) || groupFromText(p?.subCategory);
@@ -333,8 +331,8 @@ export async function masterList() {
     .select('sku name plant category subCategory specSheet isSaleable isManufactured sellingPrice productStatus isActive images datasheets drawings primaryImage hsnSac')
     .populate('primaryImage', 'filename url mimeType').sort({ sku: 1 }).limit(5000).lean();
   const sold = await soldRates();
-  const national = (await mongoose.models.Plant.collection.findOne({code:NATIONAL_CODE,isActive:{$ne:false}},{projection:{_id:1}}))?._id;
-  return rows.map((r) => ({ ...r, group: groupOf(r,national), sold: sold.get(String(r._id)) || null, specs: Object.fromEntries(FACETS.slice(2).map((f) => [f.key, f.of(r)]).filter(([, v]) => v)) }));
+  const owners = await shopfloorPlantIds();
+  return rows.map((r) => ({ ...r, group: groupOf(r,owners), sold: sold.get(String(r._id)) || null, specs: Object.fromEntries(FACETS.slice(2).map((f) => [f.key, f.of(r)]).filter(([, v]) => v)) }));
 }
 
 /** Per product, from live sales orders: deals, quantity, average and last net rate. */

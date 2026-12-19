@@ -188,12 +188,12 @@ export const productionFloor = Router();
   const read = guard('production.read', { label: 'Shop-floor queue read' });
   r.use(authenticate);
   r.get('/work-orders', read, run(async (req, res) => {
-    const { shopfloorOf, floorsFor, SHOPFLOOR_KEYS, nationalFloorPlantId } = await import('../../services/shopfloors.js');
+    const { shopfloorOf, floorsFor, SHOPFLOOR_KEYS, shopfloorPlantIds } = await import('../../services/shopfloors.js');
     const { OrderLifecycle } = await import('../../models/orderLifecycle.js');
     const { getPolicy } = await import('../../services/o2c/policy.js');
     const WorkOrder = mongoose.model('WorkOrder');
     const visibleFloors = await workspaceShopfloors({ includeLegacy: true });
-    const nationalPlant = await nationalFloorPlantId();
+    const nationalPlant = await shopfloorPlantIds();
     const mine = floorsFor(req.user);
     const floor = req.query.floor && visibleFloors.some(f => f.key === req.query.floor) ? req.query.floor : null;
     if (req.query.floor && !floor) throw Object.assign(new Error('Unknown shop floor.'), { status:400,statusCode:400,expose:true });
@@ -301,12 +301,12 @@ export const productionFloor = Router();
 /** A person kept to some shop floors cannot open another floor's work order by its address. */
 async function floorGuard(req, res, next) {
   try {
-    const { floorsFor, shopfloorOf, nationalFloorPlantId } = await import('../../services/shopfloors.js');
+    const { floorsFor, shopfloorOf, shopfloorPlantIds } = await import('../../services/shopfloors.js');
     const mine = floorsFor(req.user);
     if (!mine || !mongoose.isValidObjectId(req.params.id)) return next();
     const wo = await mongoose.model('WorkOrder').findById(req.params.id).select('item').populate('item', 'plant category subCategory specSheet').lean();
     if (!wo) return next(notFound('Work order not found.'));
-    if (mine.includes(shopfloorOf(wo.item,await nationalFloorPlantId()).key)) return next();
+    if (mine.includes(shopfloorOf(wo.item,await shopfloorPlantIds()).key)) return next();
     return res.status(403).json({ data: null, meta: null, error: { code: 'FORBIDDEN', message: 'This work order is on another shop floor. Ask an administrator to add that floor to your access on Setup › Access.' } });
   } catch (err) { return next(err); }
 }

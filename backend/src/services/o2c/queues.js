@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { deriveMany } from './derive.js';
 import { journeyOf, journeyOfCode } from './journey.js';
 import { OrderLifecycle } from '../../models/orderLifecycle.js';
-import { shopfloorOf, floorsFor, shopfloorLabel, designLinesFor, nationalFloorPlantId } from '../shopfloors.js';
+import { shopfloorOf, floorsFor, shopfloorLabel, designLinesFor, shopfloorPlantIds } from '../shopfloors.js';
 import { getPolicy } from './policy.js';
 import { canAssignDesign, workView } from '../designWork.js';
 
@@ -85,7 +85,7 @@ export async function designQueue({ tab, search, limit = 200, see = {}, user = n
   const myLines = user ? designLinesFor(user) : null;
   const itemIds = [...new Set(sos.flatMap((s) => (s.lines || []).map((l) => S(l.item))).filter(Boolean))];
   const items = new Map(itemIds.length ? (await M('Item').find({ _id: { $in: itemIds } }).select('plant category subCategory specSheet').lean()).map((i) => [S(i._id), i]) : []);
-  const nationalPlant = await nationalFloorPlantId();
+  const nationalPlant = await shopfloorPlantIds();
   const linesOfOrder = (so) => [...new Set((so.lines || []).map((l) => shopfloorOf(items.get(S(l.item)),nationalPlant).key))];
   const derived = await deriveMany(sos.map((s) => s._id));
   const lcs = new Map((await OrderLifecycle.find({ salesOrder: { $in: sos.map((s) => s._id) } }).lean()).map((l) => [S(l.salesOrder), l]));
@@ -160,7 +160,7 @@ export async function productionInbox({ tab = 'NEW', floor, search, user } = {})
     .populate('item', 'sku name plant category subCategory specSheet').sort({ number: 1 }).lean();
   const mine = floorsFor(user);
   const wanted = floor ? [floor] : mine;
-  const nationalPlant = await nationalFloorPlantId();
+  const nationalPlant = await shopfloorPlantIds();
   const byOrder = new Map();
   for (const w of wos) {
     const f = shopfloorOf(w.item,nationalPlant);

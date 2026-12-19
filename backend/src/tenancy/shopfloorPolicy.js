@@ -23,24 +23,34 @@ export function assignedPurchaseRequisition(user) {
 }
 
 
-// National-only floor identifiers are not aliases for legacy Other.
-export const NATIONAL_FLOORS = Object.freeze(['SS','CLEAN_ROOM']);
-export function floorAssignmentError({ before = [], next = [], nationalWorkspace = false, targetNational = false, targetShared = false }) {
+// Explicit floors for both supported catalogues, never aliases for legacy Other.
+export const SS_FLOORS = Object.freeze(['SS','CLEAN_ROOM']);
+export function floorAssignmentError({ before = [], next = [], nationalWorkspace = false, supportedWorkspace = false, targetWorkspace = false, targetShared = false, multiPlant = false }) {
   const added = next.filter(k => !before.includes(k));
   const removed = before.filter(k => !next.includes(k));
-  if (added.some(k => NATIONAL_FLOORS.includes(k)) && (!nationalWorkspace || !targetNational))
-    return 'SS and Clean Room can only be assigned to employees with National plant access from the National workspace.';
-  if (removed.some(k => NATIONAL_FLOORS.includes(k)) && !nationalWorkspace)
-    return 'Edit National floor assignments from the National workspace.';
+  if ([...added, ...removed].some(k => SS_FLOORS.includes(k))) {
+    if (!supportedWorkspace || !targetWorkspace)
+      return 'Change SS or Clean Room assignments from the employee’s authorized plant workspace.';
+    if (multiPlant)
+      return 'SS and Clean Room assignments require a single-plant employee profile. Shared logins must not gain floor access in both plants implicitly.';
+  }
   if (nationalWorkspace && added.includes('OTHER'))
     return 'Other is a legacy floor. Choose an explicit National shop floor instead.';
   if (nationalWorkspace && targetShared && removed.includes('OTHER'))
     return 'This employee also works in another plant; leave their legacy Other access intact.';
   return null;
 }
-export function nationalFloorKey(group) {
+export function explicitFloorKey(group) {
   const key = String(group || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
   if (['SS','STAINLESSSTEEL'].includes(key)) return 'SS';
   if (['CLEANROOM','CLEANROOMS'].includes(key)) return 'CLEAN_ROOM';
   return null;
+}
+
+export function explicitCatalogueFloor(item, owners = {}) {
+  if (!item?.plant) return null;
+  const id = String(item.plant?._id || item.plant);
+  if (![owners?.national, owners?.nemr].filter(Boolean).some(p => String(p) === id)) return null;
+  const group = (item.specSheet || []).find(s => String(s.label).toLowerCase() === 'group')?.value;
+  return explicitFloorKey(group || item.category);
 }
