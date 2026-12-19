@@ -65,17 +65,29 @@ export async function reviewMasters({plant,rows:input,sourceHash,taxMethod="GROU
   const names=[...new Set(rows.map(r=>r.description))].map(name=>new RegExp('^\\s*'+name.split(/\s+/).map(s=>s.replace(/[.*+?^$${}()|[\]\\]/g,'\\$&')).join('\\s+')+'\\s*$','i')), codes=[...new Set(rows.flatMap(r=>[r.sku,masterSku(r)]).filter(Boolean))];
   // Case-insensitive literal names via collation, never fuzzy matching.
   const itemQuery=M('Item').find({plant,$or:[{sku:{$in:codes}},{name:{$in:names}}]}).select('sku name type uom isProduct isSaleable productStatus isActive isManufactured isSerialTracked updatedAt').populate('uom','code isActive').session(session).lean();
-  const products=await itemQuery;
-  const units=await M('Uom').find({code:{$in:[...new Set(rows.map(r=>r.uom))]},isActive:true}).select('code').session(session).lean();
+  const unitQuery=M('Uom').find({code:{$in:[...new Set(rows.map(r=>r.uom))]},isActive:true}).select('code').session(session).lean();
   const taxRates=[...new Set(rows.filter(r=>r.gst!==null).map(r=>r.gst))];
-  const taxes=taxRates.length?await M('Tax').find({rate:{$in:taxRates},type:'GST',isActive:true}).select('rate').session(session).lean():[];
+  const taxQuery=taxRates.length?M('Tax').find({rate:{$in:taxRates},type:'GST',isActive:true}).select('rate').session(session).lean():[];
+  // Mongo sessions require serial operations inside a transaction.
+  const [products,units,taxes] = session
+    ? [await itemQuery, await unitQuery, await taxQuery]
+    : await Promise.all([itemQuery,unitQuery,taxQuery]);
+  const bySku=new Map(), byName=new Map();
+  for(const product of products){
+    bySku.set(product.sku,product);
+    const name=identity(product.name);
+    if(!byName.has(name))byName.set(name,[]);
+    byName.get(name).push(product);
+  }
   const results=rows.map(r=>{
-    const errors=[];const code=r.sku?products.find(p=>p.sku===r.sku):null;
-    const candidates=products.filter(p=>compatible(p,r)), matching=code?[code].filter(p=>compatible(p,r)):candidates;
+    const errors=[];const code=r.sku?bySku.get(r.sku):null;
+    const named=byName.get(identity(r.description)) || [];
+    const matching=(code?[code]:named).filter(p=>compatible(p,r));
+    const proposed=bySku.get(masterSku(r));
     if(code&&!matching.length)errors.push('Selected SKU conflicts with description, UOM, status or item type. Review master; it will not be overwritten.');
-    if(!code&&products.some(p=>p.sku===masterSku(r)&&!compatible(p,r)))errors.push('Existing project SKU conflicts with this line. Review master.');
+    if(!code&&proposed&&!compatible(proposed,r))errors.push('Existing project SKU conflicts with this line. Review master.');
     if(matching.length>1)errors.push('Multiple matching National records. Enter the exact verified SKU.');
-    if(!matching.length&&!code&&products.some(p=>identity(p.name)===identity(r.description)))errors.push('A National master with this name already exists but is incompatible. Resolve the identity instead of duplicating it.');
+    if(!matching.length&&!code&&named.length)errors.push('A National master with this name already exists but is incompatible. Resolve the identity instead of duplicating it.');
     const item=matching.length===1?matching[0]:null,u=units.find(u=>u.code===r.uom);
     if(!u)errors.push('Missing active unit '+r.uom+' in Unit Master.');
     if(item?.uom?.isActive===false)errors.push('Existing unit is inactive.');
@@ -97,7 +109,7 @@ export async function reviewMasters({plant,rows:input,sourceHash,taxMethod="GROU
   }
   const keys=new Map();for(const r of proposals){const prev=keys.get(r.create.sku);if(prev&&(identity(prev.description)!==identity(r.description)||prev.kind!==r.kind||prev.uom!==r.uom)){r.errors.push('Conflicting new master definitions.');prev.errors.push('Conflicting new master definitions.');}else keys.set(r.create.sku,r);}
   // Only global uniqueness strings are queried, no cross-plant record details.
-  const occupied=await M('Item').collection.find({sku:{$in:[...keys.keys()]}},{projection:{_id:0,sku:1},...(session?{session}:{})}).toArray();
+  const occupied=!keys.size?[]:await M('Item').collection.find({sku:{$in:[...keys.keys()]}},{projection:{_id:0,sku:1},...(session?{session}:{})}).toArray();
   for(const r of proposals)if(occupied.some(p=>p.sku===r.create.sku))r.errors.push('Proposed SKU is unavailable. Resolve identity in National master.');
   const total=summary(rows);
   const taxComplete=taxCalculation.complete,taxTotal=taxCalculation.total;

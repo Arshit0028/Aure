@@ -1,5 +1,5 @@
 // Document-neutral header detection. No client, tender number or fixed column order.
-import { unit,extendedPaise,matchesPrintedRate } from './policy.js';
+import { unit,extendedPaise,matchesPrintedRate,identity } from './policy.js';
 const aliases={
  point:['point', 'sr', 'slno', 'srno', 'item number', 'serial number', 'point no', 'sr no', 's no', 'sno', 'sl no', 'ss no', 'serial no', 'serial', 'item no', 'boq no', 'line no', 'ref', 'reference', 'sl', 'no', 'sn'],
  description:['description', 'description of item', 'description of items', 'description of work', 'description of works', 'item particulars', 'item of works', 'details of work', 'particulars of work', 'item description', 'work description', 'particulars', 'activity', 'name of work', 'item', 'work item', 'sub head item of work', 'sub head', 'item of work', 'activity supply', 'scope of work', 'material description', 'product description', 'material name', 'product name', 'sub head items of work', 'sub head item of works', 'sub head tem of work', 'sub head item work'],
@@ -170,6 +170,32 @@ function summaryRow(a,m){
  const raw=taxLabel||totalLabel||joined;
  return {kind:taxLabel||/^gst\b/i.test(raw)?'tax':/grand|including|contract total/i.test(raw)?'grand':/sub\s*total|basic amount|excluding gst/i.test(raw)||/^total(?:\s*\(.*\))?$/i.test(raw)?'subtotal':'unclassifiedTotal',value:n,rate:taxLabel?.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]||'',label:raw};
 }
+// A scan can lose a decimal or pick up a stray margin mark. Keep the
+// original, and suggest a repair only when the other two cells support it.
+function scanSuggestion(vals) {
+ const fields=['quantity','rate','amount'];
+ const raw=fields.map(k=>vals[k].v);
+ const reconciles=([q,r,a])=>{
+   if(![q,r,a].every(isNumber)||![q,r,a].every(v=>number(v)>0))return false;
+   try{return extendedPaise(number(q),number(r))===Math.round(number(a)*100)||roundedRateCandidate(q,r,a)!==null;}
+   catch{return false;}
+ };
+ if(reconciles(raw))return null;
+ const suggestions=[];
+ for(const [j,v] of raw.entries()){
+   if(v.length>40||/[-+%()]/.test(v))continue;
+   const candidates=new Set();
+   if(/^\d{4,14}$/.test(v)) candidates.add(v.slice(0,-2)+'.'+v.slice(-2));
+   const m=v.match(/^[^\d]{0,6}(\d+(?: \d{3})*\.\d{2})[^\d]{0,4}$/);
+   if(m)candidates.add(m[1].replaceAll(' ',''));
+   for(const value of candidates){
+     const next=[...raw];next[j]=value;
+     if(value!==v&&reconciles(next))suggestions.push({field:fields[j],value,original:v});
+   }
+ }
+ return suggestions.length===1?suggestions[0]:null;
+}
+
 export function prepareTender(sheets){
  const templates=new Map();
  for(const sheet of sheets)if(sheet.page&&sheet.ocr)for(const cells of sheet.rows.slice(0,8)){
@@ -204,6 +230,20 @@ export function prepareTender(sheets){
    if(!m){const summary=summaryRow(cells,{});if(summary&&summary.value&&summary.kind!=='unclassifiedTotal'){totals.push({...summary,source:source(i)});recognized++;continue;}unmapped++;continue;}
    if(indexRow(cells,m))continue;
    if(inherited&&i<5&&Object.entries(mapping(cells)).filter(([k,j])=>m[k]===j).length>=2)continue;
+   // Damaged GST captions may look like work. Require an immediately preceding
+   // subtotal and a tax amount that agrees with the printed percentage.
+   const prior=totals.at(-1);
+   if(ocr && !get(cells,m.point) && !get(cells,m.uom) && !get(cells,m.rate) &&
+      prior?.kind==='subtotal' && prior.source===source(i-1) &&
+      /^[^a-z0-9]{0,3}[a-z]?[^a-z0-9]{0,3}$/i.test(get(cells,m.description))){
+     const pct=get(cells,m.quantity),amount=get(cells,m.amount);
+     if(number(pct)>0 && number(pct)<=100 && number(prior.value)>0 &&
+        Math.abs(number(prior.value)*number(pct)/100-number(amount))<0.005){
+       totals.push({kind:'tax',value:amount,rate:pct,label:cells.map(value).join(' '),source:source(i)});
+       warnings.push(source(i)+' appears to be tax after the subtotal. Check the damaged label and printed amount.');
+       continue;
+     }
+   }
    const summary=summaryRow(cells,m);if(summary){totals.push({...summary,source:source(i)});continue;}
    const d=get(cells,m.description),p=cleanPoint(get(cells,m.point)||get(cells,m.sku)),u=get(cells,m.uom),q0=get(cells,m.quantity),r0=get(cells,m.rate),a0=get(cells,m.amount),parent=get(cells,m.parent);
    if(!d&&!p&&!q0&&!r0&&!a0){unmapped++;continue;}
@@ -275,6 +315,12 @@ export function prepareTender(sheets){
    if(!parent){if(!Number.isFinite(number(row.rate))||!Number.isFinite(number(row.amount)))issues.push('Missing or unreadable printed rate/amount.');
     else if(Number.isFinite(number(row.quantity))&&number(row.quantity)>0){try{if(extendedPaise(number(row.quantity),number(row.rate))!==Math.round(number(row.amount)*100)){const effective=roundedRateCandidate(row.quantity,row.rate,row.amount);if(effective!==null){row.roundedRate=String(effective);issues.push('Printed rate is rounded; amount reconciliation available after explicit review.');}else issues.push('Quantity × printed rate does not match printed amount. Verify every digit.');}}catch{issues.push('Invalid amount or precision.');}}
    }
+   if(ocr&&!parent){
+     const suggestion=scanSuggestion(vals);
+     if(suggestion)row.scanSuggestion=suggestion;
+     const otherPoint=cleanPoint(alt?.[m.point]);
+     if(otherPoint&&otherPoint!==p&&printedPoint(otherPoint))row.otherPoint=otherPoint;
+   }
    rows.push(row);added++;recognized++;
   }
   coverage.push({name:sheet.name,rows:a.length,extracted:added,recognized,unmapped,unpriced,tableDetected:headerFound,inherited,uncertainSections,sectionEvidence,ocr});
@@ -289,7 +335,16 @@ export function prepareTender(sheets){
   const rate=number(gst[0].rate),tax=Number(gst[0].value.replace(/,/g,'')),subtotal=number(declaredTotal);
   if(Number.isFinite(rate)&&rate<=100&&Math.abs(Math.round(subtotal*rate)/100-tax)<0.011)for(const r of rows)if(!r.parent)r.gst=gst[0].rate;
  }
- const seen=new Set();for(const r of rows){const key=pointKey(r.parent)+'|'+pointKey(r.point);if(seen.has(key)){r.issues.push('Duplicate point reference across tables; verify schedule and material parent.');}seen.add(key);}
+ const grouped=new Map();
+ for(const row of rows){
+   if(!row.point)continue;
+   const key=JSON.stringify([row.parent,row.point].map(identity));
+   if(!grouped.has(key))grouped.set(key,[]);
+   grouped.get(key).push(row);
+ }
+ for(const group of grouped.values())if(group.length>1)for(const row of group){
+   row.issues.push('Duplicate point reference. Compare the printed number and parent on both source rows before editing.');
+ }
  if(!rows.length)warnings.push('No unambiguous priced table header was recognized. Open source mapping or add reviewed rows; no partial project was created.');
  if(coverage.some(c=>!c.tableDetected))warnings.push('Some source pages or worksheets have no recognized table. Review the coverage list and source preview before creating the project.');
  if(coverage.some(c=>c.uncertainSections))warnings.push('An unpriced section heading has an unclear OCR zero/blank amount. Confirm it is not a priced work item in source coverage.');

@@ -72,12 +72,14 @@ export async function initialiseSerials(order, session) {
 }
 export async function orderSerials(order) {
   const rows=await ProductSerial.find({salesOrder:order._id}).sort({orderSequence:1,salesOrderLine:1,ordinal:1}).lean();
-  const ids=rows.filter(r=>r.shipment).map(r=>r.shipment);
-  const shipments=ids.length?await M('Shipment').find({_id:{$in:ids},salesOrder:order._id}).select('number status gateOut.at dispatchedAt transitStatus serialRequiresGateOut salesInvoiceNumber').lean():[];
+  const ids=[...new Set(rows.filter(r=>r.shipment).map(r=>sid(r.shipment)))];
+  const woIds=[...new Set(rows.filter(r=>r.workOrder).map(r=>sid(r.workOrder)))];
+  const [shipments,wos]=await Promise.all([
+    ids.length?M('Shipment').find({_id:{$in:ids},salesOrder:order._id}).select('number status gateOut.at dispatchedAt transitStatus serialRequiresGateOut salesInvoiceNumber').lean():[],
+    woIds.length?M('WorkOrder').find({_id:{$in:woIds},salesOrder:order._id}).select('number').lean():[]
+  ]);
   const by=new Map(shipments.map(s=>[sid(s._id),s]));
   const lineBy=new Map((order.lines||[]).map((l,i)=>[sid(l._id),{lineNo:i+1,lineDescription:l.description||l.productName}]));
-  const woIds=rows.filter(r=>r.workOrder).map(r=>r.workOrder);
-  const wos=woIds.length?await M('WorkOrder').find({_id:{$in:woIds},salesOrder:order._id}).select('number').lean():[];
   const woBy=new Map(wos.map(w=>[sid(w._id),w.number]));
   return {enabled:Boolean(order.serialTrackingVersion),warrantyMonths:order.warrantyMonths??null,rows:rows.map(r=>({...r,...lineBy.get(sid(r.salesOrderLine)),workOrderNumber:woBy.get(sid(r.workOrder)),shipmentNumber:by.get(sid(r.shipment))?.number,invoiceNumber:by.get(sid(r.shipment))?.salesInvoiceNumber,warranty:warrantyView(order,by.get(sid(r.shipment)),r)}))};
 }

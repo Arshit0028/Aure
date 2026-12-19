@@ -1,3 +1,4 @@
+import { homePlant, getRequestStore, assertPlantAccess } from "../tenancy/plantScope.js";
 import dayjs from "dayjs";
 import mongoose from "mongoose";
 import { NumberSeries } from "../models/index.js";
@@ -62,15 +63,67 @@ function resetKey(policy, date) {
   return "ALL";
 }
 
+// Operational records use the working plant. Tax, accounting, registered
+// challans, civil, master and company-wide series retain their own policies.
+const operational = new Set([
+  'Lead','FollowUp','OrderInquiry','Quotation','ProformaInvoice','SalesOrder',
+  'DesignPackage','DesignRequest','CostingRequest','Job','JobCard','Handoff',
+  'MaterialRequirement','MaterialRequest','StoreRequisition','MaterialIssue',
+  'PurchaseComparison','Rfq','SupplierQuotation','PurchaseOrder','Grn','GateEntry',
+  'StockMovement','CycleCount','ProductionEntry','Inspection','Ncr','ReworkOrder',
+  'PackingList','OutwardGatePass','ReturnableGatePass','NonReturnableGatePass',
+  'OrderClarification','SalesOrderAmendment','DocumentTransmittal','Mro','MroIssue',
+  'BreakdownTicket','Complaint','WorkOrder','Shipment'
+]);
+
+async function numberPlant(type, plant) {
+  if (!operational.has(type)) return null;
+  const id = plant?._id || plant || await homePlant();
+  if (!id) return null;
+  await assertPlantAccess(id, 'Plant');
+  const store = getRequestStore();
+  const codes = store ? (store.numberPlantCodes ??= new Map()) : new Map();
+  if (!codes.has(String(id))) {
+    codes.set(String(id), mongoose.model('Plant').findById(id).select('code').lean().then(row => {
+      const code = String(row?.code || '').trim().toUpperCase();
+      if (!/^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(code)) throw new Error('Invalid plant code for document numbering.');
+      return code;
+    }));
+  }
+  return codes.get(String(id));
+}
+
+// A unique Mongo _id per printed series and period prevents a backdated
+// reservation from resetting an active counter. Never reuse cancelled numbers.
+export async function reserveOperationalNumber(series, code, key, counters) {
+  const period = key === 'ALL' ? '' : '/' + key;
+  const stem = series.prefix + '/' + code + period;
+  const id = JSON.stringify([stem,series.suffix || '']);
+  const start = series.lastResetKey && series.lastResetKey !== key ? 1 : series.nextNumber;
+  const update = [{ $set: { seq: { $add: [{ $ifNull: ['$seq', start - 1] }, 1] } } }];
+  const take = () => counters.findOneAndUpdate({_id:id},update,{upsert:true,returnDocument:'after'});
+  let result;
+  try { result = await take(); }
+  catch (error) {
+    if (error.code !== 11000) throw error;
+    result = await take();
+  }
+  const seq = result?.value?.seq ?? result?.seq;
+  if (!Number.isSafeInteger(seq) || seq < 1) throw new Error('Invalid document counter.');
+  return stem + '/' + String(seq).padStart(series.padding,'0') + (series.suffix || '');
+}
+
 /**
  * Atomically reserves the next number for a document type.
  * Runs outside the caller's transaction on purpose: a rolled-back document
  * should not silently re-issue a number that another request already consumed.
  */
-async function reserveNumber(documentType, { date = new Date() } = {}) {
+async function reserveNumber(documentType, { date = new Date(), plant } = {}) {
   const prefix =
     DEFAULTS[documentType] || documentType.slice(0, 3).toUpperCase();
-  let series = await NumberSeries.findOne({ documentType });
+  let [series, code] = await Promise.all([
+    NumberSeries.findOne({ documentType }), numberPlant(documentType, plant)
+  ]);
   if (!series) {
     try {
       series = await NumberSeries.create({
@@ -87,6 +140,11 @@ async function reserveNumber(documentType, { date = new Date() } = {}) {
     }
   }
   const key = resetKey(series.resetPolicy, date);
+  if (code) {
+    // Keep standalone work/dispatch counters disjoint from SO-derived numbers.
+    const segment = ['WorkOrder','Shipment'].includes(documentType) ? code+'/DIRECT' : code;
+    return reserveOperationalNumber(series, segment, key, mongoose.connection.db.collection('operational_number_counters'));
+  }
 
   /*
    * Reserve atomically. The reset at a period boundary used to be a separate
@@ -179,7 +237,7 @@ async function claim(documentType, number) {
   const R = reservations();
   /* The claim only means anything once its unique index exists; init() resolves when it does and
      is cached by mongoose, so this costs nothing after the first call. */
-  await R.init().catch(() => {});
+  await R.init();
   try { await R.create({ documentType, number }); return true; }
   catch (err) { if (err?.code === 11000) return false; throw err; }
 }
@@ -196,21 +254,22 @@ export async function numberFromSalesOrder(documentType, salesOrderNumber, { dat
       // eslint-disable-next-line no-await-in-loop
       const n = await nextNumber(documentType, { date });
       // eslint-disable-next-line no-await-in-loop
-      if (!Model || !(await Model.exists({ number: n }).setOptions({ skipPlantScope: true }).catch(() => null))) return n;
+      if (!Model || !(await Model.collection.findOne({number:n},{projection:{_id:1}}))) return n;
     }
     return nextNumber(documentType, { date });
   };
 
   const son = String(salesOrderNumber || "");
   const slash = son.indexOf("/");
-  const base = slash >= 0 ? son.slice(slash + 1) : null; // "2026/00031" from "SO/2026/00031"
+  const base = son.startsWith('SO-NILS002-CIV/') ? 'NILS002/CIV/'+son.slice(slash+1)
+    : slash >= 0 ? son.slice(slash + 1) : null; // "2026/00031" from "SO/2026/00031"
   if (!base || !Model) return nextFree();
 
   const prefix = DEFAULTS[documentType] || documentType.slice(0, 3).toUpperCase();
   for (let n = 1; n <= 500; n += 1) {
     const candidate = n === 1 ? `${prefix}/${base}` : `${prefix}/${base}-${n}`;
     // eslint-disable-next-line no-await-in-loop
-    const taken = await Model.exists({ number: candidate }).setOptions({ skipPlantScope: true }).catch(() => null);
+    const taken = await Model.collection.findOne({number:candidate},{projection:{_id:1}});
     // eslint-disable-next-line no-await-in-loop
     if (!taken && await claim(documentType, candidate)) return candidate;
   }

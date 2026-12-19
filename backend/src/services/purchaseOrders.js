@@ -250,7 +250,7 @@ async function createPurchaseOrderUnlocked({ supplier, lines = [], manualReason,
     const terms = comparisonTerms !== undefined ? comparisonTerms : await orderTerms(service, termsTemplate, termsVersion);
     const doc = {
       /* A preview takes no number: nothing is saved. */
-      number: dryRun ? null : await nextNumber('PurchaseOrder'),
+      number: dryRun ? null : await nextNumber('PurchaseOrder', {plant:deliveringPlant}),
       supplier: sup._id, supplierQuotation, rfq, ...projectLink,
       ...(separateQuotes && includedScope.length ? { includedScope } : {}),
       materialRequest: firstMr?._id, materialRequests: mrs.map((m) => m._id),
