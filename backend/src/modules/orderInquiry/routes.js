@@ -5,7 +5,7 @@ import { guard } from '../../middleware/authz.js';
 import inq from '../../services/orderInquiry.js';
 import dw from '../../services/designWork.js';
 import { workbench } from '../../services/designWorkbench.js';
-import { SHOPFLOORS } from '../../services/shopfloors.js';
+import { workspaceShopfloors } from '../../services/shopfloors.js';
 import { documentExchangeRouter } from '../documentExchange/routes.js';
 import { notFound, forbidden } from '../../utils/errors.js';
 import { hasSalesPermission } from '../../config/salesPermissions.js';
@@ -43,7 +43,7 @@ export const salesInquiries = Router();
   r.use(authenticate);
   r.get('/', read, run(async (req, res) => {
     const out = await inq.listInquiries({ tab: req.query.tab || 'OPEN', mine: req.query.mine, q: req.query.q || req.query.search, actor: req.user, limit: req.query.limit });
-    send(res, out.rows, { counts: out.counts, tabs: out.tabs, count: out.rows.length, productLines: SHOPFLOORS.map(({ key, label }) => ({ key, label })) });
+    send(res, out.rows, { counts: out.counts, tabs: out.tabs, count: out.rows.length, productLines: (await workspaceShopfloors()).map(({ key, label }) => ({ key, label })) });
   }));
   r.post('/', write, json, run(async (req, res) => { const doc = await inq.createInquiry({ body: req.body || {}, actor: req.user }); res.status(201); send(res, await inq.getInquiry({ id: doc._id, actor: req.user })); }));
   r.get('/coordination', read, run(async (req, res) => { const out = await inq.coordinationQueue({ actor: req.user }); send(res, out.rows, { truncated: out.truncated }); }));
@@ -124,3 +124,4 @@ export function installOrderInquiry(app) {
 }
 
 export default { installOrderInquiry, salesInquiries, designInquiries, designBench };
+

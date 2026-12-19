@@ -10,9 +10,13 @@ import { asyncHandler, ok, parseQuery, paginate } from '../../utils/http.js';
 import { ALL_PERMISSIONS, ROLE_TEMPLATES, MODULES, ACTIONS, MODULE_META, ACTION_META, ROLE_META } from '../../utils/permissions.js';
 import { TIERS } from '../../middleware/authz.js';
 import { recordAudit } from '../../services/audit.js';
+import { withLock } from '../../services/locks.js';
 import { badRequest, forbidden } from '../../utils/errors.js';
 import { applyPlantAccess, checkPlantGrant } from '../plantAccess/routes.js';
-import { withoutPlantScope, forgetSolePlant } from '../../tenancy/plantScope.js';
+import { withoutPlantScope, forgetSolePlant, currentPlantScope, homePlant, assignedPlantScope } from '../../tenancy/plantScope.js';
+import { UserPlantAccess } from '../../models/userPlantAccess.js';
+import { floorAssignmentError, NATIONAL_FLOORS } from '../../tenancy/shopfloorPolicy.js';
+import { NATIONAL_CODE } from '../../tenancy/cataloguePolicy.js';
 import { validateNewUserOperationalDivisions } from '../../services/prDivisions.js';
 
 const router = Router();
@@ -51,11 +55,39 @@ async function assignNewUserDivisions(doc, req) {
     .catch((e) => console.warn('[users] divisions not assigned on create:', e.message));
 }
 
+// Accounts are a shared authentication master. Scope profile edits to the working
+// plant without changing the global access-recovery and plant-assignment screens.
+async function employeeWorkspace(userId) {
+  const [scope, assignment, working, assigned] = await Promise.all([currentPlantScope(), UserPlantAccess.findOne({user:userId}).lean(), homePlant(), assignedPlantScope()]);
+  const national = await Plant.findOne({code:NATIONAL_CODE,isActive:{$ne:false}}).select('_id').lean();
+  const nationalId = String(national?._id || '');
+  const ids = (assignment?.plants || []).map(String);
+  if (scope && ids.length && !assignment.allPlants && !scope.ids.some(id=>ids.includes(String(id))))
+    throw forbidden('This employee belongs to another plant. Switch to their authorized plant to edit.');
+  if(assigned.scope && (assignment?.allPlants || ids.some(id=>!assigned.scope.ids.some(p=>String(p)===id))))
+    throw forbidden('Only an administrator with access to all of this employee’s assigned plants may edit their shared login.');
+  return {
+    nationalWorkspace:Boolean(nationalId && working && String(working)===nationalId),
+    targetNational:Boolean(nationalId && (assignment?.allPlants || ids.includes(nationalId))),
+    targetShared:Boolean(assignment?.allPlants || ids.some(id=>id!==nationalId)),
+  };
+}
+
 router.use('/users', crudRouter({
   model: User, module: 'admin', entityType: 'User',
   searchable: ['name', 'email', 'employeeCode'],
   filters: ['department', 'isActive'],
+  // The employee-account register is plant-scoped; callers that administer
+  // unassigned users can still use the existing global setup route.
+  listFilter: async (filter, req) => {
+    if (req.query.workingPlantOnly !== 'true') return filter;
+    const scope = await currentPlantScope();
+    if (!scope) return filter;
+    const ids = await UserPlantAccess.distinct('user', {$or:[{allPlants:true},{plants:{$in:scope.ids}}]});
+    return {$and:[filter,{_id:{$in:ids}}]};
+  },
   populate: [{ path: 'roles', select: 'code name' }, { path: 'department', select: 'code name' }],
+  beforeRead: async doc => { await employeeWorkspace(doc._id); },
   beforeCreate: async (payload, req) => {
     if (!payload.password) throw badRequest('A starting password is required');
     payload.passwordHash = await argon2.hash(payload.password);
@@ -76,8 +108,18 @@ router.use('/users', crudRouter({
       if(!ac.isAccessAdmin(req.user))throw forbidden('Only management or an administrator may assign operational divisions.');
       const active=(await ac.divisions()).filter(d=>d.active!==false).map(d=>d.code);
       const selected=req.newUserDivisions;
-      const floors=validateNewUserOperationalDivisions(payload.accessOperationalDivisions,{boundaries:selected?.divisions||(active.length===1?active:[]),allBoundaries:selected?.allDivisions===true,activeBoundaries:active});
-      if(floors?.length)payload.shopfloors=floors;
+      const raw=payload.accessOperationalDivisions;
+      if(!Array.isArray(raw))throw badRequest('Choose operational divisions from the list.');
+      const requested=[...new Set(raw.map(x=>String(x).trim().toUpperCase()))];
+      const nationalFloors=requested.filter(k=>NATIONAL_FLOORS.includes(k));
+      if(nationalFloors.length){
+        const national=(await Plant.findOne({code:NATIONAL_CODE,isActive:{$ne:false}}).select('_id').lean())?._id;
+        const working=await homePlant();
+        if(!national || String(working)!==String(national) || !(req.newUserPlants.allPlants || req.newUserPlants.plants.map(String).includes(String(national))))
+          throw badRequest('Select National plant access before assigning SS or Clean Room in the National workspace.');
+      }
+      const floors=validateNewUserOperationalDivisions(requested.filter(k=>!NATIONAL_FLOORS.includes(k)),{boundaries:selected?.divisions||(active.length===1?active:[]),allBoundaries:selected?.allDivisions===true,activeBoundaries:active});
+      if(floors?.length || nationalFloors.length)payload.shopfloors=[...(floors||[]),...nationalFloors];
     }
     delete payload.accessOperationalDivisions;
     delete payload.accessDivisions; delete payload.accessAllDivisions; delete payload.accessPrimaryDivision;
@@ -105,6 +147,23 @@ router.use('/users', crudRouter({
     await assignNewUserDivisions(doc, req);
   },
   beforeUpdate: async (doc, body, req) => {
+    await employeeWorkspace(doc._id);
+    // Profile edits cannot mutate permissions, departments via raw objects, or shop-floor access.
+    const allowed = new Set(['name','email','phone','employeeCode','department','password','isActive']);
+    if (body.isActive === false && String(doc._id) === String(req.user._id)) throw forbidden('You cannot disable your own account.');
+    if (Object.keys(body).some(k=>!allowed.has(k))) throw forbidden('Use Assign employee access for roles, plants and floor permissions.');
+    for (const k of ['name','email','phone','employeeCode']) if (Object.hasOwn(body,k)) {
+      if (typeof body[k] !== 'string') throw badRequest('Employee details must be text.');
+      body[k] = body[k].trim();
+      if (['name','email'].includes(k) && !body[k]) throw badRequest('Name and email are required.');
+    }
+    if (Object.hasOwn(body,'department')) {
+      if (body.department === '' || body.department === null) body.department = null;
+      else if (typeof body.department !== 'string' || !/^[a-f0-9]{24}$/i.test(body.department) || !await Department.exists({_id:body.department,isActive:{$ne:false}}))
+        throw badRequest('Select an active department from the department master.');
+    }
+    if (body.email !== undefined && body.email.toLowerCase() !== String(doc.email).toLowerCase() &&
+        await User.exists({email:body.email.toLowerCase(),_id:{$ne:doc._id}})) throw badRequest('That email already belongs to another employee.');
     /* Round 121: a new address is not verified. Its old verification and Gmail connection end here,
        before the save — if the save then fails, the worst case is verifying again, never a
        verification that carries over to an address nobody checked. */
@@ -231,6 +290,32 @@ router.get('/login-history', authenticate, requirePermission('admin.read'), asyn
  * The production shop floors a user works (Setup › Access): their work-order queue and the
  * handovers they see are limited to those floors' product groups. Empty = no floor for restricted Production/Design users.
  */
+// Explicit, audited repair for a National HR login with an absent department.
+router.post('/users/:id/repair-hr-department', authenticate, requirePermission('admin.update'), asyncHandler(async (req,res)=>{
+  if(req.body?.confirm !== true) throw badRequest('Confirm that the shared HR department reference may be created if missing.');
+  const result=await withLock('admin:hr-department-repair',async()=>{
+    const user=await User.findById(req.params.id).populate('roles','code');
+    if(!user) throw badRequest('User not found');
+    const ctx=await employeeWorkspace(user._id);
+    if(!ctx.nationalWorkspace || !ctx.targetNational || ctx.targetShared) throw forbidden('This repair is only for an employee assigned exclusively to National.');
+    if(!(user.roles||[]).some(r=>['HR_MANAGER','HR_EXECUTIVE'].includes(r.code))) throw badRequest('This login does not have an HR role.');
+    if(user.department) throw badRequest('The employee already has a department. Use Edit employee to change it.');
+    const matches=await Department.find({$or:[{code:/^HR$/i},{name:/^(HR|Human Resources?)$/i}]}).limit(2);
+    if(matches.length>1 || matches.some(d=>d.isActive===false)) throw badRequest('Review the existing HR department records in Plant setup before assigning one.');
+    let department=matches[0];
+    if(!department){
+      department=await Department.create({code:'HR',name:'Human Resources',createdBy:req.user._id});
+      await recordAudit({action:'CREATE',module:'admin',entityType:'Department',entityId:department._id,entityNumber:department.code,actor:req.user,ip:req.ip,requestId:req.id,message:'Created missing shared HR reference from National employee repair.'});
+    }
+    // Compare-and-set: do not overwrite an administrator's concurrent assignment.
+    const written=await User.updateOne({_id:user._id,department:null},{$set:{department:department._id,updatedBy:req.user._id}});
+    if(written.modifiedCount!==1) throw badRequest('The employee was updated by another administrator. Reload and review.');
+    await recordAudit({action:'UPDATE',module:'admin',entityType:'User',entityId:user._id,entityNumber:user.email,actor:req.user,ip:req.ip,requestId:req.id,before:{department:null},after:{department:department._id},message:'Assigned existing or newly created HR department to National HR login.'});
+    return {_id: department._id, code:department.code, name:department.name};
+  });
+  ok(res,result);
+}));
+
 router.post('/users/:id/shopfloors', authenticate, requirePermission('admin.update'), asyncHandler(async (req, res) => {
   if(String(req.params.id)===String(req.user._id)) throw forbidden('Ask another administrator to change your shop-floor access.');
   const { SHOPFLOOR_KEYS } = await import('../../services/shopfloors.js');
@@ -241,6 +326,9 @@ router.post('/users/:id/shopfloors', authenticate, requirePermission('admin.upda
   const user = await User.findById(req.params.id);
   if (!user) throw badRequest('User not found');
   const before = [...(user.shopfloors || [])];
+  const context = await employeeWorkspace(user._id);
+  const problem = floorAssignmentError({before,next:keys,...context});
+  if (problem) throw badRequest(problem);
   user.shopfloors = keys;
   user.updatedBy = req.user._id;
   await user.save();
@@ -320,3 +408,4 @@ router.post('/fiscal-periods/:id/lock', authenticate, requirePermission('admin.u
 }));
 
 export default router;
+

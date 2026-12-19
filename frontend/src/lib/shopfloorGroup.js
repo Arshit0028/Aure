@@ -25,11 +25,14 @@ const WORDS = [
 ];
 
 /** { name, floor } for the words typed as a product's Group, or null (→ "Other"). */
-export function floorOfGroup(text) {
+export function floorOfGroup(text, national = false) {
   const n = norm(text);
   if (!n) return null;
+  if (national && ["ss","stainlesssteel"].includes(n)) return { name:"SS", floor:"SS" };
+  if (national && ["cleanroom","cleanrooms"].includes(n)) return { name:"Clean Room", floor:"Clean Room" };
   const named = GROUPS.find((g) => norm(g.name) === n || norm(`${g.name}s`) === n);
   if (named) return named;
   const w = WORDS.find((x) => x.exact.includes(n) || x.has.some((h) => n.includes(h)));
   return w ? GROUPS.find((g) => g.letter === w.letter) : null;
 }
+

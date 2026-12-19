@@ -7,7 +7,7 @@ import { recordAudit } from './audit.js';
 import { withLock } from './locks.js';
 import { withTransaction } from '../config/db.js';
 import { getPolicy } from './o2c/policy.js';
-import { SHOPFLOOR_KEYS, shopfloorLabel, designLinesFor } from './shopfloors.js';
+import { workspaceShopfloors, shopfloorLabel, designLinesFor } from './shopfloors.js';
 import dw from './designWork.js';
 import { inquiryQuoteProblems } from './inquiryQuotationPolicy.js';
 import {cleanTechnicalHeader,missingDesignHeader} from './designRequestHeader.js';
@@ -183,7 +183,8 @@ async function headerFrom(body = {}, current = {}) {
   }
   if (body.productLine !== undefined) {
     const k = String(body.productLine || '').toUpperCase();
-    if (k && !SHOPFLOOR_KEYS.includes(k)) throw badRequest(`Product line must be one of ${SHOPFLOOR_KEYS.join(', ')}.`);
+    const choices = (await workspaceShopfloors()).map(f=>f.key);
+    if (k && k !== current.productLine && !choices.includes(k)) throw badRequest(`Product line must be one of ${choices.join(', ')}.`);
     out.productLine = k || undefined;
   }
   if (body.division !== undefined && body.division) {
@@ -198,9 +199,9 @@ async function headerFrom(body = {}, current = {}) {
 async function settleLine(inq) {
   const ids = (inq.lines || []).map((l) => l.product).filter(Boolean);
   if (!ids.length) return;
-  const { shopfloorOf } = await import('./shopfloors.js');
-  const p = await M('Item').findById(ids[0]).select('category specSheet').lean();
-  if (p) inq.productLine = shopfloorOf(p).key;
+  const { shopfloorOf, nationalFloorPlantId } = await import('./shopfloors.js');
+  const p = await M('Item').findById(ids[0]).select('plant category subCategory specSheet').lean();
+  if (p) inq.productLine = shopfloorOf(p,await nationalFloorPlantId()).key;
 }
 
 export async function inquiriesForLead({leadId,actor}){
@@ -920,3 +921,4 @@ export default {
   readiness, orderLines, convertToOrder, directForwardInquiry, getInquiry, listInquiries, designInquiries, bomLines, bomChoices,
   SALES_TABS, DESIGN_TABS, OPEN, INQUIRY_STATUSES,
 };
+

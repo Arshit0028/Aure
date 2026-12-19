@@ -2,6 +2,8 @@ import express, { Router } from 'express';
 import * as ac from '../../services/accessControl.js';
 import { OPERATIONAL_DIVISIONS } from '../../services/prDivisions.js';
 import * as plants from '../../services/plantIsolation.js';
+import { workspaceShopfloors, nationalFloorPlantId } from '../../services/shopfloors.js';
+import { NATIONAL_FLOORS } from '../../tenancy/shopfloorPolicy.js';
 
 /**
  * /api/access — divisions, people, exceptions, policy, denied attempts.
@@ -20,7 +22,13 @@ export function installAccessControl(app, { authenticate, requirePermission }) {
   r.get('/divisions', read, run(async (req, res) => send(res, await ac.divisions())));
   r.get('/operational-divisions', read, run(async (req,res)=>{
     const boundaries=(await ac.divisions()).filter(d=>d.active!==false);
-    send(res,OPERATIONAL_DIVISIONS.map(d=>({...d,_id:d.code,boundaryIds:boundaries.filter(b=>!d.parent||b.code===d.parent).flatMap(b=>[String(b._id),b.code])})));
+    const options=OPERATIONAL_DIVISIONS.map(d=>({...d,_id:d.code,boundaryIds:boundaries.filter(b=>!d.parent||b.code===d.parent).flatMap(b=>[String(b._id),b.code])}));
+    const national=(await workspaceShopfloors()).filter(f=>NATIONAL_FLOORS.includes(f.key));
+    if(national.length){
+      const plant=String(await nationalFloorPlantId());
+      options.push(...national.map(f=>({_id:f.key,code:f.key,name:f.label,nationalOnly:true,plant,boundaryIds:[]})));
+    }
+    send(res,options);
   }));
   r.put('/divisions', write, json, run(async (req, res) => send(res, await ac.saveDivision({ body: req.body, actor: req.user }))));
   r.get('/people', read, run(async (req, res) => send(res, await ac.people())));
@@ -55,3 +63,4 @@ export function installAccessControl(app, { authenticate, requirePermission }) {
   app.patch('/api/admin/plants/:id', ...guard((req) => plants.guardPlantIdentity(req.params.id, req.body)), fail);
 }
 export default installAccessControl;
+

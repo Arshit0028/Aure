@@ -1,5 +1,5 @@
 // No permission such as production.approve implicitly grants access to all shop floors.
-export const FLOOR_KEYS = Object.freeze(['TRANSFORMER','CSS','HT_PANEL','LT_PANEL','BUS_DUCT','MEDICAL','POWDER_COATING','OTHER']);
+export const FLOOR_KEYS = Object.freeze(['TRANSFORMER','CSS','HT_PANEL','LT_PANEL','BUS_DUCT','MEDICAL','POWDER_COATING','OTHER','SS','CLEAN_ROOM']);
 const FLOOR_ROLES = new Set(['PRODUCTION_PLANNER','PRODUCTION_OPERATOR','PRODUCTION_MANAGER','DESIGN_ENGINEERING','DESIGN_APPROVER','COSTING']);
 export function allowedFloors(user, { requireAssignment = false } = {}) {
   if (!user) return null; // system jobs (no request actor)
@@ -20,4 +20,27 @@ export function assignedPurchaseRequisition(user) {
   const p=user?.permissionSet;
   if(!user?._id || !p?.has?.('purchase.read') || !['purchase.create','purchase.update','purchase.approve'].some(k=>p.has(k))) return null;
   return { 'assignment.to':user._id, status:{$nin:['DRAFT','REJECTED','CANCELLED','CLOSED','COMPLETED']} };
+}
+
+
+// National-only floor identifiers are not aliases for legacy Other.
+export const NATIONAL_FLOORS = Object.freeze(['SS','CLEAN_ROOM']);
+export function floorAssignmentError({ before = [], next = [], nationalWorkspace = false, targetNational = false, targetShared = false }) {
+  const added = next.filter(k => !before.includes(k));
+  const removed = before.filter(k => !next.includes(k));
+  if (added.some(k => NATIONAL_FLOORS.includes(k)) && (!nationalWorkspace || !targetNational))
+    return 'SS and Clean Room can only be assigned to employees with National plant access from the National workspace.';
+  if (removed.some(k => NATIONAL_FLOORS.includes(k)) && !nationalWorkspace)
+    return 'Edit National floor assignments from the National workspace.';
+  if (nationalWorkspace && added.includes('OTHER'))
+    return 'Other is a legacy floor. Choose an explicit National shop floor instead.';
+  if (nationalWorkspace && targetShared && removed.includes('OTHER'))
+    return 'This employee also works in another plant; leave their legacy Other access intact.';
+  return null;
+}
+export function nationalFloorKey(group) {
+  const key = String(group || '').trim().toUpperCase().replace(/[\s_-]+/g, '');
+  if (['SS','STAINLESSSTEEL'].includes(key)) return 'SS';
+  if (['CLEANROOM','CLEANROOMS'].includes(key)) return 'CLEAN_ROOM';
+  return null;
 }
