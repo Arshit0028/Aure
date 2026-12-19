@@ -1,7 +1,9 @@
-import { allowedFloors } from '../tenancy/shopfloorPolicy.js';
+import { allowedFloors, NATIONAL_FLOORS, nationalFloorKey } from '../tenancy/shopfloorPolicy.js';
 import mongoose from 'mongoose';
 import { remember, dependsOn } from './cache.js';
-import { groupOf } from './productCatalog.js';
+import { groupOf, specOf } from './productCatalog.js';
+import { NATIONAL_CODE } from '../tenancy/cataloguePolicy.js';
+import { homePlant } from '../tenancy/plantScope.js';
 
 /**
  * Shop floors (product lines) — where a work order is built and which Design engineers work it,
@@ -31,6 +33,8 @@ export const SHOPFLOORS = [
   { key: 'MEDICAL', label: 'Medical Equipment', groups: ['F'] },
   { key: 'POWDER_COATING', label: 'Powder Coating', groups: ['G'] },
   { key: 'OTHER', label: 'Other', groups: [] },
+  { key: 'SS', label: 'SS', groups: [] },
+  { key: 'CLEAN_ROOM', label: 'Clean Room', groups: [] },
 ];
 /** Lines that were inside "Other" before they had their own floor (see above). */
 const FORMERLY_OTHER = ['CSS', 'BUS_DUCT'];
@@ -44,8 +48,24 @@ export const SHOPFLOOR_KEYS = SHOPFLOORS.map((s) => s.key);
 const BY_KEY = Object.fromEntries(SHOPFLOORS.map((s) => [s.key, s]));
 
 /** Pure: the shop floor of a product (Item with category / specSheet). */
-export function shopfloorOf(item) {
+export async function nationalFloorPlantId() {
+  if (!mongoose.models.Plant || mongoose.connection.readyState !== 1) return null;
+  return (await mongoose.model('Plant').collection.findOne({code: NATIONAL_CODE, isActive: {$ne:false}}, {projection:{_id:1}}))?._id || null;
+}
+export async function workspaceShopfloors({ includeLegacy = false } = {}) {
+  const [working, national] = await Promise.all([homePlant(), nationalFloorPlantId()]);
+  const isNational = Boolean(working && national && String(working) === String(national));
+  return SHOPFLOORS.filter(f => isNational ? includeLegacy || f.key !== 'OTHER' : !NATIONAL_FLOORS.includes(f.key))
+    .map(f => isNational && f.key === 'OTHER' ? {...f,label:'Unclassified (legacy)'} : f);
+}
+export function shopfloorOf(item, nationalPlant = null) {
   if (!item) return BY_KEY.OTHER;
+  // Use only explicit Group/category and verified catalogue ownership, never infer
+  // a floor from a material name, SKU or tender description.
+  if (nationalPlant && item.plant && String(item.plant?._id || item.plant) === String(nationalPlant)) {
+    const key = nationalFloorKey(specOf(item,'Group') || item.category);
+    if (key) return BY_KEY[key];
+  }
   const letter = groupOf(item)?.letter;
   return SHOPFLOORS.find((s) => s.groups.includes(letter)) || BY_KEY.OTHER;
 }
@@ -80,14 +100,14 @@ export async function floorCondition(keys) {
    orders it filters are plant-scoped already, so one answer serves every user. Cached a minute;
    out the moment a work order or an item is written (round 117). */
 dependsOn('shopfloor:wo-items', ['WorkOrder', 'Item']);
-const SYS = { skipPlantScope: true, skipOwnerScope: true, skipDivisionScope: true, skipShopfloorScope: true };
 
 export async function workOrderItemFloors() {
   const byFloor = await remember('shopfloor:wo-items', 'all', 60, async () => {
-    const ids = await mongoose.model('WorkOrder').distinct('item').setOptions(SYS);
-    const items = ids.length ? await mongoose.model('Item').find({ _id: { $in: ids } }).select('_id category subCategory specSheet').setOptions(SYS).lean() : [];
+    const ids = await mongoose.model('WorkOrder').collection.distinct('item');
+    const national = await nationalFloorPlantId();
+    const items = ids.length ? await mongoose.model('Item').collection.find({ _id: { $in: ids } }, {projection:{_id:1,plant:1,category:1,subCategory:1,specSheet:1}}).toArray() : [];
     const out = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, []]));
-    for (const i of items) out[shopfloorOf(i).key].push(String(i._id));
+    for (const i of items) out[shopfloorOf(i,national).key].push(String(i._id));
     return out;
   });
   const oid = (id) => new mongoose.Types.ObjectId(id);
@@ -95,3 +115,4 @@ export async function workOrderItemFloors() {
 }
 
 export default { SHOPFLOORS, SHOPFLOOR_KEYS, shopfloorOf, shopfloorLabel, floorsFor, designLinesFor, expandLines, floorCondition, workOrderItemFloors };
+

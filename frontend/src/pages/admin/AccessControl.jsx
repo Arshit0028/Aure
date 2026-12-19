@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { get, post } from '../../api/client.js';
+import { get, post, getWorkingPlant } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { PageHeader, Panel, EmptyState, Skeleton, Field, TextArea } from '../../components/primitives.jsx';
 import PermissionMatrix from '../../components/PermissionMatrix.jsx';
@@ -72,6 +72,8 @@ const SHOPFLOORS = [
   { key: 'MEDICAL', label: 'Medical Equipment' },
   { key: 'POWDER_COATING', label: 'Powder Coating' },
   { key: 'OTHER', label: 'Other' },
+  { key: 'SS', label: 'SS' },
+  { key: 'CLEAN_ROOM', label: 'Clean Room' },
 ];
 
 export default function AccessControl() {
@@ -109,12 +111,13 @@ export default function AccessControl() {
   /* Floor-specific users must have an assignment; shared teams and management follow the server policy. */
   const [draftFloors, setDraftFloors] = useState(new Set());
   const [savingFloors, setSavingFloors] = useState(false);
+  const [repairingHr, setRepairingHr] = useState(false);
 
   useEffect(() => {
     Promise.all([
       get('/admin/permissions'),
       get('/admin/roles', { limit: 100 }),
-      get('/admin/users', { limit: 200 })
+      get('/admin/users', { limit: 200, workingPlantOnly: true })
     ])
       .then(([cat, r, u]) => {
         setCatalogue(cat.data);
@@ -164,6 +167,25 @@ export default function AccessControl() {
   };
 
   const currentPlantAccess = selected ? plantAccess[String(selected._id)] || null : null;
+  const nationalPlant = plants.find(p => p.code === 'NILS002');
+  const nationalId = String(nationalPlant?._id || '');
+  const national = Boolean(nationalId && String(getWorkingPlant() || "") === nationalId);
+  const assignedNational = Boolean(nationalId && (currentPlantAccess?.allPlants || (currentPlantAccess?.plants || []).some(p => String(p._id || p) === nationalId)));
+  const canRepairHr = mayEdit && national && assignedNational && !currentPlantAccess?.allPlants && (currentPlantAccess?.plants || []).length===1 && !selected?.department && (selected?.roles||[]).some(r=>['HR_MANAGER','HR_EXECUTIVE'].includes(r.code));
+  const repairHr = async () => {
+    if(!selected || !window.confirm("Assign Human Resources to this National employee? The shared HR department reference will be created only if it is missing. No other employee will change.")) return;
+    setRepairingHr(true);
+    try {
+      const {data}=await post(`/admin/users/${selected._id}/repair-hr-department`,{confirm:true});
+      setPeople(list=>list.map(p=>String(p._id)===String(selected._id)?{...p,department:data}:p));
+      setFlash({tone:'ok',text:'Human Resources assigned to this employee.'});
+    } catch(err){setFlash({tone:'alert',text:err.message || 'Could not assign department.'});}
+    finally {setRepairingHr(false);}
+  };
+  const floorOptions = SHOPFLOORS.filter(f => national
+    ? (f.key !== 'OTHER' || draftFloors.has('OTHER')) && (!['SS','CLEAN_ROOM'].includes(f.key) || assignedNational)
+    : !['SS','CLEAN_ROOM'].includes(f.key));
+
   useEffect(() => {
     if (!selected) return;
     const a = plantAccess[String(selected._id)];
@@ -526,7 +548,7 @@ export default function AccessControl() {
           <Panel
             title={selected.name}
             actions={
-              <span className="muted mono-xs">{selected.email}</span>
+              <div className="btn-row"><span className="muted mono-xs">{selected.email}</span>{mayEdit && <Link className="btn btn-sm" to={`/admin/users?edit=${selected._id}`}>Edit employee</Link>}</div>
             }
             footer={
               mayEdit && ['roles','advanced'].includes(step) && (
@@ -695,20 +717,21 @@ export default function AccessControl() {
               </section>
             )}
 
-            {step === 'floors' && !hasFloorStep && <EmptyState title="Shared department" body="This employee does not currently need a production or design floor assignment. Review plant access and job roles instead." />}
+            {step === 'floors' && canRepairHr && <div className="banner warn" role="alert"><div><strong>HR department not assigned</strong><p>The HR roles are already present. Assign the HR department without changing roles, login or shop-floor access.</p></div><button type="button" className="btn btn--sm" onClick={repairHr} disabled={repairingHr}>{repairingHr?"Assigning…":"Assign HR department"}</button></div>}
+            {step === 'floors' && !hasFloorStep && <EmptyState title="Shared department" body="HR and other shared teams do not need a production or design floor assignment. Use Edit employee to update their department and details, or review plant access and job roles." />}
             {step === 'floors' && hasFloorStep && (
               <section className="access-roles">
                 <h3 className="access-roles__title">Operational divisions & shop floors</h3>
                 <p className="muted access-roles__lede">
-                  {managementAccess ? "Management or administrator privileges override floor restrictions. To restrict this person, review their roles and permissions first." : "Choose only the operational divisions this employee works on. Production and Design floor queues require an assignment. Business security boundaries are managed separately in Divisions & isolation. Other does not include CSS or Bus Duct."}
+                  {managementAccess ? "Management or administrator privileges override floor restrictions. To restrict this person, review their roles and permissions first." : "Choose only the operational divisions this employee works on. Production and Design floor queues require an assignment. Business security boundaries are managed separately in Divisions & isolation. Existing legacy floor permissions are retained until explicitly changed."}
                 </p>
                 <div className="access-roles__list">
-                  {SHOPFLOORS.map((f) => {
+                  {floorOptions.map((f) => {
                     const on = draftFloors.has(f.key);
                     return (
                       <button key={f.key} type="button" className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`} disabled={!mayEdit || editingSelf || savingFloors || managementAccess} aria-pressed={on}
-                        onClick={() => { if (!mayEdit) return; const n = new Set(draftFloors); if (n.has(f.key)) n.delete(f.key); else n.add(f.key); setDraftFloors(n); }}>
-                        <Factory size={12} aria-hidden="true" /> {f.label}
+                        onClick={() => { if (!mayEdit) return; const n = new Set(draftFloors); if (national && f.key === "OTHER" && !n.has(f.key)) return; if (n.has(f.key)) n.delete(f.key); else n.add(f.key); setDraftFloors(n); }}>
+                        <Factory size={12} aria-hidden="true" /> {national && f.key === "OTHER" ? "Legacy Other (remove only)" : f.label}
                       </button>
                     );
                   })}
@@ -769,3 +792,4 @@ export default function AccessControl() {
     </>
   );
 }
+

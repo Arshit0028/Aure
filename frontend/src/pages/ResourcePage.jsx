@@ -2,8 +2,8 @@ import { Link } from "react-router-dom";
 import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import { get } from '../api/client.js';
-import { useNavigate } from 'react-router-dom';
-import { Plus } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Pencil, Plus } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
 import { post, patch, baseURL } from '../api/client.js';
 import { sendSealed } from '../lib/passwordSeal.js';
@@ -31,6 +31,7 @@ export default function ResourcePage({ resourceKey, above = null }) {
   const { data, meta, loading, refreshing, error, reload } = useResource(config.url, query, { live: true });
   const navigate = useNavigate();
   const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { can } = useAuth();
 
   const canCreate = config.form && can(`${config.module}.create`, 'admin.create');
@@ -39,11 +40,23 @@ export default function ResourcePage({ resourceKey, above = null }) {
     try {
       const { data: full } = await get(`${config.url}/${row._id}`, undefined, { silent: true });
       setEditing(full || row);
-    } catch { setEditing(row); }
+    } catch (err) { if (config.explicitEdit) toast.error(err); else setEditing(row); }
   };
+
+  useEffect(() => {
+    const id = searchParams.get("edit");
+    if (!config.explicitEdit || !id || !canEdit) return;
+    openRecord({ _id: id });
+    const next = new URLSearchParams(searchParams);
+    next.delete("edit");
+    setSearchParams(next, { replace: true });
+  }, [config, canEdit, searchParams]);
 
   const columns = useMemo(() => {
     const cols = [...config.columns];
+    if (config.explicitEdit && canEdit) cols.push({ key: "__edit", header: "Actions", align: "right", render: row => (
+      <button className="btn btn-sm" onClick={e => { e.stopPropagation(); openRecord(row); }}><Pencil size={13} /> Edit</button>
+    ) });
     if (config.actions?.length) {
       cols.push({
         key: '__actions',
@@ -74,7 +87,7 @@ export default function ResourcePage({ resourceKey, above = null }) {
       });
     }
     return cols;
-  }, [config, can, reload, toast]);
+  }, [config, can, canEdit, reload, toast]);
 
   return (
     <>
@@ -189,7 +202,7 @@ const formValues = (config, record) => {
   const v = {};
   for (const f of config.form) {
     const x = record[f.name];
-    if (x === undefined) continue;
+    if ((config.changedFieldsOnly && f.createOnly) || x === undefined) continue;
     if (Array.isArray(x)) v[f.name] = x.map((e) => (e && typeof e === 'object' && e._id ? e._id : e));
     else v[f.name] = x && typeof x === 'object' && x._id ? x._id : x;
   }
@@ -217,12 +230,16 @@ export function RecordDrawer({ open, onClose, config, record, onSaved, readOnly 
     setBusy(true);
     try {
       /* A form that sets a password (the user's starting password) sends it sealed (lib/passwordSeal.js). */
-      const secretNames = config.sealPasswords ? (config.form || []).filter((f) => f.type === 'password' && values[f.name]).map((f) => f.name) : [];
+      const body = record?._id && config.changedFieldsOnly
+        ? Object.fromEntries(Object.entries(values).filter(([key, val]) => config.form.some(f => f.name === key && !f.createOnly) && JSON.stringify(val) !== JSON.stringify(formValues(config, record)[key])))
+        : values;
+      if (record?._id && config.changedFieldsOnly && !Object.keys(body).length) { onSaved?.(); return; }
+      const secretNames = config.sealPasswords ? (config.form || []).filter((f) => f.type === 'password' && body[f.name]).map((f) => f.name) : [];
       const write = (body) => (record?._id ? patch(`${config.url}/${record._id}`, body) : post(config.url, body));
       if (secretNames.length) {
-        const rest = Object.fromEntries(Object.entries(values).filter(([k]) => !secretNames.includes(k)));
-        await sendSealed(Object.fromEntries(secretNames.map((k) => [k, values[k]])), config.sealPasswords, (secret) => write({ ...rest, ...secret }), { base: baseURL });
-      } else await write(values);
+        const rest = Object.fromEntries(Object.entries(body).filter(([k]) => !secretNames.includes(k)));
+        await sendSealed(Object.fromEntries(secretNames.map((k) => [k, body[k]])), config.sealPasswords, (secret) => write({ ...rest, ...secret }), { base: baseURL });
+      } else await write(body);
       toast.success(`${config.title.replace(/s$/, '')} saved`);
       setValues({});
       onSaved?.();
@@ -409,3 +426,4 @@ function ItemCodeField({ field, value, group, onChange }) {
     </Field>
   );
 }
+

@@ -5,7 +5,7 @@ import { BusinessDocument, APPROVABLE_TYPES } from '../models/businessDocument.j
 import { withLock } from './locks.js';
 import { recordAudit } from './audit.js';
 import { getPolicy } from './o2c/policy.js';
-import { shopfloorOf, shopfloorLabel, designLinesFor } from './shopfloors.js';
+import { shopfloorOf, shopfloorLabel, designLinesFor, nationalFloorPlantId } from './shopfloors.js';
 import { badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 
 /**
@@ -52,25 +52,26 @@ export const OPEN_ROUND = ['SENT', 'ON_HOLD'];
 async function productsOf(ids) {
   const list = [...new Set(ids.filter(Boolean).map(S))];
   if (!list.length) return new Map();
-  return new Map((await M('Item').find({ _id: { $in: list } }).select('category subCategory specSheet sku name').lean()).map((i) => [S(i._id), i]));
+  return new Map((await M('Item').find({ _id: { $in: list } }).select('plant category subCategory specSheet sku name').lean()).map((i) => [S(i._id), i]));
 }
 
 /** Pure: the product lines of a record, from its products, else the line chosen for it. */
-export function linesOf({ products = [], chosen } = {}) {
-  const keys = [...new Set(products.filter(Boolean).map((p) => shopfloorOf(p).key))];
+export function linesOf({ products = [], chosen, nationalPlant = null } = {}) {
+  const keys = [...new Set(products.filter(Boolean).map((p) => shopfloorOf(p,nationalPlant).key))];
   if (keys.length) return keys;
   return chosen ? [chosen] : [];
 }
 
 async function loadTarget(kind, id) {
   if (!mongoose.isValidObjectId(S(id))) throw notFound(kind === 'inquiry' ? 'Order inquiry not found.' : 'Sales order not found.');
+  const nationalPlant = await nationalFloorPlantId();
   if (kind === 'inquiry') {
     const doc = await OrderInquiry.findById(id);
     if (!doc || doc.deletedAt) throw notFound('Order inquiry not found.');
     const items = await productsOf((doc.lines || []).map((l) => l.product));
     return {
       kind, doc, work: doc.design, number: doc.number, owner: doc.owner, entityType: 'OrderInquiry', entityId: doc._id,
-      division: doc.division || null, lines: linesOf({ products: (doc.lines || []).map((l) => items.get(S(l.product))), chosen: doc.productLine }),
+      division: doc.division || null, lines: linesOf({ products: (doc.lines || []).map((l) => items.get(S(l.product))), chosen: doc.productLine, nationalPlant }),
       link: `/design/inquiries/${doc._id}`, salesLink: `/sales/inquiries/${doc._id}`, label: `inquiry ${doc.number}`,
     };
   }
@@ -81,7 +82,7 @@ async function loadTarget(kind, id) {
   const items = await productsOf((so.lines || []).map((l) => l.item));
   return {
     kind, so, doc: lc, work: lc.designWork, number: so.number, owner: so.owner, entityType: 'SalesOrder', entityId: so._id,
-    division: so.division || null, lines: linesOf({ products: (so.lines || []).map((l) => items.get(S(l.item))) }),
+    division: so.division || null, lines: linesOf({ products: (so.lines || []).map((l) => items.get(S(l.item))), nationalPlant }),
     link: `/design/orders/${so._id}`, salesLink: `/sales/orders/${so._id}`, label: so.number,
   };
 }
@@ -580,3 +581,4 @@ export default {
   assign, start, sendForApproval, customerDecision, waiveApproval, approvalBlocker, approvalState,
   workView, orderDesignWork, stagesOf, freezeBlocker, directForwardOrder, drawingsToWorkOrder,
 };
+

@@ -62,3 +62,14 @@ test("a cover sheet first: the sheet with the BOM table is chosen", () => {
 test("no table anywhere: one clear message naming the sheets", () => {
   assert.throws(() => parseWorkbook(book([["Notes", [["hello"], ["world"]]]])), /No sheet has a BOM table.*Sheets: Notes/);
 });
+
+
+test("National-only catalogue ownership and explicit category determine the two new floors", () => {
+  const national = "national-fixture", first = "first-fixture";
+  assert.equal(shopfloorOf({plant:national,category:"SS"},national).key,"SS");
+  assert.equal(shopfloorOf({plant:national,category:"Clean Room"},national).key,"CLEAN_ROOM");
+  assert.equal(shopfloorOf({plant:first,category:"SS"},national).key,"OTHER");
+  assert.equal(shopfloorOf({category:"Clean Room"},national).key,"OTHER");
+  assert.equal(shopfloorOf({plant:national,name:"SS pipe"},national).key,"OTHER");
+  assert.equal(shopfloorOf({plant:first,category:"Transformer"},national).key,"TRANSFORMER");
+});

@@ -86,6 +86,7 @@ export function crudRouter({
   beforeCreate,
   createDocument,
   afterCreate,
+  beforeRead,
   beforeUpdate,
   beforeDelete,
   softDelete = true,
@@ -117,7 +118,7 @@ export function crudRouter({
 
   router.get('/', guard(...(access.read || [`${module}.read`]), { label }), asyncHandler(async (req, res) => {
     const q = parseQuery(req, { searchable, allowed: filters });
-    if (listFilter) q.filter = listFilter(q.filter, req) || q.filter;
+    if (listFilter) q.filter = (await listFilter(q.filter, req)) || q.filter;
     if (scope) q.filter = { ...q.filter, ...scope.filter };
     const result = await paginate(model, q, populate);
     ok(res, result.data, result.meta);
@@ -128,6 +129,7 @@ export function crudRouter({
     for (const pop of [...populate, ...detailPopulate]) query = query.populate(pop);
     const doc = await query.lean();
     if (!doc) throw missing();
+    if (beforeRead) await beforeRead(doc, req);
     ok(res, doc);
   }));
 
@@ -189,3 +191,4 @@ export function crudRouter({
   if (extend) extend(router, { model, module, entityType: type });
   return router;
 }
+

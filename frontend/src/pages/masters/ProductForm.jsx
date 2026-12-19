@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
-import { get, post, patch } from "../../api/client.js";
+import { get, post, patch, getWorkingPlant } from "../../api/client.js";
+import { useAuth } from "../../context/AuthContext.jsx";
 import { useToast } from "../../context/ToastContext.jsx";
 
 /* Groups and products of the NEMR product list (suggestions; any value is accepted). */
@@ -57,6 +58,9 @@ const EMPTY = {
 };
 
 export default function ProductForm({ product, onClose, onSaved }) {
+  const {user} = useAuth();
+  const national = user?.plants?.some(p=>p.code==="NILS002" && String(p._id)===getWorkingPlant());
+  const productGroups = national ? [...NEMR_GROUPS,"SS","Clean Room"] : NEMR_GROUPS;
   const toast = useToast();
   const isEdit = Boolean(product?._id);
 
@@ -222,12 +226,13 @@ export default function ProductForm({ product, onClose, onSaved }) {
           {/* Group and product as in the NEMR product list — the Product Master's tabs and the quotation filters use them. */}
           <Field label="Group" hint={(() => {
             /* Round 113: which shop floor this puts the product (and its work orders) on — before saving. */
-            const g = floorOfGroup(form.category);
+            const g = floorOfGroup(form.specSheet.find(s=>String(s.label).toLowerCase()==="group")?.value || form.category,national);
+            if (!form.category?.trim() && national) return "Choose SS or Clean Room for National shop-floor routing. Other product groups remain available.";
             if (!form.category?.trim()) return "Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel, Bus Duct or Medical Equipment — decides the shop floor its work orders go to.";
-            return g ? `Shop floor: ${g.floor} (group ${g.name}).` : "Not a known group — work orders for this product would go to “Other”, off every floor's list. Use Transformer, HT Panel, LT Panel, CSS, Bus Duct, Medical Equipment or Powder Coating.";
+            return g ? `Shop floor: ${g.floor} (group ${g.name}).` : national ? "Unclassified — choose an explicit group before assigning this product to a floor." : "Not a known group — work orders for this product would go to “Other”, off every floor's list. Use Transformer, HT Panel, LT Panel, CSS, Bus Duct, Medical Equipment or Powder Coating.";
           })()}>
             <TextInput list="pm-groups" aria-label="Group" value={form.category} onChange={(e) => set({ category: e.target.value })} />
-            <datalist id="pm-groups">{NEMR_GROUPS.map((g) => <option key={g} value={g} />)}</datalist>
+            <datalist id="pm-groups">{productGroups.map((g) => <option key={g} value={g} />)}</datalist>
           </Field>
           <Field label="Product" hint="e.g. Distribution Transformer, 33kV MV Panel.">
             <TextInput list="pm-products" value={form.subCategory} onChange={(e) => set({ subCategory: e.target.value })} />
@@ -339,3 +344,4 @@ export default function ProductForm({ product, onClose, onSaved }) {
     </>
   );
 }
+

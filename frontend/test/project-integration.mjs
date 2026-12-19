@@ -28,6 +28,10 @@ try{
  await db.collection('users').insertMany([[manager,'manager'],[approver,'approver'],[firstUser,'first']].map(([uid,n])=>({_id:uid,name:n,email:n+'@example.test',passwordHash:hash,roles:[role],isActive:true})));
  await db.collection('users').insertOne({_id:viewerUser,name:'viewer',email:'viewer@example.test',passwordHash:hash,roles:[viewerRole],isActive:true});
  await db.collection('user_plant_access').insertMany([{user:viewerUser,allPlants:false,plants:[national],defaultPlant:national,version:1},{user:manager,allPlants:true,plants:[national,first],defaultPlant:national,version:1},{user:approver,allPlants:false,plants:[national],defaultPlant:national,version:1},{user:firstUser,allPlants:false,plants:[first],defaultPlant:first,version:1}]);
+ const hrUser=id(),hrRole=id();
+ await db.collection("roles").insertOne({_id:hrRole,code:"HR_MANAGER",name:"HR manager",permissions:["hr.read","hr.update","hr.approve"],isActive:true});
+ await db.collection("users").insertOne({_id:hrUser,name:"National HR fixture",email:"hr-fixture@example.test",passwordHash:hash,roles:[hrRole],isActive:true});
+ await db.collection("user_plant_access").insertOne({user:hrUser,allPlants:false,plants:[national],defaultPlant:national,version:1});
  await db.collection('uoms').insertOne({_id:unit,code:'NOS',name:'Numbers',isActive:true,decimals:0});
  await db.collection('taxes').insertOne({_id:gst,code:'CI-GST18',name:'GST 18%',type:'GST',rate:18,isActive:true});
  await db.collection('items').insertMany([{_id:existing,plant:national,sku:'CI-NATIONAL-WORK',name:'Install test fixture',type:'SERVICE',uom:unit,isActive:true,isProduct:true,isSaleable:true,productStatus:'ACTIVE',isManufactured:false,isSerialTracked:false},{_id:firstItem,plant:first,sku:'CI-FIRST-WORK',name:'Install test fixture',type:'SERVICE',uom:unit,isActive:true,isProduct:true,isSaleable:true,productStatus:'ACTIVE'}]);
@@ -56,6 +60,32 @@ try{
  const history=async(who)=>{const response=await who.c.request.get(api+'/api/mail/history',{headers:who.h});assert.equal(response.status(),200);return (await response.json()).data.rows.map(x=>x.number).sort();};
  assert.deepEqual(await history(m),['CI-MAIL-NATIONAL']);assert.deepEqual(await history(f),['CI-MAIL-FIRST','CI-MAIL-LEGACY']);
  for(const [who,log] of [[m,firstMailLog],[m,legacyMailLog],[f,nationalMailLog]])assert.equal((await who.c.request.get(api+'/api/mail/history/'+log,{headers:who.h})).status(),404);
+
+ // Employee profile edit is explicit, and National floors cannot be granted from NEMR.
+ await m.p.goto(web+'/admin/users');
+ await m.p.getByRole('heading',{name:'Employee accounts',exact:true}).waitFor();
+ const employeeRow=m.p.getByRole('row').filter({hasText:'approver@example.test'});
+ await employeeRow.getByRole('button',{name:'Edit',exact:true}).click();
+ await m.p.getByRole('heading',{name:'Edit approver',exact:true}).waitFor();
+ await m.p.getByRole('button',{name:'Cancel',exact:true}).click();
+ const list=await m.c.request.get(api+'/api/admin/users?workingPlantOnly=true',{headers:m.h});
+ assert.equal(list.status(),200);assert.ok((await list.json()).data.every(u=>String(u._id)!==String(firstUser)));
+ const profile=await m.c.request.patch(api+'/api/admin/users/'+approver,{headers:m.h,data:{phone:'0123456789'}});
+ assert.equal(profile.status(),200);assert.equal((await profile.json()).data.phone,'0123456789');
+ assert.equal((await m.c.request.patch(api+'/api/admin/users/'+approver,{headers:m.h,data:{shopfloors:['SS']}})).status(),403);
+ assert.equal((await m.c.request.patch(api+'/api/admin/users/'+firstUser,{headers:m.h,data:{phone:'not allowed'}})).status(),403);
+ const repair=api+'/api/admin/users/'+hrUser+'/repair-hr-department';
+ assert.equal((await m.c.request.post(repair,{headers:m.h,data:{confirm:false}})).status(),400);
+ const repaired=await m.c.request.post(repair,{headers:m.h,data:{confirm:true}});
+ assert.equal(repaired.status(),200);assert.equal((await repaired.json()).data.code,'HR');
+ assert.equal((await m.c.request.post(repair,{headers:m.h,data:{confirm:true}})).status(),400);
+ const hrAccount=await m.c.request.get(api+'/api/admin/users/'+hrUser,{headers:m.h});
+ assert.equal(hrAccount.status(),200);const hrAccountData=(await hrAccount.json()).data;assert.equal(hrAccountData.department.code,'HR');assert.deepEqual(hrAccountData.roles.map(r=>r.code),['HR_MANAGER']);
+ const newFloors=await m.c.request.post(api+'/api/admin/users/'+approver+'/shopfloors',{headers:m.h,data:{shopfloors:['SS','CLEAN_ROOM']}});
+ assert.equal(newFloors.status(),200);assert.deepEqual((await newFloors.json()).data.shopfloors,['SS','CLEAN_ROOM']);
+ assert.equal((await m.c.request.post(api+'/api/admin/users/'+approver+'/shopfloors',{headers:m.h,data:{shopfloors:['OTHER']}})).status(),400);
+ assert.equal((await f.c.request.post(api+'/api/admin/users/'+manager+'/shopfloors',{headers:f.h,data:{shopfloors:['SS']}})).status(),403);
+ assert.equal((await m.c.request.post(api+'/api/admin/users/'+approver+'/shopfloors',{headers:m.h,data:{shopfloors:[]}})).status(),200);
  // Explicit plant is authoritative even for an admin.
  const request=async (who,method,path,options={},expected=200)=>{const r=await who.c.request[method](api+'/api/projects'+path,{headers:who.h,...options});const body=await r.text();assert.equal(r.status(),expected,method+' '+path+': '+body.slice(0,1200));return JSON.parse(body).data;};
  const denied=await f.c.request.get(api+'/api/projects',{headers:f.h});assert.equal(denied.status(),403);
@@ -471,6 +501,7 @@ try{
  console.log('Catalogue comparison regression: literal identity, fill-only master update, reuse, conflict rejection, source row, authenticated comparison and plant isolation passed.');
 
 }finally{await browser?.close();await mongoose.disconnect().catch(()=>{});for(const p of children)p.kill('SIGTERM');}
+
 
 
 

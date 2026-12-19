@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
+import { nationalFloorKey } from '../tenancy/shopfloorPolicy.js';
+import { NATIONAL_CODE } from '../tenancy/cataloguePolicy.js';
 
 /**
  * NEMR's product catalogue, as the Product Master holds it.
@@ -312,8 +314,12 @@ export function groupFromText(text) {
 }
 
 /** A product's group: from its "Group" spec, else its category (or sub-category); anything else is "Other". */
-export function groupOf(p) {
+export function groupOf(p, nationalPlant = null) {
   const tag = specOf(p, 'Group');
+  if(nationalPlant && p?.plant && String(p.plant?._id || p.plant)===String(nationalPlant)){
+    const k=nationalFloorKey(tag || p.category);
+    if(k) return k==='SS' ? {letter:'SS',name:'SS',label:'SS'} : {letter:'CLEAN_ROOM',name:'Clean Room',label:'Clean Room'};
+  }
   const letter = /^([A-Z])\b/.exec(String(tag || ''))?.[1];
   const byLetter = GROUPS.find((g) => g.letter === letter);
   const g = byLetter || groupFromText(tag) || groupFromText(p?.category) || groupFromText(p?.subCategory);
@@ -324,10 +330,11 @@ export function groupOf(p) {
 export async function masterList() {
   const Item = mongoose.models.Item;
   const rows = await Item.find({ isProduct: true })
-    .select('sku name category subCategory specSheet isSaleable isManufactured sellingPrice productStatus isActive images datasheets drawings primaryImage hsnSac')
+    .select('sku name plant category subCategory specSheet isSaleable isManufactured sellingPrice productStatus isActive images datasheets drawings primaryImage hsnSac')
     .populate('primaryImage', 'filename url mimeType').sort({ sku: 1 }).limit(5000).lean();
   const sold = await soldRates();
-  return rows.map((r) => ({ ...r, group: groupOf(r), sold: sold.get(String(r._id)) || null, specs: Object.fromEntries(FACETS.slice(2).map((f) => [f.key, f.of(r)]).filter(([, v]) => v)) }));
+  const national = (await mongoose.models.Plant.collection.findOne({code:NATIONAL_CODE,isActive:{$ne:false}},{projection:{_id:1}}))?._id;
+  return rows.map((r) => ({ ...r, group: groupOf(r,national), sold: sold.get(String(r._id)) || null, specs: Object.fromEntries(FACETS.slice(2).map((f) => [f.key, f.of(r)]).filter(([, v]) => v)) }));
 }
 
 /** Per product, from live sales orders: deals, quantity, average and last net rate. */
@@ -548,3 +555,4 @@ async function setProductFlags({ ids, flags, actor, bad }) {
 }
 
 export default { buildableProducts, bomStateOf, BOM_STATES, setProductStatus, draftCount, buildCatalog, narrow, quotableProducts, toPickerRow, ratingKva, transformerHsn, FACETS, specOf, GROUPS, groupOf, masterList, workbookToData, importCatalog };
+

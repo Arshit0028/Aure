@@ -32,12 +32,13 @@ async function catalog(keys, session) {
   // Request-local only: never share authorization decisions between users or transactions.
   if (!session && store?.shopfloorItemIds) return store.shopfloorItemIds;
   const run = async () => {
-    const { shopfloorOf } = await import('../services/shopfloors.js');
+    const { shopfloorOf, nationalFloorPlantId } = await import('../services/shopfloors.js');
+    const national = await nationalFloorPlantId();
     const items = await mongoose.model('Item').collection.find({}, {
-      projection: { _id:1, category:1, subCategory:1, specSheet:1, name:1, specifications:1 },
+      projection: { _id:1, plant:1, category:1, subCategory:1, specSheet:1, name:1, specifications:1 },
       ...(session ? {session} : {}),
     }).toArray();
-    return items.filter(i => keys.includes(shopfloorOf(i).key)).map(i => i._id);
+    return items.filter(i => keys.includes(shopfloorOf(i,national).key)).map(i => i._id);
   };
   if (!session && store) return (store.shopfloorItemIds = run());
   return run();
@@ -133,3 +134,4 @@ export function install(name,schema) {
     if([].concat(docs||[]).some(d=>!c.permits(d))) throw forbidden();
   });
 }
+

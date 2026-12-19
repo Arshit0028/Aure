@@ -1039,7 +1039,12 @@ export const RESOURCES = {
 
   /* ---------------------------------- Admin -------------------------------- */
   users: {
-    title: "Users",
+    title: "Employee accounts",
+    editable: true,
+    explicitEdit: true,
+    changedFieldsOnly: true,
+    defaultQuery: { workingPlantOnly: true },
+    subtitle: "Edit employee details here. Manage roles, plant access and shop floors in Assign employee access.",
     eyebrow: "Administration",
     url: "/admin/users",
     module: "admin",
@@ -1072,11 +1077,13 @@ export const RESOURCES = {
         name: "password",
         label: "Starting password",
         type: "password",
+        createOnly: true,
         required: true,
         hint: "The user is asked to change this at first sign-in.",
       },
       {
         name: "roles",
+        createOnly: true,
         label: "Roles",
         type: "multilookup",
         source: "/admin/roles",
@@ -1118,7 +1125,7 @@ export const RESOURCES = {
         hint: "Select the existing security boundary first. The first selected is the primary boundary.",
       },
       { name: "accessAllDivisions", label: "All business boundaries", type: "boolean", createOnly: true, hint: "Explicitly grant access across business boundaries, subject to plant and module permissions." },
-      { name: "accessOperationalDivisions", label: "Operational divisions / shop floors", type: "multilookup", source: "/access/operational-divisions", labelFormat: d => `${d.name} · ${d.parent || "Shared service"}`, optionDisabled: (d, values) => !d.boundaryIds?.length || (!values.accessAllDivisions && !(values.accessDivisions || []).some(x => d.boundaryIds.includes(String(x)))), createOnly: true, hint: "Choose individual product lines within the selected business boundaries. Required for floor-restricted Production and Design work. Leave empty for shared departments where no floor restriction is intended." },
+      { name: "accessOperationalDivisions", label: "Operational divisions / shop floors", type: "multilookup", source: "/access/operational-divisions", labelFormat: d => `${d.name} · ${d.nationalOnly ? "National" : d.parent || "Shared service"}`, optionDisabled: (d, values) => d.nationalOnly ? !(values.accessAllPlants || (values.accessPlants || []).includes(d.plant)) : !d.boundaryIds?.length || (!values.accessAllDivisions && !(values.accessDivisions || []).some(x => d.boundaryIds.includes(String(x)))), createOnly: true, hint: "Choose individual product lines within the selected business boundaries. Required for floor-restricted Production and Design work. Leave empty for shared departments where no floor restriction is intended." },
     ],
   },
 
@@ -1288,4 +1295,5 @@ export const RESOURCES = {
     ],
   },
 };
+
 
