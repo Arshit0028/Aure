@@ -50,6 +50,9 @@ test('plant counters survive parallel allocations, period changes and split disp
       assert.equal(await numberFromSalesOrder('WorkOrder',so),'WO/'+plant+'/2026/00031');
       const shipments=await Promise.all([1,2].map(()=>numberFromSalesOrder('Shipment',so)));
       assert.deepEqual(shipments.sort(),['SHP/'+plant+'/2026/00031','SHP/'+plant+'/2026/00031-2']);
+      const R=mongoose.model("NumberReservation");
+      await R.insertMany(Array.from({length:498},(_,i)=>({documentType:"Shipment",number:shipments[0]+"-"+(i+3)})));
+      assert.equal(await numberFromSalesOrder("Shipment",so),shipments[0]+"-501");
     }
   } finally {
     await counters.drop().catch(()=>{});

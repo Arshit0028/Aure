@@ -41,7 +41,7 @@ try{
  await db.collection('items').insertOne({_id:quoteProduct,sku:'CI-TRANSFORMER',name:'500 kVA Distribution Transformer',category:'Transformer',subCategory:'Distribution Transformer',isActive:true,isProduct:true,isSaleable:true,productStatus:'ACTIVE',type:'FINISHED',tax:quoteTax});
  const year=String(new Date().getFullYear());
  await db.collection('numberseries').insertOne({documentType:'Quotation',prefix:'QT',padding:5,nextNumber:55,resetPolicy:'YEARLY',lastResetKey:year,suffix:''});
- await db.collection('quotations').insertOne({number:'QT/'+year+'/00055',customer:quoteCustomer,plant:otherPlant,division:'MEDICAL',owner:b,status:'DRAFT',deletedAt:new Date()});
+ await db.collection('quotations').insertOne({number:'QT/CI-A/'+year+'/00055',customer:quoteCustomer,plant:otherPlant,division:'MEDICAL',owner:b,status:'DRAFT',deletedAt:new Date()});
  await db.collection('roles').insertOne({_id:buyerRole,code:'PURCHASE',name:'Synthetic buyer',permissions:['purchase.read','purchase.create','purchase.update'],isActive:true});
  await db.collection('users').insertOne({_id:buyer,name:'CI Buyer',email:'buyer@example.test',passwordHash:hash,roles:[buyerRole],isActive:true,divisions:['TRANSFORMER'],shopfloors:['HT_PANEL']});
  await db.collection('employeevisibility').insertOne({_id:buyer,levels:{purchase:'OWN'},version:1});
@@ -115,7 +115,7 @@ try{
  const saved=await context.request.post(api+'/api/sales/quotations',{headers:quoteHeaders,data:quoteBody});
  assert.equal(saved.status(),201,'authenticated quotation saves: '+await saved.text());
  const savedQuote=(await saved.json()).data;
- assert.equal(savedQuote.number,'QT/'+year+'/00056','occupied archived cross-plant number is skipped');
+ assert.equal(savedQuote.number,'QT/CI-A/'+year+'/00056','occupied archived cross-plant number is skipped');
  assert.equal(savedQuote.grandTotal,1003000);
  assert.equal(String(savedQuote.owner),String(a));
  const replay=await context.request.post(api+'/api/sales/quotations',{headers:quoteHeaders,data:quoteBody});
