@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { createWorker, PSM, OEM } from 'tesseract.js';
 import language from '@tesseract.js-data/eng';
+import { cellReader,expandCells } from './cellReader.mjs';
 import { tableMontage,tsvCells,numericMontage,referenceMontage,headerMontage,gridBounds,textGrid } from './grid.mjs';
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
@@ -41,6 +42,7 @@ try{
  for(let i=1;i<=doc.numPages;i++){
   const page=await doc.getPage(i);
   const text=await page.getTextContent();
+  const cellReads=[];
   let content=layout(text.items),ocr=false,gridRows,alternatives,topMatter;
   const ops=await page.getOperatorList();
   const largeImage=ops.fnArray.some((fn,j)=>fn===OPS.paintImageXObject&&Number(ops.argsArray[j]?.[1])*Number(ops.argsArray[j]?.[2])>180000||fn===OPS.paintInlineImageXObject&&Number(ops.argsArray[j]?.[0]?.width)*Number(ops.argsArray[j]?.[0]?.height)>180000);
@@ -118,6 +120,24 @@ try{
          }
        }catch{/* Keep primary source cells. */}
      }
+     // Re-read the original pixels independently of the compressed grid.
+     // No credentials or network access are needed by this worker.
+     const {width,height}=table.clean;
+     const pixels=table.clean.getContext('2d').getImageData(0,0,width,height).data;
+     for(const zoom of [1.55,2]){
+       const pass=cellReader(table.grid,(x,y)=>x>=0&&x<width&&y>=0&&y<height?pixels[4*(y*width+x)]:255,zoom);
+       if(!pass)break;
+       const sheet=createCanvas(pass.width,pass.height);
+       try {
+         const ctx=sheet.getContext('2d'),img=ctx.createImageData(pass.width,pass.height);
+         for(let i=0;i<pass.data.length;i++){
+           img.data[4*i]=img.data[4*i+1]=img.data[4*i+2]=pass.data[i];img.data[4*i+3]=255;
+         }
+         ctx.putImageData(img,0,0);
+         const read=await worker.recognize(sheet.toBuffer('image/png'),{}, {text:true,tsv:true});
+         cellReads.push(expandCells(tsvCells(read.data.tsv,pass.rects),pass.cols,table.grid.xs.length-1));
+       }catch{break;}finally{sheet.width=1;sheet.height=1;}
+     }
      if(!gridRows.some(r=>r.filter(Boolean).length>=3)){gridRows=undefined;alternatives=undefined;}
    }
    canvas.width=1;canvas.height=1;
@@ -130,7 +150,7 @@ try{
   }
   if(!content.trim())throw Error('Unreadable PDF page');
   total+=Buffer.byteLength(content)+Buffer.byteLength(topMatter||'');if(total>MAX_TEXT)throw Error('PDF text limit');
-  pages.push({content,ocr,...(topMatter?{topMatter}:{}),...(gridRows?{gridRows,alternatives}: {})});page.cleanup();
+  pages.push({content,ocr,...(topMatter?{topMatter}:{}),...(gridRows?{gridRows,alternatives,cellReads}: {})});page.cleanup();
  }
  process.stdout.write(JSON.stringify({pages}));
 }catch{
