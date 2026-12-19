@@ -35,6 +35,9 @@ export function TenderUpload({onSelect,busy,progress,compact=false,replace=false
 
 export default function ProjectPreview({inspection,header,rows,blocked,pendingRounding,openFiles,edit,review,showSource,busy}){
   const sources=inspection.sources||[];
+  const scanned=inspection.coverage?.filter(page=>page.ocr).length||0;
+  const inferred=inspection.coverage?.reduce((n,page)=>n+(page.learned?.length||0),0)||0;
+  const pending=rows.filter(row=>row.scanConflict&&!row.scanVerified||row.referenceCheck&&!row.pointVerified).length;
   const missing=inspection.missingAnnexures||[];
   const total=inspection.awardTotal;
   const printed=inspection.declaredTotal;
@@ -51,6 +54,14 @@ export default function ProjectPreview({inspection,header,rows,blocked,pendingRo
       <div><span>Printed BOQ subtotal</span><strong>{printed?format.format(String(printed).replace(/,/g,'')):'Check source'}</strong><small>Excluding GST</small></div>
       <div><span>Work and material lines</span><strong>{rows.length}</strong><small>{blocked?blocked+' need correction':'Verify against originals'}{pendingRounding?' · '+pendingRounding+' rounded rates':''}</small></div>
     </div>
+    {(scanned>0||inferred>0)&&<div className="tp-scan-summary">
+      <ListChecks size={18} aria-hidden="true"/>
+      <div><strong>Local document review</strong>
+        <p>{[scanned>0&&scanned+' scanned page'+(scanned===1?'':'s'),inferred>0&&inferred+' suggested table layout'+(inferred===1?'':'s'),pending>0&&pending+' lines with conflicting readings'].filter(Boolean).join(' · ')}</p>
+        <small>Compare the draft with each original. OCR can misread item numbers, descriptions and amounts.</small>
+      </div>
+      <button type="button" onClick={review} disabled={busy}>Review lines</button>
+    </div>}
     {missing.length>0&&<div className="tp-note" role="status"><Info size={19}/><div><strong>{missing.length===1?'Annexure ':'Annexures '}{missing.join(', ')} not matched</strong>
       <p>You can continue with the available files. No amount was added for missing work.</p></div></div>}
     <div className="tp-doc-head"><h2>Source documents</h2><button type="button" onClick={openFiles} disabled={busy}><FolderOpen size={15}/> Manage files</button></div>

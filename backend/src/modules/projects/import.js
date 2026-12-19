@@ -48,6 +48,11 @@ export async function inspectAnnexure(file,plant){
   const local=ext(file)==='pdf'?await readPdf(file.buffer,plant,sourceHash):workbook(file);
   const draft=prepareTender(local.sheets||[]);
   const result={sourceHash,...local,...draft,method:ext(file)==='pdf'?'LOCAL':'WORKBOOK',warnings:[...(local.warnings||[]),...draft.warnings]};
+  // Raw OCR passes stay local. Send the original cells and the evidence
+  // for each suggested change, not three copies of every PDF table.
+  if(local.sheets&&ext(file)==='pdf'){
+    result.sheets=local.sheets.map(({cellReads,...sheet})=>sheet);
+  }
   return {...result,receipt:signInspection(result,plant)};
 }
 
