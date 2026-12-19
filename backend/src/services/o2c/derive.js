@@ -521,8 +521,8 @@ function addGoLinks(ctx, so, stages, wos) {
 }
 
 /** One order: stages, phases, current step, and the lifecycle record (for its actions). */
-export async function deriveOrder(soId) {
-  const ctx = await loadContext([soId]);
+export async function deriveOrder(soId, context) {
+  const ctx = context ?? await loadContext([soId]);
   const so = ctx.sos[0];
   if (!so || so.deletedAt) return null;
   const policy = await getPolicy();

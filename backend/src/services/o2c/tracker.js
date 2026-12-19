@@ -9,8 +9,8 @@ import { journeyOf } from './journey.js';
  * One order's detailed steps (O2C-101 … 707) with its lifecycle record and the documents on the
  * sales order — what a department screen reads before it acts, and what an action returns.
  */
-export async function tracker(soId) {
-  const out = await deriveOrder(soId);
+export async function tracker(soId, { context } = {}) {
+  const out = await deriveOrder(soId, context);
   if (!out) throw notFound('Sales order not found.');
   const lc = await OrderLifecycle.findOne({ salesOrder: soId }).lean();
   const customer = out.order.customer ? await mongoose.model('Customer').findById(out.order.customer).select('name code').lean() : null;

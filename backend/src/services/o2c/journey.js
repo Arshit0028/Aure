@@ -90,8 +90,8 @@ const fileOf = (f) => (f ? { name: f.originalName || f.filename || 'file', url: 
  * `see` says what this person may see: profit figures need profit.read or approvals.approve; the
  * design cost needs costing / design rights as well.
  */
-export async function controlTower(soId, { see = {} } = {}) {
-  const ctx = await loadContext([soId]);
+export async function controlTower(soId, { see = {}, designOnly = false, context } = {}) {
+  const ctx = context ?? await loadContext([soId]);
   const so = ctx.sos[0];
   if (!so || so.deletedAt) return null;
   const policy = await getPolicy();
@@ -145,6 +145,23 @@ export async function controlTower(soId, { see = {} } = {}) {
     freeze: lc.freeze?.at ? { at: lc.freeze.at, byName: lc.freeze.byName } : null,
     productionHandover: lc.productionHandover?.at ? { at: lc.productionHandover.at, byName: lc.productionHandover.byName, acknowledgedAt: lc.productionHandover.acknowledgedAt || null, acknowledgedByName: lc.productionHandover.acknowledgedByName || null } : null,
   };
+
+  const orderView = users => ({
+      _id: so._id, number: so.number, date: full?.date, status: so.status, customer: full?.customer || null,
+      customerPoNumber: full?.customerPoNumber || null, customerPoDate: full?.customerPoDate || null, deliveryDate: full?.deliveryDate || null,
+      grandTotal: r2(full?.grandTotal), taxableValue: r2(full?.taxableValue), confirmedAt: so.confirmedAt || null, closedAt: full?.closedAt || null,
+      owner: users.get(S(full?.owner)) || users.get(S(full?.createdBy)) || null,
+      lines: (full?.lines || []).map((l) => ({ item: l.item ? `${l.item.sku} — ${l.item.name}${l.description && l.description !== l.item.name ? ` · ${l.description}` : ''}` : l.description, quantity: l.quantity, rate: l.rate })),
+    });
+
+  // The Design desk returns only these three sections. In particular it never
+  // needs the per-work-order profit calculation, even for management viewers.
+  if (designOnly) {
+    const ids = [full?.owner, full?.createdBy].filter(Boolean);
+    const owners = ids.length ? await M('User').find({ _id: { $in: ids } }).select('name').lean() : [];
+    const users = new Map(owners.map(u => [S(u._id), u.name]));
+    return { order: orderView(users), design, sees: { profit: Boolean(see.profit), designCost: Boolean(see.designCost) } };
+  }
 
   /* ---- production ---- */
   const production = {
@@ -242,13 +259,7 @@ export async function controlTower(soId, { see = {} } = {}) {
   ];
 
   return {
-    order: {
-      _id: so._id, number: so.number, date: full?.date, status: so.status, customer: full?.customer || null,
-      customerPoNumber: full?.customerPoNumber || null, customerPoDate: full?.customerPoDate || null, deliveryDate: full?.deliveryDate || null,
-      grandTotal: r2(full?.grandTotal), taxableValue: r2(full?.taxableValue), confirmedAt: so.confirmedAt || null, closedAt: full?.closedAt || null,
-      owner: users.get(S(full?.owner)) || users.get(S(full?.createdBy)) || null,
-      lines: (full?.lines || []).map((l) => ({ item: l.item ? `${l.item.sku} — ${l.item.name}${l.description && l.description !== l.item.name ? ` · ${l.description}` : ''}` : l.description, quantity: l.quantity, rate: l.rate })),
-    },
+    order: orderView(users),
     enforced: derived.enforced,
     routing: {
       parallelPlanning: Boolean(policy.parallelDesignActive && so.confirmedAt && !['CANCELLED','CLOSED'].includes(so.status)),
