@@ -61,7 +61,7 @@ try{
  assert.deepEqual(await history(m),['CI-MAIL-NATIONAL']);assert.deepEqual(await history(f),['CI-MAIL-FIRST','CI-MAIL-LEGACY']);
  for(const [who,log] of [[m,firstMailLog],[m,legacyMailLog],[f,nationalMailLog]])assert.equal((await who.c.request.get(api+'/api/mail/history/'+log,{headers:who.h})).status(),404);
 
- // Employee profile edit is explicit, and National floors cannot be granted from NEMR.
+ // Employee profile edit is explicit; SS/Clean Room work in either authorized single-plant workspace.
  await m.p.goto(web+'/admin/users');
  await m.p.getByRole('heading',{name:'Employee accounts',exact:true}).waitFor();
  const employeeRow=m.p.getByRole('row').filter({hasText:'approver@example.test'});
@@ -85,6 +85,11 @@ try{
  assert.equal(newFloors.status(),200);assert.deepEqual((await newFloors.json()).data.shopfloors,['SS','CLEAN_ROOM']);
  assert.equal((await m.c.request.post(api+'/api/admin/users/'+approver+'/shopfloors',{headers:m.h,data:{shopfloors:['OTHER']}})).status(),400);
  assert.equal((await f.c.request.post(api+'/api/admin/users/'+manager+'/shopfloors',{headers:f.h,data:{shopfloors:['SS']}})).status(),403);
+ const nemrHeaders={...m.h,'X-Plant':String(first)};
+ const nemrFloors=await m.c.request.post(api+'/api/admin/users/'+firstUser+'/shopfloors',{headers:nemrHeaders,data:{shopfloors:['SS','CLEAN_ROOM']}});
+ assert.equal(nemrFloors.status(),200);assert.deepEqual((await nemrFloors.json()).data.shopfloors,['SS','CLEAN_ROOM']);
+ assert.equal((await m.c.request.post(api+'/api/admin/users/'+firstUser+'/shopfloors',{headers:m.h,data:{shopfloors:[]}})).status(),403);
+ assert.equal((await m.c.request.post(api+'/api/admin/users/'+firstUser+'/shopfloors',{headers:nemrHeaders,data:{shopfloors:[]}})).status(),200);
  assert.equal((await m.c.request.post(api+'/api/admin/users/'+approver+'/shopfloors',{headers:m.h,data:{shopfloors:[]}})).status(),200);
  // Explicit plant is authoritative even for an admin.
  const request=async (who,method,path,options={},expected=200)=>{const r=await who.c.request[method](api+'/api/projects'+path,{headers:who.h,...options});const body=await r.text();assert.equal(r.status(),expected,method+' '+path+': '+body.slice(0,1200));return JSON.parse(body).data;};

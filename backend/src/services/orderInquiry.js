@@ -199,9 +199,9 @@ async function headerFrom(body = {}, current = {}) {
 async function settleLine(inq) {
   const ids = (inq.lines || []).map((l) => l.product).filter(Boolean);
   if (!ids.length) return;
-  const { shopfloorOf, nationalFloorPlantId } = await import('./shopfloors.js');
+  const { shopfloorOf, shopfloorPlantIds } = await import('./shopfloors.js');
   const p = await M('Item').findById(ids[0]).select('plant category subCategory specSheet').lean();
-  if (p) inq.productLine = shopfloorOf(p,await nationalFloorPlantId()).key;
+  if (p) inq.productLine = shopfloorOf(p,await shopfloorPlantIds()).key;
 }
 
 export async function inquiriesForLead({leadId,actor}){

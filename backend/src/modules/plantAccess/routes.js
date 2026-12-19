@@ -6,6 +6,7 @@ import { asyncHandler, ok } from '../../utils/http.js';
 import { badRequest, notFound } from '../../utils/errors.js';
 import { recordAudit } from '../../services/audit.js';
 import { UserPlantAccess } from '../../models/userPlantAccess.js';
+import { SS_FLOORS } from '../../tenancy/shopfloorPolicy.js';
 import { invalidatePlantScope, currentPlantScope, assignedPlantScope, withoutPlantScope, strictPlantScope, unrestrictedRoles } from '../../tenancy/plantScope.js';
 
 /**
@@ -107,6 +108,12 @@ export async function applyPlantAccess({ userId, allPlants: all, plants: list, d
   const { allPlants, plants, defaultPlant } = await checkPlantGrant({ allPlants: all, plants: list, defaultPlant: wanted });
 
   const before = await UserPlantAccess.findOne({ user: userId }).lean();
+  const employee = User ? await User.findById(userId).select('shopfloors').lean() : null;
+  if (employee?.shopfloors?.some(k=>SS_FLOORS.includes(k))) {
+    const previous=(before?.plants || []).map(String);
+    if (allPlants || plants.length!==1 || (before && (before.allPlants || previous.length!==1 || previous[0]!==plants[0])))
+      throw badRequest('Remove SS and Clean Room floor assignments before changing this employee’s plant access; then assign floors in their new plant.');
+  }
   let doc = await UserPlantAccess.findOne({ user: userId });
   if (!doc) doc = new UserPlantAccess({ user: userId });
   else doc.version += 1;
@@ -189,3 +196,4 @@ router.put('/users/:id', authenticate, requirePermission('admin.update'), saveAc
 router.post('/users/:id', authenticate, requirePermission('admin.update'), saveAccess);
 
 export default router;
+

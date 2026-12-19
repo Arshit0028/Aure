@@ -1,8 +1,9 @@
-import { allowedFloors, NATIONAL_FLOORS, nationalFloorKey } from '../tenancy/shopfloorPolicy.js';
+import { allowedFloors, SS_FLOORS, explicitCatalogueFloor } from '../tenancy/shopfloorPolicy.js';
 import mongoose from 'mongoose';
 import { remember, dependsOn } from './cache.js';
-import { groupOf, specOf } from './productCatalog.js';
-import { NATIONAL_CODE } from '../tenancy/cataloguePolicy.js';
+import { groupOf } from './productCatalog.js';
+import { shopfloorPlantIds } from './shopfloorPlants.js';
+export { shopfloorPlantIds };
 import { homePlant } from '../tenancy/plantScope.js';
 
 /**
@@ -48,24 +49,17 @@ export const SHOPFLOOR_KEYS = SHOPFLOORS.map((s) => s.key);
 const BY_KEY = Object.fromEntries(SHOPFLOORS.map((s) => [s.key, s]));
 
 /** Pure: the shop floor of a product (Item with category / specSheet). */
-export async function nationalFloorPlantId() {
-  if (!mongoose.models.Plant || mongoose.connection.readyState !== 1) return null;
-  return (await mongoose.model('Plant').collection.findOne({code: NATIONAL_CODE, isActive: {$ne:false}}, {projection:{_id:1}}))?._id || null;
-}
 export async function workspaceShopfloors({ includeLegacy = false } = {}) {
-  const [working, national] = await Promise.all([homePlant(), nationalFloorPlantId()]);
-  const isNational = Boolean(working && national && String(working) === String(national));
-  return SHOPFLOORS.filter(f => isNational ? includeLegacy || f.key !== 'OTHER' : !NATIONAL_FLOORS.includes(f.key))
+  const [working, owners] = await Promise.all([homePlant(), shopfloorPlantIds()]);
+  const isNational = Boolean(working && owners.national && String(working) === String(owners.national));
+  const supported = Boolean(working && [owners.national,owners.nemr].filter(Boolean).some(p=>String(p)===String(working)));
+  return SHOPFLOORS.filter(f => (!SS_FLOORS.includes(f.key) || supported) && (!isNational || includeLegacy || f.key !== 'OTHER'))
     .map(f => isNational && f.key === 'OTHER' ? {...f,label:'Unclassified (legacy)'} : f);
 }
-export function shopfloorOf(item, nationalPlant = null) {
+export function shopfloorOf(item, owners = {}) {
   if (!item) return BY_KEY.OTHER;
-  // Use only explicit Group/category and verified catalogue ownership, never infer
-  // a floor from a material name, SKU or tender description.
-  if (nationalPlant && item.plant && String(item.plant?._id || item.plant) === String(nationalPlant)) {
-    const key = nationalFloorKey(specOf(item,'Group') || item.category);
-    if (key) return BY_KEY[key];
-  }
+  const key = explicitCatalogueFloor(item, owners);
+  if (key) return BY_KEY[key];
   const letter = groupOf(item)?.letter;
   return SHOPFLOORS.find((s) => s.groups.includes(letter)) || BY_KEY.OTHER;
 }
@@ -104,7 +98,7 @@ dependsOn('shopfloor:wo-items', ['WorkOrder', 'Item']);
 export async function workOrderItemFloors() {
   const byFloor = await remember('shopfloor:wo-items', 'all', 60, async () => {
     const ids = await mongoose.model('WorkOrder').collection.distinct('item');
-    const national = await nationalFloorPlantId();
+    const national = await shopfloorPlantIds();
     const items = ids.length ? await mongoose.model('Item').collection.find({ _id: { $in: ids } }, {projection:{_id:1,plant:1,category:1,subCategory:1,specSheet:1}}).toArray() : [];
     const out = Object.fromEntries(SHOPFLOOR_KEYS.map((k) => [k, []]));
     for (const i of items) out[shopfloorOf(i,national).key].push(String(i._id));

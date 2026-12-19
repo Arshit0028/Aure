@@ -64,12 +64,16 @@ test("no table anywhere: one clear message naming the sheets", () => {
 });
 
 
-test("National-only catalogue ownership and explicit category determine the two new floors", () => {
+test("SS and Clean Room route separately in both verified catalogues", () => {
   const national = "national-fixture", first = "first-fixture";
-  assert.equal(shopfloorOf({plant:national,category:"SS"},national).key,"SS");
-  assert.equal(shopfloorOf({plant:national,category:"Clean Room"},national).key,"CLEAN_ROOM");
-  assert.equal(shopfloorOf({plant:first,category:"SS"},national).key,"OTHER");
-  assert.equal(shopfloorOf({category:"Clean Room"},national).key,"OTHER");
-  assert.equal(shopfloorOf({plant:national,name:"SS pipe"},national).key,"OTHER");
-  assert.equal(shopfloorOf({plant:first,category:"Transformer"},national).key,"TRANSFORMER");
+  const owners={national,nemr:first};
+  for(const plant of [national,first]){
+    assert.equal(shopfloorOf({plant,category:"SS"},owners).key,"SS");
+    assert.equal(shopfloorOf({plant,category:"Clean Room"},owners).key,"CLEAN_ROOM");
+    assert.equal(groupOf({plant,category:"Clean Room"},owners).letter,"CLEAN_ROOM");
+  }
+  assert.equal(shopfloorOf({plant:"unrelated",category:"SS"},owners).key,"OTHER");
+  assert.equal(shopfloorOf({category:"Clean Room"},owners).key,"OTHER");
+  assert.equal(shopfloorOf({plant:national,name:"SS pipe"},owners).key,"OTHER");
+  assert.equal(shopfloorOf({plant:first,category:"Transformer"},owners).key,"TRANSFORMER");
 });

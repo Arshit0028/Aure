@@ -15,8 +15,8 @@ import { badRequest, forbidden } from '../../utils/errors.js';
 import { applyPlantAccess, checkPlantGrant } from '../plantAccess/routes.js';
 import { withoutPlantScope, forgetSolePlant, currentPlantScope, homePlant, assignedPlantScope } from '../../tenancy/plantScope.js';
 import { UserPlantAccess } from '../../models/userPlantAccess.js';
-import { floorAssignmentError, NATIONAL_FLOORS } from '../../tenancy/shopfloorPolicy.js';
-import { NATIONAL_CODE } from '../../tenancy/cataloguePolicy.js';
+import { floorAssignmentError, SS_FLOORS } from '../../tenancy/shopfloorPolicy.js';
+import { shopfloorPlantIds } from '../../services/shopfloorPlants.js';
 import { validateNewUserOperationalDivisions } from '../../services/prDivisions.js';
 
 const router = Router();
@@ -59,8 +59,8 @@ async function assignNewUserDivisions(doc, req) {
 // plant without changing the global access-recovery and plant-assignment screens.
 async function employeeWorkspace(userId) {
   const [scope, assignment, working, assigned] = await Promise.all([currentPlantScope(), UserPlantAccess.findOne({user:userId}).lean(), homePlant(), assignedPlantScope()]);
-  const national = await Plant.findOne({code:NATIONAL_CODE,isActive:{$ne:false}}).select('_id').lean();
-  const nationalId = String(national?._id || '');
+  const owners = await shopfloorPlantIds();
+  const nationalId = String(owners.national || '');
   const ids = (assignment?.plants || []).map(String);
   if (scope && ids.length && !assignment.allPlants && !scope.ids.some(id=>ids.includes(String(id))))
     throw forbidden('This employee belongs to another plant. Switch to their authorized plant to edit.');
@@ -70,6 +70,9 @@ async function employeeWorkspace(userId) {
     nationalWorkspace:Boolean(nationalId && working && String(working)===nationalId),
     targetNational:Boolean(nationalId && (assignment?.allPlants || ids.includes(nationalId))),
     targetShared:Boolean(assignment?.allPlants || ids.some(id=>id!==nationalId)),
+    supportedWorkspace:Boolean(working && [owners.nemr,owners.national].filter(Boolean).some(p=>String(p)===String(working))),
+    targetWorkspace:Boolean(working && (assignment?.allPlants || ids.includes(String(working)))),
+    multiPlant:Boolean(assignment?.allPlants || ids.length !== 1),
   };
 }
 
@@ -111,14 +114,16 @@ router.use('/users', crudRouter({
       const raw=payload.accessOperationalDivisions;
       if(!Array.isArray(raw))throw badRequest('Choose operational divisions from the list.');
       const requested=[...new Set(raw.map(x=>String(x).trim().toUpperCase()))];
-      const nationalFloors=requested.filter(k=>NATIONAL_FLOORS.includes(k));
+      const nationalFloors=requested.filter(k=>SS_FLOORS.includes(k));
       if(nationalFloors.length){
-        const national=(await Plant.findOne({code:NATIONAL_CODE,isActive:{$ne:false}}).select('_id').lean())?._id;
-        const working=await homePlant();
-        if(!national || String(working)!==String(national) || !(req.newUserPlants.allPlants || req.newUserPlants.plants.map(String).includes(String(national))))
-          throw badRequest('Select National plant access before assigning SS or Clean Room in the National workspace.');
+        const [owners,working]=await Promise.all([shopfloorPlantIds(),homePlant()]);
+        const ids=req.newUserPlants.plants.map(String);
+        const problem=floorAssignmentError({next:nationalFloors,
+          supportedWorkspace:Boolean(working && [owners.nemr,owners.national].filter(Boolean).some(p=>String(p)===String(working))),
+          targetWorkspace:ids.includes(String(working)), multiPlant:req.newUserPlants.allPlants || ids.length!==1});
+        if(problem)throw badRequest(problem);
       }
-      const floors=validateNewUserOperationalDivisions(requested.filter(k=>!NATIONAL_FLOORS.includes(k)),{boundaries:selected?.divisions||(active.length===1?active:[]),allBoundaries:selected?.allDivisions===true,activeBoundaries:active});
+      const floors=validateNewUserOperationalDivisions(requested.filter(k=>!SS_FLOORS.includes(k)),{boundaries:selected?.divisions||(active.length===1?active:[]),allBoundaries:selected?.allDivisions===true,activeBoundaries:active});
       if(floors?.length || nationalFloors.length)payload.shopfloors=[...(floors||[]),...nationalFloors];
     }
     delete payload.accessOperationalDivisions;

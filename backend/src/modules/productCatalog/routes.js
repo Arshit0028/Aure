@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import express, { Router } from 'express';
 import voltageTidy from '../../services/productVoltageTidy.js';
 import multer from 'multer';
+import { shopfloorPlantIds } from '../../services/shopfloorPlants.js';
 import {
   narrow, quotableProducts, buildableProducts, toPickerRow, FACETS, masterList, workbookToData, importCatalog, setProductStatus, draftCount, BOM_STATES,
 } from '../../services/productCatalog.js';
@@ -39,11 +40,11 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
     const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
     /* &master=1 (with for=bom): Product Master products only — not the older finished-goods items — for
        choosing an inquiry line's product, which must be on the Product Master (round 67). */
-    const rows = forBom ? await loadBuildable() : await load();
+    const [rows, owners] = await Promise.all([forBom ? loadBuildable() : load(), shopfloorPlantIds()]);
     const { facets, products } = narrow(forBom && req.query.master === '1' ? rows.filter((p) => p.isProduct === true) : rows, selected, q);
     if (!forBom) {
       /* Drafts are not quotable; the picker says how many it is leaving out and why. */
-      res.json(envelope({ facets, total: products.length, products: products.slice(0, limit).map(toPickerRow), drafts: await drafts().catch(() => 0) }));
+      res.json(envelope({ facets, total: products.length, products: products.slice(0, limit).map(p => toPickerRow(p, owners)), drafts: await drafts().catch(() => 0) }));
       return;
     }
     const bomCounts = Object.fromEntries(BOM_STATES.map((st) => [st, 0]));
@@ -51,7 +52,7 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
     const want = String(req.query.bomStatus || '').toUpperCase();
     const list = BOM_STATES.includes(want) ? products.filter((p) => (p.bomState?.status || 'NOT_CREATED') === want) : products;
     res.json(envelope({
-      facets, total: list.length, products: list.slice(0, limit).map(toPickerRow), drafts: 0,
+      facets, total: list.length, products: list.slice(0, limit).map(p => toPickerRow(p, owners)), drafts: 0,
       bomCounts, all: products.length, notBuilt: products.filter((p) => !p.isManufactured).length,
     }));
   }));
@@ -109,3 +110,4 @@ export function createProductCatalogRouter({ authenticate, requirePermission, lo
 }
 
 export default createProductCatalogRouter;
+

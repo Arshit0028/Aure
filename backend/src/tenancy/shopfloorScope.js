@@ -32,8 +32,8 @@ async function catalog(keys, session) {
   // Request-local only: never share authorization decisions between users or transactions.
   if (!session && store?.shopfloorItemIds) return store.shopfloorItemIds;
   const run = async () => {
-    const { shopfloorOf, nationalFloorPlantId } = await import('../services/shopfloors.js');
-    const national = await nationalFloorPlantId();
+    const { shopfloorOf, shopfloorPlantIds } = await import('../services/shopfloors.js');
+    const national = await shopfloorPlantIds();
     const items = await mongoose.model('Item').collection.find({}, {
       projection: { _id:1, plant:1, category:1, subCategory:1, specSheet:1, name:1, specifications:1 },
       ...(session ? {session} : {}),

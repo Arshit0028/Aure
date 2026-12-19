@@ -182,9 +182,12 @@ export default function AccessControl() {
     } catch(err){setFlash({tone:'alert',text:err.message || 'Could not assign department.'});}
     finally {setRepairingHr(false);}
   };
-  const floorOptions = SHOPFLOORS.filter(f => national
-    ? (f.key !== 'OTHER' || draftFloors.has('OTHER')) && (!['SS','CLEAN_ROOM'].includes(f.key) || assignedNational)
-    : !['SS','CLEAN_ROOM'].includes(f.key));
+  const workingId=String(getWorkingPlant() || "");
+  const supportedWorkspace=plants.some(p=>['NILS002','NEMR001'].includes(p.code) && String(p._id)===workingId);
+  const canSetSsFloors=supportedWorkspace && !currentPlantAccess?.allPlants &&
+    (currentPlantAccess?.plants || []).length===1 && String(currentPlantAccess.plants[0]?._id || currentPlantAccess.plants[0])===workingId;
+  const floorOptions = SHOPFLOORS.filter(f => (!national || f.key !== 'OTHER' || draftFloors.has('OTHER')) &&
+    (!['SS','CLEAN_ROOM'].includes(f.key) || supportedWorkspace || draftFloors.has(f.key)));
 
   useEffect(() => {
     if (!selected) return;
@@ -700,6 +703,7 @@ export default function AccessControl() {
                   </div>
                 )}
 
+                {supportedWorkspace && !canSetSsFloors && !managementAccess && <p className="muted">SS and Clean Room require a single-plant employee assignment.</p>}
                 {mayEdit && (
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10 }}>
                     <button
@@ -729,13 +733,14 @@ export default function AccessControl() {
                   {floorOptions.map((f) => {
                     const on = draftFloors.has(f.key);
                     return (
-                      <button key={f.key} type="button" className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`} disabled={!mayEdit || editingSelf || savingFloors || managementAccess} aria-pressed={on}
+                      <button key={f.key} type="button" className={`pill ${on ? 'pill--info' : 'pill--neutral'} access-role`} disabled={!mayEdit || editingSelf || savingFloors || managementAccess || (['SS','CLEAN_ROOM'].includes(f.key) && !canSetSsFloors)} aria-pressed={on}
                         onClick={() => { if (!mayEdit) return; const n = new Set(draftFloors); if (national && f.key === "OTHER" && !n.has(f.key)) return; if (n.has(f.key)) n.delete(f.key); else n.add(f.key); setDraftFloors(n); }}>
                         <Factory size={12} aria-hidden="true" /> {national && f.key === "OTHER" ? "Legacy Other (remove only)" : f.label}
                       </button>
                     );
                   })}
                 </div>
+                {supportedWorkspace && !canSetSsFloors && !managementAccess && <p className="muted">SS and Clean Room require a single-plant employee assignment.</p>}
                 {mayEdit && (
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10 }}>
                     <button className="btn btn--primary" onClick={saveFloors} disabled={!floorsChanged || savingFloors || editingSelf || managementAccess}>

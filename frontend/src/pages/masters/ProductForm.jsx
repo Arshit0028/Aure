@@ -59,7 +59,7 @@ const EMPTY = {
 
 export default function ProductForm({ product, onClose, onSaved }) {
   const {user} = useAuth();
-  const national = user?.plants?.some(p=>p.code==="NILS002" && String(p._id)===getWorkingPlant());
+  const national = user?.plants?.some(p=>["NILS002","NEMR001"].includes(p.code) && String(p._id)===getWorkingPlant());
   const productGroups = national ? [...NEMR_GROUPS,"SS","Clean Room"] : NEMR_GROUPS;
   const toast = useToast();
   const isEdit = Boolean(product?._id);
@@ -227,7 +227,7 @@ export default function ProductForm({ product, onClose, onSaved }) {
           <Field label="Group" hint={(() => {
             /* Round 113: which shop floor this puts the product (and its work orders) on — before saving. */
             const g = floorOfGroup(form.specSheet.find(s=>String(s.label).toLowerCase()==="group")?.value || form.category,national);
-            if (!form.category?.trim() && national) return "Choose SS or Clean Room for National shop-floor routing. Other product groups remain available.";
+            if (!form.category?.trim() && national) return "Choose SS or Clean Room for shop-floor routing. Other product groups remain available.";
             if (!form.category?.trim()) return "Transformer, Compact Sub-Station, MV (HT) Panel, LV (LT) Panel, Bus Duct or Medical Equipment — decides the shop floor its work orders go to.";
             return g ? `Shop floor: ${g.floor} (group ${g.name}).` : national ? "Unclassified — choose an explicit group before assigning this product to a floor." : "Not a known group — work orders for this product would go to “Other”, off every floor's list. Use Transformer, HT Panel, LT Panel, CSS, Bus Duct, Medical Equipment or Powder Coating.";
           })()}>
