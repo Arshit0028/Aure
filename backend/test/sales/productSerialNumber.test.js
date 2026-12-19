@@ -24,3 +24,11 @@ test('only generated unissued allocations can be considered for migration',()=>{
  assert.ok(isLegacyGenerated(row,'SO/2026/00010'));assert.ok(isUnissuedLegacy(row,'SO/2026/00010'));
  for(const patch of [{state:'ASSIGNED'},{workOrder:'w'},{shipment:'s'},{historicalEvidence:'physical plate'},{number:'MANUAL-123'},{previousNumber:'old'}])assert.equal(isUnissuedLegacy({...row,...patch},'SO/2026/00010'),false);
 });
+
+test('plant-scoped orders have legible serials distinct from legacy and cross-plant orders',()=>{
+  const prefix=so=>serialPrefix('NEMR001',so,'2026-12-01');
+  const scoped=prefix('SO/NEMR001/2026/00031');
+  assert.equal(serialNumber(scoped,2),'NEMR001/2026/12/P-00031/0002');
+  assert.notEqual(scoped,prefix('SO/2026/00031'));
+  assert.notEqual(scoped,prefix('SO/NILS002/2026/00031'));
+});

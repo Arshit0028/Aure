@@ -266,13 +266,24 @@ export async function numberFromSalesOrder(documentType, salesOrderNumber, { dat
   if (!base || !Model) return nextFree();
 
   const prefix = DEFAULTS[documentType] || documentType.slice(0, 3).toUpperCase();
-  for (let n = 1; n <= 500; n += 1) {
-    const candidate = n === 1 ? `${prefix}/${base}` : `${prefix}/${base}-${n}`;
-    // eslint-disable-next-line no-await-in-loop
-    const taken = await Model.collection.findOne({number:candidate},{projection:{_id:1}});
-    // eslint-disable-next-line no-await-in-loop
-    if (!taken && await claim(documentType, candidate)) return candidate;
+  // Read occupied numbers in batches, including archived documents. The
+  // atomic claim still decides races between concurrent readers of a free slot.
+  const R = reservations();
+  await R.init();
+  const projection = { _id: 0, number: 1 };
+  for (let start = 1; ; start += 32) {
+    const candidates = Array.from({length:32}, (_,i) =>
+      prefix + '/' + base + (start+i === 1 ? '' : '-' + (start+i)));
+    const number = { $in: candidates };
+    const [saved, pending] = await Promise.all([
+      Model.collection.find({number},{projection}).toArray(),
+      R.collection.find({documentType,number},{projection}).toArray(),
+    ]);
+    const occupied = new Set([...saved,...pending].map(row => row.number));
+    for (const candidate of candidates) {
+      if (occupied.has(candidate) || !(await claim(documentType,candidate))) continue;
+      // A previous claim may have expired while this batch was being read.
+      if (!await Model.collection.findOne({number:candidate},{projection:{_id:1}})) return candidate;
+    }
   }
-  /* Improbable — 500 documents for one order — but never block on it. */
-  return nextFree();
 }

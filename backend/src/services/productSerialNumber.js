@@ -9,6 +9,9 @@ export function serialPrefix(plantCode, orderNumber, orderDate) {
   const number=String(orderNumber||'').trim();
   if(!number)throw Error('Sales Order number is required.');
   const standard=number.match(/^SO\/(\d{4})\/(\d+)$/);
+  // Keep the plant visible once and avoid colliding with pre-cutover serials.
+  const scoped=number.match(/^SO\/([A-Z0-9_-]+)\/(\d{4})\/(\d+)$/);
+  if(scoped && scoped[1]===plant && scoped[2]===year) return [plant,year,month,'P-'+scoped[3]].join('/');
   // Nonstandard numbering retains its complete identity rather than guessing a suffix.
   const so=standard&&standard[1]===year?standard[2]:'X-'+encodeURIComponent(number);
   return [plant,year,month,so].join('/');
