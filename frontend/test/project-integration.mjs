@@ -501,6 +501,7 @@ try{
  assert.equal((await finalCatDb.collection('items').findOne({_id:lotItem1})).catalogueNo,'000125-A/7');
  assert.equal(await finalCatDb.collection('items').countDocuments({plant:national,catalogueNo:'000007/B'}),1);
  assert.equal(await finalCatDb.collection('items').countDocuments({plant:national,catalogueNo:'WRONG-CODE'}),0);
+ await (await import("./materialControls.mjs")).materialControls({db: finalCatDb, api, m, f, manager, approver, national, id, unit});
  assert.equal((await finalCatDb.collection('items').findOne({_id:otherCat})).catalogueNo,'000125-A/7');
  await mongoose.disconnect();
  console.log('Catalogue comparison regression: literal identity, fill-only master update, reuse, conflict rejection, source row, authenticated comparison and plant isolation passed.');

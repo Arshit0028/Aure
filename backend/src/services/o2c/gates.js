@@ -114,9 +114,9 @@ const MOVED = ['MATERIAL_CHECK', 'MATERIAL_SHORTAGE', 'MATERIAL_READY', 'IN_PROD
  * `changeOrder`: the work order's own engineering change (proposed and approved by two people) is
  * the route for a frozen work order already in production; before that, the order is reopened.
  */
-export async function assertEngineeringOpen(woOrId, { changeOrder = false } = {}) {
+export async function assertEngineeringOpen(woOrId, { changeOrder = false, session = null } = {}) {
   const wo = woOrId?.number && woOrId.engineeringFrozen !== undefined && woOrId.productionStage !== undefined
-    ? woOrId : await M('WorkOrder').findById(S(woOrId)).select('number salesOrderNumber engineeringFrozen productionStage').lean();
+    ? woOrId : await M('WorkOrder').findById(S(woOrId)).select('number salesOrderNumber engineeringFrozen productionStage').session(session).lean();
   if (changeOrder && MOVED.includes(wo?.productionStage)) return;
   if (wo && isFrozen(wo)) {
     throw refuse(`${wo.number}'s drawings and BOM are frozen for ${wo.salesOrderNumber || 'its sales order'} (approved costing). Reopen the order's engineering, with a reason, to change them.`, [], 'ENGINEERING_FROZEN');

@@ -1,3 +1,4 @@
+import { raiseRequisition } from '../../services/mrpRequest.js';
 import { Router } from 'express';
 import { pipeline } from 'node:stream/promises';
 import { contentDisposition } from '../../services/documents/fileInspection.js';
@@ -999,17 +1000,7 @@ router.get('/mrp/suggestions', authenticate, requirePermission('production.read'
 /** Turns selected MRP shortages into a draft material request for purchasing. */
 /* A purchase requisition is the store's to raise (see workflow/routes.js). */
 router.post('/mrp/create-material-request', authenticate, requirePermission('inventory.create', 'inventory.update'), asyncHandler(async (req, res) => {
-  const { lines, requiredBy } = req.body;
-  if (!lines?.length) throw badRequest('Select at least one line');
-  const mr = await MaterialRequest.create({
-    number: await nextNumber('MaterialRequest'),
-    source: 'MRP',
-    requiredBy,
-    lines: lines.map((l) => ({ item: l.item, quantity: l.quantity, availableQty: l.free, shortageQty: l.shortage, requiredBy })),
-    createdBy: req.user._id
-  });
-  await recordAudit({ action: 'CREATE', module: 'purchase', entityType: 'MaterialRequest', entityId: mr._id, entityNumber: mr.number, actor: req.user, message: 'Raised from MRP suggestions' });
-  created(res, mr);
+  created(res, await raiseRequisition(req.body, req.user, req.get('Idempotency-Key')));
 }));
 
 /* ========================================================================== *

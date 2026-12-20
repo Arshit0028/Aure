@@ -1,3 +1,6 @@
+import { withTransaction } from '../config/db.js';
+import { assertEngineeringOpen } from './o2c/gates.js';
+import { checkChange, applyComponents } from './woBomDecision.js';
 import mongoose from 'mongoose';
 import { lineValueOf } from './salesTotals.js';
 import { WoBomChange } from '../models/workOrderBom.js';
@@ -85,8 +88,8 @@ export function cleanOperations(list = []) {
   }));
 }
 
-async function itemsExist(ids) {
-  const found = await M('Item').find({ _id: { $in: ids } }).select('_id uom').lean();
+async function itemsExist(ids, session = null) {
+  const found = await M('Item').find({ _id: { $in: ids } }).select('_id uom').session(session).lean();
   const map = new Map(found.map((i) => [S(i._id), i]));
   const missing = ids.filter((id) => !map.has(S(id)));
   if (missing.length) throw bad(`${missing.length} component(s) are not on the Item master.`);
@@ -377,15 +380,7 @@ export async function proposeWoBom({ woId, components = [], reason, source = 'MA
   const items = await itemsExist(after.map((c) => oid(c.item)));
 
   /* Material already issued cannot be un-required. */
-  const issued = new Map((wo.components || []).map((c) => [S(c.item), r3(Number(c.issuedQty || 0) - Number(c.returnedQty || 0))]));
-  for (const [item, qty] of issued) {
-    if (qty <= 0) continue;
-    const a = after.find((x) => x.item === item);
-    if (!a || a.requiredQty < qty) {
-      const c = wo.components.find((x) => S(x.item) === item);
-      throw conflict(`${c?.item?.sku || 'An item'}: ${qty} has already been issued to this work order. Return it to store first, or keep at least ${qty}.`);
-    }
-  }
+  checkChange(wo.components || [], after);
   const meta = new Map((await M('Item').find({ _id: { $in: after.map((c) => oid(c.item)) } }).select('sku name').lean()).map((i) => [S(i._id), i]));
   const before = (wo.components || []).map((c) => ({ item: c.item?._id || c.item, sku: c.item?.sku, name: c.item?.name, requiredQty: r3(c.requiredQty) }));
   const afterLines = after.map((c) => ({ item: oid(c.item), sku: meta.get(c.item)?.sku, name: meta.get(c.item)?.name, requiredQty: c.requiredQty }));
@@ -409,37 +404,45 @@ export async function proposeWoBom({ woId, components = [], reason, source = 'MA
 
 export async function decideWoBom({ changeId, approve, note, actor }) {
   if (!isId(changeId)) throw notFound('Change not found.');
-  const ch = await WoBomChange.findById(changeId).lean();
-  if (!ch) throw notFound('Change not found.');
-  if (ch.status !== 'PROPOSED') throw conflict(`This change was already ${ch.status.toLowerCase()}.`);
-  if (approve) await (await import('./o2c/gates.js')).assertEngineeringOpen(ch.workOrder, { changeOrder: true });
-  if (process.env.WO_BOM_SELF_APPROVAL !== 'allow' && S(ch.proposedBy) === S(actor?._id)) {
-    throw E(403, 'The person who proposed a BOM change cannot approve it. Ask the production manager or design approver.', 'MAKER_CHECKER');
-  }
-  if (!approve) {
-    const why = String(note || '').trim();
-    if (why.length < 5) throw bad('Say why the change is rejected.');
-    await WoBomChange.updateOne({ _id: ch._id, status: 'PROPOSED' }, { $set: { status: 'REJECTED', decidedBy: actor?._id, decidedByName: name(actor), decidedAt: new Date(), decisionNote: why } });
-    return { status: 'REJECTED' };
-  }
-
-  const WO = M('WorkOrder');
-  const wo = await WO.findById(ch.workOrder).lean();
-  if (!wo) throw notFound('Work order not found.');
-  if (CLOSED_WO.includes(wo.status)) throw conflict(`${wo.number} is ${wo.status.toLowerCase()}.`);
-  const old = new Map((wo.components || []).map((c) => [S(c.item), c]));
-  const units = await itemsExist(ch.after.map((a) => a.item));
-  const components = ch.after.map((a) => {
-    const prev = old.get(S(a.item));
-    const issuedNet = r3(Number(prev?.issuedQty || 0) - Number(prev?.returnedQty || 0));
-    if (issuedNet > a.requiredQty) throw conflict(`${a.sku}: ${issuedNet} was issued since the change was proposed. Propose it again.`);
-    const base = prev ? { ...prev } : { item: a.item, uom: units.get(S(a.item))?.uom, issuedQty: 0, consumedQty: 0, returnedQty: 0, availableQty: 0, orderedQty: 0, isCritical: false };
-    return { ...base, requiredQty: a.requiredQty, shortageQty: r3(Math.max(0, a.requiredQty - issuedNet - Number(base.availableQty || 0))) };
+  return withTransaction(async session => {
+    const change = await WoBomChange.findById(changeId).session(session).lean();
+    if (!change) throw notFound('Change not found.');
+    if (change.status !== 'PROPOSED') throw conflict('This change has already been decided.');
+    if (process.env.WO_BOM_SELF_APPROVAL !== 'allow' && S(change.proposedBy) === S(actor?._id)) {
+      throw E(403, 'The person who proposed a BOM change cannot approve it. Ask the production manager or design approver.', 'MAKER_CHECKER');
+    }
+    const why = String(note || '').trim().slice(0, 500);
+    if (!approve && why.length < 5) throw bad('Say why the change is rejected.');
+    const WO = M('WorkOrder');
+    const wo = await WO.findById(change.workOrder).session(session).lean();
+    if (!wo) throw notFound('Work order not found.');
+    let components;
+    if (approve) {
+      if (CLOSED_WO.includes(wo.status)) throw conflict(wo.number + ' is ' + wo.status.toLowerCase() + '.');
+      await assertEngineeringOpen(wo._id, { changeOrder: true, session });
+      const items = await itemsExist(change.after.map(line => line.item), session);
+      components = applyComponents(wo.components || [], change, items);
+      // A concurrent issue, return, freeze or decision conflicts with this
+      // snapshot. A transaction retry must re-read the job and re-check it.
+      const updated = await WO.collection.updateOne({ _id: wo._id }, {
+        $set: { components, bomCustomised: true, bomChangedAt: new Date(), updatedAt: new Date() },
+        $inc: { bomChangeCount: 1 },
+      }, { session });
+      if (!updated.matchedCount) throw conflict('The work order changed. Reload before approval.');
+    }
+    const status = approve ? 'APPLIED' : 'REJECTED';
+    const result = await WoBomChange.updateOne({ _id: change._id, status: 'PROPOSED' }, {
+      $set: { status, decidedAt: new Date(), decidedBy: actor._id, decidedByName: name(actor), decisionNote: why },
+    }, { session });
+    if (!result.matchedCount) throw conflict('The decision changed. Reload this proposal.');
+    const logged = await recordAudit({
+      action: 'UPDATE', module: 'production', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number,
+      actor, message: 'BOM change ' + change._id + ' ' + status.toLowerCase(),
+      before: { components: change.before }, after: { components: approve ? change.after : change.before, decision: status, note: why },
+    }, session);
+    if (!logged) throw conflict('Unable to record the decision. No changes were saved.');
+    return approve ? { status, components: components.length } : { status };
   });
-  await WO.collection.updateOne({ _id: wo._id }, { $set: { components, bomCustomised: true, bomChangedAt: new Date(), updatedAt: new Date() }, $inc: { bomChangeCount: 1 } });
-  await WoBomChange.updateOne({ _id: ch._id, status: 'PROPOSED' }, { $set: { status: 'APPLIED', decidedBy: actor?._id, decidedByName: name(actor), decidedAt: new Date(), decisionNote: note ? String(note).slice(0, 500) : undefined } });
-  await audit({ action: 'UPDATE', entityType: 'WorkOrder', entityId: wo._id, entityNumber: wo.number, actor, message: `BOM change applied: ${ch.diff.map((d) => `${d.sku} ${d.change.toLowerCase()} ${d.from}→${d.to}`).join('; ')}` });
-  return { status: 'APPLIED', components: components.length };
 }
 
 /** The work order's BOM becomes the next DRAFT standard version of the product. */

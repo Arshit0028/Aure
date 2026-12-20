@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, ShoppingCart, Factory, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info } from "lucide-react";
 import { get, post } from "../api/client.js";
 import { useAuth } from "../context/AuthContext.jsx";
@@ -31,9 +31,17 @@ export default function Mrp() {
   const [requiredBy, setRequiredBy] = useState("");
   const [msg, setMsg] = useState(null);
 
+  const pending = useRef(null);
+  const sequence = useRef(0);
   const load = async () => {
+    const run = ++sequence.current;
     setBusy(true); setError(null);
-    try { setData(await get("/mrp/plan")); setPicked({}); } catch (e) { setError(e.message); } finally { setBusy(false); }
+    try {
+      const plan = await get("/mrp/plan");
+      if (run === sequence.current) { setData(plan); setPicked({}); }
+    } catch (e) {
+      if (run === sequence.current) { setError(e.message); setData(null); setPicked({}); }
+    } finally { if (run === sequence.current) setBusy(false); }
   };
   useEffect(() => { load(); }, []);
 
@@ -45,15 +53,22 @@ export default function Mrp() {
   }, [data, tab, q]);
   const chosen = rows.filter((r) => picked[r.item._id]);
   const raise = async () => {
-    setBusy(true); setMsg(null);
+    if (busy || !chosen.length) return;
+    setBusy(true); setMsg(null); setError(null);
     try {
-      const mr = await post("/production/mrp/create-material-request", {
+      const body = {
         requiredBy: requiredBy || undefined,
         lines: chosen.map((r) => ({ item: r.item._id, quantity: r.suggested, free: r.onHand, shortage: r.net })),
+      };
+      const signature = JSON.stringify(body);
+      if (pending.current?.signature !== signature) pending.current = { signature, key: crypto.randomUUID() };
+      const mr = await post("/production/mrp/create-material-request", body, {
+        headers: { "Idempotency-Key": pending.current.key },
       });
+      pending.current = null;
       setMsg(`Requisition ${mr?.number || ""} raised for ${chosen.length} item(s). Purchasing takes it from there.`);
       await load();
-    } catch (e) { setMsg(e.message); } finally { setBusy(false); }
+    } catch (e) { setError(e.message + " Check the request register or retry the same selection."); } finally { setBusy(false); }
   };
   const s = data?.summary;
 
@@ -75,6 +90,11 @@ export default function Mrp() {
         </ol>
       </details>
       {error && <div className="mrp-alert mrp-alert--bad"><AlertTriangle size={14} /> {error}</div>}
+      {Boolean(data?.coverageReview?.length) && <div role="alert" className="mrp-alert mrp-alert--bad">
+        <strong>Incomplete plan · verify order links</strong>
+        <p>Job components are included. Additional demand on the affected product lines is excluded until the work orders can be matched.</p>
+        {data.coverageReview.map((row, i) => <div key={i}>{row.order} · {row.job} · {n(row.quantity)} to assign</div>)}
+      </div>}
       {!data && !error && <Skeleton height={240} />}
       {s && (
         <div className="mrp-kpis">
@@ -94,7 +114,7 @@ export default function Mrp() {
           {msg && <div className="mrp-alert"><CheckCircle2 size={14} /> {msg}</div>}
 
           {tab === "MAKE" ? (
-            !data.make.length ? <EmptyState title="Nothing to make" body="Every sales order line has a work order or finished stock." /> : (
+            !data.make.length ? <EmptyState title={data.coverageReview?.length ? "Check order links" : "Nothing to make"} body="No additional covered lines to plan." /> : (
               <table className="grid-table mrp-table">
                 <thead><tr><th>Product</th><th className="right">Sales demand</th><th className="right">From stock</th><th className="right">To make</th><th>BOM</th><th>For</th></tr></thead>
                 <tbody>{data.make.map((m) => (
@@ -103,12 +123,12 @@ export default function Mrp() {
                     <td className="right cell-num">{n(m.demand)}</td><td className="right cell-num">{n(m.fromStock)}</td>
                     <td className="right cell-num"><strong>{n(m.make)}</strong></td>
                     <td>{m.bom ? <span className="mono-xs">{m.bom.number} v{m.bom.version}</span> : m.make > 0 ? <span className="mrp-bad">no approved BOM — components not planned</span> : "—"}</td>
-                    <td className="muted">{m.pegs.map((p) => `${p.number} (${n(p.qty)})`).join(", ")}</td>
+                    <td className="muted">{m.pegs.map((p) => `${p.number} · line ${p.line} (${n(p.qty)})`).join(", ")}</td>
                   </tr>))}</tbody>
               </table>
             )
           ) : !rows.length ? (
-            <EmptyState title={tab === "BUY" ? "Nothing to buy" : "No open requirements"} body={tab === "BUY" ? "Stock and open purchase orders cover every open work order and sales order." : "There are no open work orders or uncovered sales orders."} />
+            <EmptyState title={data.coverageReview?.length ? "Review unassigned demand" : tab === "BUY" ? "Nothing to buy" : "No open requirements"} body={data.coverageReview?.length ? "See order links above." : tab === "BUY" ? "No suggestions match the current plan and search." : "There are no open work orders or uncovered sales orders."} />
           ) : (
             <div className="table-wrap">
               <table className="grid-table mrp-table">
@@ -133,8 +153,9 @@ export default function Mrp() {
                     </tr>
                     {open[r.item._id] && (
                       <tr className="mrp-peg"><td colSpan={13}>
+                        <p><strong>{n(r.unreserved)} unreserved</strong> · {n(r.reserved)} reserved · {n(r.onOrder + r.inQc + r.requested)} expected or requested. Check batch availability before issue.</p>
                         <div className="mrp-peg__grid">
-                          <div><strong>Needed by</strong>{r.pegs.demand.length ? r.pegs.demand.map((p, i) => <div key={i}>{p.type === "PLANNED" ? "Sales (no WO)" : p.type} {p.number} — {n(p.qty)}{p.date ? ` · ${day(p.date)}` : ""}{p.note ? ` · ${p.note}` : ""}</div>) : <div className="muted">reorder level only</div>}</div>
+                          <div><strong>Needed by</strong>{r.pegs.demand.length ? r.pegs.demand.map((p, i) => <div key={i}>{p.type === "PLANNED" ? "Sales (no WO)" : p.type} {p.number}{p.line && " · line " + p.line} — {n(p.qty)}{p.date ? ` · ${day(p.date)}` : ""}{p.note ? ` · ${p.note}` : ""}</div>) : <div className="muted">reorder level only</div>}</div>
                           <div><strong>On order</strong>{r.pegs.onOrder.length ? r.pegs.onOrder.map((p, i) => <div key={i}>{p.number} — {n(p.qty)}{p.supplier ? ` · ${p.supplier}` : ""}{p.date ? ` · due ${day(p.date)}` : ""}</div>) : <div className="muted">none</div>}</div>
                           <div><strong>In QC / requested</strong>{[...r.pegs.inQc, ...r.pegs.requested].length ? [...r.pegs.inQc, ...r.pegs.requested].map((p, i) => <div key={i}>{p.type} {p.number} — {n(p.qty)}</div>) : <div className="muted">none</div>}</div>
                         </div>
