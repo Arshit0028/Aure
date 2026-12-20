@@ -19,6 +19,10 @@ const n = (v, d = 3) => numberFormat({ maximumFractionDigits: d }).format(Number
 const day = (d) => (d ? new Date(`${d}T00:00:00+05:30`).toLocaleDateString("en-IN", { day: "2-digit", month: "short" }) : "—");
 const TABS = [["BUY", "To buy"], ["MAKE", "To make"], ["ALL", "All requirements"]];
 
+// Web Crypto randomUUID can be absent on an internal plant network.
+const submissionKey = () => globalThis.crypto.randomUUID?.()
+  || Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, "0")).join("");
+
 export default function Mrp() {
   const { can } = useAuth();
   const [data, setData] = useState(null);
@@ -61,7 +65,7 @@ export default function Mrp() {
         lines: chosen.map((r) => ({ item: r.item._id, quantity: r.suggested, free: r.onHand, shortage: r.net })),
       };
       const signature = JSON.stringify(body);
-      if (pending.current?.signature !== signature) pending.current = { signature, key: crypto.randomUUID() };
+      if (pending.current?.signature !== signature) pending.current = { signature, key: submissionKey() };
       const mr = await post("/production/mrp/create-material-request", body, {
         headers: { "Idempotency-Key": pending.current.key },
       });
@@ -141,12 +145,12 @@ export default function Mrp() {
                   <Fragment key={r.item._id}>
                     <tr className={r.late ? "mrp-late" : ""}>
                       {tab === "BUY" && can("inventory.create", "inventory.update") && <td><input type="checkbox" checked={Boolean(picked[r.item._id])} onChange={(e) => setPicked({ ...picked, [r.item._id]: e.target.checked })} aria-label={`Select ${r.item.sku}`} /></td>}
-                      <td><button className="mrp-twisty" onClick={() => setOpen({ ...open, [r.item._id]: !open[r.item._id] })} aria-label="Show the documents behind this line">{open[r.item._id] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button></td>
-                      <td><ItemCell item={r.item} />{r.belowReorder && <div className="mrp-warn">below reorder level</div>}</td>
+                      <td><button className="mrp-twisty" onClick={() => setOpen({ ...open, [r.item._id]: !open[r.item._id] })} aria-expanded={Boolean(open[r.item._id])} aria-label={"Show sources for " + r.item.sku}>{open[r.item._id] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</button></td>
+                      <td><ItemCell item={r.item} />{r.belowReorder && <div className="mrp-warn">below reorder level of {n(r.reorderLevel)}</div>}</td>
                       <td className="right cell-num">{n(r.demand)} <span className="muted">{r.item.uom}</span></td>
                       <td className="right cell-num">{n(r.onHand)}{r.reserved ? <div className="muted mono-xs">{n(r.reserved)} reserved</div> : null}</td>
                       <td className="right cell-num">{n(r.onOrder) || "—"}</td><td className="right cell-num">{n(r.inQc) || "—"}</td><td className="right cell-num">{n(r.requested) || "—"}</td>
-                      <td className={`right cell-num${r.net > 0 ? " mrp-bad" : ""}`}>{r.net > 0 ? n(r.net) : "—"}</td>
+                      <td className={`right cell-num${(r.shortBy ?? r.net) > 0 ? " mrp-bad" : ""}`}>{(r.shortBy ?? r.net) > 0 ? n(r.shortBy ?? r.net) : "—"}</td>
                       <td className="right cell-num"><strong>{r.suggested ? n(r.suggested) : "—"}</strong>{r.value ? <div className="muted mono-xs">{fmtMoney(r.value)}</div> : null}</td>
                       <td>{day(r.needBy)}</td><td className={r.late ? "mrp-bad" : ""}>{day(r.orderBy)}{r.leadTimeDays ? <div className="muted mono-xs">{r.leadTimeDays} d lead</div> : null}</td>
                       <td className="muted">{r.preferredSupplier || "—"}</td>
@@ -154,9 +158,13 @@ export default function Mrp() {
                     {open[r.item._id] && (
                       <tr className="mrp-peg"><td colSpan={13}>
                         <p><strong>{n(r.unreserved)} unreserved</strong> · {n(r.reserved)} reserved · {n(r.onOrder + r.inQc + r.requested)} expected or requested. Check batch availability before issue.</p>
+                        {r.reorderQty > 0 && <p>Minimum order quantity {n(r.reorderQty)}</p>}
+                        {r.pegs.adjustments?.map(p => <p key={p.id + "-" + p.line}>
+                          {p.number} · line {p.line} · {n(p.closed)} short-closed · {n(p.reopened)} reopened · {n(p.netClosed)} excluded from supply
+                        </p>)}
                         <div className="mrp-peg__grid">
-                          <div><strong>Needed by</strong>{r.pegs.demand.length ? r.pegs.demand.map((p, i) => <div key={i}>{p.type === "PLANNED" ? "Sales (no WO)" : p.type} {p.number}{p.line && " · line " + p.line} — {n(p.qty)}{p.date ? ` · ${day(p.date)}` : ""}{p.note ? ` · ${p.note}` : ""}</div>) : <div className="muted">reorder level only</div>}</div>
-                          <div><strong>On order</strong>{r.pegs.onOrder.length ? r.pegs.onOrder.map((p, i) => <div key={i}>{p.number} — {n(p.qty)}{p.supplier ? ` · ${p.supplier}` : ""}{p.date ? ` · due ${day(p.date)}` : ""}</div>) : <div className="muted">none</div>}</div>
+                          <div><strong>Needed by</strong>{r.pegs.demand.length ? r.pegs.demand.map((p, i) => <div key={i}>{p.type === "PLANNED" ? "Sales (no WO)" : p.type} {p.number}{p.order && " · " + p.order}{p.line && " · line " + p.line}{p.version != null && " · BOM v" + p.version} — {n(p.qty)}{p.date ? ` · ${day(p.date)}` : ""}{p.note ? ` · ${p.note}` : ""}</div>) : <div className="muted">reorder level only</div>}</div>
+                          <div><strong>On order</strong>{r.pegs.onOrder.length ? r.pegs.onOrder.map((p, i) => <div key={i}>{p.number}{p.line && " · line " + p.line} — {n(p.qty)}{p.supplier ? ` · ${p.supplier}` : ""}{p.date ? ` · due ${day(p.date)}` : ""}</div>) : <div className="muted">none</div>}</div>
                           <div><strong>In QC / requested</strong>{[...r.pegs.inQc, ...r.pegs.requested].length ? [...r.pegs.inQc, ...r.pegs.requested].map((p, i) => <div key={i}>{p.type} {p.number} — {n(p.qty)}</div>) : <div className="muted">none</div>}</div>
                         </div>
                       </td></tr>

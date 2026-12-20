@@ -514,9 +514,18 @@ try{
  assert.deepEqual((await exits.json()).data.map(x=>[x.employee.code,x.employee.status,x.active]),[['CI-EXIT-1','EXITED',true]]);
  assert.equal((await viewer.c.request.get(reviewUrl,{headers:viewer.h})).status(),403);
  assert.equal((await finalCatDb.collection('users').findOne({_id:viewerUser})).isActive,true);
+ const employeeId=(await finalCatDb.collection('hr_employees').findOne({user:viewerUser}))._id;
+ await finalCatDb.collection('hr_leave_requests').insertOne({number:'CI-LEAVE-AGE',plant:national,employee:employeeId,
+   typeCode:'CI',from:'2026-01-01',to:'2026-01-01',days:0.5,status:'PENDING',reason:'private leave details',
+   createdAt:new Date(Date.now()-51*3600000)});
+ const dashboard=await hrSession.c.request.get(api+'/api/hr/dashboard',{headers:hrSession.h});
+ assert.equal(dashboard.status(),200,await dashboard.text());
+ const pendingLeave=(await dashboard.json()).data.pendingLeave.items.find(l=>l.typeCode==='CI');
+ assert.equal(pendingLeave.waitingDays,2);
+ assert.equal('reason' in pendingLeave,false);
  await hrSession.c.close();
  console.log('HR exit review is permission gated, plant scoped and does not change access.');
- await (await import("./materialControls.mjs")).materialControls({db: finalCatDb, api, m, f, manager, approver, national, id, unit});
+ await (await import("./materialControls.mjs")).materialControls({db: finalCatDb, api, m, f, manager, approver, national, id, unit, warehouse});
  assert.equal((await finalCatDb.collection('items').findOne({_id:otherCat})).catalogueNo,'000125-A/7');
  await mongoose.disconnect();
  console.log('Catalogue comparison regression: literal identity, fill-only master update, reuse, conflict rejection, source row, authenticated comparison and plant isolation passed.');

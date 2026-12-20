@@ -44,7 +44,7 @@ export function netItem({ demand = 0, onHand = 0, onOrder = 0, inQc = 0, request
   const belowReorder = demand === 0 && reorderLevel > 0 && onHand + onOrder + inQc + requested < reorderLevel;
   const shortBy = net > 0 ? net : belowReorder ? r3(reorderLevel - (onHand + onOrder + inQc + requested)) : 0;
   const suggested = shortBy > 0 ? r3(Math.max(shortBy, reorderQty || 0)) : 0;
-  return { supply, net, belowReorder, suggested, coverPct: demand > 0 ? Math.min(100, Math.round((supply / demand) * 100)) : 100 };
+  return { supply, net, shortBy, belowReorder, suggested, coverPct: demand > 0 ? Math.min(100, Math.round((supply / demand) * 100)) : 100 };
 }
 
 export async function plan({ plant, includeRequested = true } = {}) {
@@ -60,17 +60,24 @@ export async function plan({ plant, includeRequested = true } = {}) {
   };
 
   /* 1. Open work orders — component by component. */
-  const wos = await M('WorkOrder').find({ ...pf, status: { $nin: [...DEAD, 'DRAFT'] }, productionStage: { $nin: CLOSED_WO_STAGES } })
-    .select('number item quantity salesOrder salesOrderLine plannedStart components status productionStage').lean();
+  const [wos, sos] = await Promise.all([
+    M('WorkOrder').find({ ...pf, status: { $nin: [...DEAD, 'DRAFT'] }, productionStage: { $nin: CLOSED_WO_STAGES } })
+      .select('number salesOrder salesOrderLine bomVersion plannedStart components.item components.requiredQty components.issuedQty components.returnedQty').lean(),
+    M('SalesOrder').find({ ...pf, status: { $in: ['APPROVED', 'CONFIRMED', 'PARTIAL', 'RELEASED'] } })
+      .select('number lines._id lines.item lines.quantity lines.deliveredQty lines.deliveryDate lines.bom deliveryDate').lean(),
+  ]);
+  const byLine = new Map();
+  for (const so of sos) for (const [i, line] of (so.lines || []).entries()) {
+    if (line._id) byLine.set(S(line), { order: so.number, line: i + 1 });
+  }
   for (const wo of wos) {
     for (const c of wo.components || []) {
       const open = r3(Number(c.requiredQty || 0) - (Number(c.issuedQty || 0) - Number(c.returnedQty || 0)));
-      addDemand(c.item, open, { type: 'WO', number: wo.number, id: wo._id, date: day(wo.plannedStart) });
+      addDemand(c.item, open, { type: 'WO', number: wo.number, id: wo._id, ...byLine.get(S(wo.salesOrderLine)), version: wo.bomVersion, date: day(wo.plannedStart) });
     }
   }
 
   /* 2. Sales orders not yet covered by a work order → products to make → components via BOM. */
-  const sos = await M('SalesOrder').find({ ...pf, status: { $in: ['APPROVED', 'CONFIRMED', 'PARTIAL', 'RELEASED'] } }).select('number lines deliveryDate date').lean();
   const jobs = sos.length ? await M('WorkOrder').find({
     ...pf, salesOrder: { $in: sos.map(s => s._id) }, status: { $nin: ['CANCELLED', 'REJECTED'] },
   }).select('number salesOrder salesOrderLine item quantity dispatchedQty').lean() : [];
@@ -118,12 +125,12 @@ export async function plan({ plant, includeRequested = true } = {}) {
     makeRows.push({ product, demand: e.qty, fromStock: r3(fromStock), make, pegs: e.pegs });
   }
   const products = makeRows.filter((r) => r.make > 0).map((r) => r.product);
-  const boms = products.length ? await M('Bom').find({ item: { $in: products }, status: 'APPROVED' }).sort({ isDefault: -1, version: -1 }).select('item quantity components number code version isDefault').lean() : [];
+  const boms = products.length ? await M('Bom').find({ item: { $in: products }, status: 'APPROVED' }).sort({ isDefault: -1, version: -1 }).select('item quantity components.item components.quantity components.scrapPct number code version isDefault').lean() : [];
   const bomOf = new Map();
   for (const b of boms) if (!bomOf.has(S(b.item))) bomOf.set(S(b.item), b);
-  /* The lines' own BOMs — used only while approved and for that product. */
-  const ownIds = [...new Set(makeRows.flatMap((r) => r.pegs.map((g) => g.bom)).filter(Boolean))];
-  const own = new Map((ownIds.length ? await M('Bom').find({ _id: { $in: ownIds.map((i) => new mongoose.Types.ObjectId(i)) }, status: 'APPROVED' }).select('item quantity components number code version isDefault').lean() : []).map((b) => [S(b._id), b]));
+  // The approved product query already includes every eligible pinned
+  // revision. Reuse it so both lookups see the same versions.
+  const own = new Map(boms.map(b => [S(b), b]));
   for (const r of makeRows) {
     if (!(r.make > 0)) continue;
     /* Finished stock covers the earliest pegs first; what is left of each peg is made to its line's BOM. */
@@ -166,9 +173,16 @@ export async function plan({ plant, includeRequested = true } = {}) {
     includeRequested && M('MaterialRequest') ? M('MaterialRequest').find({ ...pf, 'lines.item': { $in: supplyIds }, status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'PARTIAL'] } }).select('number lines.item lines.quantity lines.orderedQty').lean() : [],
   ]);
   /* Short-closed quantity is not coming: net SHORT_CLOSE − REOPEN per PO line. */
-  const closures = M('PoLineClosure') ? await M('PoLineClosure').find({ purchaseOrder: { $in: pos.map((p) => p._id) } }).select('purchaseOrder purchaseOrderLine type qty').lean() : [];
+  const closures = pos.length && M('PoLineClosure') ? await M('PoLineClosure').find({ purchaseOrder: { $in: pos.map((p) => p._id) } }).select('purchaseOrder purchaseOrderLine type qty').lean() : [];
   const closedOf = new Map();
-  for (const c of closures) { const k = `${S(c.purchaseOrder)}|${S(c.purchaseOrderLine)}`; closedOf.set(k, (closedOf.get(k) || 0) + (c.type === 'REOPEN' ? -1 : 1) * Number(c.qty || 0)); }
+  const adjustments = new Map();
+  for (const c of closures) {
+    const key = `${S(c.purchaseOrder)}|${S(c.purchaseOrderLine)}`;
+    const entry = closedOf.get(key) || { closed: 0, reopened: 0 };
+    if (c.type === 'REOPEN') entry.reopened += Number(c.qty || 0);
+    else entry.closed += Number(c.qty || 0);
+    closedOf.set(key, entry);
+  }
   const onOrder = new Map(); const inQc = new Map(); const requested = new Map();
   const push = (map, item, qty, peg) => { if (!(qty > 0)) return; const e = map.get(S(item)) || { qty: 0, pegs: [] }; e.qty = r3(e.qty + qty); e.pegs.push({ ...peg, qty: r3(qty) }); map.set(S(item), e); };
   /* Quantity in QC against a PO line is still "open" on that PO (receivedQty moves on GRN post),
@@ -179,7 +193,21 @@ export async function plan({ plant, includeRequested = true } = {}) {
     if (g.purchaseOrder && l.purchaseOrderLine) { const k = `${S(g.purchaseOrder)}|${S(l.purchaseOrderLine)}`; inQcByPoLine.set(k, (inQcByPoLine.get(k) || 0) + Number(l.receivedQty || 0)); }
     push(inQc, l.item, Number(l.receivedQty || 0), { type: 'QC', number: g.number, id: g._id });
   }
-  for (const po of pos) for (const l of po.lines || []) push(onOrder, l.item, Number(l.quantity || 0) - Number(l.receivedQty || 0) - Math.max(0, closedOf.get(`${S(po._id)}|${S(l._id)}`) || 0) - (inQcByPoLine.get(`${S(po._id)}|${S(l._id)}`) || 0), { type: 'PO', number: po.number, id: po._id, date: day(po.expectedDate || po.deliveryDate), supplier: po.supplier?.name });
+  for (const po of pos) for (const [index, l] of (po.lines || []).entries()) {
+    const item = S(l.item);
+    if (!eligible.has(item)) continue;
+    const key = `${S(po)}|${S(l)}`;
+    const history = closedOf.get(key);
+    const closed = history ? Math.max(0, history.closed - history.reopened) : 0;
+    const open = Number(l.quantity || 0) - Number(l.receivedQty || 0) - closed - (inQcByPoLine.get(key) || 0);
+    const peg = { type: 'PO', number: po.number, id: po._id, line: index + 1 };
+    // Keep fully closed lines visible when explaining a shortage.
+    if (history) {
+      if (!adjustments.has(item)) adjustments.set(item, []);
+      adjustments.get(item).push({ ...peg, ...history, netClosed: r3(closed) });
+    }
+    push(onOrder, item, open, { ...peg, date: day(po.expectedDate || po.deliveryDate), supplier: po.supplier?.name });
+  }
   for (const mr of mrs) for (const l of mr.lines || []) push(requested, l.item, Number(l.quantity || 0) - Number(l.orderedQty || 0), { type: 'MR', number: mr.number, id: mr._id });
 
   const meta = new Map((await M('Item').find({ _id: { $in: allIds } }).select('sku name type uom leadTimeDays reorderQty reorderLevel movingAverageCost standardCost lastPurchaseRate preferredSupplier')
@@ -201,9 +229,9 @@ export async function plan({ plant, includeRequested = true } = {}) {
       action: n.suggested > 0 ? (['FG', 'WIP', 'SFG'].includes(it.type) ? 'MAKE' : 'BUY') : 'COVERED',
       demand: d.qty, unreserved: r3(Math.max(0, oh - (onHand.get(id)?.reserved || 0))), onHand: oh, reserved: onHand.get(id)?.reserved || 0,
       onOrder: onOrder.get(id)?.qty || 0, inQc: inQc.get(id)?.qty || 0, requested: requested.get(id)?.qty || 0,
-      ...n, leadTimeDays: it.leadTimeDays || 0, needBy: firstNeed, orderBy, late: Boolean(orderBy && new Date(orderBy) < today && n.suggested > 0),
+      ...n, reorderLevel: it.reorderLevel || 0, reorderQty: it.reorderQty || 0, leadTimeDays: it.leadTimeDays || 0, needBy: firstNeed, orderBy, late: Boolean(orderBy && new Date(orderBy) < today && n.suggested > 0),
       value: r2(n.suggested * rate), preferredSupplier: it.preferredSupplier?.name || null,
-      pegs: { demand: d.pegs, onOrder: onOrder.get(id)?.pegs || [], inQc: inQc.get(id)?.pegs || [], requested: requested.get(id)?.pegs || [] },
+      pegs: { demand: d.pegs, adjustments: adjustments.get(id) || [], onOrder: onOrder.get(id)?.pegs || [], inQc: inQc.get(id)?.pegs || [], requested: requested.get(id)?.pegs || [] },
     };
   }).filter(Boolean).sort((a, b) => Number(b.late) - Number(a.late) || b.suggested - a.suggested || String(a.item.sku).localeCompare(String(b.item.sku)));
 

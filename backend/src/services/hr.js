@@ -641,10 +641,11 @@ export async function dashboard({ plant } = {}) {
   const yearAgo = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 864e5);
   const [marks, pendingLeave, exitsMonth, exits12, docsExpiring, pendingCount, joinVerify, joinWaiting] = await Promise.all([
     AttendanceDay.find({ ...pf, day: today }).select('employee status').lean(),
-    LeaveRequest.find({ ...pf, status: 'PENDING' }).sort({ from: 1 }).limit(8).populate('employee', 'code name').lean(),
+    LeaveRequest.find({ ...pf, status: 'PENDING' }).sort({ from: 1, _id: 1 }).limit(8)
+      .select('employee typeCode from to days createdAt').populate('employee', 'code name').lean(),
     Employee.countDocuments({ ...pf, status: 'EXITED', exitDate: { $gte: new Date(`${monthStart}T00:00:00Z`) } }),
     Employee.countDocuments({ ...pf, status: 'EXITED', exitDate: { $gte: yearAgo } }),
-    M('BusinessDocument') ? M('BusinessDocument').countDocuments({ entityType: 'Employee', status: 'ACTIVE', validUntil: { $lte: new Date(Date.now() + 30 * 864e5) } }).catch(() => 0) : 0,
+    M('BusinessDocument') ? M('BusinessDocument').countDocuments({ ...pf, entityType: 'Employee', status: 'ACTIVE', validUntil: { $lte: new Date(Date.now() + 30 * 864e5) } }).catch(() => null) : null,
     LeaveRequest.countDocuments({ ...pf, status: 'PENDING' }),
     Employee.countDocuments({ ...pf, 'onboarding.status': 'SUBMITTED' }),
     Employee.countDocuments({ ...pf, 'onboarding.status': { $in: ['DETAILS_PENDING', 'RETURNED'] } }),
@@ -668,7 +669,9 @@ export async function dashboard({ plant } = {}) {
     exitsThisMonth: exitsMonth,
     attritionPct: current.length ? Math.round((exits12 / ((current.length + exits12) || 1)) * 1000) / 10 : 0,
     attendanceToday: att,
-    pendingLeave: { count: pendingCount, items: pendingLeave },
+    pendingLeave: { count: pendingCount, items: pendingLeave.map(l => ({
+      ...l, waitingDays: l.createdAt ? Math.max(0, Math.floor((Date.now() - l.createdAt.getTime()) / 864e5)) : null,
+    })) },
     birthdays: upcoming(current, 'dateOfBirth').map((e) => ({ _id: e._id, code: e.code, name: e.name, date: md(e.dateOfBirth) })),
     anniversaries: upcoming(current, 'dateOfJoining').filter((e) => istDay(e.dateOfJoining).slice(0, 4) < today.slice(0, 4))
       .map((e) => ({ _id: e._id, code: e.code, name: e.name, date: md(e.dateOfJoining), years: Number(today.slice(0, 4)) - Number(istDay(e.dateOfJoining).slice(0, 4)) })),
