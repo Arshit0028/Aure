@@ -26,3 +26,16 @@ test('failures, busy responses and expired results can always be retried', async
   assert.deepEqual(await attempt(), { sheets: [3] });
   assert.deepEqual(await attempt(), { sheets: [4] });
 });
+
+test('PDF counters distinguish contention, errors, shared work and cached results without content', async () => {
+  const { pdfActivity, resetPdfActivity } = await import('../../src/services/pdfActivity.js');
+  resetPdfActivity();
+  const read = pdfReader(async b => b === 0 ? { busy: true } : b === 1 ? {} : { sheets: ['private'] });
+  await Promise.all([read(2,'A','private'),read(2,'A','private')]);
+  await read(2,'A','private');
+  await read(0,'B','busy');
+  await read(1,'B','bad');
+  const { totalMs, ...counts } = pdfActivity();
+  assert.ok(totalMs >= 0);
+  assert.deepEqual(counts, { reads: 3, cacheHits: 1, shared: 1, busy: 1, incomplete: 1, running: 0 });
+});

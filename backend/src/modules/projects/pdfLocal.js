@@ -30,7 +30,7 @@ function pageSheet(page,index,ocr=false,gridRows,alternatives,topMatter,cellRead
 let running=0;
 /** Local-only, bounded and optional. No network, shell, or user-derived paths. */
 export async function extractPdfLocal(buffer){
-  if(running>=1)return {rows:[],warnings:['Local PDF extraction is busy. Retry shortly or enter reviewed rows.']};
+  if(running>=1)return {busy:true,rows:[],warnings:['Local PDF extraction is busy. Retry shortly or enter reviewed rows.']};
   running++;
   let dir;
   try{

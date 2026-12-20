@@ -26,6 +26,21 @@ const SORTS = [
 const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—");
 const num = (v) => Number(v || 0).toLocaleString("en-IN");
 
+// Export only aggregates for matched route templates, never slow request details
+// or cache keys. Keep the capture tied to the process that served this page.
+function downloadBaseline(data) {
+  const { instance, deployment, since, capturedAt, minimumSamples, intervalMs, pdf, signals } = data;
+  const baseline = { instance, deployment, since, capturedAt, minimumSamples, intervalMs, pdf, signals,
+    eventLoopDelayMs: data.process.eventLoopDelayMs,
+    routes: data.routes.filter(r => r.matched) };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(baseline, null, 2)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "performance-" + capturedAt.replace(/[:.]/g, "-") + ".json";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export default function Performance() {
   const { can } = useAuth();
   const toast = useToast();
@@ -49,6 +64,8 @@ export default function Performance() {
         actions={
           <div className="pf-actions">
             <button className="btn" disabled={loading || refreshing} onClick={reload}><Gauge size={14} /> {refreshing ? "Refreshing…" : "Refresh"}</button>
+            <button className="btn" disabled={!data?.capturedAt || loading || refreshing || !!error}
+              onClick={() => downloadBaseline(data)}>Export visible routes</button>
             {can("admin.update") && <button className="btn btn--ghost" onClick={reset}><RotateCcw size={14} /> Reset figures</button>}
           </div>
         }
@@ -75,6 +92,18 @@ export default function Performance() {
             )}
           </div>
 
+          {data.instance && <Panel title="Pilot monitoring">
+            <p className="pf-muted">Instance {data.instance.slice(0, 8)} · Build {data.deployment || "unknown"} · Captured {when(data.capturedAt)}</p>
+            <p>Check the last two complete 15-minute periods, with at least {data.minimumSamples} calls in each.
+              Routine reads target 800 ms and saves 2 s at p95. The 5xx target is below 0.5%.</p>
+            {data.signals.length ? <ul role="status">{data.signals.map(s =>
+              <li key={s.route}><strong>{s.route}</strong> · Check {s.warnings.join(" and ")} · {s.closed.map(w =>
+                w.count + " calls, " + w.errors + " errors, p95 ≤ " + w.p95Ms + " ms").join(" → ")}</li>
+            )}</ul> : <p className="pf-muted">No sustained warnings. Low volume or partial periods need manual review.</p>}
+            <p><strong>PDF reads</strong> · {data.pdf.running} active · {data.pdf.reads} attempts · {data.pdf.cacheHits} cached · {data.pdf.shared} shared · {data.pdf.busy} busy · {data.pdf.incomplete} incomplete</p>
+            <p className="pf-muted">Export includes the matched routes shown below and all sustained warnings. Measurements cover this server only.</p>
+          </Panel>}
+
           <Panel
             title="Routes"
             actions={
@@ -87,7 +116,7 @@ export default function Performance() {
               <div className="pf-scroll">
                 <table className="pf-table">
                   <thead>
-                    <tr><th>Route</th><th className="r">Calls</th><th className="r">Avg ms</th><th className="r">p95 ≤ ms</th><th className="r">Max ms</th><th className="r">Queries/call</th><th className="r">Total queries</th><th className="r">DB ms</th><th className="r">CPU ms</th><th className="r">KB/call</th><th className="r">Total KB</th><th className="r">Slow</th><th className="r">Errors</th></tr>
+                    <tr><th>Route</th><th className="r">Calls</th><th className="r">Avg ms</th><th className="r">p50 ≤ ms</th><th className="r">p95 ≤ ms</th><th className="r">Max ms</th><th className="r">Queries/call</th><th className="r">Total queries</th><th className="r">DB ms</th><th className="r">CPU ms</th><th className="r">KB/call</th><th className="r">Total KB</th><th className="r">Slow</th><th className="r">Errors</th></tr>
                   </thead>
                   <tbody>
                     {data.routes.map((r) => (
@@ -95,6 +124,7 @@ export default function Performance() {
                         <td className="mono pf-route">{r.route}</td>
                         <td className="r">{num(r.count)}</td>
                         <td className={`r${r.avgMs > data.slowMs ? " pf-bad" : r.avgMs > data.slowMs / 2 ? " pf-warn" : ""}`}>{num(r.avgMs)}</td>
+                        <td className="r">{r.p50Ms == null ? "—" : num(r.p50Ms)}</td>
                         <td className="r">{r.p95Ms == null ? "—" : num(r.p95Ms)}</td>
                         <td className="r">{num(r.maxMs)}</td>
                         <td className={`r${r.avgQueries > 50 ? " pf-warn" : ""}`}>{r.avgQueries}</td>
@@ -118,7 +148,7 @@ export default function Performance() {
             {data.slow.length === 0 ? <p className="pf-muted">None since the figures started.</p> : (
               <div className="pf-scroll">
                 <table className="pf-table">
-                  <thead><tr><th>When</th><th>Request</th><th className="r">Status</th><th className="r">ms</th><th className="r">Queries</th><th className="r">DB ms</th><th className="r">CPU ms</th><th className="r">KB</th><th>Who</th></tr></thead>
+                  <thead><tr><th>When</th><th>Request</th><th className="r">Status</th><th className="r">ms</th><th className="r">Queries</th><th className="r">DB ms</th><th className="r">CPU ms</th><th className="r">KB</th><th>Request ID</th></tr></thead>
                   <tbody>
                     {data.slow.map((s, i) => (
                       <tr key={`${s.at}-${i}`}>
@@ -130,7 +160,7 @@ export default function Performance() {
                         <td className="r">{num(s.dbMs)}</td>
                         <td className="r">{num(s.cpuMs)}</td>
                         <td className="r">{num(s.kb)}</td>
-                        <td>{s.user || "—"}</td>
+                        <td>{s.requestId || "—"}</td>
                       </tr>
                     ))}
                   </tbody>

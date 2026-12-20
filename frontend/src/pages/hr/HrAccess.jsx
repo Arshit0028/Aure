@@ -20,7 +20,7 @@ export function HrAccess() {
   const { can, user: me } = useAuth();
   const toast = useToast();
   const [q, setQ] = useState("");
-  const [status, setStatus] = useState(() => can("hr.read") && new URLSearchParams(location.search).has("exits") ? "EXIT_REVIEW" : "ACTIVE");
+  const [status, setStatus] = useState(() => can("hr.read") && new URLSearchParams(window.location.search).has("exits") ? "EXIT_REVIEW" : "ACTIVE");
   const { data, reload, loading, error } = useResource("/hr/access/users", { q: q || undefined, status });
   const { data: roles } = useResource("/hr/access/roles");
   /* The plant list comes from HR reference data (hr.read). Someone who only reads access

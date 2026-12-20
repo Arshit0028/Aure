@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { observe, assess, minimumSamples, intervalMs } from './perfWindows.js';
+import { pdfActivity, resetPdfActivity } from './pdfActivity.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { bucketIndex, percentileUpperBound } from './performancePolicy.js';
 import { getRequestStore } from '../tenancy/plantScope.js';
@@ -25,14 +28,19 @@ const SLOW_MS = () => Number(process.env.PERF_SLOW_MS || 800);
 const routes = new Map();
 const slow = [];
 const pending = new Map();
-const started = Date.now();
+let started = Date.now();
+const instance = randomUUID();
+const build = process.env.RENDER_GIT_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || process.env.GIT_SHA || '';
+const deployment = /^[0-9a-f]{7,40}$/i.test(build) ? build.slice(0, 12) : null;
 const LOOP_RES_MS = 20;
 const loop = monitorEventLoopDelay({ resolution: LOOP_RES_MS });
 loop.enable();
 
 const ID = /\b[0-9a-f]{24}\b/gi;
 const routeKey = (req) => {
-  const path = req.route?.path ? `${req.baseUrl || ''}${req.route.path}` : String(req.originalUrl || req.url || '').split('?')[0].replace(ID, ':id');
+  const base = (req.baseUrl || '').replace(ID, ':id')
+    .replace(/(\/quotations|\/products)\/[^/]+(?=\/(?:annexures|media))/, '$1/:id');
+  const path = req.route?.path ? `${base}${req.route.path}` : String(req.originalUrl || req.url || '').split('?')[0].replace(ID, ':id');
   return `${req.method} ${path}`;
 };
 
@@ -83,15 +91,17 @@ export function perfTiming(req, res, next) {
   res.on('finish', () => {
     const took = ms();
     const key = routeKey(req);
-    const r = routes.get(key) || { route: key, count: 0, totalMs: 0, maxMs: 0, db: 0, dbMs: 0, cpuMs: 0, bytes: 0, slow: 0, errors: 0, latency: new Array(LATENCY_BOUNDS.length+1).fill(0) };
+    const r = routes.get(key) || { route: key, matched: Boolean(req.route?.path), windows: [], count: 0, totalMs: 0, maxMs: 0, db: 0, dbMs: 0, cpuMs: 0, bytes: 0, slow: 0, errors: 0, latency: new Array(LATENCY_BOUNDS.length+1).fill(0) };
+    r.matched = r.matched && Boolean(req.route?.path);
+    observe(r.windows, Date.now(), took, res.statusCode >= 500, LATENCY_BOUNDS);
     r.count += 1; r.totalMs += took; r.maxMs = Math.max(r.maxMs, took);
     r.latency[bucketIndex(took,LATENCY_BOUNDS)] += 1;
     r.db += perf.db; r.dbMs += perf.dbMs; r.cpuMs += cpuMs(); r.bytes += perf.bytes;
     if (res.statusCode >= 500) r.errors += 1;
     if (took >= SLOW_MS()) {
       r.slow += 1;
-      slow.unshift({ at: new Date().toISOString(), method: req.method, path: String(req.originalUrl || '').slice(0, 200), status: res.statusCode,
-        ms: Math.round(took), db: perf.db, dbMs: Math.round(perf.dbMs), cpuMs: Math.round(cpuMs()), kb: Math.round(perf.bytes / 1024), user: req.user?.email || null });
+      slow.unshift({ at: new Date().toISOString(), method: req.method, path: r.matched ? key.slice(req.method.length + 1, 201) : '(unmatched)', status: res.statusCode,
+        ms: Math.round(took), db: perf.db, dbMs: Math.round(perf.dbMs), cpuMs: Math.round(cpuMs()), kb: Math.round(perf.bytes / 1024), requestId: /^[0-9a-f-]{36}$/i.test(req.id || '') ? req.id : null });
       if (slow.length > 100) slow.length = 100;
       req.log?.warn?.({ ms: Math.round(took), db: perf.db, dbMs: Math.round(perf.dbMs), kb: Math.round(perf.bytes / 1024) }, 'slow request');
     }
@@ -103,8 +113,11 @@ export function perfTiming(req, res, next) {
 
 /** For Setup › Performance: the routes that cost the most, the last slow requests, the process. */
 export function snapshot({ sort = 'total', limit = 40 } = {}) {
+  const at = Date.now();
   const rows = [...routes.values()].map((r) => ({
-    route: r.route, count: r.count, avgMs: Math.round(r.totalMs / r.count), maxMs: Math.round(r.maxMs), totalMs: Math.round(r.totalMs),
+    route: r.route, matched: r.matched, count: r.count,
+    recent: assess(r.windows, at, started, r.route, LATENCY_BOUNDS),
+    p50Ms: percentileUpperBound(r.latency,LATENCY_BOUNDS,50,r.maxMs), avgMs: Math.round(r.totalMs / r.count), maxMs: Math.round(r.maxMs), totalMs: Math.round(r.totalMs),
     p95Ms: percentileUpperBound(r.latency,LATENCY_BOUNDS,95,r.maxMs),
     totalQueries: r.db, totalKb: Math.round(r.bytes / 1024),
     avgQueries: +(r.db / r.count).toFixed(1), avgDbMs: Math.round(r.dbMs / r.count), avgCpuMs: Math.round(r.cpuMs / r.count),
@@ -114,6 +127,9 @@ export function snapshot({ sort = 'total', limit = 40 } = {}) {
   rows.sort((a, b) => by(b) - by(a));
   const mem = process.memoryUsage();
   return {
+    capturedAt: new Date(at).toISOString(), instance, deployment, minimumSamples, intervalMs,
+    pdf: pdfActivity(),
+    signals: rows.filter(r => r.matched && r.recent.warnings.length).map(r => ({route: r.route, ...r.recent})),
     since: new Date(started).toISOString(),
     process: {
       uptimeS: Math.round(process.uptime()),
@@ -129,6 +145,6 @@ export function snapshot({ sort = 'total', limit = 40 } = {}) {
   };
 }
 
-export function reset() { routes.clear(); slow.length = 0; loop.reset(); }
+export function reset() { started = Date.now(); resetPdfActivity(); routes.clear(); slow.length = 0; loop.reset(); }
 
 export default { attachClient, perfTiming, snapshot, reset };

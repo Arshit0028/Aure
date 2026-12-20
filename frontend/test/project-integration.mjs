@@ -326,6 +326,7 @@ try{
  await comparisonEditor.getByLabel('Find line').fill('Alternate quoted');
  assert.equal(await comparisonEditor.locator('.ce-line').count(),1);
  await m.p.getByRole('button',{name:'Discard',exact:true}).click();
+ await (await import('./comparisonScale.mjs')).comparisonScale(m.p, comparisonEditor);
  await m.p.getByRole('button',{name:'Edit',exact:true}).click();
  await m.p.getByLabel('Line 1 lot heading').fill('Lot 1 - Equipment');
  await m.p.getByLabel('Line 2 lot heading').fill('Lot 2 - Accessories');
@@ -501,6 +502,20 @@ try{
  assert.equal((await finalCatDb.collection('items').findOne({_id:lotItem1})).catalogueNo,'000125-A/7');
  assert.equal(await finalCatDb.collection('items').countDocuments({plant:national,catalogueNo:'000007/B'}),1);
  assert.equal(await finalCatDb.collection('items').countDocuments({plant:national,catalogueNo:'WRONG-CODE'}),0);
+ // Exit review must find the active login only within the HR manager's assigned plant.
+ const hrSession=await signIn('hr-fixture');
+ await finalCatDb.collection('hr_employees').insertMany([
+   {_id:id(),code:'CI-EXIT-1',plant:national,status:'EXITED',user:viewerUser,exitDate:new Date()},
+   {_id:id(),code:'CI-EXIT-2',plant:first,status:'EXITED',user:firstUser,exitDate:new Date()}
+ ]);
+ const reviewUrl=api+'/api/hr/access/users?status=EXIT_REVIEW';
+ const exits=await hrSession.c.request.get(reviewUrl,{headers:hrSession.h});
+ assert.equal(exits.status(),200,await exits.text());
+ assert.deepEqual((await exits.json()).data.map(x=>[x.employee.code,x.employee.status,x.active]),[['CI-EXIT-1','EXITED',true]]);
+ assert.equal((await viewer.c.request.get(reviewUrl,{headers:viewer.h})).status(),403);
+ assert.equal((await finalCatDb.collection('users').findOne({_id:viewerUser})).isActive,true);
+ await hrSession.c.close();
+ console.log('HR exit review is permission gated, plant scoped and does not change access.');
  await (await import("./materialControls.mjs")).materialControls({db: finalCatDb, api, m, f, manager, approver, national, id, unit});
  assert.equal((await finalCatDb.collection('items').findOne({_id:otherCat})).catalogueNo,'000125-A/7');
  await mongoose.disconnect();
