@@ -40,6 +40,16 @@ test('plant counters survive parallel allocations, period changes and split disp
     const series={prefix:'SO',nextNumber:31,lastResetKey:'2026',padding:5};
     const code='TEST'+String(new mongoose.Types.ObjectId()).toUpperCase();
     const allocate=(plant,period='2026')=>reserveOperationalNumber(series,plant,period,counters);
+    for (const [original, renamed] of [['NEMR001','NEMR'], ['NILS002','NILS']]) {
+      assert.equal(await allocate(original), 'SO/'+original+'/2026/00031');
+      assert.equal(await allocate(original), 'SO/'+original+'/2026/00032');
+      const after = await Promise.all(Array.from({length:8}, () => allocate(renamed)));
+      assert.deepEqual(after.sort(), Array.from({length:8}, (_, i) => 'SO/'+renamed+'/2026/000'+(33+i)));
+      assert.equal(await allocate(renamed), 'SO/'+renamed+'/2026/00041');
+      assert.equal(await allocate(renamed, '2027'), 'SO/'+renamed+'/2027/00001');
+      await allocate(original+'/DIRECT');
+      assert.equal(await allocate(renamed+'/DIRECT'), 'SO/'+renamed+'/DIRECT/2026/00032');
+    }
     const batch=await Promise.all(Array.from({length:80},(_,i)=>allocate(code+i%2)));
     assert.equal(new Set(batch).size,80);
     for(const plant of [code+'0',code+'1']){

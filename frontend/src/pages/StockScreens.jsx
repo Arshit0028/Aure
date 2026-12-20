@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 import { useResource } from '../api/hooks.js';
@@ -195,7 +196,7 @@ export function ReorderSuggestions() {
 
 /** MRP netting: demand from sales and released work orders against free stock. */
 export function MrpPlanner() {
-  const { data, loading, reload } = useResource('/production/mrp/suggestions');
+  const { data, loading, refreshing, error, reload } = useResource('/production/mrp/suggestions');
   const [selected, setSelected] = useState({});
 
   if (loading) return <><PageHeader eyebrow="Production" title="MRP planner" /><Panel padded={false}><TableSkeleton /></Panel></>;
@@ -210,10 +211,14 @@ export function MrpPlanner() {
         eyebrow="Production"
         title="MRP planner"
         subtitle="Net requirement from open sales orders and released work orders. Suggestions only — a planner decides."
-        actions={<button className="btn" onClick={reload}>Recalculate</button>}
+        actions={<>
+          <button className="btn" disabled={refreshing} onClick={reload}>{refreshing ? "Recalculating…" : "Recalculate"}</button>
+          <Link className="btn btn--primary" to="/production/mrp/coverage">Review supply coverage</Link>
+        </>}
       />
 
-      {rows.length === 0 && (
+      {error && <p role="alert">Unable to verify current shortages. Recalculate before using these suggestions.</p>}
+      {!error && rows.length === 0 && (
         <Panel><EmptyState title="Nothing is short" body="Free stock covers every open demand right now." /></Panel>
       )}
 

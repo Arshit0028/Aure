@@ -1,3 +1,4 @@
+import { isNationalCode } from "../../lib/plantCodes.js";
 import { useEffect,useMemo,useRef,useState } from 'react';
 import { Link,useNavigate,useParams } from 'react-router-dom';
 import { ArrowUpRight,FolderKanban,Plus,FileText,CheckCircle2,AlertTriangle,Search,Download,ChevronLeft,ChevronRight,Package,Wallet,CalendarDays } from 'lucide-react';
@@ -352,6 +353,6 @@ function ProjectDetail(){const {id}=useParams(),[page,setPage]=useState(1),{data
  {tab==='money'&&<div className="np-panel"><h2><Wallet size={20}/> Cost and cash flow</h2><div className="np-metrics"><Metric label="Materials issued at actual ledger value" value={money(p.totalMaterial)}/><Metric label="Approved / booked expenses" value={money(p.totalExpense)}/><Metric label="Vendor payments linked from Accounts" value={money(data.vendorCash)}/><Metric label="Other direct tracked cash out" value={money(p.cashOut)}/></div><p>Vendor stock procurement is cash flow only; issued stock is charged once at its actual ledger value. RA bills and direct cash entries are project tracking records, not GST invoices or accounting journals.</p><h3>Posted supplier allocations</h3><div className="np-table-scroll"><table><thead><tr><th>Payment</th><th>Date</th><th>Reference</th><th>Amount</th></tr></thead><tbody>{data.moneyFlow.map((m,i)=><tr key={i}><td>{m.payment}</td><td>{date(m.date)}</td><td>{m.reference}</td><td>{money(m.amount)}</td></tr>)}</tbody></table></div>{!data.moneyFlow.length&&<p>No posted supplier payment allocations linked.</p>}</div>}
  </>;
 }
-export default function ProjectWorkspace({mode='list'}){const access=usePlantAccess(),current=access?.plants?.find(p=>String(p._id)===getWorkingPlant());if(!access)return <p>Checking working plant…</p>;if(current?.code!=='NILS002')return <Notice error>Projects belongs to National Enterprises. Switch to your authorized National workspace.</Notice>;return <div className="np-workspace">{mode==='new'?<CreateProject/>:mode==='detail'?<ProjectDetail/>:<ProjectList/>}</div>;}
+export default function ProjectWorkspace({mode='list'}){const access=usePlantAccess(),current=access?.plants?.find(p=>String(p._id)===getWorkingPlant());if(!access)return <p>Checking working plant…</p>;if(!isNationalCode(current?.code))return <Notice error>Projects belongs to National Enterprises. Switch to your authorized National workspace.</Notice>;return <div className="np-workspace">{mode==='new'?<CreateProject/>:mode==='detail'?<ProjectDetail/>:<ProjectList/>}</div>;}
 
 

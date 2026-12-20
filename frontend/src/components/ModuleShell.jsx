@@ -1,3 +1,4 @@
+import { isNationalCode } from "../lib/plantCodes.js";
 import UserAvatar from "./UserAvatar.jsx";
 import "../styles/module-shell.css";
 import { filterNavigation } from "../config/navigationPolicy.js";
@@ -813,7 +814,7 @@ export default function ModuleShell({ counts, modules = MODULES, children }) {
    * looks like a fault.
    */
   const plantAccess = usePlantAccess();
-  const national = plantAccess?.plants?.some(p => p.code === "NILS002" && String(p._id) === getWorkingPlant());
+  const national = plantAccess?.plants?.some(p => isNationalCode(p.code) && String(p._id) === getWorkingPlant());
   const visible = useMemo(() => filterNavigation(modules.filter(m => m.id !== "projects" || national), user?.permissions, user?.roleCodes), [modules,user,national]);
 
   /* Landing on a module you cannot see — a stale bookmark, a link from an email

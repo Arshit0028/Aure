@@ -27,3 +27,11 @@ test('ambiguous and unauthorized plant selections never expose panel import', ()
 test('non-National restricted multi-plant users retain panel import', () => {
   assert.equal(boqPlantMode({allPlants:false,plants:[nemr,{_id:'third',code:'PLANT3'}]},null),'panel');
 });
+
+test('renamed workspaces retain the original panel and civil paths by selected ID', () => {
+  const renamed = { allPlants:true, plants:[{_id:'one',code:'NEMR'}, {_id:'two',code:'NILS'}] };
+  assert.equal(boqPlantMode(renamed,'one'), 'panel');
+  assert.equal(boqPlantMode(renamed,'two'), 'civil');
+  assert.equal(boqPlantMode(renamed,null), 'select');
+  assert.equal(boqPlantMode({...renamed,selectedIgnored:'one'},'two'), 'select');
+});

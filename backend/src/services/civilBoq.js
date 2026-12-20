@@ -1,7 +1,8 @@
+import { NATIONAL_CODES } from '../tenancy/plantCodes.js';
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import { homePlant, currentPlantScope } from '../tenancy/plantScope.js';
-import { catalogueIsolationEnabled, NATIONAL_CODE, sid } from '../tenancy/cataloguePolicy.js';
+import { catalogueIsolationEnabled, sid } from '../tenancy/cataloguePolicy.js';
 import { parseCivilRows, parseCivilMaterialRows, civilWorkSku, civilSummary, verifyContract, hash } from './civilBoqPolicy.js';
 import { badRequest, conflict } from '../utils/errors.js';
 import { recordAudit } from './audit.js';
@@ -12,7 +13,7 @@ export async function requireNationalPlant() {
   if (!catalogueIsolationEnabled()) throw deny('National catalogue isolation is not enabled. Ask the administrator to complete the rollout check.');
   const scope = await currentPlantScope(), id = await homePlant();
   if (!scope || scope.ids.length !== 1 || !id || sid(scope.ids[0]) !== sid(id)) throw deny('Select National Industries as your working plant.');
-  const plant = await M('Plant').findOne({ _id: id, code: NATIONAL_CODE, isActive: { $ne: false } }).select('code name gstin').lean();
+  const plant = await M('Plant').findOne({ _id: id, code: { $in: NATIONAL_CODES }, isActive: { $ne: false } }).select('code name gstin').lean();
   if (!plant) throw deny('The civil order importer is available only in the National plant.');
   return plant;
 }

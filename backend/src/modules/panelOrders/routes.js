@@ -9,7 +9,7 @@ import removal from '../../services/orderRemoval.js';
 import { badRequest, forbidden } from '../../utils/errors.js';
 import { Plant } from '../../models/admin.js';
 import { currentPlantScope, homePlant } from '../../tenancy/plantScope.js';
-import { NATIONAL_CODE } from '../../tenancy/cataloguePolicy.js';
+import { NATIONAL_CODES } from '../../tenancy/plantCodes.js';
 
 /**
  * HT / LT panel orders (round 114, services/panelOrders.js).
@@ -57,7 +57,7 @@ const noFile = (res, message) => res.status(400).json({ data: null, meta: null, 
 async function assertPanelBoqPlant() {
   await currentPlantScope(); // rejects an invalid or unauthorized X-Plant
   const plant = await homePlant();
-  if (plant && await Plant.exists({ _id: plant, code: NATIONAL_CODE })) {
+  if (plant && await Plant.exists({ _id: plant, code: { $in: NATIONAL_CODES } })) {
     throw forbidden('National Industries uses Civil work BOQ, not the panel BOQ importer.');
   }
 }

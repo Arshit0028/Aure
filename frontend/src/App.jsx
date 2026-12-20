@@ -1,3 +1,4 @@
+import { isNationalCode } from "./lib/plantCodes.js";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { SCOPE_HOME } from "./config/appScope.js";
 import { MotionRoot } from "./components/motion.jsx";
@@ -75,6 +76,7 @@ const BomDetail = lazyPage(() => import("./pages/BomDetail.jsx"));
 const DesignPackageDetail = lazyPage(() => import("./pages/DesignPackageDetail.jsx"));
 const StockLedger = lazyNamed(() => import("./pages/StockScreens.jsx"), "StockLedger");
 const ReorderSuggestions = lazyNamed(() => import("./pages/StockScreens.jsx"), "ReorderSuggestions");
+const SupplyCoverage = lazyPage(() => import("./pages/Mrp.jsx"));
 const MrpPlanner = lazyNamed(() => import("./pages/StockScreens.jsx"), "MrpPlanner");
 const Journals = lazyNamed(() => import("./pages/FinanceScreens.jsx"), "Journals");
 const FinancialReports = lazyNamed(() => import("./pages/FinanceScreens.jsx"), "FinancialReports");
@@ -358,7 +360,7 @@ const ERP_READ = ["sales.read", "production.read", "inventory.read", "purchase.r
 function HomeGate() {
   const { can } = useAuth();
   const me = usePlantAccess();
-  const national = me?.plants?.some(p => p.code === "NILS002" && String(p._id) === getWorkingPlant());
+  const national = me?.plants?.some(p => isNationalCode(p.code) && String(p._id) === getWorkingPlant());
   if (!SCOPE_HOME && national && can("projects.read")) return <Navigate to="/projects" replace />;
   /* A single-module build opens on that module, not on the all-module dashboard. */
   if (SCOPE_HOME) return <Navigate to={SCOPE_HOME} replace />;
@@ -763,6 +765,7 @@ function routeTree() {
           element={resource("productionEntries")}
         />
         <Route path="production/mrp" element={<MrpPlanner />} />
+        <Route path="production/mrp/coverage" element={<SupplyCoverage />} />
 
         {/* ------------------------------- Design ---------------------------- */}
         <Route path="sales/terms-templates" element={<QuotationTerms />} />

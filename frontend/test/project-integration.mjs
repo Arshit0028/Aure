@@ -40,6 +40,12 @@ try{
  await db.collection('salesorders').insertOne({_id:order,plant:national,number:'CI-RA-SO',customer,status:'CONFIRMED',lines:[]});
  await db.collection('accounts').insertMany([{_id:cashAccount,code:'CI-NIL-CASH',name:'Cash CI',type:'ASSET',isBank:true,isActive:true},{_id:counterAccount,code:'CI-NIL-COST',name:'Site cost CI',type:'EXPENSE',isActive:true}]);
  await db.collection('items').createIndex({sku:1},{unique:true});
+ // Rename the existing plants only. All linked records, permissions and
+ // legacy catalogue entries were created before the switch.
+ for (const [_id, previous, code] of [[national,'NILS002','NILS'],[first,'NEMR001','NEMR']]) {
+   const result=await db.collection('plants').updateOne({_id,code:previous},{$set:{code}});
+   assert.equal(result.modifiedCount,1);
+ }
  await mongoose.disconnect();
  start(process.execPath,['src/index.js'],'backend/');start('npm',['run','dev','--','--host','localhost','--strictPort','--port','5174'],'frontend/');await ready(api+'/health');await ready(web);
  browser=await chromium.launch({headless:true});
@@ -525,7 +531,10 @@ try{
  assert.equal('reason' in pendingLeave,false);
  await hrSession.c.close();
  console.log('HR exit review is permission gated, plant scoped and does not change access.');
- await (await import("./materialControls.mjs")).materialControls({db: finalCatDb, api, m, f, manager, approver, national, id, unit, warehouse});
+ const {materialControls}=await import('./materialControls.mjs');
+ const both={db:finalCatDb, api, web, approver, id, unit};
+ await materialControls({...both, owner:m, other:f, manager, plant:national, code:'NILS', warehouse});
+ await materialControls({...both, owner:f, other:m, manager:firstUser, plant:first, code:'NEMR', warehouse:otherWarehouse});
  assert.equal((await finalCatDb.collection('items').findOne({_id:otherCat})).catalogueNo,'000125-A/7');
  await mongoose.disconnect();
  console.log('Catalogue comparison regression: literal identity, fill-only master update, reuse, conflict rejection, source row, authenticated comparison and plant isolation passed.');

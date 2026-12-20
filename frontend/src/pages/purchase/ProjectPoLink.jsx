@@ -1,3 +1,4 @@
+import { isNationalCode } from "../../lib/plantCodes.js";
 import {useEffect,useState} from 'react';
 import {Link} from 'react-router-dom';
 import {get,getWorkingPlant} from '../../api/client.js';
@@ -7,7 +8,7 @@ import {Field,Panel} from '../../components/primitives.jsx';
 
 export function useProjectPoLink(initial=''){
  const access=usePlantAccess(),{can}=useAuth();
- const national=access?.plants?.find(p=>String(p._id)===getWorkingPlant())?.code==='NILS002';
+ const national=isNationalCode(access?.plants?.find(p=>String(p._id)===getWorkingPlant())?.code);
  const [id,setId]=useState(initial),[point,setPoint]=useState(''),[project,setProject]=useState(null),[query,setQuery]=useState(''),[list,setList]=useState([]),[error,setError]=useState('');
  useEffect(()=>{
   if(!national||!can('projects.read'))return;

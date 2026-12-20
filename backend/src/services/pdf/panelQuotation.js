@@ -1,3 +1,4 @@
+import { isNationalCode } from '../../tenancy/plantCodes.js';
 import { drawWatermark, watermarkLogo } from './letterhead.js';
 import {brandAsset,isNemr} from './officialBrand.js';
 import { PALETTE, kit } from './nemrQuotation.js';
@@ -359,7 +360,7 @@ export async function renderPanelQuotation(view, { insertPages = 0, include = nu
     info: { Title: `Quotation ${view.number}`, Author: view.company.name, Subject: `Quotation for ${view.customer.name || ''}`, Creator: 'Aure ERP' },
   });
   registerFonts(doc);
-  const markLogo=view.plantCode==='NILS002'?brandAsset('logo','NILS002'):(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
+  const markLogo=isNationalCode(view.plantCode)?brandAsset('logo',view.plantCode):(isNemr(view.company.name)&&brandAsset('logo'))||await watermarkLogo(view.logo);
   let footerReserve;
   doc.on('pageAdded',()=>{footerReserve??=quotationFooterHeight(doc,view)+14;doc.page.margins.bottom=footerReserve;drawWatermark(doc,markLogo,{defaultOpacity:.07,scale:.62});header(doc,view);});
 

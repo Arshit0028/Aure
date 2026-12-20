@@ -1,3 +1,4 @@
+import { previousNumberSegment } from '../tenancy/plantCodes.js';
 import { homePlant, getRequestStore, assertPlantAccess } from "../tenancy/plantScope.js";
 import dayjs from "dayjs";
 import mongoose from "mongoose";
@@ -100,7 +101,17 @@ export async function reserveOperationalNumber(series, code, key, counters) {
   const stem = series.prefix + '/' + code + period;
   const id = JSON.stringify([stem,series.suffix || '']);
   const start = series.lastResetKey && series.lastResetKey !== key ? 1 : series.nextNumber;
-  const update = [{ $set: { seq: { $add: [{ $ifNull: ['$seq', start - 1] }, 1] } } }];
+  // Keep an already-used short-code sequence if it is ahead. The old
+  // counter is a floor only, never rewritten. Each allocation remains atomic.
+  const previous = previousNumberSegment(code);
+  const old = previous && await counters.findOne(
+    { _id: JSON.stringify([series.prefix + '/' + previous + period, series.suffix || '']) },
+    { projection: { seq: 1 } },
+  );
+  if (old && !Number.isSafeInteger(old.seq)) throw new Error('Invalid previous plant counter.');
+  const current = { $ifNull: ['$seq', start - 1] };
+  const last = old ? { $max: [current, old.seq] } : current;
+  const update = [{ $set: { seq: { $add: [last, 1] } } }];
   const take = () => counters.findOneAndUpdate({_id:id},update,{upsert:true,returnDocument:'after'});
   let result;
   try { result = await take(); }

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, ShoppingCart, Factory, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info } from "lucide-react";
+import { Link } from "react-router-dom";
 import { get, post } from "../api/client.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { PageHeader, Panel, Skeleton, EmptyState, fmtMoney } from "../components/primitives.jsx";
@@ -41,7 +42,7 @@ export default function Mrp() {
     const run = ++sequence.current;
     setBusy(true); setError(null);
     try {
-      const plan = await get("/mrp/plan");
+      const { data: plan } = await get("/mrp/plan");
       if (run === sequence.current) { setData(plan); setPicked({}); }
     } catch (e) {
       if (run === sequence.current) { setError(e.message); setData(null); setPicked({}); }
@@ -66,7 +67,7 @@ export default function Mrp() {
       };
       const signature = JSON.stringify(body);
       if (pending.current?.signature !== signature) pending.current = { signature, key: submissionKey() };
-      const mr = await post("/production/mrp/create-material-request", body, {
+      const { data: mr } = await post("/production/mrp/create-material-request", body, {
         headers: { "Idempotency-Key": pending.current.key },
       });
       pending.current = null;
@@ -80,9 +81,12 @@ export default function Mrp() {
     <>
       <PageHeader
         eyebrow="Production"
-        title="MRP planner"
+        title="Supply coverage"
         subtitle="Material Requirements Planning: what the open work orders and sales orders still need, against stock and what is already ordered — and what to buy or make, by when."
-        actions={<button className="btn" onClick={load} disabled={busy}><RefreshCw size={14} /> {busy ? "Calculating…" : "Recalculate"}</button>}
+        actions={<>
+          <Link className="btn btn--ghost" to="/production/mrp">Back to MRP planner</Link>
+          <button className="btn" onClick={load} disabled={busy}><RefreshCw size={14} /> {busy ? "Calculating…" : "Recalculate"}</button>
+        </>}
       />
       <details className="mrp-explain">
         <summary><Info size={14} /> How the plan is worked out</summary>
@@ -93,7 +97,7 @@ export default function Mrp() {
           <li>Nothing is created until you choose lines and raise a requisition.</li>
         </ol>
       </details>
-      {error && <div className="mrp-alert mrp-alert--bad"><AlertTriangle size={14} /> {error}</div>}
+      {error && <div role="alert" className="mrp-alert mrp-alert--bad"><AlertTriangle size={14} /> {error}</div>}
       {Boolean(data?.coverageReview?.length) && <div role="alert" className="mrp-alert mrp-alert--bad">
         <strong>Incomplete plan · verify order links</strong>
         <p>Job components are included. Additional demand on the affected product lines is excluded until the work orders can be matched.</p>

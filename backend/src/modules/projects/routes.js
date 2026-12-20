@@ -70,7 +70,7 @@ r.get('/:id/events/:eventId/mis',read,asyncHandler(async(req,res)=>{
  const d=e.data,point=p.points.find(x=>String(x._id)===String(e.point));
  res.set({'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="national-material-issue-slip.pdf"','Cache-Control':'private, no-store'});
  const pdf=new PDFDocument({margin:45});pdf.pipe(res);
- const y=officialHeader(pdf,NATIONAL_NAME,45,45,pdf.page.width-90,82,'NILS002');
+ const y=officialHeader(pdf,NATIONAL_NAME,45,45,pdf.page.width-90,82,req.nationalPlant.code);
  if(y!==null){pdf.x=45;pdf.y=y+12;}else pdf.fontSize(20).text(NATIONAL_NAME);
  pdf.fontSize(15).text('Material issue slip');pdf.moveDown().fontSize(11).text('Slip: '+d.slipNo).text('Project: '+p.number+' / '+p.name).text('BOQ point: '+(point?.code||String(e.point))).text('Posted: '+new Date(e.date).toISOString()).text('Warehouse: '+d.warehouseName).text('Material: '+d.sku+' / '+d.name).text('Issued quantity: '+d.quantity+' '+d.uom).text('Actual stock issue value: INR '+(e.amount/100).toFixed(2)).moveDown().text('Stock ledger entries:');
  for(const l of d.ledger||[])pdf.text(String(l.id)+' | Batch '+(l.batch||'unbatched')+' | '+l.quantity+' '+d.uom+' | INR '+Number(l.value).toFixed(2));
@@ -80,14 +80,14 @@ r.get('/:id/report.pdf',requirePermission('projects.export'),asyncHandler(async(
  const {project:p,vendorCash}=await detail(req.nationalPlant._id,req.params.id,req.user);
  const doc=new PDFDocument({margin:45,info:{Title:'Project summary '+p.number,Author:NATIONAL_NAME}});
  const chunks=[];const output=new Promise((resolve,reject)=>{doc.on('data',b=>chunks.push(b));doc.on('end',()=>resolve(Buffer.concat(chunks)));doc.on('error',reject);});
- const y=officialHeader(doc,NATIONAL_NAME,45,45,doc.page.width-90,82,'NILS002');
+ const y=officialHeader(doc,NATIONAL_NAME,45,45,doc.page.width-90,82,req.nationalPlant.code);
  if(y!==null){doc.x=45;doc.y=y+12;}else doc.fontSize(20).text(NATIONAL_NAME);
  doc.fontSize(19).fillColor('#172033').text('Project summary').moveDown(.5);
  doc.fontSize(11).text(p.number+' / '+p.name).text('Client: '+p.clientName).text('Status: '+p.status).text('BOQ revision: '+p.revision).moveDown();
  const fmt=v=>Number.isSafeInteger(v)?'INR '+(v/100).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}):'Not available';
  const amounts=[['BOQ value',p.contractValue],['Contract GST',p.taxComplete?p.contractTax:null],['Executed value',p.points.reduce((sum,x)=>sum+extendedPaise(x.executed,x.rate),0)],['RA billed gross',p.totalBilled+p.totalDiscount],['RA billed net',p.totalBilled],['Margin on net billed',p.totalBilled-p.totalExpense-p.totalMaterial],['Discount',p.totalDiscount],['Material issued',p.totalMaterial],['Expenses',p.totalExpense],['Cash received (tracked)',p.cashIn],['Cash paid (direct tracked)',p.cashOut],['Vendor payments linked from Accounts',vendorCash]];
  for(const [label,value] of amounts)doc.fontSize(11).text(label+': '+fmt(value),{lineGap:4});
- doc.moveDown().fontSize(9).fillColor('#475569').text('Internal project summary. Refer to the complete XLSX register for BOQ lines, material issues, expenses, bills and money flow. Not a statutory invoice.').moveDown().text(NATIONAL_WEBSITE+' | NILS002');
+ doc.moveDown().fontSize(9).fillColor('#475569').text('Internal project summary. Refer to the complete XLSX register for BOQ lines, material issues, expenses, bills and money flow. Not a statutory invoice.').moveDown().text(NATIONAL_WEBSITE+' | '+req.nationalPlant.code);
  doc.end();const bytes=await output;
  res.set({'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="national-project-summary.pdf"','Cache-Control':'private, no-store'}).send(bytes);
 }));
@@ -106,7 +106,7 @@ r.get('/:id/report',requirePermission('projects.export'),asyncHandler(async(req,
   sheet('Purchase orders',[['PO','Date','Supplier','BOQ point','Type','Status','Receipt','Billing','Value incl GST INR'],...orders.map(o=>[o.number,o.date,o.supplier?.name,o.projectPointCode||'Project-wide',o.poType,o.status,o.receiptStatus,o.billingStatus,o.grandTotal])]);
  }
  sheet('Money flow',[['Date','Reference','Direction','Amount INR','Source'],...events.filter(e=>e.kind==='PAYMENT').map(e=>[e.date,e.data.reference,e.data.direction,e.cash/100,'Tracked evidence']),...moneyFlow.map(m=>[m.date,m.payment,'OUT',m.amount/100,'Posted ERP supplier allocation'])]);
- sheet('Project summary',[['Company',NATIONAL_NAME],['Website',NATIONAL_WEBSITE],['Plant','NILS002'],['Project',p.number],['BOQ INR',p.contractValue/100],['Contract GST INR',p.taxComplete?p.contractTax/100:'Not fully provided'],['Contract total INR',p.taxComplete?(p.contractValue+p.contractTax)/100:'Not fully provided'],['Billed gross INR',(p.totalBilled+p.totalDiscount)/100],['Billed net INR',p.totalBilled/100],['Discount INR',p.totalDiscount/100],['Material issued INR',p.totalMaterial/100],['Expenses INR',p.totalExpense/100],['Margin INR',(p.totalBilled-p.totalMaterial-p.totalExpense)/100],['Cash received (tracked) INR',p.cashIn/100],['Cash paid (direct tracked) INR',p.cashOut/100],['Vendor payments from Accounts INR',vendorCash/100],['Total tracked cash out INR',(p.cashOut+vendorCash)/100]]);
+ sheet('Project summary',[['Company',NATIONAL_NAME],['Website',NATIONAL_WEBSITE],['Plant',req.nationalPlant.code],['Project',p.number],['BOQ INR',p.contractValue/100],['Contract GST INR',p.taxComplete?p.contractTax/100:'Not fully provided'],['Contract total INR',p.taxComplete?(p.contractValue+p.contractTax)/100:'Not fully provided'],['Billed gross INR',(p.totalBilled+p.totalDiscount)/100],['Billed net INR',p.totalBilled/100],['Discount INR',p.totalDiscount/100],['Material issued INR',p.totalMaterial/100],['Expenses INR',p.totalExpense/100],['Margin INR',(p.totalBilled-p.totalMaterial-p.totalExpense)/100],['Cash received (tracked) INR',p.cashIn/100],['Cash paid (direct tracked) INR',p.cashOut/100],['Vendor payments from Accounts INR',vendorCash/100],['Total tracked cash out INR',(p.cashOut+vendorCash)/100]]);
  const buf=XLSX.write(wb,{type:'buffer',bookType:'xlsx'});res.set({'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="national-project-report.xlsx"','Cache-Control':'private, no-store'}).send(buf);
 }));
 export default r;
